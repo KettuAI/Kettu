@@ -41,6 +41,7 @@ import {
   isSessionSortMode,
   MAX_SESSION_ORDER,
 } from '@shared/agent-host'
+import { isProjectMoves } from '@shared/project-move'
 import {
   worktreeSettings,
   worktreeSettingsChanges,
@@ -84,6 +85,10 @@ import type { Platform } from '@shared/platform'
 // Attachments the drafts name, checked once at launch.
 const HELD_ATTACHMENTS = 100_000
 
+/** Whether it is a folder on another host, as this computer names it. */
+const isHostPath = (value: string): boolean =>
+  value.length <= PATH_CHARS && /^kettu-host:[0-9a-f]{32}:[\s\S]+$/.test(value)
+
 /** Checks the parameters of the `projects.*`, `paths.*`, `worktrees.*`, `links.*`, `git.*`, `media.*`, `attachments.*`, `files.*`, `fs.*`, `projectConfig.*`, `fileAccess.*` methods. */
 export function projectsValidators(
   platform: Platform,
@@ -101,6 +106,10 @@ export function projectsValidators(
   | 'fileAccess'
 > {
   const { project, watching, folder, session, mediaFile } = requestShapes(platform)
+  const folderChange = (params: unknown): { path: string; to: string } => {
+    const o = fields(params)
+    return { path: absolutePath(o, 'path', platform), to: absolutePath(o, 'to', platform) }
+  }
   return {
     'projects.list': none,
     'projects.add': folder,
@@ -243,6 +252,10 @@ export function projectsValidators(
         repositoryPath: absolutePath(o, 'repositoryPath', platform),
       }
     },
+    'projects.checkFolder': folderChange,
+    'projects.changeFolder': folderChange,
+    'projects.folderChange': none,
+    'projects.cancelFolderChange': none,
     'projects.remove': folder,
     'projects.archive': folder,
     'projects.unarchive': folder,
@@ -342,7 +355,7 @@ export function projectsValidators(
         const valid =
           entry === PINNED_NO_PROJECT_KEY ||
           /^no-project:[0-9a-f]{32}$/.test(entry) ||
-          /^kettu-host:[0-9a-f]{32}:[\s\S]+$/.test(entry) ||
+          isHostPath(entry) ||
           isAbsolutePath(entry, platform)
         if (!valid) {
           throw invalidParams('each order entry must be an absolute path or pinned folder key')
@@ -353,6 +366,16 @@ export function projectsValidators(
         }
       }
       return { order }
+    },
+    'projects.followMoves': (params) => {
+      const { moves } = fields(params)
+      if (!isProjectMoves(moves)) throw invalidParams('moves must be a list of moves')
+      for (const { id, from, to } of moves) {
+        if (id.length > ID_CHARS || !isHostPath(from) || !isHostPath(to)) {
+          throw invalidParams("a move must name folders of another host's")
+        }
+      }
+      return { moves: moves.map(({ id, from, to, at }) => ({ id, from, to, at })) }
     },
     'projects.setSessionSort': (params) => {
       const o = fields(params)

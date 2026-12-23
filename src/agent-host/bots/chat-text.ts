@@ -2,7 +2,6 @@
 
 import { randomBytes } from 'node:crypto'
 import {
-  botChats,
   isBotOutsideChat,
   type Bot,
   type BotChat,
@@ -104,11 +103,6 @@ export function channelChatLines(bot: Bot, chat: BotChat, level: BotGrantLevel):
       ? 'Your replies stay in Kettu; the chat only sees that its message was received.'
       : 'Your reply goes back to the chat as soon as you finish when the user, or someone who may have you act, asked. For anyone else the user may look it over in Kettu first.',
   ].join(' ')
-}
-
-/** A Bot's main chat alone, without a session, as it starts on another computer. */
-export function mainChatOnly(bot: Bot): BotChat[] {
-  return botChats({ ...bot, mainSessionId: null }).filter((chat) => chat.kind === 'main')
 }
 
 /** The blocks of a message typed into a chat, and the text its title is taken from. */

@@ -182,7 +182,7 @@ function OpenFrame({
   // that starts anywhere else costs the window its access. A web client has an empty document.
   const bridge = window.kettu?.genui ?? null
   const [url, setUrl] = useState<string | null>(null)
-  const src = bridge ? url : `${SANDBOX_FRAME_PATHS.strict}#${id}`
+  const src = bridge ? url : `${SANDBOX_FRAME_PATHS.plugin}#${id}`
   useEffect(() => {
     if (!bridge) return
     let closed = false

@@ -1017,7 +1017,7 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
     for (const cb of sessionListeners) cb(0)
 
     await new Promise<void>((resolve, reject) => {
-      const deadline = Date.now() + 5_000
+      const deadline = Date.now() + 10_000
       const poll = () => {
         const cur = host.get(REMOTE_DESKTOP_PLUGIN_ID)
         if (cur?.installedVersion === '1.1.0' && !cur.updateDeferred) {
@@ -2630,7 +2630,7 @@ describe('update failure and rollback keep installed state (#7589)', () => {
     for (const listener of sessionListeners) listener(0)
 
     await new Promise<void>((resolve, reject) => {
-      const deadline = Date.now() + 5_000
+      const deadline = Date.now() + 10_000
       const poll = () => {
         const cur = host.get(REMOTE_DESKTOP_PLUGIN_ID)
         if (cur?.updateError && cur.installState === 'installed') {

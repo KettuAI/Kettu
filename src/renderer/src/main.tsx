@@ -1,4 +1,6 @@
 import '@shared/url-parse-polyfill'
+// Before any store reads what it kept by a project's folder.
+import './lib/project-moves-start'
 // The styles apply in the order they are first imported. These parts' come before the app's own,
 // which wins where the two tie.
 import './features/plugin-views/plugin-views.css'

@@ -735,6 +735,7 @@ function batchOf(value: unknown): Batch | null {
 /** Events whose newest one says all their kind does, of the agent host's and the host's own. */
 const WHOLE_STATES: ReadonlySet<string> = new Set([
   'projects.changed',
+  'projects.folderChangeChanged',
   'environment.changed',
   'proxy.healthChanged',
   'git.tools',

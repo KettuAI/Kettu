@@ -1,5 +1,6 @@
-// What idle Claude Code sessions follow on each host, for Settings › Agents › Idle sessions: read
-// the first time the block shows, then kept current by the host's `idleRelease.changed`.
+// What idle sessions follow on each host, for Settings › Agents › Idle sessions: read each time the
+// block opens, since a host with no agent running reads its memory only when asked, and kept
+// current in between by the host's `idleRelease.changed`.
 
 import { create } from 'zustand'
 import type { IdleReleaseState } from '@shared/idle-release'
@@ -40,19 +41,23 @@ export const useIdleReleaseStore = create<IdleReleaseStore>()((set, get) => ({
   },
 }))
 
+/** Reads the host's idle rule again, unless a read of it is under way. */
+export function readIdleRelease(hostId: string | null): void {
+  const key = keyOf(hostId)
+  if (reading.has(key)) return
+  reading.add(key)
+  queueMicrotask(
+    () =>
+      void useIdleReleaseStore
+        .getState()
+        .load(hostId)
+        .finally(() => reading.delete(key)),
+  )
+}
+
 /** The host's idle rule as last heard; undefined until the first read answers. */
 export function useIdleRelease(hostId: string | null): IdleReleaseState | null | undefined {
-  const key = keyOf(hostId)
-  const state = useIdleReleaseStore((store) => store.byHost[key])
-  if (state === undefined && !reading.has(key)) {
-    reading.add(key)
-    queueMicrotask(
-      () =>
-        void useIdleReleaseStore
-          .getState()
-          .load(hostId)
-          .finally(() => reading.delete(key)),
-    )
-  }
+  const state = useIdleReleaseStore((store) => store.byHost[keyOf(hostId)])
+  if (state === undefined) readIdleRelease(hostId)
   return state
 }

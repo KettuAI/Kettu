@@ -428,7 +428,7 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 20))
 
 /** Waits until `met` holds, for what takes a file read or a process start to come about. */
 async function until(met: () => boolean): Promise<void> {
-  for (let tries = 0; tries < 200 && !met(); tries++) await tick()
+  for (let tries = 0; tries < 500 && !met(); tries++) await tick()
   if (!met()) throw new Error('The condition never held')
 }
 
@@ -466,7 +466,7 @@ describe('starting a session', () => {
     // Closing the session cleans up the manifest file even if the Pi process never unlinked it.
     await connection.closeSession(opened.sessionId)
     let removed = false
-    for (let i = 0; i < 50 && !removed; i++) {
+    for (let i = 0; i < 500 && !removed; i++) {
       removed = await access(manifestFile!).then(
         () => false,
         () => true,

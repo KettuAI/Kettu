@@ -322,10 +322,13 @@
       "waiting": "等首 token",
       "generating": "生成",
       "seconds": "{{seconds}} 秒",
+      "generationOnly": "只算生成",
       "sessionAverage": "本会话均速",
+      "firstTokenAverage": "平均等首 token",
+      "firstTokenAverageValue_other": "{{seconds}} 秒 · {{count}} 次请求",
       "average_other": "{{rate}} tok/s · {{count}} 次请求",
       "averageApprox_other": "约 {{rate}} tok/s · {{count}} 次请求",
-      "explain": "每次请求输出的 tokens（含思考）除以从发出到最后一个 token 的用时，等首 token 的时间也算在内。大数字是本轮按用时加权的平均。"
+      "explain": "每次请求输出的 tokens（含思考）除以从发出到最后一个 token 的用时，等首 token 的时间也算在内。大数字是本轮按用时加权的平均。“只算生成”不含这段等待，也不含其中没显示出来的思考。"
     },
     "contextShort": "<word>上下文</word> {{percent}}%",
     "contextPendingShort": "<word>上下文</word> —",
@@ -630,6 +633,7 @@
     "sessionsEmptyProject": "本项目还没有别的会话",
     "sessionsEmptySearchInProject": "没有标题或项目含「{{query}}」的会话 · 试试切到",
     "sessionsEmptyAll": "没有匹配的会话",
+    "sessionsSearchingArchived": "正在搜索已归档的会话…",
     "sessionsKeysScope": "⇥ 切换范围",
     "cannotReferenceCurrent": "不能引用当前会话",
     "cannotReferenceType": "此会话无法引用",

@@ -104,6 +104,7 @@ import {
 } from '@renderer/stores/session-import'
 import { showSearch, useViewStore } from '@renderer/stores/view'
 import { useSignInTerminalStore } from '@renderer/stores/sign-in-terminal'
+import { useProjectFolderStore } from '@renderer/stores/project-folder'
 import { useSshSignInStore } from '@renderer/stores/ssh-sign-in'
 import { usePathRequest } from '@renderer/web/host-path-request'
 import { useKeyboardShortcuts } from './shortcuts'
@@ -116,6 +117,7 @@ const SettingsPage = lazyPart(() => import('@renderer/features/settings/settings
 // The picker for a folder or a program on a host reached over the channel, in place of a system
 // dialog; loaded once first asked for.
 const HostPathDialog = lazyPart(() => import('@renderer/web/host-path-dialog'))
+const ChangeFolderDialog = lazyPart(() => import('@renderer/features/sidebar/change-folder'))
 // The first run on a fresh install, over the whole window until it is done.
 const Onboarding = lazyPart(() => import('@renderer/features/onboarding/onboarding'))
 // What an install of a harness brings, shown before it runs; loaded once an Install first opens it.
@@ -285,6 +287,7 @@ export function App() {
   const settingsLoaded = useMountedOnce(settingsOpen)
   const sshSignInMounted = useMountedOnce(useSshSignInStore((s) => s.requests.length > 0))
   const pathPicker = useMountedOnce(usePathRequest((s) => s.asked !== null))
+  const changeFolderMounted = useMountedOnce(useProjectFolderStore((s) => s.dialog !== null))
   const installMounted = useInstallWindow((s) => s.mounted)
   const inspecting = useInspectingStore((s) => s.on)
   const updateDialogMounted = useMountedOnce(useUpdatesStore((s) => s.dialogOpen))
@@ -549,6 +552,11 @@ export function App() {
         {pathPicker && (
           <PartBoundary>
             <HostPathDialog />
+          </PartBoundary>
+        )}
+        {changeFolderMounted && (
+          <PartBoundary>
+            <ChangeFolderDialog />
           </PartBoundary>
         )}
         {gitDialogsMounted && (

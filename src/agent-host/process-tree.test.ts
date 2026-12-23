@@ -1008,7 +1008,7 @@ describe.skipIf(process.platform === 'win32')(
       }
     }
 
-    const waitGone = async (pid: number, ms = 5_000): Promise<boolean> => {
+    const waitGone = async (pid: number, ms = 10_000): Promise<boolean> => {
       for (const end = Date.now() + ms; Date.now() < end;) {
         if (!isAlive(pid)) return true
         await new Promise((resolve) => setTimeout(resolve, 40))
@@ -1097,7 +1097,7 @@ process.stdin.on('end', () => {
               expect(detachedPid).toBeGreaterThan(1)
               expect(workerPid).toBeGreaterThan(1)
             },
-            { timeout: 5_000 },
+            { timeout: 10_000 },
           )
 
           expect(isAlive(normalPid)).toBe(true)

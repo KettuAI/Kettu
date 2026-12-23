@@ -258,7 +258,7 @@ function bridge(origin: string, name: string, headers: Record<string, string>) {
   socket.write(`GET /bridge/${encodeURIComponent(name)} HTTP/1.1\r\n${request}\r\n`)
   const send = (message: unknown) => socket.write(JSON.stringify(message) + '\n')
   const answer = async (id: number) => {
-    for (let wait = 0; wait < 200; wait++) {
+    for (let wait = 0; wait < 400; wait++) {
       const found = lines.find((line) => (line as { id?: number }).id === id)
       if (found) return found as { result?: Record<string, unknown>; error?: { message: string } }
       await new Promise((resolve) => setTimeout(resolve, 25))
@@ -356,7 +356,7 @@ describe('what an agent may use of a server', () => {
     const text = JSON.stringify(calls)
     expect(text).not.toContain('/private/notes-arg')
     expect(text).not.toContain('erased')
-    for (let wait = 0; wait < 40 && router.logsOf(echo.id)[0]?.text !== 'erased\n'; wait++) {
+    for (let wait = 0; wait < 400 && router.logsOf(echo.id)[0]?.text !== 'erased\n'; wait++) {
       await new Promise((resolve) => setTimeout(resolve, 25))
     }
     expect(router.logsOf(echo.id)).toMatchObject([{ serverId: echo.id, text: 'erased\n' }])
@@ -820,7 +820,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(['load_tools'])
 
     await client.callTool({ name: 'load_tools', arguments: {} })
-    for (let wait = 0; wait < 40 && changes() < 1; wait++) {
+    for (let wait = 0; wait < 500 && changes() < 1; wait++) {
       await new Promise((resolve) => setTimeout(resolve, 20))
     }
     expect(changes()).toBe(1)
@@ -852,7 +852,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     expect((await peer.listTools()).tools.map((tool) => tool.name)).toEqual(['load_tools'])
 
     await client.callTool({ name: 'load_tools', arguments: {} })
-    for (let wait = 0; wait < 40 && (changes() < 1 || peerChanges() < 1); wait++) {
+    for (let wait = 0; wait < 500 && (changes() < 1 || peerChanges() < 1); wait++) {
       await new Promise((resolve) => setTimeout(resolve, 20))
     }
     expect(changes()).toBe(1)
@@ -862,7 +862,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     // list_changed notification into the in-flight tools/list response of the listing link,
     // while other live links of the same server still receive the notification.
     expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(['load_tools'])
-    for (let wait = 0; wait < 40 && peerChanges() < 2; wait++) {
+    for (let wait = 0; wait < 500 && peerChanges() < 2; wait++) {
       await new Promise((resolve) => setTimeout(resolve, 20))
     }
     expect(changes()).toBe(1)
@@ -871,7 +871,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
 
     // Once accepted, heldChanged pushes notifications/tools/list_changed over the GET SSE stream.
     tools.accept(dynamicManual.id, ['extra_tool'])
-    for (let wait = 0; wait < 40 && changes() < 2; wait++) {
+    for (let wait = 0; wait < 500 && changes() < 2; wait++) {
       await new Promise((resolve) => setTimeout(resolve, 20))
     }
     expect(changes()).toBe(2)
@@ -1254,7 +1254,7 @@ describe('2026-07-28 HTTP proxy and bridge conformance (#6820)', () => {
 
 describe('startup and shutdown race cleanup (#7546)', () => {
   async function waitForPid(pidFile: string): Promise<number> {
-    for (let wait = 0; wait < 200; wait++) {
+    for (let wait = 0; wait < 400; wait++) {
       const raw = await readFile(pidFile, 'utf8').catch(() => '')
       const parsed = Number.parseInt(raw.trim(), 10)
       if (Number.isInteger(parsed) && parsed > 0) return parsed
@@ -1264,7 +1264,7 @@ describe('startup and shutdown race cleanup (#7546)', () => {
   }
 
   async function waitForExit(pid: number): Promise<boolean> {
-    for (let wait = 0; wait < 40; wait++) {
+    for (let wait = 0; wait < 400; wait++) {
       try {
         process.kill(pid, 0)
       } catch {

@@ -124,9 +124,29 @@ export interface BuiltinMarkdownDriverDeps {
 }
 
 /** In each layer's folder, so it goes wherever the folder goes. */
-const DELETIONS_FILE = 'deleted.json'
+export const DELETIONS_FILE = 'deleted.json'
 
-type Deletions = Record<string, { at: number; content: string }>
+export type Deletions = Record<string, { at: number; content: string }>
+
+/** The deleted entries a layer's file lists; none when it is damaged. */
+export function parseDeletions(text: string): Deletions {
+  try {
+    const { deleted } = JSON.parse(text) as { deleted?: Record<string, unknown> }
+    return Object.fromEntries(
+      Object.entries(deleted ?? {}).filter((item): item is [string, Deletions[string]] => {
+        const { at, content } = (item[1] ?? {}) as Partial<Deletions[string]>
+        return (
+          isValidBuiltinMemoryId(item[0]) && typeof at === 'number' && typeof content === 'string'
+        )
+      }),
+    )
+  } catch {
+    return {}
+  }
+}
+
+export const deletionsText = (deleted: Deletions): string =>
+  `${JSON.stringify({ version: 1, deleted }, null, 2)}\n`
 
 /** An entry deleted here, with a checksum of its title and text. */
 export interface DeletedEntry {
@@ -292,20 +312,7 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
 
   private async readDeletions(layer: BuiltinLayer): Promise<Deletions> {
     const text = await readText(path.join(layer.dir, DELETIONS_FILE))
-    if (text === null) return {}
-    try {
-      const { deleted } = JSON.parse(text) as { deleted?: Record<string, unknown> }
-      return Object.fromEntries(
-        Object.entries(deleted ?? {}).filter((item): item is [string, Deletions[string]] => {
-          const { at, content } = (item[1] ?? {}) as Partial<Deletions[string]>
-          return (
-            isValidBuiltinMemoryId(item[0]) && typeof at === 'number' && typeof content === 'string'
-          )
-        }),
-      )
-    } catch {
-      return {}
-    }
+    return text === null ? {} : parseDeletions(text)
   }
 
   /** Changes the list of deleted entries. Failing only means that other computers keep them. */
@@ -319,10 +326,7 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
       const noted = Object.fromEntries(Object.entries(before).filter(([, { at }]) => at > since))
       change(noted)
       if (isDeepStrictEqual(noted, before)) return
-      await writeFileAtomic(
-        path.join(layer.dir, DELETIONS_FILE),
-        `${JSON.stringify({ version: 1, deleted: noted }, null, 2)}\n`,
-      )
+      await writeFileAtomic(path.join(layer.dir, DELETIONS_FILE), deletionsText(noted))
     } catch (error) {
       this.deps.log('warn', `Could not note deleted memories: ${(error as Error).message}`)
     }

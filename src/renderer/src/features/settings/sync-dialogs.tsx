@@ -779,8 +779,7 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
                         >
                           {t('sync.dialogs.conflict.useRemote')}
                         </SetButton>
-                        {/* One entry has one value, so there is no keeping both. */}
-                        {!conflict.entry && (
+                        {conflict.canKeepBoth && (
                           <SetButton
                             variant="primary"
                             size="sm"

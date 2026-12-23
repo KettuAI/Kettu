@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import type { ProjectScript, SessionBranchesResult, SessionSummary } from '@shared/agent-host'
 import { resolveHarnessCapabilities } from '@shared/harness-capabilities'
@@ -14,6 +14,7 @@ import type {
 import { mapWslPathToWindows } from '@shared/wsl-path'
 import { isLocalProject } from '@renderer/features/files/operations'
 import { useLocalWslDistroForHost } from '@renderer/features/files/wsl-local'
+import { errorMessage } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
 import { isWeb } from '@renderer/lib/platform'
 import { sessionFolder } from '@renderer/lib/session-folder'
@@ -234,13 +235,17 @@ export function useSessionWorkspaceModel(
 export interface BranchNavigatorState {
   supported: boolean
   data: SessionBranchesResult | null
+  /** Why the latest read failed; `data` is then what was read before, if anything. */
+  error: string | null
   branchCount: number
   hasBranches: boolean
   blocked: BranchSwitchBlockReason | null
   setData: (next: SessionBranchesResult) => void
+  /** Reads the branches again; settles once the read has, whether or not it worked. */
+  refresh: () => Promise<void>
 }
 
-/** Tracks native session branch availability and cached branch counts for the top bar. */
+/** The native session branches both the top bar's count and the open branch list show. */
 export function useBranchNavigatorState(
   summary: SessionSummary,
   session: SessionView | undefined,
@@ -252,8 +257,28 @@ export function useBranchNavigatorState(
   const supported = enabled && supportsNativeBranches(agent, summary)
   const [cached, setCached] = useState<{
     sessionId: string
-    data: SessionBranchesResult
+    data: SessionBranchesResult | null
+    error: string | null
   } | null>(null)
+  // The read whose answer counts: a newer read or a branch switch makes the ones before it stale.
+  const latestRead = useRef<{ sessionId: string } | null>(null)
+  const { id: sessionId, projectPath } = summary
+
+  const refresh = useCallback(async () => {
+    const read = { sessionId }
+    latestRead.current = read
+    try {
+      const data = await fetchSessionBranches({ id: sessionId, projectPath })
+      if (latestRead.current === read) setCached({ sessionId, data, error: null })
+    } catch (reason) {
+      if (latestRead.current !== read) return
+      setCached((prev) => ({
+        sessionId,
+        data: prev?.sessionId === sessionId ? prev.data : null,
+        error: errorMessage(reason),
+      }))
+    }
+  }, [sessionId, projectPath])
 
   const blocked = branchSwitchBlockReason(session, summary, archived)
   const acpSessionId = session?.acpSessionId ?? null
@@ -265,35 +290,34 @@ export function useBranchNavigatorState(
   useEffect(() => {
     if (!supported) return
     if (status === 'starting') return
-    let cancelled = false
-    void fetchSessionBranches(summary)
-      .then((data) => {
-        if (!cancelled) setCached({ sessionId: summary.id, data })
-      })
-      .catch(() => {
-        // Opening the popover surfaces load errors cleanly; background count stays quiet.
-      })
-    return () => {
-      cancelled = true
-    }
+    void refresh()
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `refreshKey` tracks the relevant session changes
   }, [supported, refreshKey])
 
-  const data = cached?.sessionId === summary.id ? cached.data : null
+  const own = cached?.sessionId === sessionId ? cached : null
+  const data = own?.data ?? null
+  const error = own?.error ?? null
   const setData = useCallback(
-    (next: SessionBranchesResult) => setCached({ sessionId: summary.id, data: next }),
-    [summary.id],
+    (next: SessionBranchesResult) => {
+      // A switch that ends after the header moved on to another session.
+      if (latestRead.current !== null && latestRead.current.sessionId !== sessionId) return
+      latestRead.current = null
+      setCached({ sessionId, data: next, error: null })
+    },
+    [sessionId],
   )
   return useMemo(
     () => ({
       supported,
       data,
+      error,
       branchCount: data?.branchCount ?? 0,
       hasBranches: data?.hasBranches === true,
       blocked,
       setData,
+      refresh,
     }),
-    [supported, data, blocked, setData],
+    [supported, data, error, blocked, setData, refresh],
   )
 }
 

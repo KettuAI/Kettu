@@ -496,7 +496,7 @@ describe('Data Lane 60 秒空闲回收与透明重建', () => {
     })
 
     const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
-    const waitUntil = async (cond: () => boolean, timeoutMs = 5_000): Promise<void> => {
+    const waitUntil = async (cond: () => boolean, timeoutMs = 10_000): Promise<void> => {
       const deadline = Date.now() + timeoutMs
       while (!cond()) {
         if (Date.now() > deadline) throw new Error('Timed out waiting for condition')

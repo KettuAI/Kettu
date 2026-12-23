@@ -35,7 +35,7 @@ import {
 import { MAX_SESSION_TITLE_CONSTRAINTS_CHARS } from '@shared/settings'
 import { readJsonFile, writeFileAtomic } from '../json-file'
 import { SyncBackendError } from './cloud-backend'
-import { buildConflictBothCopy } from './conflict-copy'
+import { buildConflictBothCopy, canKeepBoth } from './conflict-copy'
 import {
   decodeKeyHandoff,
   decodeRecoveryCode,
@@ -60,6 +60,8 @@ import {
   type CollectionItemRecord,
 } from './merge'
 import { isProjectLeft, mayStillExist, projectsLeft } from './deletions'
+import { MemoryVersions, replacedVersions, type KnownMemoryVersions } from './memory-versions'
+import { formatQuotaExceededError } from './quota-error'
 import {
   assertNoSensitiveLeak,
   assertSafeSecretsVaultItem,
@@ -462,6 +464,8 @@ interface SyncedCollectionItemPayload {
   updatedAt: number
   deviceId: string
   baseChecksum: string | null
+  /** The versions of a memory this one replaces. Versions before 0.1.98 neither send nor read it. */
+  replaces?: string[]
 }
 
 interface StagedExecutableEntry {
@@ -555,6 +559,7 @@ interface PersistedSyncState {
   items: Record<string, PersistedItemState>
   conflicts: PersistedConflictCopy[]
   stagedExecutables: Record<string, StagedExecutableEntry>
+  memoryVersions?: KnownMemoryVersions
 }
 
 export interface ConfigSyncManagerOptions {
@@ -602,42 +607,6 @@ export interface SyncRunResult {
 
 function itemKey(domain: ConfigSyncDomain, itemId: string): string {
   return `${domain}\0${itemId}`
-}
-
-function formatSyncBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
-  if (bytes < 1024) return `${Math.round(bytes)} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
-}
-
-function formatQuotaExceededError(
-  target: string,
-  putRes: Extract<SyncPutResult, { ok: false; reason: 'quota_exceeded' }>,
-): string {
-  const details: string[] = []
-  const hasUsed =
-    typeof putRes.usedBytes === 'number' &&
-    Number.isFinite(putRes.usedBytes) &&
-    putRes.usedBytes >= 0
-  const hasQuota =
-    typeof putRes.quotaBytes === 'number' &&
-    Number.isFinite(putRes.quotaBytes) &&
-    putRes.quotaBytes >= 0
-  if (hasUsed && hasQuota) {
-    details.push(`${formatSyncBytes(putRes.usedBytes!)} / ${formatSyncBytes(putRes.quotaBytes!)}`)
-  } else if (hasQuota && putRes.quotaBytes! > 0) {
-    details.push(`limit ${formatSyncBytes(putRes.quotaBytes!)}`)
-  } else if (hasUsed) {
-    details.push(`used ${formatSyncBytes(putRes.usedBytes!)}`)
-  }
-  const detailSuffix = details.length > 0 ? ` (${details.join(', ')})` : ''
-  const customMessage =
-    typeof putRes.message === 'string' && putRes.message.trim().length > 0
-      ? `: ${putRes.message.trim()}`
-      : ''
-  return `Sync storage quota exceeded while uploading "${target}"${detailSuffix}${customMessage}`
 }
 
 interface LocalBotOwnerScope {
@@ -1415,7 +1384,8 @@ export class ConfigSyncManager {
   ): PersistedConflictCopy | undefined {
     for (let i = state.conflicts.length - 1; i >= 0; i--) {
       const conflict = state.conflicts[i]!
-      if (!conflict.resolved && conflict.domain === domain && conflict.itemId === itemId) {
+      if (conflict.resolved || conflict.fromItemId) continue
+      if (conflict.domain === domain && conflict.itemId === itemId) {
         return conflict
       }
     }
@@ -1658,6 +1628,11 @@ export class ConfigSyncManager {
         if (loaded) this.hydrateEncryptedSecretState(loaded.masterKey)
       }
 
+      const { fromItemId } = conflict
+      if (choice === 'both' && !canKeepBoth(conflict)) {
+        throw new Error('Both versions of this item cannot be kept: choose one of them')
+      }
+
       const effectiveChoice = choice === 'both' ? 'local' : choice
       const chosenValue =
         effectiveChoice === 'local'
@@ -1691,9 +1666,7 @@ export class ConfigSyncManager {
         } | null = null
         if (
           choice === 'both' &&
-          (conflict.domain === 'workflows' || conflict.domain === 'commands-roles') &&
-          conflict.remoteValue !== null &&
-          conflict.remoteValue !== undefined
+          (conflict.domain === 'workflows' || conflict.domain === 'commands-roles')
         ) {
           const sanitizedRemoteCopy = this.sanitizeIncomingItem(
             conflict.domain,
@@ -1781,6 +1754,9 @@ export class ConfigSyncManager {
             }
             effectiveValue = sanitizedRemote
           }
+          // A version of its own, which replaces both on every computer.
+          if (fromItemId) effectiveValue = { ...(effectiveValue as object), updatedAt: now }
+          const upload = effectiveChoice !== 'remote' || fromItemId !== undefined
           const chosenChecksum = computeSyncChecksum(effectiveValue)
           const nextRecord = createActiveRecord({
             domain: conflict.domain,
@@ -1789,8 +1765,7 @@ export class ConfigSyncManager {
             lamport: nextLamport,
             updatedAt: now,
             deviceId: this.options.deviceId,
-            baseChecksum:
-              effectiveChoice === 'remote' ? chosenChecksum : (prev?.record.baseChecksum ?? null),
+            baseChecksum: upload ? (prev?.record.baseChecksum ?? null) : chosenChecksum,
           })
           const gateAllowed =
             effectiveChoice === 'remote'
@@ -1823,7 +1798,7 @@ export class ConfigSyncManager {
               revision: prev?.revision ?? 0,
               ...(prev?.remoteItemId ? { remoteItemId: prev.remoteItemId } : {}),
               ...(stillConflicted ? { conflictHold: true } : {}),
-              ...(effectiveChoice !== 'remote' ? { pendingUpload: true } : {}),
+              ...(upload ? { pendingUpload: true } : {}),
               gated: false,
               record: nextRecord,
             }
@@ -1914,9 +1889,6 @@ export class ConfigSyncManager {
     const entry = conflict.entry ?? []
     const whole = (await this.exportLocalSettings()).settings[key]
     const current = entryAt(whole, entry) ?? (entry.length === 0 ? conflict.localValue : undefined)
-    if (choice === 'both' && entry.length > 0) {
-      throw new Error(`Only one version of "${entry.join(' ')}" can be kept: choose one of them`)
-    }
     const chosen =
       choice === 'local'
         ? current
@@ -2195,6 +2167,7 @@ export class ConfigSyncManager {
       const selfOwner = this.localBotOwner(rawLocal.optional?.botOwner?.hostId)
       let unavailableScopes = new Set<SyncUnavailableScope>(exportedLocal.unavailableScopes ?? [])
       const now = this.now()
+      const memories = new MemoryVersions(draftState, rawLocal.memoryProjects)
       const isBootstrapSync = draftState.lastSyncAt === null && draftState.cursor === 0
       const dirtyGroups = isBootstrapSync
         ? new Set<string>()
@@ -2682,6 +2655,7 @@ export class ConfigSyncManager {
         }
         const logicalItemId = payloadItemId ?? knownLogical ?? meta.itemId
         wireToLogical.set(itemKey(meta.domain, meta.itemId), logicalItemId)
+        if (meta.domain === 'memory') memories.received(logicalItemId, decrypted.replaces)
 
         if (isScopeUnavailable(meta.domain, logicalItemId, unavailableScopes)) {
           skippedUnavailableRemote = true
@@ -2733,6 +2707,10 @@ export class ConfigSyncManager {
             unresolved.remoteUpdatedAt = remoteRecord.updatedAt
             unresolved.remoteDeviceId = remoteRecord.deviceId
             delete unresolved.encryptedValues
+          } else if (existingState) {
+            // Held for a version under another project name: this one is a conflict of its own.
+            const { conflict } = mergeCollectionItem(existingState.record, remoteRecord, { now })
+            if (conflict) draftState.conflicts.push(conflict)
           }
           draftState.items[key] = {
             etag: fetched.etag,
@@ -2986,6 +2964,7 @@ export class ConfigSyncManager {
           return this.disabledSyncResult()
         }
         await this.leaveChangedLocals(applyBatch, exportedLocal, draftState, preApplyFields)
+        newConflicts.push(...(await this.keepNewerMemories(applyBatch, draftState, memories)))
         const applyResult = await this.options.adapter.applyRemoteChanges(applyBatch)
         this.recordApplyOutcomes(applyBatch.upserts, applyResult, draftState)
         const deleteOutcomeSummary = this.recordDeleteOutcomes(
@@ -3012,8 +2991,9 @@ export class ConfigSyncManager {
           return this.disabledSyncResult()
         }
         await this.leaveChangedLocals(retryBatch, exportedLocal, draftState, preApplyFields)
+        newConflicts.push(...(await this.keepNewerMemories(retryBatch, draftState, memories)))
         const applyResult = await this.options.adapter.applyRemoteChanges(retryBatch)
-        this.recordApplyOutcomes(pendingRetryUpserts, applyResult, draftState)
+        this.recordApplyOutcomes(retryBatch.upserts, applyResult, draftState)
         const deleteOutcomeSummary = this.recordDeleteOutcomes(
           pendingRetryDeletes,
           applyResult,
@@ -4424,6 +4404,18 @@ export class ConfigSyncManager {
     batch.deletes = batch.deletes.filter(unchanged)
   }
 
+  /** Takes out of `batch` the memories that must not replace the ones here; returns new conflicts. */
+  private async keepNewerMemories(
+    batch: SyncApplyBatch,
+    state: PersistedSyncState,
+    memories: MemoryVersions,
+  ): Promise<SyncConflictCopy[]> {
+    if (!batch.upserts.some(({ domain }) => domain === 'memory')) return []
+    const raw = await this.options.adapter.readLocalInput()
+    const { memory } = exportPortableWorkspace(raw, this.providerOptions)
+    return memories.settle(batch, state, memory, this.options.deviceId, this.now())
+  }
+
   /**
    * Whether the local item, if there is one, still is what the sync read. One changed since then
    * stays, and the next sync reports it as a conflict with what waits to be applied.
@@ -4721,6 +4713,7 @@ export class ConfigSyncManager {
         updatedAt: workingEntry.record.updatedAt,
         deviceId: this.options.deviceId,
         baseChecksum: workingEntry.record.baseChecksum,
+        ...replacedVersions(workingEntry.record, this.state.memoryVersions),
       }
       if (domain === 'secrets') {
         assertSafeSecretsVaultItem(payload.value, `${domain}/${itemId}`)

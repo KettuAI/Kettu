@@ -427,7 +427,7 @@ describe('Bot webhook entries', () => {
     await manager.setPaused(bot.id, true)
     expect(await manager.handleWebhookCall(signedCall(webhookId, secret, { run: 3 }))).toEqual({
       status: 'rejected',
-      reason: 'Dev is paused.',
+      reason: 'This address takes no calls right now.',
     })
     expect(sessions.created).toHaveLength(1)
   })
@@ -438,7 +438,7 @@ describe('Bot webhook entries', () => {
     const call = signedCall(webhookId, secret, { run: 1 })
     expect(await manager.handleWebhookCall(call)).toEqual({
       status: 'rejected',
-      reason: 'Dev only takes private chats.',
+      reason: 'This address takes no calls right now.',
     })
     expect(sessions.created).toHaveLength(0)
     const view = (await manager.list()).bots.find((b) => b.id === bot.id)!
@@ -575,7 +575,7 @@ describe('Bot webhook entries', () => {
     const call = signedCall(webhookId, secret, { run: 1 })
     expect(await manager.handleWebhookCall(call)).toEqual({
       status: 'rejected',
-      reason: 'CI failures is off.',
+      reason: 'This address takes no calls right now.',
     })
     expect(sessions.created).toHaveLength(0)
     await vi.waitFor(async () => {
@@ -594,7 +594,7 @@ describe('Bot webhook entries', () => {
     })
   })
 
-  it('answers a paused Bot in its own words and keeps the call for the paused group', async () => {
+  it('turns calls away while the Bot is paused and keeps the call for the paused group', async () => {
     const { bot, webhookId, secret } = await botWithEntry()
     const mainSessionId = await manager.ensureMainSession(bot.id)
     await manager.setPaused(bot.id, true)
@@ -605,7 +605,7 @@ describe('Bot webhook entries', () => {
     const call = signedCall(webhookId, secret, { run: 1 })
     expect(await manager.handleWebhookCall(call)).toEqual({
       status: 'rejected',
-      reason: 'Dev is paused.',
+      reason: 'This address takes no calls right now.',
     })
     expect(sessions.created).toHaveLength(0)
     const view = (await manager.list()).bots.find((b) => b.id === bot.id)!
@@ -710,7 +710,13 @@ describe('Bot webhook entries', () => {
     const entry = 'A'.repeat(24)
     const kept = normalizeBotWebhookDeliveries([
       { id: 'wh_1', webhookId: entry, at: 2, status: 'rejected', cause: 'grant_gone' },
-      { id: 'wh_2', webhookId: entry, at: 1, status: 'rejected', reason: 'Dev is paused.' },
+      {
+        id: 'wh_2',
+        webhookId: entry,
+        at: 1,
+        status: 'rejected',
+        reason: 'Dev is paused.',
+      },
       { id: 'wh_3', webhookId: entry, at: 0, status: 'rejected', cause: 'teapot' },
     ])
     expect(kept.map((d) => [d.cause, d.reason])).toEqual([
@@ -905,7 +911,10 @@ describe('Bot webhook entries', () => {
     // The second one comes while the first still starts, which then fails.
     vi.mocked(sessions.bridge.createWorkSession).mockRejectedValueOnce(new Error('session boom'))
     const [failed, again] = await Promise.all([send(), send()])
-    expect(failed).toEqual({ status: 'rejected', reason: 'session boom' })
+    expect(failed).toEqual({
+      status: 'rejected',
+      reason: 'This did not finish. The owner has been told.',
+    })
     expect(again).toEqual({ status: 'accepted' })
     expect(sessions.created).toHaveLength(1)
 
@@ -952,7 +961,7 @@ describe('Bot webhook entries', () => {
     )
   })
 
-  it('opens its sessions with the agent chosen for it, and says so when that cannot be used', async () => {
+  it('opens its sessions with the agent chosen for it, and turns calls away when that cannot be used', async () => {
     const { bot, webhookId, secret } = await botWithEntry({
       start: { agentId: 'codex', model: 'gpt-6', effort: null },
     })
@@ -965,7 +974,7 @@ describe('Bot webhook entries', () => {
     const answer = await manager.handleWebhookCall(signedCall(webhookId, secret, { n: 2 }))
     expect(answer).toMatchObject({
       status: 'rejected',
-      reason: expect.stringContaining('disabled') as string,
+      reason: 'This could not be handled.',
     })
     expect(sessions.created).toHaveLength(1)
     await manager.handleWebhookCall(signedCall(webhookId, secret, { n: 3 }))

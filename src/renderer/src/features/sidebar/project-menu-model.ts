@@ -26,6 +26,7 @@ import { useWebHostStore } from '@renderer/stores/web-host'
 
 export {
   WORKTREE_SETTINGS_SINCE,
+  hostChangesProjectFolder,
   hostImportsToNoProject,
   hostSupportsWorktreeSettings,
   isNoProjectMenuItemDisabled,

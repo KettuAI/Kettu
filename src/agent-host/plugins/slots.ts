@@ -150,7 +150,10 @@ export function parseSlots(
     }
     const { holds, opens } = slotSpec(slot)
     for (const key of Object.keys(raw)) {
-      const read = SLOT_FIELDS.has(key) && (key !== 'view' || holds === 'view' || opens)
+      const read =
+        SLOT_FIELDS.has(key) &&
+        (key !== 'view' || holds === 'view' || opens) &&
+        (key !== 'of' || holds !== 'notice')
       if (!read) {
         warnings.push(t('plugins.warn.slotField', { entry: id, field: key.slice(0, 100) }))
       }
@@ -177,9 +180,12 @@ export function parseSlots(
       if (view.page) throw refusal(t('plugins.slotPageView', { entry: id, view: view.id }))
       decl.view = view.id
     }
-    if (raw.of !== undefined && slot !== 'sidebar.page') {
+    if (raw.of !== undefined && slot !== 'sidebar.page' && holds !== 'notice') {
       if (typeof raw.of !== 'string' || raw.of === id) throw badField(`${at}.of`)
       decl.of = raw.of
+    }
+    if (holds === 'notice' && !own.permissions.includes('system.notify')) {
+      throw refusal(t('plugins.slotNotice', { entry: id, permission: 'system.notify' }))
     }
     const when = conditions(raw.when, `${at}.when`, slot, id, own, warnings)
     if (when === null) return []

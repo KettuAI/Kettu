@@ -74,7 +74,6 @@ describe('a turn', () => {
       'session.execution.succeeded',
       'session.inbox.delivered',
       'session.inbox.enqueued',
-      'session.reasoning.started',
       'session.text.started',
       'session.tool.input.ended',
     ])
@@ -563,6 +562,33 @@ describe('a request', () => {
     // From when it went out to its end, the 4 s before its first token included.
     expect(timed.state.session.speed?.last).toMatchObject({ tokens: 400, ms: 6_000, approx: false })
     expect(timed.state.session.speed!.last.firstTokenMs).toBeGreaterThanOrEqual(4_000)
+  })
+
+  it('counts what streamed after its first token, unless a tool ran before its end', () => {
+    const last = (events: ServerEvent[], reasoning: number) => {
+      const mapper = new SessionMapper(CWD)
+      const timed = new TestThread()
+      const data = { assistantMessageID: 'msg_1' }
+      timed.now = 10_000
+      step(timed, mapper, [
+        { type: 'session.step.started', data: { ...data, model, started: 6_000 } },
+        { type: 'session.step.first-token', data },
+        ...events,
+      ])
+      timed.now = 12_000
+      step(timed, mapper, [
+        { type: 'session.step.ended', data: { ...data, tokens: { ...tokens, reasoning } } },
+      ])
+      return timed.state.session.speed!.last
+    }
+    const reasoning = {
+      type: 'session.reasoning.started',
+      data: { assistantMessageID: 'msg_1', ordinal: 0 },
+    }
+    const called = { type: 'session.tool.called', data: { id: 'call_1', input: {} } }
+    expect(last([], 100)).toMatchObject({ tokens: 500, streamedTokens: 400 })
+    expect(last([reasoning], 100)).toMatchObject({ tokens: 500, streamedTokens: 500 })
+    expect(last([called], 0).streamedTokens).toBeUndefined()
   })
 
   it('names the model a subagent runs on in its own session', () => {

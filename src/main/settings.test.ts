@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { closeBehavior, closeBehaviorPatch } from '@shared/close-behavior'
 import { resolveLocale, type Locale } from '@shared/locale'
 import {
   assertRemoteSettingsPatchAllowed,
@@ -1861,6 +1862,20 @@ describe('the pages the sidebar lists', () => {
     }
   })
 
+  it('keeps how the kinds of plugins’ notifications show, and drops what it does not know', async () => {
+    await save({ version: 1, notifications: { plugins: false } })
+    expect((await SettingsStore.load(dir)).get().notifications.pluginKinds).toEqual({})
+    const pluginKinds = { 'p0123456789ab/failed': { sound: 'chime', when: 'background' } }
+    const stored = { ...pluginKinds, 'p0123456789ab/a': { sound: 'gong' }, failed: {} }
+    await save({ version: 1, notifications: { pluginKinds: stored } })
+    expect((await SettingsStore.load(dir)).get().notifications.pluginKinds).toEqual(pluginKinds)
+    const change = { notifications: { pluginKinds } }
+    expect(validateSettingsPatch(change)).toEqual(change)
+    for (const bad of [[], null, stored]) {
+      expect(() => validateSettingsPatch({ notifications: { pluginKinds: bad } })).toThrow()
+    }
+  })
+
   it('keeps a plugin’s button and tile where the user put them, also while it is gone', async () => {
     const own = 'p0123456789ab/open'
     const toolbarLeft = ['pin', own]
@@ -2793,6 +2808,57 @@ describe('tray icon visibility', () => {
       expect(() => validateSettingsPatch({ general: { trayIcon: bad } })).toThrow()
     }
   })
+})
+
+describe('what closing the window does (#8675)', () => {
+  const platform = process.platform
+  const setPlatform = (value: NodeJS.Platform) =>
+    Object.defineProperty(process, 'platform', { value, configurable: true })
+  afterEach(() => setPlatform(platform))
+
+  it.each([
+    [true, true, 'hide'],
+    [false, true, 'quit'],
+    [undefined, true, 'quit'],
+    // Its window could only be found again by opening Kettu anew.
+    [true, false, 'minimize'],
+  ] as const)(
+    'takes over running in the background: %s, with a tray icon: %s',
+    async (background, trayIcon, expected) => {
+      await save({ version: 1, general: { background, trayIcon } })
+      expect(closeBehavior((await SettingsStore.load(dir)).get())).toBe(expected)
+    },
+  )
+
+  it('validates, persists and keeps the choice on the client', async () => {
+    const patch = validateSettingsPatch(closeBehaviorPatch('minimize'))
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    const store = await SettingsStore.load(dir)
+    store.update(patch)
+    await store.flush()
+    expect(closeBehavior((await SettingsStore.load(dir)).get())).toBe('minimize')
+    for (const bad of ['true', 1, null, []]) {
+      expect(() => validateSettingsPatch({ general: { minimizeOnClose: bad } })).toThrow()
+    }
+    // An unreadable value falls back to hiding, not to quitting.
+    await save({ version: 1, general: { background: true, minimizeOnClose: 'yes' } })
+    expect(closeBehavior((await SettingsStore.load(dir)).get())).toBe('hide')
+  })
+
+  it.each(['win32', 'linux', 'darwin'] as const)(
+    'survives remote access being on for a while, on %s',
+    async (system) => {
+      setPlatform(system)
+      const on = mergeSettings(
+        DEFAULT_SETTINGS,
+        validateSettingsPatch({ remote: { enabled: true } }),
+      )
+      expect(closeBehavior(on)).toBe('hide')
+      const off = mergeSettings(on, validateSettingsPatch({ remote: { enabled: false } }))
+      // macOS turns its own switch on with remote access, as it did before.
+      expect(off.general.background).toBe(system === 'darwin')
+    },
+  )
 })
 
 describe('selectable desktop app icon', () => {
@@ -5996,6 +6062,53 @@ describe('notifications.botWork setting (#5503)', () => {
       await rm(dir, { recursive: true, force: true })
     }
     expect(DEFAULT_SETTINGS.usage.fromComputer).toBe(true)
+  })
+
+  it("has a project's servers follow it to its new folder, once for each move", async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-settings-moves-'))
+    const at = (name: string) => resolve('/w', name)
+    const server = (id: string, mode: 'only' | 'except', project: string) => ({
+      id: `manual:00000000-0000-4000-8000-00000000000${id === 'p' ? 1 : 2}`,
+      name: id,
+      title: id,
+      source: 'manual' as const,
+      version: null,
+      spec: { type: 'stdio' as const, command: at('app'), args: [at('app')], env: [] },
+      agents: 'all' as const,
+      on: true,
+      importedFrom: [{ path: join(at(project), '.mcp.json'), project: at(project) }],
+      projects: { mode, paths: [at(project), at('app-2')] },
+    })
+    const P = { id: '1', from: at('app'), to: at('app-old'), at: 1 }
+    const D = { id: '2', from: at('app-new'), to: at('app'), at: 2 }
+    const platform = process.platform as 'darwin' | 'win32' | 'linux'
+    try {
+      let store = await SettingsStore.load(dir)
+      store.update({
+        marketplace: {
+          mcpEdit: { put: [server('p', 'only', 'app'), server('d', 'except', 'app-new')] },
+        },
+      })
+      const changes: string[][] = []
+      store.onChange((_, changed) => changes.push([...changed]))
+      store.followMoves([P], platform)
+      expect(changes).toEqual([['marketplace']])
+      for (let start = 0; start < 3; start++) {
+        await store.flush()
+        store = await SettingsStore.load(dir)
+        store.followMoves([P, D], platform)
+        const [p, d] = store.get().marketplace.mcp
+        expect(p!.projects).toEqual({ mode: 'only', paths: [at('app-old'), at('app-2')] })
+        expect(p!.importedFrom).toEqual([
+          { path: join(at('app-old'), '.mcp.json'), project: at('app-old') },
+        ])
+        expect(p!.spec).toMatchObject({ command: at('app'), args: [at('app')] })
+        expect(d!.projects).toEqual({ mode: 'except', paths: [at('app'), at('app-2')] })
+      }
+      expect(() => store.update({ projectMoves: [] })).toThrow()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 
   it('loads persisted settings referencing retired harn without quarantine, clears defaultAgent, and skips it on first start (#7461)', async () => {

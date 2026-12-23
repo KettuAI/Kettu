@@ -21,11 +21,10 @@ import { themeIcons } from './tools/build/theme-icons'
 import { agentMarkNotice, standaloneThirdPartyNotices } from './tools/build/third-party-notices'
 import { artifactFileType } from './src/shared/artifact-files'
 import {
-  ARTIFACT_PERMISSIONS_POLICY,
   SANDBOX_FRAME_PATHS,
   SANDBOX_SHELL_HTML,
   SANDBOX_VIEWER_PREFIX,
-  sandboxFrameCsp,
+  sandboxFrameHeaders,
 } from './src/shared/artifact-policy'
 
 const source = (file: string): string => fileURLToPath(new URL(file, import.meta.url))
@@ -116,12 +115,12 @@ export default defineConfig(({ mode }) => {
             webSandbox({
               viewersDir: source('out/viewers'),
               frames: {
-                [SANDBOX_FRAME_PATHS.default]: sandboxFrameCsp('default'),
-                [SANDBOX_FRAME_PATHS.strict]: sandboxFrameCsp('strict'),
-                [SANDBOX_FRAME_PATHS.viewer]: sandboxFrameCsp('viewer'),
+                [SANDBOX_FRAME_PATHS.default]: sandboxFrameHeaders('default'),
+                [SANDBOX_FRAME_PATHS.strict]: sandboxFrameHeaders('strict'),
+                [SANDBOX_FRAME_PATHS.viewer]: sandboxFrameHeaders('viewer'),
+                [SANDBOX_FRAME_PATHS.plugin]: sandboxFrameHeaders('plugin'),
               },
               shellHtml: SANDBOX_SHELL_HTML,
-              permissionsPolicy: ARTIFACT_PERMISSIONS_POLICY,
               viewerPrefix: SANDBOX_VIEWER_PREFIX,
               mimeType: artifactFileType,
             }),

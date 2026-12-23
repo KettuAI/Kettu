@@ -26,6 +26,7 @@ import {
   validateRoleDraft,
   type RoleDraftFields,
 } from '@shared/role-editor-draft'
+import { settingsPlace } from '@shared/settings-catalog'
 import type { AgentId } from '@shared/thread'
 import { dialogOpen } from '@renderer/lib/overlay-layers'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -53,7 +54,7 @@ import { agentsOn, usableAgents, useAgentsStore } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { loadKettuRoles } from '@renderer/stores/kettu-roles'
 import { runWithoutUnsavedGuard, useUnsavedGuard } from '@renderer/stores/unsaved-guard'
-import { settingsBack } from '@renderer/stores/view'
+import { settingsBack, useViewStore } from '@renderer/stores/view'
 import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { ControlError, DangerButton, SetButton, SetInput, SettingSelect } from '../controls'
 import { Group, ItemPageHeader } from '../rows'
@@ -62,6 +63,7 @@ import {
   ROLE_EDITOR_ITEM_EDIT_PREFIX,
   ROLE_EDITOR_ITEM_TEMPLATE_PREFIX,
   ROLE_STARTER_TEMPLATES,
+  roleEditItem,
   type RoleStarterTemplateKey,
 } from './role-templates'
 
@@ -248,6 +250,8 @@ export function RoleEditorPage({
     setError(null)
   }
   const effectivePreviousSlug = persistedSlug ?? initial.previousSlug
+  // Once saved it is a role being edited, though `item` may still name what it was before.
+  const mode = persistedSlug === null ? initial.mode : 'edit'
 
   const agents = useAgentsStore(
     useShallow((s) => {
@@ -361,6 +365,7 @@ export function RoleEditorPage({
   const baselineRef = useRef<RoleDraftFields>(baseline)
   const mountedRef = useRef(true)
   const savingRef = useRef(false)
+  const savedRef = useRef<{ item: string; slug: string } | null>(null)
 
   useEffect(() => {
     mountedRef.current = true
@@ -368,6 +373,22 @@ export function RoleEditorPage({
       mountedRef.current = false
     }
   }, [])
+
+  // Settings keeps its place when it closes. The page is keyed by that place, so it can take the
+  // saved slug only once the editor is gone, or what was typed since the save would be lost.
+  useEffect(
+    () => () => {
+      const saved = savedRef.current
+      if (saved === null) return
+      const { settings } = useViewStore.getState()
+      const from = settingsPlace('roles', saved.item)
+      if (settings.section !== from.section || settings.item !== from.item) return
+      useViewStore.setState({
+        settings: { ...settings, ...settingsPlace('roles', roleEditItem(saved.slug)) },
+      })
+    },
+    [],
+  )
 
   useLayoutEffect(() => {
     draftRef.current = currentDraft
@@ -400,12 +421,13 @@ export function RoleEditorPage({
       setError(null)
       const savedSnapshot = currentDraft
       const savedSlug = trimmedSlug
-      const wasExisting = initial.mode === 'edit' || persistedSlug !== null
+      const wasExisting = mode === 'edit'
       const params = roleSaveParams(currentDraft, effectivePreviousSlug)
       try {
         await request('roles.save', params)
         if (mountedRef.current) {
           setPersistedSlug(savedSlug)
+          savedRef.current = { item, slug: savedSlug }
           setBaseline(savedSnapshot)
           baselineRef.current = savedSnapshot
         }
@@ -439,8 +461,8 @@ export function RoleEditorPage({
       canSubmit,
       currentDraft,
       effectivePreviousSlug,
-      initial.mode,
-      persistedSlug,
+      item,
+      mode,
       refreshHostRoles,
       request,
       t,
@@ -471,16 +493,16 @@ export function RoleEditorPage({
   }
 
   const pageTitle =
-    initial.mode === 'edit'
+    mode === 'edit'
       ? t('roles.editor.editTitle')
-      : initial.mode === 'copy'
+      : mode === 'copy'
         ? initial.source?.kind === 'user'
           ? t('roles.editor.duplicateTitle')
           : t('roles.editor.copyTitle')
         : t('roles.editor.newTitle')
 
   const pageSubtitle =
-    initial.mode !== 'copy' || !initial.source
+    mode !== 'copy' || !initial.source
       ? t('roles.editor.subtitle')
       : initial.source.kind === 'plugin'
         ? t('roles.editor.copySubtitle', { plugin: initial.source.title })
@@ -547,11 +569,9 @@ export function RoleEditorPage({
                   setTitle(next)
                   if (!slugTouched) {
                     const generated = slugifyRoleTitle(next)
-                    if (generated) {
-                      setSlug(generated)
-                      patchDraftRef({ title: next, slug: generated })
-                      return
-                    }
+                    setSlug(generated)
+                    patchDraftRef({ title: next, slug: generated })
+                    return
                   }
                   patchDraftRef({ title: next })
                 }}
@@ -772,7 +792,7 @@ export function RoleEditorPage({
       <ControlError error={error} wrap />
 
       <div className="kro-footer">
-        {initial.mode === 'edit' && effectivePreviousSlug && (
+        {mode === 'edit' && effectivePreviousSlug && (
           <DangerButton
             busy={deleting}
             disabled={saving || deleting}

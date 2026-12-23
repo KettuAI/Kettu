@@ -145,13 +145,21 @@ describe('output speed', () => {
     )
     expect(thread.session.speed).toEqual({
       basis: 'overall',
-      last: { tokens: 1_000, ms: 10_000, approx: false, firstTokenMs: 7_000 },
+      // The 700 reasoning tokens never showed, so they came before the first output.
+      last: {
+        tokens: 1_000,
+        ms: 10_000,
+        approx: false,
+        firstTokenMs: 7_000,
+        streamedTokens: 300,
+      },
       recent: [
         { rate: 60, approx: false, tokens: 300 },
         { rate: 100, approx: false, tokens: 1_000 },
       ],
       turn: { since: 1_000, tokens: 1_300, ms: 15_000, requests: 2, approx: 0 },
       session: { tokens: 1_300, ms: 15_000, requests: 2, approx: 0 },
+      firstToken: { ms: 10_000, requests: 2 },
     })
   })
 
@@ -176,7 +184,7 @@ describe('output speed', () => {
       { turnStartedAt: 1_000 },
     )
     expect(thread.session.speed).toMatchObject({
-      last: { tokens: 400, ms: 4_000, firstTokenMs: 1_000 },
+      last: { tokens: 400, ms: 4_000, firstTokenMs: 1_000, streamedTokens: 400 },
       recent: [
         { rate: 36.3, tokens: 900 },
         { rate: 100, tokens: 400 },

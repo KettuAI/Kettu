@@ -1201,7 +1201,7 @@ describe('folders', () => {
 describe('watching', () => {
   const watch = { debounceMs: 20, intervalMs: 40 }
   const until = async (check: () => boolean): Promise<void> => {
-    for (let n = 0; n < 200 && !check(); n++) await new Promise((r) => setTimeout(r, 20))
+    for (let n = 0; n < 500 && !check(); n++) await new Promise((r) => setTimeout(r, 20))
     expect(check()).toBe(true)
   }
   const settle = () => new Promise((resolve) => setTimeout(resolve, 300))

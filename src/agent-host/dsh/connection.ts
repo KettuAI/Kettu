@@ -1183,6 +1183,16 @@ export class DshConnection implements AgentConnection {
       return { config: this.options(existing) }
     }
     const session = this.open(sessionId, cwd, options, true)
+    if (options.folderMoved) {
+      // It resumes with its first message, where a session it does not have would start as new.
+      try {
+        await this.ready(session)
+      } catch (error) {
+        await this.closeSession(sessionId)
+        throw error
+      }
+      session.options = { ...options, folderMoved: false }
+    }
     await this.loadSkillsAndAnnounce(session, true)
     return { config: this.options(session) }
   }
@@ -2141,7 +2151,11 @@ export class DshConnection implements AgentConnection {
           break
         } catch (error) {
           // Never prompted before Kettu closed it, so dsh has nothing to resume.
-          if (error instanceof RpcError && NOT_FOUND.test(error.message)) {
+          if (
+            error instanceof RpcError &&
+            NOT_FOUND.test(error.message) &&
+            !session.options.folderMoved
+          ) {
             session.persisted = false
             break
           }

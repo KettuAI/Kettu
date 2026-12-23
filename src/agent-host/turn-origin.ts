@@ -25,15 +25,22 @@ export interface TurnPrompt extends Pick<QueuedPrompt, 'from' | 'channel' | 'app
 
 type OriginRecord = Pick<
   SessionRecord,
-  'origin' | 'bot' | 'task' | 'parentId' | 'startedBy' | 'remoteStartedBy' | 'turnOrigin'
+  | 'origin'
+  | 'bot'
+  | 'task'
+  | 'routine'
+  | 'parentId'
+  | 'startedBy'
+  | 'remoteStartedBy'
+  | 'turnOrigin'
 >
 
 /**
  * Whether the session exists to answer someone else: a group's chat, work a call opened, or a step
- * of a workflow that such a turn started.
+ * of a workflow or a Routine's run that such a turn started.
  */
-export function holdsOutsideText(record: Pick<SessionRecord, 'bot' | 'task'>): boolean {
-  if (record.task?.outside) return true
+export function holdsOutsideText(record: Pick<SessionRecord, 'bot' | 'task' | 'routine'>): boolean {
+  if (record.task?.outside || record.routine?.outside) return true
   const kind = record.bot?.sourceKind
   return kind === 'channel' || kind === 'webhook'
 }

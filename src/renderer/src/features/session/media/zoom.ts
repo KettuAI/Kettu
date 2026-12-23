@@ -23,6 +23,8 @@ export const FIT_MARGIN = 48
 const PAN_MARGIN = 24
 /** A zoom that ends this close to the fit snaps back to it. */
 const SNAP = 0.05
+/** How far a zoom may be off the fit, as a share of it, and still be the fit. */
+const ROUNDING = 1e-6
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
 
@@ -80,8 +82,8 @@ export function snapped(camera: Camera, fit: number): Camera {
   return camera.z / fit - 1 < SNAP ? { x: 0, y: 0, z: fit } : camera
 }
 
-/** Whether the picture shows larger than its fit, and so pans. */
-export const isZoomed = (camera: Camera, fit: number) => camera.z > fit
+/** Whether the picture shows larger than its fit, by more than rounding, and so pans. */
+export const isZoomed = ({ z }: { z: number }, fit: number) => z > fit * (1 + ROUNDING)
 
 /** From the fit to 100% around (px, py); from any other zoom back to the fit. */
 export function toggled(

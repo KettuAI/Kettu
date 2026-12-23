@@ -27,6 +27,7 @@ export function FailedRow({
   detail,
   error,
   onRetry,
+  onStartOver,
   missingCopy,
   harness,
   report,
@@ -36,6 +37,8 @@ export function FailedRow({
   detail?: string
   error: string | null
   onRetry?: () => void
+  /** Goes on in a new conversation, where the agent may no longer have this one. */
+  onStartOver?: () => void
   missingCopy: MissingCopy | null
   /** The agent's status when the failure came from its harness, whose page fixes it. */
   harness: { status: AgentStatus; hostId: string | null } | null
@@ -72,6 +75,15 @@ export function FailedRow({
         }),
     },
   ]
+  if (onStartOver) {
+    actions.unshift({
+      id: 'start-over',
+      label: t('failed.startOver'),
+      variant: 'quiet',
+      tip: t('failed.startOverHint'),
+      onPress: onStartOver,
+    })
+  }
   if (onRetry) {
     actions.unshift({
       id: 'retry',

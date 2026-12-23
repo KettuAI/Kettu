@@ -63,6 +63,7 @@ import type { ProviderLibraryService } from './index'
 import {
   PROVIDERS_MANIFEST_KEYS,
   PROVIDERS_MANIFEST_URL,
+  cachedManifestWins,
   endpointsMatchRoute,
   fetchProviderManifest,
   hasLegacyYuyuEndpoints,
@@ -535,7 +536,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       }
       const verified = verifyProviderManifest(
         { payload: parsed.payload, signature: parsed.signature },
-        this.bundledManifest.sequence,
+        0, // Kept even when the bundled list is newer: served lists must not go back behind it.
         this.manifestKeys,
       )
       if (!verified.ok) {
@@ -811,10 +812,10 @@ export class ProviderLibrary implements ProviderLibraryService {
   }
 
   private activeManifest(): { manifest: ProviderPresetManifest; source: 'bundled' | 'cached' } {
-    if (this.cachedManifest && this.cachedManifest.sequence >= this.bundledManifest.sequence) {
-      return { manifest: this.cachedManifest, source: 'cached' }
-    }
-    return { manifest: this.bundledManifest, source: 'bundled' }
+    const { cachedManifest: cached, bundledManifest: bundled } = this
+    return cached && cachedManifestWins(cached, bundled)
+      ? { manifest: cached, source: 'cached' }
+      : { manifest: bundled, source: 'bundled' }
   }
 
   private findPreset(presetId: string): ProviderPreset | null {
@@ -934,16 +935,19 @@ export class ProviderLibrary implements ProviderLibraryService {
         userAgent: this.deps.userAgent,
         fetch: this.fetchFn,
       })
-      const currentSequence = this.activeManifest().manifest.sequence
-      const verified = parseProviderManifest(body, currentSequence, this.manifestKeys)
+      const before = this.activeManifest()
+      const servedSequence = this.cachedManifest?.sequence ?? 0
+      const verified = parseProviderManifest(body, servedSequence, this.manifestKeys)
       if (!verified.ok) {
         this.log('warn', `Rejected fetched provider manifest: ${verified.reason}`)
         return false
       }
       await this.saveManifestCache(verified.signed)
       this.cachedManifest = verified.manifest
-      const entriesChanged = await this.applyPresetUpdates(verified.manifest, { notify: false })
-      if (entriesChanged || verified.manifest.sequence > currentSequence) {
+      const { manifest, source } = this.activeManifest()
+      const entriesChanged = await this.applyPresetUpdates(manifest, { notify: false })
+      const { sequence } = before.manifest
+      if (entriesChanged || source !== before.source || manifest.sequence !== sequence) {
         this.notify()
       }
       return true

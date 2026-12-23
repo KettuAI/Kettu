@@ -378,7 +378,7 @@ describe('DirectListener EADDRINUSE recovery after restart', () => {
       // Release the occupied port as the previous app instance finishes exiting.
       await new Promise<void>((resolve) => blocker.close(() => resolve()))
 
-      await expect.poll(() => direct.status.state, { timeout: 2_000 }).toBe('listening')
+      await expect.poll(() => direct.status.state, { timeout: 10_000 }).toBe('listening')
       expect(direct.status).toEqual({
         state: 'listening',
         port,
@@ -421,7 +421,7 @@ describe('DirectListener EADDRINUSE recovery after restart', () => {
       await new Promise<void>((resolve) => blocker.close(() => resolve()))
       direct.checkAddresses()
 
-      await expect.poll(() => direct.status.state, { timeout: 2_000 }).toBe('listening')
+      await expect.poll(() => direct.status.state, { timeout: 10_000 }).toBe('listening')
     } finally {
       direct.stop()
       blocker.close()

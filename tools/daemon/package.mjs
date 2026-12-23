@@ -19,6 +19,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs, promisify } from 'node:util'
+import { download } from '../install/download.mjs'
 
 const exec = promisify(execFile)
 
@@ -76,14 +77,11 @@ export function listedSha256(sums, name) {
 export async function downloadNode(platform, arch, into) {
   const dist = `https://nodejs.org/dist/v${NODE_VERSION}`
   const name = `node-v${NODE_VERSION}-${platform}-${arch}`
-  const sums = await fetch(`${dist}/SHASUMS256.txt`)
-  if (!sums.ok) throw new Error(`${dist}/SHASUMS256.txt answered ${sums.status}`)
-  const expected = listedSha256(await sums.text(), `${name}.tar.gz`)
+  const sums = (await download(`${dist}/SHASUMS256.txt`)).toString('utf8')
+  const expected = listedSha256(sums, `${name}.tar.gz`)
   if (!expected) throw new Error(`nodejs.org lists no checksum for ${name}.tar.gz`)
-  const response = await fetch(`${dist}/${name}.tar.gz`)
-  if (!response.ok) throw new Error(`${dist}/${name}.tar.gz answered ${response.status}`)
   const archive = path.join(into, `${name}.tar.gz`)
-  await writeFile(archive, Buffer.from(await response.arrayBuffer()))
+  await writeFile(archive, await download(`${dist}/${name}.tar.gz`))
   const actual = await sha256Of(archive)
   if (actual !== expected) {
     throw new Error(`${name}.tar.gz has the checksum ${actual}; nodejs.org lists ${expected}`)

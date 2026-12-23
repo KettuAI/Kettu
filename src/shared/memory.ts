@@ -86,7 +86,10 @@ export interface MemoryProject {
   path: string
   name: string
   count: number
-  /** True when the project layer is routed to an external backend whose count is not eagerly fetched. */
+  /**
+   * True when the count is not known: an external backend's is not eagerly fetched, and a built-in
+   * layer's folder could not be read.
+   */
   countUnknown?: boolean
 }
 
