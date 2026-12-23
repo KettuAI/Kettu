@@ -462,6 +462,10 @@
 .kettu-frame > .ui-as-resizer {
   -webkit-app-region: no-drag;
 }
+/* The line runs down the card, not through the title row or the window's notice above it. */
+.kettu-frame > .ui-as-resizer::after {
+  top: calc(var(--notice-room, 0px) + var(--title-row) - var(--frame-gap));
+}
 /* A sheet: a card on the desk that starts under the title row, with the sheet's head on the desk
    above it. The card is drawn behind the sheet's content; the edge is a border of the sheet too, so
    its content stays inside. A sheet below another has its head on the card (--sheet-head: 0). */
