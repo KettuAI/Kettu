@@ -315,6 +315,11 @@ export interface PluginChannelNotice {
   kind: PluginNoticeKind
   title: string
   text?: string
+  /**
+   * All of what a finished Routine run said, or its whole error, up to 64 KB; the text beside it is
+   * its first line. Comes wherever that text does.
+   */
+  fullText?: string
   /** For a permission request that may be answered from here: what the answer names it by. */
   request?: {
     id: string
