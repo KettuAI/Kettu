@@ -333,6 +333,7 @@ export function ImportSessionsDialog(props: ImportSessionsDialogProps = {}) {
         {state.viewState === 'batch' ? (
           <BatchImportBody
             items={state.batchItems}
+            titleOf={state.sessionTitle}
             onRetry={(key) => void state.retryBatchItem(key)}
             onOpenImported={state.openBatchImportedSession}
           />
@@ -439,6 +440,7 @@ export function ImportSessionsDialog(props: ImportSessionsDialogProps = {}) {
                           <SessionCandidateRow
                             key={session.dedupeKey}
                             session={session}
+                            title={state.sessionTitle(session)}
                             nested={nested}
                             versions={
                               !nested && row.earlier.length > 0
@@ -500,6 +502,7 @@ export function ImportSessionsDialog(props: ImportSessionsDialogProps = {}) {
               {state.focusedSession && (
                 <SessionPreviewPane
                   session={state.focusedSession}
+                  title={state.sessionTitle(state.focusedSession)}
                   preview={state.preview}
                   loading={state.previewLoading}
                   error={state.previewError}
@@ -606,6 +609,7 @@ export function ImportSessionsDialog(props: ImportSessionsDialogProps = {}) {
 
 function SessionCandidateRow({
   session,
+  title,
   nested,
   versions,
   tier,
@@ -620,6 +624,7 @@ function SessionCandidateRow({
   onOpenImported,
 }: {
   session: DiscoveredImportSession
+  title: string
   /** Shown under the newer version it was folded into. */
   nested: boolean
   /** The earlier versions folded under this row, if any. */
@@ -658,7 +663,7 @@ function SessionCandidateRow({
     >
       <div className="kettu-imp__row-top">
         <AgentMark agent={markAgent} size={14} dot={session.agentId ? undefined : null} />
-        <span className="kettu-imp__row-title">{session.title ?? t('common:untitledSession')}</span>
+        <span className="kettu-imp__row-title">{title}</span>
 
         {held ? (
           <Button
@@ -894,6 +899,7 @@ function PreviewCacheStatus({
 
 function SessionPreviewPane({
   session,
+  title,
   tier,
   noProject,
   preview,
@@ -908,6 +914,7 @@ function SessionPreviewPane({
   onContinueWithAgent,
 }: {
   session: DiscoveredImportSession
+  title: string
   tier: DiscoveredImportSession['tier']
   /** The session goes to No project, where it works in a scratch folder. */
   noProject: boolean
@@ -923,7 +930,7 @@ function SessionPreviewPane({
   onContinueWithAgent: (agentId: AgentId) => void
 }) {
   const { t } = useTranslation(['sidebar', 'common'])
-  const displayTitle = preview?.title ?? session.title ?? t('common:untitledSession')
+  const displayTitle = preview?.title ?? title
   const execCwd = preview?.cwd ?? session.cwd
   const model = preview?.model ?? session.model
   const configDir = preview?.configDir ?? session.configDir
@@ -1112,10 +1119,12 @@ function FormattedPreviewText({ text }: { text: string }) {
 
 function BatchImportBody({
   items,
+  titleOf,
   onRetry,
   onOpenImported,
 }: {
   items: readonly BatchImportItemState[]
+  titleOf: (session: DiscoveredImportSession) => string
   onRetry: (key: string) => void
   onOpenImported: (item: BatchImportItemState) => void
 }) {
@@ -1124,7 +1133,7 @@ function BatchImportBody({
     <div className="kettu-imp__batch-body">
       <div ref={attachBatchGlide} className="kettu-imp__batch-list" role="list">
         {items.map((item) => {
-          const title = item.session.title ?? t('common:untitledSession')
+          const title = titleOf(item.session)
           const clickable = item.status === 'imported' && Boolean(item.importedSessionId)
           return (
             <div

@@ -54,6 +54,8 @@ import {
 import { deriveSwarmBadgeSummary } from '@shared/swarm'
 import type {
   DiscoverImportableParams,
+  ImportableTitlesParams,
+  ImportableTitlesResult,
   DiscoverImportableResult,
   PreviewImportableParams,
   SessionImportBatchParams,
@@ -46311,6 +46313,11 @@ export class SessionManager {
   /** Unified Session Import 2.0 dual-channel discovery across harnesses and config directories. */
   discoverImportable(params?: DiscoverImportableParams): Promise<DiscoverImportableResult> {
     return this.imports.discoverImportable(params)
+  }
+
+  /** Reads on for the titles a listing left pending. */
+  importableTitles(params: ImportableTitlesParams): Promise<ImportableTitlesResult> {
+    return this.imports.importableTitles(params)
   }
 
   /** Ephemeral on-demand preview for a candidate session (never persisted or logged). */

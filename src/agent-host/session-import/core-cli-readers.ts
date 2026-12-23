@@ -35,6 +35,7 @@ import {
   tailLines,
   toIsoTimestamp,
 } from './bounded-io'
+import { codexPromptOfLine, readCodexFirstPrompt, readCodexThreadNames } from './codex-titles'
 import { groupClaudeTranscripts, type ClaudeTranscript } from './claude-versions'
 import { firstPromptText, takeNewestTurns, withOlderTurns, type NewestTurns } from './newest-turns'
 import type {
@@ -563,7 +564,10 @@ export const codexDiskReader: DiskSessionReader = {
   harnessId: 'codex',
 
   async list(ctx: DiskReaderContext): Promise<DiskListResult> {
-    const files = await listCodexFiles(ctx.configDir, ctx.platform)
+    const [files, names] = await Promise.all([
+      listCodexFiles(ctx.configDir, ctx.platform),
+      readCodexThreadNames(ctx.configDir, ctx.platform),
+    ])
     const records = await mapLimit(
       files,
       FILE_CONCURRENCY,
@@ -586,12 +590,8 @@ export const codexDiskReader: DiskSessionReader = {
           if (parsed.cwd && !cwd) cwd = parsed.cwd
           if (parsed.model && !model) model = parsed.model
           if (parsed.at !== undefined && createdAtMs === null) createdAtMs = parsed.at
-          if (parsed.role === 'user') {
-            headMsgs++
-            if (!firstPrompt && parsed.text) firstPrompt = sanitizeSnippet(parsed.text)
-          } else if (parsed.role === 'assistant') {
-            headMsgs++
-          }
+          if (!firstPrompt) firstPrompt = sanitizeSnippet(codexPromptOfLine(line))
+          if (parsed.role === 'user' || parsed.role === 'assistant') headMsgs++
         }
 
         for (const line of slice.whole ? headLines(slice) : tailLines(slice)) {
@@ -602,9 +602,11 @@ export const codexDiskReader: DiskSessionReader = {
           if (!slice.whole && (parsed.role === 'user' || parsed.role === 'assistant')) tailMsgs++
         }
 
+        const title = sanitizeSnippet(names.get(sessionId) ?? firstPrompt, MAX_TITLE_CHARS)
         return {
           nativeSessionId: sessionId,
-          title: sanitizeSnippet(firstPrompt, MAX_TITLE_CHARS),
+          title,
+          ...(title === null && !slice.whole ? { titlePending: true as const } : {}),
           firstPrompt,
           createdAtMs: createdAtMs ?? slice.birthtimeMs,
           updatedAtMs: updatedAtMs ?? slice.mtimeMs,
@@ -662,12 +664,27 @@ export const codexDiskReader: DiskSessionReader = {
     }
     ingest(headLines(slice))
     if (!slice.whole) ingest(tailLines(slice))
-    return buildPreviewFromTurns(turns, {
-      model,
-      cwd,
-      createdAtMs: createdAtMs ?? slice.birthtimeMs,
-      updatedAtMs: updatedAtMs ?? slice.mtimeMs,
-    })
+    const [names, firstPrompt] = await Promise.all([
+      readCodexThreadNames(ctx.configDir, ctx.platform),
+      readCodexFirstPrompt(file),
+    ])
+    return {
+      ...buildPreviewFromTurns(turns, {
+        model,
+        cwd,
+        createdAtMs: createdAtMs ?? slice.birthtimeMs,
+        updatedAtMs: updatedAtMs ?? slice.mtimeMs,
+      }),
+      title: sanitizeSnippet(names.get(nativeSessionId) ?? firstPrompt, MAX_TITLE_CHARS),
+      firstPrompt: sanitizePreviewText(firstPrompt),
+    }
+  },
+
+  async readTitle(file: string): Promise<{ title: string; firstPrompt: string } | null> {
+    const prompt = await readCodexFirstPrompt(file)
+    const title = sanitizeSnippet(prompt, MAX_TITLE_CHARS)
+    const firstPrompt = sanitizeSnippet(prompt)
+    return title && firstPrompt ? { title, firstPrompt } : null
   },
 
   async extractTurns(

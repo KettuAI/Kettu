@@ -7669,6 +7669,14 @@ describe('static model provider requests', () => {
     rejects(() => discover({ limit: 5000 }))
     rejects(() => discover({ updatedAfter: -5 }))
 
+    const titles = posix['sessions.importableTitles']
+    const key = 'codex\0/Users/dev/.codex\0sid-1'
+    expect(titles({ dedupeKeys: [key], extra: 1 })).toEqual({ dedupeKeys: [key] })
+    rejects(() => titles({}))
+    rejects(() => titles({ dedupeKeys: [1] }))
+    rejects(() => titles({ dedupeKeys: [''] }))
+    rejects(() => titles({ dedupeKeys: Array.from({ length: 9 }, () => key) }))
+
     const preview = posix['sessions.previewImportable']
     expect(
       preview({
