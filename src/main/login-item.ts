@@ -3,7 +3,9 @@
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, posix } from 'node:path'
 import { app } from 'electron'
+import { closeBehavior } from '@shared/close-behavior'
 import type { LoginItemStatus } from '@shared/ipc'
+import type { SettingsFile } from '@shared/settings'
 import type { SettingsStore } from './settings'
 import { t } from './i18n'
 import { createLogger } from './log'
@@ -34,6 +36,13 @@ export function isOpenedAtLogin(
   wasOpenedAtLogin: boolean,
 ): boolean {
   return platform === 'darwin' ? wasOpenedAtLogin : argv.includes(OPENED_AT_LOGIN_FLAG)
+}
+
+/** How this start opens its window, by what closing it would do now. */
+export function loginStart(settings: SettingsFile, wasOpenedAtLogin: boolean): StartMode {
+  const { platform, argv } = process
+  const hides = closeBehavior(settings) === 'hide'
+  return startMode(platform, isOpenedAtLogin(platform, argv, wasOpenedAtLogin), hides)
 }
 
 /** The autostart file's path, always in Linux's own form, whichever platform writes it. */

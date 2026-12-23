@@ -986,11 +986,22 @@ export function showMainWindow(): BrowserWindow {
  * Puts a window that only the tray icon could bring back on the taskbar, once that icon is gone.
  * The macOS Dock brings one back by itself.
  */
-export function showHiddenInTaskbar(): void {
+function showHiddenInTaskbar(): void {
   if (process.platform === 'darwin') return
   const window = currentWindow()
   if (!window) createMainWindow('minimized')
   else if (!window.isVisible()) window.minimize()
+}
+
+/** Shows or removes the tray icon as the setting says, and keeps a hidden window within reach. */
+export function setTrayIcon(
+  tray: { readonly visible: boolean; setVisible(visible: boolean): void },
+  shown: boolean,
+  quitting: boolean,
+): void {
+  const had = tray.visible
+  tray.setVisible(shown)
+  if (had && !shown && !quitting) showHiddenInTaskbar()
 }
 
 /**

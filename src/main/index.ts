@@ -66,7 +66,6 @@ import type { PluginSlotKey } from '@shared/plugin-slot-key'
 import { parsePluginSyncBackendId } from '@shared/plugin-sync'
 import { PortRequestError } from '@shared/port-rpc'
 import { protocolBridgeFile } from '@shared/protocol-bridge'
-import { closeBehavior } from '@shared/close-behavior'
 import type { ComputerHold } from '@shared/computer-use'
 import type { SettingFacts } from '@shared/host-control'
 import {
@@ -194,12 +193,7 @@ import { MediaGrants, mediaScheme, serveMedia } from './media'
 import { liveContents } from './live-contents'
 import { createLogger } from './log'
 import { installMenu, syncAlwaysOnTopMenu } from './menu'
-import {
-  applyLoginItemChange,
-  isOpenedAtLogin,
-  startMode,
-  syncLoginItemOnStartup,
-} from './login-item'
+import { applyLoginItemChange, loginStart, syncLoginItemOnStartup } from './login-item'
 import { moveLocalState } from './local-state'
 import {
   configureThemeSoundResolver,
@@ -356,7 +350,7 @@ import {
   reloadMainWindow,
   setBeforeShowWindow,
   setWindowHistoryHandler,
-  showHiddenInTaskbar,
+  setTrayIcon,
   showMainWindow,
   watchTheme,
   watchWindowVisibility,
@@ -517,11 +511,7 @@ async function start(): Promise<void> {
       null,
     (id) => themeFolder.packageRoots?.get(id) ?? pluginThemes.packageRoots?.get(id) ?? null,
   )
-  const start = startMode(
-    process.platform,
-    isOpenedAtLogin(process.platform, process.argv, wasOpenedAtLogin),
-    closeBehavior(settings.get()) === 'hide',
-  )
+  const start = loginStart(settings.get(), wasOpenedAtLogin)
 
   // The system's languages are read once; macOS and Windows ask for a restart to change them.
   const systemLocale = matchLocale(app.getPreferredSystemLanguages())
@@ -3530,9 +3520,7 @@ async function start(): Promise<void> {
     }
     if (changed.has('notifications')) setBadgeEnabled(next.notifications.badge)
     if (changed.has('general')) {
-      const hadTray = tray.visible
-      tray.setVisible(next.general.trayIcon)
-      if (hadTray && !next.general.trayIcon && !quitFlow.quitting) showHiddenInTaskbar()
+      setTrayIcon(tray, next.general.trayIcon, quitFlow.quitting)
     }
     if (changed.has('proxy')) {
       terminalHost.pushProxy(next.proxy)
