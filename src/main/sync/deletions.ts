@@ -8,6 +8,19 @@ import type { HostSyncDeletedMemory, HostSyncMemoryEntry } from '@shared/config-
 import { contentKey, sha256 } from '../../agent-host/memory/builtin-driver'
 import { memoryItemId, type ExportedSyncItems } from './provider'
 
+/**
+ * The checksum of the content a deletion in the cloud removed, or null when that is not certain.
+ * The cloud does not tell, but a deletion only replaces a version its device has seen: one after
+ * the version last synced here was made knowing it. An older one never saw what is here.
+ */
+export function deletedChecksum(
+  known: { revision: number; record: { baseChecksum: string | null } } | undefined,
+  deletedRevision: number,
+): string | null {
+  if (!known || known.revision <= 0 || deletedRevision <= known.revision) return null
+  return known.record.baseChecksum
+}
+
 interface Tracked {
   record: { domain: string; itemId: string; value: unknown; deleted?: boolean }
 }

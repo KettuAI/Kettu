@@ -333,9 +333,18 @@ Handle six hooks (activated via `syncBackend:<id>`):
 - `sync.getStatus` -> `{ generation, nextRevision, itemCount, usedBytes, quotaBytes }`
 - `sync.listItems` (`{ sinceRevision, limit? }`) -> `{ generation, latestRevision, hasMore, items }`
 - `sync.getItem` (`{ domain, itemId }`) -> `SyncBackendItem | null`
-- `sync.putItem` (`{ domain, itemId, generation, expectedEtag, schemaVersion, ciphertextBase64, deviceId? }`) -> `{ ok: true, revision, etag, sizeBytes, updatedAt }` or `{ ok: false, conflict: true, currentEtag, currentRevision }`
-- `sync.deleteItem` (`{ domain, itemId, generation, expectedEtag, deviceId? }`) -> `{ ok: true, revision, etag, tombstoneExpiresAt }` or conflict
+- `sync.putItem` (`{ domain, itemId, generation, expectedEtag, ifNoneMatch?, schemaVersion, ciphertextBase64, deviceId? }`) -> `{ ok: true, revision, etag, sizeBytes, updatedAt }` or `{ ok: false, conflict: true, currentEtag, currentRevision }`
+- `sync.deleteItem` (`{ domain, itemId, generation, expectedEtag, deviceId? }`) -> `{ ok: true, revision, etag, tombstoneExpiresAt }` or `{ ok: false, conflict: true, currentEtag, currentRevision, reason?, currentGeneration? }`
 - `sync.resetVault` -> `{ generation, nextRevision, updatedAt }`
+
+Two computers may write at the same time, and what arrived first must not get lost:
+
+- `expectedEtag` names the version a write or deletion replaces. Refuse it with a conflict when another one is stored.
+- `ifNoneMatch: '*'` (from Kettu 0.1.100, with `expectedEtag: null`) means the item must not exist yet. Refuse it with a conflict when a live item is there; one that was deleted may be created again.
+- Have the server check, with `If-Match` and `If-None-Match` or a transaction, rather than reading first and writing after. This goes for an index shared by all items too, and for the first time it is written.
+- `reason` of a refused deletion (from Kettu 0.1.100) is `etag_mismatch`, `not_found` or `vault_generation_mismatch`, the last with `currentGeneration`.
+
+From Kettu 0.1.100 the host reads an item before it creates it and again after, and before it deletes it, and takes any content that is not its own for a conflict, so plugins that do not know these fields are covered as well. This is no guarantee: when the storage cannot check a condition, another computer's write that lands between two of these steps can still be replaced or deleted without either noticing. Say so in your plugin's description if that is the case.
 
 To report a failure, throw an error from the handler. When the last answer to the script's `network.fetch` in that call was a `401`, Kettu takes it as a refused sign-in (from Kettu 0.1.99): automatic sync stops until the user changes a setting of the plugin or starts a sync. After any other failure it tries again at growing intervals.
 

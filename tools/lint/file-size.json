@@ -55,7 +55,7 @@
   "src/main/remote-host.ts": 2450,
   "src/main/settings-schema.ts": 4250,
   "src/main/sync/local-adapter.ts": 3050,
-  "src/main/sync/manager.ts": 5300,
+  "src/main/sync/manager.ts": 5250,
   "src/main/sync/provider.ts": 2800,
   "src/main/themes.ts": 3700,
   "src/main/updater.ts": 3950,
