@@ -8658,7 +8658,7 @@ export class SessionManager {
 
   /** What a Routine keeps of the session's turn; null for one that is the owner's own. */
   routineHold(sessionId: string): RoutineHold | null {
-    const without = holdWithoutSession(sessionId, (id) => this.routineHold(id))
+    const without = holdWithoutSession(sessionId, (id) => this.askerHold(id))
     if (without) return without
     return routineHoldOfTurn({
       came: this.cameThroughChannel(sessionId),
@@ -8671,7 +8671,12 @@ export class SessionManager {
 
   /** What holds a plugin back while it works for a session, by its id as a caller or a starter. */
   private pluginHold(id: string): RoutineHold | null {
-    return pluginHold(id, (sessionId) => this.routineHold(sessionId))
+    return pluginHold(id, (sessionId) => this.askerHold(sessionId))
+  }
+
+  /** How far a session that called a plugin's tool may go now; null for one that is gone. */
+  private askerHold(sessionId: string): RoutineHold | null {
+    return this.has(sessionId) ? this.routineHold(sessionId) : null
   }
 
   /** Marks a record made from `sourceId`, or let go by its Bot, when that came through a channel. */

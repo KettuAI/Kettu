@@ -261,7 +261,7 @@ function errorText(error: unknown): string {
 export class PluginEnvironment {
   private readonly limits: EnvironmentLimits
   private readonly calls = new Map<number, PendingCall>()
-  private readonly timers = new Map<number, { timeout: NodeJS.Timeout; origin: Origin | null }>()
+  private readonly timers = new Map<number, NodeJS.Timeout>()
   private readonly origins = new CallOrigins()
   private nextCall = 1
   private hostCalls = 0
@@ -429,7 +429,7 @@ export class PluginEnvironment {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
-    for (const { timeout } of this.timers.values()) clearTimeout(timeout)
+    for (const timer of this.timers.values()) clearTimeout(timer)
     this.timers.clear()
     for (const id of [...this.calls.keys()]) {
       this.finish(id)?.reject(failure('crashed', 'The plugin has stopped'))
@@ -572,7 +572,7 @@ export class PluginEnvironment {
     this.hostCalls++
     if (tool) this.toolCalls++
     const asked = this.origins.asked()
-    const origin = this.origins.wait()
+    const origin = this.origins.now()
     const answer = (ok: boolean, text: string): void => {
       this.hostCalls--
       if (tool) {
@@ -581,7 +581,6 @@ export class PluginEnvironment {
       }
       if (this.disposed) return
       const failed = this.dispatch(this.limits.callMs, ['result', id, ok ? 1 : 0, text], origin)
-      this.origins.left(origin)
       if (failed !== null) this.options.log('error', failed, 'host')
     }
     Promise.resolve()
@@ -613,22 +612,20 @@ export class PluginEnvironment {
   private startTimer(id: number, ms: number): void {
     if (this.timers.size >= this.limits.pending) throw new Error('Too many timers')
     const delay = Math.min(Math.max(Number.isFinite(ms) ? ms : 0, 1), MAX_TIMER_MS)
-    const origin = this.origins.wait()
-    const timeout = setTimeout(() => {
-      this.timers.delete(id)
-      const failed = this.dispatch(this.limits.callMs, ['timer', id], origin)
-      this.origins.left(origin)
-      if (failed !== null) this.options.log('error', failed, 'host')
-    }, delay)
-    this.timers.set(id, { timeout, origin })
+    const origin = this.origins.now()
+    this.timers.set(
+      id,
+      setTimeout(() => {
+        this.timers.delete(id)
+        const failed = this.dispatch(this.limits.callMs, ['timer', id], origin)
+        if (failed !== null) this.options.log('error', failed, 'host')
+      }, delay),
+    )
   }
 
   private clearTimer(id: number): void {
-    const timer = this.timers.get(id)
-    if (!timer) return
-    clearTimeout(timer.timeout)
+    clearTimeout(this.timers.get(id))
     this.timers.delete(id)
-    this.origins.left(timer.origin)
   }
 
   private guestLog(level: string, text: string): void {

@@ -23,8 +23,8 @@ export function askedNow(): readonly PluginAsked[] {
 
 /**
  * How far what runs now may go for the sessions that asked: each as it was when it called and as
- * `holdOf` says it is now, whichever is lower. Null when the plugin works for none. Throws, as
- * `holdOf` does, for a session that is gone.
+ * `holdOf` says it is now, whichever is lower. Null when the plugin works for none. `holdOf` gives
+ * null for a session that is gone, which leaves it as it was when it called.
  */
 export function askedHold(holdOf: (sessionId: string) => RoutineHold | null): RoutineHold | null {
   return askedNow().reduce<RoutineHold | null>(

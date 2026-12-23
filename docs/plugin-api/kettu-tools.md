@@ -140,7 +140,11 @@ exports.check = async ({ url }, { session }) => {
 
 The session can be named until the function returns, not from a timer or an event later, and no other session can.
 
-What your plugin does for such a call goes no further than the session that made it. When that session may do less than the user lets your plugin do, as the chat of a group whose members may only read, then the sessions, messages, Routines and Bot work that come of the call are held to its level, and what goes past it is refused. This covers what your function does after it returned, from its own timers and answers. While such a call waits for other work of your script, such as a queue, that work is held to it as well. Calls for the user's own sessions, and what your plugin does by itself, go as far as [the user set](#how-far-it-goes).
+What your plugin does for such a call goes no further than the session that made it. When that session may do less than the user lets your plugin do, as the chat of a group whose members may only read, then the sessions, messages, Routines and Bot work that come of the call are held to its level, and what goes past it is refused. This covers what your function does after it returned, from its own timers and answers, also when the session is gone by then: it stays at the level the session had.
+
+Until such a call ends, by its answer, an error or its time limit, everything else your script does is held to it as well, since any of it may be work for the call: a queue it waits for, but also a button the user presses or a call for one of the user's own sessions meanwhile. With several such calls at once the lowest level counts, and it rises again as they end. So return soon, and do long work of your own outside such calls. Otherwise calls for the user's own sessions, and what your plugin does by itself, go as far as [the user set](#how-far-it-goes).
+
+There is a limit: Kettu cannot tell whom a job is for that your function puts in a queue and that a loop, a timer or an event of the plugin's own takes out only after the function returned. Such a job goes as far as the user set for your plugin. Wait for the job in the function, so that it is held to the session.
 
 ## How long a call may take
 

@@ -8,24 +8,22 @@ import { joinedAsked, type PluginAsked } from '@shared/plugin-asked'
 /** One call of the plugin that sessions asked for. */
 export interface Origin {
   readonly asked: readonly PluginAsked[]
-  /** Its host calls without an answer and its timers. */
-  waits: number
 }
 
 export class CallOrigins {
   private current: Origin | null = null
-  /** The calls that have not answered yet. */
+  /** The calls that have not ended yet. */
   private readonly open = new Set<Origin>()
 
   /** A call begins; null for one no session asked for, which is the plugin's own work. */
   begin(asked: readonly PluginAsked[]): Origin | null {
     if (asked.length === 0) return null
-    const origin: Origin = { asked, waits: 0 }
+    const origin: Origin = { asked }
     this.open.add(origin)
     return origin
   }
 
-  /** The call answered, or nobody waits for its answer any more. */
+  /** The call answered or failed, or its time ran out. */
   end(origin: Origin | null): void {
     if (origin) this.open.delete(origin)
   }
@@ -41,26 +39,19 @@ export class CallOrigins {
     }
   }
 
-  /** Something the script asked for will enter it again for the same call; `left` once it has. */
-  wait(): Origin | null {
-    if (this.current) this.current.waits++
+  /** The call the script works for now, which what it asks for enters it again for. */
+  now(): Origin | null {
     return this.current
   }
 
-  left(origin: Origin | null): void {
-    if (origin) origin.waits--
-  }
-
   /**
-   * The sessions a host call is for: those of the call that led to it, and of each open call that
-   * waits for nothing of its own. Such a call can only go on through other work of the script, as
-   * when it put a job in a queue or shares a promise, so any of that work may be what it asked for.
+   * The sessions a host call is for: those of the call that led to it, and of every call that has
+   * not ended. Such a call may have put a job in a queue or share a promise, so any work of the
+   * script may be what it asked for.
    */
   asked(): PluginAsked[] {
-    const lists = this.current ? [this.current.asked] : []
-    for (const origin of this.open) {
-      if (origin !== this.current && origin.waits === 0) lists.push(origin.asked)
-    }
-    return joinedAsked(lists)
+    const origins = new Set(this.open)
+    if (this.current) origins.add(this.current)
+    return joinedAsked([...origins].map(({ asked }) => asked))
   }
 }

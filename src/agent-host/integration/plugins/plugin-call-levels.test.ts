@@ -50,11 +50,27 @@ const SCRIPT = `
     }
     return gates.get(name)
   }
+  const queued = (step) => new Promise((done, fail) => queue.push({ step, done, fail }))
+  const loop = async () => {
+    for (;;) {
+      await exports.work()
+      await sleep(5)
+    }
+  }
   async function step([kind, ...args]) {
     if (kind === 'call') return kettu.call(...args)
+    if (kind === 'begun') flags.add(args[0])
     if (kind === 'until') while (!flags.has(args[0])) await sleep(5)
     if (kind === 'gate') await gate(args[0]).opened
-    if (kind === 'queue') return new Promise((done, fail) => queue.push({ step: args, done, fail }))
+    if (kind === 'queue') return queued(args)
+    if (kind === 'race') return Promise.race([queued(args), sleep(30_000)])
+    if (kind === 'poll') {
+      let answer
+      queued(args).then((value) => (answer = value))
+      while (!answer) await sleep(5)
+      return answer
+    }
+    if (kind === 'loop') void loop()
     return null
   }
   async function all(steps) {
@@ -67,8 +83,10 @@ const SCRIPT = `
     return JSON.stringify(await all(JSON.parse(steps)))
   }
   exports.run = (steps) => all(steps)
+  exports.has = (name) => flags.has(name)
   exports.flag = (name) => { flags.add(name) }
   exports.open = (name) => gate(name).open()
+  exports.add = (step) => { queued(step) }
   exports.work = async () => {
     for (const { step: one, done, fail } of queue.splice(0)) await step(one).then(done, fail)
   }
@@ -175,19 +193,20 @@ async function start(widestMode: PluginControls['widestMode'] = 'full-access') {
   const turnWith = (text: string) =>
     vi.waitFor(
       () => {
+        // The whole prompt, since the turn that titles the session quotes it.
         const sent = server
           .sent('turn/start')
-          .find((params) => JSON.stringify(params).includes(text))
+          .find(({ input }) => (input as { text?: string }[]).some((part) => part.text === text))
         if (!sent) throw new Error(`No turn has ${text}`)
         return (sent.sandboxPolicy as { type: string } | undefined)?.type ?? 'own'
       },
       { timeout: 8000 },
     )
   /** The session of a group's chat, whose members may do as much as `level`. */
-  const group = async (level: 'read' | 'full' = 'read') => {
+  const group = async (level: 'read' | 'full' = 'read', handle = 'ops') => {
     const { id: botId } = await bots.create({
-      name: 'Ops',
-      handle: 'ops',
+      name: handle,
+      handle,
       agentId: 'codex',
       grants: [{ kind: 'project', hostId: null, path: host.project, level: 'full' }],
     })
@@ -204,19 +223,19 @@ async function start(widestMode: PluginControls['widestMode'] = 'full-access') {
       channelTitle: 'Chat',
       channelShortLabel: 'CH',
       capabilities: { direct: true, group: true },
-      dedupId: 'm-1',
-      chatId: 'room-1',
+      dedupId: `m-${handle}`,
+      chatId: `room-${handle}`,
       threadId: null,
-      messageId: 'm-1',
-      deliveryId: 'm-1',
+      messageId: `m-${handle}`,
+      deliveryId: `m-${handle}`,
       senderId: 'someone',
       senderLabel: 'Someone',
       role: 'member',
       access: level === 'full' ? 'act' : 'ask',
       isDirect: false,
-      text: 'asked in the group',
+      text: `asked in the group of ${handle}`,
     })
-    await turnWith('asked in the group')
+    await turnWith(`asked in the group of ${handle}`)
     const sessionId = await vi.waitFor(async () => {
       const chat = (await bots.get(botId)).chats?.find((item) => item.kind === 'channel')
       if (!chat?.sessionId) throw new Error('The chat has no session yet')
@@ -392,19 +411,51 @@ describe('what a plugin does while a session calls its tool', () => {
     await vi.waitFor(async () => expect(await h.holds()).toEqual({ Later: READ }))
   })
 
-  it('keeps to the session in what the rest of the script does while the tool waits', async () => {
+  it.each(['queue', 'race', 'poll'])(
+    'keeps to the session in all the script does until the tool ends, with a %s',
+    async (kind) => {
+      const h = await start()
+      const { sessionId } = await h.group()
+      const [, ...queued] = routineOf('Queued')
+      const waiting = h.act(sessionId, [[kind, 'call', ...queued]])
+      await vi.waitFor(async () => {
+        await h.call('work')
+        expect(await h.holds()).toEqual({ Queued: READ })
+      })
+      ok((await waiting)[0])
+      // Its own work is its own again.
+      ok(((await h.call('run', [routineOf('Own')])) as unknown[])[0])
+      expect((await h.holds()).Own).toEqual(MARK_ONLY)
+    },
+  )
+
+  it('goes by the lowest of the sessions whose calls have not ended', async () => {
     const h = await start()
-    const { sessionId } = await h.group()
-    const [, ...queued] = routineOf('Queued')
-    const waiting = h.act(sessionId, [['queue', 'call', ...queued]])
-    await vi.waitFor(async () => {
-      await h.call('work')
-      expect(await h.holds()).toEqual({ Queued: READ })
+    const wide = await h.group('full', 'wide')
+    const narrow = await h.group('read', 'narrow')
+    const own = async (name: string) =>
+      ok(((await h.call('run', [routineOf(name)])) as unknown[])[0])
+    const first = h.act(wide.sessionId, [
+      ['begun', 'one'],
+      ['until', 'wide'],
+    ])
+    const second = h.act(narrow.sessionId, [
+      ['begun', 'two'],
+      ['until', 'narrow'],
+    ])
+    for (const name of ['one', 'two']) await expect.poll(() => h.call('has', name)).toBe(true)
+    await own('Both')
+    await h.call('flag', 'narrow')
+    await second
+    await own('One')
+    await h.call('flag', 'wide')
+    await first
+    await own('None')
+    expect(await h.holds()).toEqual({
+      Both: READ,
+      One: { outside: true, level: 'full' },
+      None: MARK_ONLY,
     })
-    ok((await waiting)[0])
-    // Its own work is its own again.
-    ok(((await h.call('run', [routineOf('Own')])) as unknown[])[0])
-    expect((await h.holds()).Own).toEqual(MARK_ONLY)
   })
 
   it('goes by a level that is lowered meanwhile', async () => {
@@ -420,22 +471,30 @@ describe('what a plugin does while a session calls its tool', () => {
     expect(await h.holds()).toEqual({ Before: { outside: true, level: 'full' }, After: READ })
   })
 
-  it('does nothing more for a session that is gone', async () => {
+  it('keeps to the level a session had that is gone', async () => {
     const h = await start()
     const { sessionId, botId } = await h.group()
-    const acting = h.act(sessionId, [['until', 'gone'], routineOf('Never')])
-    const refused = expect(acting).rejects.toThrow('no longer exists')
+    // What the first call starts goes on after it, whatever becomes of the session.
+    await h.act(sessionId, [['loop']])
+    const acting = h.act(sessionId, [['until', 'gone'], routineOf('Call')])
     await h.bots.delete(botId)
     await h.sessions.delete(sessionId).catch(() => {})
     expect(h.sessions.has(sessionId)).toBe(false)
     await h.call('flag', 'gone')
-    await refused
-    expect(await h.holds()).toEqual({})
+    ok((await acting)[1])
+    for (const name of ['Loop', 'Again']) {
+      await h.call('add', routineOf(name))
+      await vi.waitFor(async () => expect((await h.holds())[name]).toEqual(READ))
+    }
+    expect((await h.holds()).Call).toEqual(READ)
+    await expect(
+      h.call('run', [routineOf('Own')]).then(async () => (await h.holds()).Own),
+    ).resolves.toEqual(MARK_ONLY)
   })
 })
 
 describe('what stays as the user set it for the plugin', () => {
-  it('is what it does for the owner and by itself, beside a session that only reads', async () => {
+  it('is what it does for the owner and by itself once no other call is left', async () => {
     const h = await start()
     const { sessionId } = await h.group()
     const owner = await h.own()
@@ -444,12 +503,14 @@ describe('what stays as the user set it for the plugin', () => {
       ['call', 'storage.get', 'x'],
       routineOf(name),
     ]
+    const waiting = h.act(sessionId, [['until', 'ended'], routineOf('Group')])
     const acting = [
-      h.act(sessionId, steps('Group')),
       h.act(owner, steps('Owner')),
       h.act(null, steps('Client')),
       h.call('run', steps('Button')),
     ]
+    await h.call('flag', 'ended')
+    await waiting
     await h.call('flag', 'go')
     await Promise.all(acting)
     const holds = await h.holds()

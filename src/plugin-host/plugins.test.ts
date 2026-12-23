@@ -396,8 +396,8 @@ describe('the sessions a host call is for', () => {
     const double = (n) => kettu.call('agent.double', n)
     const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
     const queue = []
-    let open
-    const gate = new Promise((done) => (open = done))
+    const gates = {}
+    const queued = (n) => new Promise((done) => queue.push(() => double(n).then(done)))
     exports.steps = async (n) => {
       await double(n)
       await sleep(5)
@@ -405,52 +405,84 @@ describe('the sessions a host call is for', () => {
       await double(n + 1)
       setTimeout(() => double(n + 2), 20)
     }
-    exports.sleeps = async () => { await sleep(60) }
-    exports.waits = async (n) => { await gate; await double(n) }
-    exports.queued = (n) => new Promise((done) => queue.push(() => double(n).then(done)))
-    exports.work = async (n) => { for (const job of queue.splice(0)) await job(); await double(n) }
-    exports.open = () => open()
+    exports.waits = (gate) => new Promise((done) => (gates[gate] = done))
+    exports.open = (gate) => gates[gate]()
+    exports.queued = queued
+    exports.raced = (n) => Promise.race([queued(n), sleep(900)])
+    exports.polled = async (n) => {
+      let done = false
+      void queued(n).then(() => (done = true))
+      while (!done) await sleep(5)
+    }
+    exports.work = async () => { for (const job of queue.splice(0)) await job() }
     exports.throws = (n) => { Promise.resolve().then(() => double(n)); throw new Error('no') }
+    exports.rejects = async () => { await sleep(5); throw new Error('no') }
+    exports.large = () => 'x'.repeat(2 * 1024 * 1024)
     exports.never = () => new Promise(() => {})
+    exports.polls = async () => { for (;;) await sleep(5) }
     exports.double = double
   `
 
-  it('are those of the call it follows from, through answers, timers and other calls', async () => {
+  it('are those of the call it follows from, through answers and timers', async () => {
     const { manager, askedFor, wake } = setup()
     await wake('one', SCRIPT)
-    await Promise.all([
-      manager.call('one', 'steps', [10], 'call', by('a')),
-      manager.call('one', 'steps', [20], 'call', by('b')),
-      manager.call('one', 'steps', [30], 'call'),
-      manager.call('one', 'sleeps', [], 'call', by('c')),
-    ])
+    // The last timer of each goes off once the next one runs.
+    await manager.call('one', 'steps', [10], 'call', by('a'))
+    await manager.call('one', 'steps', [20], 'call')
+    await manager.call('one', 'steps', [30], 'call', by('b'))
     await expect.poll(() => Object.keys(askedFor)).toHaveLength(9)
-    for (const n of [10, 11, 12]) expect(askedFor[n]).toEqual(['a'])
-    for (const n of [20, 21, 22]) expect(askedFor[n]).toEqual(['b'])
-    for (const n of [30, 31, 32]) expect(askedFor[n]).toEqual([])
+    for (const n of [10, 11]) expect(askedFor[n]).toEqual(['a'])
+    expect(askedFor[12]).toContain('a')
+    for (const n of [20, 21]) expect(askedFor[n]).toEqual([])
+    for (const n of [30, 31, 32]) expect(askedFor[n]).toEqual(['b'])
   })
 
-  it('are also those of a call that waits for other work, only while it does', async () => {
+  it.each(['queued', 'raced', 'polled'])(
+    'are also those of a call that has not ended, which is %s',
+    async (kind) => {
+      const { manager, askedFor, wake } = setup()
+      await wake('one', SCRIPT)
+      const waiting = manager.call('one', kind, [1], 'call', by('a'))
+      await manager.call('one', 'double', [2], 'call')
+      await manager.call('one', 'work', [], 'call')
+      await waiting
+      await manager.call('one', 'double', [3], 'call')
+      expect(askedFor).toEqual({ 1: ['a'], 2: ['a'], 3: [] })
+    },
+  )
+
+  it('are those of the calls still left when one of them ends', async () => {
     const { manager, askedFor, wake } = setup()
     await wake('one', SCRIPT)
-    const waiting = manager.call('one', 'waits', [1], 'call', by('a'))
+    const first = manager.call('one', 'waits', ['a'], 'call', by('a'))
+    const second = manager.call('one', 'waits', ['b'], 'call', by('b'))
+    await manager.call('one', 'double', [1], 'call')
+    await manager.call('one', 'open', ['b'], 'call')
+    await second
     await manager.call('one', 'double', [2], 'call')
-    await manager.call('one', 'open', [], 'call')
-    await waiting
-    const queued = manager.call('one', 'queued', [3], 'call', by('b'))
-    await manager.call('one', 'work', [4], 'call')
-    await queued
-    await manager.call('one', 'double', [5], 'call')
-    expect(askedFor).toEqual({ 1: ['a'], 2: ['a'], 3: ['b'], 4: [], 5: [] })
+    await manager.call('one', 'open', ['a'], 'call')
+    await first
+    await manager.call('one', 'double', [3], 'call')
+    expect(askedFor).toEqual({ 1: ['a', 'b'], 2: ['a'], 3: [] })
   })
 
   it('leave nothing behind once a call failed or ran out of time', async () => {
     const { manager, askedFor, wake } = setup({}, { answerMs: 50 })
     await wake('one', SCRIPT)
     expect(await code(manager.call('one', 'throws', [1], 'call', by('a')))).toBe('failed')
-    expect(await code(manager.call('one', 'never', [], 'call', by('b')))).toBe('timeout')
-    await manager.call('one', 'double', [2], 'call')
-    expect(askedFor).toEqual({ 1: ['a'], 2: [] })
+    let n = 2
+    for (const [name, ended] of [
+      ['rejects', 'failed'],
+      ['large', 'too_large'],
+      ['none', 'failed'],
+      ['never', 'timeout'],
+      ['polls', 'timeout'],
+    ] as const) {
+      expect(await code(manager.call('one', name, [], 'call', by('b'))), name).toBe(ended)
+      await manager.call('one', 'double', [n], 'call')
+      expect(askedFor[n++], name).toEqual([])
+    }
+    expect(askedFor[1]).toEqual(['a'])
   })
 })
 
