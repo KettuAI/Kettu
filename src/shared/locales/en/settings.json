@@ -763,7 +763,7 @@
       "leftNote": "Beside the traffic lights; stays shown when the sidebar is collapsed",
       "leftNoteBand": "At the left edge; stays shown when the sidebar is collapsed",
       "right": "Right",
-      "rightNote": "At the sidebar’s right edge; hides with the sidebar",
+      "rightNote": "At the sidebar’s right edge; stays in place when the sidebar is collapsed",
       "alwaysShown": "Always shown",
       "alwaysShownDescription": "Always shown in the toolbar.",
       "rowDescription": "Shown in the title bar toolbar. Drag in Settings to reorder or move between sides.",

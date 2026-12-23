@@ -13,6 +13,7 @@ import {
   type ReactNode,
 } from 'react'
 import { InboxDownloadIcon, MoreHorizontalIcon, RoboticIcon } from '@hugeicons/core-free-icons'
+import { motion, type Variants } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import type { BotView } from '@shared/bots'
 import {
@@ -27,6 +28,7 @@ import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { openImportBotDialog } from '@renderer/stores/import-bot'
 import { hostGroup, useSessionsStore } from '@renderer/stores/sessions'
+import { uiScale } from '@renderer/lib/ui-scale'
 import { openBot, useViewStore } from '@renderer/stores/view'
 import {
   BOT_FOLD_ORDER,
@@ -50,6 +52,21 @@ const FOLD_GAP = 4
 
 /** The most Bots a folded computer heading shows before the rest become +N. */
 const HOST_FOLD_MAX = 4
+
+/** The avatars rise out of the list that folds, one after another, and sink back at once. */
+const FOLD_ROW: Variants = {
+  away: {},
+  shown: { transition: { delayChildren: 0.04, staggerChildren: 0.025 } },
+}
+const FOLD_AVATAR: Variants = {
+  away: { opacity: 0, scale: 0.7, y: 8, transition: { duration: 0.12, ease: 'easeOut' } },
+  shown: {
+    opacity: 1,
+    scale: 1,
+    y: 0,
+    transition: { type: 'spring', duration: 0.34, bounce: 0.15 },
+  },
+}
 
 function subscribeViewAndSessions(listener: () => void): () => void {
   const unsubView = useViewStore.subscribe(listener)
@@ -195,7 +212,7 @@ export function BotFoldAvatars({
     const el = ref.current
     if (!el || !shown || max !== undefined || typeof ResizeObserver === 'undefined') return
     const measure = () =>
-      setRoom(Math.max(1, Math.floor((el.clientWidth + FOLD_GAP) / (size + FOLD_GAP))))
+      setRoom(Math.max(1, Math.floor((el.clientWidth + FOLD_GAP) / (size * uiScale() + FOLD_GAP))))
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(el)
@@ -232,19 +249,24 @@ export function BotFoldAvatars({
   const moreLabel = t('sidebar.fold.more', { count: more })
 
   return (
-    <span
+    <motion.span
       ref={ref}
+      variants={FOLD_ROW}
+      initial="away"
+      animate="shown"
+      exit="away"
       className="kettu-bot-fold"
       data-fit={max === undefined ? '' : undefined}
       aria-hidden={interactive ? undefined : true}
-      style={{ '--bot-fold-size': `${size}px` } as CSSProperties}
+      style={{ '--bot-fold-size': `calc(${size}px * var(--ui-scale))` } as CSSProperties}
     >
       {entries.slice(0, shownCount).map(({ bot, away, hostId }, index) => {
         const state = states[index] ?? null
         const label = [bot.name, stateLabel(state)].filter(Boolean).join(' · ')
         return (
-          <span
+          <motion.span
             key={bot.id}
+            variants={FOLD_AVATAR}
             role={interactive ? 'button' : undefined}
             tabIndex={interactive ? -1 : undefined}
             aria-label={interactive ? label : undefined}
@@ -266,11 +288,12 @@ export function BotFoldAvatars({
               className="kettu-bot-card__avatar"
             />
             <FoldBadge state={state} />
-          </span>
+          </motion.span>
         )
       })}
       {more > 0 && (
-        <span
+        <motion.span
+          variants={FOLD_AVATAR}
           role={interactive && onMore ? 'button' : undefined}
           tabIndex={interactive && onMore ? -1 : undefined}
           aria-label={interactive ? moreLabel : undefined}
@@ -281,9 +304,9 @@ export function BotFoldAvatars({
           className="kettu-bot-fold__more"
         >
           +{more}
-        </span>
+        </motion.span>
       )}
-    </span>
+    </motion.span>
   )
 }
 
@@ -314,10 +337,10 @@ function useHostFoldEntries(hostId: string | null, away: boolean): readonly Fold
   return useMemo(() => bots.map((bot) => ({ bot, away, hostId })), [bots, away, hostId])
 }
 
-/** A folded computer heading's Bots: 16 px avatars that open their Bot. */
+/** A folded computer heading's Bots: small avatars that open their Bot. */
 export function HostFoldAvatars({ hostId, away }: { hostId: string | null; away: boolean }) {
   const entries = useHostFoldEntries(hostId, away)
-  return <BotFoldAvatars entries={entries} size={16} max={HOST_FOLD_MAX} interactive />
+  return <BotFoldAvatars entries={entries} size={18} max={HOST_FOLD_MAX} interactive />
 }
 
 /**

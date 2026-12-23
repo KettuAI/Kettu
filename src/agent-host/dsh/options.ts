@@ -2,6 +2,7 @@
 // that model's reasoning level, and its mode, which is dsh's permission preset or its plan mode.
 // Its process starts with the model and the level.
 
+import { formatEffortLabel } from '@shared/effort'
 import type { ConfigOption } from '@shared/thread'
 import { t } from '../i18n'
 import type { Provider } from './credentials'
@@ -24,18 +25,6 @@ const DEEPSEEK_GROUP = 'DeepSeek'
 
 /** The level that sends none, so another route's model runs at its endpoint's own. */
 export const DEFAULT_LEVEL = 'default'
-
-/** The levels Kettu has a name for; a route may declare others, shown as written. */
-const NAMED_LEVELS = [
-  DEFAULT_LEVEL,
-  'off',
-  'minimal',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-] as const
 
 /** The modes, in the menu's order: plan mode, then the permission presets from narrow to broad. */
 export const MODES = ['plan', 'read-only', 'workspace-write', 'danger-full-access'] as const
@@ -206,9 +195,10 @@ export const MODE_KEYS = {
   'danger-full-access': 'fullAccess',
 } as const
 
+/** A level's own name, the same in every interface language; only Default is Kettu's to name. */
 function levelName(level: string, model?: ModelChoice): string {
-  const named = NAMED_LEVELS.find((known) => known === level)
-  return named ? t(`dsh.effort.${named}`) : (model?.effortNames?.[level] ?? level)
+  if (level === DEFAULT_LEVEL) return t('dsh.effort.default')
+  return model?.effortNames?.[level] ?? formatEffortLabel(level) ?? level
 }
 
 export function configOptions(choices: Choices, models: readonly ModelChoice[]): ConfigOption[] {

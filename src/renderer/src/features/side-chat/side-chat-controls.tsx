@@ -28,7 +28,6 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { dialStops, shownLevel } from '@renderer/features/session/composer/levels'
-import { useOptionNames } from '@renderer/features/session/composer/option-names'
 import {
   modelLists,
   moreInOrder,
@@ -88,7 +87,6 @@ export const SideChatControls = memo(function SideChatControls({
 }: SideChatControlsProps) {
   const { t } = useTranslation('session')
   const { t: tc } = useTranslation('composer')
-  const names = useOptionNames()
   const allOptions = useAgentOptionsStore((s) => optionsOn(s, hostId))
   const { providers: hostProviders, configs: hostProviderConfigs } = useHostModelProviders(hostId)
   const providerById = useMemo(
@@ -315,12 +313,12 @@ export const SideChatControls = memo(function SideChatControls({
     ? dialStops(effortOption, effectiveEffortOverride ?? inheritedEffortValue)
     : null
   const inheritedLevel = effortOption ? shownLevel(effortOption, inheritedEffortValue) : null
-  const inheritedEffortLabel = inheritedLevel && names.level(inheritedLevel)
+  const inheritedEffortLabel = inheritedLevel?.name
   const activeEffortStop = dial?.stops.find((s) => s.value === dial.shown)
   const effortTriggerText =
     effectiveEffortOverride !== null
       ? activeEffortStop
-        ? names.level(activeEffortStop)
+        ? activeEffortStop.name
         : effectiveEffortOverride
       : (inheritedEffortLabel ?? t('sideChat.controls.effortAuto'))
   const effortTip =
@@ -797,7 +795,7 @@ export const SideChatControls = memo(function SideChatControls({
                     <span className="kc-menu-check">
                       {selected && <PaneIcon icon={Tick02Icon} size={13} />}
                     </span>
-                    <span className="truncate">{names.level(stop)}</span>
+                    <span className="truncate">{stop.name}</span>
                   </DropdownMenuItem>
                 )
               })}

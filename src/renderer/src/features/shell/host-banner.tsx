@@ -60,7 +60,7 @@ export function HostBanner() {
   useLayoutEffect(() => {
     const row = root.current
     const main = document.querySelector('[data-kettu-region="main"]')
-    const corner = document.querySelector('.ui-as-corner__tools')
+    const corner = document.querySelector('.ui-as-corner')
     if (!row || !main || !corner || !shown || phone) return
     const place = () => {
       const left = Math.max(main.getBoundingClientRect().left, corner.getBoundingClientRect().right)
