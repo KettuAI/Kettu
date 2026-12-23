@@ -569,10 +569,10 @@
     }
   },
   "unsaved": {
-    "failed": "Latest changes could not be saved. Open it to see why.",
-    "no_answer": "An open viewer did not answer, so its latest changes may be missing.",
-    "unknown": "Kettu could not check that the latest changes are saved.",
-    "olderHost": "The computer it is on runs an older Kettu. Changes not saved yet in other windows or devices may be missing."
+    "failed": "Stopped: the latest changes could not be saved.",
+    "no_answer": "Stopped: an open viewer holds unsaved changes and did not answer.",
+    "unknown": "Stopped: the latest changes may not be saved yet.",
+    "olderHost": "Its computer runs an older Kettu: unsaved changes in other windows may be missing."
   },
   "history": {
     "title": "History",

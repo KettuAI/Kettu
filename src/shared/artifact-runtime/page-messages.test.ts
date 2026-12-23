@@ -16,7 +16,13 @@ import {
   type BookReport,
 } from './workbook-sheet'
 import { MAX_ARTIFACT_SCROLL_PX } from '../artifact-scroll'
-import { MESSAGE_BYTES, MAX_MULTI_SELECT, SNIPPET_CHARS, parseSelectMessage } from './page-messages'
+import {
+  MESSAGE_BYTES,
+  MAX_MULTI_SELECT,
+  SNIPPET_CHARS,
+  parseSelectMessage,
+  selectRate,
+} from './page-messages'
 
 const keyMessage = (extra: Record<string, unknown>) => ({
   v: RUNTIME_VERSION,
@@ -658,5 +664,17 @@ describe('document scroll reports', () => {
         }),
       ),
     ).toBeNull()
+  })
+})
+
+describe('how a frame may flood the window', () => {
+  it("counts an editor's save reports apart from what typing reports besides", () => {
+    const rate = (extra: object) => selectRate(parseSelectMessage(keyMessage(extra))!)
+    const save = { t: 'save', state: 'saved', version: 2, undo: true }
+    expect(rate({ doc: save })).toBe('save')
+    expect(rate({ deck: save })).toBe('save')
+    expect(rate({ book: save })).toBe('save')
+    expect(rate({ key: 'Escape' })).toBe('pick')
+    expect(rate({ scroll: { path: 'index.html', x: 0, y: 1 } })).toBe('anchor')
   })
 })

@@ -8,23 +8,21 @@ import {
   parsePageMessage,
   parseSelectMessage,
   RUNTIME_VERSION,
+  SELECT_RATES,
+  selectRate,
   type DriveMessage,
   type PageBox,
   type PageKey,
   type PageScrollReport,
   type PageSelection,
   type SelectMessage,
+  type SelectRate,
 } from '@shared/artifact-runtime/page-messages'
 import type { DeckReport } from '@shared/artifact-runtime/deck-sheet'
 import type { DocReport } from '@shared/artifact-runtime/document-sheet'
 import type { BookReport } from '@shared/artifact-runtime/workbook-sheet'
 import { isWeb } from '@renderer/lib/platform'
 import { listenPageErrors, receivePageError } from './page-errors'
-
-/** The picks a frame may report each second over its port; more are dropped. */
-const PICKS_PER_SECOND = 20
-/** The anchor bounds updates a frame may report each second over its port while scrolling. */
-const ANCHOR_UPDATES_PER_SECOND = 70
 
 /** What a select message carries besides a single pick: multi-selection, located element, pin, typed text, or live anchor bounds. */
 export type PickExtra = Pick<
@@ -128,9 +126,8 @@ export class FrameLink {
   private detachRuntime: (() => void) | null = null
   private readonly sticky = new Map<Sticky, DriveMessage>()
   private second = 0
-  private picks = 0
-  private anchorSecond = 0
-  private anchorUpdates = 0
+  /** The messages the frame sent over its port in `second`, by kind. */
+  private sent: Record<SelectRate, number> = { pick: 0, anchor: 0, save: 0 }
   private onKey: KeyListener | null = null
   private onScroll: ScrollListener | null = null
   private onDoc: DocListener | null = null
@@ -429,10 +426,7 @@ export class FrameLink {
       const parsed = parsePageMessage(event.data)
       if (!parsed) return
       if (parsed.kind === 'select') {
-        const allowed =
-          parsed.message.anchor !== undefined || parsed.message.scroll !== undefined
-            ? this.allowAnchor()
-            : this.allowPick()
+        const allowed = this.allow(selectRate(parsed.message))
         if (parsed.message.channel !== this.channel || !allowed) return
         deliver(this.origin, parsed.message)
         return
@@ -448,21 +442,12 @@ export class FrameLink {
     target.postMessage(message, '*', [port2])
   }
 
-  private allowPick(): boolean {
+  private allow(kind: SelectRate): boolean {
     const second = Math.floor(Date.now() / 1000)
     if (second !== this.second) {
       this.second = second
-      this.picks = 0
+      this.sent = { pick: 0, anchor: 0, save: 0 }
     }
-    return ++this.picks <= PICKS_PER_SECOND
-  }
-
-  private allowAnchor(): boolean {
-    const second = Math.floor(Date.now() / 1000)
-    if (second !== this.anchorSecond) {
-      this.anchorSecond = second
-      this.anchorUpdates = 0
-    }
-    return ++this.anchorUpdates <= ANCHOR_UPDATES_PER_SECOND
+    return ++this.sent[kind] <= SELECT_RATES[kind]
   }
 }

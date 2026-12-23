@@ -135,6 +135,7 @@ function useGrid(
         Grid.create(el, darkAtStart.current, {
           moved: () => events.current.moved(),
           edited: () => events.current.edited(),
+          typing: (open) => events.current.typing(open),
           released: () => events.current.released(),
           hovered: (at) => events.current.hovered(at),
         }),
@@ -314,6 +315,7 @@ function DrivenBook({
   const events = useRef<GridEvents>({
     moved: () => {},
     edited: () => {},
+    typing: () => {},
     released: () => {},
     hovered: () => {},
   })
@@ -434,6 +436,7 @@ function DrivenBook({
         saver.markEdited(stateRef.current.mode === 'edit')
         layout()
       },
+      typing: (open) => saver.markTyping(open),
       released: () => {
         if (!grid || stateRef.current.mode !== 'comment') return
         const picked = grid.selection()
@@ -520,7 +523,10 @@ function DrivenBook({
       if (!grid) return
       switch (ask.do) {
         case 'retry':
-          void saver.retry()
+          void grid
+            .finishTyping()
+            .catch(() => {})
+            .then(() => saver.retry())
           return
         case 'undo':
           void saver.undo()
@@ -587,6 +593,7 @@ function PlainBook({ config, view }: { config: ViewerConfig; view: ViewerView })
   const events = useRef<GridEvents>({
     moved: () => {},
     edited: () => {},
+    typing: () => {},
     released: () => {},
     hovered: () => {},
   })
@@ -650,6 +657,7 @@ function PrintBook({ config }: { config: ViewerConfig }) {
   const events = useRef<GridEvents>({
     moved: () => {},
     edited: () => {},
+    typing: () => {},
     released: () => {},
     hovered: () => {},
   })
