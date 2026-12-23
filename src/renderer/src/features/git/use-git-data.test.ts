@@ -323,6 +323,7 @@ import {
   clearChangesCache,
   clearCommitCaches,
   currentRepoKey,
+  retryCommit,
   useBranches,
   useChanges,
   useCommit,
@@ -821,6 +822,74 @@ describe('useStashes and useCommit cross-repository isolation', () => {
     expect(hook.current).toEqual({ data: null, error: 'commit unreadable in B' })
 
     hook.unmount()
+  })
+
+  it('shows one state of a commit everywhere, whichever place reads it (#10145)', async () => {
+    const repo = '/workspace/repo'
+    const oid = 'b'.repeat(40)
+    const details = commitDetails(oid, 'Read at last')
+    let fails = true
+    hostMock.mockImplementation(async () => {
+      if (fails) throw new Error('read timeout')
+      return details
+    })
+
+    const row = mountHook(() => useCommit(repo, oid, true))
+    await flushMicrotasks()
+    expect(row.current).toEqual({ data: null, error: 'read timeout' })
+
+    // The card reads it again; meanwhile the row keeps what it shows.
+    const failedCard = mountHook(() => useCommit(repo, oid, true))
+    expect(row.current.error).toBe('read timeout')
+    await flushMicrotasks()
+    failedCard.unmount()
+    fails = false
+    const card = mountHook(() => useCommit(repo, oid, true))
+    await flushMicrotasks()
+    expect(card.current).toEqual({ data: details, error: null })
+    expect(row.current).toEqual({ data: details, error: null })
+    expect(hostMock).toHaveBeenCalledTimes(3)
+
+    // What was read is not read again.
+    retryCommit(repo, oid)
+    expect(row.current.data).toBe(details)
+    expect(hostMock).toHaveBeenCalledTimes(3)
+    card.unmount()
+    row.unmount()
+  })
+
+  it('reads a failed commit again on a retry, once', async () => {
+    const repo = '/workspace/repo'
+    const oid = 'c'.repeat(40)
+    const details = commitDetails(oid, 'Read at last')
+    hostMock.mockRejectedValueOnce(new Error('read timeout')).mockResolvedValue(details)
+    const row = mountHook(() => useCommit(repo, oid, true))
+    await flushMicrotasks()
+
+    retryCommit(repo, oid)
+    retryCommit(repo, oid)
+    expect(row.current).toEqual({ data: null, error: null })
+    await flushMicrotasks()
+    expect(row.current).toEqual({ data: details, error: null })
+    expect(hostMock).toHaveBeenCalledTimes(2)
+    row.unmount()
+  })
+
+  it('keeps every commit on screen, however many there are', async () => {
+    const repo = '/workspace/repo'
+    hostMock.mockImplementation(async (_method, params) =>
+      commitDetails((params as { oid: string }).oid, 'Subject'),
+    )
+    const rows = Array.from({ length: 80 }, (_, i) =>
+      mountHook(() => useCommit(repo, String(i).padStart(40, '0'), true)),
+    )
+    await flushMicrotasks()
+    for (const row of rows) {
+      row.rerender()
+      expect(row.current.data).not.toBeNull()
+    }
+    expect(hostMock).toHaveBeenCalledTimes(80)
+    for (const row of rows) row.unmount()
   })
 })
 
