@@ -116,7 +116,7 @@ function parseIpv4Octets(text: string): [number, number, number, number] | null 
 }
 
 /** Strict 4-octet decimal dotted-quad parser used for IPv6 embedded IPv4 suffixes (RFC 4291). */
-function parseStrictDottedIpv4(text: string): [number, number, number, number] | null {
+export function parseStrictDottedIpv4(text: string): [number, number, number, number] | null {
   const parts = text.split('.')
   if (parts.length !== 4) return null
   const octets: number[] = []
@@ -140,7 +140,7 @@ function parseHexGroups(part: string): number[] | null {
   return groups
 }
 
-function parseIpv6(text: string): { groups: number[]; hasZone: boolean } | null {
+export function parseIpv6(text: string): { groups: number[]; hasZone: boolean } | null {
   if (!text.includes(':')) return null
   let addr = text
   let hasZone = false

@@ -11,6 +11,7 @@ import type {
   McpOAuth,
   McpSpec,
 } from '@shared/marketplace'
+import { hostFetch } from '../network'
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import { isPublicHost } from '../plugin-runtime/network'
@@ -103,9 +104,9 @@ export class MarketConnectionsService {
   private lastSaved = 0
 
   constructor(private readonly deps: ConnectionsDeps) {
-    this.fetch = deps.fetch ?? fetch
+    this.fetch = deps.fetch ?? hostFetch
     this.publicFetch =
-      deps.publicFetch ?? (deps.fetch && deps.fetch !== fetch ? deps.fetch : defaultPublicFetch)
+      deps.publicFetch ?? (deps.fetch && deps.fetch !== hostFetch ? deps.fetch : defaultPublicFetch)
     this.now = deps.now ?? Date.now
   }
 

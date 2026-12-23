@@ -1,3 +1,4 @@
+import { useInstalledText } from './use-item-text'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
@@ -354,8 +355,17 @@ export function useKeptServers(query: string): { server: MarketServer; listing: 
   const kept = useSettingsStore((s) => s.settings.marketplace.mcp)
   // The catalog gives a kept server its mark, badge and line once it has answered.
   useMarketplaceStore((s) => s.catalog)
+  const texts = useInstalledText()
   const needle = query.trim().toLocaleLowerCase()
-  return kept
+  const named = useMemo(
+    () =>
+      kept.map((server) => {
+        const title = texts.server(server).name
+        return title === server.title ? server : { ...server, title }
+      }),
+    [kept, texts],
+  )
+  return named
     .map((server) => ({ server, listing: listingOf(scope, server) }))
     .filter(({ listing, server }) => matchesQuery(listing, query) || server.name.includes(needle))
 }

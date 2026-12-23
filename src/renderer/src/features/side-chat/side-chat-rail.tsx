@@ -112,6 +112,7 @@ import {
   setSideDraft,
   steerSide,
   storedImageInputs,
+  takeSideChatFocus,
   unqueueSide,
   useSideChatStore,
   type SideDraftImage,
@@ -199,6 +200,7 @@ const SideDraftTextarea = memo(function SideDraftTextarea({
       value={text}
       placeholder={placeholder}
       aria-label={ariaLabel}
+      data-side-chat-input={sessionId}
       onChange={onChange}
       onKeyDown={onKeyDown}
       onPaste={onPaste}
@@ -372,8 +374,8 @@ const SideChat = memo(function SideChat({
   const atImageLimit = draftImages.length >= SIDE_IMAGE_LIMIT
 
   useEffect(() => {
-    if (focusAsked > 0) input.current?.focus()
-  }, [focusAsked])
+    if (focusAsked > 0 && takeSideChatFocus(sessionId)) input.current?.focus()
+  }, [focusAsked, sessionId])
 
   // Follows the newest answer while the reader is at the bottom, and always to a new question.
   const count = entries.length

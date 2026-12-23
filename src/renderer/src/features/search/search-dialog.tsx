@@ -100,6 +100,7 @@ import {
   GLOBAL_SCOPE_KIND,
   isSearchEntryStale,
   isSearchGroupStale,
+  parentThatMatched,
   resolveGroupMoreAction,
   resolveSearchFeedbackState,
   type HostSearchFailure,
@@ -331,7 +332,7 @@ function SearchPalette() {
     [expansionContext],
   )
   const archived = useLazyArchivedSessions(includeArchived, query)
-  const found = useSearchEntries({ includeArchived, lazyArchived: archived.summaries })
+  const found = useSearchEntries({ includeArchived, lazyArchived: archived.items })
   const conversations = useConversationHits(query, includeArchived)
   const others = useOtherHosts()
   const namesHosts = useNamesHosts()
@@ -403,6 +404,7 @@ function SearchPalette() {
     (scope === 'bots' && !botsLoaded) ||
     (scope === 'tasks' && !tasksLoaded)
 
+  const pluginsSearching = scope === 'all' && added.searching
   const feedback = resolveSearchFeedbackState({
     scope,
     includeArchived,
@@ -411,7 +413,7 @@ function SearchPalette() {
     scopeLoading,
     conversations: {
       short: conversations.short,
-      searching: conversations.searching || (scope === 'all' && added.searching),
+      searching: conversations.searching || pluginsSearching,
       failures: conversations.failures,
     },
     archived: {
@@ -469,7 +471,13 @@ function SearchPalette() {
       label,
       logo,
       commands: [
-        ...group.items.map((entry) => commandOf(entry, isSearchEntryStale(entry, stale))),
+        ...group.items.map((entry) => {
+          const command = commandOf(entry, isSearchEntryStale(entry, stale))
+          const parent = entry.kind === 'session' ? parentThatMatched(entry.parent, words) : null
+          if (parent === null) return command
+          const hint = [t('search.subSessionOf', { title: parent }), entry.meta]
+          return { ...command, hint: hint.filter(Boolean).join(' \u00b7 ') }
+        }),
         ...more,
       ],
     }
@@ -521,12 +529,16 @@ function SearchPalette() {
     // A quick answer shows nothing in between; a slow one shows rows where the results will be.
     empty = (
       <div className="kettu-search-empty" role="status">
-        {conversations.slow &&
+        {pluginsSearching ? (
+          <span>{t('search.searchingPlugins')}</span>
+        ) : (
+          conversations.slow &&
           (scope === 'conversations' ? (
             <ConversationSkeleton />
           ) : (
             <span>{t('search.searching')}</span>
-          ))}
+          ))
+        )}
       </div>
     )
   } else if (feedback.emptyMode === 'loading-archived') {
@@ -690,6 +702,7 @@ function SearchPalette() {
       : feedback.showArchivedLoadingNote
         ? t('search.loadingArchived')
         : null,
+    results.groups.length > 0 && pluginsSearching && t('search.searchingPlugins'),
   ].filter(Boolean)
 
   // The count of what was found, for those who cannot see the list change.

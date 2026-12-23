@@ -11,6 +11,13 @@ import path from 'node:path'
 import type { Duplex } from 'node:stream'
 import tls from 'node:tls'
 import type { Platform } from '@shared/platform'
+import {
+  addressGroups,
+  bypassEntries,
+  isBypassRange,
+  parseBypassSubnet,
+  subnetHolds,
+} from '@shared/proxy-bypass'
 import { getEnv, type Env } from './find-command'
 
 export type SystemProxyResolver = (url: string) => Promise<string | null>
@@ -82,13 +89,13 @@ export function normalizeProxyUrl(raw: string): string | null {
 /** Strips any embedded username/password before surfacing a proxy URL in errors or logs. */
 export function redactProxyUrl(proxyUrl: string): string {
   const parsed = URL.parse(proxyUrl)
-  if (!parsed) return proxyUrl.replace(/\/\/[^/@\s]+@/g, '//')
+  if (!parsed) return redactCredentialsInText(proxyUrl)
   return `${parsed.protocol}//${parsed.host}`
 }
 
 /** Removes any `user:pass@` credentials embedded in arbitrary network error text. */
 export function redactCredentialsInText(text: string): string {
-  return text.replace(/([a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/gi, '$1')
+  return text.replace(/([a-z][a-z0-9+.-]*:\/\/)[^/?#\s]+@/gi, '$1')
 }
 
 /** Whether a normalized proxy URL uses SOCKS5 rather than HTTP/HTTPS CONNECT. */
@@ -111,7 +118,7 @@ function wildcardToRegExp(pattern: string): RegExp {
 /**
  * Checks whether `url` matches a `NO_PROXY` or Windows `ProxyOverride` list.
  * Supports comma or semicolon separators, `*`, `.domain`, `domain`, `*.domain`, `host:port`,
- * IPv6 bracketed hosts, and Windows `<local>` (hostnames without dots).
+ * IPv6 bracketed hosts, Windows `<local>` (hostnames without dots), and address ranges.
  */
 export function matchesNoProxy(url: URL, noProxy: string | undefined): boolean {
   if (!noProxy) return false
@@ -120,16 +127,19 @@ export function matchesNoProxy(url: URL, noProxy: string | undefined): boolean {
     .replace(/\.$/, '')
     .toLowerCase()
   const targetPort = url.port || defaultPortForProtocol(url.protocol)
-  const entries = noProxy
-    .split(/[,;]/)
-    .map((entry) => entry.trim())
-    .filter(Boolean)
+  const address = addressGroups(hostname)
 
-  for (const rawEntry of entries) {
+  for (const rawEntry of bypassEntries(noProxy)) {
     const entry = rawEntry.toLowerCase()
     if (entry === '*') return true
     if (entry === '<local>') {
-      if (!hostname.includes('.')) return true
+      if (!hostname.includes('.') && !address) return true
+      continue
+    }
+    if (isBypassRange(entry)) {
+      const subnet = address && parseBypassSubnet(entry)
+      if (!subnet || (subnet.port !== null && subnet.port !== targetPort)) continue
+      if (subnetHolds(subnet, address)) return true
       continue
     }
 
@@ -384,7 +394,13 @@ export function parseMacScutilProxy(output: string, url: URL): string | null {
     if (kv) fields.set(kv[1]!, kv[2]!.trim())
   }
 
-  if (exceptions.length > 0 && matchesNoProxy(url, exceptions.join(','))) return null
+  // macOS leaves out an IPv4 range's last zeros, as in its own `169.254/16`.
+  const whole = exceptions.map((entry) =>
+    entry.replace(/^(\d+(?:\.\d+){0,2})(?=\/)/, (start) =>
+      [...start.split('.'), '0', '0', '0'].slice(0, 4).join('.'),
+    ),
+  )
+  if (whole.length > 0 && matchesNoProxy(url, whole.join(','))) return null
 
   const formatHostPort = (host: string, port: string): string =>
     host.includes(':') && !host.startsWith('[') ? `[${host}]:${port}` : `${host}:${port}`

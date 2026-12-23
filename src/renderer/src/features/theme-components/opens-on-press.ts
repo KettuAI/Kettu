@@ -1,7 +1,9 @@
 import type { KeyboardEvent, MouseEvent, SyntheticEvent } from 'react'
 
+// In a part of Kettu's, whatever takes the focus is a control, and `data-own-press` marks a whole
+// one that has room around what it is pressed on, such as the strip of a routine's runs.
 const OWN_PRESS =
-  '[data-kc-action], a[href], button, input, textarea, select, [role="button"], [role="switch"], [role="checkbox"], [role="menuitem"]'
+  '[data-kc-action], a[href], button, input, textarea, select, [role="button"], [role="link"], [role="switch"], [role="checkbox"], [role="menuitem"], [data-kc-part] [tabindex], [data-own-press]'
 
 /** Whether a press on a card is the card's own, not one on a control in it or in a menu it opened. */
 function isCards(event: SyntheticEvent<HTMLElement>): boolean {

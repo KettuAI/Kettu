@@ -40,6 +40,7 @@ import type {
 import type { ProxyHealthMonitor } from '../proxy-health'
 import type { RegistryAgents, RegistryFetchOptions } from '../registry'
 import { QUIT_AGENT_STOP_MS } from '../quit'
+import type { HostNetwork } from '../network'
 import type { EnvironmentService } from '../shell-env'
 import { DEFAULT_SPAWN_BUSY_RETRY_DELAYS_MS } from '../spawn-retry'
 import type {
@@ -259,6 +260,8 @@ export interface AgentManagerDeps extends DriverOverrides {
   nodeRuntime: NodeRuntime
   appVersion: string
   env: EnvironmentService
+  /** The host's way out to the internet; without one, only the environment's proxies are known. */
+  network?: HostNetwork
   diagnostics: Diagnostics
   /** Keeps an ACP agent's messages by session, for the Requests pane. */
   acpMessages?: { add(agentId: AgentId, direction: 'in' | 'out', message: unknown): void }

@@ -3,6 +3,7 @@
 // reaches a result.
 
 import type { ProviderBalance } from '@shared/agent-host'
+import { hostFetch } from '../network'
 import { t } from '../i18n'
 import { failedUsage, type ProviderUsage } from '../opencode/provider-usage'
 import { object, readBody } from '../vendor-usage/common'
@@ -62,7 +63,7 @@ export async function readAccountBalance(query: AccountBalanceQuery): Promise<Ac
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), query.timeoutMs ?? TIMEOUT)
   try {
-    const response = await (query.fetch ?? globalThis.fetch)(SUMMARY_URL, {
+    const response = await (query.fetch ?? hostFetch)(SUMMARY_URL, {
       method: 'GET',
       headers: { accept: 'application/json', 'x-dsh-auth-token': query.token },
       redirect: 'error',

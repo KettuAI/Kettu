@@ -162,6 +162,7 @@
     "pluginFailed": "没有响应"
   },
   "pop": {
+    "replied": "已回复",
     "appReady": "Kettu {{version}} 已就绪",
     "appReadyBody": "重启后更新，会话会自动恢复",
     "appAvailable": "Kettu {{version}} 可以更新了",

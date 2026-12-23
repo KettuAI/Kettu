@@ -925,10 +925,16 @@ export class EnvironmentService {
 
   /**
    * The environment for agents and git: resolved, without Electron's variables, with the proxy.
-   * An agent's own adds its per-agent proxy override and configuration folder; git, commands,
-   * harness installs/updates and the terminal use only the global proxy.
+   * An agent's own adds its per-agent proxy override and configuration folder; git, commands and
+   * the terminal use only the global proxy.
    */
   agentEnv(agentId?: AgentId): Env {
+    const env = this.toolEnv(agentId)
+    return agentId ? applyConfigFolder(env, this.configFolders[agentId], this.deps.platform) : env
+  }
+
+  /** The environment that installs or updates an agent: its proxy, without its own folder. */
+  toolEnv(agentId?: AgentId): Env {
     const { platform } = this.deps
     const base = this.resolved?.env ?? withoutElectronVars(this.deps.baseEnv, platform)
     const proxyOptions =
@@ -939,8 +945,13 @@ export class EnvironmentService {
       ? applyAgentProxy(base, this.proxy, this.agentProxies[agentId], platform, proxyOptions)
       : applyProxy(base, this.proxy, platform, proxyOptions)
     // Worktrees sit a level deeper than their projects, which passes MAX_PATH sooner on Windows.
-    const env = withLongPaths(applied, platform)
-    return agentId ? applyConfigFolder(env, this.configFolders[agentId], platform) : env
+    return withLongPaths(applied, platform)
+  }
+
+  /** Whether the system's proxy applies where no variable names one: not with a custom or none. */
+  followsSystemProxy(agentId?: AgentId): boolean {
+    const own = agentId ? this.agentProxies[agentId] : undefined
+    return resolveEffectiveAgentProxy(this.proxy, own).kind === 'environment'
   }
 
   nodeProbe(): NodeProbe {

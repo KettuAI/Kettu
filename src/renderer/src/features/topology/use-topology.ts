@@ -29,6 +29,7 @@ function otherComputer(host: OtherHost, status: RemoteStatus | null): TopoComput
     connection: host.connection,
     lastOnlineAt: host.lastOnlineAt,
     ...(host.ssh ? { ssh: true } : {}),
+    ...(host.deviceId ? { deviceId: host.deviceId } : {}),
   }
 }
 

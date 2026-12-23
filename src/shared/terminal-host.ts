@@ -54,6 +54,11 @@ export interface TerminalInfo {
    * Optional on the wire so older hosts remain compatible.
    */
   waitingSource?: TerminalWaitingSource | null
+  /**
+   * Its command is not typed yet: the shell asks something as it starts, or still loads. It goes
+   * in once the shell waits for a command.
+   */
+  commandHeld?: true
   /** Last localhost address with a port seen in output, scanned by the terminal host. */
   localUrl?: string | null
   /** Started by `terminals.signIn`: `projectPath` is the home folder, and it is in no panel. */

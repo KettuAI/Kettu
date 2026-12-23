@@ -2151,6 +2151,7 @@
     "columns_other": "{{count}} columns"
   },
   "command": {
+    "copied": "Copied",
     "run": "Run",
     "more": "More ways to run",
     "runNote": "In a new terminal; {{agent}} follows the output",
@@ -2164,6 +2165,7 @@
     "runAgain": "Run again",
     "state": {
       "running": "Running",
+      "held": "Not started: the shell may be asking something",
       "password": "Waiting for your password",
       "ended": "Ended",
       "shellExited": "Shell exited with code {{code}}",

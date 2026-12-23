@@ -563,6 +563,18 @@ describe('buildHostActivitySnapshot 工作流实时活动聚合', () => {
     })
   })
 
+  it('keeps a reply out of ended until its background tasks end (#9931)', () => {
+    const replied = makeSession({
+      attention: 'unread',
+      lastTurn: { endedAt: BASE_NOW - 1_000, reason: 'end_turn', summary: 'Started the build' },
+      stillRunning: { commands: 1, subagents: 0, reportsBack: true },
+    })
+    const endedOf = (session: SessionSummary) =>
+      buildHostActivitySnapshot({ now: BASE_NOW, sessions: [session], tasks: [] }).ended
+    expect(endedOf(replied)).toEqual([])
+    expect(endedOf({ ...replied, stillRunning: null })).toHaveLength(1)
+  })
+
   it('任务完成进入 ended 2 分钟窗口，超时或已读后自然清空', () => {
     const doneTask = makeTask({
       status: 'done',

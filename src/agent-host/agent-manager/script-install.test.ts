@@ -25,12 +25,17 @@ describe('a program its vendor script installed (#10288)', () => {
     },
   ): Promise<{ command: string | undefined; asked: string[]; env: Env | undefined }> {
     const asked: string[] = []
-    const regions = new ScriptRegions(async (input) => {
+    const fetch = async (input: string | URL | Request) => {
       asked.push(String(input))
       if (!up.includes(String(input))) throw new Error('unreachable')
       return new Response(null)
+    }
+    const routes = await new ScriptRegions().installsFor(installs, program, {
+      platform,
+      env,
+      home,
+      fetch,
     })
-    const routes = await regions.installsFor(installs, program, { platform, env, home })
     const plan = await updatePlan(routes, 'script', {
       platform,
       env: { PATH: platform === 'win32' ? 'C:\\bin' : '/usr/bin' },
