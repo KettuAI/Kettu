@@ -6793,6 +6793,18 @@ describe('static model provider requests', () => {
     )
   })
 
+  it('validates reminders.* RPC params', () => {
+    const set = { sessionId: 's1', at: 5, wall: '2026-06-10T09:00', note: '', id: 'r1' }
+    expect(posix['reminders.set']({ ...set, extra: 1 })).toEqual(set)
+    rejects(() => posix['reminders.set']({ ...set, at: '5' }))
+    rejects(() => posix['reminders.set']({ ...set, at: Infinity }))
+    rejects(() => posix['reminders.set']({ ...set, wall: '2026-02-30T09:00' }))
+    rejects(() => posix['reminders.set']({ ...set, note: 'x'.repeat(1001) }))
+    rejects(() => posix['reminders.cancel']({}))
+    rejects(() => posix['reminders.complete']({ sessionId: 's1', id: 'r1', how: 'seen' }))
+    rejects(() => posix['reminders.undo']({ sessionId: 's1', id: 'r1' }))
+  })
+
   it('validates all agentInbox.* RPC params', () => {
     // agentInbox.list
     expect(posix['agentInbox.list'](undefined)).toEqual({})

@@ -1,3 +1,5 @@
+import { snoozeFromNotification } from '@renderer/features/reminders/notices'
+import { completeReminder } from '@renderer/stores/reminders'
 import { useEffect } from 'react'
 import {
   createDeepLinkNavigationCoordinator,
@@ -244,6 +246,14 @@ export function useAppCommands(): void {
           break
         case 'open-session':
           coordinator.submit(command)
+          if (command.reminderId) {
+            const { sessionId, reminderId: id } = command
+            void completeReminder({ sessionId, id }, 'opened').catch(() => {})
+          }
+          break
+        case 'snooze-reminder':
+          coordinator.cancel()
+          snoozeFromNotification(command.sessionId, command.title)
           break
         case 'open-project-target':
           coordinator.submit(command)

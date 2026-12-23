@@ -132,7 +132,8 @@
     "discoveryBody": "{{name}} 登录了你的 Kettu 账号，请求添加为这台电脑的设备。",
     "joinedTitle": "{{name}} 已加入 {{host}}",
     "joinedBody": "它现在能用这台电脑了。不是你加的就移除。",
-    "remove": "移除"
+    "remove": "移除",
+    "remindAgain": "再推迟"
   },
   "attachments": {
     "hostDown": "智能体后台进程没有运行，请等它重启后再试。"

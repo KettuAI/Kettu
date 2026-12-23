@@ -9,6 +9,7 @@ import { botChatOfSession, botSessionTitle } from '@shared/bots'
 import type { Locale } from '@shared/locale'
 import { eventToast } from '@renderer/components/ui/toast'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
+import { noticeOfReminder } from '@renderer/features/reminders/notices'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { shownBotChatSession, useBotsStore } from '@renderer/stores/bots'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
@@ -123,6 +124,10 @@ export function buildAttentionToastContent(
 }
 
 export function noticeOf(notice: AttentionNotice): void {
+  if (!isTaskAttentionNotice(notice) && notice.reminder) {
+    noticeOfReminder(notice, notice.sessionId, notice.reminder)
+    return
+  }
   const view = useViewStore.getState()
   if (isTaskAttentionNotice(notice)) {
     if (shownTaskId(view) === notice.taskId) return
