@@ -120,6 +120,7 @@ import { BotRecords, localBotRecords, type BotListEntry } from './bot-records'
 import type { BotRecordStore } from './records/calls'
 import { readHandoffLedger, type HandoffLedger } from './handoff-ledger'
 import { RequestStore } from './request-store'
+import { parseResume } from './remote-resume'
 import { parseHeldReplyFiles, type HeldReplyFile } from './reply-files'
 import { parseChannelWaiting, type ChannelWaitingMessage } from './channel-waiting'
 import { parseWebhookSessionsState, type WebhookSessionsState } from './webhook-sessions'
@@ -1604,6 +1605,7 @@ function parseRequest(raw: unknown): BotRequest | null {
     o.interruptions > 0
       ? { interruptions: o.interruptions }
       : {}),
+    ...parseResume(o.resume),
     archivedAt: typeof o.archivedAt === 'number' ? o.archivedAt : null,
     ...(typeof o.taskId === 'string' && o.taskId.length > 0 ? { taskId: o.taskId } : {}),
     ...(typeof o.attempt === 'number' && Number.isInteger(o.attempt) && o.attempt > 1

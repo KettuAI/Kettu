@@ -873,6 +873,7 @@
     "worktreeLabel": "在独立 Git Worktree 中启动",
     "worktreeHint": "在新分支中隔离修改，不影响主工作区。",
     "startFailed": "未能在目标电脑上启动派发会话",
+    "startUnsure": "{{host}} 没有及时响应，会话可能已经启动。可以在侧边栏的 {{host}} 下查看。原样再派发一次，Kettu 会接回那个会话，不会另开一个。",
     "localHostUnavailable": "请先在本机开启远程访问，其他已配对电脑才能向本机派发任务。",
     "cancel": "取消",
     "confirm": "确认并派发",

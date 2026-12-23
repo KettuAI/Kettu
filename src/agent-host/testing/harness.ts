@@ -11,6 +11,7 @@ import type {
   HostResult,
   SessionSummary,
 } from '@shared/agent-host'
+import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
 import type { HostToMain } from '@shared/host-control'
 import type { PluginRecall } from '@shared/plugin-recalls'
 import type { PortChannel } from '@shared/port-channel'
@@ -336,6 +337,8 @@ export interface TestHostOptions {
   startedSessions?: HostSettings['startedSessions']
   /** 可选跨主机桥接回调，用于双主机端到端集成测试。 */
   hostBridge?: HostOptions['hostBridge']
+  /** The same for what a Bot asks of its computers. */
+  botRemote?: (call: BotRemoteCall) => Promise<BotRemoteAnswer>
   /** 可选终端控制通道回调，用于验证 `host:terminal-call`（如项目脚本或回复代码块运行）。 */
   onTerminalCall?: (call: TerminalCall) => TerminalCallAnswer | Promise<TerminalCallAnswer>
   /** Called when the host ends itself for its parent to start another. */
@@ -528,7 +531,17 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
         })
       }
       // Single-host tests have no paired remote computers unless a test injects a bridge.
-      if (message.type === 'host:bot-remote-call' && message.call.kind === 'list_targets') {
+      if (message.type === 'host:bot-remote-call' && options.botRemote) {
+        const { callId, call } = message
+        void options.botRemote(call).then((result) => {
+          // The first calls come while the host still starts, as the Marketplace's below.
+          const answer = () => {
+            if (started) started.botRemoteResult(callId, result)
+            else setTimeout(answer, 1).unref()
+          }
+          answer()
+        })
+      } else if (message.type === 'host:bot-remote-call' && message.call.kind === 'list_targets') {
         const { callId } = message
         queueMicrotask(() => started?.botRemoteResult(callId, { ok: true, data: [] }))
       }
