@@ -47,6 +47,8 @@ const REVEAL_PULSE_MS = 950
 const REVEAL_PULSE_REDUCED_MS = 750
 const VISIBLE_EDGE_MARGIN_PX = 8
 const MAX_FIND_FRAMES = 10
+/** Twice what a fold takes to glide open. */
+const MAX_GLIDE_WAIT_MS = 640
 
 const SIDEBAR_REVEAL_KEYS = {
   pinnedGroup: PINNED_GROUP,
@@ -148,6 +150,7 @@ function scheduleRowReveal(
 ): void {
   if (typeof requestAnimationFrame !== 'function') return
   let attempts = 0
+  const giveUpAt = performance.now() + MAX_GLIDE_WAIT_MS
   const tick = () => {
     pendingRafId = null
     if (seq !== activeRevealSeq) return
@@ -156,6 +159,11 @@ function scheduleRowReveal(
       if (++attempts < MAX_FIND_FRAMES) {
         pendingRafId = requestAnimationFrame(tick)
       }
+      return
+    }
+    // While a list around the row glides open, there is not yet room to scroll the row into.
+    if (row.closest('[data-folding]') && performance.now() < giveUpAt) {
+      pendingRafId = requestAnimationFrame(tick)
       return
     }
     const reduced = prefersReducedMotion()
