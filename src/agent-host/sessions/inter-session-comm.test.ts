@@ -3187,6 +3187,24 @@ describe('questions that end, and reports that arrive while one is open (#10151)
     expect(answered).not.toHaveProperty('questionEnd')
   })
 
+  it("keeps Kettu's own queued message behind an open question", async () => {
+    const { sessions, fake, id, target, entry } = await running()
+    const answer = ask(target, 'q1')
+    const notice = [{ type: 'text' as const, text: 'System notice' }]
+    const queued = await sessions.queue(id, notice, undefined, undefined, undefined, {
+      kettu: true,
+    })
+    await sessions.steer(id, queued.itemId!)
+    expect(fake.steers).toHaveLength(0)
+    expect((await sessions.open(id)).session.queue).toHaveLength(1)
+    const open = await entry('q1')
+    if (open?.kind !== 'tool' || !open.permission) throw new Error('The question is not open')
+    await sessions.respond(id, open.permission.requestId, {
+      answers: [{ question: 0, choices: [0] }],
+    })
+    await expect(answer).resolves.toEqual({ answers: [{ question: 0, choices: [0] }] })
+  })
+
   it('says the user cancelled it when the turn is stopped', async () => {
     const { sessions, id, target, entry } = await running()
     const answer = ask(target, 'q1')

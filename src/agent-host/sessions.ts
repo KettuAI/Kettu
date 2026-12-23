@@ -42802,6 +42802,8 @@ export class SessionManager {
       live.thread.session.status === 'running' &&
       live.turn !== null &&
       !live.turn.ended &&
+      // A message that stops the turn starts the next one; it must not join the one it stops.
+      !(live.turn.cancelRequested && live.sendNextInterSession) &&
       live.turn.promptDispatched === true &&
       !live.turn.autoCompact &&
       live.connection !== null &&
