@@ -20317,6 +20317,7 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
               },
             },
           ],
+          effects: [],
         })
         return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
       },

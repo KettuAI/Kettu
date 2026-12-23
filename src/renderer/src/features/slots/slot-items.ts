@@ -10,10 +10,10 @@ import type { PluginViewError } from '@shared/plugin-views'
 import { VIEW_ICONS } from '@renderer/features/plugin-views/icons'
 import { openLinkIn } from '@renderer/features/session/open-link'
 import { hostAt } from '@renderer/lib/host'
-import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
 import {
   itemsKey,
   loadPluginItems,
+  refreshPluginItems,
   showPluginItems,
   usePluginItemsStore,
   type ItemsPlace,
@@ -50,19 +50,7 @@ function LineReader({ entry, sessionId }: { entry: PluginEntry; sessionId: strin
   })
   useEffect(() => {
     if (seconds === undefined) return
-    let due = false
-    const refresh = () => {
-      due = isPageHidden()
-      if (!due) void loadPluginItems(place, true)
-    }
-    const timer = setInterval(refresh, seconds * 1000)
-    const stop = subscribePageVisibility((hidden) => {
-      if (!hidden && due) refresh()
-    })
-    return () => {
-      clearInterval(timer)
-      stop()
-    }
+    return refreshPluginItems(place, seconds)
   }, [place, seconds])
   return null
 }

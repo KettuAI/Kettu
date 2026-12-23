@@ -147,12 +147,17 @@ export function FloatingBoardStage({
     syncComposerHeight()
     if (typeof ResizeObserver === 'undefined') return
     const resizeDefer = createShellResizeDeferrer(composer, syncComposerHeight)
+    // The height resizes the board, whose own observers would run in this same pass and end it with
+    // a "ResizeObserver loop" error, so it is written in the next frame.
+    let frame = 0
     const observer = new ResizeObserver(() => {
       if (resizeDefer.defer()) return
-      syncComposerHeight()
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(syncComposerHeight)
     })
     observer.observe(composer)
     return () => {
+      cancelAnimationFrame(frame)
       resizeDefer.dispose()
       observer.disconnect()
     }

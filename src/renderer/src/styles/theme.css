@@ -220,6 +220,8 @@
   --color-kind-slides-tint: var(--kind-slides-tint);
   --color-kind-sheet: var(--kind-sheet);
   --color-kind-sheet-tint: var(--kind-sheet-tint);
+  --color-kind-diagram: var(--kind-diagram);
+  --color-kind-diagram-tint: var(--kind-diagram-tint);
   --color-warning: var(--warning);
   --color-warning-tint: var(--warning-tint);
   --color-link: var(--link);

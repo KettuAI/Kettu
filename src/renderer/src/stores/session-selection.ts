@@ -45,6 +45,19 @@ export function selectionFor(id: string, ids: readonly string[]): readonly strin
   return ids.length > 1 && ids.includes(id) ? ids : null
 }
 
+/** Lets go of the picked rows the sidebar no longer shows, so a menu never acts on them. */
+export function retainSelected(shown: () => ReadonlySet<string>): void {
+  const { ids, anchor } = useSessionSelection.getState()
+  if (ids.length === 0) return
+  const listed = shown()
+  const kept = ids.filter((id) => listed.has(id))
+  if (kept.length === ids.length) return
+  useSessionSelection.setState({
+    ids: kept,
+    anchor: anchor !== null && listed.has(anchor) ? anchor : null,
+  })
+}
+
 function prune(byId: Record<string, SessionSummary>): void {
   const { ids, anchor } = useSessionSelection.getState()
   if (ids.length === 0 && anchor === null) return

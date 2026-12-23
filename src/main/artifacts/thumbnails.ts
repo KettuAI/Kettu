@@ -140,6 +140,7 @@ export function thumbnailDocument(
   if (part.theme) query.set('theme', part.theme)
   if (part.sheet !== undefined) query.set('sheet', String(part.sheet))
   if (part.section !== undefined) query.set('section', part.section)
+  if (part.page !== undefined) query.set('page', part.page)
   const search = query.size > 0 ? `?${query.toString().replace(/&/g, '&amp;')}` : ''
   const page = `${root}${versionUrlPath(version)}${search}`
   // A page file's path is escaped segment by segment, so it cannot leave the attribute.

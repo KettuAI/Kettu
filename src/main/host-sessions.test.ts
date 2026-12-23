@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events'
+import type { WebContents } from 'electron'
 import { describe, expect, it, vi } from 'vitest'
 import { HOST_REQUEST_LIMITS } from '@shared/host-request-limits'
 import { isOtherHostMethod } from '@shared/host-sessions'
@@ -575,5 +576,29 @@ describe('HostSessions remote harness update proxy', () => {
     }
 
     relay.close()
+  })
+})
+
+describe('HostSessions windows', () => {
+  it('keeps one listener on a page that reloads many times', () => {
+    const page = Object.assign(new EventEmitter(), {
+      isDestroyed: () => false,
+      postMessage: vi.fn(),
+    })
+    const ports: FakePort[] = []
+    const relay = new HostSessions({
+      channel: () => {
+        const [port1, port2] = portPair()
+        ports.push(port1)
+        return { port1, port2 }
+      },
+    })
+    for (let i = 0; i < 20; i++) {
+      relay.connect(page as unknown as WebContents)
+      expect(page.listenerCount('destroyed')).toBe(1)
+      // The old document's port closes as the page loads again.
+      ports[i]!.close()
+    }
+    expect(page.listenerCount('destroyed')).toBe(0)
   })
 })

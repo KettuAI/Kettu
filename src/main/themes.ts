@@ -860,7 +860,6 @@ async function readSingleJsonThemeDetailed(
     return { result: { ok: false, error: { code: 'too-large', file: basename(path), line: 1 } } }
   }
   const result = checkThemeJsonBytes(data, basename(path))
-  if (!result.ok) return { result }
   return {
     result,
     ...(BigInt(data.byteLength) === info.size ? { fingerprint: fileStatSignature(info) } : {}),
@@ -1010,6 +1009,8 @@ function toInstalled(id: string, result: Exclude<ThemeReadResult, { ok: false }>
 export interface ThemeFolder {
   installed: InstalledTheme[]
   failed: Map<string, ThemeLoadFailure>
+  /** Metadata fingerprints of the files among `failed` that were read and are no valid theme. */
+  failedFingerprints?: Map<string, string>
   /** Disk layout for each known theme id (`<id>.json` vs `<id>/`). */
   layouts?: Map<string, 'file' | 'package'>
   /** Validated on-disk package root directory for each folder-based theme id. */
@@ -1033,6 +1034,7 @@ export async function readThemeFolder(
   dir: string,
   cache?: ReadonlyMap<string, CachedThemeEntry>,
   stats?: { read: number; cached: number; counters?: ThemeReadCounters },
+  last?: Pick<ThemeFolder, 'failed' | 'failedFingerprints'> & { reread?: boolean },
 ): Promise<ThemeFolder> {
   const layouts = new Map<string, 'file' | 'package'>()
   const packageRoots = new Map<string, string>()
@@ -1040,6 +1042,7 @@ export async function readThemeFolder(
   const folder: ThemeFolder = {
     installed: [],
     failed: new Map(),
+    failedFingerprints: new Map(),
     layouts,
     packageRoots,
     fingerprints,
@@ -1102,8 +1105,15 @@ export async function readThemeFolder(
     THEME_SCAN_PARALLEL,
     async ([id, item]): Promise<
       | { ok: true; installed: InstalledTheme; fingerprint?: string }
-      | { ok: false; failure: ThemeLoadFailure }
+      | { ok: false; failure: ThemeLoadFailure; fingerprint?: string | undefined }
     > => {
+      const failedBefore = last?.failed.get(id)
+      const failedAs = last?.failedFingerprints?.get(id)
+      if (item.kind === 'file' && failedBefore && failedAs && !last?.reread) {
+        if ((await statFileFingerprint(item.fullPath)) === failedAs) {
+          return { ok: false, failure: failedBefore, fingerprint: failedAs }
+        }
+      }
       const cached = cache?.get(id)
       if (cached && !cached.reread && cached.kind === item.kind) {
         const fp =
@@ -1138,7 +1148,7 @@ export async function readThemeFolder(
         detailed.result.error.code === 'unreadable'
           ? { code: 'unreadable' }
           : { code: 'invalid', error: detailed.result.error }
-      return { ok: false, failure }
+      return { ok: false, failure, fingerprint: detailed.fingerprint }
     },
   )
   list.forEach(([id, item], i) => {
@@ -1151,7 +1161,11 @@ export async function readThemeFolder(
       return
     }
     folder.failed.set(id, summary.failure)
-    log.warn(`Skipped themes/${item.label}: ${describeFailure(summary.failure)}`)
+    if (summary.fingerprint) folder.failedFingerprints?.set(id, summary.fingerprint)
+    const reason = describeFailure(summary.failure)
+    const before = last?.failed.get(id)
+    if (before && describeFailure(before) === reason) return
+    log.warn(`Skipped themes/${item.label}: ${reason}`)
   })
   folder.installed.sort(
     (a, b) => a.theme.name.localeCompare(b.theme.name) || a.id.localeCompare(b.id),
@@ -2313,7 +2327,7 @@ export class ThemeStore {
   }
 
   private readUserFolder(reread?: string): Promise<ThemeFolder> {
-    return readThemeFolder(this.deps.dir, this.themeFolderCache({ reread }))
+    return readThemeFolder(this.deps.dir, this.themeFolderCache({ reread }), undefined, this.folder)
   }
 
   /** Whether the installed theme already is what `payload` would write. */
@@ -2395,7 +2409,7 @@ export class ThemeStore {
       })
       const pluginCache = this.pluginThemesCache(force || confirmedTransientLoss)
       const [scannedFolder, plugin] = await Promise.all([
-        readThemeFolder(this.deps.dir, folderCache, userStats),
+        readThemeFolder(this.deps.dir, folderCache, userStats, { ...this.folder, reread: force }),
         readPluginThemes(this.deps.pluginFile, process.platform, pluginCache, pluginStats),
       ])
       const folder = scannedFolder.dirReadError ? this.folder : scannedFolder

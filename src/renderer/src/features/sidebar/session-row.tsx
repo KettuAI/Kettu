@@ -56,7 +56,7 @@ import { compactAgo } from '@renderer/lib/format'
 import { isMac, isMod } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
-import { awayHosts, isAway, sidebarHosts, useOtherHost } from '@renderer/stores/hosts'
+import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { sessionDirectoryTag } from '@renderer/stores/project-repos'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import {
@@ -70,7 +70,6 @@ import {
   hostOfSession,
   sessionTitle,
   useSessionsStore,
-  visibleOrder,
   type SessionNode,
 } from '@renderer/stores/sessions'
 import { opens } from '@renderer/features/theme-components/active'
@@ -84,7 +83,7 @@ import {
   useSidebarRowSortState,
 } from '@renderer/features/split/sidebar-reorder'
 import { allPanes, paneWithSession } from '@renderer/features/split/layout'
-import { shownProjectBotIdsKey, parseShownProjectBotIds, useBotsStore } from '@renderer/stores/bots'
+import { useBotsStore } from '@renderer/stores/bots'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openNewSubSession, openSession, useViewStore } from '@renderer/stores/view'
@@ -125,6 +124,7 @@ import { StepTitleDisplay } from '@renderer/features/tasks/step-title'
 import { useStepTitleParts } from '@renderer/features/tasks/use-step-title'
 import { PrBadge } from './pr-badge'
 import { SubagentBadge } from './subagent-badge'
+import { shownSessionOrder } from './shown-rows'
 import { useIsSessionTabStop } from './tab-stop-store'
 import { TreeLine } from './tree-line'
 import { useHoverOutputsPrefetch } from './use-hover-prefetch'
@@ -198,7 +198,8 @@ export const SessionRow = memo(function SessionRow({
   /** Optional sibling controls rendered below the row button inside the list item (never nested inside the button). */
   footer?: ReactNode
   /** Optional hook run after opening a session from this row or one of its nested sub-sessions. */
-  onOpen?: (summary: SessionSummary) => void
+  /** `rolledUp` while the row is folded and its status stands for its sub-sessions as well. */
+  onOpen?: (summary: SessionSummary, rolledUp?: boolean) => void
   /** In a project's folder, so the row lines up with the folder's name. */
   indent?: boolean
   /** A sub-session's place under its parent, which the tree line follows. */
@@ -671,23 +672,7 @@ export const SessionRow = memo(function SessionRow({
         selectRange(summary.id, current, activityOrder())
         return true
       }
-      const view = useViewStore.getState()
-      const projectsState = useProjectsStore.getState()
-      const order = visibleOrder(
-        {
-          ...view,
-          hosts: sidebarHosts(),
-          away: awayHosts(),
-          flat: useSettingsStore.getState().settings.appearance.sidebarArrangement === 'flat',
-          shownBotIds: parseShownProjectBotIds(shownProjectBotIdsKey(useBotsStore.getState().byId)),
-        },
-        useSessionsStore.getState().byId,
-        projectsState.projects,
-        {},
-        projectsState.noProjects,
-        projectsState.projectGroups,
-      )
-      selectRange(summary.id, current, order)
+      selectRange(summary.id, current, shownSessionOrder(event.currentTarget))
       return true
     }
     clearSelection()
@@ -980,6 +965,7 @@ export const SessionRow = memo(function SessionRow({
       data-kettu-slot="sidebar-item"
       data-sidebar-row=""
       data-session-id={summary.id}
+      data-row-stop={tabStopDisabled ? undefined : summary.id}
       data-popup-open={menuOpen || cardOpen ? '' : undefined}
       tabIndex={tabStop ? 0 : -1}
       role={selecting ? 'treeitem' : undefined}
@@ -1076,7 +1062,7 @@ export const SessionRow = memo(function SessionRow({
         } else {
           openSession(summary.id, summary.projectPath)
         }
-        onOpen?.(summary)
+        onOpen?.(summary, hasChildren && !expanded)
       }}
       onDoubleClick={
         selecting || summary.origin === 'bot_work' || summary.origin === 'bot_main'
@@ -1350,6 +1336,7 @@ export const SessionRow = memo(function SessionRow({
       <div
         ref={row}
         data-kettu-slot="session-row"
+        data-pick-id={summary.id}
         className="ui-as-chat-row"
         data-indent={indent || undefined}
         data-menu={menuOpen || moreOpen || undefined}
