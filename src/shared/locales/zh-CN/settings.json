@@ -3926,19 +3926,42 @@
       "description": "你的设备上显示的这台电脑的名字。"
     },
     "remoteDesktop": {
-      "name": "远程桌面",
-      "description": "让已配对设备通过端到端加密通道查看并操控这台电脑的桌面画面。",
-      "keywords": "远程桌面 远控 投屏 屏幕 共享 控制 remote desktop screen marketplace 插件",
-      "manage": "在市场中管理",
-      "install": "前往市场安装",
-      "openAria": "在 Marketplace 中管理远程桌面",
-      "installAria": "前往 Marketplace 安装远程桌面",
-      "status": {
-        "notInstalled": "未安装 · 可前往 Marketplace › 发现 › 插件 按需安装",
-        "permissionsRequired": "需要授权 · 前往市场授予屏幕录制与辅助功能权限",
-        "off": "已关闭 · 前往市场开启后允许已配对设备查看或控制桌面",
-        "ready": "已就绪 · 已配对设备可查看并控制此桌面",
-        "connected_other": "连接中 · 当前 {{count}} 台设备正在查看"
+      "group": "远程桌面",
+      "name": "允许远程控制这台电脑",
+      "description": "已配对的设备可以查看并操控这台电脑的屏幕。只能由你在这台电脑上打开。",
+      "keywords": "远程桌面 远控 投屏 屏幕 共享 控制 手机 remote desktop screen",
+      "connected_other": "现在有 {{count}} 台设备连着。",
+      "stop": "在任何地方停止：",
+      "noProgram": "这个版本的 Kettu 不能共享这台电脑的屏幕。",
+      "needsRemote": "远程访问还没打开，你的设备暂时连不上这台电脑。",
+      "screenRecording": {
+        "name": "屏幕录制",
+        "description": "让你的设备看到这台电脑的屏幕，由 macOS 授予 Kettu。",
+        "keywords": "远程桌面 权限 屏幕录制 隐私 macos"
+      },
+      "accessibility": {
+        "name": "辅助功能",
+        "description": "让你的设备移动指针和输入文字，由 macOS 授予 Kettu。",
+        "keywords": "远程桌面 权限 辅助功能 隐私 键盘 鼠标 macos"
+      },
+      "quality": {
+        "name": "画质",
+        "description": "新连接一开始用的画质，连上后随时可以改。",
+        "keywords": "远程桌面 画质 流畅 高清 清晰度",
+        "smooth": "流畅",
+        "auto": "自动",
+        "crisp": "高清",
+        "native": "原画"
+      },
+      "lock": {
+        "name": "断开后锁定屏幕",
+        "description": "最后一台操控它的设备断开后，锁定这台电脑。",
+        "keywords": "远程桌面 锁屏 断开"
+      },
+      "modifiers": {
+        "name": "按系统对应快捷键",
+        "description": "Mac 上的 Command 在 Windows 上当 Ctrl 用，反过来也一样。",
+        "keywords": "远程桌面 修饰键 快捷键 command ctrl"
       }
     },
     "devices": {

@@ -31,6 +31,13 @@ extraResources:
     filter:
       - cua-driver
       - cua-driver.exe
+  # The program Remote Desktop captures the screen with, as tools/install/remote-desktop.mjs fetched
+  # it for the target; a build without it cannot be controlled.
+  - from: resources/remote-desktop
+    to: remote-desktop
+    filter:
+      - kettu-remote-desktop
+      - kettu-remote-desktop.exe
 # The terminal host loads pty.node and starts spawn-helper from the real file system.
 # The session router runs on the user's Node.js, which cannot read inside app.asar.
 asarUnpack:

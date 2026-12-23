@@ -8,7 +8,6 @@ import { EventEmitter } from 'node:events'
 import { join } from 'node:path'
 import {
   NATIVE_PLUGIN_HANDSHAKE_TYPE,
-  REMOTE_DESKTOP_PLUGIN_ID,
   type NativePluginHandshakeFrame,
   type NativePluginRunState,
 } from '@shared/native-plugins'
@@ -18,6 +17,7 @@ import type { LaneTarget } from '@shared/remote/data-lane'
 import type { PairedDevice } from '@shared/remote/device'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import {
+  REMOTE_DESKTOP_ID,
   encodeRemoteDesktopControlMessage,
   isRemoteDesktopDisplay,
   REMOTE_DESKTOP_CONTROL_CHANNEL,
@@ -34,7 +34,6 @@ import {
   PluginStreamBus,
   type NativePluginSocketBinding,
 } from '../../remote-host/plugin-stream-bus'
-import { materializeRemoteDesktopHelperApp } from '../native-plugins/helper-app'
 import {
   allocateNativePluginDataSocketPath,
   generateNativePluginSessionToken,
@@ -79,11 +78,7 @@ export interface RemoteDesktopPluginBridge {
   onStateChange(listener: (state: RemoteDesktopPluginState) => void): () => void
   onRunStateChange(listener: (runState: NativePluginRunState) => void): () => void
   /** `assertAllowed` throws when the program may not start; it is asked right before the start. */
-  ensureStarted(
-    binaryPath: string,
-    version?: string,
-    assertAllowed?: () => void,
-  ): Promise<RemoteDesktopPluginState>
+  ensureStarted(binaryPath: string, assertAllowed?: () => void): Promise<RemoteDesktopPluginState>
   probe(): Promise<RemoteDesktopPluginState>
   requestPermission(permission: RemoteDesktopPermissionKind): Promise<RemoteDesktopPluginState>
   openViewerStreams(params: {
@@ -102,9 +97,6 @@ export interface LocalRemoteDesktopPluginBridgeOptions {
   spawnProcess?: NativeProcessSpawner
   /** Optional external PluginStreamBus (defaults to an isolated local bus for this plugin). */
   streamBus?: PluginStreamBus
-  /** Optional runtime permission check backed by `ClientNativePluginHost.hasPermission`. */
-  hasPermission?: (permission: string) => boolean
-  materializeHelperApp?: typeof materializeRemoteDesktopHelperApp
   readyTimeoutMs?: number
   rpcTimeoutMs?: number
   socketConnectTimeoutMs?: number
@@ -404,12 +396,9 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
           })
         },
         permissions: {
-          isEnabled: (id) => id === REMOTE_DESKTOP_PLUGIN_ID,
+          isEnabled: (id) => id === REMOTE_DESKTOP_ID,
           hasPermission: (id, permission) =>
-            id === REMOTE_DESKTOP_PLUGIN_ID &&
-            (options.hasPermission
-              ? options.hasPermission(permission)
-              : permission === 'remote.stream'),
+            id === REMOTE_DESKTOP_ID && permission === 'remote.stream',
         },
         log: (level, message) => {
           if (level === 'error') this.log.error(message)
@@ -445,7 +434,6 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
 
   async ensureStarted(
     binaryPath: string,
-    version?: string,
     assertAllowed?: () => void,
   ): Promise<RemoteDesktopPluginState> {
     if (this.proc && this.startedBinary === binaryPath && this._runState.state === 'running') {
@@ -453,7 +441,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
     }
     if (this.starting) return this.starting
 
-    this.starting = this.startInternal(binaryPath, version, assertAllowed).finally(() => {
+    this.starting = this.startInternal(binaryPath, assertAllowed).finally(() => {
       this.starting = null
     })
     return this.starting
@@ -589,26 +577,9 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
       notifyClose(error)
     })
 
-    const checkControlPermission = (): void => {
-      if (this.options.hasPermission && !this.options.hasPermission('desktop.control')) {
-        throw new PortRequestError({
-          code: 'forbidden',
-          message: `Plugin ${REMOTE_DESKTOP_PLUGIN_ID} lacks required permission "desktop.control"`,
-        })
-      }
-    }
-
     return {
       async sendControl(message: RemoteDesktopHostToPluginControl): Promise<void> {
         if (closed) return
-        if (
-          message.type === 'input' ||
-          message.type === 'input.releaseAll' ||
-          (message.type === 'session.start' && message.mode === 'control') ||
-          (message.type === 'session.setMode' && message.mode === 'control')
-        ) {
-          checkControlPermission()
-        }
         const encoded = encodeRemoteDesktopControlMessage(message)
         await controlStream.write(encoded)
       },
@@ -719,7 +690,6 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
 
   private async startInternal(
     binaryPath: string,
-    version?: string,
     assertAllowed?: () => void,
   ): Promise<RemoteDesktopPluginState> {
     if (this.proc) {
@@ -727,18 +697,12 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
     }
 
     this.setRunState({ state: 'starting' })
-    const materialize = this.options.materializeHelperApp ?? materializeRemoteDesktopHelperApp
-    const materialized = await materialize(binaryPath, {
-      version,
-      platform: this.platform,
-    })
-
     const socketPath = allocateNativePluginDataSocketPath({
       platform: this.platform,
       socketDir: this.options.socketDir ?? join(process.cwd(), '.kettu-rd-sockets'),
     })
     const token = generateNativePluginSessionToken()
-    const binding = await this.bus.bindNativePluginSocket(REMOTE_DESKTOP_PLUGIN_ID, {
+    const binding = await this.bus.bindNativePluginSocket(REMOTE_DESKTOP_ID, {
       socketPath,
       token,
     })
@@ -758,7 +722,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
 
     let child: ManagedNativeProcess
     try {
-      child = await spawnFn(materialized.executablePath, env)
+      child = await spawnFn(binaryPath, env)
     } catch (error) {
       await Promise.resolve(binding.dispose()).catch(() => {})
       this.binding = null
@@ -838,7 +802,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
     const handshake: NativePluginHandshakeFrame = {
       type: NATIVE_PLUGIN_HANDSHAKE_TYPE,
       protocolVersion: REMOTE_DESKTOP_IPC_PROTOCOL_VERSION,
-      pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+      pluginId: REMOTE_DESKTOP_ID,
       streamBus: {
         socketPath: binding.socketPath,
         tokenHex: Buffer.from(binding.token).toString('hex'),
@@ -995,7 +959,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
     const streamId = this.nextLocalStreamId++
     const target: LaneTarget = {
       kind: 'plugin',
-      pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+      pluginId: REMOTE_DESKTOP_ID,
       channel,
     }
     const pair = createMemoryMuxStreamPair(streamId, target, meta, initWindow)

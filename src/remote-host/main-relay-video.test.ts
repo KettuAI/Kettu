@@ -6,10 +6,10 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
 import type { PortChannel } from '@shared/port-channel'
 import { PortRequestError } from '@shared/port-rpc'
 import {
+  REMOTE_DESKTOP_ID,
   REMOTE_DESKTOP_CONTROL_CHANNEL,
   REMOTE_DESKTOP_VIDEO_CHANNEL,
 } from '@shared/remote-desktop'
@@ -364,14 +364,14 @@ describe('Primary fallback relay video streaming restriction (#5736)', () => {
     await expect(
       lane.openStream({
         kind: 'plugin',
-        pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+        pluginId: REMOTE_DESKTOP_ID,
         channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
       }),
     ).rejects.toMatchObject({ code: 'restricted' })
     await expect(
       lane.openStream({
         kind: 'plugin',
-        pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+        pluginId: REMOTE_DESKTOP_ID,
         channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
       }),
     ).rejects.toMatchObject({ code: 'restricted' })
@@ -419,14 +419,14 @@ describe('Primary fallback relay video streaming restriction (#5736)', () => {
     await expect(
       lane.openStream({
         kind: 'plugin',
-        pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+        pluginId: REMOTE_DESKTOP_ID,
         channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
       }),
     ).rejects.toMatchObject({ code: 'restricted' })
     await expect(
       lane.openStream({
         kind: 'plugin',
-        pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+        pluginId: REMOTE_DESKTOP_ID,
         channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
       }),
     ).rejects.toMatchObject({ code: 'restricted' })
@@ -456,7 +456,7 @@ describe('Primary fallback relay video streaming restriction (#5736)', () => {
       const lane = await openRawDataLane(env.server, env.hostKey.publicKey, env.deviceKey, via)
       const videoStream = await lane.openStream({
         kind: 'plugin',
-        pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+        pluginId: REMOTE_DESKTOP_ID,
         channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
       })
       const videoRead = readStreamAll(videoStream)
@@ -466,7 +466,7 @@ describe('Primary fallback relay video streaming restriction (#5736)', () => {
 
       const controlStream = await lane.openStream({
         kind: 'plugin',
-        pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+        pluginId: REMOTE_DESKTOP_ID,
         channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
       })
       await controlStream.end()
@@ -910,14 +910,14 @@ describe('HostClient Data Lane main-relay exclusion (#5736)', () => {
     expect(
       dataLaneRelayPolicy({
         kind: 'plugin',
-        pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+        pluginId: REMOTE_DESKTOP_ID,
         channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
       }),
     ).toBe('no-community')
     expect(
       dataLaneRelayPolicy({
         kind: 'plugin',
-        pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+        pluginId: REMOTE_DESKTOP_ID,
         channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
       }),
     ).toBe('no-community')
@@ -925,7 +925,7 @@ describe('HostClient Data Lane main-relay exclusion (#5736)', () => {
     expect(
       disallowsMainOfficialRelay({
         kind: 'plugin',
-        pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+        pluginId: REMOTE_DESKTOP_ID,
         channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
       }),
     ).toBe(true)
@@ -954,7 +954,7 @@ describe('HostClient Data Lane main-relay exclusion (#5736)', () => {
     try {
       await env.client.openDataStream(env.knownHost.id, {
         kind: 'plugin',
-        pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+        pluginId: REMOTE_DESKTOP_ID,
         channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
       })
     } catch (error) {
@@ -998,7 +998,7 @@ describe('HostClient Data Lane main-relay exclusion (#5736)', () => {
     try {
       await env.client.openDataStream(env.knownHost.id, {
         kind: 'plugin',
-        pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+        pluginId: REMOTE_DESKTOP_ID,
         channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
       })
     } catch (error) {
@@ -1027,7 +1027,7 @@ describe('HostClient Data Lane main-relay exclusion (#5736)', () => {
 
     const videoStream = await env.client.openDataStream(env.knownHost.id, {
       kind: 'plugin',
-      pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+      pluginId: REMOTE_DESKTOP_ID,
       channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
     })
     const lane = env.client.dataLane(env.knownHost.id)!
@@ -1057,7 +1057,7 @@ describe('HostClient Data Lane main-relay exclusion (#5736)', () => {
     await expect(
       env.client.openDataStream(env.knownHost.id, {
         kind: 'plugin',
-        pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+        pluginId: REMOTE_DESKTOP_ID,
         channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
       }),
     ).rejects.toMatchObject({ code: 'restricted' })
@@ -1078,7 +1078,7 @@ describe('HostClient Data Lane main-relay exclusion (#5736)', () => {
 
     const videoStream = await env.client.openDataStream(env.knownHost.id, {
       kind: 'plugin',
-      pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+      pluginId: REMOTE_DESKTOP_ID,
       channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
     })
     const lane = env.client.dataLane(env.knownHost.id)!

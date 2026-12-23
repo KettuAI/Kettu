@@ -18,6 +18,7 @@ import {
 } from '@shared/notification-sounds'
 import type { DeviceEvent } from '@shared/device-host'
 import {
+  REMOTE_DESKTOP_ID,
   encodeRemoteDesktopControlMessage,
   isRemoteDesktopLocalMethod,
   REMOTE_DESKTOP_CONTROL_CHANNEL,
@@ -33,7 +34,6 @@ import {
   type RemoteDesktopViewerInbound,
   type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
-import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
 import { formatPortErrorMessage, PortRequestError } from '@shared/port-rpc'
 import { DATA_LANE_FEATURE } from '@shared/remote/data-lane'
 import type { MuxStream } from '@shared/remote/stream-mux'
@@ -1654,7 +1654,7 @@ function openWebRemoteDesktopBinaryViewer(
       openedControl = await dataLane.openStream(
         {
           kind: 'plugin',
-          pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+          pluginId: REMOTE_DESKTOP_ID,
           channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
         },
         {
@@ -1718,7 +1718,7 @@ function openWebRemoteDesktopBinaryViewer(
       const openedVideo = await dataLane.openStream(
         {
           kind: 'plugin',
-          pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+          pluginId: REMOTE_DESKTOP_ID,
           channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
         },
         {

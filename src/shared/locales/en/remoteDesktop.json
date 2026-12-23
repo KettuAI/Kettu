@@ -10,7 +10,7 @@
     "activeDesc_one": "{{count}} viewer connected right now.",
     "activeDesc_other": "{{count}} viewers connected right now.",
     "enableLocalHint": "Enable on this computer first",
-    "installLocalHint": "Install Remote Desktop on this computer first",
+    "updateLocalHint": "Update Kettu on this computer first",
     "permissionLocalHint": "Grant Screen Recording & Accessibility on this computer first",
     "offlineHint": "Connect to this computer first",
     "checking": "Checking availability…"
@@ -155,13 +155,14 @@
       "displays_other": "{{count}} displays",
       "p2pHint": "Sponsor Relay Pool does not carry video; connecting attempts direct P2P",
       "emptyTitle": "No paired desktop computers yet",
-      "emptyDesc": "Pair another Mac or Windows computer with the Remote Desktop plugin installed to view and control it from here."
+      "emptyDesc": "Pair another Mac or Windows computer to view and control it from here."
     },
     "local": {
       "title": "This computer",
-      "pluginRow": "Remote Desktop plugin and host access",
-      "pluginDesc": "Install, system permissions, default quality, and auto-lock are managed on the plugin page.",
-      "notInstalled": "Not installed",
+      "allow": "Allow remote control of this computer",
+      "allowMac": "macOS permissions, picture quality and locking are in Settings.",
+      "allowOther": "Picture quality and locking are in Settings.",
+      "unavailable": "Not available",
       "permissionsRequired": "Permissions needed",
       "off": "Off",
       "ready": "Ready",
@@ -170,8 +171,7 @@
       "controlledBy": "{{device}} is controlling this computer",
       "activeNotice": "The top-of-screen indicator bar stays visible while any device is connected.",
       "disconnectAll": "Disconnect all",
-      "manage": "Manage ›",
-      "install": "Install ›",
+      "manage": "Settings ›",
       "allowRemoteAgent": "Allow paired computers’ Agents to automate this computer",
       "allowRemoteAgentDesc": "Off by default and changeable only on this computer. Lets local Agents on paired computers call Computer use here with blocked apps and top-bar notice enforced."
     },

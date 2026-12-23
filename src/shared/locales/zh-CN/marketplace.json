@@ -2768,7 +2768,6 @@
     },
     "uninstall": "卸载",
     "uninstallHint": "卸载将移除 {{size}} 插件文件，并自动恢复系统通知。",
-    "uninstallHintRemoteDesktop": "卸载将立即断开所有远端会话、移除 {{size}} 辅助程序文件，并关闭远程桌面开关。",
     "uninstallHintGeneric": "卸载将停止插件并移除 {{size}} 插件文件。",
     "state": {
       "running": "正在内置显示器上运行",
@@ -2805,36 +2804,6 @@
       "sha256Verified": "SHA-256 已校验",
       "builtin": "内建行为",
       "highRisk": "高风险"
-    },
-    "remoteDesktop": {
-      "enableLabel": "允许已配对的主人设备控制此电脑",
-      "enableDesc": "开启后，同一账号下已配对的桌面、网页与移动设备可在 Kettu 运行期间查看或操控此屏幕。",
-      "enableLocalOnly": "出于安全限制，仅允许在该电脑本机开启远程桌面。",
-      "permissionsCardTitle": "macOS 系统权限",
-      "permissionsCardDesc": "请为独立的 Kettu Remote Desktop 辅助程序授予以下两项系统权限，以便采集屏幕并注入键鼠操作。",
-      "stepScreenTitle": "1. 屏幕录制",
-      "stepScreenDesc": "用于采集并硬件编码显示器画面。",
-      "stepAccessibilityTitle": "2. 辅助功能",
-      "stepAccessibilityDesc": "用于注入远端鼠标点击、滚轮与键盘输入。",
-      "permissionGranted": "已授权",
-      "permissionPending": "未授权",
-      "openSystemSettings": "打开系统设置",
-      "turnOnFirst": "请先打开此插件，并开启“允许已配对的主人设备控制此电脑”。",
-      "pollingHint": "正在自动检测权限状态，请在系统设置中勾选后稍候…",
-      "defaultQuality": "默认编码画质",
-      "defaultQualityDesc": "新会话默认采用的画质档位；连接后仍可在查看器顶部随时切换。",
-      "qualityOptions": {
-        "smooth": "流畅",
-        "auto": "自动",
-        "crisp": "高清",
-        "native": "原画"
-      },
-      "emergencyShortcut": "紧急断开快捷键",
-      "emergencyShortcutDesc": "任意界面按下即可立即断开所有远端桌面连接。",
-      "autoLock": "断开连接后自动锁屏",
-      "autoLockDesc": "当活跃的远程控制会话结束时自动锁定此电脑屏幕。",
-      "smartModifiers": "智能修饰键映射",
-      "smartModifiersDesc": "在 macOS 与 Windows/Linux 键盘之间自动适配主快捷键修饰键。"
     },
     "islandSettings": {
       "cutoutStyle": "屏幕形态",
@@ -2874,11 +2843,9 @@
     "remove": {
       "title": "卸载{{name}}？",
       "bodyIsland": "灵动岛立即停止，{{size}} 插件文件删掉，系统通知恢复。",
-      "bodyRemoteDesktop": "所有远端连接立即断开，{{size}} 辅助程序和独立应用包删掉。",
       "bodyGeneric": "它会立即停止，{{size}} 插件文件会删掉。",
       "confirm": "卸载",
-      "titleSpaced": "卸载 {{name}}？",
-      "subRemoteDesktop": "远程桌面开关会自动关闭。"
+      "titleSpaced": "卸载 {{name}}？"
     },
     "toast": {
       "installed": "{{name}} 已安装并启用",
