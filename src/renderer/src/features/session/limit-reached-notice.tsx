@@ -45,7 +45,11 @@ import { newestLimits } from '@renderer/lib/plan-readings'
 import { useNow } from '@renderer/lib/use-now'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useHostModelProviders } from '@renderer/stores/agent-providers'
-import { setPendingSwitch, useAgentSwitchStore } from '@renderer/stores/agent-switch'
+import {
+  dropStagedSwitch,
+  setPendingSwitch,
+  useAgentSwitchStore,
+} from '@renderer/stores/agent-switch'
 import {
   agentsOn,
   isAgentRemoved,
@@ -69,6 +73,7 @@ import { sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { setUsageHostFilter, useUsageStore } from '@renderer/stores/usage'
 import { openUsage, THIS_COMPUTER } from '@renderer/stores/view'
+import { carriedProvider } from './composer/carried-provider'
 import { setDraftDelegateTarget } from './composer/delegation'
 import { AgentMenu } from './new-session/agent-menu'
 import { canStart } from './new-session/start-options'
@@ -396,6 +401,7 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
   }
 
   const handleChooseAgent = (chosenAgentId: AgentId, modelValue: string | null) => {
+    dropStagedSwitch(sessionId)
     setDraftDelegateTarget(sessionId, null)
     const decoded = modelValue ? decodeProviderModelChoice(modelValue) : null
     if (decoded) {
@@ -412,7 +418,6 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
         ...(protocol ? { protocol } : {}),
       }
       if (chosenAgentId === session.agentId) {
-        setPendingSwitch(sessionId, null)
         void host('sessions.setProvider', {
           sessionId,
           provider: nextProvider,
@@ -431,7 +436,6 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
       return
     }
     if (chosenAgentId === session.agentId) {
-      setPendingSwitch(sessionId, null)
       const own = session.config.find((o) => o.category === 'model')
       if (own && modelValue !== null && modelValue !== own.value) {
         handleSetOption(own.id, modelValue)
@@ -441,9 +445,19 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
     }
     const entry = optionsOn(useAgentOptionsStore.getState(), hostId)[chosenAgentId]
     const modelId = entry?.config.find((o) => o.category === 'model')?.id ?? 'model'
+    const carried =
+      modelValue === null
+        ? carriedProvider(
+            chosenAgentId,
+            session.provider ?? null,
+            hostProviders,
+            hostProviderConfigs,
+          )
+        : null
     setPendingSwitch(sessionId, {
       agentId: chosenAgentId,
       values: modelValue !== null ? { [modelId]: modelValue } : {},
+      ...(carried ? { provider: carried } : {}),
       summarize: false,
     })
     emitAppEvent({ kind: 'focus-composer', sessionId })

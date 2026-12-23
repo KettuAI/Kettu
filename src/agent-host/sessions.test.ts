@@ -20317,6 +20317,7 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
               },
             },
           ],
+          effects: [],
         })
         return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
       },
@@ -42169,11 +42170,12 @@ describe('detached Codex model catalog sync and shared refresh (#5520)', () => {
     expect(effortB?.value).toBe('high')
     expect(readConfig).not.toHaveBeenCalled()
 
-    // Selecting the new model in B succeeds immediately without a prior per-session refresh.
+    // Selecting the new model in B succeeds immediately without a prior per-session refresh. The
+    // agent gets it as the next message opens the session (#10157).
     await sessions.setConfigOption('codex-b', 'model', 'gpt-5-new')
-    expect(setConfigCalls).toEqual([
-      { acpId: 'acp-codex-b', optionId: 'model', value: 'gpt-5-new' },
-    ])
+    const pickedB = await sessions.open('codex-b')
+    expect(pickedB.session.config.find((o) => o.category === 'model')?.value).toBe('gpt-5-new')
+    expect(setConfigCalls).toEqual([])
 
     // Custom-provider session keeps its own model list untouched.
     const snapCustom = await sessions.open('codex-custom')
@@ -46795,18 +46797,20 @@ describe('Codex lifecycle sync, root title protection, and OMP model fallback (#
         ).toBe(true)
         expect(diagLogs.some((line) => line.includes('skipping empty thread cache'))).toBe(false)
 
-        // 2. Picking another active model while detached (in both load and resume modes) passes
-        //    allowDetachedModelFallback: true + fallbackModel and renews on the chosen model
-        //    with carried history instead of failing with "Could not restore model" (#6530).
+        // 2. Picking another active model while detached (in both load and resume modes) is kept
+        //    (#10157). The next message passes allowDetachedModelFallback: true + fallbackModel and
+        //    renews on the chosen model with carried history instead of failing with
+        //    "Could not restore model" (#6530).
         await sessions.setConfigOption(sessionId, 'model', altModel)
+        expect(resumeOptionsSeen).toEqual([])
+        await sessions.queue(sessionId, [{ type: 'text', text: 'Follow-up after model deletion' }])
+        await vi.waitFor(() => expect(prompted).toHaveLength(1), { timeout: 10_000 })
         if (mode === 'resume') {
-          expect(resumeOptionsSeen.at(-1)).toMatchObject({
+          expect(resumeOptionsSeen[0]).toMatchObject({
             allowDetachedModelFallback: true,
             fallbackModel: altModel,
           })
         }
-        await sessions.queue(sessionId, [{ type: 'text', text: 'Follow-up after model deletion' }])
-        await vi.waitFor(() => expect(prompted).toHaveLength(1), { timeout: 10_000 })
         await vi.waitFor(() => expect(sessions.summary(sessionId).status).toBe('ready'), {
           timeout: 10_000,
         })
