@@ -16,7 +16,15 @@ import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { Platform } from '@shared/platform'
 import type { PermissionOption } from '@shared/thread'
 import { realpathWithMissingTailSync } from '../canonical-path'
-import { inspectSedScript, parseSedArgs, SAFE_PYTHON_MODULES, type Shell } from '../command-safety'
+import {
+  awkWrites,
+  gitWrites,
+  inspectSedScript,
+  parseSedArgs,
+  SAFE_PYTHON_MODULES,
+  stepWrites,
+  type Shell,
+} from '../command-safety'
 import { t } from '../i18n'
 import { SERVICE_NAME } from '../service-name'
 import {
@@ -1057,6 +1065,7 @@ export class AgySessionGrants {
  * Checks whether a shell command is eligible for a session `command_prefix` grant.
  * Rejects unparseable syntax, command substitutions, input/output redirections, and heredoc bodies
  * so a granted prefix cannot silently read sensitive files or write outside approved locations.
+ * Options that force a write, write to a file or load code ask again whatever was granted.
  */
 export function matchesCommandGrant(
   command: string,
@@ -1082,7 +1091,8 @@ export function matchesCommandGrant(
       clause.writeRedirects.length === 0 &&
       clause.readRedirects.length === 0 &&
       clause.heredocBody === null &&
-      grants.allowsCommandWords(clause.words),
+      grants.allowsCommandWords(clause.words) &&
+      !stepWrites(clause.words),
   )
 }
 
@@ -3254,6 +3264,15 @@ function evaluateGitCommand(args: readonly string[], ctx: AgyEvalContext): Comma
     return evaluateGitCloneCommand(rest, effectiveCwd, ctx)
   }
 
+  if (gitWrites(sub, rest)) {
+    return {
+      safe: false,
+      risk: 'risky',
+      reason: t('antigravity.auto.reason.complexCommand'),
+      grantPrefix: null,
+    }
+  }
+
   // 明确破坏性的 git 子命令（不提供本会话允许）。
   if (sub === 'clean' || sub === 'rm' || sub === 'filter-branch' || sub === 'filter-repo') {
     return {
@@ -3367,7 +3386,7 @@ function evaluateGitCommand(args: readonly string[], ctx: AgyEvalContext): Comma
         }
   }
   if (sub === 'fetch' || sub === 'ls-remote') {
-    return rest.some((a) => /^--upload-pack|^-u/.test(a))
+    return rest.some((a) => /^--(?:upl|exe)|^-u/.test(a))
       ? {
           safe: false,
           risk: 'risky',
@@ -3377,7 +3396,7 @@ function evaluateGitCommand(args: readonly string[], ctx: AgyEvalContext): Comma
       : SAFE_VERDICT
   }
   if (sub === 'grep') {
-    return rest.some((a) => /^-[^-]*O|^--open-files-in-pager/.test(a))
+    return rest.some((a) => /^-[^-]*O|^--op/.test(a))
       ? {
           safe: false,
           risk: 'risky',
@@ -3396,17 +3415,7 @@ function evaluateGitCommand(args: readonly string[], ctx: AgyEvalContext): Comma
       grantPrefix: null,
     }
   }
-  if (GIT_SAFE_SUBCOMMANDS.has(sub)) {
-    if (rest.some((a) => a.startsWith('--output'))) {
-      return {
-        safe: false,
-        risk: 'risky',
-        reason: t('antigravity.auto.reason.complexCommand'),
-        grantPrefix: null,
-      }
-    }
-    return SAFE_VERDICT
-  }
+  if (GIT_SAFE_SUBCOMMANDS.has(sub)) return SAFE_VERDICT
   return {
     safe: false,
     risk: 'risky',
@@ -3935,6 +3944,14 @@ function evaluateFindCommand(args: readonly string[]): CommandVerdict {
 function evaluateAwkCommand(args: readonly string[], ctx: AgyEvalContext): CommandVerdict {
   const platform = ctx.platform ?? (process.platform as Platform)
   const home = ctx.homeDir ?? os.homedir()
+  if (awkWrites(args)) {
+    return {
+      safe: false,
+      risk: 'risky',
+      reason: t('antigravity.auto.reason.opaqueCommand', { command: 'awk' }),
+      grantPrefix: null,
+    }
+  }
   let endOfOptions = false
   let expectFieldSep = false
   for (const arg of args) {
