@@ -7,7 +7,7 @@
 // plugin host runs a script, from what `scripts` lists.
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { AgentId } from '@shared/agents'
 import type { HostSyncInstalledPlugin, HostSyncPluginItem } from '@shared/config-sync-bridge'
@@ -58,11 +58,7 @@ import {
 } from '@shared/plugin-bot-channels'
 import type { PluginSlotDecl } from '@shared/plugin-slots'
 import type { PluginActionDecl, PluginViewDecl } from '@shared/plugin-views'
-import {
-  isFolderProgram,
-  type InstalledProgramStatus,
-  type ProgramFirstStart,
-} from '@shared/plugin-native'
+import type { InstalledProgramStatus, ProgramFirstStart } from '@shared/plugin-native'
 import type { Platform } from '@shared/platform'
 import type { ListEdit } from '@shared/settings'
 import { HostError, notFound } from '../errors'
@@ -114,7 +110,7 @@ import {
   type PackageFile,
   type PluginPackage,
 } from './package'
-import { folderPaths } from './native-manifest'
+import { readLocalPackage, readPublished, type UnpackedArchives } from './local-package'
 import { pluginId } from './plugin-id'
 import { ProgramNeeded, ProgramShelf } from './program-shelf'
 import { fingerprintOf, RecallHold, type RecallSource } from './recall-hold'
@@ -220,6 +216,8 @@ export interface PluginsDeps {
   /** Whether low-risk unchanged-permission updates should auto-install; defaults to true. */
   autoUpdateSafeExtensions?(): boolean
   fetch?: typeof fetch
+  /** The unpacked copies of the .zip archives plugins are installed from. */
+  unpacked?: UnpackedArchives
   now?: () => number
   platform?: Platform
   /** Removes a plugin directory recursively; defaults to `fs/promises` `rm` with retries. */
@@ -278,6 +276,8 @@ interface Fetched {
   pkg: PluginPackage
   revision: string | null
   origin: string | null
+  /** Where it came from, when that is not what was asked for: the archive a copy was made of. */
+  source?: PluginSource
   /** Its programs as the listing gives them, with the build each came from. */
   listed?: MarketListing['native']
 }
@@ -304,15 +304,6 @@ function taken(
     )
     return other ? [{ name: skill.name, from: other.origin }] : []
   })
-}
-
-/** A package from anywhere but a folder, whose programs are files of a release. */
-function readPublished(files: readonly PackageFile[], appVersion: string): PluginPackage {
-  const pkg = readPackage(files, appVersion)
-  if (pkg.contents.programs?.programs.some(isFolderProgram)) {
-    throw refusal(t('plugins.nativePathPublished'))
-  }
-  return pkg
 }
 
 /** What a plugin was before a change, which goes back when the change fails. */
@@ -1137,17 +1128,18 @@ export class PluginsService {
   }
 
   /** Fetches a package and holds it for the user's answer, or for that of the plan it goes with. */
-  private async plan(source: PluginSource, of: string | null): Promise<PluginPlan> {
-    const [fetched] = await Promise.all([this.fetch(source), this.deps.recalls?.fresh()])
+  private async plan(asked: PluginSource, of: string | null): Promise<PluginPlan> {
+    const [fetched] = await Promise.all([this.fetch(asked), this.deps.recalls?.fresh()])
+    const source = fetched.source ?? asked
     const file = await this.load()
     const id = pluginId(source, this.platform)
     const token = randomUUID()
     for (const [key, plan] of this.plans) {
       if (this.now() - plan.at >= PLAN_MS) this.plans.delete(key)
     }
-    const asked = [...this.plans].filter(([, plan]) => plan.of === null).map(([key]) => key)
+    const open = [...this.plans].filter(([, plan]) => plan.of === null).map(([key]) => key)
     if (of === null) {
-      for (const key of asked.slice(0, asked.length - MAX_PLANS + 1)) this.discard(key)
+      for (const key of open.slice(0, open.length - MAX_PLANS + 1)) this.discard(key)
     }
     this.plans.set(token, { ...fetched, source, at: this.now(), of })
     const { skills } = await this.deps.settings()
@@ -1997,6 +1989,7 @@ export class PluginsService {
     const stale = record.previous?.dir
     record.previous = keep && old ? old : null
     record.program = program ?? undefined
+    record.source = source
     record.revision = fetched.revision
     record.origin = fetched.origin
     record.held = null
@@ -2218,15 +2211,8 @@ export class PluginsService {
   /** A source's package, read and checked. */
   private async fetch(source: PluginSource): Promise<Fetched> {
     if (source.kind === 'local') {
-      const info = await stat(source.path).catch(() => null)
-      if (!info?.isDirectory()) {
-        throw notFound(t('marketSkills.notFolder', { folder: source.path }))
-      }
-      // Its programs are no part of the package, and may be larger than one.
-      const manifest = await readFile(path.join(source.path, MANIFEST_FILE), 'utf8').catch(() => '')
-      const skip = folderPaths(manifest)
-      const files = await readPackageFolder(source.path, PACKAGE_LIMITS, true, skip)
-      return { pkg: readPackage(files, this.deps.appVersion), revision: null, origin: null }
+      const read = await readLocalPackage(source, this.deps.appVersion, this.deps.unpacked)
+      return { ...read, revision: null, origin: null }
     }
     if (source.kind === 'kettu') {
       const { listing, files } = await this.deps.kettu(source.id)

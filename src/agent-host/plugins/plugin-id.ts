@@ -9,6 +9,8 @@ import { pathKey } from '../paths'
 
 function sourceKey(source: PluginSource, platform: Platform): string {
   if (source.kind === 'local') {
+    // A new .zip of a plugin updates it, wherever that file is and whatever its name.
+    if (source.zip !== undefined) return `zip:${source.zip}`
     const resolved = (platform === 'win32' ? path.win32 : path.posix).resolve(source.path)
     return `local:${pathKey(resolved, platform)}`
   }

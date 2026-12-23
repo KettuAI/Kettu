@@ -167,6 +167,11 @@ export interface PluginRecord {
   listenLan?: boolean
 }
 
+/** Whether the plugin is one its user develops, which Reload reads again from its folder. */
+function inDevelopment(source: PluginSource): boolean {
+  return source.kind === 'local' && source.zip === undefined
+}
+
 /** The record of a plugin that is installed now, before anything of its version is in place. */
 export function newRecord(
   id: string,
@@ -178,7 +183,7 @@ export function newRecord(
   return {
     id,
     source,
-    development: source.kind === 'local',
+    development: inDevelopment(source),
     enabled: true,
     installedAt: now,
     updatedAt: now,
@@ -281,7 +286,8 @@ const nullableText = (value: unknown): string | null => (text(value) ? value : n
 function sourceOf(value: unknown): PluginSource | null {
   if (!isRecord(value)) return null
   if (value.kind === 'local' && text(value.path) && isAbsolutePath(value.path, process.platform)) {
-    return { kind: 'local', path: value.path }
+    const zip = typeof value.zip === 'string' && PLUGIN_NAME.test(value.zip) ? value.zip : null
+    return { kind: 'local', path: value.path, ...(zip === null ? {} : { zip }) }
   }
   if (value.kind === 'github' && text(value.url) && value.url.startsWith('https://github.com/')) {
     return { kind: 'github', url: value.url }
@@ -809,7 +815,7 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
     plugins[id] = {
       id,
       source,
-      development: source.kind === 'local',
+      development: inDevelopment(source),
       enabled: raw.enabled !== false,
       installedAt: raw.installedAt,
       updatedAt: raw.updatedAt,

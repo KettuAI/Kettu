@@ -259,7 +259,8 @@ export function usePluginPublisher(): (plugin: InstalledKettuPlugin) => string {
     if (source.kind === 'github') {
       return URL.parse(source.url)?.pathname.split('/')[1] || githubShort(source.url)
     }
-    return plugin.contents.author ?? t('plugin.install.fromFolder')
+    const from = source.zip ? 'plugin.install.fromZip' : 'plugin.install.fromFolder'
+    return plugin.contents.author ?? t(from)
   }
 }
 

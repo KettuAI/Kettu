@@ -1,7 +1,8 @@
-// The unpacked copies of the .zip archives whose skills are being added. The check of an archive
-// writes what it read here once, and the preview and the install read that copy, so an archive
-// changed in between cannot bring in anything unchecked. A copy goes once its skills are installed,
-// when the user cancels, after a while without use, and with the host.
+// The unpacked copies of the .zip archives whose skills or plugin are being added. The check of an
+// archive writes what it read here once, and the preview and the install read that copy, so an
+// archive changed in between cannot bring in anything unchecked. A copy goes once its skills are
+// installed or its plugin was read, when the user cancels, after a while without use, and with the
+// host.
 
 import { randomUUID } from 'node:crypto'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
@@ -18,13 +19,20 @@ export const SKILL_COPY_MS = 30 * 60_000
 /** What writing a file fails with when another entry has its path, or a folder's of it. */
 const CLASHES = new Set(['EEXIST', 'EISDIR', 'ENOTDIR'])
 
-/** An archive's files as the check read them, and the folders of the valid skills in it. */
+/** A file of an archive; `runs` is set for one the archive marks as a program. */
+export interface UnpackedFile {
+  path: string
+  data: Buffer
+  runs?: true
+}
+
+/** An archive's files as the check read them, and the folders of what can be added from it. */
 export interface CheckedArchive {
   /** The archive on the host. */
   archive: string
   /** The archive's own name, for a top-level skill whose name cannot be used. */
   name: string
-  files: readonly { path: string; data: Buffer }[]
+  files: readonly UnpackedFile[]
   skills: readonly string[]
 }
 
@@ -72,7 +80,10 @@ export class SkillCopies {
         }
         await mkdir(path.dirname(target), { recursive: true })
         // Two names that are one file on this disk would leave another file than was checked.
-        await writeFile(target, file.data, { flag: 'wx', mode: modeOf(file.data) })
+        await writeFile(target, file.data, {
+          flag: 'wx',
+          mode: file.runs ? 0o755 : modeOf(file.data),
+        })
       }
     } catch (error) {
       await this.remove(dir)
