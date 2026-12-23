@@ -579,8 +579,10 @@ export interface ConfigSyncConflictItem {
   id: string
   domain: ConfigSyncDomain
   itemId: string
-  /** Set when one entry of a setting is in conflict, of which only one side can be kept. */
+  /** Set when only one entry of a setting is in conflict. */
   entry?: string[]
+  /** Whether both versions can be kept; otherwise the strategy `both` is refused. */
+  canKeepBoth: boolean
   title: string
   detectedAt: number
   localUpdatedAt: number

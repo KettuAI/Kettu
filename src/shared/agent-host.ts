@@ -1861,6 +1861,12 @@ export interface SessionSummary {
   // Set when an actively running turn was interrupted by a restart, update, or crash; absent when
   // cleared or on older hosts
   interrupted?: SessionInterrupted | null
+  /**
+   * What answers the agent's permission requests besides the user: Kettu, within `scope`, or with
+   * null only the session's permission mode. Absent when something else does and from older hosts,
+   * so a client then says nothing about what the session may do.
+   */
+  permission?: { scope: PermissionScope | null }
   /** 活跃或历史 Swarm 协同的轻量徽标摘要；非 Swarm 会话缺省或为 null。 */
   swarm?: SwarmBadgeSummary | null
 }
@@ -4811,9 +4817,11 @@ export interface HostContract extends PluginContract {
     result: { dispatched: boolean }
   }
   // Non-blocking Agent inbox messages (`post_inbox` and auto turn-end/failure reports).
+  // With `page` it answers that many items and the cursor of the next page; hosts before 0.1.99
+  // take no notice of it and answer everything, as every host does for a client that omits it.
   'agentInbox.list': {
-    params: { status?: AgentInboxListStatus; limit?: number }
-    result: { items: AgentInboxItem[] }
+    params: { status?: AgentInboxListStatus; limit?: number; page?: number; cursor?: string }
+    result: { items: AgentInboxItem[]; nextCursor?: string }
   }
   'agentInbox.answer': {
     params: { id: string; answer: AgentInboxAnswer; label?: string }
