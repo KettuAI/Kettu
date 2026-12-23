@@ -38,6 +38,7 @@ import type { NewDevice, PairedDevice, PortDevice } from './remote/device'
 import type { DeviceSessionReport } from './remote/sessions'
 import type {
   DiscoveredHosts,
+  DiscoveryApprover,
   DiscoveryRequestEvent,
   PairGroup,
   ReverseGrant,
@@ -1216,15 +1217,16 @@ export type MainToRemoteHost =
   // Whether devices of the account find this host on the relay; off ends the open request.
   | { type: 'remote-host:discoverable'; enabled: boolean }
   // An answer to the discovery request `discoveryId`, with the name to add the device under and
-  // the paired device's name that gave it, null for the host's own; answered by
-  // remote-host:discovery-answer under the same id, which says whether it was the first.
+  // the paired device that gave it, null for the host's own; a no from the one whose yes counted
+  // takes that back until the device is stored; answered by
+  // remote-host:discovery-answer under the same id, which says whether it counted.
   | {
       type: 'remote-host:discovery-answer'
       requestId: number
       discoveryId: number
       add: boolean
       name: string
-      by: string | null
+      by: DiscoveryApprover | null
     }
   // Lists the account's hosts this computer may pair with; answered by remote-host:discovered.
   | { type: 'remote-host:discover'; requestId: number }

@@ -175,6 +175,7 @@ export const HOST_METHODS_OPEN = {
     'sessions.context',
     'sessions.contextEstimates',
     'sessions.queue',
+    'sessions.checkSend',
     'sessions.mcpServers',
     'sessions.mcpServer',
     'sessions.countInactive',

@@ -778,7 +778,7 @@
       "leftNote": "Beside the traffic lights; stays shown when the sidebar is collapsed",
       "leftNoteBand": "At the left edge; stays shown when the sidebar is collapsed",
       "right": "Right",
-      "rightNote": "At the sidebar’s right edge; stays in place when the sidebar is collapsed",
+      "rightNote": "At the sidebar’s right edge; moves beside the left buttons when the sidebar is collapsed",
       "alwaysShown": "Always shown",
       "alwaysShownDescription": "Always shown in the toolbar.",
       "rowDescription": "Shown in the title bar toolbar. Drag in Settings to reorder or move between sides.",
@@ -4556,6 +4556,11 @@
       "check": "Check that {{name}} shows the same code.",
       "reject": "Don’t add",
       "waiting": "Waiting for {{name}} to confirm the code…",
+      "adding": "Adding {{name}}…",
+      "addedAnyway": "“{{name}}” had already been added",
+      "lost": "Lost the connection to {{host}}, which may still add {{name}}",
+      "mayAdd": "Couldn’t take that back. This computer may still add {{name}}",
+      "mayAddOn": "Couldn’t take that back. {{host}} may still add {{name}}",
       "ended": {
         "cancelled": "{{name}} stopped asking to connect",
         "expired": "The request from {{name}} expired",
@@ -4989,9 +4994,8 @@
     "updateAvailable": "Update available {{version}}",
     "updateAvailableGeneric": "Update available",
     "checkUpdates": {
-      "group": "Updates",
       "name": "Check for agent updates",
-      "description": "Kettu looks for new versions of your agents once a day and tells you when there is one. Turned off, it does not check, notify you or show badges, and the copies it installed stay on their version. You can still check here yourself.",
+      "description": "Kettu looks for new versions of your agents once a day and tells you when there is one. Turned off, it does not check, notify you or show badges, and the copies it installed stay on their version. You can still check on the Harness page yourself.",
       "keywords": "update version check notify badge reminder harness agent"
     }
   },
@@ -6684,6 +6688,14 @@
     "notDetected": "Not detected",
     "migrateButton": "Migrate…",
     "chooseFolderButton": "Choose folder…",
+    "checkFailed": "Couldn’t check whether migration is available.",
+    "unavailable": {
+      "pill": "Not available yet",
+      "source": "This version of Kettu can’t migrate from {{tool}} yet.",
+      "source_web": "The version of Kettu on {{host}} can’t migrate from {{tool}} yet.",
+      "instead": "Migrating from other tools is not available yet. For now, open a project folder from the sidebar, or import a migration folder, a Bot export or local CLI sessions here.",
+      "instead_web": "Migrating from other tools is not available on {{host}} yet. For now, open a project folder from the sidebar, or import a migration folder, a Bot export or local CLI sessions here."
+    },
     "sources": {
       "orca": {
         "name": "Orca",
@@ -6722,6 +6734,7 @@
       "cachedDescription": "Downloaded on demand and verified before execution. Automatically cleared after migration finishes.",
       "emptyTitle": "No cached migrator",
       "emptyDescription": "Downloaded on demand (~30 KB) when you start a migration and cleared automatically when finished.",
+      "unavailableDescription": "Nothing is downloaded while migration is not available.",
       "clearButton": "Clear cache",
       "clearedToast": "Migrator cache cleared"
     },

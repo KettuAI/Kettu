@@ -14,7 +14,7 @@ export interface HeldCleanupsHost {
   log(message: string): void
   /** Why the work's worktree is in use as far as can be told without looking at it. */
   inUse(request: BotRequest): string | null
-  /** Tries the cleanup, with every check of a first try; it calls `wait` or `drop`. */
+  /** Tries the cleanup, with every check of a first try; it calls `wait` or `drop`, or leaves it for later. */
   cleanUp(request: BotRequest): Promise<void>
   /** The list changed and is to be saved. */
   changed(): void
@@ -38,9 +38,13 @@ export class HeldCleanups {
     return [...this.waiting.keys()]
   }
 
+  has(requestId: string): boolean {
+    return this.waiting.has(requestId)
+  }
+
   /**
-   * Has a cleanup tried again. With `looked`, the hold only showed once the worktree was looked
-   * at, which takes git, so each such try waits longer for the next.
+   * Has a cleanup tried again. With `looked`, a try came to nothing, so each such try waits longer
+   * for the next. It never comes sooner than an earlier try set it.
    */
   wait(requestId: string, looked: boolean): void {
     const before = this.waiting.get(requestId)
@@ -48,7 +52,10 @@ export class HeldCleanups {
     const delay = looked
       ? Math.min(HELD_CLEANUP_CHECK_MS * 2 ** (tries - 1), HELD_CLEANUP_MAX_MS)
       : HELD_CLEANUP_CHECK_MS
-    this.waiting.set(requestId, { nextAt: this.host.now() + delay, tries })
+    this.waiting.set(requestId, {
+      nextAt: Math.max(before?.nextAt ?? 0, this.host.now() + delay),
+      tries,
+    })
     if (!before) this.host.changed()
     this.arm()
   }
@@ -83,6 +90,8 @@ export class HeldCleanups {
       } catch (error) {
         this.host.log(`Could not look again at the worktree of ${id}: ${String(error)}`)
       }
+      // Whatever left it as it was, the next look comes later rather than at every check.
+      if (this.waiting.get(id) === entry && !this.host.disposed()) this.wait(id, true)
     }
   }
 

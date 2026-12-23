@@ -1,6 +1,7 @@
 // The plugin host: the process that runs plugins' scripts, each in an engine of its own, and the
 // one port the agent host reaches it through. Nothing else connects to it.
 
+import type { PluginAsked } from './plugin-asked'
 import { pluginToolWaitMs } from './plugin-tools'
 
 /** How long one entry into a plugin's script may run: a call, an event, a timer or an answer. */
@@ -176,6 +177,8 @@ export type AgentToPluginHost =
       name: string
       args: unknown[]
       deadline: PluginDeadline
+      /** The sessions the call is for, other than the owner's own. */
+      asked?: readonly PluginAsked[]
     }
   | { type: 'event'; requestId: number; pluginId: string; name: string; payload: unknown }
   // An event whose listeners answer: what each returned or resolved to, within the hook deadline,
@@ -202,7 +205,15 @@ export type PluginHostToAgent =
   // Every plugin the process knows, sent whenever one changes.
   | { type: 'status'; plugins: PluginStatus[] }
   // A plugin calls a host function the plugin host does not answer itself.
-  | { type: 'function-call'; callId: number; pluginId: string; name: string; args: unknown[] }
+  | {
+      type: 'function-call'
+      callId: number
+      pluginId: string
+      name: string
+      args: unknown[]
+      /** The sessions the script does this for, of those its calls were for. */
+      asked?: readonly PluginAsked[]
+    }
   // A runtime log line from a plugin script or plugin host lifecycle event.
   | {
       type: 'log'

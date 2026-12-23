@@ -6,6 +6,7 @@ import { pluginOfStarter } from '@shared/plugin-caller'
 import { workflowPermissionForRank } from '@shared/permission-modes'
 import type { AgentId } from '@shared/thread'
 import type { Caller } from '../artifacts/tools'
+import { askedByHeld } from '../plugin-runtime/asked'
 import type { ModeRank, StartedScope } from '../started-mode'
 
 /** What the user lets a plugin do with sessions, as `PluginSteering` answers it. */
@@ -69,8 +70,8 @@ export async function pluginStanding(
 export function pastCeiling(caller: Caller, ceiling: ModeRank): string {
   if (callingPlugin(caller) === null) return "exceeds your session's permission ceiling"
   const widest = workflowPermissionForRank(ceiling)
-  return (
-    `is wider than "${widest}", the widest mode the user lets this plugin set; ` +
-    "they can change it on the plugin's page"
-  )
+  return askedByHeld()
+    ? `is wider than "${widest}", as far as the session this plugin works for may go`
+    : `is wider than "${widest}", the widest mode the user lets this plugin set; ` +
+        "they can change it on the plugin's page"
 }

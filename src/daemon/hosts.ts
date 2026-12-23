@@ -71,6 +71,8 @@ import {
   parseDiscoveredHosts,
   parseDiscoveryEvent,
   type DiscoveredHosts,
+  discoveryNow,
+  type DiscoveryApprover,
   type DiscoveryRequestEvent,
   type ReverseGrant,
   type ReverseHost,
@@ -1619,7 +1621,7 @@ export class Hosts {
 
   /** The request of a device of the account that waits now, if any. */
   pendingDiscovery(): DiscoveryRequestEvent | null {
-    return this.discoveryRequest
+    return discoveryNow(this.discoveryRequest)
   }
 
   /** Whether the owner already said add to the request that waits, so only its device is left. */
@@ -1641,7 +1643,7 @@ export class Hosts {
     discoveryId: number,
     add: boolean,
     name: string,
-    by: string | null = null,
+    by: DiscoveryApprover | null = null,
   ): Promise<boolean> {
     if (this.discoveryRequest?.requestId !== discoveryId) return false
     const answer = await this.request((requestId) => ({

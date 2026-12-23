@@ -88,7 +88,8 @@ import { SHEET, SHEET_PANEL } from '@renderer/features/shell/sheet'
 import { TITLE_FIELD, TITLE_NAME } from '@renderer/features/shell/title-name'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { useRenaming } from '@renderer/features/sidebar/use-renaming'
-import { errorMessage, host, hostAt, taskHost } from '@renderer/lib/host'
+import { errorMessage, host, hostAt, sessionHost, taskHost } from '@renderer/lib/host'
+import { sendErrorMessage, sendOnce } from '@renderer/lib/send-once'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { layoutStorage } from '@renderer/lib/storage'
 import { cn } from '@renderer/lib/utils'
@@ -907,19 +908,36 @@ function StepActionComposer({
     if (!canSubmitTaskStepDraft(targetSendMode, liveDraft)) return
     const trimmed = sentText.trim()
     setSendingByKey((prev) => ({ ...prev, [targetKey]: true }))
-    useTasksStore.getState().setStepDraftError(targetTaskId, targetStepId, null)
+    const forgetError = () =>
+      useTasksStore.getState().setStepDraftError(targetTaskId, targetStepId, null)
+    forgetError()
     try {
       if (targetSendMode === 'queue' && targetSessionId) {
-        await host('sessions.queue', {
-          sessionId: targetSessionId,
-          content: [{ type: 'text', text: trimmed }],
-          ...(i18n.language ? { language: i18n.language } : {}),
+        const clearSent = () =>
+          useTasksStore.getState().clearStepDraft(targetTaskId, targetStepId, {
+            mode: 'text-only',
+            onlyIfTextEquals: sentText,
+            onlyIfTextVersion: sentTextVersion,
+          })
+        const language = i18n.language
+        await sendOnce({
+          place: 'task-step',
+          hostId: sessionHost(targetSessionId),
+          scope: targetSessionId,
+          sent: [trimmed, language],
+          send: (requestId) =>
+            host('sessions.queue', {
+              sessionId: targetSessionId,
+              content: [{ type: 'text', text: trimmed }],
+              ...(language ? { language } : {}),
+              requestId,
+            }),
+          onArrived: () => {
+            clearSent()
+            forgetError()
+          },
         })
-        useTasksStore.getState().clearStepDraft(targetTaskId, targetStepId, {
-          mode: 'text-only',
-          onlyIfTextEquals: sentText,
-          onlyIfTextVersion: sentTextVersion,
-        })
+        clearSent()
       } else {
         const currentDrafts = liveDraft.attachments
         const submittedAttachmentIds = new Set(currentDrafts.map((item) => item.id))
@@ -941,27 +959,43 @@ function StepActionComposer({
           }
           readyAttachments = prepared.attachments
         }
-        await useTasksStore.getState().request(targetHostId, () =>
-          hostAt(targetHostId, 'tasks.retriggerStep', {
-            taskId: targetTaskId,
-            stepId: targetStepId,
-            ...(trimmed ? { text: trimmed } : {}),
-            ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
-          }),
-        )
-        useTasksStore.getState().clearStepDraft(targetTaskId, targetStepId, {
-          mode: 'all',
-          onlyIfTextEquals: sentText,
-          onlyIfTextVersion: sentTextVersion,
-          onlyAttachmentIds: submittedAttachmentIds,
+        const clearSent = () =>
+          useTasksStore.getState().clearStepDraft(targetTaskId, targetStepId, {
+            mode: 'all',
+            onlyIfTextEquals: sentText,
+            onlyIfTextVersion: sentTextVersion,
+            onlyAttachmentIds: submittedAttachmentIds,
+          })
+        await sendOnce({
+          place: 'task-retrigger',
+          hostId: targetHostId,
+          scope: targetTaskId,
+          sent: [targetStepId, trimmed, readyAttachments],
+          send: (requestId) =>
+            useTasksStore.getState().request(targetHostId, () =>
+              hostAt(targetHostId, 'tasks.retriggerStep', {
+                taskId: targetTaskId,
+                stepId: targetStepId,
+                ...(trimmed ? { text: trimmed } : {}),
+                ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
+                requestId,
+              }),
+            ),
+          onArrived: () => {
+            clearSent()
+            forgetError()
+          },
         })
+        clearSent()
         toast(t('workbench.retriggerSuccess', { step: targetStepLabel }), undefined, {
           tone: 'success',
         })
       }
     } catch (reason) {
       if (useTasksStore.getState().summaries[targetTaskId]) {
-        useTasksStore.getState().setStepDraftError(targetTaskId, targetStepId, errorMessage(reason))
+        useTasksStore
+          .getState()
+          .setStepDraftError(targetTaskId, targetStepId, sendErrorMessage(reason))
       }
     } finally {
       if (mountedRef.current) {

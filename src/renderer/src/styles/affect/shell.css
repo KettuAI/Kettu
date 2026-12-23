@@ -198,7 +198,8 @@
 .ui-as-app > .ui-as-side > * {
   --side-w: inherit;
 }
-/* The sidebar's width while it is shown, which the corner's row keeps while it is not. */
+/* The sidebar's width while it is shown, which the corner's row keeps while it is not, so what it
+   folds stays the same. */
 .kettu-frame.ui-as-app {
   --side-open: var(--side-w, 272px);
 }
@@ -267,6 +268,11 @@
     inset 0 0 0 var(--border-width) var(--bg-app);
   clip-path: inset(0 50% 0 0);
   pointer-events: none;
+}
+/* What cuts a title riding in from left of its sheet (features/shell/title-row-ride.ts), which the
+   frame's own shape cuts meanwhile. */
+.kettu-slide[data-sliding] [data-title-rides] {
+  overflow: visible !important;
 }
 .kettu-slide__wing {
   display: none;
@@ -379,16 +385,30 @@
   height: var(--title-row);
   padding-left: var(--corner-start);
 }
-/* The row ends at the sidebar's right edge, with the sidebar's own padding there, and stays while
-   the sidebar is collapsed or floats. A narrow window has the right group in its drawer. */
+/* The row ends at the sidebar's right edge, with the sidebar's own padding there. A narrow window
+   has the right group in its drawer. */
 @container ui-as (min-width: 760px) {
   .kettu-frame.ui-as-app > .ui-as-corner {
     width: var(--side-open);
     padding-right: 8px;
   }
-}
-.kettu-frame .ui-as-corner > .kettu-side-head-actions {
-  margin-left: auto;
+  /* What is between the two groups: all the room there is beside the sidebar, and with the sidebar
+     hidden or floating no more than a gap (TOOLBAR_CLOSED_GAP), so the right group closes up to the
+     left one and a head's title follows it. features/shell/title-row-ride.ts moves them there. */
+  .kettu-frame.ui-as-app > .ui-as-corner::after {
+    content: '';
+    order: 1;
+    flex: 1 1 12px;
+    min-width: 0;
+    margin-right: calc(-1 * var(--corner-gap));
+  }
+  .kettu-frame.ui-as-app:is([data-collapsed], [data-peek]) > .ui-as-corner::after {
+    flex-grow: 0;
+  }
+  .kettu-frame.ui-as-app > .ui-as-corner > .kettu-side-head-actions {
+    flex: none;
+    order: 2;
+  }
 }
 /* The corner's gap is between the lights and the buttons only: the two groups may come closer,
    as far as the folding in features/shell/use-toolbar-layout.ts lets them. */

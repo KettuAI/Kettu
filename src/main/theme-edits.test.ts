@@ -75,6 +75,9 @@ const PLUGIN = 'p0123456789ab'
 const list = (files: Files): ThemePackageFile[] =>
   Object.entries(files).map(([name, data]) => ({ path: name, data }))
 
+/** Lets the clock files are stamped with move on, which some Linux kernels do every few milliseconds. */
+const tick = () => new Promise((resolve) => setTimeout(resolve, 20))
+
 async function writeFiles(dir: string, files: Files): Promise<void> {
   for (const { path: name, data } of list(files)) {
     await mkdir(path.dirname(path.join(dir, name)), { recursive: true })
@@ -194,9 +197,11 @@ describe.each(['folder', 'github', 'marketplace'] as const)('a theme written aga
 it('counts an edit made on disk that a forced read or an install finds first', async () => {
   const { dir, store, sources, edits } = await setup()
   await sources.folder(FIRST)
+  await tick()
   await writeFile(path.join(dir, ID, 'theme.css'), '.surface { opacity: 0.7; }\n')
   await store.refresh({ force: true })
   expect(edits()).toBe(1)
+  await tick()
   await writeFile(path.join(dir, ID, 'theme.css'), FIRST['theme.css']!)
   await sources.folder(FIRST)
   expect(edits()).toBe(2)
@@ -266,6 +271,7 @@ describe("a plugin's theme", () => {
 
   it('is told anew when its files changed in place', async () => {
     const plugin = await setupPlugin(FIRST)
+    await tick()
     await writeFiles(plugin.folder(), CHANGES[0]![1])
     await plugin.refresh()
     expect(plugin.published).toEqual([1])

@@ -263,7 +263,8 @@ export function sessionMenuGroups(
       .map((group) => group.filter((item) => !missing.has(item)))
       .filter((group) => group.length > 0)
   }
-  // Bot 主对话归所属 Bot 页面及 Bot 对话菜单管理，侧栏会话行仅保留状态恢复、未读切换、只读导出与停止。
+  // The Bot's page and its chat menu manage a Bot's chat, so its row only recovers it, marks it
+  // unread, regenerates its title, copies or exports it, and stops it.
   if (summary.origin === 'bot_main') {
     const recovery: SessionMenuItem[] =
       !running && (summary.status === 'failed' || summary.status === 'auth_required')
@@ -271,7 +272,7 @@ export function sessionMenuGroups(
         : []
     const groups: SessionMenuItem[][] = [
       recovery,
-      ['unread'],
+      ['unread', ...(place === 'row' && rename ? (['regenerateTitle'] as const) : [])],
       ['copyMenu', ...restartItem],
       running ? ['stop'] : [],
     ]
@@ -312,6 +313,7 @@ export function sessionMenuGroups(
         'unread',
         ...remindItem,
         'rename',
+        'regenerateTitle',
       ],
       [
         ...(summary.origin === 'user' && !current ? (['referenceInConversation'] as const) : []),
@@ -332,7 +334,7 @@ export function sessionMenuGroups(
     const hidden = new Set<SessionMenuItem>([
       ...(local ? [] : (['showInFolder'] as const)),
       ...(terminal && hasTerminals ? [] : (['closeTerminals'] as const)),
-      ...(rename ? [] : (['rename'] as const)),
+      ...(rename ? [] : (['rename', 'regenerateTitle'] as const)),
     ])
     return groups
       .map((group) => group.filter((item) => !hidden.has(item)))
@@ -447,19 +449,8 @@ export function rowWorktreeItems({
 }
 
 /** What the Copy and export submenu holds. */
-export function rowCopyItems({
-  resume,
-  rename,
-}: {
-  resume: boolean
-  rename: boolean
-}): SessionMenuItem[] {
-  return [
-    ...(resume ? (['copyResume'] as const) : []),
-    'copySessionId',
-    ...(rename ? (['regenerateTitle'] as const) : []),
-    'exportConversation',
-  ]
+export function rowCopyItems({ resume }: { resume: boolean }): SessionMenuItem[] {
+  return [...(resume ? (['copyResume'] as const) : []), 'copySessionId', 'exportConversation']
 }
 
 export type MultiSessionMenuItem =

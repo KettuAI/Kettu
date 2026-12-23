@@ -1284,6 +1284,7 @@
   },
   "skill": {
     "blocked": "这个技能装不了：{{reason}}。",
+    "large_other": "共 {{size}}、{{count}} 个文件，下载可能要几分钟。",
     "updateBlocked": "这个技能的最新版装不了，会继续用现在这一版：{{reason}}。",
     "filesRead": "已下载 {{done}} / {{total}} 个文件",
     "installNote": "由 Kettu 保存在这台电脑上，在会话开始时交给这些智能体。",

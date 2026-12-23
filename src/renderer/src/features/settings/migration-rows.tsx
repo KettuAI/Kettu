@@ -16,9 +16,11 @@ import { errorMessage } from '@renderer/lib/host'
 import { isMac, isWeb } from '@renderer/lib/platform'
 import {
   clearMigrationCache,
+  detectMigration,
   migrationHostKey,
   openMigrationWizard,
   useMigrationStore,
+  type MigrationAvailability,
 } from '@renderer/stores/migration'
 import { closeSettings, openMarketplace, openSettings } from '@renderer/stores/view'
 import { SetButton } from './controls'
@@ -35,13 +37,17 @@ export function WorkbenchRow({
   hostId,
   detected,
   isPrimary,
+  availability,
+  description,
 }: {
   source: MigrationSourceId
   hostId: string | null
   detected: boolean
   isPrimary: boolean
+  availability: MigrationAvailability
+  description: string
 }) {
-  const { t } = useTranslation('settings')
+  const { t } = useTranslation(['settings', 'common'])
   const [picking, setPicking] = useState(false)
 
   const handleAction = async () => {
@@ -71,24 +77,40 @@ export function WorkbenchRow({
           name={
             <span className="k-mig-source-head">
               <span>{MIGRATION_SOURCE_LABELS[source]}</span>
-              <span className="k-mig-pill" data-tone={detected ? 'detected' : 'muted'}>
-                {t(detected ? 'migration.detected' : 'migration.notDetected')}
-              </span>
+              {availability === 'available' && (
+                <span className="k-mig-pill" data-tone={detected ? 'detected' : 'muted'}>
+                  {t(detected ? 'migration.detected' : 'migration.notDetected')}
+                </span>
+              )}
+              {availability === 'unavailable' && (
+                <span className="k-mig-pill" data-tone="muted">
+                  {t('migration.unavailable.pill')}
+                </span>
+              )}
             </span>
           }
-          description={t(`migration.sources.${source}.description`)}
+          description={description}
         />
       </div>
-      <span className="ui-sg-control">
-        <SetButton
-          variant={detected && isPrimary ? 'primary' : 'secondary'}
-          loading={picking}
-          disabled={picking}
-          onClick={() => void handleAction()}
-        >
-          {t(detected ? 'migration.migrateButton' : 'migration.chooseFolderButton')}
-        </SetButton>
-      </span>
+      {availability === 'available' && (
+        <span className="ui-sg-control">
+          <SetButton
+            variant={detected && isPrimary ? 'primary' : 'secondary'}
+            loading={picking}
+            disabled={picking}
+            onClick={() => void handleAction()}
+          >
+            {t(detected ? 'migration.migrateButton' : 'migration.chooseFolderButton')}
+          </SetButton>
+        </span>
+      )}
+      {availability === 'failed' && (
+        <span className="ui-sg-control">
+          <SetButton variant="secondary" onClick={() => void detectMigration(hostId, true)}>
+            {t('common:actions.retry')}
+          </SetButton>
+        </span>
+      )}
     </div>
   )
 }
@@ -233,7 +255,13 @@ export function OtherSettingsNavRow({ hostId }: { hostId: string | null }) {
   )
 }
 
-export function MigratorCacheRow({ hostId }: { hostId: string | null }) {
+export function MigratorCacheRow({
+  hostId,
+  description,
+}: {
+  hostId: string | null
+  description: string
+}) {
   const { t } = useTranslation('settings')
   const hostKey = migrationHostKey(hostId)
   const cache = useMigrationStore((s) => s.byHost[hostKey]?.cache ?? null)
@@ -269,9 +297,7 @@ export function MigratorCacheRow({ hostId }: { hostId: string | null }) {
             t('migration.cache.emptyTitle')
           )
         }
-        description={t(
-          cache?.cached ? 'migration.cache.cachedDescription' : 'migration.cache.emptyDescription',
-        )}
+        description={description}
       />
       <span className="ui-sg-control">
         <SetButton

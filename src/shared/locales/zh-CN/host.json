@@ -527,6 +527,7 @@
     "ended": "已完成",
     "failed": "{{name}} 失败了",
     "timedOut": "运行达到了时间上限",
+    "runAt": "运行时间：{{time}}",
     "chatGone": "Bot 已经不能往这个会话发消息，请重新选择。",
     "resultCut": "后面的内容已截断，请在 Kettu 里打开会话查看完整结果。",
     "needsApproval": "{{name}} 需要批准",
@@ -2393,8 +2394,13 @@
     "changed": "下载时这个条目有了新版本，请再点一次安装。",
     "notHttps": "不是 https 连接"
   },
+  "replaceFolder": {
+    "notPutBack": "替换 {{name}} 失败：{{error}} 原来的版本也没能放回去：{{reason}}。它保留在 {{path}}。"
+  },
   "marketSkills": {
     "cancelled": "下载已取消，什么都没有安装。",
+    "noSpace": "磁盘空间不够装这个技能：需要 {{needed}}，只剩 {{free}}。什么都没有安装。",
+    "diskFull": "下载途中磁盘满了。请腾出一些空间后重试。什么都没有安装。",
     "nameTaken": "已经添加过名为 {{name}} 的技能，来自 {{from}}。先移除那一个：同名的两个技能，智能体只会保留一个。",
     "badName": "“{{name}}”不能做技能名：只能用小写字母、数字和连字符",
     "needsName": "“{{name}}”和它的文件夹名都转换不出技能标识。请在市场里添加，那里可以自己填写。",
@@ -2402,7 +2408,7 @@
     "sameName": "技能名 {{name}} 已被 {{path}} 使用",
     "notInCatalog": "{{id}} 不在技能目录里",
     "noRestore": "这个技能留着的那一份已经没了，恢复不了。",
-    "notPutBack": "更改技能 {{name}} 失败：{{error}} 原来的文件也没能放回去：{{reason}}。请重试，以便把它们放回去。",
+    "notPutBack": "更改技能 {{name}} 失败：{{error}} 原来的文件也没能放回去：{{reason}}。它们保留在 {{path}}。请重试，以便把它们放回去。",
     "noSuchSkill": "目录里没有技能 {{name}}",
     "needsGithub": "请提供 github.com 上的仓库，或仓库里的某个文件夹",
     "noSkillFile": "{{url}} 里没有 {{file}}",
@@ -2870,7 +2876,9 @@
     "mainChat": "主对话",
     "groups": {
       "tooMany": "每台电脑最多创建 {{max}} 个 Bot 分组",
-      "missing": "未找到该 Bot 分组"
+      "missing": "未找到该 Bot 分组",
+      "newer": "这些 Bot 分组由更新版本的 Kettu 保存。请在分组所在的电脑上更新 Kettu 后再修改。",
+      "notSaved": "无法保存更改，Bot 分组已恢复原样。"
     },
     "export": {
       "chat": "对话",
@@ -2942,6 +2950,10 @@
         "hostOffline": "对方电脑不在线",
         "grantGone": "这项工作不能再在原来的地方继续了",
         "notHandled": "这次没能处理。",
+        "late": {
+          "offline": "对方电脑不在线，你的消息还在等。等它回来就继续。",
+          "unchecked": "你的消息还在等：暂时查不到它接着的那项工作，会继续再试。"
+        },
         "waitingOwner": "在等主人在 Kettu 里决定",
         "more": "放不下的部分在 Kettu 里看全文。",
         "failed": "没做完，到 Kettu 里看看。",

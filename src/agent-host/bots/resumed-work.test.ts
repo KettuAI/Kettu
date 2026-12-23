@@ -375,6 +375,12 @@ async function cancelledWork(h: Host, repo: string) {
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 600))
+/** Waits until the session holds one notice about `about`, however busy the computer is. */
+const noticed = (
+  h: { notices(sessionId: string, about: string): Promise<number> },
+  sessionId: string,
+  about: string,
+) => vi.waitFor(async () => expect(await h.notices(sessionId, about)).toBe(1), 10_000)
 
 describe('ended Bot work the user sends on (#9456)', { timeout: 30_000 }, () => {
   it('keeps uncommitted files, reports to the Bot and settles as delivered', async () => {
@@ -388,6 +394,7 @@ describe('ended Bot work the user sends on (#9456)', { timeout: 30_000 }, () => 
     await writeFile(file, 'work\n')
     h.end()
     await vi.waitFor(() => expect(h.reports).toHaveLength(1), 10_000)
+    await noticed(h, work.sessionId, 'uncommitted')
     await settle()
     expect((await h.request(work.botId, work.id)).status).toBe('delivered')
     expect(existsSync(file)).toBe(true)
@@ -407,6 +414,7 @@ describe('ended Bot work the user sends on (#9456)', { timeout: 30_000 }, () => 
     git(folder, 'commit', '-m', 'work')
     h.end()
     await vi.waitFor(() => expect(h.reports).toHaveLength(1), 10_000)
+    await noticed(h, work.sessionId, 'neither pushed')
     await settle()
     expect((await h.request(work.botId, work.id)).status).toBe('delivered')
     expect(existsSync(path.join(folder, 'new.txt'))).toBe(true)
@@ -592,6 +600,7 @@ describe('cleaning up a Bot work worktree (#9456)', { timeout: 30_000 }, () => {
     git(repo, 'worktree', 'prune')
     h.end()
     await vi.waitFor(() => expect(h.reports).toHaveLength(1), 10_000)
+    await noticed(h, work.sessionId, 'could not check')
     await settle()
     expect(existsSync(path.join(folder, 'new.txt'))).toBe(true)
     expect(await h.notices(work.sessionId, 'could not check')).toBe(1)

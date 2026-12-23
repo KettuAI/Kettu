@@ -2,19 +2,19 @@
 // only when millisecond-level directory existence checks detect external coding workbenches.
 
 import './migration.css'
-import { useEffect, useMemo } from 'react'
+import { useMemo } from 'react'
 import { ArrowDataTransferHorizontalIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { MIGRATION_SOURCE_LABELS, type DetectedSource } from '@shared/migration-contract'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/ui/button'
 import {
-  detectMigration,
   dismissOnboardingMigrationStrip,
   migrationHostKey,
   useMigrationStore,
 } from '@renderer/stores/migration'
 import { openSettingsRow } from '@renderer/stores/view'
+import { useMigrationAvailability } from './use-migration-availability'
 
 function joinToolLabels(sources: readonly DetectedSource[], conjunction: string): string {
   const labels = sources.map((s) => MIGRATION_SOURCE_LABELS[s.source])
@@ -34,10 +34,8 @@ export function OnboardingMigrationStrip() {
   const localKey = migrationHostKey(null)
   const sources = useMigrationStore((s) => s.byHost[localKey]?.sources)
 
-  useEffect(() => {
-    if (dismissed) return
-    void detectMigration(null)
-  }, [dismissed])
+  const availability = useMigrationAvailability(null, !dismissed)
+  const unavailable = availability === 'unavailable'
 
   const detected = useMemo(() => (sources ?? []).filter((item) => item.detected), [sources])
 
@@ -58,7 +56,9 @@ export function OnboardingMigrationStrip() {
       </span>
       <span className="k-mig-strip__text">
         <b>{t('migrationStrip.title', { tools })}</b>
-        <small>{t('migrationStrip.description')}</small>
+        <small>
+          {t(unavailable ? 'migrationStrip.unavailable' : 'migrationStrip.description')}
+        </small>
       </span>
       <span className="k-mig-strip__actions">
         <Button
@@ -73,10 +73,16 @@ export function OnboardingMigrationStrip() {
           variant="secondary"
           size="sm"
           className="k-mig-strip__primary"
-          onClick={() => openSettingsRow('storage', null, `migration-${primary.source}`)}
-          data-testid="onboarding-migration-start"
+          onClick={() =>
+            openSettingsRow(
+              'storage',
+              null,
+              unavailable ? 'migration-cli-sessions' : `migration-${primary.source}`,
+            )
+          }
+          data-testid={unavailable ? 'onboarding-import-options' : 'onboarding-migration-start'}
         >
-          {t('migrationStrip.migrate')}
+          {t(unavailable ? 'migrationStrip.importOptions' : 'migrationStrip.migrate')}
         </Button>
       </span>
     </aside>

@@ -14,6 +14,20 @@ import type { SessionRecord } from '../storage'
 import { restoredOrigins, type StoredOrigin } from '../threads/origins'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
+import {
+  cardsOver,
+  joinScopes,
+  OwnChanges,
+  recordBefore,
+  restoreRecord,
+  restoreState,
+  setActivityAside,
+  subagentBefore,
+  waitingCards,
+  withArrived,
+  withOwnChanges,
+  type SubagentBefore,
+} from './replay-restore'
 
 /** How long a stopped replay is waited for before what stopped it goes on. */
 const LEAVE_MS = 2_000
@@ -30,6 +44,21 @@ const REPLAYED_VIEW = [
   'turnCache',
 ] as const satisfies readonly (keyof SessionView)[]
 
+/** What the replay of its parent may change of a subagent's view, beside what it sends itself. */
+const SUBAGENT_VIEW = [
+  'title',
+  'status',
+  'error',
+  'subagent',
+  'updatedAt',
+] as const satisfies readonly (keyof SessionView)[]
+
+/** The work beside a turn, which goes on when only the replay failed. */
+const BACKGROUND_VIEW = [
+  'background',
+  'waitingBackground',
+] as const satisfies readonly (keyof SessionView)[]
+
 /** The session was closed, archived, deleted or stopped while its history came in. */
 export class ReplayStopped extends HostError {
   constructor() {
@@ -43,12 +72,18 @@ export function unlessStopped(error: unknown): null {
   throw error
 }
 
-/** A thread as it was before a replay. */
+/** A thread as it was before a replay, and the subagents below it. */
 export interface BeforeReplay {
   entries: ThreadEntry[]
   view: SessionView
   titleSource: SessionRecord['titleSource']
+  cards: Set<string>
+  work: Pick<Live, 'scope' | 'background' | 'backgroundListed' | 'scheduled' | 'scheduledRecurring'>
+  /** Every subagent there was, by its id: `live` for one in memory. */
+  subagents: Map<string, { record: RecordBefore; missing: boolean; live: SubagentBefore | null }>
 }
+
+type RecordBefore = ReturnType<typeof recordBefore>
 
 interface Running {
   abort: AbortController
@@ -79,6 +114,13 @@ export interface ReplaysHost {
   checkpoint(live: Live): void
   syncRunningSnapshot(): void
   unloadSoon(child: Live): void
+  unloadLater(child: Live): void
+  /** Settles a subagent whose agent is gone. */
+  stopSubagent(child: Live): void
+  /** How many requests hold up the session's work. */
+  blocking(live: Live): number
+  /** Withdraws the requests whose calls the thread shows as over. */
+  reconcileRequests(live: Live): void
   dropLive(live: Live): void
   forget(sessionId: string): void
 }
@@ -95,6 +137,10 @@ export class Replays {
   private readonly stopped = new WeakSet<Live>()
   /** Sessions whose records a replay changed, stored once it ends. */
   private readonly owed = new WeakSet<Live>()
+  /** What Kettu itself changes in each thread while a replay goes into it. */
+  private readonly own = new WeakMap<Live, OwnChanges>()
+  /** Set while what an agent sent is applied, which may be history. */
+  private fromAgent = false
 
   constructor(private readonly host: ReplaysHost) {}
 
@@ -142,6 +188,22 @@ export class Replays {
     else this.host.persist(live)
   }
 
+  /** Applies what an agent sent, whose changes are not Kettu's own. */
+  applied(apply: () => void): void {
+    const outer = this.fromAgent
+    this.fromAgent = true
+    try {
+      apply()
+    } finally {
+      this.fromAgent = outer
+    }
+  }
+
+  /** Notes changes to a thread a replay goes into, unless the agent sent them. */
+  note(live: Live, patches: readonly Patch[]): void {
+    if (!this.fromAgent) this.own.get(live)?.note(patches)
+  }
+
   /** Has the agent load the session, its history replacing the thread. */
   async load(
     live: Live,
@@ -158,16 +220,19 @@ export class Replays {
       if (left) await raceAbort(left, signal)
       signal.throwIfAborted()
       const before = this.remember(live)
-      this.prepare(live, connection)
-      const loading = run(signal)
+      let loading: Promise<SessionSetup> | undefined
       try {
+        this.prepare(live, connection)
+        loading = run(signal)
         const setup = await raceAbort(loading, signal)
         // A detached OMP fallback did not complete a live replay, so its thread is not checked.
         this.finish(live, !setup.modelFallback?.detached, kept)
         return setup
       } catch (error) {
         this.abandon(live, before)
-        if (signal.aborted) await this.leave(key, live, connection, loading, closes)
+        if (signal.aborted && loading) {
+          await this.leave(key, live, connection, loading, closes)
+        }
         throw error
       }
     } finally {
@@ -185,9 +250,16 @@ export class Replays {
   ): Promise<void> {
     const { acpSessionId } = live.record
     connection.unregister(acpSessionId, live.target)
+    // An agent that cannot stop a load goes on sending the subagents' history as well.
+    const children = this.host.harnessIsAgy(live) ? [] : this.liveSubagents(live, connection)
+    for (const child of children) connection.unregister(child.record.acpSessionId, child.target)
     const left = loading
       .catch(() => {})
       .then(async () => {
+        for (const child of children) {
+          if (this.host.live.get(child.id) !== child || child.connection !== connection) continue
+          if (!child.closing) connection.register(child.record.acpSessionId, child.target)
+        }
         if (closes && !connection.isClosed) await connection.closeSession(acpSessionId)
       })
       .catch((error: unknown) => {
@@ -206,11 +278,33 @@ export class Replays {
     clearTimeout(timer)
   }
 
+  private liveSubagents(live: Live, connection: AgentConnection): Live[] {
+    return this.host.subagents(live.id).flatMap(({ id }) => {
+      const child = this.host.live.get(id)
+      return child?.connection === connection ? [child] : []
+    })
+  }
+
+  /** The session and its subagents as they are, which `abandon` puts back. */
   remember(live: Live): BeforeReplay {
+    const { host } = this
+    const { scope, background, backgroundListed, scheduled, scheduledRecurring } = live
+    const subagents: BeforeReplay['subagents'] = new Map()
+    for (const record of host.subagents(live.id)) {
+      const child = host.live.get(record.id)
+      subagents.set(record.id, {
+        record: recordBefore(record),
+        missing: host.missing.has(record.id),
+        live: child ? subagentBefore(child) : null,
+      })
+    }
     return {
       entries: threadEntries(live.thread),
       view: { ...live.thread.session },
       titleSource: live.record.titleSource,
+      cards: waitingCards(live),
+      work: { scope, background, backgroundListed, scheduled, scheduledRecurring },
+      subagents,
     }
   }
 
@@ -223,6 +317,7 @@ export class Replays {
     live.emptyReplay = false
     live.scope = newTurnScope()
     host.emit(live, [{ op: 'thread.reset' }])
+    this.own.set(live, new OwnChanges())
     const isAgy = host.harnessIsAgy(live)
     for (const record of host.subagents(live.id)) {
       const existing = host.live.get(record.id)
@@ -232,7 +327,11 @@ export class Replays {
       child.replaying = true
       child.mentioned = false
       child.scope = newTurnScope()
-      if (!isAgy) host.emit(child, [{ op: 'thread.reset' }])
+      if (!isAgy) {
+        setActivityAside(child)
+        host.emit(child, [{ op: 'thread.reset' }])
+      }
+      this.own.set(child, new OwnChanges())
       host.attach(child, connection)
     }
   }
@@ -244,6 +343,7 @@ export class Replays {
    */
   finish(live: Live, whole: boolean, kept: readonly StoredOrigin[]): void {
     const { host } = this
+    this.own.delete(live)
     live.replaying = false
     live.partial = !whole
     const origins = kept.length > 0 ? [...restoredOrigins(threadEntries(live.thread), kept)] : []
@@ -254,7 +354,10 @@ export class Replays {
       )
     }
     this.restoreKept(live)
-    if (whole) host.closeOpenEntries(live)
+    if (whole) {
+      host.reconcileRequests(live)
+      host.closeOpenEntries(live)
+    }
     if (whole && live.thread.order.length === 0) {
       live.emptyReplay = true
       host.deps.diagnostics.log(
@@ -265,29 +368,139 @@ export class Replays {
     this.settle(live, whole)
   }
 
-  /** A replay that was stopped or failed: the thread is again as `before`, and nothing is stored. */
+  /**
+   * A replay that was stopped or failed: the thread and the subagents there were are again as
+   * `before`, with what really happened since, and the subagents the replay brought go.
+   */
   abandon(live: Live, before: BeforeReplay): void {
     const { host } = this
+    const own = this.own.get(live)
+    this.own.delete(live)
+    const { entries, added } = withOwnChanges(
+      before.entries,
+      live.thread.byId,
+      own,
+      cardsOver(before.cards, live),
+    )
+    this.refill(live, [...entries, ...added])
     live.replaying = false
     live.partial = true
+    const scope = joinScopes(before.work.scope, live.scope, live)
+    const view = { ...before.view, ...own?.view }
+    if (live.connection) {
+      Object.assign(live, before.work, { scope })
+      this.restoreView(live, view, [...REPLAYED_VIEW, ...BACKGROUND_VIEW])
+    } else {
+      // The agent exited meanwhile, and what it ran ended with it.
+      live.scope = scope
+      this.restoreView(live, view, REPLAYED_VIEW)
+      host.closeOpenEntries(live)
+    }
+    if (!own || !('title' in own.view)) {
+      if (before.titleSource === undefined) delete live.record.titleSource
+      else live.record.titleSource = before.titleSource
+    }
+    if (this.owed.delete(live)) host.persist(live)
+    const children = host.subagents(live.id)
+    for (const { id } of children) this.abandonSubagent(id, before)
+    if (host.live.get(live.id) === live) {
+      host.reconcileRequests(live)
+      host.touch(live.id)
+    }
+    if (children.length > 0) host.writeIndexNow()
+    host.syncRunningSnapshot()
+  }
+
+  private abandonSubagent(id: string, before: BeforeReplay): void {
+    const { host } = this
+    const child = host.live.get(id)
+    const known = before.subagents.get(id)
+    if (known?.missing) host.missing.add(id)
+    if (child && known?.live?.live === child) {
+      this.restoreSubagent(child, known.live)
+      return
+    }
+    if (child) {
+      this.own.delete(child)
+      this.owed.delete(child)
+      child.replaying = false
+      if (known) restoreRecord(child.record, known.record)
+      host.dropLive(child)
+    }
+    if (!known) host.forget(id)
+    else if (child) host.touch(id)
+  }
+
+  /** A subagent there was: its thread, requests and state again, still attached and watched. */
+  private restoreSubagent(child: Live, before: SubagentBefore): void {
+    const { host } = this
+    const own = this.own.get(child)
+    this.own.delete(child)
+    // agy's history never went into the subagents it had: all their threads got since is new.
+    const reset = !host.harnessIsAgy(child)
+    if (reset) {
+      const { entries, changed, added } = withArrived(
+        withOwnChanges(before.entries, child.thread.byId, own, cardsOver(before.cards, child)),
+        threadEntries(child.thread),
+        before,
+        own,
+      )
+      this.refill(child, entries)
+      restoreState(child, before, changed)
+      if (added.length > 0) host.emit(child, entryAdds(added))
+      child.scope = joinScopes(before.state.scope, child.scope, child)
+    } else {
+      child.scope = joinScopes(before.state.scope, child.scope, child)
+      child.mentioned = before.state.mentioned
+      child.childRunning = before.state.childRunning
+      child.childStartedAt = before.state.childStartedAt
+    }
+    const gone = child.connection === null
+    if (gone) {
+      child.childRunning = false
+      child.childStartedAt = null
+    }
+    const view = { ...before.view, ...own?.view, status: before.view.status }
+    if (gone && own?.view.status) view.status = own.view.status
+    if (view.status === 'awaiting_permission' && host.blocking(child) === 0) {
+      view.status = child.childRunning ? 'running' : 'ready'
+    } else if ((view.status === 'running' || view.status === 'ready') && host.blocking(child) > 0) {
+      view.status = 'awaiting_permission'
+    }
+    this.restoreView(child, view, reset ? [...REPLAYED_VIEW, ...SUBAGENT_VIEW] : SUBAGENT_VIEW)
+    child.errorSeen = before.state.errorSeen
+    if (reset && !(own && 'lastRequest' in own.view)) {
+      child.lastCompletedRequest = before.state.lastCompletedRequest
+    }
+    restoreRecord(child.record, before.record, own !== undefined && 'title' in own.view)
+    child.replaying = false
+    if (this.owed.delete(child)) host.persist(child)
+    host.reconcileRequests(child)
+    // The agent exited meanwhile, which ended the subagent while its thread was empty.
+    if (gone) host.stopSubagent(child)
+    host.touch(child.id)
+    // Their timers may have run out during the replay, which holds both back.
+    host.checkpoint(child)
+    if (before.unloading) host.unloadLater(child)
+  }
+
+  /** Empties a thread and puts these entries in, still as part of the replay. */
+  private refill(live: Live, entries: readonly ThreadEntry[]): void {
+    const { host } = this
     if (live.thread.order.length > 0) host.emit(live, [{ op: 'thread.reset' }])
     live.keeper = null
     live.replayWorkflowResults = null
     live.replayPlanItems = null
-    if (before.entries.length > 0) {
-      for (const entry of before.entries) host.noteId(live, entry.id)
-      host.emit(
-        live,
-        before.entries.map((entry) => ({ op: 'entry.add', entry })),
-      )
-    }
+    if (entries.length === 0) return
+    for (const entry of entries) host.noteId(live, entry.id)
+    host.emit(live, entryAdds(entries))
+  }
+
+  private restoreView(live: Live, view: SessionView, keys: readonly (keyof SessionView)[]): void {
     const now = live.thread.session
-    if (REPLAYED_VIEW.some((key) => now[key] !== before.view[key])) {
-      host.update(live, Object.fromEntries(REPLAYED_VIEW.map((key) => [key, before.view[key]])))
-    }
-    if (before.titleSource === undefined) delete live.record.titleSource
-    else live.record.titleSource = before.titleSource
-    this.settle(live, false)
+    const changed = keys.filter((key) => now[key] !== view[key])
+    if (changed.length === 0) return
+    this.host.update(live, Object.fromEntries(changed.map((key) => [key, view[key]])))
   }
 
   /** Sends and stores once what a replay left for its end, and settles its subagents. */
@@ -299,10 +512,12 @@ export class Replays {
     for (const record of children) {
       const child = host.live.get(record.id)
       if (!child) continue
+      this.own.delete(child)
       child.replaying = false
       this.restoreKept(child)
       if (this.owed.delete(child)) host.persist(child)
       if (whole && child.mentioned) {
+        host.reconcileRequests(child)
         host.closeOpenEntries(child)
         if (child.thread.session.status === 'starting') host.update(child, { status: 'ready' })
         host.touch(child.id)
@@ -335,4 +550,8 @@ export class Replays {
       })),
     )
   }
+}
+
+function entryAdds(entries: readonly ThreadEntry[]): Patch[] {
+  return entries.map((entry) => ({ op: 'entry.add', entry }))
 }

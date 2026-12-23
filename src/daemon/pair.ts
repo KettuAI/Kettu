@@ -540,6 +540,7 @@ export function pairDevice(
         return
       }
       if (activePrompt !== 'none' || seenDiscovery.has(event.requestId)) return
+      if (event.request.approved) return
       seenDiscovery.add(event.requestId)
       void confirmDiscovery(event.requestId, event.request).catch(fail)
     }

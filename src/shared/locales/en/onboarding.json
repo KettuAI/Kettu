@@ -90,6 +90,8 @@
     "title": "{{tools}} detected on this computer",
     "description": "Bring projects, sessions and Bots read-only now or later in Settings › Storage › Import.",
     "notNow": "Not now",
-    "migrate": "Migrate…"
+    "migrate": "Migrate…",
+    "unavailable": "Migrating from other tools is not available yet. For now, you can open a project folder or import sessions.",
+    "importOptions": "Import options…"
   }
 }

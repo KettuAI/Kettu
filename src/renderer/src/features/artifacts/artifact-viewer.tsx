@@ -67,6 +67,7 @@ import {
 import { backTo, canShow } from '@renderer/app/history'
 import { useDark } from '@renderer/hooks/use-dark'
 import { hostOfBotKey } from '@renderer/lib/host'
+import { sendErrorMessage } from '@renderer/lib/send-once'
 import { useHostHas, useHostHasRecord } from '@renderer/lib/host-features'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { basename, longAgo } from '@renderer/lib/format'
@@ -1232,7 +1233,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
         .then((sent) => {
           if (sent) toast(t('viewer.repairSent', { agent: targetName }))
         })
-        .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
+        .catch((error: unknown) => toast(sendErrorMessage(error), undefined, { tone: 'warning' }))
     },
     [summary, shown, id, title, target, targetName, t],
   )

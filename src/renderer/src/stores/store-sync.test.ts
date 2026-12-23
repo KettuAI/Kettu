@@ -110,6 +110,7 @@ vi.mock('@renderer/lib/host', () => ({
   botHost: (id: string) => mockBotHost(id),
   botWorkspaceHost: () => null,
   botKey: (hostId: string | null, rawId: string) => mockBotKey(hostId, rawId),
+  rawBotId: (id: string) => mockRawBotId(id),
   botRequestHost: (id: string) => botRequestHosts.get(id) ?? null,
   relinkBotWork: () => [],
   learnBotRequestHost: (id: string, hostId: string | null) => {
@@ -15264,7 +15265,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       ref: { kind: 'attachment', attachment },
     })
 
-    it('learns remote hostId in restoreAttachments, routes overflow/remove to remote host, and survives restart', async () => {
+    it('learns remote hostId in restoreAttachments, keeps what is over the limit, routes remove to remote host, and survives restart', async () => {
       const attachmentsMod = await import('@renderer/features/session/composer/attachments')
       const draftsMod = await import('@renderer/features/session/composer/drafts')
       const storeMod = await import('./attachments')
@@ -15292,8 +15293,8 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
 
       await attachmentsMod.restoreDraftAttachments()
 
-      // Fill the draft near the attachment limit, then restore two remote attachments so one fits
-      // and the second overflows and must be removed on the remote host.
+      // Fill the draft near the attachment limit, then restore two remote attachments so the second
+      // is over it: both stay, with their records, and the draft is not sent until one is removed.
       const existing = Array.from({ length: ATTACHMENT_LIMIT - 1 }, (_, i) =>
         makeAttachment(`pre-${i}`, `pre-${i}.png`),
       )
@@ -15303,28 +15304,32 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
 
       const keptRemote = makeAttachment('remote-keep-1', 'keep.png')
       const overflowRemote = makeAttachment('remote-overflow-1', 'overflow.png')
-      const dropped = attachmentsMod.restoreAttachments(
+      const over = attachmentsMod.restoreAttachments(
         draft,
         [attachmentRef(keptRemote), attachmentRef(overflowRemote)],
         REMOTE_HOST,
       )
-      expect(dropped).toBe(1)
+      expect(over).toBe(1)
+      expect(attachmentsMod.attachmentsBlock(storeMod.draftAttachments(draft), 'hi')).toMatchObject(
+        { adding: false },
+      )
       expect(attachmentHosts.get(keptRemote.id)).toBe(REMOTE_HOST)
       expect(attachmentHosts.get(overflowRemote.id)).toBe(REMOTE_HOST)
-      expect(removedRemote).toEqual([overflowRemote.id])
+      expect(removedRemote).toEqual([])
       expect(removedLocal).toEqual([])
 
       // Persisted draft entries must carry hostId so a restart queries the remote host.
       draftsMod.flushDraft(draft)
       const persisted = draftsMod.readDraftAttachments(draft)
-      expect(persisted).toHaveLength(ATTACHMENT_LIMIT)
+      expect(persisted).toHaveLength(ATTACHMENT_LIMIT + 1)
       expect(persisted.every((item) => item.hostId === REMOTE_HOST)).toBe(true)
 
       // Removing a restored attachment from the composer routes attachments.remove to the remote host.
       const firstTile = storeMod.draftAttachments(draft)[0]!
       attachmentsMod.removeAttachment(draft, firstTile.key)
-      expect(removedRemote).toEqual([overflowRemote.id, firstTile.attachment!.id])
+      expect(removedRemote).toEqual([firstTile.attachment!.id])
       expect(removedLocal).toEqual([])
+      expect(attachmentsMod.attachmentsBlock(storeMod.draftAttachments(draft), 'hi')).toBeNull()
       draftsMod.flushDraft(draft)
 
       // Simulate a window restart: wipe in-memory attachment host tracking and reload modules.
@@ -17474,6 +17479,109 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       } finally {
         stopEvents()
       }
+    })
+  })
+
+  describe('attachments of a message edited from the thread (#10296)', () => {
+    const attachmentRef = (id: string): UserContent => ({
+      type: 'ref',
+      ref: {
+        kind: 'attachment',
+        attachment: {
+          id,
+          type: 'folder',
+          name: id,
+          uri: `file:///fake/${id}`,
+          mimeType: null,
+          size: null,
+          sent: null,
+          thumb: null,
+          blob: null,
+        },
+      },
+    })
+    const refs = (prefix: string, count: number) =>
+      Array.from({ length: count }, (_, i) => attachmentRef(`${prefix}-${i}`))
+
+    /** A session whose message `u1` has two folders, and a draft with `held` attachments. */
+    async function setUp(sessionId: string, held: number) {
+      const attachments = await import('@renderer/features/session/composer/attachments')
+      const drafts = await import('@renderer/features/session/composer/drafts')
+      const actions = await import('@renderer/app/actions')
+      const { useThreadsStore } = await import('./threads')
+      const { draftAttachments } = await import('./attachments')
+      const content: UserContent[] = [{ type: 'text', text: 'Compare them' }, ...refs('sent', 2)]
+      useThreadsStore.setState({
+        replicas: {
+          [sessionId]: {
+            state: {
+              order: ['u1'],
+              byId: { u1: { id: 'u1', kind: 'user', content } },
+              session: { status: 'ready' },
+            },
+          },
+        } as never,
+      })
+      attachments.restoreAttachments(sessionId, refs('own', held))
+      drafts.writeDraft(sessionId, 'my draft')
+      const calls: string[] = []
+      const whileRewinding: { run: () => void } = { run: () => {} }
+      hostMock.mockImplementation((method: string) => {
+        calls.push(method)
+        if (method !== 'sessions.rewind') return Promise.resolve(undefined)
+        whileRewinding.run()
+        return Promise.resolve({
+          content: [{ type: 'text', text: 'Compare them' }, ...refs('copy', 2)],
+        })
+      })
+      return {
+        attachments,
+        calls,
+        whileRewinding,
+        edit: () => actions.editFromMessage(sessionId, 'u1'),
+        text: () => drafts.readDraft(sessionId),
+        ids: () => draftAttachments(sessionId).map((item) => item.attachment?.id),
+        tiles: () => draftAttachments(sessionId),
+      }
+    }
+
+    it('goes back when both fit, and otherwise touches nothing and says how many are over', async () => {
+      const fits = await setUp('edit-fits', ATTACHMENT_LIMIT - 2)
+      await expect(fits.edit()).resolves.toEqual({ edited: true, over: 0 })
+      expect(fits.ids()).toHaveLength(ATTACHMENT_LIMIT)
+      expect(fits.ids().slice(0, 2)).toEqual(['copy-0', 'copy-1'])
+
+      for (const over of [1, 2]) {
+        const full = await setUp(`edit-full-${over}`, ATTACHMENT_LIMIT - 2 + over)
+        const before = full.ids()
+        await expect(full.edit()).resolves.toEqual({ edited: false, over })
+        expect(full.calls).toEqual([])
+        expect(full.ids()).toEqual(before)
+        expect(full.text()).toBe('my draft')
+      }
+    })
+
+    it('keeps every attachment and record when the draft fills up while the host works', async () => {
+      const h = await setUp('edit-race', ATTACHMENT_LIMIT - 2)
+      h.whileRewinding.run = () => h.attachments.restoreAttachments('edit-race', refs('late', 1))
+      await expect(h.edit()).resolves.toEqual({ edited: true, over: 1 })
+      expect(h.ids()).toHaveLength(ATTACHMENT_LIMIT + 1)
+      expect(h.ids()).toEqual(expect.arrayContaining(['copy-0', 'copy-1', 'own-0', 'late-0']))
+      expect(h.calls).not.toContain('attachments.remove')
+      expect(h.text()).toBe('Compare them\n\nmy draft')
+      expect(h.attachments.attachmentsBlock(h.tiles(), h.text())).toMatchObject({ adding: false })
+
+      h.attachments.removeAttachment('edit-race', h.tiles().at(-1)!.key)
+      expect(h.attachments.attachmentsBlock(h.tiles(), h.text())).toBeNull()
+    })
+
+    it('counts the room a queued message on its way back takes', async () => {
+      const h = await setUp('edit-both', ATTACHMENT_LIMIT - 3)
+      const { editQueuedMessage } = await import('@renderer/app/actions')
+      const queued = editQueuedMessage('edit-both', { id: 'q1', content: refs('queued', 2) }, null)
+      await expect(h.edit()).resolves.toEqual({ edited: false, over: 1 })
+      await expect(queued).resolves.toBe(0)
+      expect(h.calls).not.toContain('sessions.rewind')
     })
   })
 
@@ -23244,6 +23352,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           taskId: 'task-1',
           stepId: 'step-2',
           text: 'wide draft edited while open',
+          requestId: expect.any(String),
         })
         expect(readTextarea().props.value).toBe('')
 
@@ -23278,6 +23387,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           sessionId: 'sess-live-1',
           content: [{ type: 'text', text: 'draft owned by step-1' }],
           language: 'en',
+          requestId: expect.any(String),
         })
         expect(readTextarea().props.value).toBe('')
 
@@ -23827,6 +23937,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
             sessionId: 'sess-working-2',
             content: [{ type: 'text', text: 'please check failing tests' }],
             language: 'en',
+            requestId: expect.any(String),
           },
         ])
         // After text clears (keeping step-2's residual attachment), Send immediately disables again.
@@ -23887,6 +23998,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
             taskId: 'task-7079',
             stepId: 'step-1',
             attachments: [sampleDraft.attachment, delayedDraft.attachment],
+            requestId: expect.any(String),
           },
         ])
       } finally {
@@ -33387,5 +33499,112 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(focusing()).toBe('a')
       },
     )
+  })
+
+  describe('Bot group changes and reads out of turn (#10310)', () => {
+    const HOST = 'wsl'
+    const group = (id: string, name: string, order: number) => ({ id, name, order })
+    const S0 = { groups: [group('a', 'A', 0), group('b', 'B', 1)], members: { bot1: 'a' } }
+    const S2 = { ...S0, groups: [group('a', 'A two', 0), group('b', 'B', 1)] }
+    const offline = Object.assign(new Error('offline'), { code: 'host_offline' })
+
+    async function setup() {
+      const store = await import('./bot-groups')
+      const reads: ReturnType<typeof deferred<unknown>>[] = []
+      const answers: ReturnType<typeof deferred<unknown>>[] = []
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        const answer = deferred<unknown>()
+        ;(method === 'bots.groups' ? reads : answers).push(answer)
+        return answer.promise
+      })
+      store.receiveBotGroups(HOST, S0)
+      const move = (botId: string, id: string) =>
+        store.moveBotToGroup(HOST, botId, {
+          ...group(id, id, 0),
+          parts: [{ hostId: HOST, groupId: id }],
+        })
+      const shown = () => store.botGroupsOf(HOST)
+      const kept = () =>
+        (JSON.parse(localStorage.getItem('kettu.botGroups') ?? '{}') as Record<string, unknown>)[
+          HOST
+        ]
+      return { store, reads, answers, move, shown, kept }
+    }
+
+    it('takes back only the change that failed, and keeps what the host told', async () => {
+      const { store, reads, answers, move, shown, kept } = await setup()
+      const first = move('bot1', 'b')
+      const second = move('bot2', 'b')
+      expect(shown()?.members).toEqual({ bot1: 'b', bot2: 'b' })
+
+      const told = { ...S2, members: { bot1: 'a', bot2: 'b' } }
+      store.receiveBotGroups(HOST, told)
+      expect(shown()).toEqual({ ...told, members: { bot1: 'b', bot2: 'b' } })
+      answers[1]!.resolve(undefined)
+      await second
+      answers[0]!.reject(offline)
+      await expect(first).rejects.toBe(offline)
+      expect(shown()).toEqual(told)
+
+      reads[0]!.reject(offline)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(shown()).toEqual(told)
+      expect(kept()).toEqual(told)
+    })
+
+    it('keeps a change that is still on its way when another one fails', async () => {
+      const { answers, move, shown, kept } = await setup()
+      const first = move('bot1', 'b')
+      const second = move('bot2', 'b')
+      answers[0]!.reject(offline)
+      await expect(first).rejects.toBe(offline)
+      expect(shown()?.members).toEqual({ bot1: 'a', bot2: 'b' })
+      // Only what the host told or answered is remembered.
+      expect(kept()).toEqual(S0)
+      answers[1]!.resolve(undefined)
+      await second
+      expect(kept()).toEqual({ ...S0, members: { bot1: 'a', bot2: 'b' } })
+    })
+
+    it('does not let an early read that ends late undo what came meanwhile', async () => {
+      const { store, reads, answers, move, shown } = await setup()
+      const read = store.loadBotGroups(HOST)
+      const moved = move('bot2', 'b')
+      answers[0]!.resolve(undefined)
+      await moved
+      reads[0]!.resolve(S0)
+      await read
+      expect(shown()?.members).toEqual({ bot1: 'a', bot2: 'b' })
+
+      const older = store.loadBotGroups(HOST)
+      store.receiveBotGroups(HOST, S2)
+      reads[1]!.resolve(S0)
+      await older
+      expect(shown()).toEqual(S2)
+
+      const before = store.loadBotGroups(HOST)
+      const after = store.loadBotGroups(HOST)
+      reads[3]!.resolve(S2)
+      await after
+      reads[2]!.resolve(S0)
+      await before
+      expect(shown()).toEqual(S2)
+    })
+
+    it('offers no groups on a host from before them, and forgets a host that left', async () => {
+      const { store, reads, shown, kept } = await setup()
+      const read = store.loadBotGroups(HOST)
+      reads[0]!.reject(Object.assign(new Error('unknown'), { code: 'unknown_method' }))
+      await read
+      expect(shown()).toBeUndefined()
+      expect(kept()).toBeUndefined()
+
+      store.receiveBotGroups(HOST, S0)
+      const late = store.loadBotGroups(HOST)
+      store.receiveBotGroups(HOST, undefined)
+      reads[1]!.resolve(S0)
+      await late
+      expect(shown()).toBeUndefined()
+    })
   })
 })

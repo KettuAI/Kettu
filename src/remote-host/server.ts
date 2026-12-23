@@ -34,6 +34,7 @@ import {
 import {
   DISCOVER_PROLOGUE,
   discoveryNonce,
+  type DiscoveryEnd,
   pairCode,
   parsePairCommit,
   parsePairConfirm,
@@ -604,11 +605,15 @@ export class RemoteServer {
   }
 
   /** `via`: how it was added, a code unless the parent or the account vouched for it. */
-  async addDevice(device: NewDevice, via: JoinedVia = 'code'): Promise<PairedDevice | null> {
+  async addDevice(
+    device: NewDevice,
+    via: JoinedVia = 'code',
+    store?: () => boolean,
+  ): Promise<PairedDevice | null> {
     const key = Buffer.from(device.publicKey, 'base64')
     // Set up again over SSH, as an update does, it is no news to the other devices.
     const before = key.length === 32 ? this.options.devices.withKey(key) : null
-    const added = await this.options.devices.add(device)
+    const added = await this.options.devices.add(device, store)
     if (added) {
       this.held.delete(added.id)
       this.options.activity.record(
@@ -1467,12 +1472,17 @@ class DeviceConnection {
       group,
     )
     if (this.state !== 'confirming') return null
-    if (!outcome.add) {
-      if (outcome.reason === 'rejected') void this.close('rejected')
-      else if (outcome.reason === 'stopped') void this.close('unavailable')
+    const notAdded = (reason: DiscoveryEnd): void => {
+      if (reason === 'rejected') void this.close('rejected')
+      else if (reason === 'stopped') void this.close('unavailable')
       else this.end()
+    }
+    if (!outcome.add) {
+      notAdded(outcome.reason)
       return null
     }
+    // Taken back, or out of time, while it is being added.
+    void outcome.ended.then(notAdded)
     const added = await this.server.addDevice(
       {
         publicKey: Buffer.from(publicKey).toString('base64'),
@@ -1483,9 +1493,9 @@ class DeviceConnection {
         account: hello.account ?? null,
       },
       'account',
+      () => requests.store(slot),
     )
     if (!added || this.state !== 'confirming') return null
-    requests.added(slot)
     this.discovery = null
     return added
   }

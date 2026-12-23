@@ -12,7 +12,6 @@ import {
 } from '@shared/bot-session-mentions'
 import { hostOfScopedBotId } from '@shared/bot-sidebar-dedupe'
 import type { BrowserElementAnnotation } from '@shared/browser'
-import { queuedAttachmentOverflow } from '@shared/composer-attachments'
 import { referencedModelMentions } from '@shared/model-mentions'
 import { PLUGIN_REF_ID, PLUGIN_REF_LIMITS } from '@shared/plugin-refs'
 import { PLUGIN_ID } from '@shared/plugins'
@@ -64,6 +63,7 @@ import {
   hydrateDraftDelegateTarget,
   setDraftDelegateTarget,
 } from '@renderer/features/session/composer/delegation'
+import { bringSendBack, setSendAside } from '@renderer/features/session/composer/draft-send'
 import {
   noteDraftReturned,
   putBackMessage,
@@ -98,9 +98,14 @@ import {
   setDraftSessionMentions,
 } from '@renderer/features/session/composer/session-mentions'
 import {
+  attachmentsOver,
+  awaitAttachments,
+  sentAttachmentCount,
+} from '@renderer/features/session/composer/attachment-room'
+import {
   attachmentContent,
+  attachmentsOverMessage,
   contentAttachments,
-  draftAttachmentCount,
   dropAttachments,
   hydrateDraftAttachments,
   releaseResent,
@@ -801,10 +806,19 @@ function resolveSessionHost(sessionId: string): string | null {
 /**
  * Edit from a message: the host sets the turns from it aside and gives the message back, which goes
  * into the composer above what it held, after a blank line, with the caret at the end. What it
- * held is kept with the edit for Put back.
+ * held is kept with the edit for Put back. Nothing starts while the attachments of both do not fit
+ * in one message. Should they stop fitting while the host works, all of them are kept, and the
+ * composer sends once enough are removed. `over` is how many must be, and `edited` whether it went.
  */
-export async function editFromMessage(sessionId: string, entryId: string): Promise<void> {
+export async function editFromMessage(
+  sessionId: string,
+  entryId: string,
+): Promise<{ edited: boolean; over: number }> {
   const hostId = resolveSessionHost(sessionId)
+  hydrateDraftAttachments(sessionId)
+  const incoming = sentAttachmentCount(sessionId, entryId)
+  const over = attachmentsOver(sessionId, incoming)
+  if (over > 0) return { edited: false, over }
   hydrateDraftQuotes(sessionId)
   hydrateDraftMentions(sessionId)
   hydrateDraftSessionMentions(sessionId)
@@ -854,7 +868,12 @@ export async function editFromMessage(sessionId: string, entryId: string): Promi
       ref: { kind: 'plugin' as const, ...ref },
     })),
   ]
-  const { content } = await host('sessions.rewind', { sessionId, entryId, draft })
+  const wasRewound = Boolean(useThreadsStore.getState().replicas[sessionId]?.state?.session.rewound)
+  const room = awaitAttachments(sessionId, incoming)
+  const { content } = await host('sessions.rewind', { sessionId, entryId, draft }).finally(
+    room.release,
+  )
+  setSendAside(sessionId, wasRewound)
   const parsed = splitRestorablePrompt(promptText(content), hostId)
   const message = parsed.text
   const written = readDraft(sessionId)
@@ -869,23 +888,16 @@ export async function editFromMessage(sessionId: string, entryId: string): Promi
     restoreDraftSessionMentions(sessionId, parsed.sessionMentions)
   }
   const items = draftAttachments(sessionId)
-  restoreAttachments(sessionId, content, hostId)
+  const left = restoreAttachments(sessionId, content, hostId)
   // The message's attachments go in front of those the composer held.
   const added = draftAttachments(sessionId).slice(items.length)
   setDraftAttachments(sessionId, [...added, ...items])
   flushDraft(sessionId)
   emitAppEvent({ kind: 'draft-written', draft: sessionId, focus: true })
+  return { edited: true, over: left }
 }
 
 const inFlightQueueEdits = new Set<string>()
-const reservedQueueEditAttachments = new Map<string, number>()
-
-function adjustReservedQueueEditAttachments(sessionId: string, delta: number): void {
-  if (delta === 0) return
-  const next = (reservedQueueEditAttachments.get(sessionId) ?? 0) + delta
-  if (next > 0) reservedQueueEditAttachments.set(sessionId, next)
-  else reservedQueueEditAttachments.delete(sessionId)
-}
 
 async function rollbackQueuedEdit(
   sessionId: string,
@@ -909,6 +921,7 @@ async function rollbackQueuedEdit(
     sessionId,
     content: item.content,
     ...(item.comments ? { comments: item.comments } : {}),
+    requestId: `restore:${item.id}`,
   })
   return true
 }
@@ -930,21 +943,11 @@ export async function editQueuedMessage(
   if (inFlightQueueEdits.has(editKey)) return 0
 
   const incomingCount = contentAttachments(item.content).length
-  const reserved = reservedQueueEditAttachments.get(sessionId) ?? 0
-  const preOverflow = queuedAttachmentOverflow(
-    draftAttachmentCount(sessionId) + reserved,
-    incomingCount,
-  )
+  const preOverflow = attachmentsOver(sessionId, incomingCount)
   if (preOverflow > 0) return preOverflow
 
   inFlightQueueEdits.add(editKey)
-  adjustReservedQueueEditAttachments(sessionId, incomingCount)
-  let reservedReleased = false
-  const releaseReserved = (): void => {
-    if (reservedReleased) return
-    reservedReleased = true
-    adjustReservedQueueEditAttachments(sessionId, -incomingCount)
-  }
+  const room = awaitAttachments(sessionId, incomingCount)
   let unqueued = false
   let finalized = false
   try {
@@ -955,10 +958,8 @@ export async function editQueuedMessage(
     )
     if (!unqueued) return 0
 
-    // Release our own reservation before checking live capacity against any attachments added
-    // while `sessions.unqueue` was in flight.
-    releaseReserved()
-    const postOverflow = queuedAttachmentOverflow(draftAttachmentCount(sessionId), incomingCount)
+    // Attachments may have been added while `sessions.unqueue` was in flight.
+    const postOverflow = room.settle(incomingCount)
     if (postOverflow > 0) {
       await rollbackQueuedEdit(sessionId, item)
       finalized = true
@@ -1009,7 +1010,7 @@ export async function editQueuedMessage(
     }
     throw error
   } finally {
-    releaseReserved()
+    room.release()
     inFlightQueueEdits.delete(editKey)
   }
 }
@@ -1043,6 +1044,7 @@ export async function putBackRewound(sessionId: string): Promise<void> {
   setDraftSessionMentions(sessionId, sessionMentions)
   setDraftDelegateTarget(sessionId, meta?.delegateTarget ?? null)
   resetAttachments(sessionId, draft, hostId)
+  bringSendBack(sessionId, hostId)
   flushDraft(sessionId)
   emitAppEvent({ kind: 'draft-written', draft: sessionId })
 }
@@ -1156,6 +1158,7 @@ export async function takeReturnedMessages(
     console.warn(`Could not take the returned messages: ${errorMessage(error)}`)
     return
   }
+  let over = 0
   for (const { sessionId: messageSessionId, content } of messages) {
     const draft = messageSessionId ?? currentNewSessionDraft()
     const messageHostId =
@@ -1175,10 +1178,12 @@ export async function takeReturnedMessages(
       hydrateDraftSessionMentions(draft)
       restoreDraftSessionMentions(draft, parsed.sessionMentions)
     }
-    restoreAttachments(draft, content, messageHostId)
+    over = Math.max(over, restoreAttachments(draft, content, messageHostId))
     flushDraft(draft)
     emitAppEvent({ kind: 'draft-written', draft })
   }
+  // The host gave its copies away, so all are kept; the composer holds Send until enough are gone.
+  if (over > 0) toast(attachmentsOverMessage(over), undefined, { tone: 'warning' })
 }
 
 /**

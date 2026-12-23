@@ -6,7 +6,8 @@ import { useToolbarItems } from '@renderer/features/shell/window-actions'
 /**
  * Right-group toolbar actions at the sidebar's right edge, preceded by the More button whenever
  * narrower widths fold optional buttons off the single toolbar row. They are in the window's
- * corner, which stays while the sidebar collapses; a narrow window has them in its drawer.
+ * corner and close up to its left group while the sidebar is collapsed; a narrow window has them in
+ * its drawer.
  */
 export function SidebarHeadActions({ place }: { place: 'corner' | 'drawer' }) {
   const here = useNarrowWindow() === (place === 'drawer')

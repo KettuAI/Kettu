@@ -242,7 +242,6 @@ import {
   scopeOfLevel,
   workflowPermissionOfGrantLevel,
 } from '@shared/bot-grants'
-import { MARK_ONLY } from '@shared/routine-hold'
 import type { PermissionScope, RoutineHold } from '@shared/routines'
 import { DEFAULT_SETTINGS, piPermissionModesEnabled } from '@shared/settings'
 import {
@@ -852,8 +851,6 @@ import {
   BRIDGE_ORIGIN_CHANGED_REASON,
   PROVIDER_LEVELS_CHANGED_REASON,
   PROMPT_PREFIX_SWEEP_DELAY_MS,
-  QUEUE_REQUEST_DEDUPE_TTL_MS,
-  QUEUE_REQUEST_DEDUPE_MAX,
   MAX_BOT_REPORT_SILENT_STALL_RETRIES,
   MAX_CONCURRENCY_LIMIT_RETRIES,
   MAX_LIMIT_AUTO_SWITCHES,
@@ -1038,11 +1035,14 @@ import { toolChange } from './sessions/tool-names'
 import { settingsKey, valuesToKeep, withKeptValues } from './sessions/kept-settings'
 import { levelLeft, mayShareTurn, OutsideTurns, type LevelPrompt } from './sessions/outside-turns'
 import { sessionSentRefs } from './sessions/sent-refs'
+import { Sends } from './sends'
+import { withoutIdleActivity } from './sessions/activity-time'
+import { ImportTimes } from './sessions/import-times'
 import { Replays, ReplayStopped, unlessStopped, type BeforeReplay } from './sessions/replays'
 import { SideQuestions } from './sessions/side-questions'
 import { BotLevels } from './sessions/bot-levels'
 import { droppedNotice, planBotTurn, type BotTurnPlan } from './sessions/bot-turn-plan'
-import { routineHoldOfTurn } from './sessions/routine-holds'
+import { holdWithoutSession, pluginHold, routineHoldOfTurn } from './sessions/routine-holds'
 import { assertHeldToRead, assertReadHold, assertRunHold } from './sessions/read-hold'
 import { SessionImports } from './sessions/imports'
 import { MovedBotChats, refuseMovedChat, type LeavingBotChats } from './sessions/moved-bot-chats'
@@ -1160,12 +1160,8 @@ export class SessionManager {
   // a limit raised later lets none through before the user writes. In memory: a restart lets a
   // few more through, which the limit tolerates.
   private readonly reportsSent = new Map<string, number>()
-  /** In-flight and recent completed `sessions.queue` calls keyed by `(sessionId, requestId)` for retry dedupe. */
-  private readonly queueRequestsInFlight = new Map<string, Promise<{ itemId: string | null }>>()
-  private readonly queueRequestsCompleted = new Map<
-    string,
-    { result: { itemId: string | null }; at: number }
-  >()
+  /** The messages clients sent with an id, each of which runs once. */
+  readonly sends: Sends
   private readonly watchers = new Map<string, Set<string>>()
   // Port id to the sessions it shows in front, every pane of a split view in view.
   private readonly shown = new Map<string, Set<string>>()
@@ -1462,6 +1458,7 @@ export class SessionManager {
   /** Whether a sweep of unreferenced prompt prefix files is waiting to run. */
   private promptPrefixSweepPending = false
   private readonly sideQuestions: SideQuestions
+  private readonly importTimes: ImportTimes
   private readonly replays: Replays
   /** Which sessions of a routine's old runs stay. */
   readonly runRetention: RunRetention
@@ -1903,6 +1900,15 @@ export class SessionManager {
       userEntries: async (record) => (await this.readKind(record, 'user'))?.entries ?? null,
       workHold: (family) => this.familyWorkHold(family),
     })
+    this.sends = new Sends(deps.sends ?? null, () => this.now())
+    this.importTimes = new ImportTimes({
+      deps: this.deps,
+      records: this.records,
+      live: this.live,
+      update: (live, changes) => this.update(live, changes),
+      saveIndex: (sessionId) => this.saveIndex(sessionId),
+      touch: (sessionId) => this.touch(sessionId),
+    })
     this.replays = new Replays({
       deps: this.deps,
       records: this.records,
@@ -1925,6 +1931,10 @@ export class SessionManager {
       checkpoint: (live) => this.checkpoint(live),
       syncRunningSnapshot: () => this.syncRunningSnapshot(),
       unloadSoon: (child) => this.scheduleSubagentUnload(child, 0),
+      unloadLater: (child) => this.scheduleSubagentUnload(child),
+      stopSubagent: (child) => void this.convergeStoppedSubagent(child),
+      blocking: (live) => this.blockingWaitingCount(live),
+      reconcileRequests: (live) => void this.reconcileSettledPermissions(live),
       dropLive: (live) => this.dropLive(live),
       forget: (sessionId) => this.forget(sessionId),
     })
@@ -1975,6 +1985,7 @@ export class SessionManager {
     })
     this.steering = new PluginSteering({
       deps: this.deps,
+      hold: (id) => this.pluginHold(id),
       live: this.live,
       records: this.records,
       summary: (sessionId) => this.summary(sessionId),
@@ -2084,6 +2095,7 @@ export class SessionManager {
     }
     watchFile(deps.file)
     watchFile(deps.returned)
+    watchFile(deps.sends)
     if (deps.agentProviders?.onChange) {
       this.fileWatchers.push(
         deps.agentProviders.onChange((agentId, config, meta) => {
@@ -2141,6 +2153,7 @@ export class SessionManager {
     await this.migrateAndSweepPromptPrefixes()
     this.previousRunning = this.deps.runningSessions ? await this.deps.runningSessions.load() : null
     this.returned = (await this.deps.returned.load()).messages
+    await this.sends.load()
     await this.deps.projectMcp?.load()
     await this.deps.projectHooks?.load()
     await this.projectGate.loadQuestions()
@@ -2168,6 +2181,7 @@ export class SessionManager {
       this.deps.file.flush(),
       this.deps.runningSessions?.flush(),
       this.deps.returned.flush(),
+      this.sends.flush(),
       this.deps.projectMcp?.flush(),
       this.deps.projectHooks?.flush(),
       this.folderQuestions.flush(),
@@ -3871,6 +3885,7 @@ export class SessionManager {
     let plan = false
     let activity = false
     let becameNonEmpty = false
+    if (live.replaying) this.replays.note(live, patches)
     for (const rawPatch of patches) {
       let patch = endThinking(live.thread.session, rawPatch)
       if (patch.op === 'entry.add') {
@@ -5442,6 +5457,8 @@ export class SessionManager {
     const wait = this.botTargetWaits.get(this.botTargetWaitKey(live.id, entryId))
     if (!wait) return false
     const entry = live.thread.byId[entryId]
+    // A replay puts the card back at its end.
+    if (!entry && live.replaying) return now < wait.expiresAt
     if (entry?.kind !== 'bot_target_access' || entry.outcome !== null) return false
     return now < entry.expiresAt
   }
@@ -7220,6 +7237,8 @@ export class SessionManager {
       workEndedAt?: number
       /** Says in the session why its worktree stays, also when the change is just not merged yet. */
       explain?: boolean
+      /** Called when the worktree could not be looked at, which says nothing of what it holds. */
+      onUnread?: () => void
       /** What the user was shown before discarding; without it only what holds nothing goes. */
       expected?: WorktreeInspection
     } = {},
@@ -7231,6 +7250,7 @@ export class SessionManager {
     if (worktree.removed !== undefined) return 'gone'
     const key = pathKey(worktree.path, this.deps.platform)
     const keep = async (reason: WorktreeUnsettled | 'turn'): Promise<'kept'> => {
+      if (reason === 'unknown') options.onUnread?.()
       this.deps.diagnostics.log(
         'info',
         `Kept worktree of session ${sessionId} (branch=${worktree.branch}, reason=${reason})`,
@@ -8572,7 +8592,7 @@ export class SessionManager {
    */
   turnLevel(sessionId: string): BotGrantLevel | 'own' | null {
     const live = this.live.get(sessionId)
-    if (!live) return null
+    if (!live) return this.pluginHold(sessionId)?.level ?? null
     return (
       this.outsideTurns.levelOf(live) ??
       (live.record.turnLevel === 'own' ? live.record.turnLevel : null)
@@ -8595,7 +8615,8 @@ export class SessionManager {
       if (!parent) break
       record = parent
     }
-    return record ? turnOriginOf(record) : 'unattended'
+    if (record) return turnOriginOf(record)
+    return this.pluginHold(sessionId)?.outside ? 'outside' : 'unattended'
   }
 
   /** Whether a message's sender was itself acting on someone else's text. */
@@ -8613,7 +8634,7 @@ export class SessionManager {
     const record = sender?.record ?? this.records.get(marked.sessionId)
     const level =
       (sender && this.outsideTurns.levelOf(sender)) ??
-      (marked.outside && record ? levelLeft(record) : null)
+      (marked.outside && record ? levelLeft(record) : this.pluginHold(marked.sessionId)?.level)
     if (!level) return marked
     const { bot } = marked
     return {
@@ -8654,9 +8675,8 @@ export class SessionManager {
 
   /** What a Routine keeps of the session's turn; null for one that is the owner's own. */
   routineHold(sessionId: string): RoutineHold | null {
-    // A plugin or another program has no session to read. What it makes is marked as not the
-    // owner's own, and how far it goes was settled where the user let it use the tools.
-    if (pluginOfCaller(sessionId) !== null || isExternalStarter(sessionId)) return MARK_ONLY
+    const without = holdWithoutSession(sessionId, (id) => this.askerHold(id))
+    if (without) return without
     return routineHoldOfTurn({
       came: this.cameThroughChannel(sessionId),
       origin: this.turnOrigin(sessionId),
@@ -8664,6 +8684,16 @@ export class SessionManager {
       record: this.recordOf(sessionId),
       rank: () => this.starterRank(sessionId),
     })
+  }
+
+  /** What holds a plugin back while it works for a session, by its id as a caller or a starter. */
+  private pluginHold(id: string): RoutineHold | null {
+    return pluginHold(id, (sessionId) => this.askerHold(sessionId))
+  }
+
+  /** How far a session that called a plugin's tool may go now; null for one that is gone. */
+  private askerHold(sessionId: string): RoutineHold | null {
+    return this.has(sessionId) ? this.routineHold(sessionId) : null
   }
 
   /** Marks a record made from `sourceId`, or let go by its Bot, when that came through a channel. */
@@ -10705,7 +10735,7 @@ export class SessionManager {
         nextId: () => this.nextId(live),
         sessionIdFor: (acpSessionId) => this.findByAcp(record.agentId, acpSessionId)?.id ?? null,
       }),
-      apply: (output) => this.applyOutput(live, output),
+      apply: (output) => this.replays.applied(() => this.applyOutput(live, output)),
       requestPermission: (request, signal) => this.requestPermission(live, request, signal),
       hasPermissionPlugins: () => this.pluginRequests.listening(live),
       checkPermissionPlugin: (request, signal) => this.pluginRequests.check(live, request, signal),
@@ -12608,6 +12638,7 @@ export class SessionManager {
 
   private applyOutput(live: Live, output: MapperOutput): void {
     if (live.closing) return
+    output = withoutIdleActivity(live, output)
     const modelBefore =
       live.thread.session.config.find((option) => option.category === 'model')?.value ?? null
     const isCodex = harnessOf(live.record.agentId) === 'codex'
@@ -13200,6 +13231,8 @@ export class SessionManager {
     const { agentId } = parent.record
     if (effect.sessionId === parent.record.acpSessionId) return
     const now = this.now()
+    // One a history names is as old as its parent, as far as anything tells.
+    const madeAt = parent.replaying ? parent.thread.session.updatedAt : now
     let record = this.findByAcp(agentId, effect.sessionId)
     if (record && (record.id === parent.id || record.origin !== 'subagent')) return
     const subagentTitle = isIgnoredCodexTitle(agentId, effect.title) ? undefined : effect.title
@@ -13213,8 +13246,8 @@ export class SessionManager {
           ? { worktree: cloneWorktreeRecord(parent.record.worktree) }
           : {}),
         title: subagentTitle ?? null,
-        createdAt: now,
-        updatedAt: now,
+        createdAt: madeAt,
+        updatedAt: madeAt,
         lastViewedAt: null,
         parentId: parent.id,
         origin: 'subagent',
@@ -13342,7 +13375,7 @@ export class SessionManager {
         info.stateKnown = true
         changes.status = this.blockingWaitingCount(child) > 0 ? 'awaiting_permission' : 'running'
         changes.error = null
-        changes.updatedAt = now
+        if (!child.replaying) changes.updatedAt = now
         break
       case 'idle': {
         const startedAt = child.childStartedAt
@@ -13350,7 +13383,7 @@ export class SessionManager {
         child.childStartedAt = null
         info.stateKnown = true
         info.stopReason = state.stopReason
-        changes.updatedAt = now
+        if (!child.replaying) changes.updatedAt = now
         this.helperEnded(child)
         if (state.error) {
           changes.status = 'failed'
@@ -18371,6 +18404,7 @@ export class SessionManager {
     images: ImageMode = 'refs',
     digest = false,
   ): Promise<SessionSnapshot> {
+    this.importTimes.check(sessionId)
     const inFlightSync = this.outsideSyncing.get(sessionId)
     if (inFlightSync) await inFlightSync.catch(() => null)
     let existing = this.live.get(sessionId)
@@ -19488,6 +19522,7 @@ export class SessionManager {
   /** The agent's configuration folder changed: its prepared sessions belong to the old one. */
   private configChanged(agentId: AgentId): void {
     this.clearModelsRefreshed(agentId)
+    this.deps.agents.refusedLightModels?.clear(agentId)
     this.invalidateCommandProbeCache(agentId)
     for (const live of [...this.live.values()]) {
       if (live.record.agentId === agentId && live.prepared) void this.dropPrepared(live)
@@ -20594,6 +20629,7 @@ export class SessionManager {
    */
   private async accountChanged(agentId: AgentId): Promise<void> {
     this.clearModelsRefreshed(agentId)
+    this.deps.agents.refusedLightModels?.clear(agentId)
     this.invalidateCommandProbeCache(agentId)
     const waits: Promise<void>[] = []
     for (const live of [...this.live.values()]) {
@@ -20819,6 +20855,7 @@ export class SessionManager {
   }
 
   private agentSignedIn(agentId: AgentId): void {
+    this.deps.agents.refusedLightModels?.clear(agentId)
     this.invalidateCommandProbeCache(agentId)
     for (const live of [...this.live.values()]) {
       if (live.record.agentId !== agentId) continue
@@ -27746,31 +27783,6 @@ export class SessionManager {
   // The queue: Kettu's own, for every agent, since ACP has none. One turn runs at a time,
   // and the oldest waiting prompt goes when a turn ends normally.
 
-  private pruneQueueRequestDedupe(now = this.now()): void {
-    for (const [key, entry] of this.queueRequestsCompleted) {
-      if (now - entry.at > QUEUE_REQUEST_DEDUPE_TTL_MS) {
-        this.queueRequestsCompleted.delete(key)
-      }
-    }
-  }
-
-  private recordQueueRequestCompleted(
-    sessionId: string,
-    dedupeKey: string,
-    result: { itemId: string | null },
-  ): void {
-    if (!this.records.has(sessionId)) return
-    const now = this.now()
-    this.pruneQueueRequestDedupe(now)
-    this.queueRequestsCompleted.delete(dedupeKey)
-    this.queueRequestsCompleted.set(dedupeKey, { result, at: now })
-    while (this.queueRequestsCompleted.size > QUEUE_REQUEST_DEDUPE_MAX) {
-      const oldest = this.queueRequestsCompleted.keys().next().value
-      if (oldest === undefined) break
-      this.queueRequestsCompleted.delete(oldest)
-    }
-  }
-
   /**
    * Queues a prompt behind the running turn, or sends it at once when the session is free and
    * nothing waits, or only a paused queue does. The composer always sends through here, so a
@@ -27792,30 +27804,13 @@ export class SessionManager {
   ): Promise<{ itemId: string | null }> {
     this.assertRegisteredOrPreSendRescuable(sessionId)
     await this.assertSubagentCanPrompt(sessionId)
-    const requestId = options?.requestId
-    if (requestId !== undefined) {
-      const dedupeKey = `${sessionId}\0${requestId}`
-      this.pruneQueueRequestDedupe()
-      const completed = this.queueRequestsCompleted.get(dedupeKey)
-      if (completed !== undefined) return completed.result
-      const inFlight = this.queueRequestsInFlight.get(dedupeKey)
-      if (inFlight !== undefined) return inFlight
-      const pending = this.queueOnce(sessionId, input, portId, device, comments, options).then(
-        (result) => {
-          this.recordQueueRequestCompleted(sessionId, dedupeKey, result)
-          return result
-        },
-      )
-      this.queueRequestsInFlight.set(dedupeKey, pending)
-      try {
-        return await pending
-      } finally {
-        if (this.queueRequestsInFlight.get(dedupeKey) === pending) {
-          this.queueRequestsInFlight.delete(dedupeKey)
-        }
-      }
-    }
-    return this.queueOnce(sessionId, input, portId, device, comments, options)
+    const itemId = await this.sends.once(
+      sessionId,
+      options?.requestId,
+      async () =>
+        (await this.queueOnce(sessionId, input, portId, device, comments, options)).itemId,
+    )
+    return { itemId }
   }
 
   private async queueOnce(
@@ -38507,15 +38502,13 @@ export class SessionManager {
     const pending = live.permissions.get(requestId)
     if (!pending) return
     live.permissions.delete(requestId)
-    if (live.thread.byId[pending.toolEntryId]) {
-      this.emit(live, [
-        {
-          op: 'entry.update',
-          id: pending.toolEntryId,
-          changes: { permission: null, permissionResult: result },
-        },
-      ])
+    const settled: Patch = {
+      op: 'entry.update',
+      id: pending.toolEntryId,
+      changes: { permission: null, permissionResult: result },
     }
+    if (live.thread.byId[pending.toolEntryId]) this.emit(live, [settled])
+    else if (live.replaying) this.replays.note(live, [settled])
     this.stopWaiting(live)
     if (live.permissions.size === 0 && live.record.origin === 'routine') {
       this.deps.routine?.current?.waiting(live.id, false)
@@ -38992,6 +38985,8 @@ export class SessionManager {
    * async question) so `awaiting_permission` and workflow `asking` cannot remain stuck.
    */
   private reconcileSettledPermissions(live: Live, onlyToolEntryIds?: ReadonlySet<string>): boolean {
+    // History going in says nothing of a request that waits; the end of the replay asks again.
+    if (live.replaying) return false
     let changed = false
     for (const [requestId, pending] of [...live.permissions]) {
       if (onlyToolEntryIds && !onlyToolEntryIds.has(pending.toolEntryId)) continue
@@ -40237,6 +40232,7 @@ export class SessionManager {
   /** The agent's models were just read by hand, so the sessions a window shows list them too. */
   async refreshAgentModels(agentId: AgentId): Promise<void> {
     this.clearModelsRefreshed(agentId)
+    this.deps.agents.refusedLightModels?.clear(agentId)
     const shown = [...this.live.values()].filter(
       (live) =>
         live.record.agentId === agentId && !live.prepared && this.watchers.get(live.id)?.size,
@@ -44363,7 +44359,13 @@ export class SessionManager {
    */
   private convergeStoppedSubagent(
     child: Live,
-    options: { force?: boolean; targetStatus?: SessionStatus; notifyEnded?: boolean } = {},
+    options: {
+      force?: boolean
+      targetStatus?: SessionStatus
+      notifyEnded?: boolean
+      /** It ended before now, with a process that is gone, so its time stays. */
+      endedBefore?: boolean
+    } = {},
   ): boolean {
     const status = child.thread.session.status
     const wasRunning =
@@ -44415,7 +44417,7 @@ export class SessionManager {
     this.update(child, {
       status: options.targetStatus ?? 'ready',
       error: null,
-      updatedAt: now,
+      ...(options.endedBefore ? {} : { updatedAt: now }),
       subagent: {
         ...info,
         canCancel: false,
@@ -44474,6 +44476,7 @@ export class SessionManager {
           const converged = this.convergeStoppedSubagent(childLive, {
             targetStatus: 'ready',
             notifyEnded: true,
+            endedBefore: true,
           })
           if (converged) {
             this.checkpoint(childLive, { final: true })
@@ -46070,10 +46073,7 @@ export class SessionManager {
     const pendingTitleSync = this.upstreamTitleSyncs.get(sessionId)
     if (pendingTitleSync) pendingTitleSync.pending = null
     this.lastSyncedUpstreamTitles.delete(sessionId)
-    const queuePrefix = `${sessionId}\0`
-    for (const key of this.queueRequestsCompleted.keys()) {
-      if (key.startsWith(queuePrefix)) this.queueRequestsCompleted.delete(key)
-    }
+    this.sends.forget(sessionId)
     if (record?.origin === 'routine') this.deps.routine?.current?.sessionGone(sessionId)
     if (record?.origin === 'task') this.deps.task?.current?.sessionGone(sessionId)
     this.resolveAutoFixTurn(sessionId, { ok: false, error: 'Session closed' })

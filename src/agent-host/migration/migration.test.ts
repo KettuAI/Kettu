@@ -154,6 +154,7 @@ describe('pinned migration helper (#8700)', () => {
       served: script,
       pinned: { ...pinnedTo(script), sizeBytes: null, sha256: null },
     })
+    expect(runner.canMigrate()).toBe(false)
     // A helper an earlier version left behind is no more trusted than a downloaded one.
     await mkdir(cacheDir, { recursive: true })
     await writeFile(path.join(cacheDir, 'kettu-migrate.mjs'), script, 'utf8')
@@ -167,6 +168,15 @@ describe('pinned migration helper (#8700)', () => {
     expect(progress).toEqual([])
     await expect(stat(sentinel)).rejects.toThrow()
     expect(await runner.getCacheStatus()).toMatchObject({ cached: true, verified: false })
+  })
+
+  it('says it can migrate once it carries the checksum', async () => {
+    const { runner, fetchImpl } = await setup({
+      served: EMPTY_PLAN_SCRIPT,
+      pinned: pinnedTo(EMPTY_PLAN_SCRIPT),
+    })
+    expect(runner.canMigrate()).toBe(true)
+    expect(fetchImpl).not.toHaveBeenCalled()
   })
 
   it('refuses a helper that matches its own manifest but not the pinned checksum', async () => {

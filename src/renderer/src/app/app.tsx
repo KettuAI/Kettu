@@ -41,6 +41,7 @@ import {
   PeekDragHole,
 } from '@renderer/features/shell/top-bar'
 import { NARROW_WINDOW_MAX_WIDTH, usePhoneWindow } from '@renderer/features/shell/narrow'
+import { rideTitleRow } from '@renderer/features/shell/title-row-ride'
 import { SIDEBAR_WIDTH_STORAGE_KEY, useToolbarStore } from '@renderer/features/shell/toolbar-model'
 import { useToolbarLayout } from '@renderer/features/shell/use-toolbar-layout'
 import { useSidebarPeek } from '@renderer/features/shell/sidebar-peek'
@@ -819,7 +820,7 @@ function WorkbenchFrame({
  * The main area. A toggle slides the sidebar: the content takes its final width at once, held to
  * the right edge, so the thread lays out once while the frame's columns move around it. The frame
  * cuts the sheets to its shape and a wing of sheet fills it while it is wider than they are, so
- * the sheet's edge follows the slide.
+ * the sheet's edge follows the slide, and the title row's right group and the title ride with it.
  */
 function MainFrame() {
   const collapsed = useViewStore((s) => s.sidebarCollapsed)
@@ -827,6 +828,8 @@ function MainFrame() {
   const content = useRef<HTMLDivElement>(null)
   const wing = useRef<HTMLSpanElement>(null)
   const was = useRef(collapsed)
+  // How far a slide had brought the title row when the next one cut it short.
+  const rode = useRef<number | null>(null)
   // The frame's width as last laid out. The frame does not change width on a toggle, so reading it
   // here keeps the toggle from forcing a layout of the whole window inside the click.
   const appWidth = useRef(0)
@@ -906,6 +909,8 @@ function MainFrame() {
   useLayoutEffect(() => {
     if (was.current === collapsed) return
     was.current = collapsed
+    const from = rode.current
+    rode.current = null
     const box = frame.current
     const inner = content.current
     const app = box?.closest<HTMLElement>('.ui-as-app')
@@ -922,12 +927,8 @@ function MainFrame() {
       if (collapsed || app.hasAttribute('data-peek')) {
         side = isActivityStyle ? ACTIVITY_BAR_COLUMN_WIDTH * uiScale() : cached.frameGap
       } else {
-        const inlineSide = parseFloat(app.style.getPropertyValue('--side-w'))
-        side = Number.isFinite(inlineSide)
-          ? inlineSide
-          : isActivityStyle
-            ? ACTIVITY_SIDEBAR_WIDTH_DEFAULT
-            : SIDEBAR_WIDTH_DEFAULT
+        // As measured, since a medium window shows it narrower than it was dragged to.
+        side = useToolbarStore.getState().sidebarWidth
       }
     } else {
       const rawSide = parseFloat(getComputedStyle(app).getPropertyValue('--side-col'))
@@ -944,12 +945,15 @@ function MainFrame() {
     // Over the sheets' rounded left edge, so the two meet as one sheet.
     wing.current.style.right = `${width - radius}px`
     box.dataset.sliding = ''
+    const ride = rideTitleRow(app, box, { edge: side, hiding: collapsed, from })
     const end = () => {
+      const shown = ride.stop()
       inner.style.width = ''
       wing.current?.style.removeProperty('right')
       delete box.dataset.sliding
       app.removeEventListener('transitionend', onEnd)
       clearTimeout(timer)
+      return shown
     }
     const onEnd = (event: TransitionEvent) => {
       if (event.target === app && event.propertyName === 'grid-template-columns') end()
@@ -957,7 +961,11 @@ function MainFrame() {
     app.addEventListener('transitionend', onEnd)
     // The columns' glide lasts 420 ms; a slide that never reports its end still ends.
     const timer = setTimeout(end, 700)
-    return end
+    return () => {
+      const cut = 'sliding' in box.dataset
+      const shown = end()
+      rode.current = cut ? shown : null
+    }
   }, [collapsed])
 
   return (

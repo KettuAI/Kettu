@@ -776,7 +776,7 @@
       "leftNote": "跟着红绿灯，收起侧边栏时也显示",
       "leftNoteBand": "靠左边，收起侧边栏时也显示",
       "right": "右侧",
-      "rightNote": "贴着侧边栏右缘，收起侧边栏时也留在原处",
+      "rightNote": "贴着侧边栏右缘，收起侧边栏时靠到左侧按钮旁",
       "alwaysShown": "始终显示",
       "alwaysShownDescription": "始终显示在工具栏中。",
       "rowDescription": "显示在工具栏中。可在设置里拖动调整顺序和左右。",
@@ -4490,6 +4490,11 @@
       "check": "确认 {{name}} 上显示的是同一个验证码。",
       "reject": "不添加",
       "waiting": "等 {{name}} 确认验证码…",
+      "adding": "正在添加 {{name}}…",
+      "addedAnyway": "撤回晚了，{{name}} 已经添加",
+      "lost": "和 {{host}} 的连接断开了，它可能还会添加 {{name}}",
+      "mayAdd": "没能撤回，这台电脑可能还会添加 {{name}}",
+      "mayAddOn": "没能撤回，{{host}} 可能还会添加 {{name}}",
       "ended": {
         "cancelled": "{{name}} 取消了连接请求",
         "expired": "{{name}} 的连接请求已过期",
@@ -4903,9 +4908,8 @@
     "updateAvailable": "有新版本 {{version}}",
     "updateAvailableGeneric": "有新版本",
     "checkUpdates": {
-      "group": "更新",
       "name": "检查智能体的更新",
-      "description": "Kettu 每天查一次智能体有没有新版本，有就提醒你。关掉后不检查、不提醒、不显示角标，Kettu 自己装的那几份也停在当前版本。你仍然可以在这里手动检查。",
+      "description": "Kettu 每天查一次智能体有没有新版本，有就提醒你。关掉后不检查、不提醒、不显示角标，Kettu 自己装的那几份也停在当前版本。仍可在 Harness 页手动检查。",
       "keywords": "更新 版本 检查 提醒 角标 红点 harness 智能体"
     }
   },
@@ -6552,6 +6556,14 @@
     "notDetected": "未检测到",
     "migrateButton": "迁移…",
     "chooseFolderButton": "指定目录…",
+    "checkFailed": "无法确认迁移功能是否可用。",
+    "unavailable": {
+      "pill": "暂未开放",
+      "source": "这个版本的 Kettu 还不能从 {{tool}} 迁移。",
+      "source_web": "{{host}} 上的 Kettu 版本还不能从 {{tool}} 迁移。",
+      "instead": "从其他工具迁移的功能暂未开放。现在可以从侧边栏打开项目文件夹，或在这里导入标准迁移目录、Bot 导出包和本机 CLI 会话。",
+      "instead_web": "{{host}} 上从其他工具迁移的功能暂未开放。现在可以从侧边栏打开项目文件夹，或在这里导入标准迁移目录、Bot 导出包和 CLI 会话。"
+    },
     "sources": {
       "orca": {
         "name": "Orca",
@@ -6590,6 +6602,7 @@
       "cachedDescription": "按需下载并在执行前经 SHA-256 严格校验，迁移完成后自动清理。",
       "emptyTitle": "暂无本地缓存",
       "emptyDescription": "仅在点击迁移时按需下载（~30 KB），迁移完成后会自动清理。",
+      "unavailableDescription": "迁移功能开放前不会下载任何内容。",
       "clearButton": "清理缓存",
       "clearedToast": "已清理迁移器缓存"
     },

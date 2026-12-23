@@ -38,7 +38,8 @@ import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
 import type { RunningPhase } from '@renderer/features/session/turn-dot-patterns'
 import { replicaTurnPhase } from '@renderer/features/session/turn-phase'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorMessage, host, sessionHost } from '@renderer/lib/host'
+import { sendErrorMessage, sendOnce } from '@renderer/lib/send-once'
 import { formatShortcut, isMod } from '@renderer/lib/platform'
 import { agentName } from '@renderer/stores/agents'
 import {
@@ -249,8 +250,27 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
     setError(null)
     const content: UserContent[] = [{ type: 'text', text }]
     const optimistic = availability.canSend && availability.mode === 'send'
-    const unshow = optimistic ? showSending(sessionId, content) : null
-    void host('sessions.queue', { sessionId, content })
+    let unshow: ReturnType<typeof showSending> | null = null
+    void sendOnce({
+      place: 'preview-chat',
+      hostId: sessionHost(sessionId),
+      scope: sessionId,
+      sent: text,
+      send: (requestId, again) => {
+        // One sent again may be in the thread already.
+        if (optimistic && !again) unshow = showSending(sessionId, content)
+        return host('sessions.queue', { sessionId, content, requestId })
+      },
+      onArrived: () => {
+        setError(null)
+        const now = usePreviewChatStore.getState()
+        const left = now.draftBySession[sessionId] ?? ''
+        const chips = now.contextsBySession[sessionId] ?? EMPTY_CONTEXTS
+        if (left !== draft || chips !== contexts) return
+        setPreviewChatDraft(sessionId, '')
+        clearPreviewChatContexts(sessionId)
+      },
+    })
       .then(({ itemId }) => {
         if (itemId) {
           unshow?.()
@@ -262,7 +282,7 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
       })
       .catch((reason: unknown) => {
         unshow?.({ restoreSuggestion: true })
-        setError(errorMessage(reason))
+        setError(sendErrorMessage(reason))
       })
       .finally(() => {
         setSending(false)

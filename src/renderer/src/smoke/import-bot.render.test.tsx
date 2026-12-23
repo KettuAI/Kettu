@@ -202,6 +202,7 @@ describe.each(['en', 'zh-CN'] as const)('ImportBotDialog mounts (%s)', (locale) 
           loading: false,
           sources: DETECTED_ORCA_PREVIEW.plan.sources,
           cache: null,
+          canMigrate: false,
           error: null,
         },
       },

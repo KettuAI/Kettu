@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ConfigOption } from '@shared/thread'
-import type { AgentConnection, CollectOptions } from './connection'
+import { AgentRequestError, type AgentConnection, type CollectOptions } from './connection'
 import { LocalizedError } from './localized-error'
 import { askSmallModelWithModel } from './outline-titles'
 
@@ -377,5 +377,160 @@ describe('askSmallModelWithModel', () => {
     expect(err4).toBeInstanceOf(LocalizedError)
     expect((err4 as LocalizedError).key).toBe('light.cancelled')
     expect(cancelled.cancel).toHaveBeenCalledWith('hidden-hang')
+  })
+})
+
+// Pi's words for a model of OpenAI's that a ChatGPT sign-in does not include.
+const refusal = (model: string): AgentRequestError =>
+  new AgentRequestError(
+    'agent_error',
+    `OpenAI API error (400): {"type":"invalid_request_error","code":"model_not_found","message":"The '${model}' model is not supported when using Codex with a ChatGPT account.","subreason":"model_not_in_accessible_catalog"}`,
+  )
+
+/** An agent offering `models`, whose hidden sessions answer or fail as `answer` says. */
+function agentOffering(
+  models: readonly string[],
+  answer: (model: string) => Error | null,
+  current = models[0]!,
+): { connection: AgentConnection; asked: string[]; removed: string[] } {
+  const asked: string[] = []
+  const removed: string[] = []
+  const chosen = new Map<string, string>()
+  const connection = {
+    hiddenSessions: true,
+    newSession: vi.fn(async () => {
+      const sessionId = `hidden-${chosen.size}`
+      chosen.set(sessionId, current)
+      const config: ConfigOption[] = [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          value: current,
+          choices: models.map((value) => ({ value, name: value })),
+        },
+      ]
+      return { sessionId, config }
+    }),
+    setConfigOption: vi.fn(async (sessionId: string, _option: string, value: string) => {
+      chosen.set(sessionId, value)
+      return []
+    }),
+    collect: vi.fn(async (sessionId: string) => {
+      const model = chosen.get(sessionId)!
+      asked.push(model)
+      const error = answer(model)
+      if (error) throw error
+      return [`by ${model}`]
+    }),
+    cancel: vi.fn(async () => {}),
+    removeHidden: vi.fn(async (sessionId: string) => {
+      removed.push(sessionId)
+    }),
+  } as unknown as AgentConnection
+  return { connection, asked, removed }
+}
+
+describe('small models the account cannot use (#10353)', () => {
+  const small = (model: string | null) => ({ small: true, model })
+  const ask = (
+    connection: AgentConnection,
+    model: ReturnType<typeof small>,
+    refused?: Set<string>,
+    log: (line: string) => void = () => {},
+  ) =>
+    askSmallModelWithModel(
+      { connection, ...(refused ? { refusedModels: () => refused } : {}) },
+      { dir: '/tmp/empty', model, prompt: 'Private words', name: 'the session title', log },
+    )
+
+  it('asks the next small model when one is refused, and says so in the log', async () => {
+    const agent = agentOffering(['openai/gpt-6', 'openai/gpt-4.1-mini', 'ep/glm-flash'], (model) =>
+      model === 'openai/gpt-4.1-mini' ? refusal(model) : null,
+    )
+    const lines: string[] = []
+    const reply = await ask(agent.connection, small('openai/gpt-6'), undefined, (line) =>
+      lines.push(line),
+    )
+    expect(reply.messages).toEqual(['by ep/glm-flash'])
+    expect(agent.asked).toEqual(['openai/gpt-4.1-mini', 'ep/glm-flash'])
+    expect(agent.removed).toHaveLength(2)
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toContain('openai/gpt-4.1-mini')
+    expect(lines[0]).toContain('ep/glm-flash')
+    expect(lines[0]).toContain('model_not_found')
+    expect(lines[0]).not.toContain('Private words')
+  })
+
+  it("takes a small model of the session model's provider first", async () => {
+    const agent = agentOffering(['openai/gpt-4.1-mini', 'ep/glm-5', 'ep/glm-flash'], () => null)
+    await ask(agent.connection, small('ep/glm-5'))
+    expect(agent.asked).toEqual(['ep/glm-flash'])
+  })
+
+  it("stops after three small models and the session's own, with the last reason", async () => {
+    const agent = agentOffering(
+      ['a/big', 'a/1-mini', 'a/2-mini', 'a/3-mini', 'a/4-mini'],
+      (model) => refusal(model),
+    )
+    await expect(ask(agent.connection, small('a/big'))).rejects.toThrow("The 'a/big' model")
+    expect(agent.asked).toEqual(['a/1-mini', 'a/2-mini', 'a/3-mini', 'a/big'])
+  })
+
+  it('asks no model twice when the session runs on a small one', async () => {
+    const agent = agentOffering(['a/1-mini', 'a/big'], (model) => refusal(model))
+    await expect(ask(agent.connection, small('a/1-mini'))).rejects.toThrow("The 'a/1-mini' model")
+    expect(agent.asked).toEqual(['a/1-mini'])
+  })
+
+  it.each([
+    [
+      'an empty quota',
+      new AgentRequestError(
+        'agent_error',
+        '429 {"error":{"type":"insufficient_quota","code":"insufficient_quota","message":"You exceeded your current quota"}}',
+        null,
+        { status: 429 },
+      ),
+    ],
+    ['a network failure', new AgentRequestError('agent_error', 'connect ECONNREFUSED 127.0.0.1:1')],
+    ['a lost sign-in', new AgentRequestError('auth_required', 'Please sign in again')],
+  ])('keeps to the first model after %s', async (_name, error) => {
+    const agent = agentOffering(['a/big', 'a/1-mini', 'a/2-mini'], () => error)
+    const refused = new Set<string>()
+    await expect(ask(agent.connection, small('a/big'), refused)).rejects.toBe(error)
+    expect(agent.asked).toEqual(['a/1-mini'])
+    expect(refused.size).toBe(0)
+  })
+
+  it('does not ask a refused model again until it is forgotten', async () => {
+    const agent = agentOffering(['a/big', 'a/1-mini', 'a/2-mini'], (model) =>
+      model === 'a/1-mini' ? refusal(model) : null,
+    )
+    const refused = new Set<string>()
+    await ask(agent.connection, small('a/big'), refused)
+    await ask(agent.connection, small('a/big'), refused)
+    expect(agent.asked).toEqual(['a/1-mini', 'a/2-mini', 'a/2-mini'])
+    refused.clear()
+    await ask(agent.connection, small('a/big'), refused)
+    expect(agent.asked.slice(3)).toEqual(['a/1-mini', 'a/2-mini'])
+  })
+
+  it("leaves a pinned model and the session's own as they were", async () => {
+    const agent = agentOffering(['a/big', 'a/1-mini', 'a/2-mini'], (model) => refusal(model))
+    await expect(
+      askSmallModelWithModel(
+        { connection: agent.connection },
+        {
+          dir: '/tmp/empty',
+          model: { small: false, model: 'a/1-mini', pinned: true },
+          prompt: 'x',
+          name: 'x',
+          log: () => {},
+        },
+      ),
+    ).rejects.toThrow("The 'a/1-mini' model")
+    expect(agent.asked).toEqual(['a/1-mini'])
   })
 })

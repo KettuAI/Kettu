@@ -192,6 +192,8 @@ export interface AgentRuntime {
   readonly kettu: boolean
   /** Counts what a hidden session of Kettu's own used, for a caller that does not itself. */
   used?(turn: CollectedTurn, sessionId: string): void
+  /** Its models refused to the account signed in now, for lightweight tasks to leave out. */
+  refusedModels?(): Set<string>
 }
 
 /** What the session layer tells the agents, and hears back. */

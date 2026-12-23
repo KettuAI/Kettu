@@ -160,7 +160,7 @@ export function watchRequests(
         terminal.write(`Already approved ${name}; waiting for it to confirm the code…\n`)
         return
       }
-      if (seen.has(event.requestId) || prompting) return
+      if (seen.has(event.requestId) || prompting || event.request.approved) return
       seen.add(event.requestId)
       void promptRequest(event.requestId, event.request).catch(fail)
     }

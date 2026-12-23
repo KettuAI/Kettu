@@ -8,6 +8,7 @@ import {
   skillNameProblem,
   type ResolvedSkillName,
   type SkillCategory,
+  type SkillSize,
   type SkillTrust,
 } from '@shared/marketplace'
 import { frontmatter, frontmatterLists } from './frontmatter'
@@ -248,7 +249,16 @@ export interface CatalogEntry {
   allowedTools: string[]
   /** The limit its folder is over: it is listed, but cannot be installed. */
   over?: OverLimit
+  /** What its folder holds in all; only for one read by folder. */
+  size?: SkillSize
 }
+
+/** The limits of a skill whose files are held in memory: from an archive, a folder or a listing. */
+export const SKILL_LIMITS: FolderLimits = { files: 1_000, bytes: 50 * 1024 * 1024 }
+/** Those of a skill read file by file from GitHub, each written to the disk as it comes. */
+export const TREE_SKILL_LIMITS: FolderLimits = { files: 5_000, bytes: 250 * 1024 * 1024 }
+export const limitsOf = (spec: SkillRepositorySpec): FolderLimits =>
+  spec.byFolder ? TREE_SKILL_LIMITS : SKILL_LIMITS
 
 /** Whether a folder's path is a pattern's folder or inside it; `*` stands for any part of a name. */
 function within(pattern: string, folder: string): boolean {
@@ -445,6 +455,7 @@ interface FoundSkill {
   files: TarFile[]
   over?: OverLimit
   pending?: TreeFile[]
+  size?: SkillSize
 }
 
 /** The names the skills of a repository's copy before had, by their folders. */
@@ -501,7 +512,7 @@ function namedSkills(
 
   const nameOf = new Map([...named].map(([name, item]) => [item, name]))
   const skills = read.flatMap((item): RepositorySkill[] => {
-    const { dir, files, over, pending, text, description } = item
+    const { dir, files, over, pending, size, text, description } = item
     const name = nameOf.get(item)
     if (name === undefined) {
       const taken = item.names[0]!
@@ -519,21 +530,24 @@ function namedSkills(
       license: skillLicense(text, files, repository),
       allowedTools: allowedTools(text),
       ...(over && { over }),
+      ...(size && { size }),
     }
     return [{ entry, files, ...(pending && { pending }) }]
   })
   return { skills, left }
 }
 
-/** What the catalog shows a skill by: its SKILL.md and the license files beside it. */
+/** Whether the catalog shows a skill by the file: its SKILL.md and the license files beside it. */
+export const isShownFile = (file: string): boolean => file === SKILL_FILE || LICENSE_FILE.test(file)
+
+/** Those files of a skill, which are held in memory however large the skill may be. */
 function shownFiles<F extends { path: string }>(
   files: readonly F[],
-  limits: FolderLimits,
   size: (file: F) => number,
 ): F[] {
-  const shown = files.filter((file) => file.path === SKILL_FILE || LICENSE_FILE.test(file.path))
-  const over = overLimit(shown, limits, size)
-  if (over) throw new LocalizedError(limitMessage(over, limits))
+  const shown = files.filter((file) => isShownFile(file.path))
+  const over = overLimit(shown, SKILL_LIMITS, size)
+  if (over) throw new LocalizedError(limitMessage(over, SKILL_LIMITS))
   return shown
 }
 
@@ -554,7 +568,7 @@ export function repositorySkills(
       const files = folderFiles(tarball, dir, null)
       const size = (file: TarFile) => file.data.length
       const over = overLimit(files, limits, size)
-      found.push(over ? { dir, files: shownFiles(files, limits, size), over } : { dir, files })
+      found.push(over ? { dir, files: shownFiles(files, size), over } : { dir, files })
     } catch (error) {
       left.push({ path: dir, reason: logText(error) })
     }
@@ -594,7 +608,7 @@ export async function treeSkills(
       const files = treeFolder(tree, dir, null)
       const size = (file: TreeFile) => file.size
       const over = overLimit(files, limits, size)
-      folders.push({ dir, files, first: shownFiles(files, limits, size), ...(over && { over }) })
+      folders.push({ dir, files, first: shownFiles(files, size), ...(over && { over }) })
     } catch (error) {
       left.push({ path: dir, reason: logText(error) })
     }
@@ -609,6 +623,7 @@ export async function treeSkills(
   const found = folders.map(({ dir, files, first, over }) => ({
     dir,
     files: withData(first),
+    size: { files: files.length, bytes: files.reduce((sum, file) => sum + file.size, 0) },
     ...(over ? { over } : first.length < files.length && { pending: files }),
   }))
   const named = namedSkills(found, repository, spec, before)

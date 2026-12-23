@@ -4,7 +4,11 @@
 import { redactLogText } from '@shared/log/process-log'
 import { markdownFirstLine } from '@shared/markdown-line'
 import { RUN_OUTPUT_BYTES, type RoutineRun } from '@shared/routines'
-import { t } from '../i18n'
+import { cutText } from '@shared/whole-text'
+import { currentLocale, t } from '../i18n'
+
+/** The most of a reason that is told without a session where the rest could be read. */
+const UNSTARTED_REASON_CHARS = 1_000
 
 type EndedRun = Pick<RoutineRun, 'status' | 'error'>
 
@@ -28,6 +32,24 @@ export function fullResult(run: EndedRun, output: string | null): string {
   const masked = redactLogText(text)
   const cut = cutOutput(masked)
   return cut === null || cut === masked ? masked : `${cut}\n\n${t('routines.resultCut')}`
+}
+
+/** When a run without a session was to run, and why it did not: `reason`, already masked. */
+export function unstartedText(
+  run: Pick<RoutineRun, 'scheduledFor' | 'startedAt' | 'endedAt'>,
+  reason: string,
+): string {
+  const why = cutText(reason, UNSTARTED_REASON_CHARS)
+  const at = run.scheduledFor ?? run.startedAt ?? run.endedAt
+  if (at === null) return why
+  const time = new Intl.DateTimeFormat(currentLocale(), {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).format(at)
+  return `${t('routines.runAt', { time })}\n\n${why}`
 }
 
 /** A run keeps at most 64 KB of output, on a character boundary. */

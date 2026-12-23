@@ -5,7 +5,7 @@
 // and a folder no server uses any longer is removed.
 
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import {
   kettuId,
@@ -23,6 +23,7 @@ import type { CatalogServer, MarketServer } from '@shared/marketplace'
 import type { Platform } from '@shared/platform'
 import { HostError } from '../errors'
 import { t } from '../i18n'
+import { recoverFolders, replacedName, replaceFolder } from '../replace-folder'
 import { JsonFile, type LogFn } from '../storage'
 import { safeFilePath, type DownloadedFile } from './community'
 import {
@@ -406,9 +407,8 @@ export class MarketBundlesService {
     this.staged.delete(token)
     clearTimeout(staged.timer)
     try {
-      await rm(final, { recursive: true, force: true })
       await mkdir(path.dirname(final), { recursive: true })
-      await rename(staged.dir, final)
+      await replaceFolder(staged.dir, final)
     } catch (error) {
       await rm(staged.dir, { recursive: true, force: true })
       throw error
@@ -512,11 +512,14 @@ export class MarketBundlesService {
           if (!staging.has(at)) await this.remove(at)
           continue
         }
+        await recoverFolders(at, (version) => keep.has(path.join(at, version)))
         const versions = await readdir(at, { withFileTypes: true }).catch(() => [])
         let left = 0
         for (const version of versions) {
           const dir = path.join(at, version.name)
-          if (keep.has(dir)) left++
+          // What could not go back yet stays with the version it is of.
+          const of = replacedName(version.name)
+          if (keep.has(of === null ? dir : path.join(at, of))) left++
           else await this.remove(dir)
         }
         if (left === 0) await this.remove(at)

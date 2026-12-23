@@ -19,6 +19,8 @@ export interface HiddenRuntime {
   connection: AgentConnection
   /** Counts what a hidden session's turn used, for a caller that does not record it itself. */
   used?(turn: CollectedTurn, sessionId: string): void
+  /** Its models refused to the account signed in now, for lightweight tasks to leave out. */
+  refusedModels?(): Set<string>
 }
 
 export interface Report {

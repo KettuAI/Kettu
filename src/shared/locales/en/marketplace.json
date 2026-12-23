@@ -1342,6 +1342,8 @@
   },
   "skill": {
     "blocked": "This skill can’t be installed. {{reason}}.",
+    "large_one": "{{size}} in {{count}} file. Downloading it may take a few minutes.",
+    "large_other": "{{size}} in {{count}} files. Downloading it may take a few minutes.",
     "updateBlocked": "The newest version of this skill can’t be installed, so you keep the one you have. {{reason}}.",
     "filesRead": "{{done}} of {{total}} files",
     "installNote": "Kettu keeps it on this computer and hands it to these agents when a session starts.",
