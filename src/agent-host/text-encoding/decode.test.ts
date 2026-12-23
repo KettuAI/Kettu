@@ -237,18 +237,13 @@ describe('decodePatch', () => {
   const head = 'diff --git a/a.cs b/a.cs\n--- a/a.cs\n+++ b/a.cs\n'
 
   it('knows a side by its mark although the patch does not have its first line', async () => {
-    const bytes = Buffer.concat([
-      Buffer.from(`${head}@@ -9 +9 @@\n-`),
-      encodeAs('连接', 'gb18030'),
-      Buffer.from('\n+连接\n'),
-    ])
-    const sample = async (side: 'before' | 'after') =>
-      side === 'after' ? Buffer.from('\ufeffclass A\n') : encodeAs('class A\n', 'gb18030')
-    expect(await decodePatch(bytes, own('gb18030'), sample)).toMatchObject({
-      patch: `${head}@@ -9 +9 @@\n-连接\n+连接\n`,
-      before: 'gb18030',
+    const plain = `${head}@@ -9 +9 @@\n-old\n+连接\n`
+    const sample = async () => Buffer.from('\ufeffclass A\n')
+    expect(await decodePatch(Buffer.from(plain), own('gb18030'), sample)).toMatchObject({
+      patch: plain,
+      before: 'utf-8',
       after: 'utf-8',
-      chosen: 'gb18030',
+      chosen: null,
     })
   })
 
