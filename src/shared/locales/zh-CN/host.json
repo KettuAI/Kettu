@@ -856,6 +856,8 @@
     "draftFailed": "{{agent}} 没能写出草稿：{{reason}}",
     "merge": {
       "stale": "PR 在你查看之后有变化，请看过后重新合并",
+      "newCommits": "你查看之后又有新提交，因此没有合并。请看过后重新合并",
+      "otherRequest": "没有合并：服务器返回的是 {{found}}，而不是 {{expected}}",
       "blocked": "PR 现在不能合并",
       "method": "此仓库不允许这种合并方式",
       "permission": "你的账号没有合并权限：{{reason}}",
