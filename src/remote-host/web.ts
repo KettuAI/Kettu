@@ -19,12 +19,11 @@ import {
   SANDBOX_FRAME_PATHS,
   SANDBOX_SHELL_HTML,
   artifactCsp,
-  sandboxFrameCsp,
+  sandboxFrameHeaders,
 } from '@shared/artifact-policy'
 import { VIEWER_PREFIX, viewerBase, viewerPage } from '@shared/artifact-types'
 import { t } from '@shared/hosts-text'
 import { matchLocale, type Locale } from '@shared/locale'
-import { NO_CONNECTIONS } from '@shared/plugin-frame/policy'
 import { MAX_NOISE_MESSAGE } from '@shared/remote/noise'
 import type { Transport } from '@shared/remote/transport'
 import type { LogFn } from '../agent-host/storage'
@@ -273,7 +272,7 @@ export class WebServer {
     const url = URL.parse(request.url ?? '', 'http://host')
     const frame = url ? framePath(url.pathname) : null
     if (url && frame) return this.frame(request, response, frame, url.searchParams)
-    if (url?.pathname === SANDBOX_FRAME_PATHS.strict) return sandboxShell(request, response)
+    if (url?.pathname === SANDBOX_FRAME_PATHS.plugin) return pluginShell(request, response)
     const files = await this.load()
     const index = files?.get('/index.html')
     if (!files || !index) {
@@ -468,21 +467,13 @@ async function readRoot(root: string): Promise<Map<string, WebFile>> {
   return files
 }
 
-/**
- * The empty document a plugin's own page is written into, on an origin of its own and under the
- * strictest policy a shell has. The browser refuses it every connection, WebRTC's too.
- */
-function sandboxShell(request: IncomingMessage, response: ServerResponse): void {
+/** The empty document a plugin's own page is written into, on an origin of its own. */
+function pluginShell(request: IncomingMessage, response: ServerResponse): void {
   const body = Buffer.from(SANDBOX_SHELL_HTML)
   response.writeHead(200, {
     'Content-Type': 'text/html; charset=utf-8',
     'Content-Length': body.length,
-    'Content-Security-Policy': sandboxFrameCsp('strict'),
-    ...NO_CONNECTIONS,
-    'Permissions-Policy': ARTIFACT_PERMISSIONS_POLICY,
-    'X-Content-Type-Options': 'nosniff',
-    'Referrer-Policy': 'no-referrer',
-    'Cache-Control': 'no-cache',
+    ...sandboxFrameHeaders('plugin'),
   })
   response.end(request.method === 'HEAD' ? undefined : body)
 }

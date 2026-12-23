@@ -16,7 +16,7 @@ const WAIT_MS = 3_000
 export async function hasPluginShell(): Promise<boolean> {
   if (!('trustedTypes' in globalThis)) return false
   try {
-    const answer = await fetch(SANDBOX_FRAME_PATHS.strict, {
+    const answer = await fetch(SANDBOX_FRAME_PATHS.plugin, {
       cache: 'no-store',
       redirect: 'error',
       signal: AbortSignal.timeout(WAIT_MS),
