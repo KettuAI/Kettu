@@ -147,6 +147,8 @@ export interface MenuOptions {
   onDeleted?: () => void
   /** Saves the page as an image, where it is a single page a host can render. */
   onDownloadPng?: () => void
+  /** In the viewer, whose Export already offers every format. */
+  exportsApart?: boolean
   /** On a card, which has no Share button of its own. */
   onShare?: () => void
   /** Shown in its own session, so Open the session is left out. */
@@ -355,28 +357,31 @@ export function useEntries(target: MenuTarget, options: MenuOptions): Entry[] {
           : toast(t('menu.referenceCopyFailed'), undefined, { tone: 'warning' }),
       ),
   })
-  entries.push(
-    exports.length > 1
-      ? {
-          key: 'export',
-          label: t('menu.exportTo'),
-          icon: Download04Icon,
-          divider: true,
-          submenu: exports,
-        }
-      : { ...exports[0]!, divider: true },
-  )
-  if (onDownloadPng && !typed) {
-    entries.push({
-      key: 'png',
-      label: t('canvas.downloadPng'),
-      icon: Image01Icon,
-      run: onDownloadPng,
-    })
+  if (!options.exportsApart) {
+    entries.push(
+      exports.length > 1
+        ? {
+            key: 'export',
+            label: t('menu.exportTo'),
+            icon: Download04Icon,
+            divider: true,
+            submenu: exports,
+          }
+        : { ...exports[0]!, divider: true },
+    )
+    if (onDownloadPng && !typed) {
+      entries.push({
+        key: 'png',
+        label: t('canvas.downloadPng'),
+        icon: Image01Icon,
+        run: onDownloadPng,
+      })
+    }
   }
   entries.push(
     {
       key: 'rename',
+      divider: options.exportsApart,
       label: t('menu.rename'),
       icon: PencilEdit02Icon,
       run: () => askArtifactDialog({ kind: 'rename', id: target.id, title: target.title }),

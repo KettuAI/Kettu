@@ -164,6 +164,8 @@
   pointer-events: auto;
 }
 .avs-dock__tool {
+  /* Even, so the dock's middle, and every tool in it, lies on a whole pixel. */
+  width: calc-size(max-content, round(up, size, 2px));
   display: inline-flex;
   flex: none;
   align-items: center;

@@ -228,7 +228,7 @@ function Bar(props: BarProps) {
     </span>
   )
   const moreProps: MoreProps | null = menu && {
-    menu,
+    menu: exporting ? { ...menu, options: { ...menu.options, exportsApart: true } } : menu,
     extra,
     onPresent: tight ? onPresent : null,
     onShare: tight && share ? () => setSharing(true) : null,
