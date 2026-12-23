@@ -18,6 +18,7 @@ import {
   MoreHorizontalIcon,
   SquareLock01Icon,
 } from '@hugeicons/core-free-icons'
+import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { lazyPart } from '@renderer/components/lazy-part'
@@ -139,6 +140,7 @@ import { hasSessionIndicator } from './row-status'
 import { ThemedRowMenu } from './themed-row-menu'
 import { statusFields } from './themed-rows'
 import { RowEnd, SessionIndicator } from './session-indicator'
+import { SidebarFold } from './sidebar-fold'
 import { SortableGroup, SortableList } from './sortable-list'
 import { TreeLine } from './tree-line'
 import { RowHostName } from './row-host-name'
@@ -359,7 +361,9 @@ function BotsSectionHeader({
         <ContextMenuTrigger render={headerButton} />
         {ctxMounted && <ContextMenuContent>{menuItems}</ContextMenuContent>}
       </ContextMenu>
-      {folded && <BotFoldAvatars entries={entries} size={20} interactive onMore={onToggle} />}
+      <AnimatePresence initial={false}>
+        {folded && <BotFoldAvatars entries={entries} size={24} interactive onMore={onToggle} />}
+      </AnimatePresence>
       <span className="kettu-bots-head__tools">
         <BotHeadMoreButton
           items={menuItems}
@@ -412,7 +416,9 @@ export const BotsGroup = memo(function BotsGroup({
           ) : undefined
         }
       />
-      {open && <BotList hostId={hostId} away={away} />}
+      <SidebarFold open={open}>
+        <BotList hostId={hostId} away={away} />
+      </SidebarFold>
     </section>
   )
 })
@@ -455,7 +461,9 @@ export const GlobalBotsGroup = memo(function GlobalBotsGroup({
           />
         }
       />
-      {open && <GlobalBotList hosts={hosts} away={away} />}
+      <SidebarFold open={open}>
+        <GlobalBotList hosts={hosts} away={away} />
+      </SidebarFold>
     </section>
   )
 })

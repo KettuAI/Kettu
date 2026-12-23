@@ -8,6 +8,7 @@ import {
   ArrowRight01Icon,
   MoreHorizontalIcon,
 } from '@hugeicons/core-free-icons'
+import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import {
   ContextMenu,
@@ -133,7 +134,7 @@ export const HostHeading = memo(function HostHeading({
         <Glyph icon={ArrowRight01Icon} size={13} />
       </span>
       <RowEnd empty={!status && !state}>
-        {bots}
+        <AnimatePresence initial={false}>{bots}</AnimatePresence>
         <span className="kettu-host-row__end">
           {status}
           {state}
