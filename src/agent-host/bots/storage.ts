@@ -119,6 +119,7 @@ import type { BotRecordStore } from './records/calls'
 import { readHandoffLedger, type HandoffLedger } from './handoff-ledger'
 import { RequestStore } from './request-store'
 import { parseHeldReplyFiles, type HeldReplyFile } from './reply-files'
+import { parseChannelWaiting, type ChannelWaitingMessage } from './channel-waiting'
 import { parseWebhookSessionsState, type WebhookSessionsState } from './webhook-sessions'
 
 /** Bot ID validation pattern preventing path traversal. */
@@ -331,6 +332,8 @@ export interface BotRuntimeState {
   webhookDeliveries: Record<string, BotWebhookDelivery[]>
   /** The sessions each Bot's webhook calls go on in by their key, and the calls waiting for them. */
   webhookSessions: Record<string, WebhookSessionsState>
+  /** Messages of shared apps whose work is busy with an earlier one, by Bot, in order. */
+  channelWaiting: Record<string, ChannelWaitingMessage[]>
   /** What came from a channel or a webhook while each Bot was paused, the newest first. */
   pausedCalls: Record<string, BotPausedCall[]>
   /** SSH servers allowed just once, keyed by `${botId}::${sessionId}`. */
@@ -357,6 +360,7 @@ export function emptyBotRuntimeState(): BotRuntimeState {
     memoryProposals: {},
     webhookDeliveries: {},
     webhookSessions: {},
+    channelWaiting: {},
     pausedCalls: {},
     temporarySshGrants: {},
     siblingBriefs: {},
@@ -492,6 +496,7 @@ function parseRuntime(raw: unknown): BotRuntimeState {
     return kept.length > 0 ? kept : null
   })
   state.webhookSessions = botKeyed(raw.webhookSessions, parseWebhookSessionsState)
+  state.channelWaiting = botKeyed(raw.channelWaiting, list(parseChannelWaiting))
   state.pausedCalls = botKeyed(raw.pausedCalls, (v) => {
     const kept = list(parsePausedCall)(v)?.slice(0, BOT_PAUSED_CALLS_KEPT) ?? []
     return kept.length > 0 ? kept : null

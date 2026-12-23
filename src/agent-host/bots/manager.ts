@@ -417,7 +417,7 @@ import {
 import { BotTargets } from './bot-targets'
 import { handoffCard } from './handoff-card'
 import { ChannelInbound } from './channel-inbound'
-import { ChannelReplies } from './channel-replies'
+import { ChannelReplies, stillAnswers } from './channel-replies'
 import type { TurnSender } from '../sessions/outside-turns'
 import { readNotHeld } from '../sessions/read-hold'
 import { WorkLevels } from './work-levels'
@@ -768,7 +768,7 @@ export class BotManager {
       autoArchivingWork: this.autoArchivingWork,
       cleanedUndeliveredWorktrees: this.cleanedUndeliveredWorktrees,
       deliveryCleanupFailures: this.deliveryCleanupFailures,
-      webhookSessions: this.webhookSessions,
+      goesOn: (request) => this.goesOn(request),
       now: () => this.now(),
       load: () => this.load(),
       refreshReleaseForRequest: (bot, request) => this.refreshReleaseForRequest(bot, request),
@@ -973,6 +973,7 @@ export class BotManager {
       ...storedRequests.requests.flatMap((req) => [req.parentRequestId, req.waitsFor]),
       ...storedHandoffs.flatMap((item) => [...item.requestIds, item.sourceRequestId]),
       ...Object.values(runtime.pendingReports).flat(),
+      ...Object.values(runtime.channelWaiting).flatMap((kept) => kept.map((m) => m.requestId)),
       ...Object.values(runtime.webhookSessions).flatMap((kept) =>
         kept.sessions.map((s) => s.requestId),
       ),
@@ -1242,6 +1243,7 @@ export class BotManager {
         this.bots.get(botId)?.webhooks?.some((hook) => hook.id === webhookId) === true,
     )
     this.webhookSessions.restore(runtime.webhookSessions)
+    this.channelInbound.waiting.restore(runtime.channelWaiting, (botId) => this.bots.has(botId))
     this.pausedCalls.clear()
     for (const [botId, calls] of Object.entries(runtime.pausedCalls)) {
       if (this.bots.has(botId) && calls.length > 0) this.pausedCalls.set(botId, calls)
@@ -1275,6 +1277,7 @@ export class BotManager {
       memoryProposals: byBot(this.memoryProposals, (items) => [...items]),
       webhookDeliveries: this.webhookCalls.waiting(),
       webhookSessions: this.webhookSessions.snapshot(),
+      channelWaiting: this.channelInbound.waiting.snapshot(),
       pausedCalls: byBot(this.pausedCalls, (items) => [...items]),
       temporarySshGrants: byBot(this.temporarySshGrants, (items) => [...items]),
       siblingBriefs: byBot(this.siblingBriefs, (value) => ({ ...value })),
@@ -4351,7 +4354,7 @@ export class BotManager {
     if (!(await this.storage.saveRequests([...this.requests.values()], removed))) return
     this.requests.removalsSaved(removed)
     const canGo = (request: BotRequest) =>
-      this.storage.records.isRequestSaved(request) && !this.webhookSessions.holds(request)
+      this.storage.records.isRequestSaved(request) && !this.goesOn(request)
     this.requests.evict(this.now(), this.pinnedRequests(), canGo)
   }
 
@@ -5327,6 +5330,7 @@ export class BotManager {
     this.channelReplies.removeBot(bot)
     this.pausedCalls.delete(botId)
     this.webhookSessions.removeBot(botId)
+    this.channelInbound.waiting.removeBot(botId)
     this.clearTemporaryGrantsForBot(botId)
     for (const chat of botChats(bot)) {
       this.chatTitleTokens.delete(this.chatTitleKey(botId, chat.id))
@@ -10666,7 +10670,7 @@ export class BotManager {
       if (other.status === 'queued' && other.waitsFor === request.id) botIds.add(other.botId)
     }
     this.scheduleDrainForBots(botIds)
-    this.webhookSessions.wakeWaiting()
+    this.wakeWaitingMessages()
   }
 
   /** Whether a group's chat asked for it, also once that chat is deleted. */
@@ -13767,11 +13771,7 @@ export class BotManager {
             !r.parentRequestId,
         ),
       allowedLevel: (bot, hook) => this.webhookAllowedLevel(bot, hook),
-      settling: (request) =>
-        this.launching.has(request.id) ||
-        this.recordingState.has(request.id) ||
-        this.readingWorkReply.has(request.id) ||
-        this.finishingRequests.has(request.id),
+      settling: (request) => this.isSettling(request),
       worktreeGone: (request) =>
         request.worktree &&
         request.inPlace !== true &&
@@ -14202,9 +14202,57 @@ export class BotManager {
     ].join('\n')
   }
 
+  /** Whether the start of a request's work, or the end of its turn, is still being recorded. */
+  private isSettling({ id }: BotRequest): boolean {
+    return (
+      this.launching.has(id) ||
+      this.recordingState.has(id) ||
+      this.readingWorkReply.has(id) ||
+      this.finishingRequests.has(id)
+    )
+  }
+
+  /** Whether what comes next from outside goes on in this work's session, which is then kept. */
+  private goesOn(request: BotRequest): boolean {
+    return this.webhookSessions.holds(request) || this.channelInbound.waiting.holds(request)
+  }
+
+  /** Looks again at every call and message from outside that waits for its work. */
+  private wakeWaitingMessages(): void {
+    this.webhookSessions.wakeWaiting()
+    this.channelInbound.waiting.wakeAll()
+  }
+
+  /** What the messages waiting for their work need of this manager. */
+  private channelWaitingHost(): ConstructorParameters<typeof ChannelInbound>[0]['waiting'] {
+    return {
+      requests: this.requests,
+      now: () => this.now(),
+      disposed: () => this.disposed,
+      log: (level, message) => this.deps.log(level, message),
+      settling: (request) => this.isSettling(request),
+      reporting: (request) =>
+        (this.reportTimers.has(request.botId) || this.flushingReports.has(request.botId)) &&
+        this.deliveryActions.hasPendingMainReport(request),
+      probe: (request) => this.readWorkStateProbe(request),
+      over: (request) => {
+        if (request.worktree && !request.delivery && BOT_TERMINAL_STATUSES.has(request.status)) {
+          void this.deliveryActions.cleanUpUndelivered(request)
+        }
+        void this.deliveryActions.maybeAutoArchiveFinishedWork(request)
+      },
+      changed: () => {
+        this.saveRuntimeSoon()
+        if (this.loaded) this.armWaitExpiry()
+      },
+      save: () => this.saveRuntimeNow(),
+    }
+  }
+
   /** What the channels' incoming messages need of this manager. */
   private channelInboundHost(): ConstructorParameters<typeof ChannelInbound>[0] {
     return {
+      waiting: this.channelWaitingHost(),
       platform: this.deps.platform,
       sessions: this.deps.sessions,
       bots: this.bots,
@@ -14259,6 +14307,10 @@ export class BotManager {
           .catch(() => null)
           .then(tell)
       },
+      tell: async ({ botId, channelKey, chatId, threadId, messageId, deliveryId }, body) => {
+        const target = { botId, channelKey, chatId, threadId, messageId, deliveryId }
+        await this.channels.sendReply(target, { body, status: 'failed' })
+      },
       noteNotSent: (bot, request, error) => this.noteChannelMessageNotSent(bot, request, error),
     }
   }
@@ -14285,7 +14337,9 @@ export class BotManager {
       notify: (bot, kind, title, body, sessionId) =>
         this.notifyBot(bot, kind, title, body, sessionId),
       changed: (bot) => this.emitBotChanged(this.bots.get(bot.id) ?? bot),
-      replied: async (bot, request) => {
+      replied: async (bot, request, to) => {
+        // By now the work may answer a later message, whose own answer is still to come.
+        if (!stillAnswers(request.source, to)) return
         const now = this.now()
         request.source = { ...request.source, repliedAt: now }
         request.updatedAt = now
@@ -14663,7 +14717,7 @@ export class BotManager {
       this.targets.remoteTargetsCacheAt = 0
       await this.settleCutWork(event.hostId)
       await this.startWaitingFor(event.hostId)
-      this.webhookSessions.wakeWaiting()
+      this.wakeWaitingMessages()
       return
     }
     if (event.kind === 'host_offline') {
@@ -16111,8 +16165,10 @@ export class BotManager {
       const due = this.expiryDue(request)
       if (due !== null && (soonest === null || due < soonest)) soonest = due
     }
-    const callDue = this.webhookSessions.nextExpiry()
-    if (callDue !== null && (soonest === null || callDue < soonest)) soonest = callDue
+    for (const waiting of [this.webhookSessions, this.channelInbound.waiting]) {
+      const due = waiting.nextExpiry()
+      if (due !== null && (soonest === null || due < soonest)) soonest = due
+    }
     if (this.waitTimer) clearTimeout(this.waitTimer)
     this.waitTimer = null
     if (soonest === null) return
@@ -16206,9 +16262,10 @@ export class BotManager {
   /** Work that waited a day for its computer or in line expires, with one notification each. */
   private async expireWaiting(): Promise<void> {
     if (this.disposed) return
-    if (this.webhookSessions.nextExpiry() !== null) {
-      this.webhookSessions.wakeWaiting()
-      await this.webhookSessions.settled()
+    const { waiting } = this.channelInbound
+    if (this.webhookSessions.nextExpiry() !== null || waiting.nextExpiry() !== null) {
+      this.wakeWaitingMessages()
+      await Promise.all([this.webhookSessions.settled(), waiting.settled()])
       if (this.disposed) return
     }
     const now = this.now()
@@ -16400,27 +16457,27 @@ export class BotManager {
     request: BotRequest,
     update: Parameters<BotManager['recordSessionState']>[1] & { droppedCalls?: string[] },
   ): Promise<void> {
-    return request.source.kind === 'webhook'
-      ? this.recordWebhookState(request, update)
+    return request.source.kind === 'webhook' || this.channelInbound.waiting.holds(request)
+      ? this.recordWaitedState(request, update)
       : this.recordSessionState(request, update)
   }
 
-  /** Records webhook work so its key's next call waits until that is done. */
-  private async recordWebhookState(
+  /** Records work so the next call or message for it waits until that is done. */
+  private async recordWaitedState(
     request: BotRequest,
     update: Parameters<BotManager['recordSessionState']>[1] & { droppedCalls?: string[] },
   ): Promise<void> {
     this.recordingState.set(request.id, (this.recordingState.get(request.id) ?? 0) + 1)
     try {
       // From another computer, so its shape is checked.
-      if (Array.isArray(update.droppedCalls))
+      if (request.source.kind === 'webhook' && Array.isArray(update.droppedCalls))
         await this.settleDroppedCalls(request, update.droppedCalls)
       await this.recordSessionState(request, update)
     } finally {
       const left = (this.recordingState.get(request.id) ?? 1) - 1
       if (left > 0) this.recordingState.set(request.id, left)
       else this.recordingState.delete(request.id)
-      if (left <= 0 && !this.disposed) this.webhookSessions.wake(request)
+      if (left <= 0) this.wakeAfter(request)
     }
   }
 
@@ -16883,6 +16940,12 @@ export class BotManager {
     }
   }
 
+  private wakeAfter(request: BotRequest): void {
+    if (this.disposed) return
+    this.webhookSessions.wake(request)
+    this.channelInbound.waiting.wake(request)
+  }
+
   /** Records work that ended, done or not, and sends its outcome where it goes. */
   private async finishRequest(
     bot: Bot,
@@ -16946,7 +17009,7 @@ export class BotManager {
       this.drainAfter(request)
     } finally {
       this.finishingRequests.delete(request.id)
-      if (!this.disposed) this.webhookSessions.wake(request)
+      this.wakeAfter(request)
     }
     if (!scheduled) {
       const latest = this.requests.get(request.id)
@@ -17434,6 +17497,7 @@ export class BotManager {
       for (const sessionId of touched) {
         this.deps.sessions.refreshRelease?.(sessionId)
       }
+      if (!this.disposed) this.channelInbound.waiting.wakeAll()
     }
   }
 
@@ -17901,7 +17965,7 @@ export class BotManager {
         this.draining.delete(botId)
         this.drainAgain.delete(botId)
       }
-      if (!this.disposed) this.webhookSessions.wakeWaiting()
+      if (!this.disposed) this.wakeWaitingMessages()
     })()
     this.draining.set(botId, pass)
     return pass

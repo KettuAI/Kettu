@@ -28,6 +28,12 @@ import type { ChannelSender } from './channels/roles'
 import type { ChannelInboundMessage } from './channels/types'
 import { senderBlock } from './channel-chats'
 import { ChannelOrder, conversationOf, isOwnerChat, threadOf } from './channel-order'
+import {
+  ChannelWaiting,
+  isWorkOpen,
+  type ChannelWaitingHost,
+  type ChannelWaitingMessage,
+} from './channel-waiting'
 import { makeId } from './chat-text'
 import { normalizeScopeBasename } from './grants'
 import { ASKED_CHARS } from './manager-timings'
@@ -45,6 +51,7 @@ export interface InboundAnswer {
 
 /** What it needs of the Bot manager. */
 export interface ChannelInboundHost {
+  readonly waiting: Omit<ChannelWaitingHost, 'hand' | 'expired'>
   readonly platform: Platform
   readonly sessions: BotSessionBridge
   readonly bots: Map<string, Bot>
@@ -93,6 +100,8 @@ export interface ChannelInboundHost {
   answersLater(bot: Bot, message: ChannelInboundMessage): boolean
   /** Tells the owner that someone's message was not worked on, once in a while for each reason. */
   noteUnanswered(bot: Bot, message: ChannelInboundMessage, reason: string): void
+  /** Tells a sender what became of a message taken earlier, where they wrote it. */
+  tell(message: ChannelInboundMessage, text: string): Promise<void>
   /** Tells the owner in the Bot's chat which computer a message did not reach, and why. */
   noteNotSent(bot: Bot, request: BotRequest, error: Error): Promise<void>
 }
@@ -118,6 +127,16 @@ type Target = { targetHostId: string | null; projectPath: string; projectName: s
 
 const FIRST_WORDS = 40
 
+/** Why a message is left alone as the owner set it, or that they were already told of. */
+const TOLD_OR_MEANT = new Set([
+  'bot_not_found',
+  'direct_not_supported',
+  'host_outdated',
+  'not_allowed',
+  'paused',
+  'private',
+])
+
 function firstWords(text: string): string {
   const line = text.replace(/\s+/g, ' ').trim()
   const chars = [...line]
@@ -126,8 +145,46 @@ function firstWords(text: string): string {
 
 export class ChannelInbound {
   private readonly order = new ChannelOrder()
+  /** Messages whose work was busy with an earlier one when they came. */
+  readonly waiting: ChannelWaiting
 
-  constructor(private readonly host: ChannelInboundHost) {}
+  constructor(private readonly host: ChannelInboundHost) {
+    this.waiting = new ChannelWaiting({
+      ...host.waiting,
+      hand: (item) => this.handWaiting(item),
+      expired: async ({ message }) => {
+        const bot = host.bots.get(message.botId)
+        if (bot) host.noteUnanswered(bot, message, 'It waited a day without its turn.')
+        await host.tell(message, t('bot.channel.reply.notHandled'))
+      },
+    })
+  }
+
+  /** Hands on a message whose turn came, by what its Bot and its sender may do now. */
+  private handWaiting(item: ChannelWaitingMessage): Promise<boolean> {
+    const { host } = this
+    const { message, requestId } = item
+    return this.order.run(conversationOf(message), async () => {
+      const work = host.requests.get(requestId)
+      // Something else went on in the work while the message got in order.
+      if (work && work.archivedAt === null && this.waiting.isTurnOpen(work)) return false
+      let answer: InboundAnswer
+      try {
+        answer = await this.hand(message, message, true, work)
+      } catch (error) {
+        const reason = (error as Error).message
+        host.log('warn', `A message that waited for work ${requestId} was not taken: ${reason}`)
+        answer = { accepted: false, reply: t('bot.channel.reply.notHandled'), reason }
+      }
+      if (answer.accepted || host.disposed()) return true
+      const { reply, reason = '' } = answer
+      const bot = host.bots.get(message.botId)
+      // Nobody waits for this answer any more, so the owner hears what the channel would have.
+      if (bot && !TOLD_OR_MEANT.has(reason)) host.noteUnanswered(bot, message, reason)
+      if (reply) await host.tell(message, reply)
+      return true
+    })
+  }
 
   /**
    * Takes a message whose sender gets an answer: into a chat, or into a shared app's work, after
@@ -178,6 +235,7 @@ export class ChannelInbound {
     asked: ChannelInboundMessage,
     kept: ChannelInboundMessage,
     waited: boolean,
+    waitedFor?: BotRequest,
   ): Promise<InboundAnswer> {
     const refused = await this.refusal(asked)
     if (refused) return refused
@@ -189,7 +247,7 @@ export class ChannelInbound {
     const message = { ...kept, access: sender.access }
     return message.isDirect || message.connectionId !== null
       ? this.toChat(bot, message)
-      : this.toWork(bot, message)
+      : this.toWork(bot, message, waitedFor)
   }
 
   /** `/stop`: stops the running turn of the chat it came from, else the shared app's work. */
@@ -396,8 +454,15 @@ export class ChannelInbound {
     return latest
   }
 
-  /** A shared app's message: into the session of what it is about, else into a new one. */
-  private async toWork(bot: Bot, message: ChannelInboundMessage): Promise<InboundAnswer> {
+  /**
+   * A shared app's message: into the session of what it is about, once that is free, else into a
+   * new one. One that waited for `waitedFor` goes on there if it still can.
+   */
+  private async toWork(
+    bot: Bot,
+    message: ChannelInboundMessage,
+    waitedFor?: BotRequest,
+  ): Promise<InboundAnswer> {
     const { host } = this
     const later = host.answersLater(bot, message)
     const source: BotRequestSource = {
@@ -426,10 +491,25 @@ export class ChannelInbound {
     })
     if (message.key) await host.requests.recallThread(bot.id, message.key)
     await host.requests.recallThread(bot.id, threadOf(message))
+    if (waitedFor?.sessionId && waitedFor.archivedAt === null) {
+      const level = this.levelIn(bot, waitedFor, source, [])
+      if (level !== null) {
+        return this.goOn(bot, waitedFor, message, { source, sender, level, later })
+      }
+    }
     const existing = this.workOf(bot.id, message)
-    const level = existing?.sessionId ? this.levelIn(bot, existing, source) : null
-    if (existing && level !== null) {
-      return this.goOn(bot, existing, message, { source, sender, level, later })
+    const levelNow = () => {
+      if (!existing?.sessionId) return null
+      return this.levelIn(bot, existing, source, this.waiting.lineOf(existing))
+    }
+    if (existing && levelNow() !== null) {
+      const busy = this.waiting.holds(existing) || (await this.waiting.isBusy(existing))
+      const level = levelNow()
+      if (level !== null && busy) {
+        await this.waiting.add({ requestId: existing.id, at: host.now(), level, message })
+        return { accepted: true }
+      }
+      if (level !== null) return this.goOn(bot, existing, message, { source, sender, level, later })
     }
 
     const target = await this.resolveTarget(bot, message)
@@ -472,7 +552,12 @@ export class ChannelInbound {
   }
 
   /** The level a message runs at in the session of earlier work; null when it needs a new one. */
-  private levelIn(bot: Bot, request: BotRequest, source: BotRequestSource): BotGrantLevel | null {
+  private levelIn(
+    bot: Bot,
+    request: BotRequest,
+    source: BotRequestSource,
+    ahead: readonly ChannelWaitingMessage[],
+  ): BotGrantLevel | null {
     if (request.status === 'cancelled' || request.status === 'expired') return null
     const asked = levelOfTurnAccess(source.access ?? 'ask')
     const level = this.host.levelAs(bot, request, { source, level: asked })
@@ -482,7 +567,8 @@ export class ChannelInbound {
     const [has, wants] = [grantLevelRank(own), grantLevelRank(level)]
     if (request.targetHostId !== null && has > wants) return null
     // Work still under way for someone who may do less stays theirs, and so does its answer.
-    return wants > has && !BOT_TERMINAL_STATUSES.has(request.status) ? null : level
+    if (wants > has && isWorkOpen(request)) return null
+    return ahead.some((item) => wants > grantLevelRank(item.level)) ? null : level
   }
 
   private async goOn(
@@ -493,18 +579,24 @@ export class ChannelInbound {
   ): Promise<InboundAnswer> {
     const { host } = this
     const before = { source: request.source, level: effectiveBotRequestLevel(request) }
-    request.source = { ...request.source, ...turn.source }
+    const source = { ...request.source, ...turn.source }
+    request.source = source
     host.setLevel(request, turn.level)
     await host.persistRequests()
     try {
       const { role, access } = message
       const from = { ...host.workFrom(bot, request, turn.level), role, access }
       await host.sendToWork(request.id, `${turn.sender}\n\n${message.text}`, from)
+      request.updatedAt = host.now()
+      await host.persistRequests()
       return { accepted: true }
     } catch (error) {
-      request.source = before.source
-      host.setLevel(request, before.level)
-      await host.persistRequests()
+      // Whatever took the work over meanwhile keeps its own.
+      if (request.source === source) {
+        request.source = before.source
+        host.setLevel(request, before.level)
+        await host.persistRequests()
+      }
       const cause = namedCause(error)
       if (isHostOutdated(error)) {
         // Said even where answers wait for a review: the message reached no one.

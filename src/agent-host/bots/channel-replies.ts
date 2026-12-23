@@ -11,6 +11,7 @@ import {
   type BotChat,
   type BotNotify,
   type BotRequest,
+  type BotRequestSource,
   type BotView,
 } from '@shared/bots'
 import type { Platform } from '@shared/platform'
@@ -43,6 +44,20 @@ type ReplyDraft = Omit<BotChannelReplyEntry, 'id' | 'after' | 'kind'>
 /** How often the owner hears that messages of one channel go unanswered for the same reason. */
 const UNANSWERED_TOLD_MS = 30 * 60_000
 
+/** The message an answer is for, as its reply target names it. */
+export type AnsweredMessage = Pick<ChannelReplyTarget, 'messageId' | 'deliveryId'>
+
+function answeredBy(source: BotRequestSource): Required<AnsweredMessage> {
+  const messageId = source.messageId ?? null
+  return { messageId, deliveryId: source.deliveryId ?? messageId }
+}
+
+/** Whether work still answers that message: by now it may have gone on with a later one. */
+export function stillAnswers(source: BotRequestSource, to: AnsweredMessage): boolean {
+  const now = answeredBy(source)
+  return now.messageId === (to.messageId ?? null) && now.deliveryId === (to.deliveryId ?? null)
+}
+
 /** What it needs of the Bot manager. */
 export interface ChannelRepliesHost {
   readonly platform: Platform
@@ -71,7 +86,7 @@ export interface ChannelRepliesHost {
   ): void
   changed(bot: Bot): Promise<BotView>
   /** Saves and shows work whose answer went out. */
-  replied(bot: Bot, request: BotRequest): Promise<void>
+  replied(bot: Bot, request: BotRequest, to: AnsweredMessage): Promise<void>
 }
 
 export class ChannelReplies {
@@ -383,7 +398,9 @@ export class ChannelReplies {
   }
 
   /** Answers a shared app's thread with how its work ended. */
-  async answerWork(bot: Bot, request: BotRequest): Promise<void> {
+  async answerWork(bot: Bot, work: BotRequest): Promise<void> {
+    // The next message may take the work over before this answer is out.
+    const request = { ...work }
     const src = request.source
     if (src.kind !== 'channel' || !src.channelKey || !src.chatId) return
     const { channelKey, chatId } = src
@@ -412,8 +429,7 @@ export class ChannelReplies {
       channelKey,
       chatId,
       threadId: src.threadId ?? null,
-      messageId: src.messageId ?? null,
-      deliveryId: src.deliveryId ?? src.messageId ?? null,
+      ...answeredBy(src),
       replyMode: length,
     }
     const sent = await this.host.channels.sendReply(
@@ -438,7 +454,7 @@ export class ChannelReplies {
         ...(sent ? {} : { error: this.unsentText(channelKey, bot.id) }),
       })
     }
-    if (sent) await this.host.replied(bot, request)
+    if (sent) await this.host.replied(bot, work, target)
   }
 
   /**
@@ -457,7 +473,8 @@ export class ChannelReplies {
   ): Promise<void> {
     const { channelKey, length } = to
     const src = request.source
-    if ((this.waiting.get(bot.id) ?? []).some((item) => item.requestId === request.id)) return
+    const kin = (this.waiting.get(bot.id) ?? []).filter((item) => item.requestId === request.id)
+    if (kin.some((item) => stillAnswers(src, item))) return
     const sessionId = await this.host.noticeSession(bot, request)
     if (!sessionId) return
     const latest = this.host.bots.get(bot.id) ?? bot
@@ -481,8 +498,7 @@ export class ChannelReplies {
       chatTitle: draft.chatTitle,
       platformChatId: to.chatId,
       topicId: src.threadId ?? null,
-      messageId: src.messageId ?? null,
-      deliveryId: src.deliveryId ?? src.messageId ?? null,
+      ...answeredBy(src),
       length,
       requestId: request.id,
       ...(kept ? { files: kept.held } : {}),
@@ -617,7 +633,9 @@ export class ChannelReplies {
       ...(edited ? { body, edited: true } : {}),
     })
     const request = stored.requestId ? host.requests.get(stored.requestId) : undefined
-    if (request?.botId === bot.id) await host.replied(host.bots.get(bot.id) ?? bot, request)
+    if (request?.botId === bot.id) {
+      await host.replied(host.bots.get(bot.id) ?? bot, request, target)
+    }
     return host.changed(host.bots.get(bot.id) ?? bot)
   }
 

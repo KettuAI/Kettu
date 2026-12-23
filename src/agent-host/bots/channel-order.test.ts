@@ -257,7 +257,17 @@ describe('messages of one channel conversation', () => {
     expect(works).toBe(1)
     const work = await manager.workOf(botId)
     expect(work).toHaveLength(1)
-    expect(sent).toMatchObject([{ sessionId: work[0]!.sessionId }])
+    // The second goes on in it once the first is done.
+    expect(sent).toEqual([])
+    const turn = { sessionId: work[0]!.sessionId!, permissionCount: 0 }
+    await manager.onLocalSessionUpdate({ ...turn, status: 'running' })
+    await manager.onLocalSessionUpdate({
+      ...turn,
+      status: 'ready',
+      lastTurnEndedAt: Date.now(),
+      lastTurnReason: 'end_turn',
+    })
+    await vi.waitFor(() => expect(sent).toMatchObject([{ sessionId: work[0]!.sessionId }]))
     expect(sent[0]!.text).toContain('second')
   })
 

@@ -19,7 +19,6 @@ import {
   deliveryMerged,
   isMissingWorktreeOrRepoError,
 } from './delivery'
-import type { WebhookSessions } from './webhook-sessions'
 import type { RequestLedger } from './request-ledger'
 import { HeldCleanups } from './held-cleanups'
 import type { WatchedMap, BotRequestReworkBoundary } from './manager-state'
@@ -49,7 +48,8 @@ export interface DeliveryActionsHost {
     string,
     { failures: number; nextRetryAt: number; stopped: boolean }
   >
-  readonly webhookSessions: WebhookSessions
+  /** Whether a webhook's or a channel's next message goes on in this work's session. */
+  goesOn(request: BotRequest): boolean
   now(): number
   load(): Promise<void>
   refreshReleaseForRequest(bot: Bot | undefined, request: BotRequest): void
@@ -423,8 +423,8 @@ export class DeliveryActions {
       !request.sessionId ||
       !this.host.requestHasWorktree(request) ||
       this.host.deliveryCleaning.has(request.id) ||
-      // Its next call goes on in the same worktree; it is cleaned up once no key leads to it.
-      this.host.webhookSessions.holds(request)
+      // What comes next goes on in the same worktree; it is cleaned up once nothing leads to it.
+      this.host.goesOn(request)
     ) {
       return
     }
@@ -516,7 +516,7 @@ export class DeliveryActions {
 
   canAutoArchiveFinishedWork(request: BotRequest): boolean {
     if (this.host.disposed() || this.host.requests.get(request.id) !== request) return false
-    if (this.host.webhookSessions.holds(request)) return false
+    if (this.host.goesOn(request)) return false
     const hasWorktree = this.host.requestHasWorktree(request)
     const worktreeCleaned =
       !hasWorktree ||
