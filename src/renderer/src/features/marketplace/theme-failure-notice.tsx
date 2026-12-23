@@ -13,6 +13,7 @@ import { useReason } from '@renderer/features/settings/theme-reason'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useThemesStore } from '@renderer/stores/themes'
 import { openMarketplace, useViewStore } from '@renderer/stores/view'
+import { useMarketDrawerStore } from './market-rail-context'
 
 export function ThemeFailureNotice() {
   const { t } = useTranslation(['marketplace', 'settings', 'common'])
@@ -20,6 +21,8 @@ export function ThemeFailureNotice() {
   const failed = useThemesStore((s) => s.state.failed)
   const main = useViewStore((s) => s.main)
   const settingsOpen = useViewStore((s) => s.settings.open)
+  // The drawer opens over the page and its notices; the notice is back once it closes.
+  const drawerOpen = useMarketDrawerStore((s) => s.open)
   const [dismissedKeys, setDismissedKeys] = useState<string[]>([])
 
   const failureKey = failed ? `${failed.id}:${failed.failure.code}` : null
@@ -48,6 +51,7 @@ export function ThemeFailureNotice() {
   }, [])
 
   if (!failed || !failureKey || onInstalledThemes || dismissedKeys.includes(failureKey)) return null
+  if (drawerOpen) return null
 
   const dismiss = () =>
     setDismissedKeys((prev) => (prev.includes(failureKey) ? prev : [...prev, failureKey]))

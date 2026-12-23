@@ -319,11 +319,19 @@ function MarketplaceShell({
       pluginRuntime,
       pluginSort,
     } = useMarketplaceStore.getState()
-    return `${scope.hostId ?? ''}|dir|${tab}|${subtab ?? ''}|${currentQuery}|${skillPublisher}|${pluginRuntime}|${pluginSort}`
+    // An item opened from the results comes back under its own kind's tab; the results are the same.
+    const place = currentQuery.trim() ? 'search' : `${tab}|${subtab ?? ''}`
+    return `${scope.hostId ?? ''}|dir|${place}|${currentQuery}|${skillPublisher}|${pluginRuntime}|${pluginSort}`
   }
 
   // Restore saved scroll position on history back, or reset to top when opening a new page.
-  const prevRoute = useRef<{ scope: typeof scope; tab: MarketplaceTab; searching: boolean }>({
+  const prevRoute = useRef<{
+    item: string | null
+    scope: typeof scope
+    tab: MarketplaceTab
+    searching: boolean
+  }>({
+    item,
     scope,
     tab,
     searching,
@@ -405,9 +413,11 @@ function MarketplaceShell({
   // Reset scroll position to top when switching rail sections or toggling search.
   useLayoutEffect(() => {
     const prev = prevRoute.current
-    prevRoute.current = { scope, tab, searching }
+    prevRoute.current = { item, scope, tab, searching }
     if (
       item !== null ||
+      // Leaving an item page is the effect above's to place.
+      prev.item !== null ||
       prev.scope !== scope ||
       (prev.tab === tab && prev.searching === searching)
     ) {
@@ -460,6 +470,8 @@ function MarketplaceShell({
             ref={scroller}
             aria-busy={reading || undefined}
             className="k-mkt-scroll"
+            // The page's elevated notices go back under the drawer while it is open.
+            data-protected-suppressed={effectiveDrawerOpen ? '' : undefined}
             onScroll={(event) => {
               const key = scrollKey()
               const top = event.currentTarget.scrollTop
