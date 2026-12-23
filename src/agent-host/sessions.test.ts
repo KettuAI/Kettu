@@ -101,12 +101,11 @@ import {
   projectMcpFile,
   projectsFile,
   returnedFile,
-  runningSessionsFile,
   sessionsFile,
-  type RunningSessionsFile,
   type SessionRecord,
   type SessionsFile,
 } from './storage'
+import { runningSessionsFile, type RunningSessionsFile } from './sessions/running-file'
 import {
   FakeAppServer,
   FakeRpcError,
@@ -41624,9 +41623,13 @@ describe('post-update auto-resume with startup concurrency throttling (#3710)', 
       sessionsChanged: () => {},
       restoreConfig: (_agentId: string, config: unknown) => config,
     }
-    const finishTurn = (acpId: string, stopReason: StopReason = 'end_turn') => {
-      const resolve = pendingTurns.get(acpId)
-      expect(resolve).toBeDefined()
+    const finishTurn = async (acpId: string, stopReason: StopReason = 'end_turn') => {
+      // The prompt goes only once its message is on disk.
+      const resolve = await vi.waitFor(() => {
+        const pending = pendingTurns.get(acpId)
+        expect(pending).toBeDefined()
+        return pending
+      })
       pendingTurns.delete(acpId)
       resolve!({ stopReason, tokens: null, models: [] })
     }
@@ -41863,7 +41866,7 @@ describe('post-update auto-resume with startup concurrency throttling (#3710)', 
     })
 
     // Finishing one throttled turn immediately drains `s-third` (and never re-sends `s-fourth` or `s-dismiss`).
-    harness.finishTurn('acp-s-newest')
+    await harness.finishTurn('acp-s-newest')
     await vi.waitFor(() => {
       expect(harness.startedAcpIds).toEqual([
         'acp-s-newest',
@@ -41874,9 +41877,9 @@ describe('post-update auto-resume with startup concurrency throttling (#3710)', 
     })
 
     // Finish remaining active turns cleanly.
-    harness.finishTurn('acp-s-second')
-    harness.finishTurn('acp-s-fourth')
-    harness.finishTurn('acp-s-third')
+    await harness.finishTurn('acp-s-second')
+    await harness.finishTurn('acp-s-fourth')
+    await harness.finishTurn('acp-s-third')
   })
 
   it('cancels still-queued startup auto-resumes when autoResumeAfterUpdate is turned off live', async () => {
@@ -41917,7 +41920,7 @@ describe('post-update auto-resume with startup concurrency throttling (#3710)', 
     // User turns the setting off before `s-first` finishes.
     settingsState.autoResumeAfterUpdate = false
     sessions.autoResumeAfterUpdateSettingChanged(false)
-    harness.finishTurn('acp-s-first')
+    await harness.finishTurn('acp-s-first')
 
     // Give any microtasks a chance to settle; `s-queued` must NOT start.
     await new Promise((resolve) => setTimeout(resolve, 30))
@@ -51514,7 +51517,7 @@ describe('running-sessions.json synchronization for workflow steps and child ses
     expect(sessions.interruptedByUpdate()).toEqual([])
 
     // Completing both turns clears running-sessions.json and busy() completely.
-    harness.finishTurn(sessions.summary(step.id).acpSessionId!)
+    await harness.finishTurn(sessions.summary(step.id).acpSessionId!)
     await sessions.cancel(routine.id)
 
     await vi.waitFor(async () => {
@@ -51642,7 +51645,7 @@ describe('running-sessions.json synchronization for workflow steps and child ses
     ).toEqual([parent.id, childId].sort())
 
     // 3. Parent's foreground turn ends while its subagent and child keep running.
-    harness.finishTurn(parentAcpId)
+    await harness.finishTurn(parentAcpId)
     await vi.waitFor(async () => {
       await runningStore.flush()
       const saved = await readRunningSessions()
@@ -51683,7 +51686,7 @@ describe('running-sessions.json synchronization for workflow steps and child ses
     })
 
     // 5. Child session finishes -> running-sessions.json clears completely.
-    harness.finishTurn(sessions.summary(childId).acpSessionId!)
+    await harness.finishTurn(sessions.summary(childId).acpSessionId!)
     await vi.waitFor(async () => {
       await runningStore.flush()
       const saved = await readRunningSessions()
@@ -51756,8 +51759,8 @@ describe('running-sessions.json synchronization for workflow steps and child ses
         },
       ],
     })
-    harness.finishTurn(stepAcpId)
-    harness.finishTurn(sessions.summary(stepChildId).acpSessionId!)
+    await harness.finishTurn(stepAcpId)
+    await harness.finishTurn(sessions.summary(stepChildId).acpSessionId!)
     await vi.waitFor(async () => {
       await runningStore.flush()
       const saved = await readRunningSessions()
@@ -51966,8 +51969,8 @@ describe('running-sessions.json synchronization for workflow steps and child ses
     expect(new Set(harness.startedAcpIds)).toEqual(new Set(['acp-user-root', 'acp-user-child']))
     expect(sessions.summary('wf-child').interrupted?.reason).toBe('update')
 
-    harness.finishTurn('acp-user-root')
-    harness.finishTurn('acp-user-child')
+    await harness.finishTurn('acp-user-root')
+    await harness.finishTurn('acp-user-child')
     sessions.shutdown()
   })
 
@@ -52032,7 +52035,7 @@ describe('running-sessions.json synchronization for workflow steps and child ses
         },
       ],
     })
-    harness.finishTurn(bgWorkAcpId)
+    await harness.finishTurn(bgWorkAcpId)
     await vi.waitFor(() => expect(sessions.summary(bgWork.id).status).toBe('ready'))
 
     // 3. Remote-style bot_work session whose foreground turn finished while waiting on an active
@@ -52062,7 +52065,7 @@ describe('running-sessions.json synchronization for workflow steps and child ses
       expect(sessions.summary(helperChildId).status).toBe('running')
       expect(acpId && harness.pendingTurns.has(acpId)).toBe(true)
     })
-    harness.finishTurn(parentWorkAcpId)
+    await harness.finishTurn(parentWorkAcpId)
     await vi.waitFor(() => expect(sessions.summary(parentWork.id).status).toBe('ready'))
 
     // 4. Ordinary idle user session only holding a finished-turn background shell stays excluded.
@@ -52082,7 +52085,7 @@ describe('running-sessions.json synchronization for workflow steps and child ses
       patches: [],
       effects: [{ kind: 'backgroundRunning', running: true, listed: false }],
     })
-    harness.finishTurn(idleUserAcpId)
+    await harness.finishTurn(idleUserAcpId)
     await vi.waitFor(() => expect(sessions.summary(idleUserBg.id).status).toBe('ready'))
 
     // All three bot_work sessions (+ the running helper child) are captured for update resume,

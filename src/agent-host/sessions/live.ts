@@ -169,6 +169,10 @@ export interface Turn {
   promptDispatched?: boolean
   /** What must finish before the agent gets the prompt; the turn fails when it does. */
   ready?: Promise<void>
+  /** Whether its message goes to the agent (`giving`) or got there (`given`); unset before. */
+  handover?: 'giving' | 'given'
+  /** The queued items it took. */
+  took?: string[]
   /** 取消请求发出后的阶段耗时追踪记录，在 endTurn/failTurn 收敛时消费并输出日志。 */
   cancelTrace?: TurnCancelTrace
   fallback: ReturnType<typeof setTimeout> | null

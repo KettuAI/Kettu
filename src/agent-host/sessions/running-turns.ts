@@ -1,0 +1,294 @@
+// What the next start needs of the sessions at work: which turns the end of the app cut off, and
+// the message of each its agent had not got. A message is on disk before it goes to the agent, and
+// noted again right before it goes, so after a restart it is sent as it is or never twice.
+
+import type { FromSession, QueuedPrompt, UserContent } from '@shared/thread'
+import type { JsonFile, SessionRecord, SessionsFile } from '../storage'
+import type { Live, Turn } from './live'
+import type { HeldMessage, RunningSessionSnapshot, RunningSessionsFile } from './running-file'
+import { promptAttachmentIds } from './prompt-queue'
+import { agentAddedNothing } from './thread-activity'
+import { agentValues } from './config-values'
+
+const UNSURE_NOTE =
+  'The last message may not have reached you before that. If the conversation so far lacks it, it follows here and is yours to work on. If you already have it, ignore this copy and do nothing twice.'
+
+export interface RunningTurnsHost {
+  readonly live: ReadonlyMap<string, Live>
+  readonly records: Map<string, SessionRecord>
+  readonly file: JsonFile<SessionsFile>
+  readonly running: JsonFile<RunningSessionsFile> | undefined
+  readonly heartbeatMs: number
+  now(): number
+  stopped(): boolean
+  /** Whether the last run's snapshot still waits to be read. */
+  unread(): boolean
+  active(): RunningSessionSnapshot[]
+  /** Drops an entry and all after it from the thread, stored too. */
+  cutThread(live: Live, entryId: string): void
+  /** Saves the attachments' records at once. */
+  saveAttachments(): void
+  /** Takes a session the index does not have yet. */
+  add(record: SessionRecord): void
+}
+
+/** Kettu's own words to go on, which are written anew after another restart. */
+function isResume(from: FromSession | undefined): boolean {
+  return from?.event?.kind === 'resumed'
+}
+
+function openingOf(live: Live, turn: Turn) {
+  const entry = turn.entryId ? live.thread.byId[turn.entryId] : undefined
+  return entry?.kind === 'user' ? entry : undefined
+}
+
+export class RunningTurns {
+  private last: { gracefulShutdown: boolean; key: string } | null = null
+  private heartbeat: ReturnType<typeof setInterval> | null = null
+  /** The shared app's message each session was at work on when the app ended. */
+  private readonly cut = new Map<string, string>()
+
+  constructor(private readonly host: RunningTurnsHost) {}
+
+  /**
+   * Writes down every session at work, so that the next start can tell what a restart or a crash
+   * cut off.
+   */
+  sync(options: { gracefulShutdown?: boolean; force?: boolean } = {}): void {
+    const { running } = this.host
+    if (!running) return
+    const gracefulShutdown = options.gracefulShutdown === true
+    if (this.host.stopped() && !gracefulShutdown) return
+    if (!gracefulShutdown && this.host.unread()) return
+    const sessions = this.host.active().map((item) => {
+      const live = this.host.live.get(item.sessionId)
+      return live ? { ...item, ...this.heldBy(live, gracefulShutdown) } : item
+    })
+    for (const live of this.host.live.values()) {
+      const starting = this.startingOf(live)
+      if (starting) sessions.push(starting)
+    }
+    if (gracefulShutdown || sessions.length === 0) this.stopHeartbeat()
+    else if (this.heartbeat === null && this.host.heartbeatMs > 0) {
+      this.heartbeat = setInterval(() => this.sync({ force: true }), this.host.heartbeatMs)
+      this.heartbeat.unref?.()
+    }
+    const key = JSON.stringify(
+      sessions.map((item) => [
+        item.sessionId,
+        item.waitingForUser,
+        item.waitingBackground === true,
+        item.scheduled === true,
+        item.origin,
+        item.parentId,
+        item.message?.entryId,
+        item.message?.giving,
+        item.took,
+        item.channelMessage,
+        item.starting?.config,
+      ]),
+    )
+    const last = this.last
+    this.last = { gracefulShutdown, key }
+    if (!options.force && !gracefulShutdown) {
+      if (last?.gracefulShutdown === gracefulShutdown && last.key === key) return
+      if (last === null && sessions.length === 0) return
+    }
+    // A message is worth nothing without what it refers to.
+    if (
+      sessions.some((item) => item.message && promptAttachmentIds(item.message.item).length > 0)
+    ) {
+      this.host.saveAttachments()
+    }
+    running.save({ version: 1, updatedAt: this.host.now(), gracefulShutdown, sessions })
+  }
+
+  stopHeartbeat(): void {
+    if (this.heartbeat) clearInterval(this.heartbeat)
+    this.heartbeat = null
+  }
+
+  /** Nothing ran before this start, and nothing does yet. */
+  noneYet(): void {
+    this.last = { gracefulShutdown: false, key: '[]' }
+  }
+
+  private heldBy(live: Live, quits: boolean): Partial<RunningSessionSnapshot> {
+    const { turn } = live
+    if (!turn || turn.ended) {
+      // A quit puts it in the session's queue.
+      const first = quits ? null : (live.first ?? live.heldFirst)
+      return first ? { message: this.firstOf(live, first) } : {}
+    }
+    const entry = openingOf(live, turn)
+    const channelMessage = entry?.from?.channelMessage
+    const held = !turn.byAgent && turn.autoCompact === undefined && turn.handover !== 'given'
+    return {
+      ...(turn.took ? { took: turn.took } : {}),
+      ...(channelMessage ? { channelMessage } : {}),
+      ...(held && entry
+        ? {
+            message: {
+              item: {
+                id: entry.id,
+                content: turn.content,
+                at: entry.at ?? turn.startedAt,
+                ...(entry.from ? { from: entry.from } : {}),
+                ...(entry.device ? { device: entry.device } : {}),
+                ...(entry.approval ? { approval: entry.approval } : {}),
+                ...(entry.kettu ? { kettu: entry.kettu } : {}),
+                ...(entry.channel ? { channel: entry.channel } : {}),
+                ...(turn.interSession ? { interSessionKind: turn.interSession } : {}),
+              },
+              entryId: entry.id,
+              ...(turn.handover === 'giving' ? { giving: true as const } : {}),
+              ...(live.botTurn ? { botTurn: true as const } : {}),
+            },
+          }
+        : {}),
+    }
+  }
+
+  private firstOf(live: Live, first: NonNullable<Live['first']>): HeldMessage {
+    const { content, entryId, from, device, kettu } = first
+    const at = live.record.createdAt
+    return {
+      item: {
+        id: entryId,
+        content,
+        at,
+        ...(from ? { from } : {}),
+        ...(device ? { device } : {}),
+        ...(kettu ? { kettu } : {}),
+      },
+      entryId,
+    }
+  }
+
+  /** The user's own new session, which the index gets only once its agent has started. */
+  private startingOf(live: Live): RunningSessionSnapshot | null {
+    const { first, record } = live
+    if (live.saved || live.prepared || live.closing || live.removing || !first?.user) return null
+    if (record.origin !== 'user') return null
+    const config = agentValues(live.thread.session.config)
+    return {
+      sessionId: live.id,
+      startedAt: record.createdAt,
+      waitingForUser: false,
+      origin: record.origin,
+      message: this.firstOf(live, first),
+      starting: {
+        ...record,
+        title: live.thread.session.title,
+        config: { ...config, ...live.startValues },
+      },
+    }
+  }
+
+  /** Notes on disk that the turn's message goes to the agent now. */
+  async give(live: Live, turn: Turn): Promise<void> {
+    if (turn.byAgent || turn.handover !== undefined) return
+    turn.handover = 'giving'
+    const { running, file, stopped } = this.host
+    if (!running || stopped()) return
+    this.sync()
+    const isFirst = live.thread.order.find((id) => live.thread.byId[id]?.kind === 'user')
+    await Promise.all([
+      running.flushWritten(),
+      // The session itself may be new to the index.
+      isFirst === turn.entryId ? file.flushWritten() : null,
+    ])
+  }
+
+  /** The agent answers, so it has the message. */
+  given(turn: Turn): void {
+    if (turn.handover !== 'giving') return
+    turn.handover = 'given'
+    this.sync()
+  }
+
+  /** Resolves once a message the session took is on disk. */
+  async kept(): Promise<void> {
+    await Promise.all([this.host.running?.flushWritten(), this.host.file.flushWritten()])
+  }
+
+  /** Puts back in each session what the end of the app kept from its agent. */
+  restore(previous: RunningSessionsFile | null): void {
+    for (const item of previous?.sessions ?? []) {
+      const { message, took, starting, channelMessage, sessionId } = item
+      if (starting && !this.host.records.has(sessionId)) this.host.add(starting)
+      const record = this.host.records.get(sessionId)
+      if (!record) continue
+      if (channelMessage) {
+        record.channelMessage = channelMessage
+        this.cut.set(sessionId, channelMessage)
+      }
+      if (took) dropItems(record, (queued) => took.includes(queued.id))
+      if (message) this.putBack(record, message)
+    }
+  }
+
+  private putBack(record: SessionRecord, message: HeldMessage): void {
+    const { item, entryId, giving, botTurn } = message
+    if (isResume(item.from)) {
+      // Past Kettu's own words comes the message those were not sure of.
+      const unsure = item.content.slice(2)
+      if (unsure.length > 0) record.unsureMessage = unsure
+      return
+    }
+    if (giving) {
+      if (!botTurn) record.unsureMessage = item.content
+      return
+    }
+    const back: QueuedPrompt = { ...item, unsentEntry: entryId }
+    dropItems(record, (queued) => queued.unsentEntry === entryId)
+    if (botTurn) record.pendingInterSession = [back, ...(record.pendingInterSession ?? [])]
+    else record.queue = [back, ...(record.queue ?? [])]
+  }
+
+  /** Takes messages that wait again out of the thread they were in. */
+  takeBack(live: Live): void {
+    if (!live.record.interrupted) return
+    const items = [...live.thread.session.queue, ...live.pendingInterSession]
+    for (const { unsentEntry: id } of items) {
+      if (!id || !agentAddedNothing(live.thread, id)) continue
+      const { order, byId } = live.thread
+      const later = order.slice(order.indexOf(id) + 1)
+      if (later.some((other) => byId[other]?.kind === 'user')) continue
+      this.host.cutThread(live, id)
+    }
+  }
+
+  /** What tells the agent to go on, with the message it may lack. */
+  resumeWith(live: Live, content: UserContent[], from: FromSession | undefined): UserContent[] {
+    const unsure = isResume(from) ? live.record.unsureMessage : undefined
+    return unsure ? [...content, { type: 'text', text: UNSURE_NOTE }, ...unsure] : content
+  }
+
+  /** The message to send in place of asking the agent to go on. */
+  unsentOf(live: Live, from: FromSession | undefined): QueuedPrompt | undefined {
+    if (!isResume(from)) return undefined
+    return live.thread.session.queue.find((item) => item.unsentEntry !== undefined)
+  }
+
+  /**
+   * What became of a shared app's message in a session: `cut` while the end of the app left it
+   * unfinished there, `taken` when the session is past it, null when it never got there.
+   */
+  stateOf(sessionId: string, id: string): 'cut' | 'taken' | null {
+    if (this.cut.get(sessionId) === id) return 'cut'
+    const record = this.host.live.get(sessionId)?.record ?? this.host.records.get(sessionId)
+    if (!record) return null
+    const waits = [...(record.queue ?? []), ...(record.pendingInterSession ?? [])]
+    if (waits.some((item) => item.from?.channelMessage === id)) return 'cut'
+    return record.channelMessage === id ? 'taken' : null
+  }
+}
+
+function dropItems(record: SessionRecord, drops: (item: QueuedPrompt) => boolean): void {
+  for (const key of ['queue', 'pendingInterSession'] as const) {
+    const left = record[key]?.filter((item) => !drops(item))
+    if (left && left.length > 0) record[key] = left
+    else delete record[key]
+  }
+}

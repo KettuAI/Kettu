@@ -25,6 +25,9 @@ export interface ChannelWaitingMessage {
   message: ChannelInboundMessage
 }
 
+/** `unknown` for work on another computer, which only that computer could tell. */
+export type MessageState = 'cut' | 'taken' | 'unknown' | null
+
 export type WorkProbe =
   | { kind: 'found'; state: BotWorkSessionState }
   | { kind: 'missing' | 'offline' | 'failed' | 'unavailable' }
@@ -125,6 +128,35 @@ export class ChannelWaiting {
   nextExpiry(): number | null {
     const first = Math.min(...[...this.bots.values()].flat().map((item) => item.at))
     return Number.isFinite(first) ? first + BOT_QUEUE_EXPIRE_MS : null
+  }
+
+  /** Whether the message is in the work's line, or the one it took last. */
+  has(request: BotRequest, id: string): boolean {
+    if (request.sessionId && request.source.inboundId === id) return true
+    return this.lineOf(request).some((item) => item.message.dedupId === id)
+  }
+
+  /**
+   * Settles the message each work took last, whose handover the end of the app may have cut short:
+   * one its session has leaves the line, any other stays to be handed over. The answer is the work
+   * its session was at although it is not recorded as running.
+   */
+  settleLast(stateOf: (request: BotRequest, id: string) => MessageState): BotRequest[] {
+    const cut: BotRequest[] = []
+    for (const request of this.host.requests.values()) {
+      const id = request.source.inboundId
+      if (!id || !request.sessionId || request.archivedAt !== null) continue
+      const item = this.lineOf(request).find((other) => other.message.dedupId === id)
+      const state = stateOf(request, id)
+      if (state === null) {
+        delete request.source.inboundId
+        continue
+      }
+      if (item) this.take(request.botId, item)
+      const known = request.status === 'running' || request.status === 'queued'
+      if (!known && (state === 'cut' || (state === 'unknown' && item))) cut.push(request)
+    }
+    return cut
   }
 
   /** Puts a message in line; it is saved once this resolves. */
