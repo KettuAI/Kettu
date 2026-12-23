@@ -122,6 +122,7 @@ import {
   resolveProviderModelName,
 } from '@renderer/features/session/composer/model-list'
 import { ProviderModelMark } from '@renderer/features/session/composer/model-mark'
+import { levelsTranslate, useLevelName } from '@renderer/features/session/composer/level-name'
 import { useOptionNames } from '@renderer/features/session/composer/option-names'
 import { isSelect } from '@renderer/features/session/composer/options'
 import { pickerModels } from '@renderer/features/session/composer/picker-models'
@@ -484,13 +485,15 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   onConfirmPick,
   idleCaptionOverride,
 }: AgentModelPickerProps) {
-  const { t } = useTranslation('composer')
+  const { t, i18n } = useTranslation('composer')
   const { t: tSession } = useTranslation('session')
   const { t: tAgents } = useTranslation('agents')
   const { t: tSettings } = useTranslation('settings')
   const names = useOptionNames()
+  const levelName = useLevelName()
   const effortStyle = useSettingsStore((s) => s.settings.appearance.effortStyle)
   const effortGlow = useSettingsStore((s) => s.settings.appearance.effortGlow)
+  const effortTranslated = useSettingsStore((s) => s.settings.appearance.effortTranslated)
 
   const isBotMode = botChoice !== undefined && botChoice !== null
   const activeAgentId: AgentId | null = isBotMode ? botChoice.agentId : agentId
@@ -894,7 +897,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   const triggerEffortLabel = (() => {
     if (!triggerDial) return null
     const stop = triggerDial.stops.find((s) => s.value === triggerDial.shown)
-    return stop && !stop.isDefault ? stop.name : null
+    return stop && !stop.isDefault ? levelName(stop.value, stop.name) : null
   })()
 
   const triggerFlags = useMemo(
@@ -1786,7 +1789,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     !isRolesView && !reading && shownDial
       ? shownDial.stops.map((s) => ({
           id: s.value,
-          label: s.name,
+          label: levelName(s.value, s.name),
           ...(s.isDefault ? { trigger: false as const } : {}),
         }))
       : []
@@ -2723,6 +2726,15 @@ export const AgentModelPicker = memo(function AgentModelPicker({
                   onGlowChange: (checked) => {
                     void useSettingsStore.getState().update({ appearance: { effortGlow: checked } })
                   },
+                  ...(levelsTranslate(i18n.language) && {
+                    translated: {
+                      on: effortTranslated,
+                      onChange: (checked: boolean) =>
+                        void useSettingsStore
+                          .getState()
+                          .update({ appearance: { effortTranslated: checked } }),
+                    },
+                  }),
                   onOpenSettings: () => {
                     changeOpen(false)
                     openSettingsRow('appearance', null, 'effort-style')

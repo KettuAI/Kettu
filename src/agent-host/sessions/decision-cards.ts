@@ -257,6 +257,7 @@ export class DecisionCards {
       agentName: this.host.deps.agents.name(record.agentId),
       harness: harnessOf(record.agentId),
       ...(record.bot?.botId ? { botId: record.bot.botId } : {}),
+      ...(record.routine?.routineId ? { routineId: record.routine.routineId } : {}),
       taskTitle,
       ...(turnId !== undefined ? { turnId } : {}),
     }

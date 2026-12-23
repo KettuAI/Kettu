@@ -643,9 +643,9 @@ describe('providerModelEffortLevels and buildProviderEffortOption', () => {
       type: 'select',
       value: 'max',
       choices: [
-        { value: 'low', name: 'Thinking: low' },
-        { value: 'high', name: 'Thinking: high' },
-        { value: 'max', name: 'Thinking: max' },
+        { value: 'low', name: 'Low' },
+        { value: 'high', name: 'High' },
+        { value: 'max', name: 'Max' },
       ],
     })
   })

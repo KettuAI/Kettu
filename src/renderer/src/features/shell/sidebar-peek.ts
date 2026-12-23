@@ -111,6 +111,7 @@ export function useSidebarPeek(frame: RefObject<HTMLElement | null>): void {
     const regions = [
       root?.querySelector('.ui-as-app > .ui-as-side'),
       root?.querySelector('.ui-as-corner__tools'),
+      root?.querySelector('.ui-as-corner > .kettu-side-head-actions'),
     ].filter((element): element is Element => !!element)
     const enter = (event: Event): void => {
       if ((event as PointerEvent).pointerType === 'touch') return

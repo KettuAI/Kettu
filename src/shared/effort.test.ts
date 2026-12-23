@@ -9,6 +9,7 @@ import {
   loweredEffort,
   loweredLevel,
   lowestEffort,
+  namedEffortLevel,
   reconcileThoughtLevelForModelSwitch,
   resolveSessionEffectiveEffortLabel,
 } from './effort'
@@ -29,6 +30,14 @@ function effortOption(
 }
 
 describe('names Kettu gives agent options', () => {
+  it('knows the common levels, and leaves the others to the agent', () => {
+    expect(namedEffortLevel('XHigh')).toBe('xhigh')
+    expect(namedEffortLevel(' max ')).toBe('max')
+    for (const text of ['none', 'ultra', 'default', 'on', 'high-thinking', '', null, undefined]) {
+      expect(namedEffortLevel(text)).toBeNull()
+    }
+  })
+
   it('tells fast mode from other options', () => {
     const option = (id: string, category: ConfigOption['category'] = 'model_config') => ({
       id,

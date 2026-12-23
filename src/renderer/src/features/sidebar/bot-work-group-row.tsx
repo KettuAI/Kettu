@@ -51,6 +51,7 @@ import {
 import { hasSessionIndicator } from './row-status'
 import { RowBody, RowEnd, SessionIndicator } from './session-indicator'
 import { SessionRow, SessionRowTime } from './session-row'
+import { SidebarFold } from './sidebar-fold'
 
 /** Stands in for a Bot the list has not loaded, or one that is gone: its name's first letter. */
 const UNKNOWN_BOT_AVATAR: BotAvatarSpec = { kind: 'monogram', text: '', palette: 'slate' }
@@ -246,7 +247,7 @@ export const BotWorkGroupRow = memo(function BotWorkGroupRow({
           </DropdownMenu>
         </span>
       </div>
-      {open && (
+      <SidebarFold open={open}>
         <ul className="flex flex-col">
           <AnimatePresence initial={false}>
             {nodes.map((node, index) => (
@@ -260,7 +261,7 @@ export const BotWorkGroupRow = memo(function BotWorkGroupRow({
             ))}
           </AnimatePresence>
         </ul>
-      )}
+      </SidebarFold>
     </li>
   )
 })
