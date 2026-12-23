@@ -17482,6 +17482,120 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
+  describe('a send without an answer once a message goes back into its draft (#10300)', () => {
+    const TIMEOUT = Object.assign(new Error('No answer in time'), { code: 'timeout' })
+    const SENT: UserContent[] = [{ type: 'text', text: 'Ship it' }]
+
+    /** A draft whose send of "Ship it" got no answer; the host can say that it arrived. */
+    async function setUp() {
+      const drafts = await import('@renderer/features/session/composer/drafts')
+      const sends = await import('@renderer/features/session/composer/draft-send')
+      const actions = await import('@renderer/app/actions')
+      const host = { arrived: false }
+      hostMock.mockResolvedValue(undefined)
+      hostAtMock.mockImplementation((_host: string | null, method: string) =>
+        Promise.resolve(method === 'sessions.checkSend' ? { sent: host.arrived } : undefined),
+      )
+      const send = (prompt: string) =>
+        sends.draftSend(
+          's1',
+          's1',
+          {
+            prompt,
+            held: [],
+            artifacts: [],
+            browserAnnotations: [],
+            delegateTarget: null,
+            pending: drafts.readPendingSend('s1'),
+          },
+          ['opus'],
+        )
+      const first = send('Ship it')
+      drafts.writeDraft('s1', 'Ship it')
+      sends.keepDraftSend('s1', null, first, TIMEOUT)
+      await vi.advanceTimersByTimeAsync(1_000)
+      return { actions, drafts, host, send, requestId: first.pending.requestId }
+    }
+    type SetUp = Awaited<ReturnType<typeof setUp>>
+
+    const editQueued = ({ actions }: SetUp) =>
+      actions.editQueuedMessage('s1', { id: 'q1', content: SENT }, null)
+    const takeReturned = ({ actions }: SetUp) => {
+      hostMock.mockResolvedValue([{ sessionId: 's1', content: SENT }])
+      return actions.takeReturnedMessages('s1')
+    }
+
+    it.each([
+      ['a queued message is edited', editQueued],
+      ['the host gives a message back', takeReturned],
+    ])('sends the same words under a new id after %s', async (_name, bringBack) => {
+      const app = await setUp()
+      await bringBack(app)
+      expect(app.drafts.readDraft('s1')).toBe('Ship it\n\nShip it')
+      // The user takes one of the two out.
+      app.drafts.writeDraft('s1', 'Ship it')
+      const again = app.send('Ship it')
+      expect(again.again).toBe(false)
+      expect(again.pending.requestId).not.toBe(app.requestId)
+    })
+
+    it.each([
+      ['a queued message is edited', editQueued],
+      ['the host gives a message back', takeReturned],
+    ])('keeps the draft when the send turns out to have arrived after %s', async (_name, back) => {
+      const app = await setUp()
+      await back(app)
+      app.drafts.writeDraft('s1', 'Ship it')
+      app.host.arrived = true
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(app.drafts.readDraft('s1')).toBe('Ship it')
+    })
+
+    it('is a send of its own when a cancelled turn puts its message back', async () => {
+      const app = await setUp()
+      const cancel = await import('@renderer/features/session/composer/cancel-restore')
+      const { useThreadsStore } = await import('./threads')
+      const { useSettingsStore } = await import('./settings')
+      useSettingsStore.setState((s) => ({
+        settings: { ...s.settings, thread: { ...s.settings.thread, restorePromptOnCancel: true } },
+      }))
+      useThreadsStore.setState({
+        replicas: {
+          s1: {
+            state: {
+              order: ['u1'],
+              byId: { u1: { id: 'u1', kind: 'user', content: SENT } },
+              session: { status: 'running', turnStartedAt: 1 },
+            },
+          },
+        } as never,
+      })
+      app.drafts.writeDraft('s1', ' ')
+      cancel.cancelTurnWithRestore({
+        sessionId: 's1',
+        hostId: null,
+        projectPath: '/repo',
+        sessionActive: true,
+        onError: (error) => {
+          throw error
+        },
+      })
+      await flushMicrotasks()
+      expect(app.drafts.readDraft('s1')).toBe('Ship it')
+      expect(app.send('Ship it').again).toBe(false)
+    })
+
+    it('stays a retry when the queued message does not come back', async () => {
+      const app = await setUp()
+      hostMock.mockRejectedValueOnce(new Error('offline'))
+      await expect(editQueued(app)).rejects.toThrow('offline')
+      expect(app.send('Ship it')).toMatchObject({
+        again: true,
+        pending: { requestId: app.requestId },
+      })
+    })
+  })
+
   describe('attachments of a message edited from the thread (#10296)', () => {
     const attachmentRef = (id: string): UserContent => ({
       type: 'ref',

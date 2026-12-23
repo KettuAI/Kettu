@@ -743,6 +743,7 @@
       "title": "安装 {{name}}",
       "replaceTitle": "替换 {{name}}",
       "fromFolder": "这台电脑上的文件夹",
+      "fromZip": "这台电脑上的 .zip 文件",
       "dev": "开发中",
       "failed": "无法安装：{{error}}",
       "skipsSkill": "会跳过技能 {{name}}：已经添加过同名的技能，来自 {{from}}。"
@@ -2451,22 +2452,88 @@
     "review": "查看",
     "changes": {
       "title": "{{name}} 的工具变化",
-      "descriptionHold": "勾上的接受以后交给智能体，没勾的照旧扣下。",
-      "descriptionNote": "接受以后不再提示；不管接不接受，智能体都照常能用这些工具。",
+      "titleCount": "{{name}} 有 {{count}} 个工具变了",
+      "tally": {
+        "changed": "{{count}} 个有改动",
+        "added": "{{count}} 个是新加的",
+        "removed": "{{count}} 个已经没有了"
+      },
+      "tallySeparator": "，",
+      "guard": {
+        "hold": "{{tally}}。接受之前不交给智能体。",
+        "note": "{{tally}}。来源可信，智能体照常在用，接受以后不再提示。",
+        "by-agent": "{{tally}}。这个服务器由各个智能体自己跑，Kettu 拦不住，接受以后不再提示。"
+      },
+      "group": {
+        "changed": "有改动",
+        "added": "新加的",
+        "removed": "已经没有了"
+      },
       "loading": "正在读取变化…",
       "none": "已经没有要接受的变化了。",
-      "kind": {
-        "added": "新的",
-        "changed": "变了",
-        "removed": "没了"
+      "note": {
+        "addedRequired": "多了参数 {{param}}，必填",
+        "addedOptional": "多了参数 {{param}}，可不填",
+        "param-removed": "去掉了参数 {{param}}",
+        "required": "{{param}} 改成了必填",
+        "optional": "{{param}} 改成了可不填",
+        "type": "{{param}} 从{{from}}改成了{{to}}",
+        "choices-added": "{{param}} 多了可选值 {{choices}}",
+        "choices-added-one": "{{param}} 多了一个可选值 {{choices}}",
+        "choices-removed": "{{param}} 少了可选值 {{choices}}",
+        "choices-removed-one": "{{param}} 少了一个可选值 {{choices}}",
+        "choices-set": "{{param}} 现在只能填 {{choices}}",
+        "choices-lifted": "{{param}} 不再限定可选值",
+        "default-set": "{{param}} 的默认值定为 {{to}}",
+        "default-gone": "{{param}} 没有默认值了",
+        "default": "{{param}} 的默认值从 {{from}} 改成 {{to}}",
+        "param": "{{param}} 的定义改了",
+        "definition": "参数的整体定义改了"
       },
-      "removedNote": "服务器上已经没有了，不用接受。",
-      "description": "说明",
+      "choiceSeparator": "、",
+      "text": {
+        "added": "说明里多了“{{text}}”",
+        "removed": "说明里去掉了“{{text}}”",
+        "replaced": "说明里的“{{from}}”改成了“{{to}}”",
+        "places": "说明改了 {{count}} 处",
+        "rewritten": "说明整段重写了",
+        "edited": "说明改了几个字符"
+      },
+      "paramText": {
+        "added": "{{param}} 的说明里多了“{{text}}”",
+        "removed": "{{param}} 的说明里去掉了“{{text}}”",
+        "replaced": "{{param}} 的说明里，“{{from}}”改成了“{{to}}”",
+        "places": "{{param}} 的说明改了 {{count}} 处",
+        "rewritten": "{{param}} 的说明整段重写了",
+        "edited": "{{param}} 的说明改了几个字符"
+      },
+      "more": "还有 {{count}} 处改动",
+      "description": "现在的说明",
       "parameters": "参数",
       "noDescription": "没有说明",
-      "select": "接受 {{name}}",
-      "keepAll": "全部留着",
-      "accept": "接受 {{count}} 个",
+      "noParameters": "没有参数",
+      "required": "必填",
+      "optional": "可不填",
+      "choices": "可选值：{{list}}",
+      "default": "默认值：{{value}}",
+      "type": {
+        "string": "文字",
+        "number": "数字",
+        "integer": "整数",
+        "boolean": "是或否",
+        "array": "列表",
+        "object": "对象",
+        "null": "空值",
+        "any": "任意内容",
+        "listOf": "{{type}}列表"
+      },
+      "accept": "接受",
+      "acceptOne": "接受 {{name}}",
+      "accepted": "已接受",
+      "acceptAll": "全部接受",
+      "acceptRest": "接受其余 {{count}} 个",
+      "later": "以后再说",
+      "done": "完成",
       "failed": "没能接受：{{error}}",
       "readFailed": "没能读取变化：{{error}}"
     },
@@ -2701,7 +2768,6 @@
     },
     "uninstall": "卸载",
     "uninstallHint": "卸载将移除 {{size}} 插件文件，并自动恢复系统通知。",
-    "uninstallHintRemoteDesktop": "卸载将立即断开所有远端会话、移除 {{size}} 辅助程序文件，并关闭远程桌面开关。",
     "uninstallHintGeneric": "卸载将停止插件并移除 {{size}} 插件文件。",
     "state": {
       "running": "正在内置显示器上运行",
@@ -2738,36 +2804,6 @@
       "sha256Verified": "SHA-256 已校验",
       "builtin": "内建行为",
       "highRisk": "高风险"
-    },
-    "remoteDesktop": {
-      "enableLabel": "允许已配对的主人设备控制此电脑",
-      "enableDesc": "开启后，同一账号下已配对的桌面、网页与移动设备可在 Kettu 运行期间查看或操控此屏幕。",
-      "enableLocalOnly": "出于安全限制，仅允许在该电脑本机开启远程桌面。",
-      "permissionsCardTitle": "macOS 系统权限",
-      "permissionsCardDesc": "请为独立的 Kettu Remote Desktop 辅助程序授予以下两项系统权限，以便采集屏幕并注入键鼠操作。",
-      "stepScreenTitle": "1. 屏幕录制",
-      "stepScreenDesc": "用于采集并硬件编码显示器画面。",
-      "stepAccessibilityTitle": "2. 辅助功能",
-      "stepAccessibilityDesc": "用于注入远端鼠标点击、滚轮与键盘输入。",
-      "permissionGranted": "已授权",
-      "permissionPending": "未授权",
-      "openSystemSettings": "打开系统设置",
-      "turnOnFirst": "请先打开此插件，并开启“允许已配对的主人设备控制此电脑”。",
-      "pollingHint": "正在自动检测权限状态，请在系统设置中勾选后稍候…",
-      "defaultQuality": "默认编码画质",
-      "defaultQualityDesc": "新会话默认采用的画质档位；连接后仍可在查看器顶部随时切换。",
-      "qualityOptions": {
-        "smooth": "流畅",
-        "auto": "自动",
-        "crisp": "高清",
-        "native": "原画"
-      },
-      "emergencyShortcut": "紧急断开快捷键",
-      "emergencyShortcutDesc": "任意界面按下即可立即断开所有远端桌面连接。",
-      "autoLock": "断开连接后自动锁屏",
-      "autoLockDesc": "当活跃的远程控制会话结束时自动锁定此电脑屏幕。",
-      "smartModifiers": "智能修饰键映射",
-      "smartModifiersDesc": "在 macOS 与 Windows/Linux 键盘之间自动适配主快捷键修饰键。"
     },
     "islandSettings": {
       "cutoutStyle": "屏幕形态",
@@ -2807,11 +2843,9 @@
     "remove": {
       "title": "卸载{{name}}？",
       "bodyIsland": "灵动岛立即停止，{{size}} 插件文件删掉，系统通知恢复。",
-      "bodyRemoteDesktop": "所有远端连接立即断开，{{size}} 辅助程序和独立应用包删掉。",
       "bodyGeneric": "它会立即停止，{{size}} 插件文件会删掉。",
       "confirm": "卸载",
-      "titleSpaced": "卸载 {{name}}？",
-      "subRemoteDesktop": "远程桌面开关会自动关闭。"
+      "titleSpaced": "卸载 {{name}}？"
     },
     "toast": {
       "installed": "{{name}} 已安装并启用",
@@ -3208,7 +3242,7 @@
       "authorBanner": "你是这个仓库的作者？可以直接上架到市场，让所有用户一键安装并自动收更新。",
       "switchToPublish": "改为发布到市场 →",
       "localTitle": "选择本机文件夹或压缩包，自动识别扩展类型",
-      "localHint": "支持插件目录（plugin.json，自动开启 Dev 模式支持一键重载）、主题包（目录 / .zip / .json）、Skill 目录、.yaml 工作流与 .mcpb 包。",
+      "localHint": "支持插件（含 plugin.json 的目录，自动开启 Dev 模式支持一键重载；或 .zip）、主题包（目录 / .zip / .json）、Skill 目录、.yaml 工作流与 .mcpb 包。",
       "chooseFolder": "选择文件夹…",
       "chooseFile": "选择文件（.zip / .json / .yaml / .mcpb）…",
       "scanningLocal": "正在识别内容…",

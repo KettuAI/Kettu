@@ -3,6 +3,7 @@
 
 import type { ReactNode } from 'react'
 import type { AttentionState, ComputerFacts } from '@shared/marketplace-computers'
+import { changedCount } from '@shared/mcp-insight'
 import { recallText, type PluginRecallState } from '@shared/plugin-recalls'
 import { missingSettings, type InstalledKettuPlugin } from '@shared/plugins'
 import { Button } from '@renderer/components/affect/button'
@@ -152,9 +153,7 @@ export function describeAttention(
     }
     if (source.kind === 'mcp') {
       const changes = scope.useMarketplaceStore.getState().mcpToolChanges[source.server.id]
-      const count = changes
-        ? changes.added.length + changes.changed.length + changes.removed.length
-        : 0
+      const count = changedCount(changes)
       return {
         marker: t('marketplace:redesign.installed.toolsChanged', { count: Math.max(count, 1) }),
         note: t('marketplace:redesign.installed.toolsChangedNote'),

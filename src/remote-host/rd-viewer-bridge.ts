@@ -3,10 +3,10 @@
 // strict fail-closed semantics (never falls back to official relays).
 
 import { randomUUID } from 'node:crypto'
-import { REMOTE_DESKTOP_PLUGIN_ID } from '@shared/native-plugins'
 import type { PortChannel } from '@shared/port-channel'
 import { PortRequestError } from '@shared/port-rpc'
 import {
+  REMOTE_DESKTOP_ID,
   encodeRemoteDesktopControlMessage,
   REMOTE_DESKTOP_CONTROL_CHANNEL,
   REMOTE_DESKTOP_VIDEO_CHANNEL,
@@ -180,7 +180,7 @@ export function attachRemoteDesktopViewerPort(
         hostId,
         {
           kind: 'plugin',
-          pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+          pluginId: REMOTE_DESKTOP_ID,
           channel: REMOTE_DESKTOP_CONTROL_CHANNEL,
         },
         controlMeta,
@@ -260,7 +260,7 @@ export function attachRemoteDesktopViewerPort(
       videoStream = await openedControl.lane.openStream(
         {
           kind: 'plugin',
-          pluginId: REMOTE_DESKTOP_PLUGIN_ID,
+          pluginId: REMOTE_DESKTOP_ID,
           channel: REMOTE_DESKTOP_VIDEO_CHANNEL,
         },
         { viewerId },

@@ -9,8 +9,9 @@ dist
 .worktrees
 *.tsbuildinfo
 
-# Cua Driver for computer use, fetched by tools/install/cua-driver.mjs
+# The programs for computer use and Remote Desktop, fetched by tools/install/
 resources/cua-driver/
+resources/remote-desktop/
 
 # Screenshots and reports of local GUI smoke runs (tools/gui-smoke/run.mjs)
 gui-smoke-results/

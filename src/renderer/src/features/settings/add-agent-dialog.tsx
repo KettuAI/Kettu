@@ -148,8 +148,7 @@ export function AddAgentDialog({
   const [folderProbe, setFolderProbe] = useState<AgyFolderProbe | null>(null)
   const [probingFolder, setProbingFolder] = useState(false)
   const [officialEnabled, setOfficialEnabled] = useState(true)
-  // On unless switched off here, as for every agent.
-  const [offProviderIds, setOffProviderIds] = useState<readonly string[]>([])
+  const [selectedProviderIds, setSelectedProviderIds] = useState<readonly string[]>([])
   const [flowState, setFlowState] = useState<AddAgentFlowState>(INITIAL_ADD_AGENT_FLOW_STATE)
   const [busy, setBusy] = useState(false)
   const [rollingBack, setRollingBack] = useState(false)
@@ -211,7 +210,7 @@ export function AddAgentDialog({
     ? hostProviders
         .filter(
           (provider) =>
-            !offProviderIds.includes(provider.id) &&
+            selectedProviderIds.includes(provider.id) &&
             resolveProviderRoute(chosen.harnessId, provider, null).kind !== 'unavailable',
         )
         .map((provider) => provider.id)
@@ -264,7 +263,7 @@ export function AddAgentDialog({
     setFolderProbe(null)
     setProbingFolder(false)
     setOfficialEnabled(true)
-    setOffProviderIds([])
+    setSelectedProviderIds([])
     setFlowState(INITIAL_ADD_AGENT_FLOW_STATE)
     setRollingBack(false)
     setError(null)
@@ -337,9 +336,9 @@ export function AddAgentDialog({
   }
 
   const toggleProviderSelection = (providerId: string, nextOn: boolean): void => {
-    setOffProviderIds((prev) => {
+    setSelectedProviderIds((prev) => {
       const others = prev.filter((id) => id !== providerId)
-      return nextOn ? others : [...others, providerId]
+      return nextOn ? [...others, providerId] : others
     })
   }
 
@@ -389,7 +388,6 @@ export function AddAgentDialog({
           color: !identity.useDefault && colorTouched ? pickedColor : null,
           supportsProviders,
           selectedProviderIds: usableSelectedProviderIds,
-          providersDecided: offProviderIds.length > 0,
           officialEnabled,
           codebuddySite: keyOnly ? site : null,
           apiKey:
@@ -612,7 +610,6 @@ export function AddAgentDialog({
                   setFolder('default')
                   setAgyConfigMode('isolated')
                   setFolderProbe(null)
-                  setOffProviderIds([])
                   if (!supportsModelProviders(next)) setOfficialEnabled(true)
                   setError(null)
                 }}

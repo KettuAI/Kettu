@@ -346,8 +346,6 @@ export interface ModelProvider {
   newModels?: ProviderNewModels
   /** When the provider last answered with its models, in ms since the epoch. */
   modelsCheckedAt?: number | null
-  /** Set when an update turned it on for the agents, until the user has read so. */
-  turnedOn?: boolean
   createdAt: number
   updatedAt: number
 }
@@ -455,7 +453,6 @@ export interface ProviderUpdatePatch {
   disabled?: boolean
   /** Null goes back to what suits the catalog's size. */
   newModels?: ProviderNewModels | null
-  turnedOn?: false
 }
 
 export type ProviderProbeMode = 'models' | 'minimal_request'

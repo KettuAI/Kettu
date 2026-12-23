@@ -2722,9 +2722,9 @@ describe('bundled 48-provider catalog, single-address detection, and protocol er
       }),
     ).toThrow(/scale/)
 
-    const switches = { disabled: true, newModels: 'series', turnedOn: false }
+    const switches = { disabled: true, newModels: 'series' }
     expect(validateProviderUpdate({ providerId: 'relay', patch: switches }).patch).toEqual(switches)
-    for (const patch of [{ disabled: 'yes' }, { newModels: 'some' }, { turnedOn: true }]) {
+    for (const patch of [{ disabled: 'yes' }, { newModels: 'some' }]) {
       expect(() => validateProviderUpdate({ providerId: 'relay', patch })).toThrow()
     }
 

@@ -217,9 +217,65 @@ export function isDevToolsContents(contents: WebContents): boolean {
   return window !== null && devtoolsWindows.has(window)
 }
 
+// Windows that show another computer's screen: the user's to move and close, but none of the main
+// windows, so quitting, sessions and the app's zoom pass over them.
+const screenWindows = new WeakSet<BaseWindow>()
+let creatingScreenWindow = false
+
+/** Creates a window for another computer's screen, in the main window's colors. */
+export function createScreenWindow(
+  windowOptions: Electron.BrowserWindowConstructorOptions,
+): BrowserWindow {
+  creatingScreenWindow = true
+  try {
+    const mode = effectiveColorMode()
+    const icon = process.platform === 'darwin' ? null : currentWindowIcon()
+    const window = new BrowserWindow({
+      show: false,
+      backgroundColor: colors(mode).background,
+      autoHideMenuBar: true,
+      ...(icon ? { icon } : {}),
+      titleBarStyle: 'hidden',
+      ...(process.platform === 'darwin'
+        ? { trafficLightPosition: trafficLightPosition(zoom) }
+        : { titleBarOverlay: titleBarOverlay(mode) }),
+      ...windowOptions,
+    })
+    screenWindows.add(window)
+    window.webContents.on('did-navigate', () => liveContents(window)?.setZoomFactor(zoom))
+    const syncFullScreen = (): void =>
+      liveContents(window)?.send('window:fullscreen', window.isFullScreen())
+    window.on('enter-full-screen', syncFullScreen)
+    window.on('leave-full-screen', syncFullScreen)
+    const followColors = (): void => {
+      if (window.isDestroyed()) return
+      const next = effectiveColorMode()
+      window.setBackgroundColor(colors(next).background)
+      if (process.platform !== 'darwin') window.setTitleBarOverlay(titleBarOverlay(next))
+    }
+    nativeTheme.on('updated', followColors)
+    window.once('closed', () => nativeTheme.off('updated', followColors))
+    return window
+  } finally {
+    creatingScreenWindow = false
+  }
+}
+
+/** Whether `window` shows another computer's screen, or is being created to. */
+export function isScreenWindow(window: BaseWindow): boolean {
+  return creatingScreenWindow || screenWindows.has(window)
+}
+
+/** Whether `contents` is the page of such a window. */
+export function isScreenContents(contents: WebContents): boolean {
+  const window = BrowserWindow.fromWebContents(contents)
+  return window !== null && screenWindows.has(window)
+}
+
 /**
- * Whether `window` is a secondary helper window (menu bar tray panel, computer-use overlay, hidden
- * browser host, detached DevTools, or offscreen renderer) rather than an interactive main window.
+ * Whether `window` is a secondary window (menu bar tray panel, computer-use overlay, hidden browser
+ * host, detached DevTools, another computer's screen, or offscreen renderer) rather than an
+ * interactive main window.
  */
 export function isAuxiliaryWindow(window: BrowserWindow): boolean {
   return (
@@ -228,6 +284,7 @@ export function isAuxiliaryWindow(window: BrowserWindow): boolean {
     isOverlayWindow(window) ||
     isHiddenBrowserHostWindow(window) ||
     isDevToolsWindow(window) ||
+    isScreenWindow(window) ||
     liveContents(window)?.isOffscreen?.() === true
   )
 }
@@ -258,7 +315,12 @@ export function isOverlay(contents: WebContents): boolean {
 export function appWindows(): BrowserWindow[] {
   return BrowserWindow.getAllWindows().filter((window) => {
     const contents = liveContents(window)
-    return contents !== null && !panels.has(window) && !contents.isOffscreen?.()
+    return (
+      contents !== null &&
+      !panels.has(window) &&
+      !screenWindows.has(window) &&
+      !contents.isOffscreen?.()
+    )
   })
 }
 
@@ -818,7 +880,9 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
 /** The window to talk to: the focused one, else the first open one. */
 export function currentWindow(): BrowserWindow | null {
   const focused = BrowserWindow.getFocusedWindow()
-  if (focused && liveContents(focused) && !panels.has(focused)) return focused
+  if (focused && liveContents(focused) && !panels.has(focused) && !screenWindows.has(focused)) {
+    return focused
+  }
   return appWindows()[0] ?? null
 }
 

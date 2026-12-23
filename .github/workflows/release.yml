@@ -189,6 +189,8 @@ jobs:
       # lists its license in the notices.
       - name: Fetch Cua Driver
         run: node tools/install/cua-driver.mjs
+      - name: Fetch Remote Desktop's program
+        run: node tools/install/remote-desktop.mjs
       - run: pnpm build
         env:
           MAIN_VITE_UPDATE_MODE: ${{ matrix.update_mode }}

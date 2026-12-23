@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { useHostContext, useHostHas } from '@renderer/lib/host-features'
 import { isHosted, isMac, isWeb, isWindows } from '@renderer/lib/platform'
 import { shouldShowSyncRelayPushRow, useConfigSyncStore } from '@renderer/stores/config-sync'
-import { OwnRows } from '@renderer/features/slots/own-rows'
+import { useRemoteDesktopRows } from '@renderer/features/remote-desktop/settings-rows'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { loadHosts, useHostsStore } from '@renderer/stores/hosts'
 import {
@@ -98,6 +98,7 @@ export function useRemoteSection(): SectionDef {
   const cloudOff = useCloudOffHere()
   const isLocalDesktop = !isWeb && hostId === null
   const active = useViewStore((s) => s.settings.open && s.settings.section === 'remote')
+  const remoteDesktopRows = useRemoteDesktopRows(isLocalDesktop && (isMac || isWindows))
   useEffect(() => {
     if (!active || !isLocalDesktop) return
     void loadHosts()
@@ -162,16 +163,6 @@ export function useRemoteSection(): SectionDef {
     layout: 'custom',
     render: () => <RemoteSwitchRow />,
   }
-  const remoteDesktopRow: RowDef | null =
-    !readOnly && !isDaemon && (isMac || isWindows)
-      ? {
-          id: 'remote-desktop',
-          setting: 'remote.remote-desktop',
-          group: state,
-          layout: 'custom',
-          render: () => <OwnRows section="remote" />,
-        }
-      : null
   const base = {
     id: 'remote' as const,
     title: t('sections.remote'),
@@ -261,9 +252,7 @@ export function useRemoteSection(): SectionDef {
   ]
   // When Remote access is off, hide inbound rows and devices; keep the outgoing relay section.
   if (!enabled) {
-    const topRows = remoteDesktopRow
-      ? [topologyRow, switchRow, remoteDesktopRow]
-      : [topologyRow, switchRow]
+    const topRows = [topologyRow, switchRow, ...remoteDesktopRows]
     return {
       ...base,
       rows: hasOutgoingRelay ? [...topRows, ...outgoingRelayRows] : topRows,
@@ -315,8 +304,8 @@ export function useRemoteSection(): SectionDef {
       group: state,
       render: () => <DiscoverableSwitch label={t('remote.discoverable.name')} />,
     } satisfies RowDef,
-    ...(remoteDesktopRow ? [remoteDesktopRow] : []),
     ...deviceRows,
+    ...remoteDesktopRows,
     {
       id: 'relay',
       setting: 'remote.relay',

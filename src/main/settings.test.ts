@@ -5855,12 +5855,14 @@ describe('appearance effort picker settings', () => {
 })
 
 describe('Settings › Remote Access Remote Desktop shortcut catalog & locale parity (#5736)', () => {
-  it('registers remote.remote-desktop action entry for macOS and Windows desktop hosts only', () => {
+  it('lists the switch on macOS and Windows desktops, and lets no agent turn it on', () => {
     const entry = CATALOG['remote.remote-desktop']
     expect(entry.section).toBe('remote')
     expect(entry.row).toBe('remote-desktop')
     expect(entry.part).toBe('desktop')
-    expect(entry.kind).toBe('action')
+    expect(entry.kind).toBe('info')
+    expect(entry.access).toBeUndefined()
+    expect(entry.patch).toBeUndefined()
 
     const baseCtx = {
       cloud: true,
@@ -5876,12 +5878,9 @@ describe('Settings › Remote Access Remote Desktop shortcut catalog & locale pa
   })
 
   it('keeps en and zh-CN locale keys aligned for remote.remoteDesktop and mainRelayRestricted errors', () => {
-    expect(Object.keys(zhSettingsLocale.remote.remoteDesktop).sort()).toEqual(
-      Object.keys(enSettingsLocale.remote.remoteDesktop).sort(),
-    )
     // zh-CN omits CLDR `_one` plural keys (Intl.PluralRules('zh-CN') only uses `'other'`).
-    expect(Object.keys(zhSettingsLocale.remote.remoteDesktop.status).sort()).toEqual(
-      Object.keys(enSettingsLocale.remote.remoteDesktop.status)
+    expect(Object.keys(zhSettingsLocale.remote.remoteDesktop).sort()).toEqual(
+      Object.keys(enSettingsLocale.remote.remoteDesktop)
         .filter((key) => !key.endsWith('_one'))
         .sort(),
     )

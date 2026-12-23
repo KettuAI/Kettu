@@ -94,7 +94,7 @@ export function useLocalPublishables(): LocalPublishable[] {
       })
     }
     for (const plugin of installedPlugins ?? []) {
-      if (plugin.source.kind !== 'local') continue
+      if (!plugin.development || plugin.source.kind !== 'local') continue
       list.push({
         key: `plugin:${plugin.id}`,
         name: pluginTitle(plugin.contents, locale),

@@ -106,6 +106,7 @@ const PAGES = {
   tray: resolve('src/renderer/tray.html'),
   overlay: resolve('src/renderer/overlay.html'),
   computer: resolve('src/renderer/computer-overlay.html'),
+  screen: resolve('src/renderer/screen.html'),
 }
 
 export default defineConfig({
@@ -141,6 +142,7 @@ export default defineConfig({
           tray: resolve('src/preload/tray.ts'),
           overlay: resolve('src/preload/overlay.ts'),
           'computer-overlay': resolve('src/preload/computer-overlay.ts'),
+          screen: resolve('src/preload/screen.ts'),
         },
       },
     },

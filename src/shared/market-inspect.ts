@@ -51,8 +51,8 @@ export interface MarketInspectItem {
   /** Absolute path on the host suitable for the matching local installer or checkFolder RPC. */
   localPath?: string
   /**
-   * Skill-only, for one in a `.zip`: where it is in the archive. `localPath` is then a copy of the
-   * checked files, which `market.releaseLocal` removes when the skill is not installed.
+   * For a skill or plugin in a `.zip`: where it is in the archive. `localPath` is then a copy of
+   * the checked files, which `market.releaseLocal` removes when it is not installed.
    */
   unpackedFrom?: string
   /** True when this item is a single file (`.yaml`, `.json`, `.zip`, `.mcpb`). */
@@ -87,6 +87,8 @@ export interface MarketInspectLocalResult {
   path: string
   isFile: boolean
   items: MarketInspectItem[]
+  /** Why nothing was found, when there is more to say than that. */
+  problem?: string
 }
 
 /** One publishable subpackage discovered inside a multi-package local folder or GitHub repo. */

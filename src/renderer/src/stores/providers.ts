@@ -317,8 +317,7 @@ export function useProvidersActions(): ProvidersScopeActions {
           patch.followPresetUpdates !== undefined ||
           patch.name !== undefined ||
           patch.disabled !== undefined ||
-          patch.newModels !== undefined ||
-          patch.turnedOn !== undefined
+          patch.newModels !== undefined
         return providerMutationQueue.enqueue(mHostKey, providerId, {
           ...(shouldProject
             ? { applyOptimistic: (base) => applyProviderPatchOptimistic(base, patch) }
