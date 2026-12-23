@@ -502,7 +502,7 @@ export async function handleHostBridgeCall(params: {
         }
       }
       case 'create_session': {
-        const params = { ...call.params, requestId: randomUUID() }
+        const params = { ...call.params, requestId: call.requestId ?? randomUUID() }
         try {
           const created = (await callHost(call.hostId, 'sessions.create', params)) as SessionSummary
           return { ok: true, data: created }
@@ -534,7 +534,7 @@ export async function handleHostBridgeCall(params: {
       }
       case 'send_session': {
         // One for every way it is tried, so the host runs it once.
-        const requestId = randomUUID()
+        const requestId = call.requestId ?? randomUUID()
         if (call.from?.bot && !call.ownBotWork) {
           // An older host would take the message at the session's own mode, past the Bot's level.
           try {
