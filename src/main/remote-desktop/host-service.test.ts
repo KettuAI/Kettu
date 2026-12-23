@@ -3410,12 +3410,13 @@ describe('RemoteDesktopHostService macOS display wake, display-sleep blocker, an
   it('tells viewers that the computer is locked, at the start and as it changes (#5790)', async () => {
     const bridge = new MockPluginBridge()
     let locked = true
+    let ask = async (): Promise<boolean> => locked
     const service = new RemoteDesktopHostService({
       supported: true,
       platform: 'win32',
       getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
       getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/rd-bin' }),
-      isScreenLocked: () => locked,
+      isScreenLocked: () => ask(),
       bridge,
     })
     const port = createMemoryPortPair()
@@ -3436,6 +3437,8 @@ describe('RemoteDesktopHostService macOS display wake, display-sleep blocker, an
         width: 1920,
         height: 1080,
       })
+      await Promise.resolve()
+      await Promise.resolve()
     }
 
     await ready()
@@ -3449,6 +3452,16 @@ describe('RemoteDesktopHostService macOS display wake, display-sleep blocker, an
     expect(notices()).toHaveLength(2)
     service.onScreenLockChanged(true)
     expect(notices().slice(2)).toEqual(['screen_locked', 'screen_locked'])
+
+    // Unlocked while the system was still being asked.
+    const before = notices().length
+    ask = async () => {
+      service.onScreenLockChanged(false)
+      return true
+    }
+    await ready()
+    expect(notices().slice(before)).not.toContain('screen_locked')
+    expect(notices().length).toBeGreaterThan(before)
   })
 
   it('reclassifies macOS plugin permission_lost notices to display_asleep or no_active_display when TCC permissions are intact and 0 displays are active', async () => {

@@ -139,7 +139,7 @@ export interface RemoteDesktopHostServiceDeps {
   /** Injectable OS screen lock callback used when `autoLockOnDisconnect` is enabled. */
   lockScreen?: ScreenLocker
   /** Whether the OS session is locked now, which nobody can see past or undo from a viewer. */
-  isScreenLocked?: () => boolean
+  isScreenLocked?: () => Promise<boolean>
   /** Injectable macOS display wake callback used when 0 active displays are reported. */
   wakeDisplay?: DisplayWaker
   /** Injectable macOS display power-state inspector distinguishing asleep vs headless hosts. */
@@ -394,6 +394,7 @@ export class RemoteDesktopHostService {
   private unsubBridgeState: (() => void) | null = null
   private unsubBridgeRunState: (() => void) | null = null
   private disposed = false
+  private screenLockChanges = 0
 
   constructor(private readonly deps: RemoteDesktopHostServiceDeps) {
     this.platform = deps.platform ?? process.platform
@@ -2516,7 +2517,7 @@ export class RemoteDesktopHostService {
             agentOperator: this.currentAgentOperator(),
           })
           // The helper is ready before it captures anything, so this holds with no picture too.
-          if (this.deps.isScreenLocked?.()) this.notifyScreenLock(viewer, true)
+          void this.notifyIfScreenLocked(viewer)
           break
 
         case 'displays.changed':
@@ -3891,9 +3892,18 @@ export class RemoteDesktopHostService {
   /** Tells every viewer that the OS session was locked, or unlocked, while they are connected. */
   onScreenLockChanged(locked: boolean): void {
     if (this.disposed) return
+    this.screenLockChanges += 1
     for (const viewer of [...this.viewers.values()]) {
       if (!viewer.closing) this.notifyScreenLock(viewer, locked)
     }
+  }
+
+  private async notifyIfScreenLocked(viewer: ViewerRecord): Promise<void> {
+    const changes = this.screenLockChanges
+    const locked = await this.deps.isScreenLocked?.()
+    // A change while the system was asked is newer than its answer, and every viewer heard of it.
+    if (!locked || changes !== this.screenLockChanges) return
+    if (!this.disposed && !viewer.closing) this.notifyScreenLock(viewer, true)
   }
 
   private notifyScreenLock(viewer: ViewerRecord, locked: boolean): void {

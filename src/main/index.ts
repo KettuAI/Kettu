@@ -177,6 +177,7 @@ import {
   RemoteDesktopHostService,
   type RemoteDesktopLanePortMessage,
 } from './remote-desktop/host-service'
+import { isMacScreenLocked } from './remote-desktop/screen-lock'
 import { mainDiagnostics } from './diagnostics'
 import {
   appInfo,
@@ -1464,7 +1465,10 @@ async function start(): Promise<void> {
       stop: (id) => powerSaveBlocker.stop(id),
       isStarted: (id) => powerSaveBlocker.isStarted(id),
     },
-    isScreenLocked: () => powerMonitor.getSystemIdleState(1) === 'locked',
+    isScreenLocked: async () =>
+      process.platform === 'darwin'
+        ? isMacScreenLocked()
+        : powerMonitor.getSystemIdleState(1) === 'locked',
     socketDir: join(app.getPath('userData'), 'native-plugins', '.sockets'),
     log: createLogger('remote-desktop'),
   })
