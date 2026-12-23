@@ -195,6 +195,60 @@ describe('xlsxWorkbook', () => {
   })
 })
 
+/**
+ * The file as Python's openpyxl lays it out: targets from the root, drawings without a namespace
+ * prefix, and comments in a folder.
+ */
+async function likeOpenpyxl(bytes: Uint8Array): Promise<Uint8Array> {
+  const from = await JSZip.loadAsync(bytes)
+  const to = new JSZip()
+  const moved = (name: string) =>
+    name.replace(/^xl\/comments(\d+)\.xml$/, 'xl/comments/comment$1.xml')
+  for (const file of Object.values(from.files)) {
+    if (file.dir) continue
+    let xml = await file.async('string')
+    if (file.name.startsWith('xl/worksheets/_rels/')) {
+      xml = xml.replace(
+        /Target="\.\.\/([^"]+)"/g,
+        (_, part: string) => `Target="/${moved(`xl/${part}`)}"`,
+      )
+    }
+    if (file.name.startsWith('xl/drawings/') && file.name.endsWith('.xml')) {
+      xml = xml.replace(/<(\/?)xdr:/g, '<$1').replace('xmlns:xdr=', 'xmlns=')
+    }
+    to.file(moved(file.name), xml)
+  }
+  return to.generateAsync({ type: 'uint8array' })
+}
+
+describe('a file laid out as openpyxl writes it', () => {
+  it('keeps its charts', async () => {
+    const chart = { type: 'column', data: 'A1:B3', at: 'D1' } as const
+    const cells = { A1: 'x', B1: 'y', A2: 'North', B2: 1, A3: 'South', B3: 2 }
+    const book: Workbook = { sheets: [{ name: 'Rows', cells, charts: [chart] }] }
+    const read = await xlsxWorkbook(await likeOpenpyxl(await workbookXlsx('Test', book)))
+    expect(read.book.sheets[0]).toMatchObject({ cells, charts: [chart] })
+    expect(read.lost).toEqual([])
+  })
+
+  it('opens with comments, tables and links, and says what is left out', async () => {
+    const file = new ExcelJS.Workbook()
+    const sheet = file.addWorksheet('Rows')
+    sheet.getCell('A1').value = { text: 'Site', hyperlink: 'https://example.com' }
+    sheet.getCell('A2').value = 2
+    sheet.getCell('A2').note = 'Check this'
+    sheet.addTable({ name: 'T', ref: 'E1', columns: [{ name: 'x' }], rows: [[1]] })
+    const bytes = new Uint8Array(await file.xlsx.writeBuffer())
+    const read = await xlsxWorkbook(await likeOpenpyxl(bytes))
+    expect(read.book.sheets[0]!.cells).toMatchObject({ A1: 'Site', A2: 2, E2: 1 })
+    expect(read.lost).toEqual([
+      { kind: 'comments', count: 1 },
+      { kind: 'links', count: 1 },
+      { kind: 'tables', count: 1 },
+    ])
+  })
+})
+
 describe('what xlsxWorkbook says it left out', () => {
   type Fill = (file: ExcelJS.Workbook, sheet: ExcelJS.Worksheet) => void
 
