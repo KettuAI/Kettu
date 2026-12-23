@@ -2821,8 +2821,8 @@
     "browser": "内置浏览器、桌面浏览器连接、登录状态、链接怎么打开和网站数据。",
     "browserWeb": "智能体回复中的链接会在新标签页中打开。",
     "harnesses": "智能体跑在上面的程序：Claude Code、Codex 等。Kettu 先用你电脑上装好的，没有时再替你装一份。",
-    "providers": "第三方 API 和本机反代都在这里。在智能体里打开后，它的模型就出现在模型菜单里。",
-    "providers_web": "{{host}} 上的第三方 API 和本机反代。在那里的智能体里打开后，它的模型就出现在模型菜单里。API key 加密保存在 {{host}} 上。",
+    "providers": "第三方 API 和本机反代都在这里。选好用在哪些智能体里，它的模型就出现在它们的模型菜单里。",
+    "providers_web": "{{host}} 上的第三方 API 和本机反代。选好用在哪些智能体里，它的模型就出现在它们的模型菜单里。API key 加密保存在 {{host}} 上。",
     "memory": "智能体记下的关于你和各个项目的事，存在这台电脑上，交给每个智能体。",
     "memory_web": "智能体记下的关于你和各个项目的事，存在 {{host}} 上，交给那里的每个智能体。",
     "hosts": "这台电脑连接的、运行 Kettu 的其他电脑。它们的会话会显示在侧边栏中。",
@@ -3926,19 +3926,42 @@
       "description": "你的设备上显示的这台电脑的名字。"
     },
     "remoteDesktop": {
-      "name": "远程桌面",
-      "description": "让已配对设备通过端到端加密通道查看并操控这台电脑的桌面画面。",
-      "keywords": "远程桌面 远控 投屏 屏幕 共享 控制 remote desktop screen marketplace 插件",
-      "manage": "在市场中管理",
-      "install": "前往市场安装",
-      "openAria": "在 Marketplace 中管理远程桌面",
-      "installAria": "前往 Marketplace 安装远程桌面",
-      "status": {
-        "notInstalled": "未安装 · 可前往 Marketplace › 发现 › 插件 按需安装",
-        "permissionsRequired": "需要授权 · 前往市场授予屏幕录制与辅助功能权限",
-        "off": "已关闭 · 前往市场开启后允许已配对设备查看或控制桌面",
-        "ready": "已就绪 · 已配对设备可查看并控制此桌面",
-        "connected_other": "连接中 · 当前 {{count}} 台设备正在查看"
+      "group": "远程桌面",
+      "name": "允许远程控制这台电脑",
+      "description": "已配对的设备可以查看并操控这台电脑的屏幕。只能由你在这台电脑上打开。",
+      "keywords": "远程桌面 远控 投屏 屏幕 共享 控制 手机 remote desktop screen",
+      "connected_other": "现在有 {{count}} 台设备连着。",
+      "stop": "在任何地方停止：",
+      "noProgram": "这个版本的 Kettu 不能共享这台电脑的屏幕。",
+      "needsRemote": "远程访问还没打开，你的设备暂时连不上这台电脑。",
+      "screenRecording": {
+        "name": "屏幕录制",
+        "description": "让你的设备看到这台电脑的屏幕，由 macOS 授予 Kettu。",
+        "keywords": "远程桌面 权限 屏幕录制 隐私 macos"
+      },
+      "accessibility": {
+        "name": "辅助功能",
+        "description": "让你的设备移动指针和输入文字，由 macOS 授予 Kettu。",
+        "keywords": "远程桌面 权限 辅助功能 隐私 键盘 鼠标 macos"
+      },
+      "quality": {
+        "name": "画质",
+        "description": "新连接一开始用的画质，连上后随时可以改。",
+        "keywords": "远程桌面 画质 流畅 高清 清晰度",
+        "smooth": "流畅",
+        "auto": "自动",
+        "crisp": "高清",
+        "native": "原画"
+      },
+      "lock": {
+        "name": "断开后锁定屏幕",
+        "description": "最后一台操控它的设备断开后，锁定这台电脑。",
+        "keywords": "远程桌面 锁屏 断开"
+      },
+      "modifiers": {
+        "name": "按系统对应快捷键",
+        "description": "Mac 上的 Command 在 Windows 上当 Ctrl 用，反过来也一样。",
+        "keywords": "远程桌面 修饰键 快捷键 command ctrl"
       }
     },
     "devices": {
@@ -5533,7 +5556,7 @@
       "goneCount_other": "{{count}} 个已下架",
       "newCount_other": "{{count}} 个新",
       "colInMenu": "菜单里的模型",
-      "emptySubtitle": "用自己的 API key 或本机反代。加好后在智能体里打开，它的模型就出现在模型菜单里。"
+      "emptySubtitle": "用自己的 API key 或本机反代。选好用在哪些智能体里，它的模型就出现在它们的模型菜单里。"
     },
     "catalog": {
       "searchPlaceholder": "搜索 {{count}} 个服务商或模型名（如 deepseek、claude、gemini）",
@@ -5745,12 +5768,6 @@
         "sourceCustom": "自定义",
         "reasoning": "推理"
       },
-      "usedBy": {
-        "group": "用在",
-        "description": "哪个智能体用它，在那个智能体的页里选；点一行过去。",
-        "empty": "还没有智能体选用这个 API。",
-        "allEnabledModels": "打开的模型都能用"
-      },
       "remove": {
         "group": "移除",
         "label": "移除这个 API",
@@ -5762,6 +5779,16 @@
       "offEverywhere": "已关闭，不在任何菜单里",
       "rename": "改名",
       "pluginNote": "密钥和地址在插件里设置。在某个智能体里打开后，那个智能体才会用它。"
+    },
+    "agents": {
+      "title": "用在",
+      "count_other": "{{selected}} / {{count}} 个智能体",
+      "turnOnAll": "全部打开",
+      "turnOffAll": "全部关闭",
+      "none": "这里还没有能用它的智能体。",
+      "addHint": "可以不选，之后随时能改",
+      "turnOnFailed": "没能在 {{agents}} 里打开：{{error}}",
+      "turnOffFailed": "没能在 {{agents}} 里关闭：{{error}}"
     },
     "add": {
       "title": "添加服务商",
@@ -5918,9 +5945,7 @@
       "startersHint_other": "先放了最常用的 {{count}} 个。",
       "restHint": "其余不用现在挑，在模型菜单里搜到就能用。",
       "whereLead": "加好就在",
-      "whereTail": "的模型菜单里",
-      "canTurnOnLead": "加好后可以在",
-      "canTurnOnTail": "里打开"
+      "whereTail": "的模型菜单里"
     },
     "dialogs": {
       "updateKeyTitle": "更换 {{name}} 的 key",
@@ -5964,8 +5989,9 @@
       "providerRemoved": "{{name}} 已移除",
       "providerAdded_other": "{{name}} 已添加，{{count}} 个模型已在菜单里",
       "chooseModel": "去选模型",
-      "addedOff": "{{name}} 已添加，在智能体里打开就能用它的模型",
-      "chooseAgent": "去打开"
+      "addedOff": "{{name}} 已添加，选好用在哪些智能体里就能用",
+      "addedNotOn": "{{name}} 已添加，但没能在 {{agents}} 里打开：{{error}}",
+      "chooseAgent": "选智能体"
     },
     "newModels": {
       "title": "上游出新模型时",

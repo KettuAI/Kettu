@@ -100,24 +100,32 @@ export function definitionOf(tool: unknown): McpToolDefinition | null {
   }
 }
 
+/** The definitions by name, made from entries so that a tool named `__proto__` stays one. */
+function byName(tools: readonly McpToolDefinition[]): Record<string, McpToolDefinition> {
+  return Object.fromEntries(tools.map((tool) => [tool.name, tool]))
+}
+
+/** The tool of that name, and never what every object has, such as `constructor`. */
+function toolOf(
+  tools: Readonly<Record<string, McpToolDefinition>>,
+  name: string,
+): McpToolDefinition | undefined {
+  return Object.hasOwn(tools, name) ? tools[name] : undefined
+}
+
 function definitions(tools: readonly unknown[]): Record<string, McpToolDefinition> {
-  const out: Record<string, McpToolDefinition> = {}
-  for (const tool of tools.slice(0, MAX_SERVER_TOOLS)) {
-    const definition = definitionOf(tool)
-    if (definition) out[definition.name] = definition
-  }
-  return out
+  return byName(tools.slice(0, MAX_SERVER_TOOLS).flatMap((tool) => definitionOf(tool) ?? []))
 }
 
 function readDefinitions(raw: unknown): Record<string, McpToolDefinition> | null {
   if (!isRecord(raw)) return null
-  const out: Record<string, McpToolDefinition> = {}
+  const out: McpToolDefinition[] = []
   for (const [name, value] of Object.entries(raw).slice(0, MAX_SERVER_TOOLS)) {
     const definition = definitionOf(value)
     if (!definition || definition.name !== name) return null
-    out[name] = definition
+    out.push(definition)
   }
-  return out
+  return byName(out)
 }
 
 function bytes(value: unknown): number {
@@ -156,6 +164,9 @@ export function toolsFile(userDataPath: string, log: LogFn): JsonFile<ToolsFile>
 
 type Change = 'added' | 'changed'
 
+/** What a viewer saw of a server's changed tools: the digest of each one's definition, by name. */
+export type ShownTools = ReadonlyMap<string, string>
+
 const digests = new WeakMap<McpToolDefinition, string>()
 
 function digestOf(tool: McpToolDefinition): string {
@@ -168,7 +179,7 @@ function digestOf(tool: McpToolDefinition): string {
 }
 
 function changeOf(entry: ServerTools, tool: McpToolDefinition): Change | null {
-  const accepted = entry.accepted[tool.name]
+  const accepted = toolOf(entry.accepted, tool.name)
   if (!accepted) return 'added'
   return digestOf(accepted) === digestOf(tool) ? null : 'changed'
 }
@@ -181,8 +192,16 @@ function summaryOf(entry: ServerTools): { added: string[]; changed: string[]; re
     if (change === 'added') added.push(tool.name)
     else if (change === 'changed') changed.push(tool.name)
   }
-  const removed = Object.keys(entry.accepted).filter((name) => !entry.latest[name])
+  const removed = Object.keys(entry.accepted).filter((name) => !toolOf(entry.latest, name))
   return { added, changed, removed }
+}
+
+/** Stands for the definitions that wait, so that one the server changes again gives another. */
+function revisionOf(entry: ServerTools): string {
+  const waiting = Object.values(entry.latest)
+    .filter((tool) => changeOf(entry, tool) !== null)
+    .map((tool) => [tool.name, digestOf(tool)])
+  return createHash('sha256').update(JSON.stringify(waiting.toSorted())).digest('hex').slice(0, 32)
 }
 
 /** The accepted tools and what each server lists now, in memory and written behind. */
@@ -190,12 +209,19 @@ export class ToolChanges {
   private data: ToolsFile = { version: 1, servers: {} }
   /** Servers whose accepted list a listing is filling in page by page. */
   private readonly seeding = new Set<string>()
+  /** The digests of the definitions each viewer was last shown, by viewer and server. */
+  private readonly shown = new Map<string, Map<string, ShownTools>>()
 
   constructor(
     private readonly file: JsonFile<ToolsFile> | null,
     private readonly options: {
       /** How a server's tools differ from what was accepted changed: clients and agents hear. */
       changed?(serverId: string): void
+      /**
+       * The same tools wait, one of them with another definition: only clients hear. An agent has
+       * none of them, and one that listed them again could have the server change them each time.
+       */
+      redefined?(serverId: string): void
       now?: () => number
     } = {},
   ) {}
@@ -241,7 +267,7 @@ export class ToolChanges {
     this.put(serverId, next)
     if (canonicalJson(before) !== canonicalJson(summaryOf(next))) {
       this.options.changed?.(serverId)
-    }
+    } else if (revisionOf(entry) !== revisionOf(next)) this.options.redefined?.(serverId)
   }
 
   /** How a listed tool differs from what was accepted; null when it does not or nothing was. */
@@ -259,9 +285,9 @@ export class ToolChanges {
   changeByName(serverId: string, name: string): Change | null {
     const entry = this.data.servers[serverId]
     if (!entry) return null
-    const latest = entry.latest[name]
+    const latest = toolOf(entry.latest, name)
     if (latest) return changeOf(entry, latest)
-    return entry.accepted[name] ? null : 'added'
+    return toolOf(entry.accepted, name) ? null : 'added'
   }
 
   /** How a server's tools differ from what was accepted, or null when they do not. */
@@ -270,7 +296,15 @@ export class ToolChanges {
     if (!entry) return null
     const { added, changed, removed } = summaryOf(entry)
     if (added.length === 0 && changed.length === 0) return null
-    return { serverId, guard, added, changed, removed, since: entry.since ?? this.now() }
+    return {
+      serverId,
+      guard,
+      added,
+      changed,
+      removed,
+      since: entry.since ?? this.now(),
+      revision: revisionOf(entry),
+    }
   }
 
   /** What the server listed last, or null before Kettu saw it list anything. */
@@ -287,38 +321,57 @@ export class ToolChanges {
     for (const tool of Object.values(entry.latest)) {
       const kind = changeOf(entry, tool)
       if (!kind) continue
-      out.push({ name: tool.name, kind, before: entry.accepted[tool.name] ?? null, after: tool })
+      const before = toolOf(entry.accepted, tool.name) ?? null
+      out.push({ name: tool.name, kind, before, after: tool, digest: digestOf(tool) })
     }
     for (const [name, before] of Object.entries(entry.accepted)) {
-      if (!entry.latest[name]) out.push({ name, kind: 'removed', before, after: null })
+      if (!toolOf(entry.latest, name)) out.push({ name, kind: 'removed', before, after: null })
     }
     return out
   }
 
+  /** `diff`, for a viewer whose acceptance may not say itself what it was shown. */
+  show(serverId: string, viewer: string): McpToolDiff[] {
+    const found = this.diff(serverId)
+    const servers = this.shown.get(viewer) ?? new Map<string, ShownTools>()
+    this.shown.set(viewer, servers)
+    servers.set(
+      serverId,
+      new Map(found.flatMap(({ name, digest }) => (digest ? [[name, digest]] : []))),
+    )
+    return found
+  }
+
+  shownTo(viewer: string, serverId: string): ShownTools {
+    return this.shown.get(viewer)?.get(serverId) ?? new Map()
+  }
+
   /**
-   * The user accepted these tools as the server lists them now; the tools gone from it are
-   * forgotten with them. Answers whether anything changed.
+   * The user accepted these tools as they were `shown`; the tools gone from the server are
+   * forgotten with them. When the server lists one of them another way by now, or it was never
+   * shown, none is accepted: the user has yet to see what that would let through.
    */
-  accept(serverId: string, names: readonly string[]): boolean {
+  accept(
+    serverId: string,
+    names: readonly string[],
+    shown: ShownTools,
+  ): 'accepted' | 'unchanged' | 'not-shown' {
     const entry = this.data.servers[serverId]
-    if (!entry) return false
-    const accepted = { ...entry.accepted }
-    let took = false
-    for (const name of names) {
-      const tool = entry.latest[name]
-      const was = accepted[name]
-      if (!tool || (was && digestOf(was) === digestOf(tool))) continue
-      accepted[name] = tool
-      took = true
-    }
-    for (const name of Object.keys(accepted)) if (!entry.latest[name]) delete accepted[name]
-    if (!took && Object.keys(accepted).length === Object.keys(entry.accepted).length) return false
+    if (!entry) return 'unchanged'
+    const took = names.flatMap((name) => {
+      const tool = toolOf(entry.latest, name)
+      return tool && changeOf(entry, tool) !== null ? [tool] : []
+    })
+    if (took.some((tool) => shown.get(tool.name) !== digestOf(tool))) return 'not-shown'
+    const kept = Object.values(entry.accepted).filter((tool) => toolOf(entry.latest, tool.name))
+    if (took.length === 0 && kept.length === Object.keys(entry.accepted).length) return 'unchanged'
+    const accepted = byName([...kept, ...took])
     const next: ServerTools = { accepted, latest: entry.latest, since: entry.since }
     const differs = Object.values(next.latest).some((tool) => changeOf(next, tool) !== null)
     next.since = differs ? entry.since : null
     this.put(serverId, next)
     this.options.changed?.(serverId)
-    return true
+    return 'accepted'
   }
 
   /**
@@ -335,6 +388,7 @@ export class ToolChanges {
     for (const id of gone) {
       delete servers[id]
       this.seeding.delete(id)
+      for (const shown of this.shown.values()) shown.delete(id)
     }
     this.data = { version: 1, servers }
     this.file?.save(this.data)

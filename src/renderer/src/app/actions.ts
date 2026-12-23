@@ -994,6 +994,8 @@ export async function editQueuedMessage(
       const written = readDraft(sessionId).replace(/\s+$/, '')
       writeDraft(sessionId, written ? `${written}\n\n${text}` : text)
     }
+    // Last, so that a message that went back to the queue leaves the send as it was.
+    setSendAside(sessionId, true)
     flushDraft(sessionId)
     finalized = true
     void host('sessions.discardUnqueued', { sessionId, itemId: item.id }).catch(() => {})
@@ -1179,6 +1181,7 @@ export async function takeReturnedMessages(
       restoreDraftSessionMentions(draft, parsed.sessionMentions)
     }
     over = Math.max(over, restoreAttachments(draft, content, messageHostId))
+    setSendAside(draft, true)
     flushDraft(draft)
     emitAppEvent({ kind: 'draft-written', draft })
   }

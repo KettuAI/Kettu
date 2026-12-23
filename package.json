@@ -52,6 +52,7 @@
     "dist:linux": "pnpm build && electron-builder --linux",
     "postinstall": "install-electron && node tools/install/app-deps.mjs",
     "fetch:cua-driver": "node tools/install/cua-driver.mjs",
+    "fetch:remote-desktop": "node tools/install/remote-desktop.mjs",
     "test": "vitest run",
     "test:unit": "vitest run --project unit --project isolated",
     "test:integration": "vitest run --project integration",

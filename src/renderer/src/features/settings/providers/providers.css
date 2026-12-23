@@ -1283,8 +1283,20 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.kmp-chip__mark {
+  display: inline-flex;
+  flex: none;
+  order: -1;
+}
 .kmp-chip:hover {
   background: var(--bg-hover);
+}
+.kmp-chip:disabled {
+  cursor: default;
+}
+.kmp-chip__skel {
+  height: calc(26px * var(--ui-scale));
+  border-radius: var(--radius);
 }
 .kmp-chip[aria-pressed='true'] {
   background: color-mix(in srgb, var(--focus) 12%, transparent);
