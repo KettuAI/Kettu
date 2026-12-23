@@ -1217,7 +1217,6 @@ function AgentButtonLabel({
   emptyLabel?: ReactNode
 }) {
   const { t } = useTranslation('session')
-  const names = useOptionNames()
   const start = useStartConfig(agentId, values, hostId)
   if (!agentId) {
     return (
@@ -1245,7 +1244,7 @@ function AgentButtonLabel({
           {shownModelName}
         </span>
       )}
-      {level && <span className="shrink-0 text-secondary">{names.level(level)}</span>}
+      {level && <span className="shrink-0 text-secondary">{level.name}</span>}
     </>
   )
 }
@@ -1267,7 +1266,6 @@ function ModelButtonLabel({
   hostId: string | null
 }) {
   const { t } = useTranslation('session')
-  const names = useOptionNames()
   const start = useStartConfig(agentId, values, hostId)
   const { modelName, shownModelName, level } = resolveButtonLabels({
     agentId,
@@ -1281,7 +1279,7 @@ function ModelButtonLabel({
       <span className="min-w-0 truncate text-secondary" title={modelName ?? undefined}>
         {shownModelName ?? t('newSession.modelMenu.model')}
       </span>
-      {level && <span className="shrink-0">{names.level(level)}</span>}
+      {level && <span className="shrink-0">{level.name}</span>}
     </>
   )
 }
@@ -1795,7 +1793,7 @@ function PaneEffort({ effort, onPick }: { effort: SelectOption; onPick: (value: 
         <SegmentedControl
           aria-labelledby={labelId}
           value={shown ?? ''}
-          segments={stops.map((s) => ({ value: s.value, label: names.level(s) }))}
+          segments={stops.map((s) => ({ value: s.value, label: s.name }))}
           onChange={onPick}
           wrap
           className="w-full"
