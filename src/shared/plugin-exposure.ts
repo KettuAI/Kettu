@@ -101,6 +101,7 @@ export const HOST_METHODS_OPEN = {
     'tasks.list',
     'tasks.get',
     'tasks.inspectWorktree',
+    'tasks.leftWorktrees',
     'tasks.sessions',
     'tasks.checkRoles',
     'agentInbox.list',

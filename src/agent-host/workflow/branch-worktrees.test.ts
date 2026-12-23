@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Platform } from '@shared/platform'
+import type { TaskLeftWorktree } from '@shared/workflow'
 import { createExec } from '../git/exec'
 import type { WorktreeRecord } from '../storage'
 import { createWorktreeGit } from '../worktrees/git'
@@ -41,6 +42,7 @@ describe('the worktrees of parallel branches', { timeout: 60_000 }, () => {
   let tasks: Map<string, TaskRecord>
   let saves: number
   let others: Set<string>
+  let closed: string[]
   let branches: BranchWorktrees
 
   async function repository(at: string): Promise<string> {
@@ -78,13 +80,18 @@ describe('the worktrees of parallel branches', { timeout: 60_000 }, () => {
     tasks = new Map()
     saves = 0
     others = new Set()
+    closed = []
     const worktrees = taskWorktreeRemoval(
       createWorktreeGit({
         exec: createExec(() => ({ ...process.env, ...ENV })).exec,
         platform: process.platform as Platform,
         homeDir: path.join(dir, 'home'),
       }),
-      (folder) => (others.has(folder) ? [{}] : []),
+      {
+        worktreeUsers: (folder) => (others.has(folder) ? [{}] : []),
+        usersBesideTask: (folder) => (others.has(folder) ? ['s-other'] : []),
+        closeUsers: async (folder) => void closed.push(folder),
+      },
     )
     branches = new BranchWorktrees({
       worktrees: () => worktrees,
@@ -226,5 +233,107 @@ describe('the worktrees of parallel branches', { timeout: 60_000 }, () => {
     await branches.reconcile()
     expect(record.lanes[0]!.state).toBe('removed')
     expect(await isThere(clean.path)).toBe(false)
+  })
+
+  describe('left when the task is deleted (#10204)', () => {
+    const stay = (list: TaskLeftWorktree[]) =>
+      list.map((entry) => ({
+        lane: entry.lane,
+        path: entry.path,
+        why: entry.holds.map((hold) => hold.why),
+        removable: entry.state !== undefined,
+      }))
+
+    it('lists every worktree on disk with why it is there, and none that is gone', async () => {
+      const main = worktree('task')
+      const dirty = worktree('dirty', 'task')
+      const clean = worktree('clean', 'task')
+      const gone = worktree('gone', 'task')
+      await writeFile(path.join(dirty.path, 'draft.txt'), 'draft\n')
+      await rm(gone.path, { recursive: true })
+      const record = task(
+        lane('main', main, 'open'),
+        lane('l1', dirty, 'abandoned'),
+        lane('l2', clean, 'abandoned'),
+        lane('l3', gone, 'abandoned'),
+        lane('l4', worktree('earlier'), 'removed'),
+      )
+      const left = await branches.left(record)
+      expect(stay(left)).toEqual([
+        { lane: 'l1', path: dirty.path, why: ['uncommitted'], removable: true },
+        { lane: 'l2', path: clean.path, why: [], removable: true },
+        { lane: 'main', path: main.path, why: [], removable: true },
+      ])
+      expect(left.map((entry) => entry.own)).toEqual([undefined, undefined, true])
+      expect(left[0]!.state).toMatchObject({ uncommitted: 1 })
+
+      record.status = 'running'
+      expect(await branches.left(record)).toEqual([])
+    })
+
+    it('keeps in the list what is on a drive that is away', async () => {
+      const main = worktree('task')
+      const record = task(lane('main', main, 'open'))
+      await rename(path.join(dir, 'drive'), path.join(dir, 'away'))
+      expect(stay(await branches.left(record))).toEqual([
+        { lane: 'main', path: main.path, why: ['unknown'], removable: false },
+      ])
+    })
+
+    it('keeps in the list what cannot be checked, with the reason', async () => {
+      const main = worktree('task')
+      const record = task(lane('main', main, 'open'))
+      await writeFile(path.join(repo, '.git', 'config'), '[broken\n')
+      const [entry] = await branches.left(record)
+      expect(entry).toMatchObject({ lane: 'main', path: main.path, holds: [] })
+      expect(entry!.unchecked).toMatch(/config/)
+      expect(entry!.state).toBeUndefined()
+    })
+
+    it('leaves alone what a session outside the task works in', async () => {
+      const main = worktree('task')
+      const record = task(lane('main', main, 'open'))
+      const [before] = await branches.left(record)
+      others.add(main.path)
+      const [entry] = await branches.left(record)
+      expect(entry).toMatchObject({ others: 1 })
+      expect(entry!.state).toBeUndefined()
+      await expect(branches.removeKept(record, 'main', before!.state!)).rejects.toMatchObject({
+        code: 'conflict',
+      })
+      expect(await isThere(main.path)).toBe(true)
+      expect(closed).toEqual([])
+    })
+
+    it('removes the task’s own as it was shown, and leaves its branch', async () => {
+      const main = worktree('task')
+      await commit(main.path, 'work.txt')
+      const oid = git(main.path, 'rev-parse', 'HEAD')
+      const record = task(lane('main', main, 'open'))
+      const [shown] = await branches.left(record)
+      expect(shown!.holds).toMatchObject([{ why: 'unpushed', count: 1 }])
+
+      await writeFile(path.join(main.path, 'later.txt'), 'later\n')
+      await expect(branches.removeKept(record, 'main', shown!.state!)).rejects.toMatchObject({
+        code: 'conflict',
+      })
+      expect(await isThere(path.join(main.path, 'later.txt'))).toBe(true)
+
+      const [again] = await branches.left(record)
+      expect(await branches.removeKept(record, 'main', again!.state!)).toEqual({ removed: true })
+      expect(closed).toContain(main.path)
+      expect(await isThere(main.path)).toBe(false)
+      expect(git(repo, 'rev-parse', 'task')).toBe(oid)
+      expect(await branches.left(record)).toEqual([])
+    })
+
+    it('does not call the task’s own work safe because a parallel branch has it', async () => {
+      const main = worktree('task')
+      await commit(main.path, 'work.txt')
+      const other = worktree('other', 'task')
+      const record = task(lane('main', main, 'open'), lane('l1', other, 'abandoned'))
+      const own = (await branches.left(record)).find((entry) => entry.own)
+      expect(own!.state).toMatchObject({ unpushed: 1, merged: false })
+    })
   })
 })

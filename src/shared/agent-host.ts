@@ -541,6 +541,7 @@ import type {
   TaskStepModelPolicy,
   TaskSummary,
   TaskView,
+  TaskLeftWorktree,
   TaskWorktreeRemoved,
   TaskWorktreeChoice,
 } from './workflow'
@@ -3683,6 +3684,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   'tasks.cancel': { params: { taskId: string }; result: TaskView }
   // What removing a branch worktree an ended task left would lose, then its removal as shown.
   'tasks.inspectWorktree': { params: { taskId: string; lane: string }; result: WorktreeInspection }
+  'tasks.leftWorktrees': { params: { taskId: string }; result: TaskLeftWorktree[] }
   'tasks.removeWorktree': {
     params: { taskId: string; lane: string; expected: WorktreeInspection }
     result: TaskWorktreeRemoved
@@ -5810,6 +5812,7 @@ export const HOST_METHODS = [
   'tasks.allowSharedReview',
   'tasks.cancel',
   'tasks.inspectWorktree',
+  'tasks.leftWorktrees',
   'tasks.removeWorktree',
   'tasks.delete',
   'tasks.note',

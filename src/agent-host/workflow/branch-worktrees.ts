@@ -9,14 +9,17 @@ import type {
   WorktreeRepositoryRecord,
   WorktreeSavedCommits,
 } from '@shared/git'
-import type { TaskKeptWorktree } from '@shared/workflow'
-import { isHostError } from '../errors'
+import type { TaskKeptWorktree, TaskLeftWorktree } from '@shared/workflow'
+import { HostError, isHostError } from '../errors'
+import { t } from '../i18n'
+import { mapLimit } from '../map-limit'
 import type { WorktreeRecord } from '../storage'
 import type { RemoveWorktreeOptions, RemoveWorktreeResult } from '../worktrees/api'
 import { worktreeHeld, worktreeHolds } from '../worktrees/held-work'
 import type { LaneRecord, TaskRecord } from './model'
 
 const MAIN = 'main'
+const LOOKS_AT_ONCE = 4
 
 /** What became of a worktree that was to be removed. */
 export type BranchRemoval =
@@ -39,9 +42,21 @@ export interface TaskWorktreeRemoval {
     target: BranchWorktree,
     branch: 'keep' | 'delete',
     expected?: WorktreeInspection,
+    stillWanted?: () => boolean,
   ): Promise<BranchRemoval>
   /** Whether the folder is certainly still there and still the task's. */
   onDisk?(record: WorktreeRecord, taskId: string): Promise<boolean>
+  /** How many sessions outside the task work in it. */
+  others?(record: WorktreeRecord, taskId: string): number
+  /** Ends what its sessions run. */
+  release?(record: WorktreeRecord): Promise<void>
+}
+
+/** What it needs of the sessions. */
+interface FolderSessions {
+  worktreeUsers(folder: string): readonly { task?: { taskId: string } }[]
+  usersBesideTask(folder: string, taskId: string): readonly string[]
+  closeUsers(folder: string): Promise<void>
 }
 
 const messageOf = (error: unknown): string =>
@@ -68,11 +83,11 @@ interface Manager {
   ): Promise<RemoveWorktreeResult>
 }
 
-/** Removes branch worktrees with the worktree manager; `usersOf` gives a folder's sessions. */
+/** Removes a task's worktrees with the worktree manager. */
 export function taskWorktreeRemoval(
   manager: Manager,
-  usersOf: (folder: string) => readonly { task?: { taskId: string } }[],
-): TaskWorktreeRemoval {
+  sessions: FolderSessions,
+): Required<TaskWorktreeRemoval> {
   /** Looks at it against the branch its work went into, when there is one. */
   const look = async ({
     projectPath,
@@ -91,7 +106,7 @@ export function taskWorktreeRemoval(
 
   return {
     inspect: async (target) => (await look(target)).state,
-    remove: async (target, branch, expected) => {
+    remove: async (target, branch, expected, stillWanted) => {
       const { projectPath } = target
       const failed = (error: unknown): BranchRemoval => ({
         removed: false,
@@ -108,6 +123,7 @@ export function taskWorktreeRemoval(
           branch,
           expected: expected ?? state,
           ...(expected ? { confirmed: true as const } : {}),
+          ...(stillWanted ? { stillWanted } : {}),
         })
         if (result.kept && result.kept.length > 0) {
           const holds = worktreeHolds(projectPath, record, state)
@@ -133,13 +149,16 @@ export function taskWorktreeRemoval(
       }
     },
     onDisk: async (record, taskId) => {
-      if (usersOf(record.path).some((user) => user.task?.taskId !== taskId)) return false
+      const users = sessions.worktreeUsers(record.path)
+      if (users.some((user) => user.task?.taskId !== taskId)) return false
       const folders = record.repositories?.length
         ? record.repositories.map((entry: WorktreeRepositoryRecord) => entry.path)
         : [record.path]
       for (const folder of folders) if (await isWorktreeFolder(folder)) return true
       return false
     },
+    others: (record, taskId) => sessions.usersBesideTask(record.path, taskId).length,
+    release: (record) => sessions.closeUsers(record.path),
   }
 }
 
@@ -176,6 +195,8 @@ export class BranchWorktrees {
   constructor(private readonly host: BranchWorktreesHost) {}
 
   private target(task: TaskRecord, lane: LaneRecord, record: WorktreeRecord): BranchWorktree {
+    // What only a parallel branch has is not safe there: that branch may go as well.
+    if (lane.id === MAIN) return { projectPath: task.projectPath, record, into: [] }
     const others = task.lanes.filter((other) => other !== lane)
     // Usually the task's own branch has the work, so it is asked first.
     others.sort((a, b) => Number(b.id === MAIN) - Number(a.id === MAIN))
@@ -279,31 +300,87 @@ export class BranchWorktrees {
     return false
   }
 
+  /**
+   * What stays on disk when the task is deleted, looked at now, the task's own worktree last. One
+   * whose folder is gone does not count; one that cannot be looked at does, and can only stay.
+   */
+  async left(task: TaskRecord): Promise<TaskLeftWorktree[]> {
+    const worktrees = this.host.worktrees()
+    if (!worktrees || task.status === 'running') return []
+    const lanes = task.lanes.filter((lane) => lane.worktree && lane.state !== 'removed')
+    lanes.sort((a, b) => Number(a.id === MAIN) - Number(b.id === MAIN))
+    const left = await mapLimit(lanes, LOOKS_AT_ONCE, (lane) =>
+      this.lookAtLeft(worktrees, task, lane, lane.worktree!),
+    )
+    return left.filter((entry) => entry !== null)
+  }
+
+  private async lookAtLeft(
+    worktrees: TaskWorktreeRemoval,
+    task: TaskRecord,
+    lane: LaneRecord,
+    record: WorktreeRecord,
+  ): Promise<TaskLeftWorktree | null> {
+    const entry: TaskLeftWorktree = {
+      lane: lane.id,
+      path: record.path,
+      branch: record.branch,
+      ...(lane.id === MAIN ? { own: true as const } : {}),
+      holds: [],
+    }
+    try {
+      const target = this.target(task, lane, record)
+      const state = await worktrees.inspect(target)
+      if (!state.exists && !state.unlisted && !state.unreachable) return null
+      const holds = worktreeHolds(target.projectPath, record, state)
+      const others = worktrees.others?.(record, task.id) ?? 0
+      const removable = state.exists && !state.unreachable && others === 0
+      return {
+        ...entry,
+        holds,
+        ...(others > 0 ? { others } : {}),
+        ...(removable ? { state } : {}),
+      }
+    } catch (error) {
+      return { ...entry, unchecked: messageOf(error) }
+    }
+  }
+
   /** What removing a worktree that stayed would lose. */
   async inspect(task: TaskRecord, laneId: string): Promise<WorktreeInspection | null> {
-    const lane = this.kept(task, laneId)
+    const lane = this.onDisk(task, laneId)
     if (!lane?.worktree) return null
     return this.host.worktrees()?.inspect(this.target(task, lane, lane.worktree)) ?? null
   }
 
-  /** Removes a worktree that stayed, as the user was shown it. Null when there is none. */
+  /**
+   * Removes a worktree that stayed, as the user was shown it. Null when there is none. One that a
+   * session outside the task works in is refused.
+   */
   async removeKept(
     task: TaskRecord,
     laneId: string,
     expected: WorktreeInspection,
   ): Promise<BranchRemoval | null> {
-    const lane = this.kept(task, laneId)
+    const lane = this.onDisk(task, laneId)
     const worktrees = this.host.worktrees()
     const key = `${task.id}:${laneId}`
     if (!lane?.worktree || !worktrees || this.busy.has(key)) return null
+    const { worktree } = lane
+    const free = (): boolean => (worktrees.others?.(worktree, task.id) ?? 0) === 0
+    if (!free()) throw new HostError('conflict', t('worktree.changedSinceInspected'))
     this.busy.add(key)
     try {
+      await worktrees.release?.(worktree)
       const result = await worktrees.remove(
-        this.target(task, lane, lane.worktree),
+        this.target(task, lane, worktree),
         lane.state === 'merged' ? 'delete' : 'keep',
         expected,
+        () => free() && this.onDisk(task, laneId) === lane && this.host.tasks.get(task.id) === task,
       )
       await this.host.locked(() => {
+        // Why the task's own stays is not news: it always does.
+        if (lane.id === MAIN && !result.removed) return
         if (this.settle(lane, result) && this.host.tasks.get(task.id) === task) this.host.save(task)
       })
       return result
@@ -312,10 +389,8 @@ export class BranchWorktrees {
     }
   }
 
-  private kept(task: TaskRecord, laneId: string): LaneRecord | undefined {
+  private onDisk(task: TaskRecord, laneId: string): LaneRecord | undefined {
     if (task.status === 'running') return undefined
-    return task.lanes.find(
-      (lane) => lane.id === laneId && lane.id !== MAIN && lane.state !== 'removed' && lane.kept,
-    )
+    return task.lanes.find((lane) => lane.id === laneId && lane.state !== 'removed')
   }
 }

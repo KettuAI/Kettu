@@ -1480,7 +1480,7 @@ export class SessionManager {
   private readonly projectGate: ProjectGate
   private readonly providerEfforts: ProviderEfforts
   private readonly botTargets: BotTargetCards
-  private readonly worktrees: SessionWorktrees
+  readonly worktrees: SessionWorktrees
   /** The chats kept here for Bots that live on another computer now. */
   readonly movedChats: MovedBotChats
   private readonly requestCards: RequestCards
