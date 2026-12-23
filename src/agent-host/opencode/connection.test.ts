@@ -2071,6 +2071,49 @@ describe('sessions OpenCode has', () => {
     ])
   })
 
+  it('replays a long history in slices, live events after it, and stops when told', async () => {
+    const setup = await connect()
+    const messages = Array.from({ length: 3_000 }, (_, i) => ({
+      type: 'user' as const,
+      id: `msg_${i}`,
+      text: `Prompt ${i}`,
+    }))
+    setup.server.on('GET', /\/message\?/, () => ({ data: messages, cursor: {} }))
+    const turnOfLoop = () => new Promise<void>((resolve) => setImmediate(resolve))
+    const halfway = async (thread: TestThread): Promise<void> => {
+      const until = Date.now() + 10_000
+      while (thread.state.order.length === 0 && Date.now() < until) await turnOfLoop()
+      expect(thread.state.order.length).toBeGreaterThan(0)
+      expect(thread.state.order.length).toBeLessThan(3_000)
+    }
+    const thread = new TestThread(SES)
+    thread.replaying = true
+    setup.connection.register(SES, thread)
+    const loading = setup.connection.loadSession(SES, CWD, {})
+    await halfway(thread)
+    setup.server.push({
+      type: 'session.text.ended',
+      data: { sessionID: SES, assistantMessageID: 'msg_live', ordinal: 0, text: 'Live reply' },
+    })
+    await loading
+    thread.replaying = false
+    await turnOfLoop()
+    await turnOfLoop()
+    expect(thread.state.order).toHaveLength(3_001)
+    expect(thread.state.byId[thread.state.order.at(-1)!]).toMatchObject({ markdown: 'Live reply' })
+
+    const stopped = new TestThread(SES)
+    stopped.replaying = true
+    setup.connection.register(SES, stopped)
+    const abort = new AbortController()
+    const again = setup.connection.loadSession(SES, CWD, { signal: abort.signal })
+    again.catch(() => {})
+    await halfway(stopped)
+    abort.abort(new Error('stop'))
+    await expect(again).rejects.toThrow('stop')
+    expect(stopped.state.order.length).toBeLessThan(3_000)
+  })
+
   it('lists a folder’s own sessions, not its subagents’ or the ones Kettu keeps hidden', async () => {
     const setup = await connect()
     const hidden = await setup.connection.newSession(CWD, { hidden: 'titles' })

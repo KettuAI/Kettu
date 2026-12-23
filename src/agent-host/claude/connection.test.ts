@@ -5242,6 +5242,49 @@ describe('permissions', () => {
 })
 
 describe('sessions', () => {
+  it('replays a long history in slices, live messages after it, and stops when told', async () => {
+    const s = await setup()
+    s.sdk.history.set(
+      'long',
+      Array.from({ length: 3_000 }, (_, i) => ({
+        type: 'user' as const,
+        uuid: `u${i}`,
+        session_id: 'long',
+        parent_tool_use_id: null,
+        message: { role: 'user', content: `Prompt ${i}` },
+      })) as never,
+    )
+    const turnOfLoop = () => new Promise<void>((resolve) => setImmediate(resolve))
+    const halfway = async (target: Target): Promise<void> => {
+      const until = Date.now() + 10_000
+      while (target.entries().length === 0 && Date.now() < until) await turnOfLoop()
+      expect(target.entries().length).toBeGreaterThan(0)
+      expect(target.entries().length).toBeLessThan(3_000)
+    }
+    const target = new Target()
+    target.replaying = true
+    s.connection.register('long', target)
+    const loading = s.connection.loadSession('long', '/repo')
+    await halfway(target)
+    s.sdk.last.emit(assistant(s.sdk.last, 'live', [{ type: 'text', text: 'Live reply' }]))
+    await loading
+    target.replaying = false
+    await settle()
+    expect(target.entries()).toHaveLength(3_001)
+    expect(target.entries().at(-1)).toMatchObject({ kind: 'agent', markdown: 'Live reply' })
+
+    const stopped = new Target()
+    stopped.replaying = true
+    s.connection.register('long', stopped)
+    const abort = new AbortController()
+    const again = s.connection.loadSession('long', '/repo', { signal: abort.signal })
+    again.catch(() => {})
+    await halfway(stopped)
+    abort.abort(new Error('stop'))
+    await expect(again).rejects.toThrow('stop')
+    expect(stopped.entries().length).toBeLessThan(3_000)
+  })
+
   it('replays a history into the thread, images and file links included', async () => {
     const s = await setup()
     const history: StoredMessage[] = [
