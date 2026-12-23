@@ -5556,6 +5556,7 @@
     "advice": "Uninstall it. If you gave it a key or a password, change that too.",
     "adviceKeys": "Uninstall it, then replace what you gave it: {{keys}}.",
     "adviceAndKeys": "{{advice}} You gave it: {{keys}}.",
+    "leftover": "A program it started may have hidden from Kettu. Restart the computer, and check what opens at login.",
     "seeActivity": "See what it did",
     "view": "See why",
     "turnOn": "Turn on anyway",
