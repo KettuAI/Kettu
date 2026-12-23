@@ -22,12 +22,14 @@ import {
   Message01Icon,
   Search01Icon,
   SidebarRightIcon,
+  SquareLock02Icon,
   Tick02Icon,
   UserMultiple02Icon,
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { sortedBotsForHost } from '@shared/bot-sidebar-dedupe'
+import { TOOL_STOP_AGENTS } from '@shared/plugin-controls'
 import { parseLinkPattern } from '@shared/plugin-refs'
 import { slotOffered, slotSpec } from '@shared/plugin-slots'
 import {
@@ -104,6 +106,7 @@ import {
   SCRIPT_ICON,
   settingRow,
 } from './plugin-model'
+import { PluginControlsSection } from './plugin-controls'
 import { PluginRecallPanel } from './plugin-recall-panel'
 import { PluginChannelSection, PluginSettingRow } from './plugin-settings'
 import {
@@ -804,6 +807,7 @@ function PluginBody({
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
+  const agentName = useAgentName()
   const { entries: workflows } = useWorkflows()
   const [removing, setRemoving] = useState(false)
   const [loadedTemplates, setLoadedTemplates] = useState<{
@@ -899,6 +903,7 @@ function PluginBody({
             )}
           </section>
         )}
+        <PluginControlsSection plugin={plugin} />
         {(contents.channels ?? []).map((channel) => (
           <PluginChannelSection key={channel.id} plugin={plugin} channel={channel} />
         ))}
@@ -921,6 +926,19 @@ function PluginBody({
               {permissions.map((row) => (
                 <PermissionLine key={row.permission} row={row} />
               ))}
+              {contents.events.includes('session.beforeTool') && (
+                <Line
+                  icon={SquareLock02Icon}
+                  title={t('plugin.script.stopsTools', {
+                    agents: new Intl.ListFormat(currentLocale(), { type: 'conjunction' })
+                      .formatToParts(TOOL_STOP_AGENTS.map(agentName))
+                      // Chinese sets a space between its own words and Latin names.
+                      .map(({ value }) => value.replace(/^\p{Script=Han}+$/u, ' $& '))
+                      .join(''),
+                  })}
+                  note={t('plugin.script.stopsToolsNote')}
+                />
+              )}
               {contents.hooks && (
                 <Line
                   icon={Alert02Icon}

@@ -1,5 +1,6 @@
 // @ts-check
-// Standalone zero-dependency sandbox harness for testing Kettu plugin scripts locally.
+// Standalone zero-dependency sandbox harness for testing Kettu plugin scripts locally; copied
+// elsewhere it needs `testing-sessions.mjs` beside it.
 // Runs a plugin's script in an isolated `node:vm` context with no Node or Web globals,
 // enforces manifest permissions and network allowlists, clones values across the boundary
 // as JSON text, and exposes deterministic clock and fake host handlers.
@@ -8,6 +9,7 @@ import { createHash, createHmac, randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import vm from 'node:vm'
+import { sessionStandIns } from './testing-sessions.mjs'
 
 const CRYPTO_MAX_BYTES = 1024 * 1024
 const MAX_BASE64_CHARS = Math.ceil(CRYPTO_MAX_BYTES / 3) * 4
@@ -540,16 +542,11 @@ export function loadPluginFromSource(input, options = {}) {
   /** @type {any[]} */
   const projectAdditions = []
   let nextSocketId = 1
-  let nextSessionId = 1
   let nextTunnelId = 1
   /** @type {Map<string, any>} */
-  const startedSessions = new Map()
   /** @returns {Record<string, any>[]} */
   const knownSessions = () =>
-    [...(options.sessions ?? []), ...startedSessions.values()].map((session) => ({
-      ...EMPTY_SESSION,
-      ...session,
-    }))
+    steering.list().map((/** @type {any} */ session) => ({ ...EMPTY_SESSION, ...session }))
   /**
    * Items without their folder, for a plugin that may not see paths.
    *
@@ -564,7 +561,6 @@ export function loadPluginFromSource(input, options = {}) {
           delete shown.projectPath
           return shown
         })
-  /** @type {Map<string, any>} */
   const forwardTunnels = new Map()
   /** @type {Array<{ level: string, text: string }>} */
   const logs = []
@@ -600,6 +596,16 @@ export function loadPluginFromSource(input, options = {}) {
       throw new Error(`This call needs the permission "${permission}"`)
     }
   }
+
+  /** @type {Array<{ call: string, options: Record<string, unknown> }>} */
+  const sessionActions = []
+  const steering = sessionStandIns({
+    options,
+    permissions,
+    now: () => clock.now,
+    actions: sessionActions,
+    show: (session) => json(sessionFor(session, permissions)),
+  })
 
   const customOrigins = () => {
     if (!hasCustomNetwork) return []
@@ -983,35 +989,7 @@ export function loadPluginFromSource(input, options = {}) {
         more: found.length > limit,
       })
     },
-    'sessions.start': async (opts) => {
-      need('sessions.start')
-      if (options.sessionsStart) return json(await options.sessionsStart(opts))
-      const id = `sess-${nextSessionId++}`
-      const info = sessionFor(
-        {
-          id,
-          title: opts.title ?? 'Plugin session',
-          project: opts.project ?? '/scratch',
-          agent: opts.agent ?? 'claude',
-          state: 'running',
-          doing: 'working',
-          createdAt: clock.now,
-          updatedAt: clock.now,
-          turnStartedAt: clock.now,
-        },
-        permissions,
-      )
-      startedSessions.set(id, info)
-      return json(info)
-    },
-    'sessions.send': async (opts) => {
-      need('sessions.start')
-      if (options.sessionsSend) return json(await options.sessionsSend(opts))
-      if (!startedSessions.has(opts.id)) {
-        throw new Error(`This plugin did not start session "${opts.id}"`)
-      }
-      return { id: opts.id, delivered: 'sent' }
-    },
+    ...steering.calls,
     'bots.list': (opts = {}) => {
       need('bots.bridge')
       const answer = json(
@@ -1407,6 +1385,7 @@ export function loadPluginFromSource(input, options = {}) {
     projectAdditions,
     refreshes,
     posted,
+    sessionActions,
     logs,
     statuses,
     quotaInvalidations,

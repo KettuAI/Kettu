@@ -319,6 +319,9 @@ export function settingRow(key: string): string {
   return `setting-${key}`
 }
 
+/** The row of the switch that lets a plugin's rules approve for the user. */
+export const APPROVES_ROW = 'control-approves'
+
 type Channel = NonNullable<PluginContents['channels']>[number]
 
 /** A channel's name and the line its plugin gives it, in the language shown. */

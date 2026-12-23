@@ -2179,6 +2179,7 @@ export class AgentManager {
         ...(folderConfigOff ? { folderConfigOff } : {}),
         ...(folderConfigOffArgs ? { folderConfigOffArgs } : {}),
         piPermissionModes: () => piPermissionModesEnabled(this.deps.settings()),
+        toolPlugins: () => this.deps.toolPlugins?.() === true,
       })
     } catch (error) {
       slot.launched = null

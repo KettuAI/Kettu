@@ -413,7 +413,7 @@ function assistantLine(
       return toolLine(entry, detail)
     case 'user':
       // Sent into the running turn.
-      return `[the user, during the turn]\n${sent(entry.content)}`
+      return `[${entry.from?.plugin ? 'a plugin' : 'the user'}, during the turn]\n${sent(entry.content)}`
     case 'session_message':
       return `[a message from another session]\n${sent(entry.content)}`
     case 'git':

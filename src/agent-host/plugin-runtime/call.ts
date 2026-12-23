@@ -5,9 +5,10 @@ import type { PluginActivityFact } from './activity'
 
 /**
  * The permission a call needs: null for none, `network` for any `network:<domain>` permission
- * (the call checks the domain itself), or exactly the one named.
+ * (the call checks the domain itself), exactly the one named, or any one of a list, where the call
+ * itself holds each to what it allows.
  */
-export type CallPermission = string | null
+export type CallPermission = string | readonly string[] | null
 
 export interface PluginCallContext {
   pluginId: string
@@ -31,6 +32,9 @@ export function missingPermission(
   granted: readonly string[],
 ): string | null {
   if (permission === null) return null
+  if (typeof permission !== 'string') {
+    return permission.some((item) => granted.includes(item)) ? null : permission.join('" or "')
+  }
   if (permission === 'network') {
     return granted.some(
       (item) => item === 'network.custom' || item === 'network:*' || networkDomain(item) !== null,

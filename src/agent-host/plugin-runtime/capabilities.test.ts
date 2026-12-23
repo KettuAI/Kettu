@@ -7,12 +7,13 @@ import { PLUGIN_EVENT_PERMISSIONS } from '@shared/plugin-events'
 import { HOST_METHODS_CLOSED, HOST_METHODS_OPEN, type ClosedReason } from '@shared/plugin-exposure'
 import { PERMISSION_TABLE, PLUGIN_PERMISSIONS, isPluginPermission } from '@shared/plugins'
 import { createPluginDomains, type PluginHostParts } from '../host/plugin-domains'
+import type { CallPermission } from './call'
 import { createPluginApi, type PluginApiDeps } from './functions'
 
 const FOLDER = path.resolve(import.meta.dirname, '../../../packages/plugin-api')
 
 /** Every call of the plugin API, by name. Nothing here runs one, so nothing behind them is needed. */
-function calls(): Record<string, string | null> {
+function calls(): Record<string, CallPermission> {
   const parts = (): PluginHostParts => {
     throw new Error('No call runs here')
   }
@@ -27,7 +28,7 @@ function calls(): Record<string, string | null> {
   } as unknown as PluginApiDeps)
   return Object.fromEntries(
     Object.entries(api)
-      .map(([name, call]): [string, string | null] => [name, call.permission])
+      .map(([name, call]): [string, CallPermission] => [name, call.permission])
       .sort(([a], [b]) => (a < b ? -1 : 1)),
   )
 }
@@ -80,8 +81,8 @@ describe('what a plugin may ask for', () => {
     // These work outside the script's calls and events, or add to what a call returns.
     const elsewhere = ['tools', 'desktop.control', 'network.custom', 'projects.paths']
     const used = new Set([
-      ...Object.values(calls()),
-      ...Object.values(PLUGIN_EVENT_PERMISSIONS),
+      ...Object.values(calls()).flat(),
+      ...Object.values(PLUGIN_EVENT_PERMISSIONS).flat(),
       ...elsewhere,
     ])
     expect(PLUGIN_PERMISSIONS.filter((permission) => !used.has(permission))).toEqual([])

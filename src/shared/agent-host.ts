@@ -396,7 +396,7 @@ import type {
   SourceFollow,
 } from './market-publish'
 import type { PluginActivityEntry, PluginReportEntry } from './plugin-activity'
-import type { PluginNoticeKind } from './plugin-channels'
+import type { PluginChoicesContract } from './plugin-choices'
 import type { ConvertFrom, PluginConverted } from './plugin-convert'
 import type {
   BundlePlan,
@@ -2411,7 +2411,8 @@ export interface RetrySwitchAgentParams {
 export type SessionCreateWorktree =
   { base: string; branch?: string; repositories?: string[] } | { path: string }
 
-export interface HostContract extends PluginClickContract, PluginViews.PluginViewContract {
+export interface HostContract
+  extends PluginClickContract, PluginViews.PluginViewContract, PluginChoicesContract {
   'agents.list': { params: void; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
   'agents.reloadEnvironment': { params: void; result: AgentStatus[] }
@@ -3048,6 +3049,9 @@ export interface HostContract extends PluginClickContract, PluginViews.PluginVie
       // Optional client-generated id of the start; a retry with the same one gets the session an
       // earlier request made or is making, as when its answer was lost, instead of a second one.
       requestId?: string
+      // The user took the agent that was set instead of picking one for this session, so a plugin
+      // they let route turns may start it on an account that stands in for it.
+      routable?: true
     }
     result: SessionSummary
   }
@@ -3440,28 +3444,6 @@ export interface HostContract extends PluginClickContract, PluginViews.PluginVie
   // A plugin a recall stopped is turned on only with that recall's id as the user's yes to it.
   'plugins.setEnabled': {
     params: { pluginId: string; enabled: boolean; acceptRecall?: string }
-    result: InstalledKettuPlugin
-  }
-  // Sets a setting the plugin declares, other than a secret, to a value its declaration takes.
-  'plugins.setSetting': {
-    params: { pluginId: string; key: string; value: string | boolean }
-    result: InstalledKettuPlugin
-  }
-  // Sets a secret the plugin declares, or with null clears it. The host keeps it in the system's
-  // key store and never gives it back: the plugin's `secretsSet` only says it is set.
-  'plugins.setSecret': {
-    params: { pluginId: string; key: string; value: string | null }
-    result: InstalledKettuPlugin
-  }
-  // Picks which kinds of notice go to one of the plugin's declared channels, in place of what it
-  // had; none turns the channel off.
-  'plugins.setChannelKinds': {
-    params: { pluginId: string; channel: string; kinds: PluginNoticeKind[] }
-    result: InstalledKettuPlugin
-  }
-  // Picks the agents the plugin's tools go to on Kettu's MCP service, in place of what it had.
-  'plugins.setToolAgents': {
-    params: { pluginId: string; agents: 'all' | AgentId[] }
     result: InstalledKettuPlugin
   }
   // Copies a development plugin's folder again, in place of the copy installed.
@@ -4226,6 +4208,8 @@ export interface HostContract extends PluginClickContract, PluginViews.PluginVie
     result: void
   }
   'sessions.steer': { params: { sessionId: string; itemId: string }; result: void }
+  /** Sends a message plugins changed again as the user wrote it, queued while a turn runs. */
+  'sessions.sendOriginal': { params: { sessionId: string; entryId: string }; result: void }
   // Steers where the agent can; otherwise stops the turn and sends the prompt as the next one.
   'sessions.sendNow': { params: { sessionId: string; itemId: string }; result: void }
   'sessions.resumeQueue': { params: { sessionId: string }; result: void }
@@ -5644,6 +5628,7 @@ export const HOST_METHODS = [
   'sessions.restoreUnqueued',
   'sessions.discardUnqueued',
   'sessions.steer',
+  'sessions.sendOriginal',
   'sessions.sendNow',
   'sessions.resumeQueue',
   'sessions.blob',
@@ -5771,6 +5756,7 @@ export const HOST_METHODS = [
   'plugins.setSecret',
   'plugins.setChannelKinds',
   'plugins.setToolAgents',
+  'plugins.setControls',
   'plugins.reload',
   'plugins.checkUpdates',
   'plugins.applyUpdate',

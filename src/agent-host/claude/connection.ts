@@ -1951,6 +1951,15 @@ export class ClaudeConnection implements AgentConnection {
         ],
       })
     }
+    // Every tool goes past the plugins that may stop one, whatever its permission says.
+    if (!bare) {
+      preToolUseHooks.push({
+        hooks: [
+          (hookInput, toolUseId, { signal }) =>
+            this.showToPlugins(session, hookInput, toolUseId, signal),
+        ],
+      })
+    }
     const plugins = bare
       ? []
       : (options.localPlugins ?? []).map((folder) => ({ type: 'local' as const, path: folder }))
@@ -4178,6 +4187,70 @@ export class ClaudeConnection implements AgentConnection {
         hookEventName: 'PreToolUse',
         permissionDecision: 'deny',
         permissionDecisionReason: result.message || REJECTED,
+      },
+    }
+  }
+
+  /**
+   * Shows a tool to the plugins that may stop it before it runs. Claude Code takes the strictest
+   * answer of its hooks, so what another one allowed still stops here. A question and a plan are
+   * the user's to answer already.
+   */
+  private async showToPlugins(
+    session: Session,
+    hookInput: PreToolUseHookInput,
+    toolUseId: string | undefined,
+    signal: AbortSignal,
+  ): Promise<PreToolUseHookOutput> {
+    const toolName = hookInput.tool_name
+    const own = hookInput.agent_id && this.children.get(hookInput.agent_id) === session.id
+    const targetId = own ? hookInput.agent_id! : session.id
+    const target = this.targets.get(targetId)
+    if (
+      !target?.beforeTool ||
+      !target.hasToolPlugins?.() ||
+      toolName === 'AskUserQuestion' ||
+      toolName === 'ExitPlanMode' ||
+      isClaudeRowlessCall(toolName)
+    ) {
+      return {}
+    }
+    const input = toolInputRecord(hookInput.tool_input)
+    const id = toolUseId ?? hookInput.tool_use_id
+    const ctx = target.context()
+    const mcp = mcpCallOf(toolName)
+    const answer = await target
+      .beforeTool(
+        {
+          toolCallId: id,
+          toolEntryId: toolEntryId(ctx, id),
+          output: session.mapper.permissionTool(
+            ctx,
+            { type: 'tool_use', id, name: toolName, input },
+            targetId,
+          ),
+          options: permissionOptions(toolName, {}, session.modes),
+          ...(toolName === 'PowerShell' ? { shell: 'powershell' as const } : {}),
+          ...(mcp?.direct
+            ? { mcpTool: { server: mcp.server, tool: mcp.tool, rawInput: input } }
+            : {}),
+        },
+        signal,
+      )
+      .catch(() => ({ stop: CANCELLED }))
+    // Plan mode keeps its own rules: the user's yes to a plugin does not let a tool past them.
+    if (!answer || ('approved' in answer && session.choices.mode === 'plan')) return {}
+    if ('approved' in answer) {
+      this.rememberStepApproved(session, id)
+      return {
+        hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' },
+      }
+    }
+    return {
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'deny',
+        permissionDecisionReason: answer.stop,
       },
     }
   }

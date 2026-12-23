@@ -420,6 +420,8 @@ import { agentLimitWindows } from './plugin-runtime/usage-api'
 import { createPluginApi, type ColorMode } from './plugin-runtime/functions'
 import type { PLUGIN_EVENTS } from '@shared/plugin-events'
 import { PluginActivityStore } from './plugin-runtime/activity'
+import { pluginChoiceHandlers } from './host/plugin-choices'
+import { createPluginControl } from './host/plugin-control'
 import { createPluginData } from './host/plugin-data'
 import { createPluginDomains, type PluginHostParts } from './host/plugin-domains'
 import { PluginInterface } from './host/plugin-interface'
@@ -1094,6 +1096,16 @@ export class AgentHost {
     usage: this.usage,
     scratch: (folder) => this.scratch.contains(folder),
   }))
+  /** Sessions as plugins may start and steer them, and what the user set about each plugin. */
+  private readonly pluginControl = createPluginControl(() => ({
+    activity: this.pluginActivity,
+    agents: this.agents,
+    defaultAgent: this.settings.defaultAgent,
+    optionsOf: (agentId) => this.toolAgentOptions(agentId),
+    plugins: this.plugins,
+    projects: this.projects,
+    sessions: this.sessions,
+  }))
   /** The parts of Kettu plugins may use, each with what it cleans up when a plugin stops. */
   private readonly pluginDomains = createPluginDomains(() => this.pluginParts())
   /** The plugin host, which runs the scripts of the installed plugins that are on. */
@@ -1102,23 +1114,7 @@ export class AgentHost {
     functions: createPluginApi({
       locale: () => this.settings.locale,
       colorMode: () => this.colorMode,
-      sessions: {
-        ...this.pluginData.sessions,
-        startedBy: (starter) => this.sessions.startedBy(starter),
-        agents: () => this.agents.statuses(),
-        defaultAgent: () => this.settings.defaultAgent,
-        project: (path) => {
-          try {
-            return this.projects.match(path).path
-          } catch {
-            throw new Error(`${path.slice(0, 200)} is not a project of the user's`)
-          }
-        },
-        start: (pluginId, params) => this.sessions.startFromPlugin(pluginId, params),
-        send: (pluginId, sessionId, text) =>
-          this.sessions.sendFromPlugin(pluginId, sessionId, text),
-        now: () => Date.now(),
-      },
+      sessions: { ...this.pluginData.sessions, ...this.pluginControl.sessions },
       own: {
         setting: (pluginId, key) => this.plugins.settingValue(pluginId, key),
         secret: (pluginId, key) => this.pluginSecret(pluginId, key),
@@ -1258,7 +1254,7 @@ export class AgentHost {
     client: this.pluginHost,
     refs: this.pluginRefs,
     infos: this.pluginData.infos,
-    title: (pluginId) => this.plugins.titleOf(pluginId),
+    ...this.pluginControl.hooks,
     log: (level, message) => writeLog(level, 'plugins', message),
   })
   /** Tells plugins which of the lists they read changed. */
@@ -3114,6 +3110,7 @@ export class AgentHost {
         this.usage.record(recordHidden(agentId, turn, sessionId, Date.now())),
       launcher: options.launcher ?? processLauncher(platform),
       settings: () => this.settings,
+      toolPlugins: () => this.pluginHooks.wants('session.beforeTool'),
       reportsDir: path.join(options.userDataPath, 'agent-reports'),
       adaptersDir,
       sessionRouterPath: options.sessionRouterPath ?? null,
@@ -8194,6 +8191,7 @@ export class AgentHost {
       settings: this.settings,
       updateSettings: (next) => this.updateSettings(next),
       agents: this.agents,
+      agentOptions: this.pluginControl.agentOptions,
       artifacts: this.artifacts,
       artifactService: this.artifactService,
       bots: this.bots,
@@ -8268,6 +8266,7 @@ export class AgentHost {
       if (seq !== this.pluginSyncSeq) return
       this.pushPluginState()
       this.hub.broadcast({ type: 'plugins.changed' })
+      this.sessions.toolPluginsChanged(this.pluginHooks.wants('session.beforeTool'))
       const nextTools = JSON.stringify(this.plugins.tools())
       if (nextTools !== this.lastPluginTools) {
         this.lastPluginTools = nextTools
@@ -11914,6 +11913,8 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return this.userSends.run(sessionId, () => sessions.steer(sessionId, itemId))
       },
+      'sessions.sendOriginal': ({ sessionId, entryId }, { portId }) =>
+        this.userSends.run(sessionId, () => sessions.sendOriginal(sessionId, entryId, portId)),
       'sessions.sendNow': ({ sessionId, itemId }) => {
         sessions.assertUserWritable(sessionId)
         return this.userSends.run(sessionId, () => sessions.sendNow(sessionId, itemId))
@@ -11925,6 +11926,7 @@ export class AgentHost {
       'sessions.blob': ({ sessionId, hash }) => sessions.blob(sessionId, hash),
       'sessions.setConfigOption': ({ sessionId, optionId, value }) => {
         sessions.assertUserWritable(sessionId)
+        sessions.pluginRouting.userPicked(sessionId)
         return sessions.setConfigOption(sessionId, optionId, value)
       },
       'sessions.refreshModels': ({ sessionId }) => sessions.refreshModels(sessionId),
@@ -12232,13 +12234,8 @@ export class AgentHost {
         }
         return plugin
       },
-      'plugins.setSetting': ({ pluginId, key, value }) =>
-        this.plugins.setSetting(pluginId, key, value),
+      ...pluginChoiceHandlers(this.plugins),
       'plugins.setSecret': ({ pluginId, key, value }) => this.setPluginSecret(pluginId, key, value),
-      'plugins.setChannelKinds': ({ pluginId, channel, kinds }) =>
-        this.plugins.setChannelKinds(pluginId, channel, kinds),
-      'plugins.setToolAgents': ({ pluginId, agents }) =>
-        this.plugins.setToolAgents(pluginId, agents),
       'plugins.reload': async ({ pluginId }) => {
         await this.plugins.reload(pluginId)
         await this.pluginScripts.whenReady()

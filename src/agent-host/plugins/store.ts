@@ -6,6 +6,11 @@ import { isArtifactTypeName } from '@shared/artifact-types'
 import { LISTING_ID, MARKET_ICON_LIMITS } from '@shared/market-publish'
 import { isPluginNoticeKind, type PluginNoticeKind } from '@shared/plugin-channels'
 import {
+  parsePluginControls,
+  PLUGIN_CONTROLS_DEFAULT,
+  type PluginControls,
+} from '@shared/plugin-controls'
+import {
   PLUGIN_FOLDERS,
   PLUGIN_ID,
   PLUGIN_ITEM_NAME,
@@ -115,6 +120,46 @@ export interface PluginRecord {
   status: string | null
   /** The agents its tools go to; every agent by default. */
   toolAgents: 'all' | AgentId[]
+  /**
+   * What the user decided on its page. A plugin from before there was anything to decide has none,
+   * and keeps what it was installed with: see `controlsOf`.
+   */
+  controls?: PluginControls
+}
+
+/** The record of a plugin that is installed now, before anything of its version is in place. */
+export function newRecord(
+  id: string,
+  source: PluginSource,
+  dir: string,
+  contents: PluginContents,
+  now: number,
+): PluginRecord {
+  return {
+    id,
+    source,
+    development: source.kind === 'local',
+    enabled: true,
+    installedAt: now,
+    updatedAt: now,
+    revision: null,
+    origin: null,
+    dir,
+    contents,
+    kept: { skills: [], servers: [], workflows: [] },
+    skipped: [],
+    wasOn: [],
+    previous: null,
+    held: null,
+    availableUpdate: null,
+    declined: null,
+    updateError: null,
+    values: {},
+    channelKinds: {},
+    status: null,
+    toolAgents: 'all',
+    controls: { ...PLUGIN_CONTROLS_DEFAULT },
+  }
 }
 
 export interface PluginsFile {
@@ -667,6 +712,7 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
       channelKinds: channelKindsOf(raw.channelKinds, contents),
       status: statusOf(raw.status),
       toolAgents: toolAgentsOf(raw.toolAgents),
+      ...(raw.controls === undefined ? {} : { controls: parsePluginControls(raw.controls) }),
     }
   }
   const pendingRemovals = Array.isArray(data.pendingRemovals)

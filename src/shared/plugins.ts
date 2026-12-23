@@ -9,6 +9,7 @@ import type { ArtifactTypeName } from './artifact-types'
 import type { McpSpec } from './marketplace'
 import type { PluginLinkDecl, PluginMentionDecl } from './plugin-refs'
 import type { PluginChannelDecl, PluginNoticeKind } from './plugin-channels'
+import type { PluginControls } from './plugin-controls'
 import { customUrlOrigin, type PluginBotChannelDecl } from './plugin-bot-channels'
 import type { MemoryLayer } from './memory'
 import type { PluginMemoryBackendDecl } from './plugin-memory'
@@ -142,8 +143,9 @@ export function pluginItem(id: string): { pluginId: string; name: string } | nul
 
 /**
  * Kettu's own events a manifest may name under `events`, each with the permission a plugin needs
- * to receive it. `session.beforeSend` and `session.permissionRequested` are hooks that may act;
- * every other one is only told.
+ * to receive it, or the ones any of which will do. The `before` events and
+ * `session.permissionRequested` are hooks that may act, each only as far as the permissions the
+ * plugin holds; every other one is only told.
  */
 export const PLUGIN_HOOK_EVENTS = {
   'session.created': 'sessions.summary',
@@ -153,8 +155,10 @@ export const PLUGIN_HOOK_EVENTS = {
   'session.unarchived': 'sessions.summary',
   'session.activityChanged': 'sessions.summary',
   'session.output': 'sessions.content',
-  'session.beforeSend': 'prompt.attach',
-  'session.permissionRequested': 'requests.check',
+  'session.beforeSend': ['prompt.attach', 'prompt.rewrite'],
+  'session.beforeRoute': 'routing.choose',
+  'session.beforeTool': 'requests.check',
+  'session.permissionRequested': ['requests.check', 'requests.decide'],
   'session.toolFinished': 'sessions.summary',
   'session.turnEnded': 'sessions.summary',
   'session.needsUser': 'sessions.summary',
@@ -163,9 +167,15 @@ export const PLUGIN_HOOK_EVENTS = {
   'task.stepEnded': 'sessions.summary',
   'autofix.changed': 'sessions.summary',
   'workspace.changed': 'workspace.read',
-} as const satisfies Record<string, FixedPermission>
+} as const satisfies Record<string, FixedPermission | readonly FixedPermission[]>
 
 export type PluginHookEvent = keyof typeof PLUGIN_HOOK_EVENTS
+
+/** The permissions any of which lets a plugin receive the event. */
+export function hookPermissions(event: PluginHookEvent): readonly FixedPermission[] {
+  const needed: FixedPermission | readonly FixedPermission[] = PLUGIN_HOOK_EVENTS[event]
+  return typeof needed === 'string' ? [needed] : needed
+}
 
 export function isPluginHookEvent(name: string): name is PluginHookEvent {
   return Object.hasOwn(PLUGIN_HOOK_EVENTS, name)
@@ -617,6 +627,8 @@ export interface InstalledKettuPlugin {
   heldBack?: string | null
   /** The agents its tools go to; absent from older hosts, which give them to every agent. */
   toolAgents?: 'all' | AgentId[]
+  /** What the user decided about it on its page; absent from older hosts. */
+  controls?: PluginControls
   /** Memory layers currently routed to this plugin's `memoryBackend` (for uninstall impact previews). */
   activeMemoryLayers?: MemoryLayer[]
   /** The recall that names it, and whether it is off for it; null without one, absent from older hosts. */

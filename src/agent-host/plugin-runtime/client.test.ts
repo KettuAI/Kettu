@@ -642,6 +642,9 @@ function apiDeps() {
     project: vi.fn(),
     start: vi.fn(async () => 'new'),
     send: vi.fn(async () => ({ delivered: 'sent' as const })),
+    fork: vi.fn(async () => 'fork'),
+    limits: () => ({ atOnce: null, perDay: null }),
+    widestMode: () => 'default' as const,
     now: () => 0,
   }
   const transport = vi.fn<HttpTransport>(async () => ({
@@ -676,11 +679,18 @@ describe('the plugin API', () => {
     for (const [name, call] of Object.entries(api)) {
       if (call.permission === null) continue
       gated++
-      const needs = call.permission === 'network' ? 'network:<domain>' : call.permission
+      // A call that takes any of several names them all.
+      const needs =
+        call.permission === 'network'
+          ? '"network:<domain>"'
+          : [call.permission]
+              .flat()
+              .map((permission) => `"${permission}"`)
+              .join(' or ')
       expect(
         await client.call('bare', 'call', [name, 'https://api.example.com/', {}]),
         name,
-      ).toEqual({ error: expect.stringContaining(`"${needs}"`) })
+      ).toEqual({ error: expect.stringContaining(needs) })
     }
     expect(gated).toBeGreaterThan(0)
     expect(transport).not.toHaveBeenCalled()
@@ -697,7 +707,8 @@ describe('the plugin API', () => {
       add(`only-${permission}`, RELAY, ['command:run'], [permission])
       await client.activate(`only-${permission}`, 'command:run')
       for (const [name, call] of Object.entries(api)) {
-        if (call.permission === null || call.permission === permission) continue
+        if (call.permission === null) continue
+        if ([call.permission].flat().includes(permission)) continue
         if (permission === 'network.custom' && call.permission === 'network') continue
         const answer = (await client.call(`only-${permission}`, 'call', [name, {}])) as {
           error?: string
@@ -708,7 +719,9 @@ describe('the plugin API', () => {
     // Every call asks for a permission a plugin can declare.
     for (const call of Object.values(api)) {
       if (call.permission === null || call.permission === 'network') continue
-      expect(PLUGIN_PERMISSIONS as readonly string[]).toContain(call.permission)
+      for (const permission of [call.permission].flat()) {
+        expect(PLUGIN_PERMISSIONS as readonly string[]).toContain(permission)
+      }
     }
   })
 
@@ -834,7 +847,8 @@ describe('the plugin API', () => {
   })
 
   it('only adds calls within a version', () => {
-    // The calls version 1 shipped with; one that goes missing or changes its permission breaks plugins.
+    // The calls version 1 shipped with; one that goes missing or no longer takes its permission
+    // breaks plugins.
     const shipped: Record<string, string | null> = {
       'api.version': null,
       'app.locale': null,
@@ -854,7 +868,7 @@ describe('the plugin API', () => {
     }
     const api = createPluginApi(apiDeps().deps)
     for (const [name, permission] of Object.entries(shipped)) {
-      expect(api[name]?.permission, name).toBe(permission)
+      expect([api[name]?.permission].flat(), name).toContain(permission)
     }
     expect(api['crypto.sha256']?.permission).toBeNull()
     expect(api['crypto.hmacSha256']?.permission).toBeNull()

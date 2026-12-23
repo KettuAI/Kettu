@@ -22,14 +22,14 @@ export const PERMISSION_TABLE = {
   'sessions.summary': { risk: 'normal', text: 'sessionsSummary' },
   'sessions.content': { risk: 'high', text: 'sessionsContent' },
   'sessions.start': { risk: 'high', text: 'sessionsStart' },
-  'sessions.control': { risk: 'high', text: 'sessionsControl', pending: true },
+  'sessions.control': { risk: 'high', text: 'sessionsControl' },
   // Around a message and an approval
   'prompt.attach': { risk: 'caution', text: 'promptAttach' },
-  'prompt.rewrite': { risk: 'high', text: 'promptRewrite', pending: true },
-  'routing.choose': { risk: 'caution', text: 'routingChoose', pending: true },
+  'prompt.rewrite': { risk: 'high', text: 'promptRewrite' },
+  'routing.choose': { risk: 'caution', text: 'routingChoose' },
   'requests.check': { risk: 'caution', text: 'requestsCheck' },
   'requests.answer': { risk: 'high', text: 'requestsAnswer' },
-  'requests.decide': { risk: 'high', text: 'requestsDecide', pending: true },
+  'requests.decide': { risk: 'high', text: 'requestsDecide' },
   // The computer
   'files.read': { risk: 'high', text: 'filesRead', pending: true },
   'files.write': { risk: 'high', text: 'filesWrite', pending: true },

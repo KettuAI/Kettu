@@ -249,6 +249,8 @@
     }
   },
   "notice": {
+    "pluginRouted": "{{plugin}} sent this turn to {{to}}",
+    "pluginHeld": "{{plugin}} held your message",
     "worktreeKept": {
       "title": "Worktree kept",
       "uncommitted": "{{path}} has uncommitted changes, so Kettu did not clean it up.",
@@ -979,6 +981,7 @@
     }
   },
   "permission": {
+    "pluginAsks": "{{plugin}} wants you to confirm this first: {{reason}}",
     "allowOnce": "Allow once",
     "allowAlways": "Always allow {{changes}}",
     "addRules": "{{rules}} {{place}}",
