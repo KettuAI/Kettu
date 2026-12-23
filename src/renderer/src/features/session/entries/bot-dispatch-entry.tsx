@@ -3,7 +3,6 @@
 // external reply delivery status, live status, retry/cancel, open session, and detach-to-normal-session.
 
 import { memo, useEffect, useState } from 'react'
-import { resolveSessionEffectiveEffortLabel } from '@shared/effort'
 import {
   ArrowRight01Icon,
   ComputerIcon,
@@ -34,6 +33,7 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { useNamesHosts } from '@renderer/stores/window-host'
 import { openSession } from '@renderer/stores/view'
+import { useSessionLevelName } from '@renderer/features/session/composer/level-name'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { RequestStatusBadge } from './bot-job'
 import './bot-cards.css'
@@ -62,6 +62,10 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
   const workConfig = useThreadsStore((s) =>
     workSessionId ? s.replicas[workSessionId]?.state?.session.config : undefined,
   )
+  const effectiveEffort = useSessionLevelName({
+    summaryEffort: workSummary?.effort,
+    config: workConfig,
+  })
   const [busy, setBusy] = useState(false)
   const [copyOpen, setCopyOpen] = useState(false)
 
@@ -73,10 +77,6 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
   if (!entry) return null
   const showHost = namesHosts || entry.targetHostId !== null
   const botName = bot?.name ?? t('work.botFallback')
-  const effectiveEffort = resolveSessionEffectiveEffortLabel({
-    summaryEffort: workSummary?.effort,
-    config: workConfig,
-  })
   const canRetry =
     entry.status === 'waiting_host' ||
     entry.status === 'failed' ||

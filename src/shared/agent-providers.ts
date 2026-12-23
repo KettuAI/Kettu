@@ -1449,10 +1449,7 @@ export function buildProviderEffortOption(
     category: 'thought_level',
     type: 'select',
     value,
-    choices: levels.map((level) => ({
-      value: level,
-      name: harnessId === 'pi' ? `Thinking: ${level}` : capitalizeEffort(level),
-    })),
+    choices: levels.map((level) => ({ value: level, name: capitalizeEffort(level) })),
   }
 }
 

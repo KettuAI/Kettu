@@ -619,6 +619,11 @@
       "description": "Cast a subtle blue-to-violet depth glow along the bottom of the model picker at higher effort levels.",
       "keywords": "effort ambient glow bottom light model picker blue violet"
     },
+    "effortTranslated": {
+      "name": "Show effort levels in the interface's language",
+      "description": "Levels keep the agent's own names, such as Low, High and Max. When on, the ones Kettu knows are translated, and the others keep their names.",
+      "keywords": "effort level thinking name translate translation language original Low High Xhigh Max"
+    },
     "uiSize": {
       "name": "Interface text size",
       "description": "The sidebar, title bar, Settings, menus, dialogs, tips and buttons. Replies, code and the terminal have sizes of their own.",

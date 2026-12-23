@@ -10,6 +10,7 @@ import { Switch } from '@renderer/components/ui/switch'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { fadeExit } from '@renderer/lib/motion'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { useLevelName } from './level-name'
 import { type SelectOption } from './levels'
 import { modelLists, resolveProviderModelName, shownChoice, splitChoiceName } from './model-list'
 import { isSelect } from './options'
@@ -85,6 +86,7 @@ export function SwitchStrip({
   onUndo?: () => void
 }) {
   const { t } = useTranslation('composer')
+  const levelName = useLevelName()
   const agentChanged = pending.agentId !== currentAgentId
   const roleChanged = pending.role !== undefined
   const model = provider ? shownProviderModel(provider, providers, config) : shown(config, 'model')
@@ -92,7 +94,9 @@ export function SwitchStrip({
     effortOption === undefined
       ? config.find((o): o is SelectOption => o.category === 'thought_level' && isSelect(o))
       : effortOption
-  const effort = shownOption(levelOption ?? undefined)
+  const effort =
+    levelOption &&
+    levelName(levelOption.pending?.value ?? String(levelOption.value), shownOption(levelOption))
   const mode = shown(config, 'mode')
   const settings = [model, effort, mode].filter(Boolean).join(' · ')
   const exitedRole = pending.prevRoleTitle ?? currentRoleTitle ?? ''
