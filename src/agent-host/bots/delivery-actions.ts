@@ -20,6 +20,8 @@ import {
   isMissingWorktreeOrRepoError,
 } from './delivery'
 import type { WebhookSessions } from './webhook-sessions'
+import type { RequestLedger } from './request-ledger'
+import { HeldCleanups } from './held-cleanups'
 import type { WatchedMap, BotRequestReworkBoundary } from './manager-state'
 import type { BotManagerDeps } from './manager-deps'
 import { DELIVERY_SWEEP_EVERY_MS, DELIVERY_WATCH_MS } from './manager-timings'
@@ -33,7 +35,7 @@ import {
 export interface DeliveryActionsHost {
   readonly deps: BotManagerDeps
   readonly bots: Map<string, Bot>
-  readonly requests: Map<string, BotRequest>
+  readonly requests: RequestLedger
   readonly pendingReports: WatchedMap<string, BotRequest[]>
   disposed(): boolean
   readonly pendingRework: Map<string, BotRequestReworkBoundary>
@@ -79,13 +81,27 @@ export interface DeliveryActionsHost {
   ): Promise<void>
   syncRemoteDelivery(request: BotRequest): Promise<void>
   hasOpenChildWork(request: BotRequest): boolean
+  saveRuntimeSoon(): void
 }
 
 /** What becomes of a finished work's folder: merging, keeping and cleaning up. */
 export class DeliveryActions {
   private deliverySweepInFlight = false
 
-  constructor(private readonly host: DeliveryActionsHost) {}
+  /** Undelivered work whose worktree was in use when it was to be cleaned up. */
+  readonly heldCleanups: HeldCleanups
+
+  constructor(private readonly host: DeliveryActionsHost) {
+    this.heldCleanups = new HeldCleanups({
+      requests: host.requests,
+      now: () => host.now(),
+      disposed: () => host.disposed(),
+      log: (message) => host.deps.log('info', message),
+      inUse: (request) => this.workSessionInUse(request),
+      cleanUp: (request) => this.cleanUpUndelivered(request, 'hold-ended'),
+      changed: () => host.saveRuntimeSoon(),
+    })
+  }
 
   /** Read-only check for whether a local worktree is cleanly merged without attempting removal. */
   private async inspectWorkWorktreeMerged(request: BotRequest): Promise<boolean> {
@@ -265,6 +281,18 @@ export class DeliveryActions {
     return null
   }
 
+  /**
+   * As `workSessionCleanupHold`, for a later try: by then the user may run something in the
+   * worktree, or a restart may have cut off work the user is still to decide on.
+   */
+  private workSessionInUse(request: BotRequest): string | null {
+    const held = this.workSessionCleanupHold(request)
+    if (held !== null || !request.sessionId || request.targetHostId !== null) return held
+    const { sessions } = this.host.deps
+    if (sessions.hasRunningWork?.(request.sessionId) === true) return 'running work'
+    return sessions.workState?.(request.sessionId)?.interrupted != null ? 'interrupted' : null
+  }
+
   canAttemptDeliveryCleanup(requestId: string, now: number): boolean {
     const state = this.host.deliveryCleanupFailures.get(requestId)
     if (!state) return true
@@ -387,7 +415,8 @@ export class DeliveryActions {
 
   /**
    * Removes the worktree of ended work that reported no delivery once nothing in it is left to
-   * keep: no commit outside its base and no uncommitted file. One holding a change stays.
+   * keep: no commit outside its base and no uncommitted file. One holding a change stays. One in
+   * use is tried again once it no longer is.
    */
   async cleanUpUndelivered(request: BotRequest, reason = 'undelivered'): Promise<void> {
     if (
@@ -405,6 +434,7 @@ export class DeliveryActions {
         'info',
         `Skipped undelivered worktree cleanup for request ${request.id} (session=${request.sessionId}, branch=${request.branch ?? 'none'}, reason=${reason}): held (${held})`,
       )
+      this.heldCleanups.wait(request.id, false)
       return
     }
     this.host.deliveryCleaning.add(request.id)
@@ -412,6 +442,9 @@ export class DeliveryActions {
     const { status } = request
     try {
       const result = await this.host.removeWorkWorktree(request, 'merged', { explain: true })
+      // Nothing in it would be lost, but it came to be in use, or is on the computer it is on.
+      if (result === 'merged_kept') this.heldCleanups.wait(request.id, true)
+      else this.heldCleanups.drop(request.id)
       if (result === 'removed') {
         this.host.deps.log(
           'info',
@@ -423,6 +456,7 @@ export class DeliveryActions {
         this.host.cleanedUndeliveredWorktrees.add(request.id)
       }
     } catch (error) {
+      this.heldCleanups.drop(request.id)
       this.host.deps.log(
         'warn',
         `Could not clean up the worktree of ${request.id}: ${error instanceof Error ? error.message : String(error)}`,
