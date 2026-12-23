@@ -18,6 +18,7 @@ import {
   buildOpenCodeProviderEntry,
   buildSessionProviderLaunch,
   clearTerminalProviderConfig,
+  codexWindow,
   inspectClaudeNativeEndpoint,
   mergeOpenCodeConfigContent,
   PI_PROVIDERS_ENV,
@@ -176,6 +177,31 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
     })
     expect(magpieSpec.claudeFlagEnv?.ANTHROPIC_AUTH_TOKEN).toBe('local-claude-code')
     expect(magpieSpec.claudeFlagEnv?.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:3425')
+  })
+
+  it('tells a Codex window someone chose from one public data filled in (#9916)', () => {
+    const provider = makeProvider({
+      models: [
+        { id: 'own', contextWindow: 500_000, price: null, enabled: true, source: 'custom' },
+        {
+          id: 'filled',
+          contextWindow: 1_000_000,
+          contextFilled: true,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        { id: 'none', contextWindow: null, price: null, enabled: true, source: 'custom' },
+      ],
+    })
+    const binding = { providerId: provider.id, mainModel: 'own' }
+    expect(codexWindow(provider, binding, 'own')).toEqual({ tokens: 500_000, guessed: false })
+    expect(codexWindow(provider, binding, 'filled')).toEqual({ tokens: 1_000_000, guessed: true })
+    expect(codexWindow(provider, binding, 'none')).toBeNull()
+    expect(codexWindow(provider, { ...binding, contextWindow: 300_000 }, 'filled')).toEqual({
+      tokens: 300_000,
+      guessed: false,
+    })
   })
 
   it('Codex 正确生成 bearer / x-api-key 与 http_headers 线程配置', () => {
