@@ -2842,6 +2842,10 @@
   },
   "bot": {
     "mainChat": "主对话",
+    "groups": {
+      "tooMany": "每台电脑最多创建 {{max}} 个 Bot 分组",
+      "missing": "未找到该 Bot 分组"
+    },
     "export": {
       "chat": "对话",
       "you": "你",

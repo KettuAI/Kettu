@@ -353,6 +353,23 @@ describe('moving a Bot to another computer', () => {
     expectKept(studio)
   })
 
+  it('goes into the group of the same name there, made when there is none', async () => {
+    const ops = await studio.bots.groups.create('Ops', [BOT])
+    await studio.bots.moveHome(BOT, 'laptop')
+    expect(await studio.bots.groups.list()).toEqual({ groups: [ops], members: {} })
+    const there = await laptop.bots.groups.list()
+    expect(there.groups.map((group) => group.name)).toEqual(['Ops'])
+    expect(there.members).toEqual({ [BOT]: there.groups[0]!.id })
+  })
+
+  it('moves all the same, ungrouped, when its group cannot be made there', async () => {
+    await studio.bots.groups.create('Ops', [BOT])
+    vi.spyOn(laptop.bots.groups, 'join').mockRejectedValue(new Error('Disk is full'))
+    await studio.bots.moveHome(BOT, 'laptop')
+    expect(await has(laptop)).toBe(true)
+    expect(await laptop.bots.groups.list()).toEqual({ groups: [], members: {} })
+  })
+
   it('lets nothing write in, wake or reopen a chat that stayed', async () => {
     await studio.bots.moveHome(BOT, 'laptop')
     studio = await restart(studio, 'laptop')

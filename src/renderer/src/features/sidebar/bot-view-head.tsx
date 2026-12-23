@@ -6,9 +6,9 @@ import { useTranslation } from 'react-i18next'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { openBotEditor } from '@renderer/stores/view'
-import { NewBotHostPickerButton } from './bot-group'
 import { useBotImportHost, useBotSectionEntries } from './bot-group-hooks'
 import { BotFoldAvatars, BotHeadMenuItems, BotHeadMoreButton } from './bot-head'
+import { NewBotHostPickerButton } from './new-bot-button'
 
 interface BotViewHead {
   tools: ReactNode
@@ -46,7 +46,9 @@ export function useBotViewHead({
   const botIds = useMemo(() => entries.map((entry) => entry.bot.id), [entries])
   const [moreOpen, setMoreOpen] = useState(false)
   const [addOpen, setAddOpen] = useState(false)
-  const menu = <BotHeadMenuItems importHost={importHost} botIds={botIds} />
+  const menu = (
+    <BotHeadMenuItems importHost={importHost} botIds={botIds} hosts={hosts} merged={merged} />
+  )
   const hostId = hosts[0] ?? null
 
   const tools = (
