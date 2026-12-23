@@ -4,7 +4,7 @@
 // page hides it, and a call that comes anyway is refused.
 
 import {
-  ATTENTION_SETTING,
+  attentionSetting,
   attentionBackgroundTasks,
   attentionNotice,
   attentionSoundScenario,
@@ -488,7 +488,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     } else {
       notifyAttention(attention, deps)
     }
-    if (!isPushed && currentSettings.notifications[ATTENTION_SETTING[attention.kind]]) {
+    if (!isPushed && currentSettings.notifications[attentionSetting(attention)]) {
       const scenario = attentionSoundScenario(attention)
       const preset = resolveNotificationSound(currentSettings.notifications, scenario, {
         focused: inFront(),
@@ -502,7 +502,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     }
     // In front, a session's turn shows in the page in place of the browser's notification.
     const notice = inFront() ? attentionNotice(attention) : null
-    if (notice && currentSettings.notifications[ATTENTION_SETTING[notice.kind]]) {
+    if (notice && currentSettings.notifications[attentionSetting(attention)]) {
       for (const listener of notices) listener(notice)
     }
   })

@@ -102,6 +102,7 @@ export const HOST_METHODS_OPEN = {
     'tasks.sessions',
     'tasks.checkRoles',
     'agentInbox.list',
+    'reminders.list',
   ],
   'settings.write': [
     'agents.reloadEnvironment',
@@ -669,6 +670,10 @@ export const HOST_METHODS_CLOSED = {
     'agentInbox.reopen',
     'agentInbox.archive',
     'agentInbox.archiveReports',
+    'reminders.set',
+    'reminders.cancel',
+    'reminders.complete',
+    'reminders.undo',
     'memory.backendStatus',
     'computer.show',
     'computer.remoteCall',
