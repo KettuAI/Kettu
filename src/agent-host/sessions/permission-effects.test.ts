@@ -32,16 +32,21 @@ import {
   COMMANDS_EFFECTS,
   DESCRIBED_HARNESSES,
   describesMode,
+  effectText,
   FILES_EFFECTS,
   hostPermissionsKnown,
   isAgentDecided,
   levelEffect,
   modeEffect,
   NETWORK_EFFECTS,
+  PLUGIN_APPROVED,
+  pluginsApprove,
   routineEffect,
   scopeEffect,
 } from '@shared/permission-effects'
 import { isRankedHarness, rankedModesOf, WORKFLOW_PERMISSION_MODES } from '@shared/permission-modes'
+import { PLUGIN_CONTROLS_DEFAULT } from '@shared/plugin-controls'
+import type { PluginContents } from '@shared/plugins'
 import { askingModeForScope, type PermissionScope } from '@shared/routines'
 
 const LEVELS: readonly PermissionScope['level'][] = ['read', 'edit', 'commands']
@@ -95,6 +100,43 @@ describe('permission explanations', () => {
     }
     expect(en.files.any).toContain('outside this folder')
     expect(zh.files.any).toContain('可以改这个文件夹以外的文件')
+  })
+
+  it('name the rules of a plugin the user lets approve for them, and only then', () => {
+    const plugin = (enabled: boolean, approves: boolean | undefined, permissions: string[]) => ({
+      enabled,
+      contents: { permissions } as PluginContents,
+      controls: approves === undefined ? undefined : { ...PLUGIN_CONTROLS_DEFAULT, approves },
+    })
+    const decides = ['requests.decide']
+    expect(pluginsApprove([])).toBe(false)
+    expect(pluginsApprove([plugin(true, false, decides), plugin(false, true, decides)])).toBe(false)
+    expect(pluginsApprove([plugin(true, undefined, decides), plugin(true, true, [])])).toBe(false)
+    expect(pluginsApprove([plugin(true, false, decides), plugin(true, true, decides)])).toBe(true)
+
+    const asking = modeEffect('pi', 'default')
+    const waiting = { files: 'approval', commands: 'approval', network: 'approval' } as const
+    expect(asking).toMatchObject(waiting)
+    for (const line of ['files', 'commands', 'network'] as const) {
+      expect(effectText(line, asking, false)).toBe(`${line}.approval`)
+      expect(effectText(line, asking, true)).toBe(`pluginApproval.${line}.approval`)
+      // What waits for no yes reads the same either way.
+      const full = modeEffect('pi', 'full-access')
+      expect(effectText(line, full, true)).toBe(`${line}.any`)
+    }
+    for (const [texts, users, rules] of [
+      [en, /you approve|your approval/, 'you or a plugin’s rules approve'],
+      [zh, /你同意|你先同意/, '你或插件的规则'],
+    ] as const) {
+      for (const line of ['files', 'commands', 'network'] as const) {
+        const waits = Object.entries(texts[line]).filter(([, text]) => users.test(text))
+        expect(waits.map(([code]) => code).sort()).toEqual([...PLUGIN_APPROVED[line]].sort())
+        expect(Object.keys(texts.pluginApproval[line]).sort()).toEqual(
+          [...PLUGIN_APPROVED[line]].sort(),
+        )
+        for (const text of Object.values(texts.pluginApproval[line])) expect(text).toContain(rules)
+      }
+    }
   })
 
   it('never word Full access as less than it is', () => {

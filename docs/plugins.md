@@ -354,6 +354,22 @@ Handle seven hooks (activated via `memoryBackend:<id>`):
 - `memory.create` / `memory.update` -> `{ ok: true, entry }` or `{ ok: false, code, message }`
 - `memory.delete` -> `{ ok: true, deleted }` or `{ ok: false, code, message }`
 
+### Notification Channels (`channels`)
+
+Each entry under `channels` has an `id`, a `title` and an optional `description`. The user picks on the plugin's page which kinds of notices go to it, and each one reaches the script as `channel.notice` with `channel`, `kind`, `title` and, with `sessions.content`, `text` of at most 500 characters.
+
+From Kettu 0.1.99 the notice of a Routine's run that ended also has `fullText`, wherever it has `text`: the whole answer, or the whole error of a run that failed, as Markdown of up to 64 KB with secrets masked. `text` is still its first line, so a plugin that does not know the field works as before. Send all of it, and cut it only where the service does, saying so:
+
+```js
+const LIMIT = 4000
+const CUT = '\n\n(cut, open Kettu to read the rest)'
+
+kettu.on('channel.notice', async (notice) => {
+  const text = notice.fullText ?? notice.text ?? ''
+  await send(notice.title, text.length > LIMIT ? text.slice(0, LIMIT - CUT.length) + CUT : text)
+})
+```
+
 ### Bidirectional Bot Channels (`botChannels`, requires `bots.bridge`)
 
 A Bot channel lets people talk to the user's Bots from a chat service. The plugin carries messages both ways and says what it knows of each: who wrote it, and what it is about. Kettu picks the session, applies what the Bot's owner allows and runs the agent. A plugin cannot choose the agent, the model or the effort; only the user does, in Kettu.

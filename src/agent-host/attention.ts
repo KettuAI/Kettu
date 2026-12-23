@@ -4,6 +4,7 @@
 import path from 'node:path'
 import { diffHunkStats } from '@shared/diff-hunks'
 import type { NotificationSoundScenario } from '@shared/notification-sounds'
+import { plainLine } from '@shared/plain-line'
 import { splitRecommended } from '@shared/recommended'
 import type { LiveQuickOptions } from '@shared/remote/push'
 import {
@@ -234,14 +235,7 @@ export function replySummary(thread: ThreadState): string | null {
       .filter((part) => part !== '')
     // A heading names the reply; the paragraph under it says what happened.
     const paragraph = paragraphs.find((part) => !/^#{1,6}\s/.test(part)) ?? paragraphs[0] ?? ''
-    const text = paragraph
-      .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
-      .replace(/^\s{0,3}(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s?)/gm, '')
-      .replace(/(\*\*|\*|~~|`)(.+?)\1/g, '$2')
-      // Underscores mark emphasis only at a word's edges, never inside snake_case names.
-      .replace(/(?<!\w)(__|_)(?=\S)(.+?)(?<=\S)\1(?!\w)/g, '$2')
-      .replace(/\s+/g, ' ')
-      .trim()
+    const text = plainLine(paragraph)
     return text || null
   }
   return null

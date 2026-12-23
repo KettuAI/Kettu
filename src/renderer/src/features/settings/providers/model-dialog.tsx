@@ -8,6 +8,7 @@ import {
   type ModelReasoningLevel,
   type ProviderModel,
 } from '@shared/providers'
+import { withEditedPrice } from '@shared/provider-price'
 import { Dialog } from '@renderer/components/ui/dialog'
 import { errorMessage } from '@renderer/lib/host'
 import { ControlError, SetButton, SettingSelect, SettingSwitch } from '../controls'
@@ -118,14 +119,7 @@ function ModelForm({
       id: modelId.trim(),
       contextWindow,
       reasoning,
-      price: priced
-        ? ({
-            ...(model?.price ?? {}),
-            input: inputPrice ?? 0,
-            output: outputPrice ?? 0,
-            currency,
-          } satisfies ModelPrice)
-        : null,
+      price: model?.price ?? null,
       userModified: true,
     }
     if (name.trim()) next.name = name.trim()
@@ -138,7 +132,15 @@ function ModelForm({
     }
     if (reasoning && levels.length > 0) next.reasoningLevels = levels
     else delete next.reasoningLevels
-    return next
+    const price: ModelPrice | null = priced
+      ? {
+          ...(model?.price ?? {}),
+          input: inputPrice ?? 0,
+          output: outputPrice ?? 0,
+          currency,
+        }
+      : null
+    return withEditedPrice(next, price)
   }
 
   const submit = (event: FormEvent) => {

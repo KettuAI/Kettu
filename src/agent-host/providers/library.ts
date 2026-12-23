@@ -9,6 +9,7 @@ import { uniqueAtomicTempPath } from '../settings-file'
 import type { HostSyncModelProviderItem } from '@shared/config-sync-bridge'
 import { pluginProvider } from '@shared/plugin-additions'
 import { providerNewModels } from '@shared/provider-new-models'
+import { keepPriceCleared } from '@shared/provider-price'
 import {
   PROVIDER_ID_RE,
   PROVIDER_MAX_BALANCE_SCALE,
@@ -1261,7 +1262,10 @@ export class ProviderLibrary implements ProviderLibraryService {
 
       const nextEntry: StoredProvider = {
         ...(patch.models !== undefined
-          ? withProviderModels(cloneProvider(current), structuredClone([...patch.models]))
+          ? withProviderModels(
+              cloneProvider(current),
+              keepPriceCleared(structuredClone([...patch.models]), current.models),
+            )
           : cloneProvider(current)),
         ...(patch.name !== undefined ? { name: patch.name } : {}),
         ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
@@ -1602,6 +1606,7 @@ export class ProviderLibrary implements ProviderLibraryService {
             ...(m.reasoningLevels !== undefined ? { reasoningLevels: [...m.reasoningLevels] } : {}),
             ...(m.protocols !== undefined ? { protocols: [...m.protocols] } : {}),
             price: m.price ? structuredClone(m.price) : null,
+            ...(m.priceCleared === true && !m.price ? { priceCleared: true } : {}),
             enabled: Boolean(m.enabled),
             ...(m.recommended !== undefined ? { recommended: Boolean(m.recommended) } : {}),
             source:
