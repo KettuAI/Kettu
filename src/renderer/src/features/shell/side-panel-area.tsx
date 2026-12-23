@@ -863,6 +863,7 @@ export function SidePanelArea({
             <span className="kp-glide-wing" />
           </span>
         )}
+        {glide === 'close' && !overlayGlide && <span aria-hidden className="kp-glide-edge" />}
       </ResizablePanel>
       {held && (
         <>
