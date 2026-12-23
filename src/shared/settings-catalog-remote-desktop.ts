@@ -75,6 +75,18 @@ export const remoteDesktopEntries = (onOff: readonly SettingOption[]) =>
       get: (file) => file.remoteDesktop.autoLockOnDisconnect,
       patch: (value) => ({ remoteDesktop: { autoLockOnDisconnect: value === true } }),
     },
+    'remote.remote-desktop-clipboard': {
+      ...base,
+      ...words('clipboard'),
+      row: 'remote-desktop-clipboard',
+      kind: 'switch',
+      options: onOff,
+      access: 'change',
+      plugins: 'closed',
+      on: sharesScreen,
+      get: (file) => file.remoteDesktop.shareClipboard,
+      patch: (value) => ({ remoteDesktop: { shareClipboard: value === true } }),
+    },
     'remote.remote-desktop-modifiers': {
       ...base,
       ...words('modifiers'),

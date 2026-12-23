@@ -4011,6 +4011,11 @@
         "description": "Locks this computer once the last device that controlled it disconnects.",
         "keywords": "remote desktop lock screen disconnect"
       },
+      "clipboard": {
+        "name": "Share the clipboard",
+        "description": "Text copied here or on the device that controls this computer can be pasted on the other. Text a password manager marks as private stays where it is.",
+        "keywords": "remote desktop clipboard copy paste text sync"
+      },
       "modifiers": {
         "name": "Match shortcut keys between systems",
         "description": "Command on a Mac works as Ctrl on Windows, and the other way round.",
