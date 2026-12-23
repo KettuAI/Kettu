@@ -1,5 +1,5 @@
 // Which agents a Bot that may only read can be held to that with: Kettu answers their requests, or
-// they have a mode of their own that Kettu can see is set. Any other may change things by itself.
+// they have a mode of their own that Kettu can see is set. No other has one it can confirm.
 
 import { harnessOf } from './agents'
 import { botModeAllowedByCeiling } from './permission-modes'
@@ -31,8 +31,8 @@ export function readHoldOf(agentId: AgentId): ReadHold {
 }
 
 /**
- * Whether work on a paired computer can be held to reading. A Kettu there from before it set
- * Cline's mode runs it in the one used last, and its answer does not tell.
+ * Whether work on a paired computer can be held to reading, as far as that computer's answer
+ * tells: it says nothing of the mode Cline starts in.
  */
 export function holdsReadThere(agentId: AgentId): boolean {
   return readHoldOf(agentId) !== 'none' && harnessOf(agentId) !== 'cline'

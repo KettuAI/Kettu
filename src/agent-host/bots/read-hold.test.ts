@@ -24,6 +24,7 @@ import type { InstalledBotChannel } from '../plugins/service'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager } from '../sessions'
+import { levelOfPrompt } from '../sessions/outside-turns'
 import type { SessionEvents } from '../sessions/deps'
 import { returnedFile, sessionsFile } from '../storage'
 import { BotManager } from './manager'
@@ -353,7 +354,7 @@ async function startHost(agentId: AgentId = 'codex', refuses: string[] = []) {
         }
       }
       if (call.kind === 'send_session' && far.outdated) {
-        return { ok: false, code: 'outdated', message: OUTDATED }
+        return { ok: false, code: 'outdated', message: 'Update Kettu on Far.' }
       }
       return { ok: true, data: null }
     },
@@ -472,7 +473,7 @@ async function makeBot(
     enabled: true,
     access: { member: level === 'full' ? 'act' : 'ask' },
   })
-  const far = grants[0]!.hostId !== null
+  const far = grants[0]!.kind === 'project' && grants[0]!.hostId !== null
   const { webhookId } = await h.bots.createWebhook(id, {
     name: 'CI',
     instruction: 'Look into it.',
@@ -805,12 +806,57 @@ describe('what another session passes on', { timeout: 30_000 }, () => {
     expect(h.modesFor('second')).toEqual(['read-only'])
   })
 
+  it('keeps the level its sender last worked at, also once that turn is over', async () => {
+    const h = await startHost()
+    const { botId } = await makeBot(h, 'codex')
+    await h.say(botId, 'first', 'thread')
+    await h.reached('first')
+    h.endTurn('first')
+    const sender = (await h.work(botId))[0]!.sessionId!
+    await vi.waitFor(() => expect(h.sessions.isSessionWorking(sender)).toBe(false))
+    const other = await h.sessions.createBotWorkSession({
+      projectPath: repo,
+      agentId: 'codex',
+      model: null,
+      prompt: 'other',
+      title: 'other',
+      level: 'full',
+      bot: { botId, role: 'work', requestId: 'r', homeHostId: null, sourceKind: 'main' },
+      from: { sessionId: '', title: 'Ops', report: false },
+    } as never)
+    await h.reached('other')
+    h.endTurn('other')
+    await vi.waitFor(() => expect(h.sessions.isSessionWorking(other.sessionId)).toBe(false))
+    const relay: FromSession = { sessionId: sender, title: 'Ops', report: false }
+    await h.sessions.sendFromTool(other.sessionId, 'second', relay, false)
+    await h.reached('second')
+    expect(h.modesFor('second')).toEqual(['read-only'])
+  })
+
   it('runs as the session does when it is the own words of the owner', async () => {
     const h = await startHost()
     const own: FromSession = { sessionId: 'other', title: 'Other', report: false }
     await h.sessions.sendFromTool(await owned(h), 'second', own, false)
     await h.reached('second')
     expect(h.modesFor('second')).toEqual(['agent-full-access'])
+  })
+
+  it("is turned down for a Bot's session whose agent nothing holds to reading", async () => {
+    const h = await startHost('omp')
+    const { botId } = await makeBot(h, 'omp', 'full')
+    await dispatch(h, botId, { kind: 'main', chatId: undefined })
+    await h.reached('first')
+    h.endTurn('first')
+    const sessionId = (await h.work(botId))[0]!.sessionId!
+    await vi.waitFor(() => expect(h.sessions.isSessionWorking(sessionId)).toBe(false))
+    const bot = { id: botId, name: 'Ops', level: 'read' as const }
+    const own = { sessionId: '', title: 'Ops', report: false, bot } as FromSession
+    await expect(
+      h.sessions.sendFromBot(sessionId, 'second', { ...own, outside: true }),
+    ).rejects.toMatchObject({ code: 'restricted' })
+    await h.sessions.sendFromBot(sessionId, 'third', own)
+    await h.reached('third')
+    expect(h.modesFor('second')).toEqual([])
   })
 
   it('is shown in the thread when nothing can hold it to its level', async () => {
@@ -828,6 +874,23 @@ describe('what another session passes on', { timeout: 30_000 }, () => {
       )
     })
     expect(h.modesFor('second')).toEqual([])
+  })
+})
+
+describe('what comes from outside to a session of the owner', () => {
+  const record = { origin: 'user' as const }
+  const from: FromSession = { sessionId: 'other', title: 'Other', outside: true }
+
+  it('only reads when its sender may only ask', () => {
+    expect(levelOfPrompt(record, { from: { ...from, access: 'ask' } })).toBe('read')
+    expect(levelOfPrompt(record, { from: { ...from, access: 'act' } })).toBeNull()
+  })
+
+  it('leaves the own mode to the owner, their own sessions and what Kettu reports', () => {
+    expect(levelOfPrompt(record, {})).toBeNull()
+    expect(levelOfPrompt(record, { from: { sessionId: 'mine', title: 'Mine' } })).toBeNull()
+    const ended = { agent: 'Codex', stopReason: 'end_turn' as const }
+    expect(levelOfPrompt(record, { from: { ...from, ended } })).toBeNull()
   })
 })
 

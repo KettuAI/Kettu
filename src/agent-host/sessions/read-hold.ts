@@ -22,20 +22,27 @@ export function isOutsideWork(bot: BotSessionRef | undefined, from?: FromSession
   return from?.outside === true || kind === 'channel' || kind === 'webhook'
 }
 
+/** Names an agent as the owner knows it. */
+interface AgentNames {
+  name(agentId: AgentId): string
+}
+
 /** Fails when work from outside may only read and its agent cannot be held to that. */
 export function assertReadHold(
   work: { agentId: AgentId; bot?: BotSessionRef; from?: FromSession },
   level: BotGrantLevel,
-  agentName: string,
+  agents: AgentNames,
 ): void {
   if (level !== 'read' || !isOutsideWork(work.bot, work.from)) return
-  if (readHoldOf(work.agentId) === 'none') throw readNotHeld(agentName)
+  if (readHoldOf(work.agentId) === 'none') throw readNotHeld(agents.name(work.agentId))
 }
 
 /** The same once the agent runs: the mode it was put in must be the one it reports. */
-export function assertHeldToRead(live: Live, agentName: string): void {
+export function assertHeldToRead(live: Live, agents: AgentNames): void {
   const { record, first } = live
   if (record.origin !== 'bot_work' || record.botWorkPermission?.level !== 'read') return
   if (!isOutsideWork(record.bot, first?.from)) return
-  if (!isHeldToRead(record.agentId, live.thread.session.config)) throw readNotHeld(agentName)
+  if (!isHeldToRead(record.agentId, live.thread.session.config)) {
+    throw readNotHeld(agents.name(record.agentId))
+  }
 }

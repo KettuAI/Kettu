@@ -101,8 +101,7 @@ const RESUME_LEVEL_VERSION = '0.1.99'
 
 /**
  * `from` for work someone outside asked for that goes on on a paired computer, with the level it
- * runs at there. Fails when that computer would go by its session's own mode instead, which its
- * owner may have widened since.
+ * runs at there. Fails when that computer does not say it goes by the level of each message.
  */
 export function resumeFromOutside(
   bot: Pick<Bot, 'id' | 'name' | 'avatar'>,

@@ -715,7 +715,7 @@ describe('Bot webhook entries', () => {
         webhookId: entry,
         at: 1,
         status: 'rejected',
-        reason: 'This address takes no calls right now.',
+        reason: 'Dev is paused.',
       },
       { id: 'wh_3', webhookId: entry, at: 0, status: 'rejected', cause: 'teapot' },
     ])

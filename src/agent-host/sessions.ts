@@ -1016,7 +1016,7 @@ import {
 import { removedWhileStarting, routineStartCancelled } from './sessions/start-cancelled'
 import { isExternalBotSource, botMemoryOnFinish } from './sessions/bot-sessions'
 import { toolChange } from './sessions/tool-names'
-import { mayShareTurn, OutsideTurns, type LevelPrompt } from './sessions/outside-turns'
+import { levelLeft, mayShareTurn, OutsideTurns, type LevelPrompt } from './sessions/outside-turns'
 import { sessionSentRefs } from './sessions/sent-refs'
 import { SideQuestions } from './sessions/side-questions'
 import { BotLevels } from './sessions/bot-levels'
@@ -6275,7 +6275,7 @@ export class SessionManager {
       params.level,
       requestedModeGrantLevel(params.agentId, params.mode),
     )
-    assertReadHold(params, level, agents.name(params.agentId))
+    assertReadHold(params, level, agents)
     let worktree: WorktreeRecord | undefined
     let newWorktree = false
     if (
@@ -8397,8 +8397,12 @@ export class SessionManager {
     const marked: FromSession =
       from.outside !== true && this.isFromOutside(from) ? { ...from, outside: true } : from
     // What its own turn may do goes with what it hands on; a report is no request.
-    const sender = marked.ended || marked.access ? undefined : this.live.get(marked.sessionId)
-    const level = sender && this.outsideTurns.levelOf(sender)
+    if (marked.ended || marked.access) return marked
+    const sender = this.live.get(marked.sessionId)
+    const record = sender?.record ?? this.records.get(marked.sessionId)
+    const level =
+      (sender && this.outsideTurns.levelOf(sender)) ??
+      (marked.outside && record ? levelLeft(record) : null)
     if (!level) return marked
     const { bot } = marked
     return {
@@ -17100,7 +17104,7 @@ export class SessionManager {
       throw routineStartCancelled()
     }
     if (live.startedMode) await this.applyStartedMode(live, runtime.connection)
-    assertHeldToRead(live, this.deps.agents.name(agentId))
+    assertHeldToRead(live, this.deps.agents)
     if (gone()) {
       if (live.removing || !this.has(live.id)) throw removedWhileStarting()
       return
@@ -43169,10 +43173,10 @@ export class SessionManager {
           option.id === restore.optionId ? { ...option, value: restore.value } : option,
         )
       : config
-    const turn = botTurnLevel(level, this.starterRankFromConfig(live.record.agentId, userConfig))
-    if (!turn.lowers || turn.level === 'full') return { mode: null }
     const agentId = live.record.agentId
-    if (outside && turn.level === 'read' && readHoldOf(agentId) === 'none') return null
+    if (outside && level === 'read' && readHoldOf(agentId) === 'none') return null
+    const turn = botTurnLevel(level, this.starterRankFromConfig(agentId, userConfig))
+    if (!turn.lowers || turn.level === 'full') return { mode: null }
     const asking = askingModeForScope(agentId, scopeLevelOf(turn.level))
     const option = config.find(
       (candidate) => candidate.category === 'mode' && candidate.type === 'select',

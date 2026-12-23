@@ -30,6 +30,14 @@ function lastLevel(record: LevelRecord): BotGrantLevel | null {
   return record.turnLevel === 'own' ? null : record.turnLevel
 }
 
+/** The level a session last worked at for someone outside; null when nothing tells. */
+export function levelLeft(
+  record: LevelRecord & Pick<SessionRecord, 'botWorkPermission'>,
+): BotGrantLevel | null {
+  const opened = record.origin === 'bot_work' ? record.botWorkPermission?.level : undefined
+  return lastLevel(record) ?? opened ?? null
+}
+
 /** Someone else's words another session passes on, not what Kettu itself tells of its work. */
 function isRelayed(from: FromSession): boolean {
   return from.outside === true && !from.ended && !from.event && !from.handoff
@@ -55,8 +63,9 @@ export function levelOfPrompt(record: LevelRecord, prompt: LevelPrompt): BotGran
   const level = from?.access && lifts ? levelOfTurnAccess(from.access) : lastLevel(record)
   if (level === null && from && isRelayed(from)) {
     if (lifts) return sender ?? 'read'
-    // A Bot's message to a session of the owner's own is held to the Bot's level on its way in.
-    if (!from.bot) return from.access === 'act' ? null : 'read'
+    // A Bot's message to a session of the owner's own is held to the Bot's level on its way in, and
+    // one that comes without a level is gated by where it comes from alone.
+    if (from.access === 'ask' && !from.bot) return 'read'
   }
   return level !== null && sender !== undefined ? minGrantLevel(level, sender) : level
 }
