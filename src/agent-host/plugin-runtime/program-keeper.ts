@@ -30,6 +30,7 @@ import {
   treeOf,
   type ProcessControl,
   type ProcessId,
+  type Terminated,
   type TreeRoot,
 } from '../process-tree'
 
@@ -65,6 +66,13 @@ export interface KeptTree {
 
 /** The tree of a program that has just been started. */
 export const keptTree = (root: ProcessId): KeptTree => ({ root, members: [], exited: false })
+
+/** What carries an owner's marks. */
+interface Marked {
+  found: TreeRoot[]
+  /** False when a way to find them failed. */
+  sure: boolean
+}
 
 /** What was started for one owner. */
 interface Owner<T extends KeptTree> {
@@ -254,21 +262,34 @@ export class ProgramKeeper<T extends KeptTree = KeptTree> {
   ): Promise<boolean> {
     const { control, platform, graceMs = quitting ? QUIT_GRACE_MS : GRACE_MS } = this.deps
     const tools = { quitting }
-    const marked =
-      marker === null ? { found: [], sure: true } : await this.markedBy(marker, quitting)
     const seenAt = Date.now()
-    const roots: TreeRoot[] = [
+    const known: TreeRoot[] = [
       ...programs.flatMap((program) => [
         program.exited ? program.root : { ...program.root, seenAt },
         ...program.members,
       ]),
       ...left,
-      ...marked.found,
     ]
-    if (roots.length === 0) return marked.sure
-    let terminated
+    const ask = async (roots: TreeRoot[]): Promise<Terminated | null> =>
+      roots.length > 0 ? terminateTrees(control, roots, tools) : null
+    const kill = async (asked: Terminated | null): Promise<void> => {
+      if (platform === 'win32' || !asked || asked.members.length === 0) return
+      await control.delay(graceMs)
+      for (const { target, error } of killSurvivors(control, asked)) {
+        this.deps.log('warn', `Could not end ${target} of a plugin's programs: ${error}`)
+      }
+    }
+    let marked: Marked = { found: [], sure: true }
     try {
-      terminated = await terminateTrees(control, roots, tools)
+      const first = ask(known)
+      // Finding the marks takes seconds on a busy computer, and the known ones do not wait for it.
+      const others = async (): Promise<void> => {
+        if (marker === null) return
+        marked = await this.markedBy(marker, quitting)
+        const asked = new Set((await first)?.members.map(({ pid }) => pid))
+        await kill(await ask(marked.found.filter(({ pid }) => !asked.has(pid))))
+      }
+      await Promise.all([first.then(kill), others()])
     } catch (error) {
       // Without a listing the groups are still known.
       this.deps.log('warn', `Could not list a plugin's programs: ${(error as Error).message}`)
@@ -283,13 +304,7 @@ export class ProgramKeeper<T extends KeptTree = KeptTree> {
       return false
     }
     if (platform === 'win32') return true
-    if (terminated.members.length > 0) {
-      await control.delay(graceMs)
-      for (const { target, error } of killSurvivors(control, terminated)) {
-        this.deps.log('warn', `Could not end ${target} of a plugin's programs: ${error}`)
-      }
-    }
-    if (marker === null) return true
+    if (marker === null || (known.length === 0 && marked.found.length === 0)) return marked.sure
     // A quit cannot look again, so the next start does when there was something to look for.
     if (quitting) return marked.sure && marked.found.length === 0
     for (let look = 0; look < LOOKS; look++) {
@@ -304,12 +319,9 @@ export class ProgramKeeper<T extends KeptTree = KeptTree> {
 
   /**
    * The programs that carry the owner's marks: those that left their group and whose starter exited
-   * before it was listed. `sure` is false when a way to find them failed.
+   * before it was listed.
    */
-  private async markedBy(
-    marker: string,
-    quitting: boolean,
-  ): Promise<{ found: TreeRoot[]; sure: boolean }> {
+  private async markedBy(marker: string, quitting: boolean): Promise<Marked> {
     const { platform, control, marks } = this.deps
     if (platform === 'win32') return { found: [], sure: true }
     const limit = quitting ? QUIT_FIND_MS : FIND_MS
