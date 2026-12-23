@@ -1788,7 +1788,9 @@ To start from:
     <span class="who">{name}</span>
     <k-space />
     <span class="quiet" k-if="tightest && !tightest.reached">{tightest.label}</span>
-    <b data-level="{tightest.level}">{summary}</b>
+    <b class="{tightest && !tightest.reached ? 'mono' : ''}" data-level="{tightest.level}"
+      >{summary}</b
+    >
   </div>
   <k-bar value="{tightest.shown / 100}" height="3" level="{tightest.level}" />
 </div>
@@ -3081,7 +3083,9 @@ To start from:
   <div class="hero" k-if="kind == 'usage' && size == '4x2' && state == 'ready'">
     <div>
       <strong>{value}</strong>
-      <span class="under">{detail} <em k-if="saved">· {saved}</em></span>
+      <span class="under">
+        {detail} <span k-if="saved">·</span> <em k-if="saved">{saved}</em>
+      </span>
     </div>
     <k-part name="chart" />
   </div>

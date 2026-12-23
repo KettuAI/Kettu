@@ -305,3 +305,6 @@ b[data-empty='true'],
 .mini b[data-level='full'] {
   color: var(--tray-danger);
 }
+.mini b[data-level='high'] {
+  color: inherit;
+}
