@@ -159,6 +159,8 @@
  * 17.
  */
 .kettu-bot-list {
+  container: kettu-bots / inline-size;
+  font-size: var(--ui-size);
   --bot-pad-y: 8px;
   --bot-avatar-col: calc(38px * var(--ui-scale));
   /* The avatar's centre: 6 px row padding and half the avatar, where the chats' tree line hangs. */
@@ -227,6 +229,51 @@
   }
   .kettu-bot-row:is(:hover, :has(:focus-visible), [data-menu]) > .ui-as-chat-row__tools {
     transition: opacity var(--duration-fast) ease;
+  }
+}
+/* With a badge, the row makes room for the tools instead, as a session's row does, so the badge
+   stays in reach; one that does not fit wraps below the clipped line and hides whole. */
+@media (hover: hover) and (pointer: fine) and (min-width: 720px) {
+  .kettu-bot-row[data-has-badges]:is(:hover, :has(:focus-visible), [data-menu], [data-badge-open]) {
+    .kettu-bot-row__head {
+      flex-wrap: wrap;
+      align-content: flex-start;
+      margin-right: calc(52px * var(--ui-scale));
+      overflow: clip;
+      mask-image: none;
+    }
+    /* From nothing up to the whole name, so it shortens before the badge wraps. */
+    .kettu-bot-row__name {
+      flex: 1 1 0;
+      min-width: 2.5em;
+      max-width: max-content;
+    }
+    .kettu-bot-row__top-end {
+      display: none;
+    }
+  }
+}
+.kettu-draft-tag__icon {
+  display: none;
+}
+/* Too narrow for all of a row's marks (in em, so the interface text size counts): with a badge the
+   draft tag is its pencil and the badge its count, and the Bot's agent makes room for its name. */
+@container kettu-bots (max-width: 17.5em) {
+  .kettu-bot-row[data-has-badges] .kettu-bot-row__agent,
+  .kettu-bot-row[data-draft] .kettu-bot-row__agent,
+  [data-has-badges] .kettu-subagent-badge__icon,
+  [data-has-badges] .kettu-draft-tag__text,
+  .kettu-bot-subchat__from {
+    display: none;
+  }
+  [data-has-badges] [data-subagent-badge] {
+    padding-left: 6px;
+  }
+  [data-has-badges] .kettu-draft-tag {
+    padding: 0 3px;
+  }
+  [data-has-badges] .kettu-draft-tag__icon {
+    display: block;
   }
 }
 .kettu-bot-row__avatar-wrap {
@@ -394,6 +441,10 @@
   flex-direction: column;
   margin: 2px 0 4px;
 }
+/* The work goes on the chats' own column and gap. */
+.kettu-bot-subchats__work {
+  display: contents;
+}
 .kettu-bot-subchat-row {
   position: relative;
   display: flex;
@@ -446,9 +497,6 @@
   .kettu-bot-subchat-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-subchat__end {
     opacity: 0;
   }
-  .kettu-bot-subchat-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-subchat__title {
-    mask-image: linear-gradient(to right, black calc(100% - 34px), transparent calc(100% - 20px));
-  }
 }
 @media (hover: none), (pointer: coarse), (max-width: 719px) {
   .kettu-bot-subchat-row > .kettu-bot-subchat {
@@ -472,9 +520,19 @@
 .kettu-bot-subchat[aria-current='page'] .kettu-bot-subchat__icon {
   color: var(--ink);
 }
+/* The Bot a work session came from; it gives way before the title does. */
+.kettu-bot-subchat__from {
+  flex: 0 100 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-caption);
+  color: var(--faint);
+}
 .kettu-bot-subchat__title {
   flex: 1 1 auto;
-  min-width: 0;
+  min-width: 2.5em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -484,26 +542,17 @@
   flex: none;
   align-items: center;
   justify-content: flex-end;
-  min-width: 14px;
+  gap: calc(6px * var(--spacing-scale));
+  /* As wide as the hover tool less the row's padding, so no badge lies under it. */
+  min-width: 20px;
+}
+.kettu-bot-subchat__end > [data-kettu-slot='row-badge'] + * {
+  margin-left: 0;
 }
 .kettu-bot-subchat__time {
   font-size: var(--text-caption);
   color: var(--faint);
   font-variant-numeric: tabular-nums;
-}
-.kettu-bot-subchat__dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 99px;
-}
-.kettu-bot-subchat__dot--unread {
-  background: var(--status-dot-unread);
-}
-.kettu-bot-subchat__dot--attention {
-  width: 7px;
-  height: 7px;
-  background: var(--attention-dot);
-  box-shadow: 0 0 0 2px var(--attention-halo);
 }
 .kettu-bot-row__avatar--dim {
   opacity: 0.55;
