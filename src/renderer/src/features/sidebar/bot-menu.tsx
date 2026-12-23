@@ -59,14 +59,14 @@ export function BotMenuItems({
   bot,
   home,
   away,
-  hasMultipleChats,
+  expandable,
   expanded,
   onRequestDelete,
 }: {
   bot: BotView
   home: string | null
   away: boolean
-  hasMultipleChats: boolean
+  expandable: boolean
   expanded: boolean
   onRequestDelete: () => void
 }) {
@@ -74,7 +74,7 @@ export function BotMenuItems({
   const wslDistro = useLocalWslDistroForHost(home)
   // Local (and same-machine WSL 2 on Windows) Bots can reveal their workspace in the file manager.
   const revealable = !isWeb && (home === null || wslDistro !== null)
-  const groups = botMenuGroups({ hasMultipleChats, revealable, away })
+  const groups = botMenuGroups({ expandable, revealable, away })
 
   const handleTogglePause = () => {
     void useBotsStore
