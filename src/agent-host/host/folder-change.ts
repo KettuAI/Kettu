@@ -9,6 +9,7 @@ import type {
   ProjectFolderCheck,
   ProjectFolderMove,
   ProjectMoveWait,
+  ProjectOpenCheck,
 } from '@shared/project-move'
 import type { TerminalCall, TerminalCallAnswer } from '@shared/terminal-agent'
 import type { AgentManager } from '../agents'
@@ -32,6 +33,7 @@ import {
 import { movePath } from '../project-move/rule'
 import { marketplaceAfter } from '../project-move/settings'
 import type { Projects } from '../projects'
+import type { Handlers } from '../rpc'
 import type { RoutinesManager } from '../routines/manager'
 import type { SessionManager } from '../sessions'
 import type { TaskEngine } from '../workflow/engine'
@@ -68,6 +70,26 @@ export class HostFolderChange {
       },
       last,
     )
+  }
+
+  /** The requests about a project's folder, with an id for each change that starts. */
+  handlers(
+    newId: () => string,
+  ): Pick<
+    Handlers,
+    | 'projects.checkOpen'
+    | 'projects.checkFolder'
+    | 'projects.changeFolder'
+    | 'projects.folderChange'
+    | 'projects.cancelFolderChange'
+  > {
+    return {
+      'projects.checkOpen': ({ path }) => this.checkOpen(path),
+      'projects.checkFolder': ({ path, to }) => this.check(path, to),
+      'projects.changeFolder': ({ path, to }) => this.start(newId(), path, to),
+      'projects.folderChange': () => this.state(),
+      'projects.cancelFolderChange': () => ({ cancelled: this.cancel() }),
+    }
   }
 
   /** Whether new runs are refused. */
@@ -121,6 +143,35 @@ export class HostFolderChange {
         ...counts,
         agents: counts.agents.map((id) => this.host.agents().name(id as AgentId)),
         agentsUnsure: counts.agentsUnsure.map((id) => this.host.agents().name(id as AgentId)),
+      },
+    }
+  }
+
+  /**
+   * What to ask before the folder is opened. Of several projects that lost theirs, the one opened
+   * last is offered, or the next that can take the folder.
+   */
+  private async checkOpen(value: string): Promise<ProjectOpenCheck> {
+    const folder = await this.host.projects().resolveDirectory(value)
+    const owners = await this.host.projects().lostOwners(folder)
+    const [last] = owners
+    if (!last) return { lost: null }
+    let chosen = last
+    let check = await this.check(last.path, folder)
+    for (const next of owners.slice(1)) {
+      if (!check.refusal) break
+      const other = await this.check(next.path, folder)
+      if (other.refusal) continue
+      chosen = next
+      check = other
+    }
+    return {
+      lost: {
+        path: chosen.path,
+        name: chosen.name,
+        archived: chosen.archivedAt !== undefined,
+        others: owners.filter((owner) => owner !== chosen).map(({ name }) => name),
+        check,
       },
     }
   }

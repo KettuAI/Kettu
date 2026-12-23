@@ -73,6 +73,17 @@ export function cameThroughChannel(
   return false
 }
 
+/** Whether another session, here or on a paired computer, started the session. */
+export function startedByAnother(
+  record: Pick<SessionRecord, 'parentId' | 'startedBy' | 'remoteStartedBy'>,
+): boolean {
+  return (
+    record.parentId !== null ||
+    record.startedBy !== undefined ||
+    record.remoteStartedBy !== undefined
+  )
+}
+
 /** What an unmarked turn of `record` is: never the owner's unless only the owner writes there. */
 function originOfRecord(record: OriginRecord): TurnOrigin {
   if (holdsOutsideText(record)) return 'outside'

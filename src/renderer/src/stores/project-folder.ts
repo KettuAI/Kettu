@@ -4,6 +4,7 @@ import type {
   ProjectFolderChange,
   ProjectFolderChangeResult,
   ProjectFolderCheck,
+  ProjectOpenCheck,
 } from '@shared/project-move'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { hostDownReason } from '@renderer/lib/host-folder-change'
@@ -23,9 +24,24 @@ interface Started {
   name: string
 }
 
+/** Set while the folder is being opened: the user may make it a project of its own instead. */
+interface Opening {
+  archived: boolean
+  /** Other projects without their own folder that have this one too. */
+  others: readonly string[]
+  /** Whether to open it as a new project. Only the first answer counts. */
+  answer: (asNew: boolean) => void
+}
+
 export type ProjectFolderDialog = { open: boolean; hostId: string | null; name: string } & (
   | { step: 'checking'; path: string; to: string }
-  | { step: 'confirm'; path: string; check: ProjectFolderCheck; starting: boolean }
+  | {
+      step: 'confirm'
+      path: string
+      check: ProjectFolderCheck
+      starting: boolean
+      opening?: Opening
+    }
   | { step: 'error'; path: string; message: string }
   /** Follows the host's change, kept in `changes`. */
   | { step: 'waiting'; path: string; to: string; cancelFailed: boolean }
@@ -48,6 +64,11 @@ export const useProjectFolderStore = create<ProjectFolderStore>()(() => ({
 const keyOf = (hostId: string | null): string => hostId ?? ''
 
 function show(dialog: ProjectFolderDialog): void {
+  const before = useProjectFolderStore.getState().dialog
+  if (before?.step === 'confirm' && before.opening) {
+    const asks = dialog.open && dialog.step === 'confirm' && dialog.opening === before.opening
+    if (!asks) before.opening.answer(false)
+  }
   useProjectFolderStore.setState({ dialog })
 }
 
@@ -169,12 +190,32 @@ export async function changeProjectFolder(project: Pick<Project, 'path' | 'name'
   }
 }
 
+/** Asks what to do with the folder of a project that lost its own; true to open it as a new one. */
+export function askToOpenFolder(
+  hostId: string | null,
+  { path, name, archived, others, check }: NonNullable<ProjectOpenCheck['lost']>,
+): Promise<boolean> {
+  return new Promise((answer) => {
+    const opening = { archived, others, answer }
+    show({ open: true, hostId, name, path, step: 'confirm', check, starting: false, opening })
+  })
+}
+
+export function openFolderAsNew(): void {
+  const { dialog } = useProjectFolderStore.getState()
+  if (dialog?.step !== 'confirm' || dialog.starting) return
+  dialog.opening?.answer(true)
+  show({ ...dialog, open: false })
+}
+
 export async function confirmFolderChange(): Promise<void> {
   const { dialog } = useProjectFolderStore.getState()
   if (dialog?.step !== 'confirm' || dialog.starting) return
   show({ ...dialog, starting: true })
-  const { hostId, name, path, check } = dialog
+  const { hostId, name, path, check, opening } = dialog
   try {
+    // Opening a folder brings its archived project back.
+    if (opening?.archived) await hostAt(hostId, 'projects.unarchive', { path })
     const change = await hostAt(hostId, 'projects.changeFolder', { path, to: check.to })
     if (change.current) writeJson(STARTED_KEY, { hostId, id: change.current.id, name })
     show({ open: true, hostId, name, path, step: 'waiting', to: check.to, cancelFailed: false })
