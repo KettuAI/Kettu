@@ -1805,6 +1805,7 @@ export function loadPluginFromSource(input, options = {}) {
     files: computer.files,
     commands: computer.commands,
     programs: computer.programs,
+    native: computer.native,
     gitCalls: computer.gitCalls,
     refreshes,
     posted,

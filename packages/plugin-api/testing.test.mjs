@@ -998,3 +998,36 @@ test('a plugin wakes, notifies, opens something for a click and calls another pl
   })
   await assert.rejects(server.call('system.notify', { title: 'x' }), /without a desktop/)
 })
+
+test("a plugin's own program is what the test says", async () => {
+  const manifest = {
+    name: 'pulse',
+    extensions: { 'sh.kettu': { permissions: ['native', 'sessions.summary'] } },
+  }
+  const source = `
+    module.exports.outcomes = []
+    kettu.on('native.message', async ({ message }) => {
+      if (message.type !== 'hello') return
+      const { sessions } = await kettu.call('sessions.list')
+      await kettu.call('native.send', { type: 'sessions', count: sessions.length })
+    })
+    kettu.on('native.exited', ({ outcome }) => module.exports.outcomes.push(outcome))
+  `
+  const plugin = loadPluginFromSource(
+    { manifest, source },
+    {
+      sessions: [{ id: 's1', state: 'running' }],
+      nativeStart: (native) => native.say({ type: 'hello' }),
+    },
+  )
+  await assert.rejects(plugin.call('native.send', { type: 'early' }), /does not run/)
+  await plugin.native.start()
+  assert.deepEqual(plugin.native.sent, [{ type: 'sessions', count: 1 }])
+  await plugin.native.exit({ exitCode: 1, outcome: 'restarting' })
+  assert.equal(plugin.native.starts, 2)
+  await plugin.call('native.stop')
+  assert.equal(plugin.native.running, false)
+  const { outcomes } = /** @type {any} */ (plugin.exports)
+  assert.deepEqual([...outcomes], ['restarting', 'stopped'])
+  await assert.rejects(plugin.call('native.start', 'Pulse.app'), /no arguments/)
+})

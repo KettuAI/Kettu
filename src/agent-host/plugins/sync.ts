@@ -17,6 +17,7 @@ import { checkSetting, type InstalledKettuPlugin, type PluginSource } from '@sha
 import { logText } from '../localized-error'
 import { isNativeBinaryPackagePath } from './access'
 import type { PluginPackage } from './package'
+import { ProgramNeeded } from './program-shelf'
 import type { PluginsDeps } from './service'
 import { keepValue } from './setting-targets'
 import type { PluginRecord, PluginsFile } from './store'
@@ -181,6 +182,7 @@ export class PluginSync<Fetched extends { pkg: PluginPackage }> {
         this.deps.count?.(source.id, record.revision, 'install')
       }
     } catch (error) {
+      if (error instanceof ProgramNeeded) throw error
       const message = `Failed to install synced plugin ${item.id}: ${logText(error)}`
       this.deps.log('warn', message)
       return { status: 'skipped', warning: message }

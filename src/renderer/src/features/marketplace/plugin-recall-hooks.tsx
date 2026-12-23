@@ -7,7 +7,7 @@ import type { InstalledKettuPlugin, PluginContents } from '@shared/plugins'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { setPluginOn } from './plugin-actions'
-import { permissionRows, pluginTitle } from './plugin-model'
+import { permissionRows, pluginTitle, scriptPermissions } from './plugin-model'
 import { TurnOnRecalledDialog } from './plugin-recall'
 
 const list = (items: string[]) =>
@@ -18,11 +18,12 @@ export function useRecallAccess(contents: PluginContents): string {
   const { t } = useTranslation('marketplace')
   const programs =
     contents.hooks ||
+    contents.programs !== undefined ||
     contents.servers.some((server) => server.type === 'stdio') ||
     contents.permissions.includes('agents.register')
   const reach = [
     ...(programs ? [t('recall.programs')] : []),
-    ...permissionRows(contents.permissions)
+    ...permissionRows(scriptPermissions(contents))
       .reverse()
       .map((row) =>
         row.domain

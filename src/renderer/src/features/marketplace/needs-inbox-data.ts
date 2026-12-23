@@ -49,7 +49,7 @@ import { itemKey } from './model'
 import { readScope, useMarketplaceScopeInfo } from './multi-host'
 import { nativePluginItemKey, useNativePluginsStore } from './native-plugin-hooks'
 import { openMarketInbox, useMarketInboxStore } from './needs-inbox-store'
-import { pluginTitle } from './plugin-model'
+import { pluginTitle, programDown } from './plugin-model'
 import { awaitsApproval, workflowName } from './workflow-model'
 
 const tm = i18n.getFixedT(null, 'marketplace')
@@ -438,7 +438,7 @@ function readCachedBlockingAndWaiting(
         here.add(key)
         const name = pluginTitle(plugin.contents, locale)
         const pState = pluginState(plugin)
-        const isError = plugin.enabled && pState === 'error'
+        const isError = (plugin.enabled && pState === 'error') || programDown(plugin)
         const missing = plugin.enabled && missingSettings(plugin).length > 0
         if (plugin.recall?.stopped) {
           occurrences.push({
