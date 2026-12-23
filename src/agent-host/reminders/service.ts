@@ -104,7 +104,7 @@ export class ReminderService {
     return { text: text && text.length > REPLY_CHARS ? `${cutText(text, REPLY_CHARS)}…` : text }
   }
 
-  /** A device brought sessions to its front. */
+  /** A device opened sessions, or shows them when it does not say which it opened. */
   shown(sessionIds: readonly string[], deviceId: string | null): void {
     if (deviceId === null || this.aware.has(deviceId)) return
     for (const sessionId of sessionIds) this.store.opened(sessionId)

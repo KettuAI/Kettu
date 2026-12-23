@@ -204,6 +204,8 @@ it('checks a component again before it draws, and leaves out only the one that f
     'composer.queue': 'b { background: url("assets/none.png") }',
     'ui.badge': '@property --bg-app { syntax: "*"; inherits: false }',
     'ui.bar': 'b { color: green }',
+    // A later check has a note on this one, which takes nothing from a theme that is installed.
+    'ui.steps': 'b { filter: url("assets/a.svg#gone") }',
   }
   const ids = Object.keys(css) as ActiveComponent['id'][]
   const theme = { kettuTheme: 2, name: 'Demo', author: 'Demo', version: '1.0.0' } as const
@@ -216,7 +218,10 @@ it('checks a component again before it draws, and leaves out only the one that f
       componentProblems: [
         { file: 'components/composer.send.css', line: 1, code: 'css-syntax', detail: '' },
       ],
-      assets: ['assets/a.png'],
+      componentNotes: [
+        { file: 'components/ui.steps.css', line: 1, code: 'css-url' as const, detail: '' },
+      ],
+      assets: ['assets/a.png', 'assets/a.svg'],
     },
   ]
   const state: ThemesState = { installed, chosen: 'demo', failed: null }
@@ -236,7 +241,7 @@ it('checks a component again before it draws, and leaves out only the one that f
     readComponents: () => Promise.resolve(ids.map((id) => ({ id, html: HTML, css: css[id] }))),
   }
   const compiled = await compileComponents(new Map(ids.map((id) => [id, 'demo'])), installed, 1)
-  expect(Object.keys(compiled.active).sort()).toEqual(['composer.foot', 'ui.bar'])
+  expect(Object.keys(compiled.active).sort()).toEqual(['composer.foot', 'ui.bar', 'ui.steps'])
   expect(compiled.css).toContain('assets/a.png')
   expect(compiled.css).not.toMatch(/none\.png|--bg-app|color:blue/)
   delete api['themes']
