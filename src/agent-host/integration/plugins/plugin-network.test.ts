@@ -57,15 +57,18 @@ describe('a plugin that reaches the network, listens and adds models and agents'
   })
 
   async function serve(
-    answer: (request: IncomingMessage, body: string) => { type?: string; body: string },
+    answer: (
+      request: IncomingMessage,
+      body: string,
+    ) => { status?: number; type?: string; body: string },
   ): Promise<string> {
     const server = createServer((request, response) => {
       let body = ''
       request.setEncoding('utf8')
       request.on('data', (chunk: string) => (body += chunk))
       request.on('end', () => {
-        const { type = 'text/plain', body: text } = answer(request, body)
-        response.writeHead(200, { 'content-type': type })
+        const { status = 200, type = 'text/plain', body: text } = answer(request, body)
+        response.writeHead(status, { 'content-type': type })
         response.end(text)
       })
     })
@@ -275,6 +278,43 @@ describe('a plugin that reaches the network, listens and adds models and agents'
     expect(await providers()).toMatchObject([{ name: 'My own' }])
     await window.request('plugins.uninstall', { pluginId: id })
     await vi.waitFor(async () => expect(await providers()).toEqual([]))
+  })
+
+  it('asks the next small model of a provider when its account cannot use one', async () => {
+    const asked: string[] = []
+    const server = await serve((_request, body) => {
+      const { model } = JSON.parse(body) as { model: string }
+      asked.push(model)
+      if (model === 'one-mini') {
+        const error = { code: 'model_not_found', message: 'No such model for this key' }
+        return { status: 404, type: 'application/json', body: JSON.stringify({ error }) }
+      }
+      const chunk = { choices: [{ delta: { content: 'yes' } }] }
+      return {
+        type: 'text/event-stream',
+        body: `data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`,
+      }
+    })
+    const { window, id, call } = await started()
+    await window.request('plugins.setSetting', { pluginId: id, key: 'server', value: server })
+    await window.request('plugins.setSecret', { pluginId: id, key: 'apiKey', value: KEY })
+    await call('providers.register', {
+      id: 'mine',
+      name: 'Mine',
+      protocol: 'chat',
+      baseUrl: `${server}/v1`,
+      models: ['large', 'one-mini', 'two-mini'],
+      keySetting: 'apiKey',
+    })
+    expect(await call('models.ask', { prompt: 'Is it?' })).toMatchObject({
+      text: 'yes',
+      model: 'two-mini',
+    })
+    expect(await call('models.ask', { prompt: 'Is it?' })).toMatchObject({
+      text: 'yes',
+      model: 'two-mini',
+    })
+    expect(asked).toEqual(['one-mini', 'two-mini', 'two-mini'])
   })
 
   it('adds an agent that a session runs on, and that leaves with the plugin', async () => {
