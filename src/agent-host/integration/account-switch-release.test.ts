@@ -640,6 +640,13 @@ describe('releasing live sessions on account switch (#2832)', () => {
     expect(primary.closedSessions.map((c) => c.sessionId)).not.toContain(session.acpSessionId)
     expect(window.thread(session.id).session.status).toBe('ready')
 
+    // What the sign-in before could not use may be usable now (#10353).
+    const refusedModels = (agentId: AgentId) => host.host.agents.runtime(agentId)?.refusedModels?.()
+    const other = host.host.agents.refusedLightModels.of(SECOND_PROFILE, 'its account')
+    refusedModels('antigravity')!.add('gemini-3-flash')
+    other.add('gemini-3-flash')
+    expect(refusedModels('antigravity')?.size).toBe(1)
+
     // After terminal sign-in finishes (bootstrap sends afterSignIn: true), release idle sessions.
     primary.account = 'account-b@example.com'
     await window.request('agents.refreshAccount', {
@@ -649,6 +656,9 @@ describe('releasing live sessions on account switch (#2832)', () => {
     })
     await window.until(() => window.thread(session.id).session.status === 'closed')
     expect(primary.closedSessions.map((c) => c.sessionId)).toContain(session.acpSessionId)
+    await host.host.agents.ensureReady('antigravity')
+    expect(refusedModels('antigravity')?.size).toBe(0)
+    expect(host.host.agents.refusedLightModels.of(SECOND_PROFILE, 'its account').size).toBe(1)
   })
 
   it('defers release of a busy turn (including agy waitingBackground) until truly idle, then resumes fresh', async () => {

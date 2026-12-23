@@ -45,6 +45,7 @@ import {
 } from '@renderer/components/ui/alert-dialog'
 import { longAgo } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
+import { sendErrorMessage } from '@renderer/lib/send-once'
 import { formatShortcut } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { anchorLabel } from './anchors'
@@ -202,7 +203,7 @@ export function CommentDraft({
       },
       (reason: unknown) => {
         if (!aliveRef.current) return
-        updateDraft(failCommentDraftSubmit(draftRef.current, submission, errorMessage(reason)))
+        updateDraft(failCommentDraftSubmit(draftRef.current, submission, sendErrorMessage(reason)))
       },
     )
   }

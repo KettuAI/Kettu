@@ -39,11 +39,6 @@ export const WHOLE_HOLD_MS = 10 * 60_000
 /** How many webhook calls that never ran a session names, as many as a webhook lists. */
 export const DROPPED_CALLS_KEPT = 20
 
-/** How long and how many completed `sessions.queue` requestIds are cached to deduplicate retries. */
-export const QUEUE_REQUEST_DEDUPE_TTL_MS = 10 * 60_000
-
-export const QUEUE_REQUEST_DEDUPE_MAX = 512
-
 /** How many created sessions are kept by their `sessions.create` requestId for a late retry. */
 export const CREATE_REQUEST_DEDUPE_MAX = 512
 

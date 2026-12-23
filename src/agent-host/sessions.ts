@@ -851,8 +851,6 @@ import {
   BRIDGE_ORIGIN_CHANGED_REASON,
   PROVIDER_LEVELS_CHANGED_REASON,
   PROMPT_PREFIX_SWEEP_DELAY_MS,
-  QUEUE_REQUEST_DEDUPE_TTL_MS,
-  QUEUE_REQUEST_DEDUPE_MAX,
   MAX_BOT_REPORT_SILENT_STALL_RETRIES,
   MAX_CONCURRENCY_LIMIT_RETRIES,
   MAX_LIMIT_AUTO_SWITCHES,
@@ -1037,6 +1035,7 @@ import { toolChange } from './sessions/tool-names'
 import { settingsKey, valuesToKeep, withKeptValues } from './sessions/kept-settings'
 import { levelLeft, mayShareTurn, OutsideTurns, type LevelPrompt } from './sessions/outside-turns'
 import { sessionSentRefs } from './sessions/sent-refs'
+import { Sends } from './sends'
 import { Replays, ReplayStopped, unlessStopped, type BeforeReplay } from './sessions/replays'
 import { SideQuestions } from './sessions/side-questions'
 import { BotLevels } from './sessions/bot-levels'
@@ -1159,12 +1158,8 @@ export class SessionManager {
   // a limit raised later lets none through before the user writes. In memory: a restart lets a
   // few more through, which the limit tolerates.
   private readonly reportsSent = new Map<string, number>()
-  /** In-flight and recent completed `sessions.queue` calls keyed by `(sessionId, requestId)` for retry dedupe. */
-  private readonly queueRequestsInFlight = new Map<string, Promise<{ itemId: string | null }>>()
-  private readonly queueRequestsCompleted = new Map<
-    string,
-    { result: { itemId: string | null }; at: number }
-  >()
+  /** The messages clients sent with an id, each of which runs once. */
+  readonly sends: Sends
   private readonly watchers = new Map<string, Set<string>>()
   // Port id to the sessions it shows in front, every pane of a split view in view.
   private readonly shown = new Map<string, Set<string>>()
@@ -1902,6 +1897,7 @@ export class SessionManager {
       userEntries: async (record) => (await this.readKind(record, 'user'))?.entries ?? null,
       workHold: (family) => this.familyWorkHold(family),
     })
+    this.sends = new Sends(deps.sends ?? null, () => this.now())
     this.replays = new Replays({
       deps: this.deps,
       records: this.records,
@@ -2088,6 +2084,7 @@ export class SessionManager {
     }
     watchFile(deps.file)
     watchFile(deps.returned)
+    watchFile(deps.sends)
     if (deps.agentProviders?.onChange) {
       this.fileWatchers.push(
         deps.agentProviders.onChange((agentId, config, meta) => {
@@ -2145,6 +2142,7 @@ export class SessionManager {
     await this.migrateAndSweepPromptPrefixes()
     this.previousRunning = this.deps.runningSessions ? await this.deps.runningSessions.load() : null
     this.returned = (await this.deps.returned.load()).messages
+    await this.sends.load()
     await this.deps.projectMcp?.load()
     await this.deps.projectHooks?.load()
     await this.projectGate.loadQuestions()
@@ -2172,6 +2170,7 @@ export class SessionManager {
       this.deps.file.flush(),
       this.deps.runningSessions?.flush(),
       this.deps.returned.flush(),
+      this.sends.flush(),
       this.deps.projectMcp?.flush(),
       this.deps.projectHooks?.flush(),
       this.folderQuestions.flush(),
@@ -19508,6 +19507,7 @@ export class SessionManager {
   /** The agent's configuration folder changed: its prepared sessions belong to the old one. */
   private configChanged(agentId: AgentId): void {
     this.clearModelsRefreshed(agentId)
+    this.deps.agents.refusedLightModels?.clear(agentId)
     this.invalidateCommandProbeCache(agentId)
     for (const live of [...this.live.values()]) {
       if (live.record.agentId === agentId && live.prepared) void this.dropPrepared(live)
@@ -20614,6 +20614,7 @@ export class SessionManager {
    */
   private async accountChanged(agentId: AgentId): Promise<void> {
     this.clearModelsRefreshed(agentId)
+    this.deps.agents.refusedLightModels?.clear(agentId)
     this.invalidateCommandProbeCache(agentId)
     const waits: Promise<void>[] = []
     for (const live of [...this.live.values()]) {
@@ -20839,6 +20840,7 @@ export class SessionManager {
   }
 
   private agentSignedIn(agentId: AgentId): void {
+    this.deps.agents.refusedLightModels?.clear(agentId)
     this.invalidateCommandProbeCache(agentId)
     for (const live of [...this.live.values()]) {
       if (live.record.agentId !== agentId) continue
@@ -27766,31 +27768,6 @@ export class SessionManager {
   // The queue: Kettu's own, for every agent, since ACP has none. One turn runs at a time,
   // and the oldest waiting prompt goes when a turn ends normally.
 
-  private pruneQueueRequestDedupe(now = this.now()): void {
-    for (const [key, entry] of this.queueRequestsCompleted) {
-      if (now - entry.at > QUEUE_REQUEST_DEDUPE_TTL_MS) {
-        this.queueRequestsCompleted.delete(key)
-      }
-    }
-  }
-
-  private recordQueueRequestCompleted(
-    sessionId: string,
-    dedupeKey: string,
-    result: { itemId: string | null },
-  ): void {
-    if (!this.records.has(sessionId)) return
-    const now = this.now()
-    this.pruneQueueRequestDedupe(now)
-    this.queueRequestsCompleted.delete(dedupeKey)
-    this.queueRequestsCompleted.set(dedupeKey, { result, at: now })
-    while (this.queueRequestsCompleted.size > QUEUE_REQUEST_DEDUPE_MAX) {
-      const oldest = this.queueRequestsCompleted.keys().next().value
-      if (oldest === undefined) break
-      this.queueRequestsCompleted.delete(oldest)
-    }
-  }
-
   /**
    * Queues a prompt behind the running turn, or sends it at once when the session is free and
    * nothing waits, or only a paused queue does. The composer always sends through here, so a
@@ -27812,30 +27789,13 @@ export class SessionManager {
   ): Promise<{ itemId: string | null }> {
     this.assertRegisteredOrPreSendRescuable(sessionId)
     await this.assertSubagentCanPrompt(sessionId)
-    const requestId = options?.requestId
-    if (requestId !== undefined) {
-      const dedupeKey = `${sessionId}\0${requestId}`
-      this.pruneQueueRequestDedupe()
-      const completed = this.queueRequestsCompleted.get(dedupeKey)
-      if (completed !== undefined) return completed.result
-      const inFlight = this.queueRequestsInFlight.get(dedupeKey)
-      if (inFlight !== undefined) return inFlight
-      const pending = this.queueOnce(sessionId, input, portId, device, comments, options).then(
-        (result) => {
-          this.recordQueueRequestCompleted(sessionId, dedupeKey, result)
-          return result
-        },
-      )
-      this.queueRequestsInFlight.set(dedupeKey, pending)
-      try {
-        return await pending
-      } finally {
-        if (this.queueRequestsInFlight.get(dedupeKey) === pending) {
-          this.queueRequestsInFlight.delete(dedupeKey)
-        }
-      }
-    }
-    return this.queueOnce(sessionId, input, portId, device, comments, options)
+    const itemId = await this.sends.once(
+      sessionId,
+      options?.requestId,
+      async () =>
+        (await this.queueOnce(sessionId, input, portId, device, comments, options)).itemId,
+    )
+    return { itemId }
   }
 
   private async queueOnce(
@@ -40257,6 +40217,7 @@ export class SessionManager {
   /** The agent's models were just read by hand, so the sessions a window shows list them too. */
   async refreshAgentModels(agentId: AgentId): Promise<void> {
     this.clearModelsRefreshed(agentId)
+    this.deps.agents.refusedLightModels?.clear(agentId)
     const shown = [...this.live.values()].filter(
       (live) =>
         live.record.agentId === agentId && !live.prepared && this.watchers.get(live.id)?.size,
@@ -46090,10 +46051,7 @@ export class SessionManager {
     const pendingTitleSync = this.upstreamTitleSyncs.get(sessionId)
     if (pendingTitleSync) pendingTitleSync.pending = null
     this.lastSyncedUpstreamTitles.delete(sessionId)
-    const queuePrefix = `${sessionId}\0`
-    for (const key of this.queueRequestsCompleted.keys()) {
-      if (key.startsWith(queuePrefix)) this.queueRequestsCompleted.delete(key)
-    }
+    this.sends.forget(sessionId)
     if (record?.origin === 'routine') this.deps.routine?.current?.sessionGone(sessionId)
     if (record?.origin === 'task') this.deps.task?.current?.sessionGone(sessionId)
     this.resolveAutoFixTurn(sessionId, { ok: false, error: 'Session closed' })

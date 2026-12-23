@@ -72,6 +72,14 @@ export function optionalLanguageTag(o: Fields): string | undefined {
   return o.language === undefined ? undefined : languageTag(o)
 }
 
+/** The client's id of a message it sends, by which one sent again runs once. */
+export function optionalRequestId(o: Fields): { requestId?: string } {
+  if (o.requestId === undefined) return {}
+  const requestId = string(o, 'requestId', ID_CHARS)
+  if (!requestId.trim()) throw invalidParams('requestId must not be blank')
+  return { requestId }
+}
+
 export function agentId(o: Fields, key = 'agentId'): AgentId {
   const value = string(o, key, ID_CHARS)
   if (!isAgentId(value)) throw invalidParams(t('agent.unknown', { agent: value }))

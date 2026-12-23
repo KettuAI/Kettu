@@ -51,6 +51,7 @@
     "hostRestarted": "A background process of Kettu restarted. Try again.",
     "hostOffline": "The host is not connected. Try again once it is back.",
     "hostTimeout": "Kettu got no answer in time. Try again.",
+    "sendUnsure": "Kettu got no answer in time and cannot tell yet whether the message arrived.",
     "terminalNotAllowed": "This computer does not allow devices to use its terminal.",
     "windowRevoked": "This window lost access to Kettu and needs to reload. Background tasks are not affected.",
     "windowRevokedTitle": "This window lost access to Kettu",

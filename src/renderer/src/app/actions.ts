@@ -909,6 +909,7 @@ async function rollbackQueuedEdit(
     sessionId,
     content: item.content,
     ...(item.comments ? { comments: item.comments } : {}),
+    requestId: `restore:${item.id}`,
   })
   return true
 }

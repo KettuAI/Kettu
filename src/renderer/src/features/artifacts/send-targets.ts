@@ -22,8 +22,9 @@ import {
 } from '@renderer/features/session/composer/drafts'
 import { newSessionPaneDraft } from '@renderer/features/split/new-session-project'
 import { basename } from '@renderer/lib/format'
-import { botKey, host } from '@renderer/lib/host'
+import { botKey, host, sessionHost } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
+import { sendOnce } from '@renderer/lib/send-once'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useBotsStore } from '@renderer/stores/bots'
 import {
@@ -163,7 +164,7 @@ export async function sendToSession(
   target: string,
   text: string,
   images: UserContent[] = [],
-  options?: { requestId?: string },
+  options?: { requestId?: string; onArrived?: () => void },
 ): Promise<'sent' | 'drafted'> {
   if (target === NEW_SESSION) {
     await draftInNewSession(project, (key) => {
@@ -173,11 +174,20 @@ export async function sendToSession(
     })
     return 'drafted'
   }
-  await host('sessions.queue', {
-    sessionId: target,
-    content: [{ type: 'text', text }, ...images],
-    ...(options?.requestId ? { requestId: options.requestId } : {}),
-  })
+  const content: UserContent[] = [{ type: 'text', text }, ...images]
+  const send = (requestId: string) =>
+    host('sessions.queue', { sessionId: target, content, requestId })
+  if (options?.requestId) await send(options.requestId)
+  else {
+    await sendOnce({
+      place: 'to-session',
+      hostId: sessionHost(target),
+      scope: target,
+      sent: content,
+      send,
+      onArrived: options?.onArrived,
+    })
+  }
   return 'sent'
 }
 

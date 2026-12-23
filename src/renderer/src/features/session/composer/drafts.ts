@@ -15,6 +15,7 @@ import {
   MODEL_MENTION_LIMIT,
   type ModelMentionRef,
 } from '@shared/model-mentions'
+import { isPendingSend, type PendingSend } from '@shared/pending-send'
 import { PLUGIN_REF_LIMITS, type PluginMentionRef } from '@shared/plugin-refs'
 import {
   isAttachedArtifact,
@@ -111,6 +112,8 @@ interface Draft {
   artifacts: AttachedArtifact[]
   browserAnnotations: BrowserElementAnnotation[]
   delegateTarget: DelegateTarget | null
+  /** The send of this draft that got no answer; kept only as long as the draft holds something. */
+  pendingSend: PendingSend | null
 }
 
 const WRITE_DELAY_MS = 300
@@ -127,6 +130,7 @@ const EMPTY: Draft = {
   artifacts: [],
   browserAnnotations: [],
   delegateTarget: null,
+  pendingSend: null,
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -202,6 +206,7 @@ export function parseDraft(raw: string): Draft {
           artifacts,
           browserAnnotations,
           delegateTarget,
+          pendingSend: isPendingSend(value.pendingSend) ? value.pendingSend : null,
         }
       }
     } catch {
@@ -219,6 +224,7 @@ export function parseDraft(raw: string): Draft {
     artifacts: [],
     browserAnnotations: [],
     delegateTarget: null,
+    pendingSend: null,
   }
 }
 
@@ -314,6 +320,10 @@ export function readDraftDelegateTarget(sessionId: string): DelegateTarget | nul
   return read(sessionId).delegateTarget
 }
 
+export function readPendingSend(sessionId: string): PendingSend | null {
+  return read(sessionId).pendingSend
+}
+
 /**
  * Whether a draft holds what Send takes: text other than white space, an attachment, an artifact,
  * or a browser element reference.
@@ -385,6 +395,10 @@ export function writeDraftDelegateTarget(
   delegateTarget: DelegateTarget | null,
 ): void {
   write(sessionId, { ...read(sessionId), delegateTarget })
+}
+
+export function writePendingSend(sessionId: string, pendingSend: PendingSend | null): void {
+  write(sessionId, { ...read(sessionId), pendingSend })
 }
 
 /** Writes a pending draft now, for example when the composer unmounts. */

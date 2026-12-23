@@ -23,6 +23,7 @@
     "stop": "Stop",
     "send": "Send",
     "historyFailed": "Could not load earlier input. Press Up to try again.",
+    "sendUnsure": "May have arrived. Still checking, so it stays here.",
     "waitForStart": "Wait for {{agent}} to start",
     "stopTooltip": "Stop <shortcut>{{shortcut}}</shortcut>",
     "queueTooltip": "Queue <shortcut>{{shortcut}}</shortcut>",
