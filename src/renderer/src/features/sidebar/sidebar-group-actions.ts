@@ -44,7 +44,9 @@ export function moveRowFocus(event: KeyboardEvent<HTMLDivElement>): void {
   ) {
     return
   }
-  const rows = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[data-sidebar-row]'))
+  const rows = Array.from(
+    event.currentTarget.querySelectorAll<HTMLElement>('[data-sidebar-row]'),
+  ).filter((row) => !row.closest('[inert]'))
   if (!rows.length) return
   const at = rows.indexOf(document.activeElement as HTMLElement)
   let next = at

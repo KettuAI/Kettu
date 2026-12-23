@@ -22,7 +22,7 @@ const VERSION = /^[0-9a-f]{16}$/
 export interface KnownMemoryVersions {
   /** The versions the memories here had or were offered, the latest last, by their own item. */
   known: Record<string, string[]>
-  /** What each item says it replaces, unless a version before 0.1.99 sent it. */
+  /** What each item says it replaces, unless a version before 0.1.98 sent it. */
   replaced: Record<string, string[]>
 }
 

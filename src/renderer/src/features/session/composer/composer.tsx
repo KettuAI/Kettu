@@ -170,6 +170,7 @@ import { deletedSessionMentionIds } from './session-mentions'
 import { mentionSurfacesOf } from './mention-surfaces'
 import { OptionMenu } from './control-row'
 import { useModeControl } from './mode-control'
+import { SessionModeEffect } from '@renderer/features/permissions/mode-effects'
 import { ModeSwitchStrip } from './mode-switch-strip'
 import { isSelect, onCycleKeys } from './options'
 import { hasMessage } from './drafts'
@@ -229,6 +230,7 @@ import { botByHandle, useBotsStore } from '@renderer/stores/bots'
 import { useAgentNewestLimits, useComposerProviderLimits } from './use-agent-plan-limits'
 import { useStableCallback } from './use-stable-callback'
 import type { InputHistoryPosition } from './use-input-history'
+import { useLevelName } from './level-name'
 
 const ATTACH_AGAIN_MS = 60_000
 const attachAsked = new Map<string, number>()
@@ -949,9 +951,10 @@ function ComposerInner({
         : null,
     [swarmWorker, coordinatorConfig, session.subagentModel],
   )
+  const levelName = useLevelName()
   const workerModelLabel = workerModel
     ? workerModel.detail
-      ? `${workerModel.name} · ${workerModel.detail}`
+      ? `${workerModel.name} · ${levelName(workerModel.detail)}`
       : workerModel.name
     : null
   const agentWorktree = useSessionsStore((s) =>
@@ -1604,6 +1607,17 @@ function ComposerInner({
   ])
   const modeControl = useModeControl(mode, set, {
     ...(botModeOptions ?? {}),
+    explain: (value) => (
+      <SessionModeEffect
+        sessionId={sessionId}
+        agentId={modeAgentId}
+        mode={value}
+        current={String(mode?.value)}
+        config={config}
+        bot={session.bot != null}
+        ceiling={botCeiling}
+      />
+    ),
     scopeKey: optionScopeKey,
   })
 

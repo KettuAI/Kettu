@@ -839,6 +839,7 @@ export function marketValidators(
     'plugins.declineUpdate': installedPlugin,
     'plugins.restoreUpdate': installedPlugin,
     'plugins.rollBack': installedPlugin,
+    'plugins.startProgram': installedPlugin,
     'plugins.viewData': (params) => pluginViewData(params, platform),
     'plugins.viewAction': (params) => pluginViewAction(params, platform),
     'plugins.frameOpen': (params) => pluginFrameOpen(params, platform),

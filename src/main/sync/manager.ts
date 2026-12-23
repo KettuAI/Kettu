@@ -35,7 +35,7 @@ import {
 import { MAX_SESSION_TITLE_CONSTRAINTS_CHARS } from '@shared/settings'
 import { readJsonFile, writeFileAtomic } from '../json-file'
 import { SyncBackendError } from './cloud-backend'
-import { buildConflictBothCopy } from './conflict-copy'
+import { buildConflictBothCopy, canKeepBoth } from './conflict-copy'
 import {
   decodeKeyHandoff,
   decodeRecoveryCode,
@@ -464,7 +464,7 @@ interface SyncedCollectionItemPayload {
   updatedAt: number
   deviceId: string
   baseChecksum: string | null
-  /** The versions of a memory this one replaces. Versions before 0.1.99 neither send nor read it. */
+  /** The versions of a memory this one replaces. Versions before 0.1.98 neither send nor read it. */
   replaces?: string[]
 }
 
@@ -1629,8 +1629,10 @@ export class ConfigSyncManager {
       }
 
       const { fromItemId } = conflict
-      // It would drop the other version, which nothing else keeps here.
-      if (fromItemId && choice === 'both') throw new Error('Choose one version of this memory.')
+      if (choice === 'both' && !canKeepBoth(conflict)) {
+        throw new Error('Both versions of this item cannot be kept: choose one of them')
+      }
+
       const effectiveChoice = choice === 'both' ? 'local' : choice
       const chosenValue =
         effectiveChoice === 'local'
@@ -1664,9 +1666,7 @@ export class ConfigSyncManager {
         } | null = null
         if (
           choice === 'both' &&
-          (conflict.domain === 'workflows' || conflict.domain === 'commands-roles') &&
-          conflict.remoteValue !== null &&
-          conflict.remoteValue !== undefined
+          (conflict.domain === 'workflows' || conflict.domain === 'commands-roles')
         ) {
           const sanitizedRemoteCopy = this.sanitizeIncomingItem(
             conflict.domain,
@@ -1889,9 +1889,6 @@ export class ConfigSyncManager {
     const entry = conflict.entry ?? []
     const whole = (await this.exportLocalSettings()).settings[key]
     const current = entryAt(whole, entry) ?? (entry.length === 0 ? conflict.localValue : undefined)
-    if (choice === 'both' && entry.length > 0) {
-      throw new Error(`Only one version of "${entry.join(' ')}" can be kept: choose one of them`)
-    }
     const chosen =
       choice === 'local'
         ? current

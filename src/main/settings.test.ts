@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { closeBehavior, closeBehaviorPatch } from '@shared/close-behavior'
 import { resolveLocale, type Locale } from '@shared/locale'
 import {
   assertRemoteSettingsPatchAllowed,
@@ -2793,6 +2794,57 @@ describe('tray icon visibility', () => {
       expect(() => validateSettingsPatch({ general: { trayIcon: bad } })).toThrow()
     }
   })
+})
+
+describe('what closing the window does (#8675)', () => {
+  const platform = process.platform
+  const setPlatform = (value: NodeJS.Platform) =>
+    Object.defineProperty(process, 'platform', { value, configurable: true })
+  afterEach(() => setPlatform(platform))
+
+  it.each([
+    [true, true, 'hide'],
+    [false, true, 'quit'],
+    [undefined, true, 'quit'],
+    // Its window could only be found again by opening Kettu anew.
+    [true, false, 'minimize'],
+  ] as const)(
+    'takes over running in the background: %s, with a tray icon: %s',
+    async (background, trayIcon, expected) => {
+      await save({ version: 1, general: { background, trayIcon } })
+      expect(closeBehavior((await SettingsStore.load(dir)).get())).toBe(expected)
+    },
+  )
+
+  it('validates, persists and keeps the choice on the client', async () => {
+    const patch = validateSettingsPatch(closeBehaviorPatch('minimize'))
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    const store = await SettingsStore.load(dir)
+    store.update(patch)
+    await store.flush()
+    expect(closeBehavior((await SettingsStore.load(dir)).get())).toBe('minimize')
+    for (const bad of ['true', 1, null, []]) {
+      expect(() => validateSettingsPatch({ general: { minimizeOnClose: bad } })).toThrow()
+    }
+    // An unreadable value falls back to hiding, not to quitting.
+    await save({ version: 1, general: { background: true, minimizeOnClose: 'yes' } })
+    expect(closeBehavior((await SettingsStore.load(dir)).get())).toBe('hide')
+  })
+
+  it.each(['win32', 'linux', 'darwin'] as const)(
+    'survives remote access being on for a while, on %s',
+    async (system) => {
+      setPlatform(system)
+      const on = mergeSettings(
+        DEFAULT_SETTINGS,
+        validateSettingsPatch({ remote: { enabled: true } }),
+      )
+      expect(closeBehavior(on)).toBe('hide')
+      const off = mergeSettings(on, validateSettingsPatch({ remote: { enabled: false } }))
+      // macOS turns its own switch on with remote access, as it did before.
+      expect(off.general.background).toBe(system === 'darwin')
+    },
+  )
 })
 
 describe('selectable desktop app icon', () => {
@@ -5740,6 +5792,7 @@ describe('appearance effort picker settings', () => {
     const store = await SettingsStore.load(dir)
     expect(store.get().appearance.effortStyle).toBe('morph')
     expect(store.get().appearance.effortGlow).toBe(false)
+    expect(store.get().appearance.effortTranslated).toBe(false)
 
     for (const effortStyle of ['morph', 'vernier', 'spectrum', 'harmonic', 'classic'] as const) {
       expect(validateSettingsPatch({ appearance: { effortStyle } })).toEqual({
@@ -5752,11 +5805,15 @@ describe('appearance effort picker settings', () => {
 
     expect(() => validateSettingsPatch({ appearance: { effortStyle: 'dial' as never } })).toThrow()
     expect(() => validateSettingsPatch({ appearance: { effortGlow: 'yes' as never } })).toThrow()
+    expect(() =>
+      validateSettingsPatch({ appearance: { effortTranslated: 'zh' as never } }),
+    ).toThrow()
 
     store.update({
       appearance: {
         effortStyle: 'vernier',
         effortGlow: true,
+        effortTranslated: true,
       },
     })
     await store.flush()
@@ -5766,6 +5823,7 @@ describe('appearance effort picker settings', () => {
     const reloaded = (await SettingsStore.load(dir)).get().appearance
     expect(reloaded.effortStyle).toBe('vernier')
     expect(reloaded.effortGlow).toBe(true)
+    expect(reloaded.effortTranslated).toBe(true)
 
     const legacy = parseSettingsFile({
       version: 1,

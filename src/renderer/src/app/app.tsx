@@ -620,7 +620,7 @@ const SIDEBAR_WIDTH = SIDEBAR_WIDTH_STORAGE_KEY
 const SIDEBAR_WIDTH_ACTIVITY = `${SIDEBAR_WIDTH_STORAGE_KEY}-activity`
 
 // Made once, so the frame's renders for its own props pass over them; each follows its stores.
-const SIDEBAR_HEAD_ACTIONS = <SidebarHeadActions />
+const SIDEBAR_HEAD_ACTIONS = <SidebarHeadActions place="drawer" />
 const HOST_SWITCHER = <HostSwitcher />
 const SIDEBAR_LIST = (
   <MenuLook value="kettu">
@@ -641,6 +641,7 @@ const ACTIVITY_SIDEBAR_BODY = (
 )
 const EMPTY_NAV: ShellNavItem[] = []
 const CORNER = <CornerControls />
+const CORNER_END = <SidebarHeadActions place="corner" />
 
 /**
  * The window: App Shell's frame with Kettu's sidebar, the corner's toggle, Back and Forward, and
@@ -763,6 +764,7 @@ function WorkbenchFrame({
             )
           }}
           corner={CORNER}
+          cornerEnd={CORNER_END}
           labels={{
             search: t('nav.searchField'),
             searchKey,

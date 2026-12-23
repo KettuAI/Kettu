@@ -39194,6 +39194,15 @@ describe('Managed SSH approval card lifecycle across turn end (#5225)', () => {
     expect(() => sessions.answerSshExec(s1.id, expAsked.entryId, 'run', false)).toThrow()
     await expect(expAsked.answer).resolves.toEqual({ decision: 'expired' })
     expect(sessions.isSessionWaiting(s1.id)).toBe(false)
+
+    // One card can end by itself, as when a Bot may no longer use its servers.
+    const over = sessions.sshExecAsked(s1.id, draft, 5_000)!
+    const kept = sessions.sshExecAsked(s1.id, draft, 5_000)!
+    sessions.endSshAsks({ sessionId: s1.id, entryId: over.entryId })
+    await expect(over.answer).resolves.toEqual({ decision: 'ended' })
+    expect(() => sessions.answerSshExec(s1.id, over.entryId, 'run', false)).toThrow()
+    sessions.answerSshExec(s1.id, kept.entryId, 'run', false)
+    await expect(kept.answer).resolves.toMatchObject({ decision: 'run' })
   })
 })
 
@@ -44615,6 +44624,25 @@ describe('Bot host inbox suppression, local worktree diff, and inter-session wak
     expect(
       inbox.list({ status: 'open' }).filter((item) => item.sessionId === routineRun.id),
     ).toEqual([])
+
+    // Runs of one routine that fail the same way share one card, about the latest run.
+    const failedRuns: string[] = []
+    for (const runId of ['run-2', 'run-3']) {
+      const run = await sessions.createRun({
+        projectPath: repo,
+        agentId: 'codex',
+        prompt: 'FAIL_TURN',
+        routine: { routineId: 'rt-1', runId, trigger: 'schedule', scheduledFor: null },
+        mode: null,
+        scope: { level: 'read', web: false },
+        options: {},
+      })
+      failedRuns.push(run.id)
+      await vi.waitFor(() => expect(inbox.hasOpenFor(run.id)).toBe(true))
+    }
+    expect(inbox.list({ status: 'open' }).map((item) => item.sessionId)).toEqual([failedRuns[1]])
+    await sessions.archive(failedRuns[1]!)
+    expect(inbox.list({ status: 'open' })).toEqual([])
 
     // 3. Opt-in botWorkNotifications=true: bot_work emits zero auto report cards on end_turn,
     // while failed turns emit auto `failed` cards.

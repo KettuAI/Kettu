@@ -1,4 +1,4 @@
-import { chmod, mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readdir, readFile, realpath, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { PLUGIN_MESSAGE_LIMIT_CHARS } from '@shared/plugin-host'
@@ -337,6 +337,86 @@ describe('when the plugin stops', () => {
     expect(alive(pid)).toBe(true)
     domain.stopped?.('p')
     await until(() => !alive(pid), 'the end of the daemon')
+  })
+
+  /**
+   * Leaves its group, its session and its starter, clears its environment and becomes a program of
+   * the system, as one that means to stay would. Writes its pid to the file first.
+   */
+  const runaway = (file: string, first = '') => ({
+    command: 'perl',
+    args: [
+      '-MPOSIX',
+      '-e',
+      `sub away { fork and return 0; POSIX::setsid(); %ENV = ();
+         open F, '>', $_[0]; print F $$; close F; return 1 }
+       ${first}
+       exit unless away($ARGV[0]); exec '/bin/sleep', '600'`,
+      file,
+    ],
+  })
+
+  it.skipIf(windows)('ends one that did all it could to stay', async () => {
+    const { run, domain, project, data } = await setup()
+    const file = path.join(project, 'runaway.pid')
+    await run('process.run', runaway(file))
+    const pid = await pidIn(file)
+    expect(alive(pid)).toBe(true)
+    domain.stopped?.('p')
+    await until(() => !alive(pid), 'the end of the runaway')
+    const marks = path.join(data, 'state', 'plugin-programs')
+    await until(async () => (await readdir(marks)).length === 0, 'the end of its mark')
+  })
+
+  it.skipIf(windows)('ends what a program starts when it is asked to end', async () => {
+    const { run, domain, project } = await setup()
+    const [file, next] = ['first', 'next'].map((name) => path.join(project, `${name}.pid`))
+    const again = `$SIG{TERM} = sub { if (away($ARGV[1])) { exec '/bin/sleep', '600' } exit };
+      open F, '>', $ARGV[0]; print F $$; close F; sleep 1 while 1;`
+    const { command, args } = runaway(file!, again)
+    await run('process.start', { command, args: [...args, next!] })
+    const pids = [await pidIn(file!)]
+    domain.stopped?.('p')
+    pids.push(await pidIn(next!))
+    for (const pid of pids) await until(() => !alive(pid), `the end of ${pid}`)
+  })
+
+  it.skipIf(windows)('ends what the last run left, and nothing of this one', async () => {
+    const { run, project, data, parts } = await setup()
+    const [old, now] = ['old', 'now'].map((name) => path.join(project, `${name}.pid`))
+    await run('process.run', runaway(old!))
+    const left = await pidIn(old!)
+    const marks = path.join(data, 'state', 'plugin-programs')
+    const [mark] = await readdir(marks)
+    // As if the host had crashed an hour ago.
+    const then = new Date(Date.now() - 3_600_000)
+    await utimes(path.join(marks, mark!), then, then)
+
+    const next = processDomain(() => parts, { graceMs: 300, firstNoteMs: 100 })
+    const before = dispose
+    dispose = async () => {
+      await next.dispose?.()
+      await before?.()
+    }
+    await caller(next, [], RUN, 'q')('process.run', runaway(now!))
+    const mine = await pidIn(now!)
+    await next.start?.(Promise.resolve())
+    await until(() => !alive(left), 'the end of what was left')
+    expect(alive(mine)).toBe(true)
+    await until(async () => !(await readdir(marks)).includes(mark!), 'the end of its mark')
+    expect(await readdir(marks)).toHaveLength(1)
+  })
+
+  it.skipIf(windows)('is waited for when Kettu quits at the same moment', async () => {
+    const { run, domain, project } = await setup()
+    const all = await family(run, project)
+    // On quit the scripts stop first, and the host exits once this has resolved.
+    const at = Date.now()
+    domain.stopped?.('p')
+    await domain.dispose?.()
+    // The child takes no notice of being asked, so it is killed only after the grace.
+    expect(Date.now() - at).toBeGreaterThanOrEqual(290)
+    for (const pid of all) await until(() => !alive(pid), `the end of ${pid}`)
   })
 
   it('ends a command that is still running, and starts none that was asked for before', async () => {

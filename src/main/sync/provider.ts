@@ -126,6 +126,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'general.newSessionList',
   'general.confirmQuitWhileRunning',
   'general.background',
+  'general.minimizeOnClose',
   'general.trayIcon',
   'general.sessionTitles',
   'general.promptSuggestions',
@@ -156,6 +157,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   // Note: appearance.uiSize stays local-only: it depends on each computer's screen.
   'appearance.effortStyle',
   'appearance.effortGlow',
+  'appearance.effortTranslated',
   'appearance.textSize',
   'appearance.codeSize',
   'appearance.codeLigatures',

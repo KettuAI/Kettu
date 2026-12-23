@@ -6,6 +6,12 @@ import { defaultAgentChoice, defaultAgentPatch } from './agent-availability'
 import { isFullAccessMode, isUnrestrictedSandboxMode, takesOptionalPermissionModes } from './agents'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from './autofix'
 import { takesAutoCompact } from './auto-compact'
+import {
+  CLOSE_BEHAVIORS,
+  chooseCloseBehavior,
+  closeBehavior,
+  type CloseBehavior,
+} from './close-behavior'
 import { IDLE_ARCHIVE_DAYS } from './idle-archive'
 import { IDLE_RELEASE_MODES } from './idle-release'
 import { LOCALE_NAMES, LOCALES } from './locale'
@@ -775,15 +781,32 @@ const ENTRIES = {
     row: 'background',
     group: 'general.groups.window',
     name: 'general.background.name',
-    description: {
-      mac: 'general.background.descriptionMac',
-      windows: 'general.background.descriptionWindows',
-      other: 'general.background.descriptionLinux',
-    },
+    description: 'general.background.description',
     keywords: 'general.background.keywords',
     part: 'desktop',
     access: 'change',
+    on: (ctx) => ctx.desktop && ctx.platform === 'darwin',
     ...flag('general', 'background', (file) => file.general.background),
+  },
+  'general.close-window': {
+    section: 'general',
+    row: 'close-window',
+    group: 'general.groups.window',
+    name: 'general.closeWindow.name',
+    description: 'general.closeWindow.description',
+    keywords: 'general.closeWindow.keywords',
+    part: 'desktop',
+    access: 'change',
+    on: (ctx) => ctx.desktop && ctx.platform !== 'darwin',
+    kind: 'choice',
+    options: (ctx) =>
+      choices(CLOSE_BEHAVIORS, (value) =>
+        value === 'hide' && ctx.platform !== 'win32'
+          ? 'general.closeWindow.hideLinux'
+          : `general.closeWindow.${value}`,
+      ),
+    get: (file) => closeBehavior(file),
+    patch: (value, file) => chooseCloseBehavior(value as CloseBehavior, file),
   },
   'general.outline-summaries': {
     section: 'conversation',
@@ -1225,6 +1248,17 @@ const ENTRIES = {
     part: 'desktop',
     access: 'change',
     ...flag('appearance', 'effortGlow', (file) => file.appearance.effortGlow),
+  },
+  'appearance.effort-translated': {
+    section: 'appearance',
+    row: 'effort-translated',
+    group: 'appearance.groups.modelPicker',
+    name: 'appearance.effortTranslated.name',
+    description: 'appearance.effortTranslated.description',
+    keywords: 'appearance.effortTranslated.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('appearance', 'effortTranslated', (file) => file.appearance.effortTranslated),
   },
   'appearance.zoom': {
     section: 'appearance',
