@@ -3023,6 +3023,7 @@
     "late": "Meant for {{time}}",
     "notFound": "This reminder is gone",
     "handled": "This reminder was already handled",
+    "changed": "This reminder was changed on another device",
     "past": "That time has passed",
     "tooFar": "That time is too far away",
     "archived": "Restore the session to set a reminder"

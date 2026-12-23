@@ -6,7 +6,9 @@ import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import type { HostEvent } from '@shared/agent-host'
 import {
+  isExpectedReminder,
   parseSessionReminder,
+  REMINDER_CHANGED,
   REMINDER_HANDLED,
   REMINDER_LIMITS,
   reminderNote,
@@ -124,6 +126,10 @@ export class SessionReminders {
     if (params.at > now + REMINDER_LIMITS.maxAheadMs) throw invalidParams(t('reminders.tooFar'))
     const open = this.openOf(sessionId)
     if (params.id !== undefined && open?.id !== params.id) throw handled()
+    const { expected } = params
+    if (open && expected !== undefined && !(expected && isExpectedReminder(open, expected))) {
+      throw changed(open)
+    }
     // Another computer's clock may stand in another time zone; the moment alone holds then.
     const wall = params.wall !== undefined && wallOf(params.at) === params.wall
     const note = params.note === undefined ? open?.note : reminderNote(params.note)
@@ -178,7 +184,10 @@ export class SessionReminders {
     if (item?.status === 'due') this.complete(sessionId, item.id, 'opened')
   }
 
-  /** Puts back what the change that left `updatedAt` replaced. */
+  /**
+   * Puts back what the change that left `updatedAt` replaced. Beside an archived session it comes
+   * back hidden, and the answer is null, as for one that is gone: clients show what is answered.
+   */
   undo(sessionId: string, id: string, updatedAt: number): SessionReminder | null {
     const entry = this.undos.get(id)
     const current = this.items.get(id)
@@ -202,10 +211,13 @@ export class SessionReminders {
     }
     const back = { ...entry.before, updatedAt: this.stamp(current ?? entry.before) }
     this.items.set(id, back)
+    // The session may have been archived, or restored, while the item was away.
+    if (this.deps.sessions.archived(sessionId)) this.hidden.add(id)
+    else this.hidden.delete(id)
     this.save()
     this.tell(back)
     this.check()
-    return { ...back }
+    return this.shown(back) ? { ...back } : null
   }
 
   /**
@@ -342,4 +354,11 @@ function redetectTimeZone(): void {
 
 function handled(): HostError {
   return new HostError('conflict', t('reminders.handled'), { reason: REMINDER_HANDLED })
+}
+
+function changed(reminder: SessionReminder): HostError {
+  return new HostError('conflict', t('reminders.changed'), {
+    reason: REMINDER_CHANGED,
+    reminder: { ...reminder },
+  })
 }
