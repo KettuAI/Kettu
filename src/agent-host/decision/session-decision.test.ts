@@ -426,7 +426,7 @@ describe('SessionManager decision waiting & queue settlement', () => {
     await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
   })
 
-  it('settles blocking & non-blocking decisions and blocking GenUI on user steer, while non-user steer preserves non-blocking decisions', async () => {
+  it('settles blocking & non-blocking decisions and blocking GenUI on user steer, while a non-user steer waits behind them', async () => {
     const h = createHarness({ steering: true })
     await h.sessions.load()
     const created = await h.sessions.create({ agentId: 'claude-code', projectPath: '/repo' })
@@ -435,7 +435,7 @@ describe('SessionManager decision waiting & queue settlement', () => {
     await h.sessions.prompt(created.id, [{ type: 'text', text: 'Run turn' }])
     await vi.waitFor(() => expect(h.prompts).toHaveLength(1))
 
-    // 1. Non-user (kettu) steer settles blocking decision & blocking GenUI, keeping non-blocking decision.
+    // 1. Kettu's own message waits behind every open card and settles none of them (#10151).
     const block1 = h.sessions.decisionCreated(created.id, sampleDecisionRequest(true, 'Block 1'))!
     const async1 = h.sessions.decisionCreated(created.id, sampleDecisionRequest(false, 'Async 1'))!
     const genui1 = h.sessions.genuiCreated(created.id, sampleBlockingGenUiRequest(), 60_000)!
@@ -452,9 +452,24 @@ describe('SessionManager decision waiting & queue settlement', () => {
     )
     expect(kettuQueued.itemId).not.toBeNull()
     await h.sessions.steer(created.id, kettuQueued.itemId!)
+    expect(h.steers).toHaveLength(0)
+    expect(h.sessions.summary(created.id).permissionCount).toBe(3)
 
-    expect(await block1.answer).toEqual({ kind: 'withdrawn' })
+    // With one card answered the other still holds it; with both, it goes in.
+    await h.sessions.answerDecision({
+      sessionId: created.id,
+      entryId: block1.entryId,
+      kind: 'pick',
+      optionId: 'compact',
+    })
+    expect(await block1.answer).toMatchObject({ kind: 'answered' })
+    await h.sessions.steer(created.id, kettuQueued.itemId!)
+    expect(h.steers).toHaveLength(0)
+    await h.sessions.dismissGenUi(created.id, genui1.entryId)
     expect(await genui1.answer).toEqual({ kind: 'dismissed' })
+    await h.sessions.steer(created.id, kettuQueued.itemId!)
+    expect(h.steers).toHaveLength(1)
+    expect((await h.sessions.open(created.id)).session.queue).toEqual([])
     expect(h.sessions.summary(created.id).status).toBe('running')
     expect(h.sessions.summary(created.id).permissionCount).toBe(1)
 
@@ -485,6 +500,24 @@ describe('SessionManager decision waiting & queue settlement', () => {
 
     h.releasePrompt()
     await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+  })
+
+  it('interrupts a turn held by a card for a message that must go now, instead of waiting', async () => {
+    const h = createHarness({ steering: true })
+    await h.sessions.load()
+    const { id } = await h.sessions.create({ agentId: 'claude-code', projectPath: '/repo' })
+    h.holdPrompts()
+    await h.sessions.prompt(id, [{ type: 'text', text: 'Run turn' }])
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(1))
+
+    const first = h.sessions.decisionCreated(id, sampleDecisionRequest(true, 'Block 1'))!
+    const from = { sessionId: 'other', title: 'Other session', report: false }
+    const sent = await h.sessions.sendFromTool(id, 'Stop and do this', from, true)
+    expect(sent.delivered).toBe('interrupted')
+    h.releasePrompt()
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(2))
+    expect(['withdrawn', 'expired']).toContain((await first.answer).kind)
+    await vi.waitFor(() => expect(h.sessions.summary(id).status).toBe('ready'))
   })
 
   it('drops a queued decision_undo prompt when the user manually steers past the reopened card', async () => {

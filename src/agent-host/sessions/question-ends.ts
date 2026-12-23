@@ -9,11 +9,6 @@ export function isAutomatic(item: Pick<QueuedPrompt, 'kettu' | 'from'>): boolean
   return Boolean(item.kettu || item.from)
 }
 
-/** Whether the turn waits for the user to answer a question of the agent's. */
-export function hasOpenQuestion(live: Live): boolean {
-  return [...live.permissions.values()].some((asked) => asked.questions && !asked.nonBlocking)
-}
-
 /**
  * Why every open question of a session ends now. A process that exits, a session that closes and
  * an app that quits interrupt it; otherwise the turn was stopped, by a message sent now or by hand.

@@ -1052,7 +1052,6 @@ import {
   endOfAborted,
   endOfAll,
   endOfTurn,
-  hasOpenQuestion,
   isAutomatic,
   questionEndChange,
   REPLACED_ANSWER,
@@ -28107,7 +28106,7 @@ export class SessionManager {
       if (!live.turn || live.turn.ended || !live.connection) return queueAtFront()
       if (!(await this.outsideTurns.join(live, item))) return queueAtFront()
       if (!live.turn || live.turn.ended || !live.connection) return queueAtFront()
-      if (isAutomatic(item) && hasOpenQuestion(live)) return queueAtFront()
+      if (isAutomatic(item) && this.blockingWaitingCount(live) > 0) return queueAtFront()
       // Ensure the prior reply segment is closed before starting the new user turn.
       if (live.turn && !live.turn.ended && !live.turn.settledByWait) {
         this.emitWaitingTurnEnd(live, live.turn, this.now())
@@ -31450,9 +31449,9 @@ export class SessionManager {
     return this.blockingWaitingCount(live) > this.steerDismissibleBlockingCount(live)
   }
 
-  /** Whether a prompt must wait: one no person wrote never goes past an open question. */
+  /** Whether a prompt must wait: one no person wrote waits for every answer the turn waits for. */
   private blocksSteer(live: Live, item: QueuedPrompt): boolean {
-    if (isAutomatic(item) && hasOpenQuestion(live)) return true
+    if (isAutomatic(item) && this.blockingWaitingCount(live) > 0) return true
     return this.hasUnsteerableBlockingWait(live)
   }
 
