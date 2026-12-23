@@ -1,3 +1,8 @@
+/* What opens from the account row is a bare box around a rounded card. A theme's blur is on the box,
+   so it takes the card's corners; under reduce-transparency the card is filled (globals.css). */
+.ui-as-popover.ui-as-user-pop {
+  border-radius: var(--radius-card);
+}
 /* The account menu on Profile Menu (features/account/account-menu.tsx), as wide as the sidebar and
    at least 260 px. */
 .kettu-account .ui-pmc.kettu-account__card {

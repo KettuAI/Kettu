@@ -13,10 +13,10 @@ export const SIDEBAR_WIDTH_MAX = 400
 export const TOOLBAR_DRAG_GAP = 6
 
 /**
- * Room between the two groups while the sidebar is hidden, when they close up (px). The row keeps
- * less when the sidebar's width leaves less; `.ui-as-corner::after` in shell.css draws it.
+ * Room between the two groups while the sidebar is hidden, when they close up into one (px): the
+ * gap between the buttons of a group. `.ui-as-corner::after` in shell.css draws it.
  */
-export const TOOLBAR_CLOSED_GAP = 12
+export const TOOLBAR_CLOSED_GAP = 2
 
 /** Extra room needed before a folded toolbar button unfolds again (px). */
 export const TOOLBAR_FOLD_HYSTERESIS = 4
