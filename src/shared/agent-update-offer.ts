@@ -2,7 +2,7 @@
 // island both offer.
 
 import type { AgentStatus, ProgramMethod } from './agent-host'
-import type { AgentId } from './thread'
+import type { AgentId, HarnessId } from './thread'
 
 /** One harness's update on offer, as the card and its popover name it. */
 export interface AgentUpdateOffer {
@@ -31,6 +31,29 @@ export function listsUpdate(status: AgentStatus, requested: boolean): boolean {
   if (requested || update === 'running') return true
   if (status.disabled) return false
   return !status.updateChecksOff || update === 'failed'
+}
+
+/**
+ * The harnesses whose updates are listed, once each, through one of their agents. A computer has
+ * one program per harness, which all its agents run, so its default agent need not be on: the
+ * agent an update was asked for (`requested`) comes first, then the default one, then the first
+ * that is on. Every entry point, list, notice and count of updates goes by this.
+ */
+export function updateAgents(
+  statuses: Iterable<AgentStatus>,
+  requested: (status: AgentStatus) => boolean = () => false,
+  lists: (status: AgentStatus, requested: boolean) => boolean = listsUpdate,
+): AgentStatus[] {
+  const chosen = new Map<HarnessId, { status: AgentStatus; rank: number }>()
+  for (const status of statuses) {
+    if (status.registered === false) continue
+    const asked = requested(status)
+    if (!lists(status, asked)) continue
+    const rank = asked ? 0 : status.disabled ? 3 : status.isDefault ? 1 : 2
+    const known = chosen.get(status.harnessId)
+    if (!known || rank < known.rank) chosen.set(status.harnessId, { status, rank })
+  }
+  return [...chosen.values()].map(({ status }) => status)
 }
 
 /**

@@ -14,6 +14,7 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { Textarea } from '@renderer/components/ui/textarea'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { formatShortcut, isMod } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
@@ -23,6 +24,7 @@ import {
   EMPTY_BOX,
   generateCommitMessage,
   ghStateOf,
+  refreshGitProject,
   setLeftOut,
   setGitPaneTab,
   updateCommitBox,
@@ -30,7 +32,7 @@ import {
 } from '@renderer/stores/git'
 import { lastLine, planSync, pushTargetOf, stepOf } from '../sync'
 import { pushNow, runStep } from '../steps'
-import { afterCommit, planCommit } from './commit-selection'
+import { afterCommit, checkCommit, planCommit } from './commit-selection'
 
 const NO_PATHS: readonly string[] = []
 
@@ -122,15 +124,43 @@ export function CommitBox({
     if (!commitPlan.canCommit || busy || writing || !files || changesError !== null) return
     setBusyState({ projectPath, then })
     updateCommitBox(projectPath, { problem: null })
-    const paths = commitPlan.paths
+    const settle = (): void => {
+      if (alive.current) {
+        setBusyState((prev) => (prev?.projectPath === projectPath ? null : prev))
+      }
+    }
+    const refuse = (why: string): void => {
+      settle()
+      updateCommitBox(projectPath, { problem: why })
+    }
+    const leftOutNow = (): readonly string[] =>
+      useGitStore.getState().leftOut[projectPath] ?? NO_PATHS
+    // Another git client or an agent may have staged, renamed or undone files since the list was
+    // read, so what the user saw ticked is checked against the changes as they are now.
+    let now: ChangedFile[]
+    try {
+      now = await host('git.changes', { projectPath })
+    } catch (failure) {
+      refuse(errorMessage(failure))
+      return
+    }
+    const check = checkCommit(ticked, now, leftOutNow())
+    if (check.kind !== 'ok') {
+      refuse(
+        check.kind === 'split'
+          ? t('pane.box.splitPath', { path: check.path })
+          : t('pane.box.filesChanged'),
+      )
+      refreshGitProject(projectPath)
+      return
+    }
+    const { paths } = check
     const done = await runStep(
       projectPath,
       { kind: 'commit', message, paths },
       { quietFailure: true, noNext: then !== 'commit' },
     )
-    if (alive.current) {
-      setBusyState((prev) => (prev?.projectPath === projectPath ? null : prev))
-    }
+    settle()
     if (!done) {
       updateCommitBox(projectPath, {
         problem: useGitStore.getState().failed[projectPath]?.log ?? '',
@@ -138,7 +168,7 @@ export function CommitBox({
       return
     }
     updateCommitBox(projectPath, { ...EMPTY_BOX })
-    setLeftOut(projectPath, afterCommit(files, leftOut, paths))
+    setLeftOut(projectPath, afterCommit(now, leftOutNow(), paths))
     if (then !== 'commit') void pushNow(projectPath)
     if (then === 'pullRequest') setGitPaneTab(panel, 'pr')
   }

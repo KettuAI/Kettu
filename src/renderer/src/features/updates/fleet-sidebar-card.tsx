@@ -21,6 +21,7 @@ import {
   shouldMountFleetSidebarSurface,
 } from '@shared/fleet-harness-updates'
 import { resolveFleetTargetReleaseNotesTarget, skippableVersion } from '@shared/updates'
+import { harnessOf } from '@shared/thread'
 import { BrandIcon } from '@renderer/components/brand'
 import { CommandLine } from '@renderer/components/command-line'
 import { Button } from '@renderer/components/ui/button'
@@ -200,7 +201,7 @@ export function FleetSidebarCard({ fleet }: { fleet: FleetSidebarState }) {
         void window.kettu.updates.download()
         return
       case 'open-harness-settings':
-        openHostSettingsItem(action.hostId, 'harnesses', action.agentId)
+        openHostSettingsItem(action.hostId, 'harnesses', harnessOf(action.agentId))
         return
       default:
         openFleetUpdatesSettings({ focusRow: task.focusRow })
@@ -518,7 +519,7 @@ function FleetReviewPopover({
         return
       case 'open-harness-settings':
         onClose()
-        openHostSettingsItem(action.hostId, 'harnesses', action.agentId)
+        openHostSettingsItem(action.hostId, 'harnesses', harnessOf(action.agentId))
         return
     }
   }

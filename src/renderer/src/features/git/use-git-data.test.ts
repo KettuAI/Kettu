@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { StateCreator } from 'zustand'
-import type { ChangedFile, CommitDetails, GitStatus, StashEntry } from '@shared/git'
+import type { BranchList, ChangedFile, CommitDetails, GitStatus, StashEntry } from '@shared/git'
 
 interface EffectSlot {
   deps: readonly unknown[] | undefined
@@ -301,7 +301,16 @@ import {
   useGitStore,
 } from '@renderer/stores/git'
 import { normalizeRepoPathKey } from '@renderer/stores/project-repos'
-import { planCommit, resolveChangesDisplay } from './pane/commit-selection'
+import {
+  afterCommit,
+  checkCommit,
+  followChanges,
+  leftOutExcept,
+  planCommit,
+  resolveChangesDisplay,
+  tickedFiles,
+  toggled,
+} from './pane/commit-selection'
 import {
   isPullRequestGuideLockActive,
   resolveCreatePullRequestFormKey,
@@ -312,6 +321,8 @@ import {
   changesRepoKey,
   clearChangesCache,
   clearCommitCaches,
+  currentRepoKey,
+  useBranches,
   useChanges,
   useCommit,
   useStashes,
@@ -1272,5 +1283,175 @@ describe('Create PR draft branch & host isolation (#8404)', () => {
       drafting: false,
       draftedFor: pullRequestDraftTarget('feat/a', 'main'),
     })
+  })
+})
+
+describe('files left out of a commit (#10130)', () => {
+  const app = changedFile('app.txt')
+  const renamed = (path: string, oldPath: string): ChangedFile => ({
+    ...changedFile(path, 'renamed'),
+    oldPath,
+  })
+  const names = (files: readonly ChangedFile[], leftOut: readonly string[]): string[] =>
+    tickedFiles(files, leftOut).map((file) => `${file.status} ${file.path}`)
+
+  it.each([
+    ['added', 'untracked'],
+    ['untracked', 'added'],
+    ['modified', 'typechange'],
+    ['modified', 'deleted'],
+  ] as const)('keeps a file left out when it goes from %s to %s', (from, to) => {
+    const before = [app, changedFile('draft.txt', from)]
+    const leftOut = toggled(before, [], before[1]!, false)
+    const after = [app, changedFile('draft.txt', to)]
+    const plan = planCommit({
+      files: after,
+      changesError: null,
+      leftOut,
+      message: 'fix: app',
+      blocked: false,
+      running: false,
+    })
+    expect(plan.paths).toEqual(['app.txt'])
+    expect(toggled(after, leftOut, after[1]!, true)).toEqual([])
+  })
+
+  it('keeps the two entries of one path apart until they become one', () => {
+    const pair = [changedFile('a', 'deleted'), changedFile('a', 'untracked')]
+    for (const entry of pair) {
+      const leftOut = toggled(pair, [], entry, false)
+      expect(tickedFiles(pair, leftOut)).toEqual(pair.filter((file) => file !== entry))
+      expect(followChanges(pair, leftOut)).toBe(leftOut)
+      const merged = [changedFile('a')]
+      expect(names(merged, leftOut)).toEqual([])
+      expect(names(pair, followChanges(merged, leftOut))).toEqual([])
+    }
+  })
+
+  it('follows a rename and its undoing', () => {
+    const before = [app, changedFile('old')]
+    const staged = [app, renamed('new', 'old')]
+    const undone = [app, changedFile('old', 'deleted'), changedFile('new', 'untracked')]
+
+    let leftOut: readonly string[] = toggled(before, [], before[1]!, false)
+    for (const files of [staged, undone, staged]) {
+      expect(names(files, leftOut)).toEqual(['modified app.txt'])
+      leftOut = followChanges(files, leftOut)
+    }
+  })
+
+  it('ticks a rename and a new file at its old path on their own', () => {
+    const files = [renamed('new', 'old'), changedFile('old', 'untracked')]
+    const all = leftOutExcept(files, [])
+    expect(names(files, all)).toEqual([])
+    expect(names(files, toggled(files, all, files[0]!, true))).toEqual(['renamed new'])
+    expect(names(files, toggled(files, all, files[1]!, true))).toEqual(['untracked old'])
+  })
+
+  it('keeps what is left out after a commit of the rest', () => {
+    const files = [app, changedFile('draft.txt', 'added')]
+    const leftOut = toggled(files, [], files[1]!, false)
+    expect(afterCommit(files, leftOut, ['app.txt'])).toEqual(leftOut)
+    expect(afterCommit(files, leftOut, ['draft.txt'])).toEqual([])
+  })
+
+  it('commits only what was shown as ticked', () => {
+    const shown = [app]
+    const draft = changedFile('draft.txt', 'untracked')
+    const ok = { kind: 'ok', paths: ['app.txt'] }
+    expect(checkCommit(shown, [app, draft], ['draft.txt'])).toEqual(ok)
+    // One that appeared since was not shown, so it stays out without stopping the commit.
+    expect(checkCommit(shown, [app, draft], [])).toEqual(ok)
+
+    const changed = { kind: 'changed' }
+    expect(checkCommit(shown, [draft], [])).toEqual(changed)
+    expect(checkCommit(shown, [app], ['app.txt'])).toEqual(changed)
+    expect(checkCommit(shown, [changedFile('app.txt', 'conflicted')], [])).toEqual(changed)
+    // Staged meanwhile, the new file and the deletion the user left out are one rename.
+    expect(
+      checkCommit([changedFile('new', 'untracked')], [renamed('new', 'old')], ['old']),
+    ).toEqual(changed)
+    expect(checkCommit([changedFile('new', 'untracked')], [renamed('new', 'old')], [])).toEqual(
+      changed,
+    )
+    expect(
+      checkCommit(
+        [changedFile('new', 'untracked'), changedFile('old', 'deleted')],
+        [renamed('new', 'old')],
+        [],
+      ),
+    ).toEqual({ kind: 'ok', paths: ['new'] })
+  })
+
+  it('refuses a path with one entry ticked and one left out', () => {
+    const pair = [changedFile('a', 'deleted'), changedFile('a', 'untracked')]
+    const leftOut = toggled(pair, [], pair[0]!, false)
+    expect(checkCommit(tickedFiles(pair, leftOut), pair, leftOut)).toEqual({
+      kind: 'split',
+      path: 'a',
+    })
+  })
+})
+
+describe('useBranches cross-repository isolation (#10131)', () => {
+  const repoA = '/workspace/repo-a'
+  const repoB = '/workspace/repo-b'
+  const listOf = (name: string): BranchList => ({
+    branches: [{ name, oid: '1'.repeat(40), committedAt: null, current: false, worktree: null }],
+    remoteBranches: [],
+    remotes: [],
+  })
+
+  beforeEach(() => {
+    hostMock.mockReset()
+    useGitStore.setState({ status: {} })
+    receiveGitStatus(makeStatus(repoA))
+    receiveGitStatus(makeStatus(repoB))
+  })
+
+  it('drops the last repository at once and ignores its late answer', async () => {
+    const answers: Record<string, ReturnType<typeof deferred<BranchList>>> = {
+      [repoA]: deferred<BranchList>(),
+      [repoB]: deferred<BranchList>(),
+    }
+    hostMock.mockImplementation((_method, params) => {
+      return answers[(params as { projectPath: string }).projectPath]!.promise
+    })
+    let active = repoA
+    let open = true
+    const hook = mountHook(() => useBranches(active, open))
+    answers[repoA]!.resolve(listOf('only-A'))
+    await flushMicrotasks()
+    expect(hook.current.data).toEqual(listOf('only-A'))
+
+    active = repoB
+    hook.rerender(undefined, { flushEffects: false })
+    expect(hook.current).toEqual({ data: null, error: null, key: currentRepoKey(repoB) })
+    hook.flushEffects()
+
+    // Back in A and in B again, A's second answer comes last.
+    const late = deferred<BranchList>()
+    answers[repoA] = late
+    active = repoA
+    hook.rerender()
+    active = repoB
+    hook.rerender()
+    answers[repoB]!.resolve(listOf('only-B'))
+    await flushMicrotasks()
+    late.resolve(listOf('late-A'))
+    await flushMicrotasks()
+    expect(hook.current.data).toEqual(listOf('only-B'))
+
+    // Closed, the list waits for the next opening of the same repository.
+    open = false
+    hook.rerender()
+    expect(hook.current.data).toEqual(listOf('only-B'))
+    hook.unmount()
+  })
+
+  it('tells when the folder turned into another repository', () => {
+    const before = currentRepoKey(repoA)
+    receiveGitStatus(makeStatus(repoA, { repoRoot: `${repoA}/nested` }))
+    expect(currentRepoKey(repoA)).not.toBe(before)
   })
 })

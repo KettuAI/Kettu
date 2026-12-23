@@ -106,13 +106,26 @@ export function unsafeCommandPrefix(command: string, shell: Shell = 'posix'): bo
   return unsafeLine(command, true, shell)
 }
 
+/**
+ * The same for a rule the agent keeps and applies itself, where nothing asks again when the words
+ * after it write a file: `git diff` is left out too, since `--output` may follow it.
+ */
+export function unsafeKeptPrefix(command: string, shell: Shell = 'posix'): boolean {
+  return (
+    unsafeCommandPrefix(command, shell) || (commandSteps(command, shell) ?? []).some(stepMayWrite)
+  )
+}
+
 /** A word as a program receives it, with nothing a shell would read differently. */
 const PLAIN_WORD = /^[^\s\p{Cc}'"`$\\;&|<>(){}!*?[\]#]+$/u
 
 /** The same for the first words of a command and anything after them, as an exec policy rule. */
 export function unsafeArgvPrefix(words: readonly string[]): boolean {
   return (
-    words.length === 0 || !words.every((word) => PLAIN_WORD.test(word)) || unsafeStep(words, true)
+    words.length === 0 ||
+    !words.every((word) => PLAIN_WORD.test(word)) ||
+    unsafeStep(words, true) ||
+    stepMayWrite(words)
   )
 }
 
@@ -345,6 +358,7 @@ const PACKAGE_MANAGERS = new Map<string, { runners: string[][]; bins: boolean }>
 ])
 /** Their own subcommands that share a name with a command judged here. */
 const OWN_SUBCOMMANDS = new Set(['start', 'set', 'rm', 'unlink'])
+const RUNNERS = new Set(['npx', 'pnpx', 'bunx', 'uvx', 'bun', 'deno'])
 const RUNNER_FLAGS = new Set(['--', '-y', '--yes', '-q', '--quiet', '--silent'])
 const VERSION_FLAGS = new Set(['--version', '-v', '-V', '--help', '-h'])
 
@@ -827,7 +841,8 @@ function unsafeArgs(words: readonly string[], open: boolean): boolean {
   if (WRAPPERS.has(head)) {
     const inner = unwrap(head, args)
     if (inner === null || inner.length === 0 || inner[0]!.startsWith('-')) return true
-    // xargs adds what it reads to the command's words.
+    // xargs adds what it reads to the command's words, where no later check sees it.
+    if (open && head === 'xargs' && stepMayWrite(inner)) return true
     return unsafeStep(inner, open || head === 'xargs')
   }
   const manager = PACKAGE_MANAGERS.get(head)
@@ -845,7 +860,7 @@ function unsafeArgs(words: readonly string[], open: boolean): boolean {
     case 'gawk':
     case 'mawk':
     case 'nawk':
-      return open || args.some((arg) => /system|getline|[|>]/.test(arg))
+      return open || args.some((arg) => /system|getline|[|>]/.test(arg)) || awkWrites(args)
     case 'sed':
       return open || unsafeSed(args)
     case 'npx':
@@ -1050,6 +1065,8 @@ const GIT_OPTIONS = new Set([
   '--no-advice',
 ])
 const GIT_VALUE_OPTIONS = new Set(['-C', '--namespace'])
+/** Unsafe before a subcommand, but still to be read past to find it. */
+const GIT_OTHER_VALUE_OPTIONS = new Set(['-c', '--config-env', '--git-dir', '--work-tree'])
 
 /** Subcommands that only read or add, whatever follows them. */
 const GIT_OPEN = new Set([
@@ -1085,7 +1102,25 @@ const GIT_OPEN = new Set([
   'add',
   'commit',
 ])
-const GIT_FORCE = /^(?:--force|--hard|-f|-D)$|^--force-/
+/** Those that take `--output`, which writes what they print to a file. */
+const GIT_OUTPUT = new Set([
+  'diff',
+  'log',
+  'show',
+  'blame',
+  'annotate',
+  'rev-list',
+  'shortlog',
+  'whatchanged',
+  'range-diff',
+  'diff-tree',
+  'diff-files',
+  'diff-index',
+])
+// Git takes a long option by any beginning that names only one.
+const GIT_FORCE = /^(?:--fo(?:r(?:ce?)?)?|--hard|-f|-D)$|^--force-/
+const GIT_ADD_FORCE = /^--f(?:o(?:r(?:ce?)?)?)?$|^-[A-Za-z]*f/
+const GIT_OUTPUT_OPTION = /^--ou(?:t(?:p(?:ut?)?)?)?(?:=|$)/
 const BRANCH_LISTING = new Set([
   '-a',
   '-r',
@@ -1115,15 +1150,15 @@ function unsafeGit(args: readonly string[], open: boolean): boolean {
   const sub = args[i]
   if (sub === undefined) return open
   const rest = args.slice(i + 1)
-  if (!open && rest.some((arg) => GIT_FORCE.test(arg))) return true
-  if (GIT_OPEN.has(sub)) return !open && rest.some((arg) => arg.startsWith('--output'))
+  if (GIT_OPEN.has(sub)) return gitWrites(sub, rest)
+  if (rest.some((arg) => GIT_FORCE.test(arg))) return true
   switch (sub) {
     case 'fetch':
-      return open || rest.some((arg) => arg.startsWith('--upload-pack'))
+      return open || rest.some((arg) => /^--upl|^-[A-Za-z]*f/.test(arg))
     case 'ls-remote':
-      return open || rest.some((arg) => /^(?:--upload-pack|-u)/.test(arg))
+      return open || rest.some((arg) => /^(?:--u|--exe|-u)/.test(arg))
     case 'grep':
-      return open || rest.some((arg) => /^-[^-]*O|^--open-files-in-pager/.test(arg))
+      return open || rest.some((arg) => /^-[^-]*O|^--op/.test(arg))
     case 'branch':
       return open || !rest.every((arg) => BRANCH_LISTING.has(arg))
     case 'tag':
@@ -1140,10 +1175,133 @@ function unsafeGit(args: readonly string[], open: boolean): boolean {
         )
       )
     case 'stash':
-      return rest[0] !== 'list' && rest[0] !== 'show'
+      return (rest[0] !== 'list' && rest[0] !== 'show') || gitWrites(sub, rest)
     case 'worktree':
       return rest[0] !== 'list'
     default:
       return true
   }
+}
+
+/** A command's options: its words up to `--`, unless that is the value of the option before it. */
+function optionWords(args: readonly string[]): readonly string[] {
+  const end = args.findIndex((arg, i) => arg === '--' && !/^-[^=]*$/.test(args[i - 1] ?? ''))
+  return end === -1 ? args : args.slice(0, end)
+}
+
+/** Whether a subcommand that reads or adds has an option that forces it or writes to a file. */
+export function gitWrites(sub: string, rest: readonly string[]): boolean {
+  const options = optionWords(rest)
+  if (sub === 'add') return options.some((arg) => GIT_ADD_FORCE.test(arg))
+  if (sub === 'commit') return options.some((arg) => GIT_FORCE.test(arg))
+  return gitTakesOutput(sub, rest) && options.some((arg) => GIT_OUTPUT_OPTION.test(arg))
+}
+
+function gitTakesOutput(sub: string, rest: readonly string[]): boolean {
+  return GIT_OUTPUT.has(sub) || (sub === 'stash' && (rest[0] === 'list' || rest[0] === 'show'))
+}
+
+const AWK = new Set(['awk', 'gawk', 'mawk', 'nawk'])
+
+/** Awk's long options that only read; any other, or a shortened one, counts as unsafe. */
+const AWK_LONG_OPTIONS = new Set([
+  '--assign',
+  '--bignum',
+  '--characters-as-bytes',
+  '--copyright',
+  '--csv',
+  '--field-separator',
+  '--help',
+  '--lint',
+  '--lint-old',
+  '--no-optimize',
+  '--non-decimal-data',
+  '--numeric',
+  '--optimize',
+  '--posix',
+  '--re-interval',
+  '--sandbox',
+  '--source',
+  '--traditional',
+  '--use-lc-numeric',
+  '--version',
+])
+const AWK_VALUE_OPTIONS = new Set(['--assign', '--field-separator', '--source'])
+
+// Only a print statement writes to a file or a pipe. `@name(` calls a function its text may hide.
+const AWK_WRITES =
+  /system|getline|print[\s\S]*(?:>|(?<!\|)\|(?!\|))|@\s*(?:load|include)|@\s*[A-Za-z_][\w:]*\s*\(/
+
+/**
+ * Whether awk writes a file, runs a command, or takes code from a file or an extension. Options
+ * are read after the program too, since not every awk stops at it.
+ */
+export function awkWrites(args: readonly string[]): boolean {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!
+    if (arg === '--') break
+    if (!arg.startsWith('-') || arg === '-') continue
+    if (arg.startsWith('--')) {
+      const name = arg.replace(/=[\s\S]*$/, '')
+      if (!AWK_LONG_OPTIONS.has(name)) return true
+      if (name === arg && AWK_VALUE_OPTIONS.has(name)) i++
+      continue
+    }
+    for (let j = 1; j < arg.length; j++) {
+      if ('fEilopdDW'.includes(arg[j]!)) return true
+      if (arg[j] === 'L') break
+      if ('Fve'.includes(arg[j]!)) {
+        if (j === arg.length - 1) i++
+        break
+      }
+    }
+  }
+  return AWK_WRITES.test(args.join('\n'))
+}
+
+/** Shell words that stand before a command in the same step. */
+const STEP_WORDS = new Set(['do', 'then', 'else', 'elif', 'if', 'while', 'until', '!', '{', '('])
+
+/** The git or awk command a step runs, itself or through a wrapper or package runner. */
+function judgedCommand(words: readonly string[]): { head: string; args: string[] } | null {
+  let i = 0
+  while (i < words.length && (STEP_WORDS.has(words[i]!) || ASSIGNMENT.test(words[i]!))) i++
+  const judged = (word: string): boolean =>
+    commandName(word) === 'git' || AWK.has(commandName(word))
+  const first = words[i]
+  if (first === undefined) return null
+  if (!judged(first)) {
+    const head = commandName(first)
+    if (!WRAPPERS.has(head) && !PACKAGE_MANAGERS.has(head) && !RUNNERS.has(head)) return null
+    while (i < words.length && !judged(words[i]!)) i++
+    if (i === words.length) return null
+  }
+  return { head: commandName(words[i]!), args: words.slice(i + 1) }
+}
+
+function gitSubcommand(args: readonly string[]): { sub: string; rest: string[] } | null {
+  let i = 0
+  for (; i < args.length && args[i]!.startsWith('-'); i++) {
+    if (GIT_VALUE_OPTIONS.has(args[i]!) || GIT_OTHER_VALUE_OPTIONS.has(args[i]!)) i++
+  }
+  const sub = args[i]
+  return sub === undefined ? null : { sub, rest: args.slice(i + 1) }
+}
+
+/** Whether a step has options that ask again even when a rule allows the command they follow. */
+export function stepWrites(words: readonly string[]): boolean {
+  const command = judgedCommand(words)
+  if (!command) return false
+  if (command.head !== 'git') return awkWrites(command.args)
+  const git = gitSubcommand(command.args)
+  return git !== null && gitWrites(git.sub, git.rest)
+}
+
+/** Whether words after a step could be such options. */
+function stepMayWrite(words: readonly string[]): boolean {
+  const command = judgedCommand(words)
+  if (!command) return false
+  if (command.head !== 'git') return true
+  const git = gitSubcommand(command.args)
+  return git === null || git.sub === 'add' || gitTakesOutput(git.sub, git.rest)
 }
