@@ -12,7 +12,7 @@ import {
 } from 'react'
 import {
   Add01Icon,
-  Archive01Icon,
+  Archive03Icon,
   ArrowRight01Icon,
   Home01Icon,
   MoreHorizontalIcon,
@@ -1332,7 +1332,7 @@ function BotSubChats({
               toast(errorMessage(error), undefined, { tone: 'warning' }),
             ),
         },
-        { icon: Archive01Icon },
+        { icon: Archive03Icon },
       )
     } catch (error) {
       toast(errorMessage(error), undefined, { tone: 'warning' })
