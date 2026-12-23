@@ -1902,6 +1902,8 @@
     "canvasInvalid": "{{file}} of {{id}} is not valid: {{reason}}",
     "canvasUnsaved": "The user's latest changes to {{id}} could not be saved yet, so nothing was written over them. Kettu keeps trying to save them; wait a moment, then try again.",
     "canvasUnsavedRefused": "The user's latest changes to {{id}} cannot be saved, so nothing was written over them. The canvas in Kettu says what the user can do; try again after that.",
+    "canvasUnsavedRead": "The user's latest changes to {{id}} could not be saved yet, so its latest version is without them. Kettu keeps trying to save them; wait a moment, then read it again, or read version {{version}} to see it without them.",
+    "canvasUnsavedReadRefused": "The user's latest changes to {{id}} cannot be saved, so its latest version is without them. The canvas in Kettu says what the user can do; read version {{version}} to see it without them.",
     "pptxNoBytes": "PowerPoint export gave no bytes",
     "importedFrom": "Imported from {{file}}",
     "importedPictures_one": "{{count}} element as a picture",
