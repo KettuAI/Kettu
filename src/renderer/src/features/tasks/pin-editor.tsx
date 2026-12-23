@@ -20,6 +20,7 @@ import {
 import { pinOf, pinValues } from '@renderer/features/marketplace/workflow-model'
 import { AgentMenu } from '@renderer/features/session/new-session/agent-menu'
 import { applyMenuModelChoice } from '@renderer/features/session/new-session/start-options'
+import { StepSpeedNote } from '@renderer/features/session/new-session/step-speed-note'
 import { errorMessage, host, taskHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import {
@@ -240,6 +241,12 @@ export function PinEditor({
   }
 
   const entryOf = (id: AgentId) => optionsOn(useAgentOptionsStore.getState(), effectiveHostId)[id]
+  const chosen = agentId === null ? null : pickOf(entryOf(agentId), agentId, values)
+  // The menu cannot hold a speed its model does not offer, so the pin itself says it was asked for.
+  const asked =
+    !chosen?.serviceTier && pinned?.agentId === agentId && pinned?.model === chosen?.model
+      ? pinned
+      : chosen
   return (
     <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
@@ -312,6 +319,7 @@ export function PinEditor({
           {t('pin.confirm')}
         </Button>
       </div>
+      <StepSpeedNote pick={asked} taskHostId={taskHostId} hostId={effectiveHostId} />
       {agentId !== null && (
         <div className="flex flex-wrap items-center gap-2">
           <input

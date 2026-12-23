@@ -53,7 +53,7 @@ import {
   type Workflow,
   type WireWorkflowEntry,
 } from '@shared/workflow'
-import { fastValueFromConfig } from '@shared/workflow-fast'
+import { stepSpeedFromConfig } from '@shared/workflow-fast'
 import {
   isUsableExistingWorktree,
   resolveWorktreeTrayState,
@@ -82,7 +82,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { FIX_URLS, reasonLabel } from '@renderer/features/agents/harness-problem'
 import { FixButton } from '@renderer/features/agents/fix-button'
 import { openInstall } from '@renderer/features/settings/harness-install'
-import { OptionMenu } from '@renderer/features/session/composer/control-row'
+import { FoldedOptions, OptionMenus } from '@renderer/features/session/composer/control-row'
 import { HostChip } from '@renderer/features/session/composer/host-chip'
 import { useModeControl } from '@renderer/features/session/composer/mode-control'
 import { pickScopeKey } from '@renderer/features/session/composer/use-pick'
@@ -202,6 +202,7 @@ import {
   useDraftBrowserAnnotations,
 } from './composer/browser-annotations'
 import { draftQuotes, serializeComposerQuotes } from './composer/draft-quotes'
+import { clearArrived } from './composer/draft-send'
 import { draftMentions } from './composer/plugin-mentions'
 import { mentionSurfacesOf } from './composer/mention-surfaces'
 import {
@@ -1188,12 +1189,11 @@ function DraftComposer({
     const effortVal =
       effort?.pending?.value ??
       (typeof effort?.value === 'string' && effort.value ? effort.value : null)
-    const fastVal = !displayProvider && config ? fastValueFromConfig(config) : undefined
     return {
       agentId,
       model: modelVal ? String(modelVal) : null,
       effort: effortVal ? String(effortVal) : null,
-      ...(fastVal !== undefined ? { fast: fastVal } : {}),
+      ...(!displayProvider && config ? stepSpeedFromConfig(config) : {}),
     }
   }, [agentId, model, effort, displayProvider, config])
   // A used-up window of another model does not hold the picked one back. Select only the reached
@@ -1377,6 +1377,7 @@ function DraftComposer({
           language: i18n.language || undefined,
         },
         hostId,
+        () => clearArrived(draftKey, taken),
       )
       taskStarted(taskPath)
       openTask(view.id)
@@ -1988,10 +1989,14 @@ function DraftComposer({
     parentId ?? 'root',
     startingTask ? `workflow:${draftScopeKey ?? ''}` : 'session',
   ])
-  const { left: leftOthers, right: rightOthers } = useMemo(
+  const {
+    left: leftOthers,
+    right: rightOthers,
+    all: others,
+  } = useMemo(
     () =>
       !agentId || inBotMode || (workflowMode && (aiGenerateMode || workflowUsesAutoMode))
-        ? { left: [], right: [] }
+        ? { left: [], right: [], all: [] }
         : composerExtraSelectOptions(
             config,
             { modeId: rawMode?.id, modelId: model?.id, effortId: rawEffort?.id },
@@ -2254,16 +2259,10 @@ function DraftComposer({
           addRequest={box.addRequest}
           {...modeControl}
           start={
-            leftOthers.length > 0 ? (
+            others.length > 0 ? (
               <>
-                {leftOthers.map((o) => (
-                  <OptionMenu
-                    key={o.id}
-                    option={o}
-                    onSelect={stablePick}
-                    scopeKey={optionScopeKey}
-                  />
-                ))}
+                <OptionMenus options={leftOthers} onSelect={stablePick} scopeKey={optionScopeKey} />
+                <FoldedOptions options={others} onSelect={stablePick} scopeKey={optionScopeKey} />
               </>
             ) : undefined
           }
@@ -2275,15 +2274,12 @@ function DraftComposer({
                 visible={stash.canStash && !stash.disabled}
                 onStash={stash.stashCurrent}
               />
-              {rightOthers.map((o) => (
-                <OptionMenu
-                  key={o.id}
-                  option={o}
-                  onSelect={stablePick}
-                  scopeKey={optionScopeKey}
-                  align="end"
-                />
-              ))}
+              <OptionMenus
+                options={rightOthers}
+                onSelect={stablePick}
+                scopeKey={optionScopeKey}
+                align="end"
+              />
             </>
           }
           modelSlot={

@@ -10,6 +10,7 @@ import {
   workflowAgents,
   workflowOptionsFromConfig,
 } from './host-agents'
+import { parseWorkflowsFile } from './library'
 import { resolveStepPick } from './picks'
 import { remoteSessionOptions } from './remote'
 
@@ -648,5 +649,54 @@ describe('workflowAgents Model API integration and officialDisabled (#5870)', ()
       model: '6-luna',
       'fast-mode': false,
     })
+  })
+})
+
+describe('a step pinned to Ultrafast (#9938)', () => {
+  const pin: StepPick = {
+    agentId: 'codex',
+    model: '6-luna',
+    effort: 'max',
+    fast: true,
+    serviceTier: 'ultrafast',
+  }
+  const inherited: StepPick = { agentId: 'codex', model: '6-luna', effort: 'high', fast: true }
+  const withUltrafast = (): AgentOptions => {
+    const options = codexMultiTierOptions()
+    options.config
+      .find((o) => o.id === 'service-tier')!
+      .choices!.push({ value: 'ultrafast', name: 'Ultrafast' })
+    return options
+  }
+
+  it('survives the request and wins over the Fast of the session that starts it', () => {
+    const { pick } = createValidators('darwin')['workflows.pin']({
+      workflowId: 'flow',
+      stepId: 'build',
+      pick: { ...pin },
+    }) as { pick: StepPick }
+    expect(pick).toEqual(pin)
+    expect(isStepPick({ ...pin, serviceTier: 3 })).toBe(false)
+
+    const resolved = resolveStepPick(pick, inherited, undefined)
+    expect(resolved).toEqual(pin)
+    expect(optionsOfPick(withUltrafast(), resolved)['service-tier']).toBe('ultrafast')
+    expect(optionsOfPick(null, resolved)).toMatchObject({ 'service-tier': 'ultrafast' })
+    expect(optionsOfPick(null, resolved)).not.toHaveProperty('fast-mode')
+    const remote = remoteSessionOptions(resolved, null, null)
+    expect(remote).toMatchObject({ 'service-tier': 'ultrafast' })
+    expect(remote).not.toHaveProperty('fast-mode')
+  })
+
+  it('is read back as it was saved, beside pins from before it', () => {
+    const older: StepPick = { agentId: 'codex', model: '6-luna', effort: null, fast: true }
+    const pins = { flow: { build: pin, review: older } }
+    const saved = JSON.parse(JSON.stringify({ version: 2, entries: {}, pins }))
+    expect(parseWorkflowsFile(saved)).toMatchObject({ pins })
+    expect(optionsOfPick(withUltrafast(), older)['service-tier']).toBe('priority')
+  })
+
+  it('runs at Standard rather than Fast on a model without it', () => {
+    expect(optionsOfPick(codexMultiTierOptions(), pin)['service-tier']).toBe('default')
   })
 })

@@ -385,6 +385,8 @@ export type MainToHost =
   | { type: 'host:sync-snapshot-request'; requestId: number }
   // 主进程下发 5 个配置同步域的远端增量落盘与内存态刷新请求，由 host:sync-apply 应答。
   | { type: 'host:sync-apply-request'; requestId: number; request: HostSyncApplyRequest }
+  // Before a quit: a synced change the host still holds back is told now, then host:sync-changes.
+  | { type: 'host:sync-changes-request'; requestId: number }
   // 主进程调用 agent-host 执行已启用第三方同步后端插件的 `sync.*` 事件，由 host:sync-backend-result 应答。
   | { type: 'host:sync-backend-call'; requestId: number; call: PluginSyncBackendCall }
   // 主进程向 agent-host 返回插件远程数据原语调用结果。
@@ -888,6 +890,7 @@ export type HostToMain =
     }
   // Something cloud sync covers may have changed in the agent host's stores.
   | { type: 'host:sync-local-changed' }
+  | { type: 'host:sync-changes'; requestId: number }
   // agent-host 推送当前已启用插件的同步后端列表与权限快照（插件启停/增删或语言变化时触发）。
   | {
       type: 'host:plugin-state'

@@ -1665,6 +1665,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         daemonSync.startAutomatic({
           hostReady: () => running.agentReady(),
           online: () => hasNetwork(),
+          handOver: () => running.syncedChanges.ask(),
         }),
       )
       .catch((error: unknown) => {

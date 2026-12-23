@@ -140,7 +140,9 @@ import {
   childTurnEffect,
   isReservedCodexTitle,
   normalizeSubagentTitle,
+  isSignInError,
   streamRetryEffect,
+  turnErrorStatus,
   ThreadMapper,
 } from './mapper'
 import {
@@ -4255,10 +4257,12 @@ export class CodexConnection implements AgentConnection {
     const running = threadId ? this.threads.get(threadId)?.running : null
     if (!threadId || !running || (params.turnId && params.turnId !== running.id)) return
     const error = params.error as TurnError
-    if (params.willRetry !== true) {
+    const signIn = isSignInError(error, !this.isCustomProviderThread(threadId))
+    if (params.willRetry !== true || signIn) {
       running.error = error
       return
     }
+    running.error = null
     const target = this.targets.get(threadId)
     target?.apply({ patches: [], effects: [streamRetryEffect(error, target.context().now)] })
   }
@@ -4281,6 +4285,10 @@ export class CodexConnection implements AgentConnection {
     }
     const usage = running?.usage ?? null
     const tokens = usage ? totals(usage) : null
+    const ownSignIn = !this.isCustomProviderThread(threadId)
+    // The turn's own error may only say that the retries ran out.
+    const said = running?.error ?? null
+    const failure = isSignInError(said, ownSignIn) ? said : (turn.error ?? said)
     if (this.parents.has(threadId)) {
       const childModel =
         record.settings.model ||
@@ -4319,7 +4327,7 @@ export class CodexConnection implements AgentConnection {
     if (matchesPrompt) {
       record.prompting = null
       if (turn.status === 'failed') {
-        prompting.reject(this.turnFailure(turn.error ?? running?.error ?? null))
+        prompting.reject(this.turnFailure(failure, ownSignIn))
         return
       }
       prompting.resolve(result)
@@ -4332,7 +4340,7 @@ export class CodexConnection implements AgentConnection {
             ? {
                 kind: 'agentTurn',
                 phase: 'failed',
-                error: this.turnFailure(turn.error ?? running?.error ?? null),
+                error: this.turnFailure(failure, ownSignIn),
               }
             : { kind: 'agentTurn', phase: 'ended', result }
         target.apply({ patches: [], effects: [effect] })
@@ -4407,14 +4415,11 @@ export class CodexConnection implements AgentConnection {
     }
   }
 
-  private turnFailure(error: TurnError | null): AgentRequestError {
+  private turnFailure(error: TurnError | null, ownSignIn: boolean): AgentRequestError {
     const info = error?.codexErrorInfo ?? null
-    const status =
-      typeof info === 'object' && info !== null && !Array.isArray(info)
-        ? (Object.values(info)[0] as { httpStatusCode?: unknown } | undefined)?.httpStatusCode
-        : undefined
+    const status = turnErrorStatus(error)
     const message = error?.message ?? t('codex.turnFailed')
-    if (info === 'unauthorized' || status === 401) {
+    if (isSignInError(error, ownSignIn)) {
       return new AgentRequestError('auth_required', message)
     }
     return new AgentRequestError('agent_error', error?.additionalDetails ?? message, null, {

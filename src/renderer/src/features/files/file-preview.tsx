@@ -141,7 +141,7 @@ import { PathCopy, PreviewEditToggle } from './file-header'
 import { FileCommentPop, type AnchorBox } from './file-comment-pop'
 import { clampRectToBounds, type AnchorRect } from './file-note-model'
 import { isHtmlFile, previewHtml, useHtmlPreview } from './html-preview'
-import { EncodingSubmenu } from './encoding-menu'
+import { EncodingPassedOver, EncodingSubmenu } from './encoding-menu'
 import { fileQuote, linesPassage, selectedPassage, type FilePassage } from './file-quote'
 import { mentionPaths, quoteInComposer, useComposerTarget } from './mention-lines'
 import { sendFileSelectionNote, useNoteSendAvailability } from './file-note-send'
@@ -219,6 +219,11 @@ export function FilePreview({
     file.content?.kind === 'text' || file.content?.kind === 'binary'
       ? file.content.encoding
       : undefined
+  const encodingTarget = {
+    projectPath: fileRoot,
+    path: relPath,
+    ...(file.sessionId && { sessionId: file.sessionId }),
+  }
   const office = officeFormatOf(relPath)
   const preview = usePreviewChoice(fileRoot, relPath, file)
   const local = useIsLocallyOpenablePath(fileRoot)
@@ -683,11 +688,7 @@ export function FilePreview({
                 )}
                 {encoding && (
                   <EncodingSubmenu
-                    target={{
-                      projectPath: fileRoot,
-                      path: relPath,
-                      ...(file.sessionId && { sessionId: file.sessionId }),
-                    }}
+                    target={encodingTarget}
                     shown={encoding}
                     // The edits are of the text as it was read.
                     disabled={file.dirty || file.saving}
@@ -712,6 +713,14 @@ export function FilePreview({
         {change && <ChangeBadge status={change} />}
       </PaneContext>
       <Notes projectPath={projectPath} file={file} />
+      {encoding?.passedOver && (
+        <EncodingPassedOver
+          target={encodingTarget}
+          encoding={encoding.passedOver}
+          disabled={file.dirty || file.saving}
+          onChosen={() => readAgain(projectPath, file.path)}
+        />
+      )}
       {office && !preview.shown && !file.agent && !file.root && !file.missing && (
         <OfficeOpenBar projectPath={projectPath} panel={panel} path={relPath} format={office} />
       )}

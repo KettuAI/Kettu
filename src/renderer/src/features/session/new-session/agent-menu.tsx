@@ -1766,7 +1766,7 @@ function PaneSelect({ option, onPick }: { option: SelectOption; onPick: (value: 
         <SegmentedControl
           aria-labelledby={labelId}
           value={value}
-          segments={option.choices.map((c) => ({ value: c.value, label: c.name }))}
+          segments={option.choices.map((c) => ({ value: c.value, label: names.choice(c.name) }))}
           onChange={onPick}
           className="w-full"
           itemClassName="px-1.5"

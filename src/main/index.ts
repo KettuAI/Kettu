@@ -223,6 +223,7 @@ import { restrictPermissions } from './permissions'
 import { QuitFlow } from './quit'
 import { loadStoredDevices } from './remote-devices'
 import { ScreenWindows } from './remote-desktop/screen-windows'
+import { watchWindowDrag } from './remote-desktop/window-drag'
 import { RemoteHost } from './remote-host'
 import { RemoteOffers } from './remote-offer'
 import {
@@ -2843,6 +2844,7 @@ async function start(): Promise<void> {
       configSync.startAutomatic({
         hostReady: () => agentHost.state === 'ready',
         online: () => net.isOnline(),
+        handOver: () => agentHost.syncedChanges.ask(),
       }),
     )
     .catch((error: unknown) => {
@@ -3746,6 +3748,7 @@ async function start(): Promise<void> {
   })
 
   app.on('browser-window-created', (_, window) => {
+    watchWindowDrag(window, remoteDesktop.drag)
     if (isPanelWindow(window)) watchWindowHangs(windowHangs, window, 'panel')
     else if (isOverlayWindow(window)) watchWindowHangs(windowHangs, window, 'floating')
     else if (!isAuxiliaryWindow(window)) watchWindowHangs(windowHangs, window, 'main')

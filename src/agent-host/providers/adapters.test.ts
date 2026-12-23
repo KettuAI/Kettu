@@ -91,6 +91,37 @@ afterEach(async () => {
 })
 
 describe('静态模型服务商 adapters（直连、本机反代、终端直写与只读发现）', () => {
+  it('gives Claude Code a placeholder token only for a provider that needs no key (#10290)', () => {
+    const launch = (provider: Partial<ModelProvider>) =>
+      buildSessionProviderLaunch({
+        harnessId: 'claude-code',
+        provider: makeProvider(provider),
+        binding: { providerId: 'deepseek', mainModel: 'deepseek-chat' },
+        protocol: 'anthropic',
+        model: 'deepseek-chat',
+        baseUrl: 'http://127.0.0.1:8080',
+        apiKey: null,
+      })
+    // Any value of its own keeps Claude Code from asking for, or sending, the official sign-in.
+    for (const provider of [
+      { authKind: 'none' as const, isLocal: false },
+      { authKind: 'none' as const, isLocal: true },
+      { authKind: 'bearer' as const, isLocal: true },
+    ]) {
+      const spec = launch(provider)
+      expect(spec.claudeFlagEnv).toMatchObject({
+        ANTHROPIC_BASE_URL: 'http://127.0.0.1:8080',
+        ANTHROPIC_AUTH_TOKEN: 'local-no-key',
+        ANTHROPIC_API_KEY: '',
+      })
+      expect(spec.env).toEqual(spec.claudeFlagEnv)
+    }
+    expect(launch({ authKind: 'bearer', isLocal: false }).claudeFlagEnv).toMatchObject({
+      ANTHROPIC_AUTH_TOKEN: '',
+      ANTHROPIC_API_KEY: '',
+    })
+  })
+
   it('Claude Code 严格按 bearer / x-api-key / none 与 headers 直连上游', () => {
     const bearerSpec = buildSessionProviderLaunch({
       harnessId: 'claude-code',

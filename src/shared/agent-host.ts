@@ -303,11 +303,13 @@ import type {
   RemoteToolMarkReadResult,
   RemoteToolStopResult,
   RemoteToolSwitchAgentResult,
+  ToolSendParams,
 } from './host-dispatch'
 import type { HostLoad, HostLoadWatch } from './host-load'
 import type { IdleReleaseState } from './idle-release'
 import type { ModeRank, WorkflowPermissionMode } from './permission-modes'
 import type { BotGroup, BotGroupsState } from './bot-groups'
+import type { BotHandoffPayload } from './bot-handoff'
 import type { ProjectGroup } from './project-groups'
 export {
   MAX_PROJECT_GROUP_ID,
@@ -3339,13 +3341,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
     result: BotCheckFolderResult
   }
   'bots.handoff': {
-    params: {
-      botId: string
-      sessionId: string
-      text: string
-      content?: UserContent[]
-      contextSummary?: string
-    }
+    params: BotHandoffPayload & { requestId?: string }
     result: { botSessionId: string; entryId: string }
   }
   /** Detaches a single Bot work session and promotes it to a regular user project session. */
@@ -3592,7 +3588,10 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
     result: RoleCheck
   }
   // `from` is the session whose agent suggested it.
-  'tasks.start': { params: TaskStart & { from?: { sessionId: string } }; result: TaskView }
+  'tasks.start': {
+    params: TaskStart & { from?: { sessionId: string }; requestId?: string }
+    result: TaskView
+  }
   // Approves what a step handed in, or sends it back to the same step with a note.
   'tasks.review': {
     params: { taskId: string; roundId: string; approve: boolean; note?: string }
@@ -3879,7 +3878,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   }
   /**
    * Whether a message sent with `requestId` ran, for a client that got no answer to it. `scope` is
-   * what it was to: the id of its session, Bot or task.
+   * what it was to: the id of its session, Bot or task, or the method for a start of one.
    */
   'sessions.checkSend': {
     params: { scope: string; requestId: string }
@@ -3940,6 +3939,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
       fast?: boolean
       mode?: 'queue' | 'steer'
       images?: SideChatImageInput[]
+      requestId?: string
     }
     result: SideChatAskResult
   }
@@ -4091,12 +4091,12 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   }
   // 统一跨机调度 RPC：向任意会话发送后续消息或紧急插话（含来源标注）。
   'sessions.toolSend': {
-    params: { sessionId: string; text: string; from?: FromSession; now?: boolean }
+    params: ToolSendParams
     result: RemoteToolDelivery
   }
   // A Bot's message into one of the user's sessions, as a turn of its own at most at the Bot's level.
   'sessions.botSend': {
-    params: { sessionId: string; text: string; from: FromSession; now?: boolean }
+    params: ToolSendParams & { from: FromSession }
     result: RemoteToolDelivery
   }
   // 统一跨机调度 RPC：停止目标会话及其可选级联子代理与后台任务。

@@ -159,6 +159,17 @@ const SCENARIO_TITLES: Partial<Record<ScenarioName | 'compact', string>> = {
   thinking: 'Think it through',
 }
 
+const EXTRA_OPTIONS = [
+  { id: 'agent', name: 'Agent', category: 'other', choices: ['Default', 'Kiro planner'] },
+  { id: 'reasoning', name: 'Reasoning effort', category: 'extra', choices: ['High', 'Low'] },
+  { id: 'autopilot', name: 'Autopilot', category: 'other', choices: ['On', 'Off'] },
+  { id: 'verbosity', name: 'Verbosity', category: 'extra', choices: ['Normal', 'Low', 'High'] },
+  { id: 'context', name: 'Context window', category: 'extra', choices: ['Default', '1M'] },
+  { id: 'steering', name: 'Steering', category: 'other', choices: ['Workspace files', 'None'] },
+  { id: 'speed', name: 'Speed', category: 'extra', choices: ['Standard', 'Fast'] },
+  { id: 'review', name: 'Review style', category: 'extra', choices: ['Thorough', 'Auto'] },
+]
+
 export function createFakeAgent(options: FakeAgentOptions = {}): AgentApp {
   const env = options.env ?? process.env
   const log = options.log ?? ((line: string) => process.stderr.write(`${line}\n`))
@@ -172,6 +183,9 @@ export function createFakeAgent(options: FakeAgentOptions = {}): AgentApp {
     .filter((id) => id.length > 0 && !MODES.some((m) => m.id === id))
     .map((id) => ({ id, name: id, description: `Extra test mode ${id}` }))
   const modes = [...MODES, ...extraModes]
+  // FAKE_AGENT_OPTIONS=8 offers that many selects beside the mode, model and level.
+  const extraOptions = EXTRA_OPTIONS.slice(0, Number(env.FAKE_AGENT_OPTIONS ?? '') || 0)
+  const extraValues = new Map<string, string>()
   const forkConfig = env.FAKE_AGENT_FORK_CONFIG ?? 'keep'
   const resumeConfig = env.FAKE_AGENT_RESUME_CONFIG ?? 'keep'
   const takesSystemPrompt = env.FAKE_AGENT_SYSTEM_PROMPT === '1'
@@ -364,6 +378,16 @@ export function createFakeAgent(options: FakeAgentOptions = {}): AgentApp {
         currentValue: session.ultracode,
       },
     )
+    for (const { id, name, category, choices } of extraOptions) {
+      list.push({
+        id,
+        name,
+        category,
+        type: 'select',
+        currentValue: extraValues.get(`${session.id} ${id}`) ?? choices[0]!.toLowerCase(),
+        options: choices.map((choice) => ({ value: choice.toLowerCase(), name: choice })),
+      })
+    }
     return levelHidden.has(session.id) ? list.filter((o) => o.id !== 'thought_level') : list
   }
 
@@ -948,8 +972,16 @@ export function createFakeAgent(options: FakeAgentOptions = {}): AgentApp {
             throw RequestError.invalidParams(undefined, 'Expected a boolean')
           session.ultracode = value
           break
-        default:
-          throw RequestError.invalidParams(undefined, `Unknown option ${ctx.params.configId}`)
+        default: {
+          const option = extraOptions.find((o) => o.id === ctx.params.configId)
+          if (!option) {
+            throw RequestError.invalidParams(undefined, `Unknown option ${ctx.params.configId}`)
+          }
+          if (!option.choices.some((choice) => choice.toLowerCase() === value)) {
+            throw RequestError.invalidParams(undefined, 'Unknown choice')
+          }
+          extraValues.set(`${session.id} ${option.id}`, String(value))
+        }
       }
       return { configOptions: configOptions(session) }
     })

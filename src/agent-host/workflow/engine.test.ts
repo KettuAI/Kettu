@@ -5180,14 +5180,12 @@ steps:
       note: 'a done',
       artifactId: null,
     })
-    expect(reportEnd.accepted).toBe(true)
+    // The agent hears which file conflicts and where; its step stays open meanwhile.
+    expect(reportEnd).toMatchObject({ accepted: false, next: { kind: 'retry' } })
+    const refusal = reportEnd.checks.find((c) => c.check === 'merged')?.detail
+    expect(refusal).toContain('repo-a/index.ts')
+    expect(refusal).toContain(mainContainer)
     expect(h.engine.get(task.id).status).toBe('running')
-    expect(h.engine.get(task.id).needs).toContainEqual({
-      kind: 'end_merge',
-      stepId: 'a',
-      conflicts: ['repo-a/index.ts'],
-      error: null,
-    })
 
     // 解决 repo-a 冲突并提交后点 Retry，跳过已合入的 repo-a 并继续合并 repo-b 直至任务完成。
     conflictOnA = false
@@ -7875,6 +7873,89 @@ steps:
     expect(h.engine.get(task.id).status).toBe('done')
     h.engine.close()
   })
+
+  async function endConflict(prefix: string) {
+    const gitFixture = makeGitRepoFixture(prefix)
+    const h = await harness({
+      projectPath: gitFixture.repo,
+      workflows: { wide: WIDE },
+      useRealDefault: true,
+      git: gitFixture.realGit,
+      createWorktree: gitFixture.createWorktree,
+      removeWorktree: gitFixture.removeWorktree,
+      exists: async (file) => existsSync(file),
+    })
+    const task = await h.start('wide')
+    const working = (stepId: string) =>
+      h.engine.get(task.id).rounds.some((r) => r.stepId === stepId && r.state === 'working')
+    await waitFor(() => working('split'))
+    const done = { outcome: 'Done', note: 'done', artifactId: null }
+    await h.engine.report(h.sessionOf(task.id, 'split'), done)
+    await waitFor(() => working('a') && working('b'))
+    const folder = h.created.find((entry) => entry.task.stepId === 'split')!.worktree!.path
+    const wtA = h.created.find((entry) => entry.task.stepId === 'a')!.worktree!
+    gitFixture.commitFile(folder, 'shared.txt', 'from the task\n', 'task shared')
+    gitFixture.commitFile(wtA.path, 'shared.txt', 'from branch A\n', 'branch a shared')
+    const stateOf = (stepId: string) =>
+      h.engine.get(task.id).rounds.findLast((r) => r.stepId === stepId)!.state
+    const resolve = () => {
+      writeFileSync(path.join(folder, 'shared.txt'), 'resolved\n')
+      gitFixture.runGit(folder, 'add', 'shared.txt')
+      gitFixture.runGit(folder, '-c', 'commit.gpgsign=false', 'commit', '-q', '--no-edit')
+    }
+    const report = (stepId: string) => h.engine.report(h.sessionOf(task.id, stepId), done)
+    return { h, task, folder, stateOf, resolve, report }
+  }
+
+  it('#9837: an end that conflicts keeps every step open until its agent has merged', async () => {
+    const { h, task, folder, stateOf, resolve, report } = await endConflict('kettu-wf-end-agent-')
+
+    for (let i = 0; i < 2; i++) {
+      const refused = await report('a')
+      expect(refused).toMatchObject({ accepted: false, next: { kind: 'retry' } })
+      const detail = refused.checks.find((c) => c.check === 'merged')!.detail!
+      expect(detail).toContain('shared.txt')
+      expect(detail).toContain(folder)
+      expect(h.engine.get(task.id)).toMatchObject({ status: 'running', end: null, needs: [] })
+      expect(stateOf('a')).toBe('working')
+      expect(stateOf('b')).toBe('working')
+    }
+
+    // Another step that would end the task meanwhile is told to leave the merge alone.
+    const other = await report('b')
+    expect(other.accepted).toBe(false)
+    expect(other.checks.find((c) => c.check === 'merged')!.detail).toContain('Leave that merge')
+    expect(stateOf('b')).toBe('working')
+
+    resolve()
+    const accepted = await report('a')
+    expect(accepted).toMatchObject({ accepted: true, next: { kind: 'end', end: 'done' } })
+    expect(h.engine.get(task.id).status).toBe('done')
+    expect(stateOf('a')).toBe('done')
+    expect(stateOf('b')).toBe('stopped')
+    expect(h.store.get(task.id)!.arrows['a/Done']).toBe(1)
+    expect(readFileSync(path.join(folder, 'shared.txt'), 'utf8')).toBe('resolved\n')
+    h.engine.close()
+  }, 30_000)
+
+  it('#9837: the user resolves an end conflict its agent gave up on', async () => {
+    const { h, task, stateOf, resolve, report } = await endConflict('kettu-wf-end-user-')
+    await report('a')
+    const sid = h.sessionOf(task.id, 'a')
+    for (let i = 0; i < 2; i++) {
+      h.engine.turnEnded(sid, { byUser: false })
+      await h.settle()
+    }
+    await waitFor(() => stateOf('a') === 'stuck')
+    expect(h.engine.get(task.id).needs).toEqual([
+      { kind: 'end_merge', stepId: 'a', conflicts: ['shared.txt'], error: null },
+    ])
+    resolve()
+    const ended = await h.engine.retry(task.id, 'a', null)
+    expect(ended.status).toBe('done')
+    expect(stateOf('a')).toBe('done')
+    h.engine.close()
+  }, 30_000)
 
   it('#7543: keeps conflicting lane open and queued across git merge --abort until actually merged', async () => {
     const gitFixture = makeGitRepoFixture('kettu-wf-conflict-abort-')
