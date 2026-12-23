@@ -1538,12 +1538,10 @@ function AgentsGroup({ status }: { status: AgentStatus }) {
   )
 }
 
-/** The switch for looking for agents' newer versions, and the check by hand, which works either way. */
-export function AgentUpdateChecks({ text }: { text: ReactNode }) {
-  const { useAgentsStore, useSettingsStore } = useHostScope()
+/** Check for updates at the head of the installed harnesses, and what the last check here found. */
+export function HarnessUpdateCheck() {
+  const { useAgentsStore } = useHostScope()
   const { t } = useTranslation(['settings', 'updates'])
-  const [apply, error] = useApply()
-  const on = useSettingsStore((s) => s.settings.updates.checkAgents !== false)
   const check = useAgentsStore((s) => s.updateCheck)
   const count = useAgentsStore(
     (s) =>
@@ -1557,42 +1555,28 @@ export function AgentUpdateChecks({ text }: { text: ReactNode }) {
   )
   return (
     <>
-      <div className="k-line">
-        {text}
-        <span className="ui-sg-control">
-          <SettingSwitch
-            label={t('harnesses.checkUpdates.name')}
-            checked={on}
-            onChange={(next) => {
-              // Off hides what the last check found, which would then read as all up to date.
-              if (!check.running) {
-                useAgentsStore.setState({
-                  updateCheck: { running: false, finishedAt: null, error: null },
-                })
-              }
-              apply({ updates: { checkAgents: next } })
-            }}
-          />
+      {check.error ? (
+        <span className="k-head-meta k-error" role="alert" title={check.error}>
+          {t('agents.update.checkFailed')}
         </span>
-      </div>
-      <div className="flex flex-wrap items-center gap-3">
-        <SetButton
-          loading={check.running}
-          onClick={() => void useAgentsStore.getState().checkUpdates()}
-        >
-          {t('agents.update.check')}
-        </SetButton>
-        {check.finishedAt !== null && (
-          <span className="k-muted" role="status">
+      ) : (
+        check.finishedAt !== null && (
+          <span className="k-head-meta k-muted" role="status">
             {count > 0
               ? t('agents.update.justChecked', { count })
               : skipped > 0
                 ? t('updates:fleet.harnessesSkipped', { count: skipped })
                 : t('agents.update.allCurrent')}
           </span>
-        )}
-        <ControlError error={error ?? check.error} />
-      </div>
+        )
+      )}
+      <SetButton
+        size="sm"
+        loading={check.running}
+        onClick={() => void useAgentsStore.getState().checkUpdates()}
+      >
+        {t('agents.update.check')}
+      </SetButton>
     </>
   )
 }

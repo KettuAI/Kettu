@@ -25,7 +25,7 @@ import {
 } from './agents-section'
 import { AgentPage } from './agent-page'
 import {
-  AgentUpdateChecks,
+  HarnessUpdateCheck,
   HarnessesFooter,
   HarnessListItemById,
   HarnessMissingSearch,
@@ -193,7 +193,7 @@ export function useAgentsSection(): SectionDef {
 export function useHarnessesSection(): SectionDef {
   const { t, i18n } = useTranslation('settings')
   const locale = i18n.resolvedLanguage ?? i18n.language
-  const { hostId, useAgentsStore, useSettingsStore } = useHostScope()
+  const { hostId, useAgentsStore } = useHostScope()
   const onHarnessesSection = useViewStore(
     (s) => s.settings.open && s.settings.section === 'harnesses',
   )
@@ -213,10 +213,6 @@ export function useHarnessesSection(): SectionDef {
           }`,
       )
       .join('\n'),
-  )
-  // An older host does not know the switch, and refuses a change to it.
-  const hasCheckSwitch = useSettingsStore(
-    (s) => typeof s.settings.updates.checkAgents === 'boolean',
   )
   const environment = useAgentsStore((s) => s.environment)
 
@@ -251,6 +247,7 @@ export function useHarnessesSection(): SectionDef {
         id: 'installed',
         label: t('harnesses.groups.installed'),
         count: installed.length,
+        actions: <HarnessUpdateCheck />,
       },
       missing: {
         id: 'missing',
@@ -290,17 +287,6 @@ export function useHarnessesSection(): SectionDef {
       description: t('pages.harnesses'),
       icon: PackageIcon,
       rows: [
-        ...(hasCheckSwitch
-          ? [
-              {
-                id: 'check-updates',
-                setting: 'harnesses.check-updates',
-                group: { id: 'updates', label: t('harnesses.checkUpdates.group') },
-                layout: 'block',
-                render: (text) => <AgentUpdateChecks text={text} />,
-              } satisfies RowDef,
-            ]
-          : []),
         ...installed.map((h) => row(h, groups.installed)),
         ...missingRows,
         {
@@ -314,5 +300,5 @@ export function useHarnessesSection(): SectionDef {
       footer: <HarnessesFooter />,
       itemPage: (harnessId) => <HarnessPage harnessId={harnessId as HarnessId} />,
     }
-  }, [harnessMetaKey, environment, hasCheckSwitch, locale, missingQuery, t])
+  }, [harnessMetaKey, environment, locale, missingQuery, t])
 }

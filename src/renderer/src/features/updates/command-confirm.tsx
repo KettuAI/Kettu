@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { fleetHarnessHostKey } from '@shared/fleet-harness-updates'
-import { CommandLine } from '@renderer/components/command-line'
+import { CopyAction } from '@renderer/components/copy-action'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -12,12 +12,58 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
-import { useCommandQuestion, type CommandQuestion } from './command-confirm-model'
+import { DialogLedger } from '@renderer/components/ui/dialog-parts'
+import {
+  useCommandQuestion,
+  type CommandQuestion,
+  type ProgramCommand,
+} from './command-confirm-model'
 import { UpdateMark } from './update-parts'
 
+/** A command in the dialog's well, all of it shown, with a button that copies it. */
+function Command({ command }: { command: string }) {
+  const { t } = useTranslation('common')
+  return (
+    <span className="flex min-w-0 items-start gap-2">
+      <code
+        className="min-w-0 flex-1 font-mono text-code leading-5 break-all whitespace-pre-wrap text-(--shell-ink)"
+        data-selectable=""
+      >
+        {command}
+      </code>
+      {/* The button is taller than the line, and must not space the rows apart. */}
+      <span className="-my-0.5 -mr-1.5 flex shrink-0">
+        <CopyAction text={command} label={t('actions.copyCommand')} />
+      </span>
+    </span>
+  )
+}
+
+/** One of several programs to update: its versions, the computer it is on, its command and place. */
+function ProgramEntry({ entry, host }: { entry: ProgramCommand; host: string | null }) {
+  return (
+    <li className="flex min-w-0 flex-col gap-0.5 border-t border-subtle py-2.5 first:border-t-0">
+      <span className="flex min-w-0 items-center gap-2 text-hint leading-5 text-(--shell-muted)">
+        <UpdateMark agentId={entry.agentId} size={16} />
+        <span className="truncate text-ui font-medium text-(--shell-ink)">{entry.name}</span>
+        {host && <span className="truncate">{host}</span>}
+        {entry.versions && (
+          <span className="ml-auto shrink-0 pl-2 tabular-nums">{entry.versions}</span>
+        )}
+      </span>
+      <Command command={entry.command} />
+      {entry.path && (
+        <span className="text-hint leading-4.5 break-all text-(--shell-muted)" data-selectable="">
+          {entry.path}
+        </span>
+      )}
+    </li>
+  )
+}
+
 /**
- * The commands `confirmCommands` asks to run, mounted once for the window: each program's update
- * command, which can be copied, with Run and Cancel.
+ * The commands `confirmCommands` asks to run, mounted once for the window: each program's
+ * versions, update command, which can be copied, and place, with Run and Cancel.
  */
 export function CommandConfirmDialog() {
   const { t } = useTranslation(['updates', 'common'])
@@ -72,42 +118,37 @@ export function CommandConfirmDialog() {
                   : t('command.body')}
           </AlertDialogDescription>
         </AlertDialogHeader>
-        <ul className="flex max-h-72 flex-col gap-2.5 overflow-y-auto">
-          {commands.map((entry) => {
-            const hostLabel = showPerEntryHost
-              ? entry.hostId == null
-                ? t('fleet.thisComputer')
-                : entry.hostName
-              : null
-            return (
-              <li
+        {one ? (
+          <DialogLedger
+            rows={[
+              {
+                label: t('command.version'),
+                items: one.versions ? [<span className="tabular-nums">{one.versions}</span>] : [],
+              },
+              { label: t('command.command'), items: [<Command command={one.command} />] },
+              {
+                label: t('command.program'),
+                items: one.path ? [<span data-selectable="">{one.path}</span>] : [],
+              },
+            ]}
+          />
+        ) : (
+          <ul className="m-0 flex max-h-72 list-none flex-col overflow-y-auto rounded-[10px] bg-(--dialog-well) px-3.5 py-0.5">
+            {commands.map((entry) => (
+              <ProgramEntry
                 key={`${fleetHarnessHostKey(entry.hostId ?? null)}:${entry.command}`}
-                className="flex min-w-0 flex-col gap-1"
-              >
-                {(!one || hostLabel || entry.versions) && (
-                  <span className="flex items-center gap-1.5 text-small text-secondary">
-                    <UpdateMark agentId={entry.agentId} size={14} />
-                    <span className="truncate font-medium text-primary">{entry.name}</span>
-                    {entry.versions && (
-                      <span className="shrink-0 font-mono text-caption text-tertiary tabular">
-                        {entry.versions}
-                      </span>
-                    )}
-                    {hostLabel && (
-                      <span className="truncate text-caption text-tertiary">· {hostLabel}</span>
-                    )}
-                  </span>
-                )}
-                <CommandLine command={entry.command} wrap />
-                {entry.path && (
-                  <span className="text-caption break-all text-tertiary" data-selectable="">
-                    {t('command.copyInUse', { path: entry.path })}
-                  </span>
-                )}
-              </li>
-            )
-          })}
-        </ul>
+                entry={entry}
+                host={
+                  showPerEntryHost
+                    ? entry.hostId == null
+                      ? t('fleet.thisComputer')
+                      : (entry.hostName ?? null)
+                    : null
+                }
+              />
+            ))}
+          </ul>
+        )}
         <AlertDialogFooter>
           <AlertDialogCancel ref={cancel}>{t('common:actions.cancel')}</AlertDialogCancel>
           <AlertDialogAction onClick={() => answer(true)}>{t('command.run')}</AlertDialogAction>
