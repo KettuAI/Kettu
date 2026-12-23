@@ -2043,7 +2043,7 @@ function ComputerSection({
               {t('manage.moveConfirmTitle', { name: bot.name, host: moveToName })}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {t('manage.moveConfirmBody', { host: moveToName })}
+              {t('manage.moveConfirmBody', { name: bot.name, host: moveToName })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <DialogLedger
@@ -2053,13 +2053,11 @@ function ComputerSection({
                 items: [t('manage.moveLedgerMoveItem')],
               },
               {
-                label: t('manage.moveLedgerClean'),
-                tone: 'gone',
-                items: [t('manage.moveLedgerCleanItem')],
-              },
-              {
                 label: t('delete.stays'),
-                items: [t('manage.moveLedgerStaysItem', { name: bot.name })],
+                items: [
+                  t('manage.moveLedgerChatsItem', { host: homeName }),
+                  t('manage.moveLedgerStaysItem', { name: bot.name }),
+                ],
               },
             ]}
           />

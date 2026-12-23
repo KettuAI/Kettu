@@ -2862,6 +2862,8 @@
     "selectAllInGroup": "全选“{{group}}”的 {{count}} 个",
     "selectAll": "全选 {{count}} 个",
     "clearSelection": "取消选择",
+    "botMoved": "这个 Bot 已移走",
+    "botMovedHint": "这个 Bot 现在在另一台电脑上。这段对话留在这里，可以查看、导出或删除。",
     "restore": "恢复",
     "restored": "已恢复到 {{project}}",
     "restoredUnder": "已恢复到“{{title}}”下",

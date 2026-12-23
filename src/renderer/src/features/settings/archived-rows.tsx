@@ -450,6 +450,11 @@ function FullArchivedRow({
       </span>
 
       {entry.summary.bot && <ArchivedBotBadge bot={entry.summary.bot} />}
+      {entry.summary.botMoved && (
+        <span className="k-ar-kids" title={t('archived.botMovedHint')}>
+          {t('archived.botMoved')}
+        </span>
+      )}
 
       {entry.parentTitle !== null && (
         <span className="k-ar-sub" title={t('archived.parent', { title: entry.parentTitle })}>
@@ -490,14 +495,16 @@ function FullArchivedRow({
 
       {!selecting && (
         <span className="k-ar-acts">
-          <SetButton
-            size="sm"
-            loading={restoring}
-            icon={<Icon icon={Undo02Icon} size={13} />}
-            onClick={() => void handleRestore()}
-          >
-            {t('archived.restore')}
-          </SetButton>
+          {!entry.summary.botMoved && (
+            <SetButton
+              size="sm"
+              loading={restoring}
+              icon={<Icon icon={Undo02Icon} size={13} />}
+              onClick={() => void handleRestore()}
+            >
+              {t('archived.restore')}
+            </SetButton>
+          )}
           <IconAction
             label={deletable ? t('archived.delete') : t('archived.deleteBotWorkRunning')}
             icon={Delete02Icon}

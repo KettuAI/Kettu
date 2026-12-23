@@ -30,7 +30,8 @@ import {
   type BotRoleSnapshot,
 } from './storage'
 import type { BotManagerDeps } from './manager-deps'
-import { mebibytes, mainChatOnly } from './chat-text'
+import { mebibytes } from './chat-text'
+import { blankMainChat, withReturnedChats } from './moved-chats'
 import type { BotTargets } from './bot-targets'
 
 /** What it needs of the Bot manager. */
@@ -49,6 +50,9 @@ export interface BotMovesHost {
   openChatSessions(bot: Bot): string[]
   emitBotChanged(bot: Bot, options?: { refreshRole?: boolean }): Promise<BotView>
   persistRequests(): Promise<void>
+  persistBot(botId: string): Promise<void>
+  /** Marks the chat of an archived session archived. */
+  syncChatArchived(sessionId: string): Promise<unknown>
   removeBotRecord(
     botId: string,
     mode: { kind: 'delete'; keepSessions: boolean } | { kind: 'moved'; hostId: string },
@@ -121,13 +125,15 @@ export class BotMoves {
 
   /**
    * Moves a Bot to another home computer with its role, memory, folder, grants and work record,
-   * once no work of its own still runs; old main sessions are removed and work sessions stay owned
-   * by the Bot with their home host updated.
+   * once no work of its own still runs. Its chats stay here, archived and read-only, and work
+   * sessions stay owned by the Bot with their home host updated.
    */
   async moveHome(botId: string, hostId: string): Promise<void> {
     await this.host.load()
     const bot = this.host.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
+    // The other computer has it already, and only clearing this copy away failed.
+    if (bot.relocatedTo?.leaving) return this.finishLeaving(bot)
     const unfinished = [...this.host.requests.values()].some(
       (r) => r.botId === botId && !BOT_TERMINAL_STATUSES.has(r.status),
     )
@@ -170,7 +176,7 @@ export class BotMoves {
         ...latestBot,
         mainSessionId: null,
         unread: false,
-        chats: mainChatOnly(latestBot),
+        chats: blankMainChat(latestBot),
       }),
       roleMarkdown: roleSnapshot.markdown,
       avatar,
@@ -180,9 +186,59 @@ export class BotMoves {
     }
     const res = await this.host.callRemote({ kind: 'move_bot', hostId, bundle })
     if (!res.ok) throw new HostError('conflict', res.message)
-    await this.host.removeBotRecord(botId, { kind: 'moved', hostId })
+    // Written down first, so a stop from here on leaves no second Bot at work on this computer.
+    const left: Bot = {
+      ...(this.host.bots.get(botId) ?? latestBot),
+      paused: true,
+      relocatedTo: { hostId, hostName: target.name, at: this.host.now(), leaving: true },
+    }
+    this.host.bots.set(botId, left)
+    await this.host.persistBot(botId)
+    await this.finishLeaving(left)
+  }
+
+  /** Clears away what is left here of a Bot another computer has taken in, apart from its chats. */
+  private async finishLeaving(bot: Bot): Promise<void> {
+    const hostId = bot.relocatedTo?.hostId
+    if (!hostId) return
+    const memoryDir = this.host.deps.memoryDir?.(bot.id) ?? null
+    await this.host.removeBotRecord(bot.id, { kind: 'moved', hostId })
     if (memoryDir) await rm(memoryDir, { recursive: true, force: true })
-    this.host.deps.log('info', `Bot ${botId} moved to ${target.name}`)
+    this.host.deps.log('info', `Bot ${bot.id} moved to ${bot.relocatedTo?.hostName ?? hostId}`)
+  }
+
+  /** Finishes the moves a stop of Kettu cut off after the other computer had the Bot. */
+  async finishCutMoves(): Promise<void> {
+    for (const bot of [...this.host.bots.values()]) {
+      if (!bot.relocatedTo?.leaving) continue
+      await this.finishLeaving(bot).catch((error: unknown) => {
+        this.host.deps.log('warn', `Could not finish the move of Bot ${bot.id}: ${String(error)}`)
+      })
+    }
+  }
+
+  /**
+   * Gives Bots that live here the chats kept from before they moved away: one Bot that just came
+   * in, or all of them at start, after a stop in between. The Bot lists them before their sessions
+   * open, so a stop here is made up for at the next start.
+   */
+  async bringChatsBack(botId?: string): Promise<void> {
+    const moved = this.host.deps.sessions.movedChats?.()
+    const kept = moved?.list() ?? []
+    for (const id of new Set(kept.map((item) => item.botId))) {
+      const bot = this.host.bots.get(id)
+      if (!bot || bot.relocatedTo || (botId !== undefined && id !== botId)) continue
+      try {
+        const chats = kept.filter((item) => item.botId === id)
+        this.host.bots.set(id, withReturnedChats(bot, chats))
+        await this.host.persistBot(id)
+        for (const sessionId of await moved!.giveBack(id)) {
+          await this.host.syncChatArchived(sessionId)
+        }
+      } catch (error) {
+        this.host.deps.log('warn', `Could not bring back the chats of Bot ${id}: ${String(error)}`)
+      }
+    }
   }
 
   /**
@@ -213,12 +269,13 @@ export class BotMoves {
       ...parsed,
       grants,
       mainSessionId: null,
-      chats: mainChatOnly(parsed),
+      chats: blankMainChat(parsed),
       unread: false,
       homeClaimedAt: this.host.now(),
       updatedAt: this.host.now(),
     }
     delete bot.relocatedTo
+    delete bot.defaultChatId
     // Their secrets stay in the old computer's key store, so entries are made again here.
     delete bot.webhooks
     bot = settleBotGrantHolds(bot)
@@ -246,8 +303,9 @@ export class BotMoves {
     if (movedRole.snapshot) this.host.roles.set(bot.id, movedRole.snapshot)
     for (const request of requests) this.host.requests.set(request.id, request)
     await this.host.persistRequests()
+    await this.bringChatsBack(bot.id)
     await this.host.channels.syncAll()
     this.host.deps.log('info', `Bot ${bot.id} moved in from ${fromHostId}`)
-    return this.host.emitBotChanged(bot)
+    return this.host.emitBotChanged(this.host.bots.get(bot.id) ?? bot)
   }
 }

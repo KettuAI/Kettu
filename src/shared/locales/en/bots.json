@@ -1075,7 +1075,7 @@
     "moveHomeBusy": "Available once its running and waiting work has finished.",
     "moveHomeChoose": "Move to",
     "moveConfirmTitle": "Move “{{name}}” to {{host}}?",
-    "moveConfirmBody": "This computer won’t keep a copy after the move; reconnect channels on {{host}}.",
+    "moveConfirmBody": "“{{name}}” begins a new chat on {{host}}. Reconnect its channels there.",
     "moveConfirm": "Move",
     "movedToast": "{{name}} now lives on {{host}}.",
     "backToChat": "Back to chat",
@@ -1246,8 +1246,7 @@
     "webhookRotateOnce": "The new secret is shown only once.",
     "moveLedgerMove": "Moved",
     "moveLedgerMoveItem": "Role, memory, workspace, grants, and work records",
-    "moveLedgerClean": "Cleared",
-    "moveLedgerCleanItem": "Main chat on the old host",
+    "moveLedgerChatsItem": "Earlier chats, which stay on {{host}} and can be read there",
     "moveLedgerStaysItem": "Work sessions, still under “{{name}}”",
     "pages": {
       "role": "Identity",

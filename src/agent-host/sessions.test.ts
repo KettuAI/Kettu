@@ -12084,7 +12084,7 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
     }
   }
 
-  it('distinguishes empty vs non-empty bot_main, removes all main sessions on home move while keeping bot_work owned by the Bot', async () => {
+  it('distinguishes empty vs non-empty bot_main, keeps main sessions archived on home move and bot_work owned by the Bot', async () => {
     const scratch = new ScratchFolders(path.join(dir, 'scratch'), 'darwin')
     await scratch.ready()
     const botWorkspace = path.join(dir, 'bots', 'bot-alpha', 'workspace')
@@ -12142,13 +12142,18 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
     expect(sessions.countBotMainSessions('bot-alpha')).toBe(2)
     expect(sessions.countBotSessions('bot-alpha')).toBe(3)
 
-    // Rebinding after moveHome removes every local bot_main (never turning them into scratch user
-    // sessions) and keeps bot_work owned by the Bot with homeHostId updated to the new host.
-    const deletedMain = await sessions.rebindBotSessionsHome('bot-alpha', 'devbox')
-    expect(deletedMain.sort()).toEqual(['main-active', 'main-archived', 'main-empty'])
+    // Rebinding after moveHome archives every local bot_main with a message (never turning them into
+    // scratch user sessions) and keeps bot_work owned by the Bot with homeHostId updated.
+    const deletedMain = await sessions.rebindBotSessionsHome('bot-alpha', 'devbox', {
+      chats: [],
+      defaultSessionId: 'main-active',
+    })
+    expect(deletedMain).toEqual(['main-empty'])
     expect(sessions.has('main-empty')).toBe(false)
-    expect(sessions.has('main-active')).toBe(false)
-    expect(sessions.has('main-archived')).toBe(false)
+    for (const id of ['main-active', 'main-archived']) {
+      expect(sessions.summary(id)).toMatchObject({ origin: 'bot_main', botMoved: true })
+      expect(sessions.summary(id).archivedAt).not.toBeNull()
+    }
     expect(added).toEqual([])
 
     const workSummary = sessions.summary('work-1')

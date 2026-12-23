@@ -71,6 +71,7 @@
     "topLevelOnly": "只有顶层会话可以置顶",
     "cannotArchive": "这个会话不能单独归档",
     "archived": "这个会话已归档",
+    "botMoved": "这个 Bot 已移到另一台电脑，这段对话留在这里，只能查看。把 Bot 移回来就能继续。",
     "projectArchived": "这个会话所属的项目已归档",
     "worktreeGone": "这个会话的工作树和分支都已删除，不能再继续对话。",
     "levelNotHeld": "这个智能体没能切到「先问你」，所以这条消息没有运行。可以给 Bot 换一个智能体，或让这类人的消息直接做。",

@@ -4296,8 +4296,9 @@ export class AgentHost {
         syncBotIdentity: (botId, identity) => {
           this.sessions.syncBotIdentity(botId, identity)
         },
-        rebindBotSessionsHome: async (botId, hostId) => {
-          const deleted = await this.sessions.rebindBotSessionsHome(botId, hostId)
+        movedChats: () => this.sessions.movedChats,
+        rebindBotSessionsHome: async (botId, hostId, leaving) => {
+          const deleted = await this.sessions.rebindBotSessionsHome(botId, hostId, leaving)
           for (const sessionId of deleted) {
             this.options.send({ type: 'host:media-revoke', sessionId })
           }
