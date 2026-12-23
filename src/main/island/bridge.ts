@@ -12,7 +12,7 @@ import { shownPercent, type LimitView } from '@shared/plan-limits'
 import { limitReaders } from '@shared/session-groups'
 import type { IslandStyle, ReduceMotion } from '@shared/settings'
 import { harnessOf, type AgentId } from '@shared/thread'
-import { PlacedEntries, type PlacedEntry } from '@shared/plugin-placed'
+import type { PlacedEntry } from '@shared/plugin-placed'
 import type { PluginSlotKey } from '@shared/plugin-slot-key'
 import type { UpdateStatus } from '@shared/updates'
 import { islandT, t } from '../i18n'
@@ -39,6 +39,7 @@ import {
   type PopKind,
 } from './protocol'
 import type { NoticeAction } from './notices'
+import { PlacedLines } from './placed-lines'
 import {
   buildIslandSnapshot,
   buildOfflineSnapshot,
@@ -249,8 +250,7 @@ export class IslandBridge {
   private readonly hosts = new Map<string, Host>()
   private local: IslandConnection | null = null
   private lines: PlacedEntry[] = []
-  private readonly placed = new PlacedEntries({
-    slot: 'island.item',
+  private readonly placed = new PlacedLines({
     request: (method, params) =>
       this.local?.request(method, params) ?? Promise.reject(new Error('Not connected')),
     changed: (entries) => {
@@ -259,8 +259,6 @@ export class IslandBridge {
     },
     warn: (error) => this.deps.log.warn(`Could not read a plugin's line: ${errorLog(error)}`),
   })
-  /** The lines that are followed now, as one string. */
-  private followed = ''
   private locale: string
   private colorMode: ColorMode
   private reduceMotion: ReduceMotion
@@ -330,7 +328,7 @@ export class IslandBridge {
   /** The settings changed: the switch, the language, the limit view, the style, or the color mode. */
   settingsChanged(): void {
     this.apply()
-    this.followLines()
+    this.followLines(true)
     const locale = this.deps.locale()
     const limitView = this.deps.limitView?.() ?? 'used'
     const limitViewChanged = limitView !== this.limitView
@@ -844,22 +842,27 @@ export class IslandBridge {
         return
       case 'open':
         this.expanded = false
+        this.placed.collapsed()
         this.open(message.row)
         return
       case 'openRequest':
         this.expanded = false
+        this.placed.collapsed()
         this.openRequest(message.request)
         return
       case 'notice':
         this.expanded = false
+        this.placed.collapsed()
         this.notice(message.notice)
         return
       case 'newSession':
         this.expanded = false
+        this.placed.collapsed()
         this.deps.open({ kind: 'new-session' })
         return
       case 'expanded':
         this.expanded = true
+        this.placed.expanded()
         if (this.dirtyWhileCollapsed || this.flushTimer !== null) {
           this.flushNow(true)
         }
@@ -867,6 +870,7 @@ export class IslandBridge {
         return
       case 'collapsed':
         this.expanded = false
+        this.placed.collapsed()
         return
       case 'answer':
         void this.answer(message.id, message.request, message.option)
@@ -1032,13 +1036,9 @@ export class IslandBridge {
   }
 
   /** Follows the plugins' lines while the island runs, and again once the user picks others. */
-  private followLines(): void {
+  private followLines(again = false): void {
     const shown = this.local !== null && this.phase !== 'off' && this.phase !== 'failed'
-    const lines = shown ? (this.deps.pluginLines?.() ?? []) : []
-    if (lines.join() === this.followed) return
-    this.followed = lines.join()
-    if (lines.length === 0) this.placed.clear()
-    else void this.placed.follow(lines)
+    this.placed.follow(shown ? (this.deps.pluginLines?.() ?? []) : [], again)
   }
 
   private addRemote(id: string, name: string, open: boolean): void {
