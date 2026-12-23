@@ -278,6 +278,18 @@ export interface HostSyncDeletedMemory extends Pick<
   content: string
 }
 
+/** The names of an open project, which find it for a memory from another computer. */
+export interface HostSyncMemoryProject {
+  rawName: string
+  normalizedFolder: string
+  normalizedName: string
+  baseKey: string
+  repoId: string | null
+  /** The `projectKey` its memories have in the snapshot. */
+  activeKey: string
+  disambiguatedKeys: string[]
+}
+
 /** agent-host 返回给主进程的真实状态快照。 */
 export interface HostSyncSnapshot {
   plugins: HostSyncInstalledPlugin[]
@@ -288,6 +300,7 @@ export interface HostSyncSnapshot {
   memories?: HostSyncMemoryEntry[]
   /** The memories that are gone because they were deleted; any other may still exist. */
   deletedMemories?: HostSyncDeletedMemory[]
+  memoryProjects?: HostSyncMemoryProject[]
   /** Memory backend routing config (`defaultBackend` + `layerOverrides`) synced under `settings`. */
   memoryProviders?: MemoryProvidersConfig
   projectMetas?: HostSyncProjectMetaItem[]
