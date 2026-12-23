@@ -12,7 +12,9 @@ import {
 } from '@shared/agent-availability'
 import type { AgentStatus, Project } from '@shared/agent-host'
 import { buildTargetSessionCreateParams, promptPreviewOf } from '@shared/cross-host-delegation'
+import { mayHaveArrived } from '@shared/pending-send'
 import type { Platform } from '@shared/platform'
+import { portErrorCode } from '@shared/port-rpc'
 import {
   foldedHost,
   hostDisplayName,
@@ -310,4 +312,17 @@ export function composeCrossHostPrompt(input: {
   const context = input.includeContext ? input.contextText.trim() : ''
   if (!context) return task
   return `${task}\n\n---\nShared context from ${input.originHostName} (${input.originSessionTitle}):\n${context}`
+}
+
+/** What the user chose for a delegation, which one submitted again has the same of. */
+export function delegationKey(target: object, context: string | null): string {
+  return JSON.stringify([target, context])
+}
+
+/** Whether a failed start leaves open that the session was started: the call went, unanswered. */
+export function startUnanswered(error: unknown): boolean {
+  if (!mayHaveArrived(error)) return false
+  // A computer known to be offline before the call is `unavailable` and names no code of the call.
+  const { data } = error as { data?: { remoteCode?: string } | null }
+  return portErrorCode(error) !== 'unavailable' || data?.remoteCode !== undefined
 }

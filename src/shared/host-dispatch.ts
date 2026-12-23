@@ -765,6 +765,8 @@ export interface RemoteDispatchParams {
   worktree?: boolean
   /** The client's interface language tag. */
   language?: string
+  /** The client's id of this delegation: a retry with it goes on with the session it started. */
+  requestId?: string
 }
 
 /** Result of `sessions.dispatchRemote`. */
