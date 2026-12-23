@@ -367,6 +367,7 @@ import {
   type ThreadEntry,
   type ThreadState,
   type TokenTotals,
+  type QuestionEnd,
   type ToolEntry,
   type TurnWaitState,
   type UserContent,
@@ -1047,6 +1048,14 @@ import { assertHeldToRead, assertReadHold, assertRunHold } from './sessions/read
 import { SessionImports } from './sessions/imports'
 import { MovedBotChats, refuseMovedChat, type LeavingBotChats } from './sessions/moved-bot-chats'
 import { DecisionCards } from './sessions/decision-cards'
+import {
+  endOfAborted,
+  endOfAll,
+  endOfTurn,
+  isAutomatic,
+  questionEndChange,
+  REPLACED_ANSWER,
+} from './sessions/question-ends'
 import { SessionTitles } from './sessions/session-titles'
 import { FolderQuestions, folderQuestionsFile } from './sessions/folder-questions'
 import { ProjectGate } from './sessions/project-gate'
@@ -28108,6 +28117,7 @@ export class SessionManager {
       if (!live.turn || live.turn.ended || !live.connection) return queueAtFront()
       if (!(await this.outsideTurns.join(live, item))) return queueAtFront()
       if (!live.turn || live.turn.ended || !live.connection) return queueAtFront()
+      if (isAutomatic(item) && this.blockingWaitingCount(live) > 0) return queueAtFront()
       // Ensure the prior reply segment is closed before starting the new user turn.
       if (live.turn && !live.turn.ended && !live.turn.settledByWait) {
         this.emitWaitingTurnEnd(live, live.turn, this.now())
@@ -28196,7 +28206,7 @@ export class SessionManager {
         this.decisions.settleWaitingDecisionsForPrompt(live, true, { notify: false })
       this.persist(live)
       this.touch(live.id)
-      this.skipQuestions(live, live.userTurn)
+      if (!isAutomatic(item)) this.skipQuestions(live, live.userTurn)
       return { itemId: null }
     } catch (error) {
       if (isContextOverflowError(error)) {
@@ -28570,7 +28580,7 @@ export class SessionManager {
       live.turn.promptDispatched === false ||
       live.turn.autoCompact !== undefined ||
       this.hasActiveCompaction(live) ||
-      this.hasUnsteerableBlockingWait(live) ||
+      this.blocksSteer(live, item) ||
       !this.outsideTurns.mayJoin(live, item)
     ) {
       const { queue } = live.thread.session
@@ -28639,7 +28649,7 @@ export class SessionManager {
           live.turn.promptDispatched === false ||
           live.turn.autoCompact !== undefined ||
           this.hasActiveCompaction(live) ||
-          this.hasUnsteerableBlockingWait(live)
+          this.blocksSteer(live, item)
         ) {
           if (attempts.get(itemId) === attempt) attempts.delete(itemId)
           if (!attempt.cancelled) {
@@ -28787,7 +28797,7 @@ export class SessionManager {
         this.settleBlockingGenUi(live, { notify: false })
         this.persist(live)
         this.touch(live.id)
-        this.skipQuestions(live)
+        if (!isAutomatic(item)) this.skipQuestions(live)
         return 'steered'
       } finally {
         if (attempts.get(itemId) === attempt) attempts.delete(itemId)
@@ -28810,8 +28820,13 @@ export class SessionManager {
   private skipQuestions(live: Live, includeNonBlocking = false): void {
     for (const [requestId, pending] of [...live.permissions]) {
       if (pending.questions && (includeNonBlocking || !pending.nonBlocking)) {
-        this.respond(live.id, requestId, { answers: [] })
+        this.settlePermission(live, requestId, 'withdrawn', 'replaced')
+        pending.answer(REPLACED_ANSWER)
+        if (pending.outsideTurn) this.afterAnswer(live)
       }
+    }
+    if (live.pendingInterSession.length > 0 && this.blockingWaitingCount(live) === 0) {
+      this.scheduleInterSessionDelivery(live, true)
     }
   }
 
@@ -31445,6 +31460,12 @@ export class SessionManager {
     return this.blockingWaitingCount(live) > this.steerDismissibleBlockingCount(live)
   }
 
+  /** Whether a prompt must wait: one no person wrote waits for every answer the turn waits for. */
+  private blocksSteer(live: Live, item: QueuedPrompt): boolean {
+    if (isAutomatic(item) && this.blockingWaitingCount(live) > 0) return true
+    return this.hasUnsteerableBlockingWait(live)
+  }
+
   /** Whether follow-up messages can be steered straight into an open prompt waiting on background work. */
   private canAutoSteer(live: Live): boolean {
     return (
@@ -32578,7 +32599,7 @@ export class SessionManager {
       if (child) this.scheduleSubagentUnload(child)
     }
     live.activity.clear()
-    this.clearPermissions(live, 'cancelled', true)
+    this.clearPermissions(live, 'cancelled', true, endOfTurn(live, stopReason, this.stopped))
     if (first) {
       this.outsideTurns.ended(live)
       this.endBotTurn(live)
@@ -38347,7 +38368,7 @@ export class SessionManager {
     }
     return new Promise<PermissionAnswer>((resolve, reject) => {
       const onAbort = (): void => {
-        this.settlePermission(live, requestId, 'withdrawn')
+        this.settlePermission(live, requestId, 'withdrawn', endOfAborted(live, this.stopped))
         this.touch(live.id)
         reject(signal.reason)
       }
@@ -38385,6 +38406,8 @@ export class SessionManager {
       }
       signal.addEventListener('abort', onAbort, { once: true })
       live.permissions.set(requestId, pending)
+      const before = live.thread.byId[request.toolEntryId]
+      const asksAgain = before?.kind === 'tool' && Boolean(before.questionEnd)
       if (
         plan &&
         this.leftOut(live) > 0 &&
@@ -38414,6 +38437,7 @@ export class SessionManager {
                 : {}),
             },
             permissionResult: null,
+            ...(asksAgain ? { questionEnd: null } : {}),
             ...(request.autoReview ? { autoReview: request.autoReview } : {}),
             ...(plan ? { planVersion: plan.version } : {}),
             ...(elicitation
@@ -38498,16 +38522,22 @@ export class SessionManager {
     live: Live,
     requestId: string,
     result: NonNullable<ToolEntry['permissionResult']>,
+    end: QuestionEnd | null = null,
   ): void {
     const pending = live.permissions.get(requestId)
     if (!pending) return
     live.permissions.delete(requestId)
+    const asked = live.thread.byId[pending.toolEntryId]
     const settled: Patch = {
       op: 'entry.update',
       id: pending.toolEntryId,
-      changes: { permission: null, permissionResult: result },
+      changes: {
+        permission: null,
+        permissionResult: result,
+        ...questionEndChange(asked, pending.questions !== undefined, end),
+      },
     }
-    if (live.thread.byId[pending.toolEntryId]) this.emit(live, [settled])
+    if (asked) this.emit(live, [settled])
     else if (live.replaying) this.replays.note(live, [settled])
     this.stopWaiting(live)
     if (live.permissions.size === 0 && live.record.origin === 'routine') {
@@ -38530,10 +38560,11 @@ export class SessionManager {
     live: Live,
     result: 'cancelled' | 'withdrawn',
     keepNonBlocking = false,
+    end: QuestionEnd | null = endOfAll(live, result, this.stopped),
   ): void {
     for (const [requestId, pending] of [...live.permissions]) {
       if (keepNonBlocking && pending.nonBlocking) continue
-      this.settlePermission(live, requestId, result)
+      this.settlePermission(live, requestId, result, end)
       pending.answer('cancelled')
     }
     if (!keepNonBlocking && (live.closing || live.removing)) {
@@ -43022,6 +43053,8 @@ export class SessionManager {
         : null
     if (!(await this.outsideTurns.join(live, batch[0]!))) return 'promptRequired'
     if (!live.turn || live.turn.ended || !live.connection) return 'promptRequired'
+    // A question asked while this was prepared would take the report for its answer.
+    if (this.blockingWaitingCount(live) > 0) return 'promptRequired'
     if (fromWaiting && !live.turn.settledByWait) {
       this.emitWaitingTurnEnd(live, live.turn, this.now())
     }
@@ -43999,7 +44032,7 @@ export class SessionManager {
         })
         const root = this.rootOf(subLive)
         if (root) stoppedSubagentRoots.add(root.id)
-        this.clearPermissions(subLive, 'cancelled')
+        this.clearPermissions(subLive, 'cancelled', false, 'interrupted')
         const canCancel = subLive.thread.session.subagent?.canCancel === true
         if (canCancel && subLive.connection && subLive.record.acpSessionId) {
           await subLive.connection.cancel(subLive.record.acpSessionId).catch((error: unknown) => {
@@ -44258,7 +44291,7 @@ export class SessionManager {
       return false
     }
 
-    if (hadWaiting) this.clearPermissions(live, 'cancelled')
+    if (hadWaiting) this.clearPermissions(live, 'cancelled', false, 'interrupted')
     if (activeTurn) {
       activeTurn.suppressReport = true
       const ended = new Promise<void>((resolve) => activeTurn.ends.push(resolve))
@@ -44314,7 +44347,8 @@ export class SessionManager {
       }
     }
     // Settle any remaining non-blocking permission cards after the turn ends.
-    if (this.waitingCountOf(live) > 0) this.clearPermissions(live, 'cancelled')
+    if (this.waitingCountOf(live) > 0)
+      this.clearPermissions(live, 'cancelled', false, 'interrupted')
     if (hadFirst) this.refreshRelease(live)
     this.botTargets.reconcileBotTargetAccess(live, { force: 'ended' })
     return true

@@ -2233,6 +2233,11 @@
     "answeredOne": "Answered",
     "skipped": "Skipped",
     "secret": "Hidden",
+    "ended": {
+      "cancelled": "You cancelled this question",
+      "interrupted": "Interrupted: the agent or Kettu stopped before an answer",
+      "replaced": "Replaced by a new message"
+    },
     "secretHint": "Hidden as you type, and not kept in the conversation",
     "hint": {
       "one": "Pick one",

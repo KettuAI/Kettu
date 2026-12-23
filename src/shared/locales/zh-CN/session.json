@@ -2152,6 +2152,11 @@
     "answeredOne": "已回答",
     "skipped": "已跳过",
     "secret": "已隐藏",
+    "ended": {
+      "cancelled": "用户已取消提问",
+      "interrupted": "提问已中断：智能体或服务在回答前停止或重启",
+      "replaced": "提问已被新消息取代"
+    },
     "secretHint": "输入时隐藏，也不留在对话里",
     "hint": {
       "one": "选一项",

@@ -517,6 +517,9 @@ export function settled(entry: ThreadEntry, now?: number, waits?: string): Threa
         ...entry,
         ...(open ? { status: 'cancelled' as const } : {}),
         ...(entry.permission ? { permission: null, permissionResult: 'withdrawn' as const } : {}),
+        ...(entry.permission && (entry.permission.questions || entry.question !== undefined)
+          ? { questionEnd: 'interrupted' as const }
+          : {}),
       }
     }
     default:
