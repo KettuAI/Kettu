@@ -4,11 +4,14 @@ import {
   SHEET_ZOOM_DEFAULT,
   buildScaledAxis,
   indexAt,
+  placeAt,
+  positionOf,
   rowCells,
   scaleSheetSize,
   sheetZoomMetrics,
   sizeOf,
   startOf,
+  type AxisPlace,
   type ScaledAxis,
   type SheetZoomMetrics,
 } from '@shared/sheet-zoom'
@@ -19,11 +22,14 @@ export type Axis = ScaledAxis
 
 export {
   indexAt,
+  placeAt,
+  positionOf,
   rowCells,
   scaleSheetSize,
   sheetZoomMetrics,
   sizeOf,
   startOf,
+  type AxisPlace,
   type SheetZoomMetrics,
 }
 

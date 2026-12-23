@@ -233,45 +233,56 @@ export function rowCells(
   return out
 }
 
-export interface AnchoredSheetScrollInput {
-  scrollLeft: number
-  scrollTop: number
-  prevHeadWidth: number
-  prevHeadHeight: number
-  nextHeadWidth: number
-  nextHeadHeight: number
-  prevColsTotal: number
-  nextColsTotal: number
-  prevRowsTotal: number
-  nextRowsTotal: number
-  /** Pointer offset relative to the scroll viewport for wheel zoom; null for button/key zoom. */
-  anchor: { x: number; y: number } | null
+/** A point on an axis as the row or column it is in and how far into it, which any zoom keeps. */
+export interface AxisPlace {
+  index: number
+  /** From 0 at its start to 1 at its end; more for a point past the last one. */
+  part: number
+}
+
+const sizeForPart = (axis: ScaledAxis, index: number) => sizeOf(axis, index) || axis.fallback
+
+export function placeAt(axis: ScaledAxis, position: number): AxisPlace {
+  const index = indexAt(axis, position)
+  const part = (Math.max(0, position) - startOf(axis, index)) / sizeForPart(axis, index)
+  return { index, part }
+}
+
+export function positionOf(axis: ScaledAxis, { index, part }: AxisPlace): number {
+  if (index >= axis.count) return axis.total
+  return startOf(axis, index) + part * sizeForPart(axis, index)
+}
+
+/** The rows and columns of a sheet at one zoom, and the labels before them. */
+export interface SheetLayout {
+  rows: ScaledAxis
+  cols: ScaledAxis
+  metrics: Pick<SheetZoomMetrics, 'headWidth' | 'headHeight'>
 }
 
 /**
- * Computes the scroll position after a zoom change so the cell under the pointer (wheel zoom) or
- * the top-left visible cell (button/shortcut zoom) stays anchored in place.
+ * The scroll position after a zoom change that keeps a cell where it is, by its row and column and
+ * the place in it: the one under `anchor`, the pointer in the scroll viewport, or without one the
+ * one at the top left. Rows round to whole pixels each, so totals say nothing of where one lies.
  */
-export function anchoredSheetScroll(input: AnchoredSheetScrollInput): {
-  left: number
-  top: number
-} {
-  const colRatio = input.prevColsTotal > 0 ? input.nextColsTotal / input.prevColsTotal : 1
-  const rowRatio = input.prevRowsTotal > 0 ? input.nextRowsTotal / input.prevRowsTotal : 1
-  if (!input.anchor) {
-    return {
-      left: Math.max(0, input.scrollLeft * colRatio),
-      top: Math.max(0, input.scrollTop * rowRatio),
-    }
+export function anchoredSheetScroll(
+  prev: SheetLayout,
+  next: SheetLayout,
+  scroll: { left: number; top: number },
+  anchor: { x: number; y: number } | null,
+): { left: number; top: number } {
+  const along = (
+    axis: 'rows' | 'cols',
+    head: 'headWidth' | 'headHeight',
+    at: number,
+    x?: number,
+  ) => {
+    const before = x === undefined ? 0 : Math.max(0, x - prev.metrics[head])
+    const after = x === undefined ? 0 : Math.max(0, x - next.metrics[head])
+    return Math.max(0, positionOf(next[axis], placeAt(prev[axis], at + before)) - after)
   }
-  const prevOffsetX = Math.max(0, input.anchor.x - input.prevHeadWidth)
-  const prevOffsetY = Math.max(0, input.anchor.y - input.prevHeadHeight)
-  const nextOffsetX = Math.max(0, input.anchor.x - input.nextHeadWidth)
-  const nextOffsetY = Math.max(0, input.anchor.y - input.nextHeadHeight)
-  const contentX = input.scrollLeft + prevOffsetX
-  const contentY = input.scrollTop + prevOffsetY
   return {
-    left: Math.max(0, contentX * colRatio - nextOffsetX),
-    top: Math.max(0, contentY * rowRatio - nextOffsetY),
+    left: along('cols', 'headWidth', scroll.left, anchor?.x),
+    top: along('rows', 'headHeight', scroll.top, anchor?.y),
   }
 }
