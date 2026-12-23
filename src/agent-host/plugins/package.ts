@@ -388,6 +388,7 @@ export function readPackage(files: readonly PackageFile[], appVersion: string): 
     ...(tags.length > 0 ? { tags } : {}),
     ...(Object.keys(mergedLocales).length > 0 ? { locales: mergedLocales } : {}),
     ...(native ? { native: true } : {}),
+    ...(kettu?.programs ? { programs: kettu.programs } : {}),
     kettu: kettu?.kettu ?? null,
     icon: readIcon(files),
     skills,
@@ -448,6 +449,8 @@ export async function readPackageFolder(
   root: string,
   limits: PackageLimits = PACKAGE_LIMITS,
   authored = false,
+  /** Files and folders that are no part of the package. */
+  skip: readonly string[] = [],
 ): Promise<PackageFile[]> {
   const files: PackageFile[] = []
   let bytes = 0
@@ -457,6 +460,7 @@ export async function readPackageFolder(
       if (authored && isIgnoredSkillEntry(entry)) continue
       const full = path.join(dir, entry.name)
       const relative = prefix === '' ? entry.name : `${prefix}/${entry.name}`
+      if (skip.includes(relative)) continue
       if (entry.isSymbolicLink()) throw refusal(t('plugins.link', { path: relative }))
       if (entry.isDirectory()) {
         await walk(full, relative)

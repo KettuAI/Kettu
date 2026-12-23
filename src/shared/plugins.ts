@@ -13,6 +13,7 @@ import type { PluginControls } from './plugin-controls'
 import type { PluginBotChannelDecl } from './plugin-bot-channels'
 import type { MemoryLayer } from './memory'
 import type { PluginMemoryBackendDecl } from './plugin-memory'
+import type { InstalledProgramStatus, PlannedProgram, PluginNative } from './plugin-native'
 import type { PluginQuotaSourceDecl } from './external-quotas'
 import type { PluginRecallNotice, PluginRecallState } from './plugin-recalls'
 import type { PluginSyncBackendDecl } from './plugin-sync'
@@ -365,6 +366,8 @@ export interface PluginContents extends DeclaredSettings {
   locales?: PluginLocales
   /** Whether the package declares a Tier 3 native plugin (`sh.kettu.native` or `native.json`). */
   native?: boolean
+  /** The programs of its own it brings, one for each system; absent without any. */
+  programs?: PluginNative
   /** The Kettu versions the package says it supports, as a semver range; null when it says none. */
   kettu: string | null
   /** The icon as a data URL; null without one Kettu shows. */
@@ -430,6 +433,8 @@ export interface PluginPlan {
   skipped?: PluginSkippedSkill[]
   /** The recall that names the package: Install then takes the user's yes to it, by its id. */
   recall?: PluginRecallNotice | null
+  /** The program of its own for that computer; absent for a package that brings none. */
+  program?: PlannedProgram
   /** The plugins it needs, each with its own plan while it is missing; absent from older hosts. */
   requires?: PluginRequiredPlan[]
 }
@@ -454,6 +459,7 @@ function consentSignature(contents: PluginContents): string {
   return JSON.stringify({
     version: contents.version,
     native: contents.native === true,
+    programs: contents.programs ?? null,
     script: contents.script,
     permissions: sorted(contents.permissions),
     events: sorted(contents.events),
@@ -598,6 +604,8 @@ export interface InstalledKettuPlugin {
   activeMemoryLayers?: MemoryLayer[]
   /** The recall that names it, and whether it is off for it; null without one, absent from older hosts. */
   recall?: PluginRecallState | null
+  /** The program of its own on this host; absent for one that brings none, and from older hosts. */
+  program?: InstalledProgramStatus
   /** The fingerprint of its package, which names it in a report; absent from older hosts. */
   fingerprint?: string
 }

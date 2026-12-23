@@ -235,6 +235,30 @@ describe('checkFolder', () => {
       expect(check.adds.at(-1)).toEqual({ label: 'script', items: ['tools'] })
     })
 
+    it('lists the systems of a program of its own, which has to be a released file', async () => {
+      const source = 'https://github.com/bea/pulse'
+      const released = {
+        platform: 'linux',
+        arch: 'x64',
+        url: `${source}/releases/download/v1/pulse`,
+        sha256: 'ab'.repeat(32),
+        size: 5,
+      }
+      const local = { platform: 'win32', arch: 'arm64', path: 'build/pulse.exe' }
+      const own = (programs: unknown[]) =>
+        plugin({}, { permissions: ['native'], native: { source, start: 'auto', programs } })
+      await put({ ...files(), 'plugin.json': own([released]) })
+      const check = await checkFolder(root, APP)
+      expect(check.problems).toEqual([])
+      expect(check.adds.at(-1)).toEqual({ label: 'native', items: ['linux x64'] })
+      expect(check.runs).toContain('pulse')
+
+      await put({ ...files(), 'plugin.json': own([released, local]) })
+      expect((await checkFolder(root, APP)).problems).toEqual([
+        expect.objectContaining({ path: 'plugin.json', message: expect.stringContaining('path') }),
+      ])
+    })
+
     it('gives the reader’s reason when the package cannot be installed', async () => {
       await put({ ...files(), 'plugin.json': plugin({ name: 'Not A Name' }) })
       const check = await checkFolder(root, APP)
