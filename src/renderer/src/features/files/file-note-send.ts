@@ -3,7 +3,8 @@
 
 import type { SessionSummary } from '@shared/agent-host'
 import type { SessionView, UserContent } from '@shared/thread'
-import { host } from '@renderer/lib/host'
+import { host, sessionHost } from '@renderer/lib/host'
+import { sendOnce } from '@renderer/lib/send-once'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { showSending, useThreadsStore } from '@renderer/stores/threads'
 import { fileNoteMessage, type FilePassage } from './file-quote'
@@ -85,12 +86,15 @@ export async function sendFileSelectionNote({
   passage,
   note,
   optimistic = false,
+  onArrived,
 }: {
   sessionId: string
   path: string
   passage: FilePassage
   note: string
   optimistic?: boolean
+  /** The note had arrived after all, though the send failed for want of an answer. */
+  onArrived?: () => void
 }): Promise<SendFileNoteResult> {
   const trimmed = note.trim()
   if (!trimmed) {
@@ -98,16 +102,27 @@ export async function sendFileSelectionNote({
   }
   const text = fileNoteMessage(path, passage, trimmed)
   const content: UserContent[] = [{ type: 'text', text }]
-  const unshow = optimistic ? showSending(sessionId, content) : null
+  const shown: { undo?: ReturnType<typeof showSending> } = {}
   try {
-    const { itemId } = await host('sessions.queue', { sessionId, content })
+    const { itemId } = await sendOnce({
+      place: 'file-note',
+      hostId: sessionHost(sessionId),
+      scope: sessionId,
+      sent: text,
+      send: (requestId, again) => {
+        // One sent again may be in the thread already.
+        if (optimistic && !again) shown.undo = showSending(sessionId, content)
+        return host('sessions.queue', { sessionId, content, requestId })
+      },
+      onArrived,
+    })
     if (itemId) {
-      unshow?.()
+      shown.undo?.()
       return { outcome: 'queued', itemId, text }
     }
     return { outcome: 'sent', itemId: null, text }
   } catch (error) {
-    unshow?.({ restoreSuggestion: true })
+    shown.undo?.({ restoreSuggestion: true })
     throw error
   }
 }

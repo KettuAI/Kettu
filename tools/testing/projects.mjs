@@ -144,6 +144,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/renderer/src/features/git/use-git-data.test.ts',
   'src/renderer/src/features/remote-desktop/remote-desktop-client.test.ts',
   'src/renderer/src/features/requests/use-model-requests.test.ts',
+  'src/renderer/src/features/session/composer/draft-send.test.ts',
   'src/renderer/src/features/session/composer/image-work.test.ts',
   'src/renderer/src/features/session/composer/use-pick.test.ts',
   'src/renderer/src/features/session/composer/use-prompt-stash.test.ts',

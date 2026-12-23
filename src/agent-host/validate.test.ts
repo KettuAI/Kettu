@@ -4219,6 +4219,24 @@ describe('worktree requests', () => {
     rejects(() => posix['sessions.queue']({ sessionId: 's', content, requestId: '' }))
     rejects(() => posix['sessions.queue']({ sessionId: 's', content, requestId: '   ' }))
     rejects(() => posix['sessions.queue']({ sessionId: 's', content, requestId: 42 }))
+    const sends = {
+      'sessions.prompt': { sessionId: 's', content },
+      'sessions.switchAgent': { sessionId: 's', agentId: 'codex', content },
+      'sessions.delegate': { sessionId: 's', agentId: 'codex', content },
+      'bots.sendChat': { botId: 'b', chatId: 'c', text: 'x' },
+      'tasks.retriggerStep': { taskId: 't-0123456789ab', stepId: 'build', text: 'x' },
+    } as const
+    for (const [method, params] of Object.entries(sends)) {
+      const check = posix[method as keyof typeof sends] as (params: unknown) => unknown
+      expect(check({ ...params, requestId: 'op-1' })).toEqual({ ...params, requestId: 'op-1' })
+      expect(check(params)).toEqual(params)
+      rejects(() => check({ ...params, requestId: ' ' }))
+    }
+    expect(posix['sessions.checkSend']({ scope: 's', requestId: 'op-1', x: 1 })).toEqual({
+      scope: 's',
+      requestId: 'op-1',
+    })
+    rejects(() => posix['sessions.checkSend']({ scope: 's' }))
     for (const bad of [
       { count: 0, text: 'x' },
       { count: 1.5, text: 'x' },

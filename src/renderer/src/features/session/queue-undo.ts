@@ -174,6 +174,7 @@ async function restoreEntry(entry: PendingQueueUndo): Promise<boolean> {
           sessionId: entry.sessionId,
           content: entry.item.content,
           ...(entry.item.comments ? { comments: entry.item.comments } : {}),
+          requestId: `restore:${entry.item.id}`,
         })
         if (entry.settled || pending?.token !== entry.token) return true
         settleEntry(entry)

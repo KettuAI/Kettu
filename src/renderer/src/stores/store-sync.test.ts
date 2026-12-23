@@ -23245,6 +23245,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           taskId: 'task-1',
           stepId: 'step-2',
           text: 'wide draft edited while open',
+          requestId: expect.any(String),
         })
         expect(readTextarea().props.value).toBe('')
 
@@ -23279,6 +23280,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           sessionId: 'sess-live-1',
           content: [{ type: 'text', text: 'draft owned by step-1' }],
           language: 'en',
+          requestId: expect.any(String),
         })
         expect(readTextarea().props.value).toBe('')
 
@@ -23828,6 +23830,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
             sessionId: 'sess-working-2',
             content: [{ type: 'text', text: 'please check failing tests' }],
             language: 'en',
+            requestId: expect.any(String),
           },
         ])
         // After text clears (keeping step-2's residual attachment), Send immediately disables again.
@@ -23888,6 +23891,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
             taskId: 'task-7079',
             stepId: 'step-1',
             attachments: [sampleDraft.attachment, delayedDraft.attachment],
+            requestId: expect.any(String),
           },
         ])
       } finally {

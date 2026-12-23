@@ -66,6 +66,8 @@ export type AppEvent =
   | { kind: 'reveal-entry'; sessionId: string; entryId: string }
   // Written from outside its composer, which reloads it, and with `focus` takes the focus.
   | { kind: 'draft-written'; draft: string; focus?: true }
+  // The draft's message had arrived after all, though no answer to it came in time.
+  | { kind: 'send-arrived'; draft: string }
   | { kind: 'add-attachments' } // Mod+U: the composer's Add files or photos…
   // A captured area of the screen: the composer in use passes `take` what it does with it.
   | { kind: 'attach-capture'; file: File; take: (decide: () => CaptureAnswer) => void }

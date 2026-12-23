@@ -147,7 +147,10 @@ import { SHEET } from '@renderer/features/shell/sheet'
 import { readTranslateX } from '@renderer/features/shell/side-panel-glide'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
 import { fullTime, mediumAgo } from '@renderer/lib/format'
-import { botHost, errorMessage, hostOfBotKey } from '@renderer/lib/host'
+import { botHost, errorMessage, hostOfBotKey, rawBotId } from '@renderer/lib/host'
+import { sendErrorMessage } from '@renderer/lib/send-once'
+import { timedOut } from '@shared/pending-send'
+import { draftSend, keepDraftSend } from '@renderer/features/session/composer/draft-send'
 import { planBotChatStrip, resolveBotChatChipFlex } from '@renderer/lib/bot-chat-strip'
 import { onHost } from '@renderer/lib/host-paths'
 import { isMod, isWeb } from '@renderer/lib/platform'
@@ -2472,11 +2475,13 @@ export function BotEmptyComposer({
             ...(start.mode !== null ? { mode: start.mode } : {}),
           }
         : undefined
+    const made = draftSend(draft, rawBotId(bot.id), taken, [shownChat.id, picked ?? null])
     try {
       const res = await sendChat(bot.id, shownChat.id, text, {
         content,
         ...(picked ? { start: picked } : {}),
         ...(claimedPreparedId ? { preparedId: claimedPreparedId } : {}),
+        requestId: made.pending.requestId,
       })
       const createdSessionId = resolveBotChatSessionId(
         { mainSessionId: res.bot.mainSessionId, chats: botChats(res.bot) },
@@ -2490,7 +2495,9 @@ export function BotEmptyComposer({
     } catch (error) {
       setPendingPrompt(null)
       box.restore(taken)(error)
-      toast(errorMessage(error), undefined, { tone: 'warning' })
+      if (timedOut(error)) box.setError(tc('prompt.sendUnsure'))
+      keepDraftSend(draft, hostId, made, error)
+      toast(sendErrorMessage(error), undefined, { tone: 'warning' })
       if (prepareTarget) prepareBotChatFor(prepareTarget)
     } finally {
       sendingRef.current = false

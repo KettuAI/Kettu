@@ -8,6 +8,7 @@ import {
   flag,
   optionalNote,
   optionalString,
+  optionalRequestId,
   optionalFlag,
   absolutePath,
   URL_CHARS,
@@ -214,6 +215,7 @@ export function tasksValidators(
         ...(choice === undefined ? {} : { choice }),
         ...(outcome === undefined ? {} : { outcome }),
         ...(attachments === undefined ? {} : { attachments }),
+        ...optionalRequestId(o),
       }
     },
     'tasks.retry': (params) => {

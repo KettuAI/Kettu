@@ -21,6 +21,7 @@ import { Checkbox } from '@renderer/components/ui/checkbox'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { longAgo } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
+import { sendErrorMessage } from '@renderer/lib/send-once'
 import { pageGlide } from '@renderer/lib/row-glide'
 import { useNow } from '@renderer/lib/use-now'
 import { agentName } from '@renderer/stores/agents'
@@ -371,9 +372,9 @@ export function CommentsCard({
           const op = reason instanceof CommentSendError ? reason.operation : options?.fallbackOp
           const rawError = reason instanceof CommentSendError ? reason.cause : reason
           if (op) {
-            setFailed({ artifactId, op, error: errorMessage(rawError) })
+            setFailed({ artifactId, op, error: sendErrorMessage(rawError) })
           } else {
-            setBatchError(errorMessage(rawError))
+            setBatchError(sendErrorMessage(rawError))
           }
         },
       )
