@@ -6,6 +6,7 @@
 
 import { EventEmitter } from 'node:events'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import {
   NATIVE_PLUGIN_HANDSHAKE_TYPE,
   type NativePluginHandshakeFrame,
@@ -44,11 +45,13 @@ import {
   type NativePluginLogger,
   type NativeProcessSpawner,
 } from '../native-plugins/host'
+import { MacInput } from './mac-input'
 
 const READY_TIMEOUT_MS = 10_000
 const STDIO_RPC_TIMEOUT_MS = 10_000
 const SOCKET_CONNECT_TIMEOUT_MS = 5_000
 const QUIT_WAIT_MS = 1_000
+const RELEASE_WAIT_MS = 300
 const CONTROL_INIT_WINDOW = 262_144
 const VIDEO_INIT_WINDOW = 1_048_576
 const MAX_LINE_BYTES = 1_048_576
@@ -534,6 +537,9 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
     const queuedControl: RemoteDesktopPluginToHostControl[] = []
     const queuedVideo: Uint8Array[] = []
     let closed = false
+    const write = (message: RemoteDesktopHostToPluginControl): Promise<void> =>
+      controlStream.write(encodeRemoteDesktopControlMessage(message))
+    const macInput = this.platform === 'darwin' ? new MacInput(write) : null
 
     const notifyClose = (error?: PortError): void => {
       if (closed) return
@@ -580,8 +586,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
     return {
       async sendControl(message: RemoteDesktopHostToPluginControl): Promise<void> {
         if (closed) return
-        const encoded = encodeRemoteDesktopControlMessage(message)
-        await controlStream.write(encoded)
+        await (macInput ? macInput.send(message) : write(message))
       },
       onControl(listener: (message: RemoteDesktopPluginToHostControl) => void): () => void {
         controlListeners.add(listener)
@@ -619,6 +624,9 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
       },
       async close(): Promise<void> {
         if (closed) return
+        // A program that hangs must not keep the rest from being closed.
+        if (macInput)
+          await Promise.race([macInput.release().catch(() => {}), delay(RELEASE_WAIT_MS)])
         await Promise.all([
           controlStream.cancel().catch(() => {}),
           videoStream.cancel().catch(() => {}),
