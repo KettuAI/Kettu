@@ -208,10 +208,12 @@ svg {
 .said {
   color: var(--tone);
 }
+[data-kind='routines'] .said {
+  flex: none;
+}
 [data-kind='routines'][data-state='waiting'] .said,
 [data-kind='routines'][data-state='failed'] .said,
 [data-kind='routines'][data-state='busy'] .said {
-  flex: none;
   font-weight: 600;
 }
 .keys {
@@ -277,10 +279,16 @@ svg {
   font-size: calc(10px * var(--type-scale-caption));
   font-weight: 620;
 }
-[data-state='busy'] .pill,
-[data-state='waiting'] .pill,
+[data-state='busy'] .pill {
+  background: var(--tray-accent-soft);
+  color: var(--tone);
+}
+[data-state='waiting'] .pill {
+  background: var(--tray-fox-soft);
+  color: var(--tone);
+}
 [data-state='failed'] .pill {
-  background: color-mix(in srgb, var(--tone) 12%, transparent);
+  background: var(--tray-danger-bg);
   color: var(--tone);
 }
 .progress {
@@ -411,6 +419,8 @@ svg {
   font-variant-numeric: tabular-nums;
 }
 .hero .under {
+  display: flex;
+  gap: 6px;
   margin-top: 5px;
 }
 .under {

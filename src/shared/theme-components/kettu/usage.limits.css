@@ -273,6 +273,9 @@ b[data-empty='true'],
   --k-full: var(--tray-danger);
   --k-track: var(--tray-divider);
 }
+.row .mono {
+  font-family: var(--font-mono);
+}
 .row > .k-bar {
   flex: none;
   width: 100%;
@@ -290,9 +293,12 @@ b[data-empty='true'],
   color: var(--tray-accent);
 }
 .cell b[data-level='high'],
-.row b[data-level='high'],
-.mini b[data-level='high'] {
+.row b[data-level='high'] {
   color: var(--tray-warn-ink);
+}
+.cell b[data-level='full'],
+.row b[data-level='full'] {
+  font-weight: 560;
 }
 .cell b[data-level='full'],
 .row b[data-level='full'],

@@ -32,7 +32,8 @@
 .tray-themed[data-size='4x1'] {
   height: 50px;
 }
-.tray-themed[data-size='4x1'][data-low] {
+.tray-themed[data-size='4x1'][data-low],
+.tray-themed[data-size='4x1']:has(> [data-low]) {
   height: 40px;
 }
 .tray-themed[data-size='2x2'] {
@@ -54,6 +55,7 @@
   max-height: 180px;
 }
 .tray-themed[data-account='4x2-bars'] {
+  border-radius: 0;
   min-height: 18px;
   max-height: 180px;
 }

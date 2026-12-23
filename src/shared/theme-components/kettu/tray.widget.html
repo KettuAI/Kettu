@@ -138,7 +138,9 @@
   <div class="hero" k-if="kind == 'usage' && size == '4x2' && state == 'ready'">
     <div>
       <strong>{value}</strong>
-      <span class="under">{detail} <em k-if="saved">· {saved}</em></span>
+      <span class="under">
+        {detail} <span k-if="saved">·</span> <em k-if="saved">{saved}</em>
+      </span>
     </div>
     <k-part name="chart" />
   </div>

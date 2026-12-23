@@ -36,6 +36,8 @@ export interface LimitFacts {
   status?: string | null
   passed?: number | null
   forecast?: string | null
+  /** How full it is, where the place colors it by a rule of its own. */
+  level?: WindowData['level']
 }
 
 const unitText = (unit: string, t: T): string =>
@@ -64,7 +66,7 @@ export function limitWindow(
     used,
     left: 100 - used,
     shown: shownPercent(used, view),
-    level: stale ? 'ok' : METER[usageTone(limit)],
+    level: facts.level ?? (stale ? 'ok' : METER[usageTone(limit)]),
     reached: !stale && limit.state === 'reached',
     ...known({
       resetsIn: resetsAt && Math.round((resetsAt - now) / 1000),

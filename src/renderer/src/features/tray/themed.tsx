@@ -99,7 +99,15 @@ function Draw({
         ...data,
       }}
       {...rest}
-      root={{ render: <div {...(onPress ? opensOnPress(onPress) : {})} {...tip} /> }}
+      root={{
+        render: (
+          <div
+            data-low={(item.kind === 'limits' && data.state === 'empty') || undefined}
+            {...(onPress ? opensOnPress(onPress) : {})}
+            {...tip}
+          />
+        ),
+      }}
       fallback={children}
     />
   )
@@ -450,6 +458,9 @@ export function Widget({ children, ...props }: TrayWidgetProps & { children: Rea
   )
 }
 
+/** The panel's own colors of a limit, as the levels templates know. */
+const LEVEL = { ok: 'ok', warn: 'high', bad: 'full' } as const
+
 const knowsPanel = new WeakMap<ActiveComponent, boolean>()
 
 /** Whether a template says how it looks in the panel; one written before cannot fit the strip. */
@@ -469,6 +480,9 @@ export function Account({ children, ...props }: AccountProps & { children: React
   if (!themed || (size === '4x1' && !drawsPanel(themed))) return children
   const top = cell.headline
   const { balance } = cell
+  const levels = new Map(
+    [...cell.rings, ...(top ? [top] : [])].map((r) => [r.limit, LEVEL[r.level]]),
+  )
   const summary = top
     ? size === '4x1'
       ? `${shownPercent(top.percent, view)}%`
@@ -493,6 +507,7 @@ export function Account({ children, ...props }: AccountProps & { children: React
           factsOf={(limit) => ({
             label: compactWindowLabel(limit),
             passed: windowPace(limit, now)?.passed,
+            level: levels.get(limit),
           })}
           balances={balance ? [{ label: '', ...balance }] : []}
           mark={(mark = 16) => <Mark agent={cell.agentId} dot={cell.dot} size={mark} />}
