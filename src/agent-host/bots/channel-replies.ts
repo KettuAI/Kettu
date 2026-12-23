@@ -16,6 +16,7 @@ import {
 import type { Platform } from '@shared/platform'
 import type { BotChannelReplyLength, BotChannelReplySend } from '@shared/plugin-bot-channels'
 import type { BotChannelReplyEntry, StopReason } from '@shared/thread'
+import { cutText } from '@shared/whole-text'
 import { HostError, notFound } from '../errors'
 import { t } from '../i18n'
 import type { LogFn } from '../storage'
@@ -315,7 +316,7 @@ export class ChannelReplies {
       if (!sent) this.logUnsent('turn status notice', target, sessionId)
       if (!mine) {
         const title = t('bot.channel.reply.failedTitle', { chat: chat.title })
-        this.host.notify(bot, 'failed', title, (result.error ?? '').slice(0, 200), sessionId)
+        this.host.notify(bot, 'failed', title, cutText(result.error ?? '', 200), sessionId)
       }
       return
     }
@@ -338,7 +339,7 @@ export class ChannelReplies {
       sendAs: this.host.channels.connectionLabel(bot.id, channel.channelKey),
       ask:
         origin.kind === 'channel'
-          ? { senderLabel: origin.channel.senderLabel ?? null, text: origin.text.slice(0, 2_000) }
+          ? { senderLabel: origin.channel.senderLabel ?? null, text: cutText(origin.text, 2_000) }
           : null,
       body,
       state: 'waiting',
@@ -538,7 +539,7 @@ export class ChannelReplies {
       latest,
       'waiting',
       t('bot.channel.reply.waitingTitle', { chat: stored.chatTitle }),
-      stored.body.slice(0, 200),
+      cutText(stored.body, 200),
       sessionId,
     )
     await this.host.changed(latest)
@@ -671,7 +672,7 @@ export class ChannelReplies {
     for (const [other, at] of this.told) if (now - at >= UNANSWERED_TOLD_MS) this.told.delete(other)
     this.told.set(key, now)
     const title = t('bot.channel.reply.unansweredTitle', { channel: message.channelTitle })
-    this.host.notify(bot, 'failed', title, reason.slice(0, 200))
+    this.host.notify(bot, 'failed', title, cutText(reason, 200))
   }
 
   private askedByOwner(origin: AskedOrigin): boolean {

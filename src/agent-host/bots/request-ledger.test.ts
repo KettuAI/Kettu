@@ -64,6 +64,29 @@ describe('the requests in memory', () => {
     expect(ledger.removed).toEqual([gone.id])
   })
 
+  it('are read again after one was deleted, added back and let go of', async () => {
+    const back = request(1)
+    const crossed = request(2)
+    const { ledger } = ledgerOf([back, crossed])
+    ledger.restore([back, crossed], {}, [])
+    for (const item of [back, crossed]) ledger.delete(item.id)
+    ledger.removalsSaved([back.id])
+    ledger.set(back.id, back)
+    // Added back while its removal was being saved.
+    const { removed } = ledger
+    ledger.set(crossed.id, crossed)
+    ledger.removalsSaved(removed)
+    expect(ledger.removed).toEqual([])
+    for (let n = 10; n <= 1_000; n++) ledger.set(request(n).id, request(n))
+    ledger.evict(10 * DAY, new Set(), () => true)
+    for (const { id } of [back, crossed]) {
+      expect(ledger.has(id)).toBe(false)
+      expect(await ledger.read([id])).toHaveLength(1)
+    }
+    await ledger.recall([back.id, crossed.id])
+    expect(ledger.get(back.id)).toEqual(back)
+  })
+
   it('let go of old settled ones, never of open, unsaved or used ones', () => {
     const { ledger } = ledgerOf([])
     ledger.restore([], {}, [])

@@ -184,6 +184,8 @@ type PageView =
       prefill?: BotPrefillDraft
       /** The host a new Bot is made on, null being this computer. */
       hostId?: string | null
+      /** The name of the sidebar group the new Bot goes into. */
+      groupName?: string
     }
   // The Artifacts page, opened from the sidebar; with `deleted`, its Recently deleted view.
   | { kind: 'artifacts'; deleted?: true }
@@ -603,6 +605,8 @@ interface ViewStore {
    * device, separate from per-host `botOrder`.
    */
   globalBotOrder: string[]
+  /** Where the user put the merged list's Bot groups, by the keys of their computers' groups. */
+  globalBotGroupOrder: string[]
   /** 用户在侧边栏中手动展开子对话列表的 Bot ID 集合。 */
   expandedBots: Record<string, boolean>
   /** Parent sessions the user collapsed or expanded; others follow activity. */
@@ -685,6 +689,7 @@ interface Persisted {
   hostOrder?: string[]
   botOrder?: Record<string, string[]>
   globalBotOrder?: string[]
+  globalBotGroupOrder?: string[]
   expandedBots?: Record<string, boolean>
   expandedParents: Record<string, boolean>
   familyFinishedExpanded?: Record<string, boolean>
@@ -765,6 +770,9 @@ export const useViewStore = create<ViewStore>()(() => ({
   botOrder: savedBotOrder(saved.botOrder),
   globalBotOrder: Array.isArray(saved.globalBotOrder)
     ? saved.globalBotOrder.filter((id): id is string => typeof id === 'string')
+    : [],
+  globalBotGroupOrder: Array.isArray(saved.globalBotGroupOrder)
+    ? saved.globalBotGroupOrder.filter((id): id is string => typeof id === 'string')
     : [],
   expandedBots: savedBooleanMap(saved.expandedBots),
   expandedParents: saved.expandedParents ?? {},
@@ -1181,6 +1189,7 @@ function serializePersistedView(state: ViewStore): string {
     hostOrder: state.hostOrder,
     botOrder: state.botOrder,
     globalBotOrder: state.globalBotOrder,
+    globalBotGroupOrder: state.globalBotGroupOrder,
     expandedBots: state.expandedBots,
     // Limit persisted expanded parents so 500+ parent sessions do not bloat localStorage.
     expandedParents: remembered(state.expandedParents),
@@ -1244,6 +1253,7 @@ useViewStore.subscribe((state, previous) => {
     state.hostOrder === previous.hostOrder &&
     state.botOrder === previous.botOrder &&
     state.globalBotOrder === previous.globalBotOrder &&
+    state.globalBotGroupOrder === previous.globalBotGroupOrder &&
     state.expandedBots === previous.expandedBots &&
     state.expandedParents === previous.expandedParents &&
     state.familyFinishedExpanded === previous.familyFinishedExpanded &&
@@ -3092,11 +3102,13 @@ export function openBotEditor(
     example,
     prefill,
     hostId = null,
+    groupName,
   }: {
     replace?: boolean
     example?: BotExampleId
     prefill?: BotPrefillDraft
     hostId?: string | null
+    groupName?: string
   } = {},
 ): void {
   if (botId !== null) {
@@ -3112,6 +3124,7 @@ export function openBotEditor(
           ...(example ? { example } : {}),
           ...(prefill ? { prefill } : {}),
           ...(botId === null && hostId !== null ? { hostId } : {}),
+          ...(groupName ? { groupName } : {}),
         },
         settings: { ...s.settings, open: false },
       }))

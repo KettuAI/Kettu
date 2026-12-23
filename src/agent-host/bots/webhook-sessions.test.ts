@@ -408,6 +408,61 @@ describe('webhook calls with a key', () => {
     expect(created).toHaveLength(1)
   })
 
+  describe('whose webhook is removed while a call is handed over', () => {
+    const REMOVED = { status: 'rejected', reason: 'This webhook was removed.' }
+    type Kept = { byRequest: Map<string, unknown>; bots: Map<string, { followUps: unknown }> }
+    const kept = () => (manager as unknown as { webhookSessions: Kept }).webhookSessions
+
+    /** Holds what `method` does until the returned function is called. */
+    function hold(method: 'createWorkSession' | 'sendMessage') {
+      const run = vi.mocked(bridge[method]).getMockImplementation() as (...a: unknown[]) => unknown
+      let go = () => {}
+      const gate = new Promise<void>((resolve) => (go = resolve))
+      vi.mocked(bridge[method] as (...a: unknown[]) => unknown).mockImplementation(
+        async (...args) => {
+          await gate
+          return run(...args)
+        },
+      )
+      return go
+    }
+
+    it('says so, and lets the work it opened go on', async () => {
+      const { botId, hookId } = await botWith()
+      const go = hold('createWorkSession')
+      const answer = send(hookId, { sessionKey: 'c1', n: 1 })
+      await vi.waitFor(() => expect(bridge.createWorkSession).toHaveBeenCalledTimes(1))
+      await manager.removeWebhook(botId, hookId)
+      expect(await answer).toEqual(REMOVED)
+      go()
+      await manager.webhookSessionsSettled()
+      expect(kept().byRequest.size).toBe(0)
+      expect((await manager.workOf(botId)).map((item) => item.status)).toEqual(['running'])
+      expect(stopped).toEqual([])
+      await finish(created[0]!.sessionId)
+      const [work] = await manager.workOf(botId)
+      expect(work).toMatchObject({ status: 'delivered', summary: 'Answer of work-2' })
+      expect((await manager.get(botId)).webhookDeliveries ?? []).toEqual([])
+    })
+
+    it('counts no call that went on in its session', async () => {
+      const { botId, hookId } = await botWith()
+      await send(hookId, { sessionKey: 'c1', n: 1 })
+      await finish(created[0]!.sessionId)
+      const go = hold('sendMessage')
+      const answer = send(hookId, { sessionKey: 'c1', n: 2 })
+      await vi.waitFor(() => expect(bridge.sendMessage).toHaveBeenCalledTimes(1))
+      await manager.removeWebhook(botId, hookId)
+      expect(await answer).toEqual(REMOVED)
+      go()
+      await manager.webhookSessionsSettled()
+      expect(sent).toHaveLength(1)
+      expect(created).toHaveLength(1)
+      expect(kept().byRequest.size).toBe(0)
+      expect(kept().bots.get(botId)?.followUps ?? null).toBeNull()
+    })
+  })
+
   it.each([
     ['archived', (id: string) => void (live.get(id)!.archivedAt = 1)],
     ['deleted', (id: string) => void live.delete(id)],

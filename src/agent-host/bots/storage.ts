@@ -110,6 +110,7 @@ import { isBotChannelReplyLength, type BotChannelReplyLength } from '@shared/plu
 import { isWorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import { isPermissionScope, isRoutineReportPolicy } from '@shared/routines'
+import { cutText } from '@shared/whole-text'
 import { invalidParams, notFound } from '../errors'
 import { isAbsolutePath, isInside, samePath } from '../paths'
 import { writeFileAtomic, type LogFn } from '../storage'
@@ -436,9 +437,9 @@ function parsePausedCall(raw: unknown): BotPausedCall | null {
     at: raw.at,
     source: raw.source,
     ...(typeof raw.channelKey === 'string' && raw.channelKey ? { channelKey: raw.channelKey } : {}),
-    title: typeof raw.title === 'string' ? raw.title.slice(0, 200) : '',
-    chatTitle: typeof raw.chatTitle === 'string' ? raw.chatTitle.slice(0, 200) : null,
-    text: typeof raw.text === 'string' ? raw.text.slice(0, 500) : '',
+    title: typeof raw.title === 'string' ? cutText(raw.title, 200) : '',
+    chatTitle: typeof raw.chatTitle === 'string' ? cutText(raw.chatTitle, 200) : null,
+    text: typeof raw.text === 'string' ? cutText(raw.text, 500) : '',
   }
 }
 
@@ -505,7 +506,7 @@ function parseRuntime(raw: unknown): BotRuntimeState {
       state.siblingBriefs[sessionId] = {
         brief: item.brief.slice(0, 12_000),
         ...(typeof item.sourceTitle === 'string' && item.sourceTitle.trim()
-          ? { sourceTitle: item.sourceTitle.trim().slice(0, 120) }
+          ? { sourceTitle: cutText(item.sourceTitle.trim(), 120) }
           : {}),
       }
     }
@@ -569,7 +570,7 @@ export const STORED_TERMINAL_ASKED_CHARS = 512
 
 function clipStoredText(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text
-  return `${text.slice(0, maxChars - 1)}…`
+  return `${cutText(text, maxChars - 1)}…`
 }
 
 /**
@@ -1324,7 +1325,7 @@ function parseBotJson(raw: unknown): Bot | null {
     return null
   }
   const description =
-    typeof o.description === 'string' ? o.description.slice(0, BOT_DESCRIPTION_CHARS) : ''
+    typeof o.description === 'string' ? cutText(o.description, BOT_DESCRIPTION_CHARS) : ''
   const avatar = normalizeBotAvatar(o.avatar) ?? {
     kind: 'preset' as const,
     preset: 'fox' as const,
@@ -1706,12 +1707,12 @@ function parseChildHandoffOutcome(raw: unknown): BotChildHandoffOutcome | null {
   }
   const summary =
     typeof raw.summary === 'string' && raw.summary.length > 0
-      ? raw.summary.slice(0, BOT_HANDOFF_RESULT_CHARS)
+      ? cutText(raw.summary, BOT_HANDOFF_RESULT_CHARS)
       : null
   return {
     id: raw.id,
     botId: raw.botId,
-    title: raw.title.slice(0, BOT_HANDOFF_TITLE_CHARS),
+    title: cutText(raw.title, BOT_HANDOFF_TITLE_CHARS),
     status: raw.status,
     summary,
   }
@@ -1836,7 +1837,7 @@ function parseHandoffView(raw: unknown): BotHandoffView | null {
     fromBotId,
     toBotId: o.toBotId,
     fromSessionId: o.fromSessionId,
-    title: o.title.slice(0, BOT_HANDOFF_TITLE_CHARS),
+    title: cutText(o.title, BOT_HANDOFF_TITLE_CHARS),
     chain: parseChain(o.chain, fromBotId, o.toBotId),
     // A hand-off kept only once it ended never stays running.
     status: o.status === 'running' ? 'failed' : o.status,

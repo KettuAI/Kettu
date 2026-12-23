@@ -2859,6 +2859,10 @@
   },
   "bot": {
     "mainChat": "Main chat",
+    "groups": {
+      "tooMany": "You can create at most {{max}} Bot groups on this computer",
+      "missing": "Bot group not found"
+    },
     "export": {
       "chat": "Chat",
       "you": "You",
@@ -2881,6 +2885,7 @@
     },
     "webhook": {
       "notTaken": "This address takes no calls right now.",
+      "removed": "This webhook was removed.",
       "failedTitle": "“{{name}}” was not done",
       "waitingTitle": "“{{name}}” needs you",
       "changeWaits": "“{{title}}” made a change. Decide whether to merge it.",

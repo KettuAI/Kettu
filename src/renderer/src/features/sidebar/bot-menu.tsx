@@ -48,6 +48,7 @@ import {
   type BotMenuItem,
   type BotSubChatMenuItem,
 } from './bot-menu-model'
+import { BotGroupSubMenu } from './bot-group-menu'
 import { MenuWhat } from './sidebar-menu-parts'
 
 /**
@@ -131,6 +132,8 @@ export function BotMenuItems({
             {t('sidebar.menu.edit')}
           </DropdownMenuItem>
         )
+      case 'group':
+        return <BotGroupSubMenu key={item} bot={bot} hostId={home} away={disabled} />
       case 'toggleChats':
         return (
           <DropdownMenuItem

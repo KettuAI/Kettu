@@ -12081,6 +12081,12 @@ export class AgentHost {
           createdBotId,
         ),
       'bots.dismissIdle': ({ botIds }) => this.bots.dismissIdle(botIds),
+      'bots.groups': () => this.bots.groups.list(),
+      'bots.createGroup': ({ name, botIds }) => this.bots.groups.create(name, botIds),
+      'bots.renameGroup': ({ id, name }) => this.bots.groups.rename(id, name),
+      'bots.deleteGroup': ({ id }) => this.bots.groups.delete(id),
+      'bots.reorderGroups': ({ ids }) => this.bots.groups.reorder(ids),
+      'bots.setGroup': ({ botId, groupId }) => this.bots.groups.assign(botId, groupId),
       'bots.uploadAvatar': ({ botId, mimeType, dataBase64, crop }) =>
         this.bots.uploadAvatar(botId, mimeType, dataBase64, crop),
       'bots.applyPackAvatar': ({ botId, packId, avatarId, palette, bundle }) =>

@@ -278,6 +278,101 @@ describe('runJournal', { timeout: 30_000 }, () => {
     expect((await recoverJournal(work)).id).toBe('one')
   })
 
+  describe('with two steps for one file', () => {
+    const write = (name: string, text: string): JournalOp => ({
+      kind: 'write',
+      file: path.join(root, 'data', name),
+      stage: (staged) => writeFile(staged, text),
+    })
+
+    it('refuses before it touches anything', async () => {
+      const old = await snapshot()
+      const steps: string[] = []
+      const step = (name: string) => void steps.push(name)
+      const fresh = write('new/a.md', 'first')
+      for (const second of [
+        write('new/a.md', 'second'),
+        { kind: 'remove', file: fresh.file } as const,
+      ]) {
+        const change = { id: 'one', ops: [...ops(), fresh, second] }
+        await expect(runJournal(work, change, { step })).rejects.toMatchObject({ file: fresh.file })
+      }
+      expect(steps).toEqual([])
+      expect(await snapshot()).toEqual(old)
+      expect(await readdir(root)).toEqual(['data'])
+    })
+
+    it('loses neither when their names differ only in case', async () => {
+      const old = await snapshot()
+      await writeFile(path.join(root, 'CASE'), '')
+      const oneName = await readFile(path.join(root, 'case')).then(
+        () => true,
+        () => false,
+      )
+      await rm(path.join(root, 'CASE'))
+      const change = { id: 'one', ops: [write('new/a.md', 'first'), write('new/A.md', 'second')] }
+      const done = await runJournal(work, change).then(
+        () => true,
+        () => false,
+      )
+      expect(done).toBe(!oneName)
+      expect(await snapshot()).toEqual(
+        oneName
+          ? old
+          : {
+              ...old,
+              [path.join('data', 'new', 'a.md')]: hex('first'),
+              [path.join('data', 'new', 'A.md')]: hex('second'),
+            },
+      )
+    })
+
+    it('is not stopped by a staged file an earlier change left behind', async () => {
+      await writeFile(path.join(root, 'data', 'one.json.kettu-move'), 'left')
+      await runJournal(work, { id: 'one', ops: ops() })
+      expect(await snapshot()).toEqual(NEW)
+    })
+
+    /** What a version that did not refuse them leaves when it dies after `applied` renames. */
+    async function olderPlan(applied: number): Promise<void> {
+      const file = path.join(root, 'data', 'new', 'a.md')
+      const sources = ['x.md', 'y.md'].map((name) => path.join(root, 'data', 'sub', name))
+      const planned = [
+        { kind: 'write', file, staged: `${file}.kettu-move`, backup: null },
+        { kind: 'remove', file: sources[0]!, staged: null, backup: path.join('old', '1') },
+        { kind: 'write', file, staged: `${file}.kettu-move`, backup: null },
+        { kind: 'remove', file: sources[1]!, staged: null, backup: path.join('old', '3') },
+      ]
+      await mkdir(path.join(work, 'old'), { recursive: true })
+      await mkdir(path.dirname(file), { recursive: true })
+      await writeFile(applied > 0 ? file : `${file}.kettu-move`, 'y')
+      for (const [index, source] of sources.entries()) {
+        await writeFile(path.join(work, 'old', String(index * 2 + 1)), path.basename(source, '.md'))
+        if (applied <= index * 2 + 1) await writeFile(source, path.basename(source, '.md'))
+      }
+      const plan = { version: 1, id: 'older', ops: planned, data: 'kept' }
+      await writeFile(path.join(work, 'plan.json'), JSON.stringify(plan))
+    }
+
+    it.each([0, 1, 2, 3, 4])('takes back what an older version left after %i', async (applied) => {
+      const old = await snapshot()
+      await olderPlan(applied)
+      const last: LastStep = { run: async () => {}, begun: async () => false }
+      expect(await recoverJournal(work, { last })).toEqual({ outcome: 'reverted', id: 'older' })
+      expect(await snapshot()).toEqual({
+        ...old,
+        [path.join('data', 'sub', 'x.md')]: hex('x'),
+        [path.join('data', 'sub', 'y.md')]: hex('y'),
+      })
+    })
+
+    it('only goes on with an older one whose last part was begun', async () => {
+      await olderPlan(4)
+      const last: LastStep = { run: async () => {}, begun: async () => true }
+      expect(await recoverJournal(work, { last })).toEqual({ outcome: 'finished', id: 'older' })
+    })
+  })
+
   describe('with a part made in place', () => {
     /** Two parts, the first of which cannot be taken back. */
     function last(fail: () => boolean) {

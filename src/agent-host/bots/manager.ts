@@ -245,6 +245,7 @@ import type {
 } from '@shared/thread'
 import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
 import { FROM_HANDOFF_MAX_FILES } from '@shared/thread'
+import { cutText } from '@shared/whole-text'
 import { startModeIn } from '../agent-options'
 import type { BotWorkPermissionSnapshot } from '../sessions/deps'
 import type { ToolDelivery } from '../session-tools/types'
@@ -426,12 +427,14 @@ import {
   outsideWorkError,
   remoteError,
   setWorkError,
+  webhookRemoved,
   workErrorCause,
 } from './outside-reasons'
 import { RoutineResults } from './routine-results'
 import { BotRoutineRuns } from './routine-runs'
 import { DeliveryActions } from './delivery-actions'
 import { WorkStall } from './work-stall'
+import { BotGroups } from './bot-groups'
 import { BotMoves } from './bot-moves'
 import { isOpenBotRequest } from './bot-records'
 import type { BotRequestStart } from './records/calls'
@@ -714,6 +717,7 @@ export class BotManager {
   private readonly routineRuns: BotRoutineRuns
   private readonly deliveryActions: DeliveryActions
   private readonly workStall: WorkStall
+  readonly groups: BotGroups
   private readonly moves: BotMoves
 
   constructor(private readonly deps: BotManagerDeps) {
@@ -874,6 +878,13 @@ export class BotManager {
       channels: this.channels,
       records: this.storage.records,
     })
+    this.groups = new BotGroups({
+      userDataPath: this.deps.userDataPath,
+      log: this.deps.log,
+      load: () => this.load(),
+      hasBot: (botId) => this.bots.has(botId),
+      changed: (state) => this.deps.emit({ type: 'bot.groupsChanged', state }),
+    })
     this.moves = new BotMoves({
       deps: this.deps,
       storage: this.storage,
@@ -891,6 +902,7 @@ export class BotManager {
       persistRequests: () => this.persistRequests(),
       persistBot: (botId) => this.persistBot(botId),
       syncChatArchived: (sessionId) => this.syncChatArchivedFromSession(sessionId),
+      groups: this.groups,
       removeBotRecord: (botId, mode) => this.removeBotRecord(botId, mode),
       callRemote: (call) => this.callRemote(call),
     })
@@ -1138,7 +1150,7 @@ export class BotManager {
           id: makeId('chat'),
           kind: 'user',
           sessionId: topic.id,
-          title: topic.title.trim().slice(0, BOT_CHAT_TITLE_CHARS),
+          title: cutText(topic.title.trim(), BOT_CHAT_TITLE_CHARS),
           archived: false,
           createdAt: topic.createdAt,
           updatedAt: topic.updatedAt,
@@ -1722,7 +1734,7 @@ export class BotManager {
     const known = chat?.channel?.direct
       ? chatTitleForAgent(chat)
       : chat?.title || this.deps.sessions.sessionTitle?.(sourceSessionId)
-    const rawTitle = (known || '').replace(/\s+/g, ' ').trim().slice(0, 80)
+    const rawTitle = cutText((known || '').replace(/\s+/g, ' ').trim(), 80)
     return {
       reason,
       ...(rawTitle ? { title: rawTitle } : {}),
@@ -2088,7 +2100,7 @@ export class BotManager {
       )
     }
     const { bot, chat: sourceChat } = resolved
-    const cleanTitle = params.title.trim().replace(/\s+/g, ' ').slice(0, BOT_CHAT_TITLE_CHARS)
+    const cleanTitle = cutText(params.title.trim().replace(/\s+/g, ' '), BOT_CHAT_TITLE_CHARS)
     if (!cleanTitle) throw invalidParams('title must be a non-empty string.')
     const cleanBrief = params.brief.trim()
     if (!cleanBrief) throw invalidParams('brief must be a non-empty string.')
@@ -2720,7 +2732,7 @@ export class BotManager {
     })
 
     const now = this.now()
-    const request = params.requestSnippet?.trim().slice(0, BOT_DESCRIPTION_CHARS) || undefined
+    const request = cutText(params.requestSnippet?.trim() ?? '', BOT_DESCRIPTION_CHARS) || undefined
     const proposerBotId = this.botIdOfChat(params.sessionId)
     const proposerBot = proposerBotId ? this.bots.get(proposerBotId) : undefined
     if (proposerBot) {
@@ -2745,7 +2757,7 @@ export class BotManager {
       }
     }
 
-    const sessionTitle = params.sessionTitle?.trim().slice(0, 160) || undefined
+    const sessionTitle = cutText(params.sessionTitle?.trim() ?? '', 160) || undefined
     const createdBy: BotCreatedBy = {
       kind: 'session',
       at: now,
@@ -4518,7 +4530,7 @@ export class BotManager {
     await this.load()
     const { name, handle, grants } = this.validDraft(draft)
 
-    const description = (draft.description ?? '').trim().slice(0, BOT_DESCRIPTION_CHARS)
+    const description = cutText((draft.description ?? '').trim(), BOT_DESCRIPTION_CHARS)
     const avatar = normalizeBotAvatar(draft.avatar) ?? {
       kind: 'preset' as const,
       preset: 'fox' as const,
@@ -4667,7 +4679,7 @@ export class BotManager {
       if (changes.name !== undefined) next.name = changes.name.trim()
       if (changes.handle !== undefined) next.handle = changes.handle.trim().toLowerCase()
       if (changes.description !== undefined) {
-        next.description = changes.description.trim().slice(0, BOT_DESCRIPTION_CHARS)
+        next.description = cutText(changes.description.trim(), BOT_DESCRIPTION_CHARS)
       }
       if (changes.avatar !== undefined) next.avatar = normalizeBotAvatar(changes.avatar)!
       // The agent, model, effort and level are what new chats start on; open chats keep their own.
@@ -4848,7 +4860,7 @@ export class BotManager {
       id: makeId('paused'),
       at,
       ...call,
-      text: call.text.trim().slice(0, ASKED_CHARS),
+      text: cutText(call.text.trim(), ASKED_CHARS),
     }
     this.pausedCalls.set(bot.id, [entry, ...kept].slice(0, BOT_PAUSED_CALLS_KEPT))
     await this.emitBotChanged(this.bots.get(bot.id) ?? bot)
@@ -4912,7 +4924,7 @@ export class BotManager {
         warning: `Skipped synced Bot persona with invalid id: ${String(item?.id)}`,
       }
     }
-    const name = typeof item.name === 'string' ? item.name.trim().slice(0, BOT_NAME_CHARS) : ''
+    const name = typeof item.name === 'string' ? cutText(item.name.trim(), BOT_NAME_CHARS) : ''
     if (!name || !isAgentId(item.agentId)) {
       return {
         status: 'skipped',
@@ -4920,9 +4932,10 @@ export class BotManager {
       }
     }
 
-    const description = (typeof item.description === 'string' ? item.description : '')
-      .trim()
-      .slice(0, BOT_DESCRIPTION_CHARS)
+    const description = cutText(
+      (typeof item.description === 'string' ? item.description : '').trim(),
+      BOT_DESCRIPTION_CHARS,
+    )
     const rawAvatar = item.avatar as BotAvatar | undefined
     // 严禁接受跨机传来的本地图片头像，仅接受预设或字母头像
     const normalizedAvatar =
@@ -5398,6 +5411,9 @@ export class BotManager {
       this.persistHandoffs(),
     ])
     this.deps.emit({ type: 'bot.removed', botId })
+    await this.groups.forget(botId).catch((error: unknown) => {
+      this.deps.log('warn', `Could not take Bot ${botId} out of its group: ${String(error)}`)
+    })
     if (releasedStartupSlot || this.hasQueuedResumeWork()) {
       void this.drainQueuedResumes()
     }
@@ -6532,7 +6548,7 @@ export class BotManager {
       if (this.workPermissions.get(key) !== tracked) return
     }
     const waitingTitle =
-      options?.title?.trim().slice(0, 120) ||
+      cutText(options?.title?.trim() ?? '', 120) ||
       defaultWorkWaitingTitle(tracked.snapshot, tracked.workSessionTitle)
     const entryId = mainSessionId
       ? ((await this.deps.sessions.addBotWorkRequestEntry?.(mainSessionId, {
@@ -7597,14 +7613,14 @@ export class BotManager {
             ? {
                 ...currentDefault,
                 sessionId,
-                title: (currentDefault.title || title).slice(0, BOT_CHAT_TITLE_CHARS),
+                title: cutText(currentDefault.title || title, BOT_CHAT_TITLE_CHARS),
                 updatedAt: now,
               }
             : {
                 id: makeId('chat'),
                 kind: 'user',
                 sessionId,
-                title: title.slice(0, BOT_CHAT_TITLE_CHARS),
+                title: cutText(title, BOT_CHAT_TITLE_CHARS),
                 archived: false,
                 createdAt: now,
                 updatedAt: now,
@@ -7699,13 +7715,14 @@ export class BotManager {
           id: makeId('chat'),
           kind: 'user',
           sessionId: previousMainSessionId,
-          title: (
-            currentDefault?.title ||
-            this.deps.sessions.sessionTitle?.(previousMainSessionId) ||
-            ''
-          )
-            .trim()
-            .slice(0, BOT_CHAT_TITLE_CHARS),
+          title: cutText(
+            (
+              currentDefault?.title ||
+              this.deps.sessions.sessionTitle?.(previousMainSessionId) ||
+              ''
+            ).trim(),
+            BOT_CHAT_TITLE_CHARS,
+          ),
           ...(currentDefault?.titleManuallySet ? { titleManuallySet: true as const } : {}),
           archived: false,
           createdAt: now,
@@ -7856,7 +7873,7 @@ export class BotManager {
         const updated = this.withChat(latest, {
           ...latestChat,
           sessionId,
-          title: title.slice(0, BOT_CHAT_TITLE_CHARS),
+          title: cutText(title, BOT_CHAT_TITLE_CHARS),
           updatedAt: now,
         })
         updated.updatedAt = now
@@ -7995,9 +8012,10 @@ export class BotManager {
     if (empty) {
       next = this.withoutChat(bot, chat.id)
     } else {
-      const resolvedTitle = (chat.title || this.deps.sessions.sessionTitle?.(sessionId!) || '')
-        .trim()
-        .slice(0, BOT_CHAT_TITLE_CHARS)
+      const resolvedTitle = cutText(
+        (chat.title || this.deps.sessions.sessionTitle?.(sessionId!) || '').trim(),
+        BOT_CHAT_TITLE_CHARS,
+      )
       const archivedChat: BotChat = {
         ...chat,
         kind: chat.kind === 'main' ? 'user' : chat.kind,
@@ -8079,9 +8097,10 @@ export class BotManager {
     const now = this.now()
     const wasDefault = isBotDefaultChat(bot, chat) || bot.mainSessionId === sessionId
     this.chatTitleTokens.delete(this.chatTitleKey(botId, chat.id))
-    const resolvedTitle = (chat.title || this.deps.sessions.sessionTitle?.(sessionId) || '')
-      .trim()
-      .slice(0, BOT_CHAT_TITLE_CHARS)
+    const resolvedTitle = cutText(
+      (chat.title || this.deps.sessions.sessionTitle?.(sessionId) || '').trim(),
+      BOT_CHAT_TITLE_CHARS,
+    )
     const archivedChat: BotChat = {
       ...chat,
       kind: chat.kind === 'main' ? 'user' : chat.kind,
@@ -8195,7 +8214,7 @@ export class BotManager {
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
     const chat = this.chatOf(bot, chatId)
-    const clean = title.trim().slice(0, BOT_CHAT_TITLE_CHARS)
+    const clean = cutText(title.trim(), BOT_CHAT_TITLE_CHARS)
     const now = this.now()
     const updatedChat: BotChat = { ...chat, title: clean, updatedAt: now }
     if (clean) {
@@ -8223,7 +8242,7 @@ export class BotManager {
   async syncChatRenamedFromSession(sessionId: string, title: string | null): Promise<void> {
     await this.load()
     if (this.disposed) return
-    const clean = title?.trim().replace(/\s+/g, ' ').slice(0, BOT_CHAT_TITLE_CHARS) ?? ''
+    const clean = cutText(title?.trim().replace(/\s+/g, ' ') ?? '', BOT_CHAT_TITLE_CHARS)
     for (const bot of this.bots.values()) {
       const chat = botChatOfSession(bot, sessionId)
       if (!chat) continue
@@ -8294,7 +8313,7 @@ export class BotManager {
     await this.load()
     if (this.disposed) return false
     if (source === 'auto' && !this.deps.settings().sessionTitles) return false
-    const clean = title.trim().replace(/\s+/g, ' ').slice(0, BOT_CHAT_TITLE_CHARS)
+    const clean = cutText(title.trim().replace(/\s+/g, ' '), BOT_CHAT_TITLE_CHARS)
     if (!clean) return false
     for (const bot of this.bots.values()) {
       const chat = botChatOfSession(bot, sessionId)
@@ -8360,7 +8379,7 @@ export class BotManager {
   ): Promise<{ bot: Bot; rollback?: BotChatTitleRollback }> {
     const latest = this.bots.get(bot.id) ?? bot
     if (this.disposed) return { bot: latest }
-    const clean = request.title.trim().replace(/\s+/g, ' ').slice(0, BOT_CHAT_TITLE_CHARS)
+    const clean = cutText(request.title.trim().replace(/\s+/g, ' '), BOT_CHAT_TITLE_CHARS)
     if (!clean) return { bot: latest }
     const chat = this.resolveAutoTitleChat(latest, request)
     if (!chat || chat.title === clean) return { bot: latest }
@@ -8935,7 +8954,7 @@ export class BotManager {
     const fallbackPrompt =
       attachmentNames.length > 0 ? attachmentNames.join(', ') : 'Attached content'
     const summaryText = params.text.trim() !== '' ? params.text : fullText.trim()
-    const displayPrompt = (summaryText || fallbackPrompt).slice(0, BOT_HANDOFF_TEXT_LIMIT)
+    const displayPrompt = cutText(summaryText || fallbackPrompt, BOT_HANDOFF_TEXT_LIMIT)
     const title = botHandoffTitle(params.title, displayPrompt)
     // An agent's hand-off is a job of its own; only the user's own @handle goes to the main chat.
     if (!params.byUser) {
@@ -13469,6 +13488,8 @@ export class BotManager {
     const at = call.receivedAt > 0 ? call.receivedAt : this.now()
     // The list keeps a cause it can say in the user's language, not the caller's English text.
     const record = (answer: WebhookAnswer, routed?: RoutedWebhookCall) => {
+      // Removed meanwhile, with its calls.
+      if (!this.findWebhook(hook.id)) return
       // Accepted for want of time, and then turned down after all.
       const late =
         answer.status === 'accepted' && routed !== undefined && routed.answer.status !== 'accepted'
@@ -13684,7 +13705,7 @@ export class BotManager {
   private webhookNow(botId: string, webhookId: string): { bot: Bot; hook: BotWebhook } {
     const bot = this.bots.get(botId)
     const hook = bot?.webhooks?.find((item) => item.id === webhookId)
-    if (!bot || !hook) throw invalidParams('No webhook entry has this address.')
+    if (!bot || !hook) throw webhookRemoved()
     if (!hook.enabled) {
       throw new HostError('restricted', `${hook.name} is off.`, { reason: 'off' })
     }
@@ -13801,7 +13822,7 @@ export class BotManager {
           ...source,
           webhookKey: call.key,
           deliveryId: call.deliveryId,
-          asked: hook.instruction.trim().slice(0, ASKED_CHARS),
+          asked: cutText(hook.instruction.trim(), ASKED_CHARS),
         }
         request.dedupKey = repeatId
         // Dismissing it from Tasks left its session as it was.
@@ -13935,7 +13956,7 @@ export class BotManager {
         deliveryId: call.deliveryId,
         channelTitle: hook.name,
         senderLabel: hook.name,
-        asked: hook.instruction.trim().slice(0, ASKED_CHARS),
+        asked: cutText(hook.instruction.trim(), ASKED_CHARS),
       },
     })
   }
@@ -14044,7 +14065,7 @@ export class BotManager {
     if (!store || !hook?.callbackUrl) return
     const secret = store.secret(hook.id)
     if (!secret) return
-    const result = request.summary?.slice(0, WEBHOOK_RESULT_CHARS) ?? null
+    const result = request.summary === null ? null : cutText(request.summary, WEBHOOK_RESULT_CHARS)
     const body = Buffer.from(
       JSON.stringify({
         deliveryId: src.deliveryId ?? null,
@@ -18211,7 +18232,7 @@ export class BotManager {
       botId: handoff.botId,
       title: handoff.title,
       status,
-      summary: summary ? summary.slice(0, BOT_HANDOFF_RESULT_CHARS) : null,
+      summary: summary ? cutText(summary, BOT_HANDOFF_RESULT_CHARS) : null,
     }
     if (handoff.parentHandoffId) {
       const parentHandoff = this.handoffs.get(handoff.parentHandoffId)
@@ -18801,7 +18822,7 @@ export class BotManager {
         ...(bot ? { avatar: bot.avatar } : {}),
         title: handoff.title,
         status,
-        result: summary ? summary.slice(0, BOT_HANDOFF_RESULT_CHARS) : null,
+        result: summary ? cutText(summary, BOT_HANDOFF_RESULT_CHARS) : null,
         tookMs: Math.max(0, endedAt - handoff.createdAt),
         ...(files.length > 0
           ? {
