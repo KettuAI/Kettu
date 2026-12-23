@@ -59,7 +59,7 @@ export function MessagePicture({
   buttons?: boolean
   children: ReactNode
 } & Omit<ComponentProps<'span'>, 'children'>) {
-  const { t } = useTranslation('session')
+  const { t } = useTranslation(['session', 'common'])
   const [pointed, setPointed] = useState(false)
   const [copied, setCopied] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
