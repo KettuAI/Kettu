@@ -82,8 +82,9 @@ import {
   initialPaneGlideState,
   nextPaneGlideState,
   preparePaneGlideDom,
-  readTranslateX,
+  readPaneGlidePosition,
   SIDE_PANEL_GLIDE_MS,
+  type PaneGlidePosition,
 } from './side-panel-glide'
 import { PaneBody, PaneEmpty, PaneIcon } from './panel-button'
 import { SURFACE_ICON } from './surface-rows'
@@ -421,18 +422,19 @@ export function SidePanelArea({
     [floatingChatActive, renderPanel, floatingChatSessionId],
   )
   const overlayGlide = maximized || compactPane || folded || (glide === 'close' && wasMaximized)
-  const interruptedTx = useRef<number | null>(null)
+  const interruptedGlide = useRef<PaneGlidePosition | null>(null)
   useLayoutEffect(() => {
     const area = areaRef.current
     if (!area || !glide) {
-      interruptedTx.current = null
+      interruptedGlide.current = null
       clearPaneGlideDom(area)
       return
     }
     const sideEl = sidePanelBox.current
+    const paneEl = paneShellRef.current
     const gapPx = Number.parseFloat(getComputedStyle(area).getPropertyValue('--sheet-gap')) || 8
-    const previousTx = interruptedTx.current
-    interruptedTx.current = null
+    const interrupted = interruptedGlide.current
+    interruptedGlide.current = null
     preparePaneGlideDom({
       area,
       content: contentBox.current,
@@ -440,14 +442,10 @@ export function SidePanelArea({
       glide,
       overlay: overlayGlide,
       gapPx,
-      previousTx,
+      interrupted,
     })
     return () => {
-      if (area.dataset.glideReady === 'split' && sideEl) {
-        interruptedTx.current = readTranslateX(getComputedStyle(sideEl).transform)
-      } else {
-        interruptedTx.current = null
-      }
+      interruptedGlide.current = readPaneGlidePosition(area, sideEl, paneEl, glide)
       clearPaneGlideDom(area)
     }
   }, [glide, overlayGlide])

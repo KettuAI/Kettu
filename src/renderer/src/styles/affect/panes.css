@@ -50,14 +50,20 @@
   syntax: '*';
   inherits: false;
 }
+@property --kp-glide-from-opacity {
+  syntax: '*';
+  inherits: false;
+}
 .kettu-pane-area > *,
-.kettu-pane-area > #content > *,
+.kettu-pane-area > * > *,
 .kp-main-col,
+.kp-pane,
 .kp-glide-wing-clip,
 .kp-glide-wing {
   --kp-glide-w: inherit;
   --kp-glide-open-x: inherit;
   --kp-glide-from-x: inherit;
+  --kp-glide-from-opacity: inherit;
 }
 /* Opening or closing the side panel lays out both columns at their target width once and animates
    purely on compositor properties (transform, opacity). During open, a lightweight wing behind
@@ -230,7 +236,7 @@
 }
 @keyframes kp-glide-open-fade {
   from {
-    opacity: 0;
+    opacity: var(--kp-glide-from-opacity, 0);
   }
   to {
     opacity: 1;
@@ -270,7 +276,7 @@
 }
 @keyframes kp-glide-close-fade {
   from {
-    opacity: 1;
+    opacity: var(--kp-glide-from-opacity, 1);
   }
   to {
     opacity: 0;
@@ -278,7 +284,7 @@
 }
 @keyframes kp-glide-overlay-in {
   from {
-    transform: translate3d(16px, 0, 0);
+    transform: translate3d(var(--kp-glide-open-x, 16px), 0, 0);
   }
   to {
     transform: translate3d(0, 0, 0);
@@ -286,7 +292,7 @@
 }
 @keyframes kp-glide-overlay-out {
   from {
-    transform: translate3d(0, 0, 0);
+    transform: translate3d(var(--kp-glide-from-x, 0px), 0, 0);
   }
   to {
     transform: translate3d(16px, 0, 0);
