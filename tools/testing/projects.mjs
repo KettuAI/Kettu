@@ -171,6 +171,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/renderer/src/web/sandbox-shim.test.ts',
   'src/shared/artifact-runtime/runtime.test.ts',
   'src/shared/log/requests.test.ts',
+  'src/shared/random-id.test.ts',
   'src/shared/remote/noise.test.ts',
   'src/shared/url-parse-polyfill.test.ts',
 ]
