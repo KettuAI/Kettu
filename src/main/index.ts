@@ -3579,8 +3579,6 @@ async function start(): Promise<void> {
     }
   })
 
-  const screenWindows = new ScreenWindows({ systemLocale })
-
   registerIpcHandlers({
     settings,
     account,
@@ -3603,7 +3601,7 @@ async function start(): Promise<void> {
       sender.postMessage('remote-desktop:port', null, [port2])
       sender.once('destroyed', () => port1.close())
     },
-    screenWindows,
+    screenWindows: new ScreenWindows({ systemLocale }),
     artifacts,
     genUiFrames,
     browserViews,

@@ -31,6 +31,45 @@ export interface ScreenWindowState {
   taken: boolean
 }
 
+/** What the main window does with these windows, as `window.kettu.screenWindows`. */
+export interface ScreenWindowsApi {
+  list(): Promise<ScreenWindowState[]>
+  onChanged(listener: (windows: ScreenWindowState[]) => void): () => void
+  /** Opens a window for the computer, or shows the one it has. */
+  open(handover: ScreenHandover): void
+  focus(hostId: string): void
+  /** Has the window hand its screen back, which comes as a `show-screen` command. */
+  askBack(hostId: string): void
+  close(hostId: string): void
+}
+
+/** Their part of the calls a page makes to main. */
+export interface ScreenWindowInvokes {
+  'screen-windows:list': { args: []; result: ScreenWindowState[] }
+  /** What the calling window, one that shows a computer's screen, is to show. */
+  'screen-window:target': { args: []; result: ScreenHandover | null }
+}
+
+/** Their part of what main tells a page. */
+export interface ScreenWindowEvents {
+  'screen-windows:changed': ScreenWindowState[]
+  /** To such a window: the main window wants its screen. */
+  'screen-window:asked-back': null
+}
+
+/** Their part of what a page sends main without an answer. */
+export interface ScreenWindowSends {
+  /** Opens a computer's screen in a window of its own, or shows the one it has. */
+  'screen-window:open': [handover: ScreenHandover]
+  'screen-window:focus': [hostId: string]
+  'screen-window:ask-back': [hostId: string]
+  'screen-window:close': [hostId: string]
+  /** From such a window's own page. */
+  'screen-window:taken': []
+  'screen-window:give-back': [handover: ScreenHandover]
+  'screen-window:close-own': []
+}
+
 /** What the preload of such a window exposes as `window.kettu`. */
 export interface ScreenWindowApi {
   platform: NodeJS.Platform
