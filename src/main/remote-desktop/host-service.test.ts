@@ -3407,6 +3407,50 @@ describe('RemoteDesktopHostService macOS display wake, display-sleep blocker, an
     })
   })
 
+  it('tells viewers that the computer is locked, at the start and as it changes (#5790)', async () => {
+    const bridge = new MockPluginBridge()
+    let locked = true
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'win32',
+      getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }),
+      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/rd-bin' }),
+      isScreenLocked: () => locked,
+      bridge,
+    })
+    const port = createMemoryPortPair()
+    service.connectRemotePort({ deviceId: 'dev-b', deviceName: 'Phone', via: 'direct' }, port.host)
+    const notices = () =>
+      port.clientEvents.flatMap((e) => (e.type === 'remoteDesktop.notice' ? [e.code] : []))
+    const ready = async (): Promise<void> => {
+      const { viewerId } = (await port.rpc('remoteDesktop.open', { mode: 'control' })) as {
+        viewerId: string
+      }
+      bridge.viewerHandles.get(viewerId)!.emitControl({
+        type: 'session.ready',
+        viewerId,
+        displays: TEST_DISPLAYS,
+        activeDisplayIndex: 0,
+        codec: 'h264',
+        hardware: true,
+        width: 1920,
+        height: 1080,
+      })
+    }
+
+    await ready()
+    expect(notices()).toEqual(['screen_locked'])
+    locked = false
+    service.onScreenLockChanged(false)
+    expect(notices()).toEqual(['screen_locked', 'screen_unlocked'])
+
+    // Nothing to say on a computer that is not locked, until it is.
+    await ready()
+    expect(notices()).toHaveLength(2)
+    service.onScreenLockChanged(true)
+    expect(notices().slice(2)).toEqual(['screen_locked', 'screen_locked'])
+  })
+
   it('reclassifies macOS plugin permission_lost notices to display_asleep or no_active_display when TCC permissions are intact and 0 displays are active', async () => {
     const bridge = new MockPluginBridge()
     bridge.state = {

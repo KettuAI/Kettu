@@ -138,6 +138,8 @@ export interface RemoteDesktopHostServiceDeps {
   onPointerInput?: (event: RemoteDesktopPointerEvent, onPrimaryDisplay: boolean) => void
   /** Injectable OS screen lock callback used when `autoLockOnDisconnect` is enabled. */
   lockScreen?: ScreenLocker
+  /** Whether the OS session is locked now, which nobody can see past or undo from a viewer. */
+  isScreenLocked?: () => boolean
   /** Injectable macOS display wake callback used when 0 active displays are reported. */
   wakeDisplay?: DisplayWaker
   /** Injectable macOS display power-state inspector distinguishing asleep vs headless hosts. */
@@ -267,6 +269,9 @@ const DEFAULT_MAC_WAKE_RETRY_DELAYS_MS: readonly number[] = [150, 250, 400, 500,
 // The Windows helper reports display changes every 3 s, so an empty list that outlives one report is
 // not just a display mode switch.
 const NO_ACTIVE_DISPLAY_CONFIRM_MS = 3_500
+// Shown as they are by viewers that do not know the two codes.
+const SCREEN_LOCKED_NOTICE_MESSAGE = 'The computer is locked. Unlock it at the computer itself.'
+const SCREEN_UNLOCKED_NOTICE_MESSAGE = 'The computer is unlocked again.'
 const DISPLAY_ASLEEP_NOTICE_MESSAGE = 'Host display is asleep and could not be woken.'
 const NO_ACTIVE_DISPLAY_NOTICE_MESSAGE = 'No active display is available on the host computer.'
 
@@ -2510,6 +2515,8 @@ export class RemoteDesktopHostService {
             activeController: this.activeControllerInfo(),
             agentOperator: this.currentAgentOperator(),
           })
+          // The helper is ready before it captures anything, so this holds with no picture too.
+          if (this.deps.isScreenLocked?.()) this.notifyScreenLock(viewer, true)
           break
 
         case 'displays.changed':
@@ -3879,6 +3886,23 @@ export class RemoteDesktopHostService {
     if (!this.noActiveDisplayTimer) return
     clearTimeout(this.noActiveDisplayTimer)
     this.noActiveDisplayTimer = null
+  }
+
+  /** Tells every viewer that the OS session was locked, or unlocked, while they are connected. */
+  onScreenLockChanged(locked: boolean): void {
+    if (this.disposed) return
+    for (const viewer of [...this.viewers.values()]) {
+      if (!viewer.closing) this.notifyScreenLock(viewer, locked)
+    }
+  }
+
+  private notifyScreenLock(viewer: ViewerRecord, locked: boolean): void {
+    if (!locked) {
+      this.emitNoticeToViewer(viewer, 'screen_unlocked', SCREEN_UNLOCKED_NOTICE_MESSAGE)
+      return
+    }
+    this.emitNoticeToViewer(viewer, 'screen_locked', SCREEN_LOCKED_NOTICE_MESSAGE)
+    this.rejectAgentFrameWaiters(viewer.viewerId, SCREEN_LOCKED_NOTICE_MESSAGE)
   }
 
   private emitNoticeToViewer(

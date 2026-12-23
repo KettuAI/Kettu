@@ -1464,10 +1464,13 @@ async function start(): Promise<void> {
       stop: (id) => powerSaveBlocker.stop(id),
       isStarted: (id) => powerSaveBlocker.isStarted(id),
     },
+    isScreenLocked: () => powerMonitor.getSystemIdleState(1) === 'locked',
     socketDir: join(app.getPath('userData'), 'native-plugins', '.sockets'),
     log: createLogger('remote-desktop'),
   })
   remoteDesktopRef = remoteDesktop
+  powerMonitor.on('lock-screen', () => remoteDesktop.onScreenLockChanged(true))
+  powerMonitor.on('unlock-screen', () => remoteDesktop.onScreenLockChanged(false))
   nativePlugins.registerDriver(remoteDesktop.createNativePluginDriver())
 
   function portChannelOf<T = unknown>(port: MessagePortMain): PortChannel<T> {

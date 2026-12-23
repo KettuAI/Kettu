@@ -27,6 +27,7 @@ import {
   InformationCircleIcon,
   KeyboardIcon,
   MoreHorizontalIcon,
+  SquareLock02Icon,
   StopCircleIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -316,8 +317,11 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
   const notice = session?.notice ?? null
   const noActiveDisplay = phase === 'live' && notice?.code === 'no_active_display'
   const displayAsleep = phase === 'live' && notice?.code === 'display_asleep'
+  const locked = phase === 'live' ? (session?.locked ?? null) : null
+  // A display that is asleep, or not there, is the nearer reason for having no picture.
+  const lockedDark = locked === 'dark' && !displayAsleep && !noActiveDisplay
   const screenSaver =
-    phase === 'live' && notice && notice.code in SCREEN_SAVER_COPY
+    phase === 'live' && !locked && notice && notice.code in SCREEN_SAVER_COPY
       ? SCREEN_SAVER_COPY[notice.code as keyof typeof SCREEN_SAVER_COPY]
       : null
   const wakesOnInput = displayAsleep && mode === 'control'
@@ -1134,6 +1138,15 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
           </div>
         )}
 
+        {locked === 'pictured' && (
+          <div className="k-rd-banner" data-tone="warning" role="status">
+            <span className="k-rd-banner__lead">
+              <Icon icon={SquareLock02Icon} size={15} />
+              <span>{t('viewer.locked.banner')}</span>
+            </span>
+          </div>
+        )}
+
         {phase === 'live' && notice?.code === 'permission_lost' && (
           <div className="k-rd-banner" data-tone="danger" role="alert">
             <span className="k-rd-banner__lead">
@@ -1204,6 +1217,7 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
             !hasFirstFrame &&
             !noActiveDisplay &&
             !displayAsleep &&
+            !lockedDark &&
             !screenSaver)) && (
           <div className="k-rd-overlay" role="status" aria-live="polite">
             <div className="k-rd-empty">
@@ -1233,6 +1247,18 @@ export function RemoteDesktopViewer({ hostId, hostName }: RemoteDesktopViewerPro
               </span>
               <h2>{t('viewer.displayAsleep.title')}</h2>
               {wakesOnInput && <p>{t('viewer.displayAsleep.wakeHint')}</p>}
+            </div>
+          </div>
+        )}
+
+        {lockedDark && (
+          <div className="k-rd-overlay" role="status">
+            <div className="k-rd-empty">
+              <span className="k-rd-empty__icon" aria-hidden>
+                <Icon icon={SquareLock02Icon} size={18} />
+              </span>
+              <h2>{t('viewer.locked.title')}</h2>
+              <p>{t('viewer.locked.summary')}</p>
             </div>
           </div>
         )}

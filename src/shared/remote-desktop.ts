@@ -107,6 +107,8 @@ export const REMOTE_DESKTOP_NOTICE_CODES = [
   'screen_saver_protected',
   'screen_saver_active',
   'screen_saver_cleared',
+  'screen_locked',
+  'screen_unlocked',
 ] as const
 export type RemoteDesktopNoticeCode = (typeof REMOTE_DESKTOP_NOTICE_CODES)[number]
 
@@ -116,6 +118,7 @@ const REMOTE_DESKTOP_NOTICE_ENDS: Partial<
 > = {
   uipi_cleared: ['uipi_blocked'],
   screen_saver_cleared: ['screen_saver_view_only', 'screen_saver_protected', 'screen_saver_active'],
+  screen_unlocked: ['screen_locked'],
 }
 
 /**
