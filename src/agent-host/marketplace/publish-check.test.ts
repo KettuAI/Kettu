@@ -87,6 +87,15 @@ async function put(files: Record<string, string | Buffer>, under = root): Promis
 
 const SKILL = '---\nname: changelog-writer\ndescription: One line per change.\n---\n\n# Body\n'
 
+/** One image for each of the five states a listed avatar needs. */
+const every = (image: string) => ({
+  idle: image,
+  working: image,
+  needs: image,
+  paused: image,
+  done: image,
+})
+
 describe('checkFolder', () => {
   it('reads a skill, leaving out the repository, dependency dirs, and OS metadata files', async () => {
     await put({
@@ -1003,7 +1012,7 @@ steps:
             name: 'Cat',
             mode: 'tinted',
             defaultPalette: 'indigo',
-            states: { idle: 'assets/cat.svg' },
+            states: every('assets/cat.svg'),
           },
         ],
       }),
@@ -1019,6 +1028,48 @@ steps:
       locales: { 'zh-CN': { name: '像素小队' } },
     })
     expect(check.listing?.readmes.byLanguage).toEqual({ 'zh-CN': 'README.zh-CN.md' })
+  })
+
+  it('names each avatar of a pack and the states it misses', async () => {
+    const image = 'assets/cat.svg'
+    const rig = {
+      v: 1,
+      box: [0, 0, 128, 128],
+      body: {
+        o: [64, 64],
+        shapes: [{ k: 'circle', cx: 64, cy: 64, r: 40, fill: 'paper:m' }],
+        pose: { working: { rot: 8 }, needs: { ty: -6 }, done: { ty: -2 } },
+        loop: { paused: { bobY: 2 } },
+      },
+    }
+    await put({
+      'avatars.json': JSON.stringify({
+        format: 1,
+        id: 'pixel-crew',
+        version: '1.0.0',
+        name: 'Pixel Crew',
+        description: 'Pixel companions.',
+        avatars: [
+          { id: 'cat', name: 'Cat', mode: 'tinted', states: { idle: image, working: image } },
+          { id: 'dog', name: 'Dog', mode: 'tinted', states: every(image) },
+          { id: 'fox', name: 'Fox', mode: 'tinted', states: { idle: image }, rig },
+          {
+            id: 'owl',
+            name: 'Owl',
+            mode: 'tinted',
+            states: { idle: image, paused: image },
+            rig,
+          },
+        ],
+      }),
+      [image]:
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><circle cx="4" cy="4" r="3"/></svg>',
+    })
+    const { problems } = await checkFolder(root, APP)
+    expect(problems.map((p) => [p.path, p.check, p.message.split('.')[0]])).toEqual([
+      ['avatars.json', 'manifest', 'The avatar Cat (cat) is missing needs, paused, done'],
+      ['avatars.json', 'manifest', 'The avatar Fox (fox) is missing paused'],
+    ])
   })
 
   it('reports an over-long name or one line by field, without cutting it, for a first publish', async () => {

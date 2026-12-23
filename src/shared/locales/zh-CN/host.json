@@ -2048,6 +2048,7 @@
       "pluginRead": "这个包按现在的样子装不了：{{reason}}",
       "themeAssetMissing": "theme.json 写了 {{file}}，但包里没有这个文件。补上文件或改对路径。",
       "themeAssetTooLarge": "{{file}} 超出了主题包允许的大小，请换一张小一点的。",
+      "avatarStates": "头像「{{name}}」（{{id}}）缺 {{states}}。上架要求每个头像五种状态都有，用图片或由 rig 画出来都可以。",
       "closedPlugin": "{{listing}} 是你发布过的 Harness 插件，不再接收新版本。请给这个插件换个名字，作为新条目发布。",
       "listingFile": {
         "json": ".kettu/listing.json 不是 UTF-8 的有效 JSON。",
