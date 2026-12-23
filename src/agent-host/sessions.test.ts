@@ -39125,6 +39125,15 @@ describe('Managed SSH approval card lifecycle across turn end (#5225)', () => {
     expect(() => sessions.answerSshExec(s1.id, expAsked.entryId, 'run', false)).toThrow()
     await expect(expAsked.answer).resolves.toEqual({ decision: 'expired' })
     expect(sessions.isSessionWaiting(s1.id)).toBe(false)
+
+    // One card can end by itself, as when a Bot may no longer use its servers.
+    const over = sessions.sshExecAsked(s1.id, draft, 5_000)!
+    const kept = sessions.sshExecAsked(s1.id, draft, 5_000)!
+    sessions.endSshAsks({ sessionId: s1.id, entryId: over.entryId })
+    await expect(over.answer).resolves.toEqual({ decision: 'ended' })
+    expect(() => sessions.answerSshExec(s1.id, over.entryId, 'run', false)).toThrow()
+    sessions.answerSshExec(s1.id, kept.entryId, 'run', false)
+    await expect(kept.answer).resolves.toMatchObject({ decision: 'run' })
   })
 })
 

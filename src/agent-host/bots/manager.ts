@@ -437,7 +437,9 @@ export class BotManager {
   readonly channels: BotChannelManager
   private readonly channelInbound: ChannelInbound
   private readonly channelReplies: ChannelReplies
-  private readonly bots = new Map<string, Bot>()
+  private readonly bots = new WatchedMap<string, Bot>(() => this.sshAccessChanged())
+  /** Bots whose sessions are being taken down or let go; they may use no server any more. */
+  private readonly removing = new Set<string>()
   private readonly roles = new Map<string, BotRoleSnapshot>()
   private readonly requests = new RequestLedger(() => this.storage.requests)
   /** Consecutive unattended report wakeups since the last user message. */
@@ -486,9 +488,10 @@ export class BotManager {
     this.saveRuntimeSoon(),
   )
   /** SSH servers allowed just once, keyed by `${botId}::${sessionId}`. */
-  private readonly temporarySshGrants = new WatchedMap<string, BotTemporarySshGrant[]>(() =>
-    this.saveRuntimeSoon(),
-  )
+  private readonly temporarySshGrants = new WatchedMap<string, BotTemporarySshGrant[]>(() => {
+    this.saveRuntimeSoon()
+    this.sshAccessChanged()
+  })
   /** Pre-seeded handoff briefs for sibling chats created via `open_bot_chat`, keyed by session id. */
   private readonly siblingBriefs = new WatchedMap<string, BotSiblingBrief>(() =>
     this.saveRuntimeSoon(),
@@ -1226,6 +1229,10 @@ export class BotManager {
       siblingBriefs: byBot(this.siblingBriefs, (value) => ({ ...value })),
       siblingOpeningTurns: [...this.siblingOpeningTurns],
     }
+  }
+
+  private sshAccessChanged(): void {
+    if (this.loaded && !this.disposed) this.deps.sshAccessChanged?.()
   }
 
   /** Writes the runtime state soon, once for a burst of changes. */
@@ -4268,6 +4275,7 @@ export class BotManager {
   private persistRequests(): Promise<void> {
     if (this.disposed) return this.requestsWriter.settled.catch(() => {})
     this.syncRemoteEventsNeeded()
+    this.sshAccessChanged()
     for (const request of this.requests.values()) {
       this.syncClock(request)
       this.workStall.syncWorkStallMonitor(request)
@@ -5175,6 +5183,8 @@ export class BotManager {
       if (chat.sessionId) retiringSessionIds.add(chat.sessionId)
     }
     for (const sid of retiringSessionIds) this.retiringMainSessions.add(sid)
+    this.removing.add(botId)
+    this.sshAccessChanged()
     try {
       if (mode.kind === 'moved') {
         if (this.deps.sessions.rebindBotSessionsHome) {
@@ -5208,6 +5218,7 @@ export class BotManager {
       }
     } finally {
       for (const sid of retiringSessionIds) this.retiringMainSessions.delete(sid)
+      this.removing.delete(botId)
     }
     const timer = this.reportTimers.get(botId)
     if (timer) {
@@ -9122,20 +9133,21 @@ export class BotManager {
    * user allowed once in that session, read-only when the session runs below read-write +
    * commands. A chat runs at its own level. A Bot this host does not keep grants none. With
    * `outside`, for a turn that someone else's text set off, what was allowed once counts only when
-   * such a turn asked for it.
+   * such a turn asked for it. With `standing`, the level of the turn it runs now does not count.
    */
   sshGrantsFor(
     ref: BotSessionRef,
     sessionId?: string,
     outside = false,
+    standing = false,
   ): {
     botName: string
     servers: { serverId: string; level: BotSshGrantLevel }[]
     canExec: boolean
   } {
-    const bot = this.bots.get(ref.botId)
+    const bot = this.removing.has(ref.botId) ? undefined : this.bots.get(ref.botId)
     if (!bot) return { botName: ref.botName ?? ref.botId, servers: [], canExec: false }
-    const level = this.sshSessionLevel(bot, ref, sessionId)
+    const level = this.sshSessionLevel(bot, ref, sessionId, standing)
     const canExec = grantLevelRank(level) >= grantLevelRank('commands')
     const servers = sshGrantsAt(activeBotGrants(bot), level)
     const once = sessionId
@@ -9152,8 +9164,13 @@ export class BotManager {
   }
 
   /** The level a Bot session uses SSH servers at: a chat's own level, or its work's. */
-  private sshSessionLevel(bot: Bot, ref: BotSessionRef, sessionId?: string): BotGrantLevel {
-    const turn = this.narrowTurn(sessionId)
+  private sshSessionLevel(
+    bot: Bot,
+    ref: BotSessionRef,
+    sessionId: string | undefined,
+    standing: boolean,
+  ): BotGrantLevel {
+    const turn = standing ? null : this.narrowTurn(sessionId)
     if (ref.role === 'main') return minGrantLevel(this.chatLevelOf(bot, sessionId), turn)
     const request = ref.requestId ? this.requests.get(ref.requestId) : undefined
     return request ? minGrantLevel(effectiveBotRequestLevel(request), turn) : 'read'

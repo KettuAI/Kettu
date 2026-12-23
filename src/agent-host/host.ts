@@ -1650,12 +1650,12 @@ export class AgentHost {
       audit: (record) => this.options.send({ type: 'host:ssh-audit', record }),
       onLeasesChanged: (leases) => this.hub.broadcast({ type: 'ssh.leases', leases }),
       onForwardsChanged: (forwards) => this.hub.broadcast({ type: 'ssh.forwards', forwards }),
-      botGrants: (sessionId) => {
+      botGrants: (sessionId, standing) => {
         const ref = this.sessions.botRefOf(sessionId)
-        if (!ref) return null
-        const outside = this.sessions.turnOrigin(sessionId) === 'outside'
-        return this.bots.sshGrantsFor(ref, sessionId, outside)
+        const outside = standing?.outside ?? this.sessions.turnOrigin(sessionId) === 'outside'
+        return ref && this.bots.sshGrantsFor(ref, sessionId, outside, standing !== undefined)
       },
+      endAsk: (sessionId, entryId) => this.sessions.endSshAsks({ sessionId, entryId }),
       askBotAccess: (sessionId, draft) => {
         const ref = this.sessions.botRefOf(sessionId)
         if (!ref) return null
@@ -4212,6 +4212,7 @@ export class AgentHost {
     const botRecords = this.threads
     this.bots = new BotManager({
       userDataPath: options.userDataPath,
+      sshAccessChanged: () => this.sshTools.botAccess.changed(),
       ...(botRecords
         ? {
             records: {
