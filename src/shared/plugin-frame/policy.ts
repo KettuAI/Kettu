@@ -19,7 +19,8 @@ export const PLUGIN_FRAME_CSP = [
   "form-action 'none'",
   "base-uri 'none'",
   // Text that becomes markup or code passes through the frame's own policy, which lets no frame
-  // be written into the page: a frame inside would have connections this one was taken.
+  // be written into the page. `frame-src` alone leaves an empty one, whose window has all that was
+  // taken from this one.
   "require-trusted-types-for 'script'",
   'trusted-types default',
 ].join('; ')

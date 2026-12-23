@@ -26,3 +26,17 @@ it('leaves no frame written into the page', () => {
   const page = html.slice(html.lastIndexOf('</style>'))
   expect(page).not.toMatch(/srcdoc[^_]/i)
 })
+
+it('writes no element into the page that can hold a document', () => {
+  const kinds = ['iframe', 'FRAME', 'frameset', 'fencedframe', 'Object', 'embed']
+  const own = kinds.map((kind) => `<${kind}></${kind}><${kind}/a><template><${kind}\n>`).join('')
+  const html = frameDocument(
+    `${own}<script>if(i<frame )go()</script><x-frame></x-frame><embed`,
+    config,
+  )
+  const page = html.slice(html.lastIndexOf('</style>'))
+  expect(page).not.toMatch(/<(?:i?frame|frameset|fencedframe|object|embed)(?:[\s/>]|$)/i)
+  // A script means the same after it, and an element of the page's own is no frame.
+  expect(page).toContain('if(i< frame )go()')
+  expect(page).toContain('<x-frame></x-frame>')
+})
