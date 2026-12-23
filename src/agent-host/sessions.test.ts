@@ -4339,6 +4339,40 @@ describe('agent-given session titles', () => {
       await reloaded.sessions.flush()
     })
 
+    it("corrects a title an earlier version took for the user's when it is opened (#9861)", async () => {
+      for (const renamed of [false, true, null]) {
+        const first = await start({}, { sessionTitleConstraints: '' })
+        await vi.waitFor(() => expect(first.sessions.summary(first.id).title).toBe(upstream))
+        await first.sessions.flush()
+
+        const again = titleAgent({ ownTitles: 'sent', writtenTitle: rewritten })
+        const titleRenamed = vi.fn(async () => renamed)
+        Object.assign(again.agents.runtime().connection, { titleRenamed })
+        const { sessions } = manager(
+          {},
+          {
+            agents: again.agents,
+            settings: { ...titleSettings, locale: 'zh-CN', sessionTitleConstraints: constraint },
+          },
+        )
+        const stored = JSON.parse(await readFile(path.join(dir, 'state', 'sessions.json'), 'utf8'))
+        const entry = stored.sessions.find((item: { id: string }) => item.id === first.id)
+        expect(entry.titleSource).toBe('agent')
+        entry.titleConstrained = true
+        await writeFile(path.join(dir, 'state', 'sessions.json'), JSON.stringify(stored))
+        await sessions.load()
+        await sessions.open(first.id)
+        await sessions.prompt(first.id, [{ type: 'text', text: '继续' }])
+        await vi.waitFor(() => expect(titleRenamed).toHaveBeenCalledWith('acp-1', upstream))
+        await vi.waitFor(() =>
+          expect(sessions.summary(first.id).title).toBe(renamed === false ? rewritten : upstream),
+        )
+        await settle()
+        expect(again.collect).toHaveBeenCalledTimes(renamed === false ? 1 : 0)
+        await sessions.flush()
+      }
+    })
+
     it('leaves a title the user gave, in Kettu or in the agent, over a rewrite under way', async () => {
       for (const where of ['kettu', 'agent'] as const) {
         let release!: (title: string) => void
