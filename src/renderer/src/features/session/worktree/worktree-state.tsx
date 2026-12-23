@@ -156,9 +156,6 @@ function failureText(
   failure: WorktreeFailure,
 ) {
   if (failure.stage === 'copy') return t('worktree.failedCopy')
-  if (failure.timedOut && failure.minutes !== undefined) {
-    return t('worktree.failedTimedOut', { minutes: failure.minutes })
-  }
   return failure.exitCode === null
     ? t('worktree.failedStopped')
     : t('worktree.failedSetup', { code: failure.exitCode })
@@ -182,8 +179,12 @@ function SetupFailedRow({
   const [open, setOpen] = useState(false)
   const output = useSetupLog(sessionId, open, false)
   const detail = failure?.message ? lastLines(failure.message, FAILURE_LINES) : ''
-  const title = t('worktree.failedTitle')
-  const note = failure ? failureText(t, failure) : t('worktree.failedWaits')
+  // As the title, since the actions leave a note too little room for it.
+  const timedOut = failure?.timedOut && failure.minutes !== undefined
+  const title = timedOut
+    ? t('worktree.failedTimedOut', { minutes: failure.minutes })
+    : t('worktree.failedTitle')
+  const note = timedOut ? undefined : failure ? failureText(t, failure) : t('worktree.failedWaits')
 
   const run = (action: 'retry' | 'skip') => {
     setBusy(action)
@@ -205,7 +206,7 @@ function SetupFailedRow({
         title={title}
         note={note}
         error={error}
-        hint={`${title} · ${error ?? note}`}
+        hint={[title, error ?? note].filter(Boolean).join(' · ')}
         busy={busy !== null}
         actions={[
           ...(project
