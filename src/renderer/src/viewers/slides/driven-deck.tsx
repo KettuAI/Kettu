@@ -592,7 +592,11 @@ export function DrivenDeck({
     const at = writing ? textHolding(next, index, writing.from) : null
     if (!at || !writing) return [next, null] as const
     const was = valueAt(next, at) as string
-    next = withText(next, at, was.replace(writing.from, writing.to))
+    next = withText(
+      next,
+      at,
+      was.replace(writing.from, () => writing.to),
+    )
     let kept = 0
     while (kept < writing.from.length && writing.from[kept] === writing.to[kept]) kept++
     return [next, { path: at, words: writing.to, kept }] as const
