@@ -105,7 +105,9 @@ export class BotTargetCards {
       const expiresAt = openEntry?.expiresAt ?? wait?.expiresAt
       const expired = expiresAt !== undefined && now >= expiresAt
 
-      if (!force && wait && openEntry && !expired) continue
+      // While a replay goes in, the card is out of the thread until its end.
+      const aside = !entry && live.replaying
+      if (!force && wait && (openEntry || aside) && !expired) continue
 
       const decision: 'ended' | 'expired' =
         force === 'expired' || expired ? 'expired' : (force ?? 'ended')
