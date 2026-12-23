@@ -15,6 +15,12 @@
     "undo": "Undo"
   },
   "copyFailed": "Copying is not allowed here, so nothing was copied.",
+  "clipboard": {
+    "pasteByKeys": "The browser doesn’t let this page read the clipboard. Press {{keys}} to paste.",
+    "pasteByHolding": "The browser doesn’t let this page read the clipboard. Press and hold to paste.",
+    "noPictures": "The browser can’t copy pictures here. Save it instead.",
+    "savePicture": "Save image"
+  },
   "listFailed": {
     "stale": "Couldn’t refresh, so this list may be out of date: {{error}}",
     "retry": "Try again"

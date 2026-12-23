@@ -150,6 +150,11 @@ export type BookReport =
   | { t: 'hover'; cell: null }
   /** The cell the formula bar typed into no longer holds what the bar showed: nothing is written. */
   | { t: 'unwritten'; cell: string }
+  /**
+   * Cells the user copied or cut, for the window to put on the clipboard: tabbed text and an HTML
+   * table, `html` null when both are too long together and `text` null when it is by itself.
+   */
+  | { t: 'copy'; text: string | null; html: string | null }
 
 /** How the window wants the workbook shown. */
 export interface BookState {
@@ -168,6 +173,8 @@ export interface BookState {
   before?: number | null
   /** What an earlier frame edited and has not confirmed saved yet, to verify or restore. */
   kept?: BookKept | null
+  /** The window writes the clipboard for the viewer; older windows leave it out. */
+  copies?: true
 }
 
 export type BookDrive =
@@ -411,6 +418,12 @@ export function parseBookReport(value: unknown): BookReport | null {
     case 'unwritten': {
       const cell = bookRange(value.cell)
       return cell && !cell.includes(':') ? { t: 'unwritten', cell } : null
+    }
+    case 'copy': {
+      const { text, html } = value
+      if (text !== null && typeof text !== 'string') return null
+      if (html !== null && (typeof html !== 'string' || text === null)) return null
+      return { t: 'copy', text, html }
     }
     default:
       return null

@@ -15,6 +15,12 @@
     "undo": "撤销"
   },
   "copyFailed": "这里不允许写剪贴板，没有复制。",
+  "clipboard": {
+    "pasteByKeys": "浏览器不让这个页面读取剪贴板，请按 {{keys}} 粘贴。",
+    "pasteByHolding": "浏览器不让这个页面读取剪贴板，请长按来粘贴。",
+    "noPictures": "浏览器不让这个页面复制图片，可以先保存。",
+    "savePicture": "保存图片"
+  },
   "listFailed": {
     "stale": "没能更新，列表可能不是最新的：{{error}}",
     "retry": "重试"

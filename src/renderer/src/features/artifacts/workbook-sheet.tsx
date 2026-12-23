@@ -60,6 +60,7 @@ import { matchingOpenThread, threadNumbers } from './comment-threads'
 import { FrameLink } from './frame-link'
 import { Waiting } from './page-frame'
 import type { SheetAgent } from './page-sheet'
+import { copyFromSheet } from './sheet-copy'
 import { sheetSave } from './sheet-save'
 import { SaveChip } from './tool-parts'
 import { useSheetUnsaved } from './unsaved'
@@ -323,6 +324,7 @@ export function WorkbookSheet({
       select,
       before: marking ? walk.from : null,
       kept,
+      copies: true,
     }
     link.post({ v: RUNTIME_VERSION, kind: 'select-book', channel: link.channel, state })
   }, [link, sheet, latest, mode, version, track, marks, select, marking, walk?.from, kept])
@@ -392,6 +394,9 @@ export function WorkbookSheet({
         case 'unwritten':
           setUnwritten((n) => n + 1)
           sayUnwritten(report.cell)
+          return
+        case 'copy':
+          void copyFromSheet(link.shown(), report)
       }
     }
   })

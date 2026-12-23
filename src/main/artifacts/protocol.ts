@@ -10,7 +10,7 @@ import { ARTIFACT_ENTRY, artifactFileType, isHtmlPath } from '@shared/artifact-f
 import { parseServed, servedHtml, type ServedFile } from '@shared/artifact-page'
 import { errorAnswer, type RuntimeAnswer } from '@shared/artifact-capabilities'
 import {
-  MESSAGE_BYTES,
+  pageMessageLimit,
   parsePageMessage,
   received,
   type PageErrorMessage,
@@ -145,7 +145,7 @@ function editorMessage(
   message: unknown,
   bytes: number,
 ): Response {
-  const parsed = bytes > MESSAGE_BYTES ? null : parsePageMessage(message)
+  const parsed = bytes > pageMessageLimit(message) ? null : parsePageMessage(message)
   if (parsed?.kind === 'error') {
     source.pageError?.(host, parsed.message)
     return json(200, received(parsed.message.id))

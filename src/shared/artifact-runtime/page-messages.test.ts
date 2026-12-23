@@ -17,6 +17,8 @@ import {
 } from './workbook-sheet'
 import { MAX_ARTIFACT_SCROLL_PX } from '../artifact-scroll'
 import {
+  COPY_MESSAGE_BYTES,
+  pageMessageLimit,
   MESSAGE_BYTES,
   MAX_MULTI_SELECT,
   SNIPPET_CHARS,
@@ -354,6 +356,30 @@ describe('document viewer diagram and image preview reports', () => {
     expect(
       parseSelectMessage(keyMessage({ doc: { t: 'image', src: 'images/a.png', alt: 42 } })),
     ).toBeNull()
+  })
+})
+
+describe('cells a sheet viewer reports as copied', () => {
+  const copied = (book: unknown) => parseSelectMessage(keyMessage({ book }))?.book
+
+  it('takes text with a table, text alone and neither, and only text', () => {
+    for (const book of [
+      { t: 'copy', text: 'a\tb', html: '<table></table>' },
+      { t: 'copy', text: 'a\tb', html: null },
+      { t: 'copy', text: null, html: null },
+    ]) {
+      expect(copied({ ...book, more: 1 })).toEqual(book)
+    }
+    expect(copied({ t: 'copy', text: null, html: '<table></table>' })).toBeUndefined()
+    expect(copied({ t: 'copy', text: 'a', html: 1 })).toBeUndefined()
+    expect(copied({ t: 'copy', text: ['a'], html: null })).toBeUndefined()
+  })
+
+  it('gives only them more room than another message', () => {
+    expect(pageMessageLimit(keyMessage({ book: { t: 'copy' } }))).toBe(COPY_MESSAGE_BYTES)
+    expect(pageMessageLimit(keyMessage({ book: { t: 'save' } }))).toBe(MESSAGE_BYTES)
+    expect(pageMessageLimit(keyMessage({ doc: { t: 'copy' } }))).toBe(MESSAGE_BYTES)
+    expect(pageMessageLimit(null)).toBe(MESSAGE_BYTES)
   })
 })
 
