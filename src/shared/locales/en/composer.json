@@ -925,6 +925,7 @@
     "worktreeLabel": "Start in a separate Git worktree",
     "worktreeHint": "Isolate edits on a new branch without touching the main checkout.",
     "startFailed": "Couldn’t start the delegated session on the target computer",
+    "startUnsure": "{{host}} did not answer in time, so the session may have been started. Look for it in the sidebar under {{host}}. If you delegate the same task again, Kettu picks up that session instead of starting a second one.",
     "localHostUnavailable": "Turn on Remote access on this computer so paired computers can delegate tasks to it.",
     "cancel": "Cancel",
     "confirm": "Confirm and delegate",

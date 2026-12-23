@@ -50,7 +50,7 @@ import {
   SESSION_SCOPE_FEATURE,
 } from '@shared/remote/protocol'
 import type { SessionSnapshot } from '@shared/thread'
-import { messageNeedsUpdate } from './outdated-host'
+import { messageNeedsUpdate, resumeUnsure, tellsRepeats } from './outdated-host'
 
 export type BotDispatchRemoteCall = Extract<BotRemoteCall, { kind: 'dispatch_session' }>
 export type BotCheckFolderRemoteCall = Extract<BotRemoteCall, { kind: 'check_folder' }>
@@ -649,12 +649,32 @@ export async function sendRemoteBotSession(params: {
   callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
 }): Promise<BotRemoteAnswer> {
   const { call, hosts, callHost } = params
+  const { requestId } = call
+  if (call.again && requestId !== undefined) {
+    const unsure = (): BotRemoteAnswer => ({
+      ok: false,
+      code: 'unsure',
+      message: resumeUnsure(hosts, call.hostId),
+    })
+    if (!tellsRepeats(hosts, call.hostId)) return unsure()
+    try {
+      const { sent } = (await callHost(call.hostId, 'sessions.checkSend', {
+        scope: call.sessionId,
+        requestId,
+      })) as { sent: boolean }
+      if (sent) return { ok: true, data: { delivered: 'queued', arrived: true } }
+    } catch (error) {
+      if (!isUnknownRemoteMethod(error)) throw error
+      return unsure()
+    }
+  }
   try {
     const delivery = await callHost(call.hostId, 'sessions.toolSend', {
       sessionId: call.sessionId,
       text: call.text,
       ...(call.from ? { from: call.from } : {}),
       now: call.now === true,
+      ...(requestId !== undefined ? { requestId } : {}),
     })
     return { ok: true, data: delivery ?? null }
   } catch (error) {
@@ -1093,7 +1113,12 @@ export async function handleBotRemoteCall(params: {
       return { ok: true, data: targets }
     }
     if (!openHostIds.has(call.hostId)) {
-      return { ok: false, code: 'offline', message: `Host ${call.hostId} is offline.` }
+      return {
+        ok: false,
+        code: 'offline',
+        message: `Host ${call.hostId} is offline.`,
+        ...(call.kind === 'send_session' ? { unsent: true as const } : {}),
+      }
     }
     switch (call.kind) {
       case 'dispatch_session': {

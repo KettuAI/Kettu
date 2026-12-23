@@ -1220,6 +1220,7 @@ export function sessionsValidators(
         ...(mode !== undefined ? { mode } : {}),
         ...(o.worktree !== undefined ? { worktree: o.worktree } : {}),
         ...(language !== undefined ? { language } : {}),
+        ...optionalRequestId(o),
       }
     },
     'sessions.context': session,
