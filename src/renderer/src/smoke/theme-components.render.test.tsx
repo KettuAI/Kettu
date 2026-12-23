@@ -21,7 +21,6 @@ import { componentSources } from '@renderer/features/theme-components/sync'
 import { ThemePart } from '@renderer/features/theme-components/theme-part'
 import { ComponentView } from '@renderer/features/theme-components/view'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { useThemesStore } from '@renderer/stores/themes'
 
 afterEach(cleanup)
 
@@ -220,8 +219,7 @@ it('checks a component again before it draws, and leaves out only the one that f
       assets: ['assets/a.png'],
     },
   ]
-  const before = useThemesStore.getState().state
-  const state: ThemesState = { ...before, installed }
+  const state: ThemesState = { installed, chosen: 'demo', failed: null }
   // Neither the whole theme nor a pick of one part takes one that is known to be wrong.
   for (const [shown, picks] of [
     ['demo', {}],
@@ -237,12 +235,10 @@ it('checks a component again before it draws, and leaves out only the one that f
   api['themes'] = {
     readComponents: () => Promise.resolve(ids.map((id) => ({ id, html: HTML, css: css[id] }))),
   }
-  useThemesStore.setState({ state })
-  const compiled = await compileComponents(new Map(ids.map((id) => [id, 'demo'])), 1)
+  const compiled = await compileComponents(new Map(ids.map((id) => [id, 'demo'])), installed, 1)
   expect(Object.keys(compiled.active).sort()).toEqual(['composer.foot', 'ui.bar'])
   expect(compiled.css).toContain('assets/a.png')
   expect(compiled.css).not.toMatch(/none\.png|--bg-app|color:blue/)
-  useThemesStore.setState({ state: before })
   delete api['themes']
   vi.restoreAllMocks()
 })

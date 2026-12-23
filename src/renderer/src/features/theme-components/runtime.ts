@@ -13,9 +13,8 @@ import { parseTemplate } from '@shared/theme-components/template'
 import { rewriteThemeCssUrls } from '@shared/theme-css'
 import { keepTextOffTrust } from '@shared/theme-css-text'
 import { themeAssetKinds } from '@shared/theme-paths'
-import { BUILTIN_THEME_ID } from '@shared/themes'
+import { BUILTIN_THEME_ID, type InstalledTheme } from '@shared/themes'
 import { resolveThemeAssetUrl } from '@renderer/lib/theme-assets'
-import { useThemesStore } from '@renderer/stores/themes'
 import { KIT_CSS } from './kit-css'
 import type { ActiveComponent } from './active'
 import { ComponentView } from './view'
@@ -37,9 +36,13 @@ export function readStarters(ids: readonly ComponentId[]): Promise<ThemeComponen
   )
 }
 
-/** `every` also draws the parts no theme does, from Kettu's templates to start from. */
+/**
+ * `installed` says which assets each theme holds, which its parts are checked against.
+ * `every` also draws the parts no theme does, from Kettu's templates to start from.
+ */
 export async function compileComponents(
   given: ReadonlyMap<ComponentId, string>,
+  installed: readonly InstalledTheme[],
   revision: number,
   every = false,
 ): Promise<{ active: Partial<Record<ComponentId, ActiveComponent>>; css: string }> {
@@ -56,7 +59,6 @@ export async function compileComponents(
           : await window.kettu.themes.readComponents(by),
     })),
   )
-  const { installed } = useThemesStore.getState().state
   const active: Partial<Record<ComponentId, ActiveComponent>> = {}
   const css: string[] = []
   await Promise.all(

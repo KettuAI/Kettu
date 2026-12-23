@@ -43,10 +43,11 @@ export function setInspecting(on: boolean): void {
 /** Reads and compiles what the theme draws itself; `current` says whether it is still wanted. */
 export async function syncThemeComponents(
   sources: ReadonlyMap<ComponentId, string>,
+  installed: ThemesState['installed'],
   revision: number,
   current: () => boolean,
 ): Promise<void> {
-  latest = [sources, revision, current]
+  latest = [sources, installed, revision, current]
   const { on: inspecting } = useInspectingStore.getState()
   if (sources.size === 0 && !inspecting) {
     if (Object.keys(useThemeComponentsStore.getState().active).length === 0) return
@@ -56,7 +57,7 @@ export async function syncThemeComponents(
   }
   try {
     const { compileComponents } = await import('./runtime')
-    const { active, css } = await compileComponents(sources, revision, inspecting)
+    const { active, css } = await compileComponents(sources, installed, revision, inspecting)
     if (!current() || useInspectingStore.getState().on !== inspecting) return
     // The style first, so no part shows without it.
     applyComponentStyle(css)

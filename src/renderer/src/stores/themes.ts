@@ -148,6 +148,7 @@ async function syncActivePackageRuntime(
 
   componentsReady = syncThemeComponents(
     componentSources(state, shownId, mix.components),
+    state.installed,
     revision,
     () => generation === syncGeneration,
   )
