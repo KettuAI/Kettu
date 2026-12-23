@@ -469,6 +469,8 @@ import {
 import { ProjectMcpAnswers } from './project-mcp'
 import { beginFolderChange, HostFolderChange } from './host/folder-change'
 import { TerminalRuns } from './host/terminal-runs'
+import { stopForPairedHost } from './host/tool-stop'
+import { stopSessionTree } from './sessions/remote-cascade'
 import { Projects } from './projects'
 import type { ProjectFolderChangeResult, ProjectFolderMove } from '@shared/project-move'
 import { stopAgyWorker } from './acp/agy-worker-client'
@@ -2915,7 +2917,8 @@ export class AgentHost {
         send: (sessionId, text, from, now) =>
           this.sessions.sendFromTool(sessionId, text, from, now),
         switchAgent: (sessionId, params) => this.sessions.switchAgentFromTool(sessionId, params),
-        stop: (sessionId, cascade) => this.sessions.stopFromTool(sessionId, cascade),
+        stop: (sessionId, cascade, refusal) =>
+          stopSessionTree(this.sessions, this.dispatcher, sessionId, cascade, refusal),
         beginStop: (params) => this.bots.beginSessionStop(params),
         finishStop: (params) => this.bots.finishSessionStop(params),
         cancelStop: (stopId) => this.bots.cancelSessionStop(stopId),
@@ -11783,30 +11786,12 @@ export class AgentHost {
       'sessions.setBotWorkVisibility': ({ sessionId, visibility }) => {
         sessions.setBotWorkVisibility(sessionId, visibility)
       },
-      'sessions.toolStop': async ({ sessionId, cascade }) => {
-        const effectiveCascade = cascade !== false
-        const stopId = this.bots.beginSessionStop({
-          callerSessionId: '',
-          targetHostId: null,
+      'sessions.toolStop': ({ sessionId, cascade }) =>
+        stopForPairedHost(
+          { sessions, dispatcher: this.dispatcher, bots: this.bots },
           sessionId,
-          cascade: effectiveCascade,
-        })
-        let outcome
-        try {
-          outcome = await sessions.stopFromTool(sessionId, effectiveCascade)
-        } catch (error) {
-          this.bots.cancelSessionStop(stopId)
-          throw error
-        }
-        await this.bots.finishSessionStop({
-          stopId,
-          callerSessionId: '',
-          targetHostId: null,
-          sessionIds: [sessionId, ...outcome.stoppedSessions.map((item) => item.id)],
-          cascade: effectiveCascade,
-        })
-        return outcome
-      },
+          cascade !== false,
+        ),
       'sessions.toolArchive': ({ sessionId, subSessions }) =>
         sessions.archiveFromTool(sessionId, subSessions ?? true),
       'sessions.toolRename': ({ sessionId, title }) => sessions.rename(sessionId, title),

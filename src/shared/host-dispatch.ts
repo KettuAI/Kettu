@@ -682,6 +682,19 @@ export interface RemoteToolDelivery {
   reason?: string
 }
 
+/** A session a stop reached on another computer than the one it stopped. */
+export interface RemoteStoppedSession {
+  id: string
+  title: string
+  hostId: string
+  hostName: string
+}
+
+/** One it could not stop there, which may still run. */
+export interface RemoteStopFailure extends RemoteStoppedSession {
+  reason: string
+}
+
 /** What `sessions.toolStop` stopped, cascade included. */
 export interface RemoteToolStopResult {
   stoppedTurn: boolean
@@ -689,6 +702,9 @@ export interface RemoteToolStopResult {
   stoppedSubagents: { id: string; title: string }[]
   stoppedSessions: { id: string; title: string }[]
   stoppedTasks: string[]
+  /** What the stopped sessions had started on further computers; absent before 0.1.100. */
+  remoteStopped?: RemoteStoppedSession[]
+  remoteFailed?: RemoteStopFailure[]
   alreadyIdle: boolean
 }
 
