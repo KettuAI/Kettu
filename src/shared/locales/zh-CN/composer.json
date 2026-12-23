@@ -58,6 +58,22 @@
       "xhigh": "极高",
       "max": "最高"
     },
+    "optionNames": {
+      "mode": "模式",
+      "agent": "智能体",
+      "verbosity": "详细程度",
+      "contextWindow": "上下文窗口"
+    },
+    "choices": {
+      "default": "默认",
+      "auto": "自动",
+      "standard": "标准",
+      "normal": "普通",
+      "fast": "快速",
+      "none": "无",
+      "on": "开",
+      "off": "关"
+    },
     "fastMode": "快速模式",
     "followsAgent": "跟随 {{agent}}",
     "followsAgentOn": "跟随 {{agent}} · 开",
