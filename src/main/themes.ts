@@ -4,7 +4,7 @@
 
 import { createHash, randomUUID } from 'node:crypto'
 import { constants as fsConstants, type BigIntStats } from 'node:fs'
-import { lstat, mkdir, open, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, open, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, posix, sep } from 'node:path'
 import type { Readable } from 'node:stream'
 import { crc32 } from 'node:zlib'
@@ -102,6 +102,12 @@ import {
   type ThemeSafeModeState,
   type ThemesState,
 } from '@shared/themes'
+import {
+  recoverFolders,
+  removeFolder,
+  replacedName,
+  replaceFolder,
+} from '../agent-host/replace-folder'
 import { readJsonFile, writeFileAtomic } from './json-file'
 import { createLogger, describeError } from './log'
 import { readContents, type ThemeContents } from './theme-contents'
@@ -126,6 +132,8 @@ const REGULAR = 0o100000
 const DIRECTORY = 0o040000
 const MAX_FOLDER_DEPTH = 16
 const STAGING_PREFIX = '.staging-'
+const isStaging = (name: string): boolean =>
+  name.startsWith(STAGING_PREFIX) || replacedName(name) !== null
 const OS_JUNK_FILES = new Set(['.ds_store', 'thumbs.db'])
 
 interface DeclaredZipEntry {
@@ -1037,6 +1045,7 @@ export async function readThemeFolder(
     fingerprints,
   }
   let entries
+  await recoverFolders(dir)
   try {
     entries = await readdir(dir, { withFileTypes: true })
   } catch (error) {
@@ -1052,7 +1061,7 @@ export async function readThemeFolder(
     { kind: 'file' | 'package'; fullPath: string; label: string }
   >()
   for (const entry of entries) {
-    if (entry.name.startsWith(STAGING_PREFIX) || OS_JUNK_FILES.has(entry.name.toLowerCase())) {
+    if (isStaging(entry.name) || OS_JUNK_FILES.has(entry.name.toLowerCase())) {
       continue
     }
     if (entry.isSymbolicLink()) {
@@ -1404,6 +1413,7 @@ export async function readThemeTweaksFolder(
 ): Promise<ThemeTweaksFolder> {
   const map: ThemeTweaksFolder = new Map()
   let entries
+  await recoverFolders(tweaksDir)
   try {
     entries = await readdir(tweaksDir, { withFileTypes: true })
   } catch (error) {
@@ -1415,7 +1425,7 @@ export async function readThemeTweaksFolder(
 
   const dirs: { id: string; fullPath: string }[] = []
   for (const entry of entries) {
-    if (entry.name.startsWith(STAGING_PREFIX) || OS_JUNK_FILES.has(entry.name.toLowerCase())) {
+    if (isStaging(entry.name) || OS_JUNK_FILES.has(entry.name.toLowerCase())) {
       continue
     }
     if (entry.isSymbolicLink() || !entry.isDirectory()) continue
@@ -1731,13 +1741,11 @@ async function writeThemePayload(
   const pkgPath = join(dir, id)
   if (payload.kind === 'file') {
     await writeFileAtomic(jsonPath, payload.text)
-    await rm(pkgPath, { recursive: true, force: true })
+    await removeFolder(pkgPath)
     return
   }
 
   const staging = join(dir, `${STAGING_PREFIX}${randomUUID()}`)
-  const backup = join(dir, `${STAGING_PREFIX}old-${randomUUID()}`)
-  let movedOld = false
   try {
     await mkdir(staging, { recursive: true })
     for (const file of payload.files) {
@@ -1745,20 +1753,9 @@ async function writeThemePayload(
       await mkdir(dirname(target), { recursive: true })
       await writeFile(target, file.data)
     }
-    try {
-      await rename(pkgPath, backup)
-      movedOld = true
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-    }
-    if (movedOld && onBackupMoved) await onBackupMoved()
-    await rename(staging, pkgPath)
-    if (movedOld) await rm(backup, { recursive: true, force: true }).catch(() => {})
+    await replaceFolder(staging, pkgPath, onBackupMoved)
     await rm(jsonPath, { force: true }).catch(() => {})
   } catch (error) {
-    if (movedOld) {
-      await rename(backup, pkgPath).catch(() => {})
-    }
     await rm(staging, { recursive: true, force: true }).catch(() => {})
     throw error
   }
@@ -2954,7 +2951,7 @@ export class ThemeStore {
           valid.normalizedCss === null &&
           existingAssetsCount === 0
         ) {
-          await rm(dir, { recursive: true, force: true })
+          await removeFolder(dir)
           this.tweaks.delete(id)
           this.tweakBaseFingerprints.delete(id)
         } else {
@@ -3073,7 +3070,7 @@ export class ThemeStore {
           this.tweaks.set(id, reloaded)
           this.recordTweakBaseFingerprint(id, reloaded)
         } else {
-          await rm(dir, { recursive: true, force: true }).catch(() => {})
+          await removeFolder(dir).catch(() => {})
           this.tweaks.delete(id)
           this.tweakBaseFingerprints.delete(id)
         }
@@ -3088,7 +3085,7 @@ export class ThemeStore {
     if (typeof id !== 'string' || !THEME_ID.test(id)) throw new Error('Not a theme id')
     return this.serial(async () => {
       const existed = await this.runDiskMutation(async () => {
-        await rm(join(this.tweaksDir, id), { recursive: true, force: true })
+        await removeFolder(join(this.tweaksDir, id))
         const removed = this.tweaks.delete(id)
         this.tweakBaseFingerprints.delete(id)
         return removed
@@ -3284,8 +3281,6 @@ export class ThemeStore {
         await mkdir(this.tweaksDir, { recursive: true })
         const targetDir = join(this.tweaksDir, item.themeId)
         const staging = join(this.tweaksDir, `${STAGING_PREFIX}${randomUUID()}`)
-        const backup = join(this.tweaksDir, `${STAGING_PREFIX}old-${randomUUID()}`)
-        let movedOld = false
         try {
           await mkdir(staging, { recursive: true })
           await writeFile(join(staging, 'tweak.json'), manifestBytes)
@@ -3295,16 +3290,8 @@ export class ThemeStore {
             await mkdir(dirname(dest), { recursive: true })
             await writeFile(dest, asset.data)
           }
-          try {
-            await rename(targetDir, backup)
-            movedOld = true
-          } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-          }
-          await rename(staging, targetDir)
-          if (movedOld) await rm(backup, { recursive: true, force: true }).catch(() => {})
+          await replaceFolder(staging, targetDir)
         } catch (error) {
-          if (movedOld) await rename(backup, targetDir).catch(() => {})
           await rm(staging, { recursive: true, force: true }).catch(() => {})
           throw error
         }
@@ -3479,7 +3466,7 @@ export class ThemeStore {
       this.runDiskMutation(async () => {
         await Promise.all([
           rm(join(this.deps.dir, `${id}.json`), { force: true }),
-          rm(join(this.deps.dir, id), { recursive: true, force: true }),
+          removeFolder(join(this.deps.dir, id)),
         ])
         this.folder = await this.readUserFolder(id)
         await this.record(id, undefined)

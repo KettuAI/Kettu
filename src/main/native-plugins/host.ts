@@ -53,6 +53,7 @@ import {
   NativePluginError,
   pluginBinaryPath,
   pluginRootDir,
+  recoverVersions,
   PLUGINS_GITHUB_RELEASES_URL,
   rollbackNativePluginVersion,
   selectCompatibleChannelRelease,
@@ -1441,7 +1442,7 @@ export class ClientNativePluginHost {
   async init(): Promise<void> {
     const kept = await this.deps.keptRecalls?.()
     if (kept) this.recalls.take(kept)
-    await this.loadRegistry()
+    await this.loadRegistry().then(() => recoverVersions(this.deps.baseDir, this.stored))
     if (!this.headlessOnly) {
       await this.migrateLegacyDynamicIsland()
     }
