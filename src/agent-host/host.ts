@@ -2091,6 +2091,7 @@ export class AgentHost {
       log,
       fetch: net,
       publicFetch: publicNet,
+      declaredLocal: (server) => this.plugins.declaresLocal(server),
       processes: { platform, trees: this.trees },
     })
     this.mcpDiscovery = new McpDiscoveryService({
@@ -7498,6 +7499,7 @@ export class AgentHost {
           bearer: bearer ?? undefined,
           fetch: this.net,
           publicFetch: this.publicNet,
+          declaredLocal: this.plugins.declaresLocal(server),
           listed: (tools) => this.mcpToolChanges.seen(server.id, tools, 'list'),
         }),
       )
