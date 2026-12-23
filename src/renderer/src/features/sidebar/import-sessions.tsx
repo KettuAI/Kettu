@@ -155,7 +155,7 @@ export function ImportSessionsDialog(props: ImportSessionsDialogProps = {}) {
     state.batchItems.length > 0 ? completedBatchCount / state.batchItems.length : 0
 
   const subtitle = state.batchActive
-    ? t(noProject ? 'import.batchSubtitleNoProject' : 'import.batchSubtitle')
+    ? t(state.batchNoProject ? 'import.batchSubtitleNoProject' : 'import.batchSubtitle')
     : state.viewState === 'empty'
       ? t('import.emptySubtitle')
       : state.remoteHostName
@@ -167,16 +167,7 @@ export function ImportSessionsDialog(props: ImportSessionsDialogProps = {}) {
     showToolbar && state.harnessSummary.total > 0 && state.harnessSummary.chips.length > 0
 
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(next, details) => {
-        if (!next && state.batchRunning && details.reason === 'escape-key') {
-          details.cancel()
-          return
-        }
-        state.handleOpenChange(next)
-      }}
-    >
+    <Dialog open={open} onOpenChange={state.handleOpenChange}>
       <SettingsDialogContent data-session-import-dialog="" className="kettu-imp-dialog">
         <div className="kettu-imp__head">
           <div className="kettu-imp__head-row">
@@ -190,19 +181,17 @@ export function ImportSessionsDialog(props: ImportSessionsDialogProps = {}) {
                   ? t('import.title', { project: t('project.noProject') })
                   : t('import.dialogTitle')}
             </DialogTitle>
-            {!state.batchActive && (
-              <DialogClose
-                render={
-                  <button
-                    type="button"
-                    className="ui-as-icon-btn"
-                    aria-label={t('common:actions.close')}
-                  />
-                }
-              >
-                <HugeiconsIcon icon={Cancel01Icon} strokeWidth={1.9} className="size-4" />
-              </DialogClose>
-            )}
+            <DialogClose
+              render={
+                <button
+                  type="button"
+                  className="ui-as-icon-btn"
+                  aria-label={t('common:actions.close')}
+                />
+              }
+            >
+              <HugeiconsIcon icon={Cancel01Icon} strokeWidth={1.9} className="size-4" />
+            </DialogClose>
           </div>
           <DialogDescription className="kettu-imp__subtitle">{subtitle}</DialogDescription>
         </div>
@@ -598,9 +587,12 @@ export function ImportSessionsDialog(props: ImportSessionsDialogProps = {}) {
                         })
                       : t('import.batchStatusDone', { count: importedBatchCount })}
               </span>
+              {state.batchRunning && (
+                <span className="kettu-imp__foot-note">{t('import.batchBackground')}</span>
+              )}
             </div>
             <div className="kettu-imp__foot-actions">
-              {state.batchRunning && (
+              {state.batchItems.some((item) => item.status === 'pending') && (
                 <Button variant="outline" size="md" onClick={state.stopRemainingBatch}>
                   {t('import.stopRemaining')}
                 </Button>

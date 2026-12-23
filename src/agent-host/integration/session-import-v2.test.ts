@@ -1017,4 +1017,53 @@ describe('Session Import 2.0 host engine (#8559 + #8300)', () => {
     })
     expect(imported).toMatchObject({ scratch: true, importInfo: { tier: 'native' } })
   })
+
+  it('leaves an import the app quit during whole or to be made again, never twice (#9815)', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'kettu-import-quit-'))
+    try {
+      const project = path.join(dir, 'project')
+      await mkdir(project)
+      const ids = Array.from({ length: 4 }, (_, n) => `quit-${n}`)
+      for (const id of ids) {
+        await seedClaudeSession(path.join(dir, '.claude'), 'quit', id, project, `Ask ${id}`, 'Yes')
+      }
+      const items = ids.map((id, n) => ({
+        agentId: 'claude-code' as const,
+        acpSessionId: id,
+        // Two that Kettu copies, and two whose own session it goes on with.
+        ...(n % 2 ? { continueWithAgentId: 'fake-agent' as const } : {}),
+      }))
+      const start = async (): Promise<TestHost> => {
+        const host = await startTestHost({
+          fakeAs: ['claude-code'],
+          userDataPath: dir,
+          projectDir: project,
+        })
+        hosts.push(host)
+        return host
+      }
+      for (const wait of [0, 5, 25]) {
+        const host = await start()
+        void host
+          .connect()
+          .request('sessions.importBatch', { items })
+          .catch(() => undefined)
+        await new Promise((resolve) => setTimeout(resolve, wait))
+        await host.stop()
+      }
+
+      const port = (await start()).connect()
+      const again = await port.request('sessions.importBatch', { items })
+      expect(again.importedCount).toBe(4)
+      const list = await port.request('sessions.list', {})
+      expect(list).toHaveLength(4)
+      for (const n of [1, 3]) {
+        const { entries } = await port.open(again.results[n]!.session!.id)
+        expect(entries.some((e) => e.kind === 'agent' && e.markdown === 'Yes')).toBe(true)
+      }
+    } finally {
+      while (hosts.length > 0) await hosts.pop()!.stop()
+      await rm(dir, { recursive: true, force: true })
+    }
+  }, 60_000)
 })
