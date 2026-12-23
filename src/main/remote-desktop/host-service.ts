@@ -85,6 +85,7 @@ import {
 } from './display-wake'
 import { lockHostScreen, type ScreenLocker } from './screen-lock'
 import { ScreenLockNotices } from './screen-lock-notices'
+import { RemoteDrag } from './window-drag'
 
 /** Identity attached to every incoming local, remote, or automated Agent Remote Desktop stream. */
 export interface RemoteDesktopCaller {
@@ -368,6 +369,11 @@ export class RemoteDesktopHostService {
   private readonly agentControls: SurfaceControls
 
   private activeControllerId: string | null = null
+  /** The drag of the device in control, for this app's own windows to tell when it moves them. */
+  readonly drag = new RemoteDrag((event) => {
+    const viewer = this.activeControllerId ? this.viewers.get(this.activeControllerId) : undefined
+    void viewer?.pluginStreams.sendControl({ type: 'input', event }).catch(() => {})
+  })
   private pluginState: RemoteDesktopPluginState
   private hasProbedState: boolean
   private initialProbeInFlight: Promise<boolean> | null = null
@@ -1518,6 +1524,7 @@ export class RemoteDesktopHostService {
         this.trackViewerInput(viewer, sanitized)
         await this.pauseAgentComputerUseIfNeeded()
         this.announcePointerInput(viewer, sanitized)
+        this.drag.noteInput(sanitized)
         await viewer.pluginStreams.sendControl({ type: 'input', event: sanitized })
         return { ok: true }
       }
@@ -1900,6 +1907,7 @@ export class RemoteDesktopHostService {
         this.trackViewerInput(viewer, parsed.event)
         await this.pauseAgentComputerUseIfNeeded()
         this.announcePointerInput(viewer, parsed.event)
+        this.drag.noteInput(parsed.event)
         await viewer.pluginStreams
           .sendControl({ type: 'input', event: parsed.event })
           .catch(() => {})
