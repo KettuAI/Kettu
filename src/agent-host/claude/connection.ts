@@ -127,6 +127,7 @@ import { readSettings } from '../settings-file'
 import { applyEntrypoint, usesCustomClaudeEndpoint } from './entrypoint'
 import { removeFlagSettings, writeFlagSettings, writeMcpConfig } from './flag-settings'
 import { buildOfficialClaudeIsolationEnv } from '../providers/adapters'
+import { RESOURCE_NOT_FOUND, startsAsNew } from './no-history'
 import { folderHooks, heldEnv, heldHelpers } from './project-hooks'
 import { declaredServers } from './project-mcp'
 import {
@@ -229,8 +230,6 @@ const AUTH_STATUS_MS = 10_000
 /** How long a context read waits for a query it just opened to connect its MCP servers. */
 const MCP_CONNECT_MS = 10_000
 const MCP_POLL_MS = 100
-/** JSON-RPC's code for a session the agent does not have, which the host reads. */
-const RESOURCE_NOT_FOUND = -32002
 const INVALID_PARAMS = -32602
 const USER_SOURCES: SettingSource[] = ['user', 'project', 'local']
 /** Minimal system prompt for hidden lightweight utility sessions (`titles`, summaries, drafts). */
@@ -3272,10 +3271,7 @@ export class ClaudeConnection implements AgentConnection {
     try {
       reopened = await this.open(sessionId, session.cwd, session.options, { resume: true })
     } catch (error) {
-      // Claude Code keeps no history for a session never prompted, so it starts again as new; one
-      // whose project got another folder has a history the host carries over.
-      if (!(error instanceof AgentRequestError) || error.code !== RESOURCE_NOT_FOUND) throw error
-      if (session.options.folderMoved) throw error
+      if (!startsAsNew(error, session.options)) throw error
       if (this.done) throw this.closedError()
       if (!isCurrent()) {
         throw new AgentRequestError(
