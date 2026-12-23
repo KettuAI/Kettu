@@ -3,8 +3,12 @@
 import {
   SHEET_ZOOM_DEFAULT,
   buildScaledAxis,
+  indexAt,
+  rowCells,
   scaleSheetSize,
   sheetZoomMetrics,
+  sizeOf,
+  startOf,
   type ScaledAxis,
   type SheetZoomMetrics,
 } from '@shared/sheet-zoom'
@@ -13,7 +17,15 @@ import type { SheetData } from './sheet-data'
 /** One axis of the grid: the sizes of its rows or columns, and where each starts. */
 export type Axis = ScaledAxis
 
-export { scaleSheetSize, sheetZoomMetrics, type SheetZoomMetrics }
+export {
+  indexAt,
+  rowCells,
+  scaleSheetSize,
+  sheetZoomMetrics,
+  sizeOf,
+  startOf,
+  type SheetZoomMetrics,
+}
 
 export function makeAxis(
   count: number,
@@ -22,28 +34,6 @@ export function makeAxis(
   zoom = SHEET_ZOOM_DEFAULT,
 ): Axis {
   return buildScaledAxis(count, sizes, fallback, zoom)
-}
-
-export function startOf(axis: Axis, index: number): number {
-  return axis.offsets ? axis.offsets[index]! : index * axis.fallback
-}
-
-export function sizeOf(axis: Axis, index: number): number {
-  return startOf(axis, index + 1) - startOf(axis, index)
-}
-
-/** The row or column that holds `position`, from the start of the axis. */
-export function indexAt(axis: Axis, position: number): number {
-  const last = axis.count - 1
-  if (!axis.offsets) return Math.min(last, Math.max(0, Math.floor(position / axis.fallback)))
-  let low = 0
-  let high = last
-  while (low < high) {
-    const middle = (low + high + 1) >> 1
-    if (axis.offsets[middle]! <= position) low = middle
-    else high = middle - 1
-  }
-  return low
 }
 
 /** A column's letters: A to Z, then AA and on. */
