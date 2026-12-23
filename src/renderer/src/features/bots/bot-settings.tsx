@@ -136,13 +136,8 @@ import {
 import { AgentModelPicker } from './agent-model-picker'
 import { AvatarPicker, type PendingAvatarUpload } from './avatar-picker'
 import { BotAvatar } from './bot-avatar'
-import {
-  mergeGrants,
-  summaryOf,
-  useBotChannels,
-  useBotTargets,
-  useSshServers,
-} from './bot-page-model'
+import { BotDescriptionField } from './bot-description-field'
+import { mergeGrants, useBotChannels, useBotTargets, useSshServers } from './bot-page-model'
 import { formatBotCreator } from './bot-provenance'
 import { BotSettingsStyles } from './bot-settings-styles'
 import { ChannelEntryPage, ChannelEntryRows } from './channel-entries'
@@ -864,6 +859,27 @@ function BotIdentity({
   )
 }
 
+function DescriptionSection({ bot }: { bot: BotView }) {
+  const { t } = useTranslation('bots')
+  const save = useSave(bot.id)
+  const [draft, setDraft] = useState<string | null>(null)
+  return (
+    <BotDescriptionField
+      value={draft ?? bot.description}
+      note={t('manage.descriptionNote')}
+      onChange={setDraft}
+      onDone={() => {
+        if (draft === null) return
+        if (draft.trim() === bot.description) return setDraft(null)
+        void save({ description: draft.trim() }).then((updated) => {
+          // What was typed since stays; so does a description that could not be saved.
+          if (updated) setDraft((now) => (now === draft ? null : now))
+        })
+      }}
+    />
+  )
+}
+
 function RoleSection({
   bot,
   homeName,
@@ -891,7 +907,6 @@ function RoleSection({
     const expectedRoleHash = baseRoleHashRef.current
     const pending = save({
       roleMarkdown: role,
-      description: summaryOf(role),
       ...(expectedRoleHash ? { expectedRoleHash } : {}),
     })
       .then((updated) => {
@@ -919,6 +934,7 @@ function RoleSection({
   return (
     <>
       <BotIdentity bot={bot} homeName={homeName} homePlatform={homePlatform} />
+      <DescriptionSection key={bot.id} bot={bot} />
       <section aria-label="ROLE.md" className="k-group">
         <GroupLabel
           group={{
@@ -972,7 +988,7 @@ function RoleSection({
             onBlur={() => {
               void saveRole()
             }}
-            foot={[t('create.roleSummary'), t('manage.roleMarkdown')]}
+            foot={[t('manage.roleKeepsDescription'), t('manage.roleMarkdown')]}
           />
         ) : (
           <RowGroup>
