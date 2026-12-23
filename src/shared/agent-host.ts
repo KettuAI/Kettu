@@ -720,6 +720,12 @@ export interface AgentProvider {
     balances: ProviderBalance[]
     observedAt: number
     error: string | null
+    /**
+     * An opaque hash of the vendor's own id for the workspace the numbers are of, the same on every
+     * computer; absent when the vendor did not name it. Only for comparing: never shown, logged or
+     * reported.
+     */
+    workspace?: string
   } | null
 }
 

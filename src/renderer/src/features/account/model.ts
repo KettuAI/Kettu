@@ -1,4 +1,5 @@
 import type { AccountStatus } from '@shared/account'
+import { accountBalances } from '@shared/account-balances'
 import type { AgentAccount, PlanLimit, ProviderBalance } from '@shared/agent-host'
 import type { ExternalQuotaCardRoute, ReconciledExternalCard } from '@shared/external-quotas'
 import { resolveChosenHostFilter, type HostWorkspace } from '@shared/host-workspaces'
@@ -319,7 +320,7 @@ export function planCards(accounts: readonly AccountAgent[], now: number): PlanC
       })
     }
     const windows = cardWindows(limits, now)
-    const balances = agent.balances ?? []
+    const balances = accountBalances(agent)
     if (windows.length === 0 && balances.length === 0) return []
     const { ringWindows, exhaustedSecondary } = ringSummaryFor(
       agent.harnessId,

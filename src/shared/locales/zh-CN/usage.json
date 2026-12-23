@@ -261,6 +261,7 @@
     "creditsNote": "用完的窗口先用积分",
     "creditsOutWaiting": "积分也用完了，等窗口恢复",
     "failedLastReadKept": "上次读取 {{ago}}，上面是那时的数",
+    "noPlanUsage": "已连接的供应商都没有套餐用量可读。",
     "notYetLong": "还没有报告套餐用量。这个 Agent 下次发请求后就会读到。",
     "remainingOnly": "剩余 {{amount}}",
     "cardsLabel": "各账号的套餐额度",

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
 import type { ProgramOptions, ProgramRun } from '../adapter-install'
 import { TextRing } from '../ring'
@@ -178,6 +179,12 @@ describe('OpenCodeClient.providers', () => {
         error: null,
       },
     })
+    // The workspace only as a hash, the same wherever its usage is read, and only when it is named.
+    expect(providers[0]?.usage?.workspace).toBe(
+      createHash('sha256').update('opencode\0ws_1').digest('hex'),
+    )
+    expect(JSON.stringify(providers)).not.toContain('ws_1')
+    expect(providers[1]?.usage).not.toHaveProperty('workspace')
     expect(providers[1]?.methods).toEqual([
       { type: 'key', label: 'API key' },
       { type: 'env', label: 'OPENCODE_API_KEY' },
