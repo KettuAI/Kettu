@@ -42,7 +42,7 @@ import { useSource } from '../common/use-source'
 import { SheetChartView } from './chart'
 import type { Grid, GridEvents, ShownChart } from './grid'
 import { COLUMN_HEADER_HEIGHT, ROW_HEADER_WIDTH } from './metrics'
-import { report, useDrive, type BookAsk } from './use-drive'
+import { copyThroughWindow, report, useDrive, type BookAsk } from './use-drive'
 
 /** The longest a print waits for the formula engine's results. */
 const SETTLE_MS = 5_000
@@ -151,6 +151,7 @@ function useGrid(
           released: () => events.current.released(),
           hovered: (at) => events.current.hovered(at),
           opening: (now) => events.current.opening(now),
+          copied: (text, html) => events.current.copied(text, html),
         }),
       )
       .then((created) => {
@@ -332,6 +333,7 @@ function DrivenBook({
     released: () => {},
     hovered: () => {},
     opening: () => {},
+    copied: () => false,
   })
   const [saver] = useState(() =>
     createSheetSaveController({
@@ -455,6 +457,7 @@ function DrivenBook({
         layout()
       },
       typing: (open) => saver.markTyping(open),
+      copied: copyThroughWindow,
       released: () => {
         if (!grid || stateRef.current.mode !== 'comment') return
         const picked = grid.selection()
@@ -518,6 +521,26 @@ function DrivenBook({
     })
     if (outcome !== 'deferred') restoredKey.current = key
   }, [keptAsked, grid, saver, source.loaded, source.head, state.mode, layout])
+
+  // Copy and Cut of a menu, which the grid does not hear: it only knows their keys. The browser
+  // itself writes what its event is given, however long ago the user last pressed something in the
+  // page. A field keeps its own, as does a cell open for typing.
+  useEffect(() => {
+    if (!grid) return
+    const onCopy = (event: ClipboardEvent) => {
+      if (!event.isTrusted || !stateRef.current.copies) return
+      if (event.target instanceof HTMLInputElement) return
+      if (event.target instanceof HTMLTextAreaElement) return
+      if (!event.clipboardData) return
+      if (grid.copySelection(event.type === 'cut', event.clipboardData)) event.preventDefault()
+    }
+    document.addEventListener('copy', onCopy)
+    document.addEventListener('cut', onCopy)
+    return () => {
+      document.removeEventListener('copy', onCopy)
+      document.removeEventListener('cut', onCopy)
+    }
+  }, [grid])
 
   // The window's state: the sheet, the mode, the cells to find, tint and land on.
   useEffect(() => {
@@ -616,6 +639,7 @@ function PlainBook({ config, view }: { config: ViewerConfig; view: ViewerView })
     released: () => {},
     hovered: () => {},
     opening: () => {},
+    copied: () => false,
   })
   const grid = useGrid(container, events)
   const [asked, setSheet] = useState(view === 'thumbnail' ? askedSheet() : 0)
@@ -684,6 +708,7 @@ function PrintBook({ config }: { config: ViewerConfig }) {
     released: () => {},
     hovered: () => {},
     opening: () => {},
+    copied: () => false,
   })
   const grid = useGrid(container, events)
   const [sheets, setSheets] = useState<ReturnType<Grid['shownSheets']> | null>(null)

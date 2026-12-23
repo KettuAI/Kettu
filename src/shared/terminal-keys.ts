@@ -24,6 +24,8 @@ export interface TerminalPasteEvent {
 /** Host and terminal callbacks wired into the key/paste controller. */
 export interface TerminalKeyActions {
   isMac: boolean
+  /** True in a browser, whose own paste answers the paste keys instead of `paste`. */
+  pastesItself?: boolean
   ctrlCopyPaste(): boolean
   holdsInput(): boolean
   readOnly?(): boolean
@@ -251,6 +253,7 @@ export function createTerminalKeyController(actions: TerminalKeyActions): Termin
           return false
         }
         if (matchesTerminalKey(event, 'KeyV', 'v')) {
+          if (actions.pastesItself) return false
           event.preventDefault()
           suppressNextPaste()
           actions.paste()
@@ -280,6 +283,7 @@ export function createTerminalKeyController(actions: TerminalKeyActions): Termin
           return true
         }
         if (matchesTerminalKey(event, 'KeyV', 'v')) {
+          if (actions.pastesItself) return false
           event.preventDefault()
           suppressNextPaste()
           actions.paste()

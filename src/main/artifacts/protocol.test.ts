@@ -153,6 +153,12 @@ describe('the page runtime on an artifact origin', () => {
     expect(picks).toEqual([])
   })
 
+  it('passes on cells copied in a sheet that are longer than another message may be', async () => {
+    const book = { t: 'copy', text: 'x'.repeat(MESSAGE_BYTES), html: null }
+    expect((await post(JSON.stringify({ ...pick, selection: null, book }))).status).toBe(200)
+    expect(picks).toHaveLength(1)
+  })
+
   it("passes a page's own error on, as plain data capped in length", async () => {
     const errors: PageErrorMessage[] = []
     source.pageError = (_, message) => errors.push(message)

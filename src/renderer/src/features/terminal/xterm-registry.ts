@@ -6,7 +6,8 @@ import { DEFAULT_TERMINAL_SIZE, TERMINAL_FLOW } from '@shared/terminal-host'
 import { emitAppEvent } from '@renderer/app/events'
 import { openSessionLink } from '@renderer/features/session/open-link'
 import { isShellResizing } from '@renderer/features/shell/shell-resize'
-import { copyOrTell } from '@renderer/lib/clipboard'
+import { copyOrTell, tellPasteBlocked } from '@renderer/lib/clipboard'
+import { ClipboardBlocked, readClipboardText } from '@renderer/lib/clipboard-access'
 import { createCssColorResolver } from '@renderer/lib/css-color'
 import { notifyTerminal, terminalHost, terminals } from '@renderer/lib/host'
 import { isMac, isMod, isWeb, platform } from '@renderer/lib/platform'
@@ -15,7 +16,7 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { holdsTerminalInput, setSink, useTerminalsStore } from '@renderer/stores/terminals'
 import { onColorsChange } from '@renderer/stores/themes'
 import { attachShellIntegration, type ShellIntegration } from './shell-integration'
-import { createTerminalKeyController } from './terminal-keys'
+import { createTerminalKeyController, terminalPasteShortcut } from './terminal-keys'
 import {
   loadTerminalFont,
   setLiveTerminalSizeProvider,
@@ -337,6 +338,8 @@ async function create(id: string, token: { current: Promise<Instance> | null }):
     clearSelection: () => instance.term.clearSelection(),
     copy: () =>
       void copySelection(instance).catch((error: unknown) => console.warn('Copy failed', error)),
+    // A browser lets the page have what its own paste brings, even where it may not read the clipboard.
+    pastesItself: isWeb,
     paste: () =>
       void pasteClipboard(instance).catch((error: unknown) => console.warn('Paste failed', error)),
     askSelection: () => {
@@ -750,7 +753,17 @@ export async function copySelection(instance: Instance): Promise<void> {
 
 export async function pasteClipboard(instance: Instance): Promise<void> {
   if (holdsTerminalInput(instance.id) || isTerminalReadOnly(instance.id)) return held(instance)
-  const text = await navigator.clipboard.readText()
+  let text: string
+  try {
+    text = await readClipboardText()
+  } catch (error) {
+    if (!(error instanceof ClipboardBlocked)) throw error
+    const { ctrlCopyPaste } = useSettingsStore.getState().settings.terminal
+    tellPasteBlocked(terminalPasteShortcut(isMac, ctrlCopyPaste))
+    // The keys the notice names go to the terminal.
+    instance.term.focus()
+    return
+  }
   if (!text) return
   instance.term.paste(text)
 }

@@ -65,7 +65,9 @@ import {
 import { parseDiscoveryEvent } from '@shared/remote/discovery'
 import type { TerminalEvent } from '@shared/terminal-host'
 import { compareReleaseVersions, normalizeReleaseVersion } from '@shared/updates'
+import { ClipboardBlocked, writeClipboardItem } from '@renderer/lib/clipboard-access'
 import { copyPath } from '@renderer/lib/copy-path'
+import { blobOf } from '@renderer/lib/media-blobs'
 import { copyText } from '@renderer/lib/copy-text'
 import { onFrameKey } from '@renderer/lib/frame-keys'
 import { reduceWebHost, useWebHostStore, type WebHost } from '@renderer/stores/web-host'
@@ -1012,9 +1014,13 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       copyImage: async (source) => {
         let blob: Blob
         if (typeof source === 'string') {
-          const response = await fetch(source)
-          if (!response.ok) throw new Error(`Could not read image (${response.status})`)
-          blob = await response.blob()
+          // The page's own policy keeps it from fetching a picture it holds as a blob.
+          const held = blobOf(source)
+          const response = held ? null : await fetch(source)
+          if (response && !response.ok) {
+            throw new Error(`Could not read image (${response.status})`)
+          }
+          blob = held ?? (await response!.blob())
         } else {
           blob = new Blob([source.bytes as Uint8Array<ArrayBuffer>], { type: source.mimeType })
         }
@@ -1027,18 +1033,16 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
             ClipboardItem.supports('image/svg+xml')
           if (supportsSvg) {
             try {
-              await navigator.clipboard.write([
-                new ClipboardItem({
-                  'image/svg+xml': new Blob([text], { type: 'image/svg+xml' }),
-                  'text/plain': new Blob([text], { type: 'text/plain' }),
-                }),
-              ])
+              await writeClipboardItem({
+                'image/svg+xml': new Blob([text], { type: 'image/svg+xml' }),
+                'text/plain': new Blob([text], { type: 'text/plain' }),
+              })
               return
             } catch {
               // Fall back to plain SVG text if the browser refuses the SVG clipboard item.
             }
           }
-          if (!(await copyText(text))) throw new Error('The browser refused the copy')
+          if (!(await copyText(text))) throw new ClipboardBlocked()
           return
         }
         const pngBlob = mimeType === 'image/png' ? blob : await rasterBlobToPng(blob)
@@ -1046,13 +1050,13 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
           pngBlob.type === 'image/png'
             ? pngBlob
             : new Blob([await pngBlob.arrayBuffer()], { type: 'image/png' })
-        await navigator.clipboard.write([new ClipboardItem({ 'image/png': itemBlob })])
+        await writeClipboardItem({ 'image/png': itemBlob })
       },
       saveAs: async (source) => {
         if (typeof source === 'string') {
           const saved = await saveMedia(link, source, saveProgress)
           if (saved !== null) return saved
-          downloadFile(await (await fetch(source)).blob(), '')
+          downloadFile(blobOf(source) ?? (await (await fetch(source)).blob()), '')
         } else {
           const blob = new Blob([source.bytes as Uint8Array<ArrayBuffer>], {
             type: source.mimeType,
