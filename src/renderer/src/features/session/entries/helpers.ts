@@ -86,6 +86,16 @@ export type ToolLabel = {
   verb: string | null
   target: string | null
   kind: 'path' | 'command' | 'title' | 'tool'
+  /** Every file of an edit whose target names only the first, a line each. */
+  files?: string
+}
+
+/** The files an edit touched, each once: those of its diffs, else its locations. */
+function editedPaths(entry: Pick<ToolEntry, 'locations'> & Partial<Pick<ToolEntry, 'content'>>) {
+  // Codex sends a patch's files only in its diffs, and locations only with a permission request.
+  const diffs = entry.content ? toolContentItems({ content: entry.content }) : []
+  const paths = diffs.filter(isDiffContentItem).map((d) => d.path)
+  return [...new Set(paths.length > 0 ? paths : entry.locations.map((l) => l.path))]
 }
 
 /**
@@ -117,6 +127,19 @@ export function toolLabel(
   const verbs = done ? 'session:tool.verbDone' : 'session:tool.verb'
   const fileKind = FILE_KINDS[entry.toolKind]
   const location = entry.locations[0]?.path
+  const edited = fileKind === 'edit' ? editedPaths(entry) : []
+  if (edited.length > 1) {
+    return {
+      verb: i18n.t(`${verbs}.edit`),
+      target: i18n.t('session:tool.filesMore', {
+        name: basename(edited[0]!),
+        count: edited.length - 1,
+        total: edited.length,
+      }),
+      kind: 'title',
+      files: edited.map((path) => relativePath(path, projectPath)).join('\n'),
+    }
+  }
   if (fileKind && location) {
     return {
       verb: i18n.t(`${verbs}.${fileKind}`),
@@ -251,10 +274,8 @@ export function toolStep(entry: ToolEntry): RunStep {
     const first = entry.locations[0]?.path
     return { ...base, paths: first !== undefined ? [first] : [], ...description }
   }
-  // Codex sends a patch's files only in its diffs, and locations only with a permission request.
   const diffs = toolContentItems(entry).filter(isDiffContentItem)
-  const paths = diffs.length > 0 ? diffs.map((d) => d.path) : entry.locations.map((l) => l.path)
-  return { ...base, paths: [...new Set(paths)], diffs, ...description }
+  return { ...base, paths: editedPaths(entry), diffs, ...description }
 }
 
 /** A part of a fold line, with the diffs whose stats follow it. */
