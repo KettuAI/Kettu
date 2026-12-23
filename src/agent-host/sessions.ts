@@ -1705,6 +1705,7 @@ export class SessionManager {
     })
     this.threadPages = new ThreadPages({
       folderQuestions: this.folderQuestions,
+      dropSettledDecisions: (sessionId) => this.decisions.dropSettled(sessionId),
       deps: this.deps,
       records: this.records,
       live: this.live,
@@ -2129,6 +2130,7 @@ export class SessionManager {
     await this.deps.projectMcp?.load()
     await this.deps.projectHooks?.load()
     await this.projectGate.loadQuestions()
+    for (const id of this.waitingDecisionRecords) void this.decisions.dropSettled(id)
     // A limit that reset while Kettu was closed still carries its sessions on, once.
     if (this.deps.settings().continueAfterLimit) {
       for (const record of this.records.values()) {
@@ -2687,7 +2689,7 @@ export class SessionManager {
       status,
       ...(formatSessionError(session?.error) ? { error: formatSessionError(session?.error)! } : {}),
       attention,
-      ...(folderAsk ? { folderAsk: true as const } : {}),
+      ...(folderAsk ? { folderAsk } : {}),
       ...(this.markedUnread(record) ? { manualUnread: true as const } : {}),
       permissionCount,
       ...(directPermissionCount > 0 ? { directPermissionCount } : {}),
@@ -13346,10 +13348,7 @@ export class SessionManager {
         if (!child.childRunning) child.childStartedAt = now
         child.childRunning = true
         info.stateKnown = true
-        changes.status =
-          state.kind === 'requires_action' || child.permissions.size > 0
-            ? 'awaiting_permission'
-            : 'running'
+        changes.status = this.blockingWaitingCount(child) > 0 ? 'awaiting_permission' : 'running'
         changes.error = null
         changes.updatedAt = now
         break
@@ -13365,7 +13364,7 @@ export class SessionManager {
           changes.status = 'failed'
           changes.error = state.error
         } else {
-          changes.status = child.permissions.size > 0 ? 'awaiting_permission' : 'ready'
+          changes.status = this.blockingWaitingCount(child) > 0 ? 'awaiting_permission' : 'ready'
           changes.error = null
         }
         // A replay reports work the totals already hold.
@@ -20468,8 +20467,9 @@ export class SessionManager {
       const status = live.thread.session.status
       if (!CONNECTED.has(status) || status === 'starting' || status === 'auth_required') {
         // 即使会话处于 auth_required/failed/closed 等非活跃态，若仍有未决目标授权卡片，连接断开后须立即结算。
-        if (status !== 'starting')
-          this.botTargets.reconcileBotTargetAccess(live, { force: 'ended' })
+        if (status === 'starting') continue
+        this.botTargets.reconcileBotTargetAccess(live, { force: 'ended' })
+        if (this.waitingCountOf(live) > 0) this.clearPermissions(live, 'withdrawn')
         continue
       }
       const turn = live.turn?.ended === false ? live.turn : null
@@ -38816,9 +38816,7 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     const workReq = live?.workRequests.get(requestId)
     if (live && workReq) {
-      if (!this.deps.botWorkRequestAnswered) {
-        throw notFound(t('session.waiting.permission.gone'))
-      }
+      if (!this.deps.botWorkRequestAnswered) throw notFound(t('session.waiting.permission.gone'))
       return this.deps
         .botWorkRequestAnswered(sessionId, requestId, answer, device)
         .then((result) => {
@@ -38836,7 +38834,7 @@ export class SessionManager {
         device: live.answered.get(requestId) ?? null,
       })
     }
-    if (!live || !pending) throw notFound(t('session.waiting.permission.gone'))
+    if (!live || !pending) throw this.decisions.requestGone(sessionId, requestId)
     let result: Exclude<NonNullable<ToolEntry['permissionResult']>, string>
     let given: PermissionAnswer
     const form = pending.elicitation?.kind === 'form' ? pending.elicitation : null
