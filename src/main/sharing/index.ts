@@ -108,6 +108,8 @@ export interface SharingDeps {
   /** Whether the token would be stored without the system's encryption, as on Linux. */
   plainText(): boolean
   fetch: Fetch
+  /** Sends what makes a new page, which must never be sent again by itself; else `fetch`. */
+  create?: Fetch
   random?(size: number): Buffer
   now?(): number
   /** Told of every change, for the windows; no token is part of the status. */
@@ -1511,7 +1513,8 @@ export class Sharing {
   }
 
   private kettuShare(token: string): KettuShare {
-    return new KettuShare({ base: this.deps.kettu.base, token, fetch: this.deps.fetch })
+    const { fetch, create } = this.deps
+    return new KettuShare({ base: this.deps.kettu.base, token, fetch, create })
   }
 
   /** The status after a change at `target`; Kettu's storage is read again, as the change moved it. */
