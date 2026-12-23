@@ -6,6 +6,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Bot } from '@shared/bots'
+import { EXTERNAL_MCP_CONN_PREFIX, EXTERNAL_MCP_STARTER } from '@shared/external-mcp'
+import { pluginCallerId } from '@shared/plugin-caller'
 import type { Routine } from '@shared/routines'
 import { isHeldBack, routineHoldOf } from '@shared/routine-hold'
 import { sanitizeRoutineTemplate, type PortableRoutineItem } from '../../main/sync/provider'
@@ -655,6 +657,20 @@ describe('a Routine of the owner', () => {
     h.forward(HOUR + 60_000)
     const { sessionId } = await h.runOf(routineId, 'my own routine')
     expect(await h.facts(sessionId, 'my own routine')).toEqual(OWN)
+  })
+})
+
+describe('what a caller without a session makes', () => {
+  it('is marked as not the own of the owner, and a session that is gone may make nothing', async () => {
+    const { sessions } = (await startHost()).host.host
+    for (const caller of [
+      pluginCallerId('night-shift', 0),
+      EXTERNAL_MCP_STARTER,
+      `${EXTERNAL_MCP_CONN_PREFIX}1`,
+    ]) {
+      expect(sessions.routineHold(caller), caller).toEqual({ outside: false, level: 'full' })
+    }
+    expect(() => sessions.routineHold('gone')).toThrow('no longer exists')
   })
 })
 

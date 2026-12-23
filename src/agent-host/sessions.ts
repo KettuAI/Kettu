@@ -241,6 +241,7 @@ import {
   scopeOfLevel,
   workflowPermissionOfGrantLevel,
 } from '@shared/bot-grants'
+import { MARK_ONLY } from '@shared/routine-hold'
 import type { PermissionScope, RoutineHold } from '@shared/routines'
 import { DEFAULT_SETTINGS, piPermissionModesEnabled } from '@shared/settings'
 import {
@@ -8592,6 +8593,9 @@ export class SessionManager {
 
   /** What a Routine keeps of the session's turn; null for one that is the owner's own. */
   routineHold(sessionId: string): RoutineHold | null {
+    // A plugin or another program has no session to read. What it makes is marked as not the
+    // owner's own, and how far it goes was settled where the user let it use the tools.
+    if (pluginOfCaller(sessionId) !== null || isExternalStarter(sessionId)) return MARK_ONLY
     return routineHoldOfTurn({
       came: this.cameThroughChannel(sessionId),
       origin: this.turnOrigin(sessionId),
