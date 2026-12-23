@@ -1078,6 +1078,7 @@ export function ModelPicker({
       return;
     }
     lastFocusToken.current = focusListToken;
+    if (visibleModels.length > 0) latest.current.point(startIndex);
     listRef.current?.focus({ preventScroll: true });
   }, [focusListToken, isOpen]);
 
