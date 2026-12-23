@@ -298,8 +298,8 @@ export interface SessionView {
    * a retryable request/stream timeout. Cleared on new stream output, tool activity, or turn end.
    */
   modelWait?: TurnWaitState | null
-  /** How fast the model writes, for an agent whose stream times its requests. */
-  speed?: OutputSpeed
+  /** How fast the model writes; null after a turn whose requests could not be timed. */
+  speed?: OutputSpeed | null
   /** Latest main-thread request, used for real cache hit rate and usage details. */
   lastRequest?: LastRequest | null
   /** Cumulative prompt cache totals across requests in the current or latest turn. */
