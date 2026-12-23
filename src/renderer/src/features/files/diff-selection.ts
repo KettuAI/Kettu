@@ -91,14 +91,144 @@ function findHunkForRange(
   return null
 }
 
-function sliceFullLines(lines: readonly string[], start: number, end: number): string[] {
-  const out: string[] = []
-  const lo = Math.max(1, start)
-  const hi = Math.min(lines.length, end)
-  for (let line = lo; line <= hi; line++) {
-    out.push(stripLineEnd(lines[line - 1] ?? ''))
+type SelectionSide = 'additions' | 'deletions'
+
+/** Unchanged lines outside every hunk, from these numbers on; the last run of a patch has no end. */
+interface UnchangedRun {
+  oldStart: number
+  newStart: number
+  count: number
+}
+
+type DiffPart = { rows: AnnotatedDiffLine[] } | UnchangedRun
+
+/** One selected line, or the lines of a run whose text the diff does not have. */
+type SelectedRow =
+  | (Omit<AnnotatedDiffLine, 'hunk'> & { hunk: Hunk | null })
+  | { kind: 'missing'; oldLine: number; newLine: number; count: number }
+
+/** The whole file in order: its hunks and the unchanged lines around them. */
+function diffParts(fileDiff: FileDiffMetadata): DiffPart[] {
+  const byHunk = new Map<Hunk, AnnotatedDiffLine[]>()
+  for (const row of flattenHunkLines(fileDiff)) {
+    const rows = byHunk.get(row.hunk)
+    if (rows) rows.push(row)
+    else byHunk.set(row.hunk, [row])
+  }
+  const parts: DiffPart[] = []
+  let oldStart = 1
+  let newStart = 1
+  const unchanged = (count: number): void => {
+    if (count > 0) parts.push({ oldStart, newStart, count })
+  }
+  for (const hunk of fileDiff.hunks) {
+    // A side without lines in the hunk is named by the line before it.
+    const oldAt = hunk.deletionStart + (hunk.deletionCount === 0 ? 1 : 0)
+    const newAt = hunk.additionStart + (hunk.additionCount === 0 ? 1 : 0)
+    unchanged(newAt - newStart)
+    parts.push({ rows: byHunk.get(hunk) ?? [] })
+    oldStart = oldAt + hunk.deletionCount
+    newStart = newAt + hunk.additionCount
+  }
+  unchanged(fileDiff.isPartial ? Infinity : fileDiff.additionLines.length - newStart + 1)
+  return parts
+}
+
+interface DiffPosition {
+  part: number
+  offset: number
+}
+
+/** Where a side's line is, or the file's last place when it is past the end. */
+function positionOf(parts: readonly DiffPart[], line: number, side: SelectionSide): DiffPosition {
+  let last: DiffPosition = { part: 0, offset: 0 }
+  for (const [part, lines] of parts.entries()) {
+    if ('rows' in lines) {
+      const offset = lines.rows.findIndex(
+        (row) => (side === 'deletions' ? row.oldLine : row.newLine) === line,
+      )
+      if (offset >= 0) return { part, offset }
+      last = { part, offset: Math.max(0, lines.rows.length - 1) }
+    } else {
+      const offset = line - (side === 'deletions' ? lines.oldStart : lines.newStart)
+      if (offset < lines.count && offset >= 0) return { part, offset }
+      last = { part, offset: lines.count - 1 }
+    }
+  }
+  return last
+}
+
+/** The lines from one place to another, in either direction, in the order of the file. */
+function rowsBetween(
+  fileDiff: FileDiffMetadata,
+  start: { line: number; side: SelectionSide },
+  end: { line: number; side: SelectionSide },
+): SelectedRow[] {
+  const parts = diffParts(fileDiff)
+  if (parts.length === 0) return []
+  let from = positionOf(parts, start.line, start.side)
+  let to = positionOf(parts, end.line, end.side)
+  if (from.part > to.part || (from.part === to.part && from.offset > to.offset)) {
+    ;[from, to] = [to, from]
+  }
+  const out: SelectedRow[] = []
+  for (let index = from.part; index <= to.part; index++) {
+    const part = parts[index]!
+    const first = index === from.part ? from.offset : 0
+    if ('rows' in part) {
+      const end = index === to.part ? to.offset + 1 : part.rows.length
+      for (let i = first; i < end; i++) out.push(part.rows[i]!)
+      continue
+    }
+    const count = (index === to.part ? to.offset + 1 : part.count) - first
+    const oldLine = part.oldStart + first
+    const newLine = part.newStart + first
+    if (fileDiff.isPartial) {
+      out.push({ kind: 'missing', oldLine, newLine, count })
+      continue
+    }
+    for (let i = 0; i < count; i++) {
+      out.push({
+        kind: 'context',
+        oldLine: oldLine + i,
+        newLine: newLine + i,
+        text: stripLineEnd(fileDiff.additionLines[newLine + i - 1] ?? ''),
+        hunk: null,
+      })
+    }
   }
   return out
+}
+
+/** The rows as text, with the marks of a diff when any of them changed. */
+function formatRows(rows: readonly SelectedRow[], side: SelectionSide): string {
+  const changed = rows.some((row) => row.kind === 'addition' || row.kind === 'deletion')
+  return rows
+    .map((row) => {
+      if (row.kind === 'missing') {
+        const first = side === 'deletions' ? row.oldLine : row.newLine
+        const last = first + row.count - 1
+        const version = side === 'deletions' ? ' of the old version' : ''
+        return first === last
+          ? `[Line ${first}${version} is missing: the full file could not be read]`
+          : `[Lines ${first}-${last}${version} are missing: the full file could not be read]`
+      }
+      const prefix = row.kind === 'addition' ? '+' : row.kind === 'deletion' ? '-' : ' '
+      return changed ? `${prefix}${row.text}` : row.text
+    })
+    .join('\n')
+}
+
+/** The first and last line number the rows have on one side, or null without any. */
+function lineSpan(rows: readonly SelectedRow[], side: SelectionSide): [number, number] | null {
+  let span: [number, number] | null = null
+  for (const row of rows) {
+    const first = side === 'deletions' ? row.oldLine : row.newLine
+    if (first === null) continue
+    const last = row.kind === 'missing' ? first + row.count - 1 : first
+    span = span ? [span[0], last] : [first, last]
+  }
+  return span
 }
 
 /**
@@ -113,100 +243,39 @@ export function extractDiffSelectionContext(
   if (!range) return null
   const startSide = range.side ?? 'additions'
   const endSide = range.endSide ?? startSide
-  const flat = flattenHunkLines(fileDiff)
+  const rows = rowsBetween(
+    fileDiff,
+    { line: range.start, side: startSide },
+    { line: range.end, side: endSide },
+  )
 
   // Mixed selection spanning deletions and additions (e.g. starting on a deleted line and ending on an added line).
   if (startSide !== endSide) {
-    const startIdx = flat.findIndex((row) =>
-      startSide === 'deletions' ? row.oldLine === range.start : row.newLine === range.start,
-    )
-    const endIdx = flat.findIndex((row) =>
-      endSide === 'deletions' ? row.oldLine === range.end : row.newLine === range.end,
-    )
-    if (startIdx >= 0 && endIdx >= 0) {
-      const loIdx = Math.min(startIdx, endIdx)
-      const hiIdx = Math.max(startIdx, endIdx)
-      const slice = flat.slice(loIdx, hiIdx + 1)
-      const formatted = slice
-        .map((row) => {
-          const prefix = row.kind === 'addition' ? '+' : row.kind === 'deletion' ? '-' : ' '
-          return `${prefix}${row.text}`
-        })
-        .join('\n')
-      const newNums = slice.map((r) => r.newLine).filter((n): n is number => n !== null)
-      const oldNums = slice.map((r) => r.oldLine).filter((n): n is number => n !== null)
-      const lineRange: [number, number] =
-        newNums.length > 0
-          ? [Math.min(...newNums), Math.max(...newNums)]
-          : [Math.min(...oldNums), Math.max(...oldNums)]
-      return {
-        path: displayPath,
-        name: nameOf(displayPath),
-        kind: 'diff',
-        lines: lineRange,
-        diffSide: 'mixed',
-        hunkHeader: slice[0] ? hunkHeader(slice[0].hunk) : null,
-        text: formatted,
-      }
+    const first = rows.find((row) => row.kind !== 'missing' && row.hunk !== null)
+    return {
+      path: displayPath,
+      name: nameOf(displayPath),
+      kind: 'diff',
+      lines: lineSpan(rows, 'additions') ?? lineSpan(rows, 'deletions'),
+      diffSide: 'mixed',
+      hunkHeader: first && first.kind !== 'missing' && first.hunk ? hunkHeader(first.hunk) : null,
+      text: formatRows(rows, 'additions'),
     }
   }
 
   const lo = Math.min(range.start, range.end)
   const hi = Math.max(range.start, range.end)
-  const side: PreviewChatDiffSide = startSide === 'deletions' ? 'deletions' : 'additions'
-  const hunk = findHunkForRange(fileDiff, lo, hi, side)
-
-  // Prefer hunk lines when available so diff +/- prefixes are preserved cleanly.
-  const matched = flat.filter((row) => {
-    const num = side === 'deletions' ? row.oldLine : row.newLine
-    return num !== null && num >= lo && num <= hi
-  })
-
-  if (matched.length > 0) {
-    const hasDeletion = matched.some((row) => row.kind === 'deletion')
-    const hasAddition = matched.some((row) => row.kind === 'addition')
-    const effectiveSide: PreviewChatDiffSide =
-      side === 'deletions'
-        ? hasAddition
-          ? 'mixed'
-          : 'deletions'
-        : hasDeletion
-          ? 'mixed'
-          : 'additions'
-    const formatted =
-      hasDeletion || hasAddition
-        ? matched
-            .map((row) => {
-              const prefix = row.kind === 'addition' ? '+' : row.kind === 'deletion' ? '-' : ' '
-              return `${prefix}${row.text}`
-            })
-            .join('\n')
-        : matched.map((row) => row.text).join('\n')
-
-    return {
-      path: displayPath,
-      name: nameOf(displayPath),
-      kind: 'diff',
-      lines: [lo, hi],
-      diffSide: effectiveSide,
-      hunkHeader: hunk ? hunkHeader(hunk) : null,
-      text: formatted,
-    }
-  }
-
-  // Fallback for expanded/unmodified lines outside parsed hunks when full file contents are present.
-  const source = side === 'deletions' ? fileDiff.deletionLines : fileDiff.additionLines
-  const lines = !fileDiff.isPartial ? sliceFullLines(source, lo, hi) : []
-  const text = side === 'deletions' ? lines.map((line) => `-${line}`).join('\n') : lines.join('\n')
-
+  const hunk = findHunkForRange(fileDiff, lo, hi, startSide)
+  // The other side's changed lines have no number on this one, so they were not selected.
+  const own = rows.filter((row) => (startSide === 'deletions' ? row.oldLine : row.newLine) !== null)
   return {
     path: displayPath,
     name: nameOf(displayPath),
     kind: 'diff',
     lines: [lo, hi],
-    diffSide: side,
+    diffSide: startSide,
     hunkHeader: hunk ? hunkHeader(hunk) : null,
-    text,
+    text: formatRows(own, startSide),
   }
 }
 
