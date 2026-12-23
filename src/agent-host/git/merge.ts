@@ -14,7 +14,7 @@ import { HostError } from '../errors'
 import { t } from '../i18n'
 import { failureText, GH_TIMEOUT_MS, type Exec, type ExecResult } from './exec'
 import { mapPullRequest, viewArgs } from './github'
-import { gitlabEnvForRemote, mapMergeRequest } from './gitlab'
+import { gitlabEnvForRemote, mapMergeRequest, parseMergeRequestUrl } from './gitlab'
 
 export const MERGE_TIMEOUT_MS = 60_000
 /** The platforms work out whether a request can merge only once asked, so it is asked again. */
@@ -23,9 +23,10 @@ const MERGE_RECHECKS = 2
 
 type Json = Record<string, unknown>
 
-/** The pull request to merge: on github.com, or on the GitLab project `gitlab`. */
+/** The pull request to merge, always in the repository `pr` names. */
 export interface MergeTarget {
   pr: Pick<PullRequest, 'url' | 'owner' | 'repo' | 'number'>
+  /** The branch's remote on GitLab, which tells only the server: the project may be another one. */
   gitlab: GitLabRepository | null
   env: NodeJS.ProcessEnv
 }
@@ -109,6 +110,24 @@ async function readJson(
     )
   }
   return json
+}
+
+/** `host/owner/repo!5`, or with `#` on GitHub. */
+function requestName(pr: MergeTarget['pr']): string {
+  const mr = parseMergeRequestUrl(pr.url)
+  const { owner, repo } = mr ?? pr
+  return `${URL.parse(pr.url)?.host ?? ''}/${owner}/${repo}${mr ? '!' : '#'}${pr.number}`
+}
+
+const isTarget = (pr: PullRequest, target: MergeTarget): boolean =>
+  pr.url === target.pr.url && pr.number === target.pr.number
+
+/** Refuses an answer about a request in another repository, on another server or of another number. */
+function requireTarget(pr: PullRequest, target: MergeTarget): void {
+  if (isTarget(pr, target)) return
+  const names = { found: requestName(pr), expected: requestName(target.pr) }
+  const data: MergeFailure = { reason: 'stale' }
+  throw new HostError('conflict', t('git.merge.otherRequest', names), data)
 }
 
 /** What keeps `pr` from merging, going by what every pull request shows. */
@@ -249,8 +268,12 @@ const GITLAB_BLOCKERS: Partial<Record<string, MergeBlocker>> = {
   need_rebase: 'behind',
 }
 
-function gitlabPath(gitlab: GitLabRepository, target: MergeTarget): string {
-  return `projects/${encodeURIComponent(gitlab.projectPath)}/merge_requests/${target.pr.number}`
+function gitlabProject({ pr }: MergeTarget): string {
+  return `projects/${encodeURIComponent(`${pr.owner}/${pr.repo}`)}`
+}
+
+function gitlabPath(target: MergeTarget): string {
+  return `${gitlabProject(target)}/merge_requests/${target.pr.number}`
 }
 
 async function readGitlabRequest(
@@ -260,7 +283,7 @@ async function readGitlabRequest(
   gitlab: GitLabRepository,
 ): Promise<{ raw: Json; pr: PullRequest }> {
   const env = gitlabEnvForRemote(gitlab, target.env)
-  const raw = objectOf(await readJson(exec, cwd, 'glab', ['api', gitlabPath(gitlab, target)], env))
+  const raw = objectOf(await readJson(exec, cwd, 'glab', ['api', gitlabPath(target)], env))
   return { raw, pr: mapMergeRequest(raw, gitlab) }
 }
 
@@ -273,8 +296,7 @@ async function isOnMergeTrain(
   target: MergeTarget,
   gitlab: GitLabRepository,
 ): Promise<boolean> {
-  const project = encodeURIComponent(gitlab.projectPath)
-  const path = `projects/${project}/merge_trains/merge_requests/${target.pr.number}`
+  const path = `${gitlabProject(target)}/merge_trains/merge_requests/${target.pr.number}`
   const env = gitlabEnvForRemote(gitlab, target.env)
   const result = await exec('glab', ['api', path], { cwd, timeoutMs: GH_TIMEOUT_MS, env })
   return succeeded(result) && TRAIN_STATES.has(text(objectOf(jsonOf(result.stdout)).status))
@@ -289,7 +311,7 @@ async function readGitlab(
   const env = gitlabEnvForRemote(gitlab, target.env)
   const [{ raw, pr }, answer] = await Promise.all([
     readGitlabRequest(exec, cwd, target, gitlab),
-    readJson(exec, cwd, 'glab', ['api', `projects/${encodeURIComponent(gitlab.projectPath)}`], env),
+    readJson(exec, cwd, 'glab', ['api', gitlabProject(target)], env),
   ])
   const project = objectOf(answer)
   // A project merges one way, with or without squashing first; `ff` leaves no merge commit.
@@ -311,17 +333,13 @@ async function readGitlab(
   return { pr, options: optionsOf(pr, methods, squashes ? 'squash' : own, blocker) }
 }
 
-function gitlabMergeArgs(
-  gitlab: GitLabRepository,
-  target: MergeTarget,
-  request: MergeRequest,
-): string[] {
+function gitlabMergeArgs(target: MergeTarget, request: MergeRequest): string[] {
   // The source branch is left to the merge request's own setting, which applies when unnamed.
   return [
     'api',
     '--method',
     'PUT',
-    `${gitlabPath(gitlab, target)}/merge`,
+    `${gitlabPath(target)}/merge`,
     '-f',
     `sha=${request.headOid}`,
     '-F',
@@ -340,8 +358,13 @@ export async function readMergeSnapshot(
   target: MergeTarget,
   recheckMs = MERGE_RECHECK_MS,
 ): Promise<MergeSnapshot> {
-  const read = (): Promise<MergeSnapshot> =>
-    target.gitlab ? readGitlab(exec, cwd, target, target.gitlab) : readGithub(exec, cwd, target)
+  const read = async (): Promise<MergeSnapshot> => {
+    const found = target.gitlab
+      ? await readGitlab(exec, cwd, target, target.gitlab)
+      : await readGithub(exec, cwd, target)
+    requireTarget(found.pr, target)
+    return found
+  }
   let snapshot = await read()
   for (let i = 0; i < MERGE_RECHECKS && snapshot.options.blocker === 'unknown'; i++) {
     await delay(recheckMs)
@@ -356,9 +379,10 @@ async function readAgain(
   target: MergeTarget,
 ): Promise<PullRequest | null> {
   try {
-    return target.gitlab
+    const pr = target.gitlab
       ? (await readGitlabRequest(exec, cwd, target, target.gitlab)).pr
       : mapPullRequest(await readJson(exec, cwd, 'gh', viewArgs(target.pr.url)))
+    return isTarget(pr, target) ? pr : null
   } catch {
     return null
   }
@@ -367,7 +391,8 @@ async function readAgain(
 function failedMerge(result: ExecResult): { ok: false; error: HostError } {
   const status = statusOf(result)
   const reason = reasonOf(result)
-  if (status === 409) return mergeError('conflict', t('git.merge.stale'), { reason: 'stale' })
+  // Both platforms answer this when the head is no longer the commit the merge names.
+  if (status === 409) return mergeError('conflict', t('git.merge.newCommits'), { reason: 'stale' })
   // GitLab answers 401 to a signed-in account that may not merge.
   if (status === 401 || status === 403 || status === 404) {
     return mergeError('git_error', t('git.merge.permission', { reason }), { reason: 'permission' })
@@ -388,6 +413,9 @@ export async function mergePullRequest(
 ): Promise<MergeOutcome> {
   const { pr, options } = await readMergeSnapshot(exec, cwd, target, recheckMs)
   if (pr.state === 'merged' && pr.url === request.url) return { ok: true, pr }
+  if (pr.url === request.url && pr.headOid && pr.headOid !== request.headOid) {
+    return { ...mergeError('conflict', t('git.merge.newCommits'), { reason: 'stale' }), pr }
+  }
   if (pr.url !== request.url || pr.headOid !== request.headOid || pr.base !== request.base) {
     return { ...mergeError('conflict', t('git.merge.stale'), { reason: 'stale' }), pr }
   }
@@ -400,7 +428,7 @@ export async function mergePullRequest(
   }
 
   const result = target.gitlab
-    ? await exec('glab', gitlabMergeArgs(target.gitlab, target, request), {
+    ? await exec('glab', gitlabMergeArgs(target, request), {
         cwd,
         timeoutMs: MERGE_TIMEOUT_MS,
         env: gitlabEnvForRemote(target.gitlab, target.env),
