@@ -126,6 +126,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'general.newSessionList',
   'general.confirmQuitWhileRunning',
   'general.background',
+  'general.minimizeOnClose',
   'general.trayIcon',
   'general.sessionTitles',
   'general.promptSuggestions',
