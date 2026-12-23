@@ -218,6 +218,7 @@ import {
 } from './proxy'
 import { Sharing } from './sharing'
 import { KettuUnauthorized } from './sharing/kettu'
+import { onceFetch, type OnceSession } from './sharing/once'
 import { restrictPermissions } from './permissions'
 import { QuitFlow } from './quit'
 import { loadStoredDevices } from './remote-devices'
@@ -2926,6 +2927,14 @@ async function start(): Promise<void> {
     // Kettu's hosts alone: the same session publishes to the user's own Cloudflare account.
     fetch: guardKettuFetch(
       (url, init) => sharingSession.fetch(url, init) as unknown as Promise<Response>,
+      cloudOn,
+      [accountBase],
+    ),
+    create: guardKettuFetch(
+      onceFetch(
+        (index) => session.fromPartition(`kettu-sharing-new-${index}`) as unknown as OnceSession,
+        () => sessionProxy(settings.get().proxy),
+      ),
       cloudOn,
       [accountBase],
     ),
