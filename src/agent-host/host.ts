@@ -500,6 +500,7 @@ import {
   toArrayBuffer,
 } from './attachments'
 import { RoutinesManager } from './routines/manager'
+import { routineBots } from './host/routine-bots'
 import { AutoFixService } from './autofix/service'
 import { taskWorktreeRemoval } from './workflow/branch-worktrees'
 import { TaskEngine, type TaskSessionHooksRef, type WrittenDocument } from './workflow/engine'
@@ -4194,14 +4195,7 @@ export class AgentHost {
         isOfficialDisabled: (agentId) => this.agentProviders?.isOfficialDisabled(agentId) ?? false,
         added: () => this.settings.addedAgents,
       },
-      bots: {
-        resolveAgent: (botId, routine) => this.bots.resolveRoutineAgent(botId, routine),
-        prepareRun: (botId, routine) => this.bots.prepareRoutineRun(botId, routine),
-        recordRun: (params) => this.bots.recordRoutineRun(params),
-        notifyRunEnded: (botId, routine, run) =>
-          this.bots.notifyRoutineRunEnded(botId, routine, run),
-        deliverResult: (routine, run, text) => this.bots.routineResults.send(routine, run, text),
-      },
+      bots: routineBots(() => this.bots),
       log,
       platform,
       resolveProject: (value) => this.projects.resolveDirectory(value),

@@ -9101,7 +9101,9 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
     expect(blockedConcurrent).toMatchObject({
       ok: false,
       skipReason: 'bot_limit',
+      wait: 'bot_slots',
     })
+    expect(await manager.routineLimit(bot.id)).toBe('bot_slots')
     if (blockedConcurrent.ok) throw new Error('expected skipped')
     expect(blockedConcurrent.reason).toContain('concurrent session limit (1)')
 
@@ -9154,7 +9156,9 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
     expect(blockedDaily).toMatchObject({
       ok: false,
       skipReason: 'bot_limit',
+      wait: 'bot_daily',
     })
+    expect(await manager.routineLimit(bot.id)).toBe('bot_daily')
     if (blockedDaily.ok) throw new Error('expected daily limit skip')
     expect(blockedDaily.reason).toContain('daily dispatch limit (2)')
   })
