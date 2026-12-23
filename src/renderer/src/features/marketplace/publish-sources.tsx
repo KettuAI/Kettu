@@ -164,17 +164,19 @@ export function pickWebZipFile(): Promise<File | null> {
   })
 }
 
+/** Lists every kind, so a new one without a name fails the type check. */
+const KIND_NAMES = {
+  skill: 'kind.skill',
+  workflow: 'kind.workflow',
+  'mcp-server': 'kind.mcp',
+  theme: 'kind.theme',
+  'avatar-pack': 'kind.avatarPack',
+  'agent-plugin': 'kind.plugin',
+  plugin: 'kind.plugin',
+} as const satisfies Record<PublishKind, string>
+
 /** The kind's name as the Marketplace calls it. */
 export function useKindName(): (kind: PublishKind) => string {
   const { t } = useTranslation('marketplace')
-  return (kind) =>
-    kind === 'skill'
-      ? t('kind.skill')
-      : kind === 'workflow'
-        ? t('kind.workflow')
-        : kind === 'mcp-server'
-          ? t('kind.mcp')
-          : kind === 'theme'
-            ? t('kind.theme')
-            : t('kind.plugin')
+  return (kind) => t(KIND_NAMES[kind])
 }

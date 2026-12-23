@@ -161,3 +161,26 @@ it('shows its own widget where drawing a template fails, and reads nothing witho
   expect(plain.querySelector('[data-kc], .tray-themed')).toBeNull()
   expect(part(plain, 'sound').textContent).toContain('Sound')
 })
+
+it('reads the theme again once its files changed, and checks what it reads', async () => {
+  const update = async (html: string, more: Partial<InstalledTheme>): Promise<void> => {
+    readComponents.mockResolvedValue([{ id: 'tray.widget', html, css: '' }])
+    const { themes: now } = useTrayStore.getState()
+    const next = { ...now!, installed: [{ ...now!.installed[0]!, ...more }] }
+    await act(async () => {
+      useTrayStore.setState({ themes: next })
+      followThemeParts(useTrayStore.getState())
+    })
+  }
+  const panel = await show([{ html: '<b>one</b>' }])
+  const sound = part(panel, 'sound')
+  const reads = readComponents.mock.calls.length
+  await update('<b>two</b>', { marketplace: { listingId: 'abcdefghjk', version: '1.0.1' } })
+  expect(sound.textContent).toBe('one')
+  expect(readComponents).toHaveBeenCalledTimes(reads)
+  await update('<b>two</b>', { edits: ++edits })
+  await waitFor(() => expect(sound.textContent).toBe('two'))
+  await update('<b>three</b><script>x()</script>', { edits: ++edits })
+  await waitFor(() => expect(sound.querySelector('[data-kc]')).toBeNull())
+  expect(sound.textContent).toContain('Sound')
+})

@@ -11,6 +11,7 @@ import type { AgentStatus } from '@shared/agent-host'
 import type { BotRemoteCall, BotWebhookInput } from '@shared/bots'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { FromSession } from '@shared/thread'
+import { BOT_WEBHOOK_CALLS_LOADED } from './bot-records'
 import { BotManager } from './manager'
 import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
 import { BotStorage } from './storage'
@@ -707,6 +708,80 @@ describe('webhook calls with a key', () => {
     await send(hookId, { sessionKey: 'c2', n: 2 })
     expect(created).toHaveLength(2)
     expect(sent.at(-1)?.sessionId).toBe(two)
+  })
+
+  describe('that left the latest calls while it waited', () => {
+    /** Calls recorded after one until it is no longer in memory; each only repeats the first. */
+    async function pushOut(hookId: string) {
+      const again = call(hookId, { note: 'again' })
+      for (let n = 0; n <= BOT_WEBHOOK_CALLS_LOADED; n++) {
+        await manager.handleWebhookCall({ ...again, deliveryId: `wh_again_${n}` })
+      }
+    }
+    async function listed(botId: string, webhookId: string, id: string) {
+      const { calls } = await manager.pages.webhookCalls({ botId, webhookId, limit: 100 })
+      return calls.find((item) => item.id === id)
+    }
+
+    it('keeps the work it led to, its result and its callback across a restart', async () => {
+      const { botId, hookId } = await botWith({ callbackUrl: 'https://ci.example.test/done' })
+      await send(hookId, { sessionKey: 'c1', n: 1 })
+      await send(hookId, { sessionKey: 'c1', n: 2 })
+      const id = `wh_${callSeq}`
+      await pushOut(hookId)
+      const session = created[0]!.sessionId
+      await finish(session)
+      expect(sent.map((item) => item.sessionId)).toEqual([session])
+      const request = (await manager.workOf(botId)).find((item) => item.sessionId === session)!
+      await vi.waitFor(async () =>
+        expect(await listed(botId, hookId, id)).toMatchObject({ requestId: request.id }),
+      )
+      await finish(session)
+      const whole = { requestId: request.id, result: 'done', callback: 'sent' }
+      await vi.waitFor(async () => expect(await listed(botId, hookId, id)).toMatchObject(whole))
+      await manager.dispose()
+      manager = makeManager()
+      await manager.load()
+      expect(await listed(botId, hookId, id)).toMatchObject(whole)
+    })
+
+    it('keeps why it was dropped', async () => {
+      const { botId, hookId } = await botWith()
+      await send(hookId, { sessionKey: 'c1', n: 1 })
+      await send(hookId, { sessionKey: 'c1', n: 2 })
+      const id = `wh_${callSeq}`
+      await pushOut(hookId)
+      await manager.updateWebhook(botId, hookId, { enabled: false })
+      await finish(created[0]!.sessionId)
+      await vi.waitFor(async () =>
+        expect(await listed(botId, hookId, id)).toMatchObject({ cause: 'off' }),
+      )
+    })
+
+    it('keeps that its session could not run it, and tells its caller once', async () => {
+      const { botId, hookId } = await botWith({ callbackUrl: 'https://ci.example.test/done' })
+      await send(hookId, { sessionKey: 'c1', n: 1 })
+      const id = `wh_${callSeq}`
+      await pushOut(hookId)
+      const update = {
+        sessionId: created[0]!.sessionId,
+        status: 'running',
+        permissionCount: 0,
+        workPending: true,
+        droppedCalls: [id],
+      }
+      await Promise.all([
+        manager.onLocalSessionUpdate(update),
+        manager.onLocalSessionUpdate(update),
+      ])
+      await vi.waitFor(async () =>
+        expect(await listed(botId, hookId, id)).toMatchObject({
+          cause: 'no_mode',
+          callback: 'sent',
+        }),
+      )
+      expect(posted).toHaveLength(1)
+    })
   })
 
   it('starts over on sessionReset, in its turn behind what came before it', async () => {

@@ -133,6 +133,26 @@ describe('mergeUpstreamModels', () => {
     ])
   })
 
+  it('fills in a missing price, but not one the user took out (#9904)', () => {
+    const price = { currency: 'USD', input: 3, output: 15 }
+    const upstream = listed('ticked', 'synced', 'preset', 'custom').map((m) => ({ ...m, price }))
+    const taken = { price: null, priceCleared: true, userModified: true }
+    const models = merge(
+      [
+        // A tick marks the model as edited too, which says nothing about its price.
+        stored('ticked', { userModified: true }),
+        stored('synced', taken),
+        stored('preset', { ...taken, source: 'preset' }),
+        stored('custom', { ...taken, source: 'custom' }),
+      ],
+      upstream,
+    )
+    expect(models.get('ticked')?.price).toEqual(price)
+    for (const id of ['synced', 'preset', 'custom']) {
+      expect(models.get(id), id).toMatchObject({ price: null, priceCleared: true })
+    }
+  })
+
   it('keeps what the user edited', () => {
     const edited = stored('glm-5', { name: 'Mine', contextWindow: 9, userModified: true })
     expect(merge([edited], listed('glm-5')).get('glm-5')).toEqual(edited)
