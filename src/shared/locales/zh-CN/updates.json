@@ -561,6 +561,7 @@
   "manual": {
     "manager": "{{name}} 是用 {{manager}} 装的，Kettu 不能替你更新。请用 {{manager}} 更新。",
     "notGlobal": "这份 {{name}} 不在 {{manager}} 的全局目录里，可能属于某个项目。请在安装它的地方更新。",
+    "inProject": "这份 {{name}} 属于 {{folder}} 里的项目。请在那里更新。",
     "app": "这份 {{name}} 随一个桌面应用提供，由那个应用更新。",
     "launcher": "{{name}} 通过你自己的启动脚本运行，Kettu 无法判断该更新什么。",
     "unsupported": "{{name}} 的这种安装方式没有 Kettu 能运行的更新命令。请按你安装它的方式更新。",
