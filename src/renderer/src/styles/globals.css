@@ -373,7 +373,8 @@
   [data-kettu-slot='dialog'],
   .kettu-pop,
   .ui-as-menu,
-  .ui-as-popover {
+  .ui-as-popover:not(.ui-as-user-pop),
+  .ui-as-user-pop :is(.ui-pmc__card, .kettu-plan-pop, [data-kc='menu.account']) {
     background-color: var(--bg-surface-opaque) !important;
   }
 }

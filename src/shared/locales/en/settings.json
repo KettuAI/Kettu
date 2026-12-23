@@ -3100,11 +3100,20 @@
       "otherKettuUnnamed": "Published with another Kettu account. Sign in with that account to change it.",
       "signedOut": "Sign in to Kettu with the account that published it to change it.",
       "cloudOff": "Kettu cloud is off on this computer. Unpublish this page at kettu.sh.",
-      "otherAccountBadge": "Another account"
+      "otherAccountBadge": "Another account",
+      "unanswered": "No page is confirmed. A publish got no answer: check it in that artifact’s Share panel."
     },
     "none": {
       "title": "Sharing needs the desktop app",
       "body": "Kettu’s desktop app publishes artifacts, and {{host}} runs Kettu without it."
+    },
+    "unlinked": {
+      "title": "Not linked to an artifact",
+      "description": "Pages in your Kettu account that don’t belong to any artifact on this computer. They may be from another computer or an earlier version.",
+      "description_web": "Pages in your Kettu account that don’t belong to any artifact on {{host}}. They may be from another computer or an earlier version.",
+      "published": "Published {{ago}}",
+      "open": "Open",
+      "stopBody": "The link stops opening for everyone, also if another computer published the page. This can’t be undone."
     }
   },
   "hosts": {
