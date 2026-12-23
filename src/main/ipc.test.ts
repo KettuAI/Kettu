@@ -393,6 +393,7 @@ describe('mayUse', () => {
     contents.mainFrame.url = 'http://localhost:5173/tray.html'
     for (const channel of [
       'settings:get',
+      'themes:read-components',
       'remote:status',
       'island:status',
       'agent-host:connect',
@@ -406,6 +407,8 @@ describe('mayUse', () => {
     }
     for (const channel of [
       'settings:update',
+      'themes:read-css',
+      'themes:install-marketplace',
       'shell:open-file',
       'editors:open-default',
       'terminal-host:connect',

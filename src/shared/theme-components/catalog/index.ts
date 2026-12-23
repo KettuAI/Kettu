@@ -7,6 +7,7 @@ import { PAGES_COMPONENTS } from './pages'
 import { SETTINGS_COMPONENTS } from './settings'
 import { SIDEBAR_COMPONENTS } from './sidebar'
 import { THREAD_COMPONENTS } from './thread'
+import { TRAY_COMPONENTS } from './tray'
 import { UI_COMPONENTS } from './ui'
 import { WINDOW_COMPONENTS } from './window'
 
@@ -16,6 +17,7 @@ export const COMPONENTS = {
   ...SIDEBAR_COMPONENTS,
   ...WINDOW_COMPONENTS,
   ...PAGES_COMPONENTS,
+  ...TRAY_COMPONENTS,
   ...SETTINGS_COMPONENTS,
   ...UI_COMPONENTS,
 } as const satisfies Record<string, ComponentSpec>
