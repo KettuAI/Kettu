@@ -79,14 +79,15 @@ const STYLES =
 const CHARTS =
   "charts lists a sheet's charts, drawn over its grid from its own cells and kept as charts in " +
   `Excel: at most ${SHEET_LIMITS.charts}, each {"type", "data", "at", "title", "by", "width", ` +
-  `"height", "legend"}. type is one of ${CHART_TYPES.join(', ')} (column draws upright bars, bar ` +
+  `"height", "legend", "hiddenCells"}. type is one of ${CHART_TYPES.join(', ')} (column draws upright bars, bar ` +
   'flat ones). data is the block of cells it reads, such as "A1:C7", on the same sheet: by ' +
   'default the first row names the series and the first column holds the categories, each other ' +
   'column a series; "by": "rows" turns that round, the first column naming the series. A pie ' +
   'draws the first series. Values are numbers or formulas; text and empty cells are gaps. at is ' +
   'the cell its top left corner sits on, such as "E2", best beside the data rather than over it. ' +
   `width and height are in pixels, ${CHART_WIDTH} by ${CHART_HEIGHT} when left out. title is ` +
-  "optional; legend shows the series' names, on by default for a pie or more than one series. " +
+  "optional; legend shows the series' names, on by default for a pie or more than one series; " +
+  'hiddenCells true also draws rows and columns that are filtered out or hidden. ' +
   'Example: "charts": [{"type": "column", "data": "A1:D5", "at": "F2", "title": "Spend by team"}].'
 
 const FILTERS =
