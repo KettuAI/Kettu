@@ -51,7 +51,7 @@ export function BrokenProgramNotice({
       }
       more={
         <>
-          {reinstall && <CommandLine command={reinstall} />}
+          {reinstall && <CommandLine command={reinstall} wrap />}
           {output && (
             <Collapsible open={open} onOpenChange={setOpen}>
               <span className="k-end k-wrap">

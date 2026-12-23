@@ -918,7 +918,7 @@ function VersionWarningNotice({ status }: { status: AgentStatus }) {
           </HarnessUpdateButton>
         ) : undefined
       }
-      more={update ? <CommandLine command={update.command} /> : undefined}
+      more={update ? <CommandLine command={update.command} wrap /> : undefined}
     >
       {update
         ? t('harnesses.versionWarning.bodyUpdate', { update: update.version })
@@ -1020,7 +1020,7 @@ function TaskNotice({ status, installed }: { status: AgentStatus; installed: boo
         }
         more={
           <>
-            <CommandLine command={cliUpdate.command} />
+            <CommandLine command={cliUpdate.command} wrap />
             {status.cli?.installed && (
               <span className="ui-sg-hint k-break" data-selectable="">
                 {t('updates:command.copyInUse', { path: status.cli.installed.path })}
