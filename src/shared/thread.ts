@@ -1460,6 +1460,8 @@ export type ThreadEntry =
       dismissed?: boolean
       /** The user restarted the session here: a small line, its description how the tools differ. */
       restarted?: true
+      /** The session's model provider changed here, null for the agent's own sign-in: a small line. */
+      runsOn?: { providerId: string | null }
     }
   | {
       kind: 'compaction'
@@ -1601,6 +1603,8 @@ export interface TakeoverEntry {
   roleTitle?: string
   /** Display title of the role exited during this handover. */
   clearedRoleTitle?: string
+  /** The model provider it runs on, null once it left one for its own sign-in; absent without one. */
+  provider?: string | null
   after: string | null
 }
 
@@ -4523,7 +4527,10 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
             (value.providerKey.providerId === null ||
               typeof value.providerKey.providerId === 'string'))) &&
         (value.dismissed === undefined || typeof value.dismissed === 'boolean') &&
-        (value.restarted === undefined || value.restarted === true)
+        (value.restarted === undefined || value.restarted === true) &&
+        (value.runsOn === undefined ||
+          (isRecord(value.runsOn) &&
+            (value.runsOn.providerId === null || typeof value.runsOn.providerId === 'string')))
       )
     case 'compaction':
       return (

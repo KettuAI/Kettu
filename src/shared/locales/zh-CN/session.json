@@ -1758,6 +1758,7 @@
     "credentialsClearedHint": "已清除 {{agent}} 的本地失效凭据，请选择下方方式重新登录。"
   },
   "takeover": {
+    "ownSignIn": "使用自己的登录",
     "title": "由 {{agent}} 接手",
     "carried_other": "由 {{agent}} 接手 · 带上前面 {{count}} 轮",
     "roleTitle": "{{agent}} 切换为角色「{{role}}」",
