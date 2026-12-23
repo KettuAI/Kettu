@@ -511,14 +511,14 @@ describe('SessionManager decision waiting & queue settlement', () => {
     await vi.waitFor(() => expect(h.prompts).toHaveLength(1))
 
     const first = h.sessions.decisionCreated(id, sampleDecisionRequest(true, 'Block 1'))!
-    const from = { sessionId: 'other', title: 'Other session', report: false }
+    const from = { sessionId: 'other', title: 'Other session', report: false as const }
     const sent = await h.sessions.sendFromTool(id, 'Stop and do this', from, true)
     expect(sent.delivered).toBe('interrupted')
     h.releasePrompt()
     await vi.waitFor(() => expect(h.prompts).toHaveLength(2))
     // It starts a turn of its own and never joins the one being stopped.
     expect(h.steers).toHaveLength(0)
-    expect((await first.answer).kind).toBe('ended')
+    expect(await first.answer).toMatchObject({ kind: 'ended' })
     await vi.waitFor(() => expect(h.sessions.summary(id).status).toBe('ready'))
   })
 
