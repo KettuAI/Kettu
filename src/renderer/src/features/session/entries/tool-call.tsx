@@ -327,7 +327,7 @@ export function StepCard({
         copied={fileAccessResult.copied}
       />
     ) : label.verb && label.target ? (
-      <ToolSummary entry={entry} target={label.target} note={note} />
+      <ToolSummary entry={entry} target={label.target} files={label.files} note={note} />
     ) : (
       note
     )

@@ -885,6 +885,12 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   const currentDial =
     !isBotMode && currentEffortOpt ? dialStops(currentEffortOpt, curEffortVal) : null
 
+  // What the session runs on: its provider, or the account where the agent has providers too.
+  const activeSource = effectiveActiveProvider
+    ? (activeProviderRecord?.name ?? effectiveActiveProvider.providerId)
+    : surface === 'session' && activeProviderConfig?.bindings.length && !activeOfficialDisabled
+      ? activeStatus?.account?.label || t('providers.officialGroup')
+      : null
   const triggerModelName = (() => {
     if (!activeAgentId) return tSession('newSession.chooseAgentShort')
     if (effectiveActiveProvider) {
@@ -953,12 +959,12 @@ export const AgentModelPicker = memo(function AgentModelPicker({
             return {
               id: o.id,
               active: activeSpeed || expandedContext,
-              label: choice?.name ?? '',
+              label: choice ? names.choice(choice.name) : '',
               tone: intense ? ('intense' as const) : ('accent' as const),
               icon: activeSpeed ? <Glyph icon={FlashIcon} size={11} /> : undefined,
             }
           }),
-    [isBotMode, currentSelectOpts, curSelectPicks],
+    [isBotMode, currentSelectOpts, curSelectPicks, names],
   )
 
   const triggerIndicators = useMemo(
@@ -1872,8 +1878,8 @@ export const AgentModelPicker = memo(function AgentModelPicker({
             const expandedContext = contextWindow && index > 0
             return {
               id: c.value,
-              label: c.name,
-              hint: c.description ?? o.description ?? c.name,
+              label: names.choice(c.name),
+              hint: c.description ?? o.description ?? names.choice(c.name),
               ...(activeSpeed
                 ? {
                     trigger: true,
@@ -2568,11 +2574,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
                     </span>
                   </>
                 )}
-                {effectiveActiveProvider && (
-                  <span className="kmp-prov">
-                    {activeProviderRecord?.name ?? effectiveActiveProvider.providerId}
-                  </span>
-                )}
+                {activeSource && <span className="kmp-prov">{activeSource}</span>}
                 <span className="ui-mdpc__name" data-accent={outOfCredit ? undefined : ''}>
                   <Swap id={`${activeAgentId}:${triggerModelName}`}>{triggerModelName}</Swap>
                 </span>

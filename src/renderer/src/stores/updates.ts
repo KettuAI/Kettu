@@ -50,6 +50,8 @@ interface UpdatesStore {
   updatedDismissed: boolean
   /** The dialog that restarts into a downloaded update, which only Restart opens. */
   dialogOpen: boolean
+  /** Set when Restart in the release notes opened that dialog, which then leaves the notes out. */
+  dialogAfterNotes: { error: unknown } | null
   /** Target release currently shown in the in-app release notes modal, or null when closed. */
   releaseNotesTarget: ReleaseNotesTarget | null
   /** Harness updates asked for that wait for the harness's running sessions to end. */
@@ -83,6 +85,7 @@ export const useUpdatesStore = create<UpdatesStore>()(() => ({
   justChecked: false,
   updatedDismissed: false,
   dialogOpen: false,
+  dialogAfterNotes: null,
   releaseNotesTarget: null,
   harnessWaiting: [],
   harnessQueued: [],
@@ -119,7 +122,10 @@ export function askUpdateList(): boolean {
 
 /** Shows what the downloaded update brings, with Restart now and Later. */
 export function openUpdateDialog(open = true): void {
-  useUpdatesStore.setState((s) => transitionUpdateDialogOpen(s, open))
+  useUpdatesStore.setState((s) => ({
+    ...transitionUpdateDialogOpen(s, open),
+    dialogAfterNotes: null,
+  }))
 }
 
 /** Opens the in-app release notes modal for a specific version without launching a browser. */
@@ -296,6 +302,29 @@ let justCheckedTimer: ReturnType<typeof setTimeout> | undefined
  */
 export function restartToUpdate(): void {
   openUpdateDialog()
+}
+
+/**
+ * Restarts into the update from its release notes at once. Only work that the restart would stop
+ * opens the update dialog, without the notes just read; main asks about unsaved files itself.
+ */
+export async function restartFromReleaseNotes(): Promise<void> {
+  const { updates } = window.kettu
+  const ask = (error: unknown): void => {
+    closeReleaseNotes()
+    useUpdatesStore.setState({ dialogOpen: true, dialogAfterNotes: { error } })
+  }
+  const target = useUpdatesStore.getState().releaseNotesTarget
+  const work = await updates.runningWork().catch(() => null)
+  // The notes were closed while the work was read, so the restart is no longer wanted.
+  if (!target || useUpdatesStore.getState().releaseNotesTarget !== target) return
+  if (work && work.sessions.length + work.terminals.length > 0) return ask(null)
+  try {
+    await updates.restart()
+    if (useUpdatesStore.getState().releaseNotesTarget === target) closeReleaseNotes()
+  } catch (error) {
+    ask(error)
+  }
 }
 
 export async function checkForUpdates(): Promise<void> {

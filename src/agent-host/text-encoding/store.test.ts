@@ -42,6 +42,25 @@ describe('FileEncodingStore', () => {
     await store.flush()
   })
 
+  it('forgets a file, and keeps that a choice was insisted on (#9818)', async () => {
+    const folder = await tempFolder('kettu-encodings-')
+    const store = new FileEncodingStore(folder, log)
+    await store.set('/p', 'a.txt', 'big5')
+    await store.set('/p', 'b.txt', 'big5')
+    await store.set('/p', 'b.txt', 'big5')
+    await store.forget('/p', 'a.txt', 'gb18030')
+    expect(await store.get('/p', 'a.txt')).toEqual({ file: 'big5', project: 'big5' })
+    await store.forget('/p', 'a.txt', 'big5')
+    await store.flush()
+    const again = new FileEncodingStore(folder, log)
+    expect(await again.get('/p', 'a.txt')).toEqual({ file: null, project: 'big5' })
+    expect(await again.get('/p', 'b.txt')).toEqual({
+      file: 'big5',
+      project: 'big5',
+      insisted: true,
+    })
+  })
+
   it('drops what does not read and the oldest files over the limit', () => {
     const files: Record<string, unknown> = { bad: { encoding: 'nope', at: 1 }, odd: 3 }
     for (let i = 0; i <= ENCODING_FILES_LIMIT; i++) files[`f${i}`] = { encoding: 'big5', at: i }
