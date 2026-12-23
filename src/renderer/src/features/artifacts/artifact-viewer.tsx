@@ -1461,9 +1461,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const ground =
     kind === 'slides' ? 'stage' : kind === 'document' ? 'paper' : dotted ? 'dots' : 'plain'
   if (states.error === 'previewOnly') {
-    body = (
-      <PreviewOnly id={id} title={title} canvas={kind === 'canvas'} summary={summary ?? null} />
-    )
+    body = <PreviewOnly id={id} canvas={kind === 'canvas'} summary={summary ?? null} />
   } else if (states.error) {
     // The shell stays: the kind's sketch, why, Retry or what else may open, and the agent's repair.
     const missing = states.error === 'missing'

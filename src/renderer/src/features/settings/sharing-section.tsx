@@ -15,6 +15,7 @@ import {
   CLOUDFLARE_FREE_WORKERS,
   CLOUDFLARE_TOKEN,
   CLOUDFLARE_TOKENS_URL,
+  shownAccess,
   type CloudflareAccountChoice,
   type PublishedArtifact,
   type SharingResult,
@@ -517,7 +518,9 @@ export function PublishedRow({ page, title }: { page: PublishedArtifact; title?:
           <>
             <span className="k-name">{title ?? page.url}</span>
             <Pill>{t(`sharing.published.where.${page.target}`)}</Pill>
-            {page.target === 'kettu' && <Pill>{t(`artifacts:share.access.${page.access}`)}</Pill>}
+            {page.target === 'kettu' && (
+              <Pill>{t(`artifacts:share.access.${shownAccess(page)}`)}</Pill>
+            )}
             {page.otherAccount && owned && (
               <Pill tone="warning">{t('sharing.published.otherAccountBadge')}</Pill>
             )}

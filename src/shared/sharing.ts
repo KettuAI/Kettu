@@ -14,6 +14,16 @@ export type ShareAccess = 'private' | 'code' | 'public'
 
 export const SHARE_ACCESS: readonly ShareAccess[] = ['private', 'code', 'public']
 
+/** The wider of two levels: the one more people can open a page at. */
+export function widestAccess(a: ShareAccess, b: ShareAccess): ShareAccess {
+  return SHARE_ACCESS.indexOf(a) >= SHARE_ACCESS.indexOf(b) ? a : b
+}
+
+/** The level to show for a page: the widest it may have while a change to it is unanswered. */
+export function shownAccess(page: Pick<PublishedArtifact, 'access' | 'unconfirmed'>): ShareAccess {
+  return page.unconfirmed ?? page.access
+}
+
 /** What a new page published to Kettu is, unless the user picks another level. */
 export const DEFAULT_SHARE_ACCESS: ShareAccess = 'private'
 
@@ -106,6 +116,12 @@ export interface PublishedArtifact {
   code: string | null
   /** The service takes no access code for the page for now, after too many wrong ones. */
   codeLocked: boolean
+  /**
+   * A change to who can open the page, its code or its being online got no answer, so `access` and
+   * `code` may be out of date: the widest level the page may have. Absent once the service has said
+   * again, and from hosts older than 0.1.101.
+   */
+  unconfirmed?: ShareAccess
 }
 
 /** A Kettu account's cloud storage, in bytes, as the service last said. */
@@ -120,6 +136,8 @@ export interface KettuSharing {
   account: { email: string } | null
   /** Null until the service answered for the account signed in. */
   storage: SharingStorage | null
+  /** The service could not be asked about the pages last time, so they are as it said before that. */
+  unreached?: true
 }
 
 /** An account a token can publish to, for the user to choose from. */
@@ -187,7 +205,16 @@ export type SharingFailure =
   | 'failed'
 
 export type SharingResult =
-  { status: SharingStatus } | { failed: SharingFailure; message: string | null }
+  | { status: SharingStatus }
+  | {
+      failed: SharingFailure
+      message: string | null
+      /**
+       * Changing or stopping a page failed and it is certainly as it was before. Without it nobody
+       * can say, as when the host itself did not answer or is older than 0.1.101.
+       */
+      unchanged?: true
+    }
 
 /** A one-time address that opens the publisher's own page, or why there is none. */
 export type SharingOpenResult = { url: string } | { failed: SharingFailure; message: string | null }
