@@ -155,7 +155,7 @@ export function ImportSessionsDialog(props: ImportSessionsDialogProps = {}) {
     state.batchItems.length > 0 ? completedBatchCount / state.batchItems.length : 0
 
   const subtitle = state.batchActive
-    ? t(noProject ? 'import.batchSubtitleNoProject' : 'import.batchSubtitle')
+    ? t(state.batchNoProject ? 'import.batchSubtitleNoProject' : 'import.batchSubtitle')
     : state.viewState === 'empty'
       ? t('import.emptySubtitle')
       : state.remoteHostName
@@ -167,16 +167,7 @@ export function ImportSessionsDialog(props: ImportSessionsDialogProps = {}) {
     showToolbar && state.harnessSummary.total > 0 && state.harnessSummary.chips.length > 0
 
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(next, details) => {
-        if (!next && state.batchRunning && details.reason === 'escape-key') {
-          details.cancel()
-          return
-        }
-        state.handleOpenChange(next)
-      }}
-    >
+    <Dialog open={open} onOpenChange={state.handleOpenChange}>
       <SettingsDialogContent data-session-import-dialog="" className="kettu-imp-dialog">
         <div className="kettu-imp__head">
           <div className="kettu-imp__head-row">
@@ -190,19 +181,17 @@ export function ImportSessionsDialog(props: ImportSessionsDialogProps = {}) {
                   ? t('import.title', { project: t('project.noProject') })
                   : t('import.dialogTitle')}
             </DialogTitle>
-            {!state.batchActive && (
-              <DialogClose
-                render={
-                  <button
-                    type="button"
-                    className="ui-as-icon-btn"
-                    aria-label={t('common:actions.close')}
-                  />
-                }
-              >
-                <HugeiconsIcon icon={Cancel01Icon} strokeWidth={1.9} className="size-4" />
-              </DialogClose>
-            )}
+            <DialogClose
+              render={
+                <button
+                  type="button"
+                  className="ui-as-icon-btn"
+                  aria-label={t('common:actions.close')}
+                />
+              }
+            >
+              <HugeiconsIcon icon={Cancel01Icon} strokeWidth={1.9} className="size-4" />
+            </DialogClose>
           </div>
           <DialogDescription className="kettu-imp__subtitle">{subtitle}</DialogDescription>
         </div>
@@ -380,6 +369,36 @@ export function ImportSessionsDialog(props: ImportSessionsDialogProps = {}) {
             </div>
             <UnreadableNote count={state.unreadableCount} />
           </div>
+        ) : state.viewState === 'search_error' ? (
+          <div className="kettu-imp__center" role="alert">
+            <div className="kettu-imp__icon-tile">
+              <HugeiconsIcon icon={Alert02Icon} strokeWidth={1.9} className="size-5 text-danger" />
+            </div>
+            <h3 className="kettu-imp__center-title">
+              {t('import.searchErrorTitle', { query: state.query.trim() })}
+            </h3>
+            <p className="kettu-imp__center-desc">{state.searchError}</p>
+            <div className="kettu-imp__center-actions">
+              <Button variant="outline" size="md" onClick={state.clearFilters}>
+                {t('import.clearSearch')}
+              </Button>
+              <Button variant="default" size="md" onClick={state.retrySearch}>
+                {t('common:actions.retry')}
+              </Button>
+            </div>
+          </div>
+        ) : state.viewState === 'searching_more' ? (
+          <div className="kettu-imp__center" role="status">
+            <div className="kettu-imp__icon-tile">
+              <Spinner className="size-5" />
+            </div>
+            <h3 className="kettu-imp__center-title">
+              {state.query.trim()
+                ? t('import.stillLookingTitle', { query: state.query.trim() })
+                : t('import.stillLookingFilterTitle')}
+            </h3>
+            <p className="kettu-imp__center-desc">{t('import.stillLookingDescription')}</p>
+          </div>
         ) : state.viewState === 'no_match' ? (
           <div className="kettu-imp__center">
             <div className="kettu-imp__icon-tile">
@@ -387,10 +406,14 @@ export function ImportSessionsDialog(props: ImportSessionsDialogProps = {}) {
             </div>
             <h3 className="kettu-imp__center-title">
               {state.query.trim()
-                ? t('import.noMatchTitle', { query: state.query.trim() })
-                : t('import.noFilterMatchTitle')}
+                ? t(state.hasMore ? 'import.noMatchYetTitle' : 'import.noMatchTitle', {
+                    query: state.query.trim(),
+                  })
+                : t(state.hasMore ? 'import.noFilterMatchYetTitle' : 'import.noFilterMatchTitle')}
             </h3>
-            <p className="kettu-imp__center-desc">{t('import.noMatchDescription')}</p>
+            <p className="kettu-imp__center-desc">
+              {t(state.hasMore ? 'import.noMatchYetDescription' : 'import.noMatchDescription')}
+            </p>
             <div className="kettu-imp__center-actions">
               {state.scope === 'project' && (
                 <Button variant="outline" size="md" onClick={() => state.changeScope('all')}>
@@ -400,6 +423,11 @@ export function ImportSessionsDialog(props: ImportSessionsDialogProps = {}) {
               <Button variant="outline" size="md" onClick={state.clearFilters}>
                 {t('import.clearSearch')}
               </Button>
+              {state.hasMore && (
+                <Button variant="default" size="md" onClick={state.showMore}>
+                  {t('import.showMore')}
+                </Button>
+              )}
             </div>
             <UnreadableNote count={state.unreadableCount} />
           </div>
@@ -414,6 +442,14 @@ export function ImportSessionsDialog(props: ImportSessionsDialogProps = {}) {
               tabIndex={0}
               onKeyDown={handleListKeyDown}
             >
+              {state.searchError !== null && (
+                <div className="kettu-imp__notice-card kettu-imp__incomplete" role="alert">
+                  <span>{t('import.searchIncomplete', { reason: state.searchError })}</span>
+                  <Button variant="outline" size="xs" onClick={state.retrySearch}>
+                    {t('common:actions.retry')}
+                  </Button>
+                </div>
+              )}
               {state.projectGroups.map((group) => (
                 <section key={group.key} className="kettu-imp__group" aria-label={group.name}>
                   <div className="kettu-imp__group-head">
@@ -485,7 +521,7 @@ export function ImportSessionsDialog(props: ImportSessionsDialogProps = {}) {
                   </div>
                 </section>
               ))}
-              {state.hasMore && (
+              {state.hasMore && state.searchError === null && (
                 <div className="kettu-imp__more">
                   <Button
                     variant="outline"
@@ -551,9 +587,12 @@ export function ImportSessionsDialog(props: ImportSessionsDialogProps = {}) {
                         })
                       : t('import.batchStatusDone', { count: importedBatchCount })}
               </span>
+              {state.batchRunning && (
+                <span className="kettu-imp__foot-note">{t('import.batchBackground')}</span>
+              )}
             </div>
             <div className="kettu-imp__foot-actions">
-              {state.batchRunning && (
+              {state.batchItems.some((item) => item.status === 'pending') && (
                 <Button variant="outline" size="md" onClick={state.stopRemainingBatch}>
                   {t('import.stopRemaining')}
                 </Button>

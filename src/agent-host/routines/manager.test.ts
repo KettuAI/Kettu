@@ -1133,7 +1133,7 @@ describe('RoutinesManager', () => {
     expect(h.timerDelay()).toBe(60_000)
   })
 
-  it('skips a one-off due during a pause whichever of the limits and the wake comes first (#8762)', async () => {
+  it('holds a one-off due during a pause whichever of the limits and the wake comes first (#8762)', async () => {
     const minute = 60_000
     const near: PlanLimit = {
       window: 'five_hour',
@@ -1169,9 +1169,11 @@ describe('RoutinesManager', () => {
 
     for (const limitsFirst of [false, true]) {
       const held = await wake('2026-11-25T12:01', limitsFirst)
-      expect(held.createdRuns).toHaveLength(0)
+      // It could not run at its time, and does so once now that the limit is gone.
+      expect(held.createdRuns).toHaveLength(1)
       expect([...held.store.runs.values()]).toMatchObject([
         { status: 'skipped', reason: 'plan_limit' },
+        { trigger: 'catch-up' },
       ])
       // The time at the reset itself still runs.
       const atReset = await wake('2026-11-25T12:02', limitsFirst)
