@@ -15,6 +15,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@renderer/components/ui/dialog'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { resolveHostDefaultAgent } from '@renderer/features/session/new-session/default-agent'
 import { menuAgents } from '@renderer/features/session/new-session/start-options'
 import { SettingSwitch } from '@renderer/features/settings/controls'
@@ -41,13 +42,10 @@ const SHELLS: readonly Shell[] = isWindows
 function useCopied(): [string | null, (key: string, text: string) => void] {
   const [copied, setCopied] = useState<string | null>(null)
   const copy = (key: string, text: string): void => {
-    void navigator.clipboard?.writeText(text).then(
-      () => {
-        setCopied(key)
-        window.setTimeout(() => setCopied((last) => (last === key ? null : last)), 1800)
-      },
-      () => undefined,
-    )
+    void copyOrTell(text, () => {
+      setCopied(key)
+      window.setTimeout(() => setCopied((last) => (last === key ? null : last)), 1800)
+    })
   }
   return [copied, copy]
 }

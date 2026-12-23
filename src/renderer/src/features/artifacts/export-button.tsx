@@ -29,6 +29,7 @@ import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-s
 import { Button } from '@renderer/components/ui/button'
 import { toast } from '@renderer/components/ui/toast'
 import { useArtifactFormats } from '@renderer/features/slots/export-slot'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { basename } from '@renderer/lib/format'
 import { artifactRefOf, errorMessage, host } from '@renderer/lib/host'
 import { useHostHas, useHostHasRecord } from '@renderer/lib/host-features'
@@ -233,8 +234,7 @@ export function ArtifactExport({
             async (version) => {
               const path = CONTENT_ENTRIES.document
               const { bytes } = await host('artifacts.file', { id, version, path })
-              await navigator.clipboard.writeText(new TextDecoder().decode(bytes))
-              toast(t('doc.export.copied'))
+              await copyOrTell(new TextDecoder().decode(bytes), () => toast(t('doc.export.copied')))
             },
             failed,
           ),

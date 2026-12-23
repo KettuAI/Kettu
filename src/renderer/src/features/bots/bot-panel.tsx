@@ -92,6 +92,7 @@ import { TurnDots } from '@renderer/features/session/turn-dots'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { formatBotModelDisplay } from '@renderer/lib/bot-ui-state'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { basename, clockTime, monthDay, shortAgo, shortDuration } from '@renderer/lib/format'
 import { botHost, errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath, onHost } from '@renderer/lib/host-paths'
@@ -2445,11 +2446,8 @@ function TaskAlertCard({ request }: { request: BotRequest }) {
   }
 
   const handleCopy = () => {
-    if (!raw || typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return
-    void navigator.clipboard
-      .writeText(raw)
-      .then(() => setCopied(true))
-      .catch(() => {})
+    if (!raw) return
+    void copyOrTell(raw, () => setCopied(true))
   }
 
   return (

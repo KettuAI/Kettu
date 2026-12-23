@@ -12,6 +12,7 @@ import {
   ServerStack02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { randomId } from '@shared/random-id'
 import {
   applySshLoginChange,
   findDuplicateSshServer,
@@ -128,12 +129,6 @@ export function SshAddDialog({
       )}
     </Dialog>
   )
-}
-
-function newRequestId(): string {
-  return typeof crypto !== 'undefined' && 'randomUUID' in crypto
-    ? crypto.randomUUID()
-    : `${Date.now()}-${Math.random().toString(36).slice(2)}`
 }
 
 function SshAddDialogBody({
@@ -284,7 +279,7 @@ function SshAddDialogBody({
     if (confirmedKey) trustedRef.current = { target, key: confirmedKey }
     const trustedKey =
       confirmedKey ?? (trustedRef.current?.target === target ? trustedRef.current.key : undefined)
-    const requestId = newRequestId()
+    const requestId = randomId()
     requestRef.current = requestId
     setProblem(null)
     setPhase({ kind: 'connecting', requestId })

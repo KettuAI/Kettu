@@ -3,6 +3,7 @@ import { Copy01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { DEBUG_OFF } from '@shared/debug'
 import { toast } from '@renderer/components/ui/toast'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostContext } from '@renderer/lib/host-features'
 import { isWeb } from '@renderer/lib/platform'
@@ -142,7 +143,7 @@ function PortLine({ name, value, note }: { name: string; value: string | null; n
           label={t('advanced.debugMode.copy', { name })}
           icon={copied ? Tick02Icon : Copy01Icon}
           onClick={() => {
-            void navigator.clipboard.writeText(value).then(() => {
+            void copyOrTell(value, () => {
               setCopied(true)
               setTimeout(() => setCopied(false), 1500)
             })

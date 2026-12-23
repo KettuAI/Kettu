@@ -8,7 +8,7 @@ import { Button } from '@renderer/components/affect/button'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { openUpdatesFromCommand } from '@renderer/features/updates/open-updates'
-import { errorMessage } from '@renderer/lib/host'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { useSourceListing } from './share-hooks'
 
 /** Copies the listing's web page as the service gave it; nothing shows for one without a page. */
@@ -17,10 +17,7 @@ export function CopyLinkButton({ url, size = 'md' }: { url: unknown; size?: 'sm'
   const link = marketplaceShareUrl(url)
   if (link === null) return null
   const copy = () => {
-    const written = navigator.clipboard?.writeText(link)
-    void written
-      ?.then(() => toast(t('share.copiedToast'), undefined, { tone: 'success' }))
-      .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
+    void copyOrTell(link, () => toast(t('share.copiedToast'), undefined, { tone: 'success' }))
   }
   return (
     <Tooltip>

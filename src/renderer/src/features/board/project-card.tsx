@@ -6,6 +6,7 @@ import { computeProjectCardRowLayout } from '@shared/board'
 import { changedFileCount } from '@shared/git'
 import { Bar } from '@renderer/components/ui/bar'
 import { Button } from '@renderer/components/ui/button'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { openGitPane } from '@renderer/features/git/pane/open-pane'
 import { contextSummary, shownUsage } from '@renderer/features/session/composer/context-bar'
 import { useHostInfo } from '@renderer/features/session/composer/host-info'
@@ -401,7 +402,7 @@ export function ProjectCard({
               variant="ghost"
               size="xs"
               onClick={() => {
-                void navigator.clipboard.writeText(rawPath).then(() => setCopied(true))
+                void copyOrTell(rawPath, () => setCopied(true))
               }}
             >
               <PaneIcon icon={copied ? Tick02Icon : Copy01Icon} size={12} />

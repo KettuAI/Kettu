@@ -2,6 +2,7 @@
 // as single-line atomic quote chips and expand to standard Markdown blockquotes when sent.
 
 import { create } from 'zustand'
+import { randomId } from '@shared/random-id'
 import { formatSelectionQuoteBlock, normalizeQuoteText } from '../selection-quote'
 import { readDraftQuotes, writeDraftQuotes, type DraftQuote } from './drafts'
 import { addStoredRefs } from './stored-refs'
@@ -166,10 +167,7 @@ export function restoreDraftQuotes(draft: string, items: readonly DraftQuote[]):
 
 function nextQuoteId(used: ReadonlySet<string>): string {
   for (let attempt = 0; attempt < 8; attempt++) {
-    const random =
-      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? crypto.randomUUID().replace(/-/g, '').slice(0, 8)
-        : Math.random().toString(36).slice(2, 10)
+    const random = randomId().replace(/-/g, '').slice(0, 8)
     const id = `q${random}`
     if (!used.has(id)) return id
   }

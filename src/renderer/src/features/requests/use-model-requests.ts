@@ -8,6 +8,7 @@ import type {
 } from '@shared/model-requests'
 import type { SessionView } from '@shared/thread'
 import { useSessionView } from '@renderer/features/session/use-thread'
+import { copyText } from '@renderer/lib/copy-text'
 import { errorMessage, host } from '@renderer/lib/host'
 
 // The newest page is read again this long after the session's latest request changes, so a
@@ -395,9 +396,7 @@ export function useRequestRaw(sessionId: string, raw: string | null): RequestRaw
         // The card closed or moved on while it was read, so nothing asks for the copy any more.
         if (epochRef.current !== epoch) return
       }
-      try {
-        await navigator.clipboard.writeText(JSON.stringify(whole.records, null, 2))
-      } catch {
+      if (!(await copyText(JSON.stringify(whole.records, null, 2)))) {
         patch(epoch, { copying: false, copyError: { kind: 'write' } })
         return
       }

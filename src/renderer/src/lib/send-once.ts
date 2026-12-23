@@ -9,15 +9,9 @@ import {
   timedOut,
   type PendingSend,
 } from '@shared/pending-send'
+import { randomId } from '@shared/random-id'
 import { errorMessage, hostAt } from './host'
 import { i18n } from './i18n'
-
-export function newRequestId(): string {
-  // A page served over plain HTTP has no `randomUUID`.
-  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-    ? crypto.randomUUID()
-    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
-}
 
 /** What to show for a message that got no answer or failed. */
 export function sendErrorMessage(error: unknown): string {
@@ -62,7 +56,7 @@ export async function sendOnce<T>(options: {
   const message = fingerprint(options.sent)
   const key = `${place}\0${scope}\0${message}`
   const before = kept.get(key)
-  const pending = nextSend(before, { scope, message, options: '' }, newRequestId)
+  const pending = nextSend(before, { scope, message, options: '' }, randomId)
   try {
     const result = await send(pending.requestId, pending === before)
     if (kept.get(key) === pending) kept.delete(key)

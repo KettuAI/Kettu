@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next'
 import type { TaskKeptWorktree, TaskView } from '@shared/workflow'
 import { Button } from '@renderer/components/ui/button'
 import { toast } from '@renderer/components/ui/toast'
-import { copyText } from '@renderer/features/settings/remote-web-admin'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { askRemoval, shownState } from '@renderer/features/worktrees/remove-worktree-model'
 import { errorMessage, host, taskHost } from '@renderer/lib/host'
@@ -47,7 +47,7 @@ function KeptRow({ view, kept }: { view: TaskView; kept: TaskKeptWorktree }) {
   const open = async () => {
     try {
       if (opens) await window.kettu.shell.showItem(kept.path)
-      else if (await copyText(kept.path)) toast(t('kept.pathCopied'))
+      else await copyOrTell(kept.path, () => toast(t('kept.pathCopied')))
     } catch (error) {
       toast(errorMessage(error), undefined, { tone: 'warning' })
     }
