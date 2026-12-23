@@ -197,7 +197,7 @@
       "update": "Update"
     },
     "needSession": {
-      "text": "New models appear once you open a {{agent}} session",
+      "text": "Open a {{agent}} session for new models",
       "open": "Open session"
     }
   },
