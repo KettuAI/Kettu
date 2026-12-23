@@ -1,6 +1,7 @@
 // Where a message that came through a Bot's channel is from, and who wrote it.
 
 import { isBotTurnAccess, type BotTurnAccess } from './bot-channel-roles'
+import { cutText } from './whole-text'
 
 /** A message the owner sent from a Bot's chat channel: where it came from, for its line and the reply. */
 export interface FromChannel {
@@ -51,7 +52,7 @@ function parseResults(value: unknown): ChannelRoutineResult[] {
     if (typeof item !== 'object' || item === null) return []
     const { routine, text } = item as Record<string, unknown>
     if (typeof routine !== 'string' || typeof text !== 'string' || text.trim() === '') return []
-    return [{ routine: routine.slice(0, 200), text: text.slice(0, RESULT_CHARS) }]
+    return [{ routine: cutText(routine, 200), text: cutText(text, RESULT_CHARS) }]
   })
 }
 
@@ -60,7 +61,7 @@ export function parseFromChannel(value: unknown): FromChannel | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
   const raw = value as Record<string, unknown>
   const text = (v: unknown, max: number) =>
-    typeof v === 'string' && v.trim() !== '' ? v.trim().slice(0, max) : undefined
+    typeof v === 'string' && v.trim() !== '' ? cutText(v.trim(), max) : undefined
   const channelKey = text(raw.channelKey, 200)
   const title = text(raw.title, 80)
   if (!channelKey || !title) return undefined
@@ -77,7 +78,7 @@ export function parseFromChannel(value: unknown): FromChannel | undefined {
       ? (() => {
           const o = q as Record<string, unknown>
           const authorLabel = text(o.authorLabel, 120)
-          const body = typeof o.text === 'string' ? o.text.slice(0, FROM_CHANNEL_QUOTE_CHARS) : ''
+          const body = typeof o.text === 'string' ? cutText(o.text, FROM_CHANNEL_QUOTE_CHARS) : ''
           return authorLabel && body.trim() ? { authorLabel, text: body } : undefined
         })()
       : undefined

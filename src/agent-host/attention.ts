@@ -7,6 +7,7 @@ import type { NotificationSoundScenario } from '@shared/notification-sounds'
 import { plainLine } from '@shared/plain-line'
 import { splitRecommended } from '@shared/recommended'
 import type { LiveQuickOptions } from '@shared/remote/push'
+import { cutText } from '@shared/whole-text'
 import {
   previewsCommand,
   type PendingPermission,
@@ -166,7 +167,7 @@ export function liveQuickOptions(
         multiSelect: false,
         items: chosen.map((item) => ({
           id: String(item.index),
-          label: item.label.slice(0, 64),
+          label: cutText(item.label, 64),
           style: item.recommended ? 'recommended' : 'normal',
         })),
       },
@@ -191,9 +192,9 @@ export function liveQuickOptions(
           questionCount: 1,
           multiSelect: false,
           items: [
-            { id: allowOnce.id, label: allowOnce.name.slice(0, 48), style: 'allow' },
-            { id: deny.id, label: deny.name.slice(0, 48), style: 'deny' },
-            { id: allowAlways.id, label: allowAlways.name.slice(0, 64), style: 'recommended' },
+            { id: allowOnce.id, label: cutText(allowOnce.name, 48), style: 'allow' },
+            { id: deny.id, label: cutText(deny.name, 48), style: 'deny' },
+            { id: allowAlways.id, label: cutText(allowAlways.name, 64), style: 'recommended' },
           ],
         },
       }

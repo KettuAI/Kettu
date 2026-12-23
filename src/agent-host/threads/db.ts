@@ -22,6 +22,7 @@ import type { SessionOutputs } from '@shared/agent-host'
 import type { ArtifactBrief } from '@shared/host-control'
 import { githubReferenceFromLink, schemelessGitHubLinks } from '@shared/git'
 import { OUTLINE_TEXT } from '@shared/outline'
+import { cutText } from '@shared/whole-text'
 import {
   isRoutineRun,
   RECENT_RUNS,
@@ -1903,7 +1904,7 @@ export class ThreadDb {
       if (!head) return null
       const entries: OutlineRow[] = sql.userMessages.all(OUTLINE_TEXT, sessionId).map((row) => {
         const rawText = optionalText(row.text)
-        const text = rawText !== null ? stripLegacyBotContext(rawText).slice(0, OUTLINE_TEXT) : ''
+        const text = rawText !== null ? cutText(stripLegacyBotContext(rawText), OUTLINE_TEXT) : ''
         const rawTitle = optionalText(row.title)
         const title = rawTitle === null ? null : titleWithoutAhead(rawTitle).trim() || null
         const at = typeof row.at === 'number' && Number.isFinite(row.at) ? row.at : undefined
@@ -2028,7 +2029,7 @@ export class ThreadDb {
         }
         const markdown = this.replyMarkdownOf(row)
         if (markdown !== null && markdown.trim() !== '') {
-          reply = markdown.slice(0, OUTPUT_REPLY)
+          reply = cutText(markdown, OUTPUT_REPLY)
           break
         }
       }

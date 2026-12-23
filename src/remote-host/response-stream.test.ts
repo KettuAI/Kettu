@@ -124,6 +124,25 @@ describe('超过 64 KiB 的大响应流式分块传输（response-stream）', ()
     expect(decoded).toEqual(bigResult)
   })
 
+  it('sends half a character in a streamed answer as U+FFFD', async () => {
+    const sessions = Array.from({ length: 800 }, (_, i) => ({
+      id: `session-${i}`,
+      summary: `${'a'.repeat(139)}\ud83e`,
+      typed: '\\ud83c',
+    }))
+    const t = await setupServer(() => sessions)
+    const device = await t.connect([RESPONSE_STREAM_FEATURE])
+    await device.send({ type: 'request', id: 1, method: 'sessions.list' })
+    type Header = { type?: string; stream: number }
+    const header = (): Header | undefined =>
+      (device.messages as Header[]).find((m) => m.type === 'response.stream')
+    await expect.poll(header).toBeDefined()
+    const text = inflateRawSync(await device.download(header()!.stream)).toString('utf8')
+    expect(JSON.parse(text)).toEqual(
+      sessions.map((session) => ({ ...session, summary: `${'a'.repeat(139)}\ufffd` })),
+    )
+  })
+
   it('未声明 response-stream 的旧客户端仍收到常规单条 response，完全向后兼容', async () => {
     const bigResult = { content: 'legacy-client-line\n'.repeat(5000) }
     const t = await setupServer(() => bigResult)

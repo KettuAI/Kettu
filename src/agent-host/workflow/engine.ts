@@ -88,6 +88,7 @@ import {
 } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import type { AgentId, SessionProviderView } from '@shared/thread'
+import { cutText } from '@shared/whole-text'
 import type { MaterializedStepAttachment } from '../attachments'
 import { HostError, invalidParams, notFound, SESSION_CLOSING } from '../errors'
 import { t } from '../i18n'
@@ -1850,7 +1851,7 @@ export class TaskEngine implements TaskSessionHooks {
     const task: TaskRecord = {
       id: `t-${this.random().padEnd(12, '0').slice(0, 12)}`,
       projectPath,
-      title: title.slice(0, 120),
+      title: cutText(title, 120),
       ...(explicitTitle ? { titleManuallySet: true } : {}),
       ...(params.language ? { language: params.language } : {}),
       text: params.text,
@@ -7126,7 +7127,7 @@ export class TaskEngine implements TaskSessionHooks {
       const summary = [choice, text].filter(Boolean).join(' · ')
       if (summary) {
         this.maybeGenerateStepTitle(task, round, summary, {
-          directTitle: firstLine(summary).slice(0, 48),
+          directTitle: cutText(firstLine(summary), 48),
         })
       }
       await this.follow(task, round)
@@ -7341,7 +7342,7 @@ export class TaskEngine implements TaskSessionHooks {
           const summary = [choice, text].filter(Boolean).join(' · ')
           if (summary) {
             this.maybeGenerateStepTitle(task, fresh, summary, {
-              directTitle: firstLine(summary).slice(0, 48),
+              directTitle: cutText(firstLine(summary), 48),
             })
           }
           await this.follow(task, fresh)
@@ -8276,7 +8277,7 @@ export class TaskEngine implements TaskSessionHooks {
     return this.locked(() => {
       const task = this.task(taskId)
       if (change.title !== undefined && change.title.trim()) {
-        task.title = change.title.trim().slice(0, 120)
+        task.title = cutText(change.title.trim(), 120)
         task.titleManuallySet = true
         this.propagateTaskTitle(task)
       }
@@ -8343,7 +8344,7 @@ export class TaskEngine implements TaskSessionHooks {
   ): Promise<void> {
     try {
       const generated = await this.deps.titleTask(null, text, language, preferred)
-      const clean = generated?.trim().slice(0, 120)
+      const clean = cutText(generated?.trim() ?? '', 120)
       if (!clean || this.closed) return
       await this.locked(() => {
         const task = this.tasks.get(taskId)
@@ -8371,7 +8372,7 @@ export class TaskEngine implements TaskSessionHooks {
     if (round.titleLocked || this.closed) return
     const summary = summaryText.trim()
     if (!summary) return
-    const fallback = options?.directTitle?.trim().slice(0, 60) || null
+    const fallback = cutText(options?.directTitle?.trim() ?? '', 60) || null
     if (!this.deps.titleStep) {
       if (fallback && !round.generatedTitle) {
         round.generatedTitle = fallback
@@ -8403,10 +8404,7 @@ export class TaskEngine implements TaskSessionHooks {
       })
       .then((generated) => {
         const rawClean =
-          generated
-            ?.replace(/^\[[^\]]{1,40}\]\s*/, '')
-            .trim()
-            .slice(0, 60) || null
+          cutText(generated?.replace(/^\[[^\]]{1,40}\]\s*/, '').trim() ?? '', 60) || null
         const clean = rawClean && !isWorkflowStepSystemPromptTitle(rawClean) ? rawClean : null
         if (!clean || this.closed) return
         return this.locked(() => {
@@ -8799,7 +8797,7 @@ function formatPendingRequest(item: PendingSessionRequest): string {
   const ref = item.entryId ? `${item.id} (${item.entryId})` : item.id
   const summary = item.summary?.replace(/\s+/g, ' ').trim()
   if (!summary) return ref
-  const clipped = summary.length > 80 ? `${summary.slice(0, 77)}...` : summary
+  const clipped = summary.length > 80 ? `${cutText(summary, 77)}...` : summary
   return `${ref}: "${clipped}"`
 }
 

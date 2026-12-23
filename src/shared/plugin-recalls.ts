@@ -45,6 +45,8 @@ export interface PluginRecallNotice {
 export interface PluginRecallState extends PluginRecallNotice {
   /** Off because of it; false once the user turned the plugin back on knowing the risk. */
   stopped: boolean
+  /** Its program could not be stopped, so it may still run; Kettu tries again. */
+  stopFailed?: boolean
 }
 
 export function recallText(text: PluginRecallText, language: string): string {

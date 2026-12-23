@@ -5,6 +5,7 @@
 import type { HostToMain } from '@shared/host-control'
 import type { HostParams, HostResult, SessionSummary } from '@shared/agent-host'
 import type { SessionReminder } from '@shared/session-reminders'
+import { cutText } from '@shared/whole-text'
 import { notFound } from '../errors'
 import { t } from '../i18n'
 import { SessionReminders, type RemindersDeps } from './store'
@@ -100,7 +101,7 @@ export class ReminderService {
   }: HostParams<'reminders.lastReply'>): Promise<HostResult<'reminders.lastReply'>> {
     if (!this.deps.sessions.has(sessionId)) throw notFound(t('session.notFound'))
     const text = await this.deps.sessions.lastReply(sessionId)
-    return { text: text && text.length > REPLY_CHARS ? `${text.slice(0, REPLY_CHARS)}…` : text }
+    return { text: text && text.length > REPLY_CHARS ? `${cutText(text, REPLY_CHARS)}…` : text }
   }
 
   /** A device brought sessions to its front. */
@@ -126,7 +127,7 @@ export class ReminderService {
       ...(agentId ? { agentId } : {}),
       soundScenario: 'approval',
       title: t('reminders.title', {
-        title: name.length > TITLE_CHARS ? `${name.slice(0, TITLE_CHARS - 1)}…` : name,
+        title: name.length > TITLE_CHARS ? `${cutText(name, TITLE_CHARS - 1)}…` : name,
       }),
       body: [missed, said].filter(Boolean).join('\n'),
       front,
