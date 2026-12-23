@@ -70,6 +70,9 @@ export const THREAD_COMPONENTS = {
       waiting: flag('Whether it waits for you'),
       since: optional(number('Seconds the turn has run')),
       tokens: optional(number('Tokens the turn added')),
+      thinkingTokens: optional(
+        number('An estimate of the tokens in the thought it is in, to be shown as an estimate'),
+      ),
       silent: optional(
         group('A model that has not answered for a while', {
           seconds: number('Seconds waited'),

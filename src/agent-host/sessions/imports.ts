@@ -646,6 +646,10 @@ export class SessionImports {
       resolved
     const autoAddProject = params.autoAddProject !== false
 
+    if (candidate?.session.tooLarge && !params.replica) {
+      throw invalidParams(t('session.importTooLarge'))
+    }
+
     // Guard unregistered isolated config directories unless continuing as a Tier C replica.
     if (
       candidate?.session.unregisteredConfigDir &&

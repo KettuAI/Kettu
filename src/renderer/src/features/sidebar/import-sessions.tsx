@@ -378,6 +378,7 @@ export function ImportSessionsDialog(props: ImportSessionsDialogProps = {}) {
                 {t('import.migrateFromAnotherTool')}
               </Button>
             </div>
+            <UnreadableNote count={state.unreadableCount} />
           </div>
         ) : state.viewState === 'no_match' ? (
           <div className="kettu-imp__center">
@@ -400,6 +401,7 @@ export function ImportSessionsDialog(props: ImportSessionsDialogProps = {}) {
                 {t('import.clearSearch')}
               </Button>
             </div>
+            <UnreadableNote count={state.unreadableCount} />
           </div>
         ) : (
           <div className="kettu-imp__split">
@@ -496,6 +498,7 @@ export function ImportSessionsDialog(props: ImportSessionsDialogProps = {}) {
                   </Button>
                 </div>
               )}
+              <UnreadableNote count={state.unreadableCount} />
             </div>
 
             <aside className="kettu-imp__preview-col" aria-label={t('import.previewLabel')}>
@@ -605,6 +608,12 @@ export function ImportSessionsDialog(props: ImportSessionsDialogProps = {}) {
       </SettingsDialogContent>
     </Dialog>
   )
+}
+
+function UnreadableNote({ count }: { count: number }) {
+  const { t } = useTranslation('sidebar')
+  if (count === 0) return null
+  return <p className="kettu-imp__unreadable">{t('import.unreadable', { count })}</p>
 }
 
 function SessionCandidateRow({
@@ -816,6 +825,11 @@ function SessionCandidateRow({
                 {t('import.unregisteredProfile')}
               </span>
             )}
+            {session.tooLarge && !session.imported && (
+              <span className="kettu-imp__pill kettu-imp__pill--danger">
+                {t('import.tooLarge')}
+              </span>
+            )}
             {!session.cwdExists && session.cwd && (
               <span className="kettu-imp__pill kettu-imp__pill--danger">
                 {t('import.folderMissing')}
@@ -831,7 +845,7 @@ function SessionCandidateRow({
                     session.messageCount != null && session.messageCount > 0
                       ? t('import.turnCount', { count: session.messageCount })
                       : null,
-                    !session.worktreeBranch && tier === 'native'
+                    !session.worktreeBranch && tier === 'native' && !session.tooLarge
                       ? t('import.nativeHotResume')
                       : null,
                   ]
@@ -1010,6 +1024,10 @@ function SessionPreviewPane({
           </div>
         )}
 
+        {session.tooLarge && (
+          <div className="kettu-imp__notice-card">{t('import.tooLargeHint')}</div>
+        )}
+
         <div className="kettu-imp__block">
           <div className="kettu-imp__block-head">
             <span className="kettu-imp__block-label">{t('import.firstPrompt')}</span>
@@ -1068,7 +1086,7 @@ function SessionPreviewPane({
         </div>
       </div>
 
-      {continueAgents.length > 0 && (
+      {continueAgents.length > 0 && !session.tooLarge && (
         <div className="kettu-imp__preview-foot">
           <span>{t('import.switchAgentPrompt')}</span>
           <DropdownMenu>

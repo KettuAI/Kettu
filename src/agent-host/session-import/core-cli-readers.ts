@@ -10,7 +10,9 @@ import type { Platform } from '@shared/platform'
 import type { PreviewTurn } from '@shared/session-import'
 import { AGY_APP_DATA_DIRS } from '../acp/agy-store'
 import { claudeEntrypoint } from '../claude/entrypoint'
+import { HostError } from '../errors'
 import { getEnv } from '../find-command'
+import { t } from '../i18n'
 import { mapLimit } from '../map-limit'
 import { findHolder, readLastRequest } from '../outside-sessions'
 import { normalizeLocalPath } from '../paths'
@@ -35,6 +37,15 @@ import {
   tailLines,
   toIsoTimestamp,
 } from './bounded-io'
+import {
+  checkCompressedRollout,
+  isCompressedRollout,
+  isNewerRollout,
+  newestRollout,
+  readRolloutHead,
+  readRolloutHeadTail,
+  readRolloutText,
+} from './codex-rollouts'
 import { codexPromptOfLine, readCodexFirstPrompt, readCodexThreadNames } from './codex-titles'
 import { groupClaudeTranscripts, type ClaudeTranscript } from './claude-versions'
 import { firstPromptText, takeNewestTurns, withOlderTurns, type NewestTurns } from './newest-turns'
@@ -545,19 +556,147 @@ function parseCodexLine(line: string): {
   return { at }
 }
 
+const CODEX_ROLLOUT = /\.jsonl(?:\.zst)?$/
+
 async function listCodexFiles(configDir: string, platform: Platform): Promise<string[]> {
   const p = pathApi(platform)
   const roots = [p.join(configDir, 'sessions'), p.join(configDir, 'archived_sessions')]
   const lists = await Promise.all(
-    roots.map((root) => collectFilesRecursive(root, (entry) => entry.name.endsWith('.jsonl'), 4)),
+    roots.map((root) => collectFilesRecursive(root, (entry) => CODEX_ROLLOUT.test(entry.name), 4)),
   )
   return lists.flat()
 }
 
 function sessionIdFromCodexFilename(file: string, platform: Platform): string {
-  const base = pathApi(platform).basename(file, '.jsonl')
+  const base = pathApi(platform).basename(file).replace(CODEX_ROLLOUT, '')
   const match = UUID_RE.exec(base)
   return match ? match[0] : base
+}
+
+interface CodexFile {
+  file: string
+  mtimeMs: number
+  sessionId: string
+  cwd: string | null
+  model: string | null
+  firstPrompt: string | null
+  createdAtMs: number
+  updatedAtMs: number
+  messageCount: number | null
+  /** The part read had the whole rollout. */
+  whole: boolean
+  tooLarge: boolean
+}
+
+/** What a listing read from compressed rollouts, which Codex replaces but never writes to. */
+const compressedFiles = new Map<string, { size: number; read: CodexFile }>()
+const COMPRESSED_FILES_LIMIT = 10_000
+
+/** What a listing says of a rollout: null for an empty or just removed one. */
+async function readCodexFile(
+  file: string,
+  platform: Platform,
+): Promise<CodexFile | 'unreadable' | null> {
+  const compressed = isCompressedRollout(file)
+  let tooLarge = false
+  if (compressed) {
+    const info = await stat(file).catch(() => null)
+    const known = compressedFiles.get(file)
+    if (info && known?.size === info.size && known.read.mtimeMs === info.mtimeMs) return known.read
+    const state = await checkCompressedRollout(file)
+    if (state === 'unreadable') return unreadableUnlessGone(file)
+    tooLarge = state === 'too_large'
+  }
+  const slice = compressed
+    ? await readRolloutHead(file, DEFAULT_HEAD_BYTES)
+    : await readBoundedHeadTail(file, DEFAULT_HEAD_BYTES, DEFAULT_TAIL_BYTES)
+  if (!slice) return unreadableUnlessGone(file)
+  if (slice.size === 0) return null
+  let sessionId = sessionIdFromCodexFilename(file, platform)
+  let cwd: string | null = null
+  let model: string | null = null
+  let firstPrompt: string | null = null
+  let createdAtMs: number | null = null
+  let updatedAtMs: number | null = null
+  let headMsgs = 0
+  let tailMsgs = 0
+
+  for (const line of headLines(slice)) {
+    const parsed = parseCodexLine(line)
+    if (!parsed) continue
+    if (parsed.sessionId) sessionId = parsed.sessionId
+    if (parsed.cwd && !cwd) cwd = parsed.cwd
+    if (parsed.model && !model) model = parsed.model
+    if (parsed.at !== undefined && createdAtMs === null) createdAtMs = parsed.at
+    if (!firstPrompt) firstPrompt = sanitizeSnippet(codexPromptOfLine(line))
+    if (parsed.role === 'user' || parsed.role === 'assistant') headMsgs++
+  }
+
+  for (const line of slice.whole ? headLines(slice) : tailLines(slice)) {
+    const parsed = parseCodexLine(line)
+    if (!parsed) continue
+    if (parsed.model) model = parsed.model
+    if (parsed.at !== undefined) updatedAtMs = Math.max(updatedAtMs ?? 0, parsed.at)
+    if (!slice.whole && (parsed.role === 'user' || parsed.role === 'assistant')) tailMsgs++
+  }
+
+  const messages = headMsgs + tailMsgs
+  const read: CodexFile = {
+    file,
+    mtimeMs: slice.mtimeMs,
+    sessionId,
+    cwd: normalizeCwd(cwd, platform),
+    model,
+    firstPrompt,
+    createdAtMs: createdAtMs ?? slice.birthtimeMs,
+    // Codex gives a compressed rollout the time of the plain one, so its end need not be inflated.
+    updatedAtMs: updatedAtMs ?? slice.mtimeMs,
+    // A compressed one's end is not read, and the messages of its start alone say nothing.
+    messageCount: messages > 0 && (slice.whole || !compressed) ? messages : null,
+    whole: slice.whole,
+    tooLarge,
+  }
+  if (compressed) {
+    compressedFiles.delete(file)
+    compressedFiles.set(file, { size: slice.size, read })
+    if (compressedFiles.size > COMPRESSED_FILES_LIMIT) {
+      compressedFiles.delete(compressedFiles.keys().next().value!)
+    }
+  }
+  return read
+}
+
+async function unreadableUnlessGone(file: string): Promise<'unreadable' | null> {
+  const gone = await stat(file).then(
+    () => false,
+    (error: NodeJS.ErrnoException) => error.code === 'ENOENT',
+  )
+  return gone ? null : 'unreadable'
+}
+
+/** Leaves the newer of two rollouts of one session, one of them compressed. */
+function withoutOlderForms(files: readonly CodexFile[]): CodexFile[] {
+  const newest = new Map<string, CodexFile>()
+  const mixed = new Set<string>()
+  for (const item of files) {
+    const other = newest.get(item.sessionId)
+    if (other && isCompressedRollout(other.file) !== isCompressedRollout(item.file)) {
+      mixed.add(item.sessionId)
+    }
+    if (!other || isNewerRollout(item, other)) newest.set(item.sessionId, item)
+  }
+  return files.filter((item) => !mixed.has(item.sessionId) || newest.get(item.sessionId) === item)
+}
+
+/** The rollout a listing found, or the session's newest one, since Codex may have compressed it. */
+async function findCodexFile(
+  ctx: DiskReaderContext,
+  nativeSessionId: string,
+  hintFile: string | undefined,
+): Promise<string | undefined> {
+  if (hintFile && (await stat(hintFile).catch(() => null))) return hintFile
+  const files = await listCodexFiles(ctx.configDir, ctx.platform)
+  return newestRollout(files.filter((file) => file.includes(nativeSessionId)))
 }
 
 export const codexDiskReader: DiskSessionReader = {
@@ -568,57 +707,33 @@ export const codexDiskReader: DiskSessionReader = {
       listCodexFiles(ctx.configDir, ctx.platform),
       readCodexThreadNames(ctx.configDir, ctx.platform),
     ])
-    const records = await mapLimit(
-      files,
-      FILE_CONCURRENCY,
-      async (file): Promise<DiskSessionRecord | null> => {
-        const slice = await readBoundedHeadTail(file, DEFAULT_HEAD_BYTES, DEFAULT_TAIL_BYTES)
-        if (!slice || slice.size === 0) return null
-        let sessionId = sessionIdFromCodexFilename(file, ctx.platform)
-        let cwd: string | null = null
-        let model: string | null = null
-        let firstPrompt: string | null = null
-        let createdAtMs: number | null = null
-        let updatedAtMs: number | null = null
-        let headMsgs = 0
-        let tailMsgs = 0
-
-        for (const line of headLines(slice)) {
-          const parsed = parseCodexLine(line)
-          if (!parsed) continue
-          if (parsed.sessionId) sessionId = parsed.sessionId
-          if (parsed.cwd && !cwd) cwd = parsed.cwd
-          if (parsed.model && !model) model = parsed.model
-          if (parsed.at !== undefined && createdAtMs === null) createdAtMs = parsed.at
-          if (!firstPrompt) firstPrompt = sanitizeSnippet(codexPromptOfLine(line))
-          if (parsed.role === 'user' || parsed.role === 'assistant') headMsgs++
-        }
-
-        for (const line of slice.whole ? headLines(slice) : tailLines(slice)) {
-          const parsed = parseCodexLine(line)
-          if (!parsed) continue
-          if (parsed.model) model = parsed.model
-          if (parsed.at !== undefined) updatedAtMs = Math.max(updatedAtMs ?? 0, parsed.at)
-          if (!slice.whole && (parsed.role === 'user' || parsed.role === 'assistant')) tailMsgs++
-        }
-
-        const title = sanitizeSnippet(names.get(sessionId) ?? firstPrompt, MAX_TITLE_CHARS)
-        return {
-          nativeSessionId: sessionId,
-          title,
-          ...(title === null && !slice.whole ? { titlePending: true as const } : {}),
-          firstPrompt,
-          createdAtMs: createdAtMs ?? slice.birthtimeMs,
-          updatedAtMs: updatedAtMs ?? slice.mtimeMs,
-          model,
-          messageCount: headMsgs + tailMsgs > 0 ? headMsgs + tailMsgs : null,
-          cwd: normalizeCwd(cwd, ctx.platform),
-          preferredTier: 'native',
-          sourceFile: file,
-        }
-      },
+    const read = await mapLimit(files, FILE_CONCURRENCY, (file) =>
+      readCodexFile(file, ctx.platform),
     )
-    return { sessions: records.filter((item): item is DiskSessionRecord => item !== null) }
+    const readable = read.filter((item) => item !== null && item !== 'unreadable')
+    const shown = new Set(readable.map((item) => item.file.replace(/\.zst$/, '')))
+    // One that can still be read in its other form is not missing from the list.
+    const unreadable = files.filter(
+      (file, index) => read[index] === 'unreadable' && !shown.has(file.replace(/\.zst$/, '')),
+    ).length
+    const sessions = withoutOlderForms(readable).map((item): DiskSessionRecord => {
+      const title = sanitizeSnippet(names.get(item.sessionId) ?? item.firstPrompt, MAX_TITLE_CHARS)
+      return {
+        nativeSessionId: item.sessionId,
+        title,
+        ...(title === null && !item.whole ? { titlePending: true as const } : {}),
+        firstPrompt: item.firstPrompt,
+        createdAtMs: item.createdAtMs,
+        updatedAtMs: item.updatedAtMs,
+        model: item.model,
+        messageCount: item.messageCount,
+        cwd: item.cwd,
+        ...(item.tooLarge ? { tooLarge: true as const } : {}),
+        preferredTier: 'native',
+        sourceFile: item.file,
+      }
+    })
+    return { sessions, ...(unreadable > 0 ? { unreadable } : {}) }
   },
 
   async preview(
@@ -626,13 +741,9 @@ export const codexDiskReader: DiskSessionReader = {
     nativeSessionId: string,
     hintFile?: string,
   ): Promise<DiskPreviewData | null> {
-    let file = hintFile
-    if (!file) {
-      const files = await listCodexFiles(ctx.configDir, ctx.platform)
-      file = files.find((f) => f.includes(nativeSessionId))
-    }
+    const file = await findCodexFile(ctx, nativeSessionId, hintFile)
     if (!file) return null
-    const slice = await readBoundedHeadTail(file, PREVIEW_SLICE_BYTES, PREVIEW_SLICE_BYTES)
+    const slice = await readRolloutHeadTail(file, PREVIEW_SLICE_BYTES, PREVIEW_SLICE_BYTES)
     if (!slice) return null
     const turns: DiskReplicaTurn[] = []
     let model: string | null = null
@@ -692,13 +803,13 @@ export const codexDiskReader: DiskSessionReader = {
     nativeSessionId: string,
     hintFile?: string,
   ): Promise<DiskReplicaTurn[]> {
-    let file = hintFile
-    if (!file) {
-      const files = await listCodexFiles(ctx.configDir, ctx.platform)
-      file = files.find((f) => f.includes(nativeSessionId))
-    }
+    const file = await findCodexFile(ctx, nativeSessionId, hintFile)
     if (!file) return []
-    const content = await readTextBounded(file)
+    const content = await readRolloutText(file)
+    // An import without the history would look like a session that had none.
+    if (content === null && isCompressedRollout(file)) {
+      throw new HostError('internal', t('session.importUnreadable'))
+    }
     if (!content) return []
     const turns: DiskReplicaTurn[] = []
     for (const line of content.split(/\r?\n/)) {

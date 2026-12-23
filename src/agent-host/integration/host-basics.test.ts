@@ -1394,10 +1394,12 @@ describe('Follow Codex permission mode end-to-end (#7378)', () => {
     })
     expect(adopted.id).toBe(prepared.id)
     await window.open(adopted.id)
-    await vi.waitFor(() => {
-      expect(server.sent('turn/start')).toHaveLength(1)
-    })
-    const firstTurn = server.sent('turn/start')[0]
+    // The thread that writes the title has a turn of its own.
+    const { acpSessionId } = window.thread(adopted.id).session
+    const turns = () =>
+      server.sent('turn/start').filter(({ threadId }) => threadId === acpSessionId)
+    await vi.waitFor(() => expect(turns()).toHaveLength(1))
+    const [firstTurn] = turns()
     expect(firstTurn).not.toHaveProperty('approvalPolicy')
     expect(firstTurn).not.toHaveProperty('approvalsReviewer')
     expect(firstTurn).not.toHaveProperty('sandboxPolicy')

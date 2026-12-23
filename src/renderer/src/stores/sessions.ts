@@ -469,6 +469,7 @@ function activityBucketAffected(prev: SessionSummary, next: SessionSummary): boo
     prev.manualUnread !== next.manualUnread ||
     prev.permissionCount !== next.permissionCount ||
     prev.directPermissionCount !== next.directPermissionCount ||
+    prev.folderAsk !== next.folderAsk ||
     Boolean(prev.interrupted) !== Boolean(next.interrupted) ||
     Boolean(prev.empty) !== Boolean(next.empty) ||
     Boolean(prev.lastTurn) !== Boolean(next.lastTurn) ||
