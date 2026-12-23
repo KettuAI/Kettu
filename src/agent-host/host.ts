@@ -4170,6 +4170,7 @@ export class AgentHost {
           this.scheduleActivity()
           void this.bots.onSessionSeen(sessionId)
         },
+        viewed: (sessionId) => void this.bots.onSessionViewed(sessionId),
         busy: (counts) => options.send({ type: 'host:busy-changed', ...counts }),
         subagentEnded: () => options.send({ type: 'host:sound', scenario: 'subtask' }),
         completed: () => void this.star.turnCompleted(),

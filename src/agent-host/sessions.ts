@@ -1171,6 +1171,8 @@ export class SessionManager {
   private readonly watchers = new Map<string, Set<string>>()
   // Port id to the sessions it shows in front, every pane of a split view in view.
   private readonly shown = new Map<string, Set<string>>()
+  /** When the user last looked at each Bot work session, for the Bot's own computer. */
+  private readonly workViewed = new Map<string, number>()
   /** Each waiting new origin's session and entry, by `originKey`. */
   private readonly originRequests = new Map<string, OriginRequest>()
   /** Each device card's answer, scoped by `(sessionId, entryId)`, which the waiting tool call takes. */
@@ -2786,6 +2788,7 @@ export class SessionManager {
       ...(this.workPending(record, status) ? { workPending: true as const } : {}),
       ...(record.botDelivery ? { botDeliveryAt: record.botDelivery.reportedAt } : {}),
       ...(record.botResumedAt !== undefined ? { botResumedAt: record.botResumedAt } : {}),
+      ...(this.workSeen(record) ? { botSeen: true as const } : {}),
       ...(record.botOutsideOnly ? { botOutsideOnly: true as const } : {}),
       ...(record.origin === 'bot_work' && record.bot?.sourceKind === 'webhook'
         ? { botOutsideTurns: true as const }
@@ -14059,8 +14062,20 @@ export class SessionManager {
     if (this.has(sessionId)) this.markViewed(sessionId, this.recordOf(sessionId))
   }
 
+  /** Whether the user looked at a Bot's work session after its last change. */
+  private workSeen(record: SessionRecord): boolean {
+    if (record.origin !== 'bot_work') return false
+    const changed = Math.max(record.updatedAt, record.lastTurn?.endedAt ?? 0)
+    return this.inFront(record.id) || (this.workViewed.get(record.id) ?? 0) >= changed
+  }
+
   private markViewed(sessionId: string, record: SessionRecord): void {
     this.deps.events.seen(sessionId)
+    this.deps.events.viewed?.(sessionId)
+    if (record.origin === 'bot_work') {
+      this.workViewed.set(sessionId, Math.max(this.now(), record.updatedAt))
+      this.touch(sessionId)
+    }
     const live = this.live.get(sessionId)
     const wasPersistedUnread = this.persistedUnread(record)
     const hadLiveUnread = live?.unread === true
@@ -46085,6 +46100,7 @@ export class SessionManager {
     this.pluginSessions.removed(sessionId)
     this.missing.delete(sessionId)
     this.watchers.delete(sessionId)
+    this.workViewed.delete(sessionId)
     this.seqs.delete(sessionId)
     this.idleReleased.delete(sessionId)
     this.cleanIdleReleased.delete(sessionId)

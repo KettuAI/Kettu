@@ -1583,6 +1583,7 @@ function parseRequest(raw: unknown): BotRequest | null {
     summary: typeof o.summary === 'string' ? o.summary : null,
     error: typeof o.error === 'string' ? o.error : null,
     ...parseErrorCause(o.errorCause),
+    ...(typeof o.failureSeen === 'boolean' ? { failureSeen: o.failureSeen } : {}),
     dedupKey: typeof o.dedupKey === 'string' ? o.dedupKey : null,
     createdAt: typeof o.createdAt === 'number' ? o.createdAt : 0,
     updatedAt: typeof o.updatedAt === 'number' ? o.updatedAt : 0,
