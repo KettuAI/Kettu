@@ -111,6 +111,9 @@ describe('ProviderEfforts', () => {
     const kept = efforts.kept(live.record, stored)
     expect(levelsOf(kept)).toEqual(['default', 'low', 'max'])
     expect(kept).toMatchObject([{ value: 'default' }])
+    expect(efforts.kept(live.record, [effort('high', ['default', 'high'])])).toMatchObject([
+      { value: 'low' },
+    ])
   })
 
   it("keeps the levels OpenCode worked out for a provider's model, without the choice made", () => {

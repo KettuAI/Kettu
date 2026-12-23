@@ -19,7 +19,8 @@ export function levelsTranslate(language: string): boolean {
  * How an effort level reads, from its value and the agent's name for it: as the agent names it, or
  * in the interface's language when the user asked for that and Kettu knows the level. Every place
  * that shows a level uses this, so they all agree. Only for showing: what is stored or sent keeps
- * the level's value. `translated` is for a page that shows another computer's setting.
+ * the level's value. An agent's plain "Default" is no level, so it always says whose default it is.
+ * `translated` is for a page that shows another computer's setting.
  */
 export function useLevelName(translated?: boolean) {
   const { t } = useTranslation('composer')
@@ -28,6 +29,9 @@ export function useLevelName(translated?: boolean) {
   return useCallback(
     (value: string, name?: string | null): string => {
       const bare = name?.replace(PI_PREFIX, '')
+      if (/^default$/i.test(value) && (!bare || /^default$/i.test(bare))) {
+        return t('controls.effortDefault')
+      }
       const known = on ? (namedEffortLevel(value) ?? namedEffortLevel(bare)) : null
       if (known) return t(`controls.effortLevels.${known}`)
       return (bare !== name ? formatEffortLabel(bare) : bare) || formatEffortLabel(value) || value
