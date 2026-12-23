@@ -421,6 +421,8 @@
     "sentAsLink": "{{agent}} doesn't take images. It gets a link to the file and may open it with its own tools.",
     "sentLinked": "Sent as a link to the file",
     "limit": "Only 20 attachments fit in one message",
+    "over_one": "Remove {{count}} attachment to send. A message takes {{max}} at most.",
+    "over_other": "Remove {{count}} attachments to send. A message takes {{max}} at most.",
     "tooLarge": "These attachments are over 20 MB in all. Remove some to send.",
     "announceAdded": "{{name}} attached",
     "announceRemoved": "{{name}} removed",

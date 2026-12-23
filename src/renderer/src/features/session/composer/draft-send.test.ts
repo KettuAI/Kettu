@@ -114,6 +114,26 @@ describe('a draft whose send timed out', () => {
     expect(app.readDraft('s1')).toBe('')
   })
 
+  it('is another message once one of the thread was edited in it, until that is put back', async () => {
+    const { app, requestId } = await timedOutSend('Ship it')
+    const send = (prompt: string) => app.draftSend('s1', 's1', app.taken(prompt), ['opus'])
+
+    // The message had arrived, and is edited from the thread: it goes above what the draft held.
+    app.setSendAside('s1', false)
+    app.writeDraft('s1', 'Ship it\n\nShip it')
+    for (const prompt of ['Ship it\n\nShip it', 'Ship it now', 'Ship it']) {
+      const made = send(prompt)
+      expect(made.again).toBe(false)
+      expect(made.pending.requestId).not.toBe(requestId)
+    }
+
+    // An edit from an earlier message meanwhile keeps the first draft for Put back.
+    app.setSendAside('s1', true)
+    app.writeDraft('s1', 'Ship it')
+    app.bringSendBack('s1', 'other')
+    expect(send('Ship it')).toMatchObject({ again: true, pending: { requestId } })
+  })
+
   it('keeps no id for a message the host refused', async () => {
     const app = await openApp()
     const made = app.draftSend('s1', 's1', app.taken('Ship it'), ['opus'])

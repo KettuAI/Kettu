@@ -15265,7 +15265,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       ref: { kind: 'attachment', attachment },
     })
 
-    it('learns remote hostId in restoreAttachments, routes overflow/remove to remote host, and survives restart', async () => {
+    it('learns remote hostId in restoreAttachments, keeps what is over the limit, routes remove to remote host, and survives restart', async () => {
       const attachmentsMod = await import('@renderer/features/session/composer/attachments')
       const draftsMod = await import('@renderer/features/session/composer/drafts')
       const storeMod = await import('./attachments')
@@ -15293,8 +15293,8 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
 
       await attachmentsMod.restoreDraftAttachments()
 
-      // Fill the draft near the attachment limit, then restore two remote attachments so one fits
-      // and the second overflows and must be removed on the remote host.
+      // Fill the draft near the attachment limit, then restore two remote attachments so the second
+      // is over it: both stay, with their records, and the draft is not sent until one is removed.
       const existing = Array.from({ length: ATTACHMENT_LIMIT - 1 }, (_, i) =>
         makeAttachment(`pre-${i}`, `pre-${i}.png`),
       )
@@ -15304,28 +15304,32 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
 
       const keptRemote = makeAttachment('remote-keep-1', 'keep.png')
       const overflowRemote = makeAttachment('remote-overflow-1', 'overflow.png')
-      const dropped = attachmentsMod.restoreAttachments(
+      const over = attachmentsMod.restoreAttachments(
         draft,
         [attachmentRef(keptRemote), attachmentRef(overflowRemote)],
         REMOTE_HOST,
       )
-      expect(dropped).toBe(1)
+      expect(over).toBe(1)
+      expect(attachmentsMod.attachmentsBlock(storeMod.draftAttachments(draft), 'hi')).toMatchObject(
+        { adding: false },
+      )
       expect(attachmentHosts.get(keptRemote.id)).toBe(REMOTE_HOST)
       expect(attachmentHosts.get(overflowRemote.id)).toBe(REMOTE_HOST)
-      expect(removedRemote).toEqual([overflowRemote.id])
+      expect(removedRemote).toEqual([])
       expect(removedLocal).toEqual([])
 
       // Persisted draft entries must carry hostId so a restart queries the remote host.
       draftsMod.flushDraft(draft)
       const persisted = draftsMod.readDraftAttachments(draft)
-      expect(persisted).toHaveLength(ATTACHMENT_LIMIT)
+      expect(persisted).toHaveLength(ATTACHMENT_LIMIT + 1)
       expect(persisted.every((item) => item.hostId === REMOTE_HOST)).toBe(true)
 
       // Removing a restored attachment from the composer routes attachments.remove to the remote host.
       const firstTile = storeMod.draftAttachments(draft)[0]!
       attachmentsMod.removeAttachment(draft, firstTile.key)
-      expect(removedRemote).toEqual([overflowRemote.id, firstTile.attachment!.id])
+      expect(removedRemote).toEqual([firstTile.attachment!.id])
       expect(removedLocal).toEqual([])
+      expect(attachmentsMod.attachmentsBlock(storeMod.draftAttachments(draft), 'hi')).toBeNull()
       draftsMod.flushDraft(draft)
 
       // Simulate a window restart: wipe in-memory attachment host tracking and reload modules.
@@ -17475,6 +17479,109 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       } finally {
         stopEvents()
       }
+    })
+  })
+
+  describe('attachments of a message edited from the thread (#10296)', () => {
+    const attachmentRef = (id: string): UserContent => ({
+      type: 'ref',
+      ref: {
+        kind: 'attachment',
+        attachment: {
+          id,
+          type: 'folder',
+          name: id,
+          uri: `file:///fake/${id}`,
+          mimeType: null,
+          size: null,
+          sent: null,
+          thumb: null,
+          blob: null,
+        },
+      },
+    })
+    const refs = (prefix: string, count: number) =>
+      Array.from({ length: count }, (_, i) => attachmentRef(`${prefix}-${i}`))
+
+    /** A session whose message `u1` has two folders, and a draft with `held` attachments. */
+    async function setUp(sessionId: string, held: number) {
+      const attachments = await import('@renderer/features/session/composer/attachments')
+      const drafts = await import('@renderer/features/session/composer/drafts')
+      const actions = await import('@renderer/app/actions')
+      const { useThreadsStore } = await import('./threads')
+      const { draftAttachments } = await import('./attachments')
+      const content: UserContent[] = [{ type: 'text', text: 'Compare them' }, ...refs('sent', 2)]
+      useThreadsStore.setState({
+        replicas: {
+          [sessionId]: {
+            state: {
+              order: ['u1'],
+              byId: { u1: { id: 'u1', kind: 'user', content } },
+              session: { status: 'ready' },
+            },
+          },
+        } as never,
+      })
+      attachments.restoreAttachments(sessionId, refs('own', held))
+      drafts.writeDraft(sessionId, 'my draft')
+      const calls: string[] = []
+      const whileRewinding: { run: () => void } = { run: () => {} }
+      hostMock.mockImplementation((method: string) => {
+        calls.push(method)
+        if (method !== 'sessions.rewind') return Promise.resolve(undefined)
+        whileRewinding.run()
+        return Promise.resolve({
+          content: [{ type: 'text', text: 'Compare them' }, ...refs('copy', 2)],
+        })
+      })
+      return {
+        attachments,
+        calls,
+        whileRewinding,
+        edit: () => actions.editFromMessage(sessionId, 'u1'),
+        text: () => drafts.readDraft(sessionId),
+        ids: () => draftAttachments(sessionId).map((item) => item.attachment?.id),
+        tiles: () => draftAttachments(sessionId),
+      }
+    }
+
+    it('goes back when both fit, and otherwise touches nothing and says how many are over', async () => {
+      const fits = await setUp('edit-fits', ATTACHMENT_LIMIT - 2)
+      await expect(fits.edit()).resolves.toEqual({ edited: true, over: 0 })
+      expect(fits.ids()).toHaveLength(ATTACHMENT_LIMIT)
+      expect(fits.ids().slice(0, 2)).toEqual(['copy-0', 'copy-1'])
+
+      for (const over of [1, 2]) {
+        const full = await setUp(`edit-full-${over}`, ATTACHMENT_LIMIT - 2 + over)
+        const before = full.ids()
+        await expect(full.edit()).resolves.toEqual({ edited: false, over })
+        expect(full.calls).toEqual([])
+        expect(full.ids()).toEqual(before)
+        expect(full.text()).toBe('my draft')
+      }
+    })
+
+    it('keeps every attachment and record when the draft fills up while the host works', async () => {
+      const h = await setUp('edit-race', ATTACHMENT_LIMIT - 2)
+      h.whileRewinding.run = () => h.attachments.restoreAttachments('edit-race', refs('late', 1))
+      await expect(h.edit()).resolves.toEqual({ edited: true, over: 1 })
+      expect(h.ids()).toHaveLength(ATTACHMENT_LIMIT + 1)
+      expect(h.ids()).toEqual(expect.arrayContaining(['copy-0', 'copy-1', 'own-0', 'late-0']))
+      expect(h.calls).not.toContain('attachments.remove')
+      expect(h.text()).toBe('Compare them\n\nmy draft')
+      expect(h.attachments.attachmentsBlock(h.tiles(), h.text())).toMatchObject({ adding: false })
+
+      h.attachments.removeAttachment('edit-race', h.tiles().at(-1)!.key)
+      expect(h.attachments.attachmentsBlock(h.tiles(), h.text())).toBeNull()
+    })
+
+    it('counts the room a queued message on its way back takes', async () => {
+      const h = await setUp('edit-both', ATTACHMENT_LIMIT - 3)
+      const { editQueuedMessage } = await import('@renderer/app/actions')
+      const queued = editQueuedMessage('edit-both', { id: 'q1', content: refs('queued', 2) }, null)
+      await expect(h.edit()).resolves.toEqual({ edited: false, over: 1 })
+      await expect(queued).resolves.toBe(0)
+      expect(h.calls).not.toContain('sessions.rewind')
     })
   })
 

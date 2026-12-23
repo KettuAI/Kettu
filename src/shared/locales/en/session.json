@@ -1117,7 +1117,9 @@
     "cacheExpired": "Prompt cache expired · {{tokens}} tokens sent again",
     "cacheExpiredOnly": "Prompt cache expired",
     "confirm": "Edit",
-    "failed": "Could not edit from here: {{error}}"
+    "failed": "Could not edit from here: {{error}}",
+    "noRoom_one": "Remove {{count}} attachment from the composer to edit this message. A message takes {{max}} at most.",
+    "noRoom_other": "Remove {{count}} attachments from the composer to edit this message. A message takes {{max}} at most."
   },
   "replyFooter": {
     "copyReply": "Copy reply",
