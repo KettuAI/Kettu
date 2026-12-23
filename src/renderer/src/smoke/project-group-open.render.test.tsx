@@ -43,6 +43,7 @@ beforeEach(async () => {
     projects: [{ ...site, groupId: LOCAL_GROUP.id }],
     projectGroups: { '': [LOCAL_GROUP], [REMOTE]: [REMOTE_GROUP] },
     add,
+    lostOwner: () => Promise.resolve(null),
     update,
   })
   pick.mockResolvedValue(PICKED)

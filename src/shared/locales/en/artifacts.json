@@ -1352,11 +1352,11 @@
       "xlsx": {
         "goes": [
           "Theme colors and mixed formatting inside a cell",
-          "Print settings, protection, and row or column grouping",
-          "Hidden sheets, rows, and columns become visible"
+          "Print settings, and row or column grouping"
         ],
         "stays": [
-          "Values, formulas, styles, merges, column widths, frozen panes, filters, and charts"
+          "Values, formulas, styles, merges, column widths, frozen panes, filters, and charts",
+          "Protection, and what is hidden stays hidden"
         ]
       },
       "csv": {
@@ -1412,6 +1412,10 @@
       "objects_other": "{{count}} embedded objects, controls or slicers",
       "macros_one": "{{count}} macro project",
       "macros_other": "{{count}} macro projects",
+      "hidden_one": "{{count}} hidden sheet, row or column",
+      "hidden_other": "{{count}} hidden sheets, rows or columns",
+      "protection_one": "{{count}} protection setting Kettu can’t read in full",
+      "protection_other": "{{count}} protection settings Kettu can’t read in full",
       "more_one": "{{count}} more kind",
       "more_other": "{{count}} more kinds"
     }

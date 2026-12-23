@@ -87,7 +87,10 @@ async function seed(): Promise<void> {
     version: 1,
     routines: [{ id: 'r', name: 'Nightly', projectPath: from, prompt: from }],
   })
-  await writeJson(state('project-mcp.json'), { version: 1, projects: { [from]: { off: ['m'] } } })
+  await writeJson(state('project-mcp.json'), {
+    version: 3,
+    folders: { [from]: { all: true, servers: { yes: true, no: false } } },
+  })
   await writeJson(state('file-encodings.json'), {
     version: 1,
     projects: { [from]: { encoding: 'gb18030', at: 1, files: { 'a.txt': { at: 1 } } } },
@@ -219,7 +222,10 @@ describe('resumeMove', () => {
       projectPath: to,
       prompt: from,
     })
-    expect((await readJson(state('project-mcp.json'))).projects).toEqual({ [to]: { off: ['m'] } })
+    // Refusals follow; what was allowed was allowed for the old folder's files.
+    expect((await readJson(state('project-mcp.json'))).folders).toEqual({
+      [to]: { servers: { no: false } },
+    })
     expect((await readJson(state('file-encodings.json'))).projects).toEqual({
       [to]: { encoding: 'gb18030', at: 1, files: { 'a.txt': { at: 1 } } },
     })
@@ -828,6 +834,7 @@ describe('moveRefusal', () => {
   it('refuses the same folder, an extra folder, nesting and what is no folder', async () => {
     await mkdir(path.join(from, 'sub'), { recursive: true })
     await mkdir(path.join(root, 'extra'))
+    await mkdir(path.join(root, 'other'))
     await writeFile(path.join(root, 'file'), '')
     expect(await refusal(from)).toEqual({ reason: 'same' })
     expect(await refusal(path.join(from, 'sub'))).toEqual({ reason: 'inside' })
@@ -849,6 +856,28 @@ describe('moveRefusal', () => {
       reason: 'extra',
       name: 'proj',
     })
+  })
+
+  it('takes an extra folder of a project whose own folder is gone, which gives it up', async () => {
+    const extra = path.join(root, 'elsewhere')
+    await mkdir(extra)
+    const stored = await readJson(state('projects.json'))
+    const other = { path: path.join(root, 'other'), name: 'Other', folders: [extra] }
+    await writeJson(state('projects.json'), { ...stored, projects: [...stored.projects, other] })
+    const both = [{ path: from, name: 'proj', folders: [extra] }, other]
+    await mkdir(other.path)
+    expect(await moveRefusal(from, extra, both, platform)).toMatchObject({ reason: 'extra' })
+    await rm(other.path, { recursive: true })
+    expect(await moveRefusal(from, extra, both, platform)).toBeNull()
+
+    await requestMove(data, { id: 'move-1', from, to: extra, at: 7 })
+    expect(await resumeMove(data, { platform })).toMatchObject({ ok: true })
+    const { projects: after } = await readJson(state('projects.json'))
+    expect(after.filter((p: { path: string }) => p.path === extra)).toHaveLength(1)
+    expect(after.at(-1)).toEqual({ path: other.path, name: 'Other' })
+    expect(JSON.stringify(after.map((p: { folders?: string[] }) => p.folders))).not.toContain(
+      'elsewhere',
+    )
   })
 
   it('refuses when a project inside the old folder would land on another one', async () => {
