@@ -334,6 +334,15 @@ describe('what a plugin does while a session calls its tool', () => {
     expect(await h.turnWith('Work on it.')).toBe('readOnly')
     expect(h.sessions.turnOrigin(id!)).toBe('outside')
     expect(h.sessions.accessTier(id!)).toBe('ask')
+    // So is the mode it keeps, which the owner's own next turn runs in.
+    await h.window.open(id!)
+    await h.window.request('sessions.cancel', { sessionId: id! })
+    await h.window.untilStatus(id!, 'ready')
+    await h.window.request('sessions.prompt', {
+      sessionId: id!,
+      content: [{ type: 'text', text: 'Go on yourself.' }],
+    })
+    expect(await h.turnWith('Go on yourself.')).toBe('readOnly')
   })
 
   it.each([
@@ -365,6 +374,14 @@ describe('what a plugin does while a session calls its tool', () => {
     expect(handed).toMatchObject({ failed: true })
     expect((await h.bots.list()).bots.map(({ handle }) => handle).sort()).toEqual(['dev', 'ops'])
     expect(await h.bots.workOf(other)).toEqual([])
+  })
+
+  it('hands a Bot a job as from outside for a session that may do more', async () => {
+    const h = await start()
+    const { sessionId } = await h.group('full')
+    const { id: other } = await h.bots.create({ name: 'Dev', handle: 'dev', agentId: 'codex' })
+    ok((await h.act(sessionId, [tool('handoff_to_bot', { bot: '@dev', text: 'Do this.' })]))[0])
+    expect(await h.bots.workOf(other)).toMatchObject([{ handoffOrigin: 'outside' }])
   })
 
   it('keeps to the session in what it does once the tool has answered', async () => {
