@@ -1,0 +1,47 @@
+// A proxy as a row of Settings holds it: `follow`, `direct` or an address, whose user name and
+// password never go to an agent, a plugin or the page.
+
+import type { SettingsFile } from './settings'
+import type { SettingId } from './settings-catalog'
+import type { AgentId } from './thread'
+
+/** 将智能体传入的内置浏览器代理文本规范化为 `follow` / `direct` 或原始代理 URL。 */
+export function normalizeBrowserProxyCatalogValue(raw: string): string {
+  const trimmed = raw.trim()
+  if (trimmed === '') return 'follow'
+  const lower = trimmed.toLowerCase()
+  if (lower === 'follow' || lower === 'direct') return lower
+  return trimmed
+}
+
+/** Whether a URL carries a user name or password. */
+export function hasCredentials(url: string): boolean {
+  return /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*@/i.test(url.trim())
+}
+
+/** 隐藏代理 URL 中的账号与密码凭据（含 `user:pass@`、`:pass@` 及单令牌 `token@`），避免泄露给智能体或界面提示。 */
+export function redactProxyCredentials(url: string): string {
+  return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i, '$1•••@')
+}
+
+/** Who a proxy's text sends the traffic to: `follow`, `direct` or the address's host alone. */
+export function proxyTarget(text: string): string | null {
+  const value = normalizeBrowserProxyCatalogValue(text)
+  if (value === 'follow' || value === 'direct') return value
+  return URL.parse(value)?.host || null
+}
+
+/** 判断某条设置当前是否因包含凭据而被锁定（智能体不可直接改写）。 */
+export function lockedNow(id: SettingId, file: SettingsFile, item?: string | null): boolean {
+  if (id === 'advanced.proxy') {
+    return file.proxy.mode === 'custom' && hasCredentials(file.proxy.url)
+  }
+  if (id === 'browser.proxy') {
+    return file.browser.proxy.mode === 'custom' && hasCredentials(file.browser.proxy.url)
+  }
+  if (id === 'agents.proxy' && item) {
+    const proxy = file.agentProxies?.[item as AgentId]
+    return proxy?.mode === 'custom' && hasCredentials(proxy.url)
+  }
+  return false
+}

@@ -1103,8 +1103,9 @@ export interface KettuCalls {
   // Steering sessions
 
   /**
-   * Needs `sessions.start` or `sessions.control`: what the user set for this plugin's sessions on
-   * its page, and how far it is. A plugin cannot change any of it.
+   * Needs `sessions.start`, `sessions.control`, `automation`, `bots.manage` or `settings.write`:
+   * what the user set for this plugin on its page, and how far it is. A plugin cannot change any of
+   * it.
    */
   'sessions.limits': { args: []; result: SessionLimits }
   /**
@@ -1502,7 +1503,73 @@ export interface KettuCalls {
 
   // Kettu's own tools
 
+  /**
+   * The tools Kettu gives agents that this plugin may call, with the same names, descriptions and
+   * input schemas: those its permissions cover, that the user has not turned off, and that this
+   * computer has what they need for. Every plugin may ask; without a permission of the table in
+   * `docs/plugin-api/kettu-tools.md` the list is empty.
+   */
+  'tools.list': { args: []; result: { tools: KettuTool[] } }
+  /**
+   * Runs one of Kettu's tools. Needs the permission the tool is under, which `tools.list` gives;
+   * the user agreed to it when they installed the plugin, so no card asks again. Resolves once the
+   * tool ends, which for a wait may take minutes. A tool that ran and could not do what it was
+   * asked resolves with `failed: true`; it rejects for a tool that is closed to plugins, needs a
+   * permission the plugin lacks, is turned off or gets arguments its schema does not allow.
+   * Tabs, terminals, devices and connections it opened close when the plugin's script is unloaded.
+   */
+  'tools.call': {
+    args: [name: string, input?: Record<string, unknown>, options?: KettuToolCallOptions]
+    result: KettuToolResult
+  }
+  /**
+   * Reads a part of a `tools.call` answer that was too large to come with it, such as a
+   * screenshot: at most 600,000 bytes of an image or audio (`offset` and `length` in multiples of
+   * three, so the base64 texts join) or 150,000 characters of a text at a time. A part waits for 10 minutes.
+   */
+  'tools.read': {
+    args: [id: string, options?: { offset?: number; length?: number }]
+    result: KettuToolPartData
+  }
+
   // Adding extensions
+
+  /**
+   * Needs `extensions.register`: adds an MCP server to Kettu under this plugin, or changes the one
+   * it added under the name before. It is checked as a server in the package's `mcp.json` is, and
+   * `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` are filled in the same way. New sessions of every agent
+   * get it until the user picks which; what they pick is kept when it is added again. Fails for a
+   * server the check refuses and for the name of one in the package.
+   */
+  'extensions.addMcpServer': { args: [server: AddedMcpServer]; result: AddedExtension }
+  /**
+   * Needs `extensions.register`: adds a skill, from the text of its SKILL.md with any other files,
+   * or from a folder of the package. It goes by the name in the SKILL.md; adding that name again
+   * replaces the skill. Fails for a SKILL.md without a valid name and a description, and for a
+   * name the package or a skill from elsewhere has.
+   */
+  'extensions.addSkill': { args: [skill: AddedSkill]; result: AddedExtension }
+  /**
+   * Needs `extensions.register`: adds a slash command from the text of its Markdown file, as in
+   * the package's `commands/`, or replaces the one it added under the name before.
+   */
+  'extensions.addCommand': {
+    args: [command: { name: string; text: string }]
+    result: AddedExtension
+  }
+  /**
+   * Needs `extensions.register`: takes back what the plugin added; false when it added nothing of
+   * that name. What the package holds stays.
+   */
+  'extensions.remove': {
+    args: [item: { kind: AddedExtension['kind']; name: string }]
+    result: boolean
+  }
+  /** Needs `extensions.register`: what the plugin added and has not taken back. */
+  'extensions.list': {
+    args: [options?: { kind?: AddedExtension['kind'] }]
+    result: AddedExtension[]
+  }
 
   // Running in the background
 
@@ -2670,6 +2737,17 @@ export type PluginPermission =
   | 'sessions.content'
   | 'requests.answer'
   | 'sessions.start'
+  | 'terminal'
+  | 'browser.control'
+  | 'devices.control'
+  | 'computer.control'
+  | 'artifacts'
+  | 'memory'
+  | 'automation'
+  | 'bots.manage'
+  | 'ssh'
+  | 'settings.write'
+  | 'extensions.register'
   | 'bots.bridge'
   | 'network.custom'
   | 'kettu.connector'
@@ -3014,7 +3092,7 @@ export interface PluginManifest {
 
 // Steering sessions
 
-/** What the user set for the sessions a plugin starts, and how far it is. */
+/** What the user set for a plugin on its page, and how far it is. */
 export interface SessionLimits {
   /** How many may work at once, and start in 24 hours; null for no limit. */
   atOnce: number | null
@@ -3022,7 +3100,7 @@ export interface SessionLimits {
   working: number
   startedToday: number
   /**
-   * The widest permission mode they may have. `default` is the one the user's own new sessions
+   * The widest permission mode of its sessions, Routines and Bots. `default` is the one the user's own new sessions
    * start in; `default-to-auto` is that one with Auto as the most, for a plugin installed before
    * the user could choose.
    */
@@ -3685,7 +3763,120 @@ export interface PluginPullRequest {
 
 // Kettu's own tools
 
+/** One of the tools Kettu gives agents, as `tools.list` describes it. */
+export interface KettuTool {
+  name: string
+  title: string
+  description: string
+  /** JSON Schema of the arguments. */
+  inputSchema: Record<string, unknown>
+  /** The part of Kettu it belongs to, such as `terminal` or `browser`. */
+  group: string
+  /** The permission it is under. */
+  permission: PluginPermission
+  /** It changes nothing. */
+  readOnly: boolean
+  /** It shows something in a session, so it runs only in a call that names one. */
+  needsSession: boolean
+}
+
+export interface KettuToolCallOptions {
+  /**
+   * The project the tool works in: the folder of one in Kettu, or its `projectKey`. Without one a
+   * tool that needs a project fails and says so.
+   */
+  project?: string | null
+  /**
+   * The session whose agent called this plugin's tool, from the tool function's second argument
+   * (`KettuToolContext`). Works only until that function returns. The tool then works in the
+   * session's folder unless `project` says otherwise.
+   */
+  session?: string | null
+}
+
+export interface KettuToolResult {
+  /** What the tool said, as an agent reads it. */
+  text: string
+  /** The answer as data, from a tool that gives it; null otherwise, or when it is in `parts`. */
+  data: unknown
+  /** The tool ran and could not do what it was asked; `text` says why. */
+  failed: boolean
+  /** What was too large to come along, read with `tools.read`. */
+  parts: KettuToolPart[]
+}
+
+export interface KettuToolPart {
+  id: string
+  kind: 'image' | 'audio' | 'text' | 'data'
+  mimeType: string
+  /** In bytes for an image or audio, in characters for a text or data. */
+  size: number
+}
+
+export interface KettuToolPartData {
+  /** Base64 of an image or audio; a text as it is; data as the text of its JSON. */
+  data: string
+  encoding: 'base64' | 'text'
+  size: number
+  /** The offset to read on from; null at the end. */
+  next: number | null
+}
+
+/** What a tool the plugin gives agents gets as its second argument. */
+export interface KettuToolContext {
+  /**
+   * The session whose agent called the tool, for `tools.call` while the function runs; null when
+   * the caller is not a session.
+   */
+  session: string | null
+}
+
 // Adding extensions
+
+/** An MCP server, as in the package's `mcp.json`, with its name beside it. */
+export type AddedMcpServer =
+  | {
+      name: string
+      type: 'stdio'
+      /** A program on the PATH, or a file of the package starting with `./`. */
+      command: string
+      args?: string[]
+      /** Kept as text: for a secret, name a variable of the user's, as `${TOKEN}`. */
+      env?: Record<string, string>
+    }
+  | {
+      name: string
+      type: 'streamable-http' | 'sse'
+      /** `https:`, or `http:` on this computer. */
+      url: string
+      /** Kept as text: for a secret, name a variable of the user's, as `Bearer ${TOKEN}`. */
+      headers?: Record<string, string>
+    }
+
+export type AddedSkill =
+  | {
+      /** The whole SKILL.md, with its frontmatter. */
+      text: string
+      /** The skill's other files, by path: a text, or `{ base64 }` for anything else. */
+      files?: Record<string, string | { base64: string }>
+    }
+  | {
+      /** A folder of the package with a SKILL.md, starting with `./`; for a skill over 1 MB. */
+      folder: string
+    }
+
+export interface AddedExtension {
+  kind: 'mcp' | 'skill' | 'command'
+  name: string
+  description: string
+  /** For an MCP server: how it is reached, and its command line or URL. */
+  type?: 'stdio' | 'streamable-http' | 'sse'
+  runs?: string
+  /** Whether the user has it on. */
+  on: boolean
+  /** The agents the user gives it to. */
+  agents: 'all' | string[]
+}
 
 // Running in the background
 

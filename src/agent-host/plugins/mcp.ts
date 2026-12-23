@@ -59,42 +59,44 @@ function loopback(host: string): boolean {
   return host === 'localhost' || host === '[::1]' || /^127(\.\d{1,3}){3}$/.test(host)
 }
 
-function server(
+/** One server as written, checked; or why it does not fit, in the words of `say`. */
+export function parseServer(
   name: string,
   raw: unknown,
   files: readonly { path: string }[],
+  say: typeof t = t,
 ): PortableServer | string {
-  if (!PLUGIN_ITEM_NAME.test(name)) return t('plugins.reason.name')
-  if (!isRecord(raw)) return t('plugins.reason.entry')
+  if (!PLUGIN_ITEM_NAME.test(name)) return say('plugins.reason.name')
+  if (!isRecord(raw)) return say('plugins.reason.entry')
   if (raw.type === 'stdio') {
-    if (!only(raw, ['type', 'command', 'args', 'env', 'cwd'])) return t('plugins.reason.entry')
+    if (!only(raw, ['type', 'command', 'args', 'env', 'cwd'])) return say('plugins.reason.entry')
     const { command, args = [], cwd } = raw
     if (typeof command !== 'string' || command === '' || command.length > MAX_TEXT) {
-      return t('plugins.reason.entry')
+      return say('plugins.reason.entry')
     }
     // One program: a bare name found on the PATH, or a file of the package.
     const bundled = command.startsWith('./')
     const inner = bundled ? packagePath(command) : null
-    if (bundled ? inner === null : /[/\\\s\0]/.test(command)) return t('plugins.reason.command')
+    if (bundled ? inner === null : /[/\\\s\0]/.test(command)) return say('plugins.reason.command')
     if (inner !== null && !files.some((file) => file.path === inner)) {
-      return t('plugins.reason.noFile', { file: command })
+      return say('plugins.reason.noFile', { file: command })
     }
     if (
       !Array.isArray(args) ||
       args.length > MAX_ARGS ||
       !args.every((arg) => typeof arg === 'string' && arg.length <= MAX_TEXT && !arg.includes('\0'))
     ) {
-      return t('plugins.reason.entry')
+      return say('plugins.reason.entry')
     }
     const env = strings(raw.env, ENV_NAME)
     if (env === null || env.some(([key]) => RESERVED.includes(key))) {
-      return t('plugins.reason.entry')
+      return say('plugins.reason.entry')
     }
     if (cwd !== undefined) {
       if (typeof cwd !== 'string' || cwd.length > MAX_TEXT || !CWD.test(cwd)) {
-        return t('plugins.reason.entry')
+        return say('plugins.reason.entry')
       }
-      if (/[\\\0]/.test(cwd) || cwd.split('/').includes('..')) return t('plugins.reason.entry')
+      if (/[\\\0]/.test(cwd) || cwd.split('/').includes('..')) return say('plugins.reason.entry')
     }
     return {
       name,
@@ -108,7 +110,7 @@ function server(
     }
   }
   if (raw.type === 'streamable-http' || raw.type === 'sse') {
-    if (!only(raw, ['type', 'url', 'headers'])) return t('plugins.reason.entry')
+    if (!only(raw, ['type', 'url', 'headers'])) return say('plugins.reason.entry')
     const url = typeof raw.url === 'string' && raw.url.length <= MAX_TEXT ? raw.url : ''
     const parsed = URL.parse(url)
     if (
@@ -119,13 +121,13 @@ function server(
       parsed.hash !== '' ||
       !(parsed.protocol === 'https:' || (parsed.protocol === 'http:' && loopback(parsed.hostname)))
     ) {
-      return t('plugins.reason.url')
+      return say('plugins.reason.url')
     }
     const headers = strings(raw.headers, HEADER_NAME)
-    if (headers === null) return t('plugins.reason.entry')
+    if (headers === null) return say('plugins.reason.entry')
     return { name, type: raw.type, runs: url, url, headers }
   }
-  return t('plugins.reason.type', { types: 'stdio, streamable-http, sse' })
+  return say('plugins.reason.type', { types: 'stdio, streamable-http, sse' })
 }
 
 /**
@@ -157,7 +159,7 @@ export function parseServers(
   if (entries.length > MAX_SERVERS) return off(t('plugins.reason.entry'))
   const servers: PortableServer[] = []
   for (const [name, value] of entries) {
-    const read = server(name, value, files)
+    const read = parseServer(name, value, files)
     if (typeof read === 'string') {
       warnings.push(t('plugins.warn.server', { name: name.slice(0, 100), reason: read }))
       continue

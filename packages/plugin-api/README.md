@@ -424,5 +424,5 @@ posts the count to a webhook. `pnpm typecheck` checks its script against `index.
 ## License
 
 This package (`index.d.ts`, `testing.mjs`, `testing-computer.mjs`, `testing-sessions.mjs`,
-`testing.d.ts`, this README, and the sample) is under the [MIT license](./LICENSE), so any plugin may
+`testing-tools.mjs`, `testing.d.ts`, this README, and the sample) is under the [MIT license](./LICENSE), so any plugin may
 install or copy it freely. The rest of Kettu is under AGPL-3.0.

@@ -265,6 +265,8 @@ exports.lookup = async ({ query }) => {
 
 Kettu validates arguments against the declared schema, exposes the tool to agents as `<plugin>__<tool>`, and returns thrown errors or timeouts safely to the agent.
 
+The function's second argument is `{ session }`: the session whose agent called the tool, or null. With it the plugin can use [Kettu's own tools](./plugin-api/kettu-tools.md#working-for-a-session) in that session's folder while the function runs.
+
 ## 7. Declarative Views, Slots, Search Actions, Mentions, and Link Cards
 
 Plugins never render HTML or CSS in Kettu's own window. Instead, scripts return typed JSON payloads that Kettu renders natively across desktop and web using its own components and theme tokens. What those cannot draw goes into a `custom` view: a page of the plugin's own in an isolated frame, see [custom views](./plugin-api/custom-views.md).

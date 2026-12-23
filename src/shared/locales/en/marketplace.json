@@ -646,7 +646,7 @@
       },
       "extensionsRegister": {
         "name": "Add extensions",
-        "description": "Add MCP servers, skills and slash commands for your agents. They go when the plugin goes."
+        "description": "Add skills, commands and MCP servers, which can run programs, and install or switch others. What it adds leaves with it."
       },
       "pluginsCall": {
         "name": "Use other plugins",
@@ -670,15 +670,15 @@
       },
       "automation": {
         "name": "Automate with Routines and Workflows",
-        "description": "Create, change and run Routines, Workflows and tasks."
+        "description": "Create, change and run Routines, Workflows and tasks, no more freely than you allow on the plugin’s page."
       },
       "botsManage": {
         "name": "Manage Bots",
-        "description": "Create, change and message your Bots."
+        "description": "Create, change and message your Bots, no more freely than you allow on the plugin’s page, and read their work."
       },
       "settingsWrite": {
         "name": "Change Kettu’s settings",
-        "description": "Read and change Kettu’s settings, agents and projects."
+        "description": "Read and change Kettu’s settings, agents included. Not the ones for remote access and safety."
       },
       "browserControl": {
         "name": "Use Kettu’s browser",
@@ -973,6 +973,7 @@
     },
     "item": {
       "heading": "In this plugin",
+      "added": "Added by its script",
       "skill": "Skill",
       "server": "MCP server",
       "command": "Command",
@@ -1072,7 +1073,7 @@
       },
       "widestMode": {
         "name": "Widest permission mode",
-        "description": "Sessions it starts or changes work no more freely than this.",
+        "description": "Sessions, Routines and Bots it sets up or changes work no more freely than this.",
         "default": "Same as my new sessions",
         "default-to-auto": "Like mine, Auto at most"
       },

@@ -402,9 +402,12 @@ export function PluginUninstallDialog({
 
 /** "In this plugin": one row for each item the package holds, clickable when installed. */
 export function PluginItemsSection({
+  heading,
   rows,
   resolveOpen,
 }: {
+  /** What it says in place of "In this plugin". */
+  heading?: string
   rows: PluginItemRow[]
   resolveOpen?: (row: PluginItemRow) => (() => void) | null
 }) {
@@ -413,7 +416,7 @@ export function PluginItemsSection({
   return (
     <section className="k-plug-sec">
       <h3>
-        {t('plugin.item.heading')}
+        {heading ?? t('plugin.item.heading')}
         <span className="k-plug-sec__count">{rows.length}</span>
       </h3>
       <div className="k-mkt-list">

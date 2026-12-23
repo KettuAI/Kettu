@@ -470,6 +470,7 @@ export const HOST_METHODS_OPEN = {
     'memory.get',
     'memory.save',
     'memory.remove',
+    'memory.undo',
     'memory.moveToGlobal',
     'memory.importScan',
     'memory.import',

@@ -582,6 +582,13 @@ export interface PluginSkippedUpdate {
   skippedAt: number
 }
 
+/** What a plugin's script added beside its package, kept by ids of the plugin's own. */
+export interface PluginAdded {
+  servers: PluginServer[]
+  skills: { name: string; description: string }[]
+  commands: { name: string; description: string }[]
+}
+
 /** A plugin installed on the host. */
 export interface InstalledKettuPlugin {
   id: string
@@ -598,6 +605,8 @@ export interface InstalledKettuPlugin {
   contents: PluginContents
   /** The ids its skills and MCP servers are kept by, and its workflows' ids in the library. */
   kept: { skills: string[]; servers: string[]; workflows: string[] }
+  /** What its script added while it ran; absent when it added nothing, and from older hosts. */
+  added?: PluginAdded
   /** The version before the last update, which Roll back returns to; null without one. */
   previous: { version: string | null; revision: string | null; automatic?: boolean } | null
   held: PluginHeldUpdate | null
@@ -768,3 +777,12 @@ export interface PluginProjectAddAsk {
   /** Epoch milliseconds when this confirmation card expires. */
   expiresAt: number
 }
+
+/** What the host tells its clients of plugins. */
+export type PluginEvent =
+  | { type: 'plugins.changed' } // an installed plugin changed; a page showing them reads again
+  | { type: 'plugins.projectAddAsked'; ask: PluginProjectAddAsk }
+  | { type: 'plugins.projectAddSettled'; requestId: string }
+  // A plugin removed a memory entry, which no session's thread could offer Undo for: `memory.undo`
+  // with `undo` brings it back, while the entry is as that left it.
+  | { type: 'memory.forgotten'; plugin: string; title: string; undo: string }

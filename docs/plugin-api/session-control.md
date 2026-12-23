@@ -27,7 +27,7 @@ On the plugin's page, under **What it may do on its own**:
 
 A plugin that was installed before this could be chosen keeps what the user agreed to then: **Like mine, Auto at most**, which is the mode of the user's own new sessions and never more than Auto, until they pick another mode or install it anew. A script gets no more by Kettu's update than it had.
 
-There is no other limit. A plugin reads all of it with `sessions.limits` and changes none of it.
+There is no other limit. A plugin reads all of it with `sessions.limits` and changes none of it. All of it holds for [Kettu's own tools](./kettu-tools.md#how-far-it-goes) as well: a session `start_session` starts counts with the others, and a Routine or a Bot goes no further than a session.
 
 ## Calls
 
@@ -87,7 +87,7 @@ async function wrapUp(id) {
 
 ### `sessions.limits()`
 
-Needs either permission. Gives what the user set and how far the plugin is.
+Needs `sessions.start`, `sessions.control`, `automation`, `bots.manage` or `settings.write`. Gives what the user set and how far the plugin is.
 
 | Field          | Type             | Meaning                                                                                                                                                    |
 | -------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |

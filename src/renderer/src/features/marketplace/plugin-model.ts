@@ -22,7 +22,9 @@ import {
   settingTitle,
   type InstalledKettuPlugin,
   type PermissionRisk,
+  type PluginAdded,
   type PluginContents,
+  type PluginItem,
   type PluginServer,
   type PluginSetting,
   type PluginTemplateSummary,
@@ -169,8 +171,23 @@ function serverRuns(server: PluginServer): PluginItemRow['runs'] {
   return { url: url?.host ?? server.runs }
 }
 
+/** The rows of what a plugin's script added while it ran. */
+export function addedRows(added: PluginAdded | undefined): PluginItemRow[] {
+  return added ? itemRows({ ...added, roles: [], workflows: [], themes: [], templates: [] }) : []
+}
+
 /** The rows of "In this plugin" for a package's contents. */
 export function contentsRows(contents: PluginContents): PluginItemRow[] {
+  return itemRows(contents)
+}
+
+type Holds = Pick<PluginContents, 'servers'> &
+  Record<
+    'skills' | 'commands' | 'roles' | 'workflows' | 'themes' | 'templates',
+    readonly Omit<PluginItem, 'path'>[]
+  >
+
+function itemRows(contents: Holds): PluginItemRow[] {
   const rows: PluginItemRow[] = []
   for (const skill of contents.skills) {
     rows.push({

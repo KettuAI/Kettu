@@ -5,6 +5,7 @@ import en from '@shared/locales/en/marketplace.json'
 import zh from '@shared/locales/zh-CN/marketplace.json'
 import { PLUGIN_EVENT_PERMISSIONS } from '@shared/plugin-events'
 import { HOST_METHODS_CLOSED, HOST_METHODS_OPEN, type ClosedReason } from '@shared/plugin-exposure'
+import { toolPermissions } from '@shared/plugin-tools'
 import { PERMISSION_TABLE, PLUGIN_PERMISSIONS, isPluginPermission } from '@shared/plugins'
 import { createPluginDomains, type PluginHostParts } from '../host/plugin-domains'
 import type { CallPermission } from './call'
@@ -78,13 +79,15 @@ describe('what a plugin may ask for', () => {
   })
 
   it('has something behind every permission a manifest may name', () => {
-    // These work outside the script's calls and events, or add to what a call takes or returns.
+    // These work outside the script's calls and events, add to what a call takes or returns, or are
+    // what one of the tools behind `tools.call` needs.
     const elsewhere = [
       'tools',
       'desktop.control',
       'network.custom',
       'files.anywhere',
       'projects.paths',
+      ...toolPermissions(),
     ]
     const used = new Set([
       ...Object.values(calls()).flat(),

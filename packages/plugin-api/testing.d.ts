@@ -1,9 +1,12 @@
 import type {
+  AddedExtension,
   BotChannelBotSummary,
   BotInboundInput,
   BotInboundResult,
   ConnectorSessionResult,
   KettuCalls,
+  KettuToolCallOptions,
+  KettuToolPart,
   PluginFilePath,
   PluginLocale,
   PluginProgram,
@@ -151,6 +154,21 @@ export interface TestWorkspace {
   bots?: WorkspaceBot[]
 }
 
+/** A `tools.call` the plugin made, once its name, permission and session were checked. */
+export interface RecordedToolCall {
+  name: string
+  input: Record<string, unknown>
+  options: KettuToolCallOptions
+}
+
+export interface FakeToolAnswer {
+  text?: string
+  data?: unknown
+  failed?: boolean
+  /** What `tools.read` then gives in parts. */
+  parts?: Array<{ kind: KettuToolPart['kind']; mimeType: string; body: Buffer | string }>
+}
+
 export interface PluginHarnessOptions {
   /** Initial non-secret settings keyed by setting key. */
   settings?: Record<string, string | boolean>
@@ -294,6 +312,8 @@ export interface PluginHarnessOptions {
   git?: TestGit
   /** Handler answering `projects.add`. */
   projectsAdd?: (input: ProjectAddInput) => ProjectAddResult | Promise<ProjectAddResult>
+  /** The tool a `tools.call` runs; without it every tool answers with nothing. */
+  toolsCall?: (call: RecordedToolCall) => FakeToolAnswer | Promise<FakeToolAnswer>
 }
 
 export interface PluginHarnessClock {
@@ -363,7 +383,15 @@ export interface PluginTestHarness {
    * its connection, like those reported with `bots.channelStatus`.
    */
   hook: (event: string, payload?: unknown) => Promise<unknown>
-  tool: (toolName: string, args?: unknown) => Promise<unknown>
+  /**
+   * Calls one of the plugin's own tools; `session` is the one whose agent does, which the tool
+   * gets as its second argument.
+   */
+  tool: (toolName: string, args?: unknown, context?: { session?: string }) => Promise<unknown>
+  /** What the plugin called with `tools.call`. */
+  toolCalls: RecordedToolCall[]
+  /** What the plugin added with `extensions.*` and did not take back. */
+  extensions: AddedExtension[]
   advance: (ms: number) => Promise<void>
   pendingTimers: () => number
 }

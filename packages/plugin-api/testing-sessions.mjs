@@ -136,7 +136,7 @@ export function sessionStandIns({ options, permissions, now, actions, show }) {
         })
       },
       'sessions.limits': () => {
-        need('sessions.start', 'sessions.control')
+        need('sessions.start', 'sessions.control', 'automation', 'bots.manage', 'settings.write')
         return limits()
       },
       'sessions.send': async (/** @type {any} */ opts) => {

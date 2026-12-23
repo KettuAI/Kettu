@@ -49,6 +49,7 @@ import {
   parseTags,
   parseViews,
 } from './manifest'
+import { addedOf, type AddedExtensions } from './added'
 import { parseSlots, type SlotContext } from './slots'
 import { safePackagePath } from './package'
 import { acceptedRecallsOf, heldRecallOf, type HeldRecall } from './recall-match'
@@ -95,6 +96,8 @@ export interface PluginRecord {
   /** The recalls the user turned the plugin on in spite of, by id. */
   recallsAccepted?: string[]
   kept: { skills: string[]; servers: string[]; workflows: string[] }
+  /** What its script added while it ran, whose ids are in `kept` too. */
+  added?: AddedExtensions
   /** Its skills left out of `kept`, since a skill from elsewhere has the name. */
   skipped: PluginSkippedSkill[]
   /** The skills and servers that were on when the plugin was turned off, turned on again with it. */
@@ -700,6 +703,7 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
             )
           : [],
       },
+      ...(addedOf(raw.added) ? { added: addedOf(raw.added) } : {}),
       skipped: skippedOf(raw.skipped, contents),
       wasOn: ids(raw.wasOn, id),
       previous,

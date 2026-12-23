@@ -100,6 +100,16 @@ function sourceOf(item: QueuedPrompt): PluginQueueItem['from'] {
 const textOf = (content: readonly UserContent[]): string =>
   content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n')
 
+/** What a caller is told whose plugin asked for a mode past `ceiling`. */
+export function widerThanAllowed(ceiling: ModeRank, mode: string): string {
+  return (
+    `The user lets this plugin set modes up to "${workflowPermissionForRank(ceiling)}", and ` +
+    `${mode} is wider. ${CHANGED_ON_PAGE}`
+  )
+}
+
+export const CHANGED_ON_PAGE = "They can change it on the plugin's page."
+
 export class PluginSteering {
   constructor(private readonly host: PluginSteeringHost) {}
 
@@ -135,6 +145,19 @@ export class PluginSteering {
     }
   }
 
+  /** What every session a plugin starts has: its name on it, and how far the session may go. */
+  started(
+    pluginId: string,
+    agentId: AgentId,
+    wanted: string | null,
+  ): { startedBy: string; startedMode: StartedModeAsk; from: FromSession } {
+    return {
+      startedBy: pluginStarter(pluginId),
+      startedMode: this.startedMode(pluginId, agentId, wanted),
+      from: this.from(pluginId),
+    }
+  }
+
   /**
    * Starts a top-level session for a plugin in `projectPath`, or in a scratch folder of its own
    * when that is null. It starts in the mode the user's own new session would, or the one asked
@@ -155,9 +178,7 @@ export class PluginSteering {
       projectPath: params.projectPath,
       options: this.host.rememberedModelOptions(params.agentId),
       prompt: [{ type: 'text', text: params.prompt }],
-      startedBy: pluginStarter(pluginId),
-      startedMode: this.startedMode(pluginId, params.agentId, params.mode ?? null),
-      from: this.from(pluginId),
+      ...this.started(pluginId, params.agentId, params.mode ?? null),
       ...(params.title === undefined ? {} : { title: params.title }),
     })
     return summary.id
@@ -240,9 +261,29 @@ export class PluginSteering {
     sessionId: string,
     change: { agentId: AgentId; mode?: string; options: Record<string, string | boolean> },
   ): Promise<ToolSwitchAgentResult> {
-    const { projectPath } = this.reach(sessionId)
     const { agentId } = change
     const harness = harnessOf(agentId)
+    const ceiling = await this.ceilingOn(pluginId, sessionId, agentId)
+    if (change.mode !== undefined && isRanked(harness)) {
+      const rank = modeRank(harness, normalizeModeAlias(harness, change.mode))
+      if (rank !== null && rank > ceiling) {
+        throw new HostError('forbidden', widerThanAllowed(ceiling, change.mode))
+      }
+    }
+    return this.host.switchAgentFromTool(sessionId, {
+      agentId,
+      ...(Object.keys(change.options).length > 0 ? { options: change.options } : {}),
+      ...(change.mode === undefined ? {} : { mode: change.mode }),
+      maxRank: ceiling,
+    })
+  }
+
+  /**
+   * The widest rank the plugin may put a session in that is there already, on `agentId`: what the
+   * user lets the plugin have, or the rank the session has itself. Throws for one out of reach.
+   */
+  async ceilingOn(pluginId: string, sessionId: string, agentId: AgentId): Promise<ModeRank> {
+    const { projectPath } = this.reach(sessionId)
     const live = this.host.live.get(sessionId)
     if (live?.outsideTurn) {
       throw new HostError(
@@ -254,23 +295,7 @@ export class PluginSteering {
     // A mode lent to such a message and not put back yet is not the session's own.
     const lent = this.recordOf(sessionId).botTurnRestore !== undefined
     const own = lent ? 1 : (this.host.starterRank(sessionId) ?? 1)
-    const ceiling = Math.max(own, await this.ceiling(pluginId, agentId, projectPath)) as ModeRank
-    if (change.mode !== undefined && isRanked(harness)) {
-      const rank = modeRank(harness, normalizeModeAlias(harness, change.mode))
-      if (rank !== null && rank > ceiling) {
-        throw new HostError(
-          'forbidden',
-          `The user lets this plugin set modes up to "${workflowPermissionForRank(ceiling)}", ` +
-            `and ${change.mode} is wider. They can change it on the plugin's page.`,
-        )
-      }
-    }
-    return this.host.switchAgentFromTool(sessionId, {
-      agentId,
-      ...(Object.keys(change.options).length > 0 ? { options: change.options } : {}),
-      ...(change.mode === undefined ? {} : { mode: change.mode }),
-      maxRank: ceiling,
-    })
+    return Math.max(own, await this.ceiling(pluginId, agentId, projectPath)) as ModeRank
   }
 
   /** What waits in the session: the user's queue, and what plugins and sessions sent it. */
@@ -364,6 +389,16 @@ export class PluginSteering {
     )
   }
 
+  /**
+   * The same on another computer, whose own settings Kettu does not read here: past Auto only
+   * where the user chose a mode for the plugin.
+   */
+  async ceilingElsewhere(pluginId: string, agentId: AgentId): Promise<ModeRank> {
+    const ceiling = await this.ceiling(pluginId, agentId, null)
+    const chosen = widestModeRank(this.widest(pluginId)) !== null
+    return chosen ? ceiling : (Math.min(ceiling, STARTED_MAX) as ModeRank)
+  }
+
   private startedMode(pluginId: string, agentId: AgentId, wanted: string | null): StartedModeAsk {
     const widest = this.widest(pluginId)
     if (widest !== 'default-to-auto') return { starter: widestModeRank(widest), wanted }
@@ -373,12 +408,11 @@ export class PluginSteering {
     return { starter, wanted, toAuto: true }
   }
 
-  /** The widest rank the plugin may put a session of the agent in. */
-  private async ceiling(
-    pluginId: string,
-    agentId: AgentId,
-    projectPath: string,
-  ): Promise<ModeRank> {
+  /**
+   * The widest rank the plugin may put a session of the agent in, in a project or in none; what
+   * else runs an agent for it, such as a Routine, is held to the same.
+   */
+  async ceiling(pluginId: string, agentId: AgentId, projectPath: string | null): Promise<ModeRank> {
     const harness = harnessOf(agentId)
     const widest = this.widest(pluginId)
     const allowed = widestModeRank(widest)

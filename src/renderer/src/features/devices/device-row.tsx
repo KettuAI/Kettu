@@ -5,6 +5,7 @@ import { isWorkingSessionStatus } from '@shared/bots'
 import { Badge } from '@renderer/components/ui/badge'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
 import { cn } from '@renderer/lib/utils'
+import { pluginNameOf } from '@renderer/stores/plugin-names'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { markOf, rowOf } from './device-marks'
 
@@ -91,7 +92,7 @@ export function DeviceRow({ device }: { device: DeviceInfo }) {
       ? holderSummary.title?.trim() || t('row.holderUntitled')
       : isExternalStarter(holderId)
         ? t('row.holderExternal')
-        : t('row.holderUnknown')
+        : (pluginNameOf(holderId, null) ?? t('row.holderUnknown'))
     const statusLabel = t(`row.holderStatus.${statusKey}`)
     const tooltip = `${holderTitle} · ${statusLabel} · ${holderId}`
     const live = isWorkingSessionStatus(statusKey)
