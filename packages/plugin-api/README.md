@@ -61,6 +61,27 @@ test('posts working session digest', async () => {
 
 You can also spin up inline plugins without files on disk using `loadPluginFromSource({ manifest, source }, options)`.
 
+`files.*`, `process.*` and `git.*` work on a computer the test makes up. Nothing on yours is read or run:
+
+```mjs
+test('writes the changelog after the tests pass', async () => {
+  const plugin = loadPlugin('.', {
+    files: { projects: { app: { 'CHANGELOG.md': 'old' } } },
+    processRun: ({ command }) => ({ exitCode: command === 'npm' ? 0 : 1 }),
+    git: { 'git.log': { commits: [], nextCursor: null } },
+  })
+  await plugin.hook('action.run', { action: 'release' })
+  assert.match(plugin.files.text({ project: 'app', path: 'CHANGELOG.md' }), /^## /)
+  assert.equal(plugin.commands[0].command, 'npm')
+  assert.equal(plugin.gitCalls.at(-1).call, 'git.commit')
+})
+```
+
+`plugin.files.change(at, text)` changes a file as the user would, and `plugin.programs` holds what
+`process.start` started, each with `output(text)` and `exit(code)` to speak for it. `plugin.native`
+stands in for the plugin's own program: `start()` starts it as Kettu does, `sent` is what the script
+told it, and `say(message)` and `exit(how)` speak for it.
+
 A plugin script runs in its own sandbox on the host with one global, `kettu`: `kettu.call(name,
 ...args)` resolves with a call's result and `kettu.on(name, listener)` listens to an event. Nothing
 else of Kettu is reachable. `index.d.ts` lists every call and event, and
@@ -73,29 +94,45 @@ only the calls of the permissions the user agreed to for the installed version. 
 permission fails with an error that names it. [`docs/plugin-api/`](../../docs/plugin-api/README.md) has
 a page on each part, with examples.
 
-| Permission                          | Risk    | Calls / Capabilities                                                                                                                                                                                               |
-| ----------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| none                                |         | `api.version`, `app.locale`, `app.colorMode`, `settings.get`, `settings.secret`, `storage.*`, `random.bytes`, `crypto.sha256`, `crypto.hmacSha256`, `encoding.base64Encode`, `encoding.base64Decode`, `status.set` |
-| `network:<domain>`, `network:*.<d>` | normal  | `network.fetch`, `network.download`, `network.upload`, and `network.ws.*` for that host or its subdomains (default-port HTTPS/WSS only, no private networks)                                                       |
-| `network.custom`                    | high    | Allows `network.fetch`, `network.download`, `network.upload`, and `network.ws.*` to reach origins saved by the user in `url` settings or Bot channel connection URL fields                                         |
-| `sessions.summary`                  | normal  | `sessions.list`, `sessions.get` and the session, workflow step and AutoFix events: state, progress, model, branch and pull requests, none of the conversation                                                      |
-| `sessions.content`                  | high    | `sessions.read` with tool calls, `sessions.search`, `session.output`, message text in `session.beforeSend`, tool titles and plan steps, and session text in channel notices                                        |
-| `sessions.start`                    | high    | `sessions.start` (up to 3 concurrent and 10 per rolling 24 hours) and `sessions.send` to sessions started by this plugin                                                                                           |
-| `tools`                             | normal  | Exposes functions declared under `tools` on Kettu's MCP service for agents to call                                                                                                                                 |
-| `prompt.attach`                     | caution | `session.beforeSend` hook (attach context) and composer `@` mention sources (`mentions`)                                                                                                                           |
-| `requests.check`                    | caution | `session.permissionRequested` hook (may deny an agent tool request, never allow)                                                                                                                                   |
-| `requests.answer`                   | high    | `requests.answer` and permission request details in `channel.notice` (`allow_once` or `deny`)                                                                                                                      |
-| `bots.bridge`                       | high    | `bots.list`, `bots.inbound`, `bots.channelStatus`, `bots.credentials`, and `botChannels` hooks                                                                                                                     |
-| `kettu.connector`                   | high    | `connector.session` (Kettu Cloud Connector endpoint, host id, and bearer token)                                                                                                                                    |
-| `remote.hosts`                      | normal  | `remote.hosts.list` (sanitized paired host summaries without IPs, keys, or tokens)                                                                                                                                 |
-| `remote.stream`                     | high    | `remote.inbox.status`, `remote.inbox.send`, `remote.stream.send`, `remote.message` events, and Tier 3 local stream bus channels                                                                                    |
-| `remote.forward`                    | high    | `remote.forward.listPorts`, `remote.forward.open`, `remote.forward.close`, `remote.forward.list` (loopback-only tunnels)                                                                                           |
-| `desktop.control`                   | high    | Desktop input injection and control mode for native remote-desktop plugins (verified at runtime by the host)                                                                                                       |
-| `usage.read`                        | normal  | `usage.buckets.list`, `usage.limits.list` and a turn's numbers on `session.turnEnded` (opaque keys; no PII or extra provider requests)                                                                             |
-| `providers.read`                    | normal  | `providers.list` (sanitized summaries of configured Model Providers on this host; never exposes API keys or custom headers)                                                                                        |
-| `projects.paths`                    | caution | Adds `projectPath`, the folder, where the session, task and `workspace.*` calls and events name a project by `projectKey` and `projectName`                                                                        |
-| `workspace.read`                    | normal  | `workspace.*` lists of projects, tasks, workflows, Routines, artifacts, agents, MCP servers, commands, roles and Bots by name and state, and `workspace.changed`                                                   |
-| `projects.add`                      | caution | `projects.add` (asks the user in a confirmation card to add a local folder as a Kettu project; never adds without confirmation)                                                                                    |
+| Permission                          | Risk    | Calls / Capabilities                                                                                                                                                                                                                             |
+| ----------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| none                                |         | `api.version`, `app.locale`, `app.colorMode`, `settings.get`, `settings.secret`, `storage.*`, `random.bytes`, `crypto.sha256`, `crypto.hmacSha256`, `encoding.base64Encode`, `encoding.base64Decode`, `status.set`                               |
+| `network:<domain>`, `network:*.<d>` | normal  | `network.fetch`, `network.open`, `network.start`, `network.download`, `network.upload` and `network.ws.*` for that host or its subdomains (default-port HTTPS/WSS only, no private networks)                                                     |
+| `network:*`                         | high    | The same calls for any public address, any port and HTTP included                                                                                                                                                                                |
+| `network.custom`                    | high    | Allows the same calls to reach origins saved by the user in `url` settings or Bot channel connection URL fields                                                                                                                                  |
+| `network.listen`                    | high    | `network.listen` and the `network.request` event: an HTTP address on this computer that the script answers                                                                                                                                       |
+| `models.ask`                        | caution | `models.ask` and `models.delta`: one question to the user's light model or a model provider, with no tools                                                                                                                                       |
+| `providers.register`                | high    | `providers.register`, `providers.update`, `providers.unregister`: model providers that belong to the plugin                                                                                                                                      |
+| `agents.register`                   | high    | `agents.register`, `agents.unregister`: agents that speak ACP, each a program the plugin chooses and Kettu starts on this computer with the user's access                                                                                        |
+| `sessions.summary`                  | normal  | `sessions.list`, `sessions.get` and the session, workflow step and AutoFix events: state, progress, model, branch and pull requests, none of the conversation                                                                                    |
+| `sessions.content`                  | high    | `sessions.read` with tool calls, `sessions.search`, `session.output`, message text in `session.beforeSend`, tool titles and plan steps, and session text in channel notices                                                                      |
+| `sessions.start`                    | high    | `sessions.start`, `sessions.limits`, and `sessions.send` to sessions started by this plugin; the user may set how many, and how freely they work                                                                                                 |
+| `sessions.control`                  | high    | `sessions.send` to any of the user's sessions, `sessions.stop`, `sessions.resume`, `sessions.archive`, `sessions.unarchive`, `sessions.rename`, `sessions.pin`, `sessions.setAgent`, `sessions.fork`, `sessions.queue` and `sessions.clearQueue` |
+| `tools`                             | normal  | Exposes functions declared under `tools` on Kettu's MCP service for agents to call                                                                                                                                                               |
+| `prompt.attach`                     | caution | `session.beforeSend` hook (attach context) and composer `@` mention sources (`mentions`)                                                                                                                                                         |
+| `prompt.rewrite`                    | high    | `session.beforeSend` hook (rewrite the message, or hold it back)                                                                                                                                                                                 |
+| `routing.choose`                    | caution | `session.beforeRoute` hook (choose the account a turn runs on, among the ones the user lets take over from each other)                                                                                                                           |
+| `requests.check`                    | caution | `session.permissionRequested` hook (may deny an agent tool request, never allow) and `session.beforeTool` hook (stop a tool before it runs, with Claude Code and Pi)                                                                             |
+| `requests.decide`                   | high    | `session.permissionRequested` hook (may also allow a request once, while the user lets it)                                                                                                                                                       |
+| `requests.answer`                   | high    | `requests.answer` and permission request details in `channel.notice` (`allow_once` or `deny`)                                                                                                                                                    |
+| `bots.bridge`                       | high    | `bots.list`, `bots.inbound`, `bots.channelStatus`, `bots.credentials`, and `botChannels` hooks                                                                                                                                                   |
+| `kettu.connector`                   | high    | `connector.session` (Kettu Cloud Connector endpoint, host id, and bearer token)                                                                                                                                                                  |
+| `remote.hosts`                      | normal  | `remote.hosts.list` (sanitized paired host summaries without IPs, keys, or tokens)                                                                                                                                                               |
+| `remote.stream`                     | high    | `remote.inbox.status`, `remote.inbox.send`, `remote.stream.send`, `remote.message` events, and Tier 3 local stream bus channels                                                                                                                  |
+| `remote.forward`                    | high    | `remote.forward.listPorts`, `remote.forward.open`, `remote.forward.close`, `remote.forward.list` (loopback-only tunnels)                                                                                                                         |
+| `desktop.control`                   | high    | Desktop input injection and control mode for native remote-desktop plugins (verified at runtime by the host)                                                                                                                                     |
+| `usage.read`                        | normal  | `usage.buckets.list`, `usage.limits.list` and a turn's numbers on `session.turnEnded` (opaque keys; no PII or extra provider requests)                                                                                                           |
+| `providers.read`                    | normal  | `providers.list` (sanitized summaries of configured Model Providers on this host; never exposes API keys or custom headers)                                                                                                                      |
+| `projects.paths`                    | caution | Adds `projectPath`, the folder, where the session, task and `workspace.*` calls and events name a project by `projectKey` and `projectName`                                                                                                      |
+| `workspace.read`                    | normal  | `workspace.*` lists of projects, tasks, workflows, Routines, artifacts, agents, MCP servers, commands, roles and Bots by name and state, and `workspace.changed`                                                                                 |
+| `projects.add`                      | caution | `projects.add` (asks the user in a confirmation card to add a local folder as a Kettu project; never adds without confirmation)                                                                                                                  |
+| `files.read`                        | high    | Files of projects, sessions and what the user chose in a `folder` or `file` setting: `files.stat`, `files.list`, `files.read`, `files.search`, `files.watch`, `files.unwatch` and `files.changed`                                                |
+| `files.write`                       | high    | Files of projects, sessions and what the user chose in a `folder` or `file` setting: `files.write`, `files.mkdir`, `files.move`, `files.copy` (with `files.read` too) and `files.delete` (to the trash)                                          |
+| `files.anywhere`                    | high    | Lets the two above take an absolute path; Kettu's own data, other plugins, browsers' profiles and files with keys or sign-ins stay closed                                                                                                        |
+| `process.run`                       | high    | `process.run`, `process.start`, `process.write`, `process.kill`, `process.list`, `process.output` and `process.exit`                                                                                                                             |
+| `git.read`                          | caution | `git.status`, `git.branches`, `git.changes`, `git.diff`, `git.log`, `git.pullRequest` and `git.changed`                                                                                                                                          |
+| `git.write`                         | high    | `git.commit`, `git.push`, `git.pull`, `git.fetch`, `git.switch`, `git.createBranch`, `git.discard`, `git.stash`, `git.createPullRequest`, `git.mergePullRequest`                                                                                 |
+| `native`                            | high    | A program of the plugin's own, named under `native.programs`: `native.start`, `native.stop`, `native.send`, `native.message` and `native.exited`                                                                                                 |
 
 ## Tools, settings and storage
 
@@ -142,14 +179,16 @@ primitives backed by Node's built-in `crypto` and `Buffer`, each capped at 1 MiB
 
 ## Downloads
 
-`network.fetch` hands back at most 256 KB of text. For a file, such as a photo a chat message
-brings, `network.download(url, init)` sends a GET to an address `network.fetch` could reach and
-keeps the body, up to 10 MB, on the host: the script gets `{ status, headers, file }`, with
-`file` as `{ handle, size }` for a 2xx response, and passes `{ name, handle }` in the `files` of
-`bots.inbound` or `{ hostId, handle, fileName }` to `remote.inbox.send`. A handle works once, for
-the plugin that downloaded it, for 5 minutes or until its
-script is unloaded, and a plugin holds at most 10 such files, 64 MB in all. Small files may still
-go to `bots.inbound` as `{ name, base64 }`, within the 1 MB of JSON one call carries.
+`network.fetch` hands back at most 256 KB of text; `network.open` and `network.read` give an answer
+of any size in parts, as [Reaching the network](../../docs/plugin-api/network.md) shows. For a file,
+such as a photo a chat message brings, `network.download(url, init)` sends a GET to an address
+`network.fetch` could reach and keeps the body, up to 10 MB, on the host: the script gets `{ status,
+headers, file }`, with `file` as `{ handle, size }` for a 2xx response, and passes `{ name, handle
+}` in the `files` of `bots.inbound`, `{ hostId, handle, fileName }` to `remote.inbox.send`, or `{
+handle }` as the `body` of another request. A handle works once, for the plugin that downloaded it,
+for 5 minutes or until its script is unloaded, and a plugin holds at most 10 such files, 64 MB in
+all. Small files may still go to `bots.inbound` as `{ name, base64 }`, within the 1 MB of JSON one
+call carries.
 
 ## Uploads
 
@@ -221,13 +260,17 @@ when one of them happens. Every event is listed in `index.d.ts` with its permiss
 Events come only from sessions the user works in, and a plugin never gets what was said in a
 session without `sessions.content`.
 
-Two events are hooks, whose listeners answer within 500 ms or are skipped: `session.beforeSend`
-lets a plugin attach content to a message, never change it, and `session.permissionRequested` lets
-it deny a request for a tool, never allow it. The second is not sent in Full access, where the
-agent does not ask.
+Four events are hooks, whose listeners answer within 500 ms or are skipped: `session.beforeSend`
+attaches content to a message, rewrites it or holds it back, `session.beforeRoute` picks the account
+a turn runs on, `session.permissionRequested` denies a request for a tool or allows it once, and
+`session.beforeTool` stops a tool before it runs. What each may answer depends on the plugin's
+permissions; [Messages and approvals](../../docs/plugin-api/messages-and-approvals.md) has them all.
 
-Whatever is granted, a script cannot run commands, read project files, ask for system permissions,
-read an agent's or GitHub's credentials, reach another plugin's data or touch Kettu's window.
+Files, programs and Git are reached only with their permissions, by the calls of
+[`docs/plugin-api/`](../../docs/plugin-api/README.md): `files.*`, `process.*` and `git.*`. Whatever is
+granted, no call asks for system permissions, gives an agent's or GitHub's credentials, reaches
+another plugin's data or touches Kettu's window. A program run with `process.run` can do anything the
+user can, which is what they are told before they agree.
 
 ## Views
 
@@ -388,8 +431,12 @@ for as long as Kettu lists it.
 `sample/` is a complete plugin: a manifest and a script that counts the sessions that work and
 posts the count to a webhook. `pnpm typecheck` checks its script against `index.d.ts`.
 
+`sample-native/` brings a program of its own: a menu bar item for macOS, built with `build.sh`, that
+shows the sessions that work and answers a permission request. The page on it is
+[`docs/plugin-api/native.md`](../../docs/plugin-api/native.md).
+
 ## License
 
-This package (`index.d.ts`, `testing.mjs`, `testing.d.ts`, this README, and the sample) is under the
-[MIT license](./LICENSE), so any plugin may install or copy it freely. The rest of Kettu is under
-AGPL-3.0.
+This package (`index.d.ts`, `testing.mjs`, `testing-computer.mjs`, `testing-sessions.mjs`,
+`testing-tools.mjs`, `testing.d.ts`, this README, and the sample) is under the [MIT license](./LICENSE), so any plugin may
+install or copy it freely. The rest of Kettu is under AGPL-3.0.

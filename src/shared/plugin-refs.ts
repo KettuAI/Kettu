@@ -2,7 +2,7 @@
 // a source of items to mention, and the links in replies, where a plugin says which addresses it
 // knows and gives the card each one shows. A plugin's script only gives data; Kettu draws it.
 
-import { domainCovers, isPluginPermission, networkDomain } from './plugins'
+import { domainCovers, networkDomain } from './plugins'
 import type {
   PluginViewBadge,
   PluginViewError,
@@ -289,7 +289,7 @@ export function parseLinkPattern(text: string): LinkPattern | null {
   if (/[?#\s\\]/.test(rest)) return null
   const slash = rest.indexOf('/')
   const host = (slash < 0 ? rest : rest.slice(0, slash)).toLowerCase()
-  if (!isPluginPermission(`network:${host}`)) return null
+  if (networkDomain(`network:${host}`) === null) return null
   const path = slash < 0 ? '' : rest.slice(slash + 1)
   const parts = path === '' ? [] : path.split('/')
   // A single trailing slash only says the path is the host's own.

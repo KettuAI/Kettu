@@ -134,7 +134,6 @@ import {
   type BotManagePage,
 } from '@renderer/stores/view'
 import { AgentModelPicker } from './agent-model-picker'
-import { useReadLimitNote } from './read-limit-note'
 import { AvatarPicker, type PendingAvatarUpload } from './avatar-picker'
 import { BotAvatar } from './bot-avatar'
 import {
@@ -146,6 +145,7 @@ import {
 } from './bot-page-model'
 import { formatBotCreator } from './bot-provenance'
 import { BotSettingsStyles } from './bot-settings-styles'
+import { BotGrantEffects } from '@renderer/features/permissions/bot-grant-effects'
 import { ChannelEntryPage, ChannelEntryRows } from './channel-entries'
 import { Fact, PlainRow, Section } from './entry-rows'
 import { HeldGrants } from './held-grants'
@@ -1284,7 +1284,6 @@ function ProjectsPage({
   const save = useSave(bot.id)
   const servers = useSshServers(home)
   const grants = Array.isArray(bot.grants) ? bot.grants : []
-  const readLimit = useReadLimitNote(home, bot.agentId, grants)
   const setGrants = (nextGrants: BotGrant[]) => void save({ grants: nextGrants })
   const places = grants
     .map((grant, index) => ({ grant, index }))
@@ -1295,16 +1294,14 @@ function ProjectsPage({
       <Section
         label={t('manage.granted')}
         count={places.length || undefined}
-        foot={
-          <>
-            {t('manage.levelsNote')}
-            {readLimit && (
-              <>
-                <br />
-                {readLimit}
-              </>
-            )}
-          </>
+        note={
+          <BotGrantEffects
+            home={home}
+            agentId={bot.agentId}
+            grants={places.flatMap(({ grant }) => ('hostId' in grant ? [grant] : []))}
+            place="note"
+            fallback={<GroupNote>{t('manage.levelsNote')}</GroupNote>}
+          />
         }
       >
         {places.length === 0 && (

@@ -18,7 +18,7 @@ export const TITLE_CHARS = 60
 export const SUMMARY_RETRY_MS = 5 * 60_000
 
 // As words, so Gemini is not taken for a mini model.
-const SMALL_MODEL = /\b(haiku|mini|flash|nano)\b/i
+export const SMALL_MODEL = /\b(haiku|mini|flash|nano)\b/i
 
 const INSTRUCTION =
   "Write a title of at most six words for each message below, in the message's own language. " +

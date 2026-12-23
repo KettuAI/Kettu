@@ -30,6 +30,7 @@ import { agentName } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
 import { findProjectForPath, useProjectsStore } from '@renderer/stores/projects'
 import { openRoutine } from '@renderer/stores/view'
+import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { revealWaiting } from './helpers'
 import { useSessionHost } from './session-host'
@@ -104,6 +105,7 @@ const FIELDS: Record<RoutineAction, readonly Field[]> = {
 
 /** Words for a Routine's settings, in the window's language, for the session's host. */
 function useWords(hostId: string | null) {
+  const levelName = useLevelName()
   const { t } = useTranslation('session')
   const { t: tr } = useTranslation('routines')
   const projects = useProjectsStore((s) => s.projects)
@@ -132,7 +134,11 @@ function useWords(hostId: string | null) {
         return findProjectForPath(projects, path)?.name ?? basename(routine.projectPath)
       }
       case 'agent':
-        return [agentName(routine.agentId, hostId), routine.model, routine.effort]
+        return [
+          agentName(routine.agentId, hostId),
+          routine.model,
+          routine.effort && levelName(routine.effort),
+        ]
           .filter(Boolean)
           .join(' · ')
       case 'scope':

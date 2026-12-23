@@ -75,7 +75,7 @@ import {
 } from './provider-file'
 import { zcodeSessionMapFile, ZCodeSessionStore } from './session-store'
 
-const ZCODE_MODES = ['build', 'edit', 'plan', 'guarded', 'yolo'] as const
+export const ZCODE_MODES = ['build', 'edit', 'plan', 'guarded', 'yolo'] as const
 type ZCodeMode = (typeof ZCODE_MODES)[number]
 
 const MIME_EXTENSIONS: Readonly<Record<string, string>> = {

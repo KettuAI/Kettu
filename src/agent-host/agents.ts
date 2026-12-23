@@ -204,6 +204,7 @@ import {
   type CommandWords,
   type Detection,
   userProgramFound,
+  type AgentDefinition,
   type LaunchSpec,
 } from './catalog'
 import {
@@ -270,6 +271,8 @@ import type { OpenCodeSessions } from './model-requests/opencode'
 import { readProviderUsage } from './opencode/provider-usage'
 import { pathKey } from './paths'
 import { claudeJsonPath, readClaudeProfile } from './plan-tier'
+import { programEnv, withPluginEnv } from './plugin-runtime/program-env'
+import { keptTree, ProgramKeeper } from './plugin-runtime/program-keeper'
 import { QUIT_REASON, type ToolOptions } from './process-tree'
 import { proxyFetch, type Fetch } from './proxy-fetch'
 import { isTransientOrProxyNetworkError } from './proxy-health'
@@ -367,12 +370,13 @@ import {
   CLAUDE_AUTH_STATUS_MS,
   SIGN_IN_CHECK_MS,
 } from './agent-manager/timings'
-import { agentError, handsOverPage } from './agent-manager/errors'
+import { agentError, agentGone, handsOverPage } from './agent-manager/errors'
 import { UsageLimits } from './agent-manager/limits'
 import { ConfigWatch } from './agent-manager/config-watch'
 
 export class AgentManager {
-  private readonly harnesses = new Map<HarnessId, Harness>()
+  /** By the harness's id, and by its agent's for one a plugin added. */
+  private readonly harnesses = new Map<AgentId, Harness>()
   private readonly slots = new Map<AgentId, Slot>()
   /** Processes their stop did not end, kept listed and reaped at quit until they exit. */
   private readonly givenUp = new Map<AgentRun, Slot>()
@@ -416,6 +420,8 @@ export class AgentManager {
   private readonly npmConfigs = new Map<string, Promise<NpmConfig | null>>()
   /** The host's requests to the internet, through the agents' proxy as it is at each one. */
   private readonly net: Fetch
+  /** What the agents of plugins started, each to end with its agent as a plugin's programs do. */
+  private readonly pluginTrees: ProgramKeeper | null
   hooks: AgentSessionHooks = {
     liveSessions: () => 0,
     agentExited: () => {},
@@ -498,6 +504,13 @@ export class AgentManager {
       chosenFolder: (slot) => this.chosenFolder(slot),
       readZCodeSignIn: (slot) => this.readZCodeSignIn(slot),
     })
+    this.pluginTrees = deps.trees
+      ? new ProgramKeeper({
+          platform: deps.platform,
+          control: deps.trees.control,
+          log: (level, message) => deps.diagnostics.log(level, message),
+        })
+      : null
     this.net = proxyFetch(() => deps.env.agentEnv(), deps.platform)
     this.bundled = deps.bundled ?? BUNDLED
     const bundledManifest = this.bundled.manifest
@@ -526,11 +539,13 @@ export class AgentManager {
 
   has(agentId: AgentId): boolean {
     const slot = this.slots.get(agentId)
-    return !!slot && (!!slot.added || registeredByDefault(slot.def.id, this.deps.settings().agents))
+    if (!slot) return false
+    if (slot.added || slot.def.plugin) return true
+    return registeredByDefault(slot.def.id, this.deps.settings().agents)
   }
 
   private registeredSlot(agentId: AgentId): Slot {
-    if (!this.has(agentId)) throw new HostError('agent_unavailable', t('agent.removed'))
+    if (!this.has(agentId)) throw agentGone(agentId)
     return this.slot(agentId)
   }
 
@@ -596,6 +611,54 @@ export class AgentManager {
     return removed
   }
 
+  pluginAgents(): AgentId[] {
+    return [...this.slots.values()].flatMap(({ id, def }) => (def.plugin ? [id] : []))
+  }
+
+  /** Whether an agent of a plugin is there and starts as `def` says. */
+  startsAs(agentId: AgentId, def: AgentDefinition): boolean {
+    const now = this.slots.get(agentId)?.def
+    const start = ({ launch, launchEnv }: AgentDefinition) => JSON.stringify([launch, launchEnv])
+    return now !== undefined && start(now) === start(def)
+  }
+
+  /**
+   * Adds an agent a plugin brings, at once, or gives the one there its new name and icon; what it
+   * answers with waits until its program was looked for, which takes the user's environment.
+   */
+  async addPluginAgent(agentId: AgentId, def: AgentDefinition): Promise<AgentStatus> {
+    const there = this.slots.get(agentId)
+    if (there) {
+      const renamed = JSON.stringify(there.def) !== JSON.stringify(def)
+      there.h.def = def
+      if (renamed) this.emit(there)
+    } else {
+      const h = new Harness(def, agentId)
+      this.harnesses.set(agentId, h)
+      this.slots.set(agentId, new Slot(agentId, h, null))
+    }
+    // Before the first detection it is looked for with the others; after, on its own.
+    if (this.detected) {
+      await this.detected
+      const { h } = this.slot(agentId)
+      if (!h.detection) await (h.detecting ?? this.detect(h))
+    }
+    return this.status(agentId)
+  }
+
+  /** Stops an agent a plugin brought and takes it off the list. */
+  async removePluginAgent(agentId: AgentId): Promise<void> {
+    const slot = this.slots.get(agentId)
+    if (!slot?.def.plugin) return
+    await slot.h.detecting?.catch(() => {})
+    if (this.slots.get(agentId) !== slot) return
+    this.slots.delete(agentId)
+    this.harnesses.delete(agentId)
+    await this.stopProcess(slot)
+    this.deps.removed?.(agentId)
+    void this.pluginTrees?.stopped(agentId)
+  }
+
   mcpServersByName(agentId: AgentId): boolean {
     return this.slots.get(agentId)?.def.mcpServersByName ?? false
   }
@@ -619,7 +682,7 @@ export class AgentManager {
 
   /** The harness's default agent, whose folder detection, installs and updates run with. */
   private home(h: Harness): Slot {
-    return this.slot(h.def.id)
+    return this.slot(h.home)
   }
 
   // Detection.
@@ -787,7 +850,8 @@ export class AgentManager {
       }
     }
     this.emit(this.home(h))
-    if (program && !alreadyProbedVersion) {
+    // A plugin's agent may be started by a program that is not itself, such as Node.js.
+    if (program && !alreadyProbedVersion && !h.def.plugin) {
       const spec = effective.state === 'available' ? effective.spec : null
       const launchArgs = h.def.launch.kind === 'binary' ? h.def.launch.args : []
       const displayArgs = spec?.display.args ?? []
@@ -1436,6 +1500,15 @@ export class AgentManager {
 
   /** The environment the agent's process starts in. */
   private startEnv(slot: Slot): Env {
+    if (slot.def.plugin) {
+      // As a program the plugin runs itself: without the user's credentials.
+      const env = programEnv(this.deps.env.agentEnv(slot.id))
+      return {
+        ...withPluginEnv(env, slot.def.launchEnv ?? {}, this.deps.platform),
+        ...this.pluginTrees?.marker(slot.id),
+        KETTU_MCP_SESSION: '1',
+      }
+    }
     // Tells the bridge of an entry Kettu wrote into the agent's own file that this is one of
     // Kettu's sessions, which hands the server itself.
     const base = { ...this.deps.env.agentEnv(slot.id), KETTU_MCP_SESSION: '1' }
@@ -1461,7 +1534,8 @@ export class AgentManager {
           : launchEnv
       return applyZCodeEnvCompat(zcodeEnv, this.deps.platform)
     }
-    return slot.added && slot.def.addedEnv ? { ...launchEnv, ...slot.def.addedEnv } : launchEnv
+    const own = slot.def.launchEnv ?? (slot.added ? slot.def.addedEnv : undefined)
+    return own ? { ...launchEnv, ...own } : launchEnv
   }
 
   private async launch(slot: Slot, spec: LaunchSpec): Promise<AgentRuntime> {
@@ -2144,7 +2218,9 @@ export class AgentManager {
         : this.deps.launcher.launch(slot.def, run, env, output)
       slot.launched = launched
       if (launched.pid !== null) {
-        this.deps.trees?.launched({ pid: launched.pid, startedAt: launched.startedAt })
+        const root = { pid: launched.pid, startedAt: launched.startedAt }
+        this.deps.trees?.launched(root)
+        if (slot.def.plugin) this.pluginTrees?.keep(slot.id, String(root.pid), keptTree(root))
       }
       this.emitProcesses()
       return {
@@ -2179,6 +2255,7 @@ export class AgentManager {
         ...(folderConfigOff ? { folderConfigOff } : {}),
         ...(folderConfigOffArgs ? { folderConfigOffArgs } : {}),
         piPermissionModes: () => piPermissionModesEnabled(this.deps.settings()),
+        toolPlugins: () => this.deps.toolPlugins?.() === true,
       })
     } catch (error) {
       slot.launched = null
@@ -5094,6 +5171,7 @@ export class AgentManager {
     const { trees } = this.deps
     if (!trees || launched.pid === null) return Promise.resolve()
     const root = { pid: launched.pid, startedAt: launched.startedAt }
+    if (slot.def.plugin) this.pluginTrees?.forget(slot.id, String(root.pid))
     return trees.reap(root, slot.name, this.tools())
   }
 
@@ -5140,7 +5218,9 @@ export class AgentManager {
       this.updateCheck,
       ...harnesses.map((h) => this.stopAutoUpdate(h, QUIT_REASON)),
       ...harnesses.map((h) => h.taskRun?.catch(() => {})),
-      ...slots.map((slot) => this.stop(slot.id)),
+      ...slots.map((slot) =>
+        this.stop(slot.id).then(() => this.pluginTrees?.stopped(slot.id, { quitting: true })),
+      ),
       ...slots.map((slot) => this.usageLimits.cancelAntigravityUsage(slot, QUIT_REASON)),
       ...[...this.givenUp].map(([launched, slot]) => this.reapTree(slot, launched)),
     ]).then(() => true)
@@ -9527,7 +9607,8 @@ export class AgentManager {
       name: slot.name,
       harnessId: slot.def.id,
       harnessName: slot.def.name,
-      isDefault: !slot.added,
+      isDefault: !slot.added && !slot.def.plugin,
+      ...(slot.def.plugin ? { plugin: slot.def.plugin } : {}),
       registered: this.has(agentId),
       uninstalled,
       uninstallCommand: slot.added ? null : (this.programUninstall(h)?.command ?? null),

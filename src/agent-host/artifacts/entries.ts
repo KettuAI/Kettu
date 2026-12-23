@@ -45,6 +45,7 @@ type OwnKindEntry = Extract<
       | 'bot_delivery'
       | 'task_delivery'
       | 'plugin_denial'
+      | 'plugin_approval'
       | 'remote_delegation'
       | 'takeover'
       | 'genui'
@@ -208,6 +209,7 @@ function isOwn(entry: ThreadEntry): entry is OwnEntry {
     case 'bot_delivery':
     case 'task_delivery':
     case 'plugin_denial':
+    case 'plugin_approval':
     case 'remote_delegation':
     case 'session_started':
     case 'git':

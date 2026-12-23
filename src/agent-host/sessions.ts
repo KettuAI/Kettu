@@ -159,7 +159,7 @@ import {
 import { firstLine } from '@shared/outline'
 import {
   evaluatePreSendAccountSwitch,
-  selectLimitBackupAccount,
+  limitBackupAccounts,
   type LimitBackupAccountCandidate,
   type PreSendAccountSwitchDecision,
   type PreSendAccountSwitchReason,
@@ -201,8 +201,9 @@ import {
   type UpdateResumeSession,
 } from '@shared/update-resume'
 import type { BackgroundWork, BusyCounts, BusySession } from '@shared/host-control'
-import { isPluginStarter, pluginStarter, type PluginHookEvent } from '@shared/plugins'
+import { isPluginStarter, type PluginHookEvent } from '@shared/plugins'
 import { isExternalStarter } from '@shared/external-mcp'
+import { pluginOfCaller, pluginOfStarter } from '@shared/plugin-caller'
 import {
   BOT_MAX_AUTHORIZED_ROOTS,
   BOT_SPACE_ADD_MAX_BYTES,
@@ -308,7 +309,6 @@ import {
   type PageWindow,
   type Patch,
   type PatchBatch,
-  type PluginAttached,
   type PendingInterSessionTask,
   type PendingSessionProvider,
   type PermissionOption,
@@ -463,7 +463,7 @@ import {
   type Attachments,
 } from './attachments'
 import type { ExitInfo } from './agent-process'
-import { agentError } from './agent-manager/errors'
+import { agentError, agentGone } from './agent-manager/errors'
 import type { AgentRuntime } from './agent-manager/deps'
 import { isAgyProcessLostError, mergePreservedConfig, restoreOrder } from './acp/agy-access'
 import {
@@ -605,6 +605,7 @@ import {
   safeUnrankedModeFrom,
   startableModes,
   startedCeiling,
+  heldCeiling,
   startedMode,
   starterRank,
   STARTED_MAX,
@@ -634,12 +635,6 @@ import type {
 } from './workflow/engine'
 import { workflowOptionsFromConfig } from './workflow/host-agents'
 import { recordStepFiles, stepFilesOutside } from './workflow/step-paths'
-import {
-  attachmentText,
-  denialAnswer,
-  requestFacts,
-  type PluginAttachment,
-} from './plugin-runtime/hooks'
 import {
   askingModeForScope,
   isOutsideStepAllowedPaths as checkOutsideStepAllowedPaths,
@@ -804,6 +799,7 @@ import {
   stampWaiting,
   leftEntryOf,
   type Turn,
+  type StartedModeAsk,
   type StartedModeHold,
   botPreparedKey,
   type OriginTarget,
@@ -846,6 +842,7 @@ import {
   FOLLOW_UNFOCUSED_MS,
   CREATE_REQUEST_DEDUPE_MAX,
   PI_PERMISSION_MODES_CHANGED_REASON,
+  TOOL_PLUGINS_CHANGED_REASON,
   RESTART_CHECK_MS,
   ACCOUNT_CHANGED_REASON,
   PER_SESSION_IDLE_HARNESSES,
@@ -995,13 +992,23 @@ import {
 } from './sessions/usage-values'
 import { patchFlushPolicy } from './sessions/patch-flush'
 import {
+  asWritten,
+  PluginMessages,
+  type HeldMessage,
+  type Offered,
+  type SentMessage,
+} from './sessions/plugin-messages'
+import { PluginRequests } from './sessions/plugin-requests'
+import { requestFacts, type PluginRoute } from './plugin-runtime/hooks'
+import { PluginRouting, type RoutedAccount } from './sessions/plugin-routing'
+import { PluginSteering } from './sessions/plugin-steering'
+import {
   opensWithSlash,
   steerRequeueContent,
   notQueued,
   HELD_UNQUEUED_TTL_MS,
   restoreQueueIndex,
   promptAttachmentIds,
-  opensWithCommand,
   queuedAttachments,
 } from './sessions/prompt-queue'
 import { planProgress } from './sessions/plan-progress'
@@ -1039,6 +1046,7 @@ import {
 } from './sessions/plugin-sessions'
 import { ArchivedList } from './sessions/archived-list'
 import { CommandLists } from './sessions/command-lists'
+import { permissionSource } from './sessions/permission-source'
 
 /** Input shared by `prepareBotMainSession` and `createBotMainSession`. */
 export interface BotMainSessionPrepareParams {
@@ -1052,6 +1060,15 @@ export interface BotMainSessionPrepareParams {
   mode?: string | null
   outside?: true
   autoTitle?: boolean
+}
+
+/** A session that starts on another account than the one asked for, and why. */
+interface CreateSwitch {
+  fromAgentId: AgentId
+  fromName: string
+  backup: SelectedLimitBackupAccount
+  why:
+    { reason: PreSendAccountSwitchReason; limit: LastTurnLimit | null; preSend: true } | PluginRoute
 }
 
 /** Resolved launch parameters for a Bot main/sibling chat, shared by prepare and create/adopt. */
@@ -1437,6 +1454,12 @@ export class SessionManager {
   private promptPrefixSweepPending = false
   private readonly sideQuestions: SideQuestions
   private readonly outsideTurns: OutsideTurns
+  /** What plugins do with sessions. */
+  readonly steering: PluginSteering
+  private readonly pluginRequests: PluginRequests
+  readonly pluginRouting: PluginRouting
+  private toolPlugins = false
+  readonly pluginMessages: PluginMessages
   private readonly botLevels: BotLevels
   private readonly imports: SessionImports
   private readonly decisions: DecisionCards
@@ -1838,6 +1861,56 @@ export class SessionManager {
           ],
         }),
     })
+    this.steering = new PluginSteering({
+      deps: this.deps,
+      live: this.live,
+      records: this.records,
+      summary: (sessionId) => this.summary(sessionId),
+      rememberedModelOptions: (agentId) => this.rememberedModelOptions(agentId),
+      allowsAgentFullAccess: (agentId) => this.allowsAgentFullAccess(agentId),
+      starterRank: (sessionId) => this.starterRank(sessionId),
+      create: (params) => this.create(params),
+      sendFromTool: (...args) => this.sendFromTool(...args),
+      stopFromTool: (sessionId) => this.stopFromTool(sessionId),
+      switchAgentFromTool: (sessionId, params) => this.switchAgentFromTool(sessionId, params),
+      fork: (sessionId, entryId) => this.fork(sessionId, entryId),
+      delete: (sessionId) => this.delete(sessionId),
+      saveRecord: (sessionId) => this.saveRecord(sessionId),
+      resumeInterrupted: (sessionId) => this.resumeInterrupted(sessionId),
+      resumeQueue: (sessionId) => this.resumeQueue(sessionId),
+      unqueue: (sessionId, itemId) => this.unqueue(sessionId, itemId),
+      returnToComposer: (live, content) => this.returnToComposer(live, content, null),
+      syncPendingInterSessionView: (live) => this.syncPendingInterSessionView(live),
+      persist: (live) => this.persist(live),
+      touch: (sessionId) => this.touch(sessionId),
+    })
+    this.pluginRequests = new PluginRequests({
+      deps: this.deps,
+      live: this.live,
+      records: this.records,
+      summary: (sessionId) => this.summary(sessionId),
+      applyOutput: (live, output) => this.applyOutput(live, output),
+      emit: (live, patches) => this.emit(live, patches),
+      nextId: (live) => this.nextId(live),
+      touch: (sessionId) => this.touch(sessionId),
+      isHeld: (live) => this.outsideTurns.isHeld(live),
+      ask: (live, request, signal) => this.requestPermission(live, request, signal),
+    })
+    this.pluginRouting = new PluginRouting({
+      deps: this.deps,
+      running: (agentId) => this.activeTurnCount(agentId),
+    })
+    this.pluginMessages = new PluginMessages({
+      deps: this.deps,
+      summary: (sessionId) => this.summary(sessionId),
+      revive: (sessionId) => this.revive(sessionId),
+      expanded: async (live, content) => {
+        const { agentId } = live.record
+        const own = live.thread.session.commands
+        return (await this.commandContent(agentId, live.record, own, content)).content
+      },
+      queue: (sessionId, content, portId) => this.queue(sessionId, content, portId),
+    })
     deps.agents.hooks = {
       liveSessions: (agentId) => this.connectedCount(agentId),
       activeSessions: (agentId) => this.connectedCount(agentId, false),
@@ -2078,7 +2151,7 @@ export class SessionManager {
   title(sessionId: string): string | null | undefined {
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.records.get(sessionId)
-    if (!record) return undefined
+    if (!record) return this.pluginName(sessionId) ?? undefined
     return (
       record.customTitle ??
       this.effectiveRecordTitle(record, live ? live.thread.session.title : record.title)
@@ -2574,6 +2647,7 @@ export class SessionManager {
       ...(record.externalWorktree ? { externalWorktree: true as const } : {}),
       ...(record.importInfo ? { importInfo: { ...record.importInfo } } : {}),
       ...(record.agentWorktree ? { agentWorktree: { ...record.agentWorktree } } : {}),
+      ...this.permissionSummary(record, live),
       ...(live?.prepared
         ? {
             prepared: {
@@ -2585,6 +2659,29 @@ export class SessionManager {
           }
         : {}),
     }
+  }
+
+  /** What answers the session's permission requests besides the user, for its summary. */
+  private permissionSummary(
+    record: SessionRecord,
+    live: Live | undefined,
+  ): Pick<SessionSummary, 'permission'> {
+    const config = live?.thread.session.config ?? []
+    const scope =
+      live !== undefined
+        ? live.routineScope
+        : record.origin === 'bot_main' && record.bot?.botId && !record.botModeChosen
+          ? (this.deps.botMainScope?.(record.bot.botId, record.agentId, record.id) ?? null)
+          : null
+    const permission = permissionSource({
+      record,
+      scope,
+      passing: live?.botTurn === true || Boolean(live?.outsideTurn),
+      mode: effectiveModeOf(record.agentId, config)?.value ?? this.storedModeOf(record),
+      ranked: isRanked(harnessOf(record.agentId)),
+      policyReplaced: () => this.policyReplacedByMode(record.id),
+    })
+    return permission ? { permission } : {}
   }
 
   list(projectPath?: string, options?: { excludeArchived?: boolean }): SessionSummary[] {
@@ -8579,7 +8676,13 @@ export class SessionManager {
   sessionTitle(sessionId: string): string | null {
     const record = this.records.get(sessionId)
     const title = record && this.effectiveRecordTitle(record)?.trim()
-    return title ? title : null
+    return title || this.pluginName(sessionId)
+  }
+
+  /** The title of the plugin that acts where a session usually does; null for anything else. */
+  private pluginName(id: string): string | null {
+    const pluginId = pluginOfCaller(id) ?? pluginOfStarter(id)
+    return pluginId === null ? null : (this.deps.plugins?.title(pluginId) ?? 'A plugin')
   }
 
   /** Counts local work sessions currently owned by the given Bot. */
@@ -8793,6 +8896,7 @@ export class SessionManager {
    * 允许本机窗口、已配对远程设备及跨会话/跨主机调度发起的回合，仅拦截无活跃回合或外部不可信渠道触发的隔离会话。
    */
   computerRefusal(sessionId: string): string | null {
+    if (pluginOfCaller(sessionId) !== null) return null
     const live = this.live.get(sessionId)
     if (!live?.turn) return 'Computer use works only during a turn the user sent.'
     if (this.isExternalBotSession(sessionId)) {
@@ -10504,11 +10608,10 @@ export class SessionManager {
       }),
       apply: (output) => this.applyOutput(live, output),
       requestPermission: (request, signal) => this.requestPermission(live, request, signal),
-      hasPermissionPlugins: () =>
-        Boolean(
-          this.deps.plugins?.wants('session.permissionRequested') && live.record.origin === 'user',
-        ),
-      checkPermissionPlugin: (request, signal) => this.checkPermissionPlugin(live, request, signal),
+      hasPermissionPlugins: () => this.pluginRequests.listening(live),
+      checkPermissionPlugin: (request, signal) => this.pluginRequests.check(live, request, signal),
+      hasToolPlugins: () => this.pluginRequests.watching(live),
+      beforeTool: (request, signal) => this.pluginRequests.beforeTool(live, request, signal),
       send: (text, options) => this.sendForUser(live, text, options),
       requeue: (items) => this.requeue(live, items),
       startMode: () => startModeIn(this.deps.settings(), record.agentId) ?? null,
@@ -11018,15 +11121,15 @@ export class SessionManager {
       modeOptionId(record.agentId) ?? ''
     ]
     const agentMode =
-      hold.scope === 'same-scope' && hold.starter === null
+      hold.byPlugin || (hold.scope === 'same-scope' && hold.starter === null)
         ? harness === 'pi' && !piPermissionModesEnabled(this.deps.settings())
           ? (configured ?? hold.wanted ?? 'full-access')
           : (configured ??
             (typeof rememberedRaw === 'string' ? rememberedRaw : null) ??
             defaultMode(harness))
         : (configured ?? defaultMode(harness))
-    const ceiling = hold.ceiling ?? startedCeiling(hold.starter, harness, agentMode, hold.scope)
-    const inherits = hold.scope === 'same-scope' && hold.starter !== null
+    const ceiling = hold.ceiling ?? heldCeiling(hold, harness, agentMode)
+    const inherits = hold.scope === 'same-scope' && hold.starter !== null && !hold.byPlugin
     const fallback = inherits ? inheritedMode(harness, ceiling, { allowFullAccess }) : agentMode
     const effective = startedMode(harness, hold.wanted ?? fallback, ceiling, { allowFullAccess })
     return workflowPermissionForRank(modeRank(harness, effective) ?? 1)
@@ -13862,7 +13965,7 @@ export class SessionManager {
       /** The session whose agent started it through the session tools. */
       startedBy?: string
       /** What the mode of a session an agent starts is held to. */
-      startedMode?: { starter: ModeRank | null; wanted: string | null }
+      startedMode?: StartedModeAsk
       /** Server-side host identity of the parent session when started across hosts. */
       parentHostId?: string
       /** Server-side host identity where the child session will execute. */
@@ -13911,6 +14014,8 @@ export class SessionManager {
       startedOutside?: boolean
       /** The client's id of this start: a retry with it gets the same session. */
       requestId?: string
+      /** The user took the agent that was set rather than picking one, so a plugin may route it. */
+      routable?: true
     },
     portId?: string,
   ): Promise<SessionSummary> {
@@ -13966,12 +14071,16 @@ export class SessionManager {
       // Another computer's session that keeps no link to its starter counts as one that does.
       ((params.from?.hostId !== undefined && !params.bot) ||
         (starterId !== undefined && this.cameThroughChannel(starterId)))
-    const preSendSwitch = this.resolveCreatePreSendSwitch(params)
+    const preSendSwitch =
+      this.resolveCreatePreSendSwitch(params) ??
+      (params.routable && this.pluginRouting.due(params.preparedId ?? '')
+        ? await this.routeCreate(params)
+        : null)
     if (preSendSwitch) {
       params = {
         ...params,
         agentId: preSendSwitch.backup.agentId,
-        options: preSendSwitch.mergedOptions,
+        options: { ...(params.options ?? {}), ...preSendSwitch.backup.options },
         preparedId: undefined,
       }
     }
@@ -14386,6 +14495,7 @@ export class SessionManager {
       if (
         params.startedBy !== undefined &&
         live.startedMode.scope === 'same-scope' &&
+        !live.startedMode.byPlugin &&
         !isRanked(harnessOf(params.agentId)) &&
         live.startedMode.starter !== null
       ) {
@@ -14408,15 +14518,12 @@ export class SessionManager {
       }
     }
     if (preSendSwitch) {
-      this.limitRelayChain.set(
-        live.id,
-        new Set<AgentId>([preSendSwitch.fromAgentId, preSendSwitch.backup.agentId]),
-      )
-      this.emitAccountAutoSwitchNotice(live, preSendSwitch.fromName, preSendSwitch.backup, {
-        reason: preSendSwitch.decision.reason,
-        limit: preSendSwitch.limit,
-        preSend: true,
-      })
+      const { fromAgentId, fromName, backup, why } = preSendSwitch
+      if ('pluginId' in why) this.emitRouteNotice(live, backup, why)
+      else {
+        this.limitRelayChain.set(live.id, new Set<AgentId>([fromAgentId, backup.agentId]))
+        this.emitAccountAutoSwitchNotice(live, fromName, backup, why)
+      }
     }
     // The message shows at once and goes out as the session's first turn, so it never enters the
     // index without it.
@@ -17859,7 +17966,7 @@ export class SessionManager {
       parentId?: string
       startedBy?: string
       modeStarterId?: string
-      startedMode: { starter: ModeRank | null; wanted: string | null }
+      startedMode: StartedModeAsk
       parentHostId?: string
       targetHostId?: string
     },
@@ -17870,6 +17977,14 @@ export class SessionManager {
       starterId !== undefined && !isPluginStarter(starterId) && !isExternalStarter(starterId)
         ? (this.live.get(starterId)?.record ?? this.records.get(starterId))
         : undefined
+    if (
+      starterId !== undefined &&
+      isPluginStarter(starterId) &&
+      params.startedMode.toAuto !== true
+    ) {
+      const { starter, wanted } = params.startedMode
+      return { starter, wanted, scope: 'same-scope', ceiling: null, byPlugin: true }
+    }
     const parentHostId = params.parentHostId ?? (starterRecord ? this.hostId : null)
     const targetHostId = params.targetHostId ?? this.hostId
     const parentMatches =
@@ -17971,14 +18086,14 @@ export class SessionManager {
       startModeIn(this.deps.settings(), agentId) ??
       (typeof own === 'string' ? own : defaultMode(harness))
     const agentMode =
-      hold.scope === 'same-scope' && hold.starter === null
+      hold.byPlugin || (hold.scope === 'same-scope' && hold.starter === null)
         ? (startModeIn(this.deps.settings(), agentId) ??
           (typeof rememberedRaw === 'string' ? rememberedRaw : null) ??
           (typeof own === 'string' ? own : defaultMode(harness)))
         : configuredOrDefault
     const allowFullAccess = this.allowsAgentFullAccess(agentId)
-    hold.ceiling = startedCeiling(hold.starter, harness, agentMode, hold.scope)
-    const inherits = hold.scope === 'same-scope' && hold.starter !== null
+    hold.ceiling = heldCeiling(hold, harness, agentMode)
+    const inherits = hold.scope === 'same-scope' && hold.starter !== null && !hold.byPlugin
     const fallback = inherits
       ? inheritedMode(harness, hold.ceiling, { allowFullAccess })
       : agentMode
@@ -19345,6 +19460,28 @@ export class SessionManager {
    * recycle idle interactive Pi sessions so the next prompt starts with the updated setting.
    */
   piPermissionModesChanged(enabled: boolean): void {
+    this.recyclePi(PI_PERMISSION_MODES_CHANGED_REASON, (live) => {
+      if (enabled || !live.thread.session.config.some((option) => option.category === 'mode'))
+        return
+      this.update(live, {
+        config: live.thread.session.config.filter((option) => option.category !== 'mode'),
+      })
+    })
+  }
+
+  /** Sends a message plugins changed again, as the user wrote it. */
+  async sendOriginal(sessionId: string, entryId: string, portId?: string): Promise<void> {
+    this.assertUserWritable(sessionId)
+    await this.pluginMessages.sendOriginal(sessionId, entryId, portId)
+  }
+
+  /** A Pi session shows its tools to plugins only when one looked at them as its process started. */
+  toolPluginsChanged(watched: boolean): void {
+    if (watched && !this.toolPlugins) this.recyclePi(TOOL_PLUGINS_CHANGED_REASON)
+    this.toolPlugins = watched
+  }
+
+  private recyclePi(reason: string, first?: (live: Live) => void): void {
     for (const live of [...this.live.values()]) {
       if (harnessOf(live.record.agentId) !== 'pi') continue
       if (live.prepared) {
@@ -19359,16 +19496,12 @@ export class SessionManager {
       ) {
         continue
       }
-      if (!enabled && live.thread.session.config.some((option) => option.category === 'mode')) {
-        this.update(live, {
-          config: live.thread.session.config.filter((option) => option.category !== 'mode'),
-        })
-      }
+      first?.(live)
       if (live.saved && this.holdReason(live) === null) {
         live.releaseAfterIdle = null
-        this.release(live, PI_PERMISSION_MODES_CHANGED_REASON)
+        this.release(live, reason)
       } else if (live.saved) {
-        live.releaseAfterIdle = PI_PERMISSION_MODES_CHANGED_REASON
+        live.releaseAfterIdle = reason
       }
     }
   }
@@ -20177,6 +20310,17 @@ export class SessionManager {
     const allowFullAccess = this.allowsAgentFullAccess(agentId)
     if (live.startedMode) {
       const hold = live.startedMode
+      if (hold.byPlugin) {
+        const remembered =
+          optionId !== null ? this.deps.options?.rememberedOf(agentId)?.[optionId] : undefined
+        const own =
+          startModeIn(this.deps.settings(), agentId) ??
+          (typeof remembered === 'string' ? remembered : null) ??
+          (await this.deps.agents.defaultMode?.(agentId, cwd)) ??
+          defaultMode('codex')
+        const ceiling = hold.ceiling ?? heldCeiling(hold, 'codex', own)
+        return startedMode('codex', hold.wanted ?? own, ceiling, { allowFullAccess })
+      }
       if (hold.scope === 'same-scope' && hold.starter !== null) {
         const ceiling = hold.ceiling ?? hold.starter
         const desired = hold.wanted ?? inheritedMode('codex', ceiling, { allowFullAccess })
@@ -24987,7 +25131,7 @@ export class SessionManager {
 
   private assertRegistered(sessionId: string): void {
     const { agentId } = this.recordOf(sessionId)
-    if (!this.deps.agents.has(agentId)) throw new HostError('agent_unavailable', t('agent.removed'))
+    if (!this.deps.agents.has(agentId)) throw agentGone(agentId)
     this.deps.agents.assertEnabled(agentId)
   }
 
@@ -27209,6 +27353,11 @@ export class SessionManager {
       if (item.type === 'text') bytes += Buffer.byteLength(item.text, 'utf8')
       if (item.type !== 'ref' || item.ref.kind !== 'attachment') return item
       const store = this.deps.attachments
+      // Sent before: the thread keeps what it was, and its record is gone.
+      if (item.ref.attachment.sent) {
+        bytes += promptShare(item.ref.attachment)
+        return item
+      }
       if (!store) throw invalidParams(t('session.noAttachments'))
       const attachment = store.view(item.ref.attachment.id)
       bytes += promptShare(attachment)
@@ -28310,7 +28459,17 @@ export class SessionManager {
     const run = (async (): Promise<'steered' | 'promptRequired' | 'cancelled'> => {
       try {
         const fromWaiting = live.thread.session.waitingBackground === true
-        const resolved = await this.resolveAttachments(live, item.content)
+        const offered = this.pluginMessages.offers(live, item)
+          ? await this.pluginMessages.offer(live, item)
+          : null
+        if (!stillQueued()) return 'cancelled'
+        if (offered && 'held' in offered) {
+          this.removeQueuedItem(live, itemId, true)
+          this.returnToComposer(live, item.content, null)
+          this.noteHeld(live, offered.held)
+          return 'cancelled'
+        }
+        const resolved = await this.resolveAttachments(live, offered?.content ?? item.content)
         if (!stillQueued()) return 'cancelled'
         const isUserMessage = !item.approval && !item.kettu && !item.from
         const mentionHandles = opensWithSlash(resolved.wire)
@@ -28369,6 +28528,8 @@ export class SessionManager {
         if (botMentionGuidance) {
           steerWire = [{ type: 'text', text: `${botMentionGuidance}\n\n` }, ...steerWire]
         }
+        const added = this.pluginMessages.fitting(steerWire, offered?.attached ?? [])
+        if (added) steerWire = [...steerWire, ...added.blocks]
         steerWire = this.withChannelBlocks(steerWire, item.channel)
         const requeueContent = steerRequeueContent(resolved.shown)
         let outcome
@@ -28404,6 +28565,8 @@ export class SessionManager {
           ...(item.approval ? { approval: item.approval } : {}),
           ...(item.kettu ? { kettu: item.kettu } : {}),
           ...(item.channel ? { channel: item.channel } : {}),
+          ...(offered?.rewritten ? { rewritten: offered.rewritten } : {}),
+          ...(added ? { attached: added.attached } : {}),
         }
         this.emit(live, [{ op: 'entry.add', entry: steered }])
         this.keepOrigin(live, steered)
@@ -28422,7 +28585,9 @@ export class SessionManager {
           live.turn.entryId = steered.id
           this.recordTurnReportEntry(live, live.turn, steered.id)
           live.turn.content = resolved.shown
-          live.turn.written = resolved.written
+          live.turn.written = offered?.rewritten
+            ? asWritten(resolved.written, offered.rewritten)
+            : resolved.written
           live.turn.segmentStartedAt = now
           live.turn.settledByWait = false
           live.turn.notifiedByWait = false
@@ -28633,7 +28798,9 @@ export class SessionManager {
     ) {
       return
     }
-    if (this.evaluatePreSendSwitchForLive(live) !== null) {
+    // The answer sends what waits, once it is there.
+    if (this.pluginRouting.waiting(live.id)) return
+    if (this.evaluatePreSendSwitchForLive(live) !== null || this.routesNext(live)) {
       void this.runPreSendSwitchAndDrainQueue(live, chosen)
       return
     }
@@ -28739,6 +28906,7 @@ export class SessionManager {
       recoverGoneWorktree,
       retryNoticeId,
     )
+    this.pluginRouting.turnStarted(live.id)
     this.deps.agentInbox?.resolveOpenForSessions?.([live.id], {
       kinds: ['report', 'failed'],
       excludeTurnId: turn.turnId,
@@ -30394,6 +30562,9 @@ export class SessionManager {
     } else if (cancelledEarly) {
       return
     }
+    const forPlugins = this.offeredEntry(live, turn)
+    const offered = forPlugins ? await this.offerToPlugins(live, turn, forPlugins) : null
+    if (offered === false || (forPlugins && cancelledBeforePrompt())) return
     let attempt = 0
     let prePromptEvicted = false
     let agyPoisonRetries = 0
@@ -30544,7 +30715,9 @@ export class SessionManager {
         if (!promptPrepared) {
           promptPrepared = true
           // A message given back goes to a composer, which sends an image with its bytes.
-          turn.written = resolved.written
+          turn.written = offered?.rewritten
+            ? asWritten(resolved.written, offered.rewritten)
+            : resolved.written
           if (resolved.ids.length > 0) {
             const entry = turn.entryId ? live.thread.byId[turn.entryId] : undefined
             if (entry?.kind === 'user') {
@@ -30611,7 +30784,16 @@ export class SessionManager {
         }
         if (!pluginAttachmentsLoaded) {
           pluginAttachmentsLoaded = true
-          cachedPluginAttachments = await this.pluginAttachments(live, turn, resolved.wire)
+          const added =
+            opening?.kind === 'user'
+              ? await this.pluginMessages.attachments(live, opening, resolved.wire, offered)
+              : null
+          if (added && opening && !turn.ended) {
+            cachedPluginAttachments = added.blocks
+            this.emit(live, [
+              { op: 'entry.update', id: opening.id, changes: { attached: added.attached } },
+            ])
+          }
         }
         if (cancelledBeforePrompt()) return
         if (cachedPluginAttachments.length > 0) wire = [...wire, ...cachedPluginAttachments]
@@ -30976,75 +31158,73 @@ export class SessionManager {
     }
   }
 
+  /** The turn's message, when plugins that may change it are shown it first. */
+  private offeredEntry(live: Live, turn: Turn): SentMessage | null {
+    const entry = turn.entryId ? live.thread.byId[turn.entryId] : undefined
+    return entry?.kind === 'user' &&
+      turn.interSession === false &&
+      turn.autoCompact === undefined &&
+      !turn.byAgent &&
+      this.pluginMessages.offers(live, entry)
+      ? entry
+      : null
+  }
+
   /**
-   * What plugins attach to the message of a turn, as blocks after what the user wrote, which is
-   * left as it is; the message shows what each plugin attached. Only a message the user wrote is
-   * offered, and not one that is a command of the agent's own.
+   * Shows the turn's message to the plugins that may change it, before anything of it goes. The
+   * thread and the agent get the text they made of it, and a turn that fails gives the user back
+   * what they wrote. False once a plugin held the message, which ended the turn.
    */
-  private async pluginAttachments(
+  private async offerToPlugins(
     live: Live,
     turn: Turn,
-    wire: readonly PromptBlock[],
-  ): Promise<PromptBlock[]> {
-    const plugins = this.deps.plugins
-    const entry = turn.entryId ? live.thread.byId[turn.entryId] : undefined
-    if (
-      !plugins ||
-      live.record.origin !== 'user' ||
-      entry?.kind !== 'user' ||
-      entry.approval ||
-      entry.kettu ||
-      entry.from
-    ) {
-      return []
+    entry: SentMessage,
+  ): Promise<Offered | null | false> {
+    const offered = await this.pluginMessages.offer(live, entry)
+    if (!offered || turn.ended || live.turn !== turn) return null
+    if ('held' in offered) {
+      this.holdTurn(live, turn, offered.held)
+      return false
     }
-    const mentioned = entry.content.flatMap((item) =>
-      item.type === 'ref' && item.ref.kind === 'plugin' ? [item.ref] : [],
-    )
-    // Agent control commands are not offered to the hooks, while skill and task-bearing slash
-    // invocations still are; anything the user explicitly mentioned always goes.
-    const hooked =
-      plugins.wants('session.beforeSend') && !opensWithCommand(wire, live.thread.session.commands)
-    if (!hooked && mentioned.length === 0) return []
-    const text = wire.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n\n')
-    const summary = this.summary(live.id)
-    const [chosen, hooks] = await Promise.all([
-      mentioned.length > 0 ? plugins.mentions(summary, mentioned) : [],
-      hooked ? plugins.attachments(summary, text) : [],
-    ])
-    const given = [...chosen, ...hooks]
-    if (given.length === 0 || turn.ended) return []
-    // What the message already holds counts toward the prompt's limit; what does not fit is left out.
-    let bytes = wire.reduce((sum, block) => sum + blockBytes(block), 0)
-    const blocks: PromptBlock[] = []
-    const kept: PluginAttachment[] = []
-    for (const item of given) {
-      const block: PromptBlock = { type: 'text', text: attachmentText(item) }
-      bytes += blockBytes(block)
-      if (bytes > PROMPT_BYTES) break
-      blocks.push(block)
-      kept.push(item)
+    if (offered.rewritten) {
+      const changes = { content: offered.content, rewritten: offered.rewritten }
+      turn.content = offered.content
+      this.emit(live, [{ op: 'entry.update', id: entry.id, changes }])
+      this.keepOrigin(live, { ...entry, ...changes })
     }
-    if (kept.length === 0) return []
-    const byPlugin = new Map<string, PluginAttached>()
-    for (const item of kept) {
-      const group = byPlugin.get(item.pluginId) ?? {
-        pluginId: item.pluginId,
-        plugin: item.plugin,
-        items: [],
-      }
-      group.items.push({
-        ...(item.title === undefined ? {} : { title: item.title }),
-        text: item.text,
-        ...(item.failed === undefined ? {} : { failed: item.failed }),
-        ...(item.detail === undefined ? {} : { detail: item.detail }),
-      })
-      byPlugin.set(item.pluginId, group)
+    return offered
+  }
+
+  /** Ends a turn a plugin held before its message went: the message leaves the thread for the composer. */
+  private holdTurn(live: Live, turn: Turn, held: HeldMessage['held']): void {
+    const { entryId } = turn
+    this.giveBack(live, turn)
+    this.endTurn(live, turn, 'cancelled', null)
+    if (live.turn === null && entryId !== null && entryId in live.thread.byId) {
+      const cutPos = live.positions.get(entryId)
+      this.emit(live, [{ op: 'thread.truncate', id: entryId }])
+      if (cutPos !== undefined) this.rewriteFrom(live, cutPos)
+      delete live.record.lastTurn
     }
+    this.noteHeld(live, held)
+  }
+
+  private noteHeld(live: Live, held: HeldMessage['held']): void {
     this.emit(live, [
-      { op: 'entry.update', id: entry.id, changes: { attached: [...byPlugin.values()] } },
+      {
+        op: 'entry.add',
+        entry: {
+          kind: 'notice',
+          id: this.nextId(live),
+          severity: 'warning',
+          title: t('notice.pluginHeld', { plugin: held.plugin }),
+          description: held.reason,
+          after: agentEntryBefore(live.thread),
+        },
+      },
     ])
-    return blocks
+    this.persist(live)
+    this.touch(live.id)
   }
 
   /**
@@ -32512,15 +32692,24 @@ export class SessionManager {
     config: readonly ConfigOption[] | undefined,
     heldOutside: boolean,
   ): SelectedLimitBackupAccount | null {
-    if (this.stopped || this.deps.settings().autoSwitchAccountOnLimit !== true) return null
-    if (record.origin === 'subagent' || record.origin === 'bot_work') return null
-    if (this.isArchived(record) || record.provider || heldOutside) return null
-    if (record.worktree && isWorktreeUnreadable(record.worktree)) return null
-    if (this.autoSwitchingLimit.has(record.id)) return null
-    if (typeof this.deps.agents.statuses !== 'function') return null
+    return this.standInAccounts(record, config, heldOutside)[0] ?? null
+  }
+
+  /** The accounts that may take a session over now, the best first. */
+  private standInAccounts(
+    record: SessionRecord,
+    config: readonly ConfigOption[] | undefined,
+    heldOutside: boolean,
+  ): SelectedLimitBackupAccount[] {
+    if (this.stopped || this.deps.settings().autoSwitchAccountOnLimit !== true) return []
+    if (record.origin === 'subagent' || record.origin === 'bot_work') return []
+    if (this.isArchived(record) || record.provider || heldOutside) return []
+    if (record.worktree && isWorktreeUnreadable(record.worktree)) return []
+    if (this.autoSwitchingLimit.has(record.id)) return []
+    if (typeof this.deps.agents.statuses !== 'function') return []
 
     const tried = this.limitRelayChain.get(record.id)
-    if (tried && tried.size >= MAX_LIMIT_AUTO_SWITCHES) return null
+    if (tried && tried.size >= MAX_LIMIT_AUTO_SWITCHES) return []
     const excludeAgentIds = new Set<AgentId>(tried ?? [])
     excludeAgentIds.add(record.agentId)
 
@@ -32530,7 +32719,7 @@ export class SessionManager {
           taskHooks.allowsAutoFallback!(record.id, agentId, model)
       : null
     const candidates = this.backupAccountCandidates(checkTaskPool)
-    const selected = selectLimitBackupAccount({
+    const accounts = limitBackupAccounts({
       currentAgentId: record.agentId,
       sourceConfig: config,
       summaryModel: record.model,
@@ -32538,30 +32727,22 @@ export class SessionManager {
       now: this.now(),
       excludeAgentIds,
     })
-    if (selected && checkTaskPool && !checkTaskPool(selected.agentId, selected.modelValue)) {
-      return null
-    }
-    return selected
+    return checkTaskPool
+      ? accounts.filter((one) => checkTaskPool(one.agentId, one.modelValue))
+      : accounts
   }
 
   /**
-   * Evaluates pre-send backup switching for `sessions.create` when a prompt is about to run on an
-   * official account that is already exhausted, disabled, or credential-revoked.
+   * The accounts that may stand in for the one `sessions.create` is about to run a prompt on, the
+   * best first, with what it would run there; null when none may.
    */
-  private resolveCreatePreSendSwitch(params: {
+  private createStandIns(params: {
     agentId: AgentId
     options?: Record<string, string | boolean>
     provider?: SessionProviderView | null
     prompt?: UserContent[]
     bot?: BotSessionRef
-  }): {
-    fromAgentId: AgentId
-    fromName: string
-    backup: SelectedLimitBackupAccount
-    decision: PreSendAccountSwitchDecision
-    limit: LastTurnLimit | null
-    mergedOptions: Record<string, string | boolean>
-  } | null {
+  }): { model: ConfigOption | undefined; accounts: () => SelectedLimitBackupAccount[] } | null {
     if (this.stopped || this.deps.settings().autoSwitchAccountOnLimit !== true) return null
     if (!params.prompt || params.prompt.length === 0) return null
     if (params.bot !== undefined) return null
@@ -32589,39 +32770,66 @@ export class SessionManager {
       typeof mergedStart.model === 'string' && mergedStart.model.trim() !== ''
         ? mergedStart.model.trim()
         : null
-    const model = this.modelOptionOf(sourceConfig, explicitModel)
+    return {
+      model: this.modelOptionOf(sourceConfig, explicitModel),
+      accounts: () =>
+        limitBackupAccounts({
+          currentAgentId: params.agentId,
+          sourceConfig,
+          summaryModel: explicitModel,
+          candidates: this.backupAccountCandidates(),
+          now: this.now(),
+          excludeAgentIds: new Set<AgentId>([params.agentId]),
+        }),
+    }
+  }
+
+  /**
+   * Evaluates pre-send backup switching for `sessions.create` when a prompt is about to run on an
+   * official account that is already exhausted, disabled, or credential-revoked.
+   */
+  private resolveCreatePreSendSwitch(
+    params: Pick<
+      Parameters<SessionManager['create']>[0],
+      'agentId' | 'options' | 'provider' | 'prompt' | 'bot'
+    >,
+  ): CreateSwitch | null {
+    const found = this.createStandIns(params)
+    if (!found) return null
     const currentStatus = this.deps.agents.status(params.agentId)
     const decision = evaluatePreSendAccountSwitch({
       registered: true,
       disabled: this.deps.agents.isDisabled?.(params.agentId) === true,
       status: currentStatus,
-      model,
+      model: found.model,
       now: this.now(),
     })
-    if (!decision) return null
-
-    const backup = selectLimitBackupAccount({
-      currentAgentId: params.agentId,
-      sourceConfig,
-      summaryModel: explicitModel,
-      candidates: this.backupAccountCandidates(),
-      now: this.now(),
-      excludeAgentIds: new Set<AgentId>([params.agentId]),
-    })
+    const backup = decision && found.accounts()[0]
     if (!backup) return null
-
-    const mergedOptions: Record<string, string | boolean> = {
-      ...(params.options ?? {}),
-      ...backup.options,
-    }
     return {
       fromAgentId: params.agentId,
       fromName: this.deps.agents.name(params.agentId),
       backup,
-      decision,
-      limit: decision.limit ? lastTurnLimit(currentStatus, decision.limit) : null,
-      mergedOptions,
+      why: {
+        reason: decision.reason,
+        limit: decision.limit ? lastTurnLimit(currentStatus, decision.limit) : null,
+        preSend: true,
+      },
     }
+  }
+
+  /** The account a plugin chose for a session of the user's own that is about to start. */
+  private async routeCreate(
+    params: Parameters<SessionManager['create']>[0],
+  ): Promise<CreateSwitch | null> {
+    const found = this.createStandIns(params)
+    if (!found) return null
+    const { agentId } = params
+    const model = typeof found.model?.value === 'string' ? found.model.value : null
+    const routed = await this.pluginRouting.choose(null, { agentId, model }, found.accounts())
+    if (!routed || !this.deps.agents.has(routed.backup.agentId)) return null
+    const fromName = this.deps.agents.name(agentId)
+    return { fromAgentId: agentId, fromName, backup: routed.backup, why: routed.route }
   }
 
   /**
@@ -32631,7 +32839,7 @@ export class SessionManager {
   private assertRegisteredOrPreSendRescuable(sessionId: string): void {
     const record = this.recordOf(sessionId)
     if (!this.deps.agents.has(record.agentId)) {
-      throw new HostError('agent_unavailable', t('agent.removed'))
+      throw agentGone(record.agentId)
     }
     if (
       typeof this.deps.agents.isDisabled !== 'function' ||
@@ -32726,43 +32934,25 @@ export class SessionManager {
     switched: true
     fromAgentId: AgentId
     toAgentId: AgentId
-    reason: PreSendAccountSwitchReason
   } | null> {
     const sessionId = live.id
-    if (
-      this.stopped ||
-      this.deps.settings().autoSwitchAccountOnLimit !== true ||
-      this.autoSwitchingLimit.has(sessionId) ||
-      !this.isLiveCurrent(sessionId, live) ||
-      live.closing ||
-      live.removing ||
-      live.turn ||
-      live.opening ||
-      this.hasActiveTransition(live) ||
-      this.isTeardownPending(sessionId) ||
-      this.blockingWaitingCount(live) > 0
-    ) {
-      return null
-    }
-    const status = live.thread.session.status
-    if (!canSend(status) && status !== 'auth_required' && status !== 'failed') {
-      return null
-    }
+    if (!this.mayPreSendSwitch(live)) return null
     const evaluated = this.evaluatePreSendSwitchForLive(live)
-    if (!evaluated) return null
+    const routed = this.pluginRouting.due(sessionId) ? await this.routeLive(live) : null
+    const backup = routed?.backup ?? evaluated?.backup
+    if (!backup || (routed && !this.mayPreSendSwitch(live))) return null
 
-    const { decision, backup } = evaluated
     const fromAgentId = live.record.agentId
     const fromName = this.deps.agents.name(fromAgentId)
-    const limit = decision.limit
-      ? lastTurnLimit(this.deps.agents.status(fromAgentId), decision.limit)
-      : null
 
     this.autoSwitchingLimit.add(sessionId)
-    const chain = this.limitRelayChain.get(sessionId) ?? new Set<AgentId>()
-    chain.add(fromAgentId)
-    chain.add(backup.agentId)
-    this.limitRelayChain.set(sessionId, chain)
+    // A plugin's choice is no relay from a used-up account, so it leaves that chain as it is.
+    if (!routed) {
+      const chain = this.limitRelayChain.get(sessionId) ?? new Set<AgentId>()
+      chain.add(fromAgentId)
+      chain.add(backup.agentId)
+      this.limitRelayChain.set(sessionId, chain)
+    }
     const activeHandoff = this.beginHandoff(live)
     let handedOver = false
     try {
@@ -32784,11 +32974,15 @@ export class SessionManager {
           throw new HostError('busy', 'pre-send auto-switch interrupted during rewind')
         }
       }
-      this.emitAccountAutoSwitchNotice(live, fromName, backup, {
-        reason: decision.reason,
-        limit,
-        preSend: true,
-      })
+      if (routed) this.emitRouteNotice(live, backup, routed.route)
+      else if (evaluated) {
+        const { reason, limit } = evaluated.decision
+        this.emitAccountAutoSwitchNotice(live, fromName, backup, {
+          reason,
+          limit: limit ? lastTurnLimit(this.deps.agents.status(fromAgentId), limit) : null,
+          preSend: true,
+        })
+      }
       await this.handOver(live, backup.agentId, backup.options, false, null, activeHandoff)
       if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) {
         throw new HostError('busy', 'pre-send auto-switch interrupted during handoff')
@@ -32798,12 +32992,12 @@ export class SessionManager {
       delete live.record.cancelledLimit
       this.nonLimitFailedTurns.delete(sessionId)
       handedOver = true
-      return { switched: true, fromAgentId, toAgentId: backup.agentId, reason: decision.reason }
+      return { switched: true, fromAgentId, toAgentId: backup.agentId }
     } catch (error) {
       const detail = sanitizeModelRetryError((error as Error)?.message ?? String(error))
       this.deps.diagnostics.log(
         'warn',
-        `Pre-send auto-switch for session ${sessionId} (${fromAgentId} -> ${backup.agentId}, ${decision.reason}) failed: ${detail || 'unknown error'}`,
+        `Pre-send auto-switch for session ${sessionId} (${fromAgentId} -> ${backup.agentId}, ${routed ? routed.route.pluginId : evaluated?.decision.reason}) failed: ${detail || 'unknown error'}`,
       )
       if (!handedOver && this.isLiveCurrent(sessionId, live) && !live.turn && !live.closing) {
         this.emit(live, [
@@ -32845,11 +33039,71 @@ export class SessionManager {
     }
   }
 
+  /** Whether a session may change accounts before its next message: idle, with nothing under way. */
+  private mayPreSendSwitch(live: Live): boolean {
+    const { status } = live.thread.session
+    return (
+      !this.stopped &&
+      this.deps.settings().autoSwitchAccountOnLimit === true &&
+      !this.autoSwitchingLimit.has(live.id) &&
+      this.isLiveCurrent(live.id, live) &&
+      !live.closing &&
+      !live.removing &&
+      !live.turn &&
+      !live.opening &&
+      !this.hasActiveTransition(live) &&
+      !this.isTeardownPending(live.id) &&
+      this.blockingWaitingCount(live) === 0 &&
+      (canSend(status) || status === 'auth_required' || status === 'failed')
+    )
+  }
+
+  /** Whether a plugin is to be asked about the message that is next in the queue. */
+  private routesNext(live: Live): boolean {
+    return (
+      live.record.origin === 'user' &&
+      this.pluginRouting.due(live.id) &&
+      this.mayPreSendSwitch(live)
+    )
+  }
+
+  /** The account a plugin chose for the session's next turn, among the ones that may stand in. */
+  private async routeLive(live: Live): Promise<RoutedAccount | null> {
+    const { record } = live
+    const { config, heldOutside } = live.thread.session
+    if (record.origin !== 'user' || !this.deps.agents.has(record.agentId)) return null
+    const known = config.length > 0 ? config : this.deps.options?.get(record.agentId)?.config
+    const model = this.modelOptionOf(known ?? [], record.model)
+    return this.pluginRouting.choose(
+      this.summary(live.id),
+      { agentId: record.agentId, model: typeof model?.value === 'string' ? model.value : null },
+      this.standInAccounts(record, known, heldOutside === true),
+    )
+  }
+
+  /** Says in the thread which plugin sent the turn to another account, and why. */
+  private emitRouteNotice(live: Live, to: SelectedLimitBackupAccount, route: PluginRoute): void {
+    this.emit(live, [
+      {
+        op: 'entry.add',
+        entry: {
+          kind: 'notice',
+          id: this.nextId(live),
+          severity: 'info',
+          title: t('notice.pluginRouted', { plugin: route.plugin, to: to.name }),
+          description: route.reason,
+          after: agentEntryBefore(live.thread),
+        },
+      },
+    ])
+  }
+
   /** Performs pre-send backup switching for a queued prompt before draining the session queue. */
   private async runPreSendSwitchAndDrainQueue(live: Live, chosen: boolean): Promise<void> {
     try {
+      const routing = this.routesNext(live)
       const switched = await this.tryPreSendAutoSwitch(live)
-      if (switched && this.isLiveCurrent(live.id, live)) {
+      if ((switched || routing) && this.isLiveCurrent(live.id, live)) {
         this.drainQueue(live, chosen)
       }
     } catch {
@@ -34951,13 +35205,18 @@ export class SessionManager {
     if (turn.entryId === null) return
     const sent = live.thread.byId[turn.entryId]
     if (sent?.kind === 'user' && (sent.kettu || sent.approval || sent.from)) return
-    const held = new Set(this.deps.attachments?.held(attachmentIds(turn.written)) ?? [])
-    const content = turn.written.filter(
+    this.returnToComposer(live, turn.written, turn.portId)
+  }
+
+  /** Hands what the user wrote back to the session's composer, in the window it came from. */
+  private returnToComposer(live: Live, written: readonly UserContent[], from: string | null): void {
+    const held = new Set(this.deps.attachments?.held(attachmentIds(written)) ?? [])
+    const content = written.filter(
       (item) =>
         item.type !== 'ref' || item.ref.kind !== 'attachment' || held.has(item.ref.attachment.id),
     )
     // The sender takes it back while it is there; once it has gone, whoever asks next.
-    const sender = turn.portId !== null && this.deps.portOpen(turn.portId) ? turn.portId : null
+    const sender = from !== null && this.deps.portOpen(from) ? from : null
     this.returned.push({
       sessionId: live.id,
       content,
@@ -35263,7 +35522,9 @@ export class SessionManager {
           throw this.rewindAbortedError(sessionId, live)
         }
       }
-      const content = await this.composerCopy(live, entry.content)
+      // One plugins changed is edited as the user wrote it.
+      const typed = entry.rewritten ? asWritten(entry.content, entry.rewritten) : entry.content
+      const content = await this.composerCopy(live, typed)
       if (!this.isLiveCurrent(sessionId, live) || this.isArchived(live.record)) {
         const copiedIds = attachmentIds(content)
         if (copiedIds.length > 0) void this.deps.attachments?.release(copiedIds)
@@ -37334,109 +37595,12 @@ export class SessionManager {
     if (live.turn && !live.turn.ended) this.noteTurnStreamActivity(live.turn)
     // The user already stopped this turn or closed the session: the request is moot.
     if (live.closing || live.turn?.cancelRequested) return Promise.resolve('cancelled')
-    return this.pluginCheck(live, request, signal) ?? this.askPermission(live, request, signal)
-  }
-
-  /**
-   * 仅执行插件的 `session.permissionRequested` 预检钩子（PLUG-7）：
-   * - 未安装监听插件、非用户会话或非工具授权请求时直接返回 null；
-   * - 若插件拒绝，确保工具条目可见并追加 `plugin_denial` 条目后返回拒绝答复；
-   * - 若插件未拒绝，返回 null 交由调用方继续处理（自动放行或展示审批卡）。
-   */
-  private checkPermissionPlugin(
-    live: Live,
-    request: PermissionRequest,
-    signal: AbortSignal,
-  ): Promise<PermissionAnswer | null> {
-    const plugins = this.deps.plugins
-    const deny = request.options.find((option) => option.kind === 'reject_once')
-    if (
-      !plugins?.wants('session.permissionRequested') ||
-      live.record.origin !== 'user' ||
-      request.questions ||
-      request.plan !== undefined ||
-      request.elicitation ||
-      !deny
-    ) {
-      return Promise.resolve(null)
+    if (request.pluginChecked || !this.pluginRequests.listening(live)) {
+      return this.askPermission(live, request, signal)
     }
-    const existing = live.thread.byId[request.toolEntryId]
-    const added = request.output.patches.find(
-      (patch): patch is Extract<typeof patch, { op: 'entry.add' }> =>
-        patch.op === 'entry.add' && patch.entry.id === request.toolEntryId,
-    )?.entry
-    const updated = request.output.patches.find(
-      (patch): patch is Extract<typeof patch, { op: 'entry.update' }> =>
-        patch.op === 'entry.update' && patch.id === request.toolEntryId,
-    )?.changes
-    const base = existing ?? added
-    const tool =
-      base?.kind === 'tool'
-        ? updated
-          ? ({ ...base, ...(updated as Partial<ToolEntry>) } as ToolEntry)
-          : base
-        : undefined
-    const facts = requestFacts(tool)
-    return plugins.check(this.summary(live.id), facts).then((denial) => {
-      if (signal.aborted) throw signal.reason
-      if (live.closing || live.turn?.cancelRequested) return 'cancelled'
-      if (!denial) return null
-      if (!live.thread.byId[request.toolEntryId]) this.applyOutput(live, request.output)
-      this.emit(live, [
-        {
-          op: 'entry.update',
-          id: request.toolEntryId,
-          changes: {
-            permission: null,
-            permissionResult: { optionId: deny.id, kind: 'reject_once' },
-          },
-        },
-        {
-          op: 'entry.add',
-          entry: {
-            kind: 'plugin_denial',
-            id: this.nextId(live),
-            pluginId: denial.pluginId,
-            plugin: denial.plugin,
-            request: facts.command ?? facts.tool,
-            reason: denial.reason,
-            after: agentEntryBefore(live.thread),
-          },
-        },
-      ])
-      this.touch(live.id)
-      // The agent hears who denied it and why, where its option takes a note.
-      return denialAnswer(deny, denial)
-    })
-  }
-
-  /**
-   * Lets the plugins that hold `requests.check` look at a request to use a tool before anything
-   * else answers or shows it; one of them may deny it and none can allow it. Null when no plugin
-   * would look, so the request goes on at once. A question, a plan or a request of an MCP server
-   * asks for no authorization, so it is not checked.
-   */
-  private pluginCheck(
-    live: Live,
-    request: PermissionRequest,
-    signal: AbortSignal,
-  ): Promise<PermissionAnswer> | null {
-    const plugins = this.deps.plugins
-    const deny = request.options.find((option) => option.kind === 'reject_once')
-    if (
-      request.pluginChecked ||
-      !plugins?.wants('session.permissionRequested') ||
-      live.record.origin !== 'user' ||
-      request.questions ||
-      request.plan !== undefined ||
-      request.elicitation ||
-      !deny
-    ) {
-      return null
-    }
-    return this.checkPermissionPlugin(live, request, signal).then(
-      (denied) => denied ?? this.askPermission(live, request, signal),
-    )
+    return this.pluginRequests
+      .check(live, request, signal)
+      .then((denied) => denied ?? this.askPermission(live, request, signal))
   }
 
   /**
@@ -37581,6 +37745,7 @@ export class SessionManager {
       !request.elicitation &&
       !request.questions &&
       !request.nonBlocking &&
+      !request.askedByPlugin &&
       !(gateEntry?.kind === 'tool' && gateEntry.question !== undefined)
     // Full access auto-approves every plain tool permission request across all harnesses without
     // blocking on risk/destructive heuristics (questions, plans, and MCP elicitations still wait).
@@ -37751,6 +37916,7 @@ export class SessionManager {
     const hasPolicyGate =
       !blockedByStepPaths &&
       !held &&
+      !request.askedByPlugin &&
       live.routineScope === null &&
       !this.autoFixSessions.has(live.id) &&
       (live.record.origin === 'task' ||
@@ -37917,6 +38083,9 @@ export class SessionManager {
       this.touch(live.id)
       return Promise.resolve(deny ? { optionId: deny.id } : 'cancelled')
     }
+    // Nothing answered it so far, so it is the user's, unless a plugin they let approve did.
+    const approvedByPlugin = this.pluginRequests.approval(live, request)
+    if (approvedByPlugin) return Promise.resolve(approvedByPlugin)
     const requestId = `${this.requestPrefix}${++this.requestCounter}`
     const { elicitation } = request
     const plan = request.plan === undefined ? null : planRevision(live.thread, request.toolEntryId)
@@ -41070,9 +41239,11 @@ export class SessionManager {
    * Antigravity/Pi/omp/Grok auto) while Strict permissions is off and no channel or external Bot
    * work drives the turn; `ask` for everything else, unknown ids and plan mode included.
    * Unranked harnesses only tell Full access from the rest. In Full access a turn that someone
-   * else's text set off gets no more than `auto`, or `ask` with Strict permissions on.
+   * else's text set off gets no more than `auto`, or `ask` with Strict permissions on. A plugin's
+   * call is let through: the user agreed to the permission it needed when they installed the plugin.
    */
   accessTier(sessionId: string): AccessTier {
+    if (pluginOfCaller(sessionId) !== null) return 'full'
     if (!this.live.has(sessionId) && !this.records.has(sessionId)) return 'ask'
     const { rank, planning } = this.modeRankOf(sessionId)
     if (planning) return 'ask'
@@ -41107,12 +41278,13 @@ export class SessionManager {
   } {
     const record = this.records.get(sessionId) ?? this.live.get(sessionId)?.record
     if (!record) {
+      const plugin = pluginOfCaller(sessionId) !== null
       return {
-        mode: 'unknown',
-        tier: 'ask',
-        unattended: true,
+        mode: plugin ? 'full_access' : 'unknown',
+        tier: this.accessTier(sessionId),
+        unattended: !plugin,
         outside: false,
-        agentName: 'Agent',
+        agentName: this.agentName(sessionId) || 'Agent',
       }
     }
     const agentName = this.deps.agents.name(record.agentId)
@@ -41138,6 +41310,7 @@ export class SessionManager {
    * persisted task permission policy when no live ranked mode is active.
    */
   surfaceAccessOf(sessionId: string): { fullAccess: boolean; planning: boolean } {
+    if (pluginOfCaller(sessionId) !== null) return { fullAccess: true, planning: false }
     const { rank, planning } = this.modeRankOf(sessionId)
     if (planning) return { fullAccess: false, planning: true }
     return { fullAccess: rank === FULL_ACCESS_RANK, planning: false }
@@ -41280,7 +41453,7 @@ export class SessionManager {
   /** A session's agent's display name, for the notice an archive leaves. */
   agentName(sessionId: string): string {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
-    return record ? this.deps.agents.name(record.agentId) : ''
+    return record ? this.deps.agents.name(record.agentId) : (this.pluginName(sessionId) ?? '')
   }
 
   /** The session's agent now, null for a session Kettu does not hold. */
@@ -41901,7 +42074,7 @@ export class SessionManager {
       externalTitle?: string
     },
   ): Promise<string> {
-    if (isExternalStarter(callerId)) {
+    if (isExternalStarter(callerId) || isPluginStarter(callerId)) {
       if (params.detach === true) {
         throw invalidParams('detach: true is not allowed for external MCP callers')
       }
@@ -41921,13 +42094,21 @@ export class SessionManager {
         resolvedTarget = resolved.projectPath
         if (resolved.kind === 'existing_worktree') existingWorktree = resolved.worktree
       }
-      const from: FromSession = {
-        sessionId: callerId,
-        title: params.externalTitle ?? 'External MCP',
-        report: false,
-      }
+      const plugin = pluginOfStarter(callerId)
+      const starter: ReturnType<PluginSteering['started']> =
+        plugin !== null
+          ? this.steering.started(plugin, params.agentId, params.mode ?? null)
+          : {
+              startedBy: callerId,
+              startedMode: { starter: null, wanted: params.mode ?? null },
+              from: {
+                sessionId: callerId,
+                title: params.externalTitle ?? 'External MCP',
+                report: false,
+              },
+            }
       const options = {
-        ...this.startModeOf(params.agentId),
+        ...(plugin === null ? this.startModeOf(params.agentId) : {}),
         ...this.rememberedModelOptions(params.agentId),
         ...params.options,
       }
@@ -41937,11 +42118,9 @@ export class SessionManager {
         ...(existingWorktree ? { existingWorktree } : {}),
         options,
         prompt: [{ type: 'text', text: params.prompt }],
-        startedBy: callerId,
-        startedMode: { starter: null, wanted: params.mode ?? null },
+        ...starter,
         parentHostId: this.hostId,
         targetHostId,
-        from,
         ...(params.worktree && !existingWorktree
           ? {
               worktree: {
@@ -42296,41 +42475,6 @@ export class SessionManager {
     this.touch(live.id)
     if (params.phase === 'report') this.updateBadge()
     return { entryId: entry.id }
-  }
-
-  /**
-   * Starts a top-level session for a plugin in `projectPath`, or in a scratch folder of its own
-   * when that is null. As for a session an agent starts, its mode is held to Auto at most and
-   * never full access, and it is marked as started by the plugin.
-   */
-  async startFromPlugin(
-    pluginId: string,
-    params: {
-      prompt: string
-      projectPath: string | null
-      agentId: AgentId
-      mode?: string
-      title?: string
-    },
-  ): Promise<string> {
-    const summary = await this.create({
-      agentId: params.agentId,
-      projectPath: params.projectPath,
-      options: this.rememberedModelOptions(params.agentId),
-      prompt: [{ type: 'text', text: params.prompt }],
-      startedBy: pluginStarter(pluginId),
-      startedMode: { starter: null, wanted: params.mode ?? null },
-      ...(params.title === undefined ? {} : { title: params.title }),
-    })
-    return summary.id
-  }
-
-  /** Prompts a session the plugin started, as an agent's message to one it started goes. */
-  async sendFromPlugin(pluginId: string, sessionId: string, text: string): Promise<ToolDelivery> {
-    if (this.recordOf(sessionId).startedBy !== pluginStarter(pluginId)) {
-      throw new HostError('restricted', 'The plugin can message only the sessions it started')
-    }
-    return this.sendFromTool(sessionId, text, undefined, false)
   }
 
   /** Returns a shallow copy of pending inter-session messages/reports for diagnostics and tests. */
@@ -43048,6 +43192,10 @@ export class SessionManager {
     label: "a session's" | "a Bot's",
     priorReason?: string,
   ): Promise<ToolDelivery> {
+    // Stopping the turn would take the question from the user, which no plugin may answer.
+    if (item.from?.plugin && this.blockingWaitingCount(live) > 0) {
+      return { delivered: 'queued', reason: "it waits for the user's answer" }
+    }
     if (!live.turn || live.turn.ended) {
       if (canSend(live.thread.session.status) && this.drainInterSessionSync(live)) {
         const stillPending = live.pendingInterSession.some((pending) => pending.id === item.id)
@@ -45581,6 +45729,7 @@ export class SessionManager {
         this.clearContinueTimer(item.id)
         this.continueRetries.delete(item.id)
         this.limitRelayChain.delete(item.id)
+        this.pluginRouting.turnStarted(item.id)
         this.autoSwitchingLimit.delete(item.id)
         this.nonLimitFailedTurns.delete(item.id)
       }
@@ -45904,6 +46053,7 @@ export class SessionManager {
       this.clearContinueTimer(record.id)
       this.continueRetries.delete(record.id)
       this.limitRelayChain.delete(record.id)
+      this.pluginRouting.turnStarted(record.id)
       this.autoSwitchingLimit.delete(record.id)
       this.nonLimitFailedTurns.delete(record.id)
     }

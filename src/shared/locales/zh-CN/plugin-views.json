@@ -38,7 +38,7 @@
   "custom": {
     "by": "插件 {{plugin}} 制作的页面",
     "frame": "{{view}}，{{plugin}} 制作的页面",
-    "standsIn": "这个浏览器显示不了插件自制的页面，这里是它的简版。在 Kettu 应用里能看到完整页面。",
+    "standsIn": "这里显示不了插件自制的页面，下面是它的简版。在 Kettu 应用里能看到完整页面。",
     "reload": "重新加载页面",
     "noAnswer": "插件没能处理刚才的操作",
     "stopped": {

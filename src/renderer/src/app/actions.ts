@@ -223,6 +223,7 @@ import {
   newSessionPanel,
   openNewSession,
   openSession,
+  paneViewOf,
   placeNewSession,
   showCreatedSession,
   useViewStore,
@@ -595,6 +596,15 @@ export async function createSession(
         ),
       )
     : null
+  // The agent that was set stands, so a plugin that routes turns may choose another account.
+  const view = paneViewOf(paneId)
+  const routable =
+    view?.kind === 'new' &&
+    !view.agentChosen &&
+    !parentId &&
+    !submittedPicks &&
+    provider === undefined &&
+    retriedMessageId === null
   const isNewWorktreeRequest =
     requestedWorktree !== null && !isExistingWorktreeRequest(requestedWorktree)
   const submittedSlug = isNewWorktreeRequest ? useWorktreeChoice.getState().slug : null
@@ -647,6 +657,7 @@ export async function createSession(
       ...(effectivePreparedId ? { preparedId: effectivePreparedId } : {}),
       ...(requestedWorktree ? { worktree: requestedWorktree } : {}),
       ...(role ? { role } : {}),
+      ...(routable ? { routable: true as const } : {}),
       requestId: messageId,
     }
     const summary = await (startFolder === null && !parentId && hostId !== null

@@ -42,6 +42,10 @@ describe('the project a plugin is told of', () => {
     expect(gone).toMatchObject({ projectName: 'old-one' })
     expect(gone.projectKey).toBeTruthy()
     expect(gone.projectKey).not.toContain('/srv')
+    expect(['/home/me/app', '/srv/private/old-one'].map((at) => made.name(at))).toEqual([
+      'App',
+      'old-one',
+    ])
   })
 
   it('reads the folders once, and again in the background once that is old', async () => {

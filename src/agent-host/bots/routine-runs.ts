@@ -12,15 +12,11 @@ import {
   type BotGlobalSettings,
 } from '@shared/bots'
 import {
-  BOT_WORKSPACE_LEVEL,
+  botRoutineLevel,
   botWorktreeForLevel,
-  capBotRoutinePermissionMode,
   grantLevelForTarget,
   grantLevelOfScope,
-  grantLevelOfWorkflowPermission,
   grantLevelRank,
-  minGrantLevel,
-  scopeLevelOf,
 } from '@shared/bot-grants'
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import { decodeProviderModelChoice, providerEffortOptionId } from '@shared/agent-providers'
@@ -341,19 +337,16 @@ export class BotRoutineRuns {
     }
     const { isWorkspace, isExtraFolder, grantLevel } = target
     const workspaceDir = isWorkspace ? await this.host.storage.ensureWorkspace(bot.id) : undefined
-    const effectivePermissionMode = capBotRoutinePermissionMode(routine.permissionMode, grantLevel)
-    const cappedScopeLevel = minGrantLevel(
-      isWorkspace ? BOT_WORKSPACE_LEVEL : grantLevel,
-      grantLevelOfScope(routine.scope.level),
-    )
-    const effectiveLevel: BotGrantLevel =
-      effectivePermissionMode !== null
-        ? grantLevelOfWorkflowPermission(effectivePermissionMode)
-        : cappedScopeLevel
-    const scope: PermissionScope = {
-      level: scopeLevelOf(effectiveLevel === 'full' ? 'commands' : effectiveLevel),
-      web: routine.scope.web,
-    }
+    const {
+      permissionMode: effectivePermissionMode,
+      level: effectiveLevel,
+      scope,
+    } = botRoutineLevel({
+      permissionMode: routine.permissionMode,
+      scope: routine.scope,
+      grantLevel,
+      workspace: isWorkspace,
+    })
     const worktree = botWorktreeForLevel(effectiveLevel, {
       workspace: isWorkspace,
       extraFolder: isExtraFolder,

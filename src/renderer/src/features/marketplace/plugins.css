@@ -308,10 +308,7 @@
 .k-plug-status[data-state='error'] {
   color: var(--danger);
 }
-.k-plug-status[data-state='warn'] {
-  color: var(--warning);
-}
-.k-plug-status:is([data-state='error'], [data-state='warn']) > svg {
+.k-plug-status[data-state='error'] > svg {
   color: currentColor;
 }
 
@@ -375,8 +372,13 @@
   margin-top: 10px;
 }
 
+/* A secret's row stands in a wrapper of its own, which the line between rows passes over */
+.k-plug-home .ui-sg-card > * + :not(.k-row, .kettu-glide-fill) {
+  box-shadow: inset 0 0.5px 0 var(--line);
+}
+
 /* Settings still missing: the card outlined in amber, and the line under it says what */
-.k-plug-sec[data-attention] > .ui-sg-card {
+.k-plug-sec > .ui-sg-card[data-attention] {
   box-shadow:
     var(--card-shadow),
     0 0 0 1px var(--tone-amber-edge);
@@ -405,6 +407,99 @@
   font-weight: var(--weight-medium);
   vertical-align: 1px;
   color: var(--muted);
+}
+
+/* A heading the plugin puts over some of its settings, between their cards */
+.k-plug-group-head {
+  margin: 16px 2px 8px;
+}
+.k-plug-home h3 + .k-plug-group-head {
+  margin-top: 0;
+}
+.k-plug-group-head > h4 {
+  margin: 0;
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--ink);
+}
+.k-plug-group-head > p {
+  margin: 0;
+  font-size: var(--text-small);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--muted);
+}
+.k-plug-unset {
+  color: var(--faint);
+}
+/* The plugin's own line of a setting, over the one that says what a choice opens to it */
+.k-plug-says {
+  display: block;
+}
+.k-plug-none.k-select > .k-select__value {
+  color: var(--muted);
+}
+.k-plug-unit {
+  color: var(--muted);
+}
+.k-plug-path {
+  display: inline-flex;
+  min-width: 0;
+  max-width: calc(260px * var(--ui-scale));
+}
+.kettu-sd .k-plug-text.k-input.ui-sg-input {
+  display: block;
+  width: 100%;
+  height: auto;
+  min-height: calc(84px * var(--ui-scale));
+  max-height: calc(320px * var(--ui-scale));
+  padding: 8px 10px;
+  line-height: calc(20px * var(--ui-scale));
+  resize: vertical;
+}
+/* No color picked yet: the wheel shows an empty well, not a gray one */
+.kettu-sd .k-plug-wheel[data-empty]::-webkit-color-swatch {
+  background: transparent !important;
+}
+
+/* A plugin installed with the one that needs it, on the consent: set apart, with all it may do */
+.k-plug-needed {
+  display: flex;
+  flex-direction: column;
+  gap: calc(14px * var(--spacing-scale));
+  padding-top: 16px;
+  border-top: var(--border-width) solid var(--line);
+}
+.k-plug-needed__head {
+  display: flex;
+  align-items: center;
+  gap: calc(10px * var(--spacing-scale));
+}
+.k-plug-needed__head > span {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.k-plug-needed__head b {
+  font-weight: var(--weight-medium);
+  color: var(--ink);
+}
+.k-plug-needed__head small {
+  overflow: hidden;
+  font-size: var(--text-small);
+  color: var(--muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.k-plug-needed-by {
+  align-items: flex-start;
+  margin: 0 0 12px;
+}
+.k-plug-address {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  flex-wrap: wrap;
 }
 
 /* Where else the plugin shows up: the place, what it adds there, and a way to it */
@@ -450,6 +545,11 @@
   display: flex;
   gap: var(--space-2);
   align-items: center;
+}
+/* Where the plugin takes requests */
+.k-plug-address {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
 }
 .k-plug-go,
 .k-plug-select {

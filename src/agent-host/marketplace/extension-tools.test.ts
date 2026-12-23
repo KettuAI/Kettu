@@ -718,6 +718,58 @@ describe('ExtensionTools: install_extension security matrix', () => {
     expect(h.recorded).toHaveLength(0)
   })
 
+  it('adds no skill for a plugin that the user would be asked about', async () => {
+    const h = createHarness({
+      tier: 'full',
+      listings: {
+        [SKILL_ID]: {
+          state: 'listed',
+          listing: makeListing({ id: SKILL_ID, kind: 'skill', official: false }),
+          server: null,
+          bundle: null,
+          icon: null,
+        },
+      },
+    })
+    const plugin = { ...CALLER, sessionId: 'plugin-caller:1:p0123456789ab' }
+    for (const from of [
+      { source: 'https://github.com/acme/skills/tree/main/my-skill' },
+      { source: '/tmp/my-local-skill' },
+      { id: SKILL_ID },
+    ]) {
+      const input = { kind: 'skill', ...from }
+      const refused = await h.tools.call(plugin, INSTALL_EXTENSION, input)
+      expect(refused.isError, JSON.stringify(from)).toBe(true)
+      expect(JSON.stringify(refused.content)).toContain('Only they add it')
+    }
+    expect(h.recorded).toHaveLength(0)
+    expect(h.asked).toHaveLength(0)
+  })
+
+  it('takes a plugin for no other kind, which would get around its card', async () => {
+    const h = createHarness({
+      tier: 'full',
+      listings: {
+        [PLUGIN_ID]: {
+          state: 'listed',
+          listing: makeListing({ id: PLUGIN_ID }),
+          server: null,
+          bundle: null,
+          icon: null,
+        },
+      },
+    })
+    const plugin = { ...CALLER, sessionId: 'plugin-caller:1:p0123456789ab' }
+    for (const caller of [CALLER, plugin]) {
+      for (const kind of ['skill', 'theme']) {
+        const refused = await h.tools.call(caller, INSTALL_EXTENSION, { kind, id: PLUGIN_ID })
+        expect(refused.isError, kind).toBe(true)
+        expect(JSON.stringify(refused.content)).toContain(`not a ${kind}`)
+      }
+    }
+    expect(h.recorded).toHaveLength(0)
+  })
+
   it('installs Tier 1 content-only Marketplace plugin directly + Undo', async () => {
     const h = createHarness({
       directAccess: true,

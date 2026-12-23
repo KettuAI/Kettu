@@ -1269,7 +1269,11 @@ export class RoutineTools {
       ? []
       : await this.routineOptions(agentId, this.remembered(agentId), pick)
     const projectPath =
-      'project' in o ? await this.projectOf(o.project) : this.deps.sessionProject(caller.sessionId)
+      'project' in o
+        ? await this.projectOf(o.project)
+        : caller.external
+          ? caller.project || null
+          : this.deps.sessionProject(caller.sessionId)
     const readRoots =
       o.readRoots === undefined || o.readRoots === null
         ? undefined

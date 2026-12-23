@@ -3,9 +3,9 @@
 
 import { longEnough, queryWords } from '@shared/search-fold'
 import type { PluginHostParts } from '../../host/plugin-domains'
+import { ID_CHARS } from '../../session-tools/limits'
 import { options, text, whole } from '../args'
 import type { PluginDomain } from '../call'
-import { ID_CHARS } from '../sessions-api'
 
 const QUERY_CHARS = 200
 const SEARCH_DEFAULT = 20

@@ -62,7 +62,6 @@ import {
   type BotPrefillDraft,
 } from '@renderer/stores/view'
 import { AgentModelPicker, type AgentChoice } from './agent-model-picker'
-import { useReadLimitNote } from './read-limit-note'
 import {
   AvatarPicker,
   type PendingAvatarUpload,
@@ -77,6 +76,7 @@ import {
   useBotTargets,
   useSshServers,
 } from './bot-page-model'
+import { BotGrantEffects } from '@renderer/features/permissions/bot-grant-effects'
 import { AddGrantRow, GrantRow, GrantsCard } from './grant-rows'
 import './bot-pages.css'
 
@@ -259,7 +259,6 @@ export default function NewBotPage({
         : activeServerHandleError
   const homeName = chosenHome.name || t('thisComputer')
   const displayName = name.trim() || t('create.namePlaceholder')
-  const readLimit = useReadLimitNote(home, choice?.agentId, grants)
   const places = grants.flatMap((grant, index) =>
     isBotPlaceGrant(grant) ? [{ grant, index }] : [],
   )
@@ -668,7 +667,21 @@ export default function NewBotPage({
                 </div>
               </div>
             </ResourceGroup>
-            <ResourceGroup label={t('create.places')} count={places.length} note={readLimit}>
+            <ResourceGroup
+              label={t('create.places')}
+              count={places.length}
+              after={
+                choice &&
+                places.length > 0 && (
+                  <BotGrantEffects
+                    home={home}
+                    agentId={choice.agentId}
+                    grants={places.flatMap(({ grant }) => ('hostId' in grant ? [grant] : []))}
+                    place="note"
+                  />
+                )
+              }
+            >
               {places.map(grantRow)}
               <AddGrantRow
                 home={home}
@@ -729,11 +742,13 @@ function ResourceGroup({
   label,
   count = 0,
   note,
+  after,
   children,
 }: {
   label: string
   count?: number
   note?: string
+  after?: ReactNode
   children: ReactNode
 }) {
   return (
@@ -746,6 +761,7 @@ function ResourceGroup({
       </header>
       <GrantsCard>{children}</GrantsCard>
       {note && <GroupNote>{note}</GroupNote>}
+      {after}
     </section>
   )
 }

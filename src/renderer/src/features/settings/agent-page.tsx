@@ -29,6 +29,7 @@ import { AgentStateLine } from '@renderer/features/agents/agent-state'
 import { programCopy } from '@renderer/features/agents/harness-problem'
 import { readiness, usesModelProviders } from '@renderer/features/agents/readiness'
 import { signInTerminal } from '@renderer/features/agents/sign-in-terminal'
+import { usePluginName } from '@renderer/features/marketplace/plugin-hooks'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { orderSignInMethods, resolveSignInRecovery } from '@shared/sign-in-recovery'
@@ -121,12 +122,16 @@ function AgentTitle({ status }: { status: AgentStatus }) {
     <span className="k-title-edit">
       <span className="k-name">{status.name}</span>
       {status.isDefault && hasOthers && <Pill>{t('agents.default')}</Pill>}
-      <IconAction
-        label={t('agents.rename.button')}
-        icon={Edit02Icon}
-        onClick={() => setRenaming(true)}
-      />
-      <RenameDialog status={status} open={renaming} onOpenChange={setRenaming} />
+      {!status.plugin && (
+        <>
+          <IconAction
+            label={t('agents.rename.button')}
+            icon={Edit02Icon}
+            onClick={() => setRenaming(true)}
+          />
+          <RenameDialog status={status} open={renaming} onOpenChange={setRenaming} />
+        </>
+      )}
     </span>
   )
 }
@@ -145,12 +150,15 @@ function AgentPageLine({ status }: { status: AgentStatus }) {
       ? usableBoundProvidersFor(status.harnessId, providerConfig, hostProviders)
       : []
   const onlyProviders = officialDisabled || usableProviders.length > 0
+  const pluginName = usePluginName(status.plugin?.id ?? '', status.plugin?.name ?? '')
   const version = harnessVersion(status)
-  const copy = programCopy(status)
+  const copy = status.plugin ? null : programCopy(status)
   const harness = [
-    t('agents.onHarness', {
-      harness: version ? `${status.harnessName} ${version}` : status.harnessName,
-    }),
+    status.plugin
+      ? t('agents.fromPlugin', { plugin: pluginName })
+      : t('agents.onHarness', {
+          harness: version ? `${status.harnessName} ${version}` : status.harnessName,
+        }),
     copy,
   ]
     .filter(Boolean)
@@ -327,7 +335,7 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
           {t('common:actions.retry')}
         </SetButton>
       )}
-      {r.kind === 'missing' && r.problem.fix && (
+      {r.kind === 'missing' && r.problem.fix && !status.plugin && (
         <ProblemFixButton status={status} fix={r.problem.fix} />
       )}
     </>
@@ -345,8 +353,8 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
             data-wrap=""
             data-selectable=""
           >
-            <WithCode text={r.message} />{' '}
-            {r.kind === 'missing' && (
+            <WithCode text={(status.plugin && status.detail) || r.message} />{' '}
+            {r.kind === 'missing' && !status.plugin && (
               <button
                 type="button"
                 onClick={() => openHarnessSettings(status.harnessId)}
@@ -665,7 +673,7 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
 
         <AgentCapabilitiesGroup status={status} />
 
-        <DangerGroup status={status} />
+        {!status.plugin && <DangerGroup status={status} />}
       </div>
       {isAntigravity && (
         <AntigravityLoginDialog

@@ -3879,7 +3879,7 @@ const WINDOWS_BLOCKED_EXACT_ROOT_SEGMENTS: ReadonlySet<string> = new Set([
 ])
 
 // Secret, credential, and cryptographic directory segments blocked at any path depth (case-insensitive).
-const BLOCKED_SECRET_SEGMENTS: ReadonlySet<string> = new Set([
+export const BLOCKED_SECRET_SEGMENTS: ReadonlySet<string> = new Set([
   '.ssh',
   '.gnupg',
   '.gpg',
@@ -3899,7 +3899,7 @@ const BLOCKED_SECRET_SEGMENTS: ReadonlySet<string> = new Set([
 const BLOCKED_ENV_SEGMENT_RE = /^\.env(?:$|[._-]|rc$)/i
 
 // Multi-segment sensitive credential store paths blocked anywhere inside a folder path.
-const BLOCKED_SECRET_CHAINS: readonly (readonly string[])[] = [
+export const BLOCKED_SECRET_CHAINS: readonly (readonly string[])[] = [
   ['library', 'keychains'],
   ['library', 'security'],
   ['library', 'cookies'],

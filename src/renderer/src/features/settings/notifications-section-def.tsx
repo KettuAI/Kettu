@@ -80,7 +80,7 @@ export function useNotificationsSection(): SectionDef {
       group: when,
       render: () => <NotificationSwitch field="botWork" label={t('notifications.botWork.name')} />,
     },
-    // Kettu's own update and the agents' plan limits are the desktop app's to say.
+    // Kettu's own update, the agents' plan limits and plugins' are the desktop app's to say.
     ...(isWeb
       ? []
       : [
@@ -98,6 +98,14 @@ export function useNotificationsSection(): SectionDef {
             group: when,
             render: () => (
               <NotificationSwitch field="planLimits" label={t('notifications.planLimits.name')} />
+            ),
+          },
+          {
+            id: 'plugins',
+            setting: 'notifications.plugins' as const,
+            group: when,
+            render: () => (
+              <NotificationSwitch field="plugins" label={t('notifications.plugins.name')} />
             ),
           },
         ]),

@@ -34,7 +34,7 @@ import {
   type AgentProxyMode,
   type AgentProxySettings,
 } from '@shared/settings'
-import { redactProxyCredentials } from '@shared/settings-catalog'
+import { redactProxyCredentials } from '@shared/proxy-text'
 import { MULTI_AGENT_HARNESSES, type AgentId, type HarnessId } from '@shared/thread'
 import { AgentMark, AgentTile } from '@renderer/components/agents/agent-mark'
 import { ProviderMark } from '@renderer/components/providers/provider-mark'

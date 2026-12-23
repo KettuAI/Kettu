@@ -97,6 +97,7 @@ import { useMarketPagination } from './pagination-model'
 import { applyAvailablePluginUpdate, pluginBusy } from './plugin-actions'
 import { usePluginInstall, usePluginOfListing, useSourceReading } from './plugin-hooks'
 import { PluginUpdateDialog } from './plugin-install'
+import { needsDesktopApp } from './plugin-model'
 import { requestQuickAgents } from './quick-agents'
 import { useMarketplaceThemeAction } from './theme-hooks'
 import {
@@ -1185,7 +1186,7 @@ function CommunityPluginPill({
   const reading = useSourceReading(source)
   const updating = useBusy(plugin ? pluginBusy(plugin.id) : '')
 
-  if (hasMultipleComputers && item.runtimeTier === 3 && chosen.desktop === false) {
+  if (hasMultipleComputers && needsDesktopApp(item) && chosen.desktop === false) {
     return (
       <span className="mk4-cant">
         {t('computers.notOnPlatform', { system: platformName(chosen.platform) })}

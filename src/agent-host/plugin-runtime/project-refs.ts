@@ -65,6 +65,11 @@ export class PluginProjectRefs {
     return (await this.of([folder]))[0]!
   }
 
+  /** What the user calls the project of a folder, or the folder itself when it is in none. */
+  name(folder: string): string {
+    return this.deps.find(folder)?.name ?? folderName(folder, this.deps.platform())
+  }
+
   private async ref(known: Known, folder: string): Promise<PluginProjectRef> {
     const project = this.deps.find(folder)
     if (!project && this.deps.scratch(folder)) return NO_PROJECT

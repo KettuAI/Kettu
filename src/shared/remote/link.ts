@@ -48,7 +48,7 @@ import { bytesOf, isBinary } from './places'
 import {
   DEVICE_LIST_WATCH_FEATURE,
   IMAGE_REFS_FEATURE,
-  PLUGIN_FRAMES_FEATURE,
+  PLUGIN_AGENTS_FEATURE,
   PLUGIN_PAGES_FEATURE,
   MIN_PROTOCOL_VERSION,
   PROTOCOL_VERSION,
@@ -308,6 +308,13 @@ export function awaitWelcome(
 
 export type Answer = { welcome: Welcome; later: Later[] } | { closing: ClosingReason | null }
 
+const found = new Set<string>()
+
+/** Adds what a client found out about where it runs to every hello it says from now on. */
+export function claimFeature(feature: string): void {
+  found.add(feature)
+}
+
 /** `account`: the Kettu account the device is signed in to, which the host checks against its own. */
 export function hello(
   client: Hello['client'],
@@ -321,8 +328,8 @@ export function hello(
     ...(device ? { device } : {}),
     // The web client loads stored images by hash, expands digested tool calls on demand,
     // applies incremental tool outputs, renders structured diff hunks natively, watches the
-    // device list only while a device list view is visible, and draws the pages of plugins. A
-    // plugin's own HTML needs a browser that can keep frames out of its frame (trusted types).
+    // device list only while a device list view is visible, draws the pages of plugins and takes
+    // the agents they add.
     features: [
       IMAGE_REFS_FEATURE,
       TOOL_DIGESTS_FEATURE,
@@ -330,7 +337,8 @@ export function hello(
       STRUCTURED_DIFF_FEATURE,
       DEVICE_LIST_WATCH_FEATURE,
       PLUGIN_PAGES_FEATURE,
-      ...('trustedTypes' in globalThis ? [PLUGIN_FRAMES_FEATURE] : []),
+      PLUGIN_AGENTS_FEATURE,
+      ...found,
     ],
     ...(account ? { account } : {}),
   }

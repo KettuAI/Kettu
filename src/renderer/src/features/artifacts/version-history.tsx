@@ -230,7 +230,7 @@ function VersionRow({
 }) {
   const { t } = useTranslation('artifacts')
   const now = useNow()
-  const author = useAuthor()
+  const author = useAuthor(id)
   const session = useSessionsStore((s) =>
     version.author === null ? null : (s.byId[version.author] ?? null),
   )

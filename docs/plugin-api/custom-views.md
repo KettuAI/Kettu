@@ -212,6 +212,7 @@ In the desktop app Kettu's shortcuts work while the page has the keyboard, and t
 | The desktop app, also for a plugin on another computer              | The page                                 |
 | Kettu in a browser                                                  | The page                                 |
 | A browser without Trusted Types, such as an older Safari or Firefox | The `fallback`, with a line that says so |
+| Kettu in a browser, served by an older relay of your own            | The `fallback`, with a line that says so |
 | An older version of the app, a phone app                            | The `fallback`                           |
 
 Where the `fallback` is shown the script gets `view.data` and `view.action` with the fallback's id, as if the user had opened that view.

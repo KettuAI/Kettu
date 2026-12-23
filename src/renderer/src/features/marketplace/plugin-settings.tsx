@@ -2,8 +2,17 @@
 // for each setting, a switch for each kind of notice. Each change goes to the host, which answers
 // with the plugin as it is then.
 
-import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
+import {
+  Fragment,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ComponentType,
+  type KeyboardEvent,
+} from 'react'
 import { Tick02Icon } from '@hugeicons/core-free-icons'
+import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import {
   channelKindsMatchSystem,
@@ -14,7 +23,10 @@ import {
   type PluginChannelKindsQueue,
   type PluginNoticeKind,
 } from '@shared/plugin-channels'
+import { shownSettings, type PluginSettingSection } from '@shared/plugin-settings'
 import {
+  declaredSettings,
+  effectiveSetting,
   settingDescription,
   settingTitle,
   type InstalledKettuPlugin,
@@ -31,11 +43,23 @@ import {
   SettingSelect,
   SettingSwitch,
 } from '@renderer/features/settings/controls'
-import { RowFrame, RowText } from '@renderer/features/settings/rows'
+import { BlockLine, RowFrame, RowShell, RowText } from '@renderer/features/settings/rows'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useHostScope, type HostScope } from '@renderer/stores/host-scope'
 import { channelText, settingRow } from './plugin-model'
+import {
+  AgentSetting,
+  ColorSetting,
+  DateSetting,
+  MultiSelectSetting,
+  NumberSetting,
+  PathSetting,
+  ShortcutSetting,
+  TextSetting,
+  type FieldProps,
+} from './plugin-setting-fields'
+import { ModelSetting } from './plugin-setting-model'
 
 type Channel = NonNullable<InstalledKettuPlugin['contents']['channels']>[number]
 
@@ -69,14 +93,19 @@ export function PluginSettingRow({
   const locale = currentLocale()
   const scope = useHostScope()
   const [error, setError] = useState<string | null>(null)
-  const set = (value: PluginSettingValue): void => {
-    void put(scope, () =>
+  const commit = async (value: PluginSettingValue): Promise<string | null> => {
+    const failed = await put(scope, () =>
       scope.request('plugins.setSetting', { pluginId: plugin.id, key: setting.key, value }),
-    ).then(setError)
+    )
+    setError(failed)
+    return failed
   }
+  const set = (value: PluginSettingValue): void => void commit(value)
   const stored = plugin.values?.[setting.key]
+  const value = effectiveSetting(setting, stored)
   const title = settingTitle(setting, locale)
   const description = settingDescription(setting, locale) || undefined
+  const opens = opensText(plugin, setting, t)
   const text = (
     <RowText
       name={
@@ -85,7 +114,16 @@ export function PluginSettingRow({
           {setting.required && <span className="k-plug-required">{t('plugin.page.required')}</span>}
         </>
       }
-      description={description}
+      description={
+        opens ? (
+          <>
+            {description && <span className="k-plug-says">{description}</span>}
+            {opens}
+          </>
+        ) : (
+          description
+        )
+      }
     />
   )
   const id = settingRow(setting.key)
@@ -133,7 +171,112 @@ export function PluginSettingRow({
           </RowFrame>
         </ProtectedSurface>
       )
+    case 'text':
+      return (
+        <RowShell id={id}>
+          <div className="k-block">
+            <BlockLine text={text}>
+              <ControlError error={error} />
+            </BlockLine>
+            <TextSetting setting={setting} value={value} onCommit={commit} focus={focus} />
+          </div>
+        </RowShell>
+      )
+    default: {
+      const Field = FIELDS[setting.type]
+      // A type this app does not know, from a newer computer: nothing to draw it with.
+      if (!Field) return null
+      return (
+        <RowFrame id={id} text={text}>
+          <ControlError error={error} />
+          <Field setting={setting} value={value} onCommit={commit} focus={focus} />
+        </RowFrame>
+      )
+    }
   }
+}
+
+/** What the plugin can do in a folder or with a file chosen here, or why it cannot. */
+function opensText(
+  plugin: InstalledKettuPlugin,
+  { key, type }: PluginSetting,
+  t: TFunction<'marketplace'>,
+): string | null {
+  if ((type !== 'folder' && type !== 'file') || !plugin.reach) return null
+  const { permissions } = plugin.contents
+  const reads = permissions.includes('files.read')
+  const writes = permissions.includes('files.write')
+  if (!reads && !writes) return null
+  const reach = plugin.reach[key] ?? 'open'
+  if (reach === 'open') {
+    return t(`plugin.opens.${type}.${reads && writes ? 'both' : reads ? 'read' : 'write'}`)
+  }
+  // It gets there without the choice.
+  if (permissions.includes('files.anywhere')) return null
+  return t(`plugin.opens.${type}.${reach}`)
+}
+
+const FIELDS: Partial<Record<PluginSetting['type'], ComponentType<FieldProps>>> = {
+  number: NumberSetting,
+  multiselect: MultiSelectSetting,
+  folder: PathSetting,
+  file: PathSetting,
+  model: ModelSetting,
+  agent: AgentSetting,
+  color: ColorSetting,
+  shortcut: ShortcutSetting,
+  date: DateSetting,
+}
+
+/** Every setting that shows for what the others hold, under the headings the plugin gives them. */
+export function PluginSettingCards({
+  plugin,
+  missing,
+  focus,
+}: {
+  plugin: InstalledKettuPlugin
+  /** What the plugin cannot work without and is not set, whose card stands out. */
+  missing: readonly PluginSetting[]
+  /** The setting to put the caret in. */
+  focus: string | null
+}) {
+  const locale = currentLocale()
+  const settings = declaredSettings(plugin.contents)
+  const shown = new Set(shownSettings(settings, plugin.values ?? {}))
+  const groups: { section: PluginSettingSection | null; settings: PluginSetting[] }[] = []
+  for (const setting of settings) {
+    const section =
+      plugin.contents.settingSections?.find((item) => item.before === setting.key) ?? null
+    if (section || groups.length === 0) groups.push({ section, settings: [] })
+    if (shown.has(setting)) groups.at(-1)!.settings.push(setting)
+  }
+  return groups
+    .filter((group) => group.settings.length > 0)
+    .map((group) => (
+      <Fragment key={group.section?.before ?? ''}>
+        {group.section && (
+          <header className="k-plug-group-head">
+            <h4>{settingTitle(group.section, locale)}</h4>
+            {group.section.description && <p>{settingDescription(group.section, locale)}</p>}
+          </header>
+        )}
+        <div
+          className="ui-sg-card"
+          data-attention={
+            group.settings.some(({ key }) => missing.some((item) => item.key === key)) || undefined
+          }
+        >
+          {group.settings.map((setting) => (
+            <PluginSettingRow
+              key={setting.key}
+              plugin={plugin}
+              setting={setting}
+              focus={setting.key === focus}
+            />
+          ))}
+        </div>
+      </Fragment>
+    ))
 }
 
 /** A short text, saved when the field is left or Enter is pressed; Esc puts the old text back. */

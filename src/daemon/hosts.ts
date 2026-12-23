@@ -27,6 +27,7 @@ import type { ExternalMcpStatus } from '@shared/external-mcp'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import { formatPortErrorMessage } from '@shared/port-rpc'
 import type { PluginRemoteAnswer, PluginRemoteCall } from '@shared/plugin-remote'
+import { withoutDesktop } from '@shared/plugin-system'
 import {
   TERMINAL_CALL_TIMEOUT_MS,
   type TerminalCall,
@@ -3021,6 +3022,12 @@ export class Hosts {
               ok: ok === true,
             }),
           )
+        }
+        break
+      case 'host:plugin-system':
+        if (Number.isSafeInteger(message.callId)) {
+          const { callId, call } = message
+          this.agent.post({ type: 'plugin-system-result', callId, answer: withoutDesktop(call) })
         }
         break
       case 'host:focus-window':
