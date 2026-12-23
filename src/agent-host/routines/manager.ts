@@ -59,7 +59,7 @@ import {
   withHold,
 } from '@shared/routine-hold'
 import {
-  limitsForModel,
+  limitsHoldingModel,
   modelOptionForValue,
   resetTimeText,
   shownPercent,
@@ -1052,7 +1052,7 @@ export class RoutinesManager {
     if (this.bypassesOfficialLimits(agentId, model)) return []
     const limits = this.deps.agents.limits(agentId)
     const option = modelOptionForValue(this.deps.agents.modelOption(agentId), model)
-    return option ? limitsForModel(limits, option) : limits
+    return option ? limitsHoldingModel(limits, option) : limits
   }
 
   /** Whether the agent's limits were last read longer ago than a scheduled run trusts. */

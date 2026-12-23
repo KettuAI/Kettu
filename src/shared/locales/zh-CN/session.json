@@ -1835,6 +1835,8 @@
     "useAnotherProvider": "换一个 API"
   },
   "limitReached": {
+    "otherModels": "其他模型的额度已用完，当前模型仍可使用",
+    "mute": "本周期不再提醒",
     "title": "{{limit}}限额已用完",
     "resets": "{{time}} 重置",
     "note": "可以换一个智能体在这个会话里继续。",
