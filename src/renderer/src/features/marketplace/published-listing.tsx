@@ -58,6 +58,7 @@ import {
   VISIBILITY_ICON,
 } from './published-model'
 import { ListingFrame, ListingSkeleton } from './parts'
+import { CopyLinkButton } from './share-link'
 import { RevokedNote, SourceBox, SourceDraftRows } from './source-drafts'
 import { ItemTile } from './tiles'
 
@@ -246,6 +247,7 @@ function ListingDetail({
               )}
             />
           )}
+          {!listing.takenDown && <CopyLinkButton url={listing.shareUrl} size="sm" />}
           <MoreMenu label={t('published.table.more', { name: listing.name })} items={menu} />
         </div>
       </header>

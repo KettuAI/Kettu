@@ -36,7 +36,8 @@ function fieldsOf(place: object): ActionReport['data'] {
     if (typeof value === 'boolean' || typeof value === 'number' || value === null) {
       data[key] = value
     } else if (typeof value === 'string' && value.length <= MAX_VALUE_CHARS) {
-      data[key] = value
+      // The code of a listing shared by link opens it, so it stays out of the log.
+      data[key] = key === 'item' && value.startsWith('share:') ? 'share' : value
     }
   }
   return data

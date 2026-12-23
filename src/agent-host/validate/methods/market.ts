@@ -13,6 +13,7 @@ import {
   PATH_CHARS,
   flag,
 } from '../fields'
+import { marketplaceAddress } from '@shared/marketplace-links'
 import { PLUGIN_FRAME_LIMITS } from '@shared/plugin-frame/policy'
 import {
   marketRead,
@@ -476,6 +477,12 @@ export function marketValidators(
       }
     },
     'market.communityListing': (params) => ({ id: listingId(fields(params)) }),
+    'market.sharedListing': (params) => {
+      const address = marketplaceAddress(fields(params).address)
+      if (address === null) throw invalidParams('address must name a Marketplace listing')
+      return { address }
+    },
+    'market.communityNeeds': (params) => ({ id: listingId(fields(params)) }),
     'market.communityFeatured': (params) => {
       const { refresh } = marketRead(params)
       return refresh === undefined ? {} : { refresh }

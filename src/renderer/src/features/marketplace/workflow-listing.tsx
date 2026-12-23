@@ -85,6 +85,8 @@ import { PublisherField } from './market-card'
 import { openPublishFolder } from './publish-flow'
 import { ReportDialog } from './report-dialog'
 import { KettuMark, KindTag } from './rows'
+import { useInstalledLine } from './share-hooks'
+import { SourceCopyLink } from './share-link'
 import {
   awaitsApproval,
   backArrowsOf,
@@ -200,6 +202,7 @@ export function WorkflowListing({
             )}
           </span>
           {workflow && <span className="k-mkt-head__line">{flowLine(workflow, locale)}</span>}
+          <WorkflowUpdateLine entry={entry} />
         </span>
         <span className="k-mkt-head__act">
           <HeadUpdate entry={entry} name={name} tab={tab} />
@@ -249,6 +252,7 @@ export function WorkflowListing({
           ) : (
             <WorkflowStateBadge state={state} />
           )}
+          <SourceCopyLink listingId={listed?.listingId ?? null} />
           <WorkflowMenu entry={entry} name={name} onRemoved={back} />
         </span>
       </header>
@@ -289,6 +293,13 @@ export function WorkflowListing({
       )}
     </ListingFrame>
   )
+}
+
+/** The version installed and the newer one its listing has; nothing while it is current. */
+function WorkflowUpdateLine({ entry }: { entry: WireWorkflowEntry }) {
+  const { update } = useWorkflowStanding(entry)
+  const line = useInstalledLine()(settledVersion(entry), update)
+  return update && line ? <span className="k-mkt-head__line">{line}</span> : null
 }
 
 /**

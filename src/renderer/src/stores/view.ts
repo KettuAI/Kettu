@@ -3294,6 +3294,18 @@ export function unpinMarketplaceHost(): void {
   )
 }
 
+/** Shows `next` in place of the listing `item`, as no step of the history; nothing once it was left. */
+export function replaceMarketplaceItem(item: string, next: string): void {
+  inPlace(() =>
+    useViewStore.setState((s) => {
+      const swap = <V extends { item?: string }>(view: V): V => ({ ...view, item: next })
+      const main = s.main.kind === 'marketplace' && s.main.item === item ? swap(s.main) : s.main
+      const last = s.lastMarketplaceView
+      return { main, lastMarketplaceView: last?.item === item ? swap(last) : last }
+    }),
+  )
+}
+
 function marketplaceView(
   item: string | undefined,
   tab: MarketplaceTab | undefined,
