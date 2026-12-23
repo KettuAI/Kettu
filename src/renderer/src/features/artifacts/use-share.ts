@@ -78,12 +78,15 @@ export function useShare(
   const cloudflare = status?.cloudflare ?? null
   const signedIn = status?.kettu.account != null
   const page = status?.published.find((entry) => entry.id === id) ?? null
+  const unanswered = page ? undefined : status?.unanswered?.find((entry) => entry.id === id)
+  /** The first publish got no answer: the page may be online, and only a check can say. */
+  const pending = unanswered && !unanswered.unmatched ? unanswered : null
 
   const [chosen, setChosen] = useState<SharingTarget>('kettu')
   // Without a Cloudflare account there is no choice: pages go to Kettu. With Kettu's cloud off,
   // they go only to the user's own Cloudflare account.
   const target: SharingTarget =
-    page?.target ?? (cloudOff ? 'cloudflare' : cloudflare ? chosen : 'kettu')
+    page?.target ?? (pending ? 'kettu' : cloudOff ? 'cloudflare' : cloudflare ? chosen : 'kettu')
   const [wanted, setWanted] = useState<ShareAccess>(DEFAULT_SHARE_ACCESS)
   /** The code as typed: for a page to publish, or over the one a page has. */
   const [draft, setDraft] = useState<string | null>(null)
@@ -92,8 +95,17 @@ export function useShare(
   const [failure, setFailure] = useState<ShareFailure | null>(null)
   /** Just stopped here, and whether the page had a code. */
   const [stopped, setStopped] = useState<{ code: boolean } | null>(null)
+  /** A check just said that the publish without an answer made no page. */
+  const [notMade, setNotMade] = useState(false)
   const [asking, setAsking] = useState(false)
   const [noteSeen, setNoteSeen] = useState(() => readJson<boolean>(NOTICE_KEY, false) === true)
+  const [wasPending, setWasPending] = useState(pending !== null)
+  if (wasPending !== (pending !== null)) {
+    setWasPending(pending !== null)
+    // What a publish said of itself before no longer holds.
+    if (!pending) setFailure(null)
+    setNotMade(!pending && !page && !unanswered)
+  }
   const again = useRef<(() => void) | null>(null)
   const seen = useRef({ open, onMissed })
   useEffect(() => {
@@ -112,16 +124,30 @@ export function useShare(
     isUnsure(failure) && failure && failure.failed !== 'unsaved' && failure.doing.kind === 'access'
       ? failure.doing.to
       : 'private'
-  const access: ShareAccess = page ? widestAccess(shownAccess(page), asked) : wanted
+  const access: ShareAccess = page
+    ? widestAccess(shownAccess(page), asked)
+    : (pending?.access ?? wanted)
 
-  const code = page ? (access === 'code' ? page.code : null) : wanted === 'code' ? draft : null
+  const code = page
+    ? access === 'code'
+      ? page.code
+      : null
+    : wanted === 'code' && !pending
+      ? draft
+      : null
   const typed = draft ?? page?.code ?? ''
-  const codeInvalid = access === 'code' && draft !== null && parseAccessCode(draft) === null
+  const codeInvalid =
+    !pending && access === 'code' && draft !== null && parseAccessCode(draft) === null
   const codeDirty = page?.code != null && draft !== null && normalizeAccessCode(draft) !== page.code
 
   const storage = status?.kettu.storage ?? null
   const full =
-    page === null && target === 'kettu' && signedIn && storage && storage.used >= storage.limit
+    page === null &&
+    !pending &&
+    target === 'kettu' &&
+    signedIn &&
+    storage &&
+    storage.used >= storage.limit
       ? storage
       : null
 
@@ -153,6 +179,7 @@ export function useShare(
     setDoing(next)
     setFailure(null)
     setStopped(null)
+    setNotMade(false)
     void action()
       .then((result) => {
         if ('failed' in result) fail({ ...result, doing: next })
@@ -166,7 +193,7 @@ export function useShare(
   }
 
   const publish = (): void => {
-    if (codeInvalid || full) return
+    if (codeInvalid || full || pending) return
     if (!noteSeen) {
       writeJson(NOTICE_KEY, true)
       setNoteSeen(true)
@@ -198,6 +225,7 @@ export function useShare(
       setDraft(next === 'code' ? (draft ?? generateRandomAccessCode()) : null)
       setFailure(null)
       setStopped(null)
+      setNotMade(false)
       return
     }
     setDraft(null)
@@ -224,7 +252,7 @@ export function useShare(
   }
 
   const stop = (): void => {
-    const had = { code: page?.code != null }
+    const had = { code: page ? page.code !== null : pending?.access === 'code' }
     run(
       { kind: 'stop' },
       () => sharing.unpublish(id),
@@ -257,6 +285,10 @@ export function useShare(
   return {
     loaded: status !== null,
     page,
+    pending,
+    /** The account's pages were read, and which one the publish without an answer made is open. */
+    unmatched: unanswered?.unmatched === true,
+    notMade,
     canManage,
     target,
     targets: cloudflare !== null && !cloudOff && page === null,
@@ -311,6 +343,7 @@ export function useShare(
     closed: (): void => {
       setFailure((now) => (isUnsure(now) ? now : null))
       setStopped(null)
+      setNotMade(false)
       setAsking(false)
       if (page) setDraft(null)
     },

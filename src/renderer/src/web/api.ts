@@ -634,6 +634,8 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       openLink: (id) => admin('sharing.openLink', { id }),
       visitors: (id) => admin('sharing.visitors', { id }),
       unpublish: (id) => admin('sharing.unpublish', { id }),
+      openPage: (ref) => admin('sharing.openPage', { ref }),
+      stopPage: (ref) => admin('sharing.stopPage', { ref }),
       setAuto: (enabled) => admin('sharing.setAuto', { enabled }),
       onChanged: (listener) => adminEvent('sharing.changed', (event) => listener(event.status)),
     },

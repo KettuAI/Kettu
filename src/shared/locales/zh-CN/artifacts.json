@@ -297,7 +297,9 @@
       "unpublished": "这里显示预览图。发布这个产物后，可在 Kettu 上用新标签页打开它的页面。",
       "older": "已发布的页面是版本 {{published}}，最新是版本 {{latest}}。",
       "open": "打开已发布页面",
-      "publish": "发布后打开"
+      "publish": "发布后打开",
+      "unanswered": "上次发布还没有确认，页面可能已经在 Kettu 上。请先检查。",
+      "check": "检查"
     },
     "backToLatest": "回到最新",
     "chat": "对话",
@@ -667,7 +669,20 @@
     "follows": "自动更新到最新版本",
     "newest": "显示的是最新版本",
     "behind": "显示的是版本 {{version}}",
-    "failedStill": "{{reason}}{{still}}"
+    "failedStill": "{{reason}}{{still}}",
+    "check": "检查",
+    "pending": {
+      "unanswered": "Kettu 没有回应，还不能确认是否发布成功。",
+      "unreached": "无法连接 Kettu，还不能确认是否发布成功。",
+      "private": "页面可能已经上线，只有你能打开。",
+      "code": "页面可能已经上线，有链接和访问码的人能打开。",
+      "public": "页面可能已经上线，任何拿到链接的人都能打开。",
+      "otherAccount": "用当时发布的 Kettu 账号登录后才能检查。",
+      "foot": "可能已经上线",
+      "stopAsk": "找到这个页面并停止发布。"
+    },
+    "unmatched": "上次发布的页面可能在线上：账号里有页面对不上任何产物。可以在“设置 › 产物”中打开或停止。",
+    "notMade": "已检查，页面没有上线，可以重新发布。"
   },
   "tools": {
     "label": "工具"

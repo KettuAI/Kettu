@@ -879,6 +879,9 @@ function CardMorePopover({
 /** 产物公开发布状态标识：单次循环扫描避免在 Zustand selector 中分配临时数组。 */
 function useAccess(id: string): Access | null {
   return artifactSharing(id).useSharingStore((s) => {
+    // A first publish without an answer may have made a page that others can open.
+    const sent = s.status?.unanswered?.find((entry) => entry.id === id && !entry.unmatched)
+    if (sent) return sent.access === 'private' ? null : sent.access
     const pages = s.status?.published
     if (!pages || pages.length === 0) return null
     let hasCode = false

@@ -1694,6 +1694,8 @@ export function registerIpcHandlers({
   handle('sharing:open-link', 1, (_, id) => sharing.openLink(id))
   handle('sharing:visitors', 1, (_, id) => sharing.visitors(id))
   handle('sharing:unpublish', 1, (_, id) => sharing.unpublish(id))
+  handle('sharing:open-page', 1, (_, ref) => sharing.openPage(ref))
+  handle('sharing:stop-page', 1, (_, ref) => sharing.stopPage(ref))
   handle('sharing:set-auto', 1, (_, enabled) => sharing.setAuto(enabled))
   // The store checks the patch against the server's spec in the settings.
   handle('marketplace:set-keys', 1, (_, patch) => marketKeys.set(patch))
