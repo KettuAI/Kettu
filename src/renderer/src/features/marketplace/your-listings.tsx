@@ -57,6 +57,7 @@ import { useInstalledPlugins } from './plugin-hooks'
 import { isPluginItem, pluginTitle } from './plugin-model'
 import { ListingDialogs, type ListingDialog } from './publish-dialogs'
 import { openPublishFolder, openPublishReview, openPublishSheet } from './publish-flow'
+import { problemLine } from './publish-review-model'
 import { usePublishedIcon, usePublishedStore } from './published-hooks'
 import { publishedItem } from './published-keys'
 import { askAgent, folderShown, harnessName, isHarness, listingSubject } from './published-model'
@@ -409,6 +410,8 @@ function DraftCard({ draft, listing }: { draft: PublishDraft; listing: MineListi
   const icon = usePublishedIcon(draft.listingId)
   const { manifest } = draft
   const refused = draft.error !== null
+  const [first, ...others] = draft.problems
+  const reason = first ? problemLine(first) : draft.error
   const agentId = manifest.agent ?? draft.agentId?.split('~')[0]
   const agent = harnessName(agentId)
   const shown = folderShown(hostId, draft.path)
@@ -434,11 +437,9 @@ function DraftCard({ draft, listing }: { draft: PublishDraft; listing: MineListi
         </>
       }
       detail={
-        draft.error || draft.problems[0]?.text || draft.problems[0]?.message
-          ? t('publishPage.list.reason', {
-              reason: draft.error || draft.problems[0]?.text || draft.problems[0]?.message,
-            })
-          : null
+        others.length > 0
+          ? t('publishPage.list.reasons', { reason, count: others.length })
+          : reason && t('publishPage.list.reason', { reason })
       }
       action={
         <Button size="sm" variant="primary" onClick={review}>

@@ -7,18 +7,21 @@ import {
   LISTING_LINE_CHARS,
   PUBLISH_LIMITS,
   type MarketCall,
+  type MarketFailure,
   type MarketMine,
   type MarketResults,
   type MineListing,
 } from '@shared/market-publish'
 import type { MarketPublishOutcome } from '@shared/thread'
 import type { Caller } from '../artifacts/tools'
+import { PublishDrafts } from './publish-drafts'
 import {
   MARKET_CHECK,
   MARKET_DELETE,
   MARKET_MINE,
   MARKET_PUBLISH,
   MARKET_UNLIST,
+  MarketCallError,
   MarketTools,
   type MarketAnswer,
   type MarketAsk,
@@ -70,6 +73,9 @@ function createHarness(options: {
   tier?: AccessTier
   /** The gate as the host gives it, in place of the tier's (an external MCP client's). */
   gate?: MarketToolsDeps['gate']
+  drafts?: MarketToolsDeps['drafts']
+  /** Why the service refuses a publish. */
+  refusal?: MarketFailure
 }) {
   const calls: MarketCall[] = []
   const asks: MarketAsk[] = []
@@ -86,6 +92,7 @@ function createHarness(options: {
       calls.push(call)
       if (call.kind === 'mine') return options.mine as MarketResults[K]
       if (call.kind === 'publish') {
+        if (options.refusal) throw new MarketCallError(options.refusal)
         return (options.publishResult ?? options.mine.listings[0]!) as MarketResults[K]
       }
       if (call.kind === 'delete') return null as MarketResults[K]
@@ -116,7 +123,7 @@ function createHarness(options: {
       settled.push(outcome)
     },
     tell: vi.fn(),
-    drafts: {
+    drafts: options.drafts ?? {
       put: vi.fn(async () => {
         throw new Error('unexpected draft put')
       }),
@@ -365,6 +372,87 @@ describe('MarketTools (#4609)', () => {
       holdReason: 'scan_review',
       findings: [expect.objectContaining({ rule: 'download-and-run', path: 'SKILL.md', line: 6 })],
     })
+  })
+})
+
+describe('a refused publish', () => {
+  const MINE: MarketMine = {
+    publisher: { handle: 'ada', since: '2026-11-01' },
+    listings: [],
+    storage: { bytes: 0, limit: 10_000 },
+  }
+  const problems = [
+    { path: 'plugin.json', message: 'background is not a permission a plugin may ask for.' },
+    { path: 'plugin.json', message: 'network.listen is not a permission a plugin may ask for.' },
+    { path: 'manifest', message: 'description is missing.' },
+  ]
+  const refusal: MarketFailure = {
+    code: 'check_failed',
+    status: 422,
+    message: 'The version did not pass its checks',
+    problems,
+  }
+
+  async function setup() {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-mkt-refused-'))
+    const data = await mkdtemp(path.join(os.tmpdir(), 'kettu-mkt-drafts-'))
+    tempDirs.push(dir, data)
+    await writeFile(
+      path.join(dir, 'SKILL.md'),
+      '---\nname: sample-skill\ndescription: A sample skill.\n---\n\nRun checks.\n',
+    )
+    let drafts = new PublishDrafts(data, () => {})
+    return {
+      dir,
+      /** The tools as after a restart, which know only what was saved. */
+      async restarted(more: Partial<Parameters<typeof createHarness>[0]> = {}) {
+        await drafts.flush()
+        drafts = new PublishDrafts(data, () => {})
+        await drafts.ready
+        return createHarness({ mine: MINE, ...more, drafts }).tools
+      },
+    }
+  }
+  const page = async (tools: MarketTools) =>
+    (await tools.published()).drafts.map((draft) => draft.problems)
+  const mineOf = async (tools: MarketTools) => {
+    const answer = await tools.call(CALLER, MARKET_MINE, {})
+    const { drafts } = answer.structuredContent as { drafts: { problems?: unknown }[] }
+    return { text: (answer.content[0] as { text: string }).text, drafts }
+  }
+  const byHand = { draftId: null, visibility: null, notes: null } as const
+
+  it('keeps every problem over a restart, on the page and in marketplace_mine', async () => {
+    const { dir, restarted } = await setup()
+    const asked = await (await restarted({ refusal })).call(CALLER, MARKET_PUBLISH, { path: dir })
+    expect(asked.isError).toBe(true)
+
+    const tools = await restarted()
+    expect(await page(tools)).toEqual([problems])
+    const mine = await mineOf(tools)
+    expect(mine.drafts).toEqual([expect.objectContaining({ problems })])
+    for (const { path: file, message } of problems) {
+      expect(mine.text).toContain(`${file}: ${message}`)
+    }
+  })
+
+  it('keeps them until a version passes, not when one is put off or never arrives', async () => {
+    const { dir, restarted } = await setup()
+    await expect((await restarted({ refusal })).publishFolder(dir, byHand)).rejects.toThrow()
+
+    const network: MarketFailure = { code: 'network', status: null, message: 'Offline' }
+    const offline = await restarted({ refusal: network })
+    await expect(offline.publishFolder(dir, byHand)).rejects.toThrow()
+    expect(await page(await restarted())).toEqual([problems])
+
+    const later: MarketAnswer = { decision: 'later' }
+    await (await restarted({ answer: later })).call(CALLER, MARKET_PUBLISH, { path: dir })
+    expect(await page(await restarted())).toEqual([problems])
+
+    await (await restarted({ publishResult: makeListing() })).publishFolder(dir, byHand)
+    const passed = await restarted()
+    expect(await page(passed)).toEqual([])
+    expect((await mineOf(passed)).drafts).toEqual([])
   })
 })
 

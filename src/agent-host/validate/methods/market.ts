@@ -241,6 +241,7 @@ export function marketValidators(
       return { id, ...(refresh === undefined ? {} : { refresh }) }
     },
     'market.addSkill': (params) => ({ source: skillSource(fields(params).source, platform) }),
+    'market.cancelAddSkill': (params) => ({ id: string(fields(params), 'id', ID_CHARS) }),
     'market.skillFiles': (params) => {
       const o = fields(params)
       const id = string(o, 'id', ID_CHARS)

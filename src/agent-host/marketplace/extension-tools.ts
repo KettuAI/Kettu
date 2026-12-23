@@ -1045,6 +1045,7 @@ export class ExtensionTools {
           summary: skill.description,
           installed: installedSkillIds.has(skill.id),
           riskSummary: 'content-only',
+          ...(skill.blocked ? { note: `Cannot be installed: ${skill.blocked}` } : {}),
         })
       }
     }
@@ -1578,6 +1579,11 @@ export class ExtensionTools {
         if (!entry) {
           throw new Refusal(
             `Skill "${id}" was not found in the built-in catalog. Use ${SEARCH_MARKETPLACE} to find its exact id.`,
+          )
+        }
+        if (entry.blocked) {
+          throw new Refusal(
+            `Nothing was done: "${entry.name}" cannot be installed. ${entry.blocked}`,
           )
         }
         const conflict = installed.find((s) => s.name === entry.name)

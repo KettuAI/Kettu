@@ -380,7 +380,7 @@ export function SkillDiscoverCard({
       name={title}
       verified={verified}
       publisher={formatCatalogPublisher(skill.publisher) || null}
-      kindLabel={hideKind ? null : t('kind.skill')}
+      kindLabel={skill.blocked ?? (hideKind ? null : t('kind.skill'))}
       description={skill.description || null}
       onOpen={open}
       action={
@@ -403,7 +403,7 @@ export function SkillDiscoverCard({
           <Button
             size="sm"
             variant="secondary"
-            disabled={offline}
+            disabled={offline || Boolean(skill.blocked)}
             loading={busy}
             aria-label={t('row.action', { action: t('row.install'), name: title })}
             onClick={handleInstall}
