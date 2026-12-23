@@ -137,7 +137,7 @@ describe('a plugin’s MCP server that names its secret', () => {
     const host = await startTestHost({ pluginHost: true })
     hosts.push(host)
     const inside = host.host as unknown as Inside
-    // A plugin's server has to have a public address, which this one stands in for.
+    // The plugin's server has a public address, which this one stands in for.
     const local: typeof fetch = (input, init) => {
       const url = new URL(input instanceof Request ? input.url : String(input))
       expect(url.host).toBe('tracker.example.com')

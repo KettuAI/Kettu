@@ -11,7 +11,7 @@ import {
   type ReactNode,
 } from 'react'
 import {
-  Archive01Icon,
+  Archive03Icon,
   ArrowDown01Icon,
   ArrowRight01Icon,
   MoreHorizontalIcon,
@@ -1499,7 +1499,7 @@ export const SessionRow = memo(function SessionRow({
                       {archivePending ? (
                         <RingSpinner aria-hidden />
                       ) : (
-                        <Glyph icon={Archive01Icon} size={14} />
+                        <Glyph icon={Archive03Icon} size={14} />
                       )}
                     </button>
                   </RowToolTooltip>

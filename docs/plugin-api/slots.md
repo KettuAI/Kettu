@@ -66,6 +66,8 @@ Entries go into one list, `extensions["sh.kettu"].slots`, whatever their slot. T
 | `when`        | `object`                           | For some slots        | When the entry shows; see [Conditions](#conditions)                                                                         |
 | `of`          | `string`                           | No                    | The `id` of the entry this is another way to; not for `sidebar.page` and `notice.kind`                                      |
 
+An entry for a slot this Kettu does not have, or only for a menu it does not have, is left out, and the plugin's page says so. From Kettu 0.1.99 an entry whose `of` names one that was left out is left out with it. An `of` that names no entry of the manifest refuses the package.
+
 A page's view needs neither `pane` nor `page`. With `pane: true` it can also be opened in the side panel of a session.
 
 ```json
@@ -441,7 +443,7 @@ These are the plugin's own notifications on the user's computer. To pass Kettu's
 
 ## Limits
 
-- As many entries as the plugin needs. A feature should still take one slot: more are offered with `of`.
+- At most 100 entries for all slots together (from Kettu 0.1.99); a package with more cannot be installed. A feature should still take one slot: more are offered with `of`.
 - `text` of a click is at most 150,000 characters. An answer is at most 1 MB of JSON; a `notice` and an `error` are short lines.
 - An action runs once at a time from one place: a second click while it runs does nothing.
 - What `ui.setItem` sets reaches the windows at most four times a second, the last one always.

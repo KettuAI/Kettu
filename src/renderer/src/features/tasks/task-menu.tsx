@@ -1,6 +1,6 @@
 import { useRef, useState, type CSSProperties } from 'react'
 import {
-  Archive01Icon,
+  Archive03Icon,
   Delete02Icon,
   LinkSquare02Icon,
   PencilEdit02Icon,
@@ -95,7 +95,7 @@ export function TaskMenuItems({
         ) : (
           <>
             <DropdownMenuItem onClick={() => archiveTask(task)}>
-              <MenuGlyph icon={Archive01Icon} />
+              <MenuGlyph icon={Archive03Icon} />
               {t('sidebar:row.archive')}
             </DropdownMenuItem>
             <DropdownMenuItem variant="destructive" onClick={onDelete}>
