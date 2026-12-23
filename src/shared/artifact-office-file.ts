@@ -57,6 +57,8 @@ export const OFFICE_LOSSES = [
   'external',
   'objects',
   'macros',
+  'hidden',
+  'protection',
 ] as const
 
 export type OfficeLossKind = (typeof OFFICE_LOSSES)[number]

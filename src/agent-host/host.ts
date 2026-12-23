@@ -251,7 +251,7 @@ import { listLocalSshKeyFiles, listSshAgentKeys } from './ssh/local-keys'
 import type { SshSecretsPush, SshVaultSnapshot } from '@shared/ssh-vault'
 import { ArtifactError, ArtifactStore, versionSummary } from './artifacts/store'
 import { registerContentCapability } from './artifacts/types/capability'
-import { ExportError, exportVersion } from './artifacts/types/export'
+import { ExportError, exportVersion, savedVersion } from './artifacts/types/export'
 import { ArtifactTypes } from './artifacts/types/registry'
 import { upgradeContent } from './artifacts/types/writes'
 import { AgentManager } from './agents'
@@ -2332,8 +2332,7 @@ export class AgentHost {
       log,
       read: (id, version) => this.artifacts.read(id, version === undefined ? {} : { version }),
       markdown: (found) => exportVersion(this.artifacts, found, 'md'),
-      office: async (found, format) =>
-        (await exportVersion(this.artifacts, found, format))[0]!.bytes,
+      office: (found, format, file) => savedVersion(this.artifacts, found, format, file),
       write: (project, relative, bytes, replace, expectedStamp) =>
         this.filesCall(project, (root) =>
           this.files.save(root, relative, bytes, replace, expectedStamp),
@@ -2345,10 +2344,9 @@ export class AgentHost {
         this.hub.broadcast({ type: 'artifacts.changed' })
         this.options.send({ type: 'host:artifacts-changed' })
       },
-      lost: (project, relative) =>
-        this.filesCall(project, async (root) =>
-          officeFileLost(relative, await this.files.fileBytes(root, relative, DISK_FILE_BYTES)),
-        ),
+      bytes: (project, relative) =>
+        this.filesCall(project, (root) => this.files.fileBytes(root, relative, DISK_FILE_BYTES)),
+      lost: officeFileLost,
       syncStopped: (id, file, reason) =>
         this.hub.broadcast({ type: 'artifacts.syncStopped', id, path: file, reason }),
     })

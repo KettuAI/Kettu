@@ -535,7 +535,7 @@
       "leftOut": "{{item}}: left out",
       "xlsxHidden_one": "{{count}} hidden sheet becomes visible",
       "xlsxHidden_other": "{{count}} hidden sheets become visible",
-      "xlsxLooks": "Theme colors, print settings and protection are left out"
+      "xlsxLooks": "Theme colors and print settings are left out"
     },
     "whenSaving": "When you save it",
     "ask": "Ask before writing",
