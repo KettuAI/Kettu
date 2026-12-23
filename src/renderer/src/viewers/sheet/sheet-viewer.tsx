@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Cancel01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
+import { flushSync } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import {
   shownSheetIndex,
@@ -117,6 +118,16 @@ function Loading() {
   )
 }
 
+/** Over the grid while a long cell's text is laid out for an edit, which holds the page still. */
+function Opening() {
+  const { t } = useTranslation('viewers')
+  return (
+    <div role="status" className="sheet-opening">
+      {t('sheet.opening')}
+    </div>
+  )
+}
+
 /** The grid in `container`, made once the page has the room for it. */
 function useGrid(
   container: React.RefObject<HTMLDivElement | null>,
@@ -136,8 +147,10 @@ function useGrid(
         Grid.create(el, darkAtStart.current, {
           moved: () => events.current.moved(),
           edited: () => events.current.edited(),
+          typing: (open) => events.current.typing(open),
           released: () => events.current.released(),
           hovered: (at) => events.current.hovered(at),
+          opening: (now) => events.current.opening(now),
         }),
       )
       .then((created) => {
@@ -315,8 +328,10 @@ function DrivenBook({
   const events = useRef<GridEvents>({
     moved: () => {},
     edited: () => {},
+    typing: () => {},
     released: () => {},
     hovered: () => {},
+    opening: () => {},
   })
   const [saver] = useState(() =>
     createSheetSaveController({
@@ -332,6 +347,7 @@ function DrivenBook({
     void saver.flushUrgent()
   }, [saver])
   const grid = useGrid(container, events, flushBeforeDispose)
+  const [opening, setOpening] = useState(false)
   const stateRef = useRef(state)
 
   const sendLayout = useRef(0)
@@ -428,6 +444,8 @@ function DrivenBook({
   useEffect(() => {
     events.current = {
       hovered: hover,
+      // At once, as the page stands still from the frame after next.
+      opening: (now) => flushSync(() => setOpening(now)),
       moved: () => {
         hover(null)
         layout()
@@ -436,6 +454,7 @@ function DrivenBook({
         saver.markEdited(stateRef.current.mode === 'edit')
         layout()
       },
+      typing: (open) => saver.markTyping(open),
       released: () => {
         if (!grid || stateRef.current.mode !== 'comment') return
         const picked = grid.selection()
@@ -522,7 +541,10 @@ function DrivenBook({
       if (!grid) return
       switch (ask.do) {
         case 'retry':
-          void saver.retry()
+          void grid
+            .finishTyping()
+            .catch(() => {})
+            .then(() => saver.retry())
           return
         case 'undo':
           void saver.undo()
@@ -577,6 +599,7 @@ function DrivenBook({
       {source.failed && <Problem reason={null} />}
       {parsed === 'invalid' && <Problem reason={null} />}
       {!grid && !source.failed && <Loading />}
+      {opening && <Opening />}
     </div>
   )
 }
@@ -589,8 +612,10 @@ function PlainBook({ config, view }: { config: ViewerConfig; view: ViewerView })
   const events = useRef<GridEvents>({
     moved: () => {},
     edited: () => {},
+    typing: () => {},
     released: () => {},
     hovered: () => {},
+    opening: () => {},
   })
   const grid = useGrid(container, events)
   const [asked, setSheet] = useState(view === 'thumbnail' ? askedSheet() : 0)
@@ -655,8 +680,10 @@ function PrintBook({ config }: { config: ViewerConfig }) {
   const events = useRef<GridEvents>({
     moved: () => {},
     edited: () => {},
+    typing: () => {},
     released: () => {},
     hovered: () => {},
+    opening: () => {},
   })
   const grid = useGrid(container, events)
   const [sheets, setSheets] = useState<ReturnType<Grid['shownSheets']> | null>(null)

@@ -140,6 +140,21 @@ export interface SelectMessage {
   scroll?: PageScrollReport
 }
 
+/** How a frame's messages are counted, each kind on its own. */
+export type SelectRate = 'pick' | 'anchor' | 'save'
+
+/**
+ * The messages of each kind a frame may send in a second; more are dropped. An editor reports how
+ * its changes save apart from the rest, which quick typing uses up: with a save's report dropped,
+ * an export would wait for a save that is done, or take a version without the last changes.
+ */
+export const SELECT_RATES: Record<SelectRate, number> = { pick: 20, anchor: 70, save: 70 }
+
+export function selectRate({ anchor, scroll, doc, deck, book }: SelectMessage): SelectRate {
+  if (anchor !== undefined || scroll !== undefined) return 'anchor'
+  return (doc ?? deck ?? book)?.t === 'save' ? 'save' : 'pick'
+}
+
 /**
  * The keys a page passes on while asked to, so the viewer around it keeps stepping through frames
  * once the user clicked into one.

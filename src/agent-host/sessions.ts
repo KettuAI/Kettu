@@ -595,7 +595,7 @@ import type {
   ToolStopResult,
   ToolSwitchAgentParams,
 } from './session-tools/types'
-import { resumeFailure, type ResumeFailure } from './resume-failure'
+import { resumeFailure, sessionGone, type ResumeFailure } from './resume-failure'
 import { classifySessionFailure } from './session-failure'
 import {
   defaultMode,
@@ -917,6 +917,7 @@ import {
   outOfCreditNotice,
   providerKeyNotice,
   startedOver,
+  sessionGoneNotice,
   RESUMES_AT_PROMPT,
 } from './sessions/notices'
 import {
@@ -1064,6 +1065,7 @@ import { ArchivedList } from './sessions/archived-list'
 import { CommandLists } from './sessions/command-lists'
 import { permissionSource } from './sessions/permission-source'
 import { StreamedText } from './sessions/streamed-text'
+import { tellOwnPlan } from './sessions/own-plan'
 
 /** Input shared by `prepareBotMainSession` and `createBotMainSession`. */
 export interface BotMainSessionPrepareParams {
@@ -1704,6 +1706,7 @@ export class SessionManager {
     })
     this.threadPages = new ThreadPages({
       folderQuestions: this.folderQuestions,
+      dropSettledDecisions: (sessionId) => this.decisions.dropSettled(sessionId),
       deps: this.deps,
       records: this.records,
       live: this.live,
@@ -2128,6 +2131,7 @@ export class SessionManager {
     await this.deps.projectMcp?.load()
     await this.deps.projectHooks?.load()
     await this.projectGate.loadQuestions()
+    for (const id of this.waitingDecisionRecords) void this.decisions.dropSettled(id)
     // A limit that reset while Kettu was closed still carries its sessions on, once.
     if (this.deps.settings().continueAfterLimit) {
       for (const record of this.records.values()) {
@@ -2686,7 +2690,7 @@ export class SessionManager {
       status,
       ...(formatSessionError(session?.error) ? { error: formatSessionError(session?.error)! } : {}),
       attention,
-      ...(folderAsk ? { folderAsk: true as const } : {}),
+      ...(folderAsk ? { folderAsk } : {}),
       ...(this.markedUnread(record) ? { manualUnread: true as const } : {}),
       permissionCount,
       ...(directPermissionCount > 0 ? { directPermissionCount } : {}),
@@ -12908,13 +12912,9 @@ export class SessionManager {
         this.deps.artifactWrite?.(live.record.id, effect)
         break
       case 'limit':
-        if (!live.record.provider) this.deps.agents.setLimit(agentId, effect.limit)
-        break
       case 'limits-allowed':
-        if (!live.record.provider) this.deps.agents.allowLimits(agentId)
-        break
       case 'extra-usage':
-        if (!live.record.provider) this.deps.agents.setExtraUsage(agentId, effect.inUse)
+        tellOwnPlan(this.deps.agents, live, effect)
         break
       case 'title': {
         if (
@@ -13349,10 +13349,7 @@ export class SessionManager {
         if (!child.childRunning) child.childStartedAt = now
         child.childRunning = true
         info.stateKnown = true
-        changes.status =
-          state.kind === 'requires_action' || child.permissions.size > 0
-            ? 'awaiting_permission'
-            : 'running'
+        changes.status = this.blockingWaitingCount(child) > 0 ? 'awaiting_permission' : 'running'
         changes.error = null
         changes.updatedAt = now
         break
@@ -13368,7 +13365,7 @@ export class SessionManager {
           changes.status = 'failed'
           changes.error = state.error
         } else {
-          changes.status = child.permissions.size > 0 ? 'awaiting_permission' : 'ready'
+          changes.status = this.blockingWaitingCount(child) > 0 ? 'awaiting_permission' : 'ready'
           changes.error = null
         }
         // A replay reports work the totals already hold.
@@ -19136,8 +19133,7 @@ export class SessionManager {
             harnessOf(live.record.agentId) === 'pi' && isPiResumeStartExit(error)
           if (
             canRenewEmpty &&
-            error instanceof AgentRequestError &&
-            (moved ? moved === 'missing' : unknownSession(error) || piResumeExited) &&
+            (moved ? moved === 'missing' : this.isGone(live, error) || piResumeExited) &&
             checked === error
           ) {
             let freshAttach: SessionOptions | undefined
@@ -20471,8 +20467,9 @@ export class SessionManager {
       const status = live.thread.session.status
       if (!CONNECTED.has(status) || status === 'starting' || status === 'auth_required') {
         // 即使会话处于 auth_required/failed/closed 等非活跃态，若仍有未决目标授权卡片，连接断开后须立即结算。
-        if (status !== 'starting')
-          this.botTargets.reconcileBotTargetAccess(live, { force: 'ended' })
+        if (status === 'starting') continue
+        this.botTargets.reconcileBotTargetAccess(live, { force: 'ended' })
+        if (this.waitingCountOf(live) > 0) this.clearPermissions(live, 'withdrawn')
         continue
       }
       const turn = live.turn?.ended === false ? live.turn : null
@@ -23422,46 +23419,14 @@ export class SessionManager {
               )
               this.save(live)
             }
-          } else if (
-            moved
-              ? moved === 'missing'
-              : error instanceof AgentRequestError && unknownSession(error)
-          ) {
-            const checked = live.startOver ? error : this.otherConfig(live, error)
-            if (checked !== error) throw checked
-            const unanswered = this.hasNeverAnswered(live)
-            if (!unanswered && options?.recoverMissingHistory === false) throw error
-            const freshAttach = await this.freshAttachForRenew(live, runtime, attach, {
-              preservePromptPrefix: moved !== null,
-            })
-            try {
-              const renewedSetup = await this.renew(
-                live,
-                connection,
-                freshAttach,
-                runtime,
-                resolvedCwd,
-              )
-              this.adoptBridgeLease(live, freshAttach.providerLaunch)
-              config = renewedSetup.config
-              modelLevels = renewedSetup.modelLevels
-              modelSpeeds = renewedSetup.modelSpeeds
-            } catch (renewErr) {
-              freshAttach.providerLaunch?.bridgeLease?.release()
-              throw renewErr
-            }
-            if (!unanswered) {
-              // The agent no longer has this session's transcript in the same config folder (for
-              // example, a turn hung and was stopped before Claude Code flushed its history). Renew
-              // and carry Kettu's locally stored conversation into the next prompt instead of
-              // stranding the session.
-              record.carry = { entryId: RECOVERED_CARRY_ID, fromTurn: 1 }
-              this.save(live)
-              this.deps.diagnostics.log(
-                'warn',
-                `Session ${live.id} (${record.agentId}): history missing on resume; renewed with carried context`,
-              )
-            }
+          } else if (moved ? moved === 'missing' : this.isGone(live, error)) {
+            const renewedSetup = await this.renewGone(
+              { live, connection, attach, runtime, resolvedCwd, error, moved },
+              options?.recoverMissingHistory,
+            )
+            config = renewedSetup.config
+            modelLevels = renewedSetup.modelLevels
+            modelSpeeds = renewedSetup.modelSpeeds
           } else if (!moved && harnessOf(record.agentId) === 'pi' && isPiResumeStartExit(error)) {
             const unanswered = this.hasNeverAnswered(live)
             if (!unanswered && options?.recoverMissingHistory === false) throw error
@@ -23614,39 +23579,14 @@ export class SessionManager {
               )
               this.save(live)
             }
-          } else if (moved === 'missing') {
-            const checked = live.startOver ? error : this.otherConfig(live, error)
-            if (checked !== error) throw checked
-            const unanswered = this.hasNeverAnswered(live)
-            if (!unanswered && options?.recoverMissingHistory === false) throw error
-            const freshAttach = await this.freshAttachForRenew(live, runtime, attach, {
-              preservePromptPrefix: true,
-            })
-            try {
-              const renewedSetup = await this.renew(
-                live,
-                connection,
-                freshAttach,
-                runtime,
-                resolvedCwd,
-              )
-              this.adoptBridgeLease(live, freshAttach.providerLaunch)
-              config = renewedSetup.config
-              modelLevels = renewedSetup.modelLevels
-              modelSpeeds = renewedSetup.modelSpeeds
-            } catch (renewErr) {
-              freshAttach.providerLaunch?.bridgeLease?.release()
-              throw renewErr
-            }
-            if (!unanswered) {
-              // The agent keeps its history by folder and has none of it at the project's new one.
-              record.carry = { entryId: RECOVERED_CARRY_ID, fromTurn: 1 }
-              this.save(live)
-              this.deps.diagnostics.log(
-                'warn',
-                `Session ${live.id} (${record.agentId}): not taken up in its project's new folder; renewed with carried context`,
-              )
-            }
+          } else if (moved ? moved === 'missing' : this.isGone(live, error)) {
+            const renewedSetup = await this.renewGone(
+              { live, connection, attach, runtime, resolvedCwd, error, moved },
+              options?.recoverMissingHistory,
+            )
+            config = renewedSetup.config
+            modelLevels = renewedSetup.modelLevels
+            modelSpeeds = renewedSetup.modelSpeeds
           } else {
             throw this.otherConfig(live, error)
           }
@@ -24526,6 +24466,62 @@ export class SessionManager {
     return connection
   }
 
+  private isGone({ record }: Live, error: unknown): boolean {
+    return sessionGone(record.agentId, record.acpSessionId, error)
+  }
+
+  /**
+   * Opens a new session of the agent in place of one it no longer has. The next prompt takes the
+   * conversation Kettu saved along, and the thread says so. The old session stays the record's
+   * until the new one is open.
+   */
+  private async renewGone(
+    failed: {
+      live: Live
+      connection: AgentConnection
+      attach: SessionOptions
+      runtime: AgentRuntime
+      resolvedCwd: string | undefined
+      error: unknown
+      moved: ResumeFailure | null
+    },
+    recoverHistory = true,
+  ): Promise<Awaited<ReturnType<SessionManager['renew']>>> {
+    const { live, connection, attach, runtime, resolvedCwd, error, moved } = failed
+    const { record } = live
+    const checked = live.startOver ? error : this.otherConfig(live, error)
+    if (checked !== error) throw checked
+    const unanswered = this.hasNeverAnswered(live)
+    if (!unanswered && !recoverHistory) throw error
+    const said = moved === null && resumeFailure(record.agentId, record.acpSessionId, error)
+    const freshAttach = await this.freshAttachForRenew(live, runtime, attach, {
+      preservePromptPrefix: moved !== null,
+    })
+    let setup: Awaited<ReturnType<SessionManager['renew']>>
+    try {
+      setup = await this.renew(live, connection, freshAttach, runtime, resolvedCwd)
+    } catch (renewErr) {
+      freshAttach.providerLaunch?.bridgeLease?.release()
+      throw renewErr
+    }
+    this.adoptBridgeLease(live, freshAttach.providerLaunch)
+    if (unanswered && !record.carry) return setup
+    record.carry = { ...(record.carry ?? { entryId: RECOVERED_CARRY_ID }), fromTurn: 1 }
+    this.save(live)
+    this.deps.diagnostics.log(
+      'warn',
+      `Session ${live.id} (${record.agentId}): history missing on resume; renewed with carried context`,
+    )
+    if (said === 'missing') {
+      const notice = sessionGoneNotice(this.deps.agents.name(record.agentId))
+      const after = agentEntryBefore(live.thread)
+      this.emit(live, [
+        { op: 'entry.add', entry: { kind: 'notice', id: this.nextId(live), ...notice, after } },
+      ])
+    }
+    return setup
+  }
+
   /** What a failed resume says of a session whose project got another folder; null for any other. */
   private movedResume(live: Live, error: unknown): ResumeFailure | null {
     const { record } = live
@@ -24539,7 +24535,7 @@ export class SessionManager {
    * than the session was started with, likely keeps it in that folder: the error names it.
    */
   private otherConfig(live: Live, error: unknown): unknown {
-    if (!(error instanceof AgentRequestError) || !unknownSession(error)) return error
+    if (!(error instanceof AgentRequestError) || !this.isGone(live, error)) return error
     const { agentId, configDir } = live.record
     const running = this.deps.agents.runningConfig(agentId)
     const started = configDir ?? this.deps.agents.environmentConfig(agentId)
@@ -38819,9 +38815,7 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     const workReq = live?.workRequests.get(requestId)
     if (live && workReq) {
-      if (!this.deps.botWorkRequestAnswered) {
-        throw notFound(t('session.waiting.permission.gone'))
-      }
+      if (!this.deps.botWorkRequestAnswered) throw notFound(t('session.waiting.permission.gone'))
       return this.deps
         .botWorkRequestAnswered(sessionId, requestId, answer, device)
         .then((result) => {
@@ -38839,7 +38833,7 @@ export class SessionManager {
         device: live.answered.get(requestId) ?? null,
       })
     }
-    if (!live || !pending) throw notFound(t('session.waiting.permission.gone'))
+    if (!live || !pending) throw this.decisions.requestGone(sessionId, requestId)
     let result: Exclude<NonNullable<ToolEntry['permissionResult']>, string>
     let given: PermissionAnswer
     const form = pending.elicitation?.kind === 'form' ? pending.elicitation : null

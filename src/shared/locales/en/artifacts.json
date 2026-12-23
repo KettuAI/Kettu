@@ -568,6 +568,12 @@
       }
     }
   },
+  "unsaved": {
+    "failed": "Stopped: the latest changes could not be saved.",
+    "no_answer": "Stopped: an open viewer holds unsaved changes and did not answer.",
+    "unknown": "Stopped: the latest changes may not be saved yet.",
+    "olderHost": "Its computer runs an older Kettu: unsaved changes in other windows may be missing."
+  },
   "history": {
     "title": "History",
     "you": "You",
