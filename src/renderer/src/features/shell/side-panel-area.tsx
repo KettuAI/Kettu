@@ -432,19 +432,25 @@ export function SidePanelArea({
     }
     const sideEl = sidePanelBox.current
     const paneEl = paneShellRef.current
-    const gapPx = Number.parseFloat(getComputedStyle(area).getPropertyValue('--sheet-gap')) || 8
     const interrupted = interruptedGlide.current
     interruptedGlide.current = null
-    preparePaneGlideDom({
-      area,
-      content: contentBox.current,
-      sidePanel: sideEl,
-      glide,
-      overlay: overlayGlide,
-      gapPx,
-      interrupted,
+    // The group gives a panel that has just mounted its size in a render of its own, which follows
+    // this effect and comes before the paint: measured here, the panel is a few pixels wide.
+    let live = true
+    queueMicrotask(() => {
+      if (!live) return
+      preparePaneGlideDom({
+        area,
+        content: contentBox.current,
+        sidePanel: sideEl,
+        glide,
+        overlay: overlayGlide,
+        gapPx: Number.parseFloat(getComputedStyle(area).getPropertyValue('--sheet-gap')) || 8,
+        interrupted,
+      })
     })
     return () => {
+      live = false
       interruptedGlide.current = readPaneGlidePosition(area, sideEl, paneEl, glide)
       clearPaneGlideDom(area)
     }
