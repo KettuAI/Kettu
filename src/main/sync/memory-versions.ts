@@ -37,6 +37,7 @@ interface Item {
   pendingApplyReason?: string
   pendingLocalChecksum?: string | null
   pendingDeleteApply?: 'deferred' | 'failed'
+  pendingDeleteApplyReason?: string
   pendingUpload?: boolean
   conflictHold?: boolean
   etag: string | null

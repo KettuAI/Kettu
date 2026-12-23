@@ -7,6 +7,7 @@ import { Readable } from 'node:stream'
 import type { CustomScheme, Session, WebFrameMain } from 'electron'
 import { parseRange } from '@shared/media'
 import { parseThemeAssetUrl, THEME_SCHEME } from '@shared/theme-protocol'
+import type { RendererPage } from './renderer'
 import { refuseRequests } from './request-filter'
 
 /** Stream- and CORS-enabled so video backgrounds and @font-face rules load cleanly. */
@@ -97,6 +98,10 @@ export async function respondThemeAsset(
     return emptyResponse(404)
   }
 }
+
+/** The window's page and the menu bar panel's, whose parts a theme can draw. */
+export const drawsThemes = (page: RendererPage | null): boolean =>
+  page === 'index' || page === 'tray'
 
 /** Only the app's main frame may load theme assets; iframes and external pages are blocked. */
 export function mayRequestThemeAsset(

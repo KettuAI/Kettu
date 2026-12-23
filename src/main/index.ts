@@ -281,7 +281,7 @@ import { DeviceHost } from './device-host'
 import { PluginHost } from './plugin-host'
 import { desktopPluginSystem } from './plugin-system-desktop'
 import { TerminalHost } from './terminal-host'
-import { serveThemeAssets, themeScheme } from './theme-protocol'
+import { drawsThemes, serveThemeAssets, themeScheme } from './theme-protocol'
 import {
   hasSafeThemeFlag,
   THEME_STABILITY_MS,
@@ -2903,7 +2903,7 @@ async function start(): Promise<void> {
       isPreviewAsset: (id, asset) => themes.isPreviewAsset(id, asset),
       resolveAssetPath: (id, asset) => themes.resolvePackageAssetPath(id, asset),
     },
-    (url) => rendererPage(url) === 'index',
+    (url) => drawsThemes(rendererPage(url)),
   )
   // A session of its own, so publishing follows the proxy setting rather than the artifacts'
   // window proxy, and keeps no cookies or storage of its own.
