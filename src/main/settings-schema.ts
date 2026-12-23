@@ -1073,6 +1073,7 @@ const SECTION_FIELDS = {
     defaultQuality: oneOf(...REMOTE_DESKTOP_QUALITIES),
     autoLockOnDisconnect: isBoolean,
     smartModifierMap: isBoolean,
+    shareClipboard: isBoolean,
   },
   shortcuts: {
     overrides: isShortcutOverrides,

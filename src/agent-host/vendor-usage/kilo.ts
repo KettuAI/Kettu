@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { createServer } from 'node:net'
 import type { Platform } from '@shared/platform'
 import { t } from '../i18n'
+import { loopbackFetch } from '../network'
 import { processControl } from '../process-tree'
 import {
   amountLimit,
@@ -145,7 +146,7 @@ export async function readKiloProfile(
       checkServer()
       try {
         const remaining = Math.max(1, deadline - Date.now())
-        const response = await fetch(`http://127.0.0.1:${port}/kilo/profile`, {
+        const response = await loopbackFetch(`http://127.0.0.1:${port}/kilo/profile`, {
           signal: AbortSignal.any([stop.signal, AbortSignal.timeout(Math.min(1000, remaining))]),
         })
         if (!response.ok) {

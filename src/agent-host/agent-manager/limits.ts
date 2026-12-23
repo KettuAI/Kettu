@@ -96,6 +96,7 @@ import type { AgentDriver } from '../driver'
 import { HostError } from '../errors'
 import { getEnv, type Env } from '../find-command'
 import { t } from '../i18n'
+import type { HostNetwork } from '../network'
 import { pathKey } from '../paths'
 import { isTransientOrProxyNetworkError } from '../proxy-health'
 import { hasContextReport, limitsReport, runReport, type LimitsReport } from '../reports'
@@ -133,10 +134,12 @@ import {
   SHARED_ACCOUNT_READ_MS,
 } from './timings'
 import { agentError, limitsErrorActionOf } from './errors'
+import { OWN_EXTRA_USAGE } from './observed-limits'
 
 /** What it needs of the agent manager. */
 export interface UsageLimitsHost {
   readonly deps: AgentManagerDeps
+  network(): HostNetwork
   readonly slots: Map<AgentId, Slot>
   readonly timings: AgentTimings
   readonly deferredLimitsHomes: Map<string, { triggerFresh: boolean; becameIdle: boolean }>
@@ -204,12 +207,6 @@ export interface UsageLimitsHost {
   configFolder(agentId: AgentId): string | null
   emit(slot: Slot): void
 }
-
-/**
- * The harnesses whose every read says whether paid or granted usage covers a reached limit, so an
- * earlier read's `extraUsage` is never carried over once it runs out.
- */
-const OWN_EXTRA_USAGE: ReadonlySet<string> = new Set(['kiro', 'qoder', 'qoder-cn'])
 
 /** Reading each agent's plan limits: when, from where and what to do when it fails. */
 export class UsageLimits {
@@ -836,6 +833,7 @@ export class UsageLimits {
     if (!/^[\w.+-]+$/.test(version)) return null
     return {
       env: this.host.deps.env.agentEnv(slot.id),
+      fetch: this.host.network().fetchFor(slot.id),
       home: os.homedir(),
       platform: this.host.deps.platform,
       now: Date.now(),
@@ -1009,6 +1007,7 @@ export class UsageLimits {
     try {
       usage = await reader.read({
         env: this.host.deps.env.agentEnv(slot.id),
+        fetch: this.host.network().fetchFor(slot.id),
         home: this.host.deps.homeDir ?? os.homedir(),
         platform: this.host.deps.platform,
         now,

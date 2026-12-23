@@ -141,7 +141,7 @@ function isTextFormControl(target: EventTarget | null): boolean {
 function collectFocusContext(
   target: EventTarget | null,
   activeElement: Element | null,
-): { focus: ShortcutFocusContext; terminalHost: Element | null } {
+): { focus: ShortcutFocusContext; terminalHost: Element | null; inSideChat: boolean } {
   const terminalHost =
     closestElement(activeElement, '[data-terminal]') ?? closestElement(target, '[data-terminal]')
   const inTerminal =
@@ -150,15 +150,19 @@ function collectFocusContext(
     closestMatch(target, '[data-bottom-terminal]')
   const inCodeEditor =
     closestMatch(target, '[data-code-editor]') || closestMatch(activeElement, '[data-code-editor]')
+  const inSideChat = closestMatch(activeElement, '[data-side-chat-input]')
+  // The side chat's input is a composer too, and lets the same shortcuts through.
   const inComposer =
     !inCodeEditor &&
-    (closestMatch(target, '.cm-content, .cm-editor') ||
+    (inSideChat ||
+      closestMatch(target, '.cm-content, .cm-editor') ||
       closestMatch(activeElement, '.cm-content, .cm-editor'))
   const inTextInput =
     !inCodeEditor && !inComposer && (isTextFormControl(target) || isTextFormControl(activeElement))
 
   return {
     terminalHost,
+    inSideChat,
     focus: {
       recording: isShortcutRecordingActive(),
       inTerminal,
@@ -262,7 +266,7 @@ export function useKeyboardShortcuts(): void {
         if (keepHistoryKey(event, platform)) event.preventDefault()
         return
       }
-      const { focus, terminalHost } = collectFocusContext(
+      const { focus, terminalHost, inSideChat } = collectFocusContext(
         eventOriginTarget(event),
         // While a browser page has the keyboard, the window's active element is only where the
         // focus was before, such as a terminal. macOS lets the menu's keys through a terminal.
@@ -557,7 +561,8 @@ export function useKeyboardShortcuts(): void {
         canTriggerPromptStashShortcut({
           inTerminal: focus.inTerminal,
           inCodeEditor: focus.inCodeEditor,
-          inTextInput: focus.inTextInput,
+          // It would put away the session's draft, not the question being typed.
+          inTextInput: focus.inTextInput || inSideChat,
           settingsOpen: view.settings.open,
           layerOpen: layerOpen(),
           composerVisible: sessionsShown(view.main) || view.main.kind === 'bot',

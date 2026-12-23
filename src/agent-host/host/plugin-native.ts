@@ -6,6 +6,7 @@ import type { InstalledKettuPlugin } from '@shared/plugins'
 import { commandLine } from '../plugin-runtime/command-line'
 import { pluginPrograms } from '../plugin-runtime/domains/process'
 import { NativePrograms } from '../plugin-runtime/native-programs'
+import { clearLeftFoldersLater } from '../plugin-runtime/program-folders'
 import type { PluginPrograms } from '../plugin-runtime/programs'
 import type { Handlers } from '../rpc'
 import type { PluginDomains, PluginHostParts } from './plugin-domains'
@@ -32,6 +33,7 @@ export function createPluginNative(
   scripts: ScriptSync,
   domains: Pick<PluginDomains, 'listed'>,
 ): PluginNativeHost {
+  clearLeftFoldersLater()
   let made: PluginPrograms | null = null
   const programs = new NativePrograms({
     // Apart from what `process.start` runs, which ends with the script and not with the program.

@@ -1,14 +1,10 @@
 // What every computer has installed, read from each computer's own stores, in the one shape the
 // side-by-side Installed table, the item page's list of computers and "Set up like" all share.
 
+import { installedTextOf } from './installed-text'
 import { useEffect, useMemo } from 'react'
 import { listingIdOf } from '@shared/market-community'
-import {
-  skillTitle,
-  type MarketServer,
-  type MarketSkill,
-  type SkillSource,
-} from '@shared/marketplace'
+import { type MarketServer, type MarketSkill, type SkillSource } from '@shared/marketplace'
 import { formatCatalogPublisher } from '@shared/marketplace-discover'
 import {
   thingKey,
@@ -41,10 +37,10 @@ import {
   type MultiHostChannel,
 } from './multi-host'
 import { nativePluginItemKey, useNativePlugins } from './native-plugin-hooks'
-import { pluginTitle, programDown } from './plugin-model'
+import { programDown } from './plugin-model'
 import { kettuPluginSubject, serverSubject, skillSubject, workflowSubject } from './tile-art'
 import type { TileSubject } from './tile-art'
-import { listingOrigin, workflowName, workflowState } from './workflow-model'
+import { listingOrigin, workflowState } from './workflow-model'
 
 const tm = i18n.getFixedT(null, 'marketplace')
 
@@ -142,6 +138,7 @@ function readHost(
   const settings = scope.useSettingsStore.getState().settings
   const market = scope.useMarketplaceStore.getState()
   const standings = market.communityInstalled?.standings
+  const texts = installedTextOf(scope, locale)
 
   for (const server of settings.marketplace.mcp) {
     // A plugin's servers come and go with the plugin, which is listed as one thing.
@@ -170,7 +167,7 @@ function readHost(
       thing: {
         key: thingKey('mcp', server.id),
         kind: 'mcp',
-        name: server.title,
+        name: texts.server(server).name,
         meta: serverMeta(server, entry ? formatCatalogPublisher(entry.publisher, entry.id) : null),
         state,
         version: server.version,
@@ -213,7 +210,7 @@ function readHost(
       thing: {
         key: thingKey('skills', skill.id),
         kind: 'skills',
-        name: skillTitle(skill),
+        name: texts.skill(skill).name,
         meta: skillMeta(skill),
         state: latest ? 'update' : skill.on ? 'ok' : 'off',
         version: skill.version,
@@ -230,7 +227,7 @@ function readHost(
     const state = pluginState(plugin)
     const latest = plugin.held?.version ?? plugin.availableUpdate?.version ?? null
     const hasUpdate = plugin.held !== null || Boolean(plugin.availableUpdate)
-    const title = pluginTitle(plugin.contents, locale)
+    const title = texts.plugin(plugin).name
     const own = plugin.contents.settings.some(
       (setting) => setting.type === 'secret' && setting.required,
     )
@@ -282,7 +279,7 @@ function readHost(
       thing: {
         key: origin ? workflowListingKey(origin.listingId) : thingKey('workflows', entry.id),
         kind: 'workflows',
-        name: workflowName(entry, locale),
+        name: texts.workflow(entry).name,
         meta: origin
           ? (handleLabel(origin.listingId) ?? 'Kettu')
           : tm('computers.thing.addedByYou'),
@@ -387,7 +384,7 @@ export function useComputerThings(enabled = true): ComputerThings {
           `${id ?? ''}[${list
             .map(
               ({ thing }) =>
-                `${thing.key}:${thing.state}:${thing.version ?? ''}:${thing.latest ?? ''}:${thing.account ?? ''}`,
+                `${thing.key}:${thing.name}:${thing.state}:${thing.version ?? ''}:${thing.latest ?? ''}:${thing.account ?? ''}`,
             )
             .join(',')}]`,
       )

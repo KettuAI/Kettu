@@ -210,6 +210,21 @@
   white-space: nowrap;
   color: var(--text-primary);
 }
+/* Beside a computer's name the title keeps its room, and the name is cut first. */
+.k-slot-card__head:has(> .k-slot-card__computer) > h3 {
+  flex: 1 0 auto;
+  max-width: 45%;
+}
+.k-slot-card__computer {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 35%;
+  overflow: hidden;
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-tertiary);
+}
 .k-slot-card__head > .k-slot-owner {
   max-width: 45%;
 }

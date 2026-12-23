@@ -29,6 +29,8 @@ export interface UsageExportLabels {
   unknownModel: string
   noProject: string
   agentName: (id: AgentId) => string
+  /** A computer's name, null being this one. */
+  hostName: (hostId: string | null) => string
 }
 
 export interface UsageExportInput {
@@ -230,6 +232,12 @@ export function formatUsageCsv(input: UsageExportInput): string {
 
   const [rangeStart, rangeEnd] = rangeEnds(input.page)
   const rangeKey = rangeStart === rangeEnd ? rangeStart : `${rangeStart}..${rangeEnd}`
+  // The computers whose usage is not in the figures; nothing but them when that is all of it.
+  const missing = input.page.missing.map((hostId) => {
+    const cells = ['missing_computer', csvTextCell(input.labels.hostName(hostId)), rangeKey]
+    return [...cells, ...CSV_HEADERS.slice(cells.length).map(() => '')].join(',')
+  })
+  if (input.page.unread) return csvFile([...lines, ...missing])
   pushLine(
     'summary',
     input.hostLabel,
@@ -262,6 +270,11 @@ export function formatUsageCsv(input: UsageExportInput): string {
     )
   }
 
+  return csvFile([...lines, ...missing])
+}
+
+/** UTF-8 with the BOM Excel looks for. */
+function csvFile(lines: readonly string[]): string {
   return `\uFEFF${lines.join('\r\n')}\r\n`
 }
 
@@ -339,6 +352,8 @@ export function formatUsageJson(input: UsageExportInput): string {
         }),
       },
     },
+    // Their usage is not in the figures.
+    missingComputers: page.missing.map(input.labels.hostName),
     totals: {
       tokens: data.facts.tokens,
       ...formatParts(data.facts.parts),
@@ -395,8 +410,10 @@ export function formatUsageJson(input: UsageExportInput): string {
     },
     timeOfDay: clockBuckets,
   }
+  // Figures no computer answered for are unknown, not 0.
+  const unknown = { totals: null, breakdowns: null, series: null, timeOfDay: null }
 
-  return `${JSON.stringify(payload, null, 2)}\n`
+  return `${JSON.stringify(page.unread ? { ...payload, ...unknown } : payload, null, 2)}\n`
 }
 
 /** Saves the current usage report in CSV or JSON format, with toast feedback. */

@@ -38,6 +38,7 @@ import { parseLayout, parsePage, parseSize, THUMBNAIL_PARTITION, Thumbnails } fr
 import { ViewerFiles } from './viewers'
 import { SHEET_LIMITS } from '@shared/artifact-sheet'
 import { createLogger } from '../log'
+import { onPageGone } from '../page-cleanup'
 
 const log = createLogger('artifacts')
 
@@ -208,7 +209,7 @@ export class Artifacts {
 
   watchWindow(contents: WebContents): void {
     this.windows.add(contents)
-    contents.once('destroyed', () => this.windows.delete(contents))
+    onPageGone(contents, () => this.windows.delete(contents))
     this.origins.watch(contents)
     // No UDP for WebRTC, so its connections go through the session's proxy, which refuses them.
     contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')

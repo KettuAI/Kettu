@@ -48,7 +48,7 @@ export interface ThemedViewProps {
   parts?: Readonly<Record<string, ThemedPart>>
   /** Parts named by the data itself, such as the icon of a list's entry. */
   partOf?: (name: string) => ThemedPart
-  /** Its actions are no stops of their own for the Tab key, as in a list's rows. */
+  /** Its buttons are no stops for the Tab key, as in a list's rows or in all its cards but one. */
   roving?: boolean
   /** Kettu's own drawing, should this one fail while it draws. */
   fallback: ReactNode

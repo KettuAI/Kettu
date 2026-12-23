@@ -25,6 +25,7 @@ import { Count } from './count'
 import {
   addDays,
   change,
+  costBefore,
   dayTotals,
   figures,
   fromCache,
@@ -129,20 +130,36 @@ export function FigureCards({
   const unpriced = facts.parts.unpricedTokens
   const cache = fromCache(facts.parts)
 
-  /** The line that sets a figure against the period before, or says since when it counts. */
-  const versus = (current: number, previous: number | null): Versus | null => {
+  /**
+   * The line that sets a figure against the period before, or says since when it counts; `unknown`
+   * says why it cannot be compared, in short for the card and in full.
+   */
+  const versus = (
+    current: number,
+    previous: number | null,
+    unknown: { line: string; text: string } | null = null,
+  ): Versus | null => {
     if (compare.kind === 'since') {
       const text = t('figures.since', { date: dayText(compare.from) })
       return { line: text, text, when: null }
     }
     if (previous === null || compare.kind === 'none') return null
-    const shift = change(current, previous)
+    const shift = unknown === null ? change(current, previous) : null
+    // Something was used, but this figure of it is 0: there is no share to give.
+    if (shift === null && unknown === null && before && before.tokens > 0) return null
     const sameTime = compare.kind === 'sameTime'
     const days = Math.round((compare.range.to - compare.range.from) / 86_400_000)
-    const none = t(sameTime ? 'figures.noneYesterday' : 'figures.noneBefore', { count: days })
+    const none =
+      unknown?.line ?? t(sameTime ? 'figures.noneYesterday' : 'figures.noneBefore', { count: days })
+    const when = sameTime
+      ? t('figures.yesterdayUntil', { time: clockTime(compare.range.to) })
+      : rangeText(compare.range.from, compare.range.to)
     const key = sameTime ? 'figures.vsYesterday' : 'figures.vsBefore'
     return {
-      text: shift === null ? none : plain(t(key, { change: changePercent(shift), count: days })),
+      text:
+        shift === null
+          ? (unknown?.text ?? none)
+          : plain(t(key, { change: changePercent(shift), count: days })),
       line:
         shift === null ? (
           none
@@ -155,9 +172,7 @@ export function FigureCards({
           />
         ),
       short: shift === null ? undefined : changePercent(shift),
-      when: sameTime
-        ? t('figures.yesterdayUntil', { time: clockTime(compare.range.to) })
-        : rangeText(compare.range.from, compare.range.to),
+      when: unknown ? `${unknown.text} · ${when}` : when,
     }
   }
   const tokenChange = versus(facts.tokens, before?.tokens ?? null)
@@ -165,7 +180,20 @@ export function FigureCards({
     requests,
     before ? (metricValue(before.parts, 'requests', scope) ?? 0) : null,
   )
-  const costChange = cost === null ? null : versus(cost, before ? (before.parts.cost ?? 0) : null)
+  const priced = before && costBefore(before)
+  const costChange =
+    cost === null
+      ? null
+      : versus(
+          cost,
+          before ? (before.parts.cost ?? 0) : null,
+          priced === 'unpriced' || priced === 'partly'
+            ? {
+                line: t(`figures.costBefore.${priced}Short`),
+                text: t(`figures.costBefore.${priced}`),
+              }
+            : null,
+        )
 
   const average = perPeriod(facts.tokens)
   const requestAverage = perPeriod(requests)

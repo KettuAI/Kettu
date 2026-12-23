@@ -1830,11 +1830,11 @@ export interface SessionSummary {
   // When a Bot's work session for another computer last reported its change ready to deliver,
   // which that computer then reads; absent otherwise and from older hosts
   botDeliveryAt?: number
-  // When the user last sent a Bot's work session for another computer on, by that computer's clock,
-  // so the Bot counts its work as running again; absent otherwise and from older hosts
+  // When the user last sent a Bot's work for another computer on, by its clock, so it runs again
   botResumedAt?: number
-  // Set when an actively running turn was interrupted by a restart, update, or crash; absent when
-  // cleared or on older hosts
+  // Set once the user looked at a Bot's work session after its last change
+  botSeen?: true
+  // Set when a restart, update or crash cut off a running turn; absent from older hosts
   interrupted?: SessionInterrupted | null
   /** 活跃或历史 Swarm 协同的轻量徽标摘要；非 Swarm 会话缺省或为 null。 */
   swarm?: SwarmBadgeSummary | null
@@ -1881,6 +1881,24 @@ export interface StillRunning {
  */
 export function isWaitingBackground(summary: Pick<SessionSummary, 'status' | 'phase'>): boolean {
   return summary.status === 'running' && summary.phase === 'waiting_background'
+}
+
+/**
+ * How many tasks a session left running once its turn ended, as its notification counts them.
+ * Schedules are not counted: a recurring one never ends.
+ */
+export function backgroundTaskCount(still: StillRunning | null | undefined): number {
+  if (!still) return 0
+  return still.commands + still.subagents + (still.monitors ?? 0) + (still.workflows ?? 0)
+}
+
+/** Whether a session's reply is in but its background work goes on, so it is not done yet. */
+export function repliedWithBackgroundWork(
+  summary: Pick<SessionSummary, 'status' | 'phase' | 'stillRunning'>,
+): boolean {
+  if (isActivelyRunning(summary)) return false
+  if (backgroundTaskCount(summary.stillRunning) > 0) return true
+  return summary.stillRunning !== null && isWaitingBackground(summary)
 }
 
 /**

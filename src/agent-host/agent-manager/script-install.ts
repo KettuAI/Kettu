@@ -14,6 +14,8 @@ export interface ScriptContext {
   platform: Platform
   env: Env
   home: string
+  /** Reaches the addresses the way the script will, through the agent's own proxy if it has one. */
+  fetch: Fetch
 }
 
 const realOf = (file: string): Promise<string> => realpath(file).catch(() => file)
@@ -35,8 +37,6 @@ export function movedScriptFolders(
 /** Tells which of a vendor's script addresses updates a program, and keeps what it settled on. */
 export class ScriptRegions {
   private readonly reached = new Map<string, string>()
-
-  constructor(private readonly fetch: Fetch) {}
 
   /**
    * The routes with the script that updates the copy at `program`: from the region its installer
@@ -72,14 +72,14 @@ export class ScriptRegions {
 
   private async reachable<T extends { script: string; scriptWin: string }>(
     scripts: T[],
-    { platform }: ScriptContext,
+    { platform, fetch }: ScriptContext,
   ): Promise<T | undefined> {
     const urlOf = (item: T): string => (platform === 'win32' ? item.scriptWin : item.script)
     const key = scripts.map(urlOf).join(' ')
     const kept = scripts.find((item) => urlOf(item) === this.reached.get(key))
     if (kept) return kept
     for (const item of scripts) {
-      const answer = await this.fetch(urlOf(item), {
+      const answer = await fetch(urlOf(item), {
         method: 'HEAD',
         signal: AbortSignal.timeout(REACH_MS),
       }).catch(() => null)

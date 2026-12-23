@@ -186,23 +186,33 @@ function charOf(entry: ThreadEntry | undefined): string {
 }
 
 // An item's height before it renders, laid out at the default text size in a full column: a line
-// of prose is 23 px and holds about 100 Latin characters or 55 Chinese ones, a line of code 20 px.
+// of prose is 23 px and holds about 112 Latin characters or 62 Chinese ones, a line of code 20 px.
 const LINE_PX = 23
-const LINE_UNITS = 100
-const BLOCK_GAP_PX = 14
-const HEADING_PX = 40
-const CODE_LINE_PX = 20
+const LINE_UNITS = 112
+const BLOCK_GAP_PX = 12
+const HEADING_PX = 32
+const CODE_LINE_PX = 19.5
 // A code block's header and padding, and the row that shows a folded block's other lines.
-const CODE_FRAME_PX = 60
-const CODE_MORE_PX = 36
-const TABLE_ROW_PX = 37
-const TABLE_FOOT_PX = 36
+const CODE_FRAME_PX = 45
+const CODE_MORE_PX = 22
+// A table's head and what is around it, then each row: its padding and its lines.
+const TABLE_FRAME_PX = 57
+const TABLE_ROW_PX = 19
+const TABLE_LINE_PX = 20
+// What a table's cells hold side by side in Latin characters, less each column's padding.
+const TABLE_UNITS = 115
+const TABLE_COLUMN_UNITS = 4
+// A sent message's bubble with one line and the row under it, then each further line.
+const USER_PX = 66
+const USER_LINE_PX = 21.5
+const USER_LINE_UNITS = 80
+const USER_MAX_LINES = 12
 const DIAGRAM_PX = 220
 // A reply's actions, and its changes card: the head, a row per file up to three, then one more.
-const FOOTER_PX = 24
+const FOOTER_PX = 28
 // The line a reply's footer adds for a turn that did not end on its own.
 const ENDING_PX = 24
-const CHANGES_HEAD_PX = 62
+const CHANGES_HEAD_PX = 58
 const CHANGE_ROW_PX = 36
 const SHOWN_CHANGES = 3
 // An artifact's card by the write it records: a new artifact's page, an update, a deletion.
@@ -216,6 +226,37 @@ function lineUnits(line: string): number {
     units += (code >= 0x2e80 && code <= 0x9fff) || (code >= 0xff00 && code <= 0xffef) ? 1.8 : 1
   }
   return units
+}
+
+/** About the height a table renders at: its wide columns share what the narrow ones leave. */
+function tableHeight(rows: readonly string[]): number {
+  const cells = rows
+    .filter((_, i) => i !== 1)
+    .map((row) =>
+      row
+        .replace(/^\||\|$/g, '')
+        .split('|')
+        .map((cell) => lineUnits(cell.trim())),
+    )
+  const columns = Math.max(...cells.map((row) => row.length))
+  const widths = Array.from({ length: columns }, (_, c) =>
+    Math.max(1, ...cells.map((row) => row[c] ?? 0)),
+  )
+  let room = Math.max(columns * 8, TABLE_UNITS - columns * TABLE_COLUMN_UNITS)
+  let left = columns
+  const fits = new Map<number, number>()
+  for (const [c, width] of [...widths.entries()].sort((a, b) => a[1] - b[1])) {
+    const share = Math.min(width, room / left)
+    fits.set(c, share)
+    room -= share
+    left--
+  }
+  let height = TABLE_FRAME_PX
+  for (const row of cells.slice(1)) {
+    const lines = Math.max(1, ...row.map((units, c) => Math.ceil(units / fits.get(c)!)))
+    height += TABLE_ROW_PX + lines * TABLE_LINE_PX
+  }
+  return height
 }
 
 /**
@@ -244,8 +285,7 @@ export function markdownHeight(markdown: string): number {
     } else if (line.startsWith('|')) {
       let end = i
       while (end + 1 < lines.length && lines[end + 1]!.trim().startsWith('|')) end++
-      // Less the line under the header.
-      height += (end - i) * TABLE_ROW_PX + TABLE_FOOT_PX
+      height += tableHeight(lines.slice(i, end + 1).map((row) => row.trim()))
       blocks++
       i = end
     } else if (line.startsWith('#')) {
@@ -263,6 +303,7 @@ const EMPTY_PATHS: readonly string[] = []
 // By entry, which a change replaces, so diff paths and message heights scan each version once.
 const toolDiffPaths = new WeakMap<ThreadEntry, readonly string[]>()
 const agentHeights = new WeakMap<ThreadEntry, number>()
+const userHeights = new WeakMap<ThreadEntry, number>()
 
 function diffPathsOfTool(entry: ThreadEntry): readonly string[] {
   let cached = toolDiffPaths.get(entry)
@@ -282,6 +323,17 @@ function diffPathsOfTool(entry: ThreadEntry): readonly string[] {
   cached = paths ?? EMPTY_PATHS
   toolDiffPaths.set(entry, cached)
   return cached
+}
+
+function userHeight(entry: Extract<ThreadEntry, { kind: 'user' }>): number {
+  let lines = 0
+  for (const part of entry.content) {
+    if (part.type !== 'text') continue
+    for (const line of part.text.split('\n', USER_MAX_LINES)) {
+      lines += Math.max(1, Math.ceil(lineUnits(line) / USER_LINE_UNITS))
+    }
+  }
+  return USER_PX + (Math.min(Math.max(1, lines), USER_MAX_LINES) - 1) * USER_LINE_PX
 }
 
 /** The changed files a reply's changes card lists, short-circuiting past `maxCount`. */
@@ -319,7 +371,7 @@ function changedFiles(
  */
 export function estimateOf(item: Item, byId: Record<string, ThreadEntry> | undefined): number {
   if (item.type === 'run' || item.type === 'turn_steps') {
-    const base = item.type === 'run' ? 28 : 32
+    const base = item.type === 'run' ? 30 : 32
     if (!byId || item.ids.length === 0) return base
     const cache = estimateCacheFor(byId)
     const cacheKey = `${item.type}\0${item.key}`
@@ -358,10 +410,15 @@ export function estimateOf(item: Item, byId: Record<string, ThreadEntry> | undef
     return height
   }
   switch (item.char) {
-    // One line of bubble and the row under it: the time, Copy and the steered label.
+    // The bubble and the row under it: the time, Copy and the steered label.
     case 'u':
-    case 's':
-      return 69
+    case 's': {
+      const entry = byId?.[item.id]
+      if (entry?.kind !== 'user') return USER_PX
+      let height = userHeights.get(entry)
+      if (height === undefined) userHeights.set(entry, (height = userHeight(entry)))
+      return height
+    }
     case 'a': {
       const entry = byId?.[item.id]
       if (entry?.kind !== 'agent') return 20

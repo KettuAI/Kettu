@@ -3,6 +3,11 @@
 
 import { compareNativePluginVersions } from './native-plugins'
 import { PortRequestError, type PortConnectionState } from './port-rpc'
+import {
+  parseClipboardPart,
+  type RemoteDesktopClipboardPart,
+  type RemoteDesktopOwnClipboard,
+} from './remote-desktop-clipboard'
 import { wholeJson } from './whole-text'
 
 /**
@@ -161,6 +166,8 @@ export interface RemoteDesktopSettings {
   defaultQuality: RemoteDesktopQuality
   autoLockOnDisconnect: boolean
   smartModifierMap: boolean
+  /** Whether text copied on either side can be pasted on the other. */
+  shareClipboard: boolean
 }
 
 export const DEFAULT_REMOTE_DESKTOP_SETTINGS: RemoteDesktopSettings = {
@@ -168,6 +175,7 @@ export const DEFAULT_REMOTE_DESKTOP_SETTINGS: RemoteDesktopSettings = {
   defaultQuality: 'auto',
   autoLockOnDisconnect: false,
   smartModifierMap: true,
+  shareClipboard: true,
 }
 
 export interface RemoteDesktopPermissions {
@@ -247,6 +255,8 @@ export interface RemoteDesktopOpenParams {
   mapPrimaryModifier?: boolean
   /** Request local cursor rendering (`cursorIncluded === false` on video frames); defaults to `true`. */
   localCursor?: boolean
+  /** The viewer can take part in sharing the clipboard. */
+  clipboard?: boolean
 }
 
 export interface RemoteDesktopIdrReasons {
@@ -387,6 +397,7 @@ export type RemoteDesktopViewerToHostControl =
   | { type: 'session.setLocalCursor'; localCursor: boolean }
   | { type: 'session.takeOver' }
   | { type: 'session.ping'; id: number; sentAtMs: number }
+  | RemoteDesktopClipboardPart
 
 /** Control messages sent from host to viewer over the binary Data Lane `rd/control` channel. */
 export type RemoteDesktopHostToViewerControl =
@@ -402,6 +413,8 @@ export type RemoteDesktopHostToViewerControl =
       height: number
       activeController?: RemoteDesktopControllerInfo | null
       agentOperator?: RemoteDesktopAgentOperator | null
+      /** The computer shares its clipboard with the device that controls it. */
+      clipboard?: boolean
     }
   | {
       type: 'displays.changed'
@@ -438,6 +451,9 @@ export type RemoteDesktopHostToViewerControl =
       sentAtMs: number
       hostTimeMs: number
     }
+  | RemoteDesktopClipboardPart
+  /** Something was copied there that is too long to be carried over. */
+  | { type: 'clipboard.long' }
 
 /** Control messages sent from the Remote Desktop program to host over `rd/control`. */
 export type RemoteDesktopPluginToHostControl =
@@ -701,6 +717,8 @@ export interface RemoteDesktopApi {
     hostId: string | null,
     params?: RemoteDesktopBinaryViewerOpenParams,
   ): RemoteDesktopBinaryViewerHandle
+  /** This device's clipboard, which a page in a browser may not read by itself. */
+  clipboard?: RemoteDesktopOwnClipboard
 }
 
 const textEncoder = new TextEncoder()
@@ -986,6 +1004,8 @@ export function parseRemoteDesktopViewerControl(
         Number.isFinite(value.sentAtMs)
         ? { type: 'session.ping', id: value.id, sentAtMs: value.sentAtMs }
         : null
+    case 'clipboard':
+      return parseClipboardPart(value)
     default:
       return null
   }

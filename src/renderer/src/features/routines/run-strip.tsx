@@ -203,7 +203,7 @@ export function RunStrip({
   const content = shown && point !== null ? renderTip(point) : null
 
   return (
-    <div className="k-rstrip">
+    <div className="k-rstrip" data-own-press="">
       <div
         ref={strip}
         className="k-rstrip__bars"

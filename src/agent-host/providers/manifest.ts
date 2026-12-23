@@ -33,6 +33,7 @@ import {
   withModelEdits,
 } from '@shared/model-edits'
 import { ticksNewModel } from '@shared/provider-new-models'
+import { hostFetch } from '../network'
 import { verifySignature } from '../../main/update-sources'
 import KEYS from '../../main/update-keys.json'
 import type { Fetch } from '../proxy-fetch'
@@ -535,7 +536,7 @@ export async function fetchProviderManifest(
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
   let response: Response
   try {
-    response = await (options.fetch ?? fetch)(url, {
+    response = await (options.fetch ?? hostFetch)(url, {
       signal,
       redirect: 'error',
       ...(options.userAgent ? { headers: { 'User-Agent': options.userAgent } } : {}),

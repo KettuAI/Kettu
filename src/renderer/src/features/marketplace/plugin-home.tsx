@@ -3,6 +3,7 @@
 // its settings, the notices it is sent, its own views and actions, where else it shows up, what
 // its script may do and what it did, and Uninstall.
 
+import { useInstalledText } from './use-item-text'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
@@ -107,7 +108,6 @@ import {
   mergeTemplateRows,
   missingWords,
   permissionRows,
-  pluginDescription,
   pluginTitle,
   SCRIPT_ICON,
   scriptPermissions,
@@ -1178,6 +1178,7 @@ export function PluginHome({
   const plugins = useInstalledPlugins()
   const error = useMarketplaceStore((s) => s.pluginsError)
   const publisher = usePluginPublisher()
+  const texts = useInstalledText()
   const [updating, setUpdating] = useState(false)
   const plugin = plugins?.find((item) => item.id === id) ?? null
   const pluginUpdating = useBusy(plugin ? pluginBusy(plugin.id) : '')
@@ -1194,10 +1195,10 @@ export function PluginHome({
       </ListingFrame>
     )
   }
-  const locale = currentLocale()
   const { contents } = plugin
-  const title = pluginTitle(contents, locale)
-  const description = cleanItemCopy(pluginDescription(contents, locale))
+  const text = texts.plugin(plugin)
+  const title = text.name
+  const description = cleanItemCopy(text.description)
   const state = pluginState(plugin)
   const crashSummary = state === 'error' ? latestErrorSummary(logsHandle.logs) : null
   const icon = (

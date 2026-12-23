@@ -201,6 +201,8 @@ export interface KnownHost {
   name: string
   /** Optional OS hostname reported by the host in its latest welcome, separate from custom `name`. */
   systemName?: string
+  /** The device id it connects to other hosts as, from its latest welcome that named one. */
+  deviceId?: string
   /** Optional local display name (alias) shown for this host in this computer's UI. */
   displayName?: string
   platform: Platform
@@ -919,6 +921,9 @@ function parseWslRoute(value: unknown): WslRoute | null {
   }
 }
 
+const isDeviceId = (value: unknown): value is string =>
+  typeof value === 'string' && DEVICE_ID.test(value)
+
 /** A known host as it is kept and reported, or null when the value is not one. */
 export function parseKnownHost(value: unknown): KnownHost | null {
   if (typeof value !== 'object' || value === null) return null
@@ -926,6 +931,7 @@ export function parseKnownHost(value: unknown): KnownHost | null {
   if (typeof v.id !== 'string' || !DEVICE_ID.test(v.id)) return null
   if (!isText(v.publicKey, 64) || !isText(v.name, 256)) return null
   if (v.systemName !== undefined && !isHostAlias(v.systemName)) return null
+  if (v.deviceId !== undefined && !isDeviceId(v.deviceId)) return null
   if (v.displayName !== undefined && !isHostDisplayName(v.displayName)) return null
   if (!isText(v.platform, 64) || !isText(v.version, 64)) return null
   if (!isDeviceName(v.deviceName) || !isTime(v.addedAt)) return null
@@ -954,6 +960,7 @@ export function parseKnownHost(value: unknown): KnownHost | null {
     publicKey: v.publicKey,
     name: v.name,
     ...(v.systemName !== undefined ? { systemName: v.systemName } : {}),
+    ...(v.deviceId !== undefined ? { deviceId: v.deviceId } : {}),
     ...(v.displayName !== undefined ? { displayName: v.displayName } : {}),
     platform: v.platform as Platform,
     version: v.version,

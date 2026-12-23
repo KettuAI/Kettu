@@ -14,7 +14,7 @@ import {
 import { useWindowHosts } from '@renderer/stores/window-host'
 import { sourceKey, useEntryShown } from './choices'
 import { pluginEntry, type PluginEntry } from './entry'
-import { useSlotHosts } from './use-slot-hosts'
+import { useReachedHosts } from './use-slot-hosts'
 
 const NONE: readonly PluginEntry[] = []
 
@@ -51,8 +51,14 @@ export type PlacedSource = PluginSlotSource & { hostId: string | null }
 export function useWindowSources(
   slot: PluginSlotId,
 ): ReadonlyMap<PluginSlotKey, readonly PlacedSource[]> {
-  const hosts = useWindowHosts()
-  const reached = useSlotHosts()
+  return useSourcesOn(slot, useWindowHosts())
+}
+
+function useSourcesOn(
+  slot: PluginSlotId,
+  hosts: readonly (string | null)[],
+): ReadonlyMap<PluginSlotKey, readonly PlacedSource[]> {
+  const reached = useReachedHosts(hosts)
   const byHost = usePluginSurfacesStore((s) => s.byHost)
   useEffect(() => reached.forEach(ensurePluginSurfaces), [reached])
   return useMemo(() => {
@@ -86,4 +92,32 @@ export function useShownWindowEntries(slot: PluginSlotId): readonly PluginEntry[
   const shown = useEntryShown()
   const entries = useWindowEntries(slot)
   return useMemo(() => entries.filter(({ source }) => shown(source)), [entries, shown])
+}
+
+/** An entry on one of the computers it is on. */
+export interface HostEntry {
+  entry: PluginEntry
+  /** Another of the computers asked about has it too. */
+  shared: boolean
+}
+
+/** The entries that show on `hosts`, each once for every one of them that has it. */
+export function useShownHostEntries(
+  slot: PluginSlotId,
+  hosts: readonly (string | null)[],
+): readonly HostEntry[] {
+  const { i18n } = useTranslation('plugin-views')
+  const shown = useEntryShown()
+  const sources = useSourcesOn(slot, hosts)
+  const locale = i18n.language
+  return useMemo(
+    () =>
+      [...sources.values()].flatMap((copies) =>
+        copies.filter(shown).map((source) => ({
+          entry: pluginEntry(source, source.hostId, locale),
+          shared: copies.length > 1,
+        })),
+      ),
+    [sources, shown, locale],
+  )
 }

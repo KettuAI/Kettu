@@ -11,6 +11,7 @@ import {
   resolveSwarmFocus,
   type SwarmLaneTask,
 } from '@shared/swarm'
+import { plainLine } from '@shared/plain-line'
 import {
   AgentLanes,
   type AgentLanesLabels,
@@ -29,6 +30,7 @@ import { cn } from '@renderer/lib/utils'
 import { revealMessage } from '@renderer/stores/reveal'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openSession, panelSession } from '@renderer/stores/view'
+import { BoardText } from './board-text'
 import { SwarmMemberAvatar, SwarmYouAvatar } from './swarm-avatar'
 import { swarmMemberColorVar } from './swarm-model'
 import {
@@ -48,6 +50,10 @@ import './swarm.css'
 const DONE_FREEZE_GRACE_MS = 2 * 60_000
 const LIVE_TICK_MS = 1_000
 const BOARD_HEADER_CHROME_PX = 44
+
+const boardText = (message: StreamMessage, open: boolean) => (
+  <BoardText text={message.text} open={open} />
+)
 
 /**
  * Unified Swarm side pane: member lanes timeline on top, with a collapsible shared collaboration
@@ -265,6 +271,7 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
         ...(msg.audience ? { audience: msg.audience } : {}),
         kind: msg.kind,
         text: msg.text,
+        plain: plainLine(msg.text),
         ...(msg.at ? { at: msg.at } : {}),
         ...(msg.replyTo ? { replyTo: msg.replyTo } : {}),
         details: { facts },
@@ -495,6 +502,7 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
                 agents={streamAgents}
                 youAvatar={<SwarmYouAvatar />}
                 messages={streamMessages}
+                renderText={boardText}
                 task={swarmTitle}
                 title={t('swarm.board.title')}
                 live={live}

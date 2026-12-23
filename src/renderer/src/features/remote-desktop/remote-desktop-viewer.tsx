@@ -67,6 +67,8 @@ import {
   changeRemoteDesktopQuality,
   detachRemoteDesktopViewer,
   disconnectRemoteDesktopSession,
+  offerRemoteDesktopClipboard,
+  pasteIntoRemoteDesktop,
   reconcileRemoteDesktopModifiers,
   reconnectRemoteDesktopSession,
   releaseRemoteDesktopInputs,
@@ -80,6 +82,7 @@ import {
   useRemoteDesktopSessionsStore,
   type RemoteDesktopAttachOptions,
 } from '@renderer/stores/remote-desktop-sessions'
+import { ClipboardBanner } from './clipboard-banner'
 import { useViewerBarFold } from './viewer-bar-fold'
 import { useViewerFullscreen } from './viewer-fullscreen'
 import './remote-desktop-viewer.css'
@@ -326,6 +329,8 @@ export function RemoteDesktopViewer({
   const viewerError = session?.viewerError ?? null
   const viewerId = session?.viewerId ?? null
   const hostStats = session?.hostStats ?? null
+  const clipboardNotice = phase === 'live' ? (session?.clipboardNotice ?? null) : null
+  const sharing = phase === 'live' && mode === 'control' && session?.sharesClipboard === true
   const modeRef = useRef(mode)
   useEffect(() => {
     modeRef.current = mode
@@ -434,6 +439,14 @@ export function RemoteDesktopViewer({
 
   // Track the available inner content box of `.k-rd-stage` so `.k-rd-viewport` always scales
   // proportionally (both down and up) to fill the stage at any quality tier or window size.
+  useEffect(() => {
+    if (!sharing) return
+    const offer = (): void => offerRemoteDesktopClipboard(hostId)
+    if (document.hasFocus()) offer()
+    window.addEventListener('focus', offer)
+    return () => window.removeEventListener('focus', offer)
+  }, [hostId, sharing])
+
   useLayoutEffect(() => {
     const stage = stageRef.current
     if (!stage) return
@@ -701,6 +714,16 @@ export function RemoteDesktopViewer({
     [hostId],
   )
 
+  // Something may have been copied in this window since.
+  const handleStageFocus = useCallback(
+    (event: FocusEvent<HTMLDivElement>) => {
+      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+        offerRemoteDesktopClipboard(hostId)
+      }
+    },
+    [hostId],
+  )
+
   const handleToggleCaptureShortcuts = useCallback(() => {
     releaseRemoteDesktopInputs(hostId)
     setCaptureShortcuts((v) => !v)
@@ -728,7 +751,7 @@ export function RemoteDesktopViewer({
       const text = event.clipboardData.getData('text/plain')
       if (!text) return
       event.preventDefault()
-      sendRemoteDesktopInput(hostId, { kind: 'text', text })
+      pasteIntoRemoteDesktop(hostId, text)
     },
     [hostId],
   )
@@ -1183,6 +1206,10 @@ export function RemoteDesktopViewer({
             </span>
           </div>
         )}
+
+        {clipboardNotice && (
+          <ClipboardBanner hostId={hostId} host={displayName} notice={clipboardNotice} />
+        )}
       </div>
 
       <div
@@ -1192,6 +1219,7 @@ export function RemoteDesktopViewer({
         data-captures-keys={(phase === 'live' && mode === 'control' && capturing) || undefined}
         onKeyDown={handleKeyDown}
         onKeyUp={handleKeyUp}
+        onFocus={handleStageFocus}
         onBlur={handleStageBlur}
       >
         <textarea
