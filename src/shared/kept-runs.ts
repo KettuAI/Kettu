@@ -13,7 +13,7 @@ import {
 export type KeptRuns = KeptRunSessions | 'all'
 
 /** First host version that can keep every run's session and spares the ones still of use. */
-export const KEEP_ALL_RUNS_SINCE = '0.1.99'
+export const KEEP_ALL_RUNS_SINCE = '0.1.98'
 
 /** The number stored and synced beside the mark for all. */
 export const KEPT_RUNS_WITH_ALL: KeptRunSessions = 200

@@ -1503,7 +1503,7 @@ describe('the host files', () => {
       version: 1,
       routines: [{ ...routine, keptRunSessions: 100 }],
     })
-    // Keeping all is a mark beside the largest number, since versions before 0.1.99 refuse the
+    // Keeping all is a mark beside the largest number, since versions before 0.1.98 refuse the
     // whole file for another one. A number another computer chose waits beside the one in effect.
     const all = { ...routine, keptRunSessions: 200, keepAllRunSessions: true }
     const waiting = { ...routine, keptRunSessions: 100, waitingKeptRunSessions: 10 }
