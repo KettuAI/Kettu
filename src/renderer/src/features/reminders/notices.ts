@@ -19,19 +19,19 @@ export function noticeOfReminder(
   const id: ToastId = showToast(
     title,
     {
-      label: i18n.t('sidebar:remind.open'),
-      onClick: () => openReminded(sessionId, reminder.id),
+      label: i18n.t('sidebar:remind.again'),
+      keepOpen: true,
+      onClick: (button) => {
+        openTimeMenu({ ...sessionTimeAsk(sessionId, subjectOf(sessionId)), named: true }, button)
+      },
     },
     {
       icon: Clock01Icon,
       ...(body ? { description: body } : {}),
       duration: SHOWN_MS,
       secondaryAction: {
-        label: i18n.t('sidebar:remind.again'),
-        keepOpen: true,
-        onClick: (button) => {
-          openTimeMenu({ ...sessionTimeAsk(sessionId, subjectOf(sessionId)), named: true }, button)
-        },
+        label: i18n.t('sidebar:remind.open'),
+        onClick: () => openReminded(sessionId, reminder.id),
       },
     },
   )

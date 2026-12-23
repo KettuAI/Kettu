@@ -8,7 +8,7 @@ import {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
 } from '@renderer/components/ui/dropdown-menu'
-import { Glyph } from '@renderer/features/shell/glyph'
+import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { useHostLabel } from '@renderer/features/sidebar/host-label'
 import { useUnreadMarkBlock } from '@renderer/stores/hosts'
 import { useRemindersStore } from '@renderer/stores/reminders'
@@ -26,11 +26,10 @@ export function ReminderMenu({ summary }: { summary: SessionSummary }) {
   const hostName = useHostLabel(hostId)
   // Read anew when the reminder changes under the open menu.
   useRemindersStore((s) => s.openBySession[id])
-  const icon = <Glyph icon={Clock01Icon} size={15} className="shrink-0 text-icon" />
   if (block) {
     return (
       <DropdownMenuItem disabled data-reason="" className="h-auto items-start py-1.5">
-        <span className="mt-0.5">{icon}</span>
+        <Glyph icon={Clock01Icon} size={15} className="mt-0.5 shrink-0 text-icon" />
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="truncate">{t('remind.menu')}</span>
           <span className="mt-0.5 text-caption leading-snug text-tertiary">
@@ -43,7 +42,7 @@ export function ReminderMenu({ summary }: { summary: SessionSummary }) {
   return (
     <DropdownMenuSub>
       <DropdownMenuSubTrigger>
-        {icon}
+        <MenuGlyph icon={Clock01Icon} />
         {t('remind.menu')}
       </DropdownMenuSubTrigger>
       <DropdownMenuSubContent className="min-w-52">
