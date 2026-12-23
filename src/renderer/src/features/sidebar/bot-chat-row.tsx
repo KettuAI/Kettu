@@ -61,6 +61,7 @@ export const BotSubChatRow = memo(function BotSubChatRow({
   isUnread,
   at,
   channelView,
+  handleRef,
   onRename,
   onSetDefault,
   onArchive,
@@ -85,6 +86,8 @@ export const BotSubChatRow = memo(function BotSubChatRow({
   isUnread: boolean
   at: number
   channelView: BotChannelView | undefined
+  /** Picks the row up to move it; the main chat has none. */
+  handleRef?: (element: Element | null) => void
   onRename: (chat: BotChat) => void
   onSetDefault: (chat: BotChat) => void
   onArchive: (chat: BotChat) => void
@@ -123,17 +126,21 @@ export const BotSubChatRow = memo(function BotSubChatRow({
 
   const rowButton = (
     <button
+      ref={handleRef}
       type="button"
       data-sidebar-row=""
       data-row-title={title}
       tabIndex={-1}
       title={title}
       aria-current={selected ? 'page' : undefined}
-      onClick={() => {
+      onClick={(event) => {
+        // The click that ends a drag, which the list has dealt with.
+        if (event.defaultPrevented) return
         useBotsStore.getState().showChat(botId, chat.id)
         openBot(botId)
       }}
       onKeyDown={(event) => {
+        if (event.defaultPrevented) return
         if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
           event.preventDefault()
           setMoreMounted(true)

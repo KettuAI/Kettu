@@ -441,6 +441,18 @@
   flex-direction: column;
   margin: 2px 0 4px;
 }
+.kettu-bot-subchats__order {
+  gap: var(--kettu-side-row-gap);
+}
+/* A chat picked up floats over the others, off the tree line. */
+.kettu-bot-subchat-slot:is([data-dragging], [data-dnd-dragging]) {
+  border-radius: var(--radius-code);
+  background: var(--bg-surface);
+  box-shadow: var(--elevation-float);
+}
+.kettu-bot-subchat-slot:is([data-dragging], [data-dnd-dragging]) .kettu-tree-line {
+  display: none;
+}
 /* The work goes on the chats' own column and gap. */
 .kettu-bot-subchats__work {
   display: contents;
