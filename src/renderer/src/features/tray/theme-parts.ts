@@ -53,8 +53,8 @@ export function followThemeParts({ settings, themes, language }: TrayState): voi
       ? [
           settings.general.language,
           [...sources],
-          themes.installed.flatMap(({ id, edits, assets, marketplace, github }) =>
-            from.has(id) ? [[id, edits, assets, marketplace?.version, github?.commit]] : [],
+          themes.installed.flatMap(({ id, edits, assets }) =>
+            from.has(id) ? [[id, edits, assets]] : [],
           ),
         ]
       : [],

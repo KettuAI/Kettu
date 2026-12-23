@@ -23,8 +23,8 @@ const previewRevisions = new WeakMap<InstalledTheme, number>()
 export function themePreviewRevision(item: InstalledTheme): number {
   let revision = previewRevisions.get(item)
   if (revision === undefined) {
-    const { theme, marketplace, github, assets } = item
-    const text = JSON.stringify([theme, marketplace?.version, github?.commit, assets])
+    const { theme, edits, assets } = item
+    const text = JSON.stringify([theme, edits, assets])
     let hash = 0
     for (let i = 0; i < text.length; i++) hash = (Math.imul(hash, 31) + text.charCodeAt(i)) | 0
     revision = hash >>> 0 || 1
