@@ -22,7 +22,6 @@ import {
   parseFleetHarnessKey,
   resolveActiveWaitingHarnessTarget,
   resolveFleetUpdatesNavigation,
-  resolveHarnessListUpdateAction,
   shouldMountFleetSidebarSurface,
   type FleetHarnessBatchEntry,
   type FleetHarnessHostInput,
@@ -2151,8 +2150,8 @@ describe('skipped harness versions (#9397)', () => {
   })
 })
 
-describe('resolveHarnessListUpdateAction (#6487)', () => {
-  it('routes user-installed cli.update actions to the fleet command-confirmation flow for local and remote scopes', () => {
+describe('updates started from the Harness page (#6487)', () => {
+  it('shows the native update command of a program the user installed', () => {
     const antigravity = makeAgent('antigravity', {
       harnessId: 'antigravity',
       harnessName: 'Google Antigravity',
@@ -2167,15 +2166,6 @@ describe('resolveHarnessListUpdateAction (#6487)', () => {
         method: 'script',
         update: { version: '1.5.32', command: 'agy.exe update' },
       },
-    })
-
-    expect(resolveHarnessListUpdateAction(antigravity, null)).toEqual({
-      kind: 'cli',
-      target: { hostId: null, agentId: 'antigravity' },
-    })
-    expect(resolveHarnessListUpdateAction(antigravity, 'remote-linux')).toEqual({
-      kind: 'cli',
-      target: { hostId: 'remote-linux', agentId: 'antigravity' },
     })
 
     // Confirm command collection still surfaces the native CLI command instead of bypassing confirmation.
@@ -2200,21 +2190,6 @@ describe('resolveHarnessListUpdateAction (#6487)', () => {
         command: 'agy.exe update',
       },
     ])
-  })
-
-  it('keeps Kettu-managed package updates on the direct package route and returns null when up to date', () => {
-    const managed = makeAgent('codex', {
-      harnessId: 'codex',
-      harnessName: 'Codex',
-      update: { adapterVersion: '0.31.0', cliVersion: '0.31.0' },
-    })
-    expect(resolveHarnessListUpdateAction(managed, null)).toEqual({
-      kind: 'package',
-      harnessId: 'codex',
-    })
-
-    const upToDate = makeAgent('codex', { harnessId: 'codex', harnessName: 'Codex' })
-    expect(resolveHarnessListUpdateAction(upToDate, null)).toBeNull()
   })
 
   it('folds offline browser extension dismiss ID into activeDismissIds without flipping hasRemoteParticipation', () => {

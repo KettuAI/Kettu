@@ -778,7 +778,7 @@
       "leftNote": "Beside the traffic lights; stays shown when the sidebar is collapsed",
       "leftNoteBand": "At the left edge; stays shown when the sidebar is collapsed",
       "right": "Right",
-      "rightNote": "At the sidebar’s right edge; stays in place when the sidebar is collapsed",
+      "rightNote": "At the sidebar’s right edge; moves beside the left buttons when the sidebar is collapsed",
       "alwaysShown": "Always shown",
       "alwaysShownDescription": "Always shown in the toolbar.",
       "rowDescription": "Shown in the title bar toolbar. Drag in Settings to reorder or move between sides.",
@@ -4989,9 +4989,8 @@
     "updateAvailable": "Update available {{version}}",
     "updateAvailableGeneric": "Update available",
     "checkUpdates": {
-      "group": "Updates",
       "name": "Check for agent updates",
-      "description": "Kettu looks for new versions of your agents once a day and tells you when there is one. Turned off, it does not check, notify you or show badges, and the copies it installed stay on their version. You can still check here yourself.",
+      "description": "Kettu looks for new versions of your agents once a day and tells you when there is one. Turned off, it does not check, notify you or show badges, and the copies it installed stay on their version. You can still check on the Harness page yourself.",
       "keywords": "update version check notify badge reminder harness agent"
     }
   },

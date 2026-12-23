@@ -2889,7 +2889,9 @@
     "mainChat": "Main chat",
     "groups": {
       "tooMany": "You can create at most {{max}} Bot groups on this computer",
-      "missing": "Bot group not found"
+      "missing": "Bot group not found",
+      "newer": "These Bot groups were saved by a newer version of Kettu. Update Kettu on the computer they are on to change them.",
+      "notSaved": "The change couldn’t be saved, so the Bot groups are as they were before."
     },
     "export": {
       "chat": "Chat",

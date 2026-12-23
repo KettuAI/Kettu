@@ -2193,6 +2193,7 @@ export default function OverviewPage() {
       <header
         ref={topbarRef}
         data-kettu-region="topbar"
+        data-corner-head=""
         className={cn('k-ov-topbar app-region-drag', SHEET_HEAD)}
         data-cornered={cornered || undefined}
       >
