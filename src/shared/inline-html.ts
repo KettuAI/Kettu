@@ -3,13 +3,49 @@
 // client alike can make a page that needs no address.
 
 import { eachStartTag, type SourceAttribute } from './artifact-source'
+import {
+  cssImports,
+  cssUrls,
+  dynamicImports,
+  staticImports,
+  type NextReference,
+  type Reference,
+} from './inline-html-refs'
 
 const SKIP_SCHEME = /^(?:https?:|\/\/|data:|blob:|mailto:|tel:|javascript:|about:|#)/i
-const CSS_IMPORT_RE =
-  /@import\s+(?:url\(\s*(?:"([^"]+)"|'([^']+)'|([^)\s]+))\s*\)|"([^"]+)"|'([^']+)')([^;]*);/gi
-const CSS_URL_RE = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s'"]+))\s*\)/gi
-const STATIC_IMPORT_RE = /\b((?:import|export)\s+(?:[\s\S]*?\s+from\s+)?)(["'])([^"']+)\2/g
-const DYNAMIC_IMPORT_RE = /\b(import\s*\(\s*)(["'])([^"']+)\2(\s*\))/g
+/** What base64 makes of a text at the least, for each character. */
+const BASE64_GROWTH = 4 / 3
+/** How often over the characters of the largest page may be gone through to make one. */
+const WORK_FACTOR = 16
+/** What following one reference costs, in characters gone through. */
+const REFERENCE_WORK = 256
+
+/** The page would become larger than its limit, or take too much work to put together. */
+export class InlineLimitError extends Error {}
+
+/**
+ * What one page may still grow by. It counts while the page is put together: a few small files that
+ * name each other many times make a page that no computer can hold.
+ */
+class PageRoom {
+  private held = 0
+  private work = 0
+
+  constructor(private readonly max: number) {}
+
+  /** Characters that will be in the page; fewer than none for some that are counted elsewhere. */
+  hold(chars: number): void {
+    this.held += chars
+    if (this.held > this.max) throw new InlineLimitError('The page is larger than its limit')
+  }
+
+  goThrough(chars: number): void {
+    this.work += chars
+    if (this.work > this.max * WORK_FACTOR) {
+      throw new InlineLimitError('The page takes too much work to put together')
+    }
+  }
+}
 
 /** Returns the directory prefix of a path (empty at root, trailing '/' for subdirectories). */
 export function dirOf(filePath: string): string {
@@ -73,110 +109,118 @@ function escapeAttrValue(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;')
 }
 
-/** Sequentially replaces every regex match using an async replacer. */
-async function replaceAsync(
+/**
+ * Replaces each reference in turn, or leaves it where `replacer` gives null. `growth` is how many
+ * characters of the page one of this text becomes at the least.
+ */
+async function replaceReferences(
   text: string,
-  pattern: RegExp,
-  replacer: (match: RegExpExecArray) => Promise<string>,
+  next: NextReference,
+  room: PageRoom,
+  growth: number,
+  replacer: (reference: Reference) => Promise<string | null>,
 ): Promise<string> {
-  const regex = new RegExp(pattern.source, pattern.flags)
+  room.goThrough(text.length)
+  room.hold(text.length * growth)
+  let length = text.length
   let out = ''
   let last = 0
-  for (let m = regex.exec(text); m; m = regex.exec(text)) {
-    out += text.slice(last, m.index)
-    out += await replacer(m)
-    last = m.index + m[0].length
-    if (m[0].length === 0) regex.lastIndex++
+  for (let found = next(0); found; found = next(last)) {
+    room.goThrough(REFERENCE_WORK)
+    const replaced = await replacer(found)
+    if (replaced !== null) {
+      const grown = replaced.length - (found.end - found.index)
+      room.hold(grown * growth)
+      length += grown
+    }
+    out += text.slice(last, found.index) + (replaced ?? text.slice(found.index, found.end))
+    last = found.end
   }
+  // Whoever takes the text counts it from here.
+  room.hold(-length * growth)
   return last === 0 ? text : out + text.slice(last)
 }
 
-/** Recursively inlines local CSS `@import` rules and rewrites local `url(...)` assets to data URLs. */
-export async function rewriteCss(
+/** What every step of one page shares. */
+interface Inlining {
+  files: ReadonlySet<string>
+  readText: (path: string) => Promise<string | null>
+  readDataUrl: (path: string) => Promise<string | null>
+  room: PageRoom
+}
+
+/**
+ * Recursively inlines local CSS `@import` rules and rewrites local `url(...)` assets to data URLs.
+ * `open` has the stylesheets this one is being put into, which it cannot import again.
+ */
+async function rewriteCss(
   css: string,
   cssPath: string,
-  files: ReadonlySet<string>,
-  readText: (path: string) => Promise<string | null>,
-  readDataUrl: (path: string) => Promise<string | null>,
-  visited = new Set<string>(),
+  page: Inlining,
+  open = new Set<string>(),
 ): Promise<string> {
+  const { files, readText, readDataUrl, room } = page
   const baseDir = dirOf(cssPath)
-  const inlinedImports = await replaceAsync(css, CSS_IMPORT_RE, async (match) => {
-    const raw = match[1] ?? match[2] ?? match[3] ?? match[4] ?? match[5] ?? ''
-    const media = (match[6] ?? '').trim()
-    const target = resolveArtifactPath(baseDir, raw, files)
-    if (!target || visited.has(target)) return match[0]
+  const inlined = await replaceReferences(css, cssImports(css), room, 1, async (found) => {
+    const target = resolveArtifactPath(baseDir, found.target, files)
+    if (!target || open.has(target)) return null
     const imported = await readText(target)
-    if (imported === null) return match[0]
-    const nextVisited = new Set(visited)
-    nextVisited.add(target)
-    const rewritten = await rewriteCss(imported, target, files, readText, readDataUrl, nextVisited)
+    if (imported === null) return null
+    open.add(target)
+    const rewritten = await rewriteCss(imported, target, page, open)
+    open.delete(target)
+    const media = found.suffix.trim()
     return media ? `@media ${media} {\n${rewritten}\n}` : rewritten
   })
-  return replaceAsync(inlinedImports, CSS_URL_RE, async (match) => {
-    const raw = match[1] ?? match[2] ?? match[3] ?? ''
-    const target = resolveArtifactPath(baseDir, raw, files)
-    if (!target) return match[0]
-    const url = await readDataUrl(target)
-    return url ? `url("${url}")` : match[0]
+  return replaceReferences(inlined, cssUrls(inlined), room, 1, async (found) => {
+    const target = resolveArtifactPath(baseDir, found.target, files)
+    const url = target && (await readDataUrl(target))
+    return url ? `url("${url}")` : null
   })
 }
 
-/** Recursively rewrites relative ES module import, export, and dynamic import() specifiers to data URLs. */
+/**
+ * Recursively rewrites relative ES module import, export, and dynamic import() specifiers to data
+ * URLs. `open` has the modules this one is being put into, and `growth` what they make of it.
+ */
 async function rewriteModuleJs(
   code: string,
   jsPath: string,
-  files: ReadonlySet<string>,
-  readText: (path: string) => Promise<string | null>,
+  page: Inlining,
   compiled: Map<string, string>,
-  stack = new Set<string>(),
+  open = new Set<string>(),
+  growth = 1,
 ): Promise<string> {
+  const { files, readText, room } = page
   const baseDir = dirOf(jsPath)
-  const resolveDep = async (specifier: string): Promise<string | null> => {
-    const target = resolveArtifactPath(baseDir, specifier, files)
-    if (!target || stack.has(target)) return null
-    const cached = compiled.get(target)
-    if (cached) return cached
-    const depText = await readText(target)
-    if (depText === null) return null
-    const nextStack = new Set(stack)
-    nextStack.add(target)
-    const depRewritten = await rewriteModuleJs(
-      depText,
-      target,
-      files,
-      readText,
-      compiled,
-      nextStack,
-    )
-    const encoded = toDataUrl(
-      new TextEncoder().encode(depRewritten),
-      'text/javascript;charset=utf-8',
-    )
-    compiled.set(target, encoded)
-    return encoded
+  const withUrl = async (found: Reference): Promise<string | null> => {
+    const target = resolveArtifactPath(baseDir, found.target, files)
+    if (!target || open.has(target)) return null
+    let url = compiled.get(target)
+    if (!url) {
+      const text = await readText(target)
+      if (text === null) return null
+      open.add(target)
+      const inside = growth * BASE64_GROWTH
+      const rewritten = await rewriteModuleJs(text, target, page, compiled, open, inside)
+      open.delete(target)
+      url = toDataUrl(new TextEncoder().encode(rewritten), 'text/javascript;charset=utf-8')
+      compiled.set(target, url)
+    }
+    return `${found.prefix}${found.quote}${url}${found.quote}${found.suffix}`
   }
 
-  const afterStatic = await replaceAsync(code, STATIC_IMPORT_RE, async (match) => {
-    const [, prefix, quote, specifier] = match
-    const url = await resolveDep(specifier!)
-    return url ? `${prefix}${quote}${url}${quote}` : match[0]
-  })
-
-  return replaceAsync(afterStatic, DYNAMIC_IMPORT_RE, async (match) => {
-    const [, prefix, quote, specifier, suffix] = match
-    const url = await resolveDep(specifier!)
-    return url ? `${prefix}${quote}${url}${quote}${suffix}` : match[0]
-  })
+  const withStatic = await replaceReferences(code, staticImports(code), room, growth, withUrl)
+  return replaceReferences(withStatic, dynamicImports(withStatic), room, growth, withUrl)
 }
 
 async function rewriteSrcset(
   srcset: string,
   baseDir: string,
-  files: ReadonlySet<string>,
-  readDataUrl: (path: string) => Promise<string | null>,
+  { files, readDataUrl, room }: Inlining,
 ): Promise<string | null> {
   let changed = false
+  let added = 0
   const parts = srcset.split(',')
   const out: string[] = []
   for (const part of parts) {
@@ -190,12 +234,15 @@ async function rewriteSrcset(
       const dataUrl = await readDataUrl(target)
       if (dataUrl) {
         changed = true
+        added += dataUrl.length
+        room.hold(dataUrl.length)
         out.push(`${dataUrl}${descriptor}`)
         continue
       }
     }
     out.push(trimmed)
   }
+  room.hold(-added)
   return changed ? out.join(', ') : null
 }
 
@@ -204,11 +251,11 @@ function findRawClose(
   tagName: string,
   from: number,
 ): { contentEnd: number; tagEnd: number } | null {
-  const closeRe = new RegExp(`</${tagName}(?=[\\s/>])[^>]*>`, 'gi')
+  const closeRe = new RegExp(`</${tagName}(?=[\\s/>])`, 'gi')
   closeRe.lastIndex = from
   const match = closeRe.exec(html)
-  if (!match) return null
-  return { contentEnd: match.index, tagEnd: match.index + match[0].length }
+  const end = match ? html.indexOf('>', closeRe.lastIndex) : -1
+  return match && end >= 0 ? { contentEnd: match.index, tagEnd: end + 1 } : null
 }
 
 function attrOf(attrs: readonly SourceAttribute[], name: string): SourceAttribute | undefined {
@@ -246,6 +293,12 @@ export interface InlineHtmlOptions {
   readText: (path: string) => Promise<string | null>
   /** The file as a `data:` URL, or null to leave the reference as it is. */
   readDataUrl: (path: string) => Promise<string | null>
+  /**
+   * The most characters the page may become, for files that nobody vouches for. Putting it together
+   * stops with an `InlineLimitError` as soon as it is sure to become larger, or takes far more work
+   * than a page of that size does. Without it there is no limit.
+   */
+  maxChars?: number
 }
 
 interface EditOp {
@@ -261,9 +314,16 @@ export async function inlineHtml({
   files,
   readText,
   readDataUrl,
+  maxChars = Infinity,
 }: InlineHtmlOptions): Promise<string> {
   const baseDir = dirOf(path)
+  const room = new PageRoom(maxChars)
+  const page: Inlining = { files, readText, readDataUrl, room }
   const edits: EditOp[] = []
+  const edit = (start: number, end: number, replacement: string): void => {
+    room.hold(replacement.length)
+    edits.push({ start, end, replacement })
+  }
   const deferredScripts: string[] = []
   const compiledModules = new Map<string, string>()
 
@@ -291,14 +351,7 @@ export async function inlineHtml({
         if (target) {
           const cssText = await readText(target)
           if (cssText !== null) {
-            const rewritten = await rewriteCss(
-              cssText,
-              target,
-              files,
-              readText,
-              readDataUrl,
-              new Set([target]),
-            )
+            const rewritten = await rewriteCss(cssText, target, page, new Set([target]))
             const kept = tag.attributes
               .filter(
                 (a) =>
@@ -310,11 +363,7 @@ export async function inlineHtml({
               .map((a) => serializeAttr(a))
               .join(' ')
             const attrs = kept ? ` ${kept}` : ''
-            edits.push({
-              start: tag.start,
-              end: tag.end,
-              replacement: `<style${attrs}>${escapeInlineStyle(rewritten)}</style>`,
-            })
+            edit(tag.start, tag.end, `<style${attrs}>${escapeInlineStyle(rewritten)}</style>`)
             continue
           }
         }
@@ -325,11 +374,7 @@ export async function inlineHtml({
         if (target) {
           const dataUrl = await readDataUrl(target)
           if (dataUrl) {
-            edits.push({
-              start: href.start,
-              end: href.end,
-              replacement: serializeAttr(href, dataUrl),
-            })
+            edit(href.start, href.end, serializeAttr(href, dataUrl))
           }
         }
       }
@@ -341,13 +386,9 @@ export async function inlineHtml({
       if (close) {
         const rawCss = html.slice(tag.end, close.contentEnd)
         if (rawCss.includes('url(') || /@import/i.test(rawCss)) {
-          const rewritten = await rewriteCss(rawCss, path, files, readText, readDataUrl)
+          const rewritten = await rewriteCss(rawCss, path, page)
           if (rewritten !== rawCss) {
-            edits.push({
-              start: tag.end,
-              end: close.contentEnd,
-              replacement: escapeInlineStyle(rewritten),
-            })
+            edit(tag.end, close.contentEnd, escapeInlineStyle(rewritten))
           }
         }
       }
@@ -368,14 +409,7 @@ export async function inlineHtml({
           const jsText = await readText(target)
           if (jsText !== null) {
             const finalJs = isModule
-              ? await rewriteModuleJs(
-                  jsText,
-                  target,
-                  files,
-                  readText,
-                  compiledModules,
-                  new Set([target]),
-                )
+              ? await rewriteModuleJs(jsText, target, page, compiledModules, new Set([target]))
               : jsText
             const hasDefer = !isModule && tag.attributes.some((a) => a.name === 'defer')
             const kept = tag.attributes
@@ -392,10 +426,11 @@ export async function inlineHtml({
             const attrs = kept ? ` ${kept}` : ''
             const inlineTag = `<script${attrs}>${escapeInlineScript(finalJs)}</script>`
             if (hasDefer && headClose >= 0 && tag.start < headClose) {
-              edits.push({ start: tag.start, end: close.tagEnd, replacement: '' })
+              edit(tag.start, close.tagEnd, '')
+              room.hold(inlineTag.length)
               deferredScripts.push(inlineTag)
             } else {
-              edits.push({ start: tag.start, end: close.tagEnd, replacement: inlineTag })
+              edit(tag.start, close.tagEnd, inlineTag)
             }
             continue
           }
@@ -403,13 +438,9 @@ export async function inlineHtml({
       } else if (isModule) {
         const rawCode = html.slice(tag.end, close.contentEnd)
         if (/\b(?:import|export)\b/.test(rawCode)) {
-          const rewritten = await rewriteModuleJs(rawCode, path, files, readText, compiledModules)
+          const rewritten = await rewriteModuleJs(rawCode, path, page, compiledModules)
           if (rewritten !== rawCode) {
-            edits.push({
-              start: tag.end,
-              end: close.contentEnd,
-              replacement: escapeInlineScript(rewritten),
-            })
+            edit(tag.end, close.contentEnd, escapeInlineScript(rewritten))
           }
         }
       }
@@ -433,30 +464,18 @@ export async function inlineHtml({
         if (target) {
           const dataUrl = await readDataUrl(target)
           if (dataUrl) {
-            edits.push({
-              start: attr.start,
-              end: attr.end,
-              replacement: serializeAttr(attr, dataUrl),
-            })
+            edit(attr.start, attr.end, serializeAttr(attr, dataUrl))
           }
         }
       } else if (attr.name === 'srcset' && (tag.name === 'img' || tag.name === 'source')) {
-        const rewritten = await rewriteSrcset(attr.value, baseDir, files, readDataUrl)
+        const rewritten = await rewriteSrcset(attr.value, baseDir, page)
         if (rewritten !== null) {
-          edits.push({
-            start: attr.start,
-            end: attr.end,
-            replacement: serializeAttr(attr, rewritten),
-          })
+          edit(attr.start, attr.end, serializeAttr(attr, rewritten))
         }
       } else if (attr.name === 'style' && attr.value.includes('url(')) {
-        const rewritten = await rewriteCss(attr.value, path, files, readText, readDataUrl)
+        const rewritten = await rewriteCss(attr.value, path, page)
         if (rewritten !== attr.value) {
-          edits.push({
-            start: attr.start,
-            end: attr.end,
-            replacement: serializeAttr(attr, rewritten),
-          })
+          edit(attr.start, attr.end, serializeAttr(attr, rewritten))
         }
       }
     }
@@ -466,10 +485,10 @@ export async function inlineHtml({
   edits.sort((a, b) => a.start - b.start)
   let assembled = ''
   let cursor = 0
-  for (const edit of edits) {
-    if (edit.start < cursor) continue
-    assembled += html.slice(cursor, edit.start) + edit.replacement
-    cursor = edit.end
+  for (const { start, end, replacement } of edits) {
+    if (start < cursor) continue
+    assembled += html.slice(cursor, start) + replacement
+    cursor = end
   }
   assembled += html.slice(cursor)
 

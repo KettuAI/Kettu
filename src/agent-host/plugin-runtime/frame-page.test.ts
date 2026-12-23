@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
-import { framePage } from './frame-page'
+import { framePage, FramePageError } from './frame-page'
 
 const ENTRY = './sh.kettu/ui/index.html'
 let dir: string
@@ -17,7 +17,7 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true })
 })
 
-const page = () => framePage(path.join(dir, 'package'), ENTRY)
+const page = (limit?: number) => framePage(path.join(dir, 'package'), ENTRY, limit)
 
 it('puts the files a page uses into it', async () => {
   await writeFile(
@@ -48,6 +48,18 @@ it('says why a page cannot be drawn', async () => {
   await writeFile(path.join(ui, 'index.html'), '<img src="a.png">'.repeat(9))
   await writeFile(path.join(ui, 'a.png'), Buffer.alloc(1024 * 1024))
   await expect(page()).rejects.toThrow('larger than 8 MB')
+})
+
+it('says so when small files make a page that is too large', async () => {
+  await writeFile(path.join(ui, 'index.html'), '<script type="module" src="0.js"></script>')
+  for (let i = 0; i < 5; i++) {
+    await writeFile(path.join(ui, `${i}.js`), `import './${i + 1}.js'\n`.repeat(4))
+  }
+  await writeFile(path.join(ui, '5.js'), 'export {}')
+  const refused = await page(16 * 1024).catch((error: unknown) => error)
+  expect(refused).toBeInstanceOf(FramePageError)
+  expect((refused as Error).message).toContain('is larger than')
+  expect(await page()).toContain('data:text/javascript')
 })
 
 it('shows no page of a folder that is a link to somewhere else', async () => {

@@ -28,8 +28,9 @@ export interface SubframeOptions {
    */
   isOpenedIsolatedFrame?(url: string): boolean
   /**
-   * Whether the isolated frame at `url` may hold frames, which its own policy keeps empty: a
-   * plugin's page may make one, and costs the window nothing by it.
+   * Whether a frame inside the isolated frame at `url` leaves the window its access. A plugin's
+   * page is kept from making one by its own script; if one ever came to be, it would be empty and
+   * without a connection, and the page must not be able to cost the window anything by it.
    */
   mayHoldFrames?(url: string): boolean
   /** Runs once each time the page loses its access. */
@@ -58,7 +59,7 @@ interface Guard {
   artifacts: Set<number>
   /** Frames of the main frame holding a sandboxed isolated frame (e.g. GenUI) opened by main. */
   isolated: Set<number>
-  /** Those of `isolated` that may hold frames. */
+  /** Those of `isolated` in which a frame costs the window nothing. */
   holders: Set<number>
   /**
    * Trusted URLs, artifact origins, and frame tree nodes observed in this document so a late

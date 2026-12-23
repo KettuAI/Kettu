@@ -11,6 +11,7 @@ import {
   type FrameTold,
   type PluginFrameConfig,
 } from '@shared/plugin-frame/protocol'
+import { holdsFrame, refuseDroppedFrames, refuseToMakeFrames } from './no-frames'
 
 /** Messages kept for a page that has not asked for them yet. */
 const KEPT = 100
@@ -22,8 +23,8 @@ const TAKEN = /^(?:webkit|moz)?RTC|^WebTransport|^XSLTProcessor$|^documentPictur
  */
 const REWRITES = /^stream.*html|^open$/i
 /**
- * What no text that becomes markup may hold. A `srcdoc` frame has a window of its own, with all
- * that was taken from this one; XML can spell the word in pieces with an entity.
+ * What no text that becomes markup may hold, besides a frame. XML can spell any word in pieces with
+ * an entity.
  */
 const REFUSED = ['srcdoc', '<!entity', '<!attlist']
 /** How often a page says that its height changed. */
@@ -36,7 +37,8 @@ interface TrustedTypes {
 
 /**
  * Takes what could reach out of the page. The names go from this window, and no frame that would
- * bring them back can be written into the page: text that becomes markup passes the policy below.
+ * bring them back can come into the page: none is made by name, and text that becomes markup passes
+ * the policy below.
  */
 function closeDoors(): void {
   const take = (from: object, names: RegExp): void => {
@@ -46,6 +48,8 @@ function closeDoors(): void {
   }
   take(window, TAKEN)
   for (const { prototype } of [Element, ShadowRoot, Document]) take(prototype, REWRITES)
+  refuseToMakeFrames()
+  refuseDroppedFrames()
   const { trustedTypes } = window as unknown as { trustedTypes?: TrustedTypes }
   // The page may replace any method of a string later on, so the policy calls the browser's own.
   const { apply } = Reflect
@@ -56,7 +60,7 @@ function closeDoors(): void {
     createHTML: (text, _type, sink) => {
       if (holds(sink, 'srcdoc') || holds(sink, 'document write')) return null
       for (let i = 0; i < REFUSED.length; i++) if (holds(text, REFUSED[i]!)) return null
-      return text
+      return holdsFrame(text) ? null : text
     },
     // An address that is code would run in whatever frame it is given to.
     createScript: (text, _type, sink) => (holds(sink, 'location') ? null : text),
