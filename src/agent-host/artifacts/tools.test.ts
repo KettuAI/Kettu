@@ -15,6 +15,10 @@ import { ArtifactTools, TOOLS, type Caller } from './tools'
 import { ArtifactTypes } from './types/registry'
 import { contentCapability } from './types/capability'
 import { writeContent } from './types/writes'
+import { exportVersion } from './types/export'
+import { changesFor, typeFor } from './known-types'
+import { type Diagram, isPlaced, parseDiagram } from '@shared/diagram/format'
+import { readMermaid } from '@shared/diagram/mermaid'
 
 let dir: string
 let work: string
@@ -513,6 +517,206 @@ describe('the pieces an agent holds while its turn writes', () => {
       ],
     })
     expect(bad.error?.message).toContain('b2')
+  })
+})
+
+describe('a diagram', () => {
+  const FLOW = `flowchart LR
+  subgraph shop [Shop]
+    ask([Asked]) --> check{Within 30 days?}
+  end
+  subgraph bank [Bank]
+    pay[Pay back]
+  end
+  check -->|yes| pay`
+
+  const make = (files: unknown) =>
+    call('create_artifact_from_type', { type: 'diagram', title: 'Refunds', files })
+  const read = async (id: string, version?: number) => {
+    const found = await store.get(id, version === undefined ? {} : { version })
+    expect(found.files.map((f) => f.path)).toEqual(['diagram.json'])
+    const parsed = parseDiagram((await store.bytes(found, found.files[0]!)).toString('utf8'))
+    if (!('diagram' in parsed)) throw new Error(parsed.problems.join(' '))
+    return parsed.diagram
+  }
+
+  it('is made from Mermaid or JSON, placed, and one changed step moves no other', async () => {
+    const made = await make([{ path: 'diagram.mmd', content: FLOW }])
+    expect(made.error).toBeNull()
+    expect(made.value).toMatchObject({ type: 'diagram' })
+    const id = made.value.id as string
+    const first = await read(id)
+    expect(first.pages[0]!.nodes.map((n) => n.id).toSorted()).toEqual(
+      ['ask', 'bank', 'check', 'pay', 'shop'].toSorted(),
+    )
+    expect(first.pages[0]!.nodes.every(isPlaced)).toBe(true)
+
+    // Without positions, as an agent writes it.
+    const bare = {
+      pages: first.pages.map((page) => ({
+        ...page,
+        nodes: page.nodes.map((n) => ({
+          ...n,
+          x: undefined,
+          y: undefined,
+          w: undefined,
+          h: undefined,
+        })),
+      })),
+    }
+    const json = await make([{ path: 'diagram.json', content: JSON.stringify(bare) }])
+    expect(json.error).toBeNull()
+    expect((await read(json.value.id as string)).pages[0]!.nodes.every(isPlaced)).toBe(true)
+
+    // The page again as Mermaid, one step renamed and one added.
+    const changed = await call('update_artifact', {
+      id,
+      base_version: 1,
+      files: [
+        {
+          path: 'diagram.mmd',
+          content: FLOW.replace('Pay back', 'Refund').replace('pay[', 'log[(Ledger)]\n    pay['),
+        },
+      ],
+    })
+    expect(changed.error).toBeNull()
+    const second = await read(id)
+    const boxes = (d: Diagram) =>
+      Object.fromEntries(
+        d.pages[0]!.nodes.filter((n) => n.shape !== 'lane').map(({ id: node, x, y, w, h }) => [
+          node,
+          { x, y, w, h },
+        ]),
+      )
+    expect(boxes(second)).toMatchObject(boxes(first))
+    expect(second.pages[0]!.nodes.find((n) => n.id === 'pay')!.text).toBe('Refund')
+    expect(second.pages[0]!.nodes.find((n) => n.id === 'log')).toMatchObject({ shape: 'data' })
+    expect(changed.value.places).toEqual(
+      expect.arrayContaining([expect.objectContaining({ kind: 'node', name: 'Refund' })]),
+    )
+
+    // And the whole file without positions: the nodes it still names stay where they were.
+    const again = await call('update_artifact', {
+      id,
+      base_version: 2,
+      files: [{ path: 'diagram.json', content: JSON.stringify(bare) }],
+    })
+    expect(again.error).toBeNull()
+    expect(boxes(await read(id))).toEqual(boxes(first))
+  })
+
+  it('names the lines, fields and limits a refused write has to fix, and stores nothing', async () => {
+    const refused = async (files: unknown) => {
+      const { error } = await make(files)
+      expect(error?.code).toBe('invalid')
+      return error!.message
+    }
+    expect(
+      await refused([{ path: 'diagram.mmd', content: 'flowchart LR\na --> b\na ==?? b' }]),
+    ).toMatch(/line 3/i)
+    expect(await refused([{ path: 'diagram.mmd', content: 'sequenceDiagram\nA->>B: hi' }])).toMatch(
+      /line 1/i,
+    )
+    const page = (nodes: unknown[], edges: unknown[] = []) => [
+      {
+        path: 'diagram.json',
+        content: JSON.stringify({ pages: [{ id: 'p', name: 'P', nodes, edges }] }),
+      },
+    ]
+    expect(await refused(page([{ id: 'a', shape: 'blob', text: 'A' }]))).toContain('nodes[0].shape')
+    expect(
+      await refused(page([{ id: 'a', shape: 'step', text: 'A' }], [{ from: 'a', to: 'gone' }])),
+    ).toContain('gone')
+    const many = Array.from({ length: 301 }, (_, i) => ({ id: `n${i}`, shape: 'step', text: 'x' }))
+    expect(await refused(page(many))).toContain('300')
+    expect(
+      await refused([
+        { path: 'diagram.mmd', content: FLOW },
+        { path: 'diagram.json', content: '{}' },
+      ]),
+    ).toContain('not both')
+    expect(
+      await refused([
+        ...page([{ id: 'a', shape: 'step', text: 'A' }]),
+        { path: 'extra.svg', content: '<svg onload="alert(1)"/>' },
+      ]),
+    ).toContain('extra.svg')
+    expect(await count()).toBe(0)
+  })
+
+  it('tells of Mermaid lines it leaves out', async () => {
+    const result = await tools.call(caller, 'create_artifact_from_type', {
+      type: 'diagram',
+      title: 'Styled',
+      files: [
+        { path: 'diagram.mmd', content: 'flowchart LR\na --> b\nclick a "https://example.com"' },
+      ],
+    })
+    expect(result.isError).toBeFalsy()
+    const said = result.content.map((c) => ('text' in c ? c.text : '')).join('')
+    expect(said).toMatch(/Not taken as written: .*line 3/i)
+  })
+
+  it('keeps a comment on its nodes through versions, and says when they are gone', async () => {
+    const { value } = await make([{ path: 'diagram.mmd', content: FLOW }])
+    const id = value.id as string
+    const page = (await read(id)).pages[0]!
+    await store.addThread(id, {
+      anchor: {
+        version: 1,
+        path: 'index.html',
+        page: { number: 1, name: page.name },
+        offset: null,
+        tag: 'node',
+        text: 'Pay back',
+        nodes: { page: page.id, ids: ['pay'] },
+        missing: false,
+      },
+      author: { person: 'owner', session: null },
+      body: 'Who signs this?',
+    })
+    const update = (base: number, content: string) =>
+      call('update_artifact', {
+        id,
+        base_version: base,
+        files: [{ path: 'diagram.mmd', content }],
+      })
+    await update(1, FLOW.replace('Pay back', 'Refund'))
+    expect((await store.threads(id))[0]!.anchor).toMatchObject({
+      version: 2,
+      text: 'Refund',
+      missing: false,
+    })
+    const comments = await call('read_comments', { id })
+    expect(comments.error).toBeNull()
+    expect(JSON.stringify(comments.value)).toContain('"nodes":["pay"]')
+    await update(2, 'flowchart LR\nask --> check')
+    expect((await store.threads(id))[0]!.anchor.missing).toBe(true)
+  })
+
+  it('exports a page as SVG without scripts and as Mermaid that reads back', async () => {
+    const { value } = await make([
+      { path: 'diagram.mmd', content: 'flowchart LR\na["<script>x</script>"] --> b' },
+    ])
+    const found = await store.get(value.id as string)
+    const [svg] = await exportVersion(store, found, 'svg')
+    const text = Buffer.from(svg!.bytes).toString('utf8')
+    expect(text).toMatch(/^<svg/)
+    expect(text).not.toMatch(/<script|<image|<foreignObject|href=|url\(\s*['"]?http/i)
+    const [mmd] = await exportVersion(store, found, 'mmd')
+    const back = readMermaid(Buffer.from(mmd!.bytes).toString('utf8'))
+    expect(back.problems).toEqual([])
+    expect(back.page!.nodes.find((n) => n.id === 'a')!.text).toBe('<script>x</script>')
+  })
+
+  it('shows as a plain page of files to an app that has no viewer for it', () => {
+    const nodes = { kind: 'nodes' as const, nodes: [] }
+    expect(typeFor('diagram', undefined)).toBe('diagram')
+    expect(typeFor('diagram', null)).toBeNull()
+    expect(typeFor({ name: 'diagram', format: 1 }, ['document'])).toBeNull()
+    expect(typeFor('sheet', null)).toBe('sheet')
+    expect(changesFor(nodes, null)).toEqual({ kind: 'files', paths: ['diagram.json'] })
+    expect(changesFor(nodes, ['diagram'])).toBe(nodes)
   })
 })
 

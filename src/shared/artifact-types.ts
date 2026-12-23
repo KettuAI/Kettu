@@ -5,7 +5,7 @@ import { ARTIFACT_RESERVED } from './artifact-files'
 import type { Locale } from './locale'
 
 /** The built-in types. An artifact made from one holds only its content files. */
-export const ARTIFACT_TYPES = ['document', 'slides', 'sheet'] as const
+export const ARTIFACT_TYPES = ['document', 'slides', 'sheet', 'diagram'] as const
 
 export type ArtifactTypeName = (typeof ARTIFACT_TYPES)[number]
 
@@ -24,6 +24,7 @@ export const CURRENT_FORMATS: Readonly<Record<ArtifactTypeName, number>> = {
   document: 1,
   slides: 1,
   sheet: 1,
+  diagram: 1,
 }
 
 /** The file holding each type's content, beside its images. */
@@ -31,18 +32,21 @@ export const CONTENT_ENTRIES: Readonly<Record<ArtifactTypeName, string>> = {
   document: 'document.md',
   slides: 'slides.json',
   sheet: 'workbook.json',
+  diagram: 'diagram.json',
 }
 
 /** Where the types keep their pictures. */
 export const IMAGES_FOLDER = 'images/'
 
 /** What a type exports to; each is one file, except Markdown with pictures, a folder. */
-export type ArtifactExportFormat = 'docx' | 'md' | 'pptx' | 'xlsx' | 'csv' | 'pdf'
+export type ArtifactExportFormat =
+  'docx' | 'md' | 'pptx' | 'xlsx' | 'csv' | 'pdf' | 'png' | 'svg' | 'mmd'
 
 export const EXPORT_FORMATS: Readonly<Record<ArtifactTypeName, readonly ArtifactExportFormat[]>> = {
   document: ['docx', 'pdf', 'md'],
   slides: ['pptx', 'pdf'],
   sheet: ['xlsx', 'csv', 'pdf'],
+  diagram: ['png', 'svg', 'mmd'],
 }
 
 export const EXPORT_EXTENSIONS: Readonly<Record<ArtifactExportFormat, string>> = {
@@ -52,6 +56,9 @@ export const EXPORT_EXTENSIONS: Readonly<Record<ArtifactExportFormat, string>> =
   xlsx: 'xlsx',
   csv: 'csv',
   pdf: 'pdf',
+  png: 'png',
+  svg: 'svg',
+  mmd: 'mmd',
 }
 
 export const EXPORT_TYPES: Readonly<Record<ArtifactExportFormat, string>> = {
@@ -61,6 +68,9 @@ export const EXPORT_TYPES: Readonly<Record<ArtifactExportFormat, string>> = {
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   csv: 'text/csv',
   pdf: 'application/pdf',
+  png: 'image/png',
+  svg: 'image/svg+xml',
+  mmd: 'text/vnd.mermaid',
 }
 
 export function isExportFormat(
@@ -88,6 +98,7 @@ export const VIEWER_ENTRIES: Readonly<Record<ArtifactTypeName, Readonly<Record<n
     document: { 1: 'document' },
     slides: { 1: 'slides' },
     sheet: { 1: 'sheet' },
+    diagram: { 1: 'diagram' },
   }
 
 /** How a viewer page shows: as the user sees it, on a card's thumbnail, or every page to print. */

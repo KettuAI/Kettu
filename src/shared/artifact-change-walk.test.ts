@@ -342,4 +342,20 @@ describe('web artifact change-walk and entry resolution', () => {
     ).toEqual({ kind: 'change', index: 0 })
     expect(placeOf(framePlaces[0]!, true)).toEqual({ frame: 'f_home' })
   })
+
+  it("steps through a diagram's nodes, and to the page of one that is gone", () => {
+    const changes: ArtifactChanges = {
+      kind: 'nodes',
+      nodes: [
+        { page: 'p1', id: 'pay', name: 'Refund', change: 'edited' },
+        { page: 'p2', id: 'old', name: 'Old', change: 'removed' },
+      ],
+    }
+    const places = walkPlaces(changes)
+    expect(changeCount(changes)).toEqual({ unit: 'nodes', count: 2 })
+    expect(places.map((place) => place.key)).toEqual(['p1/pay', 'p2/old'])
+    expect(placeOf(places[0]!, true)).toEqual({ page: 'p1', node: 'pay' })
+    expect(placeOf(places[1]!, true)).toMatchObject({ page: 'p2' })
+    expect(cardPart(changes, 'light')).toEqual({ page: 'p1' })
+  })
 })

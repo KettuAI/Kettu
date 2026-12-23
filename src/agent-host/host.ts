@@ -23,6 +23,7 @@ import type { TerminalCall, TerminalCallAnswer } from '@shared/terminal-agent'
 import { DeviceAccessStore } from './devices/access'
 import { ArtifactPositionStore, LOCAL_DEVICE } from './artifacts/positions'
 import { ArtifactProjectFiles, csvShapeOf } from './artifacts/project-files'
+import { changesFor, typeFor } from './artifacts/known-types'
 import { officeFileLost, officeSummary } from './artifacts/office-summary'
 import { officeFormatOf, type OfficeSummary } from '@shared/artifact-office-file'
 import type nodeNet from 'node:net'
@@ -12792,7 +12793,7 @@ export class AgentHost {
       'usage.clearRecord': () => this.usage.clearRecord(),
       'usage.externalQuotas': () => this.externalQuotas.snapshot(),
       'usage.refreshExternalQuotas': (params) => this.externalQuotas.refresh(params ?? undefined),
-      'artifacts.list': async ({ deleted }) => {
+      'artifacts.list': async ({ deleted, types }, { device }) => {
         const [list, synced, office] = await Promise.all([
           artifacts.list({ deleted: deleted ?? false }),
           this.artifactProjectFiles.all(),
@@ -12800,13 +12801,14 @@ export class AgentHost {
         ])
         return list.map((artifact) => ({
           ...artifact,
+          type: typeFor(artifact.type, device ? (types ?? null) : undefined),
           scratch: this.scratch.contains(artifact.project),
           projectFile: synced.get(artifact.id) ?? null,
           officeFile: office.get(artifact.id) ?? null,
         }))
       },
       'artifacts.hidden': () => artifacts.hiddenIds(),
-      'artifacts.read': async ({ id, version }) => {
+      'artifacts.read': async ({ id, version, types }, { device }) => {
         const [read, strict] = await Promise.all([
           artifacts.read(id, version === undefined ? {} : { version }),
           artifacts.isStrict(id),
@@ -12820,7 +12822,7 @@ export class AgentHost {
             read.type || !read.files.some((f) => f.path === ARTIFACT_ENTRY)
               ? ''
               : await artifacts.entryText(read),
-          type: read.type,
+          type: typeFor(read.type, device ? (types ?? null) : undefined),
           strict,
           seen: read.artifact.seen,
           files: read.files.map((file) => ({
@@ -12848,8 +12850,11 @@ export class AgentHost {
         return artifacts.content(id, version)
       },
       'artifacts.versions': async ({ id }) => (await artifacts.versions(id)).map(versionSummary),
-      'artifacts.changes': async ({ id, from, to }) => ({
-        changes: await artifacts.changes(id, from, to),
+      'artifacts.changes': async ({ id, from, to, types }, { device }) => ({
+        changes: changesFor(
+          await artifacts.changes(id, from, to),
+          device ? (types ?? null) : undefined,
+        ),
       }),
       'artifacts.rename': ({ id, title }) => artifacts.rename(id, title),
       'artifacts.saveToProject': async ({ id, version, path: file, sync, replace }) => ({

@@ -2979,6 +2979,22 @@ describe('comment and direct edit requests', () => {
       posix['artifacts.comment']({ id, anchor: { ...anchor, text: 'x'.repeat(121) }, body: 'x' }),
     )
     rejects(() => posix['artifacts.comment']({ id, anchor, body: '  ' }))
+    const nodes = { page: 'refund', ids: ['pay', '\u68c0\u67e5'] }
+    expect(
+      posix['artifacts.comment']({ id, anchor: { ...anchor, nodes }, body: 'Hi' }).anchor.nodes,
+    ).toEqual(nodes)
+    for (const bad of [
+      null,
+      { page: 'a b', ids: ['pay'] },
+      { page: 'refund', ids: [] },
+      { page: 'refund', ids: ['pay', 'pay'] },
+      { page: 'refund', ids: ['<b>'] },
+      { page: 'refund', ids: Array.from({ length: 51 }, (_, i) => `n${i}`) },
+    ]) {
+      rejects(() =>
+        posix['artifacts.comment']({ id, anchor: { ...anchor, nodes: bad }, body: 'x' }),
+      )
+    }
   })
 
   it("takes an anchor on a document's block in its Markdown, and no other Markdown file", () => {

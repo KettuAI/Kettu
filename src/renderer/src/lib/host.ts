@@ -1,3 +1,4 @@
+import { ARTIFACT_TYPES } from '@shared/artifact-types'
 import type {
   HostEvent,
   HostMethod,
@@ -533,12 +534,22 @@ export function host<M extends HostMethod>(
   return hostAt(routeOf(method, params), method, params)
 }
 
+/** Asks for artifacts with the types this app has viewers for, which a paired host answers by. */
+function withArtifactTypes<M extends HostMethod>(method: M, params: HostParams<M>): HostParams<M> {
+  return method === 'artifacts.list' ||
+    method === 'artifacts.read' ||
+    method === 'artifacts.changes'
+    ? ({ ...(params as object), types: [...ARTIFACT_TYPES] } as HostParams<M>)
+    : params
+}
+
 /** A request to the host named, null being this computer. */
 export function hostAt<M extends HostMethod>(
   hostId: string | null,
   method: M,
-  params: HostParams<M>,
+  given: HostParams<M>,
 ): Promise<HostResult<M>> {
+  const params = withArtifactTypes(method, given)
   const contextSessionId =
     typeof params === 'object' &&
     params !== null &&

@@ -4642,11 +4642,16 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
     result: ExternalQuotaSnapshot
   }
   // Every artifact, newest first, or those in Recently deleted, the latest deletion first.
-  'artifacts.list': { params: { deleted?: boolean }; result: ArtifactSummary[] }
+  // `types` names the types the caller has a viewer for, here and in the two calls below: an
+  // artifact of another is given to a paired device as a plain page, whose viewer page it can open.
+  'artifacts.list': { params: { deleted?: boolean; types?: string[] }; result: ArtifactSummary[] }
   // Opaque ids of artifacts owned by another Kettu account and hidden from the current account.
   'artifacts.hidden': { params: void; result: string[] }
   // The latest version without `version`.
-  'artifacts.read': { params: { id: string; version?: number }; result: ArtifactContent }
+  'artifacts.read': {
+    params: { id: string; version?: number; types?: string[] }
+    result: ArtifactContent
+  }
   // The bytes of one file of a version, as an export takes them.
   'artifacts.file': {
     params: { id: string; version: number; path: string }
@@ -4670,7 +4675,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   // What changed from version `from` to `to`, any two versions, worked out from their content as
   // the shared comparison does; null when nothing did.
   'artifacts.changes': {
-    params: { id: string; from: number; to: number }
+    params: { id: string; from: number; to: number; types?: string[] }
     result: { changes: ArtifactChanges | null }
   }
   'artifacts.rename': { params: { id: string; title: string }; result: void }
