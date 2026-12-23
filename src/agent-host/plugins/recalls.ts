@@ -32,9 +32,13 @@ export function parseRecallsFile(data: Record<string, unknown>): RecallsFile {
   return { version: 1, etag, list }
 }
 
+export function recallsPath(userDataPath: string): string {
+  return path.join(userDataPath, 'state', 'plugin-recalls.json')
+}
+
 export function recallsFile(userDataPath: string, log: LogFn): JsonFile<RecallsFile> {
   return new JsonFile<RecallsFile>({
-    file: path.join(userDataPath, 'state', 'plugin-recalls.json'),
+    file: recallsPath(userDataPath),
     version: 1,
     migrations: {},
     parse: parseRecallsFile,
@@ -61,6 +65,7 @@ export interface RecallsDeps {
 
 export class PluginRecalls {
   private data: RecallsFile = emptyRecallsFile()
+  private reading: Promise<void> | null = null
   private loading: Promise<void> | null = null
   private asking: Promise<boolean> | null = null
   private timer: ReturnType<typeof setTimeout> | null = null
@@ -128,8 +133,12 @@ export class PluginRecalls {
     clearTimeout(limit)
   }
 
-  private load(): Promise<void> {
-    this.loading ??= this.deps.file
+  /**
+   * Reads the kept list without applying it, for what has to know it before the first plugin
+   * starts. One that cannot be read counts as none.
+   */
+  read(): Promise<void> {
+    this.reading ??= this.deps.file
       .load()
       .catch((error: unknown) => {
         this.deps.log('warn', `Could not read the kept recalls: ${(error as Error).message}`)
@@ -137,8 +146,14 @@ export class PluginRecalls {
       })
       .then((data) => {
         this.data = data
-        if (data.list) this.deps.apply(data.list)
       })
+    return this.reading
+  }
+
+  private load(): Promise<void> {
+    this.loading ??= this.read().then(() => {
+      if (this.data.list) this.deps.apply(this.data.list)
+    })
     return this.loading
   }
 

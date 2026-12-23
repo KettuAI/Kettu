@@ -685,6 +685,22 @@ describe('start option normalization, wanted deduplication, and pre-start valida
     expect(loadedModels?.choices).toEqual(piModels.choices)
   })
 
+  it('keeps the program the options were read from over a restart', async () => {
+    const root = await tempFolder('kettu-agent-options-programs-')
+    const open = () =>
+      new AgentOptionsStore({ file: agentOptionsFile(root, () => {}), changed: () => {} })
+    const store = open()
+    expect(store.programOf('codex')).toBeNull()
+    store.setProgram('codex', 'runtime:0.120.0|bin:/bin/codex:1:10:100')
+    await store.flush()
+    const reloaded = open()
+    await reloaded.load()
+    expect(reloaded.programOf('codex')).toBe('runtime:0.120.0|bin:/bin/codex:1:10:100')
+    expect(
+      parseAgentOptionsFile({ version: 1, agents: {}, programs: { codex: 7, nobody: 'x' } }),
+    ).not.toHaveProperty('programs')
+  })
+
   it('keeps which cached commands stack', () => {
     const plan = { name: 'plan', description: 'Plan', stackable: true }
     const compact = { name: 'compact', description: 'Compact' }

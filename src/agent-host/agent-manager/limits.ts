@@ -64,7 +64,7 @@ import {
   antigravityTierMultiple,
 } from '../vendor-usage/antigravity'
 import { cursorModelsConfigOption, parseCursorModelList } from '../acp/cursor-config'
-import { fingerprintHermesConfig, readHermesConfigOption } from '../acp/hermes-config'
+import { hermesConfigState, readHermesConfigOption } from '../acp/hermes-config'
 import { hasEmptyAgyModelTable, validAgyModelChoices } from '../acp/agy-model'
 import {
   antigravityAuthFailureKind,
@@ -1124,9 +1124,18 @@ export class UsageLimits {
       slot.hermesConfigFingerprint ??
       this.host.hooks().optionsMeta?.(slot.id)?.configFingerprint ??
       null
-    if (last === null) return false
-    const current = await fingerprintHermesConfig(this.hermesConfigOptions(slot))
-    return current !== last
+    const current = await hermesConfigState(this.hermesConfigOptions(slot))
+    if (last !== null) return current.fingerprint !== last
+    // Options kept by a version of Kettu that did not note the file: its time says whether it
+    // changed since they were read, and one that did not is noted now.
+    const meta = this.host.hooks().optionsMeta?.(slot.id) ?? null
+    if (!meta) return false
+    // The file's time has parts of a millisecond, the other one has none.
+    const changedAt = Math.floor(current.mtimeMs)
+    if (changedAt > 0 && (meta.hasModelOption === false || changedAt > meta.observedAt)) return true
+    slot.hermesConfigFingerprint = current.fingerprint
+    this.host.hooks().optionsFingerprintSeen?.(slot.id, current.fingerprint)
+    return false
   }
 
   /**
@@ -1145,7 +1154,9 @@ export class UsageLimits {
       }
       return null
     }
-    const config = [read.option]
+    // The file names the models alone, so what else a session offered stays.
+    const kept = this.host.hooks().optionsMeta?.(slot.id)?.config ?? []
+    const config = [read.option, ...kept.filter(({ category }) => category !== 'model')]
     this.host.hooks().optionsSeen(slot.id, config, this.host.deps.reportsDir)
     slot.hermesConfigFingerprint = read.fingerprint
     this.host.hooks().optionsFingerprintSeen?.(slot.id, read.fingerprint)

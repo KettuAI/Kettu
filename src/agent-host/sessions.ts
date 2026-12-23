@@ -2000,6 +2000,7 @@ export class SessionManager {
         return {
           observedAt: entry.observedAt,
           configFingerprint: deps.options?.configFingerprint(agentId) ?? null,
+          program: deps.options?.programOf(agentId) ?? null,
           hasModelOption: hasModelOption(entry.config),
           config: entry.config,
         }
@@ -2007,6 +2008,7 @@ export class SessionManager {
       optionsFingerprintSeen: (agentId, fingerprint) => {
         deps.options?.setConfigFingerprint(agentId, fingerprint)
       },
+      optionsProgramSeen: (agentId, program) => deps.options?.setProgram(agentId, program),
       optionsSeen: (agentId, config, folder, modelLevels, modelSpeeds, options) => {
         if (this.isDegradedAgyConfig(agentId, config, { requireModelOption: true })) return
         if (
@@ -40193,6 +40195,17 @@ export class SessionManager {
     for (const key of [...this.modelsRefreshed.keys()]) {
       if (key === agentId || key.startsWith(prefix)) this.modelsRefreshed.delete(key)
     }
+  }
+
+  /** The agent's models were just read by hand, so the sessions a window shows list them too. */
+  async refreshAgentModels(agentId: AgentId): Promise<void> {
+    this.clearModelsRefreshed(agentId)
+    const shown = [...this.live.values()].filter(
+      (live) =>
+        live.record.agentId === agentId && !live.prepared && this.watchers.get(live.id)?.size,
+    )
+    for (const live of shown) live.modelsReadAt = null
+    await Promise.all(shown.map((live) => this.refreshModels(live.id)))
   }
 
   /** Agent-wide or scope-matched fresh catalog options applicable to a detached session, if any. */

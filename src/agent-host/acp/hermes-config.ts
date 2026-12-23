@@ -41,6 +41,8 @@ export interface HermesConfigModel {
 export interface ParsedHermesConfig {
   defaultModel: string | null
   models: HermesConfigModel[]
+  /** The keys of `providers`, by the lowercase name the provider is shown by, where they differ. */
+  providerKeys?: ReadonlyMap<string, string>
 }
 
 /** Legacy/unstable ACP `SessionModelState` returned by `hermes acp` on session setup. */
@@ -58,6 +60,7 @@ export interface HermesConfigReadResult {
   option: ConfigOption | null
   path: string | null
   fingerprint: string
+  providerKeys?: ReadonlyMap<string, string>
 }
 
 type ConfigChoice = NonNullable<ConfigOption['choices']>[number]
@@ -256,6 +259,7 @@ function collectProviderEntry(
   rawProvider: unknown,
   fallbackName: string | null,
   byId: Map<string, HermesConfigModel>,
+  keys: Map<string, string>,
 ): void {
   if (!isRecord(rawProvider)) return
   if (rawProvider.enabled === false || rawProvider.disabled === true) return
@@ -274,6 +278,10 @@ function collectProviderEntry(
     return
   }
 
+  const shown = providerName?.toLowerCase()
+  const key = fallbackName?.toLowerCase()
+  if (shown && key && shown !== key) keys.set(shown, key)
+
   collectModelCollection(rawProvider.models, byId, providerName)
 
   const providerDefault =
@@ -285,16 +293,20 @@ function collectProviderEntry(
   }
 }
 
-function collectProviders(rawProviders: unknown, byId: Map<string, HermesConfigModel>): void {
+function collectProviders(
+  rawProviders: unknown,
+  byId: Map<string, HermesConfigModel>,
+  keys: Map<string, string>,
+): void {
   if (Array.isArray(rawProviders)) {
     for (const item of rawProviders) {
-      collectProviderEntry(item, null, byId)
+      collectProviderEntry(item, null, byId, keys)
     }
     return
   }
   if (isRecord(rawProviders)) {
     for (const [key, value] of Object.entries(rawProviders)) {
-      collectProviderEntry(value, nonEmptyString(key), byId)
+      collectProviderEntry(value, nonEmptyString(key), byId, keys)
     }
   }
 }
@@ -326,6 +338,7 @@ export function parseHermesConfigYaml(content: string): ParsedHermesConfig {
   if (!isRecord(parsed)) return { defaultModel: null, models: [] }
 
   const byId = new Map<string, HermesConfigModel>()
+  const keys = new Map<string, string>()
 
   let defaultModel: string | null = null
   let defaultName: string | null = null
@@ -366,10 +379,11 @@ export function parseHermesConfigYaml(content: string): ParsedHermesConfig {
     defaultDescription = null
   }
 
-  collectProviders(parsed.custom_providers, byId)
-  collectProviders(parsed.providers, byId)
+  collectProviders(parsed.custom_providers, byId, keys)
+  collectProviders(parsed.providers, byId, keys)
   collectModelCollection(parsed.models, byId, null)
 
+  const providerKeys = keys.size > 0 ? { providerKeys: keys } : {}
   let resolvedDefault = defaultModel
   if (defaultModel) {
     if (byId.has(defaultModel)) {
@@ -402,12 +416,12 @@ export function parseHermesConfigYaml(content: string): ParsedHermesConfig {
         }
         const reordered = new Map<string, HermesConfigModel>([[defaultModel, activeEntry]])
         for (const [id, model] of byId) reordered.set(id, model)
-        return { defaultModel: resolvedDefault, models: [...reordered.values()] }
+        return { defaultModel: resolvedDefault, models: [...reordered.values()], ...providerKeys }
       }
     }
   }
 
-  return { defaultModel: resolvedDefault, models: [...byId.values()] }
+  return { defaultModel: resolvedDefault, models: [...byId.values()], ...providerKeys }
 }
 
 /** Converts parsed Hermes `config.yaml` models into Kettu's standard `model` `ConfigOption`. */
@@ -444,17 +458,27 @@ function isMissingFsError(error: unknown): boolean {
 export async function fingerprintHermesConfig(
   options: HermesConfigLocateOptions = {},
 ): Promise<string> {
+  return (await hermesConfigState(options)).fingerprint
+}
+
+/** The fingerprint with the time the file was last changed, 0 without one. */
+export async function hermesConfigState(
+  options: HermesConfigLocateOptions = {},
+): Promise<{ fingerprint: string; mtimeMs: number }> {
   const candidates = resolveHermesConfigPaths(options)
   for (const candidate of candidates) {
     try {
       const info = await stat(candidate)
       if (!info.isFile()) continue
-      return `${candidate}:${info.mtimeMs}:${info.size}`
+      return {
+        fingerprint: `${candidate}:${info.mtimeMs}:${info.size}`,
+        mtimeMs: info.mtimeMs,
+      }
     } catch {
       continue
     }
   }
-  return `missing:${candidates[0] ?? ''}`
+  return { fingerprint: `missing:${candidates[0] ?? ''}`, mtimeMs: 0 }
 }
 
 /**
@@ -475,6 +499,7 @@ export async function readHermesConfigOption(
         option: hermesModelsConfigOption(parsed),
         path: candidate,
         fingerprint: `${candidate}:${info.mtimeMs}:${info.size}`,
+        ...(parsed.providerKeys ? { providerKeys: parsed.providerKeys } : {}),
       }
     } catch (error) {
       if (isMissingFsError(error)) continue
@@ -583,6 +608,7 @@ function customProviderModelParts(value: string): { group: string; id: string } 
 export function mergeHermesModelConfig(
   liveConfig: readonly ConfigOption[],
   configModelOption: ConfigOption | null,
+  providerKeys?: ReadonlyMap<string, string>,
 ): ConfigOption[] {
   if (
     !configModelOption ||
@@ -617,7 +643,11 @@ export function mergeHermesModelConfig(
   for (const choice of configChoices) {
     configByValue.set(choice.value, choice)
     if (choice.group) {
-      configByGroupAndId.set(`${choice.group.trim().toLowerCase()}\0${choice.value}`, choice)
+      const shown = choice.group.trim().toLowerCase()
+      // Hermes names a provider in a model's id by its key, or by its name with dashes for spaces.
+      for (const group of [shown, shown.replace(/\s+/g, '-'), providerKeys?.get(shown)]) {
+        if (group) configByGroupAndId.set(`${group}\0${choice.value}`, choice)
+      }
     }
   }
 

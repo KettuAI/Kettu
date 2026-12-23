@@ -350,4 +350,16 @@ describe('DirectWindowEvents direct remote RPC routing', () => {
     expect(win2.closed).toBe(true)
     expect(events.pendingRequestCount).toBe(0)
   })
+
+  it("tells main and the windows of another computer's reminder, whose notification main closes", () => {
+    const events = new DirectWindowEvents()
+    events.setEnabled(true)
+    const window = makeWindowPort()
+    events.connectWindow(1, window.channel)
+    const toMain = vi.fn()
+    const message = { type: 'event', event: { type: 'reminder.changed', removedId: 'r1' } }
+    events.dispatch(HOST_A, message, toMain)
+    expect(toMain).toHaveBeenCalledTimes(1)
+    expect(window.sent).toContainEqual({ kind: 'message', hostId: HOST_A, message })
+  })
 })

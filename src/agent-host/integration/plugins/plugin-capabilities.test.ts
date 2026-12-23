@@ -967,6 +967,50 @@ describe('plugin-safety', () => {
     return folder
   }
 
+  it('reads the kept recalls before any plugin of the last run is on', async () => {
+    const userDataPath = await tempFolder('kettu-plugin-kept-host-')
+    const recalled: PluginRecall[] = []
+    const start = async () => {
+      const host = await startTestHost({
+        pluginHost: true,
+        userDataPath,
+        recalls: () => recalled,
+      })
+      hosts.push(host)
+      return host
+    }
+    const first = await start()
+    const window = first.connect()
+    const plan = await window.request('plugins.inspect', {
+      source: { kind: 'local', path: await writeLookup() },
+    })
+    const { id, fingerprint } = await window.request('plugins.install', { token: plan.token })
+    await first.stop()
+    hosts.splice(0)
+
+    recalled.push({
+      id: 'r-1',
+      fingerprints: [fingerprint!],
+      reason: { en: 'Off.', 'zh-CN': '关。' },
+      recalledAt: 1,
+    })
+    await writeFile(
+      path.join(userDataPath, 'state', 'plugin-recalls.json'),
+      JSON.stringify({
+        version: 1,
+        etag: null,
+        list: { version: 1, updatedAt: 1, recalls: recalled },
+      }),
+    )
+    const second = await start()
+    const [plugin] = (await second.connect().request('plugins.list', undefined)).plugins
+    expect(plugin).toMatchObject({ id, enabled: false, recall: { stopped: true } })
+    const told = second.sent.filter((message) => message.type === 'host:plugin-state')
+    expect(told.length).toBeGreaterThan(0)
+    // Not even for a moment: whatever is on by then may start its script and its program.
+    for (const { permissions } of told) expect(permissions).not.toHaveProperty(id)
+  })
+
   it('keeps what a script did over a restart, and a recall stops it until it is withdrawn', async () => {
     let asked = 0
     const server = createServer((request, response) => {

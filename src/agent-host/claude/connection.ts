@@ -120,6 +120,7 @@ import {
   QUESTIONS_SKIPPED,
   REJECTED,
 } from './permissions'
+import { mcpPreToolUseMatcher, writeOptionHook } from './pre-tool-use'
 import { findClaudeTranscript } from '../prompt-cache'
 import { ReplayGate } from '../replay-pace'
 import { replayHistory } from './replay'
@@ -770,32 +771,10 @@ function claudeServers(servers: readonly McpServer[]): Record<string, McpServerC
   )
 }
 
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
-
 function toolInputRecord(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : {}
-}
-
-/** Regex matcher scoping `PreToolUse` only to MCP servers with auto-allowed tools or Kettu's gateway. */
-function mcpPreToolUseMatcher(servers: readonly McpServer[]): string | null {
-  const names = [
-    ...new Set(
-      servers.flatMap((server) =>
-        server.type !== 'stdio' &&
-        ((server.autoAllow?.length ?? 0) > 0 || server.name === SERVICE_NAME)
-          ? [server.name]
-          : [],
-      ),
-    ),
-  ]
-  if (names.length === 0) return null
-  return names.length === 1
-    ? `^mcp__${escapeRegExp(names[0]!)}__`
-    : `^mcp__(?:${names.map(escapeRegExp).join('|')})__`
 }
 
 function errorText(error: unknown): string {
@@ -1947,6 +1926,7 @@ export class ClaudeConnection implements AgentConnection {
         ],
       })
     }
+    if (!bare) preToolUseHooks.push(writeOptionHook(() => session.choices.mode))
     // Every tool goes past the plugins that may stop one, whatever its permission says.
     if (!bare) {
       preToolUseHooks.push({
