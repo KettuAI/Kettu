@@ -7004,7 +7004,7 @@ describe('ConfigSyncManager never loses items that were not synced (#9136, #9137
       keptRunSessions: 200,
       keepAllRunSessions: true,
     })
-    await sendBackWithout(a, vault, 'optional', id, ['keepAllRunSessions'])
+    await sendBackWithout(a, vault, 'optional', id, ['keepAllRunSessions', 'hold'])
     for (const each of [a, b, a, b]) {
       expect(await each.sync()).toMatchObject({ conflicts: [], pushed: 0 })
       expect(each.adapter.routines.get(id)?.keepAllRunSessions).toBe(true)
