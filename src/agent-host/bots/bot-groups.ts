@@ -7,7 +7,7 @@ import {
   type BotGroupsState,
 } from '@shared/bot-groups'
 import { MAX_PROJECT_GROUPS, normalizeReorderedGroups } from '@shared/project-groups'
-import { invalidParams, notFound } from '../errors'
+import { HostError, invalidParams, notFound } from '../errors'
 import { t } from '../i18n'
 import { JsonFile, type LogFn } from '../storage'
 import { botGroupName } from '../validate/bot-groups'
@@ -33,11 +33,40 @@ export function botGroupsFile(userDataPath: string, log: LogFn): JsonFile<BotGro
   })
 }
 
+function groupIn(state: BotGroupsState, id: string): BotGroup {
+  const group = state.groups.find((item) => item.id === id)
+  if (!group) throw notFound(t('bot.groups.missing'))
+  return group
+}
+
+/** The groups with one more, in the last place. */
+function withGroup(groups: readonly BotGroup[], id: string, name: string): BotGroup[] {
+  if (groups.length >= MAX_PROJECT_GROUPS) {
+    throw invalidParams(t('bot.groups.tooMany', { max: MAX_PROJECT_GROUPS }))
+  }
+  return [...groups, { id, name, order: groups.length }]
+}
+
+/** The state with a Bot in a group, or in none with null; null when it is there already. */
+function withMember(
+  state: BotGroupsState,
+  botId: string,
+  groupId: string | null,
+): BotGroupsState | null {
+  if ((state.members[botId] ?? null) === groupId) return null
+  const members = { ...state.members }
+  if (groupId === null) delete members[botId]
+  else members[botId] = groupId
+  return { ...state, members }
+}
+
 /** The sidebar groups of the Bots that live on this computer. */
 export class BotGroups {
   private readonly file: JsonFile<BotGroupsState>
   private state: BotGroupsState = { groups: [], members: {} }
   private reading: Promise<void> | null = null
+  /** The changes in turn, so each starts from what the one before it left on disk. */
+  private changing: Promise<unknown> = Promise.resolve()
 
   constructor(private readonly host: BotGroupsHost) {
     this.file = botGroupsFile(host.userDataPath, host.log)
@@ -63,20 +92,28 @@ export class BotGroups {
     }
   }
 
-  private async commit(next: BotGroupsState): Promise<BotGroupsState> {
-    this.state = next
-    const view = this.view()
-    this.host.changed(view)
-    this.file.save(next)
-    // On disk before the answer, so a group made just before Kettu quits is there again.
-    await this.file.flushWritten()
-    return view
-  }
-
-  private group(id: string): BotGroup {
-    const group = this.state.groups.find((item) => item.id === id)
-    if (!group) throw notFound(t('bot.groups.missing'))
-    return group
+  /**
+   * Makes one change, on disk before the answer, so a group made just before Kettu quits is there
+   * again. A change that cannot be written is refused and leaves the groups as they were. `edit`
+   * gives null when there is nothing to change.
+   */
+  private change(edit: (state: BotGroupsState) => BotGroupsState | null): Promise<void> {
+    const change = this.changing.then(async () => {
+      const before = this.state
+      const next = edit(before)
+      if (!next) return
+      if (this.file.readOnly) throw new HostError('unavailable', t('bot.groups.newer'))
+      this.file.save(next)
+      if (!(await this.file.flushWritten())) {
+        // The file tries a failed write again by itself: this has it write the old groups instead.
+        this.file.save(before)
+        throw new HostError('unavailable', t('bot.groups.notSaved'))
+      }
+      this.state = next
+      this.host.changed(this.view())
+    })
+    this.changing = change.catch(() => {})
+    return change
   }
 
   async list(): Promise<BotGroupsState> {
@@ -87,65 +124,64 @@ export class BotGroups {
   /** Makes a group after the others, with the Bots named already in it. */
   async create(rawName: string, botIds: readonly string[] = []): Promise<BotGroup> {
     await Promise.all([this.host.load(), this.read()])
+    const id = randomUUID()
     const name = botGroupName(rawName)
-    if (this.state.groups.length >= MAX_PROJECT_GROUPS) {
-      throw invalidParams(t('bot.groups.tooMany', { max: MAX_PROJECT_GROUPS }))
-    }
-    const group = { id: randomUUID(), name, order: this.state.groups.length }
-    const members = { ...this.state.members }
-    for (const botId of botIds) if (this.host.hasBot(botId)) members[botId] = group.id
-    await this.commit({ groups: [...this.state.groups, group], members })
-    return { ...group }
+    await this.change((state) => {
+      const members = { ...state.members }
+      for (const botId of botIds) if (this.host.hasBot(botId)) members[botId] = id
+      return { groups: withGroup(state.groups, id, name), members }
+    })
+    return { ...groupIn(this.state, id) }
   }
 
   async rename(id: string, rawName: string): Promise<BotGroup> {
     await this.read()
     const name = botGroupName(rawName)
-    const renamed = { ...this.group(id), name }
-    await this.commit({
-      ...this.state,
-      groups: this.state.groups.map((group) => (group.id === id ? renamed : group)),
+    await this.change((state) => {
+      const renamed = { ...groupIn(state, id), name }
+      return { ...state, groups: state.groups.map((group) => (group.id === id ? renamed : group)) }
     })
-    return { ...renamed }
+    return { ...groupIn(this.state, id) }
   }
 
   /** Dissolves a group. Its Bots stay as they are, ungrouped. */
   async delete(id: string): Promise<void> {
     await this.read()
-    this.group(id)
-    const members = Object.entries(this.state.members).filter(([, groupId]) => groupId !== id)
-    await this.commit({
-      groups: normalizeReorderedGroups(
-        this.state.groups.filter((group) => group.id !== id),
-        [],
-      ),
-      members: Object.fromEntries(members),
+    await this.change((state) => {
+      groupIn(state, id)
+      return {
+        groups: normalizeReorderedGroups(
+          state.groups.filter((group) => group.id !== id),
+          [],
+        ),
+        members: Object.fromEntries(
+          Object.entries(state.members).filter(([, groupId]) => groupId !== id),
+        ),
+      }
     })
   }
 
   async reorder(ids: readonly string[]): Promise<BotGroup[]> {
     await this.read()
-    const { groups } = await this.commit({
-      ...this.state,
-      groups: normalizeReorderedGroups(this.state.groups, ids),
-    })
-    return groups
+    await this.change((state) => ({
+      ...state,
+      groups: normalizeReorderedGroups(state.groups, ids),
+    }))
+    return this.view().groups
   }
 
   /** Puts a Bot into a group, or takes it out with null. */
   async assign(botId: string, groupId: string | null): Promise<void> {
     await Promise.all([this.host.load(), this.read()])
-    if (!this.host.hasBot(botId)) throw notFound(`Bot ${botId} not found`)
-    if (groupId !== null) this.group(groupId)
-    if ((this.state.members[botId] ?? null) === groupId) return
-    await this.commit({ ...this.state, members: this.without(botId, groupId) })
+    await this.change((state) => {
+      this.requireBot(botId)
+      if (groupId !== null) groupIn(state, groupId)
+      return withMember(state, botId, groupId)
+    })
   }
 
-  private without(botId: string, groupId: string | null): Record<string, string> {
-    const members = { ...this.state.members }
-    if (groupId === null) delete members[botId]
-    else members[botId] = groupId
-    return members
+  private requireBot(botId: string): void {
+    if (!this.host.hasBot(botId)) throw notFound(`Bot ${botId} not found`)
   }
 
   /** The name of a Bot's group, which goes along when the Bot moves to another computer. */
@@ -156,16 +192,21 @@ export class BotGroups {
   }
 
   /** Puts a Bot that moved in into the group of that name, made when there is none yet. */
-  async join(botId: string, name: string): Promise<void> {
-    await this.read()
-    const group = botGroupNamed(this.state, name) ?? (await this.create(name))
-    await this.assign(botId, group.id)
+  async join(botId: string, rawName: string): Promise<void> {
+    await Promise.all([this.host.load(), this.read()])
+    await this.change((state) => {
+      this.requireBot(botId)
+      const known = botGroupNamed(state, rawName)
+      if (known) return withMember(state, botId, known.id)
+      const id = randomUUID()
+      const groups = withGroup(state.groups, id, botGroupName(rawName))
+      return withMember({ ...state, groups }, botId, id)
+    })
   }
 
   /** Forgets a Bot that was deleted or moved away. Its group stays, empty or not. */
   async forget(botId: string): Promise<void> {
     await this.read()
-    if (this.state.members[botId] === undefined) return
-    await this.commit({ ...this.state, members: this.without(botId, null) })
+    await this.change((state) => withMember(state, botId, null))
   }
 }
