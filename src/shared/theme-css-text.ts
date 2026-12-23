@@ -89,24 +89,54 @@ function elsewhere(selector: Selector): void {
   selector.children.fromArray(nodes)
 }
 
-const isKeyframes = (node: Atrule | null): boolean =>
-  node !== null && /^(?:-webkit-)?keyframes$/.test(nameOf(node.name))
+const isKeyframes = (node: Atrule): boolean => /^(?:-[a-z]+-)?keyframes$/.test(nameOf(node.name))
+
+/**
+ * Takes what writes text out of an animation's steps, everywhere: a step has no selector to keep
+ * it off a surface with. Says whether there was any.
+ */
+function stripSteps(steps: Block): boolean {
+  let changed = false
+  walk(steps, {
+    visit: 'Declaration',
+    enter(node, item, list) {
+      if (!writes(node)) return
+      list.remove(item)
+      changed = true
+    },
+  })
+  return changed
+}
+
+/** Drops what does not read as CSS, since nobody can say what it matches or writes. */
+function dropUnread(ast: CssNode): boolean {
+  let changed = false
+  walk(ast, (node) => {
+    if (node.type !== 'StyleSheet' && node.type !== 'Block') return
+    node.children.forEach((child, item, list) => {
+      if (child.type !== 'Raw' && !(child.type === 'Rule' && child.prelude.type === 'Raw')) return
+      list.remove(item)
+      changed = true
+    })
+  })
+  return changed
+}
 
 export function keepTextOffTrust(css: string): string {
   const ast = parse(css, { parseCustomProperty: false })
-  let animates = false
-  let changed = false
+  let changed = dropUnread(ast)
+  walk(ast, {
+    visit: 'Atrule',
+    enter(node: Atrule) {
+      if (node.block && isKeyframes(node) && stripSteps(node.block)) changed = true
+    },
+  })
   const made = new WeakSet<CssNode>()
   walk(ast, {
     visit: 'Rule',
     enter(rule: Rule, item, list) {
       if (made.has(rule)) return
       if (!holdsText(rule.block)) return
-      // A step of an animation has no selector to keep it off with.
-      if (isKeyframes(this.atrule)) {
-        animates = true
-        return
-      }
       changed = true
       const text = clone(rule) as Rule
       made.add(text)
@@ -121,8 +151,5 @@ export function keepTextOffTrust(css: string): string {
       else list.appendData(text)
     },
   })
-  const kept = changed ? generate(ast) : css
-  if (!animates) return kept
-  const still = ['before', 'after', 'marker'].map((pseudo) => `:is(${TRUST},${TRUST} *)::${pseudo}`)
-  return `${kept}\n${still.join(',')}{animation:none!important}`
+  return changed ? generate(ast) : css
 }

@@ -23,10 +23,31 @@ it.each([
   expect(keepTextOffTrust(css)).toBe(expected)
 })
 
-it('stops an animation that writes text there', () => {
-  const css = "@keyframes a{from{content:'x'}}"
-  const kept = keepTextOffTrust(css)
-  expect(kept.startsWith(css)).toBe(true)
-  expect(kept).toContain('[data-kettu-trust] *)::before')
-  expect(kept).toContain('animation:none!important')
+it.each([
+  ["@keyframes a{from{content:'x';color:red}}", '@keyframes a{from{color:red}}'],
+  ["@KEYFRAMES a{0%,100%{CONTENT:'x'!important}}", '@KEYFRAMES a{0%,100%{}}'],
+  ["@-webkit-keyframes a{to{content:'x'}}", '@-webkit-keyframes a{to{}}'],
+  ["@\\6b eyframes a{to{c\\6fntent:'x'}}", '@\\6b eyframes a{to{}}'],
+  [
+    "@media all{@supports (color:red){@keyframes a{to{content:'x'}}}}",
+    '@media all{@supports (color:red){@keyframes a{to{}}}}',
+  ],
+  ["@keyframes a{to{@media all{content:'x'}}}", '@keyframes a{to{@media all{}}}'],
+  ["@keyframes a{@media all{to{content:'x'}}}", '@keyframes a{@media all{to{}}}'],
+  ["@keyframes a{to{list-style:'x';opacity:1}}", '@keyframes a{to{opacity:1}}'],
+  [
+    "@keyframes a{to{list-style-type:'x';-webkit-text-emphasis:'x';text-overflow:'x';quotes:'x' 'y'}}",
+    '@keyframes a{to{}}',
+  ],
+])('takes text out of the steps of an animation: %s', (css, expected) => {
+  expect(keepTextOffTrust(css)).toBe(expected)
+})
+
+it('leaves an animation that writes no text as it is', () => {
+  const css = '@keyframes a{from{content:"";opacity:0}to{list-style:disc;rotate:1turn}}'
+  expect(keepTextOffTrust(css)).toBe(css)
+})
+
+it('drops a rule whose selector does not read', () => {
+  expect(keepTextOffTrust('b{color:red}} .a{color:blue}')).toBe('b{color:red}')
 })

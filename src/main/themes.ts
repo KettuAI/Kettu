@@ -39,6 +39,7 @@ import {
   type ThemePackageResult,
   type CheckedThemePackage,
 } from '@shared/theme-package'
+import { classifyAssetKind, themeAssetKinds } from '@shared/theme-paths'
 import {
   isThemePreviewAsset,
   isThemeTweakAssetPath,
@@ -63,6 +64,7 @@ import {
 } from '@shared/theme-tweaks'
 import type { ComponentId } from '@shared/theme-components/catalog'
 import {
+  checkComponent,
   COMPONENTS_DIR,
   THEME_COMPONENT_MAX_BYTES,
   type ThemeComponentProblem,
@@ -327,31 +329,6 @@ async function mapWithConcurrency<T, R>(
   }
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, run))
   return results
-}
-
-function classifyAssetKind(relativePath: string): ThemeAssetKind | null {
-  const slash = relativePath.lastIndexOf('/')
-  const name = slash >= 0 ? relativePath.slice(slash + 1) : relativePath
-  const dot = name.lastIndexOf('.')
-  const ext = dot > 0 ? name.slice(dot).toLowerCase() : ''
-  if (
-    ext === '.png' ||
-    ext === '.jpg' ||
-    ext === '.jpeg' ||
-    ext === '.webp' ||
-    ext === '.gif' ||
-    ext === '.avif'
-  ) {
-    return 'image'
-  }
-  if (ext === '.svg') return 'svg'
-  if (ext === '.mp4' || ext === '.webm') return 'video'
-  if (ext === '.woff2' || ext === '.ttf' || ext === '.otf') return 'font'
-  if (ext === '.wav' || ext === '.mp3' || ext === '.ogg' || ext === '.m4a' || ext === '.flac') {
-    return 'audio'
-  }
-  if (ext === '.json') return 'code'
-  return null
 }
 
 function isInsideRoot(realRoot: string, realTarget: string): boolean {
@@ -2003,14 +1980,7 @@ export class ThemeStore {
   }
 
   private availableAssetsMap(id: string): Map<string, ThemeAssetKind> {
-    const map = new Map<string, ThemeAssetKind>()
-    if (id !== BUILTIN_THEME_ID) {
-      const installed = this.shown(id)
-      for (const asset of installed?.assets ?? []) {
-        const kind = classifyAssetKind(asset)
-        if (kind) map.set(asset, kind)
-      }
-    }
+    const map = themeAssetKinds(id === BUILTIN_THEME_ID ? [] : this.shown(id)?.assets)
     const tweakEntry = this.tweaks.get(id)
     if (tweakEntry) {
       for (const [asset, kind] of tweakEntry.assets) {
@@ -2031,11 +2001,7 @@ export class ThemeStore {
       const data = await readCapped(cssPath, THEME_ASSET_MAX_BYTES.css)
       if (!data) return null
       const cssText = UTF8.decode(data)
-      const assetsMap = new Map<string, ThemeAssetKind>()
-      for (const asset of installed.assets ?? []) {
-        const kind = classifyAssetKind(asset)
-        if (kind) assetsMap.set(asset, kind)
-      }
+      const assetsMap = themeAssetKinds(installed.assets)
       const svgFilterIds = await loadSvgFilterIds(cssText, assetsMap, async (assetPath) => {
         const resolved = await resolveSafeFileInRoot(root, assetPath)
         if (!resolved) return null
@@ -2086,7 +2052,7 @@ export class ThemeStore {
     )
   }
 
-  /** The templates and styles of the parts a theme draws itself, as its package holds them. */
+  /** The templates and styles of the parts a theme draws itself, those that pass the check. */
   async readComponents(id: string): Promise<ThemeComponentSource[]> {
     if (!THEME_ID.test(id)) return []
     return this.withStableDiskRead(
@@ -2094,24 +2060,33 @@ export class ThemeStore {
         const root = this.packageRootOf(id)
         const own = this.shown(id)?.components ?? []
         if (!root || own.length === 0) return []
+        const assets = themeAssetKinds(this.shown(id)?.assets)
         const read = async (path: string): Promise<string> => {
           const file = await resolveSafeFileInRoot(root, path)
-          const data = file ? await readCapped(file, THEME_COMPONENT_MAX_BYTES) : null
-          return data ? UTF8.decode(data) : ''
+          if (!file) return ''
+          const data = await readCapped(file, THEME_COMPONENT_MAX_BYTES)
+          if (!data) throw new Error(`${path} is too large`)
+          return UTF8.decode(data)
         }
-        try {
-          return await Promise.all(
-            own.map(async (component) => ({
-              id: component,
-              html: await read(`${COMPONENTS_DIR}${component}.html`),
-              css: await read(`${COMPONENTS_DIR}${component}.css`),
-            })),
-          )
-        } catch {
-          return []
-        }
+        const sources = await Promise.all(
+          own.map(async (component): Promise<ThemeComponentSource | null> => {
+            try {
+              const source = {
+                id: component,
+                html: await read(`${COMPONENTS_DIR}${component}.html`),
+                css: await read(`${COMPONENTS_DIR}${component}.css`),
+              }
+              return checkComponent(source, assets).length === 0 ? source : null
+            } catch {
+              // Kettu draws this one; the others stay the theme's.
+              return null
+            }
+          }),
+        )
+        return sources.filter((source) => source !== null)
       },
-      (value) => value.length === 0,
+      // A part may be missing because its files were being written.
+      (value) => value.length < (this.shown(id)?.components?.length ?? 0),
     )
   }
 

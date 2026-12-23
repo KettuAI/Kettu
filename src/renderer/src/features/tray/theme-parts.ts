@@ -65,7 +65,7 @@ export function followThemeParts({ settings, themes, language }: TrayState): voi
   const current = (): boolean => mine === generation
   if (!drawn) {
     useThemeParts.setState({ views: null, held: false })
-    void syncThemeComponents(sources, mine, current)
+    void syncThemeComponents(sources, themes.installed, mine, current)
     return
   }
   const release = (): void => useThemeParts.setState({ held: false })
@@ -76,7 +76,7 @@ export function followThemeParts({ settings, themes, language }: TrayState): voi
   Promise.all([
     import('./themed'),
     applyLanguage(settings.general.language),
-    syncThemeComponents(sources, mine, current),
+    syncThemeComponents(sources, themes.installed, mine, current),
   ])
     .then(([views]) => {
       if (current()) useThemeParts.setState({ views, held: false })

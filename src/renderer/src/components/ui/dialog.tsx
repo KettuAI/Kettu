@@ -14,7 +14,7 @@ import {
   useProtectedOverlayContainer,
   type ProtectedDialogProps,
 } from '@renderer/components/ui/protected-surface'
-import { useIsolatesTrust } from '@renderer/components/ui/protected-surface-context'
+import { useIsolatesTrust } from '@renderer/components/ui/isolates-trust'
 import { HostModalLayerContext, useHostModalContainer } from '@renderer/components/ui/top-layer'
 import type { ProtectedSurfaceKind } from '@renderer/lib/protected-surface-core'
 import { useDialogFrame } from '@renderer/components/ui/dialog-frame-context'
