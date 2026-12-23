@@ -266,7 +266,10 @@
     "gotIt": "Got it",
     "later": "Cancel",
     "restartToUpdate": "Restart to update",
-    "openExternalHint": "Opens in your default browser"
+    "openExternalHint": "Opens in your default browser",
+    "missingVersions": "Couldn’t load the notes for {{versions}}.",
+    "missingSome": "Couldn’t load the notes for some versions between {{from}} and {{to}}.",
+    "olderNotShown": "Versions before {{version}} aren’t shown."
   },
   "fleet": {
     "groupTitle": "Updates",
