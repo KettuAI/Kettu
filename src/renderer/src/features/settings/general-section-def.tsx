@@ -19,6 +19,7 @@ import {
   WebLinkPreviews,
   ThoughtExpandChoice,
 } from './conversation-controls'
+import { CloseWindowChoice, CloseWindowNote } from './close-window'
 import { GeneralSwitch, Language, NewSessionListChoice, OpenAtLogin } from './general-controls'
 import { WebLockAutoLockRow, WebLockPasswordRow } from './web-lock-section'
 import { useWebLockStore } from '@renderer/stores/web-lock'
@@ -28,11 +29,15 @@ export function useGeneralSection(): SectionDef {
   const { t } = useTranslation('settings')
   const input = group('input', t('general.groups.input'))
   const sendKey = useSettingsStore((s) => s.settings.general.sendKey)
-  // Devices reach the computer only while Kettu runs, so remote access holds it on.
+  // Devices reach the computer only while Kettu runs, so remote access keeps it running.
   const remoteOn = useSettingsStore((s) => s.settings.remote.enabled)
   const sessions = group('sessions', t('general.groups.sessions'), {
-    note: remoteOn && <GroupNote>{t('general.background.lockedByRemote')}</GroupNote>,
-    noteFor: 'background',
+    note: isMac ? (
+      remoteOn && <GroupNote>{t('general.background.lockedByRemote')}</GroupNote>
+    ) : (
+      <CloseWindowNote />
+    ),
+    noteFor: isMac ? 'background' : 'close-window',
   })
   const thread = group('thread', t('general.groups.thread'))
   const autoExpandTools = useSettingsStore((s) => s.settings.thread.autoExpandTools)
@@ -147,18 +152,25 @@ export function useGeneralSection(): SectionDef {
           <GeneralSwitch field="confirmQuitWhileRunning" label={t('general.confirmQuit.name')} />
         ),
       },
-      {
-        id: 'background',
-        setting: 'general.background',
-        group: sessions,
-        render: () => (
-          <GeneralSwitch
-            field="background"
-            label={t('general.background.name')}
-            disabled={remoteOn}
-          />
-        ),
-      },
+      isMac
+        ? {
+            id: 'background',
+            setting: 'general.background',
+            group: sessions,
+            render: () => (
+              <GeneralSwitch
+                field="background"
+                label={t('general.background.name')}
+                disabled={remoteOn}
+              />
+            ),
+          }
+        : {
+            id: 'close-window',
+            setting: 'general.close-window',
+            group: sessions,
+            render: () => <CloseWindowChoice />,
+          },
       {
         id: 'outline-summaries',
         setting: 'general.outline-summaries',
