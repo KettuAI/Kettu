@@ -17,6 +17,7 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { replaceMarketplaceItem } from '@renderer/stores/view'
 import { formatPublisherLabel } from './discover-model'
 import { openPage } from './github-need-model'
+import { useLinkOpens } from './link-held'
 import { itemKey } from './model'
 import { ListingFrame, ListingSkeleton } from './parts'
 import { sharedItem } from './published-keys'
@@ -25,6 +26,7 @@ import { CopyLinkButton, UpdateKettuButton } from './share-link'
 export function SharedLinkPage({ address, back }: { address: string; back: () => void }) {
   const catalogOff = useMarketplaceCatalogOffHere()
   const loaded = useSettingsStore((s) => s.loaded)
+  const opens = useLinkOpens((s) => s.count)
   return (
     <ListingFrame back={back}>
       {!loaded ? (
@@ -32,7 +34,7 @@ export function SharedLinkPage({ address, back }: { address: string; back: () =>
       ) : catalogOff ? (
         <AskFirst address={address} />
       ) : (
-        <Finding address={address} back={back} />
+        <Finding key={opens} address={address} back={back} />
       )}
     </ListingFrame>
   )
@@ -130,8 +132,10 @@ function Finding({ address, back }: { address: string; back: () => void }) {
       .then((shared) => {
         if (!live) return
         if (shared.state === 'found') {
-          // An installed item's page takes its newer version from here.
-          void scope.useMarketplaceStore.getState().loadCommunityInstalled(true)
+          // An installed item's page takes its newer version from these, so neither may be an old read.
+          const market = scope.useMarketplaceStore.getState()
+          void market.loadCommunityInstalled(true)
+          if (market.communityListings[shared.id]) void market.loadCommunityListing(shared.id, true)
           replaceMarketplaceItem(sharedItem(address), itemKey({ kind: 'community', id: shared.id }))
           return
         }
