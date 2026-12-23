@@ -782,6 +782,7 @@ export class BotManager {
         this.recheckProjectDeliveries(projectPath, targetHostId, excludeRequestId),
       syncRemoteDelivery: (request) => this.syncRemoteDelivery(request),
       hasOpenChildWork: (request) => this.hasOpenChildWork(request),
+      saveRuntimeSoon: () => this.saveRuntimeSoon(),
     })
     this.storage = new BotStorage(deps.userDataPath, deps.log, {
       ...(deps.records ? { records: deps.records } : {}),
@@ -1235,6 +1236,7 @@ export class BotManager {
     for (const sessionId of runtime.siblingOpeningTurns) {
       this.siblingOpeningTurns.add(sessionId)
     }
+    this.deliveryActions.heldCleanups.restore(runtime.heldCleanups)
   }
 
   private runtimeSnapshot(): BotRuntimeState {
@@ -1255,6 +1257,7 @@ export class BotManager {
       temporarySshGrants: byBot(this.temporarySshGrants, (items) => [...items]),
       siblingBriefs: byBot(this.siblingBriefs, (value) => ({ ...value })),
       siblingOpeningTurns: [...this.siblingOpeningTurns],
+      heldCleanups: this.deliveryActions.heldCleanups.snapshot(),
     }
   }
 
@@ -1335,6 +1338,7 @@ export class BotManager {
     this.tempSweepTimer = null
     if (this.deliverySweepTimer) clearInterval(this.deliverySweepTimer)
     this.deliverySweepTimer = null
+    this.deliveryActions.heldCleanups.stop()
     this.targets.remoteTargetsInFlight = null
     this.deliveryCleanupFailures.clear()
     this.finishingRequests.clear()

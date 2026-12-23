@@ -339,6 +339,8 @@ export interface BotRuntimeState {
   siblingBriefs: Record<string, BotSiblingBrief>
   /** Sibling chat session IDs currently running their auto-started opening turn (`start_turn: true`). */
   siblingOpeningTurns: string[]
+  /** Requests whose worktree is cleaned up once nothing holds it any more. */
+  heldCleanups: string[]
 }
 
 export function emptyBotRuntimeState(): BotRuntimeState {
@@ -359,6 +361,7 @@ export function emptyBotRuntimeState(): BotRuntimeState {
     temporarySshGrants: {},
     siblingBriefs: {},
     siblingOpeningTurns: [],
+    heldCleanups: [],
   }
 }
 
@@ -508,6 +511,7 @@ function parseRuntime(raw: unknown): BotRuntimeState {
     }
   }
   state.siblingOpeningTurns = stringList(raw.siblingOpeningTurns)
+  state.heldCleanups = stringList(raw.heldCleanups)
   return state
 }
 

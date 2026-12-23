@@ -7231,7 +7231,11 @@ export class SessionManager {
       )
       return 'removed'
     } catch (error) {
-      if (error instanceof WorktreeWentOnError) return keep('turn')
+      if (error instanceof WorktreeWentOnError) {
+        // Without a newer turn it was only held for the moment, such as while its context is read.
+        const wentOn = this.turnMark(sessionId) !== mark || options.stillWanted?.() === false
+        return wentOn ? keep('turn') : 'merged_kept'
+      }
       if (why !== 'discarded') {
         if (!isHostError(error) || error.code !== 'conflict') throw error
         // Something in it changed after it was looked at.
