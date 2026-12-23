@@ -75,6 +75,16 @@ describe('the sealed envelope', () => {
     expect(await openPush(first, other)).toBeNull()
   })
 
+  it('seals half a character as U+FFFD', async () => {
+    const { host, device } = await keys()
+    const content = { ...vectors.sealed[0]!.content, title: 'Done \ud83e' } as PushContent
+    const opened = (await openPush(await sealPush(content, device.publicKey, host), device))!
+    expect(JSON.parse(new TextDecoder().decode(opened.body))).toEqual({
+      ...content,
+      title: 'Done \ufffd',
+    })
+  })
+
   it('refuses an envelope changed anywhere', async () => {
     const { device } = await keys()
     const envelope = bytes(vectors.sealed[0]!.envelope)

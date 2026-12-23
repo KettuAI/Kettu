@@ -46,6 +46,7 @@ import {
 } from '@shared/bot-channel-roles'
 import { pluginText, settingTitle, type PluginSetting } from '@shared/plugins'
 import { BOT_VIEW_CHANNEL_GROUPS, type BotPageCursor } from '@shared/bot-paging'
+import { cutText } from '@shared/whole-text'
 import { t } from '../../i18n'
 import { replyQuoteId } from '../channel-chats'
 import type { OutboundFiles } from '../../plugin-runtime/outbound-files'
@@ -443,7 +444,7 @@ function parseOutboundAudit(raw: unknown): ChannelOutboundAuditEntry[] {
     if (!id || !botId || !channelKey || !chatId) continue
     const at = typeof item.at === 'number' && Number.isFinite(item.at) ? item.at : 0
     const bodyPreview =
-      typeof item.bodyPreview === 'string' ? item.bodyPreview.slice(0, AUDIT_PREVIEW_CHARS) : ''
+      typeof item.bodyPreview === 'string' ? cutText(item.bodyPreview, AUDIT_PREVIEW_CHARS) : ''
     const bodyChars =
       typeof item.bodyChars === 'number' && Number.isFinite(item.bodyChars) && item.bodyChars >= 0
         ? item.bodyChars
@@ -2244,9 +2245,9 @@ export class BotChannelManager {
     error?: string
   }): string {
     const id = newOutboundAuditId()
-    const bodyPreview = input.body.replace(/\s+/g, ' ').slice(0, AUDIT_PREVIEW_CHARS)
+    const bodyPreview = cutText(input.body.replace(/\s+/g, ' '), AUDIT_PREVIEW_CHARS)
     const titlePreview = input.title
-      ? input.title.replace(/\s+/g, ' ').slice(0, AUDIT_PREVIEW_CHARS)
+      ? cutText(input.title.replace(/\s+/g, ' '), AUDIT_PREVIEW_CHARS)
       : undefined
     const entry: ChannelOutboundAuditEntry = {
       id,
@@ -2438,7 +2439,7 @@ export class BotChannelManager {
     const chatId = this.requireString(rawMessage, 'chatId', 200)
     const senderId = this.requireString(rawMessage, 'senderId', 200)
     const senderLabel = this.requireString(rawMessage, 'senderLabel', 120)
-    const text = typeof rawMessage.text === 'string' ? rawMessage.text.slice(0, 16_000) : ''
+    const text = typeof rawMessage.text === 'string' ? cutText(rawMessage.text, 16_000) : ''
     const isDirect = rawMessage.isDirect === true
     const threadId = shortString(rawMessage.threadId, 200)
     const messageId = shortString(rawMessage.messageId, 200)

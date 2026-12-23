@@ -5,7 +5,8 @@ import { Clock01Icon } from '@hugeicons/core-free-icons'
 import { create } from 'zustand'
 import { PortRequestError } from '@shared/port-rpc'
 import { REMINDER_HANDLED, type SessionReminder } from '@shared/session-reminders'
-import { toast } from '@renderer/components/ui/toast'
+import type { ToastId } from '@renderer/components/affect/toaster'
+import { dismissToast, showToast, toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import {
@@ -72,6 +73,19 @@ const undo = (sessionId: string, left: Pick<SessionReminder, 'id' | 'updatedAt'>
   onClick: () => void undoReminder(sessionId, left).catch(failed),
 })
 
+/** The last confirmation for each session; the next takes its place, since its undo is void. */
+const told = new Map<string, ToastId>()
+
+function confirm(
+  sessionId: string,
+  title: string,
+  left: Pick<SessionReminder, 'id' | 'updatedAt'>,
+): void {
+  const last = told.get(sessionId)
+  if (last !== undefined) dismissToast(last)
+  told.set(sessionId, showToast(title, undo(sessionId, left), { icon: Clock01Icon }))
+}
+
 async function set(sessionId: string, choice: TimeChoice, due?: SessionReminder): Promise<void> {
   try {
     const { at, wall, note } = choice
@@ -82,11 +96,8 @@ async function set(sessionId: string, choice: TimeChoice, due?: SessionReminder)
       ...(note !== undefined ? { note } : {}),
       ...(due ? { id: due.id } : {}),
     })
-    toast(
-      i18n.t('sidebar:remind.set', { time: reminderTime(reminder.at) }),
-      undo(sessionId, reminder),
-      { icon: Clock01Icon },
-    )
+    const time = reminderTime(reminder.at)
+    confirm(sessionId, i18n.t('sidebar:remind.set', { time }), reminder)
   } catch (error) {
     failed(error)
   }
@@ -95,9 +106,7 @@ async function set(sessionId: string, choice: TimeChoice, due?: SessionReminder)
 export async function cancelWithUndo(sessionId: string): Promise<void> {
   try {
     const cancelled = await cancelReminder(sessionId)
-    if (cancelled) {
-      toast(i18n.t('sidebar:remind.cancelled'), undo(sessionId, cancelled), { icon: Clock01Icon })
-    }
+    if (cancelled) confirm(sessionId, i18n.t('sidebar:remind.cancelled'), cancelled)
   } catch (error) {
     failed(error)
   }
@@ -128,7 +137,7 @@ export function sessionTimeAsk(sessionId: string, subject: string): TimeAsk {
 export async function finishReminder(reminder: SessionReminder): Promise<void> {
   try {
     const done = await completeReminder(reminder, 'done')
-    toast(i18n.t('sidebar:remind.done'), undo(reminder.sessionId, done))
+    confirm(reminder.sessionId, i18n.t('sidebar:remind.done'), done)
   } catch (error) {
     failed(error)
   }

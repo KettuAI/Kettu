@@ -582,6 +582,29 @@ describe('the host files', () => {
     expect(await sessionsFile(dir, log).load()).toEqual({ version: 1, sessions: [session] })
   })
 
+  it('repairs a summary an older version cut through an emoji, and only that', async () => {
+    const file = path.join(dir, 'state', 'sessions.json')
+    const cut = (summary: string): SessionRecord => ({
+      ...session,
+      lastTurn: { reason: 'end_turn', endedAt: 5, workedMs: 3, summary },
+    })
+    const records = [cut('done \ud83e'), cut('a\ud83eb'), cut('fine \ud83e\udd8a')]
+    const text = JSON.stringify({ version: 1, sessions: records })
+    await mkdir(path.dirname(file), { recursive: true })
+    // Twice, as an older version that ran in between writes the half back.
+    for (let run = 0; run < 2; run++) {
+      await writeFile(file, text)
+      const store = sessionsFile(dir, log)
+      expect((await store.load()).sessions).toEqual([
+        cut('done '),
+        cut('a\ufffdb'),
+        cut('fine \ud83e\udd8a'),
+      ])
+      await store.flush()
+      expect(await readFile(file, 'utf8')).toBe(text)
+    }
+  })
+
   it('validates every session field', () => {
     expect(parseSessionsFile({ sessions: [session] })).toEqual({ version: 1, sessions: [session] })
     for (const titleSource of ['agent', 'written', 'given'] as const) {
@@ -3188,6 +3211,22 @@ describe('the host files', () => {
         { providerId: 'my-gemini', auto: true },
       ])
       expect(reloadedGiven.decided).toEqual({ gemini: ['my-gemini', 'glm'] })
+
+      // One provider twice, as a move left it once: the user's own binding stays, in its place.
+      const own = { providerId: 'glm', mainModel: 'glm-5', convert: false }
+      const twice = agentProvidersFile(dir, log)
+      twice.save({
+        version: 1,
+        legacyMigrated: true,
+        agents: {
+          gemini: { bindings: [{ providerId: 'glm', auto: true }, { providerId: 'glm-2' }, own] },
+          codex: { bindings: [own, { providerId: 'glm', auto: true }] },
+        },
+      })
+      await twice.flush()
+      const merged = await agentProvidersFile(dir, log).load()
+      expect(merged.agents.gemini?.bindings).toEqual([{ providerId: 'glm-2' }, own])
+      expect(merged.agents.codex?.bindings).toEqual([own])
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

@@ -1,6 +1,8 @@
 // 主机内置流式文件收件箱（core:inbox）的共享协议契约、文件名安全清洗与控制帧校验器。
 // 独立于聊天附件上传限额，支持多 GB 大文件直接流式落盘与断点续传；不依赖任何 Node.js 专属 API。
 
+import { wholeJson } from '../whole-text'
+
 /** `transferId` 合法格式：字母数字开头，仅允许安全标识符字符且禁止 `..`。 */
 export const INBOX_TRANSFER_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/
 
@@ -260,7 +262,7 @@ export function formatCollisionFilename(safeName: string, index: number): string
 export function encodeInboxControlFrame(
   frame: InboxOfferReply | InboxCompleteReply,
 ): Uint8Array<ArrayBuffer> {
-  return textEncoder.encode(`${JSON.stringify(frame)}\n`)
+  return textEncoder.encode(`${wholeJson(JSON.stringify(frame))}\n`)
 }
 
 /** 校验来自主机的握手控制帧 `InboxOfferReply`。 */

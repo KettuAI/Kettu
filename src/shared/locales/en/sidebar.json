@@ -1369,7 +1369,7 @@
     "open": "Open",
     "again": "Snooze",
     "at": "{{day}}, {{time}}",
-    "dateOn": "{{date}} ({{day}})",
+    "dateOn": "{{day}}, {{date}}",
     "day": {
       "today": "today",
       "tomorrow": "tomorrow",

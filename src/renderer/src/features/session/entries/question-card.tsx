@@ -24,6 +24,8 @@ import {
   withDraft,
   type QuestionState,
 } from './question-state'
+import { QuestionText } from './question-text'
+import { splitQuestion } from './split-question'
 import { useAnswering } from './use-answering'
 import { rowGlide } from '@renderer/lib/row-glide'
 
@@ -157,6 +159,7 @@ export function QuestionCard({
   }
 
   const question = questions[state.step]!
+  const asking = splitQuestion(question.question)
   const draft = state.drafts[state.step]!
   const own = ownOpen === state.step || draft.text.trim() !== ''
   const takesText = question.allowsText || question.options.length === 0
@@ -203,7 +206,12 @@ export function QuestionCard({
           {...shared}
           {...switching}
           disabled={busy}
-          title={review ? t('question.review', { agent: agentName }) : question.question}
+          title={review ? t('question.review', { agent: agentName }) : asking.title}
+          detail={
+            !review && asking.body !== null ? (
+              <QuestionText key={state.step} text={asking.body} />
+            ) : undefined
+          }
           note={
             review
               ? `${agentName} · ${t('question.answered', { answered: given, total: count })}`
@@ -336,7 +344,7 @@ export function QuestionCard({
                     <span className="ks-question-review__badge">{i + 1}</span>
                     <span className="ks-question-review__content">
                       <span className="ks-question-review__question" dir="auto">
-                        {asked.question}
+                        {splitQuestion(asked.question).title}
                       </span>
                       {answered ? (
                         asked.secret ? (
@@ -400,6 +408,7 @@ export function OptionQuestionCard({
   )
   const agentName = botName ?? agent
   const permission = entry.permission!
+  const asking = splitQuestion(entry.question ?? '')
   const [winner, setWinner] = useState<string | null>(null)
   const targetSessionId = respondSessionId ?? sessionId
   const { answering, error, away, send } = useAnswering(sessionId, targetSessionId)
@@ -433,7 +442,8 @@ export function OptionQuestionCard({
           {...shared}
           metrics={[]}
           disabled={busy}
-          title={entry.question ?? ''}
+          title={asking.title}
+          detail={asking.body !== null ? <QuestionText text={asking.body} /> : undefined}
           note={agentName}
           variants={choices.map((option, i) => ({
             id: option.id,
@@ -469,6 +479,22 @@ export function CardError({ error }: { error: string | null }) {
   )
 }
 
+function AnsweredQuestionText({ question }: { question: string }) {
+  const { title, body } = splitQuestion(question)
+  return (
+    <>
+      <span data-selectable="" data-search-body="" className="ks-answered__question">
+        {title}
+      </span>
+      {body !== null && (
+        <div data-search-body="" className="min-w-0">
+          <QuestionText text={body} className="ks-question-text--answered" />
+        </div>
+      )}
+    </>
+  )
+}
+
 /** An ask once answered: how many questions got an answer, and each question over its answer. */
 export function AnsweredAsk({
   questions,
@@ -495,9 +521,7 @@ export function AnsweredAsk({
       <ul className="ks-answered__list">
         {questions.map((asked, i) => (
           <li key={i}>
-            <span data-selectable="" data-search-body="" className="ks-answered__question">
-              {asked.question}
-            </span>
+            <AnsweredQuestionText question={asked.question} />
             {asked.answer !== undefined ? (
               <span data-selectable="" data-search-body="" className="ks-answered__answer">
                 {asked.answer}
