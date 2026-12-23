@@ -20,6 +20,7 @@ import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/compone
 import { Separator } from '@renderer/components/ui/separator'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { sessionLinkProps, useLinkSessionId } from '@renderer/features/session/open-link'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { fullTime, longAgo } from '@renderer/lib/format'
@@ -375,11 +376,12 @@ export function CommitRow({
   const details = useCommit(status.projectPath, commit.oid, open || pane)
   const remoteHost = remoteHostOf(status.remote)
   const commitUrl = remoteCommitUrl(status.remote, commit.oid)
-  const copy = (text: string) => void navigator.clipboard.writeText(text)
+  const copy = (text: string, done?: () => void) => void copyOrTell(text, done)
   const copyId = (): void => {
-    copy(commit.oid)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 1500)
+    copy(commit.oid, () => {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    })
   }
   return (
     <>

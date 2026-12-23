@@ -9,6 +9,7 @@ import { forkSession } from '@renderer/app/actions'
 import { MessageActions } from '@renderer/components/affect/message-actions'
 import { ForkIcon } from '@renderer/components/fork-icon'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { fullTime, longAgo, mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
@@ -271,9 +272,6 @@ export const ReplyFooter = memo(
         .filter(Boolean)
         .join('\n\n')
     }
-    const copyText = () => {
-      navigator.clipboard?.writeText(replyText()).catch(() => {})
-    }
     const fork = async () => {
       setForking(true)
       setError(null)
@@ -351,7 +349,7 @@ export const ReplyFooter = memo(
           <div className="ks-reply-foot__actions">
             <MessageActions
               quiet={false}
-              onCopy={copyText}
+              onCopy={() => copyOrTell(replyText())}
               actions={['copy']}
               label={t('replyFooter.label')}
               labels={labels}

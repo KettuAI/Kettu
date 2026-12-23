@@ -9,6 +9,7 @@ import {
 } from '@shared/files'
 import type { Platform } from '@shared/platform'
 import { toast } from '@renderer/components/ui/toast'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { emitAppEvent } from '@renderer/app/events'
 import { botWorkspaceHost, errorCode, errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
@@ -332,10 +333,7 @@ export {
 
 /** Copies formatted path text to the clipboard and tells once copied. */
 export function copyFilePathText(text: string, count = 1): void {
-  void navigator.clipboard.writeText(text).then(
-    () => toast(i18n.t('files:tree.copiedPath', { count })),
-    (error: unknown) => toast(errorMessage(error)),
-  )
+  void copyOrTell(text, () => toast(i18n.t('files:tree.copiedPath', { count })))
 }
 
 /** Copies the paths, one a line, telling once they are copied. */

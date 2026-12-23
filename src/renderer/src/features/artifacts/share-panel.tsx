@@ -23,7 +23,7 @@ import {
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { copyText } from '@renderer/features/settings/remote-web-admin'
+import { copyText } from '@renderer/lib/copy-text'
 import { longAgo, storageBytes } from '@renderer/lib/format'
 import { useHostContext } from '@renderer/lib/host-features'
 import { isWeb } from '@renderer/lib/platform'

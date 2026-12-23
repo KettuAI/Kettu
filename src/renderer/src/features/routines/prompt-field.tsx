@@ -23,6 +23,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { RoutineSaveOutcome } from '@shared/routine-editing-draft'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { Markdown } from '@renderer/features/session/markdown'
 import { modLabel } from '@renderer/lib/platform'
 
@@ -173,17 +174,12 @@ export function PromptField({
   }
 
   const copyPrompt = () => {
-    if (!hasContent || !navigator.clipboard?.writeText) return
-    void navigator.clipboard
-      .writeText(value)
-      .then(() => {
-        setCopied(true)
-        if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
-        copyTimerRef.current = window.setTimeout(() => setCopied(false), 1600)
-      })
-      .catch(() => {
-        // Clipboard write can fail in unfocused or restricted contexts; fail quietly.
-      })
+    if (!hasContent) return
+    void copyOrTell(value, () => {
+      setCopied(true)
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = window.setTimeout(() => setCopied(false), 1600)
+    })
   }
 
   const handleTextareaKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {

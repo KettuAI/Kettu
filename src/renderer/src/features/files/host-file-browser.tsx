@@ -63,6 +63,7 @@ import {
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@renderer/components/ui/dialog'
 import { toast } from '@renderer/components/ui/toast'
 import { UnsavedDot } from '@renderer/components/unsaved-prompt'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { glideRef } from '@renderer/lib/row-glide'
 import { errorCode, errorMessage, hostAt } from '@renderer/lib/host'
 import { hostPlatform, isMod, isWeb } from '@renderer/lib/platform'
@@ -1002,8 +1003,9 @@ export function HostFileBrowserDialog({
                                 title={t('tree.copyPath')}
                                 aria-label={t('tree.copyPath')}
                                 onClick={() => {
-                                  void navigator.clipboard.writeText(entry.path)
-                                  toast(t('hostBrowser.copiedPath'))
+                                  void copyOrTell(entry.path, () =>
+                                    toast(t('hostBrowser.copiedPath')),
+                                  )
                                 }}
                               >
                                 <HugeiconsIcon

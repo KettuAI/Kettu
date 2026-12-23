@@ -44,6 +44,7 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { toast } from '@renderer/components/ui/toast'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import {
   latestRound,
@@ -68,7 +69,6 @@ import { CancelTaskDialog, TaskMenuItems, TaskTitleField } from '@renderer/featu
 import { DeleteTasksDialog } from '@renderer/features/tasks/delete-task-dialog'
 import { TaskRing } from '@renderer/features/tasks/task-ring'
 import { useTaskSessions, useTaskView } from '@renderer/features/tasks/use-task'
-import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isMac } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
@@ -1230,10 +1230,7 @@ function RemoteStepMenuItems({ sessionId, onOpen }: { sessionId: string; onOpen:
       </DropdownMenuItem>
       <DropdownMenuItem
         onClick={() => {
-          void navigator.clipboard.writeText(sessionId).then(
-            () => toast(t('row.copiedSessionId')),
-            (error: unknown) => toast(errorMessage(error)),
-          )
+          void copyOrTell(sessionId, () => toast(t('row.copiedSessionId')))
         }}
       >
         <MenuGlyph icon={Copy01Icon} />

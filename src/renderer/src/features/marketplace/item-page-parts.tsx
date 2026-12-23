@@ -22,6 +22,7 @@ import { cleanItemCopy, firstCompleteSentence, stripUrlScheme } from '@shared/ma
 import { stepName, type Workflow } from '@shared/workflow'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { sessionLinkProps } from '@renderer/features/session/open-link'
 import { currentLocale } from '@renderer/lib/i18n'
 import { pageGlide } from '@renderer/lib/row-glide'
@@ -193,7 +194,7 @@ export function PromptRow({ prompt }: { prompt: string }) {
   const { t } = useTranslation('marketplace')
   const [copied, setCopied] = useState(false)
   const copy = () => {
-    void navigator.clipboard.writeText(prompt).then(() => {
+    void copyOrTell(prompt, () => {
       setCopied(true)
       window.setTimeout(() => setCopied(false), 1500)
     })

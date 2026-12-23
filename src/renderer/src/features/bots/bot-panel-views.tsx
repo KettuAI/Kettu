@@ -100,6 +100,7 @@ import {
   resolveLayerStatus,
 } from '@renderer/features/settings/memory-providers'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { copyText } from '@renderer/lib/copy-text'
 import { bytes, clockTime, fullTime, monthDay } from '@renderer/lib/format'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
@@ -1476,15 +1477,14 @@ export function BotSpacePreview({
   }
 
   const copyContent = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text)
-      setCopied(true)
-      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current)
-      copyTimer.current = window.setTimeout(() => setCopied(false), 1600)
-      toast(t('space.previewCopied'))
-    } catch {
+    if (!(await copyText(text))) {
       toast(t('memory.copyFailed'), undefined, { tone: 'warning' })
+      return
     }
+    setCopied(true)
+    if (copyTimer.current !== null) window.clearTimeout(copyTimer.current)
+    copyTimer.current = window.setTimeout(() => setCopied(false), 1600)
+    toast(t('space.previewCopied'))
   }
 
   const matched = preview?.key === previewKey ? preview : null
