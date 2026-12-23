@@ -328,6 +328,8 @@ export type AppCommand =
   | { kind: 'open-usage' }
   | { kind: 'open-artifacts' }
   | { kind: 'open-marketplace' }
+  /** A `kettu://marketplace/...` link: shows that listing's page and installs nothing. */
+  | { kind: 'open-marketplace-listing'; address: string }
   /** What a plugin's line outside the window leads to, by its entry and the line's id. */
   | { kind: 'open-plugin-line'; entry: PluginSlotKey; item?: string }
   /** The sidebar's update card, with its list when it has one. */

@@ -44,6 +44,7 @@ import { cleanItemCopy } from '@shared/marketplace-item'
 import { thingKey } from '@shared/marketplace-computers'
 import { platformName } from '@shared/platform'
 import { listedSystems } from '@shared/plugin-native'
+import { AvatarPackAction } from './avatar-pack-listing'
 import { ComputerRail } from './computer-rail'
 import { pluginListingKey, workflowListingKey } from './computer-things'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
@@ -112,6 +113,8 @@ import { ListingFrame, ListingSkeleton } from './parts'
 import { usePublishedStore } from './published-hooks'
 import { publishedItem, publisherItem } from './published-keys'
 import { ReportDialog } from './report-dialog'
+import { useInstalledLine, useNeededKettu } from './share-hooks'
+import { CopyLinkButton, UpdateKettuButton } from './share-link'
 import { QuietNote, type ItemKind } from './rows'
 import { KeptSkillControls } from './skills'
 import { PluginListingAction, PluginControls } from './plugin-ui'
@@ -553,6 +556,11 @@ function ListedOther({
   const keptPage = !preview && !connecting?.fresh ? keptMcp : undefined
   const busy = useBusy(busyKey('community', listing.id))
   const pluginInstall = usePluginInstall()
+  const installedLine = useInstalledLine()
+  const keptSkill = scope.useSettingsStore((state) =>
+    state.settings.marketplace.skills.find((s) => s.id === id),
+  )
+  const needsKettu = useNeededKettu(listing, !preview)
   const [mcpDialogTarget, setMcpDialogTarget] = useState<{
     open: boolean
     hostIds: (string | null)[]
@@ -971,6 +979,19 @@ function ListedOther({
         verified={listing.official}
         kindLabel={t(`kind.${kindKey}`)}
         description={localizedDescription}
+        note={
+          needsKettu
+            ? t('share.needsKettu', { needed: needsKettu.kettu, current: needsKettu.current })
+            : preview || !keptSkill
+              ? null
+              : installedLine(
+                  keptSkill.version,
+                  updateFor(
+                    { state: 'listed', current: listing.version, versions: listing.versions },
+                    keptSkill.version,
+                  ),
+                )
+        }
         onPublisher={
           preview ? undefined : () => openMarketplace({ item: publisherItem(listing.handle), tab })
         }
@@ -978,9 +999,12 @@ function ListedOther({
           <>
             {preview ? (
               <PreviewInstall listing={listing} />
+            ) : needsKettu ? (
+              <UpdateKettuButton />
             ) : (
               <Actions listing={listing} server={server} bundle={bundle} tab={tab} back={back} />
             )}
+            <CopyLinkButton url={listing.shareUrl} />
             {overflowItems.length > 0 && (
               <Dropdown
                 align="end"
@@ -1403,6 +1427,8 @@ function Actions({
     )
   }
 
+  if (listing.kind === 'avatar-pack')
+    return <AvatarPackAction listing={listing} offline={offline} />
   if (listing.kind !== 'mcp-server') return null
   if (!server && bundle) {
     if (!kept) return <BundleInstallButton listing={listing} />

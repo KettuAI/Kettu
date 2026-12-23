@@ -93,6 +93,7 @@ export function ItemHero({
   kindLabel,
   installs,
   description,
+  note,
   actions,
   onPublisher,
 }: {
@@ -104,6 +105,8 @@ export function ItemHero({
   kindLabel: string
   installs?: string | null
   description: string | null
+  /** A quiet line under the description, such as the installed version. */
+  note?: string | null
   actions: ReactNode
   /** Opens the publisher's page from their name. */
   onPublisher?: () => void
@@ -119,6 +122,7 @@ export function ItemHero({
       verified={verified}
       description={cleanDesc}
       installs={installs}
+      note={note}
       parts={{ icon: tile, actions }}
       onPublisher={onPublisher}
     >
@@ -147,6 +151,11 @@ export function ItemHero({
             {installs && <span>{installs}</span>}
           </div>
           {cleanDesc && <p className="mx-hero__desc">{cleanDesc}</p>}
+          {note && (
+            <div className="mx-hero__state" role="status">
+              <span>{note}</span>
+            </div>
+          )}
         </div>
         <div className="mx-hero__act">{actions}</div>
       </header>

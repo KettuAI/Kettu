@@ -388,6 +388,7 @@ import type {
   MarketPublished,
   MarketPublisher,
   MarketRuntimeTier,
+  MarketSharedListing,
   MarketVersionFiles,
   MineListing,
   PublishDraft,
@@ -409,6 +410,7 @@ import type {
   CommunityInstalled,
   CommunityItem,
   CommunityListing,
+  CommunityNeeds,
   CommunityWorkflow,
 } from './market-community'
 import type { WebLinkPreviewResult } from './plugin-refs'
@@ -2723,6 +2725,10 @@ export interface HostContract extends PluginContract {
     result: CommunityDirectory
   }
   'market.communityListing': { params: { id: string }; result: CommunityListing }
+  /** The listing a `kettu://marketplace/...` link names; nothing is installed or counted. */
+  'market.sharedListing': { params: { address: string }; result: MarketSharedListing }
+  /** Whether the host's Kettu is too old to install a listing's current version. */
+  'market.communityNeeds': { params: { id: string }; result: CommunityNeeds }
   // What a person at Kettu picked for Discover's Featured, in order; empty when nobody did.
   'market.communityFeatured': { params: { refresh?: boolean }; result: CommunityItem[] }
   // A workflow listing's flow for its page, before it is added: only the current version's
@@ -5432,6 +5438,8 @@ export const HOST_METHODS = [
   'market.saveDraftEdits',
   'market.community',
   'market.communityListing',
+  'market.sharedListing',
+  'market.communityNeeds',
   'market.communityFeatured',
   'market.communityWorkflow',
   'market.communityInstalled',

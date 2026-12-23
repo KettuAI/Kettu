@@ -559,6 +559,8 @@ export const HOST_METHODS_CLOSED = {
     'agents.draftReport',
     'market.dismissMcpNotice',
     'market.translateListing',
+    'market.sharedListing',
+    'market.communityNeeds',
     'projects.rescan',
     'projects.detectIcons',
     'projects.deepScan',
