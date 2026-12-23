@@ -4643,8 +4643,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
     params: ExternalQuotaRefreshInput | void
     result: ExternalQuotaSnapshot
   }
-  // Every artifact, newest first, or those in Recently deleted, the latest deletion first.
-  // `types`: those the caller has a viewer for; a device is given any other as a plain page.
+  // Every artifact, newest first, or the deleted ones, latest first; `types` as in `ArtifactOf`.
   'artifacts.list': { params: { deleted?: boolean; types?: string[] }; result: ArtifactSummary[] }
   // Opaque ids of artifacts owned by another Kettu account and hidden from the current account.
   'artifacts.hidden': { params: void; result: string[] }
