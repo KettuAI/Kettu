@@ -37,6 +37,7 @@ export function nativeDomain(parts: () => NativeDomainParts): PluginDomain {
       void ready.then(() => parts().native.begin())
       return Promise.resolve()
     },
+    loaded: (pluginId) => parts().native.scriptLoaded(pluginId),
     stopped: (pluginId) => parts().native.scriptStopped(pluginId),
     dispose: () => parts().native.dispose(),
   }

@@ -76,6 +76,8 @@ export interface PluginDomain {
   /** The user changed a setting or secret of a plugin, or opened its listeners to the network. */
   changed?(pluginId: string, what: 'settings' | 'lan'): Promise<void>
   page?(pluginId: string): PluginPageParts
+  /** The plugin's script is loaded; also called again while it stays so. */
+  loaded?(pluginId: string): void
   /** The plugin's script is no longer loaded: what it opened, started or listens on ends here. */
   stopped?(pluginId: string): void
   /** The host is going away; it waits a short while for what a promise stands for. */
