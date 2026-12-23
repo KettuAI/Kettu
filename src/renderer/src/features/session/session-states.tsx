@@ -1,7 +1,7 @@
 import { useState, type CSSProperties, type ReactNode, type Ref } from 'react'
 import {
   AlertCircleIcon,
-  Archive01Icon,
+  Archive03Icon,
   ArrowUp02Icon,
   Bug01Icon,
   Download04Icon,
@@ -520,7 +520,7 @@ export function ArchivedComposer({ sessionId }: { sessionId: string }) {
     <div className="flex flex-col gap-2">
       <div className="ks-bar">
         <HugeiconsIcon
-          icon={Archive01Icon}
+          icon={Archive03Icon}
           strokeWidth={1.9}
           aria-hidden
           className="ks-bar__icon size-4 shrink-0"
@@ -566,7 +566,7 @@ export function ArchivedProjectComposer({ project }: { project: Project }) {
     <div className="flex flex-col gap-2">
       <div className="ks-bar">
         <HugeiconsIcon
-          icon={Archive01Icon}
+          icon={Archive03Icon}
           strokeWidth={1.9}
           aria-hidden
           className="ks-bar__icon size-4 shrink-0"

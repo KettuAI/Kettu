@@ -1,4 +1,4 @@
-import { Archive01Icon } from '@hugeicons/core-free-icons'
+import { Archive03Icon } from '@hugeicons/core-free-icons'
 import type { SessionSummary } from '@shared/agent-host'
 import { archiveMany, archiveSession, unarchiveSession } from '@renderer/app/actions'
 import type { ToastId } from '@renderer/components/affect/toaster'
@@ -91,7 +91,7 @@ export async function archivePickedWithUndo(
         })
       },
     },
-    { icon: Archive01Icon },
+    { icon: Archive03Icon },
   )
   void offerWorktreeRemoval(
     before.filter((s) => sessions.includes(s.id)),
@@ -151,7 +151,7 @@ function quickArchiveToast(done: readonly string[], title: string): void {
     {
       ...(quickBatch && { id: quickBatch.toastId }),
       duration: 6000,
-      icon: Archive01Icon,
+      icon: Archive03Icon,
       onDismiss: () => {
         if (quickBatch?.toastId === toastId) quickBatch = null
       },
@@ -219,7 +219,7 @@ function archiveNow(
           })
         },
       },
-      { icon: Archive01Icon },
+      { icon: Archive03Icon },
     )
     void offerWorktreeRemoval(
       before.filter((s) => done.includes(s.id)),

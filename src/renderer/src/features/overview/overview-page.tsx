@@ -16,7 +16,7 @@ import {
   type ReactNode,
 } from 'react'
 import {
-  Archive01Icon,
+  Archive03Icon,
   ArrowDown01Icon,
   ArrowLeft01Icon,
   ArrowRight01Icon,
@@ -2126,7 +2126,7 @@ export default function OverviewPage() {
               title={t('workbench.topbar.archiveReportsHint')}
               onClick={() => void handleArchiveReports()}
             >
-              <Icon icon={Archive01Icon} size={14} />
+              <Icon icon={Archive03Icon} size={14} />
               <span>{t('workbench.topbar.archiveReports')}</span>
             </Button>
           )}

@@ -10,7 +10,7 @@ import {
 } from 'react'
 import {
   Add01Icon,
-  Archive01Icon,
+  Archive03Icon,
   ArrowDown01Icon,
   Cancel01Icon,
   Clock01Icon,
@@ -1413,7 +1413,7 @@ function TopBarHistoryMenu({
           icon: Undo02Icon,
           onClick: () => void restoreChat(bot.id, target.id).catch(fail),
         },
-        { icon: Archive01Icon },
+        { icon: Archive03Icon },
       )
     } catch (error) {
       fail(error)
@@ -1550,7 +1550,7 @@ function ChatStripRow({
           icon: Undo02Icon,
           onClick: () => void restoreChat(bot.id, target.id).catch(fail),
         },
-        { icon: Archive01Icon },
+        { icon: Archive03Icon },
       )
     } catch (error) {
       fail(error)
@@ -1581,7 +1581,7 @@ function ChatStripRow({
       }
       if (archivedCount > 0) {
         toast(t('chats.archivedOthersToast', { count: archivedCount }), undefined, {
-          icon: Archive01Icon,
+          icon: Archive03Icon,
         })
       }
     } catch (error) {
@@ -1805,7 +1805,7 @@ function ChatChip({
                 />
               }
             >
-              <Glyph icon={isEmpty ? Cancel01Icon : Archive01Icon} size={12} />
+              <Glyph icon={isEmpty ? Cancel01Icon : Archive03Icon} size={12} />
             </TooltipTrigger>
             <TooltipContent>{actionLabel}</TooltipContent>
           </Tooltip>
@@ -1847,7 +1847,7 @@ function ChatChip({
             )}
             <ContextMenuSeparator />
             <ContextMenuItem onClick={onArchive}>
-              <MenuGlyph icon={Archive01Icon} />
+              <MenuGlyph icon={Archive03Icon} />
               <span>{t('chats.archiveThis')}</span>
             </ContextMenuItem>
             <ContextMenuItem variant="destructive" onClick={onRequestDelete}>
@@ -1860,7 +1860,7 @@ function ChatChip({
           <>
             <ContextMenuSeparator />
             <ContextMenuItem onClick={onArchiveOthers}>
-              <MenuGlyph icon={Archive01Icon} />
+              <MenuGlyph icon={Archive03Icon} />
               <span>{t('chats.archiveOthers', { count: otherIdleCount })}</span>
             </ContextMenuItem>
           </>
@@ -2085,7 +2085,7 @@ function AllChatsMenu({
                         onArchive(chat)
                       }}
                     >
-                      <Glyph icon={isEmpty ? Cancel01Icon : Archive01Icon} size={13} />
+                      <Glyph icon={isEmpty ? Cancel01Icon : Archive03Icon} size={13} />
                     </button>
                   )}
                 </DropdownMenuItem>
@@ -2099,7 +2099,7 @@ function AllChatsMenu({
         <DropdownMenuSeparator />
         {shownCanDismiss && (
           <DropdownMenuItem onClick={() => onArchive(shown)}>
-            <MenuGlyph icon={shown.sessionId === null ? Cancel01Icon : Archive01Icon} />
+            <MenuGlyph icon={shown.sessionId === null ? Cancel01Icon : Archive03Icon} />
             <span className="min-w-0 flex-1 truncate">
               {shown.sessionId === null ? t('chats.closeEmpty') : t('chats.archiveThis')}
             </span>
@@ -2113,7 +2113,7 @@ function AllChatsMenu({
         )}
         <DropdownMenuSub>
           <DropdownMenuSubTrigger disabled={archived.length === 0}>
-            <MenuGlyph icon={Archive01Icon} />
+            <MenuGlyph icon={Archive03Icon} />
             <span className="min-w-0 flex-1 truncate">{t('chats.archived')}</span>
             <span className="text-caption text-tertiary tabular-nums">
               {botChatCount(bot, 'archived')}
