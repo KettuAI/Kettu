@@ -7,7 +7,7 @@ import { longAgo } from '@renderer/lib/format'
 import { useNow } from '@renderer/lib/use-now'
 import { daysLeft } from './model'
 import { versionNote } from './use-versions'
-import { useShell } from './viewer-shell-context'
+import { NOTICE_CLEAR, NOTICE_WORDS_PX, useShell } from './viewer-shell-context'
 
 /**
  * The notice at the content's top, only while something goes on: what shows instead of the latest version, or what happens to the
@@ -28,6 +28,8 @@ export function Notice({
   keepRest?: boolean
   actions: Array<{
     label: string
+    /** Its word where the notice has little room. */
+    short?: string
     busy?: boolean
     restores?: boolean
     quiet?: boolean
@@ -37,7 +39,8 @@ export function Notice({
   onClose?: () => void
 }) {
   const { t } = useTranslation('artifacts')
-  const { tier } = useShell()
+  const { tier, width } = useShell()
+  const snug = width > 0 && width - NOTICE_CLEAR[tier] < NOTICE_WORDS_PX
   return (
     <div
       role="status"
@@ -47,18 +50,19 @@ export function Notice({
       {mark ?? <span className="avs-pill__dot" aria-hidden />}
       <span className="avs-pill__text">
         <b>{lead}</b>
-        {(keepRest || tier !== 'narrow') && rest}
+        {(keepRest || (tier !== 'narrow' && !snug)) && rest}
       </span>
       {actions.map((action, i) => (
         <Button
           key={action.label}
           variant={i === 0 && !action.quiet ? 'secondary' : 'ghost'}
           size="sm"
-          icon={action.restores ? <Icon icon={RotateLeft01Icon} size={16} /> : undefined}
+          icon={action.restores && !snug ? <Icon icon={RotateLeft01Icon} size={16} /> : undefined}
           loading={action.busy}
+          aria-label={snug && action.short ? action.label : undefined}
           onClick={action.run}
         >
-          {action.label}
+          {(snug && action.short) || action.label}
         </Button>
       ))}
       {onClose && (

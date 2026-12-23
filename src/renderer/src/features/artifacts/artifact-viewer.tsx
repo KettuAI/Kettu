@@ -1045,6 +1045,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
         actions={[
           {
             label: t('viewer.restoreVersion'),
+            short: t('menu.restore'),
             busy: restoring,
             restores: true,
             run: () =>

@@ -199,9 +199,9 @@ export function ArtifactShell({
     }
   }, [])
 
-  // Narrow, the cards take turns: the right one folds the left, which comes back after it.
+  // Below wide the cards take turns: the right one folds the left, which comes back after it.
   const leftWanted = left ? (left.open ?? (tier === 'wide' && left.byDefault)) : false
-  const leftShown = leftWanted && (!narrow || !right)
+  const leftShown = leftWanted && (tier === 'wide' || !right)
   const rightShown = right !== null
   const leftPops = tier !== 'wide'
   // The dock and close helpers read these when invoked so callbacks keep stable identities.
@@ -395,8 +395,8 @@ export function ArtifactShell({
         leftFocusPendingRef.current = false
         leftOpenerRef.current = null
       }
-      // Narrow, opening the left card puts the right one away.
-      if (shown && now.tier === 'narrow') now.right?.onClose()
+      // Below wide, opening the left card puts the right one away.
+      if (shown && now.tier !== 'wide') now.right?.onClose()
       chooseLeft(shown)
     },
     [chooseLeft],

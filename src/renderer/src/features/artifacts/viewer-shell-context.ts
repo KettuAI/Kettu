@@ -18,6 +18,10 @@ export const TIGHT_PX = 480
  * words and who is here, they would meet the centred modes.
  */
 export const LABELLED_PX = 1200
+/** With less room than this a notice says only the main thing, its actions in short words. */
+export const NOTICE_WORDS_PX = 464
+/** What a notice leaves free beside it, open cards or not; viewer-shell.css has the same. */
+export const NOTICE_CLEAR: Record<Tier, number> = { wide: 680, middle: 356, narrow: 24 }
 /** The cards' widths and the gap they and the tools keep from the edges, in pixels. */
 export const LEFT_W = 264
 export const RIGHT_W = 320

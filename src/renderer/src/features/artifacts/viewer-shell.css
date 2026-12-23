@@ -106,16 +106,24 @@
 .avs-pill {
   position: absolute;
   top: var(--avs-gap);
-  right: 0;
+  /* An even room and an even width, so its middle lies on a whole pixel. */
+  right: calc(100% - round(down, 100%, 2px));
   left: 0;
   z-index: 21;
   width: max-content;
-  max-width: calc(100% - var(--avs-gap) * 2);
+  width: calc-size(max-content, round(up, size, 2px));
+  max-width: round(down, 100% - var(--avs-gap) * 2, 2px);
   margin: 0 auto;
 }
 /* Wide, it keeps clear of both cards, open or not. */
 .avs[data-tier='wide'] .avs-pill {
-  max-width: calc(100% - 680px);
+  max-width: round(down, 100% - 680px, 2px);
+}
+/* Between the two, at the left edge and no wider than the right card leaves free, open or not. */
+.avs[data-tier='middle'] .avs-pill {
+  left: var(--avs-gap);
+  max-width: round(down, 100% - 356px, 2px);
+  margin: 0;
 }
 .avs-pill:empty {
   display: none;
@@ -195,6 +203,13 @@
   margin-right: 4px;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* What it says gives way; what it offers never does. */
+.avs-pill__in > :not(.avs-pill__text) {
+  flex: none;
+}
+.avs-pill__in > :is(.avs-pill__text, .ui-buttonc) {
+  width: calc-size(max-content, round(up, size, 2px));
 }
 .avs-pill__text b {
   font-weight: var(--weight-medium);
