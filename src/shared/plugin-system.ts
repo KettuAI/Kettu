@@ -2,6 +2,7 @@
 // opened, the clipboard, and key combinations that work in every app. Only main reaches these, so
 // the host asks it with one message and one answer. Each side checks what the other sent.
 
+import { PLUGIN_SLOT_ENTRY_ID } from './plugin-slots'
 import { validateGlobalShortcut } from './shortcuts'
 
 /** The token that wakes a plugin's script when the user clicks one of its notifications. */
@@ -45,6 +46,8 @@ export type PluginSystemCall =
       body: string
       /** Whether a click is the plugin's to answer; Kettu's window comes forward otherwise. */
       answers: boolean
+      /** The `notice.kind` entry it is of, by its id. */
+      noticeKind?: string
     }
   | { kind: 'open-url'; url: string }
   /** A file inside `root`, both whole paths. */
@@ -69,6 +72,9 @@ type Fields = Record<string, unknown>
 
 const isText = (value: unknown, max: number): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= max
+
+const isEntryId = (value: unknown): value is string =>
+  typeof value === 'string' && PLUGIN_SLOT_ENTRY_ID.test(value)
 
 /** The address a plugin may open; null for another scheme, or one with credentials or a file. */
 export function openableUrl(value: unknown): string | null {
@@ -124,7 +130,8 @@ export function pluginSystemCall(value: unknown): PluginSystemCall | null {
         isText(o.title, PLUGIN_NOTICE_LIMITS.title) &&
         typeof o.body === 'string' &&
         o.body.length <= PLUGIN_NOTICE_LIMITS.body &&
-        typeof o.answers === 'boolean'
+        typeof o.answers === 'boolean' &&
+        (o.noticeKind === undefined || isEntryId(o.noticeKind))
         ? {
             kind: 'notify',
             pluginId: plugin,
@@ -133,6 +140,7 @@ export function pluginSystemCall(value: unknown): PluginSystemCall | null {
             title: o.title,
             body: o.body,
             answers: o.answers,
+            ...(o.noticeKind === undefined ? {} : { noticeKind: o.noticeKind }),
           }
         : null
     case 'open-url': {

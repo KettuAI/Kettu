@@ -9,7 +9,7 @@ import type {
   SwarmMemberColorKey,
   SwarmMemberInfo,
 } from '@shared/swarm'
-import type { ConfigOption, SlashCommand, ThreadState } from '@shared/thread'
+import type { ConfigOption, ThreadState } from '@shared/thread'
 import { shownChoice } from '@renderer/features/session/composer/model-list'
 
 /** Safe control action routed to the Coordinator composer (never writes disk directly). */
@@ -130,28 +130,6 @@ export function isSwarmToolEntry(entry: { kind: string; title?: string }): boole
 /** Returns true when the input is the locally intercepted `/swarm board` command. */
 export function isSwarmBoardCommand(text: string): boolean {
   return SWARM_BOARD_CMD_RE.test(text)
-}
-
-/** Returns true when a slash command belongs to the pinned multi-agent group. */
-export function isMultiAgentSlashCommand(command: Pick<SlashCommand, 'name'>): boolean {
-  const name = command.name.trim().toLowerCase()
-  return name === 'swarm' || name === 'swarm board'
-}
-
-/** Moves `/swarm board` and `/swarm` to the top of the slash command menu while preserving other order. */
-export function prioritizeSlashCommands(commands: readonly SlashCommand[]): SlashCommand[] {
-  const multiAgent: SlashCommand[] = []
-  const others: SlashCommand[] = []
-  for (const command of commands) {
-    if (isMultiAgentSlashCommand(command)) multiAgent.push(command)
-    else others.push(command)
-  }
-  if (multiAgent.length === 0) return [...commands]
-  multiAgent.sort((a, b) => {
-    const score = (name: string) => (name.toLowerCase() === 'swarm board' ? 0 : 1)
-    return score(a.name) - score(b.name)
-  })
-  return [...multiAgent, ...others]
 }
 
 /** Worker sub-session footer bar mode. */

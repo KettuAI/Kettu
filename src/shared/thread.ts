@@ -2763,6 +2763,8 @@ export interface BotSshAccessEntry {
   botName: string
   serverId: string
   alias: string
+  /** The name the user gave it, when there is one. */
+  name?: string
   /** `user@host:port`, as the SSH servers list shows it. */
   endpoint: string
   production: boolean
@@ -2842,6 +2844,8 @@ export interface BotHandoffEntry {
 export interface SshEntryTarget {
   id: string
   alias: string
+  /** The name the user gave it, when there is one. */
+  name?: string
   endpoint: string
   tier: SshServerTier
   jumpAlias?: string
@@ -4898,6 +4902,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         typeof value.botName === 'string' &&
         typeof value.serverId === 'string' &&
         typeof value.alias === 'string' &&
+        (value.name === undefined || typeof value.name === 'string') &&
         typeof value.endpoint === 'string' &&
         typeof value.production === 'boolean' &&
         (value.current === 'none' || value.current === 'read') &&

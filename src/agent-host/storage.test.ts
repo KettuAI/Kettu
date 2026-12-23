@@ -225,7 +225,7 @@ describe('JsonFile', () => {
     store.save({ version: 1, value: 7 })
     // The write syncs to disk, which a busy Windows runner can take well over 50 ms to finish.
     await vi.waitFor(async () => expect(JSON.parse(await readFile(file, 'utf8')).value).toBe(7), {
-      timeout: 5_000,
+      timeout: 10_000,
       interval: 20,
     })
   })
@@ -284,7 +284,7 @@ describe('JsonFile', () => {
     await vi.waitFor(() => expect(logs.some((line) => line.includes('Could not write'))).toBe(true))
     await rm(`${file}.tmp`, { recursive: true })
     await vi.waitFor(async () => expect(JSON.parse(await readFile(file, 'utf8')).value).toBe(4), {
-      timeout: 5_000,
+      timeout: 10_000,
       interval: 20,
     })
   })

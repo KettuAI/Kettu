@@ -139,16 +139,29 @@ export function backgroundCalls({ entry, clock, need, emit, takeClick, opened, o
     'system.available': () => available,
     'system.notify': (notice) => {
       system('notify', 'system.notify')
-      const { title, body = '', id = `notice-${nextNotice++}`, onClick } = notice ?? {}
+      const { title, body = '', id = `notice-${nextNotice++}`, kind, onClick } = notice ?? {}
       if (typeof title !== 'string' || title.trim() === '' || title.length > 120) {
         throw new Error('title must be 1 to 120 characters')
       }
       if (typeof body !== 'string' || body.length > 500) {
         throw new Error('body must be at most 500 characters')
       }
+      const kinds = (entry.slots ?? []).filter(
+        (/** @type {any} */ item) => item.slot === 'notice.kind',
+      )
+      if (kind !== undefined && !kinds.some((/** @type {any} */ item) => item.id === kind)) {
+        throw new Error(`${kind} is not a kind of notification in the manifest`)
+      }
       const at = notices.findIndex((item) => item.id === id)
       if (at >= 0) notices.splice(at, 1)
-      notices.push({ title, body, id, ...(onClick === undefined ? {} : { onClick }) })
+      if (kind !== undefined && options.kindsOff?.includes(kind)) return { id, shown: false }
+      notices.push({
+        title,
+        body,
+        id,
+        ...(kind === undefined ? {} : { kind }),
+        ...(onClick === undefined ? {} : { onClick }),
+      })
       return { id, shown: true }
     },
     'system.open': (target) => {

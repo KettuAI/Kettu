@@ -107,7 +107,8 @@ async function savedAuto(sharing: Sharing): Promise<Record<string, unknown>> {
 
 /** Waits out the work a timer started, which reads and writes real files. */
 async function settle(done: () => boolean = () => true): Promise<void> {
-  for (let i = 0; i < 50 || (!done() && i < 10_000); i++) {
+  const deadline = performance.now() + 10_000
+  for (let i = 0; i < 50 || (!done() && performance.now() < deadline); i++) {
     await new Promise((resolve) => setImmediate(resolve))
   }
 }

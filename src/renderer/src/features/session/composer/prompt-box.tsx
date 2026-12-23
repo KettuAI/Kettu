@@ -50,7 +50,6 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { HostPopoverTopLayer } from '@renderer/components/ui/top-layer'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { SWARM_ICON } from '@renderer/features/swarm/swarm-icon'
-import { isMultiAgentSlashCommand } from '@renderer/features/swarm/swarm-model'
 import '@renderer/features/swarm/swarm.css'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { basename } from '@renderer/lib/format'
@@ -159,6 +158,7 @@ import { ResizeGrip } from './resize-grip'
 import { commandSourceName } from './command-source'
 import {
   applySlashChoice,
+  isMultiAgentSlashCommand,
   keepsCompletedSlash,
   orderSlashMatches,
   slashAt,
@@ -239,6 +239,8 @@ interface MentionView extends MentionList {
   sessionBrowseMode: boolean
   sessionBrowseScope: SessionBrowseScope
   showArchivedSessions: boolean
+  /** Hosts are still searching their archived sessions for the query. */
+  searchingArchived: boolean
   totalSessionsCount: number
   projectSessionsCount: number
   browseFolder: MentionBrowseFolder | null
@@ -610,10 +612,6 @@ export const PromptBox = memo(function PromptBox({
   const slashMatches = useMemo(
     () => (slash === null ? [] : orderSlashMatches(commands, slash.query)),
     [slash, commands],
-  )
-  const multiAgentCount = useMemo(
-    () => slashMatches.filter(isMultiAgentSlashCommand).length,
-    [slashMatches],
   )
   const commandKeys = useMemo(() => slashKeys(commands), [commands])
   const slashOpen = slash !== null && slashMatches.length > 0 && slash.start !== slashDismissed
@@ -1012,6 +1010,7 @@ export const PromptBox = memo(function PromptBox({
       sessionBrowseMode,
       sessionBrowseScope,
       showArchivedSessions,
+      searchingArchived: regularSessions.searchingArchived,
       totalSessionsCount,
       projectSessionsCount,
       browseFolder,
@@ -1047,6 +1046,7 @@ export const PromptBox = memo(function PromptBox({
       sessionBrowseMode,
       sessionBrowseScope,
       showArchivedSessions,
+      regularSessions.searchingArchived,
       totalSessionsCount,
       projectSessionsCount,
       browseFolder,
@@ -1698,6 +1698,10 @@ export const PromptBox = memo(function PromptBox({
   }
 
   const keyDown = (event: KeyboardEvent): boolean => {
+    if (removal.removalKey.holds(event)) {
+      event.preventDefault()
+      return true
+    }
     if (removal.selected !== null && event.key !== 'Backspace') {
       removal.clear()
       if (event.key === 'Escape') {
@@ -1898,6 +1902,13 @@ export const PromptBox = memo(function PromptBox({
     onKeyDown(event, { popoverOpen: open })
     return event.defaultPrevented
   }
+  /** The heading of the group a row of the slash list is in. */
+  const slashGroup = (index: number) => {
+    const command = slashMatches[index]
+    return command && isMultiAgentSlashCommand(command)
+      ? t('slash.multiAgentGroup')
+      : t('slash.heading')
+  }
   useOverlayPresence(open, { dismissible: true })
   // Base UI closes on a press outside the popup; a press in the box, its anchor, only moves the caret.
   const openChange = (next: boolean, details: Popover.Root.ChangeEventDetails) => {
@@ -2019,6 +2030,9 @@ export const PromptBox = memo(function PromptBox({
           onOpen={setViewing}
           onPasteAsText={box.pasteAsText}
           onError={box.setError}
+          onRemove={removal.remove}
+          onUndo={removal.undoLast}
+          removalKey={removal.removalKey}
           onLeave={box.focus}
           hidden={trayHidden}
           selected={removal.selected}
@@ -2152,7 +2166,7 @@ export const PromptBox = memo(function PromptBox({
                       id={`${listId}-label`}
                       className="flex h-6.5 shrink-0 items-center px-2 text-small font-medium text-tertiary"
                     >
-                      {multiAgentCount > 0 ? t('slash.multiAgentGroup') : t('slash.heading')}
+                      {slashGroup(0)}
                     </div>
                   )
                 )}
@@ -2215,9 +2229,14 @@ export const PromptBox = memo(function PromptBox({
                       {listing.browseProjectSessions.length === 0 &&
                       listing.browseOtherSessions.length === 0 ? (
                         <p className="px-2 py-2 text-small text-tertiary">
-                          {!listing.inBotChat &&
-                          listing.sessionBrowseScope === 'project' &&
-                          listing.query.trim() !== '' ? (
+                          {listing.searchingArchived ? (
+                            <span className="flex items-center gap-2">
+                              <Spinner className="size-3.5" />
+                              {t('mentions.sessionsSearchingArchived')}
+                            </span>
+                          ) : !listing.inBotChat &&
+                            listing.sessionBrowseScope === 'project' &&
+                            listing.query.trim() !== '' ? (
                             <>
                               {t('mentions.sessionsEmptySearchInProject', {
                                 query: listing.query.trim(),
@@ -2642,12 +2661,12 @@ export const PromptBox = memo(function PromptBox({
                         !isBrowserTabRow(item) &&
                         !isPluginRow(item) ? (
                         <Fragment key={commandKeys.get(item)!}>
-                          {multiAgentCount > 0 && index === multiAgentCount && (
+                          {index > 0 && slashGroup(index) !== slashGroup(index - 1) && (
                             <div
                               role="presentation"
                               className="col-span-3 mt-1 flex h-6.5 items-center border-t border-subtle px-2 pt-1 text-small font-medium text-tertiary"
                             >
-                              {t('slash.heading')}
+                              {slashGroup(index)}
                             </div>
                           )}
                           <SlashItem

@@ -36,6 +36,7 @@ import {
   type SettingsFile,
   type SettingsPatch,
 } from '@shared/settings'
+import { readPluginNoticeChoices } from '@shared/plugin-notice-choices'
 import { readPluginSlotChoices } from '@shared/plugin-slot-key'
 import { readTrayWidgets } from '@shared/tray-widgets'
 import { sanitizeShortcutOverrides, sanitizeToggleWindowShortcut } from '@shared/shortcuts'
@@ -349,6 +350,7 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
     soundTiming: isNotificationSoundTiming(next.notifications.soundTiming)
       ? next.notifications.soundTiming
       : DEFAULT_SETTINGS.notifications.soundTiming,
+    pluginKinds: readPluginNoticeChoices(next.notifications.pluginKinds),
     sounds: normalizeNotificationSounds(
       givenSounds
         ? { ...settings.notifications.sounds, ...givenSounds }

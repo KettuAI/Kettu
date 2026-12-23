@@ -74,10 +74,12 @@ function StorageGroupBody() {
     const seq = ++seqRef.current
     setScanning(true)
     setScanError(null)
+    setCleanError(null)
     try {
       const result = await scope.api.storage.scan()
       if (seqRef.current !== seq) return
       setScan(result)
+      setLastClean(null)
       setSelected(defaultSelectionFor(result))
     } catch (error) {
       if (seqRef.current !== seq) return
@@ -143,6 +145,7 @@ function StorageGroupBody() {
     if (selectedIds.length === 0 || cleaning || scanning) return
     const seq = ++seqRef.current
     setCleaning(true)
+    setScanError(null)
     setCleanError(null)
     try {
       const result = await scope.api.storage.clean(selectedIds)

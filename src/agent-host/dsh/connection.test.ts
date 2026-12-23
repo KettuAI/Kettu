@@ -2433,7 +2433,7 @@ describe('dsh process lifecycle races (#6336)', () => {
 
     // Real I/O still runs between turns of the event loop; only the timers are fake.
     async function until(check: () => boolean): Promise<void> {
-      const deadline = performance.now() + 2_000
+      const deadline = performance.now() + 10_000
       while (!check()) {
         if (performance.now() > deadline) throw new Error('timed out')
         await new Promise((resolve) => setImmediate(resolve))

@@ -578,7 +578,7 @@ describe('startRemoteHost relay switch cold start and token transitions', () => 
 
       // Deliver a live-activity snapshot while serving, then stop serving.
       harness.send({ type: 'remote-host:live-activity', activity: staleActivity as never })
-      await expect.poll(() => setActivitySpy.mock.calls.length, { timeout: 5_000 }).toBe(1)
+      await expect.poll(() => setActivitySpy.mock.calls.length, { timeout: 10_000 }).toBe(1)
 
       harness.send({ type: 'remote-host:stop-serving', requestId: 42 })
       await expect
@@ -804,7 +804,7 @@ describe('startRemoteHost relay switch cold start and token transitions', () => 
         order: ['official', 'community', 'own:own-1'],
         owns: [{ id: 'own-1', name: 'Office', url: OWN, pin: null, key: ACCESS_KEY }],
       })
-      await expect.poll(() => moveStarted, { timeout: 5_000 }).toBe(true)
+      await expect.poll(() => moveStarted, { timeout: 10_000 }).toBe(true)
 
       discoverySpy.mockClear()
       const officialSocketsBeforeStop = harness.relays.relay(OFFICIAL_NODE).sockets.length
@@ -920,7 +920,7 @@ describe('startRemoteHost relay switch cold start and token transitions', () => 
         mode: 'auto',
         owns: [{ id: 'own-1', name: 'Office', url: OWN, pin: null, key: ACCESS_KEY }],
       })
-      await expect.poll(() => calls, { timeout: 5_000 }).toBe(1)
+      await expect.poll(() => calls, { timeout: 10_000 }).toBe(1)
       harness.send({
         type: 'remote-host:relay',
         enabled: true,

@@ -184,6 +184,7 @@ import {
   DEFAULT_BOT_GLOBAL_SETTINGS,
 } from '@shared/bots'
 import { isOwnRelayId, isRelayRoutingMode, MAX_REGIONS, relayOrigin } from '@shared/remote/relay'
+import { isPluginNoticeChoices, readPluginNoticeChoices } from '@shared/plugin-notice-choices'
 import { isPluginSlotChoices, readPluginSlotChoices } from '@shared/plugin-slot-key'
 import { isTrayWidgetList, readTrayWidgets } from '@shared/tray-widgets'
 import {
@@ -611,6 +612,10 @@ const isPluginSlots: Check = (value, path) =>
     ? null
     : `"${path}" must say true or false for entries of plugins, by name`
 
+/** By kind of a plugin's notifications, how it shows. */
+const isPluginKinds: Check = (value, path) =>
+  isPluginNoticeChoices(value) ? null : `"${path}" must hold a sound and when for kinds, by name`
+
 /** Menu bar panel widgets: valid { kind, size } items, each kind at most once. */
 const isTrayWidgets: Check = (value, path) =>
   isTrayWidgetList(value)
@@ -732,6 +737,7 @@ const LENIENT_FIELDS: Partial<Record<FieldSection, Record<string, (value: unknow
     pluginSlots: readPluginSlotChoices,
     trayWidgets: readTrayWidgets,
   },
+  notifications: { pluginKinds: readPluginNoticeChoices },
   usage: {
     indicators: readUsageIndicators,
     disabledLogAgents: readDisabledLogAgents,
@@ -985,6 +991,7 @@ const SECTION_FIELDS = {
     updates: isBoolean,
     planLimits: isBoolean,
     plugins: isBoolean,
+    pluginKinds: isPluginKinds,
     sound: isBoolean,
     soundTiming: oneOf(...NOTIFICATION_SOUND_TIMINGS),
     sounds: isNotificationSoundMap,
@@ -3440,7 +3447,8 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
         continue
       }
       const lenient = LENIENT_FIELDS[section]?.[key]
-      const holds = Array.isArray(value[key]) || (key === 'pluginSlots' && isRecord(value[key]))
+      const keyed = key === 'pluginSlots' || key === 'pluginKinds'
+      const holds = Array.isArray(value[key]) || (keyed && isRecord(value[key]))
       if (lenient && holds) {
         target[key] = lenient(value[key])
         continue
