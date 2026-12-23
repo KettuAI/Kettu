@@ -15,6 +15,7 @@ import {
   isDefaultSheetZoom,
   matchSheetZoomShortcut,
   resetSheetZoom,
+  rowCells,
   scaleSheetSize,
   sheetZoomMetrics,
   sheetZoomPercent,
@@ -189,6 +190,23 @@ describe('sheet-zoom', () => {
       expect(varied.total).toBe(257)
       expect(scaleSheetSize(0, 1.6)).toBe(0)
       expect(scaleSheetSize(64.5, 1)).toBe(64.5)
+    })
+
+    it('passes over cells in hidden columns without losing the ones after them', () => {
+      const cols = buildScaledAxis(6, new Float32Array([64, 0, 64, 0, 0, 64]), 64)
+      // A row with A to E filled, and one with B and F alone.
+      const cellCol = Uint16Array.from([0, 1, 2, 3, 4, 1, 5])
+      expect(rowCells(cols, cellCol, 0, 5, 0, 5)).toEqual([
+        { col: 0, cell: 0 },
+        { col: 2, cell: 2 },
+        { col: 5, cell: -1 },
+      ])
+      expect(rowCells(cols, cellCol, 5, 7, 0, 5)).toEqual([
+        { col: 0, cell: -1 },
+        { col: 2, cell: -1 },
+        { col: 5, cell: 6 },
+      ])
+      expect(rowCells(cols, cellCol, 1, 5, 1, 2)).toEqual([{ col: 2, cell: 2 }])
     })
 
     it('keeps top-left pinned on button zoom and focal cell anchored on pointer wheel zoom', () => {

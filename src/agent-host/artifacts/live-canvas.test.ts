@@ -113,6 +113,12 @@ async function fixture() {
     const made = await tools.call({ sessionId: 's1', project: folder }, name, { id, ...input })
     return made.isError ? (made.structuredContent as { code: string; message: string }) : null
   }
+  const read = async (input: Record<string, unknown> = {}) => {
+    const caller = { sessionId: 's1', project: folder }
+    const made = await tools.call(caller, 'read_artifact', { id, ...input })
+    const { version, text } = made.structuredContent as { version: number; text: string }
+    return { version, notes: parseCanvasDoc(text).notes.map((n) => n.id) }
+  }
   const stored = async (version?: number) => {
     const found = await store.get(id, version === undefined ? {} : { version })
     const file = found.files.find((f) => f.path === CANVAS_FILE)!
@@ -124,7 +130,7 @@ async function fixture() {
     return { notes: doc?.notes.map((n) => n.id), unsaved }
   }
   const draw = (note: string) => store.canvases.apply(id, [noteOp(note)], 'client', 1)
-  return { id, store, failure, events, call, stored, shown, draw }
+  return { id, store, tools, failure, events, call, read, stored, shown, draw }
 }
 
 const tooLarge = () => new HostError('invalid_params', 'too large', { reason: 'too_large' })
@@ -162,7 +168,7 @@ describe("the user's canvas changes that could not be saved", () => {
 
     // The last viewer closes: it hears of the failure, and the changes are there on opening again.
     store.unwatch(id, 'viewer')
-    expect(await store.canvases.save(id)).toEqual({ saved: false })
+    expect(await store.canvases.save(id)).toMatchObject({ saved: false, unsaved: 'too_large' })
     expect(events.at(-1)).toMatchObject({ ports: ['viewer'], event: { unsaved: 'too_large' } })
     const live = (store.canvases as unknown as { live: Map<string, { timer: unknown }> }).live
     expect(live.get(id)?.timer).toBeNull()
@@ -173,7 +179,7 @@ describe("the user's canvas changes that could not be saved", () => {
     expect((await stored()).version).toBe(1)
 
     failure.error = null
-    expect(await store.canvases.save(id)).toEqual({ saved: true })
+    expect(await store.canvases.save(id)).toMatchObject({ saved: true, version: 2 })
     expect(await stored()).toEqual({ version: 2, notes: ['user'] })
   })
 
@@ -222,5 +228,69 @@ describe("the user's canvas changes that could not be saved", () => {
     await store.restore({ id, version: 1, baseVersion: 1, author: null })
     expect((await stored()).version).toBe(2)
     expect((await shown()).notes).toEqual(['user'])
+  })
+})
+
+describe('a reader of the latest version', () => {
+  const saved = (version: number) => ({ saved: true, version, unsaved: null })
+
+  it('gets the version that holds the changes of every client, and no empty one', async () => {
+    const { id, store, stored, draw } = await fixture()
+    await store.watch(id, 'other-computer')
+    await draw('here')
+    await store.canvases.apply(id, [noteOp('there')], 'other-client', 1)
+    // Both ask at once, as two windows exporting do.
+    const asked = await Promise.all([store.canvases.save(id), store.canvases.save(id)])
+    expect(asked).toEqual([saved(2), saved(2)])
+    expect(await stored(2)).toEqual({ version: 2, notes: ['here', 'there'] })
+
+    expect(await store.canvases.save(id)).toEqual(saved(2))
+    expect((await stored()).version).toBe(2)
+  })
+
+  it('gets the changes made before it asked, and leaves later ones for the next version', async () => {
+    const { id, store, stored, shown, draw } = await fixture()
+    void draw('before')
+    const asked = store.canvases.save(id)
+    const later = draw('after')
+    expect(await asked).toEqual(saved(2))
+    expect(await stored(2)).toEqual({ version: 2, notes: ['before'] })
+    await later
+    expect((await shown()).notes).toEqual(['before', 'after'])
+    expect(await store.canvases.save(id)).toEqual(saved(3))
+  })
+
+  it('gets the latest version of a canvas nobody has open', async () => {
+    const { id, store } = await fixture()
+    store.unwatch(id, 'viewer')
+    expect(await store.canvases.save(id)).toEqual(saved(1))
+  })
+
+  it('is an agent too, which can still read a version it names', async () => {
+    const { failure, call, read, stored, draw } = await fixture()
+    await draw('first')
+    expect(await read({ version: 1 })).toEqual({ version: 1, notes: [] })
+    expect((await stored()).version).toBe(1)
+    expect(await read()).toEqual({ version: 2, notes: ['first'] })
+    expect(await read()).toEqual({ version: 2, notes: ['first'] })
+
+    await draw('second')
+    failure.error = new Error('disk is full')
+    const refused = await call('read_artifact', {})
+    expect(refused).toMatchObject({ code: 'conflict' })
+    expect(refused?.message).toContain('version 2')
+    expect(await read({ version: 2 })).toEqual({ version: 2, notes: ['first'] })
+
+    failure.error = null
+    expect(await read()).toEqual({ version: 3, notes: ['first', 'second'] })
+  })
+
+  it('of another project neither reads nor saves the canvas', async () => {
+    const { id, tools, stored, draw } = await fixture()
+    await draw('user')
+    const caller = { sessionId: 's2', project: '/elsewhere' }
+    const made = await tools.call(caller, 'read_artifact', { id })
+    expect(made.structuredContent).toMatchObject({ code: 'not_found' })
+    expect((await stored()).version).toBe(1)
   })
 })

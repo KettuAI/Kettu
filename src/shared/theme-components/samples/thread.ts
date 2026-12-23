@@ -23,6 +23,7 @@ export const THREAD_SAMPLES: {
     waiting: false,
     since: 42,
     tokens: 1840,
+    thinkingTokens: 620,
   },
   'thread.latest': { mark: 'idle', label: 'Jump to the latest' },
   'thread.tool': {

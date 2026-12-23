@@ -131,6 +131,7 @@
     "sheetsHiddenTitle": "Nothing to show",
     "sheetsHiddenDescription": "Every sheet in this workbook is hidden.",
     "sheets": "Sheets of {{name}}",
+    "sheetChartUnread": "Kettu can't show this chart.",
     "sheetZoom": "Table zoom",
     "sheetZoomOut": "Zoom out",
     "sheetZoomIn": "Zoom in",

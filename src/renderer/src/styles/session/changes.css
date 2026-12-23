@@ -658,7 +658,10 @@
   text-overflow: ellipsis;
 }
 .ks-subagent__meta {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: var(--text-small);
   color: var(--thread-muted);
   white-space: nowrap;
