@@ -76,6 +76,7 @@ import {
   PLUGIN_SYNC_LIMITS,
   type PluginSyncBackendDecl,
 } from '@shared/plugin-sync'
+import { NATIVE_PERMISSION, type PluginNative } from '@shared/plugin-native'
 import { t } from '../i18n'
 import {
   badField,
@@ -90,6 +91,7 @@ import {
 import { parseBackground, parseRequires } from './manifest-background'
 import { parseSettings } from './manifest-settings'
 import { parseProvides, parseTools } from './manifest-tools'
+import { parsePrograms } from './native-manifest'
 import { parseSlots, type ManifestSlot } from './slots'
 
 export { packagePath, refusal } from './manifest-fields'
@@ -192,6 +194,8 @@ export interface KettuEntry {
   locales: PluginLocales
   /** Tier 3 native plugin declaration (boolean or non-empty object); null when undeclared. */
   native: PluginNativeDecl | null
+  /** The programs of its own it brings; null when undeclared, as in one of Kettu's own plugins. */
+  programs: PluginNative | null
   titles: PluginTexts
   descriptions: PluginTexts
   settings: PluginSetting[]
@@ -901,6 +905,16 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
       if (!permissions.includes(permission)) permissions.push(permission)
     }
   }
+  const programs = parsePrograms(raw.native, `${where}.native`, warnings)
+  if (programs !== null && !permissions.includes(NATIVE_PERMISSION)) {
+    throw refusal(t('plugins.nativePermission'))
+  }
+  if (programs === null && permissions.includes(NATIVE_PERMISSION)) {
+    throw refusal(t('plugins.nativeMissing'))
+  }
+  if (programs?.start === 'demand' && script === null) {
+    warnings.push(t('plugins.warn.nativeNeverStarts'))
+  }
   const events: string[] = []
   if (raw.events !== undefined) {
     if (!Array.isArray(raw.events) || raw.events.length > MAX_LIST) {
@@ -987,6 +1001,7 @@ function kettuEntry(raw: Record<string, unknown>, appVersion: string, warnings: 
     tags,
     locales,
     native,
+    programs,
     titles: texts(raw.title, `${where}.title`),
     descriptions: texts(raw.description, `${where}.description`),
     ...parseSettings(raw.settings, `${where}.settings`, warnings, true),

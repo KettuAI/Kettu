@@ -74,7 +74,11 @@ async function change(
   scope: HostScope,
   plugin: InstalledKettuPlugin,
   run: () => Promise<InstalledKettuPlugin>,
-  failure: 'toast.changeFailed' | 'plugin.toast.reloadFailed' | 'plugin.toast.rollBackFailed',
+  failure:
+    | 'toast.changeFailed'
+    | 'plugin.toast.reloadFailed'
+    | 'plugin.toast.rollBackFailed'
+    | 'plugin.program.startFailed',
 ): Promise<InstalledKettuPlugin | null> {
   const market = scope.useMarketplaceStore
   const busy = pluginBusy(plugin.id)
@@ -128,6 +132,19 @@ export function setPluginListenLan(
     plugin,
     () => scope.request('plugins.setListenLan', { pluginId: plugin.id, open }),
     'toast.changeFailed',
+  )
+}
+
+/** Starts the plugin's own program that stays down; whether it runs then is on the plugin's page. */
+export function startPluginProgram(
+  scope: HostScope,
+  plugin: InstalledKettuPlugin,
+): Promise<InstalledKettuPlugin | null> {
+  return change(
+    scope,
+    plugin,
+    () => scope.request('plugins.startProgram', { pluginId: plugin.id }),
+    'plugin.program.startFailed',
   )
 }
 

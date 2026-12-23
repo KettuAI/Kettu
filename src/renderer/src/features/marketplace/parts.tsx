@@ -123,11 +123,11 @@ export function ListingFrame({
 }
 
 /** A link shown by its address without the scheme, which opens as links elsewhere do. */
-export function ExternalLink({ href }: { href: string }) {
+export function ExternalLink({ href, label }: { href: string; label?: string }) {
   const shown = href.replace(/^https?:\/\//, '').replace(/\/$/, '')
   return (
     <a className="k-mkt-link" {...sessionLinkProps(href, null)} title={href}>
-      <span>{shown}</span>
+      <span>{label ?? shown}</span>
       <Icon icon={LinkSquare02Icon} size={12} />
     </a>
   )

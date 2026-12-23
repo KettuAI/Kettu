@@ -51,6 +51,8 @@ const LONG_CALLS: ReadonlySet<string> = new Set([
   'git.pullRequest',
   'git.createPullRequest',
   'git.mergePullRequest',
+  // The system may ask the user before it opens the program for the first time.
+  'native.start',
 ])
 export const PLUGIN_MEMORY_LIMIT_BYTES = 64 * 1024 * 1024
 // Below the stack the engine's own WebAssembly instance has, which a deeper script would overflow.

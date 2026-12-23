@@ -41,7 +41,7 @@ import {
   type MultiHostChannel,
 } from './multi-host'
 import { nativePluginItemKey, useNativePlugins } from './native-plugin-hooks'
-import { pluginTitle } from './plugin-model'
+import { pluginTitle, programDown } from './plugin-model'
 import { kettuPluginSubject, serverSubject, skillSubject, workflowSubject } from './tile-art'
 import type { TileSubject } from './tile-art'
 import { listingOrigin, workflowName, workflowState } from './workflow-model'
@@ -243,7 +243,7 @@ function readHost(
     let shaped: ThingState = plugin.enabled ? 'ok' : 'off'
     if (hasUpdate) shaped = plugin.held ? 'review' : 'update'
     if (state === 'recalled') shaped = 'recalled'
-    else if (plugin.enabled && state === 'error') shaped = 'failed'
+    else if ((plugin.enabled && state === 'error') || programDown(plugin)) shaped = 'failed'
     else if (plugin.enabled && missingSettings(plugin).length > 0) shaped = 'setup'
     reads.push({
       thing: {
