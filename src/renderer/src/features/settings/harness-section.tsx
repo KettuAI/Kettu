@@ -15,11 +15,12 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { AgentStatus, AgentTask, ProgramMethod, VersionMoveReason } from '@shared/agent-host'
 import {
-  fleetHarnessKey,
   fleetHarnessRowId,
+  isTargetHarness,
+  parseFleetHarnessKey,
   resolveHarnessListUpdateAction,
 } from '@shared/fleet-harness-updates'
-import { skippedAgentVersion, updateOffer } from '@shared/agent-update-offer'
+import { skippedAgentVersion, updateAgents, updateOffer } from '@shared/agent-update-offer'
 import { isHarnessInstalled } from '@shared/harness-install-state'
 import type { HarnessId } from '@shared/thread'
 import { AgentTile } from '@renderer/components/agents/agent-mark'
@@ -69,6 +70,7 @@ import { useNow } from '@renderer/lib/use-now'
 import {
   awaitsPackage,
   harnessStatuses,
+  ofHarness,
   usableAgents,
   type AgentsStoreHook,
 } from '@renderer/stores/agents'
@@ -166,15 +168,19 @@ function HarnessUpdateAvailableLink({
       data-tone={skipped ? 'quiet' : undefined}
       onClick={(event) => {
         event.stopPropagation()
-        // With the host's checks off, Updates does not list what a check by hand found.
-        const status = useAgentsStore.getState().byId[agentId]
+        // Updates lists neither what a check by hand found with the host's checks off, nor a
+        // harness without an agent that is on.
+        const { byId, order } = useAgentsStore.getState()
+        const status = byId[agentId]
+        const agents = usableAgents(order, byId).filter((s) => s.harnessId === status?.harnessId)
         if (status && skipped && isWeb) {
           // Updates lists no harnesses in the browser; the harness's own page stops the skip.
           openHarnessSettings(status.harnessId)
-        } else if (!status?.updateChecksOff) {
+        } else if (!status || updateAgents(agents).length > 0) {
           openFleetUpdatesSettings({ focusRow: fleetHarnessRowId(hostId, agentId) })
         } else if (updateOffer(status)) {
-          void requestFleetHarnessUpdates([{ hostId, agentId }])
+          const on = updateAgents(agents, undefined, (s) => !s.disabled)[0]
+          void requestFleetHarnessUpdates([{ hostId, agentId: on?.id ?? agentId }])
         } else {
           openHarnessSettings(status.harnessId)
         }
@@ -227,13 +233,16 @@ function PillClose({
 function HarnessState({ status }: { status: AgentStatus }) {
   const { hostId, useAgentsStore, useSettingsStore } = useHostScope()
   const { t } = useTranslation('settings')
-  const updated = useAgentsStore((s) => s.updated[status.id])
-  const taskError = useAgentsStore((s) => s.taskErrors[status.id])
-  const queueKey = fleetHarnessKey(hostId, status.id)
+  const updated = useAgentsStore((s) => ofHarness(s.updated, status.harnessId))
+  const taskError = useAgentsStore((s) => ofHarness(s.taskErrors, status.harnessId))
+  const isThis = (key: string): boolean => {
+    const target = parseFleetHarnessKey(key)
+    return target !== null && isTargetHarness(target, hostId, status.id)
+  }
   const queueState = useUpdatesStore((s) =>
-    s.fleetHarnessWaiting.includes(queueKey)
+    s.fleetHarnessWaiting.some(isThis)
       ? 'waiting'
-      : s.fleetHarnessQueued.includes(queueKey)
+      : s.fleetHarnessQueued.some(isThis)
         ? 'queued'
         : null,
   )
@@ -380,7 +389,7 @@ export function HarnessListItemById({ harnessId }: { harnessId: HarnessId }) {
 export function HarnessListItem({ status }: { status: AgentStatus }) {
   const { useAgentsStore } = useHostScope()
   const { t } = useTranslation('settings')
-  const taskError = useAgentsStore((s) => s.taskErrors[status.id])
+  const taskError = useAgentsStore((s) => ofHarness(s.taskErrors, status.harnessId))
   const agents = useAgentsStore(
     (s) => usableAgents(s.order, s.byId).filter((a) => a.harnessId === status.harnessId).length,
   )
@@ -1016,8 +1025,8 @@ function TaskNotice({ status, installed }: { status: AgentStatus; installed: boo
   const { t } = useTranslation(['settings', 'common', 'agents', 'updates'])
   const { t: tUpdates } = useTranslation('updates')
   const manual = status.cli?.manual
-  const updated = useAgentsStore((s) => s.updated[status.id])
-  const taskError = useAgentsStore((s) => s.taskErrors[status.id])
+  const updated = useAgentsStore((s) => ofHarness(s.updated, status.harnessId))
+  const taskError = useAgentsStore((s) => ofHarness(s.taskErrors, status.harnessId))
   const [doneSeen, setDoneSeen] = useState(false)
   const [act, rechecking] = useAction()
   const name = status.harnessName
