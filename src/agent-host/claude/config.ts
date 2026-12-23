@@ -4,6 +4,7 @@
 import { canonicalClaudeModel } from '@shared/agents'
 import type { ConfigOption } from '@shared/thread'
 import { t } from '../i18n'
+import { modelRows } from './model-rows'
 import type { ModelInfo, PermissionMode } from './sdk'
 
 export const OPTION_IDS = {
@@ -667,43 +668,24 @@ export function buildConfig(
   ]
   if (models.length > 0) {
     // Default, and a full id such as `claude-fable-5-2` that Claude Code lists beside its alias,
-    // show as the alias, such as `opus` or `fable`, that resolves to the same model. Which models
-    // are older is left to the menus, which compare versions within a family.
-    const aliases = models.filter(
-      (m) => m.value !== DEFAULT_MODEL && m.resolvedModel && m.resolvedModel !== m.value,
-    )
-    const aliasOf = (value: string): ModelInfo | undefined => {
-      const exact = aliases.find((a) => a.resolvedModel === value)
-      if (exact) return exact
-      const target = canonicalClaudeModel(value)
-      const suffix = contextSuffixOf(value)
-      const canonical = aliases.filter((a) => canonicalClaudeModel(a.resolvedModel!) === target)
-      if (canonical.length === 0) return undefined
-      return (
-        canonical.find((a) => contextSuffixOf(a.resolvedModel!) === suffix) ??
-        (suffix === '' ? canonical[0] : undefined)
-      )
-    }
+    // show as the row of the same model. Which models are older is left to the menus, which
+    // compare versions within a family.
+    const rows = modelRows(models)
     const listed: NonNullable<ConfigOption['choices']> = models.map((model) => {
-      const same =
-        model.value === DEFAULT_MODEL
-          ? model.resolvedModel
-            ? aliasOf(model.resolvedModel)
-            : undefined
-          : aliasOf(model.value)
+      const row = rows.get(model.value)
       const modelId =
         model.resolvedModel ?? (model.value === DEFAULT_MODEL ? undefined : model.value)
       return {
         value: model.value,
-        name: model.displayName,
+        name: row?.name ?? model.displayName,
         ...(modelId ? { modelId } : {}),
         ...(model.description ? { description: model.description } : {}),
-        ...(same ? { shownAs: same.value } : {}),
+        ...(row?.shownAs ? { shownAs: row.shownAs } : {}),
       }
     })
     // A model the settings name that the list leaves out still shows as the one in use.
     if (!listed.some((choice) => choice.value === choices.model)) {
-      const same = resolveListedModel(models, choices.model) ?? aliasOf(choices.model)
+      const same = resolveListedModel(models, choices.model)
       const sameChoice = same ? listed.find((choice) => choice.value === same.value) : undefined
       const shownAs = sameChoice?.shownAs ?? same?.value
       const visible = shownAs ? listed.find((choice) => choice.value === shownAs) : undefined

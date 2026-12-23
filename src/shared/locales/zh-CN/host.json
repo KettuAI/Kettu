@@ -291,6 +291,7 @@
       "compacting": "上下文窗口已达到上限，正在压缩上下文后继续…"
     },
     "turnFailed": "本轮对话失败",
+    "providerKey": "模型服务商拒绝了请求，请检查它的 API key",
     "protocolConversionFailed": "协议转换失败",
     "protocolBridgeDownloadFailed": "协议转换组件下载失败",
     "protocolBridgeUpstreamFailed": "模型服务商返回错误",

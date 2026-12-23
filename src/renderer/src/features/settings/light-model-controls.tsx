@@ -41,7 +41,7 @@ import {
   useAgentProvidersStore,
   useHostModelProviders,
 } from '@renderer/stores/agent-providers'
-import { modelGroups, modelName, pinnedValue } from './model-picker-options'
+import { modelGroups, modelName, pinnedValue, rowValue } from './model-picker-options'
 import { resolveSessionTitleConstraintsCommit } from '@shared/settings-draft-input'
 import { BlockLine } from './rows'
 import { useApply } from './use-apply'
@@ -316,7 +316,9 @@ export function LightModelChoice({ label }: { label: string }) {
   const value: LightModel = useSettings().general.lightModel ?? DEFAULT_SETTINGS.general.lightModel
   const [apply, error] = useApply()
   const pinned = value.mode === 'pinned' ? value : null
-  const current = pinned ? pinnedValue(pinned.agentId, pinned.model) : value.mode
+  const current = pinned
+    ? pinnedValue(pinned.agentId, rowValue(options[pinned.agentId], pinned.model))
+    : value.mode
   const pinnedProviderCtx = pinned
     ? {
         agentId: pinned.agentId,
@@ -441,7 +443,8 @@ export function ThinkingTranslationModelChoice({
     DEFAULT_SETTINGS.general.thinkingTranslationModel
   const [apply, error] = useApply()
   const pinned = value.mode === 'pinned' ? value : null
-  const current = pinned ? pinnedValue(pinned.agentId, pinned.model) : 'follow'
+  const pinnedRow = pinned ? rowValue(options[pinned.agentId], pinned.model) : ''
+  const current = pinned ? pinnedValue(pinned.agentId, pinnedRow) : 'follow'
   const pinnedProviderCtx = pinned
     ? {
         agentId: pinned.agentId,
@@ -460,7 +463,7 @@ export function ThinkingTranslationModelChoice({
     pinned !== null && agents !== null && agents.some((agent) => agent.agentId === pinned.agentId)
   const pinnedGroups = pinned ? modelGroups(options[pinned.agentId], pinnedProviderCtx) : []
   const pinnedModelAvailable = pinned
-    ? pinnedGroups.some((g) => g.models.some((m) => m.value === pinned.model))
+    ? pinnedGroups.some((g) => g.models.some((m) => m.value === pinnedRow))
     : false
   const unavailable =
     pinned && agents !== null && !pinnedAgentListed
