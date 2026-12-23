@@ -770,6 +770,8 @@ export function usePromptBox({
     source.set(next, at)
     onActivity?.()
   })
+  /** Whether the draft `key` is the one on screen here now. */
+  const shows = useStableCallback((key: string) => key === draft && editor.current !== null)
 
   /** Empties the box for a send. */
   const take = useStableCallback((): Taken => {
@@ -990,6 +992,7 @@ export function usePromptBox({
       take,
       restore,
       editor,
+      shows,
       focus,
       changed,
       historyPosition,
@@ -1037,6 +1040,7 @@ export function usePromptBox({
       update,
       take,
       restore,
+      shows,
       focus,
       changed,
       historyPosition,

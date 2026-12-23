@@ -128,8 +128,11 @@ export class ProjectGate {
     const direct =
       (asked.unanswered.length > 0 || asked.askSettings !== null) &&
       this.host.gate(sessionId, 'repo.config') === 'allow'
-    // Trusting a folder's instructions is the user's own call, which no mode makes for them.
-    const heldSettings = direct && asked.askSettings?.instructionsOnly ? asked.askSettings : null
+    // Trusting a folder or its instructions is the user's own call, which no mode makes for them.
+    const heldSettings =
+      direct && (asked.askSettings?.instructionsOnly || asked.askSettings?.folderTrust)
+        ? asked.askSettings
+        : null
     const usedSettings = heldSettings ? null : asked.askSettings
     const settingsAllowed = direct && settings && !heldSettings ? (answered ?? true) : answered
     const plan = direct
@@ -348,6 +351,7 @@ export class ProjectGate {
         items: settings ? settings.items : (open.items ?? []),
         files: [...new Set([...(open.files ?? []), ...ask.files])],
         ...(selfRun.length > 0 ? { selfRun } : {}),
+        ...(settings?.folderTrust ? { folderTrust: true } : {}),
         ...(open.instructions !== undefined || settings?.instructionsOnly
           ? {
               instructions:
@@ -368,6 +372,7 @@ export class ProjectGate {
       files: [...new Set(ask.files)],
       ...(ask.selfRun && ask.selfRun.length > 0 ? { selfRun: ask.selfRun } : {}),
       ...(ask.settings?.instructionsOnly && ask.servers.length === 0 ? { instructions: true } : {}),
+      ...(ask.settings?.folderTrust ? { folderTrust: true } : {}),
       decision: null,
       after: agentEntryBefore(live.thread),
     }
@@ -483,6 +488,8 @@ export class ProjectGate {
     ) {
       throw notFound(t('session.waiting.mcp.gone'))
     }
+    // Trust in a folder is for what it holds now, so a client that offers more still gives that.
+    if (entry.folderTrust && decision === 'all') decision = 'use'
     answers.answer(card.folder, card.servers, decision)
     if (card.settings) {
       this.host.deps.projectHooks?.answer(

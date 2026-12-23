@@ -608,6 +608,7 @@
   "manual": {
     "manager": "{{name}} was installed with {{manager}}, which Kettu cannot run updates for. Update it with {{manager}}.",
     "notGlobal": "This copy of {{name}} is not in a global {{manager}} folder; it may belong to a project. Update it where it was installed.",
+    "inProject": "This copy of {{name}} belongs to the project in {{folder}}. Update it there.",
     "app": "This copy of {{name}} comes with a desktop app, which updates it.",
     "launcher": "{{name}} starts through a launcher of your own, so Kettu cannot tell what to update.",
     "unsupported": "Kettu has no update command for the way {{name}} was installed. Update it the way you installed it.",

@@ -1630,13 +1630,16 @@ it('recovers when editing or putting back a zero-output cancelled first turn wit
   await window.request('sessions.putBack', { sessionId: id })
   await window.untilStatus(id, 'closed')
 
-  // Changing model renews cleanly instead of failing with "No conversation found".
+  // Changing model is kept for the next message instead of failing with "No conversation found".
   await window.request('sessions.setConfigOption', {
     sessionId: id,
     optionId: 'model',
     value: 'haiku',
   })
-  await window.untilStatus(id, 'ready')
+  await window.until(
+    () => window.thread(id).session.config.find((o) => o.id === 'model')?.value === 'haiku',
+  )
+  expect(window.summary(id)?.status).toBe('closed')
 
   // Editing the cancelled first prompt and resending also succeeds without deadlocking.
   await window.request('sessions.rewind', { sessionId: id, entryId: first.id, draft: [] })
@@ -1650,6 +1653,7 @@ it('recovers when editing or putting back a zero-output cancelled first turn wit
   )
   expect(said(window.entries(id))).toEqual(['first fixed'])
   expect(window.thread(id).session.rewound).toBeNull()
+  expect(window.thread(id).session.config.find((o) => o.id === 'model')?.value).toBe('haiku')
 })
 
 it('still fails with rewind.noPoint when a cancelled turn already recorded partial agent or tool output', async () => {
@@ -2638,7 +2642,7 @@ it('preserves Claude Code Fable 5.2 model and effort across rewind instead of re
   ).toBe(true)
 })
 
-it('resolves first click on alias fable while closed/rewound to Fable 5.2 immediately without lowercase fable (#5838)', async () => {
+it('resolves first click on alias fable while closed/rewound to Fable 5.2 without lowercase fable (#5838)', async () => {
   const ALL_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
   const claude = await scriptedClaude()
   claude.sdk.settings = { model: 'haiku', effortLevel: 'xhigh' }
@@ -2717,11 +2721,16 @@ it('resolves first click on alias fable while closed/rewound to Fable 5.2 immedi
     ],
   }
 
-  // First click sends pre-attach value 'fable'; host must resolve to 'claude-fable-5-2' immediately.
+  // The click sends pre-attach value 'fable', which is kept; the next message opens the session and
+  // the host must resolve it to 'claude-fable-5-2'.
   await window.request('sessions.setConfigOption', {
     sessionId: id,
     optionId: 'model',
     value: 'fable',
+  })
+  await window.request('sessions.queue', {
+    sessionId: id,
+    content: [{ type: 'text', text: 'on the other model' }],
   })
   await window.until(
     () =>
