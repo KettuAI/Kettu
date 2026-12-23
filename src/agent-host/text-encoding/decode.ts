@@ -12,6 +12,8 @@ const BINARY_SNIFF = 8_000
 export interface EncodingChoice {
   file: TextEncoding | null
   project: TextEncoding | null
+  /** The file's choice was made although the text reads badly in it, so it is always followed. */
+  insisted?: boolean
 }
 
 export const NO_CHOICE: EncodingChoice = { file: null, project: null }
@@ -23,6 +25,8 @@ export interface DecodedText {
   chosen: TextEncoding | null
   /** Whether every byte was valid in `encoding`. */
   exact: boolean
+  /** The file's choice when it was left aside because the text read badly in it. */
+  passedOver?: TextEncoding
 }
 
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
@@ -63,33 +67,37 @@ function decodeUtf16(
 
 const hasNul = (bytes: Uint8Array): boolean => bytes.subarray(0, BINARY_SNIFF).includes(0)
 
-/** The bytes as text, or null when they are binary. `like` is what the file's other side is in. */
-export function decodeText(
-  bytes: Uint8Array,
-  choice: EncodingChoice,
-  like: TextEncoding | null = null,
-): DecodedText | null {
-  const { file, project } = choice
+const UTF8_MARK = Buffer.from([0xef, 0xbb, 0xbf])
+
+const hasUtf8Mark = (bytes: Uint8Array): boolean =>
+  UTF8_MARK.every((byte, index) => bytes[index] === byte)
+
+/** The text by the byte order mark it starts with, or null when it has none or is not that. */
+function decodeMarked(bytes: Uint8Array): DecodedText | null {
   // UTF-16 is full of NUL bytes, so its mark is looked at before them.
-  const marked =
-    bytes[0] === 0xff && bytes[1] === 0xfe
-      ? 'utf-16le'
-      : bytes[0] === 0xfe && bytes[1] === 0xff
-        ? 'utf-16be'
-        : null
-  if (marked) {
-    const text = decodeUtf16(bytes, marked, file)
-    if (text) return text
-  }
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return decodeUtf16(bytes, 'utf-16le', null)
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return decodeUtf16(bytes, 'utf-16be', null)
+  if (!hasUtf8Mark(bytes) || hasNul(bytes)) return null
+  const text = strict(bytes, utf8)
+  return text === null ? null : { text, encoding: 'utf-8', chosen: null, exact: true }
+}
+
+function decodeChosen(bytes: Uint8Array, file: TextEncoding): DecodedText | null {
   if (file === 'utf-16le' || file === 'utf-16be') {
     const text = decodeUtf16(bytes, file, file)
     if (text) return text
   }
+  return hasNul(bytes) ? null : decodeAs(bytes, file, file)
+}
+
+function decodeAutomatic(
+  bytes: Uint8Array,
+  project: TextEncoding | null,
+  like: TextEncoding | null,
+): DecodedText | null {
   if (hasNul(bytes)) return null
   const text = strict(bytes, utf8)
-  const mark = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf
-  if (file !== null && !(mark && text !== null)) return decodeAs(bytes, file, file)
-  if (text !== null) return { text, encoding: 'utf-8', chosen: file, exact: true }
+  if (text !== null) return { text, encoding: 'utf-8', chosen: null, exact: true }
   if (project !== null) {
     const read = decodeAs(bytes, project, project)
     if (read.exact) return read
@@ -101,6 +109,48 @@ export function decodeText(
     if (read.exact) return read
   }
   return decodeAs(bytes, 'utf-8', null)
+}
+
+/** Fewer replacement and control characters than this are damage, not a wrong encoding. */
+const MISREAD_MIN = 4
+/** Their share of the characters that are not plain ASCII text from which the text is misread. */
+const MISREAD_SHARE = 0.2
+
+/** Whether the text has the many replacement or control characters of a wrong encoding. */
+function isMisread(text: string): boolean {
+  let bad = 0
+  let good = 0
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    // Tab to carriage return and the escape of a terminal's colors are in text too.
+    if (code < 0x20 ? (code < 0x09 || code > 0x0d) && code !== 0x1b : code >= 0x7f && code < 0xa0) {
+      bad++
+    } else if (code === 0xfffd) bad++
+    else if (code >= 0xa0) good++
+  }
+  return bad >= MISREAD_MIN && bad >= (bad + good) * MISREAD_SHARE
+}
+
+/**
+ * The bytes as text, or null when they are binary. A byte order mark says more than a choice made
+ * for another version of the file, and so does text the choice no longer fits, unless the user
+ * insisted on it. `like` is what the file's other side is in.
+ */
+export function decodeText(
+  bytes: Uint8Array,
+  choice: EncodingChoice,
+  like: TextEncoding | null = null,
+): DecodedText | null {
+  const { file, project, insisted } = choice
+  const marked = decodeMarked(bytes)
+  if (marked) return marked
+  if (file === null) return decodeAutomatic(bytes, project, like)
+  const read = decodeChosen(bytes, file)
+  if (read && !insisted && isMisread(read.text)) {
+    const automatic = decodeAutomatic(bytes, project, like)
+    if (automatic && !isMisread(automatic.text)) return { ...automatic, passedOver: file }
+  }
+  return read
 }
 
 export interface DecodedSides {
@@ -153,6 +203,14 @@ export interface DecodedPatch {
   before: TextEncoding
   after: TextEncoding
   chosen: TextEncoding | null
+  passedOver?: TextEncoding
+}
+
+/** The choice a change's sides left aside, unless one of them was still read by it. */
+export function passedOverIn({ before, after }: DecodedSides): { passedOver?: TextEncoding } {
+  const passedOver = before?.passedOver ?? after?.passedOver
+  if (!passedOver || before?.chosen === passedOver || after?.chosen === passedOver) return {}
+  return { passedOver }
 }
 
 const MINUS = 0x2d
@@ -190,14 +248,20 @@ export async function decodePatch(
     )
   const evidence = async (side: 'before' | 'after'): Promise<Uint8Array> => {
     const own = sideOf(side === 'before' ? MINUS : PLUS)
-    if (choice.file !== null || strict(own, utf8) !== null) return own
+    if (choice.file !== null) {
+      // The mark is on the file's first line, which the patch may not have.
+      const start = await sample(side)
+      return start && hasUtf8Mark(start) ? Buffer.concat([UTF8_MARK, own]) : own
+    }
+    if (strict(own, utf8) !== null) return own
     if (detectLegacyEncoding(own) !== null) return own
     const start = await sample(side)
     if (!start) return own
     // Up to its last line feed, so the sample does not end in the middle of a character.
     return Buffer.concat([own, start.subarray(0, start.lastIndexOf(0x0a) + 1)])
   }
-  const { before, after } = decodeSides(await evidence('before'), await evidence('after'), choice)
+  const sides = decodeSides(await evidence('before'), await evidence('after'), choice)
+  const { before, after } = sides
   const old = before?.encoding ?? 'utf-8'
   const now = after?.encoding ?? 'utf-8'
   const decoderOf = (encoding: TextEncoding) =>
@@ -210,5 +274,11 @@ export async function decodePatch(
       return (line[0] === MINUS || line[0] === AT ? oldDecoder : nowDecoder).decode(line)
     })
     .join('')
-  return { patch, before: old, after: now, chosen: before?.chosen ?? after?.chosen ?? null }
+  return {
+    patch,
+    before: old,
+    after: now,
+    chosen: before?.chosen ?? after?.chosen ?? null,
+    ...passedOverIn(sides),
+  }
 }

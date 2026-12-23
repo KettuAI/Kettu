@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process'
 import { readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { TextEncoding } from '@shared/text-encoding'
 import { createGitService } from '../git'
 import { encodeAs } from '../testing/encode'
 import { startTestHost, type TestHost } from '../testing/harness'
@@ -45,7 +46,7 @@ async function setup() {
   const read = (file: string) => window.request('files.read', { projectPath: project, path: file })
   const diff = (file: string, ref: string | null = null) =>
     window.request('git.fileDiff', { projectPath: project, path: file, oldPath: null, ref })
-  const choose = (file: string, encoding: 'gb18030' | 'big5' | null, repository = false) =>
+  const choose = (file: string, encoding: TextEncoding | null, repository = false) =>
     window.request('files.setEncoding', {
       projectPath: project,
       path: file,
@@ -99,6 +100,45 @@ describe('files in a legacy encoding (#6679)', () => {
     expect(await read('A.cs')).toMatchObject({ text: '中' })
     await choose('A.cs', null)
     expect(await read('A.cs')).toMatchObject({ encoding: { used: 'utf-8', chosen: null } })
+  })
+
+  it('forgets the choice of a file that got a byte order mark (#9818)', async () => {
+    const { project, read, choose } = await setup()
+    const file = path.join(project, 'D.txt')
+    for (const encoding of ['utf-16le', 'utf-16be'] as const) {
+      await writeFile(file, encodeAs('Hello\r\n', encoding))
+      await choose('D.txt', encoding)
+      expect(await read('D.txt')).toMatchObject({
+        text: 'Hello\r\n',
+        encoding: { chosen: encoding },
+      })
+      await writeFile(file, '\ufeffHello\r\n')
+      expect(await read('D.txt')).toMatchObject({
+        editable: true,
+        encoding: { used: 'utf-8', chosen: null },
+      })
+      // Without the mark the choice would apply again if it were still kept.
+      await writeFile(file, encodeAs('Hello\r\n', encoding))
+      expect(await read('D.txt')).toMatchObject({ kind: 'binary', encoding: { chosen: null } })
+    }
+  })
+
+  it('goes back to a choice the file no longer fits when it is made again (#9818)', async () => {
+    const { project, read, diff, choose } = await setup()
+    await writeFile(path.join(project, 'A.cs'), IS)
+    await choose('A.cs', 'utf-8')
+    expect(await read('A.cs')).toMatchObject({ encoding: { chosen: 'utf-8' } })
+    await writeFile(path.join(project, 'A.cs'), encodeAs(IS, 'gb18030'))
+    const passedOver = { used: 'gb18030', chosen: null, passedOver: 'utf-8' }
+    expect(await read('A.cs')).toMatchObject({ text: IS, encoding: passedOver })
+    expect(await diff('A.cs')).toMatchObject({ newText: IS, encoding: { passedOver: 'utf-8' } })
+    await choose('A.cs', 'utf-8')
+    expect(await read('A.cs')).toMatchObject({ encoding: { used: 'utf-8', chosen: 'utf-8' } })
+    expect((await diff('A.cs')).encoding).toEqual({
+      before: 'utf-8',
+      after: 'utf-8',
+      chosen: 'utf-8',
+    })
   })
 
   it('refuses a choice for a folder that is not open', async () => {

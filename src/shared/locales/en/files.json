@@ -263,7 +263,9 @@
   },
   "encoding": {
     "title": "Encoding",
-    "automatic": "Automatic"
+    "automatic": "Automatic",
+    "passedOver": "This file doesn't read well as {{encoding}}, the encoding chosen for it, so it's shown as Automatic.",
+    "useAnyway": "Use {{encoding}}"
   },
   "diff": {
     "failed": "Couldn't show this change",
