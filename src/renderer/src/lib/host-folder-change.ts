@@ -1,6 +1,5 @@
 // What a host says about a change of a project's folder, as the window uses it.
 
-import type { HostMethod } from '@shared/agent-host'
 import type { ProjectOpenCheck } from '@shared/project-move'
 import { hostOfPath, onHost } from './host-paths'
 
@@ -22,7 +21,7 @@ export function qualifyFolderChange(hostId: string, value: unknown): void {
 }
 
 /** The same for the answer of any request about a project's folder; others are left alone. */
-export function qualifyFolderAnswer(hostId: string, method: HostMethod, result: unknown): void {
+export function qualifyFolderAnswer(hostId: string, method: string, result: unknown): void {
   if (method === 'projects.checkFolder') qualifyFolder(hostId, result)
   if (method === 'projects.checkOpen') {
     const { lost } = result as ProjectOpenCheck
