@@ -11,7 +11,7 @@ import {
   type ReactNode,
 } from 'react'
 import {
-  Archive01Icon,
+  Archive03Icon,
   ArrowDown01Icon,
   ArrowRight01Icon,
   BubbleChatIcon,
@@ -676,7 +676,7 @@ export const TaskRow = memo(function TaskRow({
                       }}
                       className="ui-as-chat-row__tool ui-as-chat-row__archive"
                     >
-                      <Glyph icon={Archive01Icon} size={14} />
+                      <Glyph icon={Archive03Icon} size={14} />
                     </button>
                   </RowToolTooltip>
                 )}

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
-  Archive01Icon,
+  Archive03Icon,
   ArrowDown01Icon,
   ArrowRight01Icon,
   Cancel01Icon,
@@ -957,7 +957,7 @@ export function ArchivedSection() {
           ) : filtered.length === 0 ? (
             <div className="k-ar-empty">
               <div className="k-ar-empty__ico" aria-hidden="true">
-                <Icon icon={Archive01Icon} size={20} />
+                <Icon icon={Archive03Icon} size={20} />
               </div>
               <p className="k-ar-empty__title">{t('archived.noMatchTitle')}</p>
               <p className="k-ar-empty__sub">

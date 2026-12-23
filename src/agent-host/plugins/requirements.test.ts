@@ -76,6 +76,28 @@ describe('a plugin that needs others', () => {
     expect(app.requires?.map(({ state }) => state)).toEqual(['installed', 'missing', 'missing'])
   })
 
+  it('shows what an installed one it needs is missing, and installs that too', async () => {
+    const { plugins, inspect, names } = market({
+      app: { requires: ['acme/words'] },
+      words: { requires: ['acme/net'] },
+      net: { requires: ['acme/words', 'acme/app'] },
+    })
+    const words = await plugins.install((await inspect('words')).token)
+    const shown = async () => {
+      const plan = await inspect('app')
+      return { plan, states: plan.requires!.map(({ plugin, state }) => `${plugin} ${state}`) }
+    }
+    expect((await shown()).states).toEqual(['acme/words installed', 'acme/net missing'])
+    await plugins.setEnabled(words.id, false)
+    const { plan, states } = await shown()
+    expect(states).toEqual(['acme/words off', 'acme/net missing'])
+    const tokens = plan.requires!.flatMap(({ plan: needed }) => needed?.token ?? [])
+    await plugins.install(plan.token, undefined, tokens)
+    expect(await names()).toEqual(['app', 'net', 'words'])
+    // All here now, each needing another in a ring.
+    expect((await shown()).states).toEqual(['acme/words off', 'acme/net installed'])
+  })
+
   it('is installed alone unless the user agreed to the others', async () => {
     const { plugins, inspect, names } = market({ app: { requires: ['acme/words'] }, words: {} })
     const plan = await inspect('app')

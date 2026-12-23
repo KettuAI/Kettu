@@ -1,7 +1,6 @@
 import {
   Add01Icon,
-  Archive01Icon,
-  Archive02Icon,
+  Archive03Icon,
   Clock01Icon,
   ComputerTerminal01Icon,
   Copy01Icon,
@@ -278,7 +277,7 @@ export function ProjectMenuItems({
       case 'archiveFinished':
         return (
           <DropdownMenuItem key={item} disabled={disabled} onClick={onArchiveFinished}>
-            <MenuGlyph icon={Archive01Icon} />
+            <MenuGlyph icon={Archive03Icon} />
             {t('project.menu.archiveFinishedLabel')}
             <DropdownMenuShortcut className="tabular-nums">{finishedCount}</DropdownMenuShortcut>
           </DropdownMenuItem>
@@ -326,7 +325,7 @@ export function ProjectMenuItems({
       case 'archive':
         return (
           <DropdownMenuItem key={item} disabled={disabled} onClick={onArchive}>
-            <MenuGlyph icon={Archive02Icon} />
+            <MenuGlyph icon={Archive03Icon} />
             {t('project.menu.archive')}
           </DropdownMenuItem>
         )
@@ -426,7 +425,7 @@ export function NoProjectMenuItems({
       case 'archiveFinished':
         return (
           <DropdownMenuItem key={item} disabled={disabled} onClick={onArchiveFinished}>
-            <MenuGlyph icon={Archive01Icon} />
+            <MenuGlyph icon={Archive03Icon} />
             {t('project.menu.archiveFinishedLabel')}
             <DropdownMenuShortcut className="tabular-nums">{finishedCount}</DropdownMenuShortcut>
           </DropdownMenuItem>

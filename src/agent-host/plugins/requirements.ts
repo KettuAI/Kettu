@@ -132,6 +132,8 @@ export async function requiredPlans(
     const found = pluginNamed(reader.records, name)
     if (found) {
       out.push({ ...requirement(name, found), plan: null })
+      // One that is here may have been installed without those it needs.
+      waiting.push(...(found.contents.requires ?? []))
       continue
     }
     let plan: PluginPlan | null = null
