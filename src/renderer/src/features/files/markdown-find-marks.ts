@@ -9,12 +9,7 @@ import {
   type MarkdownFindIndex,
 } from '@shared/markdown-find'
 import { MAX_MATCH_SPANS } from '@shared/search-fold'
-
-const FILE_FIND_MATCH = 'file-find-match'
-const FILE_FIND_CURRENT = 'file-find-current'
-
-const BLOCK_SELECTOR =
-  'p, h1, h2, h3, h4, h5, h6, li, blockquote, pre, tr, td, th, dt, dd, summary, figcaption, div, section, article, aside, header, footer'
+import { BLOCK_SELECTOR, FindHighlights } from '@renderer/lib/find-highlights'
 
 export interface DomMarkdownFindIndex {
   nodes: Text[]
@@ -25,9 +20,6 @@ export interface DomMarkdownFindMatches {
   ranges: Range[]
   capped: boolean
 }
-
-export const fileFindMarksSupported = (): boolean =>
-  typeof CSS !== 'undefined' && 'highlights' in CSS && typeof Highlight !== 'undefined'
 
 function isSkippedText(node: Text, root: Element): boolean {
   let cur: Node | null = node.parentNode
@@ -100,34 +92,17 @@ export function buildDomMarkdownFindMatches(
   return { ranges, capped }
 }
 
-/** Whoever painted file-find highlights last, so closing/unmounting clears only its own. */
-let owner: object | null = null
+const marks = new FindHighlights('file-find-match', 'file-find-current')
 
 /** Paints all matched ranges under `file-find-match` and the active range under `file-find-current`. */
 export function setFileFindMarks(by: object, ranges: readonly Range[], activeIndex: number): void {
-  if (!fileFindMarksSupported()) return
-  owner = by
-  if (ranges.length === 0) {
-    CSS.highlights.delete(FILE_FIND_MATCH)
-    CSS.highlights.delete(FILE_FIND_CURRENT)
-    return
-  }
-  const others: Range[] = []
-  const current: Range[] = []
-  for (let i = 0; i < ranges.length; i++) {
-    const range = ranges[i]!
-    if (i === activeIndex) current.push(range)
-    else others.push(range)
-  }
-  if (others.length > 0) CSS.highlights.set(FILE_FIND_MATCH, new Highlight(...others))
-  else CSS.highlights.delete(FILE_FIND_MATCH)
-  if (current.length > 0) CSS.highlights.set(FILE_FIND_CURRENT, new Highlight(...current))
-  else CSS.highlights.delete(FILE_FIND_CURRENT)
+  marks.set(
+    by,
+    ranges.filter((_, index) => index !== activeIndex),
+    ranges.slice(activeIndex, activeIndex + 1),
+  )
 }
 
 export function clearFileFindMarks(by: object): void {
-  if (!fileFindMarksSupported() || owner !== by) return
-  owner = null
-  CSS.highlights.delete(FILE_FIND_MATCH)
-  CSS.highlights.delete(FILE_FIND_CURRENT)
+  marks.clear(by)
 }

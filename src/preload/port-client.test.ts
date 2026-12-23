@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { HostResetEvent } from '@shared/ipc'
 import type { PortConnectionState } from '@shared/port-rpc'
-import { PortClient, type ClientPort, type PortTransport } from './port-client'
+import { PortClient, resetOf, type ClientPort, type PortTransport } from './port-client'
 
 function makeHarness() {
   let portListener: ((port: ClientPort) => void) | null = null
@@ -109,5 +109,31 @@ describe('PortClient disconnect', () => {
     expect(harness.states).toEqual(['connected', 'connected'])
     fresh.onmessage?.({ data: { type: 'response', id: 1, result: [] } })
     await expect(next).resolves.toEqual([])
+  })
+
+  it('passes on why the host stays down, until it is started again', async () => {
+    const harness = makeHarness()
+    harness.attachPort()
+    harness.emitReset({ failed: true, reason: 'projects.json is locked' })
+    await expect(harness.client.request('sessions.list', {})).rejects.toMatchObject({
+      code: 'host_restarted',
+      data: { reason: 'projects.json is locked' },
+    })
+    harness.emitReset({ failed: false })
+    const waiting = harness.client.request('sessions.list', {})
+    harness.emitReset({ failed: true })
+    await expect(waiting).rejects.not.toHaveProperty('data')
+  })
+})
+
+describe('resetOf', () => {
+  it('keeps why the host stays down', () => {
+    expect(resetOf({ failed: true, reason: 'projects.json is locked' })).toEqual({
+      failed: true,
+      reason: 'projects.json is locked',
+    })
+    expect(resetOf({ failed: true, revoked: true })).toEqual({ failed: true, revoked: true })
+    expect(resetOf({ failed: false, reason: 7 })).toEqual({ failed: false })
+    expect(resetOf(undefined)).toEqual({ failed: false })
   })
 })

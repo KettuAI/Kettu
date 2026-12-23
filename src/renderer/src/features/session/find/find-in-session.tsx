@@ -33,15 +33,13 @@ import {
   occurrenceCountOf,
   pruneDomCounts,
   resolveCursor,
+  sameMatches,
   stepCursor,
   totalOccurrencesOf,
   type FindCursor,
 } from './find-occurrences'
+import { scheduleFind } from './find-schedule'
 
-/** How long the query rests before the host is asked. */
-const REST_MS = 120
-/** How long a change of the thread rests before the same query is asked again. */
-const REFRESH_MS = 600
 /** An answer later than this is slow, and the count shows a spinner. */
 const SLOW_MS = 150
 /** How often the marks are drawn again while the thread scrolls or changes. */
@@ -130,8 +128,6 @@ export function FindInSession({
   const leftFocus = useRef<HTMLElement | null>(null)
   const nonce = useRef(0)
   const owner = useRef({})
-  // What the last request was for, to tell a new query from the same one asked again.
-  const asked = useRef({ sessionId: '', text: '', version: 0 })
   const foundRef = useRef<Found | null>(null)
   const cursorRef = useRef<FindCursor | null>(null)
   const domCountsRef = useRef<ReadonlyMap<string, number>>(new Map())
@@ -140,10 +136,6 @@ export function FindInSession({
   const words = useMemo(() => queryWords(query.trim()), [query])
   const ready = longEnough(words)
   const text = words.join(' ')
-  // Any update to the thread while the bar is open (new entry, plan update, or tool output) refreshes matches.
-  const version = useThreadsStore((s) =>
-    open ? (s.replicas[sessionId]?.seq ?? s.replicas[sessionId]?.state?.order.length ?? 0) : 0,
-  )
   // What a query too short to ask for or belonging to another session leaves behind is not shown.
   const shown = ready && found && found.sessionId === sessionId ? found : null
   const shownStatus: Status = ready ? status : 'idle'
@@ -251,75 +243,81 @@ export function FindInSession({
     input.current?.select()
   }, [open, focusTick])
 
-  // Asks the host once the query rests, and again, more slowly, as the thread changes.
+  // Asks the host once the query rests, and again from time to time while the thread changes.
   useEffect(() => {
     if (!open || !ready) {
-      asked.current = { sessionId: '', text: '', version: 0 }
+      foundRef.current = null
       return
     }
-    const same = asked.current.sessionId === sessionId && asked.current.text === text
-    asked.current = { sessionId, text, version }
-    let live = true
-    const timer = setTimeout(
-      () => {
-        setStatus((now) => (now === 'done' ? now : 'searching'))
-        const slowTimer = setTimeout(() => live && setSlow(true), SLOW_MS)
-        host('sessions.find', { sessionId, query: text })
-          .then((answer) => {
-            if (!live) return
-            const list = answer.matches
-            const requestWords = text ? text.split(' ') : []
-            const prevFound = foundRef.current
-            const nextDomCounts = same
-              ? pruneDomCounts(domCountsRef.current, prevFound?.matches, list)
-              : new Map<string, number>()
-            setActiveDomCounts(nextDomCounts)
-            const nextFound: Found = {
-              sessionId,
-              text,
-              words: requestWords,
-              matches: list,
-              capped: answer.capped,
-              indexing: answer.indexing ?? null,
-            }
-            foundRef.current = nextFound
-            setFound(nextFound)
-            setStatus('done')
-            // The same query asked again keeps the occurrence the reader is at.
-            const cur = cursorRef.current
-            const kept = same && cur ? list.find((m) => m.entryId === cur.entryId) : undefined
-            if (kept && cur) {
-              const maxOccurrence = occurrenceCountOf(kept, nextDomCounts) - 1
-              if (cur.occurrence > maxOccurrence) {
-                setActiveCursor({ entryId: cur.entryId, occurrence: maxOccurrence })
-              }
-              return
-            }
-            const newest = list.at(-1)
-            if (newest) go(newest, 0)
-            else {
-              setActiveCursor(null)
-              setTarget(null)
-            }
-          })
-          .catch((error: unknown) => {
-            if (!live) return
-            setStatus(errorCode(error) === 'unknown_method' ? 'unsupported' : 'failed')
-            setFailure(errorMessage(error))
-          })
-          .finally(() => {
-            clearTimeout(slowTimer)
-            if (live) setSlow(false)
-          })
-      },
-      same ? REFRESH_MS : REST_MS,
-    )
+    const schedule = scheduleFind(async (isLive, refresh) => {
+      if (!refresh) setStatus((now) => (now === 'done' ? now : 'searching'))
+      const slowTimer = setTimeout(() => isLive() && setSlow(true), SLOW_MS)
+      try {
+        const answer = await host('sessions.find', { sessionId, query: text })
+        if (!isLive()) return
+        setStatus('done')
+        const list = answer.matches
+        const indexing = answer.indexing ?? null
+        const prevFound = foundRef.current?.text === text ? foundRef.current : null
+        if (
+          prevFound &&
+          prevFound.capped === answer.capped &&
+          prevFound.indexing === indexing &&
+          sameMatches(prevFound.matches, list)
+        ) {
+          return
+        }
+        const nextDomCounts = pruneDomCounts(domCountsRef.current, prevFound?.matches, list)
+        setActiveDomCounts(nextDomCounts)
+        const nextFound: Found = {
+          sessionId,
+          text,
+          words: text.split(' '),
+          matches: list,
+          capped: answer.capped,
+          indexing,
+        }
+        foundRef.current = nextFound
+        setFound(nextFound)
+        // The same query asked again keeps the occurrence the reader is at.
+        const cur = cursorRef.current
+        const kept = prevFound && cur ? list.find((m) => m.entryId === cur.entryId) : undefined
+        if (kept && cur) {
+          const maxOccurrence = occurrenceCountOf(kept, nextDomCounts) - 1
+          if (cur.occurrence > maxOccurrence) {
+            setActiveCursor({ entryId: cur.entryId, occurrence: maxOccurrence })
+          }
+          return
+        }
+        const newest = list.at(-1)
+        if (newest) go(newest, 0)
+        else {
+          setActiveCursor(null)
+          setTarget(null)
+        }
+      } catch (error) {
+        if (!isLive()) return
+        setStatus(errorCode(error) === 'unknown_method' ? 'unsupported' : 'failed')
+        setFailure(errorMessage(error))
+      } finally {
+        clearTimeout(slowTimer)
+        if (isLive()) setSlow(false)
+      }
+    })
+    // Read outside of rendering, since a reply being written changes the thread many times a second.
+    const versionOf = (state: ReturnType<typeof useThreadsStore.getState>): number => {
+      const replica = state.replicas[sessionId]
+      return replica?.seq ?? replica?.state?.order.length ?? 0
+    }
+    const unsubscribe = useThreadsStore.subscribe((state, before) => {
+      if (versionOf(state) !== versionOf(before)) schedule.changed()
+    })
     return () => {
-      live = false
-      clearTimeout(timer)
+      unsubscribe()
+      schedule.stop()
       setSlow(false)
     }
-  }, [open, ready, text, version, sessionId, attempt, go, setActiveCursor, setActiveDomCounts])
+  }, [open, ready, text, sessionId, attempt, go, setActiveCursor, setActiveDomCounts])
 
   /**
    * Marks the words in the messages near the view, placing only the single active occurrence in
@@ -494,6 +492,10 @@ export function FindInSession({
           { instant: true },
         )
         if (!live || !arrived) return
+      } else {
+        // Ends following a reply being written, which would take the thread back to its end.
+        await jumps.reveal(target.entryId)
+        if (!live) return
       }
       pendingReveal.current = {
         entryId: target.entryId,
@@ -514,7 +516,7 @@ export function FindInSession({
       live = false
       if (frame) cancelAnimationFrame(frame)
     }
-  }, [sessionId, target, content])
+  }, [sessionId, target, content, jumps])
 
   // Keeps the marks drawn as the thread scrolls, renders more and grows.
   useEffect(() => {

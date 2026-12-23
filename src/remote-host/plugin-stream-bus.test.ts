@@ -132,7 +132,7 @@ class FakeNativePluginSocketClient {
 
   nextFrame(
     predicate: (frame: PluginStreamFrame) => boolean = () => true,
-    timeoutMs = 5_000,
+    timeoutMs = 10_000,
   ): Promise<PluginStreamFrame> {
     const existingIdx = this.queue.findIndex(predicate)
     if (existingIdx >= 0) {

@@ -9,6 +9,7 @@ import type { ContextBreakdown } from '@shared/context'
 import type { LastRequest } from '@shared/model-requests'
 import {
   SPEED_BASIS,
+  type FirstTokenTotals,
   type OutputSpeed,
   type SpeedReading,
   type SpeedSample,
@@ -183,7 +184,8 @@ const isSpeedSample = (value: unknown): value is SpeedSample =>
   isFinitePos(value.tokens) &&
   isFinitePos(value.ms) &&
   typeof value.approx === 'boolean' &&
-  isNullableFiniteNonNeg(value.firstTokenMs)
+  isNullableFiniteNonNeg(value.firstTokenMs) &&
+  (value.streamedTokens === undefined || isFinitePos(value.streamedTokens))
 
 const isSpeedReading = (value: unknown): value is SpeedReading =>
   isRecord(value) &&
@@ -200,6 +202,12 @@ const isSpeedTotals = (value: unknown): value is SpeedTotals =>
   isFiniteNonNeg(value.approx) &&
   Number.isSafeInteger(value.approx)
 
+const isFirstTokenTotals = (value: unknown): value is FirstTokenTotals =>
+  isRecord(value) &&
+  isFiniteNonNeg(value.ms) &&
+  isFinitePos(value.requests) &&
+  Number.isSafeInteger(value.requests)
+
 const isTurnSpeedTotals = (value: unknown): value is OutputSpeed['turn'] =>
   isRecord(value) &&
   (value.since === null || (typeof value.since === 'number' && Number.isFinite(value.since))) &&
@@ -214,7 +222,8 @@ const isOutputSpeed = (value: unknown): value is OutputSpeed =>
   value.recent.length > 0 &&
   value.recent.every(isSpeedReading) &&
   isTurnSpeedTotals(value.turn) &&
-  isSpeedTotals(value.session)
+  isSpeedTotals(value.session) &&
+  (value.firstToken === undefined || isFirstTokenTotals(value.firstToken))
 
 const isCompletedLastRequest = (value: unknown): value is LastRequest =>
   isRecord(value) &&

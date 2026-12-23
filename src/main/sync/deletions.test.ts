@@ -1,9 +1,11 @@
-import { mkdir, mkdtemp, readdir, rename, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { HostSyncSnapshot } from '@shared/config-sync-bridge'
+import type { Platform } from '@shared/platform'
 import { MemoryService } from '../../agent-host/memory/service'
+import { requestMove, resumeMove } from '../../agent-host/project-move/move'
 import { AgentHostSyncBridge } from '../../agent-host/sync-bridge'
 import { SettingsStore } from '../settings'
 import { InMemorySyncKeyStore } from './crypto'
@@ -89,6 +91,18 @@ async function computer(
     projects,
     memory,
     host,
+    /** Gives the project another folder in Kettu, as the host's next start does. */
+    changeFolder: async (name: string) => {
+      const to = join(dataDir, 'moved', name)
+      await mkdir(to, { recursive: true })
+      await mkdir(join(dataDir, 'state'), { recursive: true })
+      const stored = JSON.stringify({ version: 1, projects: [project] })
+      await writeFile(join(dataDir, 'state', 'projects.json'), stored)
+      await requestMove(dataDir, { id: to, from: project.path, to, at: shared.now() })
+      const moved = await resumeMove(dataDir, { platform: process.platform as Platform })
+      expect(moved?.error).toBeUndefined()
+      project.path = to
+    },
     titles: async () => (await memory.list(scope())).map(({ title }) => title).sort(),
     add: (title: string) =>
       memory.save(scope(), null, { title, description: '', body: `${title}.` }, BY),
@@ -174,6 +188,26 @@ describe.each([null, 'github.com/x/app'])(
         // Without a repository, nothing tells that it is the same project under another name.
         const kept = path.endsWith('-new') && repo === null ? ['New'] : []
         expect(await b.titles()).toEqual([...kept, ...BOTH])
+      },
+    )
+
+    it.each(['app', 'app-new'])(
+      'are deleted there only if they were here when the project gets another folder named %s',
+      async (name) => {
+        const both = await pair(repo)
+        const { a, b, settle } = both
+        await a.remove('Note')
+        await a.changeFolder(name)
+        expect(await a.titles()).toEqual(['Other'])
+        await settle()
+        // Without a repository, nothing tells that it is the same project under another name.
+        const same = repo !== null || name === 'app'
+        expect(await b.titles()).toEqual(same ? ['Other'] : BOTH)
+        expect(await a.titles()).toEqual(['Other'])
+        await a.remove('Other')
+        await settle()
+        expect(await b.titles()).toEqual(same ? [] : BOTH)
+        expect(await a.titles()).toEqual([])
       },
     )
 

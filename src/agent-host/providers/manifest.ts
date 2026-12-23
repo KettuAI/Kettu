@@ -555,6 +555,30 @@ export function loadBundledProviderManifest(): ProviderPresetManifest {
   return parsed
 }
 
+const UPDATED_AT_RE =
+  /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2}))?$/
+
+/** When a list was made, or null for a text that is not an ISO 8601 date or time with its zone. */
+function manifestTime(manifest: ProviderPresetManifest): number | null {
+  const at = UPDATED_AT_RE.test(manifest.updatedAt) ? Date.parse(manifest.updatedAt) : NaN
+  return Number.isNaN(at) ? null : at
+}
+
+/**
+ * Whether the cached list is used over the bundled one: when its `updatedAt` is the same or later.
+ * Their sequences cannot tell, since served and bundled lists are counted differently. A cached
+ * list without a readable date cannot be shown to be as new and gives way; one with such a date is
+ * used over a bundled list without.
+ */
+export function cachedManifestWins(
+  cached: ProviderPresetManifest,
+  bundled: ProviderPresetManifest,
+): boolean {
+  const cachedAt = manifestTime(cached)
+  const bundledAt = manifestTime(bundled)
+  return cachedAt !== null && (bundledAt === null || cachedAt >= bundledAt)
+}
+
 export function presetModelsToProviderModels(
   models: readonly ProviderPresetModel[],
 ): ProviderModel[] {

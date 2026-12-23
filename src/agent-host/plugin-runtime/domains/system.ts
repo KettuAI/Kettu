@@ -25,6 +25,8 @@ import { UserActions } from '../user-actions'
 
 /** The most characters, as JSON, a notification hands back when it is clicked. */
 const ON_CLICK_CHARS = 4_000
+/** The most characters of an entry's id. */
+const KIND_CHARS = 40
 /** How many notifications of a plugin what they hand back is kept for. */
 const KEPT_NOTICES = 50
 /** Stands for the window in an action that was in none: a notification, or a combination. */
@@ -118,15 +120,30 @@ export function systemDomain(parts: () => PluginHostParts): PluginDomain {
     return null
   }
 
+  /** Refuses a kind the user has no choice about, since the manifest does not declare it. */
+  const declaredKind = (pluginId: string, kind: string): void => {
+    const kinds = parts()
+      .plugins.slots(pluginId)
+      .flatMap(({ slot, id }) => (slot === 'notice.kind' ? [id] : []))
+    if (kinds.includes(kind)) return
+    throw new Error(
+      `${kind} is not a kind of notification in the manifest` +
+        (kinds.length > 0 ? `, which has ${kinds.join(', ')}` : '') +
+        '. Declare it under slots, with the slot notice.kind',
+    )
+  }
+
   const notify = async (
     context: PluginCallContext,
     notice: unknown,
   ): Promise<{ id: string; shown: boolean }> => {
     const { pluginId } = context
-    const given = options(notice, ['title', 'body', 'id', 'onClick'], 'A notification')
+    const given = options(notice, ['title', 'body', 'id', 'kind', 'onClick'], 'A notification')
     const title = text(given, 'title', PLUGIN_NOTICE_LIMITS.title)
     const body = optionalText(given, 'body', PLUGIN_NOTICE_LIMITS.body) ?? ''
     const id = optionalText(given, 'id', PLUGIN_NOTICE_LIMITS.id) ?? randomUUID()
+    const noticeKind = optionalText(given, 'kind', KIND_CHARS)
+    if (noticeKind !== undefined) declaredKind(pluginId, noticeKind)
     const { onClick } = given
     if (onClick !== undefined && JSON.stringify(onClick).length > ON_CLICK_CHARS) {
       throw new Error(`onClick takes at most ${ON_CLICK_CHARS} characters as JSON`)
@@ -146,6 +163,7 @@ export function systemDomain(parts: () => PluginHostParts): PluginDomain {
       title,
       body,
       answers,
+      ...(noticeKind === undefined ? {} : { noticeKind }),
     })
     if (shown === true) {
       context.record?.({ kind: 'system', target: t('plugins.activity.notification') })

@@ -28,6 +28,7 @@ import {
   type SessionPinScope,
   isSessionPinScope,
 } from '@shared/agent-host'
+import { MAX_UNREADABLE_ID_CHARS, MAX_UNREADABLE_SEEN } from '@shared/unreadable'
 import { invalidParams } from '../../errors'
 import { t } from '../../i18n'
 import {
@@ -757,6 +758,10 @@ export function sessionsValidators(
     },
     'sessions.retry': (params) => {
       const o = fields(params)
+      if (o.startOver !== undefined && typeof o.startOver !== 'boolean') {
+        throw invalidParams('startOver must be a boolean')
+      }
+      if (o.startOver === true) return { sessionId: sessionId(o), startOver: true }
       if (o.switchAgent === undefined) return { sessionId: sessionId(o) }
       const sw = fields(o.switchAgent)
       if (sw.summarize !== undefined && typeof sw.summarize !== 'boolean') {
@@ -1384,6 +1389,14 @@ export function sessionsValidators(
         throw invalidParams(`sessionIds must be an array of at most ${KEPT_SESSIONS} session ids`)
       }
       return { sessionIds: o.sessionIds.map((value) => sessionId({ sessionId: value })) }
+    },
+    'sessions.unreadable': (params) => {
+      const { seen } = fields(params)
+      if (seen === undefined) return {}
+      if (!Array.isArray(seen) || seen.length > MAX_UNREADABLE_SEEN) {
+        throw invalidParams(`seen must be an array of at most ${MAX_UNREADABLE_SEEN} ids`)
+      }
+      return { seen: seen.map((id) => string({ id }, 'id', MAX_UNREADABLE_ID_CHARS)) }
     },
     'sessions.countInactive': (params) => {
       const { days } = fields(params)

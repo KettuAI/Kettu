@@ -5,6 +5,7 @@ import enSession from './locales/en/session.json'
 import zhComposer from './locales/zh-CN/composer.json'
 import zhSession from './locales/zh-CN/session.json'
 import {
+  AttachmentRemovalKey,
   backspaceAttachmentStep,
   filterAddSectionsForAttachmentPolicy,
   isAttachmentAddAction,
@@ -64,6 +65,29 @@ describe('lastVisibleComposerAttachment', () => {
         new Set(['a1', 'a2']),
       ),
     ).toBeNull()
+  })
+})
+
+describe('AttachmentRemovalKey (#9506)', () => {
+  it('removes one attachment for each press, however long the key is held', () => {
+    for (const key of ['Backspace', 'Delete']) {
+      const removal = new AttachmentRemovalKey()
+      expect(removal.press({ key })).toBe('remove')
+      expect(removal.press({ key, repeat: true })).toBe('hold')
+      expect(removal.press({ key, repeat: true })).toBe('hold')
+      expect(removal.press({ key })).toBe('remove')
+      expect(removal.press({ key: 'ArrowLeft' })).toBeNull()
+    }
+  })
+
+  it('keeps the rest of that press from the text the focus went to', () => {
+    const removal = new AttachmentRemovalKey()
+    expect(removal.holds({ key: 'Backspace', repeat: true })).toBe(false)
+    removal.press({ key: 'Backspace' })
+    expect(removal.holds({ key: 'Backspace', repeat: true })).toBe(true)
+    expect(removal.holds({ key: 'ArrowLeft', repeat: true })).toBe(false)
+    expect(removal.holds({ key: 'Backspace' })).toBe(false)
+    expect(removal.holds({ key: 'Backspace', repeat: true })).toBe(false)
   })
 })
 

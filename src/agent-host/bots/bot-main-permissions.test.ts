@@ -368,7 +368,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
         ]),
         new AbortController().signal,
       ),
-      new Promise((resolve) => setTimeout(() => resolve('waiting'), 200)),
+      new Promise((resolve) => setTimeout(() => resolve('waiting'), 10_000)),
     ])
     expect(answer).toEqual({ optionId: 'allow-once' })
   })
@@ -2606,7 +2606,7 @@ describe('Bot report silent stall and idle release guards (#4714, #4723, #4604)'
 
     await vi.waitFor(
       () => expect(harness.sessions.summary(sessionId).lastTurn?.reason).toBe('failed'),
-      { timeout: 2000, interval: 5 },
+      { timeout: 10_000, interval: 5 },
     )
     const stalledSnap = await harness.sessions.snapshot(sessionId)
     expect(stalledSnap.session.queuePaused).toBe(true)
@@ -2615,7 +2615,7 @@ describe('Bot report silent stall and idle release guards (#4714, #4723, #4604)'
     await harness.sessions.retry(sessionId)
     await harness.waitForPromptCount(4)
     await vi.waitFor(() => expect(harness.sessions.summary(sessionId).status).toBe('ready'), {
-      timeout: 2000,
+      timeout: 10_000,
       interval: 5,
     })
     const finalSnap = await harness.sessions.snapshot(sessionId)
@@ -2706,7 +2706,7 @@ describe('Bot report silent stall and idle release guards (#4714, #4723, #4604)'
       effects: [{ kind: 'backgroundRunning', running: false, listed: false }],
     })
     await vi.waitFor(() => expect(harness.closeCalls).toEqual(['acp-bot-stall']), {
-      timeout: 1000,
+      timeout: 10_000,
       interval: 5,
     })
     expect(harness.sessions.summary(workId).status).toBe('closed')

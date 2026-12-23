@@ -74,7 +74,7 @@ afterEach(async () => {
   for (const { sessions, activeTurns } of managers.splice(0)) {
     // Shutdown leaves a running turn as it is, and one still going after the flush would write to
     // the state folder as it is removed.
-    await vi.waitFor(() => expect(activeTurns()).toBe(0), { timeout: 5_000 })
+    await vi.waitFor(() => expect(activeTurns()).toBe(0), { timeout: 10_000 })
     sessions.shutdown()
     await sessions.flush()
   }

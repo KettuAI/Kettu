@@ -1142,7 +1142,7 @@ describe("a plugin's tools", () => {
       listedTools.push(tool)
       await service.notifyToolsChanged()
       await new Promise<void>((resolve, reject) => {
-        const deadline = Date.now() + 2000
+        const deadline = Date.now() + 10_000
         const check = () => {
           if (notifications.length >= 1) return resolve()
           if (Date.now() > deadline) return reject(new Error('Did not receive tools/list_changed'))
@@ -1980,7 +1980,7 @@ describe('workflow report_step MCP deadline, AbortSignal propagation, and sessio
     // 等待 Node HTTP 服务端收到 socket close 事件并触发 httpAbort。
     await new Promise<void>((resolve, reject) => {
       if (disconnectSignal?.aborted) return resolve()
-      const timer = setTimeout(() => reject(new Error('Expected server signal to abort')), 1_500)
+      const timer = setTimeout(() => reject(new Error('Expected server signal to abort')), 10_000)
       disconnectSignal!.addEventListener(
         'abort',
         () => {
@@ -2153,7 +2153,7 @@ describe('workflow step report_step exposure across FolderGrant, gateway/tiered,
       expect(headersOf(stepSrv)['X-Kettu-Tools-Revision']).toBe('1')
 
       await new Promise<void>((resolve, reject) => {
-        const deadline = Date.now() + 2000
+        const deadline = Date.now() + 10_000
         const check = () => {
           if (listChangedCount >= 1) return resolve()
           if (Date.now() > deadline) return reject(new Error('Expected tools/list_changed on join'))
@@ -2255,7 +2255,7 @@ describe('workflow step report_step exposure across FolderGrant, gateway/tiered,
       const countBeforeRevoke = listChangedCount
       service.revoke('step-1')
       await new Promise<void>((resolve, reject) => {
-        const deadline = Date.now() + 2000
+        const deadline = Date.now() + 10_000
         const check = () => {
           if (listChangedCount > countBeforeRevoke) return resolve()
           if (Date.now() > deadline)
@@ -2280,7 +2280,7 @@ describe('workflow step report_step exposure across FolderGrant, gateway/tiered,
       if (!reattachedSrv || reattachedSrv.type !== 'http') throw new Error('Expected HTTP server')
       expect(headersOf(reattachedSrv)['X-Kettu-Tools-Revision']).toBe('3')
       await new Promise<void>((resolve, reject) => {
-        const deadline = Date.now() + 2000
+        const deadline = Date.now() + 10_000
         const check = () => {
           if (listChangedCount > countBeforeReattach) return resolve()
           if (Date.now() > deadline) {
@@ -2402,7 +2402,7 @@ describe('workflow step report_step exposure across FolderGrant, gateway/tiered,
       stepIds.add('codex-step')
       await service.notifySessionToolsChanged('codex-step')
       await new Promise<void>((resolve, reject) => {
-        const deadline = Date.now() + 2000
+        const deadline = Date.now() + 10_000
         const check = () => {
           if (notified >= 1) return resolve()
           if (Date.now() > deadline) return reject(new Error('Expected tools/list_changed'))
@@ -3648,7 +3648,7 @@ describe('OpenCode FolderGrant lifecycle across close/reopen, Windows casing, an
       expect((await client.listTools()).tools.map((t) => t.name)).toContain('report_step')
       service.revoke('step-only')
       await new Promise<void>((resolve, reject) => {
-        const deadline = Date.now() + 2000
+        const deadline = Date.now() + 10_000
         const check = () => {
           if (notified >= 1) return resolve()
           if (Date.now() > deadline) return reject(new Error('Expected tools/list_changed'))

@@ -26,6 +26,7 @@ import {
 import type { ExternalMcpStatus } from '@shared/external-mcp'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import { formatPortErrorMessage } from '@shared/port-rpc'
+import { isProjectMoves, type ProjectFolderMove } from '@shared/project-move'
 import type { PluginRemoteAnswer, PluginRemoteCall } from '@shared/plugin-remote'
 import { withoutDesktop } from '@shared/plugin-system'
 import {
@@ -262,6 +263,8 @@ export interface HostsOptions {
   marketAccount(): MarketAccount | null
   /** Makes a Marketplace API call of the agent host's with the account's access token. */
   marketCall?(call: MarketCall): Promise<MarketCallAnswer>
+  /** Projects given another folder, for what the settings hold by the old one. */
+  projectMoves?(moves: ProjectFolderMove[]): void
   /** An agent's settings tool reads or changes the daemon's settings. */
   settingsCall?(call: unknown): SettingsCallAnswer | Promise<SettingsCallAnswer>
   /** An agent's extension tools list, install, or undo themes via the daemon's ThemeStore. */
@@ -543,6 +546,9 @@ export class Hosts {
       shutdownMessage: { type: 'host:shutdown' },
       readyType: 'host:ready',
       stoppedType: 'host:stopped',
+      renewingType: 'host:renewing',
+      slowStartType: 'host:slow-start',
+      stuckType: 'host:stuck',
       onReady: () => {
         if (this.logLevel) this.agent.post({ type: 'host:log-level', ...this.logLevel })
         this.flushDeferredDeviceReconciles()
@@ -3098,6 +3104,12 @@ export class Hosts {
       }
       case 'host:busy-changed':
         for (const listener of this.busyListeners) listener()
+        break
+      case 'host:project-moves':
+        if (isProjectMoves(message.moves)) {
+          this.options.projectMoves?.(message.moves)
+          this.terminal.post({ type: 'terminal-host:project-moves', moves: message.moves })
+        }
         break
       // The app's badge, tray, power saving, media and artifacts; the answers to requests only
       // main sends.

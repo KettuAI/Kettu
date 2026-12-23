@@ -128,7 +128,11 @@ export interface BotSessionBridge {
     nonEmpty: boolean
   }[]
   /** Whether a chat's session is open, archived or gone. */
-  chatSessionState?(sessionId: string, botId: string): 'active' | 'archived' | 'missing'
+  /** `unreadable`: not in the session list, but perhaps one of its entries that did not read. */
+  chatSessionState?(
+    sessionId: string,
+    botId: string,
+  ): 'active' | 'archived' | 'missing' | 'unreadable'
   /** Brings an archived chat session back as a chat, never as a user's own session. */
   restoreBotChat?(sessionId: string): Promise<void>
   /** Puts a chat session at another level: what it answers itself and the agent's mode. */
@@ -458,6 +462,8 @@ export interface BotWebhookDeps {
 }
 
 export interface BotManagerDeps {
+  /** Whether no work may start now, as while a project's folder is changed; it then queues. */
+  runsHeld?(): boolean
   userDataPath: string
   /** The Bots' database in the thread worker; one in this process when absent. */
   records?: BotRecordStore
@@ -483,6 +489,8 @@ export interface BotManagerDeps {
   /** True when `agentId` currently binds the given third-party model provider id. */
   hasProviderBinding?(agentId: AgentId, providerId: string): boolean
   sessions: BotSessionBridge
+  /** What some Bot's sessions may use over SSH may have changed. */
+  sshAccessChanged?(): void
   channelPlugins?: BotChannelPluginTransport
   /** Each Bot channel connection's credentials in the home computer's key store. */
   channelCredentials?: BotChannelCredentials

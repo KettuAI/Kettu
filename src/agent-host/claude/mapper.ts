@@ -842,7 +842,8 @@ export class ClaudeMapper {
     const out = output()
     const session = ctx.thread.session
     const sentAt = latestTime(timing.sentAt, session.turnStartedAt)
-    const sample = timeRequest(timing.tokens, sentAt, timing.startedAt, endedAt)
+    // message_start comes before any thinking, so nothing was written ahead of it.
+    const sample = timeRequest(timing.tokens, sentAt, timing.startedAt, endedAt, 0)
     const speed = sample && addSpeedSample(session.speed, sample, session.turnStartedAt)
     const last = session.lastRequest
     const lastRequest =

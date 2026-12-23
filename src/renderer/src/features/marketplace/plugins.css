@@ -475,7 +475,7 @@
   align-items: center;
   gap: calc(10px * var(--spacing-scale));
 }
-.k-plug-needed__head > span {
+.k-plug-needed__text {
   display: flex;
   flex-direction: column;
   min-width: 0;

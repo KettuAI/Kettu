@@ -1,13 +1,14 @@
 // The Bots' requests on disk: each is a row of the Bots' database, and the file they were all in
 // before is moved there, takes what the database cannot, and is left behind for older versions.
 
-import { readFile, rename, rm } from 'node:fs/promises'
-import path from 'node:path'
+import { readFile, rm } from 'node:fs/promises'
 import type { BotPageCursor } from '@shared/bot-paging'
 import { BOT_TERMINAL_STATUSES, type BotRequest } from '@shared/bots'
 import { writeFileAtomic, type LogFn } from '../storage'
+import type { UnreadableEntries, UnreadableEntry } from '../unreadable'
 import type { BotRecords } from './bot-records'
 import type { BotRequestStart } from './records/calls'
+import { BOT_RECORDS_FILE } from './records/db'
 import type { RequestSource } from './request-ledger'
 
 /** The most requests the file left for older versions holds, which is what those keep. */
@@ -42,12 +43,14 @@ function unclipped(request: BotRequest, before: BotRequest): BotRequest {
 export class RequestStore implements RequestSource {
   /** The file holds requests the database does not have. */
   private inFile = false
+  /** The file did not read whole and could not be copied, so it stays as it is. */
+  private stuck = false
 
   constructor(
     private readonly file: string,
     private readonly records: BotRecords,
     private readonly log: LogFn,
-    private readonly now: () => number,
+    private readonly unreadable: UnreadableEntries,
     private readonly parse: (raw: unknown) => BotRequest | null,
   ) {}
 
@@ -55,10 +58,14 @@ export class RequestStore implements RequestSource {
   async load(): Promise<LoadedRequests> {
     const held = await this.readFile()
     const moved = held === null || (await this.moveIn(held.requests))
-    if (held && moved) await this.dropFile(held.unread)
+    if (held && moved) {
+      await this.dropFile()
+      await held.finish()
+    }
     // Only what stays in memory is compared from here on.
     for (const { id } of held?.requests ?? []) this.records.forgetRequest(id)
     const window = await this.records.requestWindow()
+    await this.unreadable.noteDatabase(BOT_RECORDS_FILE, 'botRecords')
     this.inFile = !moved
     if (moved) return window ?? { requests: [], tails: {}, starts: [] }
     const ids = new Set(held.requests.map((request) => request.id))
@@ -84,36 +91,51 @@ export class RequestStore implements RequestSource {
     )
   }
 
-  /** The requests of the file, and whether something in it did not read; null without a file. */
-  private async readFile(): Promise<{ requests: BotRequest[]; unread: boolean } | null> {
-    let text: string
+  /**
+   * The requests of the file, with those an earlier start could not read; null without either.
+   * `finish` is to be called once they are saved.
+   */
+  private async readFile(): Promise<{
+    requests: BotRequest[]
+    finish: () => Promise<void>
+  } | null> {
+    await this.unreadable.load()
+    let text: string | null = null
     try {
       text = await readFile(this.file, 'utf8')
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
-      throw error
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+    if (text === null && !this.unreadable.any) return null
+    let found: unknown = []
+    try {
+      if (text !== null) found = (JSON.parse(text) as Partial<RequestsEnvelope>).requests
+    } catch (error) {
+      found = null
+      this.log('warn', `Could not read bot requests ledger: ${(error as Error).message}`)
+    }
+    const whole = Array.isArray(found)
+    const requests: BotRequest[] = []
+    const left: UnreadableEntry[] = []
+    for (const value of this.unreadable.join({ requests: whole ? found : [] })
+      .requests as unknown[]) {
+      const request = this.parse(value)
+      if (request) requests.push(request)
+      else left.push({ list: 'requests', value })
     }
     try {
-      const { requests } = JSON.parse(text) as Partial<RequestsEnvelope>
-      if (!Array.isArray(requests)) return { requests: [], unread: true }
-      const read = requests.map(this.parse).filter((item): item is BotRequest => item !== null)
-      return { requests: read, unread: read.length < requests.length }
+      if (!whole) await this.unreadable.lose()
+      const { finish } = await this.unreadable.settle(left)
+      return { requests, finish }
     } catch (error) {
-      this.log('warn', `Could not read bot requests ledger: ${(error as Error).message}`)
-      return { requests: [], unread: true }
+      this.stuck = true
+      this.log('error', `Could not keep ${this.file}, so it is not written: ${String(error)}`)
+      return { requests, finish: () => Promise.resolve() }
     }
   }
 
-  /** The file goes once its requests are in the database; one not read whole is kept aside. */
-  private async dropFile(unread: boolean): Promise<void> {
-    if (!unread) return rm(this.file, { force: true })
-    const stamp = new Date(this.now()).toISOString().replace(/[:.]/g, '-')
-    const aside = `${this.file}.unread-${stamp}`
-    await rename(this.file, aside)
-    this.log(
-      'warn',
-      `Part of ${path.basename(this.file)} did not read; it is kept as ${path.basename(aside)}`,
-    )
+  private async dropFile(): Promise<void> {
+    if (!this.stuck) await rm(this.file, { force: true })
   }
 
   /**
@@ -123,12 +145,13 @@ export class RequestStore implements RequestSource {
   async save(requests: readonly BotRequest[], removed: readonly string[] = []): Promise<boolean> {
     const saved = await this.records.saveRequests(requests, removed)
     if (!saved) await this.writeFile(requests)
-    else if (this.inFile) await rm(this.file, { force: true })
+    else if (this.inFile) await this.dropFile()
     this.inFile = !saved
     return saved
   }
 
   private async writeFile(requests: readonly BotRequest[]): Promise<void> {
+    if (this.stuck) return
     const payload: RequestsEnvelope = { version: 1, requests: [...requests] }
     await writeFileAtomic(this.file, `${JSON.stringify(payload)}\n`)
   }

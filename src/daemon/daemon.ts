@@ -1252,6 +1252,8 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         return status?.state === 'signed-in' ? status.account.id : null
       },
       marketAccount,
+      projectMoves: (moves) =>
+        settings.followMoves(moves, process.platform as 'darwin' | 'win32' | 'linux'),
       settingsCall: (call) =>
         answerSettingsCall(call, {
           settings,

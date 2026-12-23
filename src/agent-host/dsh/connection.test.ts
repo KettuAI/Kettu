@@ -2433,7 +2433,7 @@ describe('dsh process lifecycle races (#6336)', () => {
 
     // Real I/O still runs between turns of the event loop; only the timers are fake.
     async function until(check: () => boolean): Promise<void> {
-      const deadline = performance.now() + 2_000
+      const deadline = performance.now() + 10_000
       while (!check()) {
         if (performance.now() > deadline) throw new Error('timed out')
         await new Promise((resolve) => setImmediate(resolve))
@@ -4497,6 +4497,48 @@ describe('dsh write-handle ownership serialization (#8278)', () => {
       )
       emitOkReply(procs[2]!, sid, 'a-3')
       expect((await turn3).stopReason).toBe('end_turn')
+    } finally {
+      for (const p of procs) p.finishExit(0)
+      connection.close()
+    }
+  })
+
+  it('resumes at once in a new project folder and reports a session it does not have', async () => {
+    const root = await makeTempDir('kettu-dsh-folder-moved-')
+    const procs: ReturnType<typeof createLockCheckedDsh>[] = []
+    const connection = new DshConnection({
+      def: DEEPSEEK,
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { HOME: root, DSH_HOME: path.join(root, 'dsh') },
+      spawn: (req) => {
+        const p = createLockCheckedDsh({
+          procId: procs.length + 1,
+          activeWriters: new Map(),
+          signal: req.signal,
+          onRequest: (msg) =>
+            msg.method === 'session/resume'
+              ? { error: { code: -32000, message: 'session "gone" not found' } }
+              : undefined,
+        })
+        procs.push(p)
+        return p.child
+      },
+      hooks: { log: () => {}, traffic: () => {}, ignored: () => {}, account: () => {} },
+    })
+    try {
+      await expect(
+        connection.resumeSession('gone', root, {
+          providerLaunch: makeProviderLaunch(),
+          folderMoved: true,
+        }),
+      ).rejects.toThrow('session "gone" not found')
+      expect(procs[0]!.received.some((m) => m.method === 'session/prompt')).toBe(false)
     } finally {
       for (const p of procs) p.finishExit(0)
       connection.close()

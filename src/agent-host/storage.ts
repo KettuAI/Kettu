@@ -97,6 +97,7 @@ import {
 import type { AgentInit, ForkPoint, RewindPoint } from './connection'
 import type { StorageWriteOutcome } from './disk-full'
 import { isTurnOrigin, type TurnOrigin } from './turn-origin'
+import { UnreadableEntries, type UnreadableEntry } from './unreadable'
 import { isVersion } from './versions'
 import { isPathBases, type PathBase } from './workflow/model'
 
@@ -290,8 +291,13 @@ export interface JsonFileOptions<T> {
   file: string
   version: number
   migrations: Readonly<Record<number, Migration>>
-  /** Returns the parsed data, or an error message when the data is not valid. */
-  parse(data: Record<string, unknown>): T | string
+  /**
+   * Returns the parsed data, or an error message when the data is not valid. Entries it leaves out
+   * go into `left`, for a file with `unreadable`.
+   */
+  parse(data: Record<string, unknown>, left: UnreadableEntry[]): T | string
+  /** Keeps the original and what did not read of it before the file is written again. */
+  unreadable?: UnreadableEntries
   empty(): T
   log: LogFn
   debounceMs?: number
@@ -356,6 +362,10 @@ export class JsonFile<T> {
     return this.options.file
   }
 
+  get unreadable(): UnreadableEntries | undefined {
+    return this.options.unreadable
+  }
+
   /** 动态设置或清除原始 JSON 序列化回调，用于局部增量序列化缓存。 */
   setSerializeRaw(fn: ((data: T) => string) | undefined): void {
     this.serializeRawFn = fn
@@ -374,7 +384,8 @@ export class JsonFile<T> {
   }
 
   async load(): Promise<T> {
-    const { file, log } = this.options
+    const { file, log, unreadable } = this.options
+    await unreadable?.load()
     let text: string
     try {
       text = await readFile(file, 'utf8')
@@ -402,25 +413,31 @@ export class JsonFile<T> {
       return this.options.empty()
     }
     if (migrated.kind === 'invalid') return this.recover(migrated.reason)
-    const parsed = this.options.parse(migrated.data)
+    const left: UnreadableEntry[] = []
+    const parsed = this.options.parse(unreadable?.join(migrated.data) ?? migrated.data, left)
     if (typeof parsed === 'string') return this.recover(parsed)
     this.status = migrated.from === this.options.version ? 'ok' : 'migrated'
     if (this.status === 'migrated') {
       log('info', `Migrated ${path.basename(file)} from version ${migrated.from}`)
       this.save(parsed)
     }
+    const write = (): Promise<boolean> => {
+      this.save(parsed)
+      return this.flushWritten()
+    }
+    if (unreadable && !(await unreadable.settleWith(left, write))) this.readOnly = true
     return parsed
   }
 
   private async recover(reason: string): Promise<T> {
-    const { file, log } = this.options
-    const backup = corruptName(file, (this.options.now ?? Date.now)())
-    await rename(file, backup)
+    const { file, log, unreadable } = this.options
+    const backup = (await unreadable?.lose()) ?? corruptName(file, (this.options.now ?? Date.now)())
+    if (!unreadable) await rename(file, backup)
     this.status = 'corrupt'
     this.backupPath = backup
     log(
       'error',
-      `${path.basename(file)} could not be read (${reason}); it was moved to ${path.basename(backup)} and Kettu started from an empty state`,
+      `${path.basename(file)} could not be read (${reason}); it is kept as ${path.basename(backup)} and Kettu started from an empty state`,
     )
     return this.options.empty()
   }
@@ -600,6 +617,8 @@ export interface ProjectsFile {
   pinnedSessionSort?: PinnedSessionSortMode
   pinnedSessionOrder?: string[]
   pinnedProjectOrder?: string[]
+  /** The moves on other hosts that `pinnedProjectOrder` has followed, by id. */
+  followedMoves?: string[]
 }
 
 /** How many opened pull requests a session keeps; the oldest go first. */
@@ -734,6 +753,8 @@ export interface SessionRecord {
   worktree?: WorktreeRecord
   /** A worktree its agent made for a subagent, which Kettu shows and never removes. */
   agentWorktree?: { path: string; branch: string | null }
+  /** Its project was given another folder, and its agent has not taken the session up there yet. */
+  folderMoved?: true
   /**
    * The agent's own session that got Kettu's guide and memory ahead of a prompt, for an agent that
    * takes them no other way; cleared when that session's context is compacted, so the next prompt
@@ -1116,6 +1137,10 @@ function routineOf(value: unknown): Routine | null {
       : {}),
     timeLimitMinutes: value.timeLimitMinutes,
     keptRunSessions,
+    ...(value.keepAllRunSessions === true ? { keepAllRunSessions: true } : {}),
+    ...(isKeptRunSessions(value.waitingKeptRunSessions)
+      ? { waitingKeptRunSessions: value.waitingKeptRunSessions }
+      : {}),
     enabled: value.enabled,
     ...(value.startedOutside === true ? { startedOutside: true as const } : {}),
     createdAt: value.createdAt,
@@ -1362,6 +1387,7 @@ export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile |
   const noProjectSessionOrder = parseSessionOrder(data.noProjectSessionOrder)
   const pinnedSessionOrder = parseSessionOrder(data.pinnedSessionOrder)
   const pinnedProjectOrder = parsePinnedProjectOrder(data.pinnedProjectOrder)
+  const followedMoves = Array.isArray(data.followedMoves) ? data.followedMoves.filter(isString) : []
   return {
     version: 1,
     projects,
@@ -1376,6 +1402,7 @@ export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile |
       : {}),
     ...(pinnedSessionOrder.length > 0 ? { pinnedSessionOrder } : {}),
     ...(pinnedProjectOrder.length > 0 ? { pinnedProjectOrder } : {}),
+    ...(followedMoves.length > 0 ? { followedMoves } : {}),
   }
 }
 
@@ -2071,11 +2098,14 @@ function isSessionOrigin(value: unknown): value is SessionRecord['origin'] {
   )
 }
 
-export function parseSessionsFile(data: Record<string, unknown>): SessionsFile | string {
+export function parseSessionsFile(
+  data: Record<string, unknown>,
+  left?: UnreadableEntry[],
+): SessionsFile | string {
   if (!Array.isArray(data.sessions)) return 'sessions is not a list'
   const sessions: SessionRecord[] = []
   const nullableString = isNullable(isString)
-  for (const [index, item] of data.sessions.entries()) {
+  for (const item of data.sessions as unknown[]) {
     if (
       !isRecord(item) ||
       !isString(item.id) ||
@@ -2091,7 +2121,8 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       !nullableString(item.description) ||
       !nullableString(item.branch)
     ) {
-      return `session ${index} is malformed`
+      left?.push({ list: 'sessions', value: item })
+      continue
     }
     const taskField = taskRefOf(item.task)
     // A persisted session carrying workflow task metadata must retain `origin: 'task'` so step
@@ -2194,6 +2225,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...carryOf(item.carry),
       ...worktreeOf(item.worktree),
       ...agentWorktreeOf(item.agentWorktree),
+      ...(item.folderMoved === true ? { folderMoved: true as const } : {}),
       ...(isString(item.memorySentTo) && item.memorySentTo !== ''
         ? { memorySentTo: item.memorySentTo }
         : {}),
@@ -2762,8 +2794,10 @@ export function sessionsFile(
   log: LogFn,
   options?: Pick<JsonFileOptions<SessionsFile>, 'serializeRaw'>,
 ): JsonFile<SessionsFile> {
+  const file = path.join(userDataPath, 'state', 'sessions.json')
   return new JsonFile<SessionsFile>({
-    file: path.join(userDataPath, 'state', 'sessions.json'),
+    file,
+    unreadable: new UnreadableEntries(file, 'sessions', log),
     version: SESSIONS_VERSION,
     migrations: SESSIONS_MIGRATIONS,
     parse: parseSessionsFile,

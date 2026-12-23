@@ -12,6 +12,9 @@ import type { DirectListen } from '@shared/remote/listen'
 import { LEGACY_DEFAULT_STARTED_LIMITS } from '@shared/started-sessions'
 import { HARNESS_IDS, isHarnessId, type AgentId, type HarnessId } from '@shared/thread'
 import { isRetiredHarness } from '@shared/agents'
+import type { Platform } from '@shared/platform'
+import { newMoves, type ProjectFolderMove } from '@shared/project-move'
+import { marketplaceAfter } from '../agent-host/project-move/settings'
 import { parseSessionsFile, parseRoutinesFile } from '../agent-host/storage'
 import {
   JsonFileWriter,
@@ -441,6 +444,24 @@ export class SettingsStore {
   /** A session's card allowed an app always. */
   allowComputerApp(app: unknown): SettingsFile {
     return this.replace(withAllowedComputerApp(this.current, app))
+  }
+
+  /** Projects got another folder: what the settings hold by the old one follows, once for each. */
+  followMoves(moves: readonly ProjectFolderMove[], platform: Platform): void {
+    const followed = this.current.projectMoves ?? []
+    const fresh = newMoves(moves, followed)
+    if (fresh.length === 0) return
+    const next: SettingsFile = {
+      ...this.current,
+      projectMoves: [...followed, ...fresh.map(({ id }) => id)],
+      marketplace: marketplaceAfter(this.current.marketplace, fresh, platform),
+    }
+    if (changedSections(this.current, next).size > 0) {
+      this.replace(next)
+      return
+    }
+    this.current = next
+    this.save()
   }
 
   onChange(listener: SettingsListener): () => void {

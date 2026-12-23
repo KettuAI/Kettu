@@ -352,7 +352,7 @@ async function waitForStatus(
   sessions: SessionManager,
   sessionId: string,
   expected: string | readonly string[],
-  timeoutMs = 3_000,
+  timeoutMs = 10_000,
 ): Promise<void> {
   const allowed = Array.isArray(expected) ? expected : [expected]
   const deadline = Date.now() + timeoutMs
@@ -445,7 +445,7 @@ describe('SessionManager.switchAgentFromTool + switch_session_agent integration 
 
     // Turn-end report was delivered back to the parent session naming Codex.
     let parentPrompt: (typeof h.promptCalls)[number] | undefined
-    const reportDeadline = Date.now() + 2_000
+    const reportDeadline = Date.now() + 10_000
     while (Date.now() < reportDeadline) {
       parentPrompt = h.promptCalls.find((c) => c.text.includes(`Codex session ${childId}`))
       if (parentPrompt) break

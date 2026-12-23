@@ -10,6 +10,11 @@ export function pauseOthers<T extends Playable>(started: T, all: Iterable<T>): v
   for (const item of all) if (item !== started && !item.paused) item.pause()
 }
 
+/** Whether `play()` was given up, by a pause or another source, rather than refused. */
+export function playStopped(error: unknown): boolean {
+  return error instanceof DOMException && error.name === 'AbortError'
+}
+
 let listening = false
 
 /**

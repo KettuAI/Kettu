@@ -454,6 +454,8 @@ export interface Live {
   /** Last interactive turn sender preserved across internal turns (`portId === null`) for browser routing. */
   lastBrowserSender: TurnSender | null
   failure: Failure | null
+  /** The user, or the agent having no such session, settled that the next attach opens a new one. */
+  startOver?: boolean
   /** The sign-in notices it shows, settled once the agent reports it is signed in. */
   signInNotices: string[]
   unread: boolean

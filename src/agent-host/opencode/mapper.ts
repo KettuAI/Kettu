@@ -451,6 +451,10 @@ export class SessionMapper {
   /** When the request that runs went out, and when its first token came. */
   private sentAt: number | null = null
   private firstOutputAt: number | null = null
+  /** Whether the step running now showed its reasoning. */
+  private reasoned = false
+  /** Whether it ran a tool, whose run and approval its end waits for. */
+  private ranTool = false
   /** A history Kettu did not write is being listed, in which a subagent's call is all it shows. */
   private listing = false
 
@@ -483,6 +487,8 @@ export class SessionMapper {
         this.sentAt =
           typeof started === 'number' && started > 0 && started <= ctx.now ? started : ctx.now
         this.firstOutputAt = null
+        this.reasoned = false
+        this.ranTool = false
         this.ranOn(ctx, out, data<'session.step.started'>().model)
         break
       }
@@ -505,6 +511,9 @@ export class SessionMapper {
         this.text(ctx, out, assistantMessageID, ordinal, text, false)
         break
       }
+      case 'session.reasoning.started':
+        this.reasoned = true
+        break
       case 'session.reasoning.delta': {
         const { assistantMessageID, ordinal, delta } = data<'session.reasoning.delta'>()
         this.appendThought(ctx, out, assistantMessageID, ordinal, delta)
@@ -522,6 +531,7 @@ export class SessionMapper {
       }
       case 'session.tool.called': {
         const { id, input } = data<'session.tool.called'>()
+        this.ranTool = true
         this.toolCalled(ctx, out, id, record(input))
         break
       }
@@ -986,7 +996,8 @@ export class SessionMapper {
       ? { lastRequestAt: ctx.now, ttl: previous?.cache?.ttl ?? null }
       : previous?.cache
     const generated = step.output + (step.thought ?? 0)
-    const sample = request ? timeRequest(generated, sentAt, firstOutputAt, ctx.now) : null
+    const hidden = this.ranTool ? null : this.reasoned ? 0 : step.thought
+    const sample = request ? timeRequest(generated, sentAt, firstOutputAt, ctx.now, hidden) : null
     const session = ctx.thread.session
     const speed = sample && addSpeedSample(session.speed, sample, session.turnStartedAt)
     out.patches.push({

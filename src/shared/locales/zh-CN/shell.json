@@ -16,6 +16,27 @@
     "restart": "重启",
     "reportProblem": "报告问题"
   },
+  "unreadable": {
+    "sessions": {
+      "entries_other": "有 {{count}} 个会话没能读出来",
+      "whole": "会话列表没能读出来"
+    },
+    "botRequests": {
+      "entries_other": "有 {{count}} 条 Bot 工作请求没能读出来",
+      "whole": "Bot 的工作请求没能读出来"
+    },
+    "botHandoffs": {
+      "entries_other": "有 {{count}} 条 Bot 转交记录没能读出来",
+      "whole": "Bot 的转交记录没能读出来"
+    },
+    "botRecords": {
+      "entries_other": "有 {{count}} 条 Bot 记录没能读出来",
+      "whole": "Bot 的对话和工作请求没能读出来"
+    },
+    "copy": "原文件保留在 {{path}}",
+    "copyName": "原文件保留为 {{name}}",
+    "show": "在文件夹中显示"
+  },
   "openProjectFailed": "无法打开项目：{{error}}",
   "launch": {
     "loadFailed": "无法加载你的项目",

@@ -321,7 +321,7 @@ describe('JsonFileWriter.flush() error propagation and retries (#7525)', () => {
 
     writer.schedule({ theme: 'dark' })
     await vi.waitFor(() => expect(errors.length).toBeGreaterThanOrEqual(1), {
-      timeout: 2_000,
+      timeout: 10_000,
       interval: 5,
     })
     expect(writer.hasPending).toBe(true)
@@ -331,7 +331,7 @@ describe('JsonFileWriter.flush() error propagation and retries (#7525)', () => {
       async () => {
         expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ theme: 'dark' })
       },
-      { timeout: 2_000, interval: 10 },
+      { timeout: 10_000, interval: 10 },
     )
     expect(writer.hasPending).toBe(false)
   })

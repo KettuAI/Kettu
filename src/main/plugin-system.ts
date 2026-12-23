@@ -1,6 +1,7 @@
 // What plugins ask of the system: the agent host passes a script's call on, checked, and this
 // does it, or says why not in words for the plugin's author.
 
+import { pluginSlotKey, type PluginSlotKey } from '@shared/plugin-slot-key'
 import {
   NO_SYSTEM,
   pluginShortcut,
@@ -26,6 +27,15 @@ const CONCEALED = 'electron application/osclipboard;format="org.nspasteboard.Con
 /** The most notifications of one plugin kept on screen; the oldest goes first. */
 const MAX_SHOWN = 20
 
+export interface PluginNoticeWords {
+  title: string
+  body: string
+  /** The plugin's own title. */
+  plugin: string
+  /** Which of the plugin's kinds it is of; null for one without. */
+  kind: PluginSlotKey | null
+}
+
 export interface ShownNotice {
   close(): void
 }
@@ -35,10 +45,7 @@ export interface PluginSystemDeps {
   /** Where the system's own notifications, shortcuts and so on cannot be had now. */
   supports: { notify(): boolean; shortcuts(): boolean }
   /** Shows a notification as the user's settings have it; null when they keep it away. */
-  notify(
-    words: { title: string; body: string; plugin: string },
-    done: { clicked(): void; closed(): void },
-  ): ShownNotice | null
+  notify(words: PluginNoticeWords, done: { clicked(): void; closed(): void }): ShownNotice | null
   openUrl(url: string): Promise<void>
   /** Opens a file that is inside `root` and runs nothing; throws for any other. */
   openFile(path: string, root: string): Promise<void>
@@ -152,7 +159,12 @@ export class PluginSystem {
       if (this.shown.get(key) === notice) this.shown.delete(key)
     }
     notice = this.deps.notify(
-      { title: call.title, body: call.body, plugin: call.plugin },
+      {
+        title: call.title,
+        body: call.body,
+        plugin: call.plugin,
+        kind: call.noticeKind === undefined ? null : pluginSlotKey(pluginId, call.noticeKind),
+      },
       {
         clicked: () => {
           forget()

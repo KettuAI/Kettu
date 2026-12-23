@@ -983,6 +983,28 @@ export function showMainWindow(): BrowserWindow {
 }
 
 /**
+ * Puts a window that only the tray icon could bring back on the taskbar, once that icon is gone.
+ * The macOS Dock brings one back by itself.
+ */
+function showHiddenInTaskbar(): void {
+  if (process.platform === 'darwin') return
+  const window = currentWindow()
+  if (!window) createMainWindow('minimized')
+  else if (!window.isVisible()) window.minimize()
+}
+
+/** Shows or removes the tray icon as the setting says, and keeps a hidden window within reach. */
+export function setTrayIcon(
+  tray: { readonly visible: boolean; setVisible(visible: boolean): void },
+  shown: boolean,
+  quitting: boolean,
+): void {
+  const had = tray.visible
+  tray.setVisible(shown)
+  if (had && !shown && !quitting) showHiddenInTaskbar()
+}
+
+/**
  * Reloads an app main window's own index page without restarting background hosts. Runs
  * `onBeforeReload` first (for example, to hide covering native browser views).
  */
