@@ -1548,7 +1548,7 @@ function StepPin({ entry, step }: { entry: WireWorkflowEntry; step: WorkflowStep
           />
         )}
       </span>
-      <StepSpeedNote pick={noted} taskHostId={hostId} />
+      <StepSpeedNote pick={noted} taskHostId={hostId} className="w-0 min-w-full" />
       {error && (
         <small className="k-mkt-error" role="alert">
           {error}
