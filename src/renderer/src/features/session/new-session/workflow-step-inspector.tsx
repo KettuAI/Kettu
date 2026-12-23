@@ -31,6 +31,7 @@ import { useLocalHostLabel, useOtherHosts } from '@renderer/stores/hosts'
 import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { AgentMenu } from './agent-menu'
 import { applyMenuModelChoice } from './start-options'
+import { StepSpeedNote } from './step-speed-note'
 import { setDraftStepPin } from './workflow-choice'
 import { pickNames, runsSteps } from './workflow-picks'
 
@@ -296,6 +297,7 @@ export function WorkflowStepInspector({
                 }}
               />
             </div>
+            <StepSpeedNote pick={currentPin} taskHostId={hostId} hostId={effectiveHostId} />
           </div>
         )}
 

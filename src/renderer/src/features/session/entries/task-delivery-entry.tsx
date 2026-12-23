@@ -18,6 +18,7 @@ import { useTaskView } from '@renderer/features/tasks/use-task'
 import { WorkflowChart } from '@renderer/features/tasks/workflow-chart'
 import { runningFor } from '@renderer/lib/format'
 import { errorMessage, hostAt } from '@renderer/lib/host'
+import { tooOldForTask } from '@renderer/lib/older-host'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
@@ -138,7 +139,7 @@ function Written({
         await hostAt(hostId, 'tasks.publishWorkflow', { taskId: entry.taskId })
       }
     } catch (caught) {
-      setError(errorMessage(caught))
+      setError(errorMessage(tooOldForTask(caught)))
     } finally {
       setBusy(null)
     }

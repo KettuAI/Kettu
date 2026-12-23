@@ -2,6 +2,7 @@
 
 import type { TFunction } from 'i18next'
 import { isActivelyRunning, type SessionSummary } from '@shared/agent-host'
+import { isPendingInBackground } from '@shared/bot-sidebar-state'
 import {
   botChannelConnection,
   botChatOfSession,
@@ -164,7 +165,9 @@ function isSessionActivelyExecuting(summary: SessionSummary): boolean {
   if (summary.status === 'awaiting_permission') return false
   if (summary.origin === 'bot_work' && (summary.directPermissionCount ?? 0) > 0) return false
   if (summary.origin !== 'bot_work' && summary.permissionCount > 0) return false
-  return isActivelyRunning(summary) || summary.status === 'starting'
+  return (
+    isActivelyRunning(summary) || summary.status === 'starting' || isPendingInBackground(summary)
+  )
 }
 
 /**

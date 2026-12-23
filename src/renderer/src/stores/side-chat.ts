@@ -5,7 +5,8 @@ import type { AgentId, SideChatImage, SideChatQueuedItem, SideChatView } from '@
 import type { SideChatAskResult, SideChatImageInput } from '@shared/agent-host'
 import { prepareImage } from '@renderer/features/session/composer/image-work'
 import { leaveThread, sideChatPlace } from '@renderer/features/session/reading-position'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorMessage, host, sessionHost } from '@renderer/lib/host'
+import { sendOnce } from '@renderer/lib/send-once'
 import { i18n } from '@renderer/lib/i18n'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { closeSidePanel, toggleSideChat, useViewStore } from '@renderer/stores/view'
@@ -700,7 +701,10 @@ export function useSideChatNews(sessionId: string | null): boolean {
   return !open && seen !== undefined && latest > seen
 }
 
-/** Asks a side question; while answering, queues or steers according to `mode`. */
+/**
+ * Asks a side question; while answering, queues or steers according to `mode`. `onArrived` hears
+ * of one that failed for want of an answer and had been asked all the same.
+ */
 export function askSide(
   sessionId: string,
   question: string,
@@ -709,6 +713,7 @@ export function askSide(
   mode?: 'queue' | 'steer',
   images?: readonly SideChatImageInput[],
   overrides?: SideAskOverrides,
+  onArrived?: () => void,
 ): Promise<SideChatAskResult> {
   // What is answered by now counts as seen, so an answer that ends while the chat is closed or
   // the session is elsewhere shows on the button.
@@ -718,7 +723,7 @@ export function askSide(
   useSideChatStore.setState((s) => ({ seen: { ...s.seen, [sessionId]: latest } }))
   // Asked while the pane is closed, the question shows once it opens rather than the old place.
   leaveThread(sideChatPlace(sessionId), null)
-  return host('sessions.sideAsk', {
+  const params = {
     sessionId,
     question,
     ...(quote ? { quote } : {}),
@@ -726,8 +731,17 @@ export function askSide(
     ...(overrides?.model ? { model: overrides.model } : {}),
     ...(overrides?.effort ? { effort: overrides.effort } : {}),
     ...(overrides?.fast !== undefined ? { fast: overrides.fast } : {}),
-    ...(mode ? { mode } : {}),
     ...(images && images.length > 0 ? { images: [...images] } : {}),
+  }
+  return sendOnce({
+    place: 'side-chat',
+    hostId: sessionHost(sessionId),
+    scope: sessionId,
+    // Not the mode: whether an answer still runs may have changed by the time it is sent again.
+    sent: params,
+    send: (requestId) =>
+      host('sessions.sideAsk', { ...params, ...(mode ? { mode } : {}), requestId }),
+    onArrived,
   })
 }
 

@@ -4,6 +4,7 @@ import {
   Archive03Icon,
   BubbleChatIcon,
   Cancel01Icon,
+  Clock01Icon,
   Delete02Icon,
   Download04Icon,
   FolderOpenIcon,
@@ -12,6 +13,7 @@ import {
   PencilEdit01Icon,
   PencilEdit02Icon,
   PlayIcon,
+  RoboticIcon,
   Settings02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -36,9 +38,10 @@ import { useLocalWslDistroForHost } from '@renderer/features/files/wsl-local'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { errorMessage } from '@renderer/lib/host'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
+import { sortBotChatsByActivity, useBotChatListStore } from '@renderer/stores/bot-chat-list'
 import { useBotsStore } from '@renderer/stores/bots'
 import { sessionTitle } from '@renderer/stores/sessions'
-import { openBotEditor, toggleBotExpanded } from '@renderer/stores/view'
+import { openBot, openBotEditor, toggleBotExpanded } from '@renderer/stores/view'
 import {
   botMenuGroups,
   botSubChatMenuGroups,
@@ -59,14 +62,14 @@ export function BotMenuItems({
   bot,
   home,
   away,
-  hasMultipleChats,
+  expandable,
   expanded,
   onRequestDelete,
 }: {
   bot: BotView
   home: string | null
   away: boolean
-  hasMultipleChats: boolean
+  expandable: boolean
   expanded: boolean
   onRequestDelete: () => void
 }) {
@@ -74,7 +77,8 @@ export function BotMenuItems({
   const wslDistro = useLocalWslDistroForHost(home)
   // Local (and same-machine WSL 2 on Windows) Bots can reveal their workspace in the file manager.
   const revealable = !isWeb && (home === null || wslDistro !== null)
-  const groups = botMenuGroups({ hasMultipleChats, revealable, away })
+  const ordered = useBotChatListStore((s) => bot.id in s.order)
+  const groups = botMenuGroups({ expandable, ordered, revealable, away })
 
   const handleTogglePause = () => {
     void useBotsStore
@@ -118,6 +122,13 @@ export function BotMenuItems({
   const renderItem = (item: BotMenuItem) => {
     const disabled = isBotMenuItemDisabled(item, { away })
     switch (item) {
+      case 'openPage':
+        return (
+          <DropdownMenuItem key={item} disabled={disabled} onClick={() => openBot(bot.id)}>
+            <MenuGlyph icon={RoboticIcon} />
+            {t('sidebar.menu.openBotPage')}
+          </DropdownMenuItem>
+        )
       case 'newChat':
         return (
           <DropdownMenuItem key={item} disabled={disabled} onClick={() => startNewBotChat(bot.id)}>
@@ -143,6 +154,17 @@ export function BotMenuItems({
           >
             <MenuGlyph icon={BubbleChatIcon} />
             {expanded ? t('sidebar.collapseChats') : t('sidebar.expandChats')}
+          </DropdownMenuItem>
+        )
+      case 'sortChats':
+        return (
+          <DropdownMenuItem
+            key={item}
+            disabled={disabled}
+            onClick={() => sortBotChatsByActivity(bot.id)}
+          >
+            <MenuGlyph icon={Clock01Icon} />
+            {t('sidebar.menu.sortChatsByActivity')}
           </DropdownMenuItem>
         )
       case 'showInFileManager':

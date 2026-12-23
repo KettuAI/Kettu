@@ -676,6 +676,16 @@ export interface RemoteHistoryTurn {
   text: string
 }
 
+/** A message to a session from another one's tool. */
+export interface ToolSendParams {
+  sessionId: string
+  text: string
+  from?: FromSession
+  now?: boolean
+  /** The same for a call repeated because its answer was lost, which runs once. */
+  requestId?: string
+}
+
 /** How a cross-session message was delivered, from `sessions.toolSend`. */
 export interface RemoteToolDelivery {
   delivered: 'sent' | 'queued' | 'steered' | 'interrupted'

@@ -85,11 +85,21 @@ function syncedPart(event: HostEvent): { key: string; value: unknown } | null | 
   }
 }
 
+export interface SyncedChanges {
+  saw(event: HostEvent): void
+  /** Tells of a change that is still held back now, as before a quit. */
+  flush(): void
+}
+
 /** Calls `changed`, once for changes that come together, when an event is about synced data. */
-export function watchSyncedChanges(changed: () => void): (event: HostEvent) => void {
+export function watchSyncedChanges(changed: () => void): SyncedChanges {
   const last = new Map<string, string>()
   let timer: ReturnType<typeof setTimeout> | null = null
-  return (event) => {
+  const tell = (): void => {
+    timer = null
+    changed()
+  }
+  const saw = (event: HostEvent): void => {
     const part = syncedPart(event)
     if (part === undefined) return
     if (part) {
@@ -98,10 +108,13 @@ export function watchSyncedChanges(changed: () => void): (event: HostEvent) => v
       last.set(part.key, value)
     }
     if (timer) return
-    timer = setTimeout(() => {
-      timer = null
-      changed()
-    }, GATHER_MS)
+    timer = setTimeout(tell, GATHER_MS)
     timer.unref?.()
   }
+  const flush = (): void => {
+    if (!timer) return
+    clearTimeout(timer)
+    tell()
+  }
+  return { saw, flush }
 }

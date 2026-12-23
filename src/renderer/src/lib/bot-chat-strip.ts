@@ -1,3 +1,5 @@
+import { orderBotChats, type BotChatOrder } from '@shared/bot-chat-order'
+
 /** 对话条尚未测量到容器宽度时的回退可见数量（与历史 1 + 4 = 5 一致）。 */
 export const BOT_CHAT_STRIP_DEFAULT_VISIBLE = 5
 
@@ -76,6 +78,8 @@ export interface PlanBotChatStripInput<T extends BotChatStripItem> {
   defaultChatId: string | null
   /** 当前活跃（正在查看）的对话 ID，必须保证出现在可见列表中。 */
   shownChatId: string
+  /** The order the user dragged the chats into in the sidebar, which the tabs then follow. */
+  order?: BotChatOrder
   /** 对话条容器当前实测宽度（px）；未测量或非正值时回退到默认可见数。 */
   containerWidth: number | null
 }
@@ -251,10 +255,14 @@ function compareTabOrder(a: BotChatStripItem, b: BotChatStripItem): number {
   return a.id.localeCompare(b.id)
 }
 
-/** 默认对话固定置首，其余可见非默认标签按稳定创建顺序排列（新标签自然落在最后一位）。 */
-function orderVisibleTabs<T extends BotChatStripItem>(lead: T, rest: readonly T[]): T[] {
+/** 默认对话固定置首，其余可见非默认标签按 `compare` 排列。 */
+function orderVisibleTabs<T extends BotChatStripItem>(
+  lead: T,
+  rest: readonly T[],
+  compare: (a: T, b: T) => number,
+): T[] {
   if (rest.length <= 1) return [lead, ...rest]
-  return [lead, ...[...rest].sort(compareTabOrder)]
+  return [lead, ...[...rest].sort(compare)]
 }
 
 /** 按指定槽位数上限截取可见对话，按最近活跃挑选子集并保持非默认标签的稳定创建顺序。 */
@@ -262,6 +270,7 @@ function pickBySlotLimit<T extends BotChatStripItem>(
   ordered: readonly T[],
   shown: T,
   limit: number,
+  compare: (a: T, b: T) => number,
 ): T[] {
   const cap = Math.max(BOT_CHAT_STRIP_MIN_VISIBLE, Math.min(limit, ordered.length))
   if (cap === 1) {
@@ -275,7 +284,7 @@ function pickBySlotLimit<T extends BotChatStripItem>(
     shown.id !== lead.id && !strip.some((chat) => chat.id === shown.id)
       ? [...strip.slice(0, maxRecent - 1), shown]
       : strip
-  return orderVisibleTabs(lead, picked)
+  return orderVisibleTabs(lead, picked, compare)
 }
 
 /**
@@ -290,6 +299,7 @@ export function planBotChatStrip<T extends BotChatStripItem>({
   chats,
   defaultChatId,
   shownChatId,
+  order,
   containerWidth,
 }: PlanBotChatStripInput<T>): BotChatStripPlan<T> {
   if (chats.length === 0) {
@@ -298,12 +308,20 @@ export function planBotChatStrip<T extends BotChatStripItem>({
 
   const lead = (defaultChatId ? chats.find((chat) => chat.id === defaultChatId) : null) ?? chats[0]!
   const others = chats.filter((chat) => chat.id !== lead.id)
-  const recent = [...others].sort((a, b) => b.activityAt - a.activityAt)
-  const ordered = [lead, ...recent]
+  const ordered = orderBotChats(
+    chats.map((chat) => ({ id: chat.id, chat, createdAt: createdAtOf(chat) ?? 0 })),
+    lead.id,
+    order,
+    ({ chat }) => chat.activityAt,
+  ).map(({ chat }) => chat)
+  const recent = ordered.slice(1)
+  const compareTabs = order
+    ? (a: T, b: T) => ordered.indexOf(a) - ordered.indexOf(b)
+    : compareTabOrder
   const shown = ordered.find((chat) => chat.id === shownChatId) ?? lead
 
   if (containerWidth === null || !Number.isFinite(containerWidth) || containerWidth <= 0) {
-    const visible = pickBySlotLimit(ordered, shown, BOT_CHAT_STRIP_DEFAULT_VISIBLE)
+    const visible = pickBySlotLimit(ordered, shown, BOT_CHAT_STRIP_DEFAULT_VISIBLE, compareTabs)
     return {
       visible,
       hiddenCount: ordered.length - visible.length,
@@ -328,7 +346,7 @@ export function planBotChatStrip<T extends BotChatStripItem>({
     }
     if (totalFitWidth <= availableAll) {
       return {
-        visible: orderVisibleTabs(lead, others),
+        visible: orderVisibleTabs(lead, others, compareTabs),
         hiddenCount: 0,
         ordered,
         compactEnd,
@@ -365,7 +383,7 @@ export function planBotChatStrip<T extends BotChatStripItem>({
       picked.push(candidate)
       usedWidth = nextWidth
     }
-    const visible = orderVisibleTabs(lead, picked)
+    const visible = orderVisibleTabs(lead, picked, compareTabs)
     return {
       visible,
       hiddenCount: ordered.length - visible.length,
@@ -400,7 +418,7 @@ export function planBotChatStrip<T extends BotChatStripItem>({
     usedWidth = nextWidth
   }
 
-  const visible = orderVisibleTabs(lead, [...extras, shown])
+  const visible = orderVisibleTabs(lead, [...extras, shown], compareTabs)
 
   return {
     visible,

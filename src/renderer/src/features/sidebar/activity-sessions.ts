@@ -7,13 +7,13 @@ import {
   type Project,
   type SessionSummary,
 } from '@shared/agent-host'
+import { botWorkInActivity } from '@shared/bot-open-work'
 import {
   botChatOfSession,
   botChats,
   botDefaultChat,
   botRequestChatSession,
   isBotRequestAwaitingApproval,
-  isBotWorkProjectVisible,
   type BotRequest,
   type BotView,
 } from '@shared/bots'
@@ -570,10 +570,8 @@ function forEachClassifiedActivitySession(
       botMainByWorkId,
     })
     if (!classified) continue
-    if (classified.bucket !== 'waiting') {
-      const bot = entry.node.summary.bot?.botId ? bots?.[entry.node.summary.bot.botId] : undefined
-      if (!isBotWorkProjectVisible(entry.node.summary, bot)) continue
-    }
+    const bot = entry.node.summary.bot?.botId ? bots?.[entry.node.summary.bot.botId] : undefined
+    if (!botWorkInActivity(classified.bucket, entry.node.summary, bot)) continue
     visit(entry.node, entry.hostId, classified)
   }
 }

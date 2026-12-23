@@ -119,6 +119,7 @@ export const WORKFLOW_ID_CHARS = 64
 export const TASK_TEXT_CHARS = 100_000
 export const TASK_TITLE_CHARS = 120
 export const TASK_NOTE_CHARS = 8_000
+export const STEP_SPEED_CHARS = 60
 export const REPORT_NOTE_CHARS = 8_000
 export const PICK_REASON_CHARS = 300
 /** A task's notes, kept whole for the steps that come after them. */
@@ -313,6 +314,11 @@ export interface StepPick {
   effort: string | null
   /** Optional per-step fast-mode override; omitted or null leaves the agent's own default. */
   fast?: boolean | null
+  /**
+   * A speed tier `fast` cannot say, such as `ultrafast`. It wins over `fast`, which then holds what
+   * a host before 0.1.102 runs the step at, since that host drops this field.
+   */
+  serviceTier?: string | null
   /** 可选：固定或覆盖该步骤的目标主机名/ID（省略或 null 表示遵循步骤声明或本机）。 */
   host?: string | null
   /** 可选：固定或覆盖该步骤在目标主机上的项目路径或项目名。 */
@@ -1425,6 +1431,7 @@ export function isStepPick(value: unknown): value is StepPick {
     name(pick.model) &&
     name(pick.effort) &&
     (pick.fast === undefined || pick.fast === null || typeof pick.fast === 'boolean') &&
+    optionalText(pick.serviceTier, STEP_SPEED_CHARS) &&
     optionalText(pick.host, STEP_HOST_CHARS) &&
     optionalText(pick.project, STEP_PROJECT_CHARS) &&
     (pick.permissionMode === undefined ||
