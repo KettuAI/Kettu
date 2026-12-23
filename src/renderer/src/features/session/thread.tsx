@@ -317,9 +317,10 @@ const ThreadItem = memo(function ThreadItem({
       data-thread-tail={isTail ? '' : undefined}
       style={estimateStyleFor(estimate)}
       className={cn(
-        // content-visibility's paint containment clips at the item's edge, but fold
-        // lines and tool rows reach 6 px past the column and their focus ring 4 px more.
-        '[overflow-clip-margin:10px]',
+        // content-visibility's paint containment clips at the item's edge, but a card's shadow
+        // reaches past it: the farthest is `--artifact-card-shadow-hover`, 16 px down with a
+        // 36 px blur. Fold lines, tool rows and their focus rings need 10 px.
+        '[overflow-clip-margin:52px]',
         // An open Popover, sticky expanded block, or elevated approval card marks its enclosing
         // item so paint containment lifts without per-item `:has(...)` subtree invalidation.
         'data-[popover-open]:[content-visibility:visible]',
