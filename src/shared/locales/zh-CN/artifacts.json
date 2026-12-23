@@ -1004,7 +1004,7 @@
     "versionEarlier": "v{{version}} / {{head}}",
     "versionNew": "v{{version}} · 新版",
     "noMatch": "没有与“{{query}}”匹配的画面",
-    "noChanged": "这个版本没有改动画面",
+    "noChanged": "上次看过以后没有改动",
     "noComments": "没有画面有评论",
     "chipTotal_other": "{{count}} 个页面",
     "chipPlace": "{{at}}/{{count}}",
@@ -1358,7 +1358,7 @@
     "search": "查找节点",
     "find": "查找节点…",
     "noMatch": "没有节点匹配“{{query}}”",
-    "noChanged": "这个版本没有改动的节点",
+    "noChanged": "上次看过以后没有改动",
     "noComments": "没有带评论的节点",
     "empty": "没有节点",
     "nodes_other": "{{count}} 个节点"

@@ -70,7 +70,7 @@ import type { PluginTemplate, PluginTemplates } from './plugin-templates'
 import { ArtifactTypes, ContentError } from './types/registry'
 import { prepareDiagram } from './diagram-files'
 import { readSheetFile, readSlidesFile } from './import'
-import { changedPlaces, placeFields, placesOf, placesText } from './places'
+import { changedPlaces, type Place, placeFields, placesOf, placesText } from './places'
 
 export const NOTE_CHARS = 200
 export const EDITS = 50
@@ -1130,6 +1130,14 @@ function pagesText(pages: number, canvas = false): string {
     : 'a single page'
 }
 
+/** What an updated artifact is, a diagram with as many pages as its places show. */
+function kindText(type: ArtifactTypeInfo | null, draft: Draft, places: readonly Place[]): string {
+  if (!type) return pagesText(draft.pages, draft.canvas)
+  if (type.name !== 'diagram') return `a ${type.name}`
+  const pages = Math.max(1, places.filter((place) => place.kind === 'page').length)
+  return `a diagram of ${count(pages, 'page', 'pages')}`
+}
+
 function filesText(files: number): string {
   return files > 1 ? ` in ${files} files` : ''
 }
@@ -1947,9 +1955,10 @@ export class ArtifactTools {
       const changes = await store
         .changes(artifactId, version - 1, version, this.projectReach(caller))
         .catch(() => null)
-      const changed = changedPlaces(await placesOf(store, written), changes)
+      const places = await placesOf(store, written)
+      const changed = changedPlaces(places, changes)
       return result(
-        `Updated ${artifactId} to version ${version}, ${pagesText(draft.pages, draft.canvas)}` +
+        `Updated ${artifactId} to version ${version}, ${kindText(base.type, draft, places)}` +
           `${filesText(draft.files)}.` +
           placesText(artifactId, changed, 'The places it changed') +
           notesText(draft.notes),

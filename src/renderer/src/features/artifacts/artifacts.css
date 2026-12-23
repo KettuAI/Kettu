@@ -95,7 +95,7 @@
   background: var(--chip);
 }
 
-/* Ask an agent: a compact line of four tiles over the cards. */
+/* Ask an agent: rows of three compact tiles, one for each kind, over the cards. */
 .k-arts__make {
   margin-top: 22px;
 }
@@ -108,7 +108,7 @@
 }
 .k-arts__make-row {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: calc(10px * var(--spacing-scale));
 }
 .k-arts__make-tile {
@@ -584,7 +584,7 @@
 }
 .k-arts__empty-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: calc(14px * var(--spacing-scale));
   margin-top: 16px;
 }
@@ -649,9 +649,15 @@
   }
 }
 
-@container k-arts (max-width: 900px) {
+@container k-arts (max-width: 640px) {
   .k-arts__make-row,
   .k-arts__empty-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container k-arts (max-width: 380px) {
+  .k-arts__make-row,
+  .k-arts__empty-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

@@ -1757,7 +1757,7 @@ function MakeRow() {
   )
 }
 
-/** No artifacts yet: the four kinds fill the page, each a card that asks an agent for one. */
+/** No artifacts yet: the kinds fill the page, each a card that asks an agent for one. */
 function NoArtifacts() {
   const { t } = useTranslation('artifacts')
   return (
