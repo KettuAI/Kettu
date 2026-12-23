@@ -15,7 +15,7 @@ import type { Routine, RoutineHold } from './routines'
  * What a Routine marked before the level was kept has: it came through a channel, perhaps from the
  * owner's own private chat, and goes as far as it is set to.
  */
-const MARK_ONLY: RoutineHold = { outside: false, level: 'full' }
+export const MARK_ONLY: RoutineHold = { outside: false, level: 'full' }
 
 export function isRoutineHold(value: unknown): value is RoutineHold {
   if (typeof value !== 'object' || value === null) return false
