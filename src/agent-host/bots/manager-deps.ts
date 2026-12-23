@@ -414,10 +414,14 @@ export interface BotSessionBridge {
   countWorkingSessions?(): number
   /** Puts a job a chat handed out on that chat's receipt card. */
   upsertReceiptJob(sessionId: string, botId: string, job: BotReceiptJob): void
-  /** Adds or updates a request's notice or delivery card in a chat, reviving a closed chat. */
+  /**
+   * Updates a request's notice or delivery card in a chat, reviving a closed chat; adds one that is
+   * not there yet when `adds`.
+   */
   upsertRequestCard?(
     sessionId: string,
     draft: Omit<BotNoticeEntry, 'id' | 'after'> | Omit<BotDeliveryEntry, 'id' | 'after'>,
+    adds: boolean,
   ): Promise<void>
   /** The grant cards still waiting in a Bot's live sessions. */
   pendingTargetAsks?(botId: string): BotGrantAsk[]

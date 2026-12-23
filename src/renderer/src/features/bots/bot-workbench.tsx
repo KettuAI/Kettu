@@ -2206,11 +2206,13 @@ export function BotEmptyComposer({
   const { t: tc } = useTranslation('composer')
   const shownChat = chat ?? botChats(bot)[0]!
   const isMain = shownChat.kind === 'main'
+  // The first chat need not be the default any more, whose messages go elsewhere.
+  const sendsToMain = isMain && isBotDefaultChat(bot, shownChat)
   const showHero = soleEmpty ?? isMain
   const sendMain = useBotsStore((s) => s.sendMain)
   const sendChat = useBotsStore((s) => s.sendChat)
   const storePending = useBotsStore((s) =>
-    isMain
+    sendsToMain
       ? (s.pendingMain?.[bot.id] ?? s.pendingChat?.[shownChat.id] ?? null)
       : (s.pendingChat?.[shownChat.id] ?? null),
   )
@@ -2402,7 +2404,7 @@ export function BotEmptyComposer({
   }, [])
   useEffect(() => {
     const botsState = useBotsStore.getState()
-    const pendingInStore = isMain
+    const pendingInStore = sendsToMain
       ? Boolean(botsState.pendingMain?.[bot.id] ?? botsState.pendingChat?.[shownChat.id])
       : Boolean(botsState.pendingChat?.[shownChat.id])
     if (sendingRef.current || pendingInStore) return
@@ -2420,7 +2422,7 @@ export function BotEmptyComposer({
     hostId,
     bot.id,
     shownChat.id,
-    isMain,
+    sendsToMain,
     composerTarget.botId,
     start.agentId,
     start.model,
@@ -2483,7 +2485,7 @@ export function BotEmptyComposer({
           }
         : undefined
     try {
-      const res = isMain
+      const res = sendsToMain
         ? await sendMain(bot.id, text, {
             content,
             ...(picked ? { start: picked } : {}),

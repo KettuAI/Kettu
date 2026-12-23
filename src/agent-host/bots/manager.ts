@@ -407,7 +407,9 @@ import {
 } from './resume-order'
 import { projectRequestForClient } from './client-requests'
 import { botChangeError, assertBotAgentUsable, highPlanUsage } from './agent-checks'
-import { remoteToolEntryToSnapshot, parseRemoteToolDelivery, receiptJobOf } from './remote-work'
+import { remoteToolEntryToSnapshot, parseRemoteToolDelivery } from './remote-work'
+import { ChatCards } from './chat-cards'
+import { MainTurns } from './main-turns'
 import {
   type WriterProbe,
   webhookFields,
@@ -493,12 +495,12 @@ export class BotManager {
   private readonly requestChildHandoffs = new Map<string, BotChildHandoffOutcome[]>()
   /** The latest hand-offs that ended, the newest first, for Tasks and the Collaboration tab. */
   private handoffHistory: BotHandoffView[] = []
-  /** FIFO main-conversation turn slots per Bot for attributing dispatches and replies. */
-  private readonly mainTurnQueues = new WatchedMap<string, MainTurnSlot[]>(() =>
-    this.saveRuntimeSoon(),
-  )
-  /** Bots whose main session has an active or freshly sent turn awaiting a ready/failed update. */
-  private readonly mainTurnArmed = new WatchedSet<string>(() => this.saveRuntimeSoon())
+  private readonly mainTurns = new MainTurns({
+    isRunning: (sessionId) => this.deps.sessions.isSessionRunning(sessionId),
+    changed: () => this.saveRuntimeSoon(),
+  })
+  private loadedAt = 0
+  private readonly chatCards: ChatCards
   private readonly webhookCalls: WebhookCallLog
   private readonly chatViews = new BotChatViews()
   readonly pages: BotPages
@@ -734,7 +736,7 @@ export class BotManager {
       unattendedRounds: this.unattendedRounds,
       unattendedRoundsResetGen: this.unattendedRoundsResetGen,
       flushingReports: this.flushingReports,
-      mainTurnArmed: this.mainTurnArmed,
+      mainTurns: this.mainTurns,
       disposed: () => this.disposed,
       workStalls: this.workStalls,
       workStallSessionToRequest: this.workStallSessionToRequest,
@@ -746,8 +748,6 @@ export class BotManager {
       redirectedChatMeta: (bot, sourceSessionId, reason) =>
         this.redirectedChatMeta(bot, sourceSessionId, reason),
       rollbackUnattendedRound: (botId, resetGen) => this.rollbackUnattendedRound(botId, resetGen),
-      rollbackMainOtherTurn: (botId, mainSessionId, pushedOther) =>
-        this.rollbackMainOtherTurn(botId, mainSessionId, pushedOther),
       chatSessionOfRequest: (bot, request) => this.chatSessionOfRequest(bot, request),
       syncClock: (request) => this.syncClock(request),
       clearWorkStallTimers: (monitor) => this.clearWorkStallTimers(monitor),
@@ -757,9 +757,12 @@ export class BotManager {
       finishRequest: (bot, request, prevStatus) => this.finishRequest(bot, request, prevStatus),
       readWorkReply: (request) => this.readWorkReply(request),
       routineReportPolicyOf: (request) => this.routineReportPolicyOf(request),
-      enqueueMainTurn: (botId, mainSessionId, slot) =>
-        this.enqueueMainTurn(botId, mainSessionId, slot),
       hasOpenChildWork: (request) => this.hasOpenChildWork(request),
+    })
+    this.chatCards = new ChatCards({
+      deps: this.deps,
+      loadedAt: () => this.loadedAt,
+      save: () => void this.persistRequests().catch(() => {}),
     })
     this.deliveryActions = new DeliveryActions({
       deps: this.deps,
@@ -989,8 +992,7 @@ export class BotManager {
     this.handoffs.clear()
     this.settlingHandoffs.clear()
     this.requestChildHandoffs.clear()
-    this.mainTurnQueues.clear()
-    this.mainTurnArmed.clear()
+    this.mainTurns.clear()
     for (const handoff of storedHandoffs) {
       this.handoffs.set(handoff.id, handoff)
     }
@@ -998,6 +1000,7 @@ export class BotManager {
       if (outcomes.length > 0) this.requestChildHandoffs.set(reqId, outcomes)
     }
     this.restoreRuntime(runtime, webhookCalls)
+    this.loadedAt = this.now()
     this.loaded = true
     await this.moves.bringBack()
     if (this.disposed) return
@@ -1241,15 +1244,17 @@ export class BotManager {
     for (const [key, grants] of Object.entries(runtime.temporaryGrants)) {
       if (grants.length > 0) this.temporaryGrants.set(key, grants)
     }
-    for (const [botId, slots] of Object.entries(runtime.mainTurnQueues)) {
-      const kept = slots.filter(
-        (slot) => slot.kind === 'other' || this.handoffs.has(slot.handoffId),
-      )
-      if (this.bots.has(botId) && kept.length > 0) this.mainTurnQueues.set(botId, kept)
-    }
-    for (const botId of runtime.mainTurnArmed) {
-      if (this.bots.has(botId)) this.mainTurnArmed.add(botId)
-    }
+    this.mainTurns.restore(
+      runtime,
+      (botId, sessionId) => {
+        const bot = this.bots.get(botId)
+        return (
+          (sessionId ? bot && this.openChatOf(bot, sessionId)?.sessionId : bot?.mainSessionId) ??
+          null
+        )
+      },
+      (slot) => slot.kind === 'other' || this.handoffs.has(slot.handoffId),
+    )
     this.memoryProposals.clear()
     for (const [botId, proposals] of Object.entries(runtime.memoryProposals)) {
       if (this.bots.has(botId) && proposals.length > 0) this.memoryProposals.set(botId, proposals)
@@ -1292,8 +1297,7 @@ export class BotManager {
       unattendedLimitNoticed: [...this.unattendedLimitNoticed],
       ...this.channelReplies.snapshot(),
       temporaryGrants: byBot(this.temporaryGrants, (items) => [...items]),
-      mainTurnQueues: byBot(this.mainTurnQueues, (items) => [...items]),
-      mainTurnArmed: [...this.mainTurnArmed],
+      ...this.mainTurns.snapshot((sessionId) => this.botIdOfChat(sessionId)),
       memoryProposals: byBot(this.memoryProposals, (items) => [...items]),
       webhookDeliveries: this.webhookCalls.waiting(),
       webhookSessions: this.webhookSessions.snapshot(),
@@ -1420,8 +1424,7 @@ export class BotManager {
     this.unattendedRounds.clear()
     this.unattendedRoundsResetGen.clear()
     this.unattendedLimitNoticed.clear()
-    this.mainTurnQueues.clear()
-    this.mainTurnArmed.clear()
+    this.mainTurns.clear()
     this.shownBots.clear()
     this.shownChats.clear()
     this.stoppingSessions.clear()
@@ -1816,23 +1819,6 @@ export class BotManager {
     else this.unattendedRounds.set(botId, next)
   }
 
-  private rollbackMainOtherTurn(botId: string, mainSessionId: string, pushedOther: boolean): void {
-    if (pushedOther) {
-      const queue = this.mainTurnQueues.get(botId)
-      if (queue && queue.length > 0 && queue[queue.length - 1]?.kind === 'other') {
-        queue.pop()
-        if (queue.length === 0) this.mainTurnQueues.delete(botId)
-        else this.mainTurnQueues.set(botId, queue)
-      }
-    }
-    if (
-      (this.mainTurnQueues.get(botId)?.length ?? 0) === 0 &&
-      !this.deps.sessions.isSessionRunning(mainSessionId)
-    ) {
-      this.mainTurnArmed.delete(botId)
-    }
-  }
-
   /** The chat a request reports back to, asks in and delivers to. */
   private chatSessionOfRequest(bot: Bot, request: BotRequest): string | null {
     return botRequestChatSession(bot, request)
@@ -1972,7 +1958,7 @@ export class BotManager {
     for (const req of this.requests.values()) {
       if (req.botId !== botId || req.archivedAt !== null || req.supersededBy) continue
       if (!req.delivery || !botDeliveryWaits(req.delivery)) continue
-      if (this.chatSessionOfRequest(bot, req) !== chatSessionId) continue
+      if (this.chatCards.sessionOf(bot, req) !== chatSessionId) continue
       if (req.delivery.reportedAt > now) continue
       const next = deliveryPassed(req.delivery, now)
       if (next === req.delivery) continue
@@ -2058,14 +2044,11 @@ export class BotManager {
   }
 
   /**
-   * Whether `sessionId` is a Bot's main chat currently answering a handed-off turn (never the
-   * user's own message).
+   * Whether a Bot's chat is answering a handed-off turn (never the user's own message), which one
+   * that was the default when the turn began may still do.
    */
   isHandoffMainTurn(sessionId: string): boolean {
-    const botId = this.botIdOfMainSession(sessionId)
-    if (!botId) return false
-    const slot = this.activeMainTurn(botId)
-    return slot !== null && slot.kind !== 'other'
+    return this.mainTurns.handoffOf(sessionId) !== null
   }
 
   /** Whether `sessionId` is currently running the auto-started first turn created by `open_bot_chat`. */
@@ -2548,7 +2531,7 @@ export class BotManager {
     if (turn) return turn === 'own' ? null : turn
     const request = this.findRequestBySession(sessionId)
     if (request) return effectiveBotRequestLevel(request)
-    return (botId && this.activeHandoffOfMain(botId, sessionId)?.callerLevel) || 'read'
+    return (botId && this.activeHandoffOf(sessionId)?.callerLevel) || 'read'
   }
 
   /** Whether work out of memory came from outside, a group's chat included. */
@@ -2565,7 +2548,7 @@ export class BotManager {
     const own = this.findBotChatBySession(sessionId)
     let channel = own?.chat.kind === 'channel'
     const from: string[] = []
-    const answering = own ? this.activeHandoffOfMain(own.bot.id, sessionId) : undefined
+    const answering = own ? this.activeHandoffOf(sessionId) : undefined
     if (answering) from.push(answering.sourceSessionId)
     const line = this.workLineOf(sessionId)
     // Work whose request is gone no longer tells which chat it came from.
@@ -2603,7 +2586,7 @@ export class BotManager {
       if (chatBot && this.outsideChatOf(chatBot, sessionId)) {
         return { origin: 'outside', chain: [chatBotId], botId: chatBotId }
       }
-      const handoff = this.activeHandoffOfMain(chatBotId, sessionId)
+      const handoff = this.activeHandoffOf(sessionId)
       if (handoff) return { origin: handoff.origin, chain: [...handoff.chain], botId: chatBotId }
       return { origin: 'owner', chain: [chatBotId], botId: chatBotId }
     }
@@ -2676,17 +2659,20 @@ export class BotManager {
     return {}
   }
 
-  /** The hand-off a Bot's main chat is answering in its running turn, if any. */
-  private activeHandoffOfMain(botId: string, sessionId: string): BotHandoffRecord | undefined {
-    if (this.bots.get(botId)?.mainSessionId !== sessionId) return undefined
-    const slot = this.activeMainTurn(botId)
-    return slot && slot.kind !== 'other' ? this.handoffs.get(slot.handoffId) : undefined
+  /** The hand-off a Bot's chat is answering in its running turn, if any. */
+  private activeHandoffOf(sessionId: string): BotHandoffRecord | undefined {
+    return this.handoffs.get(this.mainTurns.handoffOf(sessionId) ?? '')
   }
 
-  /** Whether `sessionId` is a Bot's main chat currently running a hand-off turn. */
+  /** Whether `sessionId` is a Bot's chat currently running a hand-off turn. */
   isMainServingHandoff(sessionId: string): boolean {
-    const botId = this.botIdOfMainSession(sessionId)
-    return botId !== null && this.activeHandoffOfMain(botId, sessionId) !== undefined
+    return this.activeHandoffOf(sessionId) !== undefined
+  }
+
+  /** What the turn answers that `source` asks from: its own chat's, or else the main chat's. */
+  private mainTurnOf(bot: Bot, source: BotRequestSource | undefined): MainTurnSlot | null {
+    const own = botChatOfSession(bot, source?.sessionId)
+    return this.mainTurns.active(own ? own.sessionId : bot.mainSessionId)
   }
 
   /** The hand-off in flight that a request was dispatched for. */
@@ -5358,20 +5344,20 @@ export class BotManager {
     for (const chat of botChats(bot)) {
       this.chatTitleTokens.delete(this.chatTitleKey(botId, chat.id))
       if (chat.sessionId) {
+        this.mainTurns.drop(chat.sessionId)
         this.siblingBriefs.delete(chat.sessionId)
         this.siblingOpeningTurns.delete(chat.sessionId)
         this.chatUnreadArmed.delete(chat.sessionId)
       }
     }
     if (bot.mainSessionId) {
+      this.mainTurns.drop(bot.mainSessionId)
       this.siblingBriefs.delete(bot.mainSessionId)
       this.siblingOpeningTurns.delete(bot.mainSessionId)
       this.chatUnreadArmed.delete(bot.mainSessionId)
     }
     this.resetUnattendedRounds(botId, 'delete')
     this.unattendedLimitNoticed.delete(botId)
-    this.mainTurnQueues.delete(botId)
-    this.mainTurnArmed.delete(botId)
     this.memoryProposals.delete(botId)
     this.invalidateMainSessionOpening(botId)
     await this.deps.sessions.dropPreparedForBot?.(botId).catch(() => {})
@@ -5859,7 +5845,7 @@ export class BotManager {
         return
       }
       tracked.wakeDispatched = true
-      if (chatSessionId === this.bots.get(bot.id)?.mainSessionId) this.mainTurnArmed.add(bot.id)
+      if (chatSessionId === this.bots.get(bot.id)?.mainSessionId) this.mainTurns.arm(chatSessionId)
       this.unattendedRounds.set(bot.id, rounds + 1)
     } catch (error) {
       this.deps.log(
@@ -7496,7 +7482,11 @@ export class BotManager {
 
   private invalidateMainSessionOpening(botId: string): void {
     this.mainSessionGen.set(botId, (this.mainSessionGen.get(botId) ?? 0) + 1)
+    const opening = this.mainSessionOpening.get(botId)
     this.mainSessionOpening.delete(botId)
+    for (const [key, other] of this.chatSessionOpening) {
+      if (other === opening) this.chatSessionOpening.delete(key)
+    }
   }
 
   /** Builds an idempotent callback releasing one opening-send hold on `sessionId`. */
@@ -7574,7 +7564,15 @@ export class BotManager {
       this.bots.set(botId, cleared)
       await this.persistBot(botId)
     }
-    const existing = this.mainSessionOpening.get(botId)
+    const currentDefaultForStart = botDefaultChat(bot)
+    const startChatId =
+      currentDefaultForStart && !isBotOutsideChat(currentDefaultForStart)
+        ? currentDefaultForStart.id
+        : undefined
+    // Another chat may take over while this one opens, which then keeps its own session.
+    const chatKey = startChatId === undefined ? null : `${botId}::${startChatId}`
+    const existing =
+      chatKey === null ? this.mainSessionOpening.get(botId) : this.chatSessionOpening.get(chatKey)
     if (existing) {
       const sessionId = await existing
       const held = holdForSend && this.deps.sessions.holdOpening?.(sessionId) === true
@@ -7587,12 +7585,7 @@ export class BotManager {
       const workspaceDir = await this.storage.ensureWorkspace(botId)
       const startBot = this.chatStartBot(bot, options?.start)
       const workspaceScoped = WORKSPACE_SCOPED_HARNESSES.has(harnessOf(startBot.agentId))
-      const currentDefaultForStart = botDefaultChat(bot)
       const defaultChat = currentDefaultForStart ?? botChats(bot)[0]!
-      const startChatId =
-        currentDefaultForStart && !isBotOutsideChat(currentDefaultForStart)
-          ? currentDefaultForStart.id
-          : undefined
       const inheritAgentMode = shouldBotChatInheritAgentStartMode(bot, currentDefaultForStart)
       const title = defaultChat.title || mainTitleFromText(initialTitle, bot.name)
       const autoTitle =
@@ -7621,29 +7614,34 @@ export class BotManager {
         }
         const now = this.now()
         const currentDefault = botDefaultChat(latest)
-        const targetChat: BotChat =
-          currentDefault && !isBotOutsideChat(currentDefault)
-            ? {
-                ...currentDefault,
-                sessionId,
-                title: cutText(currentDefault.title || title, BOT_CHAT_TITLE_CHARS),
-                updatedAt: now,
-              }
-            : {
-                id: makeId('chat'),
-                kind: 'user',
-                sessionId,
-                title: cutText(title, BOT_CHAT_TITLE_CHARS),
-                archived: false,
-                createdAt: now,
-                updatedAt: now,
-              }
-        const updated = this.syncDefaultChat({
-          ...this.withChat(latest, targetChat),
-          defaultChatId: targetChat.id,
-          mainSessionId: sessionId,
-          updatedAt: now,
-        })
+        const own = startChatId && botChats(latest).find((item) => item.id === startChatId)
+        const free = own && !own.archived && own.sessionId === currentDefaultForStart!.sessionId
+        const targetChat: BotChat = free
+          ? {
+              ...own,
+              sessionId,
+              title: cutText(own.title || title, BOT_CHAT_TITLE_CHARS),
+              updatedAt: now,
+            }
+          : {
+              id: makeId('chat'),
+              kind: 'user',
+              sessionId,
+              title: cutText(title, BOT_CHAT_TITLE_CHARS),
+              archived: false,
+              createdAt: now,
+              updatedAt: now,
+            }
+        const placed = { ...this.withChat(latest, targetChat), updatedAt: now }
+        const takenOver =
+          startChatId !== undefined && currentDefault !== null && currentDefault.id !== startChatId
+        const updated = takenOver
+          ? placed
+          : this.syncDefaultChat({
+              ...placed,
+              defaultChatId: targetChat.id,
+              mainSessionId: sessionId,
+            })
         this.bots.set(botId, updated)
         let hasShownPort = false
         for (const [portId, shownId] of this.shownBots.entries()) {
@@ -7666,6 +7664,7 @@ export class BotManager {
       }
     })()
     this.mainSessionOpening.set(botId, opening)
+    if (chatKey !== null) this.chatSessionOpening.set(chatKey, opening)
     try {
       const sessionId = await opening
       return {
@@ -7676,6 +7675,9 @@ export class BotManager {
     } finally {
       if (this.mainSessionOpening.get(botId) === opening) {
         this.mainSessionOpening.delete(botId)
+      }
+      if (chatKey !== null && this.chatSessionOpening.get(chatKey) === opening) {
+        this.chatSessionOpening.delete(chatKey)
       }
     }
   }
@@ -7759,7 +7761,7 @@ export class BotManager {
     await this.persistBot(botId)
     this.resetUnattendedRounds(botId, 'delete')
     this.unattendedLimitNoticed.delete(botId)
-    await this.handleMainSessionResetForHandoffs(botId)
+    await this.handleMainSessionResetForHandoffs(botId, previousMainSessionId)
     return this.emitBotChanged(this.bots.get(botId)!)
   }
 
@@ -8071,8 +8073,8 @@ export class BotManager {
       this.notifyShownSessionsDiff(beforeShown, [sessionId])
       await this.moveChatCardsToMain(botId, sessionId)
       await this.channelReplies.dropChat(botId, sessionId)
-      if (wasDefault) {
-        await this.handleMainSessionResetForHandoffs(botId)
+      if (wasDefault || this.mainTurns.has(sessionId)) {
+        await this.handleMainSessionResetForHandoffs(botId, sessionId)
       }
     } else {
       this.notifyShownSessionsDiff(beforeShown)
@@ -8152,8 +8154,8 @@ export class BotManager {
     if (this.disposed || !this.bots.has(botId)) return true
     await this.channelReplies.dropChat(botId, sessionId)
     if (this.disposed || !this.bots.has(botId)) return true
-    if (wasDefault) {
-      await this.handleMainSessionResetForHandoffs(botId)
+    if (wasDefault || this.mainTurns.has(sessionId)) {
+      await this.handleMainSessionResetForHandoffs(botId, sessionId)
       if (this.disposed || !this.bots.has(botId)) return true
     }
     const latest = this.bots.get(botId)
@@ -8211,8 +8213,8 @@ export class BotManager {
       } finally {
         this.retiringMainSessions.delete(sessionId)
       }
-      if (wasDefault) {
-        await this.handleMainSessionResetForHandoffs(botId)
+      if (wasDefault || this.mainTurns.has(sessionId)) {
+        await this.handleMainSessionResetForHandoffs(botId, sessionId)
       }
       this.notifyShownSessionsDiff(beforeShown, [sessionId])
     } else {
@@ -8774,6 +8776,8 @@ export class BotManager {
       start?: BotChatStart
       preparedId?: string
       sender?: { portId?: string; device?: FromDevice }
+      /** The chat it goes to although another may be the main one by now. */
+      into?: string
     },
   ): Promise<{ sessionId: string; bot: BotView }> {
     await this.load()
@@ -8781,12 +8785,15 @@ export class BotManager {
     if (!bot) throw notFound(`Bot ${params.botId} not found`)
     const { blocks, openingText } = userBlocksOf(params)
     const hadMain = Boolean(bot.mainSessionId)
-    const { sessionId, release } = await this.ensureMainSessionForSend(bot.id, openingText, {
-      emit: false,
-      ...(options.start ? { start: options.start } : {}),
-      ...(options.sender?.portId !== undefined ? { portId: options.sender.portId } : {}),
-      ...(options.preparedId !== undefined ? { preparedId: options.preparedId } : {}),
-    })
+    const into = options.into && this.openChatOf(bot, options.into)?.id
+    const { sessionId, release } = into
+      ? await this.ensureChatSessionForSend(bot.id, into, openingText, undefined)
+      : await this.ensureMainSessionForSend(bot.id, openingText, {
+          emit: false,
+          ...(options.start ? { start: options.start } : {}),
+          ...(options.sender?.portId !== undefined ? { portId: options.sender.portId } : {}),
+          ...(options.preparedId !== undefined ? { preparedId: options.preparedId } : {}),
+        })
     this.bindShownChatForPort(bot.id, options.sender?.portId, sessionId)
     if (options.sender) this.deps.sessions.messaged?.(sessionId)
     this.resetUnattendedRounds(bot.id, 'zero')
@@ -8795,9 +8802,9 @@ export class BotManager {
     this.recordBotWork(bot.id)
 
     if (options.trackAsOther) {
-      this.enqueueMainTurn(bot.id, sessionId, { kind: 'other' })
+      this.mainTurns.enqueue(sessionId, { kind: 'other' })
     }
-    this.mainTurnArmed.add(bot.id)
+    this.mainTurns.arm(sessionId)
     try {
       if (
         options.sender &&
@@ -8921,9 +8928,7 @@ export class BotManager {
       ? undefined
       : this.findRequestBySession(params.sessionId)
     const sourceMainBot = sourceMainBotId ? this.bots.get(sourceMainBotId) : undefined
-    const activeMainHandoff = sourceMainBot
-      ? this.activeHandoffOfMain(sourceMainBot.id, params.sessionId)
-      : undefined
+    const activeMainHandoff = sourceMainBot ? this.activeHandoffOf(params.sessionId) : undefined
     const starterRank = this.safeStarterRank(params.sessionId)
     const ownLevel: BotGrantLevel = sourceMainBot
       ? minGrantLevel(
@@ -9038,7 +9043,7 @@ export class BotManager {
       extraBlocks.length > 0 || params.content !== undefined
         ? [{ type: 'text', text: forwarded }, ...extraBlocks]
         : undefined
-    this.enqueueMainTurn(bot.id, botSessionId, {
+    this.mainTurns.enqueue(botSessionId, {
       kind: 'handoff_initial',
       handoffId: record.id,
     })
@@ -9051,10 +9056,10 @@ export class BotManager {
           sourceSessionId: params.sessionId,
           sourceHostId: null,
         },
-        { trackAsOther: false },
+        { trackAsOther: false, into: botSessionId },
       )
     } catch (error) {
-      this.removeHandoffFromMainQueue(bot.id, record.id)
+      this.mainTurns.removeHandoff(record.id)
       const message = error instanceof Error ? error.message : String(error)
       // The caller sees the error itself; nothing to report back.
       await this.settleHandoff(record, 'failed', message, true, false)
@@ -9489,7 +9494,7 @@ export class BotManager {
   /** Whether work comes from the main chat rather than another of the Bot's chats. */
   private isMainChatSource(bot: Bot, source: BotRequestSource | undefined): boolean {
     const sessionId = source?.sessionId
-    if (!sessionId || sessionId === bot.mainSessionId) return true
+    if (!sessionId || sessionId === bot.mainSessionId || this.mainTurns.has(sessionId)) return true
     const kind = botChatOfSession(bot, sessionId)?.kind
     return kind !== 'user' && kind !== 'channel'
   }
@@ -9535,7 +9540,7 @@ export class BotManager {
       return { kind: 'external', maxLevel: minGrantLevel(asked, botChatCeiling(bot, outside)) }
     }
     if (fromMain) {
-      const slot = this.activeMainTurn(bot.id)
+      const slot = this.mainTurnOf(bot, source)
       const handoff = slot && slot.kind !== 'other' ? this.handoffs.get(slot.handoffId) : undefined
       if (handoff?.callerLevel) {
         return { kind: 'handoff', callerLevel: handoff.callerLevel, origin: handoff.origin }
@@ -9754,7 +9759,7 @@ export class BotManager {
           !BOT_TERMINAL_STATUSES.has(existing.status)
         ) {
           if (fromMainChat) {
-            const linked = this.attachRequestIdToActiveHandoff(bot.id, existing.id)
+            const linked = this.attachToHandoff(this.mainTurnOf(bot, source), existing.id)
             if (linked) {
               await this.persistHandoffs()
               await this.syncHandoffEntry(linked)
@@ -9947,7 +9952,7 @@ export class BotManager {
           requestedMode,
           ...(writesInPlace ? { inPlace: true as const } : {}),
         })
-    const activeSlot = fromMainChat ? this.activeMainTurn(bot.id) : null
+    const activeSlot = fromMainChat ? this.mainTurnOf(bot, source) : null
     const handedOff =
       (activeSlot !== null && activeSlot.kind !== 'other') ||
       this.isRequestFromHandoff(parent) ||
@@ -10010,7 +10015,7 @@ export class BotManager {
     const titledBot = titleSync.bot
     this.syncRemoteEventsNeeded()
     const linkedHandoff = fromMainChat
-      ? this.attachRequestIdToActiveHandoff(titledBot.id, request.id)
+      ? this.attachToHandoff(this.mainTurnOf(titledBot, source), request.id)
       : null
 
     // Work that comes after other work waits for it first, wherever it runs.
@@ -10361,7 +10366,7 @@ export class BotManager {
     const resolvedBefore =
       params.after !== undefined ? this.awaitedRequest(bot.id, params.after) : before
     this.assertNoDependencyCycle(retried, resolvedBefore)
-    const activeSlot = fromMainChat ? this.activeMainTurn(bot.id) : null
+    const activeSlot = fromMainChat ? this.mainTurnOf(bot, params.source) : null
     const handedOff =
       (activeSlot !== null && activeSlot.kind !== 'other') || params.source?.kind === 'handoff'
     // A job handed over through the tools carries its own hand-off's chain.
@@ -10420,7 +10425,9 @@ export class BotManager {
     const titledBot = titleSync.bot
     const linkedHandoff =
       linkedWorkHandoff ??
-      (fromMainChat ? this.attachRequestIdToActiveHandoff(titledBot.id, request.id) : null)
+      (fromMainChat
+        ? this.attachToHandoff(this.mainTurnOf(titledBot, params.source), request.id)
+        : null)
     if (resolvedBefore) {
       await this.queueBehind(titledBot, request, resolvedBefore, linkedHandoff)
       return request
@@ -10730,7 +10737,7 @@ export class BotManager {
     }
     if (fromMain) {
       if (this.isMainChatSource(bot, source)) {
-        const activeSlot = this.activeMainTurn(bot.id)
+        const activeSlot = this.mainTurnOf(bot, source)
         const activeHandoff =
           activeSlot && activeSlot.kind !== 'other'
             ? this.handoffs.get(activeSlot.handoffId)
@@ -12003,24 +12010,7 @@ export class BotManager {
       if (nextRounds === 0) this.unattendedRounds.delete(botId)
       else this.unattendedRounds.set(botId, nextRounds)
     }
-    // Only the main chat keeps a queue of what its turns answer.
-    const queue =
-      this.bots.get(botId)?.mainSessionId === mainSessionId
-        ? this.mainTurnQueues.get(botId)
-        : undefined
-    if (queue && queue.length > 0) {
-      const minIndex = this.deps.sessions.isSessionRunning(mainSessionId) ? 1 : 0
-      let remaining = dropped
-      for (let i = queue.length - 1; i >= minIndex && remaining > 0; i--) {
-        if (queue[i]!.kind === 'other') {
-          queue.splice(i, 1)
-          remaining--
-        }
-      }
-      if (queue.length === 0) this.mainTurnQueues.delete(botId)
-      else this.mainTurnQueues.set(botId, queue)
-      this.saveRuntimeSoon()
-    }
+    this.mainTurns.dropOthers(mainSessionId, dropped)
     return dropped
   }
 
@@ -14463,7 +14453,7 @@ export class BotManager {
       this.bots.set(botId, updated)
       this.deps.sessions.shownChanged?.(sessionId)
       await this.persistBot(botId)
-      await this.handleMainSessionResetForHandoffs(botId)
+      await this.handleMainSessionResetForHandoffs(botId, sessionId)
       const latest = this.bots.get(botId)
       if (latest) await this.emitBotChanged(latest)
       return
@@ -14501,8 +14491,8 @@ export class BotManager {
     if (this.disposed || !this.bots.has(botId)) return
     await this.channelReplies.dropChat(botId, sessionId)
     if (this.disposed || !this.bots.has(botId)) return
-    if (wasDefault) {
-      await this.handleMainSessionResetForHandoffs(botId)
+    if (wasDefault || this.mainTurns.has(sessionId)) {
+      await this.handleMainSessionResetForHandoffs(botId, sessionId)
       if (this.disposed || !this.bots.has(botId)) return
     }
     const latest = this.bots.get(botId)
@@ -14572,7 +14562,7 @@ export class BotManager {
           update.status === 'starting' ||
           update.status === 'awaiting_permission'
         ) {
-          this.mainTurnArmed.add(mainBotId)
+          this.mainTurns.arm(update.sessionId)
         }
         // A turn that ends while its subagents still run is not the end of the Bot's answer,
         // unless the active turn itself failed.
@@ -14581,16 +14571,9 @@ export class BotManager {
         const turnEnded =
           update.status === 'failed' ||
           (update.status === 'ready' && (turnFailed || update.workPending !== true))
-        const wasArmed = turnEnded && this.mainTurnArmed.has(mainBotId)
-        const endedTurn = wasArmed ? this.shiftMainTurn(mainBotId) : null
-        if (turnEnded) {
-          this.siblingOpeningTurns.delete(update.sessionId)
-          if ((this.mainTurnQueues.get(mainBotId)?.length ?? 0) > 0) {
-            this.mainTurnArmed.add(mainBotId)
-          } else {
-            this.mainTurnArmed.delete(mainBotId)
-          }
-        }
+        const wasArmed = turnEnded && this.mainTurns.isArmed(update.sessionId)
+        const endedTurn = turnEnded ? this.mainTurns.end(update.sessionId) : null
+        if (turnEnded) this.siblingOpeningTurns.delete(update.sessionId)
         if (wasArmed && !this.isBotInFront(bot)) {
           await this.setBotUnread(mainBotId, true, { emit: false })
         }
@@ -14611,20 +14594,7 @@ export class BotManager {
               reason: t('session.botWork.autoEscalated'),
             })
           }
-          const needsReply = endedTurn !== null && endedTurn.kind !== 'other'
-          const reply = needsReply
-            ? await this.deps.sessions.readLatestReply(update.sessionId).catch(() => null)
-            : null
-
-          if (endedTurn && endedTurn.kind !== 'other') {
-            await this.handleMainTurnEndedForHandoff(
-              bot,
-              endedTurn,
-              turnFailed ? 'failed' : 'ready',
-              reply,
-              turnFailure ?? update.error ?? null,
-            )
-          }
+          await this.answerEndedTurn(bot, update, endedTurn)
         }
       }
     }
@@ -14634,10 +14604,24 @@ export class BotManager {
     await this.applySessionState(request, update)
   }
 
+  /** Gives the hand-off a chat's ended turn answered its reply. */
+  private async answerEndedTurn(
+    bot: Bot,
+    update: { sessionId: string } & Parameters<typeof updateTurnFailureError>[0],
+    turn: MainTurnSlot | null,
+  ): Promise<void> {
+    if (!turn || turn.kind === 'other') return
+    const failure = updateTurnFailureError(update)
+    const reply = await this.deps.sessions.readLatestReply(update.sessionId).catch(() => null)
+    const status = failure === null ? 'ready' : 'failed'
+    const error = failure ?? update.error ?? null
+    await this.handleMainTurnEndedForHandoff(bot, turn, status, reply, error)
+  }
+
   /**
    * A chat other than the main one changed: archived or detached elsewhere, or its turn ended.
-   * Its own turns answer only the user, so no hand-off waits on them; a channel chat's reply goes
-   * back to its channel.
+   * Its turns answer only the user, unless one began while the chat was the main one; a channel
+   * chat's reply goes back to its channel.
    */
   private async onChatSessionUpdate(
     botId: string,
@@ -14676,7 +14660,9 @@ export class BotManager {
       update.status === 'awaiting_permission'
     ) {
       this.chatUnreadArmed.add(update.sessionId)
+      if (this.mainTurns.has(update.sessionId)) this.mainTurns.arm(update.sessionId)
     }
+    const endedTurn = turnEnded ? this.mainTurns.end(update.sessionId) : null
     if (chat.kind === 'channel') {
       await this.channelReplies.onChatTurn(bot, chat, update, turnEnded)
     }
@@ -14698,6 +14684,7 @@ export class BotManager {
           reason: t('session.botWork.autoEscalated'),
         })
       }
+      await this.answerEndedTurn(bot, update, endedTurn)
     }
     await this.emitBotChanged(this.bots.get(botId) ?? bot)
   }
@@ -17144,56 +17131,12 @@ export class BotManager {
     return null
   }
 
-  /**
-   * Mirrors a request into the chat it belongs to: a row on the receipt of the chat that handed it
-   * out, or, for work that came from outside or a schedule, Kettu's notice in the main chat; and its
-   * delivery card once its change is ready.
-   */
   private syncMainDispatchCard(bot: Bot, request: BotRequest): void {
-    const chatSessionId = this.chatSessionOfRequest(bot, request)
-    if (!chatSessionId) return
-    const job = receiptJobOf(request)
-    const kind = request.source.kind
-    // A job another session handed over is listed in Tasks and answers that session, not the chat.
-    if (kind === 'handoff') {
-      // Nothing to show in a chat.
-    } else if (kind === 'channel' || kind === 'webhook' || kind === 'routine') {
-      if (!request.parentRequestId) {
-        void this.deps.sessions.upsertRequestCard?.(chatSessionId, {
-          kind: 'bot_notice',
-          botId: bot.id,
-          requestId: request.id,
-          sourceKind: kind,
-          sourceLabel: request.source.channelTitle ?? request.source.senderLabel ?? request.title,
-          ...(request.source.channelKey ? { channelKey: request.source.channelKey } : {}),
-          senderLabel: request.source.senderLabel ?? null,
-          asked: request.source.asked ?? request.title,
-          externalUrl: request.source.externalUrl ?? null,
-          job,
-        })
-      }
-    } else {
-      this.deps.sessions.upsertReceiptJob(chatSessionId, bot.id, job)
-    }
-    if (request.delivery) this.syncDeliveryCard(bot, request)
+    this.chatCards.sync(bot, request)
   }
 
-  /** Shows a request's delivery in the chat that handed the work out. */
   private syncDeliveryCard(bot: Bot, request: BotRequest): void {
-    const chatSessionId = this.chatSessionOfRequest(bot, request)
-    if (!chatSessionId || !request.delivery) return
-    void this.deps.sessions.upsertRequestCard?.(chatSessionId, {
-      kind: 'bot_delivery',
-      botId: bot.id,
-      requestId: request.id,
-      title: request.title,
-      projectName: request.projectName,
-      projectPath: request.projectPath,
-      targetHostId: request.targetHostId,
-      branch: request.branch,
-      sessionId: request.sessionId,
-      delivery: request.delivery,
-    })
+    this.chatCards.syncDelivery(bot, request)
   }
 
   /** The local work request a session runs, by its Bot reference first. */
@@ -17775,11 +17718,11 @@ export class BotManager {
       exclusiveHandoff.updatedAt = this.now()
       await this.persistHandoffs()
       if (this.disposed) return
-      this.enqueueMainTurn(currentBot.id, mainSessionId, {
+      this.mainTurns.enqueue(mainSessionId, {
         kind: 'handoff_summary',
         handoffId: exclusiveHandoff.id,
       })
-      this.mainTurnArmed.add(currentBot.id)
+      this.mainTurns.arm(mainSessionId)
       try {
         await this.deps.sessions.sendMessage(mainSessionId, [{ type: 'text', text: reportText }], {
           kettu: true,
@@ -17789,13 +17732,8 @@ export class BotManager {
         this.rollbackUnattendedRound(currentBot.id, resetGen)
         if (this.disposed) return
         this.deps.log('warn', `Failed to deliver report to bot ${currentBot.id}: ${String(error)}`)
-        this.removeHandoffFromMainQueue(currentBot.id, exclusiveHandoff.id)
-        if (
-          (this.mainTurnQueues.get(currentBot.id)?.length ?? 0) === 0 &&
-          !this.deps.sessions.isSessionRunning(mainSessionId)
-        ) {
-          this.mainTurnArmed.delete(currentBot.id)
-        }
+        this.mainTurns.removeHandoff(exclusiveHandoff.id)
+        this.mainTurns.disarmIdle(mainSessionId)
         await this.settleHandoffFromRequests(exclusiveHandoff)
       }
       return
@@ -17809,8 +17747,8 @@ export class BotManager {
     }
 
     if (this.disposed) return
-    const pushedOther = this.enqueueMainTurn(currentBot.id, mainSessionId, { kind: 'other' })
-    this.mainTurnArmed.add(currentBot.id)
+    const pushedOther = this.mainTurns.enqueue(mainSessionId, { kind: 'other' })
+    this.mainTurns.arm(mainSessionId)
     await this.deps.sessions
       .sendMessage(mainSessionId, [{ type: 'text', text: reportText }], {
         kettu: true,
@@ -17819,7 +17757,7 @@ export class BotManager {
       .catch((error: unknown) => {
         this.rollbackUnattendedRound(currentBot.id, resetGen)
         this.deps.log('warn', `Failed to deliver report to bot ${currentBot.id}: ${String(error)}`)
-        this.rollbackMainOtherTurn(currentBot.id, mainSessionId, pushedOther)
+        this.mainTurns.takeBackOther(mainSessionId, pushedOther)
       })
   }
 
@@ -17967,8 +17905,8 @@ export class BotManager {
       redirected: this.redirectedChatMeta(bot, sourceChatSessionId, reason),
     })
     const reportFrom = this.mainReportFrom(bot, items)
-    const pushedOther = this.enqueueMainTurn(bot.id, fallbackSessionId, { kind: 'other' })
-    this.mainTurnArmed.add(bot.id)
+    const pushedOther = this.mainTurns.enqueue(fallbackSessionId, { kind: 'other' })
+    this.mainTurns.arm(fallbackSessionId)
     try {
       await this.deps.sessions.sendMessage(
         fallbackSessionId,
@@ -17985,7 +17923,7 @@ export class BotManager {
       return true
     } catch (error: unknown) {
       this.rollbackUnattendedRound(bot.id, resetGen)
-      this.rollbackMainOtherTurn(bot.id, fallbackSessionId, pushedOther)
+      this.mainTurns.takeBackOther(fallbackSessionId, pushedOther)
       this.deps.log(
         'warn',
         `Failed to deliver redirected report to default chat ${fallbackSessionId} of bot ${bot.id}: ${String(error)}`,
@@ -18228,55 +18166,7 @@ export class BotManager {
   // Persistent @Bot handoff state machine
   // ---------------------------------------------------------------------------
 
-  private enqueueMainTurn(
-    botId: string,
-    mainSessionId: string | null,
-    slot: MainTurnSlot,
-  ): boolean {
-    const queue = this.mainTurnQueues.get(botId) ?? []
-    const mainRunning = mainSessionId !== null && this.deps.sessions.isSessionRunning(mainSessionId)
-    if (slot.kind === 'other') {
-      if (queue.length > 0 || mainRunning) {
-        queue.push(slot)
-        this.mainTurnQueues.set(botId, queue)
-        return true
-      }
-      return false
-    }
-    if (queue.length === 0 && mainRunning) {
-      queue.push({ kind: 'other' })
-    }
-    queue.push(slot)
-    this.mainTurnQueues.set(botId, queue)
-    return true
-  }
-
-  private activeMainTurn(botId: string): MainTurnSlot | null {
-    return this.mainTurnQueues.get(botId)?.[0] ?? null
-  }
-
-  private shiftMainTurn(botId: string): MainTurnSlot | null {
-    const queue = this.mainTurnQueues.get(botId)
-    if (!queue || queue.length === 0) return null
-    const next = queue.shift()!
-    if (queue.length === 0) this.mainTurnQueues.delete(botId)
-    this.saveRuntimeSoon()
-    return next
-  }
-
-  private removeHandoffFromMainQueue(botId: string, handoffId: string): void {
-    const queue = this.mainTurnQueues.get(botId)
-    if (!queue) return
-    const filtered = queue.filter((slot) => slot.kind === 'other' || slot.handoffId !== handoffId)
-    if (filtered.length === 0) this.mainTurnQueues.delete(botId)
-    else this.mainTurnQueues.set(botId, filtered)
-  }
-
-  private attachRequestIdToActiveHandoff(
-    botId: string,
-    requestId: string,
-  ): BotHandoffRecord | null {
-    const slot = this.activeMainTurn(botId)
+  private attachToHandoff(slot: MainTurnSlot | null, requestId: string): BotHandoffRecord | null {
     if (!slot || slot.kind === 'other') return null
     const handoff = this.handoffs.get(slot.handoffId)
     if (!handoff) return null
@@ -18578,7 +18468,7 @@ export class BotManager {
     if (!this.handoffs.has(handoff.id)) return
     this.settlingHandoffs.set(handoff.id, handoff)
     this.handoffs.delete(handoff.id)
-    this.removeHandoffFromMainQueue(handoff.botId, handoff.id)
+    this.mainTurns.removeHandoff(handoff.id)
     if (report) {
       this.recordChildHandoffOutcome(handoff, status, summary)
     }
@@ -18907,7 +18797,7 @@ export class BotManager {
       ) {
         if (
           !options.delivered ||
-          this.botIdOfMainSession(handoff.sourceSessionId) !== parentHandoff.botId
+          this.botIdOfChat(handoff.sourceSessionId) !== parentHandoff.botId
         ) {
           await this.settleHandoffFromRequests(parentHandoff)
         }
@@ -18992,13 +18882,14 @@ export class BotManager {
       },
     }
 
-    const sourceMainBotId = this.botIdOfMainSession(handoff.sourceSessionId)
+    const { sourceSessionId } = handoff
+    const fromMain = this.botIdOfMainSession(sourceSessionId) !== null
     const parentHandoff = handoff.parentHandoffId
       ? this.handoffs.get(handoff.parentHandoffId)
       : undefined
     const wakeParentMainSummary =
       parentHandoff !== undefined &&
-      sourceMainBotId === parentHandoff.botId &&
+      this.botIdOfChat(sourceSessionId) === parentHandoff.botId &&
       parentHandoff.phase === 'waiting_requests' &&
       !this.hasActiveHandoffRequests(parentHandoff) &&
       !this.hasPendingMainReportForHandoff(parentHandoff.botId, parentHandoff) &&
@@ -19032,14 +18923,14 @@ export class BotManager {
     }
 
     if (wakeParentMainSummary && parentHandoff) {
-      this.enqueueMainTurn(parentHandoff.botId, handoff.sourceSessionId, {
+      this.mainTurns.enqueue(handoff.sourceSessionId, {
         kind: 'handoff_summary',
         handoffId: parentHandoff.id,
       })
-      this.mainTurnArmed.add(parentHandoff.botId)
-    } else if (sourceMainBotId) {
-      this.enqueueMainTurn(sourceMainBotId, handoff.sourceSessionId, { kind: 'other' })
-      this.mainTurnArmed.add(sourceMainBotId)
+      this.mainTurns.arm(sourceSessionId)
+    } else if (fromMain) {
+      this.mainTurns.enqueue(handoff.sourceSessionId, { kind: 'other' })
+      this.mainTurns.arm(sourceSessionId)
     }
 
     let delivered: boolean
@@ -19060,23 +18951,12 @@ export class BotManager {
 
     if (!delivered) {
       if (wakeParentMainSummary && parentHandoff) {
-        this.removeHandoffFromMainQueue(parentHandoff.botId, parentHandoff.id)
-        const parentBot = this.bots.get(parentHandoff.botId)
-        if (
-          (this.mainTurnQueues.get(parentHandoff.botId)?.length ?? 0) === 0 &&
-          (!parentBot?.mainSessionId ||
-            !this.deps.sessions.isSessionRunning(parentBot.mainSessionId))
-        ) {
-          this.mainTurnArmed.delete(parentHandoff.botId)
-        }
+        this.mainTurns.removeHandoff(parentHandoff.id)
+        this.mainTurns.disarmIdle(sourceSessionId)
         parentHandoff.phase = 'waiting_requests'
         parentHandoff.updatedAt = this.now()
-      } else if (sourceMainBotId) {
-        const queue = this.mainTurnQueues.get(sourceMainBotId)
-        if (queue && queue.length > 0 && queue[queue.length - 1]?.kind === 'other') {
-          queue.pop()
-          if (queue.length === 0) this.mainTurnQueues.delete(sourceMainBotId)
-        }
+      } else if (fromMain) {
+        this.mainTurns.takeBackOther(sourceSessionId, true)
       }
       if (
         parentRequest &&
@@ -19191,12 +19071,15 @@ export class BotManager {
     }
   }
 
-  private async handleMainSessionResetForHandoffs(botId: string): Promise<void> {
-    this.mainTurnQueues.delete(botId)
-    this.mainTurnArmed.delete(botId)
+  /** Settles what the turns of a chat that is gone were to answer; other chats keep theirs. */
+  private async handleMainSessionResetForHandoffs(
+    botId: string,
+    sessionId: string | null,
+  ): Promise<void> {
+    if (sessionId) this.mainTurns.drop(sessionId)
     // Jobs handed over through the tools run in sessions of their own, untouched by the chat.
     const matching = [...this.handoffs.values()].filter(
-      (h) => h.botId === botId && !this.isWorkHandoff(h),
+      (h) => h.botId === botId && !this.isWorkHandoff(h) && !this.mainTurns.answering(h.id),
     )
     let dirty = false
     for (const handoff of matching) {
@@ -19289,8 +19172,10 @@ export class BotManager {
         dirty = true
         continue
       }
-      const mainRunning =
-        bot.mainSessionId !== null && this.deps.sessions.isSessionRunning(bot.mainSessionId)
+      // The chat whose turn was to answer it, whichever is the main one by now.
+      const noted = this.mainTurns.answering(handoff.id)
+      const answering = noted ?? bot.mainSessionId
+      const mainRunning = answering !== null && this.deps.sessions.isSessionRunning(answering)
       const hasActive =
         this.hasActiveHandoffRequests(handoff) || this.hasActiveChildHandoffs(handoff)
       const hasWork = handoff.requestIds.length > 0 || this.hasTrackedChildHandoffs(handoff)
@@ -19311,12 +19196,11 @@ export class BotManager {
           handoff.updatedAt = this.now()
           dirty = true
           await this.syncHandoffEntry(handoff)
-        } else if (mainRunning) {
-          this.enqueueMainTurn(bot.id, null, {
-            kind: 'handoff_summary',
-            handoffId: handoff.id,
-          })
-          this.mainTurnArmed.add(bot.id)
+        } else if (answering !== null && mainRunning) {
+          if (!noted) {
+            this.mainTurns.enqueue(answering, { kind: 'handoff_summary', handoffId: handoff.id })
+          }
+          this.mainTurns.arm(answering)
         } else {
           await this.settleHandoffFromRequests(handoff, { persist: false })
           dirty = true
@@ -19335,12 +19219,11 @@ export class BotManager {
           await this.settleHandoffFromRequests(handoff, { persist: false })
           dirty = true
         }
-      } else if (mainRunning) {
-        this.enqueueMainTurn(bot.id, null, {
-          kind: 'handoff_initial',
-          handoffId: handoff.id,
-        })
-        this.mainTurnArmed.add(bot.id)
+      } else if (answering !== null && mainRunning) {
+        if (!noted) {
+          this.mainTurns.enqueue(answering, { kind: 'handoff_initial', handoffId: handoff.id })
+        }
+        this.mainTurns.arm(answering)
       } else {
         await this.settleHandoff(
           handoff,
