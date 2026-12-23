@@ -3006,7 +3006,9 @@ describe('sessions of old runs (#9640)', () => {
     await h.manager.syncUpsertTemplate({ ...SYNCED, keptRunSessions: 25 })
     expect(saved(h)).toMatchObject({ keptRunSessions: 100, waitingKeptRunSessions: 25 })
   })
+})
 
+describe('the notice of an ended run', () => {
   it('says a line in the notice and all of the result beside it, with secrets masked', async () => {
     const said = async (result: Partial<RunTurnResult>) => {
       const h = setup()
