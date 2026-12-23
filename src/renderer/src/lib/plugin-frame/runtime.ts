@@ -11,6 +11,7 @@ import {
   type FrameTold,
   type PluginFrameConfig,
 } from '@shared/plugin-frame/protocol'
+import { matchesShortcutEvent } from '@shared/shortcuts'
 import { holdsFrame, refuseDroppedFrames, refuseToMakeFrames } from './no-frames'
 
 /** Messages kept for a page that has not asked for them yet. */
@@ -157,6 +158,7 @@ export function start(config: PluginFrameConfig): void {
   })
   Object.defineProperty(window, 'kettu', { value: kettu, enumerable: true })
 
+  let wanted: Extract<FrameTold, { t: 'keys' }> | null = null
   const receive = (event: MessageEvent): void => {
     const told = dataOf(event) as FrameTold
     switch (told.t) {
@@ -166,6 +168,8 @@ export function start(config: PluginFrameConfig): void {
         theme = told.theme
         dress()
         return tell(listeners.theme, theme)
+      case 'keys':
+        return void (wanted = told)
       case 'locale':
         locale = told.locale
         dress()
@@ -194,6 +198,41 @@ export function start(config: PluginFrameConfig): void {
   const press = (event: Event): void => void (event.isTrusted && say({ t: 'pressed' }))
   window.addEventListener('pointerdown', press, true)
   window.addEventListener('pagehide', (event) => void (event.isTrusted && say({ t: 'left' })), true)
+
+  // Kettu's own shortcuts go to the window, which asks for them. Only the user's typing counts, and
+  // it is read with the browser's own functions, so the page cannot say another key was typed.
+  const typed = (name: keyof KeyboardEvent): ((event: KeyboardEvent) => unknown) => {
+    const { get } = Object.getOwnPropertyDescriptor(KeyboardEvent.prototype, name)!
+    return (event) => apply(get!, event, [])
+  }
+  const keyOf = typed('key')
+  const codeOf = typed('code')
+  const shiftOf = typed('shiftKey')
+  const ctrlOf = typed('ctrlKey')
+  const metaOf = typed('metaKey')
+  const altOf = typed('altKey')
+  const repeatOf = typed('repeat')
+  window.addEventListener(
+    'keydown',
+    (event) => {
+      if (!wanted || !event.isTrusted || event.isComposing) return
+      const key = {
+        key: keyOf(event) as string,
+        code: codeOf(event) as string,
+        shiftKey: shiftOf(event) as boolean,
+        ctrlKey: ctrlOf(event) as boolean,
+        metaKey: metaOf(event) as boolean,
+        altKey: altOf(event) as boolean,
+        repeat: repeatOf(event) as boolean,
+      }
+      const { platform, keys } = wanted
+      if (!keys.some((shortcut) => matchesShortcutEvent(key, shortcut, platform))) return
+      event.preventDefault()
+      apply(stopImmediatePropagation, event, [])
+      say({ t: 'key', key })
+    },
+    true,
+  )
 
   // What the plugin's author has to know: the page has no console the user sees.
   window.addEventListener('error', (event) => {

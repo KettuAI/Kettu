@@ -1553,6 +1553,8 @@ export interface KettuApi {
     /** Revokes and frees a previously opened `kettu-genui://` frame URL. */
     closeFrame(url: string): Promise<void>
   }
+  /** The web client alone: cards may run, in a frame that reaches no address. */
+  frameShell?: boolean
   /** The Kettu account; main holds its tokens and makes every request. */
   account: {
     /** What main knows, without the network. */
