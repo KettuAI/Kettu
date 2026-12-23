@@ -7,6 +7,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { build } from 'vite'
 import type { HostMethod, HostParams, HostResult } from '@shared/agent-host'
+import type { BotRequest, BotRequestSource } from '@shared/bots'
 import { pageRuntime } from '../../../tools/build/page-runtime.ts'
 
 /** Moments a host can be told to stop at; nothing past it happens until the process ends. */
@@ -19,6 +20,7 @@ export type HoldPoint =
 
 export type ChildCall =
   | { kind: 'request'; method: string; params: unknown }
+  | { kind: 'dispatch'; botId: string; source: BotRequestSource; title: string }
   | { kind: 'say'; botId: string; id: string; text: string; access: 'act' | 'ask' }
   | { kind: 'finish'; text: string }
   | { kind: 'speak'; text: string }
@@ -87,6 +89,8 @@ export interface RunningHost {
   request<M extends HostMethod>(method: M, params: HostParams<M>): Promise<HostResult<M>>
   /** A message in the shared app's one thread, by the ID the app gave it. */
   say(botId: string, id: string, text: string, access?: 'act' | 'ask'): Promise<unknown>
+  /** Starts work in the Bot's own folder that `source` asked for. */
+  dispatch(botId: string, source: BotRequestSource, title: string): Promise<BotRequest>
   /** Lets the agent answer the prompt that holds `text`. */
   finish(text: string): Promise<unknown>
   /** Has the agent say something in the turn of the prompt that holds `text`, and work on. */
@@ -184,6 +188,7 @@ export async function startRestartHost(
     },
     request: (method, params) => call({ kind: 'request', method, params }),
     say: (botId, id, text, access = 'act') => call({ kind: 'say', botId, id, text, access }),
+    dispatch: (botId, source, title) => call({ kind: 'dispatch', botId, source, title }),
     hold: (point) => call({ kind: 'hold', point }),
     finish: (text) => call({ kind: 'finish', text }),
     speak: (text) => call({ kind: 'speak', text }),
