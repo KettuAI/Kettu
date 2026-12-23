@@ -171,3 +171,27 @@ export function watchDraftSend(
     onArrived?.(cleared)
   })
 }
+
+/** The sends set aside while a message is edited, by draft, for Put back. */
+const aside = new Map<string, PendingSend>()
+
+/**
+ * A message of the thread went into the draft to be edited: sent now, it is a message of its own,
+ * even one cut back to the very words of the send that got no answer, which the host would take
+ * for a repeat and drop. `again` when an edit was under way, whose draft Put back returns to.
+ */
+export function setSendAside(draft: string, again: boolean): void {
+  const pending = readPendingSend(draft)
+  if (!again) {
+    if (pending) aside.set(draft, pending)
+    else aside.delete(draft)
+  }
+  if (pending) writePendingSend(draft, null)
+}
+
+/** Put back: the draft is again the one from before the edit, and so is its send. */
+export function bringSendBack(draft: string, hostId: string | null): void {
+  writePendingSend(draft, aside.get(draft) ?? null)
+  aside.delete(draft)
+  watchDraftSend(draft, hostId)
+}

@@ -846,6 +846,11 @@ export function utf8ByteLength(text: string): number {
   return bytes
 }
 
+/** Says how many attachments must go before a message that holds too many can be sent. */
+export function attachmentsOverMessage(count: number): string {
+  return i18n.t('composer:attachments.over', { count, max: ATTACHMENT_LIMIT })
+}
+
 /** Why the attachments keep a message from being sent, or null when they do not. */
 export function attachmentsBlock(
   items: readonly DraftAttachment[],
@@ -858,6 +863,10 @@ export function attachmentsBlock(
   }
   if (items.some((item) => item.status === 'adding')) {
     return { message: i18n.t('composer:attachments.adding'), adding: true }
+  }
+  // A message that came back to a draft with its own can bring it over the limit.
+  if (items.length > ATTACHMENT_LIMIT) {
+    return { message: attachmentsOverMessage(items.length - ATTACHMENT_LIMIT), adding: false }
   }
   // Counted as the host counts it, so a message it would refuse never leaves.
   const bytes = items.reduce(
@@ -920,8 +929,8 @@ export function draftAttachmentCount(draft: string): number {
 }
 
 /**
- * Attachments a queued or unsent message held, back in a composer as added ones. Returns how many
- * did not fit under the limit; their records go.
+ * Attachments a queued, sent or unsent message held, back in a composer as added ones. None is
+ * dropped: returns how many the draft is over the limit, and it is not sent until they are removed.
  */
 export function restoreAttachments(
   draft: string,
@@ -939,12 +948,9 @@ export function restoreAttachments(
     }),
   )
   if (restored.length === 0) return 0
-  const items = draftAttachments(draft)
-  const room = Math.max(0, ATTACHMENT_LIMIT - items.length)
-  setDraftAttachments(draft, [...items, ...restored.slice(0, room)])
-  const left = restored.slice(room)
-  for (const item of left) removeRecord(item, targetHostId)
-  return left.length
+  const items = [...draftAttachments(draft), ...restored]
+  setDraftAttachments(draft, items)
+  return Math.max(0, items.length - ATTACHMENT_LIMIT)
 }
 
 /**
