@@ -50,6 +50,7 @@ import {
 import { CLI_AGENTS_DEFAULT_LABEL, CLI_AGENTS_STARTER } from '@shared/cli-agents'
 import { isExternalStarter } from '@shared/external-mcp'
 import { pluginOfStarter } from '@shared/plugin-caller'
+import type { OfficeLossKind } from '@shared/artifact-office-file'
 import { SHEET_LIMITS } from '@shared/artifact-sheet'
 import {
   ARTIFACT_TYPES,
@@ -63,6 +64,7 @@ import type { Declaration } from './runtime/calls'
 import { countPages } from './pages'
 import { readSource, SourceError } from './sources'
 import { HostError } from '../errors'
+import { CanvasUnsavedError } from './live-canvas'
 import { ArtifactError, type ArtifactStore, type FoundVersion, type SessionTurn } from './store'
 import type { PluginTemplate, PluginTemplates } from './plugin-templates'
 import { ArtifactTypes, ContentError } from './types/registry'
@@ -1209,6 +1211,9 @@ export class ArtifactTools {
       settle?.(false)
       if (error instanceof ToolError) return failure(error)
       if (error instanceof ArtifactError) return failure(await this.refusal(caller, error, input))
+      if (error instanceof CanvasUnsavedError) {
+        return failure(new ToolError('conflict', error.english))
+      }
       // A canvas the live document refused, such as an operation that would break it.
       if (error instanceof HostError && error.code === 'invalid_params') {
         const reason =
@@ -2299,6 +2304,9 @@ export class ArtifactTools {
   }
 }
 
+/** What an agent is told of rather than left without: it can split the file. */
+const PAST_LIMITS: readonly OfficeLossKind[] = ['rows', 'columns', 'cells', 'sheets', 'texts']
+
 /**
  * A sheet given as one .csv or .xlsx file instead of its workbook.json: the file converted in its
  * place, as the type takes its content.
@@ -2318,9 +2326,13 @@ async function sheetFromFile(
   }
   const [path, bytes] = given[0]!
   const read = await readSheetFile(path, bytes)
-  if (read && 'failed' in read && read.failed === 'too_large') {
+  const over =
+    read && 'failed' in read
+      ? read.failed === 'too_large'
+      : read?.lost?.some(({ kind }) => PAST_LIMITS.includes(kind))
+  if (over) {
     throw invalid(
-      `${path} is over the most a sheet holds: ${SHEET_LIMITS.rows} rows, ${SHEET_LIMITS.columns} columns, ${SHEET_LIMITS.cells} filled cells and 20 MiB.`,
+      `${path} is over the most a sheet holds: ${SHEET_LIMITS.sheets} sheets, ${SHEET_LIMITS.rows} rows, ${SHEET_LIMITS.columns} columns, ${SHEET_LIMITS.cells} filled cells and 20 MiB.`,
     )
   }
   if (!read || 'failed' in read) {

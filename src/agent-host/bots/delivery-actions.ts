@@ -8,9 +8,10 @@ import {
   type BotView,
 } from '@shared/bots'
 import { botDeliveryMerged, botDeliveryWaits, type BotDeliveryAction } from '@shared/bot-delivery'
+import type { WorktreeInspection } from '@shared/git'
 import type { FromSession } from '@shared/thread'
 import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
-import { HostError, notFound } from '../errors'
+import { HostError, isHostError, notFound } from '../errors'
 import { pathKey } from '../paths'
 import {
   deliveryActionText,
@@ -72,7 +73,7 @@ export interface DeliveryActionsHost {
   removeWorkWorktree(
     request: BotRequest,
     why: 'merged' | 'discarded',
-    options?: { explain?: boolean },
+    options?: { explain?: boolean; expected?: WorktreeInspection },
   ): Promise<'removed' | 'merged_kept' | 'kept' | 'gone'>
   recheckProjectDeliveries(
     projectPath: string,
@@ -151,7 +152,11 @@ export class DeliveryActions {
    * The user's answer on a delivery card: hold the merge or let it go on, or, for a change its role
    * file says nothing about, discard it, push it with a pull request or merge it.
    */
-  async deliveryAction(requestId: string, action: BotDeliveryAction): Promise<BotRequest> {
+  async deliveryAction(
+    requestId: string,
+    action: BotDeliveryAction,
+    expected?: WorktreeInspection,
+  ): Promise<BotRequest> {
     await this.host.load()
     this.host.deliveryCleanupFailures.delete(requestId)
     const request = this.host.requests.get(requestId)
@@ -177,8 +182,14 @@ export class DeliveryActions {
       }
       let result: 'removed' | 'merged_kept' | 'kept' | 'gone'
       try {
-        result = await this.host.removeWorkWorktree(request, 'discarded')
+        result = await this.host.removeWorkWorktree(
+          request,
+          'discarded',
+          expected ? { expected } : {},
+        )
       } catch (error) {
+        // It changed since the user looked, so they look again.
+        if (expected && isHostError(error) && error.code === 'conflict') throw error
         if (isMissingWorktreeOrRepoError(error)) {
           this.host.deps.log(
             'warn',

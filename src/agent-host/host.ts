@@ -23,7 +23,7 @@ import type { TerminalCall, TerminalCallAnswer } from '@shared/terminal-agent'
 import { DeviceAccessStore } from './devices/access'
 import { ArtifactPositionStore, LOCAL_DEVICE } from './artifacts/positions'
 import { ArtifactProjectFiles, csvShapeOf } from './artifacts/project-files'
-import { officeSummary } from './artifacts/office-summary'
+import { officeFileLost, officeSummary } from './artifacts/office-summary'
 import { officeFormatOf, type OfficeSummary } from '@shared/artifact-office-file'
 import type nodeNet from 'node:net'
 import os from 'node:os'
@@ -500,6 +500,7 @@ import {
 } from './attachments'
 import { RoutinesManager } from './routines/manager'
 import { AutoFixService } from './autofix/service'
+import { taskWorktreeRemoval } from './workflow/branch-worktrees'
 import { TaskEngine, type TaskSessionHooksRef, type WrittenDocument } from './workflow/engine'
 import {
   DEFAULT_WORKFLOW_STEP_AGENT,
@@ -2344,8 +2345,12 @@ export class AgentHost {
         this.hub.broadcast({ type: 'artifacts.changed' })
         this.options.send({ type: 'host:artifacts-changed' })
       },
-      syncStopped: (id, file) =>
-        this.hub.broadcast({ type: 'artifacts.syncStopped', id, path: file }),
+      lost: (project, relative) =>
+        this.filesCall(project, async (root) =>
+          officeFileLost(relative, await this.files.fileBytes(root, relative, DISK_FILE_BYTES)),
+        ),
+      syncStopped: (id, file, reason) =>
+        this.hub.broadcast({ type: 'artifacts.syncStopped', id, path: file, reason }),
     })
     this.artifactWriters = new ArtifactWriters({
       store: this.artifacts,
@@ -4724,12 +4729,7 @@ export class AgentHost {
           first
             ? this.sessions.createTaskWorktree(projectPath, request, first)
             : this.worktrees.create(projectPath, request),
-        remove: async (projectPath, record, branch) => {
-          const expected = await this.worktrees.inspect(projectPath, record)
-          // Nothing the user was not shown is thrown away: a dirty worktree stays.
-          if (expected.uncommitted > 0) return
-          await this.worktrees.remove(projectPath, record, { branch, expected })
-        },
+        ...taskWorktreeRemoval(this.worktrees, (at) => this.sessions.worktreeUsers(at)),
       },
       git: createTaskGit(this.execRunner.exec),
       documents: {
@@ -9583,6 +9583,7 @@ export class AgentHost {
       sync,
       stamp,
       officeFormatOf(file) === 'csv' ? csvShapeOf(bytes) : undefined,
+      read.lost,
     )
     return { id }
   }
@@ -9594,7 +9595,8 @@ export class AgentHost {
     )
     try {
       return await officeSummary(file, bytes)
-    } catch {
+    } catch (error) {
+      if (error instanceof HostError) throw error
       throw invalidParams(t('artifacts.officeUnreadable', { path: file }))
     }
   }
@@ -12065,7 +12067,8 @@ export class AgentHost {
         }),
       'bots.retryPending': ({ requestId }) => this.bots.retryPending(requestId),
       'bots.cancelRequest': ({ requestId }) => this.bots.cancelRequest(requestId),
-      'bots.deliveryAction': ({ requestId, action }) => this.bots.deliveryAction(requestId, action),
+      'bots.deliveryAction': ({ requestId, action, expected }) =>
+        this.bots.deliveryAction(requestId, action, expected),
       'bots.moveRequest': ({ requestId, hostId }) => this.bots.moveRequest(requestId, hostId),
       'bots.moveToFront': ({ requestId }) => this.bots.moveToFront(requestId),
       'bots.moveHome': ({ botId, hostId }) => this.bots.moveHome(botId, hostId),
@@ -12443,6 +12446,9 @@ export class AgentHost {
       'tasks.allowSharedReview': ({ taskId, stepId }) =>
         this.tasks.allowSharedReview(taskId, stepId),
       'tasks.cancel': ({ taskId }) => this.tasks.cancel(taskId),
+      'tasks.inspectWorktree': ({ taskId, lane }) => this.tasks.inspectWorktree(taskId, lane),
+      'tasks.removeWorktree': ({ taskId, lane, expected }) =>
+        this.tasks.removeWorktree(taskId, lane, expected),
       'tasks.delete': async ({ taskId }) => {
         await this.tasks.delete(taskId)
         this.projects.refreshActivity()
@@ -12941,6 +12947,7 @@ export class AgentHost {
       'artifacts.canvas': ({ id }) => artifacts.canvases.state(id),
       'artifacts.canvasOps': ({ id, ops, client, clientSeq }) =>
         artifacts.canvases.apply(id, ops, client, clientSeq),
+      'artifacts.canvasSave': ({ id }) => artifacts.canvases.save(id),
       'artifacts.canvasConvert': ({ id }) => artifacts.canvases.convert(id),
       'artifacts.runtime': ({ artifactId, message, stream }, { portId, device }) => {
         // A window's frames reach the runtime through main; only a device's remote host relays.

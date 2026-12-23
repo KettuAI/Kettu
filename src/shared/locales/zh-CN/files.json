@@ -487,7 +487,10 @@
       "xlsxDroppedPictures_other": "{{count}} 张图片不导入",
       "xlsxRest": "数据透视表、条件格式和宏不导入",
       "csvKeeps": "{{rows}}、{{columns}}，成为一个工作表",
-      "reading": "正在读取文件…"
+      "reading": "正在读取文件…",
+      "leftOut": "{{item}}不导入",
+      "xlsxHidden_other": "{{count}} 个隐藏的工作表会显示出来",
+      "xlsxLooks": "主题颜色、打印设置和保护不导入"
     },
     "whenSaving": "存回时",
     "ask": "写入前先问",
@@ -502,7 +505,8 @@
       "document": "文档",
       "slides": "幻灯片",
       "sheet": "表格"
-    }
+    },
+    "incomplete": "这个文件不能完整读入，所以不能存回。改动可以导出为新文件，{{file}} 保持不变。"
   },
   "transfer": {
     "download": "下载",

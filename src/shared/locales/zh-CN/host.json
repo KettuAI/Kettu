@@ -258,6 +258,10 @@
   "notice": {
     "pluginRouted": "{{plugin}} 把这一轮交给了 {{to}}",
     "pluginHeld": "{{plugin}} 拦下了这条消息",
+    "commitsSaved": {
+      "title_other": "保留了已删除工作树的 {{count}} 个提交",
+      "description": "它们已经不在任何分支上，会在 {{repo}} 里以 {{ref}} 保留 {{days}} 天。要找回，在那里运行：git branch recovered {{ref}}"
+    },
     "worktreeKept": {
       "title": "工作树已保留",
       "uncommitted": "{{path}} 里有未提交的改动，Kettu 没有清理它。",
@@ -291,6 +295,7 @@
       "compacting": "上下文窗口已达到上限，正在压缩上下文后继续…"
     },
     "turnFailed": "本轮对话失败",
+    "providerKey": "模型服务商拒绝了请求，请检查它的 API key",
     "protocolConversionFailed": "协议转换失败",
     "protocolBridgeDownloadFailed": "协议转换组件下载失败",
     "protocolBridgeUpstreamFailed": "模型服务商返回错误",
@@ -960,6 +965,7 @@
     "outsideRoot": "工作树的文件夹超出了它的根目录",
     "namesTaken": "从 {{first}} 到 {{last}} 的名称都已被占用",
     "changedSinceInspected": "检查之后，这个工作树又有了变化",
+    "unsavedCommits": "工作树里有不在它自己分支上的提交，删除可能会丢掉它们。请用最新版本的 Kettu 重新查看。",
     "notOfProject": "这个文件夹不是该项目的工作树",
     "branchGone": "分支 {{branch}} 已不存在",
     "setupStopped": "已停止",
@@ -1880,12 +1886,15 @@
     "commentsFull": "评论 {{thread}} 已满 {{count}} 条，不能再回复",
     "changedSince": "{{id}} 已是版本 {{head}}，自版本 {{base}} 起 {{changed}} 有改动",
     "canvasInvalid": "{{id}} 的 {{file}} 无效：{{reason}}",
+    "canvasUnsaved": "{{id}} 上用户最新的改动还没能保存，所以没有写入新的内容。Kettu 会继续尝试保存，请稍后再试。",
+    "canvasUnsavedRefused": "{{id}} 上用户最新的改动无法保存，所以没有写入新的内容。请先按画布上的提示处理，再试一次。",
     "pptxNoBytes": "导出 PowerPoint 没有得到任何内容",
     "importedFrom": "从 {{file}} 导入",
     "importedPictures_other": "{{count}} 个元素转成了图片",
     "importedTables_other": "{{count}} 个图表转成了表格",
     "importedDropped_other": "{{count}} 个元素没有导入",
     "officeUnreadable": "读不了 {{path}}，文件可能已损坏或加了保护",
+    "officeIncomplete": "{{path}} 没有完整读入，不能存回，请导出为新文件",
     "noQuestion": "这个问题已经不在了"
   },
   "workflow": {

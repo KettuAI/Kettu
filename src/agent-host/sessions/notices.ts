@@ -122,6 +122,18 @@ export function outOfCreditNotice(
   }
 }
 
+/** A model gateway refused the request: its key is what to check, not the agent's sign-in. */
+export function providerKeyNotice(
+  record: Pick<SessionRecord, 'provider'>,
+  message: string,
+): { title: string; description: string; providerKey: { providerId: string | null } } {
+  return {
+    title: t('notice.providerKey'),
+    description: message,
+    providerKey: { providerId: record.provider?.providerId ?? null },
+  }
+}
+
 export function contextOverflowNotice(
   agent: string,
   options: {

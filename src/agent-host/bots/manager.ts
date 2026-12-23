@@ -221,6 +221,7 @@ import {
 import { decodeProviderModelChoice, moveProviderRefs } from '@shared/agent-providers'
 import type { PortErrorCode } from '@shared/port-rpc'
 import type { ComputerApp, ComputerSetupStep } from '@shared/computer-use'
+import type { WorktreeInspection } from '@shared/git'
 import type { Platform } from '@shared/platform'
 import {
   DEFAULT_ROUTINE_REPORT_POLICY,
@@ -9936,6 +9937,7 @@ export class BotManager {
       this.isRequestFromHandoff(parent) ||
       source?.kind === 'handoff'
     const trail = this.handoffTrailForRequest(activeSlot, parent)
+    const madeAt = this.requests.madeAt(now)
     const request: BotRequest = {
       id: makeId('req'),
       botId: bot.id,
@@ -9978,8 +9980,8 @@ export class BotManager {
       summary: null,
       error: null,
       dedupKey: params.dedupKey ?? null,
-      createdAt: now,
-      updatedAt: now,
+      createdAt: madeAt,
+      updatedAt: madeAt,
       startedAt: null,
       endedAt: null,
       archivedAt: null,
@@ -10354,6 +10356,7 @@ export class BotManager {
           ...(served.origin === 'owner' ? {} : { handoffOrigin: served.origin }),
         }
       : this.handoffTrailForRequest(activeSlot, undefined)
+    const madeAt = this.requests.madeAt(now)
     const request: BotRequest = {
       id: makeId('req'),
       botId: bot.id,
@@ -10386,8 +10389,8 @@ export class BotManager {
       summary: null,
       error: null,
       dedupKey: params.dedupKey ?? null,
-      createdAt: now,
-      updatedAt: now,
+      createdAt: madeAt,
+      updatedAt: madeAt,
       startedAt: null,
       endedAt: null,
       archivedAt: null,
@@ -12585,7 +12588,7 @@ export class BotManager {
     await this.reconcileLocalActiveWork({ botId, treatMissingAsFailed: false })
     return [...this.requests.values()]
       .filter((r) => r.botId === botId)
-      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt)
   }
 
   /**
@@ -17352,8 +17355,11 @@ export class BotManager {
   private async removeWorkWorktree(
     request: BotRequest,
     why: 'merged' | 'discarded',
-    /** `explain`: the work is over, so its session says why a worktree stays. */
-    options: { explain?: boolean } = {},
+    /**
+     * `explain`: the work is over, so its session says why a worktree stays. `expected`: what the
+     * user was shown of the work they discard.
+     */
+    options: { explain?: boolean; expected?: WorktreeInspection } = {},
   ): Promise<'removed' | 'merged_kept' | 'kept' | 'gone'> {
     if (!request.sessionId) return 'gone'
     const { status, endedAt } = request
@@ -17365,6 +17371,7 @@ export class BotManager {
           stillWanted: () => this.requests.get(request.id) === request && request.status === status,
           ...(stoppedShort && endedAt !== null ? { workEndedAt: endedAt } : {}),
           ...(options.explain ? { explain: true } : {}),
+          ...(options.expected ? { expected: options.expected } : {}),
         })) ?? 'kept'
       )
     }
@@ -17377,6 +17384,7 @@ export class BotManager {
       why,
       ...(why === 'merged' && turnEndedAt !== undefined ? { turnEndedAt } : {}),
       ...(options.explain ? { explain: true as const } : {}),
+      ...(options.expected ? { expected: options.expected } : {}),
     })
     if (!answer.ok) {
       if (
@@ -17461,10 +17469,14 @@ export class BotManager {
    * The user's answer on a delivery card: hold the merge or let it go on, or, for a change its role
    * file says nothing about, discard it, push it with a pull request or merge it.
    */
-  async deliveryAction(requestId: string, action: BotDeliveryAction): Promise<BotRequest> {
+  async deliveryAction(
+    requestId: string,
+    action: BotDeliveryAction,
+    expected?: WorktreeInspection,
+  ): Promise<BotRequest> {
     await this.load()
     await this.requests.recall([requestId])
-    return this.deliveryActions.deliveryAction(requestId, action)
+    return this.deliveryActions.deliveryAction(requestId, action, expected)
   }
 
   /**

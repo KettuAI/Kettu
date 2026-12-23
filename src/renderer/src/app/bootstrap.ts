@@ -61,6 +61,7 @@ import { initBrowser } from '@renderer/stores/browser'
 import { clearPlaceOutlineCache } from '@renderer/features/artifacts/place-outline'
 import { saveBackSyncStopped } from '@renderer/features/artifacts/save-back'
 import { clearArtifactThumbnailsCache } from '@renderer/features/artifacts/thumbnails'
+import { watchUnsavedCanvases } from '@renderer/features/artifacts/canvas-unsaved'
 import { clearWaitingRepliesCache } from '@renderer/features/artifacts/waiting-replies'
 import {
   clearArtifactChangesCache,
@@ -529,7 +530,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
   receiveAgentProviderHostEvent(hostId, event)
   if (event.type === 'usage.externalQuotasChanged') receiveExternalQuotasChanged(hostId)
   if (event.type === 'artifacts.changed') artifactsChanged(hostId)
-  if (event.type === 'artifacts.syncStopped') saveBackSyncStopped(event.path)
+  if (event.type === 'artifacts.syncStopped') {
+    saveBackSyncStopped(event.path, event.reason ?? 'changed')
+  }
   if (event.type === 'memory.changed') memoryChanged(hostId)
   if (event.type === 'memory.forgotten') pluginForgotMemory(event, hostId)
   if (event.type === 'plugins.changed') {
@@ -1099,6 +1102,7 @@ export function bootstrap(): Promise<unknown> {
     clearSessionOutputsCache()
     artifactsAccountChanged()
   })
+  watchUnsavedCanvases()
   followShownSession()
   followUsageHosts()
   // A project list that fills after launch, as after a failed first read, leaves the launch view.

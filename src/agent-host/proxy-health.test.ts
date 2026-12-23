@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ProxyHealthStatus } from '@shared/proxy-health'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { AgentManager } from './agents'
-import { isClaudeSignInError } from './claude/connection'
+import { isClaudeSignInError } from './claude/request-errors'
 import { AgentRequestError } from './connection'
 import { Diagnostics } from './diagnostics'
 import {

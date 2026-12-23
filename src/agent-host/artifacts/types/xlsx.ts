@@ -1,7 +1,8 @@
 // A workbook to and from Excel's .xlsx with ExcelJS: values, formulas with their last values,
 // styles, merges, column widths, row heights, frozen panes, filters and charts, the last two partly
 // through `xlsx-parts`, since ExcelJS keeps neither. What a workbook cannot hold, such as pictures,
-// theme colors and charts laid out unlike its own, is left out on the way in.
+// theme colors and charts laid out unlike its own, is left out on the way in, and what of that is
+// content is counted (`xlsx-losses`).
 
 import ExcelJS from 'exceljs'
 import {
@@ -14,6 +15,7 @@ import {
   normalFormula,
   parseRange,
   parseWorkbook,
+  PastLimits,
   renamedSheets,
   renameInFormula,
   resolveCells,
@@ -28,7 +30,9 @@ import {
   type Workbook,
   type WorkbookSheet,
 } from '@shared/artifact-sheet'
+import { officeLosses, type OfficeLoss } from '@shared/artifact-office-file'
 import { readXlsxParts } from '@shared/xlsx-read'
+import { xlsxLosses } from './xlsx-losses'
 import { addXlsxParts } from './xlsx-parts'
 
 /** Excel's day 0, from which it counts dates. */
@@ -132,27 +136,52 @@ function plain(value: unknown): CellValue {
         .map((run) => run.text)
         .join('')
         .slice(0, SHEET_LIMITS.text)
-    if (typeof o.text === 'string') return o.text.slice(0, SHEET_LIMITS.text)
+    // A link's text, which may be rich text itself.
+    if (o.text !== undefined) return plain(o.text)
     if (typeof o.error === 'string') return o.error
   }
   return null
+}
+
+/** What reading the sheets leaves out, counted over all of them. */
+interface Left {
+  past: PastLimits
+  merges: number
+  formulas: number
+  texts: number
+}
+
+/** The text a cell holds, however it is written; undefined for any other value. */
+function textLength(value: unknown): number {
+  if (typeof value === 'string') return value.length
+  const o = (value ?? {}) as { richText?: { text: string }[]; text?: unknown }
+  if (Array.isArray(o.richText)) return o.richText.reduce((sum, run) => sum + run.text.length, 0)
+  return o.text === undefined ? 0 : textLength(o.text)
 }
 
 function sheetIn(
   sheet: ExcelJS.Worksheet,
   name: string,
   renamed: (formula: string) => string,
+  left: Left,
 ): { sheet: WorkbookSheet; cells: ResolvedCell[]; blanks: ResolvedCell[] } {
   const cells: ResolvedCell[] = []
   sheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
-    if (rowNumber > SHEET_LIMITS.rows) return
     row.eachCell({ includeEmpty: false }, (cell, colNumber) => {
-      if (colNumber > SHEET_LIMITS.columns || (cell.isMerged && cell.master !== cell)) return
+      if (cell.isMerged && cell.master !== cell) return
+      if (rowNumber > SHEET_LIMITS.rows || colNumber > SHEET_LIMITS.columns) {
+        // A cell that is only formatted, as whole columns often are, holds nothing to lose.
+        const filled = !!cell.formula || (cell.value !== null && cell.value !== '')
+        if (filled) left.past.leaves(rowNumber - 1, colNumber - 1)
+        return
+      }
       const formula =
         typeof cell.formula === 'string' && cell.formula !== '' ? renamed(cell.formula) : null
       const value = formula ? plain(cell.result) : plain(cell.value)
       const style = styleIn(cell)
       if (value === null && formula === null && Object.keys(style).length === 0) return
+      if (formula && formula.length >= SHEET_LIMITS.formula) left.formulas++
+      if (textLength(formula ? cell.result : cell.value) > SHEET_LIMITS.text) left.texts++
       cells.push({
         row: rowNumber - 1,
         col: colNumber - 1,
@@ -192,13 +221,16 @@ function sheetIn(
       rows[String(rowNumber)] = Math.min(px, SHEET_LIMITS.height)
   })
   if (Object.keys(rows).length > 0) out.rows = rows
-  const merges = ((sheet.model as { merges?: string[] }).merges ?? [])
+  const merged = (sheet.model as { merges?: string[] }).merges ?? []
+  const merges = merged
     .filter((merge) => {
       const range = parseRange(merge)
       return !!range && range.r2 < SHEET_LIMITS.rows && range.c2 < SHEET_LIMITS.columns
     })
     .slice(0, SHEET_LIMITS.merges)
   if (merges.length > 0) out.merges = merges
+  left.merges += merged.length - merges.length
+  left.past.nextSheet()
   const view = sheet.views?.find((v) => v.state === 'frozen') as
     { xSplit?: number; ySplit?: number } | undefined
   if (view && ((view.ySplit ?? 0) > 0 || (view.xSplit ?? 0) > 0)) {
@@ -210,8 +242,16 @@ function sheetIn(
   return { sheet: out, cells, blanks }
 }
 
+export interface XlsxRead {
+  book: Workbook
+  /** The content of the file the workbook does not hold. */
+  lost: OfficeLoss[]
+  /** Sheets hidden in the file, which a workbook shows like any other. */
+  hiddenSheets: number
+}
+
 /** A workbook from an .xlsx file's bytes. Throws when it does not read. */
-export async function xlsxWorkbook(bytes: Uint8Array): Promise<Workbook> {
+export async function xlsxWorkbook(bytes: Uint8Array): Promise<XlsxRead> {
   const file = new ExcelJS.Workbook()
   // ExcelJS cuts a longer name at 31 units, through a character too, and refuses the file when two
   // then match, so the sheets get their new names from the parsed file before it makes them.
@@ -243,10 +283,12 @@ export async function xlsxWorkbook(bytes: Uint8Array): Promise<Workbook> {
   const byName = new Map<string, WorkbookSheet>()
   const blanks: { sheet: WorkbookSheet; cells: ResolvedCell[] }[] = []
   let total = 0
+  const left: Left = { past: new PastLimits(), merges: 0, formulas: 0, texts: 0 }
   for (const worksheet of file.worksheets.slice(0, SHEET_LIMITS.sheets)) {
-    const read = sheetIn(worksheet, worksheet.name, follow)
+    const read = sheetIn(worksheet, worksheet.name, follow, left)
     const kept = read.cells.slice(0, Math.max(0, SHEET_LIMITS.cells - total))
     total += kept.length
+    left.past.cells += read.cells.length - kept.length
     read.sheet.cells = writeCells(kept, styles)
     blanks.push({ sheet: read.sheet, cells: read.blanks })
     sheets.push(read.sheet)
@@ -270,8 +312,27 @@ export async function xlsxWorkbook(bytes: Uint8Array): Promise<Workbook> {
     const charts = (parts.charts ?? []).filter((chart) => passes({ charts: [chart] }))
     if (charts.length > 0) sheet.charts = charts
   }
+  const parts = await xlsxLosses(bytes, {
+    charts: sheets.reduce((sum, sheet) => sum + (sheet.charts?.length ?? 0), 0),
+    filterValues: SHEET_LIMITS.filterValues,
+  })
+  const filters = file.worksheets.filter(
+    (sheet) => sheet.autoFilter && !byName.get(originals.get(sheet.name) ?? sheet.name)?.filter,
+  ).length
   if (sheets.length === 0) sheets.push({ name: 'Sheet1', cells: {} })
-  return { ...(styles.size > 0 && { styles: stylesOf(styles) }), sheets }
+  return {
+    book: { ...(styles.size > 0 && { styles: stylesOf(styles) }), sheets },
+    lost: officeLosses({
+      ...parts,
+      ...left.past.counts(),
+      sheets: file.worksheets.length - Math.min(file.worksheets.length, SHEET_LIMITS.sheets),
+      texts: left.texts,
+      formulas: left.formulas + (parts.formulas ?? 0),
+      merges: left.merges,
+      filters: filters + (parts.filters ?? 0),
+    }),
+    hiddenSheets: file.worksheets.filter((sheet) => sheet.state !== 'visible').length,
+  }
 }
 
 const BORDER_OUT: Record<BorderStyle, ExcelJS.BorderStyle> = {

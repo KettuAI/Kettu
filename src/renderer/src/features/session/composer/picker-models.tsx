@@ -1,5 +1,5 @@
 import type { TFunction } from 'i18next'
-import { resolveModelDisambiguators } from '@shared/provider-model-display'
+import { resolveModelSources } from '@shared/provider-model-display'
 import type { AgentId } from '@shared/thread'
 import type { PickerModel } from '@renderer/components/affect/model-picker'
 import {
@@ -27,7 +27,7 @@ export function pickerModels(
   limit: number = MAIN_MODELS,
 ): { models: PickerModel[]; more: PickerModel[]; byValue: Map<string, ModelRead> } {
   const cap = Math.max(1, limit)
-  const disambiguators = resolveModelDisambiguators(
+  const sources = resolveModelSources(
     lists.all.map((read) => ({
       key: read.value,
       displayName: read.name,
@@ -80,7 +80,7 @@ export function pickerModels(
     ),
     more: moreInOrder(left).map((read): PickerModel => {
       const group = lists.several && read.provider ? read.provider : undefined
-      const detail = disambiguators.get(read.value)
+      const detail = sources.get(read.value)
       return {
         ...row(read),
         ...(group ? { group } : {}),

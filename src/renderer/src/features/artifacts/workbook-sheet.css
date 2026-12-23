@@ -41,15 +41,60 @@
   min-width: 0;
   height: 24px;
   padding: 0 0 0 10px;
+  resize: none;
+  overflow: hidden;
+  scrollbar-width: thin;
   border: 0;
   border-left: var(--border-width) solid var(--border-subtle);
   background: transparent;
-  font: 400 13px / 1 var(--font-mono);
+  font: 400 13px / 24px var(--font-mono);
   color: var(--text-primary);
   outline: none;
 }
 .awb-formula:read-only {
   color: var(--text-secondary);
+}
+/* Opened, the bar shows five lines and scrolls the rest; its other parts stay on the first. */
+.awb-fbar[data-tall] {
+  align-items: flex-start;
+  height: auto;
+  padding-top: 7px;
+  padding-bottom: 8px;
+}
+.awb-fbar[data-tall] :is(.awb-fx, .awb-formula, .awb-cut) {
+  margin-top: 2px;
+}
+.awb-fbar[data-tall] :is(.awb-tall, .awb-fbar__end) {
+  margin-top: 1px;
+}
+.awb-fbar[data-tall] .awb-formula {
+  height: 120px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+.awb-fbar[data-tall] .awb-fx {
+  height: 24px;
+  align-items: center;
+}
+.awb-tall {
+  flex: none;
+}
+/* Why a cell too long for the bar cannot be edited in it. */
+.awb-cut {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 24px;
+  color: var(--text-secondary);
+}
+.awb-tall svg {
+  transition: transform var(--duration-card-in) var(--ease-out-quint);
+}
+.awb-tall[aria-expanded='true'] svg {
+  transform: rotate(180deg);
 }
 .awb-fbar__end {
   display: flex;
@@ -201,7 +246,9 @@
   margin-top: 4px;
   transform: none;
 }
-.avs[data-tier='middle'] .awb-fbar:has(.awb-fbar__pill:not(:empty)) :is(.awb-fx, .awb-formula) {
+.avs[data-tier='middle']
+  .awb-fbar:has(.awb-fbar__pill:not(:empty))
+  :is(.awb-fx, .awb-formula, .awb-cut, .awb-tall) {
   display: none;
 }
 .avs[data-tier='narrow'] .awb-fbar__pill {

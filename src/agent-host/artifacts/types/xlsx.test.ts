@@ -7,7 +7,7 @@ import { workbookXlsx, xlsxWorkbook } from './xlsx'
 /** The workbook as Excel would hold it, read back from the exported file. */
 async function exported(book: Workbook): Promise<Workbook> {
   expect(parseWorkbook(workbookText(book))).toHaveProperty('book')
-  return xlsxWorkbook(await workbookXlsx('Test', book))
+  return (await xlsxWorkbook(await workbookXlsx('Test', book))).book
 }
 
 /**
@@ -84,7 +84,7 @@ describe('xlsxWorkbook', () => {
     sheet.getCell('A1').fill = fill
     sheet.getCell('C3').fill = fill
     sheet.getCell('D1').font = { bold: true }
-    const book = await xlsxWorkbook(new Uint8Array(await file.xlsx.writeBuffer()))
+    const { book } = await xlsxWorkbook(new Uint8Array(await file.xlsx.writeBuffer()))
     expect(book.styles).toEqual({ s1: { fill: '#ff0000' } })
     expect(book.sheets[0]!.cells).toEqual({ A1: { s: 's1' }, B1: 'label', C3: { s: 's1' } })
     expect(parseWorkbook(workbookText(book))).toHaveProperty('book')
@@ -99,7 +99,7 @@ describe('xlsxWorkbook', () => {
       Ddd: `${smile.repeat(16)}B`,
     }
     const cells = { A1: 1 }
-    const book = await xlsxWorkbook(
+    const { book } = await xlsxWorkbook(
       await named(
         {
           sheets: [
@@ -124,7 +124,7 @@ describe('xlsxWorkbook', () => {
     const chart = { type: 'column', data: 'A1:B3', at: 'D1' } as const
     const long = "The team's plan for the whole of next year"
     const plain = 'Consolidated_results_of_every_region'
-    const book = await xlsxWorkbook(
+    const { book } = await xlsxWorkbook(
       await named(
         {
           sheets: [
@@ -163,5 +163,176 @@ describe('xlsxWorkbook', () => {
     expect(formula(A5)).toBe(`='[1]${plain}'!A1+[1]${plain}!A1+[1]Jan:${plain}!A1`)
     expect(first!.charts).toEqual([chart])
     expect(first!.filter).toEqual({ range: 'A1:B3' })
+  })
+})
+
+describe('what xlsxWorkbook says it left out', () => {
+  type Fill = (file: ExcelJS.Workbook, sheet: ExcelJS.Worksheet) => void
+
+  async function made(fill: Fill, parts: Record<string, string | ((xml: string) => string)> = {}) {
+    const file = new ExcelJS.Workbook()
+    fill(file, file.addWorksheet('Rows'))
+    const zip = await JSZip.loadAsync(await file.xlsx.writeBuffer())
+    for (const [name, part] of Object.entries(parts)) {
+      zip.file(name, typeof part === 'string' ? part : part(await zip.file(name)!.async('string')))
+    }
+    return xlsxWorkbook(await zip.generateAsync({ type: 'uint8array' }))
+  }
+  const lost = async (...args: Parameters<typeof made>) => (await made(...args)).lost
+  const fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFF0000' } } as const
+
+  it('counts rows and columns past the limits, and none up to them', async () => {
+    const kept = await made((_, sheet) => {
+      sheet.getCell('A1').value = 'change me'
+      sheet.getCell('A10000').value = 'last row'
+      sheet.getCell('IV1').value = 'last column'
+      // Formatting past them, as whole formatted columns have, is nothing to lose.
+      sheet.getCell('A10001').fill = fill
+      sheet.getCell('IW1').fill = fill
+    })
+    expect(kept.lost).toEqual([])
+    expect(kept.book.sheets[0]!.cells).toMatchObject({ A10000: 'last row', IV1: 'last column' })
+    expect(
+      await lost((_, sheet) => {
+        sheet.getCell('A10000').value = 'last row'
+        sheet.getCell('A10001').value = 'tail record'
+      }),
+    ).toEqual([{ kind: 'rows', count: 1 }])
+    expect(
+      await lost((_, sheet) => {
+        sheet.getCell('IW1').value = 1
+        sheet.getCell('IW2').value = 2
+        sheet.getCell('IX2').value = { formula: 'A1+1' }
+      }),
+    ).toEqual([{ kind: 'columns', count: 2 }])
+  })
+
+  it('counts the content a workbook has no place for', async () => {
+    const image = Buffer.from('iVBORw0KGgo=', 'base64')
+    expect(
+      await lost((file, sheet) => {
+        sheet.getCell('A1').value = { text: 'Site', hyperlink: 'https://example.com' }
+        sheet.getCell('A2').note = 'Check this'
+        sheet.getCell('A3').dataValidation = { type: 'list', formulae: ['"a,b"'] }
+        sheet.addConditionalFormatting({
+          ref: 'B1:B9',
+          rules: [{ type: 'expression', priority: 1, formulae: ['B1>1'], style: { fill } }],
+        })
+        sheet.getCell('C1').value = {
+          formula: 'SUM(B1:B2*B1:B2)',
+          shareType: 'array',
+          ref: 'C1',
+        } as ExcelJS.CellValue
+        sheet.addTable({ name: 'T', ref: 'E1', columns: [{ name: 'x' }], rows: [[1]] })
+        file.definedNames.add('Rows!$B$1:$B$2', 'Total')
+        sheet.addImage(
+          file.addImage({ buffer: image as unknown as ExcelJS.Buffer, extension: 'png' }),
+          'G1:H2',
+        )
+      }),
+    ).toEqual([
+      { kind: 'formulas', count: 1 },
+      { kind: 'pictures', count: 1 },
+      { kind: 'comments', count: 1 },
+      { kind: 'links', count: 1 },
+      { kind: 'validations', count: 1 },
+      { kind: 'conditions', count: 1 },
+      { kind: 'tables', count: 1 },
+      { kind: 'names', count: 1 },
+    ])
+  })
+
+  it('counts parts only the file knows', async () => {
+    const sheet = 'xl/worksheets/sheet1.xml'
+    const drawing =
+      '<xdr:wsDr><xdr:sp macro=""><xdr:spPr/></xdr:sp><mc:AlternateContent><mc:Choice>' +
+      '<cx:chart r:id="rId1"/></mc:Choice><mc:Fallback><xdr:sp/></mc:Fallback>' +
+      '</mc:AlternateContent></xdr:wsDr>'
+    expect(
+      await lost((_, s) => void (s.getCell('A1').value = 1), {
+        'xl/drawings/drawing9.xml': drawing,
+        'xl/pivotTables/pivotTable1.xml': '<pivotTableDefinition/>',
+        'xl/externalLinks/externalLink1.xml': '<externalLink/>',
+        'xl/vbaProject.bin': 'x',
+        [sheet]: (xml) =>
+          xml.replace(
+            '</sheetData>',
+            '</sheetData><autoFilter ref="A1:B9"><filterColumn colId="0"><top10 val="3"/>' +
+              '</filterColumn><filterColumn colId="1"><filters><filter val="a"/></filters>' +
+              '</filterColumn></autoFilter>',
+          ),
+      }),
+    ).toEqual([
+      { kind: 'filters', count: 1 },
+      { kind: 'charts', count: 1 },
+      { kind: 'shapes', count: 1 },
+      { kind: 'pivots', count: 1 },
+      { kind: 'external', count: 1 },
+      { kind: 'macros', count: 1 },
+    ])
+  })
+
+  it('reads all text of rich cells, linked and inline ones too, and counts what is cut', async () => {
+    const runs = (...texts: string[]) => ({ richText: texts.map((text) => ({ text })) })
+    const link = (text: unknown) =>
+      ({ text, hyperlink: 'https://example.com' }) as unknown as ExcelJS.CellValue
+    const read = await made(
+      (_, sheet) => {
+        sheet.getCell('A1').value = runs('ONE\n', 'TWO')
+        sheet.getCell('A2').value = link(runs('Si', 'te'))
+        sheet.getCell('A3').value = 'inline'
+      },
+      {
+        'xl/worksheets/sheet1.xml': (xml) =>
+          xml.replace(
+            /<c r="A3"[^>]*>.*?<\/c>/,
+            '<c r="A3" t="inlineStr"><is><r><t>L1\n</t></r><r><t>L2</t></r></is></c>',
+          ),
+      },
+    )
+    expect(read.book.sheets[0]!.cells).toMatchObject({ A1: 'ONE\nTWO', A3: 'L1\nL2' })
+    expect(JSON.stringify(read.book.sheets[0]!.cells.A2)).toContain('Site')
+    const half = 'x'.repeat(20_000)
+    const long = await made((_, sheet) => {
+      sheet.getCell('A1').value = link(runs(half, half))
+    })
+    expect(long.lost).toContainEqual({ kind: 'texts', count: 1 })
+  })
+
+  it('keeps both lines of a cell through a file, wrapped', async () => {
+    const cells = { A1: { v: 'ONE\nTWO', s: 'w' } }
+    const book = { styles: { w: { wrap: true } }, sheets: [{ name: 'S', cells }] }
+    const file = new ExcelJS.Workbook()
+    await file.xlsx.load((await workbookXlsx('Test', book as Workbook)) as unknown as ArrayBuffer)
+    const cell = file.worksheets[0]!.getCell('A1')
+    expect([cell.value, cell.alignment?.wrapText]).toEqual(['ONE\nTWO', true])
+  })
+
+  it('finds nothing lost in an ordinary file or one Kettu wrote', async () => {
+    const ordinary = await made((file, sheet) => {
+      sheet.getCell('A1').value = { richText: [{ text: 'a', font: { bold: true } }, { text: 'b' }] }
+      sheet.getCell('A1').font = { color: { theme: 1 } }
+      sheet.getCell('A2').value = { formula: 'SUM(B1:B2)', result: 3 }
+      sheet.getCell('A3').value = 'line one\nline two'
+      sheet.mergeCells('C1:D1')
+      sheet.autoFilter = 'A1:B9'
+      sheet.pageSetup.printArea = 'A1:B9'
+      sheet.views = [{ state: 'frozen', ySplit: 1 }]
+      file.addWorksheet('Notes', { state: 'hidden' }).getCell('A1').value = 'x'
+    })
+    expect(ordinary.lost).toEqual([])
+    expect(ordinary.hiddenSheets).toBe(1)
+    const written = await workbookXlsx('Test', {
+      sheets: [
+        {
+          name: 'Data',
+          cells: { A1: 'x', B1: 'y', A2: 'a', B2: 1, A3: 'b', B3: 2 },
+          filter: { range: 'A1:B3', columns: { A: { values: ['a'] } } },
+          charts: [{ type: 'column', data: 'A1:B3', at: 'D1' }],
+          merges: ['F1:G1'],
+        },
+      ],
+    })
+    expect((await xlsxWorkbook(written)).lost).toEqual([])
   })
 })
