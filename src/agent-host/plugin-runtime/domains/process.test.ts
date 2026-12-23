@@ -339,6 +339,18 @@ describe('when the plugin stops', () => {
     await until(() => !alive(pid), 'the end of the daemon')
   })
 
+  it.skipIf(windows)('is waited for when Kettu quits at the same moment', async () => {
+    const { run, domain, project } = await setup()
+    const all = await family(run, project)
+    // On quit the scripts stop first, and the host exits once this has resolved.
+    const at = Date.now()
+    domain.stopped?.('p')
+    await domain.dispose?.()
+    // The child takes no notice of being asked, so it is killed only after the grace.
+    expect(Date.now() - at).toBeGreaterThanOrEqual(290)
+    for (const pid of all) await until(() => !alive(pid), `the end of ${pid}`)
+  })
+
   it('ends a command that is still running, and starts none that was asked for before', async () => {
     const { run, domain, loaded, parts, launched } = await setup()
     const running = run('process.run', script(WAIT))
