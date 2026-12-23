@@ -85,6 +85,18 @@ describe('parseDiagram', () => {
     }
   })
 
+  it('takes no other name for a color, and says where one stands', () => {
+    const said = problems(
+      file(
+        [node('a', { color: 'amber' }), node('b', { color: 'purple' })],
+        [{ from: 'a', to: 'b', color: 'orange' }],
+      ),
+    )
+    expect(said).toContain('pages[0].nodes[1].color must be one of')
+    expect(said).toContain('pages[0].edges[0].color must be one of')
+    expect(said).not.toContain('nodes[0].color')
+  })
+
   it('takes ids that are names of an object of their own as plain ids', () => {
     expect(problems(file([node('constructor'), node('__proto__')]))).toBe('')
     expect(problems(file([node('a')], [{ from: 'a', to: 'toString' }]))).toContain('no node')

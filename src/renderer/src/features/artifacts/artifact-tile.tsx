@@ -194,7 +194,7 @@ export function DiagramThumb({
   if (!shown) return fallback
   return (
     <span className="k-th k-th--diagram">
-      <PagePicture drawing={drawingOf(shown)} title={shown.name} margin={24} most={1} />
+      <PagePicture drawing={drawingOf(shown)} title={shown.name} margin={2} most={1} />
     </span>
   )
 }

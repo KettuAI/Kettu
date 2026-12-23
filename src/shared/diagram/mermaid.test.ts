@@ -117,15 +117,16 @@ describe('readMermaid', () => {
     expect(JSON.stringify(page)).not.toContain('javascript')
   })
 
-  it('reads the class purple as violet, and its export back the same', () => {
+  it('reads purple, orange and yellow as its own colors, and its export back the same', () => {
+    const colors = ['violet', 'amber', 'amber', 'violet']
     const { page, notes } = read(
-      'flowchart TD\n A[One]:::purple --> B[Two] --> C[Three]:::violet\n class B purple',
+      'flowchart TD\n A:::purple --> B:::orange --> C --> D:::violet\n class C yellow',
     )
     expect(notes).toEqual([])
-    expect(page.nodes.map((node) => node.color)).toEqual(['violet', 'violet', 'violet'])
+    expect(page.nodes.map((node) => node.color)).toEqual(colors)
     const again = read(writeMermaid(mergeMermaid(blank, page)))
     expect(again.notes).toEqual([])
-    expect(again.page.nodes.map((node) => node.color)).toEqual(['violet', 'violet', 'violet'])
+    expect(again.page.nodes.map((node) => node.color)).toEqual(colors)
   })
 
   it('stops at a page that is too full', () => {

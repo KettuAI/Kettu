@@ -793,22 +793,38 @@
   object-fit: cover;
   object-position: top;
 }
-/* A diagram's page, drawn in the theme rather than pictured. */
+/* A diagram's page, drawn in the theme rather than pictured: whole, in the middle, and as wide as
+   there is room for. */
 .k-th--diagram {
   display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
+  padding: 14px;
   background: var(--bg-app);
 }
-/* The panel in the thread cuts the page's foot off, so the drawing keeps to the part in sight: the
-   panel's height less the room over the page. */
-.k-art[data-form='created'] .k-th--diagram {
-  grid-template-rows: min(100%, 248px - 28px);
-  align-content: start;
-  padding: 14px;
+/* Any other page runs on past the panel's foot; a diagram's ends as far from it as from the top. */
+.k-art[data-kind='diagram'][data-form='created'] .k-art__panel {
+  padding-bottom: 18px;
 }
-.k-art[data-form='updated'] .k-th--diagram {
-  grid-template-rows: min(100%, 118px - 16px);
-  align-content: start;
+.k-art[data-kind='diagram'][data-form='created'] .k-art__page {
+  height: 100%;
+  aspect-ratio: auto;
+}
+.k-art[data-kind='diagram'][data-form='updated'] .k-art__sheet {
+  top: 18px;
+  bottom: 18px;
+  aspect-ratio: auto;
+}
+.k-art[data-kind='diagram'][data-form='updated'] .k-art__sheet[data-behind] {
+  top: 13px;
+  bottom: 22px;
+  height: auto;
+}
+.k-art[data-kind='diagram'][data-form='updated'] .k-art__sheet[data-behind] + .k-art__sheet {
+  top: 22px;
+  bottom: 13px;
+}
+.k-art[data-kind='diagram'][data-form='updated'] .k-th--diagram {
   padding: 8px;
 }
 /* A canvas's pages lie on a light desk in either theme, as their content is light. */

@@ -83,7 +83,11 @@ const NAMED: Readonly<Record<string, NodeShape>> = {
 const COLOR_HINT = `a node takes a color with a class named ${DIAGRAM_COLORS.join(', ')}, as in A:::green`
 
 /** Other names people and agents write for a color. */
-const ALSO: Readonly<Record<string, DiagramColor>> = { purple: 'violet' }
+const ALSO: Readonly<Record<string, DiagramColor>> = {
+  purple: 'violet',
+  orange: 'amber',
+  yellow: 'amber',
+}
 
 const KEYWORDS =
   /^(?:subgraph|end|direction|classDef|class|style|linkStyle|click|accTitle|accDescr|href)(?![\p{L}\p{M}\p{N}_-])/u
