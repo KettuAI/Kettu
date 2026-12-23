@@ -2254,10 +2254,10 @@
     },
     "idle": {
       "group": "空闲会话",
-      "keywords": "空闲 释放 内存 进程 prompt cache Claude Code",
+      "keywords": "空闲 释放 内存 进程 上限 prompt cache Claude Code Google Antigravity Codebuddy Pi DeepSeek",
       "release": {
         "name": "释放空闲会话的智能体",
-        "description": "释放会结束空闲会话的智能体进程来省内存，下次发消息时接回，第一句回复会晚几秒。在跑工作的会话不受影响。现在用于 Claude Code。",
+        "description": "释放会结束空闲会话的智能体进程来省内存，下次发消息时接回，第一句回复会晚几秒。在跑工作的会话不受影响。释放时间对所有智能体生效；空闲进程的上限只计 Claude Code、Google Antigravity、Codebuddy Code、Pi 和 DeepSeek Harness。",
         "auto": "自动",
         "custom": "自定义",
         "never": "不释放"
@@ -2269,7 +2269,7 @@
         "tightLimit": "现在内存偏紧：离开前台 {{outOfView}}、在前台空闲 {{inView}}后释放，空闲进程最多 {{limit}} 个。",
         "unknown": "读不到内存状态：离开前台 {{outOfView}}、在前台空闲 {{inView}}后释放。",
         "critical": "现在内存紧张：空闲的会话立刻释放。",
-        "noneKept": "这台电脑内存少：空闲的会话立刻释放。"
+        "noneKept": "这台电脑内存少：计入空闲进程上限的智能体一空闲就释放，其他的离开前台 {{outOfView}}、在前台空闲 {{inView}}后释放。"
       },
       "outOfView": {
         "name": "离开前台后",
@@ -2284,7 +2284,7 @@
         "description": "超过时先释放最久没用的会话。",
         "none": "不限"
       },
-      "cacheNote": "两个时长都不超过会话的 prompt cache 过期：过期后下一轮本来就要重新写入缓存。",
+      "cacheNote": "使用 Claude Code 时，两个时长都不超过会话的 prompt cache 过期：过期后下一轮本来就要重新写入缓存。其他智能体不提供缓存时长，按设置的时长释放。",
       "never": "空闲的会话一直留着智能体，只在归档、删除、换智能体和退出时结束。",
       "compact": {
         "name": "会话空闲时压缩上下文",

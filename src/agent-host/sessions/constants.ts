@@ -6,7 +6,10 @@ import type { PermissionScope } from '@shared/routines'
 import type { SessionStatus, RoutineAction } from '@shared/thread'
 import type { HostKey } from '../i18n'
 
-/** Harnesses that keep one full CLI process per live session and share the idle process budget. */
+/**
+ * Harnesses that keep one full CLI process per live session and share the idle process budget.
+ * `agents.idle.release.description` names them to the user.
+ */
 export const PER_SESSION_IDLE_HARNESSES: ReadonlySet<string> = new Set([
   'claude-code',
   'antigravity',
