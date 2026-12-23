@@ -264,8 +264,8 @@ export function RoleEditorPage({
   )
   const modelChoices = useMemo(() => {
     const opt = selectedAgentOptions?.config.find((o) => o.category === 'model' && isSelect(o))
-    return opt?.choices ?? []
-  }, [selectedAgentOptions])
+    return (opt?.choices ?? []).filter((c) => !c.shownAs || c.value === model)
+  }, [selectedAgentOptions, model])
 
   const modelDisambiguators = useMemo(
     () =>

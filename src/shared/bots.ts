@@ -26,6 +26,7 @@ import {
 } from './bot-webhook-answers'
 import type { BotChatPage, BotPageCursor } from './bot-paging'
 import type { BotRelocationInfo } from './bot-relocation'
+import type { WorktreeInspection } from './git'
 import type { HostTargetProject } from './host-dispatch'
 import type { MediaFile, MediaGrant } from './media'
 import {
@@ -2855,6 +2856,8 @@ export type BotWorkDeliveryOp =
       turnEndedAt?: number
       /** Says in the session why the worktree stays. */
       explain?: true
+      /** With `discarded`: what the user was shown; without it, work that would be lost stays. */
+      expected?: WorktreeInspection
     }
 
 /** What a work session on another computer answers about its delivery. */

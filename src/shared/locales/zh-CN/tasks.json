@@ -557,5 +557,21 @@
     "stepDetails": "节点信息",
     "openFullSession": "全屏打开",
     "moreRecovery": "更多"
+  },
+  "kept": {
+    "title_other": "保留了 {{count}} 个工作树",
+    "uncommitted_other": "{{count}} 个文件没提交",
+    "unpushed_other": "{{count}} 个提交没推送也没合并",
+    "unknown": "没能检查，它所在的磁盘可能没有连接。",
+    "failed": "没能删除：{{message}}",
+    "inRepository": "{{name}}：{{why}}",
+    "open": "打开所在文件夹",
+    "copyPath": "复制路径",
+    "pathCopied": "已复制路径",
+    "remove": "删除…",
+    "removeTitle": "删除 {{branch}} 的工作树？",
+    "removeBody": "里面有没有保存在别处的内容，所以任务结束时留下了它。",
+    "removed": "已删除 {{branch}} 的工作树",
+    "partlyRemoved": "{{branch}} 的工作树保留了一部分"
   }
 }

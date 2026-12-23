@@ -15873,6 +15873,82 @@ describe('missing-session recovery boundaries', () => {
 })
 
 describe('in-place failure notice upgrade', () => {
+  it('keeps a session a model gateway refused ready to send again (#10148)', async () => {
+    const repo = path.join(dir, 'repo-gateway-refusal')
+    await mkdir(repo, { recursive: true })
+    const quota = 'API Error: 403 Not enough quota to pre-consume for this request'
+    const refusals = [
+      new AgentRequestError('agent_error', quota, null, { reason: 'out_of_credit' }),
+      new AgentRequestError('agent_error', 'API Error: 403 Forbidden', null, {
+        reason: 'provider_key',
+      }),
+    ]
+    const prompt = vi.fn(async () => {
+      const refusal = refusals.shift()
+      if (refusal) throw refusal
+      return { stopReason: 'end_turn' as StopReason, tokens: null }
+    })
+    const connection = {
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({ sessionId: 'acp-gateway', config: [] }),
+      prompt,
+    }
+    const capabilities = {
+      resumeSession: false,
+      loadSession: false,
+      prompt: { image: false, audio: false, embeddedContext: false },
+    }
+    const runtime = { init: { capabilities }, connection }
+    const authRequired = vi.fn()
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          name: () => 'Claude Code',
+          has: () => true,
+          isDisabled: () => false,
+          status: () => ({ state: 'ready', capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          authRequired,
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+    const { id } = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'first' }],
+    })
+    const settled = (count: number, notices: unknown[]) =>
+      vi.waitFor(async () => {
+        const snap = await sessions.open(id)
+        expect(prompt).toHaveBeenCalledTimes(count)
+        expect(snap.session.status).toBe('ready')
+        expect(snap.entries.filter((e) => e.kind === 'notice')).toMatchObject(notices)
+      })
+    const credit = { cause: 'out_of_credit', description: quota }
+    const key = {
+      cause: 'turn_failed',
+      description: 'API Error: 403 Forbidden',
+      providerKey: { providerId: null },
+    }
+    await settled(1, [credit])
+    await sessions.prompt(id, [{ type: 'text', text: 'second' }])
+    await settled(2, [credit, key])
+    await sessions.prompt(id, [{ type: 'text', text: 'third' }])
+    await settled(3, [credit, key])
+    expect(authRequired).not.toHaveBeenCalled()
+  })
+
   it('upgrades a live inline error notice in place to turn_failed or out_of_credit without duplicating cards', async () => {
     const repo = path.join(dir, 'repo-inline-notice')
     await mkdir(repo, { recursive: true })

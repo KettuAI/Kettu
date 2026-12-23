@@ -252,7 +252,7 @@ export function QuitConfirm() {
           }
           void window.kettu.app.respondQuit(next.id, proceed)
         }
-        const handle = confirmUnsavedGuards(['settings', 'main'], {
+        const handle = confirmUnsavedGuards(['settings', 'main', 'window'], {
           onProceed: () => settle(true),
           onAbort: () => settle(false),
         })

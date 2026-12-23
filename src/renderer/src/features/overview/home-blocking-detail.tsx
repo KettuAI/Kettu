@@ -56,7 +56,6 @@ import { errorMessage, host } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
 import { formatShortcut } from '@renderer/lib/platform'
 import { agentName } from '@renderer/stores/agents'
-import { useBotsStore } from '@renderer/stores/bots'
 import {
   focusSession,
   registerLiveViewer,
@@ -66,6 +65,7 @@ import {
 import { openTask } from '@renderer/stores/view'
 import { useHostName } from '@renderer/stores/window-host'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
+import { answerDelivery } from '@renderer/features/bots/discard-work'
 import { HomeFacts } from './home-agent-message'
 import { blockingFactsOf } from './home-helpers'
 import {
@@ -918,7 +918,6 @@ export function NativeBotDeliveryDetail({
 }) {
   const { t } = useTranslation('overview')
   const { t: tb } = useTranslation('bots')
-  const deliveryAction = useBotsStore((s) => s.deliveryAction)
   const [busy, setBusy] = useState(false)
   const [noteText, setNoteText] = useState('')
   const delivery = request.delivery!
@@ -931,7 +930,7 @@ export function NativeBotDeliveryDetail({
     setBusy(true)
     const note = noteText.trim()
     try {
-      await deliveryAction(request.id, action)
+      if (!(await answerDelivery(request, action))) return
       if (note && request.sessionId) {
         await host('sessions.prompt', {
           sessionId: request.sessionId,

@@ -536,6 +536,7 @@ import type {
   TaskStepModelPolicy,
   TaskSummary,
   TaskView,
+  TaskWorktreeRemoved,
   TaskWorktreeChoice,
 } from './workflow'
 import type { ClockRequest, UsageScope, UsageStatus, UsageSummary, UsageTotal } from './usage'
@@ -3210,7 +3211,9 @@ export interface HostContract extends PluginContract {
   'bots.cancelRequest': { params: { requestId: string }; result: BotRequest }
   /** The user's answer on a delivery card. */
   'bots.deliveryAction': {
-    params: { requestId: string; action: BotDeliveryAction }
+    // `expected` is what the user was shown before `discard`; without it, a worktree whose work
+    // would be lost stays.
+    params: { requestId: string; action: BotDeliveryAction; expected?: WorktreeInspection }
     result: BotRequest
   }
   // Moves work waiting for its computer to another computer, null for this one.
@@ -3664,6 +3667,12 @@ export interface HostContract extends PluginContract {
     result: TaskView
   }
   'tasks.cancel': { params: { taskId: string }; result: TaskView }
+  // What removing a branch worktree an ended task left would lose, then its removal as shown.
+  'tasks.inspectWorktree': { params: { taskId: string; lane: string }; result: WorktreeInspection }
+  'tasks.removeWorktree': {
+    params: { taskId: string; lane: string; expected: WorktreeInspection }
+    result: TaskWorktreeRemoved
+  }
   // A task that is not running, with its steps' sessions.
   'tasks.delete': { params: { taskId: string }; result: void }
   // A note for the running steps and every later one.
@@ -4748,6 +4757,9 @@ export interface HostContract extends PluginContract {
     params: { id: string; ops: CanvasOp[]; client: string; clientSeq: number }
     result: { seq: number }
   }
+  // Saves the user's operations on a canvas as a version now, as Retry does after a save failed;
+  // `saved` is false while some still are not in a version.
+  'artifacts.canvasSave': { params: { id: string }; result: { saved: boolean } }
   // Converts an old canvas, still one `index.html`, into the canvas format as a new version;
   // `from` is the version converted, null when it already was a canvas document.
   'artifacts.canvasConvert': {
@@ -5802,6 +5814,8 @@ export const HOST_METHODS = [
   'tasks.setAutoPool',
   'tasks.allowSharedReview',
   'tasks.cancel',
+  'tasks.inspectWorktree',
+  'tasks.removeWorktree',
   'tasks.delete',
   'tasks.note',
   'tasks.pin',
@@ -5929,6 +5943,7 @@ export const HOST_METHODS = [
   'artifacts.setParams',
   'artifacts.canvas',
   'artifacts.canvasOps',
+  'artifacts.canvasSave',
   'artifacts.canvasConvert',
   'artifacts.runtime',
   'artifacts.consent',

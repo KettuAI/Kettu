@@ -69,7 +69,7 @@ import {
 } from '@shared/thread'
 import type { RemoteStarterRef } from '@shared/host-dispatch'
 import { IDLE_ARCHIVE_DAYS, isIdleArchiveDays } from '@shared/idle-archive'
-import { worktreeRequest } from '../git'
+import { inspection, worktreeRequest } from '../git'
 import {
   isSessionImportTier,
   MAX_DISCOVER_LIMIT,
@@ -1158,6 +1158,7 @@ export function sessionsValidators(
           why: o.why,
           ...(o.turnEndedAt === undefined ? {} : { turnEndedAt: count(o, 'turnEndedAt') }),
           ...(o.explain === true ? { explain: true as const } : {}),
+          ...(o.expected === undefined ? {} : { expected: inspection(o.expected, platform) }),
         }
       }
       if (o.op === 'sync') {

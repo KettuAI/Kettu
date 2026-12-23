@@ -2867,6 +2867,49 @@ describe('a turn', () => {
     ).rejects.toMatchObject({ kind: 'agent_error', message: rateLimitError })
   })
 
+  it('fails a turn a gateway refuses without asking for a sign-in, and goes on after (#10148)', async () => {
+    const env = {
+      ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
+      ANTHROPIC_AUTH_TOKEN: 'token',
+    }
+    const behind = await setup(env)
+    const opened = await behind.connection.newSession('/repo', {})
+    behind.connection.register(opened.sessionId, new Target())
+    const refuse = (text: string) => {
+      behind.sdk.script = (query) => {
+        query.running()
+        query.emit({
+          type: 'assistant',
+          message: { id: 'msg_g', model: '<synthetic>', content: [{ type: 'text', text }] },
+          parent_tool_use_id: null,
+          error: 'authentication_failed',
+          uuid: 'u-g',
+          session_id: query.sessionId,
+        } as SdkMessage)
+        query.finish({ is_error: true, result: text })
+      }
+      return behind.connection.prompt(opened.sessionId, [{ type: 'text', text: 'Hi' }])
+    }
+    const quota =
+      'API Error: 403 <provider>: Not enough quota to pre-consume for this request: ¥0.40 remaining, ¥0.45 required (request id: <request-id>) (HTTP 403, new_api_error)'
+    await expect(refuse(quota)).rejects.toMatchObject({
+      kind: 'agent_error',
+      message: quota,
+      data: { reason: 'out_of_credit' },
+    })
+    await expect(refuse('API Error: 403 Forbidden')).rejects.toMatchObject({
+      kind: 'agent_error',
+      data: { reason: 'provider_key' },
+    })
+    await expect(refuse('Not logged in · Please run /login')).rejects.toMatchObject({
+      kind: 'auth_required',
+    })
+    behind.sdk.script = new FakeClaudeSdk().script
+    await expect(
+      behind.connection.prompt(opened.sessionId, [{ type: 'text', text: 'Hi' }]),
+    ).resolves.toMatchObject({ stopReason: 'end_turn' })
+  })
+
   it('completes normally when a false is_error result repeats a completed assistant reply (#7739)', async () => {
     const reply = [
       '## Summary',

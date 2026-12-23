@@ -254,6 +254,14 @@ export function taskWorktreeRequest(value: unknown, platform: Platform): TaskWor
   }
 }
 
+/** What a client that shows commits off the branch says it showed; an older one leaves it out. */
+function checkedOut(o: Fields): Pick<WorktreeInspection, 'checkout' | 'unsavedHead'> {
+  return {
+    ...(o.checkout === undefined ? {} : { checkout: fullObjectId(o, 'checkout') }),
+    ...(optionalFlag(o, 'unsavedHead') === true ? { unsavedHead: true } : {}),
+  }
+}
+
 /** The state the user was shown before removing a worktree. */
 export function inspection(value: unknown, platform: Platform): WorktreeInspection {
   const o = fields(value)
@@ -276,6 +284,7 @@ export function inspection(value: unknown, platform: Platform): WorktreeInspecti
         uncommitted: count(r, 'uncommitted'),
         unpushed: count(r, 'unpushed'),
         merged: flag(r, 'merged'),
+        ...checkedOut(r),
       }
     })
   }
@@ -286,6 +295,7 @@ export function inspection(value: unknown, platform: Platform): WorktreeInspecti
     uncommitted: count(o, 'uncommitted'),
     unpushed: count(o, 'unpushed'),
     merged: flag(o, 'merged'),
+    ...checkedOut(o),
     ...(repositories === undefined ? {} : { repositories }),
   }
 }
