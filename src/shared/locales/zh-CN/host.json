@@ -2847,7 +2847,8 @@
     "copyCount": "要复制的文件最多 {{max}} 个",
     "copyPaths": "要复制的文件必须写成路径",
     "copyEntry": "复制 {{entry}}：{{reason}}",
-    "setupCommand": "初始化命令最多 {{max}} 个字符"
+    "setupCommand": "初始化命令最多 {{max}} 个字符",
+    "setupMinutes": "初始化命令的时限只能是这些分钟数之一：{{choices}}"
   },
   "migration": {
     "helperNotTrusted": "当前版本的 Kettu 没有内置可信的迁移脚本（kettu-migrate.mjs）校验值，因此不会下载或运行它。你仍可以导入标准迁移文件夹或 Bot 导出包（.zip）。",

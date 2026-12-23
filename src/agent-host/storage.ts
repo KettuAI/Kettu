@@ -22,6 +22,7 @@ import {
 import {
   GITHUB_PULL_REQUEST_URL,
   githubReferenceOf,
+  isSetupMinutes,
   type ProjectWorktreeSettings,
   type WorktreeRepositoryRecord,
 } from '@shared/git'
@@ -1949,6 +1950,7 @@ function projectWorktreeOf(value: unknown): { worktree?: Partial<ProjectWorktree
     worktree.defaultWorkspace = defaultWorkspace
   }
   if (value.botsOnCurrentBranch === true) worktree.botsOnCurrentBranch = true
+  if (isSetupMinutes(value.setupMinutes)) worktree.setupMinutes = value.setupMinutes
   return Object.keys(worktree).length > 0 ? { worktree } : {}
 }
 

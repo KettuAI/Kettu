@@ -2359,6 +2359,8 @@
     "failedTitle": "工作树没能准备好",
     "failedCopy": "复制本地文件失败。",
     "failedSetup": "初始化命令退出，退出码 {{code}}。",
+    "failedTimedOut": "初始化命令超过 {{minutes}} 分钟，已停止",
+    "changeLimit": "更改时限",
     "failedStopped": "初始化命令没跑完就被结束了。",
     "failedWaits": "第一条消息会等工作树准备好再发给智能体。",
     "retry": "重试",
