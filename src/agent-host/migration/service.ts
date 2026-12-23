@@ -286,7 +286,7 @@ export class MigrationService {
       }),
       this.deps.runner.getCacheStatus(),
     ])
-    return { sources, cache }
+    return { sources, cache, canMigrate: this.deps.runner.canMigrate() }
   }
 
   cacheStatus(): Promise<MigrationCacheStatus> {

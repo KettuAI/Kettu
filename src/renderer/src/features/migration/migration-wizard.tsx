@@ -40,6 +40,8 @@ import {
   clearMigrationProgress,
   closeMigrationWizard,
   detectMigration,
+  migrationAvailability,
+  migrationHostKey,
   migrationProgressKey,
   useMigrationStore,
   type MigrationWizardState,
@@ -120,6 +122,10 @@ function MigrationWizardDialog({ wizard }: { wizard: MigrationWizardState }) {
       .filter((part) => part !== null)
       .join(' · ')
 
+  const canRetry =
+    useMigrationStore((s) => migrationAvailability(s.byHost[migrationHostKey(hostId)])) !==
+      'unavailable' || request.kind === 'offline'
+
   const activeScanRef = useRef<string | null>(null)
   const mountedRef = useRef(true)
 
@@ -166,6 +172,8 @@ function MigrationWizardDialog({ wizard }: { wizard: MigrationWizardState }) {
         if (!mountedRef.current || activeScanRef.current !== scanId) return
         activeScanRef.current = null
         setScanError(errorMessage(error))
+        // The host may have changed since the wizard was offered; no retry helps one that cannot.
+        if (request.kind === 'source') void detectMigration(hostId, true)
       },
     )
 
@@ -340,9 +348,11 @@ function MigrationWizardDialog({ wizard }: { wizard: MigrationWizardState }) {
                   variant="error"
                   title={t('settings:migration.wizard.scanFailedTitle')}
                   action={
-                    <SetButton icon={<Icon icon={RefreshIcon} size={14} />} onClick={handleRetry}>
-                      {t('common:actions.retry')}
-                    </SetButton>
+                    canRetry ? (
+                      <SetButton icon={<Icon icon={RefreshIcon} size={14} />} onClick={handleRetry}>
+                        {t('common:actions.retry')}
+                      </SetButton>
+                    ) : undefined
                   }
                 >
                   {scanError}

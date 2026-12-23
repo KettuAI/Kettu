@@ -6684,6 +6684,14 @@
     "notDetected": "Not detected",
     "migrateButton": "Migrate…",
     "chooseFolderButton": "Choose folder…",
+    "checkFailed": "Couldn’t check whether migration is available.",
+    "unavailable": {
+      "pill": "Not available yet",
+      "source": "This version of Kettu can’t migrate from {{tool}} yet.",
+      "source_web": "The version of Kettu on {{host}} can’t migrate from {{tool}} yet.",
+      "instead": "Migrating from other tools is not available yet. For now, open a project folder from the sidebar, or import a migration folder, a Bot export or local CLI sessions here.",
+      "instead_web": "Migrating from other tools is not available on {{host}} yet. For now, open a project folder from the sidebar, or import a migration folder, a Bot export or local CLI sessions here."
+    },
     "sources": {
       "orca": {
         "name": "Orca",
@@ -6722,6 +6730,7 @@
       "cachedDescription": "Downloaded on demand and verified before execution. Automatically cleared after migration finishes.",
       "emptyTitle": "No cached migrator",
       "emptyDescription": "Downloaded on demand (~30 KB) when you start a migration and cleared automatically when finished.",
+      "unavailableDescription": "Nothing is downloaded while migration is not available.",
       "clearButton": "Clear cache",
       "clearedToast": "Migrator cache cleared"
     },

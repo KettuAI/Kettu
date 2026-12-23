@@ -765,6 +765,7 @@
     "emptyProjectTitle": "No new CLI sessions found in {{project}}",
     "emptyDescription": "If you previously managed projects and history in Orca, T3 Code, or Paseo, you can migrate them in one step.",
     "migrateFromAnotherTool": "Migrate from another tool",
+    "migrationUnavailable": "Migrating from Orca, T3 Code or Paseo is not available yet. For now, you can open their project folders from the sidebar.",
     "discoveryErrorTitle": "Could not scan local CLI sessions",
     "noSessionsAll": "{{agent}} has no sessions to import.",
     "noSessionsAllYet": "{{agent}} has no sessions in the pages checked so far.",
