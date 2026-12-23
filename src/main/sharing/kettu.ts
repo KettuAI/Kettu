@@ -95,6 +95,8 @@ export interface KettuShareDeps {
   base: string
   token: string
   fetch: Fetch
+  /** Sends what makes something new, which must never be sent again by itself; else `fetch`. */
+  create?: Fetch
 }
 
 export class KettuShare implements SharingProvider {
@@ -109,6 +111,7 @@ export class KettuShare implements SharingProvider {
     const body = await this.request(`?access=${access}`, {
       method: 'POST',
       body: form(files),
+      create: true,
       ...(code !== undefined ? { headers: { 'x-share-code': code } } : {}),
     })
     const id = body?.id
@@ -208,8 +211,9 @@ export class KettuShare implements SharingProvider {
     {
       json = false,
       timeout = TIMEOUT_MS,
+      create = false,
       ...init
-    }: RequestInit & { json?: boolean; timeout?: number },
+    }: RequestInit & { json?: boolean; timeout?: number; create?: boolean },
   ): Promise<Record<string, unknown> | null> {
     let response: Response
     const headers: Record<string, string> = {
@@ -218,8 +222,9 @@ export class KettuShare implements SharingProvider {
       authorization: `Bearer ${this.deps.token}`,
     }
     if (json) headers['content-type'] = 'application/json'
+    const send = (create ? this.deps.create : undefined) ?? this.deps.fetch
     try {
-      response = await this.deps.fetch(`${this.deps.base}/api/v1/shares${path}`, {
+      response = await send(`${this.deps.base}/api/v1/shares${path}`, {
         ...init,
         headers,
         redirect: 'error',
