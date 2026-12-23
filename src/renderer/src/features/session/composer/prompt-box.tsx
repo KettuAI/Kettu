@@ -728,6 +728,8 @@ export const PromptBox = memo(function PromptBox({
         mode: 'insert'
         mention: MentionSpan
         initial: ModelAssignInitialValue | null
+        /** A key opened the picker, so the keys go on in it. */
+        focus?: 'rail' | 'list'
       }
     | {
         mode: 'edit'
@@ -1426,13 +1428,17 @@ export const PromptBox = memo(function PromptBox({
     requestAnimationFrame(() => box.focus())
     return true
   }
-  const openModelAssignPickerFromMention = (initial: ModelAssignInitialValue | null = null) => {
+  const openModelAssignPickerFromMention = (
+    initial: ModelAssignInitialValue | null = null,
+    focus?: 'rail' | 'list',
+  ) => {
     if (!mention || !effectiveCanAssignModel) return
     setChipModePopover(null)
     setModelAssignState({
       mode: 'insert',
       mention: { start: mention.start, query: mention.query },
       initial,
+      focus,
     })
   }
   const chooseModelCandidate = (row: ModelCandidateMentionRow) => {
@@ -1576,7 +1582,7 @@ export const PromptBox = memo(function PromptBox({
   const chooseItem = (item: PopoverItem | undefined) => {
     if (!item) return
     if (isGitHubRefRow(item)) chooseGitHubRef(item)
-    else if (isAssignModelEntryRow(item)) openModelAssignPickerFromMention(null)
+    else if (isAssignModelEntryRow(item)) openModelAssignPickerFromMention(null, 'rail')
     else if (isModelCandidateRow(item)) chooseModelCandidate(item)
     else if (isBrowseSessionsRow(item)) chooseBrowseSessions()
     else if (isBotRow(item)) chooseBot(item)
@@ -1797,13 +1803,13 @@ export const PromptBox = memo(function PromptBox({
       if (arrowAction === 'open_model_picker') {
         event.preventDefault()
         if (row && isModelCandidateRow(row)) {
-          openModelAssignPickerFromMention({
-            agentId: row.candidate.agentId,
-            modelId: row.candidate.modelId,
-            effort: row.candidate.defaultEffort ?? null,
-          })
+          const { agentId, modelId, defaultEffort } = row.candidate
+          openModelAssignPickerFromMention(
+            { agentId, modelId, effort: defaultEffort ?? null },
+            'list',
+          )
         } else {
-          openModelAssignPickerFromMention(null)
+          openModelAssignPickerFromMention(null, 'rail')
         }
         return true
       }
@@ -2771,6 +2777,12 @@ export const PromptBox = memo(function PromptBox({
                 }
               : undefined
           }
+          onEscapeMenu={
+            modelAssignState?.mode === 'insert'
+              ? () => setMentionDismissed(modelAssignState.mention.start)
+              : undefined
+          }
+          focusOnOpen={modelAssignState?.mode === 'insert' ? modelAssignState.focus : undefined}
           onCommit={(resolved) => {
             if (!modelAssignState) return
             if (modelAssignState.mode === 'edit') {

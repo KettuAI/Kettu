@@ -361,6 +361,8 @@ export function ModelAssignPopover({
   initialValue,
   editing,
   onBackToMenu,
+  onEscapeMenu,
+  focusOnOpen,
   onCommit,
 }: {
   open: boolean
@@ -377,6 +379,10 @@ export function ModelAssignPopover({
   editing: boolean
   /** Provided when opened from `@` menu; adds the return-to-`@` button at the top of the rail. */
   onBackToMenu?: () => void
+  /** Escape closes the picker, and with it the `@` menu it came from. */
+  onEscapeMenu?: () => void
+  /** Where the focus goes when a key opened the picker. */
+  focusOnOpen?: 'rail' | 'list'
   onCommit: (resolved: AddModelMentionInput) => void
 }) {
   const { t } = useTranslation('composer')
@@ -473,24 +479,22 @@ export function ModelAssignPopover({
     return () => document.removeEventListener('pointerdown', onPointerDown, true)
   }, [modePanelOpen, closeModePanel])
 
-  const wasOpen = useRef(false)
-  useEffect(() => {
-    if (open && !wasOpen.current) {
-      const startAgent = fallbackAgentId
+  // Set as it opens rather than after, since the picker shows the agent of its choice as it opens.
+  const [wasOpen, setWasOpen] = useState(false)
+  if (open !== wasOpen) {
+    setWasOpen(open)
+    setModeOpenTrigger(null)
+    if (open) {
       setChoice({
-        agentId: startAgent,
+        agentId: fallbackAgentId,
         model: initialValue?.modelId ?? null,
         effort: initialValue?.effort ?? null,
       })
-      setViewedAgentId(startAgent)
-      setModeByAgent(initialValue?.mode ? { [startAgent]: initialValue.mode } : {})
-      closeModePanel(false)
+      setViewedAgentId(fallbackAgentId)
+      setModeByAgent(initialValue?.mode ? { [fallbackAgentId]: initialValue.mode } : {})
     }
-    if (!open && wasOpen.current) {
-      closeModePanel(false)
-    }
-    wasOpen.current = open
-  }, [open, fallbackAgentId, initialValue, closeModePanel])
+  }
+  useEffect(() => clearModeTimer(), [open, clearModeTimer])
 
   const activeAgentForMode: AgentId = viewedAgentId || choice.agentId
   const targetModes = useMemo(
@@ -580,8 +584,9 @@ export function ModelAssignPopover({
       closeModePanel(true)
       return true
     }
+    onEscapeMenu?.()
     return false
-  }, [modePanelOpen, closeModePanel])
+  }, [modePanelOpen, closeModePanel, onEscapeMenu])
 
   const showModeRow = !inBotChat && targetModes.allModes.length > 0
   const modeLookKind = effectiveMode ? modeLook(effectiveMode.id) : 'asks'
@@ -685,19 +690,19 @@ export function ModelAssignPopover({
     ],
   )
 
+  const commitViewed = () => {
+    const targetAgent = viewedAgentId || choice.agentId
+    commitChoice(
+      targetAgent === choice.agentId ? choice : { agentId: targetAgent, model: null, effort: null },
+    )
+  }
+
   const footerAction = (
     <div className="flex shrink-0 items-center gap-1.5">
       <button
         type="button"
         data-model-assign-confirm=""
-        onClick={() => {
-          const targetAgent = viewedAgentId || choice.agentId
-          const commitTarget: BotAgentChoice =
-            targetAgent === choice.agentId
-              ? choice
-              : { agentId: targetAgent, model: null, effort: null }
-          commitChoice(commitTarget)
-        }}
+        onClick={commitViewed}
         className="kettu-assign-confirm"
       >
         <span>{editing ? t('mentions.modelAssignUpdate') : t('mentions.modelAssignInsert')}</span>
@@ -725,6 +730,8 @@ export function ModelAssignPopover({
       anchorRef={anchorRef}
       closeOnSelect={false}
       onBackToMenu={onBackToMenu}
+      focusOnOpen={focusOnOpen}
+      onRailEnter={commitViewed}
       onViewedAgentChange={(nextAgent) => {
         setViewedAgentId(nextAgent)
         closeModePanel(false)
