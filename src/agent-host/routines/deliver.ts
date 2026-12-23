@@ -6,6 +6,7 @@ import type { Routine, RoutineRun } from '@shared/routines'
 import type { LogFn } from '../storage'
 import type { RoutineCalls } from './calls'
 import type { RoutineBotBridge } from './manager'
+import { unstartedText } from './results'
 
 interface Deliverer {
   bots: Pick<RoutineBotBridge, 'deliverResult'> | undefined
@@ -22,12 +23,18 @@ export async function deliverRun(
   text: string,
 ): Promise<RoutineRun | null> {
   const { deliverTo } = routine
-  const told = run.status === 'succeeded' || run.status === 'failed' || run.status === 'timed_out'
-  if (!deliverTo || !bots?.deliverResult || !run.sessionId || !told) return null
+  const missed = run.status === 'failed' || run.status === 'timed_out'
+  // One that never got a session is told all the same: nothing else in the chat would say so.
+  const told = missed || (run.status === 'succeeded' && run.sessionId !== null)
+  if (!deliverTo || !bots?.deliverResult || !told) return null
   const { direct, channelTitle, chatTitle } = deliverTo
   let delivery: RunDelivery
   try {
-    delivery = await bots.deliverResult({ ...routine, deliverTo }, run, text)
+    delivery = await bots.deliverResult(
+      { ...routine, deliverTo },
+      run,
+      run.sessionId ? text : unstartedText(run, text),
+    )
   } catch (error) {
     delivery = { direct, channelTitle, chatTitle, state: 'failed', error: reason(error), at: now() }
   }
