@@ -21,7 +21,7 @@ import type {
   TerminalParams,
   TerminalResult,
 } from '@shared/terminal-host'
-import { hostDownReason, qualifyFolder, qualifyFolderChange } from './host-folder-change'
+import { hostDownReason, qualifyFolderAnswer, qualifyFolderChange } from './host-folder-change'
 import { hostOfPath, hostPath, onHost } from './host-paths'
 import { i18n } from './i18n'
 import { readJson, writeJson } from './storage'
@@ -741,10 +741,7 @@ export function fromHost(
       added.repositoryPath = onHost(hostId, added.repositoryPath)
     }
   }
-  if (method === 'projects.checkFolder') qualifyFolder(hostId, result)
-  if (method === 'projects.changeFolder' || method === 'projects.folderChange') {
-    qualifyFolderChange(hostId, result)
-  }
+  qualifyFolderAnswer(hostId, method, result)
   if (method === 'git.repositories') qualifyRepositorySummaries(hostId, result)
   if (method === 'sessions.importBatch' && result && typeof result === 'object') {
     const batch = result as { addedProjects?: unknown }

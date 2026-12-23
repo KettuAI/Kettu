@@ -136,7 +136,8 @@ interface ProjectsStore {
   /** Sets one host's named project groups, or forgets them with `undefined`. */
   setProjectGroups(hostId: string | null, groups: ProjectGroup[] | undefined): void
   refresh(): Promise<void>
-  add(path: string): Promise<Project>
+  /** `asNew` opens an extra folder of a project without its own folder as one of its own. */
+  add(path: string, asNew?: boolean): Promise<Project>
   update(path: string, patch: ProjectUpdatePatch): Promise<Project>
   rescan(path: string): Promise<Project>
   deepScan(path: string, scanId?: string): Promise<ProjectDeepScanResult>
@@ -472,8 +473,8 @@ export const useProjectsStore = create<ProjectsStore>()((set) => ({
       throw error
     }
   },
-  async add(path) {
-    const project = await host('projects.add', { path })
+  async add(path, asNew = false) {
+    const project = await host('projects.add', { path, ...(asNew ? { asNew } : {}) })
     set((state) => {
       // A host that keeps the user's order puts a new project last; its list follows.
       const listed = state.projects.some((p) => p.path === project.path)

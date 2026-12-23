@@ -11255,7 +11255,7 @@ export class AgentHost {
         void projects.refreshMissing()
         return projects.listScanned()
       },
-      'projects.add': ({ path }) => projects.add(path),
+      'projects.add': ({ path, asNew }) => projects.add(path, { asNew }),
       'projects.update': ({
         path,
         name,
@@ -11288,10 +11288,7 @@ export class AgentHost {
         projects.cancelDeepScan(projects.matchPrimary(path), scanId),
       'projects.addRepository': ({ path, repositoryPath }) =>
         projects.addRepository(projects.matchPrimary(path), repositoryPath),
-      'projects.checkFolder': ({ path, to }) => this.folderChange.check(path, to),
-      'projects.changeFolder': ({ path, to }) => this.folderChange.start(mcpId(), path, to),
-      'projects.folderChange': () => this.folderChange.state(),
-      'projects.cancelFolderChange': () => ({ cancelled: this.folderChange.cancel() }),
+      ...this.folderChange.handlers(mcpId),
       'projects.remove': async ({ path }) => {
         const record = projects.matchPrimary(path)
         await sessions.removeProject(record.path, record.folders)

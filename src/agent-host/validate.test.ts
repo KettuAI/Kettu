@@ -1784,6 +1784,13 @@ describe('createValidators', () => {
     rejects(() => posix['projects.addRepository']({ path: '/a', repositoryPath: 'relative' }))
     rejects(() => windows['projects.addRepository']({ path: 'C:\\a', repositoryPath: '/posix' }))
 
+    expect(posix['projects.checkOpen']({ path: '/a' })).toEqual({ path: '/a' })
+    rejects(() => posix['projects.checkOpen']({ path: 'relative' }))
+    expect(posix['projects.add']({ path: '/a' })).toEqual({ path: '/a' })
+    expect(posix['projects.add']({ path: '/a', asNew: true })).toEqual({ path: '/a', asNew: true })
+    rejects(() => posix['projects.add']({ path: '/a', asNew: 'yes' }))
+    rejects(() => posix['projects.add']({ path: 'relative', asNew: true }))
+
     for (const method of ['projects.checkFolder', 'projects.changeFolder'] as const) {
       expect(posix[method]({ path: '/a', to: '/b' })).toEqual({ path: '/a', to: '/b' })
       rejects(() => posix[method]({ path: '/a' }))

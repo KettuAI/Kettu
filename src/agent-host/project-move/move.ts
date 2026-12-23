@@ -39,7 +39,9 @@ import {
 import { isMemoryIndexFile, MEMORY_INDEX_FILE } from '../memory/entry-file'
 import { canonicalPath, folderName, isAbsolutePath, isInside, pathKey } from '../paths'
 import { corruptName, writeFileAtomic } from '../storage'
+import { holdsAnswers, movedAnswers } from './answers'
 import { anyMade, countRows, databaseRoom, moveDatabases, type DatabaseOptions } from './databases'
+import { folderGone } from './gone'
 import {
   FileError,
   Interrupted,
@@ -174,7 +176,10 @@ function withOwnFolder(before: unknown, after: unknown, move: PathMove): unknown
   const projects = (after.projects as unknown[]).map((project, index) => {
     const was = old[index]
     if (!isJson(project) || !isJson(was) || typeof was.path !== 'string') return project
-    if (typeof project.path !== 'string' || project.path === was.path) return project
+    // Another project may only have it as an extra folder when its own is gone.
+    if (typeof project.path !== 'string' || project.path === was.path) {
+      return withoutExtra(project, move.to, move.platform)
+    }
     const derived =
       project.customName !== true && project.name === folderName(was.path, move.platform)
     const next = {
@@ -228,6 +233,7 @@ function withMovedFolders(before: unknown, after: unknown): unknown {
 }
 
 function movedFile(name: string, value: unknown, move: PathMove): unknown {
+  if (holdsAnswers(name)) return movedAnswers(name, value, move)
   const moved = moveJson(value, move)
   if (moved === value) return value
   if (name === 'projects.json') return withOwnFolder(value, moved, move)
@@ -535,8 +541,10 @@ export async function moveRefusal(
     for (const folder of project.folders ?? []) {
       if (movePath(folder, move) !== null) continue
       const key = await realKey(folder, platform)
-      // The project's own extra folder may become its folder.
-      if (!moves || key !== targetKey) extras.set(key, project.name)
+      // The project's own extra folder may become its folder, and so may one of a project whose
+      // own folder is gone: it leaves that project's list.
+      if (key === targetKey && (moves || (await folderGone(project.path, platform)))) continue
+      extras.set(key, project.name)
     }
   }
   for (const folder of landing) {

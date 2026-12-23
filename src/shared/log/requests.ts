@@ -37,6 +37,7 @@ const READS = new Set([
   'changes',
   'check',
   'checkFolder',
+  'checkOpen',
   'collect',
   'comments',
   'complete',
