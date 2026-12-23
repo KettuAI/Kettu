@@ -20,6 +20,7 @@ import { AgentTile } from '@renderer/components/agents/agent-mark'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Dialog, DialogClose, DialogDescription, DialogTitle } from '@renderer/components/ui/dialog'
 import { SheetInput } from '@renderer/components/ui/themed-field'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { signInTerminal } from '@renderer/features/agents/sign-in-terminal'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostPlatform } from '@renderer/lib/host-platform'
@@ -173,7 +174,7 @@ function AntigravityLoginDialogBody({
 
   const copyLink = (): void => {
     if (!url) return
-    void navigator.clipboard.writeText(url).then(() => {
+    void copyOrTell(url, () => {
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
     })

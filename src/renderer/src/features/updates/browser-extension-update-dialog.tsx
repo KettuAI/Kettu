@@ -34,6 +34,7 @@ import {
   DialogTitle,
 } from '@renderer/components/ui/dialog'
 import { RingSpinner } from '@renderer/components/ui/spinner'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { isMac, isWindows } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
@@ -198,8 +199,7 @@ export function BrowserExtensionUpdateDialog() {
   const reduceMotion = reduceMotionSetting === 'always' || prefersReducedMotion()
 
   const handleCopyManageUrl = (): void => {
-    void navigator.clipboard?.writeText(manageUrl)
-    setCopiedUrl(true)
+    void copyOrTell(manageUrl, () => setCopiedUrl(true))
   }
 
   const handleDownload = (): void => {

@@ -28,6 +28,7 @@ import { Bar } from '@renderer/components/ui/bar'
 import { Button } from '@renderer/components/ui/button'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { toast } from '@renderer/components/ui/toast'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { host } from '@renderer/lib/host'
 import { containsActiveElement } from '@renderer/lib/protected-surface'
 import { cn } from '@renderer/lib/utils'
@@ -82,10 +83,7 @@ export const SshExecEntry = memo(function SshExecEntry({
 function CommandBlock({ command }: { command: string }) {
   const { t } = useTranslation('session')
   const copy = (): void => {
-    void navigator.clipboard?.writeText(command).then(
-      () => toast(t('ssh.exec.copied')),
-      () => {},
-    )
+    void copyOrTell(command, () => toast(t('ssh.exec.copied')))
   }
   return (
     <div className="group relative rounded-xl border border-border-subtle bg-(--bg-code-block) px-3 py-2.5">

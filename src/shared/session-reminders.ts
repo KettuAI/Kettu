@@ -46,10 +46,19 @@ export interface SetReminderParams {
   note?: string
   /** The due reminder put off, which is refused once someone handled it. */
   id?: string
+  /**
+   * The open reminder the user saw as they picked, null for none; the change is refused when it is
+   * another by now. Left out, as by an older client, the last change wins.
+   */
+  expected?: ExpectedReminder | null
 }
+
+export type ExpectedReminder = Pick<SessionReminder, 'at' | 'wall' | 'note'>
 
 /** The host error reason for a reminder someone else handled first. */
 export const REMINDER_HANDLED = 'reminder_handled'
+/** The host error reason for one changed since the user saw it; the error's data has `reminder`. */
+export const REMINDER_CHANGED = 'reminder_changed'
 
 const WALL = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/
 
@@ -76,6 +85,29 @@ export function wallTime(wall: string): number | null {
   if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59) return null
   const date = new Date(year, month - 1, day, hour, minute)
   return date.getMonth() === month - 1 && date.getDate() === day ? date.getTime() : null
+}
+
+/**
+ * What a form that shows `kept` to the minute saves for the clock time in it. Until that is
+ * changed it is the very moment kept: the clock time alone means the earlier of two in the hour
+ * that comes twice as the clocks go back.
+ */
+export function pickedMoment(
+  wall: string,
+  kept?: Pick<SessionReminder, 'at' | 'wall'>,
+): Pick<SessionReminder, 'at' | 'wall'> | null {
+  if (kept && wallOf(kept.at) === wall) {
+    return { at: kept.at, ...(kept.wall !== undefined ? { wall: kept.wall } : {}) }
+  }
+  const at = wallTime(wall)
+  return at === null ? null : { at, wall }
+}
+
+/** Whether a reminder is still as the user saw it. The time zone may have moved its moment. */
+export function isExpectedReminder(item: SessionReminder, expected: ExpectedReminder): boolean {
+  const sameTime =
+    item.at === expected.at || (item.wall !== undefined && item.wall === expected.wall)
+  return sameTime && item.note === reminderNote(expected.note)
 }
 
 const isTime = (value: unknown): value is number =>

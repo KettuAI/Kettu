@@ -14,6 +14,7 @@ import {
   type MatchedBotWorkSession,
 } from '@shared/bot-open-targets'
 import { toast } from '@renderer/components/ui/toast'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { openFileInDefaultApp, showFileInManager } from '@renderer/features/files/shell-open'
 import { localWslDistroForPath } from '@renderer/features/files/wsl-local'
 import { errorMessage } from '@renderer/lib/host'
@@ -91,11 +92,7 @@ function isWebClient(): boolean {
 }
 
 function copyPathWithToast(hostFile: string): void {
-  if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return
-  void navigator.clipboard.writeText(hostFile).then(
-    () => toast(i18n.t('files:tree.copiedPath', { count: 1 })),
-    (error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }),
-  )
+  void copyOrTell(hostFile, () => toast(i18n.t('files:tree.copiedPath', { count: 1 })))
 }
 
 function openExternalLocalFile(localPath: string): void {

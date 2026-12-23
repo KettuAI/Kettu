@@ -57,6 +57,7 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Textarea } from '@renderer/components/ui/textarea'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { GitHostContext } from '@renderer/features/git/gh-reference-data'
 import { Markdown } from '@renderer/features/session/markdown'
 import { pastedImages, utf8ByteLength } from '@renderer/features/session/composer/attachments'
@@ -1200,7 +1201,7 @@ const SideEntry = memo(function SideEntry({
   }
 
   const copy = () => {
-    void navigator.clipboard.writeText(entry.answer).then(() => {
+    void copyOrTell(entry.answer, () => {
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
     })

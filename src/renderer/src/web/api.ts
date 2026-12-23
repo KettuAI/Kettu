@@ -48,6 +48,7 @@ import { safeName } from '@shared/file-name'
 import { matchLocale } from '@shared/locale'
 import type { PortConnectionState } from '@shared/port-rpc'
 import type { Platform } from '@shared/platform'
+import { randomId } from '@shared/random-id'
 import { normalizeDeviceName } from '@shared/remote/device'
 import type { RemoteStatus } from '@shared/remote/status'
 import { parseHostRenamed, type DirectAddress } from '@shared/remote/protocol'
@@ -65,6 +66,7 @@ import { parseDiscoveryEvent } from '@shared/remote/discovery'
 import type { TerminalEvent } from '@shared/terminal-host'
 import { compareReleaseVersions, normalizeReleaseVersion } from '@shared/updates'
 import { copyPath } from '@renderer/lib/copy-path'
+import { copyText } from '@renderer/lib/copy-text'
 import { reduceWebHost, useWebHostStore, type WebHost } from '@renderer/stores/web-host'
 import { devicePlatform, pageAddress } from './browser-env'
 import { exportAs } from './exports'
@@ -632,6 +634,8 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       openLink: (id) => admin('sharing.openLink', { id }),
       visitors: (id) => admin('sharing.visitors', { id }),
       unpublish: (id) => admin('sharing.unpublish', { id }),
+      openPage: (ref) => admin('sharing.openPage', { ref }),
+      stopPage: (ref) => admin('sharing.stopPage', { ref }),
       setAuto: (enabled) => admin('sharing.setAuto', { enabled }),
       onChanged: (listener) => adminEvent('sharing.changed', (event) => listener(event.status)),
     },
@@ -1025,7 +1029,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
               // Fall back to plain SVG text if the browser refuses the SVG clipboard item.
             }
           }
-          await navigator.clipboard.writeText(text)
+          if (!(await copyText(text))) throw new Error('The browser refused the copy')
           return
         }
         const pngBlob = mimeType === 'image/png' ? blob : await rasterBlobToPng(blob)
@@ -1635,7 +1639,7 @@ function openWebRemoteDesktopBinaryViewer(
       phase: officialRelayOnly ? 'p2p' : 'connecting',
     })
 
-    const viewerId = `rd_${crypto.randomUUID().replaceAll('-', '').slice(0, 16)}`
+    const viewerId = `rd_${randomId().replaceAll('-', '').slice(0, 16)}`
     const controlMeta: Record<string, unknown> = {
       viewerId,
       mode: params?.mode ?? 'control',

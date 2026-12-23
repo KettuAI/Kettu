@@ -3,6 +3,7 @@ import { Copy01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Button } from '@renderer/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { copyOrTell } from '@renderer/lib/clipboard'
 
 /** An icon-only quiet button, named by its tooltip and its accessible name. */
 export function IconAction({
@@ -46,7 +47,7 @@ export function CopyAction({ text, label }: { text: string | (() => string); lab
     <IconAction
       label={label}
       onClick={() => {
-        void navigator.clipboard.writeText(typeof text === 'function' ? text() : text).then(() => {
+        void copyOrTell(typeof text === 'function' ? text() : text, () => {
           setCopied(true)
           setTimeout(() => setCopied(false), 1500)
         })

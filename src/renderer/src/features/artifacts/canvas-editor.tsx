@@ -46,6 +46,7 @@ import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Kbd } from '@renderer/components/ui/kbd'
 import { toast } from '@renderer/components/ui/toast'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { useHostHas } from '@renderer/lib/host-features'
 import { cameraGlide, openGlide, viewerCard } from '@renderer/lib/motion'
@@ -2171,9 +2172,9 @@ function FrameActs({
 }) {
   const { t } = useTranslation('artifacts')
   const copyLink = () => {
-    void navigator.clipboard
-      .writeText(artifactLink(artifactId, { kind: 'frame', id: frame.id }))
-      .then(() => toast(t('frame.linkCopied', { name: frame.name })))
+    void copyOrTell(artifactLink(artifactId, { kind: 'frame', id: frame.id }), () =>
+      toast(t('frame.linkCopied', { name: frame.name })),
+    )
   }
   const more = [
     ...(onRetry

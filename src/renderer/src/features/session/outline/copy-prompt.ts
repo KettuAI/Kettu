@@ -1,4 +1,5 @@
 import { toast } from '@renderer/components/ui/toast'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { errorMessage, host } from '@renderer/lib/host'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { userText } from '../entries/user-text'
@@ -27,18 +28,7 @@ export async function resolvePromptText(sessionId: string, entryId: string): Pro
 }
 
 function writeClipboard(text: string, copiedLabel: string): Promise<boolean> {
-  const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard
-  if (!clipboard?.writeText) return Promise.resolve(false)
-  return clipboard.writeText(text).then(
-    () => {
-      toast(copiedLabel)
-      return true
-    },
-    (error: unknown) => {
-      toast(errorMessage(error))
-      return false
-    },
-  )
+  return copyOrTell(text, () => toast(copiedLabel))
 }
 
 /**

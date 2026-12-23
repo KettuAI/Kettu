@@ -17,6 +17,11 @@ const HOST_MESSAGE =
 const TRANS_MESSAGE =
   "Import Trans from '@renderer/components/trans' instead of 'react-i18next' so TypeScript and tsgo do not expand every locale namespace."
 
+const RANDOM_ID = {
+  selector: "MemberExpression[property.name='randomUUID']",
+  message: 'Use randomId from @shared/random-id: a page over plain http has no crypto.randomUUID.',
+}
+
 export default defineConfig([
   globalIgnores([
     'out',
@@ -114,8 +119,15 @@ export default defineConfig([
             "ImportDeclaration[source.value='react'] > ImportSpecifier[imported.name='lazy']",
           message: LAZY_MESSAGE,
         },
+        RANDOM_ID,
       ],
     },
+  },
+  {
+    // The web client loads the shared code too.
+    files: ['src/shared/**/*.ts'],
+    ignores: ['src/shared/random-id.ts'],
+    rules: { 'no-restricted-syntax': ['error', RANDOM_ID] },
   },
   {
     // Colors live in src/renderer/src/styles/tokens.css; tools/lint/css-colors.mjs covers the CSS.

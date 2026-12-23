@@ -68,6 +68,7 @@ import { Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { openPicture } from '@renderer/features/session/markdown/open-picture'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { useDark } from '@renderer/hooks/use-dark'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { host } from '@renderer/lib/host'
 import { formatShortcut } from '@renderer/lib/platform'
 import { DOC_SIZES, setDocSize, useDocSize } from '@renderer/stores/artifact-doc-size'
@@ -723,12 +724,7 @@ export function DocumentSheet({
           // The frame may not write the clipboard, so its code blocks copy through this window.
           const answer = (ok: boolean) =>
             link.post({ v: RUNTIME_VERSION, kind: 'select-doc-copied', id: doc.id, ok })
-          const written =
-            navigator.clipboard?.writeText(doc.text) ?? Promise.reject(new Error('No clipboard'))
-          written.then(
-            () => answer(true),
-            () => answer(false),
-          )
+          void copyOrTell(doc.text).then(answer)
         }
       }
     }

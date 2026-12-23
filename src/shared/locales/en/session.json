@@ -2295,7 +2295,6 @@
     "modeChanged": "Mode changed from <b>{{from}}</b> to <b>{{mode}}</b>",
     "copy": "Copy the plan",
     "copied": "Plan copied",
-    "copyFailed": "Couldn't copy the plan",
     "showWhole": "Show the whole plan",
     "finishedBuild": "{{agent}} finished planning. Start building, or keep planning with a note.",
     "finishedImplement": "{{agent}} finished planning. Implement it, or keep planning with a note."

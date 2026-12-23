@@ -53,7 +53,7 @@ function ShareButtonBody({
     share.closed()
   }
   // Only who else can open it is worth a word; a private page reads as Share.
-  const others = share.page && share.access !== 'private' ? share.access : null
+  const others = (share.page || share.pending) && share.access !== 'private' ? share.access : null
   useEffect(() => onOthers?.(others), [others, onOthers])
   const word = others ? t(`share.access.${others}`) : t('share.button')
   // With no room for the word, the icon says it, as on the artifact's card.

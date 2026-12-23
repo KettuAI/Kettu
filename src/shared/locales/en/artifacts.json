@@ -324,7 +324,9 @@
       "unpublished": "This view shows its preview. Publish the artifact to open its page on Kettu, in a new tab.",
       "older": "The published page shows version {{published}}; the latest is version {{latest}}.",
       "open": "Open published page",
-      "publish": "Publish to open"
+      "publish": "Publish to open",
+      "unanswered": "The last publish isn’t confirmed, so the page may already be on Kettu. Check it first.",
+      "check": "Check"
     },
     "backToLatest": "Back to latest",
     "chat": "Chat",
@@ -717,7 +719,20 @@
     "follows": "Updates to the newest version on its own",
     "newest": "Shows the newest version",
     "behind": "Shows version {{version}}",
-    "failedStill": "{{reason}} {{still}}"
+    "failedStill": "{{reason}} {{still}}",
+    "check": "Check",
+    "pending": {
+      "unanswered": "Kettu didn’t answer, so publishing isn’t confirmed.",
+      "unreached": "Kettu can’t be reached, so publishing isn’t confirmed.",
+      "private": "The page may be online, open only to you.",
+      "code": "The page may be online for anyone with the link and the access code.",
+      "public": "The page may be online for anyone with the link.",
+      "otherAccount": "Sign in with the Kettu account you published with to check.",
+      "foot": "May be online",
+      "stopAsk": "Takes the page down."
+    },
+    "unmatched": "The last publish may be online: your account has pages Kettu can’t match to an artifact. Open or stop them in Settings › Artifacts.",
+    "notMade": "Checked. The page isn’t online, so you can publish it again."
   },
   "tools": {
     "label": "Tools",

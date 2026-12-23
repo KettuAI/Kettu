@@ -389,6 +389,8 @@ const api: KettuApi = {
     openLink: (id) => invoke('sharing:open-link', id),
     visitors: (id) => invoke('sharing:visitors', id),
     unpublish: (id) => invoke('sharing:unpublish', id),
+    openPage: (ref) => invoke('sharing:open-page', ref),
+    stopPage: (ref) => invoke('sharing:stop-page', ref),
     setAuto: (enabled) => invoke('sharing:set-auto', enabled),
     onChanged: onSharingChanged,
   },

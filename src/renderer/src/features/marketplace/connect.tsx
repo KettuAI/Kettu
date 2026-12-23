@@ -18,6 +18,7 @@ import type { CatalogServer, MarketConnection, MarketServer } from '@shared/mark
 import { Dropdown, Icon, Popover } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { RingSpinner } from '@renderer/components/ui/spinner'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { SettingSwitch } from '@renderer/features/settings/controls'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useHostName } from '@renderer/stores/window-host'
@@ -47,7 +48,7 @@ function CopyButton({ text, label }: { text: string; label: string }) {
       size="sm"
       variant="secondary"
       onClick={() => {
-        void navigator.clipboard.writeText(text).then(() => {
+        void copyOrTell(text, () => {
           setCopied(true)
           setTimeout(() => setCopied(false), 1500)
         })
@@ -159,7 +160,7 @@ function ConnectPanel({
             variant="primary"
             icon={<Icon icon={Link04Icon} size={14} />}
             onClick={() => {
-              void navigator.clipboard.writeText(userCode).catch(() => {})
+              void copyOrTell(userCode)
               openPage(verificationUri)
             }}
           >

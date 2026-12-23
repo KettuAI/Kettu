@@ -30,6 +30,7 @@ import { ThemedLabelButton } from '@renderer/components/ui/themed-button'
 import { SheetInput } from '@renderer/components/ui/themed-field'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { useUiPart } from '@renderer/components/ui/ui-part'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { errorMessage, reloadAppWindow } from '@renderer/lib/host'
 import { usePersistentStyles, type PersistentStyleSheet } from '@renderer/lib/persistent-styles'
 import { LIMIT_TEXT, type LimitLevel } from '@renderer/lib/plan-limit'
@@ -620,7 +621,7 @@ export function CopyAction({ text, label }: { text: string | (() => string); lab
       label={label}
       icon={copied ? Tick02Icon : Copy01Icon}
       onClick={() => {
-        void navigator.clipboard.writeText(typeof text === 'function' ? text() : text).then(() => {
+        void copyOrTell(typeof text === 'function' ? text() : text, () => {
           setCopied(true)
           setTimeout(() => setCopied(false), 1500)
         })

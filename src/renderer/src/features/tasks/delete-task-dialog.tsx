@@ -17,7 +17,7 @@ import { DialogNote, DialogOption } from '@renderer/components/ui/dialog-parts'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
-import { copyText } from '@renderer/features/settings/remote-web-admin'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { toastRemoval } from '@renderer/features/worktrees/remove-worktree-model'
 import { WorktreeStake } from '@renderer/features/worktrees/worktree-stake'
@@ -257,9 +257,7 @@ function LeftRow({ entry, named, going }: { entry: LeftWorktree; named: boolean;
       : []),
     ...(entry.others ? [t('leftBehind.inUse', { count: entry.others })] : []),
   ]
-  const copy = async () => {
-    if (await copyText(entry.path)) toast(t('kept.pathCopied'))
-  }
+  const copy = () => copyOrTell(entry.path, () => toast(t('kept.pathCopied')))
   return (
     <li className="flex min-w-0 flex-col gap-1.5">
       <div className="flex min-w-0 items-start gap-2">

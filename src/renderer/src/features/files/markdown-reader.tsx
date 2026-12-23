@@ -3,6 +3,7 @@
 // passage carrying the lines of the blocks it lies in.
 
 import '@renderer/viewers/document/reader.css'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { BoundedMap } from '@renderer/lib/bounded-map'
 import 'katex/dist/katex.min.css'
 import './markdown-reader.css'
@@ -351,7 +352,9 @@ export default function MarkdownReader({
       codeBlockHeads({
         label: t('common:actions.copy'),
         copiedLabel: t('common:actions.copied'),
-        write: (code) => navigator.clipboard.writeText(code),
+        write: async (code) => {
+          if (!(await copyOrTell(code))) throw new Error('The browser refused the copy')
+        },
       }),
       pictures(drawDiagram, diagramTheme),
     ],

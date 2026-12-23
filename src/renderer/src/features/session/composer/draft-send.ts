@@ -9,9 +9,10 @@ import {
   timedOut,
   type PendingSend,
 } from '@shared/pending-send'
+import { randomId } from '@shared/random-id'
 import type { SessionView } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
-import { askWhetherSent, newRequestId } from '@renderer/lib/send-once'
+import { askWhetherSent } from '@renderer/lib/send-once'
 import { draftAttachments, setDraftAttachments } from '@renderer/stores/attachments'
 import { commentsOf, removeComments } from '@renderer/stores/reply-comments'
 import { draftArtifactAttachments, setDraftArtifactAttachments } from './artifact-attachments'
@@ -120,7 +121,7 @@ export function draftSend(
   const pending = nextSend(
     taken.pending,
     { scope, message: messageOf(draft, taken), options: fingerprint(options) },
-    newRequestId,
+    randomId,
   )
   return { pending, again: pending === taken.pending }
 }

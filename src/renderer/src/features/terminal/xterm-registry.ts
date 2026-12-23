@@ -6,6 +6,7 @@ import { DEFAULT_TERMINAL_SIZE, TERMINAL_FLOW } from '@shared/terminal-host'
 import { emitAppEvent } from '@renderer/app/events'
 import { openSessionLink } from '@renderer/features/session/open-link'
 import { isShellResizing } from '@renderer/features/shell/shell-resize'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { createCssColorResolver } from '@renderer/lib/css-color'
 import { notifyTerminal, terminalHost, terminals } from '@renderer/lib/host'
 import { isMac, isMod, isWeb, platform } from '@renderer/lib/platform'
@@ -744,7 +745,7 @@ function dispose(id: string, detachHost = false): void {
 
 export async function copySelection(instance: Instance): Promise<void> {
   const text = instance.term.getSelection()
-  if (text) await navigator.clipboard.writeText(text)
+  if (text) await copyOrTell(text)
 }
 
 export async function pasteClipboard(instance: Instance): Promise<void> {

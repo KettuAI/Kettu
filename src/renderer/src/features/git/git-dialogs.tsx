@@ -75,6 +75,7 @@ import {
 } from '@renderer/components/ui/select'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import {
@@ -1071,7 +1072,7 @@ function LogView({ projectPath }: { projectPath: string }) {
   const [copied, setCopied] = useState(false)
   const log = failed?.log ?? ''
   const copy = (): void => {
-    void navigator.clipboard.writeText(log).then(() => {
+    void copyOrTell(log, () => {
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
     })

@@ -9,17 +9,14 @@ import type { IconSvgElement } from '@hugeicons/react'
 import type { TFunction } from 'i18next'
 import type { PageErrors } from '@shared/artifact-runtime/page-errors'
 import type { MenuItem } from '@renderer/components/affect/app-shell'
-import { toast } from '@renderer/components/ui/toast'
-import { errorMessage } from '@renderer/lib/host'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { PAGE_WIDTHS, setPageWidth, type PageWidth } from '@renderer/stores/artifact-page-width'
 import { errorLines } from './page-error-handoff'
 
 const WIDTH_ICON = { 1280: ComputerIcon, 768: Tablet01Icon, 390: SmartPhone01Icon } as const
 
 export function copyPageErrors(pages: readonly PageErrors[]): void {
-  void navigator.clipboard
-    .writeText(errorLines(pages).join('\n'))
-    .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
+  void copyOrTell(errorLines(pages).join('\n'))
 }
 
 export function pageWidthIcon(width: PageWidth): IconSvgElement {

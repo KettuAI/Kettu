@@ -3,12 +3,14 @@
 
 import { create } from 'zustand'
 import type { HostEvent } from '@shared/agent-host'
-import type {
-  SessionReminder,
-  SessionReminderHow,
-  SetReminderParams,
+import {
+  parseSessionReminder,
+  REMINDER_CHANGED,
+  type SessionReminder,
+  type SessionReminderHow,
+  type SetReminderParams,
 } from '@shared/session-reminders'
-import { host, hostAt, sessionHost } from '@renderer/lib/host'
+import { errorCode, host, hostAt, sessionHost } from '@renderer/lib/host'
 
 type Changed = Extract<HostEvent, { type: 'reminder.changed' }>
 
@@ -22,8 +24,21 @@ export const useRemindersStore = create<RemindersStore>()(() => ({ byId: {}, ope
 
 /** Which host each reminder is of. */
 const hosts = new Map<string, string | null>()
-/** The read each host is in, with the events that came and the sessions opened meanwhile. */
-const loads = new Map<string | null, { events: Changed[]; opened: Set<string> }>()
+
+/** A read of a host's reminders, over its tries. */
+interface Load {
+  /** What came since the last try began. */
+  events: Changed[]
+  /** The sessions opened meanwhile. */
+  opened: Set<string>
+  retry?: ReturnType<typeof setTimeout>
+}
+
+/** The read each host is in. */
+const loads = new Map<string | null, Load>()
+
+/** How long to wait after each failed try; past the last, the next connection reads them. */
+const RETRY_MS = [2_000, 5_000, 15_000, 30_000, 60_000]
 
 function put(byId: Record<string, SessionReminder>): void {
   const openBySession: Record<string, SessionReminder> = {}
@@ -52,12 +67,16 @@ function apply(
 }
 
 /** Reads a host's reminders. One from before it had any answers with an error, and has none. */
-export async function loadReminders(hostId: string | null): Promise<void> {
-  const load = {
-    events: [] as Changed[],
-    opened: loads.get(hostId)?.opened ?? new Set<string>(),
-  }
+export function loadReminders(hostId: string | null): Promise<void> {
+  const opened = loads.get(hostId)?.opened ?? new Set<string>()
+  stopLoad(hostId)
+  const load: Load = { events: [], opened }
   loads.set(hostId, load)
+  return read(hostId, load, 0)
+}
+
+async function read(hostId: string | null, load: Load, tries: number): Promise<void> {
+  load.events = []
   try {
     const { reminders } = await hostAt(hostId, 'reminders.list', {})
     if (loads.get(hostId) !== load) return
@@ -67,12 +86,26 @@ export async function loadReminders(hostId: string | null): Promise<void> {
     }
     for (const event of load.events) byId = apply(byId, event, hostId)
     put(byId)
-    load.opened.forEach(handleDue)
-  } catch {
-    // The host is older, or went away again; its next connection reads them.
-  } finally {
-    if (loads.get(hostId) === load) loads.delete(hostId)
+  } catch (error) {
+    if (loads.get(hostId) !== load) return
+    const wait = RETRY_MS[tries]
+    if (wait !== undefined && errorCode(error) !== 'unknown_method') {
+      load.retry = setTimeout(() => void read(hostId, load, tries + 1), wait)
+      return
+    }
   }
+  loads.delete(hostId)
+  load.opened.forEach(handleDue)
+}
+
+function stopLoad(hostId: string | null): void {
+  clearTimeout(loads.get(hostId)?.retry)
+  loads.delete(hostId)
+}
+
+/** This computer's host went away; what it told stays until its reminders are read again. */
+export function remindersHostLost(): void {
+  stopLoad(null)
 }
 
 export function receiveReminder(event: Changed, hostId: string | null): void {
@@ -86,7 +119,7 @@ export function receiveReminder(event: Changed, hostId: string | null): void {
 }
 
 export function remindersHostClosed(hostId: string): void {
-  loads.delete(hostId)
+  stopLoad(hostId)
   put(without(hostId))
 }
 
@@ -103,8 +136,17 @@ function took<T extends SessionReminder | null>(reminder: T): T {
   return reminder
 }
 
-export const setReminder = async (params: SetReminderParams): Promise<SessionReminder> =>
-  took((await host('reminders.set', params)).reminder)
+/** Sets one; null when it was changed since `expected`, and the store has it as it is now. */
+export async function setReminder(params: SetReminderParams): Promise<SessionReminder | null> {
+  try {
+    return took((await host('reminders.set', params)).reminder)
+  } catch (error) {
+    const data = (error as { data?: { reason?: unknown; reminder?: unknown } } | null)?.data
+    if (data?.reason !== REMINDER_CHANGED) throw error
+    took(parseSessionReminder(data.reminder))
+    return null
+  }
+}
 
 export const cancelReminder = async (sessionId: string) =>
   (await host('reminders.cancel', { sessionId })).cancelled
@@ -121,9 +163,8 @@ export const completeReminder = async (
  */
 export function remindedSessionsOpened(sessionIds: readonly string[]): void {
   for (const id of sessionIds) {
-    const load = loads.get(sessionHost(id))
-    if (load) load.opened.add(id)
-    else handleDue(id)
+    loads.get(sessionHost(id))?.opened.add(id)
+    handleDue(id)
   }
 }
 

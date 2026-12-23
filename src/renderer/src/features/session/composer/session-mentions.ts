@@ -32,6 +32,7 @@ import {
 } from '@shared/bot-session-mentions'
 import { botWorkVisibility, isBotPlaceGrant, type BotView } from '@shared/bots'
 import type { Platform } from '@shared/platform'
+import { randomId } from '@shared/random-id'
 import { toast } from '@renderer/components/ui/toast'
 import { botHost, host, hostAt } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
@@ -129,10 +130,7 @@ export function restoreEditableSessionMentions(
 
 function nextSessionTokenId(used: ReadonlySet<string>): string {
   for (let attempt = 0; attempt < 8; attempt++) {
-    const random =
-      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? crypto.randomUUID().replace(/-/g, '').slice(0, 8)
-        : Math.random().toString(36).slice(2, 10)
+    const random = randomId().replace(/-/g, '').slice(0, 8)
     const id = `s${random}`
     if (!used.has(id)) return id
   }

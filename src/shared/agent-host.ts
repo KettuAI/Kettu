@@ -3867,9 +3867,10 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   // The sessions a port shows in front, none for a page; a turn that ends out of view is unread.
   // `focused` reports whether that window has OS focus (defaults to true when omitted). `opened`
   // names those the user just opened, which ends their manual unread mark; without it, as from an
-  // older client, each one that comes into view counts as opened.
+  // older client, each one that comes into view counts as opened. `reminders` says that the client
+  // shows reminders itself, so opening a session does not handle its due one.
   'sessions.show': {
-    params: { sessionIds: string[]; focused?: boolean; opened?: string[] }
+    params: { sessionIds: string[]; focused?: boolean; opened?: string[]; reminders?: boolean }
     result: void
   }
   'sessions.prompt': {
