@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import en from './locales/en/settings.json'
+import zh from './locales/zh-CN/settings.json'
 import {
   autoArchiveRefusalMessage,
   checkAutoArchivePolicy,
@@ -76,6 +78,15 @@ describe('session auto-archive policy (#4923)', () => {
     )
     expect(autoArchiveRefusalMessage('user_session_disabled', 'Fix bug')).toContain(
       'conversation.auto-archive-finished-sessions',
+    )
+    expect(autoArchiveRefusalMessage('user_session_disabled', 'Fix bug')).toContain(
+      'Sub-sessions an agent started itself are not affected',
+    )
+    expect(en.conversation.autoArchiveFinishedSessions.description).toContain(
+      'Sub-sessions an agent started itself are not affected.',
+    )
+    expect(zh.conversation.autoArchiveFinishedSessions.description).toContain(
+      '智能体自己派出的子会话不受影响',
     )
 
     // Delegated non-bot_work child session remains archivable by its parent

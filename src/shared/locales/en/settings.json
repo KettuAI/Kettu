@@ -390,7 +390,7 @@
     },
     "autoArchiveFinishedSessions": {
       "name": "Allow agents to archive sessions",
-      "description": "On by default. Grants agents permission to archive finished sessions when needed—finished sessions are not automatically archived after every task. Turn off to block agents from archiving regular sessions.",
+      "description": "On by default. Grants agents permission to archive finished sessions when needed—finished sessions are not automatically archived after every task. Turn off to block agents from archiving regular sessions. Sub-sessions an agent started itself are not affected.",
       "keywords": "archive agent session permission sidebar keep manual auto archive finished"
     },
     "archiveInactive": {
