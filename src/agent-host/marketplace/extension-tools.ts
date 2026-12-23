@@ -1515,7 +1515,7 @@ export class ExtensionTools {
             : ''
         const text =
           (again
-            ? `Loaded plugin "${installed.contents.title}" (id ${installed.id}) from its folder again. ${RELOAD_PLUGIN} does so without a card while it asks for nothing more.`
+            ? `Loaded plugin "${installed.contents.title}" (id ${installed.id}) from its folder again. ${RELOAD_PLUGIN} does so without a card while it asks for nothing more and adds or changes no skill, command, role or workflow.`
             : asked
               ? `Installed plugin "${installed.contents.title}" (id ${installed.id}).`
               : `Installed plugin "${installed.contents.title}" (id ${installed.id}); the user can undo this from the thread.`) +
