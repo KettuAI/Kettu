@@ -220,6 +220,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'sessions.discard': HOST_MS,
   'sessions.import': AGENT_MS,
   'sessions.discoverImportable': AGENT_MS,
+  'sessions.importableTitles': HOST_MS,
   'sessions.previewImportable': HOST_MS,
   'sessions.importBatch': AGENT_MS,
   'sessions.registerImportConfigDir': HOST_MS,

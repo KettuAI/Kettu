@@ -11412,6 +11412,7 @@ export class AgentHost {
       'sessions.discard': ({ sessionId }) => sessions.discard(sessionId),
       'sessions.import': (params) => sessions.importSession(params),
       'sessions.discoverImportable': (params) => sessions.discoverImportable(params),
+      'sessions.importableTitles': (params) => sessions.importableTitles(params),
       'sessions.previewImportable': (params) => sessions.previewImportable(params),
       'sessions.importBatch': (params) => sessions.importBatch(params),
       'sessions.registerImportConfigDir': (params) => this.registerImportConfigDir(params),
