@@ -29,6 +29,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@renderer/components/ui/dialog'
+import { Spinner } from '@renderer/components/ui/spinner'
 import { cn } from '@renderer/lib/utils'
 import { useDark } from '@renderer/hooks/use-dark'
 import { errorMessage } from '@renderer/lib/host'
@@ -40,7 +41,7 @@ import {
   getCachedReleaseNotes,
   getCachedReleaseNotesRange,
   releaseNotesCacheKey,
-  restartToUpdate,
+  restartFromReleaseNotes,
   setCachedReleaseNotesRange,
   useUpdatesStore,
   type ReleaseNotesContext,
@@ -85,6 +86,8 @@ export interface ReleaseNotesDialogViewProps {
   onOpenChange: (open: boolean) => void
   onRetry: () => void
   onRestartToUpdate: () => void
+  /** The press on Restart is being carried out. */
+  restarting?: boolean
 }
 
 export function ReleaseNotesDialogView({
@@ -103,6 +106,7 @@ export function ReleaseNotesDialogView({
   onOpenChange,
   onRetry,
   onRestartToUpdate,
+  restarting = false,
 }: ReleaseNotesDialogViewProps) {
   const { t, i18n } = useTranslation('updates')
   const locale: Locale = activeReleaseLocale(i18n.language)
@@ -185,7 +189,8 @@ export function ReleaseNotesDialogView({
         <Button variant="outline" size="md" onClick={closeDialog}>
           {t('releaseNotes.later')}
         </Button>
-        <Button size="md" onClick={onRestartToUpdate}>
+        <Button size="md" disabled={restarting} onClick={onRestartToUpdate}>
+          {restarting && <Spinner />}
           {t('releaseNotes.restartToUpdate')}
         </Button>
       </>
@@ -368,6 +373,7 @@ function ReleaseNotesDialogSession({ target }: { target: ReleaseNotesTarget }) {
   }, [target.fromVersion, normalized])
 
   const [attempt, setAttempt] = useState(0)
+  const [restarting, setRestarting] = useState(false)
   const [selectedVersion, setSelectedVersion] = useState(normalized)
   const compactHeight = useCompactDialogHeight(true)
 
@@ -453,8 +459,9 @@ function ReleaseNotesDialogSession({ target }: { target: ReleaseNotesTarget }) {
   }
 
   const handleRestartToUpdate = () => {
-    closeReleaseNotes()
-    restartToUpdate()
+    if (restarting) return
+    setRestarting(true)
+    void restartFromReleaseNotes().finally(() => setRestarting(false))
   }
 
   const canRestart = readyVersion !== null && releaseNotesCacheKey(readyVersion) === normalized
@@ -478,6 +485,7 @@ function ReleaseNotesDialogSession({ target }: { target: ReleaseNotesTarget }) {
       }}
       onRetry={handleRetry}
       onRestartToUpdate={handleRestartToUpdate}
+      restarting={restarting}
     />
   )
 }
