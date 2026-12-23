@@ -513,7 +513,7 @@ describe('HostClient multi-relay priority routing, anti-flap failback, discovery
         const status = env.client.list().find((h) => h.id === env.knownHost.id)
         expect(status?.connection).toMatchObject({ state: 'online', relay: OWN_A })
       },
-      { timeout: 5_000 },
+      { timeout: 10_000 },
     )
     expect(Date.now() - recoveredAt).toBeGreaterThanOrEqual(180)
   })

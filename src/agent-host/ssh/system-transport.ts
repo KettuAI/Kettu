@@ -61,6 +61,7 @@ import {
   type RunOptions,
   type SystemControlEntry,
 } from './system-sign-in-runs'
+import { controlSocketName, leftControlSockets } from './left-controls'
 import {
   appendBounded,
   classifyAuthFailureReason,
@@ -238,11 +239,7 @@ export class SystemSshTransport implements SshTransport {
     }
 
     const uid = process.getuid?.() ?? 0
-    const xdg = process.env.XDG_RUNTIME_DIR?.trim()
-    const preferred =
-      this.platform === 'linux' && xdg && xdg.length <= 44
-        ? path.join(xdg, 'kt-ssh')
-        : `/tmp/kt-ssh-${uid}`
+    const preferred = this.sharedControlDir()
 
     try {
       await mkdir(preferred, { recursive: true, mode: 0o700 })
@@ -261,6 +258,25 @@ export class SystemSshTransport implements SshTransport {
     return fallback
   }
 
+  /** The directory the control sockets of every Kettu host of this user are in. */
+  private sharedControlDir(): string {
+    if (this.explicitControlDir) return this.explicitControlDir
+    const xdg = process.env.XDG_RUNTIME_DIR?.trim()
+    return this.platform === 'linux' && xdg && xdg.length <= 44
+      ? path.join(xdg, 'kt-ssh')
+      : `/tmp/kt-ssh-${process.getuid?.() ?? 0}`
+  }
+
+  /**
+   * Closes the connections that hosts which ended without closing them left to their masters, with
+   * the commands still running over them.
+   */
+  async closeLeftControls(): Promise<void> {
+    if (!this.supportsControlMaster) return
+    const left = await leftControlSockets(this.sharedControlDir())
+    await Promise.all(left.map((file) => this.exitControlMaster(file, 'kettu')))
+  }
+
   /** Builds a unique short (< 84 byte) Unix socket path for one control entry. */
   private async controlSocketPath(sessionId: string, serverId: string): Promise<string | null> {
     if (!this.supportsControlMaster) return null
@@ -271,7 +287,7 @@ export class SystemSshTransport implements SshTransport {
       .update(`${this.instanceId}\0${seq}\0${nonce}\0${sessionId}\0${serverId}`)
       .digest('hex')
       .slice(0, Math.max(8, 13 - seq.length))
-    const fileName = `s-${digest}-${seq}`
+    const fileName = controlSocketName(`${digest}-${seq}`)
     const sockPath = path.join(dir, fileName)
     if (Buffer.byteLength(sockPath, 'utf8') > MAX_UNIX_CONTROL_PATH_BYTES) {
       // Fall back to a shorter /tmp dir if a custom controlDir exceeded the sun_path budget.

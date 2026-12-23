@@ -77,6 +77,7 @@ function makeHarness(tmpDir: string) {
   const restored: string[] = []
   const emitted: Array<{ type: string; bot?: unknown }> = []
   const shownChangedIds: string[] = []
+  const sshAccess = { changed: () => {} }
 
   const bridge: BotSessionBridge = {
     createMainSession: vi.fn(
@@ -200,6 +201,7 @@ function makeHarness(tmpDir: string) {
         emitted.push(event as { type: string; bot?: unknown })
       },
       log: () => {},
+      sshAccessChanged: () => sshAccess.changed(),
       reportDebounceMs: 5,
     })
     managers.push(manager)
@@ -222,6 +224,7 @@ function makeHarness(tmpDir: string) {
     restored,
     emitted,
     shownChangedIds,
+    sshAccess,
     makeManager,
     disposeAll: async () => {
       for (const manager of managers.splice(0)) await manager.dispose()
@@ -647,6 +650,47 @@ describe('BotManager chats', () => {
     await again.load()
     expect(usable(again, false)).toEqual(['srv-0', 'srv-1', 'srv-2'])
     expect(usable(again, true)).toEqual(['srv-0', 'srv-2'])
+  })
+
+  it('says when what a session may use over SSH shrinks, before a deleted Bot is taken down', async () => {
+    const manager = h.makeManager()
+    const ssh = (serverId: string) =>
+      ({ kind: 'ssh', serverId, name: serverId, level: 'exec' }) as const
+    const bot = await manager.create({
+      name: 'Dev',
+      handle: 'dev',
+      agentId: 'claude-code',
+      chatLevel: 'commands',
+      grants: [ssh('srv-1'), ssh('srv-2')],
+    })
+    const { sessionId } = await manager.sendMain({ botId: bot.id, text: 'Restart the relay' })
+    const ref = { botId: bot.id, botName: 'Dev', role: 'main' as const }
+    await manager.grantSsh(ref, sessionId, {
+      serverId: 'srv-3',
+      level: 'exec',
+      name: 'srv-3',
+      permanent: false,
+    })
+    let told: string[] = []
+    h.sshAccess.changed = () => {
+      const { servers } = manager.sshGrantsFor(ref, sessionId, false, true)
+      told = servers.map((server) => `${server.serverId}:${server.level}`)
+    }
+
+    await manager.update(bot.id, { grants: [ssh('srv-2')] })
+    expect(told).toEqual(['srv-2:exec', 'srv-3:exec'])
+    manager.clearTemporaryGrantsForSession(sessionId)
+    expect(told).toEqual(['srv-2:exec'])
+    await manager.setChatLevel(bot.id, botChats(await manager.get(bot.id))[0]!.id, 'read')
+    expect(told).toEqual(['srv-2:read'])
+
+    let whenTakenDown: string[] | null = null
+    vi.mocked(h.bridge.deleteSession).mockImplementationOnce(async () => {
+      whenTakenDown = told
+    })
+    await manager.delete(bot.id)
+    expect(whenTakenDown).toEqual([])
+    expect(told).toEqual([])
   })
 
   it('reports, asks and shows work in the chat that handed it out', async () => {

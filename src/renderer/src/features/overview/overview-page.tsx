@@ -130,6 +130,7 @@ import {
 } from './inbox-model'
 import { OverviewAlertStrip } from './overview-alerts'
 import { PanoramaView } from './panorama-view'
+import { QueueChunks } from './queue-chunks'
 import { HomeMark, QueueBlockingRow, QueueBotDeliveryRow, QueueMessageRow } from './queue-rows'
 import { ResolvedView, type ResolvedHistoryEntry } from './resolved-view'
 import { useReviewContextChips, type ContextDrawerSubject } from './use-context-drawer'
@@ -1596,7 +1597,8 @@ export default function OverviewPage() {
             idx < 0 ? 0 : Math.max(0, Math.min(visibleKeys.length - 1, idx + action.delta))
           const nextKey = visibleKeys[nextIdx]!
           selectRow(nextKey)
-          scrollRowIntoView(nextKey)
+          // Once it is drawn: the part of the queue it is in may not have been.
+          requestAnimationFrame(() => scrollRowIntoView(nextKey))
           return
         }
         case 'clear-batch':
@@ -2269,42 +2271,44 @@ export default function OverviewPage() {
                             {visibleGrouped.delivery.length}
                           </span>
                         </div>
-                        {visibleGrouped.delivery.map((entry) => {
-                          const remoteHost =
-                            namesHosts && effectiveHostFilter === null
-                              ? hostName(entry.hostId)
-                              : null
-                          if (entry.kind === 'bot_delivery') {
+                        <QueueChunks entries={visibleGrouped.delivery} activeKey={activeKey}>
+                          {(entry) => {
+                            const remoteHost =
+                              namesHosts && effectiveHostFilter === null
+                                ? hostName(entry.hostId)
+                                : null
+                            if (entry.kind === 'bot_delivery') {
+                              return (
+                                <QueueBotDeliveryRow
+                                  key={entry.key}
+                                  rowKey={entry.key}
+                                  request={entry.request}
+                                  selected={!picking && entry.key === activeKey}
+                                  remoteHost={remoteHost}
+                                  now={now}
+                                  onSelect={selectRow}
+                                />
+                              )
+                            }
+                            if (entry.kind !== 'message') return null
+                            const tag = messageTagOf(entry.item)
                             return (
-                              <QueueBotDeliveryRow
+                              <QueueMessageRow
                                 key={entry.key}
                                 rowKey={entry.key}
-                                request={entry.request}
+                                msg={entry.item}
+                                msgHostId={entry.hostId}
                                 selected={!picking && entry.key === activeKey}
+                                sending={messageSentHold?.key === entry.key}
+                                tagLabel={tag.label}
+                                tagTone={tag.tone}
                                 remoteHost={remoteHost}
                                 now={now}
                                 onSelect={selectRow}
                               />
                             )
-                          }
-                          if (entry.kind !== 'message') return null
-                          const tag = messageTagOf(entry.item)
-                          return (
-                            <QueueMessageRow
-                              key={entry.key}
-                              rowKey={entry.key}
-                              msg={entry.item}
-                              msgHostId={entry.hostId}
-                              selected={!picking && entry.key === activeKey}
-                              sending={messageSentHold?.key === entry.key}
-                              tagLabel={tag.label}
-                              tagTone={tag.tone}
-                              remoteHost={remoteHost}
-                              now={now}
-                              onSelect={selectRow}
-                            />
-                          )
-                        })}
+                          }}
+                        </QueueChunks>
                       </section>
                     )}
 
@@ -2316,29 +2320,31 @@ export default function OverviewPage() {
                             {visibleGrouped.failure.length}
                           </span>
                         </div>
-                        {visibleGrouped.failure.map((entry) => {
-                          if (entry.kind !== 'message') return null
-                          const tag = messageTagOf(entry.item)
-                          const remoteHost =
-                            namesHosts && effectiveHostFilter === null
-                              ? hostName(entry.hostId)
-                              : null
-                          return (
-                            <QueueMessageRow
-                              key={entry.key}
-                              rowKey={entry.key}
-                              msg={entry.item}
-                              msgHostId={entry.hostId}
-                              selected={!picking && entry.key === activeKey}
-                              sending={messageSentHold?.key === entry.key}
-                              tagLabel={tag.label}
-                              tagTone={tag.tone}
-                              remoteHost={remoteHost}
-                              now={now}
-                              onSelect={selectRow}
-                            />
-                          )
-                        })}
+                        <QueueChunks entries={visibleGrouped.failure} activeKey={activeKey}>
+                          {(entry) => {
+                            if (entry.kind !== 'message') return null
+                            const tag = messageTagOf(entry.item)
+                            const remoteHost =
+                              namesHosts && effectiveHostFilter === null
+                                ? hostName(entry.hostId)
+                                : null
+                            return (
+                              <QueueMessageRow
+                                key={entry.key}
+                                rowKey={entry.key}
+                                msg={entry.item}
+                                msgHostId={entry.hostId}
+                                selected={!picking && entry.key === activeKey}
+                                sending={messageSentHold?.key === entry.key}
+                                tagLabel={tag.label}
+                                tagTone={tag.tone}
+                                remoteHost={remoteHost}
+                                now={now}
+                                onSelect={selectRow}
+                              />
+                            )
+                          }}
+                        </QueueChunks>
                       </section>
                     )}
 

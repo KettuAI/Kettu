@@ -9,6 +9,7 @@ import {
   validateAvatarRig,
   type AvatarRig,
 } from './avatar-rig'
+import { avatarRigDraws } from './avatar-rig-states'
 import { listingField, pickLocalized } from './listing-locale'
 import { isReadmeFile, LISTING_FILE } from './listing-manifest'
 import { formatPortErrorMessage, portErrorCode } from './port-rpc'
@@ -1036,6 +1037,19 @@ export function validateAvatarPackFiles(
     modes: AVATAR_PACK_MODES.filter((m) => modeSet.has(m)),
     mimeByPath,
   }
+}
+
+/**
+ * The states an avatar has neither an image nor a rig for. The format needs only `idle`; the
+ * Marketplace lists a version only when every avatar has them all.
+ */
+export function missingAvatarStates(
+  avatar: Pick<AvatarPackAvatar, 'states' | 'rig'>,
+): AvatarPackState[] {
+  const { states, rig } = avatar
+  return AVATAR_PACK_STATES.filter(
+    (state) => !states[state] && !(rig && avatarRigDraws(rig, state)),
+  )
 }
 
 /** Resolves a pack or character display name for the current UI locale. */

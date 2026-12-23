@@ -1049,6 +1049,11 @@ export class SshClientPool {
     )
   }
 
+  /** Closes the system-ssh connections a host that did not stop properly left open. */
+  closeLeftControls(): Promise<void> {
+    return this.systemTransport.closeLeftControls()
+  }
+
   /** Awaits pending system-ssh ControlMaster exit calls (for tests and graceful shutdown). */
   flushSystemTeardowns(): Promise<void> {
     return this.systemTransport.flushTeardowns()
@@ -1098,15 +1103,24 @@ export class SshClientPool {
     return closed
   }
 
-  /** Destroys connections for specific server ids within one session (e.g. lease revocation). */
-  disconnectServers(sessionId: string, serverIds: readonly string[]): number {
+  /**
+   * Destroys connections for specific server ids within one session (e.g. lease revocation), with
+   * `throughHops` also those that pass through one of them.
+   */
+  disconnectServers(
+    sessionId: string,
+    serverIds: readonly string[],
+    options?: { throughHops?: boolean },
+  ): number {
     if (serverIds.length === 0) return 0
-    const idSet = new Set(serverIds)
-    let closed = this.revokePendingConnections(
-      (pending) => pending.sessionId === sessionId && idSet.has(pending.serverId),
-    )
+    const matches = (to: PendingConnection | PooledConnection): boolean =>
+      to.sessionId === sessionId &&
+      serverIds.some(
+        (id) => to.serverId === id || (options?.throughHops === true && to.hopServerIds.has(id)),
+      )
+    let closed = this.revokePendingConnections(matches)
     for (const [key, entry] of [...this.connections.entries()]) {
-      if (entry.sessionId === sessionId && idSet.has(entry.serverId)) {
+      if (matches(entry)) {
         this.teardownEntry(key, entry)
         closed++
       }

@@ -743,6 +743,8 @@ export interface FilterMentionableSessionsOptions {
   includeArchived?: boolean
   /** Optional free-text filter matched against session title and project name. */
   query?: string
+  /** Sessions their host found for `query`, which it matches on more than is read here. */
+  matchedIds?: ReadonlySet<string>
   /** Fallback title when a session has no title yet. */
   untitledLabel?: string
   /** Fallback project label for no-project sessions. */
@@ -775,6 +777,7 @@ export function filterMentionableSessions(
     currentProjectPlatform = 'linux',
     includeArchived = false,
     query = '',
+    matchedIds,
     untitledLabel = 'Untitled session',
     noProjectLabel = 'No project',
   } = options
@@ -800,7 +803,7 @@ export function filterMentionableSessions(
         noProjectLabel
     const hostName = candidate.hostName ? singleLineText(candidate.hostName) || null : null
 
-    if (needle !== '') {
+    if (needle !== '' && !matchedIds?.has(candidate.sessionId)) {
       const hay = `${title}\n${projectName}`.toLowerCase()
       if (!hay.includes(needle)) continue
     }

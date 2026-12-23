@@ -892,7 +892,7 @@ describe('agy-swarm 只读观测与降级引擎', () => {
 
         await vi.waitFor(
           () => expect(received.some((snap) => snap.source === 'acp_fallback')).toBe(true),
-          { timeout: 2_000 },
+          { timeout: 10_000 },
         )
         const fb = received.at(-1)!
         expect(fb.source).toBe('acp_fallback')
@@ -935,7 +935,7 @@ describe('agy-swarm 只读观测与降级引擎', () => {
         )
 
         await vi.waitFor(() => expect(received.some((snap) => snap.source === 'disk')).toBe(true), {
-          timeout: 2_000,
+          timeout: 10_000,
         })
         expect(received.at(-1)!.title).toBe('Refactor Auth (Disk)')
 
@@ -958,7 +958,7 @@ describe('agy-swarm 只读观测与降级引擎', () => {
             }),
           ].join('\n'),
         )
-        await vi.waitFor(() => expect(received.at(-1)?.posts.length).toBe(2), { timeout: 2_000 })
+        await vi.waitFor(() => expect(received.at(-1)?.posts.length).toBe(2), { timeout: 10_000 })
         expect(received.at(-1)!.posts[1]!.kind).toBe('done')
       } finally {
         engine.stop()

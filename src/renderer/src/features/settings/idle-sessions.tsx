@@ -1,4 +1,4 @@
-// Settings › Agents › Idle sessions: when this host's idle Claude Code sessions let their agent go,
+// Settings › Agents › Idle sessions: when this host's idle sessions let their agent go,
 // with the memory state and the rule it gives under Auto, any Claude Code version whose resumes
 // lost the prompt cache, and whether idle sessions are compacted before that cache expires.
 

@@ -217,7 +217,11 @@ export function SshServersBody() {
       .then((result) =>
         setDiscovery(
           result.state === 'ok'
-            ? { state: 'ok', candidates: result.candidates }
+            ? {
+                state: 'ok',
+                candidates: result.candidates,
+                nonAsciiHosts: result.nonAsciiHosts ?? [],
+              }
             : { state: 'failed' },
         ),
       )
@@ -231,7 +235,7 @@ export function SshServersBody() {
     if (discovery.state !== 'ok') return discovery
     const aliases = new Set(servers.map((s) => s.alias.toLowerCase()))
     return {
-      state: 'ok',
+      ...discovery,
       candidates: discovery.candidates.map((c) => ({
         ...c,
         alreadyAdded: aliases.has(c.alias.toLowerCase()),

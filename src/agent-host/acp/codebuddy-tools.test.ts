@@ -28,6 +28,7 @@ import {
   CODEBUDDY_CLIENT_META,
   fromCodebuddy,
   parseCodebuddyContextBreakdown,
+  codebuddyCallSpeed,
 } from './codebuddy-tools'
 import {
   CODEBUDDY_NO_PERSIST_FLAG,
@@ -1530,7 +1531,15 @@ describe('CodeBuddy initial runtime model sync (#6629)', () => {
         last: { tokens: 300, ms: 6_000, firstTokenMs: 2_000 },
         recent: [{ rate: 50 }, { rate: 50 }],
         turn: { tokens: 500, ms: 10_000, requests: 2 },
+        firstToken: { ms: 3_000, requests: 2 },
       })
+      // Neither shown nor counted, any thinking of these calls is unknown.
+      expect(speed?.last.streamedTokens).toBeUndefined()
+      const thinking = {
+        _meta: { usage: { ...retried._meta.usage, completion_thinking_tokens: 120 } },
+      }
+      expect(codebuddyCallSpeed(thinking, false)?.streamedTokens).toBe(180)
+      expect(codebuddyCallSpeed(thinking, true)?.streamedTokens).toBe(300)
 
       // Neither a stopped turn nor replayed history adds a reading.
       cancelling = true

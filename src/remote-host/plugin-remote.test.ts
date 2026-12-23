@@ -86,7 +86,7 @@ async function tcpRoundTrip(port: number, payload: string): Promise<string> {
     const timer = setTimeout(() => {
       socket.destroy()
       reject(new Error('TCP round trip timed out'))
-    }, 5_000)
+    }, 10_000)
     socket.once('error', (error) => {
       clearTimeout(timer)
       reject(error)

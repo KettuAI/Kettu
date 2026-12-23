@@ -735,6 +735,38 @@ describe('the usage', () => {
   })
 })
 
+describe('output speed', () => {
+  /** Each unknown event moves the clock 10 ms. */
+  const wait = (ms: number) => Array.from({ length: ms / 10 }, () => ({ type: 'tick' }))
+  const speedOf = (before: unknown[], reasoning?: number) => {
+    const message = { role: 'assistant', timestamp: 5, content: [], stopReason: 'stop' }
+    const usage = { input: 10, output: 500, cacheRead: 0, cacheWrite: 0, reasoning }
+    const update = { type: 'text_delta', contentIndex: 1, delta: 'Hi' }
+    const { thread } = run([
+      { type: 'turn_start' },
+      ...wait(1_000),
+      { type: 'message_start', message },
+      ...before,
+      ...wait(1_000),
+      { type: 'message_update', assistantMessageEvent: update },
+      ...wait(1_000),
+      { type: 'message_end', message: { ...message, usage: { ...usage, totalTokens: 510 } } },
+    ])
+    return thread.session.speed!.last
+  }
+
+  it('counts thinking after the first output only once its block started', () => {
+    const update = { type: 'thinking_start', contentIndex: 0 }
+    const started = speedOf([{ type: 'message_update', assistantMessageEvent: update }], 300)
+    expect(started).toMatchObject({ firstTokenMs: 1_020, streamedTokens: 500 })
+    // Counted but never shown: it came before the text.
+    const hidden = speedOf([], 300)
+    expect(hidden).toMatchObject({ firstTokenMs: 2_020, streamedTokens: 200 })
+    // Not counted either, so whether there was any is unknown.
+    expect(speedOf([]).streamedTokens).toBeUndefined()
+  })
+})
+
 describe('a replay of stored entries', () => {
   const branch = activeBranch(stored.entries as PiEntry[], stored.leafId)
   const { entries, effects, thread } = run(branch, { replaying: true })

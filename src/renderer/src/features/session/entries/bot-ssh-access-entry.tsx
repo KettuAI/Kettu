@@ -12,6 +12,7 @@ import {
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
+import { sshServerDisplayName } from '@shared/ssh-vault'
 import type { BotSshAccessDecision, BotSshAccessEntry as Entry } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { PermissionRequest } from '@renderer/components/affect/permission-request'
@@ -91,7 +92,8 @@ function BotSshAccessCard({
             ) : undefined,
           }}
           action={action}
-          target={`${entry.alias} · ${entry.endpoint}`}
+          target={sshServerDisplayName(entry)}
+          targetDetail={entry.endpoint}
           toolIcon={<Icon icon={ServerStack01Icon} size={12} />}
           risk="risky"
           reason={entry.reason || undefined}
@@ -159,6 +161,7 @@ function BotSshAccessCard({
 function BotSshAccessLine({ entry, className }: { entry: Entry; className?: string }) {
   const { t } = useTranslation('bots')
   const outcome = entry.outcome!
+  const name = sshServerDisplayName(entry)
 
   if (outcome.decision === 'allow_once' || outcome.decision === 'allow_permanent') {
     return (
@@ -180,8 +183,11 @@ function BotSshAccessLine({ entry, className }: { entry: Entry; className?: stri
                 ? 'targetAccess.addedLine'
                 : 'targetAccess.onceLine'
             }
-            values={{ name: entry.alias, level: t('grants.sshAll') }}
+            values={{ name, level: t('grants.sshAll') }}
             components={{ b: <b /> }}
+            // The name is any text, so a tag in it stays text.
+            tOptions={{ interpolation: { escapeValue: true } }}
+            shouldUnescape
           />
         </span>
       </div>
@@ -190,10 +196,10 @@ function BotSshAccessLine({ entry, className }: { entry: Entry; className?: stri
 
   const text =
     outcome.decision === 'decline'
-      ? t('targetAccess.notDoneDeclined', { host: entry.alias })
+      ? t('targetAccess.notDoneDeclined', { host: name })
       : outcome.decision === 'expired'
-        ? t('targetAccess.notDoneExpired', { host: entry.alias })
-        : t('targetAccess.notDoneEnded', { host: entry.alias })
+        ? t('targetAccess.notDoneExpired', { host: name })
+        : t('targetAccess.notDoneEnded', { host: name })
   return (
     <div data-entry-id={entry.id} className={cn('ks-settings-line', className)}>
       <HugeiconsIcon
