@@ -92,7 +92,7 @@ export async function xlsxLosses(
       if (count(await entry.async('string'), PLOT) > 1) mixed++
     } else if (folder === 'threadedComments') {
       threads += count(await entry.async('string'), tag('threadedComment'))
-    } else if (/comments\d*\.xml$/i.test(entry.name)) {
+    } else if (folder === 'comments' || /comments\d*\.xml$/i.test(entry.name)) {
       add('comments', count(await entry.async('string'), tag('comment')))
     } else if (folder === 'tables') add('tables', 1)
     else if (folder === 'pivotTables') add('pivots', 1)

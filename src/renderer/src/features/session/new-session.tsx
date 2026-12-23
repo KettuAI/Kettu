@@ -85,7 +85,6 @@ import { openInstall } from '@renderer/features/settings/harness-install'
 import { OptionMenu } from '@renderer/features/session/composer/control-row'
 import { HostChip } from '@renderer/features/session/composer/host-chip'
 import { useModeControl } from '@renderer/features/session/composer/mode-control'
-import { NewSessionModeEffect } from '@renderer/features/permissions/mode-effects'
 import { pickScopeKey } from '@renderer/features/session/composer/use-pick'
 import { nextChoice } from '@renderer/features/session/composer/modes'
 import {
@@ -2010,19 +2009,7 @@ function DraftComposer({
       rawEffort?.id,
     ],
   )
-  const modeControl = useModeControl(mode, pickMode, {
-    scopeKey: modeScopeKey,
-    explain: (value) =>
-      agentId && (
-        <NewSessionModeEffect
-          hostId={hostId}
-          agentId={agentId}
-          mode={value}
-          config={config}
-          workflow={startingTask}
-        />
-      ),
-  })
+  const modeControl = useModeControl(mode, pickMode, { scopeKey: modeScopeKey })
   // Tracks rapid Alt+E presses before React commits the updated effort option.
   const steppedEffort = useRef<{
     optionId: string
