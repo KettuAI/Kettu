@@ -94,3 +94,20 @@ body {
   /* Over the grid's own top canvas. */
   z-index: 10;
 }
+
+/* Shown while a long cell opens for an edit, over everything the grid draws. */
+.sheet-opening {
+  position: absolute;
+  top: 40px;
+  left: 50%;
+  z-index: 20;
+  transform: translateX(-50%);
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-raised);
+  box-shadow: var(--elevation-popover);
+  color: var(--text-primary);
+  font: 500 var(--text-ui) / 1.3 var(--font-sans);
+  white-space: nowrap;
+  pointer-events: none;
+}
