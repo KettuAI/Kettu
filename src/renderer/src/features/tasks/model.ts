@@ -42,6 +42,7 @@ import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useAgentProvidersStore, useHostModelProviders } from '@renderer/stores/agent-providers'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
+import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { useShallow } from 'zustand/react/shallow'
 
 const t = i18n.getFixedT(null, 'tasks')
@@ -166,7 +167,9 @@ export function useModelText(
   pick: StepPick | null,
 ): { model: string | null; effort: string | null } {
   const { providers } = useHostModelProviders(hostId)
-  return useAgentOptionsStore(useShallow((s) => modelTextOf(s, hostId, pick, providers)))
+  const levelName = useLevelName()
+  const text = useAgentOptionsStore(useShallow((s) => modelTextOf(s, hostId, pick, providers)))
+  return { ...text, effort: pick?.effort ? levelName(pick.effort, text.effort) : null }
 }
 
 /** The names of a pick's model and effort in the host's cached options, as far as known. */

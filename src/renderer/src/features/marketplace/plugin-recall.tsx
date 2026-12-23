@@ -16,6 +16,7 @@ export function RecallNotice({
   recall,
   access,
   advice,
+  leftover,
   children,
 }: {
   recall: PluginRecallState
@@ -23,6 +24,8 @@ export function RecallNotice({
   access: string
   /** What the user can do about it. */
   advice: string
+  /** Whether it could run programs, of which Kettu may not have found each. */
+  leftover: boolean
   /** The ways on: Uninstall first. */
   children: ReactNode
 }) {
@@ -49,7 +52,10 @@ export function RecallNotice({
         <dt>{t('recall.access')}</dt>
         <dd>{access}</dd>
         <dt>{t('recall.toDo')}</dt>
-        <dd>{advice}</dd>
+        <dd>
+          {advice}
+          {leftover && <p>{t('recall.leftover')}</p>}
+        </dd>
       </dl>
       <div className="k-recall__acts">{children}</div>
     </section>

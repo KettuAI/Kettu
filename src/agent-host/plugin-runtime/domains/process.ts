@@ -46,11 +46,11 @@ interface ProgramTimings {
 export function pluginPrograms(
   parts: () => Pick<
     PluginHostParts,
-    'platform' | 'processes' | 'env' | 'pluginHost' | 'tell' | 'log'
+    'platform' | 'userDataPath' | 'processes' | 'env' | 'pluginHost' | 'tell' | 'log'
   >,
   timings: ProgramTimings = {},
 ): PluginPrograms {
-  const { platform, processes } = parts()
+  const { platform, processes, userDataPath } = parts()
   return new PluginPrograms({
     platform,
     control: processes.control,
@@ -62,6 +62,7 @@ export function pluginPrograms(
     tell: (pluginId, name, payload) => parts().tell(pluginId, name, payload),
     loaded: (pluginId) => parts().pluginHost.loaded(pluginId),
     log: (level, message) => parts().log(level, message),
+    marks: path.join(userDataPath, 'state', 'plugin-programs'),
     ...timings,
   })
 }
@@ -163,6 +164,9 @@ export function processDomain(
 
   return {
     calls,
+    start: async () => {
+      void engine().programs.endLeft()
+    },
     stopped: (pluginId) => {
       stops.stopped(pluginId)
       void made?.programs.stopped(pluginId)
