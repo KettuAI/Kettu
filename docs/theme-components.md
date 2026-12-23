@@ -20,6 +20,10 @@ A format 2 theme can draw parts of the interface itself. For each part it holds 
 ## Templates
 
 - **`{…}`** in text and attributes shows a value. Paths (`cache.left`, `limits[0].used`), numbers, `'text'`, `+ - * / %`, `== != < > <= >=`, `&& || !`, `a ? b : c`, and formats after `|`. A missing value shows nothing.
+- **What `|` applies to** is all of the expression before it: `a + b | round` rounds the sum.
+  - After `a ? b : c` that is the whole choice, whichever side it takes: `{cache.left ? cache.left : cache.ttl | clock}` shows either one as a clock.
+  - Between `?` and `:` it is that side alone: `{cache.left ? cache.left | clock : 'none'}` leaves `none` as it is (from 0.1.99; before, put that side in parentheses).
+  - For the last side alone, use parentheses: `{cache.state == 'ending' ? 'soon' : (cache.left | clock)}`.
 - **`k-if="…"`** on any element shows it only while the expression holds.
 - **`k-each of="…" as="…"`** repeats what is in it.
 - **`k-action="…"`** makes an element do what the part offers under that name. On anything but a `<button>` Kettu adds the role and the keys. A menu's own element also has `data-popup-open` while it is open.
