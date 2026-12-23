@@ -329,12 +329,16 @@
       "waiting": "First token",
       "generating": "Generating",
       "seconds": "{{seconds}} s",
+      "generationOnly": "Generation only",
       "sessionAverage": "Session average",
+      "firstTokenAverage": "Average first token",
+      "firstTokenAverageValue_one": "{{seconds}} s · {{count}} request",
+      "firstTokenAverageValue_other": "{{seconds}} s · {{count}} requests",
       "average_one": "{{rate}} tok/s · {{count}} request",
       "average_other": "{{rate}} tok/s · {{count}} requests",
       "averageApprox_one": "~{{rate}} tok/s · {{count}} request",
       "averageApprox_other": "~{{rate}} tok/s · {{count}} requests",
-      "explain": "Each request's output tokens, thinking included, over the time from sending it to its last token, the wait for the first token included. The headline is this turn's average, weighted by time."
+      "explain": "Each request's output tokens, thinking included, over the time from sending it to its last token, the wait for the first token included. The headline is this turn's average, weighted by time. Generation only leaves out that wait and any hidden thinking in it."
     },
     "contextShort": "{{percent}}% <word>context</word>",
     "contextPendingShort": "— <word>context</word>",

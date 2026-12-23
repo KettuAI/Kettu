@@ -3,6 +3,7 @@ import {
   addSpeedSample,
   agentTimedRequest,
   displaySpeed,
+  generationSpeed,
   timeRequest,
   type OutputSpeed,
 } from './output-speed'
@@ -56,6 +57,29 @@ describe('output speed', () => {
     expect(addSpeedSample(null, timeRequest(400, 0, 100, 400)!, 0)).toBeNull()
   })
 
+  it('times generation alone only when what streamed is known', () => {
+    // 700 of the 1,000 tokens were thinking counted before the first output.
+    expect(generationSpeed(timeRequest(1_000, 0, 7_000, 10_000, 700)!)).toBe(100)
+    expect(generationSpeed(timeRequest(1_000, 0, 5_000, 10_000, 0)!)).toBe(200)
+    expect(generationSpeed(agentTimedRequest(1_200, 6_000, 2_000, 300)!)).toBe(450)
+    // No first token, thinking the agent does not count, or a reply that came whole.
+    expect(generationSpeed(timeRequest(1_000, 0, null, 10_000, 0)!)).toBeNull()
+    expect(generationSpeed(timeRequest(1_000, 0, 7_000, 10_000)!)).toBeNull()
+    expect(generationSpeed(timeRequest(1_000, 0, 9_990, 10_000, 0)!)).toBeNull()
+    // Too little left after the thinking.
+    expect(generationSpeed(timeRequest(1_000, 0, 7_000, 10_000, 980)!)).toBeNull()
+  })
+
+  it("averages the session's first tokens over the requests that streamed", () => {
+    let speed = addSpeedSample(null, timeRequest(300, 0, null, 3_000)!, 0)!
+    expect(speed.firstToken).toBeUndefined()
+    speed = addSpeedSample(speed, timeRequest(300, 0, 1_000, 3_000)!, 0)!
+    speed = addSpeedSample(speed, timeRequest(300, 0, 2_000, 5_000)!, 9_000)!
+    // Handed over whole: its first token came with its last.
+    speed = addSpeedSample(speed, timeRequest(300, 0, 8_000, 8_010)!, 9_000)!
+    expect(speed.firstToken).toEqual({ ms: 3_000, requests: 2 })
+  })
+
   it('does not average new readings with speed kept under the earlier meaning', () => {
     const earlier: OutputSpeed = {
       last: { tokens: 1_000, ms: 1_000, approx: false, firstTokenMs: 5_000 },
@@ -70,6 +94,7 @@ describe('output speed', () => {
       recent: [{ rate: 50, approx: false, tokens: 500 }],
       turn: { since: 0, tokens: 500, ms: 10_000, requests: 1, approx: 0 },
       session: { tokens: 500, ms: 10_000, requests: 1, approx: 0 },
+      firstToken: { ms: 2_000, requests: 1 },
     })
   })
 })
