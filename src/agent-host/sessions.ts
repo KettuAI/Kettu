@@ -26017,11 +26017,13 @@ export class SessionManager {
         this.save(live)
       }
       if (provider && live.connection && prev?.model !== provider.model) {
-        const sameWireProtocol =
-          !prev?.protocol || !provider.protocol || prev.protocol === provider.protocol
+        // Codex keeps the context window a thread was opened with.
+        const staysOpen =
+          harnessOf(live.record.agentId) !== 'codex' &&
+          (!prev?.protocol || !provider.protocol || prev.protocol === provider.protocol)
         const modelOpt = live.thread.session.config.find((o) => o.category === 'model')
         let appliedInPlace = false
-        if (sameWireProtocol && modelOpt && isValueOf(modelOpt, provider.model)) {
+        if (staysOpen && modelOpt && isValueOf(modelOpt, provider.model)) {
           appliedInPlace = await this.setConfigOptionInternal(
             live.id,
             modelOpt.id,
@@ -44168,7 +44170,7 @@ export class SessionManager {
   /**
    * Every descendant below `sessionId` linked by `parentId` or `startedBy`, deepest first.
    */
-  private cascadeDescendants(sessionId: string): SessionRecord[] {
+  cascadeDescendants(sessionId: string): SessionRecord[] {
     const visited = new Set<string>([sessionId])
     const out: SessionRecord[] = []
     const visit = (parentId: string): void => {

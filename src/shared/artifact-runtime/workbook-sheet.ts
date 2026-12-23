@@ -116,6 +116,8 @@ export type BookReport =
       t: 'layout'
       version: number
       sheets: string[]
+      /** Which of them, from 0, are hidden and get no tab; older viewers leave it out. */
+      hidden?: number[]
       sheet: number
       selection: BookSelection | null
       places: BookPlace[]
@@ -349,6 +351,8 @@ export function parseBookReport(value: unknown): BookReport | null {
       ) {
         return null
       }
+      const hidden = value.hidden ?? []
+      if (!Array.isArray(hidden) || !hidden.every((n) => sheetIndex(n) !== null)) return null
       const picked = selection(value.selection)
       if (picked === undefined) return null
       if (!Array.isArray(value.places) || value.places.length > BOOK_TRACKED) return null
@@ -363,6 +367,7 @@ export function parseBookReport(value: unknown): BookReport | null {
         t: 'layout',
         version: version as number,
         sheets: value.sheets as string[],
+        ...(hidden.length > 0 && { hidden: hidden as number[] }),
         sheet: shown,
         selection: picked,
         places,

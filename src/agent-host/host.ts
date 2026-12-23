@@ -251,7 +251,7 @@ import { listLocalSshKeyFiles, listSshAgentKeys } from './ssh/local-keys'
 import type { SshSecretsPush, SshVaultSnapshot } from '@shared/ssh-vault'
 import { ArtifactError, ArtifactStore, versionSummary } from './artifacts/store'
 import { registerContentCapability } from './artifacts/types/capability'
-import { ExportError, exportVersion } from './artifacts/types/export'
+import { ExportError, exportVersion, savedVersion } from './artifacts/types/export'
 import { ArtifactTypes } from './artifacts/types/registry'
 import { upgradeContent } from './artifacts/types/writes'
 import { AgentManager } from './agents'
@@ -469,6 +469,8 @@ import {
 import { ProjectMcpAnswers } from './project-mcp'
 import { beginFolderChange, HostFolderChange } from './host/folder-change'
 import { TerminalRuns } from './host/terminal-runs'
+import { stopForPairedHost } from './host/tool-stop'
+import { stopSessionTree } from './sessions/remote-cascade'
 import { Projects } from './projects'
 import type { ProjectFolderChangeResult, ProjectFolderMove } from '@shared/project-move'
 import { stopAgyWorker } from './acp/agy-worker-client'
@@ -500,6 +502,7 @@ import {
   toArrayBuffer,
 } from './attachments'
 import { RoutinesManager } from './routines/manager'
+import { routineBots } from './host/routine-bots'
 import { AutoFixService } from './autofix/service'
 import { taskWorktreeRemoval } from './workflow/branch-worktrees'
 import { TaskEngine, type TaskSessionHooksRef, type WrittenDocument } from './workflow/engine'
@@ -562,6 +565,7 @@ import {
 } from './bridge'
 import type { SessionProviderLaunchSpec } from './providers/adapters'
 import { ProviderAutoBind } from './providers/auto-bind'
+import { CodexTerminalCatalogs } from './providers/codex-terminal-catalog'
 import { AgentProviderManager } from './providers/manager'
 import { migrateLegacyAgentApiKeys, type LegacyApiKeyAgent } from './providers/migration'
 import { ProviderModelWatch } from './providers/model-watch'
@@ -2332,8 +2336,7 @@ export class AgentHost {
       log,
       read: (id, version) => this.artifacts.read(id, version === undefined ? {} : { version }),
       markdown: (found) => exportVersion(this.artifacts, found, 'md'),
-      office: async (found, format) =>
-        (await exportVersion(this.artifacts, found, format))[0]!.bytes,
+      office: (found, format, file) => savedVersion(this.artifacts, found, format, file),
       write: (project, relative, bytes, replace, expectedStamp) =>
         this.filesCall(project, (root) =>
           this.files.save(root, relative, bytes, replace, expectedStamp),
@@ -2345,10 +2348,9 @@ export class AgentHost {
         this.hub.broadcast({ type: 'artifacts.changed' })
         this.options.send({ type: 'host:artifacts-changed' })
       },
-      lost: (project, relative) =>
-        this.filesCall(project, async (root) =>
-          officeFileLost(relative, await this.files.fileBytes(root, relative, DISK_FILE_BYTES)),
-        ),
+      bytes: (project, relative) =>
+        this.filesCall(project, (root) => this.files.fileBytes(root, relative, DISK_FILE_BYTES)),
+      lost: officeFileLost,
       syncStopped: (id, file, reason) =>
         this.hub.broadcast({ type: 'artifacts.syncStopped', id, path: file, reason }),
     })
@@ -2914,7 +2916,8 @@ export class AgentHost {
         send: (sessionId, text, from, now) =>
           this.sessions.sendFromTool(sessionId, text, from, now),
         switchAgent: (sessionId, params) => this.sessions.switchAgentFromTool(sessionId, params),
-        stop: (sessionId, cascade) => this.sessions.stopFromTool(sessionId, cascade),
+        stop: (sessionId, cascade, refusal) =>
+          stopSessionTree(this.sessions, this.dispatcher, sessionId, cascade, refusal),
         beginStop: (params) => this.bots.beginSessionStop(params),
         finishStop: (params) => this.bots.finishSessionStop(params),
         cancelStop: (stopId) => this.bots.cancelSessionStop(stopId),
@@ -3274,6 +3277,11 @@ export class AgentHost {
         log,
         key: () => this.backupKey,
         ensureKey: () => this.ensureBackupKey(),
+      }),
+      codexCatalogs: new CodexTerminalCatalogs({
+        userDataPath: options.userDataPath,
+        platform,
+        programOf: (agentId) => this.agents.harnessProgram(agentId),
       }),
       bridge: this.protocolBridge,
       log: (level, message) => this.diagnostics.log(level, message),
@@ -4194,14 +4202,7 @@ export class AgentHost {
         isOfficialDisabled: (agentId) => this.agentProviders?.isOfficialDisabled(agentId) ?? false,
         added: () => this.settings.addedAgents,
       },
-      bots: {
-        resolveAgent: (botId, routine) => this.bots.resolveRoutineAgent(botId, routine),
-        prepareRun: (botId, routine) => this.bots.prepareRoutineRun(botId, routine),
-        recordRun: (params) => this.bots.recordRoutineRun(params),
-        notifyRunEnded: (botId, routine, run) =>
-          this.bots.notifyRoutineRunEnded(botId, routine, run),
-        deliverResult: (routine, run, text) => this.bots.routineResults.send(routine, run, text),
-      },
+      bots: routineBots(() => this.bots),
       log,
       platform,
       resolveProject: (value) => this.projects.resolveDirectory(value),
@@ -5251,20 +5252,13 @@ export class AgentHost {
     })
     await host.providerAutoBind.start()
     host.agents.refreshProviderStates()
-    await host.agentProviders.refreshOpenCodeCache(false).catch((error: unknown) => {
-      writeLog(
-        'warn',
-        'providers',
-        `初始化 OpenCode 服务商注入缓存失败: ${(error as Error).message}`,
-      )
-    })
-    await host.agentProviders.refreshAddedCodexConfigs().catch((error: unknown) => {
-      writeLog(
-        'warn',
-        'providers',
-        `Could not initialize added Codex provider configs: ${(error as Error).message}`,
-      )
-    })
+    const notReady = (what: string) => (error: unknown) =>
+      writeLog('warn', 'providers', `${what}: ${(error as Error).message}`)
+    await host.agentProviders
+      .refreshOpenCodeCache(false)
+      .catch(notReady('初始化 OpenCode 服务商注入缓存失败'))
+    // Not waited for, as it looks for Codex; a session on such an agent waits for its own.
+    void host.agentProviders.refreshAddedCodexConfigs().catch(notReady('Codex configurations'))
     host.routines.start()
     void host.marketSkills.sync()
     void host.skillUsage.syncInstalled(host.settings.marketplace.skills)
@@ -11255,7 +11249,7 @@ export class AgentHost {
         void projects.refreshMissing()
         return projects.listScanned()
       },
-      'projects.add': ({ path }) => projects.add(path),
+      'projects.add': ({ path, asNew }) => projects.add(path, { asNew }),
       'projects.update': ({
         path,
         name,
@@ -11288,10 +11282,7 @@ export class AgentHost {
         projects.cancelDeepScan(projects.matchPrimary(path), scanId),
       'projects.addRepository': ({ path, repositoryPath }) =>
         projects.addRepository(projects.matchPrimary(path), repositoryPath),
-      'projects.checkFolder': ({ path, to }) => this.folderChange.check(path, to),
-      'projects.changeFolder': ({ path, to }) => this.folderChange.start(mcpId(), path, to),
-      'projects.folderChange': () => this.folderChange.state(),
-      'projects.cancelFolderChange': () => ({ cancelled: this.folderChange.cancel() }),
+      ...this.folderChange.handlers(mcpId),
       'projects.remove': async ({ path }) => {
         const record = projects.matchPrimary(path)
         await sessions.removeProject(record.path, record.folders)
@@ -11789,30 +11780,12 @@ export class AgentHost {
       'sessions.setBotWorkVisibility': ({ sessionId, visibility }) => {
         sessions.setBotWorkVisibility(sessionId, visibility)
       },
-      'sessions.toolStop': async ({ sessionId, cascade }) => {
-        const effectiveCascade = cascade !== false
-        const stopId = this.bots.beginSessionStop({
-          callerSessionId: '',
-          targetHostId: null,
+      'sessions.toolStop': ({ sessionId, cascade }) =>
+        stopForPairedHost(
+          { sessions, dispatcher: this.dispatcher, bots: this.bots },
           sessionId,
-          cascade: effectiveCascade,
-        })
-        let outcome
-        try {
-          outcome = await sessions.stopFromTool(sessionId, effectiveCascade)
-        } catch (error) {
-          this.bots.cancelSessionStop(stopId)
-          throw error
-        }
-        await this.bots.finishSessionStop({
-          stopId,
-          callerSessionId: '',
-          targetHostId: null,
-          sessionIds: [sessionId, ...outcome.stoppedSessions.map((item) => item.id)],
-          cascade: effectiveCascade,
-        })
-        return outcome
-      },
+          cascade !== false,
+        ),
       'sessions.toolArchive': ({ sessionId, subSessions }) =>
         sessions.archiveFromTool(sessionId, subSessions ?? true),
       'sessions.toolRename': ({ sessionId, title }) => sessions.rename(sessionId, title),

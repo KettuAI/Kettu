@@ -19,7 +19,7 @@ import {
 import type { RoutineDelivery, RunDelivery } from '@shared/routine-delivery'
 import { isWorkflowPermissionMode, type WorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
-import { nextRuns, systemTimeZone, validateSchedule, type ScheduleProblem } from '@shared/schedule'
+import { nextRuns, systemTimeZone, validateSchedule } from '@shared/schedule'
 import {
   DEFAULT_ROUTINE_REPORT_POLICY,
   effectiveRoutineReportPolicy,
@@ -58,17 +58,11 @@ import {
   syncedHold,
   withHold,
 } from '@shared/routine-hold'
-import {
-  limitsHoldingModel,
-  modelOptionForValue,
-  resetTimeText,
-  shownPercent,
-  windowParts,
-  type LimitView,
-} from '@shared/plan-limits'
+import { withoutWait, type RoutineWaitReason } from '@shared/routine-wait'
+import { unattendedLimits, type LimitView } from '@shared/plan-limits'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { HostError } from '../errors'
-import { currentLocale, t } from '../i18n'
+import { t } from '../i18n'
 import { pathKey } from '../paths'
 import type { JsonFile, LogFn, RoutinesFile } from '../storage'
 import type { ThreadStore } from '../threads/store'
@@ -76,6 +70,9 @@ import type { RoutineCallName, RoutineCalls, RoutineRunStats } from './calls'
 import type { RoutineSessionHooks, RoutineSessions, RunTurnResult } from './hooks'
 import { deliverRun } from './deliver'
 import { OldRuns } from './old-runs'
+import { OneTimeWaits, waitReasonOf } from './one-time-waits'
+import { scheduleProblemMessage } from './schedule-problem'
+import { pausedText } from './limit-text'
 import { cutOutput, fullResult, resultLine } from './results'
 import { askingModeForScope } from './scope'
 import {
@@ -157,8 +154,16 @@ export interface RoutineBotBridge {
         botTimeLimitMinutes?: number | null
         bot: BotSessionRef
       }
-    | { ok: false; reason: string; skipReason?: RoutineRun['reason'] }
+    | {
+        ok: false
+        reason: string
+        skipReason?: RoutineRun['reason']
+        /** Which of the Bot's limits it was, for `bot_limit`. */
+        wait?: RoutineWaitReason
+      }
   >
+  /** Which of the Bot's limits on work keeps a run from starting now; null when none does. */
+  limitOf?(botId: string): Promise<RoutineWaitReason | null>
   /** Records the started routine session inside the Bot's ledger so it appears under the Bot subtree. */
   recordRun(params: {
     botId: string
@@ -220,6 +225,12 @@ interface LiveRun {
   schedule?: Schedule
   /** Routine schedule generation when this run launched. */
   scheduleGeneration?: number
+  /** The time of the run its one-time routine owed at the launch, which this one takes over. */
+  owed: number | null
+  /** It took that run over, so the routine is done once it ends. */
+  tookOwed?: boolean
+  /** Which limit of its Bot kept it from starting. */
+  botLimit?: RoutineWaitReason
   /** Aborted when the run is cancelled, timed out, or discarded before its first prompt runs. */
   abort?: AbortController
   /** Optional stricter Bot guardrail time limit (minutes) applied alongside the routine's limit. */
@@ -275,6 +286,7 @@ export class RoutinesManager {
   private readonly clock: RoutineClock
   private readonly scheduler: RoutineScheduler
   private readonly oldRuns: OldRuns
+  private readonly waits: OneTimeWaits
   private readonly now: () => number
   private readonly platform: Platform
   private readonly timings: RoutineTimings
@@ -314,8 +326,30 @@ export class RoutinesManager {
           ),
       due: (routineId, at, trigger, count) => this.scheduled(routineId, at, trigger, count),
       accounted: (routineId, at) => this.account(routineId, at),
-      limits: (agentId, model) => this.limitsFor(agentId, model),
+      holding: (agentId, model, now) => this.holding(agentId, model, now),
       paused: (agentId, model, pause, change) => this.pauseChanged(agentId, model, pause, change),
+      evaluated: () => this.waits.review(),
+    })
+    this.waits = new OneTimeWaits({
+      routines: () => [...this.routines.values()].filter(({ id }) => !this.deleting.has(id)),
+      held: () => this.stopped || (this.deps.runsHeld?.() ?? null) !== null,
+      active: (routineId) => this.activeOf(routineId),
+      botStarting: (botId) =>
+        [...this.runs.values()].some(
+          ({ run }) =>
+            (run.status === 'queued' || run.status === 'starting') &&
+            this.routines.get(run.routineId)?.botId === botId,
+        ),
+      limited: (routine) => this.held(routine),
+      readLimits: (routine) => this.readStaleLimits(this.agentOf(routine), this.modelOf(routine)),
+      botLimit: async (botId) => (await this.deps.bots?.limitOf?.(botId)) ?? null,
+      store: (routine) => {
+        this.routines.set(routine.id, routine)
+        this.save()
+        void this.publish(routine.id)
+      },
+      flush: () => this.deps.file.flush(),
+      start: (routine, wait) => void this.launch(routine, 'catch-up', wait.at, 1),
     })
   }
 
@@ -357,12 +391,15 @@ export class RoutinesManager {
     this.settleOnce()
   }
 
-  /** A one-time routine whose time is accounted for is off, even if the host stopped mid-run. */
+  /**
+   * A one-time routine whose time is accounted for is off, even if the host stopped mid-run,
+   * unless it still owes that run.
+   */
   private settleOnce(): void {
     let changed = false
     const timeZone = this.timeZone()
     for (const [routineId, routine] of this.routines) {
-      if (!routine.enabled || routine.trigger.schedule.kind !== 'once') continue
+      if (!routine.enabled || routine.trigger.schedule.kind !== 'once' || routine.waiting) continue
       if (
         nextRuns(routine.trigger.schedule, routine.checkedThrough, { count: 1, timeZone }).length >
         0
@@ -403,12 +440,13 @@ export class RoutinesManager {
   limitsChanged(agentId: AgentId): void {
     this.scheduler.limitsChanged(agentId)
     // A reading restored from the last run is refreshed before it may pause anything.
-    if (this.limitsStale(agentId)) return
+    if (this.limitsStale(agentId)) return this.waits.review()
     const models = new Set<string | null>()
     for (const routine of this.routines.values()) {
       if (routine.enabled && this.agentOf(routine) === agentId) models.add(this.modelOf(routine))
     }
     for (const model of models) this.scheduler.check(agentId, model)
+    this.waits.review()
   }
 
   async list(): Promise<RoutineList> {
@@ -527,6 +565,7 @@ export class RoutinesManager {
         }
       }
       next = withHold(next, syncedHold(item.hold, existing))
+      if (triggerChanged) next = withoutWait(next)
       this.routines.set(item.id, next)
       if (triggerChanged) this.bumpScheduleGeneration(item.id)
       this.save()
@@ -652,6 +691,7 @@ export class RoutinesManager {
     }
     // Only the owner's own pick sets it, whatever a draft holds.
     delete made.deliverTo
+    delete made.waiting
     const routine = withHold(made, by)
     this.routines.set(routine.id, routine)
     this.save()
@@ -772,6 +812,8 @@ export class RoutinesManager {
     }
     // Turning on or changing the schedule never catches up the time it was off or different.
     if (turnedOn || changes.trigger !== undefined) next.checkedThrough = now
+    // A new time takes the place of a run it still owed, and turning it off gives that run up.
+    if (changes.trigger !== undefined || !next.enabled) next = withoutWait(next)
     if (triggerChanged) this.bumpScheduleGeneration(routineId)
     next.updatedAt = revisedAt(routine, now)
     this.routines.set(routineId, next)
@@ -814,7 +856,7 @@ export class RoutinesManager {
       boundIds.add(routine.id)
       if (!routine.enabled) continue
       const next: Routine = {
-        ...routine,
+        ...withoutWait(routine),
         enabled: false,
         updatedAt: revisedAt(routine, now),
       }
@@ -978,7 +1020,7 @@ export class RoutinesManager {
 
   /**
    * A scheduled time came due: run it, or record it skipped while the routine still works or
-   * its agent is near a plan limit.
+   * its agent is near a plan limit. A one-time routine then owes that run.
    */
   private scheduled(
     routineId: string,
@@ -991,7 +1033,7 @@ export class RoutinesManager {
     const reason = this.activeOf(routineId) ? 'overlap' : this.held(routine) ? 'plan_limit' : null
     if (reason) {
       this.skip(routine, at, count, reason)
-      if (routine.trigger.schedule.kind === 'once') this.finishOnce(routineId)
+      if (routine.trigger.schedule.kind === 'once') this.waits.hold(routine, at, reason)
       return
     }
     const run = this.launch(routine, trigger, at, count)
@@ -1047,12 +1089,17 @@ export class RoutinesManager {
     return typeof own === 'string' ? own : null
   }
 
-  /** The agent's plan limits that hold back `model`. */
-  private limitsFor(agentId: AgentId, model: string | null): readonly PlanLimit[] {
+  /** The agent's plan limits that hold back `model` now. */
+  private holding(agentId: AgentId, model: string | null, now: number): readonly PlanLimit[] {
     if (this.bypassesOfficialLimits(agentId, model)) return []
-    const limits = this.deps.agents.limits(agentId)
-    const option = modelOptionForValue(this.deps.agents.modelOption(agentId), model)
-    return option ? limitsHoldingModel(limits, option) : limits
+    const { agents } = this.deps
+    return unattendedLimits(agents.limits(agentId), agents.modelOption(agentId), model, now)
+  }
+
+  /** Reads the plan limits again unless they were just read or do not matter to `model`. */
+  private async readStaleLimits(agentId: AgentId, model: string | null): Promise<void> {
+    if (this.bypassesOfficialLimits(agentId, model) || !this.limitsStale(agentId)) return
+    await this.readLimits(agentId)
   }
 
   /** Whether the agent's limits were last read longer ago than a scheduled run trusts. */
@@ -1119,22 +1166,7 @@ export class RoutinesManager {
 
   /** One notification per pause: the agent, the window, its usage or remaining share, and when it resets. */
   private announce({ agentId, limit }: LimitPause): void {
-    const view = this.deps.limitView?.() ?? 'used'
-    const used = Math.min(100, Math.max(0, Math.round(limit.usedPercent ?? 0)))
-    const params = {
-      limit: windowName(limit),
-      percent: shownPercent(used, view),
-      time: limit.resetsAt === null ? '' : resetTime(limit.resetsAt, this.now()),
-    }
-    const reached = limit.state === 'reached'
-    const body =
-      limit.resetsAt === null
-        ? reached
-          ? t('routines.pausedReachedNoReset', params)
-          : t(view === 'left' ? 'routines.pausedLeftNoReset' : 'routines.pausedUsedNoReset', params)
-        : reached
-          ? t('routines.pausedReached', params)
-          : t(view === 'left' ? 'routines.pausedLeft' : 'routines.pausedUsed', params)
+    const body = pausedText(limit, this.deps.limitView?.() ?? 'used', this.now())
     const title = t('routines.pausedTitle', { agent: this.deps.agents.name(agentId) })
     this.deps.events.paused(agentId, title, body)
   }
@@ -1152,7 +1184,7 @@ export class RoutinesManager {
     const routine = this.routines.get(routineId)
     if (!routine || !routine.enabled || routine.trigger.schedule.kind !== 'once') return
     const next: Routine = {
-      ...routine,
+      ...withoutWait(routine),
       enabled: false,
       updatedAt: revisedAt(routine, this.now()),
     }
@@ -1165,7 +1197,7 @@ export class RoutinesManager {
   /** Whether completing or skipping `live` should auto-disable `routine`'s current one-off schedule. */
   private shouldFinishOnce(routine: Routine, live: LiveRun): boolean {
     if (!routine.enabled || routine.trigger.schedule.kind !== 'once') return false
-    if (live.run.trigger === 'manual') return false
+    if (live.run.trigger === 'manual' && !live.tookOwed) return false
     if (live.schedule !== undefined) {
       if (live.schedule.kind !== 'once') return false
       if (
@@ -1188,6 +1220,15 @@ export class RoutinesManager {
         timeZone: this.timeZone(),
       }).length === 0
     )
+  }
+
+  /** A one-time routine's run ended: the routine is done, or owes the run while that cannot start. */
+  private settleRun(live: LiveRun, run: RoutineRun): void {
+    const routine = this.routines.get(run.routineId)
+    if (!routine || !this.shouldFinishOnce(routine, live)) return
+    const reason = waitReasonOf(run, live.botLimit)
+    if (reason) this.waits.hold(routine, run.scheduledFor ?? this.now(), reason)
+    else this.finishOnce(run.routineId)
   }
 
   /** Consecutive due times skipped for one reason share one record, counted. */
@@ -1268,6 +1309,7 @@ export class RoutinesManager {
       hold,
       schedule: structuredClone(routine.trigger.schedule),
       scheduleGeneration: this.scheduleGenerationOf(routine.id),
+      owed: routine.waiting?.at ?? null,
       abort: new AbortController(),
       workingSince: null,
       timer: null,
@@ -1536,6 +1578,7 @@ export class RoutinesManager {
           const prepared = await this.deps.bots.prepareRun(routine.botId, routine, live.run)
           if (this.settleIfStoppedBeforeStart(live, routine.id)) return
           if (!prepared.ok) {
+            live.botLimit = prepared.wait
             this.deps.log('info', `Routine ${routine.name} skipped by Bot: ${prepared.reason}`)
             this.finish(live, 'skipped', {
               reason: prepared.skipReason ?? null,
@@ -1587,6 +1630,12 @@ export class RoutinesManager {
         // ceiling (computed in prepareRun; fails closed to null without a Bot bridge) and never
         // bypass Bot grants via routine-level readRoots.
         const effectiveReadRoots = routine.botId ? [] : (routine.readRoots ?? [])
+        if (live.owed !== null) {
+          live.tookOwed = await this.waits.take(routine.id, live.owed)
+          // Given up while this run was queued: a new time, or turned off. Run now still runs.
+          if (!live.tookOwed && scheduled) live.intent ??= 'cancelled'
+          if (this.settleIfStoppedBeforeStart(live, routine.id)) return
+        }
         summary = await this.deps.sessions.createRun({
           agentId: effectiveAgent,
           projectPath: folder,
@@ -1831,10 +1880,10 @@ export class RoutinesManager {
         fullResult(run, result.output ?? null),
       ).then((noted) => noted && this.emit(noted))
     }
-    if (finishedRoutine && this.shouldFinishOnce(finishedRoutine, live)) {
-      this.finishOnce(run.routineId)
-    }
+    this.settleRun(live, run)
     this.startNext()
+    // One that could not start would come back at once; the scheduler looks again within a minute.
+    if (run.status !== 'skipped') this.waits.review()
   }
 
   /**
@@ -1886,10 +1935,7 @@ export class RoutinesManager {
     void this.publish(run.routineId)
     this.setWorking()
     this.deps.log('info', `Run ${run.id} of ${this.nameOf(run.routineId)}: skipped (plan_limit)`)
-    const routine = this.routines.get(run.routineId)
-    if (routine && this.shouldFinishOnce(routine, live)) {
-      this.finishOnce(run.routineId)
-    }
+    this.settleRun(live, run)
     this.startNext()
   }
 
@@ -2212,30 +2258,6 @@ function pauseView({ agentId, limit }: LimitPause): NonNullable<RoutineView['pau
   }
 }
 
-/**
- * A plan-limit window's name inside a sentence: Kettu's for the windows it knows, else the agent's
- * own, with a per-model week as "Fable weekly" so it does not read as two windows.
- */
-export function windowName(limit: PlanLimit): string {
-  const parts = windowParts(limit)
-  if (!parts.kind) return limit.label
-  const say = (table: 'planWindow' | 'planWindowInText'): string => {
-    const key = `${table}.${parts.kind}`
-    return parts.count === null
-      ? (t as (key: string) => string)(key)
-      : (t as (key: string, params: { count: number }) => string)(key, { count: parts.count })
-  }
-  if (parts.scope) {
-    return t('planWindowInText.scoped', { scope: parts.scope, window: say('planWindowInText') })
-  }
-  return parts.provider ? `${parts.provider} · ${say('planWindow')}` : say('planWindow')
-}
-
-/** When a window resets, in the interface language. */
-export function resetTime(at: number, now: number): string {
-  return resetTimeText(at, now, currentLocale())
-}
-
 // Pi has no mode menu to switch; Kettu enforces its routine scope via Kettu's Pi extension
 // `tool_call` hook (`SessionOptions.enforcePermissions`).
 function isWorking(run: RoutineRun): boolean {
@@ -2248,25 +2270,6 @@ function isDone(routine: Routine, last: RoutineRun | null, timeZone: string): bo
     last?.endedAt != null &&
     nextRuns(routine.trigger.schedule, routine.checkedThrough, { count: 1, timeZone }).length === 0
   )
-}
-
-function scheduleProblemMessage(problem: ScheduleProblem): string {
-  switch (problem.reason) {
-    case 'past':
-      return t('routines.schedulePast')
-    case 'never':
-      return t('routines.scheduleNever')
-    case 'frequent':
-      return t('routines.scheduleFrequent')
-    case 'format':
-      return t('routines.scheduleInvalid', { detail: `${problem.field}: ${problem.detail}` })
-    case 'range':
-      return t('routines.scheduleInvalid', {
-        detail: `${problem.field}: ${problem.detail} (${problem.min}-${problem.max})`,
-      })
-    case 'empty':
-      return t('routines.scheduleInvalid', { detail: problem.field })
-  }
 }
 
 /** The user's name, or the prompt's first line cut to 60 characters. */

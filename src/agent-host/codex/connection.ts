@@ -56,6 +56,7 @@ import {
 import { planMarkdown } from '../plan-revision'
 import {
   findToolEntryId,
+  isEntryOccupied,
   mergeConfig,
   type MapperEffect,
   type MapperOutput,
@@ -193,6 +194,7 @@ import type {
 } from './protocol'
 import { neutralCodexCwd } from './neutral-cwd'
 import { readCodexDefaultMode } from './originator'
+import { codexContextWindows, type CodexContextWindows, type ThreadWindow } from './context-windows'
 import { messageStream, methodNotFound, RpcClosed, RpcError, RpcPeer } from './rpc'
 import {
   shouldWrapSubagentNotification,
@@ -641,6 +643,7 @@ interface BuiltSessionConfig {
   dynamicMcpServers: ReadonlySet<string>
   /** `config/read` response reused when checking Codex's configured `service_tier`. */
   configResponse?: ConfigReadResponse | null
+  window?: ThreadWindow
 }
 
 function sessionConfig(
@@ -1123,6 +1126,7 @@ export class CodexConnection implements AgentConnection {
   private accountAppliedSeq = 0
   private readonly startup = new McpStartup()
   private readonly suggestions = new Map<string, CodexSuggestionState>()
+  private readonly windows: CodexContextWindows
   private readonly rpcStallProbeMs: number
   private readonly livenessTimeoutMs: number
   private readonly stallTimers = new Set<ReturnType<typeof setTimeout>>()
@@ -1137,6 +1141,7 @@ export class CodexConnection implements AgentConnection {
   ) {
     this.rpcStallProbeMs = timings.rpcStallProbeMs ?? DEFAULT_RPC_STALL_PROBE_MS
     this.livenessTimeoutMs = timings.livenessTimeoutMs ?? DEFAULT_LIVENESS_TIMEOUT_MS
+    this.windows = codexContextWindows(launch, (level, message) => hooks.log(level, message))
     const { stream, close } = messageStream(transport)
     this.closeTransport = close
     this.rpc = new RpcPeer(
@@ -1171,6 +1176,7 @@ export class CodexConnection implements AgentConnection {
       this.suggestions.clear()
       this.pending.clear()
       this.startup.close()
+      this.windows.dispose()
     })
   }
 
@@ -1793,10 +1799,15 @@ export class CodexConnection implements AgentConnection {
       this.configuredMcpServers(cwd, options),
     ])
     const built = sessionConfig(cwd, options, folders, configured.mcp)
-    const providerConfig = options.providerLaunch?.codexThreadConfig?.config
-    if (providerConfig) {
+    const provider = options.providerLaunch?.codexThreadConfig
+    if (provider) {
+      const window = provider.window
+        ? await this.windows.prepare(provider.model, provider.window)
+        : undefined
+      const providerConfig = provider.config as Record<string, JsonValue>
       return {
-        config: { ...built.config, ...(providerConfig as Record<string, JsonValue>) },
+        config: { ...built.config, ...providerConfig, ...window?.config },
+        window,
         dynamicMcpServers: built.dynamicMcpServers,
         configResponse: configured.response,
       }
@@ -2018,6 +2029,7 @@ export class CodexConnection implements AgentConnection {
       options.providerLaunch?.effortLevels,
     )
     record.dynamicMcpServers = builtConfig.dynamicMcpServers
+    this.windows.opened(record.id, builtConfig.window)
     if (!codexProvider && !record.customProvider && effectiveResponse.serviceTier === null) {
       const configuredTier = await this.configuredServiceTierFallback(
         cwd,
@@ -2126,6 +2138,7 @@ export class CodexConnection implements AgentConnection {
       options.providerLaunch?.effortLevels,
     )
     record.dynamicMcpServers = builtConfig.dynamicMcpServers
+    this.windows.opened(record.id, builtConfig.window)
     if (
       !known &&
       !codexProvider &&
@@ -2599,6 +2612,7 @@ export class CodexConnection implements AgentConnection {
       customEffortLevels,
     )
     record.dynamicMcpServers = builtConfig.dynamicMcpServers
+    this.windows.opened(record.id, builtConfig.window)
     if (resolvedModeId !== null) {
       record.followConfigPolicy = false
       record.settings = { ...record.settings, mode: resolvedModeId }
@@ -2888,6 +2902,7 @@ export class CodexConnection implements AgentConnection {
       customEffortLevels,
     )
     record.dynamicMcpServers = builtConfig.dynamicMcpServers
+    this.windows.opened(record.id, builtConfig.window)
     if (ask.lightweight) {
       record.settings = suggestionSettings(
         record.settings,
@@ -3122,6 +3137,7 @@ export class CodexConnection implements AgentConnection {
 
   async closeSession(sessionId: string): Promise<void> {
     await this.call('thread/unsubscribe', { threadId: sessionId })
+    this.windows.closed(sessionId)
   }
 
   async archiveSession(sessionId: string): Promise<void> {
@@ -3989,7 +4005,9 @@ export class CodexConnection implements AgentConnection {
       }
     }
     if (method === 'thread/tokenUsage/updated') {
-      const last = (p.tokenUsage as ThreadTokenUsage | undefined)?.last
+      const usage = p.tokenUsage as ThreadTokenUsage | undefined
+      this.checkWindow(threadId, usage?.modelContextWindow)
+      const last = usage?.last
       if (last && (last.inputTokens > 0 || last.outputTokens > 0)) {
         this.scheduleContextSync(threadId)
       }
@@ -3998,6 +4016,13 @@ export class CodexConnection implements AgentConnection {
       this.turnCompleted(threadId, p.turn as Turn)
       this.scheduleContextSync(threadId)
     }
+  }
+
+  private checkWindow(threadId: string, reported: number | null | undefined): void {
+    const entry = this.windows.notice(threadId, reported)
+    const target = entry && this.targets.get(threadId)
+    if (!target || isEntryOccupied(target.context(), entry.id)) return
+    target.apply({ patches: [{ op: 'entry.add', entry }], effects: [] })
   }
 
   private isCustomProviderThread(threadId: string): boolean {

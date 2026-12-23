@@ -4,6 +4,7 @@ import {
   parseResumeQuery,
   type DiscoveredImportProject,
   type DiscoveredImportSession,
+  type SessionImportBatchItem,
   type SessionImportItemErrorCode,
   type UnreadableHistories,
 } from '@shared/session-import'
@@ -55,6 +56,8 @@ export type BatchImportItemStatus = 'pending' | 'running' | 'imported' | 'error'
 export interface BatchImportItemState {
   key: string
   session: DiscoveredImportSession
+  /** What the host is asked for, a chosen folder included. */
+  request: SessionImportBatchItem
   status: BatchImportItemStatus
   importedSessionId?: string
   importedProjectPath?: string

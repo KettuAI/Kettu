@@ -318,7 +318,12 @@ export {
 import type { DetectedProjectIcon, ProjectIcon } from './project-icon'
 import type { NoProject } from './no-project'
 export type { NoProject } from './no-project'
-import type { ProjectFolderChange, ProjectFolderCheck, ProjectFolderMove } from './project-move'
+import type {
+  ProjectFolderChange,
+  ProjectFolderCheck,
+  ProjectFolderMove,
+  ProjectOpenCheck,
+} from './project-move'
 export type {
   DetectedProjectIcon,
   ProjectIcon,
@@ -2877,7 +2882,11 @@ export interface HostContract extends PluginContract {
     result: PublishResult
   }
   'projects.list': { params: void; result: Project[] }
-  'projects.add': { params: { path: string }; result: Project }
+  // Whether to ask the user first, as the folder is an extra one of a project that lost its own.
+  'projects.checkOpen': { params: { path: string }; result: ProjectOpenCheck }
+  // A folder some project has opens that project, also one that lost its own folder, since not
+  // every client can ask. `asNew` makes it a project of its own in that last case.
+  'projects.add': { params: { path: string; asNew?: boolean }; result: Project }
   'projects.update': {
     params: {
       path: string
@@ -5525,6 +5534,7 @@ export const HOST_METHODS = [
   'projects.cancelDeepScan',
   'projects.addRepository',
   'projects.checkFolder',
+  'projects.checkOpen',
   'projects.changeFolder',
   'projects.folderChange',
   'projects.cancelFolderChange',

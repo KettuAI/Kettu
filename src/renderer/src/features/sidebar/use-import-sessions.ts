@@ -3,7 +3,6 @@ import { useTranslation } from 'react-i18next'
 import type { AgentStatus, SessionSummary } from '@shared/agent-host'
 import type { HarnessId } from '@shared/agents'
 import {
-  DEFAULT_IMPORT_BATCH_CONCURRENCY,
   MAX_DISCOVER_LIMIT,
   noProjectImportTier,
   sessionImportDedupeKey,
@@ -11,7 +10,6 @@ import {
   type DiscoveredImportSession,
   type DiscoverImportableResult,
   type SessionImportBatchItem,
-  type SessionImportItemErrorCode,
   type SessionImportPreview,
   type UnreadableHistories,
 } from '@shared/session-import'
@@ -26,9 +24,20 @@ import { i18n } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { agentsOn, menuAgents, usableAgents, useAgentsStore } from '@renderer/stores/agents'
 import { useHostsStore } from '@renderer/stores/hosts'
+import {
+  dismissBatch,
+  expandSidebarGroup,
+  isBatchRunning,
+  openBatchOf,
+  retryImport,
+  setViewedBatch,
+  startImportBatch,
+  stopRemaining,
+  useImportBatch,
+} from '@renderer/stores/import-batch'
 import { activeProjects, useProjectsStore } from '@renderer/stores/projects'
-import { noProjectGroup, useSessionsStore } from '@renderer/stores/sessions'
-import { closeSettings, openSession, openSettings, useViewStore } from '@renderer/stores/view'
+import { useSessionsStore } from '@renderer/stores/sessions'
+import { closeSettings, openSession, openSettings } from '@renderer/stores/view'
 import { homeStart } from '@renderer/web/host-path'
 import { askHostPath } from '@renderer/web/host-path-request'
 import {
@@ -82,6 +91,8 @@ function emptyScopeCache(): ScopeDiscoveryCache {
 /** How many older pages a search reads by itself while the agent filter leaves nothing to show. */
 const PAGES_READ_ON = 3
 
+const NO_ITEMS: readonly BatchImportItemState[] = []
+
 const NOT_LOADING: Record<ImportScope, boolean> = { all: false, project: false }
 
 function isUnsupportedV2Error(error: unknown): boolean {
@@ -107,28 +118,6 @@ function isCwdMissingError(error: unknown): { missingCwd?: string } | null {
   return null
 }
 
-/** Expands an imported session's group in the sidebar so the session is immediately visible. */
-function expandSidebarGroup(summary: SessionSummary, hostId: string | null): void {
-  const group = summary.scratch
-    ? noProjectGroup(hostId)
-    : hostId !== null && hostOfPath(summary.projectPath) === null
-      ? onHost(hostId, summary.projectPath)
-      : summary.projectPath
-  useViewStore.setState((s) => {
-    if (!s.collapsedProjects[group]) return s
-    const collapsedProjects = { ...s.collapsedProjects }
-    delete collapsedProjects[group]
-    return { collapsedProjects }
-  })
-}
-
-/** Re-reads one host's projects after an import added some, null being this computer. */
-async function refreshHostProjects(hostId: string | null): Promise<void> {
-  if (hostId === null) return useProjectsStore.getState().refresh()
-  const projects = await hostAt(hostId, 'projects.list', undefined)
-  useProjectsStore.getState().setAll(projects, hostId)
-}
-
 /**
  * Stateful controller for Session Import 2.0 (`ImportSessionsDialog`):
  * - Unified dual-channel discovery (`sessions.discoverImportable`) with legacy v1 fallback
@@ -136,7 +125,8 @@ async function refreshHostProjects(hostId: string | null): Promise<void> {
  * - Click-to-toggle + Shift-range multi-select, one-click Import & open, Fork copy,
  *   Continue with another Agent (Tier C replica), and isolated config-dir registration
  * - Bounded-concurrency batch import (`sessions.importBatch`, concurrency = 4) with
- *   Stop remaining and per-row Choose folder & retry (`overrideCwd`)
+ *   Stop remaining and per-row Choose folder & retry (`overrideCwd`), kept in the import batch
+ *   store so that it goes on while the dialog is closed
  */
 export function useImportSessions({
   open,
@@ -231,10 +221,12 @@ export function useImportSessions({
   const [previewLoading, setPreviewLoading] = useState(false)
   const [previewError, setPreviewError] = useState<string | null>(null)
 
-  // Batch import state (bounded concurrency = 4 + Stop remaining + Choose folder & retry).
-  const [batchActive, setBatchActive] = useState(false)
-  const [batchRunning, setBatchRunning] = useState(false)
-  const [batchItems, setBatchItems] = useState<BatchImportItemState[]>([])
+  // The batch this opening of the dialog leads back to or started.
+  const [shownBatch, setShownBatch] = useState<number | null>(null)
+  const lastBatch = useImportBatch(hostId)
+  const batch = shownBatch !== null && lastBatch?.id === shownBatch ? lastBatch : null
+  const batchActive = batch !== null
+  const batchRunning = batch !== null && isBatchRunning(batch)
 
   // Generation guards & ephemeral caches.
   const run = useRef(0)
@@ -245,7 +237,6 @@ export function useImportSessions({
   const previewKeyRef = useRef<string | null>(null)
   const previewCacheRef = useRef<Map<string, SessionImportPreview>>(new Map())
   const lastClickedKeyRef = useRef<string | null>(null)
-  const batchStopRef = useRef(false)
   const scopeCacheRef = useRef<Record<ImportScope, ScopeDiscoveryCache>>({
     all: emptyScopeCache(),
     project: emptyScopeCache(),
@@ -263,7 +254,6 @@ export function useImportSessions({
     scopeCacheRef.current = empty
     previewCacheRef.current.clear()
     lastClickedKeyRef.current = null
-    batchStopRef.current = false
     scopeRef.current = nextScope
     setScope(nextScope)
     setQuery('')
@@ -281,9 +271,6 @@ export function useImportSessions({
     setPreview(null)
     setPreviewLoading(false)
     setPreviewError(null)
-    setBatchActive(false)
-    setBatchRunning(false)
-    setBatchItems([])
   }, [])
 
   /** The project to import into: null is No project, where the host puts one without a folder too. */
@@ -311,6 +298,7 @@ export function useImportSessions({
     setSeenToken(openToken)
     if (open) {
       resetAllState(effectiveInitialScope)
+      setShownBatch(openBatchOf(hostId)?.id ?? null)
     }
   }
 
@@ -585,20 +573,26 @@ export function useImportSessions({
     const previewCache = previewCacheRef.current
     run.current += 1
     previewSeq.current += 1
-    batchStopRef.current = false
     if (!open) {
       previewCache.clear()
       return
     }
-    void runDiscover(effectiveInitialScope, { force: true })
+    if (!batchActive) void runDiscover(effectiveInitialScope, { force: true })
     return () => {
       run.current += 1
       previewSeq.current += 1
-      batchStopRef.current = true
       previewCache.clear()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once per dialog open token
   }, [openToken])
+
+  // A batch that ends on screen needs no notice.
+  const viewedBatch = open && batchActive ? shownBatch : null
+  useEffect(() => {
+    if (viewedBatch === null) return
+    setViewedBatch(viewedBatch)
+    return () => setViewedBatch(null)
+  }, [viewedBatch])
 
   // A search reads every history folder again, so only what it asks for may start one, not each
   // change of the agents or projects `runDiscover` is made from.
@@ -833,12 +827,13 @@ export function useImportSessions({
       if (!nextOpen) {
         run.current += 1
         previewSeq.current += 1
-        batchStopRef.current = true
         previewCacheRef.current.clear()
+        // One that still runs goes on, and the next opening leads back to it.
+        if (shownBatch !== null) dismissBatch(shownBatch)
       }
       onOpenChange(nextOpen)
     },
-    [onOpenChange],
+    [onOpenChange, shownBatch],
   )
 
   const changeScope = useCallback(
@@ -1329,188 +1324,46 @@ export function useImportSessions({
     [noProject, selectedKeys, selectedPickableSessions, rawProjects, registeredProjects, hostId],
   )
 
-  /** Bounded-concurrency batch import (`concurrency = 4`) via `sessions.importBatch`. */
+  /** Imports the picked sessions in the background, while the dialog shows how far they are. */
   const startBatchImport = useCallback(async () => {
-    if (batchRunning || selectedPickableSessions.length === 0) return
-    const token = run.current
-    const queue = [...selectedPickableSessions]
-    const initialItems: BatchImportItemState[] = queue.map((session) => ({
-      key: session.dedupeKey,
-      session,
-      status: 'pending',
-    }))
-    batchStopRef.current = false
-    setBatchItems(initialItems)
-    setBatchActive(true)
-    setBatchRunning(true)
-
-    const chunkSize = DEFAULT_IMPORT_BATCH_CONCURRENCY
-    let addedAnyProject = false
-
-    for (let offset = 0; offset < queue.length; offset += chunkSize) {
-      if (batchStopRef.current || run.current !== token) {
-        if (run.current === token) {
-          setBatchItems((prev) =>
-            prev.map((item) => (item.status === 'pending' ? { ...item, status: 'stopped' } : item)),
-          )
-        }
-        break
-      }
-      const chunk = queue.slice(offset, offset + chunkSize)
-      const chunkKeys = new Set(chunk.map((s) => s.dedupeKey))
-      setBatchItems((prev) =>
-        prev.map((item) => (chunkKeys.has(item.key) ? { ...item, status: 'running' } : item)),
-      )
-      try {
-        const result = await hostAt(hostId, 'sessions.importBatch', {
-          items: chunk.map((session) => buildBatchItem(session)),
-          concurrency: DEFAULT_IMPORT_BATCH_CONCURRENCY,
-          autoAddProject: true,
-        })
-        if (result.addedProjects.length > 0) addedAnyProject = true
-        const byClientKey = new Map(
-          result.results.map((r, i) => [r.clientKey ?? chunk[i]?.dedupeKey ?? String(i), r]),
-        )
-        for (const r of result.results) {
-          if (r.ok && r.session) {
-            useSessionsStore.getState().upsert(r.session)
-            expandSidebarGroup(r.session, hostId)
-          }
-        }
-        if (run.current !== token) return
-        setBatchItems((prev) =>
-          prev.map((item) => {
-            const res = byClientKey.get(item.key)
-            if (!res) return item
-            if (res.ok && res.session) {
-              markSessionImportedLocally(item.key, res.session.id, res.session.projectPath)
-              return {
-                ...item,
-                status: 'imported',
-                importedSessionId: res.session.id,
-                importedProjectPath: res.session.projectPath,
-                error: undefined,
-              }
-            }
-            return {
-              ...item,
-              status: 'error',
-              error: res.error ?? {
-                code: 'internal' as SessionImportItemErrorCode,
-                message: t('import.importFailed'),
-              },
-            }
-          }),
-        )
-      } catch (error) {
-        if (run.current !== token) return
-        const message = errorMessage(error)
-        setBatchItems((prev) =>
-          prev.map((item) =>
-            chunkKeys.has(item.key)
-              ? { ...item, status: 'error', error: { code: 'internal', message } }
-              : item,
-          ),
-        )
-      }
-    }
-
-    if (run.current !== token) return
-    if (addedAnyProject) void refreshHostProjects(hostId).catch(() => undefined)
-    setBatchRunning(false)
-  }, [
-    batchRunning,
-    buildBatchItem,
-    hostId,
-    markSessionImportedLocally,
-    selectedPickableSessions,
-    t,
-  ])
+    if (batchActive || selectedPickableSessions.length === 0) return
+    const started = startImportBatch(
+      hostId,
+      noProject,
+      selectedPickableSessions.map((session) => ({
+        key: session.dedupeKey,
+        session: withTitle(session),
+        request: buildBatchItem(session),
+        status: 'pending',
+      })),
+    )
+    // Null when another one started here meanwhile, which is then the one to show.
+    setShownBatch(started?.id ?? openBatchOf(hostId)?.id ?? null)
+    if (started) setPicks(new Map())
+    await started?.done
+  }, [batchActive, buildBatchItem, hostId, noProject, selectedPickableSessions, withTitle])
 
   const stopRemainingBatch = useCallback(() => {
-    batchStopRef.current = true
-    setBatchItems((prev) =>
-      prev.map((item) => (item.status === 'pending' ? { ...item, status: 'stopped' } : item)),
-    )
-  }, [])
+    if (shownBatch !== null) stopRemaining(shownBatch)
+  }, [shownBatch])
 
-  /** Retries a single failed batch row, optionally prompting for a replacement directory (`overrideCwd`). */
+  /** Retries a failed batch row, asking for another folder first when its own is gone. */
   const retryBatchItem = useCallback(
     async (key: string, explicitOverrideCwd?: string) => {
-      const target = batchItems.find((item) => item.key === key)
-      if (!target || target.status === 'running') return
-      const token = run.current
+      const target = batch?.items.find((item) => item.key === key)
+      if (!batch || target?.status !== 'error') return
       let overrideCwd = explicitOverrideCwd
       if (!overrideCwd && target.error?.needsOverrideCwd) {
         const picked = await pickFolderForHost()
-        if (run.current !== token || !picked) return
+        if (!picked) return
         overrideCwd = picked
       }
-      setBatchItems((prev) =>
-        prev.map((item) =>
-          item.key === key ? { ...item, status: 'running', error: undefined } : item,
-        ),
-      )
-      try {
-        const result = await hostAt(hostId, 'sessions.importBatch', {
-          items: [buildBatchItem(target.session, overrideCwd)],
-          concurrency: 1,
-          autoAddProject: true,
-        })
-        const first = result.results[0]
-        if (first?.ok && first.session) {
-          useSessionsStore.getState().upsert(first.session)
-          expandSidebarGroup(first.session, hostId)
-          if (result.addedProjects.length > 0) {
-            void refreshHostProjects(hostId).catch(() => undefined)
-          }
-          if (run.current !== token) return
-          markSessionImportedLocally(key, first.session.id, first.session.projectPath)
-          setBatchItems((prev) =>
-            prev.map((item) =>
-              item.key === key
-                ? {
-                    ...item,
-                    status: 'imported',
-                    importedSessionId: first.session!.id,
-                    importedProjectPath: first.session!.projectPath,
-                    error: undefined,
-                  }
-                : item,
-            ),
-          )
-        } else {
-          if (run.current !== token) return
-          setBatchItems((prev) =>
-            prev.map((item) =>
-              item.key === key
-                ? {
-                    ...item,
-                    status: 'error',
-                    error: first?.error ?? { code: 'internal', message: t('import.importFailed') },
-                  }
-                : item,
-            ),
-          )
-        }
-      } catch (error) {
-        if (run.current !== token) return
-        setBatchItems((prev) =>
-          prev.map((item) =>
-            item.key === key
-              ? {
-                  ...item,
-                  status: 'error',
-                  error: { code: 'internal', message: errorMessage(error) },
-                }
-              : item,
-          ),
-        )
-      }
+      await retryImport(batch.id, key, overrideCwd)
     },
-    [batchItems, buildBatchItem, hostId, markSessionImportedLocally, pickFolderForHost, t],
+    [batch, pickFolderForHost],
   )
 
+  /** Opens an imported session of the batch, which stays while it runs or has failed rows. */
   const openBatchImportedSession = useCallback(
     (item: BatchImportItemState) => {
       if (item.status !== 'imported' || !item.importedSessionId) return
@@ -1520,10 +1373,11 @@ export function useImportSessions({
           ? onHost(hostId, targetPath)
           : targetPath
       closeSettings()
-      handleOpenChange(false)
+      if (batch?.items.some(({ status }) => status === 'error')) onOpenChange(false)
+      else handleOpenChange(false)
       openSession(item.importedSessionId, qualifiedPath)
     },
-    [handleOpenChange, hostId],
+    [batch, handleOpenChange, hostId, onOpenChange],
   )
 
   /** Navigates from Empty state to Settings › Storage › Import (`#3451`). */
@@ -1594,7 +1448,8 @@ export function useImportSessions({
     },
     batchActive,
     batchRunning,
-    batchItems,
+    batchItems: batch?.items ?? NO_ITEMS,
+    batchNoProject: batch?.noProject ?? noProject,
     viewState,
     hasMore: (trimmedQuery ? searchResult : activeScopeData)?.nextCursor != null,
     loadingMore: loadingOlder,
