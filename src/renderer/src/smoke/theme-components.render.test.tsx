@@ -5,8 +5,22 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { COMPONENT_IDS, componentSpec } from '@shared/theme-components/catalog'
 import { COMPONENT_SAMPLES } from '@shared/theme-components/samples'
 import { parseTemplate } from '@shared/theme-components/template'
-import { opens, type ThemedViewProps } from '@renderer/features/theme-components/active'
+import type { ThemesState } from '@shared/themes'
+import { Button } from '@renderer/components/ui/button'
+import { Input } from '@renderer/components/ui/input'
+import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
+import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
+import {
+  opens,
+  useThemeComponentsStore,
+  type ActiveComponent,
+  type ThemedViewProps,
+} from '@renderer/features/theme-components/active'
+import { compileComponents } from '@renderer/features/theme-components/runtime'
+import { componentSources } from '@renderer/features/theme-components/sync'
+import { ThemePart } from '@renderer/features/theme-components/theme-part'
 import { ComponentView } from '@renderer/features/theme-components/view'
+import { useSettingsStore } from '@renderer/stores/settings'
 
 afterEach(cleanup)
 
@@ -124,4 +138,107 @@ it("draws inside an element of Kettu's, which keeps what it does", async () => {
   expect(ref.current).toBe(part)
   act(() => part.click())
   expect(press).toHaveBeenCalledOnce()
+})
+
+const HTML = '<b class="own">theme</b>'
+
+function drawnBy(...ids: ActiveComponent['id'][]): void {
+  const active = ids.map((id) => [
+    id,
+    { id, by: 'demo', template: parseTemplate(HTML), images: new Map(), View: ComponentView },
+  ])
+  useThemeComponentsStore.setState({ active: Object.fromEntries(active) })
+}
+
+function keepTrustInKettuLook(on: boolean): void {
+  const { settings } = useSettingsStore.getState()
+  useSettingsStore.setState({
+    settings: { ...settings, appearance: { ...settings.appearance, trustInKettuLook: on } },
+  })
+}
+
+it.each([
+  ['permission', true, false],
+  ['permission', false, true],
+  ['theme-recovery', false, false],
+] as const)(
+  'draws %s with trust in Kettu look %s by the theme: %s',
+  async (surface, kept, themed) => {
+    drawnBy('ui.button', 'ui.input', 'popover.frame', 'board.card')
+    keepTrustInKettuLook(kept)
+    const { container } = await act(async () =>
+      render(
+        <ProtectedSurface surface={surface}>
+          <Button>Allow</Button>
+          <Input />
+          <ThemePart id="board.card" draw={() => ({ data: COMPONENT_SAMPLES['board.card'] })}>
+            <p>card</p>
+          </ThemePart>
+          <Popover defaultOpen>
+            <PopoverTrigger>More</PopoverTrigger>
+            <PopoverContent>
+              <Button>Always</Button>
+            </PopoverContent>
+          </Popover>
+        </ProtectedSurface>,
+      ),
+    )
+    const isolated = container.querySelector('[data-kettu-protected]')?.shadowRoot
+    expect(isolated !== undefined).toBe(!themed)
+    const drawn = [document, isolated].flatMap((root) => [
+      ...(root?.querySelectorAll('[data-kc]') ?? []),
+    ])
+    expect(new Set(drawn.map((part) => part.getAttribute('data-kc')))).toEqual(
+      new Set(themed ? ['ui.button', 'ui.input', 'popover.frame', 'board.card'] : []),
+    )
+    if (isolated) expect(isolated.textContent).toContain('Always')
+    useThemeComponentsStore.setState({ active: {} })
+    keepTrustInKettuLook(false)
+  },
+)
+
+it('checks a component again before it draws, and leaves out only the one that fails', async () => {
+  const css: Partial<Record<ActiveComponent['id'], string>> = {
+    'composer.foot': 'b { background: url("assets/a.png") }',
+    'composer.send': 'b { color: red } } i { color: blue }',
+    'composer.queue': 'b { background: url("assets/none.png") }',
+    'ui.badge': '@property --bg-app { syntax: "*"; inherits: false }',
+    'ui.bar': 'b { color: green }',
+  }
+  const ids = Object.keys(css) as ActiveComponent['id'][]
+  const theme = { kettuTheme: 2, name: 'Demo', author: 'Demo', version: '1.0.0' } as const
+  const installed = [
+    {
+      id: 'demo',
+      theme,
+      ignored: [],
+      components: ids,
+      componentProblems: [
+        { file: 'components/composer.send.css', line: 1, code: 'css-syntax', detail: '' },
+      ],
+      assets: ['assets/a.png'],
+    },
+  ]
+  const state: ThemesState = { installed, chosen: 'demo', failed: null }
+  // Neither the whole theme nor a pick of one part takes one that is known to be wrong.
+  for (const [shown, picks] of [
+    ['demo', {}],
+    [null, Object.fromEntries(ids.map((id) => [id, 'demo']))],
+  ] as const) {
+    expect([...componentSources(state, shown, picks).keys()].sort()).toEqual(
+      ids.filter((id) => id !== 'composer.send').sort(),
+    )
+  }
+
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const api = window.kettu as unknown as Record<string, unknown>
+  api['themes'] = {
+    readComponents: () => Promise.resolve(ids.map((id) => ({ id, html: HTML, css: css[id] }))),
+  }
+  const compiled = await compileComponents(new Map(ids.map((id) => [id, 'demo'])), installed, 1)
+  expect(Object.keys(compiled.active).sort()).toEqual(['composer.foot', 'ui.bar'])
+  expect(compiled.css).toContain('assets/a.png')
+  expect(compiled.css).not.toMatch(/none\.png|--bg-app|color:blue/)
+  delete api['themes']
+  vi.restoreAllMocks()
 })

@@ -4,10 +4,18 @@ import {
   useThemeComponentsStore,
   type ActiveComponent,
 } from '@renderer/features/theme-components/active'
+import { useProtectedContainer } from './protected-surface-context'
 
-/** The theme's drawing of a small part, or null: one cheap look, since these parts are everywhere. */
+/**
+ * The theme's template for a part, or null while Kettu draws it. Everything a theme can draw asks
+ * here, whatever name it asks by, so this is the one place where a protected surface, and what opens
+ * from it, keeps Kettu's look. One cheap look, since these parts are everywhere.
+ */
 export function useUiPart<Id extends ComponentId>(id: Id): ActiveComponent<Id> | null {
-  return useThemeComponentsStore((s) => (s.active[id] as ActiveComponent<Id> | undefined) ?? null)
+  const isProtected = useProtectedContainer() !== null
+  return useThemeComponentsStore((s) =>
+    isProtected ? null : ((s.active[id] as ActiveComponent<Id> | undefined) ?? null),
+  )
 }
 
 /** What a label says when it is words alone, and undefined when it shows anything else. */

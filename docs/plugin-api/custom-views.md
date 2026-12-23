@@ -193,11 +193,13 @@ button:focus-visible {
 | Keep anything: cookies, `localStorage`, IndexedDB | The script's `storage`                                                                                                                       |
 | Use the clipboard, camera, location, downloads    | —                                                                                                                                            |
 | `alert`, `confirm`, `prompt`, `print`             | A dialog of its own: `<dialog>` works                                                                                                        |
-| Hold frames, workers or plugins                   | —                                                                                                                                            |
+| Hold frames, workers or plugins                   | Nothing: `<iframe>`, `<frame>`, `<object>` and `<embed>` are not there, however they are made                                                |
 | Run text as code: `eval`, `new Function`          | A build of a library that does without                                                                                                       |
 | Have its form sent                                | A `submit` listener works as usual; send the values with `kettu.postMessage`                                                                 |
 
-`innerHTML` and the like work, except for text with the word `srcdoc` in it. What was blocked, and every error the page does not catch, is in the plugin's log, on its page in the Marketplace.
+From Kettu 0.1.99 a page has no frame at all, not even an empty one. Such a tag in its HTML is shown as text, and `document.createElement('iframe')`, `innerHTML` with such a tag and a class that extends such an element throw an error. Put what you would show in a frame into an element or a shadow root. A library that makes a hidden frame, to measure a size for one, needs another way: `ResizeObserver` works.
+
+`innerHTML` and the like work, except for text with such a tag or the word `srcdoc` in it. What was blocked, and every error the page does not catch, is in the plugin's log, on its page in the Marketplace.
 
 ## Keyboard
 
@@ -224,11 +226,13 @@ In a browser a page can read the address Kettu is open at. It cannot connect to 
 | What                                     | At most                              |
 | ---------------------------------------- | ------------------------------------ |
 | The files in `sh.kettu/ui/` together     | 5 MB; a larger package is refused    |
-| A page with everything it uses put in it | 8 MB                                 |
+| A page with everything it uses put in it | 8 MB, with a file counted each time  |
 | One message, either way                  | 1 MB of JSON                         |
 | Messages of a page                       | 50 in a second, after 200 at once    |
 | Messages of a page that are not answered | 100                                  |
 | Said to a plugin's pages, or by one page | 4 MB in a second, after 8 MB at once |
+
+From Kettu 0.1.99 the 8 MB count while the page is put together, and it stops there: a file that is named a hundred times is in the page a hundred times. The same goes for modules or stylesheets that import each other so many times that the page takes too much work. Such a page is not shown, and the view and the plugin's log say why. Bundle the scripts of a large page into one.
 
 Kettu closes a page that sends more than that, that does not answer for about 20 seconds because a loop of its own is running, or that goes to another address, and says why where it was, with a button that opens it again. Nothing else of the plugin stops.
 
