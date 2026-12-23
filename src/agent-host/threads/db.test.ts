@@ -2171,6 +2171,48 @@ describe("the thread database's artifacts", () => {
     db.close()
   })
 
+  it('lists the rest beside a type it does not know, and never writes over that one', () => {
+    const file = tempFile()
+    const { db } = withContent(file)
+    const other = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D4'
+    create(db, { 'index.html': 'plain' })
+    db.createArtifact({
+      id: other,
+      project: '/p',
+      sessionId: 's1',
+      title: 'Later',
+      files: [{ path: 'document.md', data: bytes('# A') }],
+      pages: 1,
+      note: null,
+      at: 1,
+      type: { name: 'document', format: 1 },
+    })
+    const raw = new DatabaseSync(file)
+    const kinds = () => raw.prepare('SELECT n, type FROM artifact_types ORDER BY n').all()
+    raw.exec("UPDATE artifact_types SET type = 'hologram'")
+    expect(db.listArtifacts({ project: null, deleted: false }).map(({ id }) => id)).toEqual([ID])
+    expect(db.listArtifacts({ project: '/p' }).map(({ id }) => id)).toEqual([ID])
+    expect(() => db.getArtifact({ id: other, version: null, project: null })).toThrow('hologram')
+    for (const type of [undefined, { name: 'document', format: 1 } as const]) {
+      expect(() =>
+        db.writeArtifact({
+          id: other,
+          project: null,
+          baseVersion: 1,
+          changes: [{ path: 'index.html', data: bytes('taken for a page') }],
+          pages: 0,
+          author: null,
+          note: null,
+          at: 2,
+          type,
+        }),
+      ).toThrow('hologram')
+    }
+    expect(kinds()).toEqual([{ n: 1, type: 'hologram' }])
+    raw.close()
+    db.close()
+  })
+
   it('keeps an artifact of the type it was made from, or of none', () => {
     const { db } = withContent()
     db.createArtifact({

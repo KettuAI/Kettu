@@ -16,7 +16,12 @@ import {
 } from '../session-updates'
 import { readPiSessionEntries } from './branches'
 import { activeBranch, blockText, isMachineSubagentTitle, PiStoredUsageAccumulator } from './mapper'
-import { SUBAGENT_NOTIFY_CUSTOM_TYPE, type PiEntry, type PiUiRequest } from './protocol'
+import {
+  SUBAGENT_NOTIFY_CUSTOM_TYPE,
+  type PiEntry,
+  type PiMessage,
+  type PiUiRequest,
+} from './protocol'
 import { validateSubagentSessionFile } from './session-files'
 
 export { isMachineSubagentTitle, SUBAGENT_NOTIFY_CUSTOM_TYPE }
@@ -215,6 +220,8 @@ export interface SubagentRecord {
   isRunning: boolean
   isAsync: boolean
   seenInSnapshot: boolean
+  /** Pi's last full snapshot, taken since the run started, does not have it. */
+  missing?: boolean
   agent?: string
   label?: string
   task?: string
@@ -1392,6 +1399,11 @@ export class PiSubagentRegistry {
   private readonly nodes = new Map<string, SubagentRecord>()
   /** Maps an alias (such as a foreground `toolCallId` or `childRunId`) to its canonical subagent ID. */
   private readonly aliases = new Map<string, string>()
+  /** The runs each open foreground `subagent` call started, by its `toolCallId`. */
+  private readonly calls = new Map<string, Set<string>>()
+  /** Runs that ended with their foreground call, which a late snapshot does not start again. */
+  private readonly ended = new Set<string>()
+  private snapshot: AsyncStatusSnapshot | null = null
 
   constructor(readonly parentSessionId: string) {}
 
@@ -1411,11 +1423,18 @@ export class PiSubagentRegistry {
     return false
   }
 
+  /** Whether Pi's last snapshot has a run at work that did not end with its foreground call. */
+  hasActiveSnapshot(): boolean {
+    const runs = this.snapshot?.runs.filter((run) => !this.ended.has(run.id)) ?? []
+    return snapshotHasActiveNodes(this.snapshot && { ...this.snapshot, runs })
+  }
+
   /** Applies an `AsyncStatusSnapshot` v1 and returns only the diffed updates to deliver. */
   applySnapshot(snapshot: AsyncStatusSnapshot): {
     diffs: SubagentDiffItem[]
     hasActive: boolean
   } {
+    this.snapshot = snapshot
     const taskBySessionId = new Map<string, string>()
     for (const [id, rec] of this.nodes) {
       if (rec.task) taskBySessionId.set(id, rec.task)
@@ -1426,6 +1445,7 @@ export class PiSubagentRegistry {
     const diffs: SubagentDiffItem[] = []
     for (const node of projected) {
       presentAsyncIds.add(node.asyncId)
+      if (node.isRunning && this.ended.has(node.asyncId)) continue
       const diff = this.upsert({
         sessionId: node.sessionId,
         parentSessionId: node.parentSessionId,
@@ -1449,32 +1469,13 @@ export class PiSubagentRegistry {
       !snapshot.parserTruncated &&
       (!snapshot.omitted || (snapshot.omitted.runs === 0 && !snapshot.omitted.byteLimitExceeded))
     if (runsComplete) {
-      for (const rec of this.nodes.values()) {
-        if (!rec.isRunning || !rec.isAsync || !rec.seenInSnapshot) continue
-        if (presentAsyncIds.has(rec.asyncId)) continue
-        const state: SubagentState = {
-          kind: 'idle',
-          stopReason: 'end_turn',
-          error: null,
-          tokens: null,
-        }
-        rec.isRunning = false
-        rec.stateKey = stateSignature(state)
-        diffs.push({
-          parentSessionId: rec.parentSessionId,
-          sessionId: rec.sessionId,
-          effect: {
-            kind: 'subagent',
-            sessionId: rec.sessionId,
-            canCancel: false,
-            state,
-          },
-          transitionedToTerminal: true,
-        })
-      }
+      const absent = (rec: SubagentRecord): boolean =>
+        rec.isAsync && !presentAsyncIds.has(rec.asyncId)
+      diffs.push(...this.settle((rec) => absent(rec) && rec.seenInSnapshot, 'end_turn'))
+      for (const rec of this.nodes.values()) rec.missing = absent(rec)
     }
 
-    return { diffs, hasActive: snapshotHasActiveNodes(snapshot) }
+    return { diffs, hasActive: this.hasActiveSnapshot() }
   }
 
   /**
@@ -1547,11 +1548,72 @@ export class PiSubagentRegistry {
     return diffs
   }
 
+  /**
+   * A `subagent` call ended. What a foreground call started ends with it, whatever its result
+   * says of it: a timeout can come as an error alone, which names none of the call's runs.
+   */
+  applyToolEnd(call: {
+    toolCallId: string
+    args: unknown
+    result: { details?: unknown; content?: PiMessage['content'] } | undefined
+    isError: boolean
+    replaying: boolean
+  }): SubagentDiffItem[] {
+    const { toolCallId, args, result, isError, replaying } = call
+    const known = this.calls.get(toolCallId)
+    const unnamed = piSubagentSessionId(this.parentSessionId, [toolCallId])
+    const runs = parseSubagentToolDetails(args, result?.details, isError, toolCallId, true).filter(
+      (run) => run.runId !== toolCallId || !known?.size || known.has(unnamed),
+    )
+    const diffs = this.applyToolRuns(runs, replaying, toolCallId)
+    const started = this.calls.get(toolCallId)
+    this.calls.delete(toolCallId)
+    if (replaying || !started?.size) return diffs
+    for (const id of started) this.ended.add(this.nodes.get(id)?.asyncId ?? id)
+    const message = oneLine(blockText(result?.content), MAX_DESCRIPTION_CHARS)
+    // The runs below one first, while it still counts as at work.
+    diffs.push(
+      ...this.settle(
+        (rec) => !started.has(rec.sessionId) && started.has(this.rootOf(rec)),
+        'cancelled',
+      ),
+      ...this.settle(
+        (rec) => started.has(rec.sessionId),
+        isError ? 'error' : 'cancelled',
+        message || 'Subagent failed',
+      ),
+    )
+    return diffs
+  }
+
+  /** The turn is over: only background runs that Pi still has go on. */
+  applyTurnEnd(): SubagentDiffItem[] {
+    this.calls.clear()
+    const inBackground = (rec: SubagentRecord): boolean =>
+      rec.isAsync || this.nodes.get(this.rootOf(rec))?.isAsync === true
+    return this.settle((rec) => !inBackground(rec) || rec.missing === true, 'cancelled')
+  }
+
+  private rootOf(rec: SubagentRecord): string {
+    return piSubagentSessionId(this.parentSessionId, [rec.asyncId])
+  }
+
   /** Applies foreground or replayed `subagent` tool progress/result details. */
-  applyToolRuns(runs: readonly ParsedToolSubagentRun[], replaying: boolean): SubagentDiffItem[] {
+  applyToolRuns(
+    runs: readonly ParsedToolSubagentRun[],
+    replaying: boolean,
+    toolCallId?: string,
+  ): SubagentDiffItem[] {
     const diffs: SubagentDiffItem[] = []
     for (const run of runs) {
       const topId = piSubagentSessionId(this.parentSessionId, [run.runId])
+      this.ended.delete(run.runId)
+      if (toolCallId !== undefined && !replaying) {
+        const started = this.calls.get(toolCallId) ?? new Set()
+        if (run.async) started.delete(topId)
+        else started.add(topId)
+        this.calls.set(toolCallId, started)
+      }
       const existing = this.nodes.get(topId)
       // Replayed historical sessions never resurrect stale `running` states.
       const effectiveStatus =
@@ -1637,23 +1699,26 @@ export class PiSubagentRegistry {
     stopReason: 'cancelled' | 'end_turn' = 'cancelled',
     options?: { asyncOnly?: boolean },
   ): SubagentDiffItem[] {
-    const asyncOnly = options?.asyncOnly === true
+    return this.settle((rec) => options?.asyncOnly !== true || rec.isAsync, stopReason)
+  }
+
+  private settle(
+    which: (rec: SubagentRecord) => boolean,
+    stopReason: 'cancelled' | 'end_turn' | 'error',
+    message = '',
+  ): SubagentDiffItem[] {
     const diffs: SubagentDiffItem[] = []
     for (const rec of this.nodes.values()) {
-      if (!rec.isRunning) continue
-      if (asyncOnly && !rec.isAsync) continue
-      const state: SubagentState = { kind: 'idle', stopReason, error: null, tokens: null }
+      if (!rec.isRunning || !which(rec)) continue
+      const error = stopReason === 'error' ? { message } : null
+      const state: SubagentState = { kind: 'idle', stopReason, error, tokens: null }
       rec.isRunning = false
       rec.stateKey = stateSignature(state)
+      const { sessionId, parentSessionId } = rec
       diffs.push({
-        parentSessionId: rec.parentSessionId,
-        sessionId: rec.sessionId,
-        effect: {
-          kind: 'subagent',
-          sessionId: rec.sessionId,
-          canCancel: false,
-          state,
-        },
+        parentSessionId,
+        sessionId,
+        effect: { kind: 'subagent', sessionId, canCancel: false, state },
         transitionedToTerminal: true,
       })
     }

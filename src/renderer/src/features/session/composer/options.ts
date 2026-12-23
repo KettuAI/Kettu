@@ -9,6 +9,8 @@ export const isSelect = (o: ConfigOption | undefined): o is SelectOption =>
 export interface ExtraSelectOptions {
   left: SelectOption[]
   right: SelectOption[]
+  /** Both, in the agent's order. */
+  all: SelectOption[]
 }
 
 /**
@@ -28,7 +30,7 @@ export function composerExtraSelectOptions(
     workflowMode?: boolean
   },
 ): ExtraSelectOptions {
-  if (!config || config.length === 0) return { left: [], right: [] }
+  if (!config || config.length === 0) return { left: [], right: [], all: [] }
   const others = config.filter(
     (o): o is SelectOption =>
       isSelect(o) &&
@@ -41,6 +43,7 @@ export function composerExtraSelectOptions(
   return {
     left: others.filter((o) => o.category === 'other'),
     right: others.filter((o) => o.category !== 'other'),
+    all: others,
   }
 }
 

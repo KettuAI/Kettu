@@ -49,6 +49,7 @@ const PLACE_KIND = {
   slide: 'slides',
   file: 'web',
   range: 'sheet',
+  node: 'diagram',
 } as const
 
 /**
@@ -94,7 +95,7 @@ export function ArtifactLink({
       : null
   const [hovered, setHovered] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
-  const outlineKind = kind === 'canvas' || kind === 'document' || kind === 'slides' ? kind : null
+  const outlineKind = kind === 'web' || kind === 'sheet' ? null : kind
   const outline = usePlaceOutline(
     artifactId,
     summary?.version ?? null,
@@ -130,7 +131,7 @@ export function ArtifactLink({
   }
 
   const name =
-    resolved?.kind === 'frame' || resolved?.kind === 'page'
+    resolved?.kind === 'frame' || resolved?.kind === 'page' || resolved?.kind === 'node'
       ? resolved.name
       : resolved?.kind === 'section'
         ? resolved.heading
@@ -267,7 +268,11 @@ function PlacePreview({
         ? { slide: place.number }
         : place?.kind === 'section'
           ? { section: place.slug, theme: dark ? 'dark' : 'light' }
-          : null
+          : place?.kind === 'node'
+            ? { page: place.page }
+            : place?.kind === 'page' && kind === 'diagram'
+              ? { page: place.id }
+              : null
   const own = usePartThumbnail(
     id,
     version ?? 0,

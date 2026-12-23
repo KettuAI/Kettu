@@ -4,7 +4,7 @@
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ProjectMcpEntry } from '@shared/thread'
 import type { AgentManager } from '../agents'
 import type { SessionOptions, SessionTarget } from '../connection'
@@ -26,6 +26,8 @@ let dir = ''
 let home = ''
 let repo = ''
 let digest = 'd-1'
+/** Whether the repository asks for the harness's trust in it, declaring nothing itself. */
+let asksTrust = false
 let acpIds = 0
 let replies = 0
 const stops: (() => Promise<void>)[] = []
@@ -37,6 +39,7 @@ beforeEach(async () => {
   await mkdir(repo)
   await mkdir(home)
   digest = 'd-1'
+  asksTrust = false
   acpIds = 0
 })
 
@@ -153,9 +156,13 @@ async function launch() {
           ? {
               harness: 'codex',
               digest,
-              items: [{ kind: 'setting', target: 'AGENTS.md' }],
-              files: ['AGENTS.md'],
-              instructionsOnly: true,
+              ...(asksTrust
+                ? { items: [], files: [], folderTrust: true }
+                : {
+                    items: [{ kind: 'setting', target: 'AGENTS.md' }],
+                    files: ['AGENTS.md'],
+                    instructionsOnly: true,
+                  }),
             }
           : null,
       harnessServers: [],
@@ -353,4 +360,59 @@ it('drops a stored question it cannot read whole', () => {
       },
     }),
   ).toEqual({ version: 1, sessions: { kept: question } })
+})
+
+describe("the harness's trust in a folder that declares nothing", () => {
+  beforeEach(() => {
+    asksTrust = true
+  })
+
+  it('waits for the user in every mode, untrusted until then', async () => {
+    const { sessions, projectHooks, start, cards, trusted } = await launch()
+    vi.spyOn(sessions, 'gate').mockReturnValue('allow')
+    const id = await start()
+    expect(await cards(id)).toMatchObject([
+      { decision: null, folderTrust: true, servers: [], items: [], files: [] },
+    ])
+    expect(projectHooks.snapshot()).toEqual({})
+    expect(trusted).toEqual([false])
+  })
+
+  it('holds once given, until the folder changes or it is taken back', async () => {
+    const { sessions, start, cards, trusted } = await launch()
+    const first = await start()
+    const [card] = await cards(first)
+    // A client that does not know the card may offer to use all, later ones too.
+    await sessions.answerProjectMcp(first, card!.id, 'all')
+    expect(await cards(first)).toMatchObject([{ decision: 'use' }])
+    expect(await cards(await start())).toEqual([])
+    expect(trusted.at(-1)).toBe(true)
+
+    digest = 'd-2'
+    const changed = await start()
+    const [again] = await cards(changed)
+    expect(again).toMatchObject({ decision: null, folderTrust: true })
+    expect(trusted.at(-1)).toBe(false)
+    await sessions.answerProjectMcp(changed, again!.id, 'use')
+
+    const [row] = sessions.listProjectConfigConsents([])
+    sessions.resetProjectConfigFolder(row!.folder)
+    expect(await cards(await start())).toMatchObject([{ decision: null }])
+    expect(trusted.at(-1)).toBe(false)
+  })
+
+  it('stays out after a no, which the session says and the user can take back', async () => {
+    const { sessions, start, cards, trusted } = await launch()
+    const id = await start()
+    const [card] = await cards(id)
+    await sessions.answerProjectMcp(id, card!.id, 'skip')
+    await expect
+      .poll(async () => (await sessions.snapshot(id)).session.projectConfigSkipped)
+      .toMatchObject({ folderTrust: true })
+    expect(await cards(await start())).toEqual([])
+    expect(trusted.includes(true)).toBe(false)
+    await sessions.allowSessionProjectConfig(id)
+    await start()
+    expect(trusted.at(-1)).toBe(true)
+  })
 })

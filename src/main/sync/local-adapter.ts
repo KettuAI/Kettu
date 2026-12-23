@@ -582,6 +582,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
   private readonly workflowsDir: string
   private readonly workflowsStateFile: string
   private botSyncContext: DesktopBotSyncContext | null = null
+  private loggedFailedThemes = ''
 
   constructor(private readonly deps: DesktopLocalSyncAdapterDeps) {
     this.commandsDir = join(deps.userDataPath, USER_COMMANDS_DIR)
@@ -671,9 +672,12 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       ? await this.deps.themes.syncTweakInputs()
       : []
     const failedThemeIds = this.deps.themes?.failedThemeIds?.() ?? []
-    if (failedThemeIds.length > 0) {
+    const failedThemes = failedThemeIds.join(', ')
+    const loggedBefore = failedThemes === this.loggedFailedThemes
+    this.loggedFailedThemes = failedThemes
+    if (failedThemeIds.length > 0 && !loggedBefore) {
       this.deps.log?.warn(
-        `Skipping deletion check for ${failedThemeIds.length} theme(s) that failed to load: ${failedThemeIds.join(', ')}`,
+        `Skipping deletion check for ${failedThemeIds.length} theme(s) that failed to load: ${failedThemes}`,
       )
     }
 

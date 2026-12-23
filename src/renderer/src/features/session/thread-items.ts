@@ -95,7 +95,8 @@ export function shareSignatureSlot(previous: ThreadState, next: ThreadState): vo
 // E abnormal turn end (cancelled, token limit, refusal), m an agent's direct write to project or
 // Bot memory, which folds as work, i an agent/extension info notice, which folds alongside turn
 // work, k an SSH command that succeeded, K one that runs, failed or was stopped, both for the call
-// whose row shows it, its outcome being x, o anything else, which warnings, errors, Kettu notices, a new site's request, an agent's
+// whose row shows it, its outcome being x, b the line that opens a round background work set off,
+// o anything else, which warnings, errors, Kettu notices, a new site's request, an agent's
 // question and a proposed write to global or Bot memory are: of their own, never folded into a run.
 export function signatureOf(state: ThreadState | null | undefined): string {
   if (!state) return ''
@@ -152,6 +153,7 @@ function charOf(entry: ThreadEntry | undefined): string {
   if (entry.kind === 'compaction') return 'p'
   if (entry.kind === 'memory') return isMemoryStep(entry) ? 'm' : 'o'
   if (entry.kind === 'notice' && entry.dismissed) return 'd'
+  if (entry.kind === 'notice' && entry.backgroundEnded) return 'b'
   if (isStepInfoNotice(entry)) return 'i'
   // A question, a plan and an MCP server's request are the user's to answer, never folded work.
   if (

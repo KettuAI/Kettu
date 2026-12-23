@@ -4,6 +4,7 @@ import type { HostResetEvent } from '@shared/ipc'
 import { isInspectorMessage } from '@shared/log/debug-inspector'
 import { logEnvironment } from '@shared/log/process-log'
 import { createLogger, type Logger } from './log'
+import { onPageGone } from './page-cleanup'
 import { RestartPolicy } from './restart-policy'
 
 export type UtilityHostState =
@@ -218,7 +219,7 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
     this.clearIdleTimer()
     if (!this.watchedClients.has(webContents)) {
       this.watchedClients.add(webContents)
-      webContents.once('destroyed', () => {
+      onPageGone(webContents, () => {
         this.watchedClients.delete(webContents)
         const hadConnection = this.detachClient(webContents)
         if (

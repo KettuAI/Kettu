@@ -34,7 +34,12 @@ const BOTH = ['Note', 'Other']
 async function computer(
   deviceId: string,
   path: string,
-  shared: { vault: FakeVault; keyStore: InMemorySyncKeyStore; now: () => number },
+  shared: {
+    vault: FakeVault
+    keyStore: InMemorySyncKeyStore
+    now: () => number
+    skills: boolean
+  },
   repo: string | null,
 ) {
   const dataDir = await mkdtemp(join(tmpdir(), 'kettu-deletions-'))
@@ -60,6 +65,7 @@ async function computer(
     resolveProjectRepoId: () => repo,
     applyProjectMeta: async () => {},
     memory,
+    partBudgetMs: 10_000,
   }
   const bridge = new AgentHostSyncBridge(deps as unknown as BridgeDeps)
   const host = {
@@ -80,7 +86,7 @@ async function computer(
         applyChanges: (request) => bridge.applyChanges(request),
       },
     }),
-    enabledDomains: ['memory', 'tasks-board'],
+    enabledDomains: ['memory', 'tasks-board', ...(shared.skills ? (['skills'] as const) : [])],
     requireExecutableGate: false,
     now: shared.now,
   })
@@ -122,11 +128,16 @@ async function computer(
 }
 
 /** Two computers that already share the memories of a project, by the paths it has on each. */
-async function pair(repo: string | null = null, pathA = '/a/app', pathB = '/b/app') {
+async function pair(
+  repo: string | null = null,
+  pathA = '/a/app',
+  pathB = '/b/app',
+  skills = false,
+) {
   const keyStore = new InMemorySyncKeyStore()
   await keyStore.saveKey('acc', new Uint8Array(32).fill(7))
   let clock = 1_720_000_000_000 // The fake vault's.
-  const shared = { vault: new FakeVault(), keyStore, now: () => (clock += 100) }
+  const shared = { vault: new FakeVault(), keyStore, now: () => (clock += 100), skills }
   const a = await computer('dev-a', pathA, shared, repo)
   const b = await computer('dev-b', pathB, shared, repo)
   for (const title of BOTH) await a.add(title)
@@ -380,6 +391,47 @@ it('deletes nothing when the folder or a file of the memories is gone, moved or 
   await settle()
   expect(await a.titles()).toEqual([])
   expect(await b.titles()).toEqual(BOTH)
+})
+
+it('leaves out only the part of the snapshot that takes too long, and deletes nothing of it', async () => {
+  const { a, b, vault, settle } = await pair(null, '/a/app', '/b/app', true)
+  const skill = {
+    id: 'local:11111111-1111-4111-8111-111111111111',
+    name: 'notes',
+    description: '',
+    agents: 'all',
+    on: true,
+    files: [{ relativePath: 'SKILL.md', content: '# Notes' }],
+  }
+  const skills = a.host.deps.marketSkills as { exportCustomSkillsForSync: () => Promise<unknown[]> }
+  skills.exportCustomSkillsForSync = async () => [skill]
+  expect((await a.manager.sync()).status).toBe('ok')
+  const inCloud = () =>
+    [...vault.store.values()].filter(
+      ({ domain, itemId, deleted }) =>
+        domain === 'skills' && itemId !== '_builtin-disabled' && !deleted,
+    )
+  expect(inCloud()).toHaveLength(1)
+
+  let reads = 0
+  let finish: (skills: unknown[]) => void = () => {}
+  a.host.deps.partBudgetMs = 300
+  skills.exportCustomSkillsForSync = () => {
+    reads += 1
+    return new Promise((resolve) => (finish = resolve))
+  }
+  await a.add('Third')
+  expect((await a.host.read())?.unavailableScopes).toEqual(['skills.custom'])
+  expect((await a.manager.sync()).status).toBe('ok')
+  expect(reads).toBe(1) // One that hangs is not started again.
+  expect(inCloud()).toHaveLength(1)
+  expect((await b.manager.sync()).status).toBe('ok')
+  expect(await b.titles()).toEqual([...BOTH, 'Third'])
+
+  finish([])
+  skills.exportCustomSkillsForSync = async () => []
+  await settle()
+  expect(inCloud()).toHaveLength(0)
 })
 
 describe('deletions from a computer with 0.1.97', () => {

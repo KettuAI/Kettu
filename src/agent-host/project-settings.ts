@@ -54,6 +54,11 @@ export interface FolderSettings {
   digest: string
   /** Set when instruction files such as `AGENTS.md` are all the folder's trust would load. */
   instructionsOnly?: true
+  /**
+   * Set when the harness's own trust in the folder is asked about, whatever the folder declares:
+   * it also decides how the harness asks for approvals there. Only the user gives that answer.
+   */
+  folderTrust?: true
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -684,11 +689,12 @@ export async function folderSettings(
 }
 
 /**
- * Kiro CLI's project layer, which it loads only in a folder it trusts: the hooks and agents under
- * `.kiro` from the repository's root down to `cwd`, and its `.kiro/settings/cli.json`. Its MCP
- * servers are asked about on their own.
+ * Kiro CLI's trust in a folder: untrusted, it asks about every command with no lasting answer and
+ * loads none of the folder's config. So it is asked about in every folder, with what trust would
+ * load: the hooks, agents and settings under `.kiro` from the repository's root down to `cwd`. Its
+ * MCP servers are answered for on their own.
  */
-async function kiroSettings(cwd: string, platform: Platform): Promise<FolderSettings | null> {
+async function kiroSettings(cwd: string, platform: Platform): Promise<FolderSettings> {
   const p = platform === 'win32' ? path.win32 : path.posix
   const base = p.resolve(cwd)
   const items: DeclaredItem[] = []
@@ -697,26 +703,24 @@ async function kiroSettings(cwd: string, platform: Platform): Promise<FolderSett
     for (const [folder, kind] of [
       ['hooks', 'hook'],
       ['agents', 'setting'],
+      ['settings', 'setting'],
     ] as const) {
-      for (const file of await filesUnder(p.join(root, '.kiro', folder), base, platform)) {
+      const from = p.join(root, '.kiro', folder)
+      const servers = p.relative(base, p.join(root, '.kiro', 'settings', 'mcp.json'))
+      for (const file of await filesUnder(from, base, platform)) {
+        if (file === servers) continue
         items.push({ kind, target: clip(file) })
         files.push(file)
       }
     }
-    const config = p.join(root, '.kiro', 'settings', 'cli.json')
-    if ((await readText(config)) !== null) {
-      const relative = p.relative(base, config)
-      items.push({ kind: 'setting', target: clip(relative) })
-      files.push(relative)
-    }
   }
-  if (items.length === 0) return null
   const unique = [...new Set(files)]
   return {
     harness: 'kiro',
     items,
     files: unique,
     digest: sha(await filesDigest(base, unique, platform)),
+    folderTrust: true,
   }
 }
 

@@ -2,6 +2,7 @@
 
 import type { ArtifactOfficeFile } from './artifact-office-file'
 import { artifactPathProblem, isHtmlPath } from './artifact-files'
+import { isDiagramId } from './diagram/format'
 import type { ArtifactPlace } from './artifact-links'
 import type { ArtifactTypeInfo, ArtifactTypeName } from './artifact-types'
 
@@ -175,13 +176,14 @@ export interface ArtifactWritingPlace {
 
 /**
  * A piece of an artifact a turn wrote: a canvas frame by its id and file, a document's section by
- * its slug, a slide from 1, or the whole artifact, as a web page is one piece and a new artifact
+ * its slug, a slide from 1, a diagram's node on its page, or the whole artifact, as a web page is one piece and a new artifact
  * is all its turn's.
  */
 export type ArtifactPiece =
   | { kind: 'frame'; id: string; file: string }
   | { kind: 'section'; slug: string }
   | { kind: 'slide'; number: number }
+  | { kind: 'node'; page: string; id: string }
   | { kind: 'whole' }
 
 export type ArtifactDoing = 'read' | 'write' | 'draw' | 'move'
@@ -243,6 +245,8 @@ export type ThumbnailPart =
   | { file: string }
   // A workbook's sheet, from 0.
   | { sheet: number }
+  // A diagram's page by its id.
+  | { page: string }
   // A document's section by its slug, drawn from its heading down in one theme.
   | { section: string; theme: 'light' | 'dark' }
 
@@ -269,6 +273,7 @@ export function parseThumbnailPart(value: unknown): ThumbnailPart | null {
   ) {
     return { slide: o.slide as number }
   }
+  if (isDiagramId(o.page)) return { page: o.page }
   if (o.theme === 'light' || o.theme === 'dark') return { theme: o.theme }
   if (
     Number.isSafeInteger(o.sheet) &&

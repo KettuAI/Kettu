@@ -111,6 +111,7 @@ import {
   useSidebarGlide,
 } from './sidebar-glide'
 import { moveHost, moveRowFocus, toggleGroup, useHasNoProjectRow } from './sidebar-group-actions'
+import { useShownRows } from './shown-rows'
 import { SidebarFilterBar } from './sidebar-view-controls'
 import { FilterChip, ProjectsHeadingMenuItems, ProjectsHeadingTools } from './projects-heading'
 import { SortableList } from './sortable-list'
@@ -423,6 +424,7 @@ function useProjectsFoldedSignals({
 export function ActivityPanel() {
   const { t } = useTranslation(['sidebar', 'bots', 'common'])
   const panelRef = useRef<HTMLDivElement>(null)
+  useShownRows(panelRef)
   const viewsRef = useRef<HTMLDivElement>(null)
   const viewElsRef = useRef<Partial<Record<ActivityViewId, HTMLElement | null>>>({})
 
