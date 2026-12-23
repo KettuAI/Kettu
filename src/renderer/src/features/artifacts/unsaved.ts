@@ -1,12 +1,14 @@
 // Coordinates artifact unsaved edits with the shared UnsavedPrompt guard so leaving or closing
 // an artifact with failed saves offers Don't save / Cancel / Save without native dialogs.
 
-import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { createArtifactUnsavedCoordinator } from '@shared/artifact-unsaved-guard'
+import { createFrameEdits } from '@shared/artifact-viewer-edits'
 import { i18n } from '@renderer/lib/i18n'
 import { dropUnsaved, useArtifactUnsavedStore } from '@renderer/stores/artifact-unsaved'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { unsavedGuardController } from '@renderer/stores/unsaved-guard'
+import { editsChanged, frameLanded, leftEdits, trackEdits, useViewerEdits } from './viewer-edits'
 
 const RETRY_SAVE_TIMEOUT_MS = 15_000
 
@@ -91,22 +93,29 @@ function isSheetSaveFailed(state: SheetSaveReportState | null | undefined): bool
 export function useSheetUnsaved({
   id,
   slot,
+  version,
   failed,
   onRetry,
   onDiscard,
 }: {
   id: string
   slot: 'document' | 'slides' | 'sheet'
+  /** The version shown, or the last one the frame saved. */
+  version: number
   failed: boolean
   onRetry: () => void
   onDiscard: () => void
 }): {
-  reportSaveState: (state: SheetSaveReportState, hasPendingKept?: boolean) => void
+  /** `held` false when the frame says it holds nothing to save. */
+  reportSaveState: (state: SheetSaveReportState, hasPendingKept?: boolean, held?: boolean) => void
   resetUnsaved: () => void
 } {
   const dirtyRef = useRef(failed)
   const retryRef = useRef(onRetry)
   const discardRef = useRef(onDiscard)
+  const versionRef = useRef(version)
+  const edits = useMemo(() => createFrameEdits(() => leftEdits(id, slot)), [id, slot])
+  useViewerEdits(id, edits)
   const waiterRef = useRef<{
     resolve: (saved: boolean) => void
     timer: ReturnType<typeof setTimeout>
@@ -115,7 +124,9 @@ export function useSheetUnsaved({
   useLayoutEffect(() => {
     retryRef.current = onRetry
     discardRef.current = onDiscard
-  }, [onRetry, onDiscard])
+    versionRef.current = version
+    edits.retryWith(onRetry)
+  }, [edits, onRetry, onDiscard, version])
 
   const settleWaiter = useCallback((saved: boolean) => {
     const active = waiterRef.current
@@ -127,19 +138,31 @@ export function useSheetUnsaved({
 
   const resetUnsaved = useCallback(() => {
     dirtyRef.current = false
+    edits.reset()
     settleWaiter(false)
     coordinator.notifyDirtyChange()
-  }, [settleWaiter])
+  }, [edits, settleWaiter])
 
   useEffect(() => {
     return () => {
+      // The frame saves as it goes; whether that landed is looked for once what it left is kept.
+      if (edits.pending() && leftEdits(id, slot) !== 'failed') {
+        const from = versionRef.current
+        trackEdits(
+          id,
+          Promise.resolve().then(() => frameLanded(id, from)),
+        )
+      }
+      edits.reset()
       dirtyRef.current = false
       settleWaiter(false)
     }
-  }, [id, settleWaiter])
+  }, [id, slot, edits, settleWaiter])
 
   const reportSaveState = useCallback(
-    (state: SheetSaveReportState, hasPendingKept = false) => {
+    (state: SheetSaveReportState, hasPendingKept = false, held?: boolean) => {
+      edits.report(state, hasPendingKept || held)
+      editsChanged(id)
       const nextFailed = isSheetSaveFailed(state)
       const prevFailed = dirtyRef.current
       dirtyRef.current = nextFailed
@@ -150,7 +173,7 @@ export function useSheetUnsaved({
       }
       if (prevFailed !== nextFailed) coordinator.notifyDirtyChange()
     },
-    [settleWaiter],
+    [id, edits, settleWaiter],
   )
 
   const save = useCallback((): Promise<boolean> => {
@@ -170,9 +193,10 @@ export function useSheetUnsaved({
 
   const discard = useCallback(() => {
     dirtyRef.current = false
+    edits.reset()
     settleWaiter(false)
     discardRef.current()
-  }, [settleWaiter])
+  }, [edits, settleWaiter])
 
   const isDirty = useCallback(() => dirtyRef.current, [])
 

@@ -212,8 +212,8 @@ import type {
   VersionSummary,
 } from './artifacts'
 import type { CommentAnchor, CommentThread, SentThreadScope } from './artifact-comments'
-import type { CanvasEvent, CanvasSaved, CanvasState } from './artifact-canvas'
-import type { CanvasOp } from './canvas-doc'
+import type { CanvasEvent } from './artifact-canvas'
+import type { ArtifactEditsContract } from './artifact-edits'
 import type { ParamValue } from './artifact-params'
 import type { ArtifactPosition } from './artifact-positions'
 import type { PreviewStyle } from './artifact-runtime/page-messages'
@@ -2412,7 +2412,7 @@ export interface RetrySwitchAgentParams {
 export type SessionCreateWorktree =
   { base: string; branch?: string; repositories?: string[] } | { path: string }
 
-export interface HostContract extends PluginContract {
+export interface HostContract extends PluginContract, ArtifactEditsContract {
   'agents.list': { params: void; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
   'agents.reloadEnvironment': { params: void; result: AgentStatus[] }
@@ -4760,26 +4760,6 @@ export interface HostContract extends PluginContract {
     params: { id: string; baseVersion: number; path: string; values: Record<string, ParamValue> }
     result: { version: number }
   }
-  // The live canvas document a client works on: the latest version's, with the operations clients
-  // sent since that are not yet in a version.
-  'artifacts.canvas': { params: { id: string }; result: CanvasState }
-  // The user's operations on a canvas, applied in the order they arrive, the last one winning per
-  // property; every port showing the artifact gets them as an `artifacts.canvas` event, the sender
-  // knowing its own by `client` and `clientSeq`, and they become a version once the canvas has been
-  // quiet a while. An old canvas is split into the canvas format first.
-  'artifacts.canvasOps': {
-    params: { id: string; ops: CanvasOp[]; client: string; clientSeq: number }
-    result: { seq: number }
-  }
-  // Saves the user's operations on a canvas as a version now, as Retry does after a save failed and
-  // an export does first; `saved` is false while some still are not in a version.
-  'artifacts.canvasSave': { params: { id: string }; result: CanvasSaved }
-  // Converts an old canvas, still one `index.html`, into the canvas format as a new version;
-  // `from` is the version converted, null when it already was a canvas document.
-  'artifacts.canvasConvert': {
-    params: { id: string }
-    result: { version: number; from: number | null }
-  }
   // The user's direct edit of one element as a new version; `conflict` when the file changed since
   // `baseVersion`. `style` sets properties of its start tag's style; `text` replaces the text of an
   // element that holds text alone.
@@ -5960,6 +5940,8 @@ export const HOST_METHODS = [
   'artifacts.canvasOps',
   'artifacts.canvasSave',
   'artifacts.canvasConvert',
+  'artifacts.edits',
+  'artifacts.saveFirst',
   'artifacts.runtime',
   'artifacts.consent',
   'artifacts.consents',
@@ -6211,6 +6193,8 @@ export type HostEvent =
   | { type: 'artifacts.comments'; id: string }
   // To the ports watching a canvas: operations in the order they applied, or its document again.
   | ({ type: 'artifacts.canvas' } & CanvasEvent)
+  // To a port one of whose windows, `client`, holds edits: it saves them now and answers.
+  | { type: 'artifacts.saveEdits'; id: string; client: string; ask: number }
   // A stream's event or end, to the port that asked under `stream`.
   | { type: 'artifacts.runtime'; stream: string; answer: RuntimeAnswer }
   // To the ports showing the artifact on the client a page asked from: the user's consent, asked
