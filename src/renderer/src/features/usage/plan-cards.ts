@@ -5,6 +5,7 @@ import {
   collectAccountPlaces,
   mergedAccountTitle,
   planAccountKeys,
+  workspaceNames,
   type PlanAccountKeys,
   type PlanAccountPlace,
 } from '@shared/plan-accounts'
@@ -104,11 +105,13 @@ export interface UsageCard {
   hostId: string | null
   /**
    * The agent's name, or the account's email when its computers call it by different names, the
-   * one thing they agree on.
+   * one thing they agree on; followed by the plan when that email has another workspace here.
    */
   name: string
   /** The account's email when its card stands for an account on every computer. */
   email: string | null
+  /** The vendor's own id for the account, hashed; null when only the email tells it. */
+  accountId?: string | null
   /** The whole plan, such as "Claude Ultra", for the tooltip; null when unknown. */
   plan: string | null
   /** The plan without the brand its mark shows, such as "Ultra"; null when unknown. */
@@ -320,7 +323,11 @@ export function usageCards(
       const account = keys.of(agent)
       const limits = newestLimits(readings, agent)
       const balances = agent.balances ?? []
-      const shown = limits.length > 0 || balances.length > 0 || usedHere.includes(agent.id)
+      const shown =
+        limits.length > 0 ||
+        balances.length > 0 ||
+        agent.limitsPending === true ||
+        usedHere.includes(agent.id)
       if (!shown) continue
       // An API key or a gateway pays per request: with nothing read, it has no plan to wait for.
       const perRequest = agent.account?.kind === 'api_key' || agent.account?.kind === 'gateway'
@@ -359,7 +366,9 @@ export function usageCards(
             ? 'failed'
             : rings.length > 0 || unmeasured.length > 0 || balances.length > 0
               ? 'ready'
-              : 'notYet'
+              : agent.limitsPending
+                ? 'reading'
+                : 'notYet'
       const limitsError = state === 'failed' ? (localError ?? agent.limitsError ?? null) : null
       const limitsErrorAction =
         state === 'failed' &&
@@ -375,6 +384,7 @@ export function usageCards(
         hostId,
         name: agent.name,
         email: account === null ? null : (agent.account?.email ?? null),
+        accountId: account === null ? null : (agent.account?.id ?? null),
         plan: signedIn ? joinPlanTier(signedIn.label, signedIn.tier) : null,
         tier: planTier(agent.account),
         rings,
@@ -421,6 +431,15 @@ export function usageCards(
     }
     card.name = mergedAccountTitle(card.name, card.email, card.places)
   }
+  const workspaces = workspaceNames(
+    cards.flatMap((card) => {
+      const agent = agentsByAccount.get(accountByCardKey.get(card.key) ?? '')?.[0]?.agent
+      return agent
+        ? [{ ...card, harnessId: agent.harnessId, account: agent.account, plan: card.tier }]
+        : []
+    }),
+  )
+  for (const card of cards) card.name = workspaces.get(card.key) ?? card.name
   const hostsByGroup = new Map<string, Set<string | null>>()
   const addGroupHost = (group: string, hostId: string | null) => {
     let set = hostsByGroup.get(group)

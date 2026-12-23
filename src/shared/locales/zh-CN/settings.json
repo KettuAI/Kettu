@@ -389,7 +389,7 @@
     },
     "autoArchiveFinishedSessions": {
       "name": "允许智能体归档会话",
-      "description": "默认开启。授予智能体按需归档已完成会话的权限，并非做完就全部直接归档；关闭后禁止智能体归档普通会话。",
+      "description": "默认开启。授予智能体按需归档已完成会话的权限，并非做完就全部直接归档；关闭后禁止智能体归档普通会话；智能体自己派出的子会话不受影响。",
       "keywords": "归档 权限 智能体 会话 侧栏 保留 手动 自动归档 archive agent session permission"
     },
     "archiveInactive": {
@@ -776,7 +776,7 @@
       "leftNote": "跟着红绿灯，收起侧边栏时也显示",
       "leftNoteBand": "靠左边，收起侧边栏时也显示",
       "right": "右侧",
-      "rightNote": "贴着侧边栏右缘，收起侧边栏时也留在原处",
+      "rightNote": "贴着侧边栏右缘，收起侧边栏时靠到左侧按钮旁",
       "alwaysShown": "始终显示",
       "alwaysShownDescription": "始终显示在工具栏中。",
       "rowDescription": "显示在工具栏中。可在设置里拖动调整顺序和左右。",
@@ -4903,9 +4903,8 @@
     "updateAvailable": "有新版本 {{version}}",
     "updateAvailableGeneric": "有新版本",
     "checkUpdates": {
-      "group": "更新",
       "name": "检查智能体的更新",
-      "description": "Kettu 每天查一次智能体有没有新版本，有就提醒你。关掉后不检查、不提醒、不显示角标，Kettu 自己装的那几份也停在当前版本。你仍然可以在这里手动检查。",
+      "description": "Kettu 每天查一次智能体有没有新版本，有就提醒你。关掉后不检查、不提醒、不显示角标，Kettu 自己装的那几份也停在当前版本。仍可在 Harness 页手动检查。",
       "keywords": "更新 版本 检查 提醒 角标 红点 harness 智能体"
     }
   },
@@ -5929,6 +5928,8 @@
       "baseAddressHint": "修改主机或端口会同步更新下方所有协议端点。",
       "modelIdLabel": "模型 ID",
       "modelIdPlaceholder": "deepseek-chat",
+      "modelIdTaken": "“{{name}}”已在使用这个 ID。",
+      "editTakenModel": "编辑该模型",
       "contextLengthLabel": "上下文长度",
       "reasoningLabel": "支持推理",
       "reasoningLevelsLabel": "支持的推理强度",
@@ -6039,6 +6040,7 @@
       "conflictTitle": "{{count}} 处文本并发冲突",
       "badgeDualCopy": "已保留双副本",
       "conflictSummary": "{{title}} 在本机与“{{remote}}”同时被修改",
+      "unnamedComputer": "另一台电脑",
       "compareConflicts": "对比处理",
       "handoffTitle": "收到新设备的同步主密钥转交请求",
       "handoffSummary": "来自 {{device}} · 安全核对码 {{code}}",
@@ -6284,12 +6286,28 @@
         "title": "冲突处理与本地快照回滚",
         "description": "并发修改同一文本条目时自动保留两份副本，绝不静默覆盖；同步要覆盖或删除本机内容前先建本地快照。",
         "noConflicts": "当前没有未处理的文本并发冲突。",
-        "badgeCommand": "斜杠命令并发修改",
-        "badgeSetting": "设置并发修改",
-        "badgeWorkflow": "Workflow 并发修改",
+        "badge": {
+          "setting": "设置冲突",
+          "theme": "主题冲突",
+          "skill": "技能冲突",
+          "mcp": "MCP 服务器冲突",
+          "workflow": "Workflow 冲突",
+          "command": "斜杠命令冲突",
+          "role": "角色冲突",
+          "plugin": "插件冲突",
+          "memory": "记忆冲突",
+          "secret": "凭据冲突",
+          "project": "项目冲突",
+          "bot": "Bot 冲突",
+          "routine": "Routine 冲突",
+          "provider": "模型服务商冲突",
+          "ssh": "SSH 服务器冲突",
+          "network": "主机与网络冲突"
+        },
         "occurredAt": "冲突发生于 {{age}}",
         "localVersion": "本机版本（{{device}}）",
         "remoteVersion": "远端版本（{{device}}）",
+        "remoteVersionUnnamed": "远端版本（另一台电脑）",
         "keepLocal": "保留本机",
         "useRemote": "采用远端",
         "keepBoth": "两份都保留",
@@ -6533,6 +6551,14 @@
     "notDetected": "未检测到",
     "migrateButton": "迁移…",
     "chooseFolderButton": "指定目录…",
+    "checkFailed": "无法确认迁移功能是否可用。",
+    "unavailable": {
+      "pill": "暂未开放",
+      "source": "这个版本的 Kettu 还不能从 {{tool}} 迁移。",
+      "source_web": "{{host}} 上的 Kettu 版本还不能从 {{tool}} 迁移。",
+      "instead": "从其他工具迁移的功能暂未开放。现在可以从侧边栏打开项目文件夹，或在这里导入标准迁移目录、Bot 导出包和本机 CLI 会话。",
+      "instead_web": "{{host}} 上从其他工具迁移的功能暂未开放。现在可以从侧边栏打开项目文件夹，或在这里导入标准迁移目录、Bot 导出包和 CLI 会话。"
+    },
     "sources": {
       "orca": {
         "name": "Orca",
@@ -6571,6 +6597,7 @@
       "cachedDescription": "按需下载并在执行前经 SHA-256 严格校验，迁移完成后自动清理。",
       "emptyTitle": "暂无本地缓存",
       "emptyDescription": "仅在点击迁移时按需下载（~30 KB），迁移完成后会自动清理。",
+      "unavailableDescription": "迁移功能开放前不会下载任何内容。",
       "clearButton": "清理缓存",
       "clearedToast": "已清理迁移器缓存"
     },

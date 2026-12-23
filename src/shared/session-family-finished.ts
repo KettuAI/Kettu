@@ -4,6 +4,7 @@ import {
   showsFailure,
   type SessionSummary,
 } from './agent-host'
+import { userWaitingCount } from './session-groups'
 
 export type FamilyMemberStatus =
   'waiting' | 'error' | 'auth' | 'running' | 'background' | 'starting' | 'unread' | 'idle'
@@ -23,25 +24,34 @@ export const FINISHED_PAGE_SIZE = 10
 /** Minimum number of finished children required to show the inline title filter input. */
 export const FINISHED_FILTER_THRESHOLD = 8
 
+/**
+ * Whether the member itself waits for the user. A Bot answers for its work sessions' tools, and a
+ * folder question below belongs to the member that holds its card.
+ */
+function waitsForUser(summary: Parameters<typeof familyMemberStatus>[0]): boolean {
+  const { origin = 'user', permissionCount, directPermissionCount, folderAsk } = summary
+  if (userWaitingCount({ origin, permissionCount, directPermissionCount }) > 0) return true
+  if (origin !== 'bot_work' && summary.status === 'awaiting_permission') return true
+  if (summary.attention !== 'permission') return false
+  return folderAsk === undefined ? origin !== 'bot_work' : folderAsk === 'here'
+}
+
 /** Derives a member's live status in the same priority order as the sidebar status indicator. */
 export function familyMemberStatus(
   summary: Pick<
     SessionSummary,
     'status' | 'attention' | 'permissionCount' | 'phase' | 'stillRunning'
   > &
-    Partial<Pick<SessionSummary, 'origin' | 'manualUnread'>>,
+    Partial<
+      Pick<SessionSummary, 'origin' | 'manualUnread' | 'directPermissionCount' | 'folderAsk'>
+    >,
   isCurrent: boolean,
 ): FamilyMemberStatus {
-  if (
-    summary.permissionCount > 0 ||
-    summary.status === 'awaiting_permission' ||
-    summary.attention === 'permission'
-  ) {
-    return 'waiting'
-  }
+  if (waitsForUser(summary)) return 'waiting'
   if (showsFailure(summary)) return 'error'
   if (summary.status === 'auth_required') return 'auth'
-  if (isActivelyRunning(summary)) return 'running'
+  // What a Bot has to answer is still going on.
+  if (isActivelyRunning(summary) || summary.permissionCount > 0) return 'running'
   if (hasActiveBackgroundWork(summary)) return 'background'
   if (summary.status === 'starting') return 'starting'
   // The one in view counts as read, unless the user marked it unread themselves.

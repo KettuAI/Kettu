@@ -178,12 +178,15 @@
     "titleOneHost": "Run {{name}}’s update command on {{host}}?",
     "titleHost": "Run these update commands on {{host}}?",
     "title": "Run these update commands?",
-    "bodyOne": "You installed {{name}} yourself; Kettu will run this in the background:",
+    "bodyOne": "You installed {{name}} yourself, so Kettu updates it in the background.",
     "bodyOneHost": "You installed {{name}} yourself on {{host}}, so Kettu updates it there with the command its install uses. It runs in the background.",
     "bodyHost": "You installed these yourself, so Kettu runs their update commands in the background on {{host}} without restarting Kettu or interrupting sessions.",
     "body": "You installed these yourself, so Kettu updates each with the command its install uses. They run in the background, one after another.",
     "bodyFleet": "You installed these yourself, so Kettu updates each on its computer with the command its install uses. They run in the background without restarting Kettu.",
     "run": "Run",
+    "version": "Version",
+    "command": "Command",
+    "program": "Program",
     "copyInUse": "Updates the copy Kettu uses: {{path}}"
   },
   "releaseNotes": {
@@ -266,7 +269,12 @@
     "gotIt": "Got it",
     "later": "Cancel",
     "restartToUpdate": "Restart to update",
-    "openExternalHint": "Opens in your default browser"
+    "openExternalHint": "Opens in your default browser",
+    "missingVersions": "Couldn’t load the notes for {{versions}}.",
+    "missingCount_one": "Couldn’t load the notes for {{count}} version between {{from}} and {{to}}.",
+    "missingCount_other": "Couldn’t load the notes for {{count}} versions between {{from}} and {{to}}.",
+    "missingSome": "Couldn’t load the notes for some versions between {{from}} and {{to}}.",
+    "olderNotShown": "Versions before {{version}} aren’t shown."
   },
   "fleet": {
     "groupTitle": "Updates",

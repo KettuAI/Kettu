@@ -69,6 +69,7 @@
     "tasks-card": "Workflow task details",
     "bots-profile": "Bot profile",
     "bots-task": "A task of a Bot",
+    "tray-widget": "A widget of the menu bar panel",
     "browser-bar": "Browser bar",
     "artifacts-card": "Artifact card",
     "artifacts-bar": "Artifact bar"
@@ -101,6 +102,12 @@
       "unknown-action": "there is no action “{{detail}}”",
       "image": "“{{detail}}” is not an image of the package",
       "css": "its style does not read"
+    },
+    "note": "{{reason}} ({{file}}:{{line}})",
+    "notes": {
+      "each-attribute": "“{{detail}}” does nothing on <k-each>. It belongs on an element inside.",
+      "css-url": "The style names an SVG filter its file does not have.",
+      "keyframes-keyword": "“{{detail}}” is also a keyword of CSS animations. The animation needs another name."
     },
     "count_one": "{{count}} component",
     "count_other": "{{count}} components"

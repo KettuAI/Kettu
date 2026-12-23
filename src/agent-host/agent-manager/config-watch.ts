@@ -4,6 +4,7 @@ import path from 'node:path'
 import { antigravityLimitsExpectMultipleModels } from '../vendor-usage/antigravity'
 import { fingerprintHermesConfig } from '../acp/hermes-config'
 import { validAgyModelChoices } from '../acp/agy-model'
+import type { OptionsRefresh } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
 import { fingerprintZCodeProviderConfig, zcodeProviderConfigFile } from '../zcode/credentials'
 import {
@@ -13,6 +14,7 @@ import {
 import { fingerprintCodexCatalog } from '../codex/originator'
 import { binaryProgramOf } from '../catalog'
 import type { AgentConnection } from '../connection'
+import { notFound } from '../errors'
 import { getEnv, type Env } from '../find-command'
 import {
   fingerprintOpenCodeProjectConfig,
@@ -23,6 +25,7 @@ import { OpenCodeFolders } from '../opencode/folders'
 import { pathKey, samePath } from '../paths'
 import { watchSettings } from '../prepared'
 import type {
+  Harness,
   Slot,
   OpenCodeConfigCheck,
   CodexConfigCheck,
@@ -30,7 +33,8 @@ import type {
   GenericOptionsCheck,
 } from './slot'
 import type { AgentTimings, AgentSessionHooks, AgentManagerDeps, AgentRuntime } from './deps'
-import { MAX_CONCURRENT_GENERIC_OPTIONS_REFRESH, OPENCODE_WATCH_DEBOUNCE_MS } from './timings'
+import { ModelLists, retryWait } from './model-lists'
+import { MAX_CONCURRENT_STALE_OPTIONS_READS, OPENCODE_WATCH_DEBOUNCE_MS } from './timings'
 import type { UsageLimits } from './limits'
 
 /** What it needs of the agent manager. */
@@ -50,10 +54,13 @@ export interface ConfigWatchHost {
   stopProcess(slot: Slot): Promise<void>
   isOfficialDisabled(agentId: AgentId): boolean
   readOptions(agentId: AgentId, folder?: string): Promise<void>
+  readFirstOptions(agentId: AgentId, force: boolean): Promise<void>
+  detect(h: Harness): Promise<void>
   usesGenericOptionsFreshness(slot: Slot): boolean
   refreshProviders(slot: Slot, force: boolean): Promise<void>
   chosenFolder(slot: Slot): string | null
   readZCodeSignIn(slot: Slot): Promise<void>
+  emit(slot: Slot): void
 }
 
 /** Noticing that an agent's own configuration changed, and restarting or reading it again. */
@@ -61,7 +68,33 @@ export class ConfigWatch {
   openCodeWatchEnabled = false
   readonly openCodeWatchers = new Map<AgentId, () => void>()
 
-  constructor(private readonly host: ConfigWatchHost) {}
+  readonly lists: ModelLists
+  /** Agents whose stale options are read once their turn comes. */
+  private readonly staleSlots = new Set<Slot>()
+  private staleReads = 0
+  private listTimer: ReturnType<typeof setInterval> | null = null
+
+  constructor(private readonly host: ConfigWatchHost) {
+    this.lists = new ModelLists({
+      timings: host.timings,
+      hooks: () => host.hooks(),
+      programOf: async (slot) => (await this.computeGenericOptionsFingerprint(slot)).fingerprint,
+    })
+  }
+
+  /** Looks for stale model lists now and then, since the app may stay open for days. */
+  startListWatch(): void {
+    if (this.listTimer || this.host.stopped()) return
+    this.listTimer = setInterval(() => {
+      void this.refreshStaleConfigOptions()
+    }, this.host.timings.optionsWatchMs)
+    this.listTimer.unref?.()
+  }
+
+  stopListWatch(): void {
+    if (this.listTimer) clearInterval(this.listTimer)
+    this.listTimer = null
+  }
 
   /**
    * Computes a lightweight runtime/binary fingerprint for a generic agent so updates to the
@@ -185,12 +218,42 @@ export class ConfigWatch {
     }
     if (
       slot.genericOptionsProbedAt > 0 &&
-      now - slot.genericOptionsProbedAt < this.host.timings.optionsStaleRetryMs &&
+      now - slot.genericOptionsProbedAt < retryWait(this.host.timings, slot.optionsFailures) &&
       slot.genericOptionsProbedFingerprint === fingerprint
     ) {
       return { fingerprint, stale: false }
     }
     return { fingerprint, stale: true }
+  }
+
+  /** A read of a generic agent's stale options gave nothing, so the next one waits. */
+  genericOptionsUnread(slot: Slot, fingerprint: string | null): void {
+    slot.optionsFailures++
+    slot.genericOptionsProbedAt = Date.now()
+    slot.genericOptionsProbedFingerprint = fingerprint
+  }
+
+  /** What kept its options from being read is over, as after a sign-in. */
+  forgetOptionsFailures(slot: Slot): void {
+    slot.optionsFailures = 0
+    slot.genericOptionsProbedAt = 0
+    slot.genericOptionsProbedFingerprint = null
+  }
+
+  /**
+   * The slot as it is before a start only for its kept options. The answer puts it back when that
+   * start failed: nobody asked for it, and `failed` keeps every later read and start away.
+   */
+  beforeOptionsStart(slot: Slot): () => void {
+    const { state, detail } = slot
+    const failures = [...slot.failures]
+    return () => {
+      if (slot.runtime || state === 'failed' || slot.state !== 'failed') return
+      slot.failures = failures
+      slot.state = slot.h.detection?.state ?? 'available'
+      slot.detail = detail
+      this.host.emit(slot)
+    }
   }
 
   async recordGenericOptionsObserved(
@@ -211,16 +274,14 @@ export class ConfigWatch {
         slot.genericOptionsFingerprint = fingerprint
         this.host.hooks().optionsFingerprintSeen?.(slot.id, fingerprint)
       }
-      slot.genericOptionsProbedAt = 0
-      slot.genericOptionsProbedFingerprint = null
+      this.forgetOptionsFailures(slot)
     } else {
       if (fingerprint !== null && this.host.hooks().optionsKnown(slot.id)) {
         slot.genericOptionsFingerprint = fingerprint
         this.host.hooks().optionsFingerprintSeen?.(slot.id, fingerprint)
       }
       // Throttle retries when a live probe still reports no model option.
-      slot.genericOptionsProbedAt = Date.now()
-      slot.genericOptionsProbedFingerprint = fingerprint
+      this.genericOptionsUnread(slot, fingerprint)
     }
     slot.genericOptionsUnsupportedFingerprint = null
   }
@@ -264,7 +325,7 @@ export class ConfigWatch {
         if (!this.host.hooks().optionsKnown(agentId) && !slot.claudeOptionsDirty) return false
       }
       const check = await this.inspectClaudeConfig(slot, folder)
-      if (!check.stale) return false
+      if (!check.needsRead) return false
       const busyCount = (this.host.hooks().busySessions ?? this.host.hooks().liveSessions)(agentId)
       if (slot.runtime && busyCount > 0 && slot.claudeProbedFingerprint === check.probeKey) {
         return false
@@ -289,7 +350,7 @@ export class ConfigWatch {
         if (!this.host.hooks().optionsKnown(agentId) && !slot.codexOptionsDirty) return false
       }
       const check = await this.inspectCodexConfig(slot)
-      if (!check.stale) return false
+      if (!check.needsRead) return false
       const busyCount = (this.host.hooks().busySessions ?? this.host.hooks().liveSessions)(agentId)
       if (slot.runtime && busyCount > 0 && slot.codexProbedFingerprint === check.probeKey) {
         return false
@@ -302,7 +363,7 @@ export class ConfigWatch {
       if (!this.host.hooks().optionsKnown(agentId) && !slot.openCodeOptionsDirty) return false
     }
     const check = await this.inspectOpenCodeConfig(slot, folder)
-    if (!check.stale) return false
+    if (!check.needsRead) return false
     const activeCount = (this.host.hooks().activeSessions ?? this.host.hooks().liveSessions)(
       agentId,
     )
@@ -313,25 +374,45 @@ export class ConfigWatch {
   }
 
   /**
+   * Reads the agent's options now, however fresh the kept ones are, and rejects with the reason
+   * when they cannot be read. `later` when they are read once its running sessions are done, and
+   * `unread` when the agent answers none without a session of the user's.
+   */
+  async refreshOptions(agentId: AgentId): Promise<OptionsRefresh> {
+    const slot = this.host.slots.get(agentId)
+    if (!slot || !this.host.has(agentId)) throw notFound(`agent ${agentId}`)
+    const meta = () => this.host.hooks().optionsMeta?.(agentId) ?? null
+    // Cursor's CLI names models alone, by other ids, so it never replaces what a session answered.
+    if (slot.def.id === 'cursor' && meta()?.config?.some(({ category }) => category !== 'model')) {
+      return 'unread'
+    }
+    await slot.firstOptionsRun?.catch(() => {})
+    // The user may have updated the program since it was last looked at.
+    await this.host.detect(slot.h)
+    // A process that no session uses starts anew, so that nothing it kept is listed again.
+    if (slot.runtime && this.host.hooks().liveSessions(agentId) === 0) {
+      await this.host.stopProcess(slot)
+    }
+    const before = meta()?.observedAt ?? 0
+    await this.host.readFirstOptions(agentId, true)
+    if (slot.agyOptionsRefreshPending || slot.codexRestartPending || slot.openCodeRestartPending) {
+      return 'later'
+    }
+    if ((meta()?.observedAt ?? 0) > before) return 'read'
+    // These name their models in a file, which was looked at and has not changed.
+    const inFile = slot.def.id === 'hermes' || slot.def.id === 'zcode'
+    return inFile && this.host.hooks().optionsKnown(agentId) ? 'read' : 'unread'
+  }
+
+  /**
    * Triggers non-blocking option refreshes for slots with changed external configs or stale cached
-   * model lists (bounded concurrency for generic non-running agents).
+   * model lists. Agents that have to start for it take turns, a few at a time.
    */
   async refreshStaleConfigOptions(): Promise<void> {
     if (this.host.stopped()) return
-    let runningGeneric = 0
     for (const slot of this.host.slots.values()) {
-      if (
-        this.host.usesGenericOptionsFreshness(slot) &&
-        (slot.optionsRun !== null || slot.firstOptionsRun !== null)
-      ) {
-        runningGeneric++
-      }
-    }
-    let hasDeferredGeneric = false
-    for (const slot of this.host.slots.values()) {
-      if (slot.def.id === 'cursor') continue
-      if (!this.host.has(slot.id)) continue
-      if (slot.optionsRun || slot.firstOptionsRun) continue
+      if (slot.def.id === 'cursor' || !this.host.has(slot.id)) continue
+      if (slot.optionsRun || slot.firstOptionsRun || this.staleSlots.has(slot)) continue
       const isGeneric = this.host.usesGenericOptionsFreshness(slot)
       if (isGeneric) {
         const busyCount = (this.host.hooks().busySessions ?? this.host.hooks().liveSessions)(
@@ -340,18 +421,24 @@ export class ConfigWatch {
         if (busyCount > 0) continue
       }
       if (!(await this.hasStaleConfigOptions(slot.id))) continue
-      if (isGeneric) {
-        if (runningGeneric >= MAX_CONCURRENT_GENERIC_OPTIONS_REFRESH) {
-          hasDeferredGeneric = true
-          continue
-        }
-        runningGeneric++
-        void this.host.readOptions(slot.id).finally(() => {
-          if (hasDeferredGeneric && !this.host.stopped()) void this.refreshStaleConfigOptions()
-        })
+      if (isGeneric || !slot.runtime) {
+        this.staleSlots.add(slot)
+        this.readStaleSlots()
       } else {
         void this.host.readOptions(slot.id)
       }
+    }
+  }
+
+  private readStaleSlots(): void {
+    for (const slot of this.staleSlots) {
+      if (this.host.stopped() || this.staleReads >= MAX_CONCURRENT_STALE_OPTIONS_READS) return
+      this.staleSlots.delete(slot)
+      this.staleReads++
+      void this.host.readOptions(slot.id).finally(() => {
+        this.staleReads--
+        this.readStaleSlots()
+      })
     }
   }
 
@@ -383,14 +470,12 @@ export class ConfigWatch {
     }
     if (slot.def.id === 'codex') {
       const check = await this.inspectCodexConfig(slot)
-      if (!check.stale) return false
       await this.reconcileCodexRuntime(slot, check)
-      return true
+      return check.stale
     }
     const check = await this.inspectOpenCodeConfig(slot, folder)
-    if (!check.stale) return false
     await this.reconcileOpenCodeRuntime(slot, folder, check)
-    return true
+    return check.stale
   }
 
   /** 在观测到最新会话选项后记录当前外部配置指纹，并持久化到 agent-options.json。 */
@@ -637,7 +722,8 @@ export class ConfigWatch {
 
     const stale =
       userOptionsChanged || projectOptionsChanged || runtimeStale || slot.openCodeOptionsDirty
-    const probeKey = `${user.fingerprint}:${folderKey ?? ''}:${projectFp ?? ''}`
+    const list = await this.lists.check(slot)
+    const probeKey = `${user.fingerprint}:${folderKey ?? ''}:${projectFp ?? ''}:${list.program ?? ''}`
     return {
       user,
       project,
@@ -648,6 +734,8 @@ export class ConfigWatch {
       runtimeStale,
       stale,
       probeKey,
+      list,
+      needsRead: stale || list.stale,
     }
   }
 
@@ -656,7 +744,7 @@ export class ConfigWatch {
     folder: string | undefined,
     check: OpenCodeConfigCheck,
   ): Promise<void> {
-    if (!slot.runtime || !check.runtimeStale) return
+    if (!slot.runtime || (!check.runtimeStale && !check.list.oldProcess)) return
     const activeCount = (this.host.hooks().activeSessions ?? this.host.hooks().liveSessions)(
       slot.id,
     )
@@ -705,6 +793,7 @@ export class ConfigWatch {
     }
     slot.openCodeOptionsDirty = false
     slot.openCodeProbedFingerprint = null
+    if (check) this.lists.observed(slot, check.list)
   }
 
   scheduleOpenCodePendingFlush(slot: Slot): void {
@@ -768,12 +857,15 @@ export class ConfigWatch {
     }
 
     const stale = optionsChanged || runtimeStale || slot.codexOptionsDirty
+    const list = await this.lists.check(slot)
     return {
       snapshot,
       optionsChanged,
       runtimeStale,
       stale,
-      probeKey: snapshot.fingerprint,
+      probeKey: `${snapshot.fingerprint}:${list.program ?? ''}`,
+      list,
+      needsRead: stale || list.stale,
     }
   }
 
@@ -827,7 +919,7 @@ export class ConfigWatch {
   }
 
   async reconcileCodexRuntime(slot: Slot, check: CodexConfigCheck): Promise<void> {
-    if (!slot.runtime || !check.runtimeStale) return
+    if (!slot.runtime || (!check.runtimeStale && !check.list.oldProcess)) return
     const busyCount = (this.host.hooks().busySessions ?? this.host.hooks().liveSessions)(slot.id)
     if (busyCount === 0) {
       // 无正在执行的回合/审批/后台任务：优雅释放空闲会话与 prepared 草稿后停止旧 app-server，
@@ -860,6 +952,7 @@ export class ConfigWatch {
     }
     slot.codexOptionsDirty = false
     slot.codexProbedFingerprint = null
+    if (check) this.lists.observed(slot, check.list)
   }
 
   scheduleCodexPendingFlush(slot: Slot): void {
@@ -977,7 +1070,8 @@ export class ConfigWatch {
 
     const stale =
       userOptionsChanged || projectOptionsChanged || runtimeStale || slot.claudeOptionsDirty
-    const probeKey = `${user.fingerprint}:${folderKey ?? ''}:${projectFp ?? ''}`
+    const list = await this.lists.check(slot)
+    const probeKey = `${user.fingerprint}:${folderKey ?? ''}:${projectFp ?? ''}:${list.program ?? ''}`
     return {
       user,
       project,
@@ -989,6 +1083,8 @@ export class ConfigWatch {
       runtimeStale,
       stale,
       probeKey,
+      list,
+      needsRead: stale || list.stale,
     }
   }
 
@@ -1062,6 +1158,7 @@ export class ConfigWatch {
     slot.claudeRefreshPending = false
     slot.claudeOptionsDirty = false
     slot.claudeProbedFingerprint = null
+    if (check) this.lists.observed(slot, check.list)
   }
 
   /** 忙碌会话归零（或需要重启时活跃会话归零）后自动补刷 Claude Code 模型列表。 */

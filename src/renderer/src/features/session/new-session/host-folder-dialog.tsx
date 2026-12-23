@@ -55,6 +55,7 @@ import { Kbd } from '@renderer/components/ui/kbd'
 import { Separator } from '@renderer/components/ui/separator'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
@@ -67,6 +68,7 @@ import { formatShortcut, hostPlatform, isMac, isMod, isWeb } from '@renderer/lib
 import { cn } from '@renderer/lib/utils'
 import { HostScopeContext, hostScope, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
+import { openProjectFolder } from '@renderer/stores/project-open'
 import { noProjectKey, useProjectsStore } from '@renderer/stores/projects'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import {
@@ -174,6 +176,7 @@ export function HostFolderDialog({
               open={open}
               list={list}
               onOpened={onOpened}
+              onAsking={() => onOpenChange(false)}
               onNoProject={onNoProject}
               pickOnly={pickOnly}
               purpose={purpose}
@@ -191,6 +194,7 @@ function Browser({
   open,
   list,
   onOpened,
+  onAsking,
   onNoProject,
   pickOnly,
   purpose,
@@ -200,12 +204,14 @@ function Browser({
   open: boolean
   list: RefObject<HTMLDivElement | null>
   onOpened: (path: string) => void | Promise<void>
+  /** The user is asked about the folder in a dialog of its own, which takes this one's place. */
+  onAsking: () => void
   onNoProject?: () => void
   pickOnly: boolean
   purpose: 'project' | 'attach'
   initialFolder?: string
 }) {
-  const { t } = useTranslation(['session', 'common', 'composer', 'web'])
+  const { t } = useTranslation(['session', 'common', 'composer', 'web', 'shell'])
   const otherHost = useOtherHost(hostId)
   const webHost = useWebHostStore((s) => s.host)
   const activeHost = hostId !== null ? otherHost : isWeb ? webHost : null
@@ -579,17 +585,28 @@ function Browser({
     if (!path || !canOpen) return
     setOpening(true)
     setFailed(null)
+    let asked = false
     try {
       if (pickOnly) {
         await onOpened(hostId !== null ? onHost(hostId, path) : path)
       } else {
-        const project = await useProjectsStore
-          .getState()
-          .add(hostId !== null ? onHost(hostId, path) : path)
-        await onOpened(project.path)
+        const project = await openProjectFolder(
+          hostId !== null ? onHost(hostId, path) : path,
+          () => {
+            asked = true
+            onAsking()
+          },
+        )
+        if (project) await onOpened(project.path)
       }
       setOpening(false)
     } catch (error) {
+      // This dialog closed for the question, so it has no place to show it any more.
+      if (asked) {
+        toast(t('shell:openProjectFailed', { error: errorMessage(error) }), undefined, {
+          tone: 'warning',
+        })
+      }
       setFailed(errorMessage(error))
       setOpening(false)
     }

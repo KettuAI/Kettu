@@ -48,6 +48,7 @@
     "move_other": "Moved {{count}} files",
     "moveNamed": "Moved {{names}}",
     "moveMore": "Moved {{names}} and {{more}} more",
+    "done": "{{done}} done",
     "failed": "{{failed}} failed"
   },
   "turnCollapse": {
@@ -787,6 +788,8 @@
   },
   "subagent": {
     "fallbackTitle": "Sub-agent",
+    "thinking_one": "thinking, about {{tokens}} token (estimate)",
+    "thinking_other": "thinking, about {{tokens}} tokens (estimate)",
     "tools_one": "{{count}} tool",
     "tools_other": "{{count}} tools"
   },
@@ -1331,6 +1334,7 @@
     "loading": "Loading the conversation…"
   },
   "failed": {
+    "checkProviderKey": "Check API key",
     "startOver": "Continue in a new conversation",
     "startOverHint": "The agent starts a new conversation and is given the saved one. Try Retry first: it keeps the agent’s own context.",
     "reportProblem": "Report a problem",
@@ -1891,8 +1895,6 @@
   },
   "continueTurn": {
     "continue": "Continue",
-    "now": "Continue now",
-    "planned": "Continues automatically at {{time}}",
     "nowPlanned": "Continue now · continues automatically at {{time}}",
     "message": "Continue"
   },
@@ -1900,6 +1902,8 @@
     "useAnotherProvider": "Use another provider"
   },
   "limitReached": {
+    "otherModels": "Other models' limit is used up; this model still works",
+    "mute": "Don't remind me this period",
     "title": "{{limit}} limit reached",
     "resets": "Resets {{time}}",
     "note": "Another agent can carry on in this session.",
@@ -1920,6 +1924,8 @@
     "gapFailed": "Couldn't load more messages",
     "tokens_one": "{{tokens}} token",
     "tokens_other": "{{tokens}} tokens",
+    "thinkingTokens_one": "about {{tokens}} token (estimate)",
+    "thinkingTokens_other": "about {{tokens}} tokens (estimate)",
     "phase": {
       "thinking": "Thinking",
       "execute_one": "Running a command",
@@ -2447,6 +2453,8 @@
     "failedTitle": "Couldn't prepare the worktree",
     "failedCopy": "Copying the local files failed.",
     "failedSetup": "The setup command exited with code {{code}}.",
+    "failedTimedOut": "Setup ran over {{minutes}} minutes and was stopped",
+    "changeLimit": "Change time limit",
     "failedStopped": "The setup command was stopped before it finished.",
     "failedWaits": "Your first message waits until the worktree is ready.",
     "retry": "Retry",
@@ -3580,6 +3588,7 @@
     "cancel": "Cancel",
     "sentAuto": "Sent back to <b>{{place}}</b> · {{time}}",
     "sentReport": "Result sent back to <b>{{place}}</b> · {{time}}",
+    "sentRoutine": "Result of <b>{{routine}}</b> sent to <b>{{place}}</b> · {{time}}",
     "sentGroup": "Sent to <b>{{place}}</b> · {{time}}",
     "sentOwner": "Sent to <b>{{place}}</b> · You sent it at {{time}}",
     "sentEdited": "Sent to <b>{{place}}</b> · You changed and sent it at {{time}}",

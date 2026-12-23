@@ -93,6 +93,10 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
   private stuck: string | null = null
   private shutDown = false
   private restartCount = 0
+  /** Settles, never rejecting, once the start in progress is over. */
+  private starting: Promise<void> | null = null
+  /** The latest start, renewal or stop; an earlier one that is still waiting gives way to it. */
+  private turn = 0
 
   constructor(private readonly config: ForkedHostConfig<ToChild, FromChild>) {
     this.policy = new RestartPolicy(config.policy ?? DEFAULT_RESTART_POLICY)
@@ -172,6 +176,7 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
    */
   async stop(): Promise<void> {
     this.shutDown = true
+    this.turn++
     if (this.restartTimer) clearTimeout(this.restartTimer)
     this.restartTimer = null
     this.rejectWaiters(STOPPING)
@@ -181,26 +186,33 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
 
   /**
    * Stops the process as stop() does and starts a new one at once, with a new init message, on
-   * the socket it had; it counts as no crash. A no-op once stopped or failed.
+   * the socket it had; it counts as no crash. A no-op once stopped or failed. Of renewals that
+   * overlap, the last one starts the process.
    */
   async renew(): Promise<void> {
     if (this.shutDown || this.status === 'failed') return
     this.config.log.info('Renewing it')
+    const turn = ++this.turn
     if (this.restartTimer) clearTimeout(this.restartTimer)
     this.restartTimer = null
     await this.end()
-    // stop() came while the process ended.
-    if (this.shutDown) return
+    // stop() or another start came while the process ended.
+    if (turn !== this.turn) return
     await this.spawn()
   }
 
-  /** Asks the process to exit and waits for it, killing it if it does not; false without one. */
+  /**
+   * Asks the process to exit and waits for it, killing it if it does not; false without one. A
+   * start in progress is over first, so that its process cannot come up afterwards.
+   */
   private async end(): Promise<boolean> {
+    while (this.starting) await this.starting
     const child = this.child
     const exited = this.exited
     if (!child || !exited) return false
+    const asked = this.status === 'stopping'
     this.status = 'stopping'
-    if (child.connected) child.send(this.config.shutdownMessage as object)
+    if (!asked && child.connected) child.send(this.config.shutdownMessage as object)
     if (!(await settles(exited, this.timings.stopMs))) {
       this.config.log.warn(`Did not exit within ${this.timings.stopMs} ms; killing it`)
       child.kill('SIGTERM')
@@ -212,7 +224,23 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
     return true
   }
 
-  private async spawn(): Promise<void> {
+  /** Starts a process once the start before it is over, unless a later turn came meanwhile. */
+  private spawn(): Promise<void> {
+    const turn = ++this.turn
+    this.status = 'starting'
+    const before = this.starting
+    const start = before ? before.then(() => this.launch(turn)) : this.launch(turn)
+    const over: Promise<void> = start
+      .catch(() => {})
+      .then(() => {
+        if (this.starting === over) this.starting = null
+      })
+    this.starting = over
+    return start
+  }
+
+  private async launch(turn: number): Promise<void> {
+    if (turn !== this.turn) return
     this.cleanStop = false
     this.renewing = false
     this.stuck = null
@@ -220,21 +248,25 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
     let socketPath: string | null = null
     try {
       if (this.config.socketName) {
-        this.folder ??= await privateSocketPath(this.config.socketName)
+        if (!this.folder) {
+          const folder = await privateSocketPath(this.config.socketName)
+          if (turn !== this.turn) {
+            await this.discard(folder)
+            return
+          }
+          this.folder = folder
+        }
         socketPath = this.folder.path
         // Left by a process that was killed, which would keep the next one from listening.
         if (process.platform !== 'win32') await rm(socketPath, { force: true })
       }
     } catch (error) {
       this.config.log.error('Could not prepare its socket', error)
-      this.scheduleRestart()
+      // A later turn starts the process itself, or wants none.
+      if (turn === this.turn) this.scheduleRestart()
       return
     }
-    // stop() came while the socket was prepared.
-    if (this.shutDown) {
-      await this.removeFolder()
-      return
-    }
+    if (turn !== this.turn) return
     let child: ChildProcess
     try {
       child = fork(this.config.modulePath, [], {
@@ -390,7 +422,11 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
   private async removeFolder(): Promise<void> {
     const folder = this.folder
     this.folder = null
-    await folder?.remove().catch((error: unknown) => {
+    if (folder) await this.discard(folder)
+  }
+
+  private async discard(folder: SocketPath): Promise<void> {
+    await folder.remove().catch((error: unknown) => {
       this.config.log.warn(`Could not remove its socket folder: ${(error as Error).message}`)
     })
   }

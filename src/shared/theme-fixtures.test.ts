@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { collectThemeCssAssetRefs, rewriteThemeCssUrls } from './theme-css'
+import { keepTextOffTrust } from './theme-css-text'
 import { validateThemePackage, type ThemePackageFile } from './theme-package'
 import {
   contrastIssues,
@@ -47,6 +48,9 @@ describe('sample theme fixtures, css url rewriting, and overlay contrast', () =>
       expect(result.pkg.format).toBe(2)
       expect(result.pkg.ignored).toEqual([])
       expect(result.pkg.cssText).not.toBeNull()
+      expect(result.pkg.componentProblems).toEqual([])
+      expect(result.pkg.componentNotes).toEqual([])
+      expect(keepTextOffTrust(result.pkg.cssText!)).toBe(result.pkg.cssText)
 
       // Check every declared variant's contrast including built-in primary hover defaults, region
       // overlays, and window translucency.

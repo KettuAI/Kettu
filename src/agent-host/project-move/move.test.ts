@@ -87,7 +87,10 @@ async function seed(): Promise<void> {
     version: 1,
     routines: [{ id: 'r', name: 'Nightly', projectPath: from, prompt: from }],
   })
-  await writeJson(state('project-mcp.json'), { version: 1, projects: { [from]: { off: ['m'] } } })
+  await writeJson(state('project-mcp.json'), {
+    version: 3,
+    folders: { [from]: { all: true, servers: { yes: true, no: false } } },
+  })
   await writeJson(state('file-encodings.json'), {
     version: 1,
     projects: { [from]: { encoding: 'gb18030', at: 1, files: { 'a.txt': { at: 1 } } } },
@@ -219,7 +222,10 @@ describe('resumeMove', () => {
       projectPath: to,
       prompt: from,
     })
-    expect((await readJson(state('project-mcp.json'))).projects).toEqual({ [to]: { off: ['m'] } })
+    // Refusals follow; what was allowed was allowed for the old folder's files.
+    expect((await readJson(state('project-mcp.json'))).folders).toEqual({
+      [to]: { servers: { no: false } },
+    })
     expect((await readJson(state('file-encodings.json'))).projects).toEqual({
       [to]: { encoding: 'gb18030', at: 1, files: { 'a.txt': { at: 1 } } },
     })
@@ -285,6 +291,148 @@ describe('resumeMove', () => {
     expect(await readFile(path.join(target, 'one.md'), 'utf8')).toBe('another fact')
     expect(await readFile(path.join(target, 'one-2.md'), 'utf8')).toBe('the fact')
     expect(await readFile(path.join(target, 'MEMORY.md'), 'utf8')).toContain('[One](one-2.md)')
+  })
+
+  describe('memory whose names or folders meet', () => {
+    const projects = () => path.join(data, 'memory', 'projects')
+    const target = () => path.join(projects(), projectDirName(to))
+    const own = () => path.join(projects(), projectDirName(from))
+    /** Fills a memory folder; the one named after the old path is there from the start. */
+    const fill = async (dir: string, files: Record<string, string>) => {
+      await mkdir(dir, { recursive: true })
+      for (const [name, text] of Object.entries(files)) await writeFile(path.join(dir, name), text)
+    }
+    /** A second folder of the same project, as an import or a copy leaves it. */
+    const second = async (files: Record<string, string>) => {
+      const dir = path.join(projects(), 'copy')
+      await writeJson(path.join(dir, 'project.json'), { version: 1, path: from })
+      await fill(dir, files)
+    }
+    const index = () => readFile(path.join(target(), 'MEMORY.md'), 'utf8')
+    /** What each row of the index opens, by its title. */
+    const opened = async (): Promise<Record<string, string>> => {
+      const out: Record<string, string> = {}
+      for (const [, title, name] of (await index()).matchAll(/^- \[(.*)\]\((.*)\)\r?$/gm)) {
+        expect(await readdir(target())).toContain(name)
+        out[title!] = await readFile(path.join(target(), name!), 'utf8')
+      }
+      return out
+    }
+    const change = async () => {
+      await request()
+      expect(await resumeMove(data, { platform })).toMatchObject({ ok: true })
+      expect(await readdir(projects())).toEqual([projectDirName(to)])
+    }
+    const COPY = {
+      'MEMORY.md': '# Project memory: proj\n\n- [Other one](one.md)\n- [Two](two.md)\n',
+      'one.md': 'another fact',
+      'two.md': 'the second',
+    }
+
+    it.each([false, true])('keeps all of two folders (one is there already: %s)', async (there) => {
+      await second(COPY)
+      if (there) await fill(target(), { 'MEMORY.md': '- [Mine](one.md)\n', 'one.md': 'mine' })
+      await change()
+      expect(await opened()).toEqual({
+        One: 'the fact',
+        'Other one': 'another fact',
+        Two: 'the second',
+        ...(there ? { Mine: 'mine' } : {}),
+      })
+      expect((await readdir(target())).length).toBe(there ? 6 : 5)
+      expect(await readJson(path.join(target(), 'project.json'))).toEqual({ version: 1, path: to })
+    })
+
+    it('merges what was deleted in two folders, without what either still has', async () => {
+      const gone = (at: number) => ({ at, content: 'x' })
+      const list = (deleted: Record<string, unknown>) => JSON.stringify({ version: 1, deleted })
+      await second({ ...COPY, [DELETIONS_FILE]: list({ a: gone(1), 'one-2': gone(2) }) })
+      await fill(own(), { [DELETIONS_FILE]: list({ a: gone(5), two: gone(3) }) })
+      await change()
+      expect((await readJson(path.join(target(), DELETIONS_FILE))).deleted).toEqual({
+        a: gone(5),
+        'one-2': gone(2),
+      })
+      expect(Object.keys(await opened()).sort()).toEqual(['One', 'Other one', 'Two'])
+      expect(await readdir(target())).toContain('one-3.md')
+    })
+
+    it('is all there or untouched wherever the process died, and then can be made', async () => {
+      await second(COPY)
+      await rm(`${data}-first`, { recursive: true })
+      await cp(data, `${data}-first`, { recursive: true })
+      const before = await snapshot()
+      const steps: string[] = []
+      await request()
+      await resumeMove(data, { platform, step: (name) => void steps.push(name) })
+      const all = await opened()
+      expect(Object.keys(all)).toHaveLength(3)
+      for (const [at, name] of steps.entries()) {
+        if (!/ (one|one-2|two|MEMORY)\.md$|^commit$/.test(name)) continue
+        await again()
+        await request()
+        let seen = 0
+        const step = (): void => {
+          if (seen++ === at) throw new Interrupted()
+        }
+        await expect(resumeMove(data, { platform, step })).rejects.toBeInstanceOf(Interrupted)
+        const result = await resumeMove(data, { platform })
+        if (!result!.ok) {
+          expect(await snapshot(), `step ${at} ${name}`).toEqual(before)
+          await requestMove(data, { id: 'move-2', from, to, at: 8 })
+          expect(await resumeMove(data, { platform })).toMatchObject({ ok: true })
+        }
+        expect(await opened(), `step ${at} ${name}`).toEqual(all)
+      }
+    }, 120_000)
+
+    it('writes the new names into an index the new folder did not have', async () => {
+      await fill(target(), { 'one.md': 'mine' })
+      const text = (heading: string, name: string) =>
+        `# Project memory: ${heading}\r\n\r\nSee [it](one.md).\r\n\r\n- [One](${name})\r\n\r\nThe end`
+      await fill(own(), { 'MEMORY.md': text('proj', 'one.md') })
+      await change()
+      expect(await index()).toBe(text('proj new', 'one-2.md'))
+      expect(await opened()).toEqual({ One: 'the fact' })
+    })
+
+    it.each([false, true])('follows each link once (an index is there: %s)', async (there) => {
+      const mine = { 'one.md': 'mine', 'one-2.md': 'mine too' }
+      await fill(target(), { ...mine, ...(there ? { 'MEMORY.md': '- [Mine](one.md)\n' } : {}) })
+      await fill(own(), {
+        'MEMORY.md': '- [One](one.md)\n- [Next](one-2.md)\n- [Third](one-3.md)\n',
+        'one-2.md': 'the next',
+        'one-3.md': 'the third',
+      })
+      await change()
+      expect(await opened()).toEqual({
+        One: 'the fact',
+        Next: 'the next',
+        Third: 'the third',
+        ...(there ? { Mine: 'mine' } : {}),
+      })
+      expect(await readFile(path.join(target(), 'one-3.md'), 'utf8')).toBe('the third')
+    })
+
+    it('takes names that differ only in case for one, in files and in links', async () => {
+      await fill(target(), { 'ONE.md': 'mine' })
+      await fill(own(), { 'MEMORY.md': '- [One](One.md)\n' })
+      await second({ 'Two.md': 'upper', 'MEMORY.md': '- [Upper](Two.md)\n' })
+      await fill(own(), { 'two.md': 'lower', 'MEMORY.md': '- [One](One.md)\n- [Lower](two.md)\n' })
+      await change()
+      expect(await opened()).toEqual({ One: 'the fact', Upper: 'upper', Lower: 'lower' })
+      const names = (await readdir(target())).map((name) => name.toLowerCase())
+      expect(new Set(names).size).toBe(names.length)
+    })
+
+    it('gives a long name a new one that is still a memory id', async () => {
+      const long = 'a'.repeat(64)
+      await fill(target(), { [`${long}.md`]: 'mine' })
+      await fill(own(), { [`${long}.md`]: 'long', 'MEMORY.md': `- [Long](${long}.md)\n` })
+      await change()
+      expect(await opened()).toEqual({ Long: 'long' })
+      expect(await readdir(target())).toContain(`${'a'.repeat(62)}-2.md`)
+    })
   })
 
   describe('the list of deleted memories', () => {
@@ -686,6 +834,7 @@ describe('moveRefusal', () => {
   it('refuses the same folder, an extra folder, nesting and what is no folder', async () => {
     await mkdir(path.join(from, 'sub'), { recursive: true })
     await mkdir(path.join(root, 'extra'))
+    await mkdir(path.join(root, 'other'))
     await writeFile(path.join(root, 'file'), '')
     expect(await refusal(from)).toEqual({ reason: 'same' })
     expect(await refusal(path.join(from, 'sub'))).toEqual({ reason: 'inside' })
@@ -707,6 +856,28 @@ describe('moveRefusal', () => {
       reason: 'extra',
       name: 'proj',
     })
+  })
+
+  it('takes an extra folder of a project whose own folder is gone, which gives it up', async () => {
+    const extra = path.join(root, 'elsewhere')
+    await mkdir(extra)
+    const stored = await readJson(state('projects.json'))
+    const other = { path: path.join(root, 'other'), name: 'Other', folders: [extra] }
+    await writeJson(state('projects.json'), { ...stored, projects: [...stored.projects, other] })
+    const both = [{ path: from, name: 'proj', folders: [extra] }, other]
+    await mkdir(other.path)
+    expect(await moveRefusal(from, extra, both, platform)).toMatchObject({ reason: 'extra' })
+    await rm(other.path, { recursive: true })
+    expect(await moveRefusal(from, extra, both, platform)).toBeNull()
+
+    await requestMove(data, { id: 'move-1', from, to: extra, at: 7 })
+    expect(await resumeMove(data, { platform })).toMatchObject({ ok: true })
+    const { projects: after } = await readJson(state('projects.json'))
+    expect(after.filter((p: { path: string }) => p.path === extra)).toHaveLength(1)
+    expect(after.at(-1)).toEqual({ path: other.path, name: 'Other' })
+    expect(JSON.stringify(after.map((p: { folders?: string[] }) => p.folders))).not.toContain(
+      'elsewhere',
+    )
   })
 
   it('refuses when a project inside the old folder would land on another one', async () => {

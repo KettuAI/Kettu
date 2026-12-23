@@ -61,6 +61,8 @@ import { initBrowser } from '@renderer/stores/browser'
 import { clearPlaceOutlineCache } from '@renderer/features/artifacts/place-outline'
 import { saveBackSyncStopped } from '@renderer/features/artifacts/save-back'
 import { clearArtifactThumbnailsCache } from '@renderer/features/artifacts/thumbnails'
+import { watchUnsavedCanvases } from '@renderer/features/artifacts/canvas-unsaved'
+import { watchViewerEdits } from '@renderer/features/artifacts/viewer-edits'
 import { clearWaitingRepliesCache } from '@renderer/features/artifacts/waiting-replies'
 import {
   clearArtifactChangesCache,
@@ -123,6 +125,7 @@ import { loadGitHubStar, receiveGitHubStar } from '@renderer/stores/github-star'
 import {
   marketConnectionChanged,
   marketKeysChanged,
+  skillProgressed,
   useMarketplaceStore,
   marketPluginsChanged,
 } from '@renderer/stores/marketplace'
@@ -160,6 +163,7 @@ import { followProjectMoves } from '@renderer/lib/project-moves'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { loadSiteDomains } from '@renderer/lib/site-domain'
 import { whenIdle } from '@renderer/lib/when-idle'
+import { receiveBotGroups } from '@renderer/stores/bot-groups'
 import {
   botsHostClosed,
   botsHostOpened,
@@ -188,6 +192,12 @@ import {
   agentInboxHostOpened,
   useAgentInboxStore,
 } from '@renderer/stores/agent-inbox'
+import {
+  loadReminders,
+  receiveReminder,
+  remindedSessionsOpened,
+  remindersHostClosed,
+} from '@renderer/stores/reminders'
 import { suggestionsHostOpened, useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { tasksHostClosed, tasksHostOpened, useTasksStore } from '@renderer/stores/tasks'
 import { cancelPendingSummary, enqueueSessionSummary } from '@renderer/stores/frame-batch'
@@ -441,6 +451,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     case 'bot.removed':
       useBotsStore.getState().receiveRemoved(event.botId, hostId)
       return
+    case 'bot.groupsChanged':
+      receiveBotGroups(hostId, event.state)
+      return
     case 'bot.request':
       useBotsStore.getState().receiveRequest(event.request, hostId)
       return
@@ -475,6 +488,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       return
     case 'agentInbox.changed':
       useAgentInboxStore.getState().receive(event, hostId)
+      return
+    case 'reminder.changed':
+      receiveReminder(event, hostId)
       return
     case 'idleRelease.changed':
       useIdleReleaseStore.getState().receive(hostId, event.state)
@@ -515,7 +531,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
   receiveAgentProviderHostEvent(hostId, event)
   if (event.type === 'usage.externalQuotasChanged') receiveExternalQuotasChanged(hostId)
   if (event.type === 'artifacts.changed') artifactsChanged(hostId)
-  if (event.type === 'artifacts.syncStopped') saveBackSyncStopped(event.path)
+  if (event.type === 'artifacts.syncStopped') {
+    saveBackSyncStopped(event.path, event.reason ?? 'changed')
+  }
   if (event.type === 'memory.changed') memoryChanged(hostId)
   if (event.type === 'memory.forgotten') pluginForgotMemory(event, hostId)
   if (event.type === 'plugins.changed') {
@@ -557,6 +575,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       if (useMarketplaceStore.getState().terminal)
         void useMarketplaceStore.getState().loadTerminal()
       break
+    case 'market.skillProgress':
+      skillProgressed(event)
+      break
     case 'market.skillTerminalChanged':
       if (useMarketplaceStore.getState().skillTerminal)
         void useMarketplaceStore.getState().loadSkillTerminal()
@@ -597,6 +618,7 @@ function loadSessionState(): Promise<unknown> {
     useBotsStore.getState().load(),
     useTasksStore.getState().load(),
     useAgentInboxStore.getState().load(null),
+    loadReminders(null),
     loadAgentOptions(),
   ])
 }
@@ -887,7 +909,10 @@ function showFront(again = false): void {
       ? ''
       : `${focused ? '1' : '0'}\n${sessionIds.map((id) => `${sessionHost(id) ?? ''}\0${id}`).join('\n')}`
   const opened = noteOpened()
-  if (opened.length > 0) clearOpenedMarks(opened)
+  if (opened.length > 0) {
+    clearOpenedMarks(opened)
+    remindedSessionsOpened(opened)
+  }
   const sessionsState = useSessionsStore.getState()
   const unreadShownSessions = windowHidden
     ? []
@@ -1078,6 +1103,8 @@ export function bootstrap(): Promise<unknown> {
     clearSessionOutputsCache()
     artifactsAccountChanged()
   })
+  watchUnsavedCanvases()
+  watchViewerEdits()
   followShownSession()
   followUsageHosts()
   // A project list that fills after launch, as after a failed first read, leaves the launch view.
@@ -1119,6 +1146,7 @@ export function bootstrap(): Promise<unknown> {
         suggestionsHostOpened(hostId)
         inboxHostOpened(hostId)
         agentInboxHostOpened(hostId)
+        void loadReminders(hostId)
         hostScopeOpened(hostId)
         void agentProvidersHostOpened(hostId)
         fleetHostOpened(hostId)
@@ -1147,6 +1175,7 @@ export function bootstrap(): Promise<unknown> {
         botsHostClosed(hostId)
         tasksHostClosed(hostId)
         agentInboxHostClosed(hostId)
+        remindersHostClosed(hostId)
         hostLoadClosed(hostId)
         fleetHostClosed(hostId)
         gitHostClosed(hostId)

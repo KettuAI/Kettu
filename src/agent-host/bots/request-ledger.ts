@@ -38,6 +38,7 @@ const EVICT_SLACK = 500
 /** How long a request stays in memory after it last changed. */
 const SETTLED_MS = 48 * 60 * 60_000
 const DAY_MS = 24 * 60 * 60_000
+const CLOCK_SET_BACK_MS = 1000
 
 export class RequestLedger extends Map<string, BotRequest> {
   /** Where each Bot's loaded requests end when the database has older ones. */
@@ -52,6 +53,7 @@ export class RequestLedger extends Map<string, BotRequest> {
   private readonly starts = new Map<string, BotRequestStart>()
   private readonly startOfSession = new Map<string, BotRequestStart>()
   private sizeKept = 0
+  private lastMade = 0
 
   constructor(private readonly source: () => RequestSource) {
     super()
@@ -72,6 +74,17 @@ export class RequestLedger extends Map<string, BotRequest> {
     for (const start of starts) this.keepStart(start)
     for (const [botId, tail] of Object.entries(tails)) this.tails.set(botId, tail)
     this.sizeKept = this.size
+  }
+
+  /**
+   * The time new work is noted with: later than the work made before it, also within one
+   * millisecond, so that every list of it, here or in an app, keeps the order it was made in.
+   */
+  madeAt(now: number): number {
+    const ahead = this.lastMade - now
+    // Far ahead means the clock was set back.
+    this.lastMade = ahead >= 0 && ahead < CLOCK_SET_BACK_MS ? this.lastMade + 1 : now
+    return this.lastMade
   }
 
   private keepStart(start: BotRequestStart): void {
@@ -103,6 +116,13 @@ export class RequestLedger extends Map<string, BotRequest> {
     return id !== undefined && this.isAway(id) ? id : null
   }
 
+  /** Adds a request, also one deleted before, such as when its Bot moves back here. */
+  override set(id: string, request: BotRequest): this {
+    this.deleted.delete(id)
+    this.absent.delete(id)
+    return super.set(id, request)
+  }
+
   /** Deletes a request for good; one that only leaves memory goes through `evict`. */
   override delete(id: string): boolean {
     const had = super.delete(id)
@@ -117,10 +137,8 @@ export class RequestLedger extends Map<string, BotRequest> {
   }
 
   removalsSaved(ids: readonly string[]): void {
-    for (const id of ids) {
-      this.deleted.delete(id)
-      this.absent.add(id)
-    }
+    // One added again while that was saved is not gone.
+    for (const id of ids) if (this.deleted.delete(id)) this.absent.add(id)
   }
 
   /** Whether a request may still be in the database although memory does not have it. */

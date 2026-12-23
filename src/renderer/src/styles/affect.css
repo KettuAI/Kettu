@@ -1,6 +1,7 @@
 /* affectUI's components on the theme's tokens, and the app's own parts beside them, one file per
    area. The order is the cascade's: a later file wins over an earlier one of the same weight. */
 @import './affect/base.css';
+@import './affect/shell-variables.css';
 @import './affect/shell.css';
 @import './affect/sidebar.css';
 @import './affect/sidebar-bots.css';

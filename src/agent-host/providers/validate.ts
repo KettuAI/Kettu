@@ -38,6 +38,7 @@ import {
   type ProviderTestInput,
   type ProviderUpdatePatch,
 } from '@shared/providers'
+import { parseModelEdits } from '@shared/model-edits'
 import { invalidParams } from '../errors'
 
 type Fields = Record<string, unknown>
@@ -255,12 +256,15 @@ function validateModel(value: unknown): ProviderModel {
   if (reasoningLevels !== undefined) out.reasoningLevels = reasoningLevels
   if (protocols !== undefined) out.protocols = protocols
   if (typeof o.recommended === 'boolean') out.recommended = o.recommended
+  if (o.priceCleared === true && out.price === null) out.priceCleared = true
   if (o.contextFilled === true && contextWindow !== null) out.contextFilled = true
   if (typeof o.isNew === 'boolean') out.isNew = o.isNew
   if (isTime(o.newSince)) out.newSince = o.newSince
   if (typeof o.missingUpstream === 'boolean') out.missingUpstream = o.missingUpstream
   if (isTime(o.missingSince)) out.missingSince = o.missingSince
   if (typeof o.userModified === 'boolean') out.userModified = o.userModified
+  const edits = parseModelEdits(o.edits)
+  if (edits) out.edits = edits
   return out
 }
 
@@ -288,6 +292,14 @@ function validateModels(value: unknown): ProviderModel[] {
     out.push(model)
   }
   return out
+}
+
+function validateAddedModelIds(value: unknown, models: readonly ProviderModel[]): string[] {
+  const listed = new Set(models.map((model) => model.id))
+  if (!Array.isArray(value) || !value.every((id) => typeof id === 'string' && listed.has(id))) {
+    throw invalidParams('patch.addedModelIds must be ids of patch.models')
+  }
+  return [...new Set<string>(value)]
 }
 
 function validateBudget(value: unknown): ProviderBudget | null {
@@ -462,6 +474,9 @@ export function validateProviderUpdate(params: unknown): {
   if (p.quotaSpec !== undefined) patch.quotaSpec = validateQuotaSpec(p.quotaSpec)
   if (p.budget !== undefined) patch.budget = validateBudget(p.budget)
   if (p.models !== undefined) patch.models = validateModels(p.models)
+  if (p.addedModelIds !== undefined) {
+    patch.addedModelIds = validateAddedModelIds(p.addedModelIds, patch.models ?? [])
+  }
   if (p.disabled !== undefined) {
     if (typeof p.disabled !== 'boolean') throw invalidParams('patch.disabled must be a boolean')
     patch.disabled = p.disabled

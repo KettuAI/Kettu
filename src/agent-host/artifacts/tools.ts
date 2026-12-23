@@ -50,6 +50,7 @@ import {
 import { CLI_AGENTS_DEFAULT_LABEL, CLI_AGENTS_STARTER } from '@shared/cli-agents'
 import { isExternalStarter } from '@shared/external-mcp'
 import { pluginOfStarter } from '@shared/plugin-caller'
+import type { OfficeLossKind } from '@shared/artifact-office-file'
 import { SHEET_LIMITS } from '@shared/artifact-sheet'
 import {
   ARTIFACT_TYPES,
@@ -63,6 +64,7 @@ import type { Declaration } from './runtime/calls'
 import { countPages } from './pages'
 import { readSource, SourceError } from './sources'
 import { HostError } from '../errors'
+import { CanvasUnsavedError } from './live-canvas'
 import { ArtifactError, type ArtifactStore, type FoundVersion, type SessionTurn } from './store'
 import type { PluginTemplate, PluginTemplates } from './plugin-templates'
 import { ArtifactTypes, ContentError } from './types/registry'
@@ -399,37 +401,44 @@ export const TOOLS: Tool[] = [
       },
       ['id'],
     ),
-    outputSchema: output({
-      id: ID,
-      title: TITLE,
-      version: VERSION,
-      head: VERSION,
-      pages: PAGES,
-      updated_at: TIME,
-      files: FILE_LIST,
-      capabilities: { type: 'array', items: { type: 'string' } },
-      path: PATH,
-      text: {
-        type: ['string', 'null'],
-        description: 'The text from offset on; null for a binary file.',
+    outputSchema: output(
+      {
+        id: ID,
+        title: TITLE,
+        version: VERSION,
+        head: VERSION,
+        pages: PAGES,
+        updated_at: TIME,
+        files: FILE_LIST,
+        capabilities: { type: 'array', items: { type: 'string' } },
+        path: PATH,
+        text: {
+          type: ['string', 'null'],
+          description: 'The text from offset on; null for a binary file.',
+        },
+        offset: { type: 'integer' },
+        next_offset: {
+          type: ['integer', 'null'],
+          description: 'Where the rest of the text starts; null when this is its end.',
+        },
+        unsaved_edits: {
+          type: 'boolean',
+          description: 'True when the user has newer edits that are not saved, so not in it.',
+        },
+        type: {
+          type: ['string', 'null'],
+          description: 'The type it was made from, such as document; null for a page.',
+        },
+        format: {
+          type: ['integer', 'null'],
+          description: "The version of its type's content format; null for a page.",
+        },
+        link: LINK,
+        places: PLACE_LIST,
+        places_more: PLACES_MORE,
       },
-      offset: { type: 'integer' },
-      next_offset: {
-        type: ['integer', 'null'],
-        description: 'Where the rest of the text starts; null when this is its end.',
-      },
-      type: {
-        type: ['string', 'null'],
-        description: 'The type it was made from, such as document; null for a page.',
-      },
-      format: {
-        type: ['integer', 'null'],
-        description: "The version of its type's content format; null for a page.",
-      },
-      link: LINK,
-      places: PLACE_LIST,
-      places_more: PLACES_MORE,
-    }),
+      ['unsaved_edits'],
+    ),
     annotations: { ...ON_ARTIFACTS, readOnlyHint: true },
   },
   {
@@ -1209,6 +1218,9 @@ export class ArtifactTools {
       settle?.(false)
       if (error instanceof ToolError) return failure(error)
       if (error instanceof ArtifactError) return failure(await this.refusal(caller, error, input))
+      if (error instanceof CanvasUnsavedError) {
+        return failure(new ToolError('conflict', error.english))
+      }
       // A canvas the live document refused, such as an operation that would break it.
       if (error instanceof HostError && error.code === 'invalid_params') {
         const reason =
@@ -1649,6 +1661,11 @@ export class ArtifactTools {
     const offset = optionalNumber(o, 'offset', 0) ?? 0
     const limit = optionalNumber(o, 'limit', 1, MAX_READ_CHARS) ?? READ_CHARS
     const reader = this.turn(caller)
+    if (version === undefined) {
+      await this.deps.store.canvases.beforeRead(artifactId, () =>
+        this.deps.store.get(artifactId, this.projectReach(caller)),
+      )
+    }
     const found = await this.deps.store.read(artifactId, {
       ...this.projectReach(caller),
       ...(version === undefined ? {} : { version }),
@@ -1714,9 +1731,15 @@ export class ArtifactTools {
         ? [`Capabilities: ${declared.capabilities.join(', ')}`]
         : []),
     ]
+    // The user's edits an open viewer has not saved cannot be waited for here, so it is said.
+    const unsaved = n === artifact.head && this.deps.store.edits.has(artifactId)
+    const newer = unsaved
+      ? ' The user has made newer edits in an open viewer that are not saved yet, so this version ' +
+        'is without them; read it again in a moment to see them.'
+      : ''
     const summary =
       `${artifactId}, "${artifact.title}", version ${n} of ${artifact.head}, ` +
-      `${kind}${filesText(found.files.length)}. ${about}.${looking}` +
+      `${kind}${filesText(found.files.length)}. ${about}.${looking}${newer}` +
       placesText(artifactId, places, 'Its places')
     const header = `${summary}\n${metaLines.join('\n')}`
     const contentText = text !== null && text.length > 0 ? `${header}\n\n${text}` : header
@@ -1733,6 +1756,7 @@ export class ArtifactTools {
       text,
       offset,
       next_offset: nextOffset,
+      ...(unsaved ? { unsaved_edits: true } : {}),
       type: found.type?.name ?? null,
       format: found.type?.format ?? null,
       ...placeFields(artifactId, places),
@@ -2299,6 +2323,9 @@ export class ArtifactTools {
   }
 }
 
+/** What an agent is told of rather than left without: it can split the file. */
+const PAST_LIMITS: readonly OfficeLossKind[] = ['rows', 'columns', 'cells', 'sheets', 'texts']
+
 /**
  * A sheet given as one .csv or .xlsx file instead of its workbook.json: the file converted in its
  * place, as the type takes its content.
@@ -2318,9 +2345,13 @@ async function sheetFromFile(
   }
   const [path, bytes] = given[0]!
   const read = await readSheetFile(path, bytes)
-  if (read && 'failed' in read && read.failed === 'too_large') {
+  const over =
+    read && 'failed' in read
+      ? read.failed === 'too_large'
+      : read?.lost?.some(({ kind }) => PAST_LIMITS.includes(kind))
+  if (over) {
     throw invalid(
-      `${path} is over the most a sheet holds: ${SHEET_LIMITS.rows} rows, ${SHEET_LIMITS.columns} columns, ${SHEET_LIMITS.cells} filled cells and 20 MiB.`,
+      `${path} is over the most a sheet holds: ${SHEET_LIMITS.sheets} sheets, ${SHEET_LIMITS.rows} rows, ${SHEET_LIMITS.columns} columns, ${SHEET_LIMITS.cells} filled cells and 20 MiB.`,
     )
   }
   if (!read || 'failed' in read) {

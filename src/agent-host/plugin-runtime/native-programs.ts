@@ -27,6 +27,8 @@ const LEAVE_MS = 1_000
 /** How long a stop waits for the program to be gone, which `SIGKILL` sees to well before. */
 const GONE_MS = 5_000
 const LOG_CHARS = 2_000
+const MESSAGE = 'native.message'
+const EXITED = 'native.exited'
 
 /** A plugin that is on and brings a program. */
 export interface NativePlugin {
@@ -78,6 +80,8 @@ interface Own {
   problem: string | null
   running: AttachedProgram | null
   launching: Promise<void> | null
+  /** The round that `launching` is for: once `round` is another, its program is not wanted. */
+  launchRound: number
   /** Changes when what is being started is not wanted any more. */
   round: number
   /** Whether Kettu starts it by itself soon, so that a message can wait for it. */
@@ -91,6 +95,10 @@ interface Own {
   spoke: boolean
   queue: { event: string; payload: unknown }[]
   pumping: boolean
+  /** How the last program ended, when the script was not loaded to hear it. */
+  untold: { event: string; payload: unknown } | null
+  /** Messages left out since the last line about them in the log. */
+  lost: number
 }
 
 const delay = (ms: number): Promise<void> =>
@@ -139,6 +147,7 @@ export class NativePrograms {
         problem: null,
         running: null,
         launching: null,
+        launchRound: 0,
         round: 0,
         coming: false,
         stopping: false,
@@ -148,6 +157,8 @@ export class NativePrograms {
         spoke: false,
         queue: [],
         pumping: false,
+        untold: null,
+        lost: 0,
       }
       this.owns.set(plugin.id, own)
       if (plugin.start === 'auto' && plugin.bar === null) void this.bring(own)
@@ -201,7 +212,7 @@ export class NativePrograms {
     if (text.length > MESSAGE_CHARS) {
       throw new Error('One message is at most 1 MB as JSON; send a larger one in parts')
     }
-    if (!own.running && (own.launching || own.coming)) await this.launch(own)
+    if (!own.running && (this.launchingNow(own) || own.coming)) await this.launch(own)
     const stdin = own.running?.stdin
     if (!own.running || !stdin?.writable) {
       throw new Error('The program does not run; start it with native.start')
@@ -229,6 +240,15 @@ export class NativePrograms {
     })
   }
 
+  /** The plugin's script was loaded, or still is: it hears how its program ended before that. */
+  scriptLoaded(pluginId: string): void {
+    const own = this.owns.get(pluginId)
+    if (!own?.untold || !this.deps.loaded(pluginId)) return
+    own.queue.unshift(own.untold)
+    own.untold = null
+    if (!own.pumping) void this.pump(own)
+  }
+
   /** A script that started its program and then failed to load is told of by nobody. */
   private lookAgain(own: Own): void {
     own.look ??= setTimeout(() => {
@@ -252,6 +272,7 @@ export class NativePrograms {
       own.stopping = true
       if (own.restart) clearTimeout(own.restart)
       if (own.look) clearTimeout(own.look)
+      own.running?.hold(false)
       own.running?.stdin?.end()
     }
     this.owns.clear()
@@ -290,6 +311,7 @@ export class NativePrograms {
       return
     }
     if (!this.current(own, round)) return
+    this.scriptLoaded(id)
     // What failed is on the plugin's page and in its log.
     await this.launch(own).catch(() => {})
   }
@@ -313,11 +335,21 @@ export class NativePrograms {
     if (own.running && !own.stopping) return Promise.resolve()
     if (own.restart) clearTimeout(own.restart)
     own.restart = null
-    own.launching ??= this.run(own).finally(() => {
+    const now = this.launchingNow(own)
+    if (now) return now
+    const launching = this.run(own).finally(() => {
+      if (own.launching !== launching) return
       own.launching = null
       own.coming = false
     })
-    return own.launching
+    own.launching = launching
+    own.launchRound = own.round
+    return launching
+  }
+
+  /** The start that goes on, unless the program was stopped meanwhile. */
+  private launchingNow(own: Own): Promise<void> | null {
+    return own.launchRound === own.round ? own.launching : null
   }
 
   private async run(own: Own): Promise<void> {
@@ -333,7 +365,9 @@ export class NativePrograms {
       const { file, app, cwd } = await this.deps.plugins.ready(id)
       still()
       await mkdir(cwd, { recursive: true })
+      still()
       own.spoke = false
+      let wanted = true
       const spoke = (): void => {
         if (own.spoke) return
         own.spoke = true
@@ -348,17 +382,27 @@ export class NativePrograms {
         { file, app, cwd },
         {
           stdout: (text) => {
+            if (!wanted) return
             spoke()
             lines.push(text)
           },
           stderr: (text) => {
+            if (!wanted) return
             spoke()
             notes.push(text)
           },
         },
         still,
       )
+      if (!this.current(own, round)) {
+        // Never taken in, so its end is no crash and the next start does not find it.
+        wanted = false
+        await running.end()
+        still()
+      }
       own.running = running
+      // Told now, the end of the one before would pass for the end of this one.
+      own.untold = null
       own.stopping = false
       this.deps.started(id, file)
       void running.ended.then((exit) => {
@@ -366,7 +410,6 @@ export class NativePrograms {
         notes.end()
         this.ended(own, running, exit)
       })
-      still()
       this.say(own, 'running')
     } catch (error) {
       // One that was stopped meanwhile did not fail.
@@ -420,7 +463,8 @@ export class NativePrograms {
       const how = signal ?? (code === null ? '' : `code ${code}`)
       this.deps.log(id, 'warn', `The program ended by itself${how === '' ? '' : ` (${how})`}`)
     }
-    this.tell(own, 'native.exited', { exitCode: code, signal, outcome })
+    this.tell(own, EXITED, { exitCode: code, signal, outcome })
+    if (!this.deps.loaded(id)) this.keepEnd(own)
     if (outcome === 'restarting') this.bringLater(own)
     else if (outcome === 'ended' && own.state !== 'failed') this.say(own, 'stopped')
   }
@@ -442,6 +486,8 @@ export class NativePrograms {
     own.restart = null
     const { running, launching } = own
     if (running) {
+      // One that is held cannot finish writing, and so not leave by itself.
+      running.hold(false)
       running.stdin?.end()
       await Promise.race([running.ended, delay(LEAVE_MS)])
     }
@@ -464,12 +510,17 @@ export class NativePrograms {
       this.deps.log(id, 'warn', `The program wrote a line that is not JSON: ${line.slice(0, 200)}`)
       return
     }
-    if (script) this.tell(own, 'native.message', { message })
+    if (script) this.tell(own, MESSAGE, { message })
   }
 
   /** Tells the script in the order things happened, and lets the program wait for a slow one. */
   private tell(own: Own, event: string, payload: unknown): void {
     if (!own.plugin.script || this.owns.get(own.plugin.id) !== own) return
+    if (event === MESSAGE && own.stopping && !this.deps.loaded(own.plugin.id)) {
+      // Nobody is left to hear it, and holding the program would keep it from leaving.
+      own.lost++
+      return
+    }
     own.queue.push({ event, payload })
     if (own.queue.length > WAITING_MOST) own.running?.hold(true)
     if (!own.pumping) void this.pump(own)
@@ -481,6 +532,7 @@ export class NativePrograms {
     try {
       while (own.queue.length > 0 && this.owns.get(id) === own) {
         if (!this.deps.loaded(id)) {
+          this.keepEnd(own)
           // A script may start its program while it is still being loaded, and hears nothing yet.
           if (!own.running && !own.launching) break
           await delay(SCRIPT_LOOK_MS)
@@ -491,9 +543,30 @@ export class NativePrograms {
         if (own.queue.length <= WAITING_FEW) own.running?.hold(false)
       }
     } finally {
+      this.lose(own, own.queue.length)
       own.queue = []
       own.pumping = false
+      own.running?.hold(false)
     }
+  }
+
+  /** The script is not loaded: of a program that ended, only its end waits until it is. */
+  private keepEnd(own: Own): void {
+    const at = own.queue.findLastIndex(({ event }) => event === EXITED)
+    if (at === -1) return
+    const [end] = own.queue.splice(0, at + 1).slice(-1)
+    this.lose(own, at)
+    // With the next one running already, it would pass for the end of that one.
+    if (!own.running) own.untold = end!
+  }
+
+  private lose(own: Own, count: number): void {
+    const lost = own.lost + count
+    own.lost = 0
+    // The log of a plugin that was removed is not begun again.
+    if (lost === 0 || this.closed || this.owns.get(own.plugin.id) !== own) return
+    const text = `The script was not loaded, so it did not get ${lost} of the program's messages`
+    this.deps.log(own.plugin.id, 'warn', text)
   }
 
   private say(own: Own, state: Own['state'], problem: string | null = null): void {

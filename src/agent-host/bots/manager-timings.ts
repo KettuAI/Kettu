@@ -20,7 +20,13 @@ export const RUNTIME_SAVE_MS = 200
 /** How often delivered work is checked for a merged change whose worktree can go. */
 export const DELIVERY_SWEEP_EVERY_MS = 15 * 60_000
 
-/** How long after it ended delivered work is still checked for a merge. */
+/** How often a cleanup something held up is checked for the end of that. */
+export const HELD_CLEANUP_CHECK_MS = 5_000
+
+/** The longest wait between two tries that had to look at the worktree. */
+export const HELD_CLEANUP_MAX_MS = 15 * 60_000
+
+/** How long after it ended work is still checked for a merge, or for a cleanup held up. */
 export const DELIVERY_WATCH_MS = 7 * 24 * 60 * 60_000
 
 /** Default inactivity window (ms) after a final reply or report_delivery before sending a non-destructive stall notice. */
@@ -31,6 +37,13 @@ export const ASKED_CHARS = 280
 
 /** How long work waits for its computer to come online before it expires. */
 export const WAIT_HOST_MS = 24 * 60 * 60_000
+
+/** The first and the longest wait before work whose session could not be looked at is again. */
+export const WAITING_LOOK_MS = 15_000
+export const WAITING_LOOK_MAX_MS = 15 * 60_000
+
+/** How long the end of the app waits for a message that is just being handed over. */
+export const HANDOVER_END_MS = 300
 
 /** How often the Bots' temporary folders are swept. */
 export const TEMP_SWEEP_EVERY_MS = 6 * 60 * 60_000

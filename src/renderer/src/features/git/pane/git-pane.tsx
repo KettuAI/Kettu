@@ -34,6 +34,7 @@ import {
   rescanProjectRepositories,
   selectProjectRepository,
   setGitPaneTab,
+  setLeftOut,
   useGitStore,
   type GitPaneTab,
 } from '@renderer/stores/git'
@@ -60,7 +61,7 @@ import { BADGE } from '../pr-text'
 import { useChanges } from '../use-git-data'
 import { ChangesPage } from './changes-page'
 import { CommitBox } from './commit-box'
-import { committable } from './commit-selection'
+import { committable, followChanges } from './commit-selection'
 import { CommitsPage } from './commits-page'
 import { Note } from './pane-ui'
 import { PaneTools, PaneTop, SyncStrip, type PaneTopRepoContext } from './pane-top'
@@ -279,7 +280,17 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
   const isDeepScanning = deepScanPending || deepScanProgress !== null
   const ownerRemoteHostId = ownerPath ? hostOfPath(ownerPath) : null
   const repo = !!status?.repo
-  const changes = useChanges(status?.projectPath ?? activeRepoRoot ?? '', repo)
+  const changesPath = status?.projectPath ?? activeRepoRoot ?? ''
+  const changes = useChanges(changesPath, repo)
+
+  // Files left out of the commit stay left out while they are staged, unstaged or renamed.
+  useEffect(() => {
+    if (!changes.data || changes.error !== null) return
+    const current = useGitStore.getState().leftOut[changesPath]
+    if (!current) return
+    const next = followChanges(changes.data, current)
+    if (next !== current) setLeftOut(changesPath, [...next])
+  }, [changes, changesPath])
 
   // Load multi-repo summaries on demand when opening a task-folder worktree or multi-repo project.
   const shouldLoadSummaries =
@@ -535,6 +546,8 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
                   pr={pr}
                   gh={gh}
                   glab={glab}
+                  files={files}
+                  changesError={changes.error}
                   panel={panel}
                   onHandOff={handOff}
                 />

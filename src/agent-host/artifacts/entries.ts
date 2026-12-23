@@ -237,13 +237,17 @@ function isOwn(entry: ThreadEntry): entry is OwnEntry {
 export class ReplayKeeper {
   private kept: { entry: OwnEntry; turn: number }[] = []
   private users = 0
+  /** The entries something kept goes right after. */
+  private readonly anchors = new Set<string>()
 
   constructor(thread: ThreadState) {
     let turn = 0
     for (const id of thread.order) {
       const entry = thread.byId[id]
-      if (entry && isOwn(entry)) this.kept.push({ entry, turn })
-      else if (entry?.kind === 'user') turn++
+      if (entry && isOwn(entry)) {
+        this.kept.push({ entry, turn })
+        if ('after' in entry && typeof entry.after === 'string') this.anchors.add(entry.after)
+      } else if (entry?.kind === 'user') turn++
     }
   }
 
@@ -260,7 +264,7 @@ export class ReplayKeeper {
 
   /** The kept entries that go in right after this entry of the replay. */
   after(entry: ThreadEntry): OwnEntry[] {
-    if (isOwn(entry)) return []
+    if (isOwn(entry) || !this.anchors.has(entry.id)) return []
     return this.take((k) => 'after' in k.entry && k.entry.after === entry.id)
   }
 

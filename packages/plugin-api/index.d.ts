@@ -506,7 +506,13 @@ export interface SyncBackendPutRequest {
   domain: string
   itemId: string
   generation: number
+  /** The version this write replaces; null when the item must not exist yet. */
   expectedEtag: string | null
+  /**
+   * From Kettu 0.1.100: set when the item must not exist yet. A live item is a conflict, one that
+   * was deleted is not. Pass the condition on to the server where it takes one.
+   */
+  ifNoneMatch?: '*'
   schemaVersion: number
   ciphertextBase64: string
   deviceId?: string
@@ -529,7 +535,19 @@ export interface SyncBackendDeleteRequest {
 /** 删除单个密文对象结果（成功或 ETag 乐观锁冲突）。 */
 export type SyncBackendDeleteResult =
   | { ok: true; revision: number; etag: string; tombstoneExpiresAt: number }
-  | { ok: false; conflict: true; currentEtag: string; currentRevision: number }
+  | {
+      ok: false
+      conflict: true
+      currentEtag: string
+      currentRevision: number
+      /**
+       * From Kettu 0.1.100: why nothing was deleted. Earlier versions take every reason for
+       * `etag_mismatch`, and without one Kettu reads the item and the vault's status to find out.
+       */
+      reason?: 'etag_mismatch' | 'not_found' | 'vault_generation_mismatch'
+      /** The generation the vault has now, with `vault_generation_mismatch`. */
+      currentGeneration?: number
+    }
 
 /** 重置远端加密库结果（`sync.resetVault` 返回值，递增代次）。 */
 export interface SyncBackendResetResult {
@@ -1936,6 +1954,13 @@ export interface ChannelNotice {
    * plan limit and a paused routine always have it.
    */
   text?: string
+  /**
+   * For a Routine's run that ended, from Kettu 0.1.99: its whole answer, or the whole error of one
+   * that failed, as Markdown of up to 64 KB with secrets masked. `text` is its first line, so send
+   * `notice.fullText ?? notice.text`. Kettu says at its end when it was cut there; when the service
+   * takes less, cut it and say so. Like `text`, it comes only with `sessions.content`.
+   */
+  fullText?: string
   /**
    * For a plain permission request, with `requests.answer`: what it asks for, as
    * `session.permissionRequested` gives it, and the `id` `requests.answer` names it by. A request

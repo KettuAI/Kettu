@@ -28,6 +28,7 @@ export type CollapsedSessionSummary = Pick<
   | 'phase'
   | 'attention'
   | 'permissionCount'
+  | 'folderAsk'
   | 'interrupted'
   | 'stillRunning'
   | 'workPending'
@@ -165,10 +166,11 @@ export function classifyCollapsedFolderSession(
   // Bot work sessions are read-only for users; their own permission prompts are handled by the Bot
   // and count as running rather than waiting for user approval on the project folder.
   if (
-    summary.origin !== 'bot_work' &&
-    (ownPermissionCount > 0 ||
-      summary.attention === 'permission' ||
-      summary.status === 'awaiting_permission')
+    summary.folderAsk ||
+    (summary.origin !== 'bot_work' &&
+      (ownPermissionCount > 0 ||
+        summary.attention === 'permission' ||
+        summary.status === 'awaiting_permission'))
   ) {
     return 'waiting'
   }

@@ -153,6 +153,19 @@ export default defineConfig([
     rules: { 'kettu/no-unguarded-window-contents': 'error' },
   },
   {
+    // What an artifact or Office file holds goes into its XML or HTML, and onto the page, as it is:
+    // replace() would expand $& and the like in it and break the file or show other words.
+    files: [
+      'src/agent-host/artifacts/**/*.ts',
+      'src/main/artifacts/**/*.ts',
+      'src/renderer/src/viewers/**/*.{ts,tsx}',
+      'src/shared/{office-xml,xlsx-read,pptx-deck}.ts',
+    ],
+    ignores: ['**/*.test.ts'],
+    plugins: { kettu },
+    rules: { 'kettu/no-replacement-text': 'error' },
+  },
+  {
     // Where the shared parts themselves are drawn, and affectUI's own. A sheet's charts are the file's.
     files: ['src/renderer/src/**/*.tsx'],
     ignores: [

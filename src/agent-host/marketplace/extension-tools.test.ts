@@ -345,6 +345,8 @@ function createHarness(
       options.agents ?? [makeAgent('claude-code', 'Claude Code'), makeAgent('codex', 'Codex')],
     directAccess: () => options.directAccess ?? true,
     gate: (_sessionId, action) => gateFor(options.tier ?? 'ask', action),
+    fullAccess: () => options.tier === 'full',
+    pluginChanges: async () => [],
     isBotWork: () => options.isBotWork ?? false,
     approvePluginWorkflows: async (call, workflowIds) => {
       workflowCalls.push({ call, workflowIds })

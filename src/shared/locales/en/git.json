@@ -226,6 +226,8 @@
     "box": {
       "tickFiles": "Tick the files to commit",
       "writeMessage": "Write a commit message",
+      "filesChanged": "The files changed since you ticked them, so nothing was committed. Check the list and commit again.",
+      "splitPath": "{{path}} is listed twice with only one entry ticked, and a commit takes both. Nothing was committed. Untick both to commit the rest.",
       "cannotPush": "There is nowhere to push this branch from here",
       "moreWays": "More ways to commit",
       "commitPushAndPr": "Commit, push and open a pull request"
@@ -429,6 +431,9 @@
         "summaryCommits_other": "You’re on default branch {{branch}} with {{count}} unpushed commits. Create a feature branch, push and draft a PR in one step.",
         "summaryBoth": "You’re on default branch {{branch}} with {{changes}} uncommitted changes and {{commits}} unpushed commits. Create a feature branch, commit, push and draft a PR in one step.",
         "summaryResume": "Switched to {{branch}}. Finish the remaining steps to draft your PR.",
+        "notIncluded_one": "{{count}} changed file is not included in this commit.",
+        "notIncluded_other": "{{count}} changed files are not included in this commit.",
+        "nothingTicked": "No file is ticked under Changes. Tick the files to commit there first.",
         "branchLabel": "New feature branch",
         "branchPlaceholder": "e.g. feat/my-changes",
         "branchExists": "A local branch with this name already exists.",

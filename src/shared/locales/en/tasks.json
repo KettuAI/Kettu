@@ -47,7 +47,10 @@
     "deleteBodyBranch": "The task and its steps’ sessions will be deleted and can’t be recovered. Branch {{branch}} and its worktree stay.",
     "renameTitle": "Rename task",
     "archived": "Archived “{{title}}”",
-    "deleteTitle": "Delete task “{{title}}”?"
+    "deleteTitle": "Delete task “{{title}}”?",
+    "deleteManyTitle_one": "Delete {{count}} task?",
+    "deleteManyTitle_other": "Delete {{count}} tasks?",
+    "deleteManyBody": "The tasks and their steps’ sessions will be deleted and can’t be recovered. Archive keeps them."
   },
   "crumb": {
     "back": "Back to {{title}}"
@@ -562,5 +565,44 @@
     "stepDetails": "Details",
     "openFullSession": "Full view",
     "moreRecovery": "More"
+  },
+  "kept": {
+    "title_one": "{{count}} worktree was kept",
+    "title_other": "{{count}} worktrees were kept",
+    "uncommitted_one": "{{count}} uncommitted file",
+    "uncommitted_other": "{{count}} uncommitted files",
+    "unpushed_one": "{{count}} commit not pushed or merged",
+    "unpushed_other": "{{count}} commits not pushed or merged",
+    "unknown": "Could not be checked. Its drive may not be connected.",
+    "failed": "Could not be removed: {{message}}",
+    "inRepository": "{{name}}: {{why}}",
+    "open": "Show folder",
+    "copyPath": "Copy path",
+    "pathCopied": "Path copied",
+    "remove": "Delete…",
+    "removeTitle": "Delete the worktree of {{branch}}?",
+    "removeBody": "The task left it because it holds work that is saved nowhere else.",
+    "removed": "Removed the worktree of {{branch}}",
+    "partlyRemoved": "Part of the worktree of {{branch}} was kept"
+  },
+  "leftBehind": {
+    "checking": "Checking for worktrees…",
+    "checkFailed": "Couldn’t check which worktrees stay on disk: {{message}}",
+    "title_one": "{{count}} worktree is still on disk",
+    "title_other": "{{count}} worktrees are still on disk",
+    "own": "The task’s own worktree",
+    "nothing": "Holds nothing that is saved nowhere else",
+    "unchecked": "Could not be checked: {{message}}",
+    "inUse_one": "{{count}} session outside the task works in it",
+    "inUse_other": "{{count}} sessions outside the task work in it",
+    "along_one": "Delete this worktree too",
+    "along_other": "Delete these {{count}} worktrees too",
+    "stay_one": "Otherwise it stays on disk, and Kettu no longer lists it.",
+    "stay_other": "Otherwise they stay on disk, and Kettu no longer lists them.",
+    "others_one": "{{count}} other stays, since it is in use or could not be checked.",
+    "others_other": "{{count}} others stay, since they are in use or could not be checked.",
+    "deleteBoth": "Delete with worktrees",
+    "removed": "Deleted with worktrees",
+    "stopped": "Stopped before the task was deleted, so nothing more was removed: {{message}}"
   }
 }

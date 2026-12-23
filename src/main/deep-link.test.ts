@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AppCommand } from '@shared/ipc'
+import { findKettuDeepLinkInArgv } from '@shared/provider-links'
 import {
   createDeepLinkDispatcher,
   registerDeepLinkArgvSecrets,
@@ -189,6 +190,85 @@ describe('createDeepLinkDispatcher', () => {
     expect(dispatcher.handle('kettu://project?path=/repo&run=true')).toBe(false)
     expect(commands).toEqual([])
     expect(warnings).toHaveLength(3)
+  })
+})
+
+describe('a link to a Marketplace listing', () => {
+  function dispatcher() {
+    const commands: AppCommand[] = []
+    const logs: string[] = []
+    const log = (message: string, meta?: Record<string, unknown>) =>
+      logs.push(JSON.stringify({ message, meta }))
+    return {
+      commands,
+      logs,
+      links: createDeepLinkDispatcher({
+        isQuitting: () => false,
+        registerSecret: () => {},
+        sendCommand: (command) => commands.push(command),
+        log: { info: log, warn: log },
+      }),
+    }
+  }
+
+  it('only opens its page, and a code never reaches the log', () => {
+    const { links, commands, logs } = dispatcher()
+    links.markReady()
+    expect(links.handle('kettu://marketplace/@alex/weekly-report')).toBe(true)
+    expect(links.handle('kettu://marketplace/s/8hQ2mK7xLpRt')).toBe(true)
+    expect(commands).toEqual([
+      { kind: 'open-marketplace-listing', address: '@alex/weekly-report' },
+      { kind: 'open-marketplace-listing', address: 's/8hQ2mK7xLpRt' },
+    ])
+    expect(logs.join()).not.toContain('8hQ2mK7xLpRt')
+  })
+
+  it('waits for the window of an app the link started', () => {
+    const { links, commands } = dispatcher()
+    expect(links.handle('kettu://marketplace/@alex/weekly-report')).toBe(true)
+    expect(commands).toEqual([])
+    links.markReady()
+    expect(commands).toEqual([{ kind: 'open-marketplace-listing', address: '@alex/weekly-report' }])
+  })
+
+  it('is found among the arguments Windows and Linux pass to a new or a second instance', () => {
+    for (const argv of [
+      ['C:\\Kettu\\Kettu.exe', 'kettu://marketplace/@alex/weekly-report'],
+      ['/opt/Kettu/kettu', '--no-sandbox', 'kettu://marketplace/@alex/weekly-report'],
+      [
+        'Kettu.exe',
+        '--allow-file-access-from-files',
+        '--original-process-start-time=1',
+        'kettu://marketplace/@alex/weekly-report',
+      ],
+    ]) {
+      const { links, commands } = dispatcher()
+      links.markReady()
+      expect(links.handle(findKettuDeepLinkInArgv(argv) ?? '')).toBe(true)
+      expect(commands).toEqual([
+        { kind: 'open-marketplace-listing', address: '@alex/weekly-report' },
+      ])
+    }
+  })
+
+  it('is ignored in any other form', () => {
+    const { links, commands, logs } = dispatcher()
+    links.markReady()
+    for (const url of [
+      'kettu://marketplace',
+      'kettu://marketplace/',
+      'kettu://marketplace/@alex/weekly-report?install=1',
+      'kettu://marketplace/@alex/weekly-report?version=1.0.0&source=web',
+      'kettu://marketplace/@alex/weekly-report#install',
+      'kettu://marketplace/@alex/weekly-report/install',
+      'kettu://marketplace/@alex%2Fweekly-report',
+      'kettu://marketplace/s/8hQ2mK7xLpRt?x',
+      'kettu://marketplace.evil.com/@alex/weekly-report',
+    ]) {
+      expect(links.handle(url), url).toBe(false)
+    }
+    expect(commands).toEqual([])
+    expect(logs.join()).not.toContain('8hQ2mK7xLpRt')
   })
 })
 

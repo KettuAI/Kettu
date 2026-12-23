@@ -854,6 +854,26 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     }
   }
 
+  async listFileIds(domain: 'commands-roles' | 'workflows'): Promise<string[]> {
+    const stems = async (dir: string, extension: RegExp): Promise<string[]> => {
+      const names = await readdir(dir).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return []
+        throw error
+      })
+      return names.filter((name) => extension.test(name)).map((name) => name.replace(extension, ''))
+    }
+    if (domain === 'commands-roles') {
+      const commands = await stems(this.commandsDir, /\.md$/i)
+      const roles = await stems(this.rolesDir, /\.md$/i)
+      return [...commands.map((id) => `command:${id}`), ...roles.map((id) => `role:${id}`)]
+    }
+    const host = await this.deps.agentHost?.readSnapshot().catch(() => null)
+    return [
+      ...(await stems(this.workflowsDir, /\.(?:ya?ml|md)$/i)),
+      ...(await readPluginWorkflowIdsFromState(this.workflowsStateFile, host?.pluginWorkflowIds)),
+    ]
+  }
+
   async applyRemoteChanges(batch: SyncApplyBatch): Promise<SyncApplyResult> {
     const upsertOutcomes: SyncApplyItemOutcome[] = []
     const deleteOutcomes: SyncApplyItemOutcome[] = []
@@ -1234,7 +1254,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           routineUpserts.push({ ...structuredClone(opt), enabled: false })
           routineUpsertIds.push(upsert.itemId)
         } else if (opt.kind === 'model_provider') {
-          modelProviderUpserts.push(structuredClone(opt))
+          modelProviderUpserts.push({ ...structuredClone(opt), replaces: upsert.replaces === true })
           modelProviderUpsertIds.push(upsert.itemId)
         }
         continue
@@ -2976,7 +2996,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         ) {
           continue
         }
-        batch.upserts.push({ domain, itemId, value })
+        batch.upserts.push({ domain, itemId, value, replaces: true })
       }
     }
 

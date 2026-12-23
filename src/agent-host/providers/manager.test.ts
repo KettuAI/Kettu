@@ -1657,6 +1657,74 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
     expect(reenabled.officialDisabled).toBeUndefined()
   })
 
+  it('keeps one binding, the user own, when a provider gets the id of another one', async () => {
+    const root = await makeTempDir()
+    const listed = new Set(['new', 'same-name'])
+    const own = { mainModel: 'model-a', fastModel: 'model-b', convert: false }
+    const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {
+      'claude-code': {
+        bindings: [
+          { providerId: 'old', ...own },
+          { providerId: 'same-name', auto: true },
+          { providerId: 'new', auto: true },
+        ],
+        defaultSelection: { kind: 'provider', providerId: 'old', model: 'model-a' },
+      },
+    }
+    const manager = new AgentProviderManager({
+      agents: {
+        harnessOf: () => 'claude-code',
+        nameOf: () => 'Claude Code',
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => ['claude-code'],
+      },
+      persistence: {
+        read: (id) => persisted[id] ?? { bindings: [] },
+        write: async (id, cfg) => {
+          persisted[id] = cfg
+        },
+        readAll: () => ({ ...persisted }),
+      },
+      platform: 'darwin',
+      home: root,
+      port: {
+        listProviders: async () => [],
+        getProvider: async (id) => (listed.has(id) ? makeProvider({ id }) : null),
+        listPresets: async () => [],
+        readProviderKey: async () => null,
+        importProvider: async () => makeProvider(),
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(root, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(root, 'backups.json'), () => {}),
+        log: () => {},
+        key: () => null,
+      }),
+    })
+
+    await manager.handleProviderMoved('old', 'new')
+    expect(persisted['claude-code']).toEqual({
+      bindings: [
+        { providerId: 'new', ...own },
+        { providerId: 'same-name', auto: true },
+      ],
+      defaultSelection: { kind: 'provider', providerId: 'new', model: 'model-a' },
+    })
+
+    // One that is gone is never given to an agent.
+    await manager.bindByDefault('claude-code', ['gone'])
+    expect(persisted['claude-code']?.bindings.map((b) => b.providerId)).toEqual([
+      'new',
+      'same-name',
+    ])
+
+    // With the list unread, changing one provider does not take the others away.
+    listed.delete('new')
+    await manager.disconnectProvider('claude-code', 'same-name')
+    expect(persisted['claude-code']?.bindings).toEqual([{ providerId: 'new', ...own }])
+  })
+
   it('prepareLightTaskLaunch never falls back to official when officialDisabled is true', async () => {
     const root = await makeTempDir()
     const key = randomBytes(32)
@@ -2029,7 +2097,7 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
     let provALookups = 0
 
     const persisted: Partial<Record<AgentId, AgentProvidersConfig>> = {
-      'claude-code': { bindings: [] },
+      'claude-code': { bindings: [{ providerId: 'prov-a' }, { providerId: 'prov-b' }] },
     }
     const key = randomBytes(32)
     const manager = new AgentProviderManager({
@@ -2071,16 +2139,18 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
     })
 
     // Fire updateBinding(prov-a), updateBinding(prov-b), and setOfficialDisabled(true) concurrently.
-    const pA = manager.updateBinding('claude-code', { providerId: 'prov-a' })
-    const pB = manager.updateBinding('claude-code', { providerId: 'prov-b' })
+    const pA = manager.updateBinding('claude-code', { providerId: 'prov-a', contextWindow: 1000 })
+    const pB = manager.updateBinding('claude-code', { providerId: 'prov-b', contextWindow: 2000 })
     const pOfficial = manager.setOfficialDisabled('claude-code', true)
 
     releaseFirstLookup()
     await Promise.all([pA, pB, pOfficial])
 
-    expect(manager.getConfig('claude-code').bindings.map((b) => b.providerId)).toEqual([
-      'prov-a',
-      'prov-b',
+    expect(
+      manager.getConfig('claude-code').bindings.map((b) => [b.providerId, b.contextWindow]),
+    ).toEqual([
+      ['prov-a', 1000],
+      ['prov-b', 2000],
     ])
     expect(manager.getConfig('claude-code').officialDisabled).toBe(true)
 
@@ -2093,6 +2163,107 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
 
     expect(manager.getConfig('claude-code').bindings.map((b) => b.providerId)).toEqual(['prov-b'])
     expect(manager.getConfig('claude-code').officialDisabled).toBe(true)
+    manager.dispose()
+  })
+
+  it('turns a provider on by its switch, an import or by default, never by its settings (#9903)', async () => {
+    const root = await makeTempDir()
+    await mkdir(path.join(root, '.claude'), { recursive: true })
+    await writeFile(
+      path.join(root, '.claude', 'settings.json'),
+      JSON.stringify({
+        env: {
+          ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
+          ANTHROPIC_AUTH_TOKEN: 'fake-local-key',
+        },
+      }),
+    )
+    // Speaks Chat only, so Claude Code reaches it through conversion.
+    const converted = makeProvider({
+      id: 'converted',
+      isLocal: false,
+      endpoints: { chat: 'https://chat.example.com/v1' },
+    })
+    const byId = new Map([makeProvider(), converted].map((p) => [p.id, p]))
+    const off: AgentProvidersConfig = { bindings: [], defaultSelection: { kind: 'official' } }
+    let config = off
+    let writes = 0
+    const key = randomBytes(32)
+    const manager = new AgentProviderManager({
+      agents: {
+        harnessOf: (id) => (id === 'claude-code' ? 'claude-code' : null),
+        nameOf: () => 'Claude Code',
+        envOf: () => ({}),
+        configDirOf: () => null,
+        listAgentIds: () => ['claude-code'],
+      },
+      persistence: {
+        read: () => config,
+        write: async (_id, next) => {
+          writes++
+          config = next
+        },
+        readAll: () => ({ 'claude-code': config }),
+      },
+      platform: 'darwin',
+      home: root,
+      port: {
+        listProviders: async () => [...byId.values()],
+        getProvider: async (id) => byId.get(id) ?? null,
+        listPresets: async () => [],
+        readProviderKey: async () => 'fake-local-key',
+        importProvider: async () => makeProvider(),
+      },
+      backups: new SealedConfigBackups({
+        folder: path.join(root, 'backups'),
+        ledger: configBackupsLedgerFile(path.join(root, 'backups.json'), () => {}),
+        log: () => {},
+        key: () => key,
+      }),
+    })
+
+    for (const patch of [
+      { fastModel: 'claude-sonnet-4-5' },
+      { subagentModel: 'claude-sonnet-4-5' },
+      { contextWindow: 200_000 },
+      { convert: false },
+      { convert: true },
+      { terminal: { enabled: true } },
+    ]) {
+      for (const providerId of byId.keys()) {
+        await expect(
+          manager.updateBinding('claude-code', { providerId, ...patch }),
+        ).rejects.toThrow(`Provider is not enabled for this agent: ${providerId}`)
+      }
+    }
+    expect(writes).toBe(0)
+    expect(config).toBe(off)
+
+    const turnOn: Record<string, () => Promise<unknown>> = {
+      switch: () => manager.setSelectedProviders('claude-code', [{ providerId: 'magpie' }]),
+      default: () => manager.bindByDefault('claude-code', ['magpie']),
+      import: async () => {
+        const [found] = await manager.discoverForAgent('claude-code')
+        return manager.importDiscoveredProvider({
+          agentId: 'claude-code',
+          discoveredId: found!.id,
+          name: 'Magpie',
+        })
+      },
+    }
+    for (const [how, run] of Object.entries(turnOn)) {
+      config = off
+      await run()
+      expect(config.bindings, how).toMatchObject([{ providerId: 'magpie' }])
+      await manager.updateBinding('claude-code', { providerId: 'magpie', contextWindow: 200_000 })
+      expect(config.bindings, how).toMatchObject([{ providerId: 'magpie', contextWindow: 200_000 }])
+    }
+
+    // One whose conversion was turned off is still the agent's, so it can be turned on again.
+    await manager.setSelectedProviders('claude-code', [{ providerId: 'converted' }])
+    await manager.updateBinding('claude-code', { providerId: 'converted', convert: false })
+    await manager.updateBinding('claude-code', { providerId: 'converted', convert: true })
+    expect(config.bindings).toMatchObject([{ providerId: 'converted', convert: true }])
     manager.dispose()
   })
 

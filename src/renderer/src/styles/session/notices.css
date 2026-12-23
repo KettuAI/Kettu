@@ -226,6 +226,14 @@
   border: 3.5px solid var(--limit-bad);
   border-radius: 999px;
 }
+/* The used-up quota does not count the session's model: nothing is wrong, so nothing is red. */
+.ks-limit-notice--note .ks-limit-notice__ring {
+  border-color: var(--border-strong);
+}
+.ks-limit-notice--note .ks-limit-notice__reset {
+  background: var(--bg-hover);
+  color: var(--thread-muted);
+}
 .ks-limit-notice__body {
   display: flex;
   flex: 1;

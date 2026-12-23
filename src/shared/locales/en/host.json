@@ -84,6 +84,8 @@
     "worktreeInterrupted": "The worktree's preparation was interrupted. Run it again or go on without it.",
     "externalWorktreeProtected": "This session uses an external Git worktree that Kettu did not create, so it cannot be removed or modified automatically.",
     "importCwdMissing": "The original folder {{path}} no longer exists on disk. Choose a replacement folder or import as a transcript replica.",
+    "importTooLarge": "This session is too large to import: its compressed history expands to more than 1 GB.",
+    "importUnreadable": "The compressed history of this session is damaged and could not be read.",
     "unregisteredConfigDir": "This session belongs to an isolated {{agent}} configuration folder ({{path}}) that is not registered in Kettu. Register that folder as an independent agent or continue with another agent.",
     "importedResumableTitle": "Resumable session from {{agent}}",
     "importedResumableDescription": "Earlier messages are stored inside {{agent}}. Send a message to resume this conversation in place.",
@@ -258,12 +260,21 @@
   "notice": {
     "pluginRouted": "{{plugin}} sent this turn to {{to}}",
     "pluginHeld": "{{plugin}} held your message",
+    "commitsSaved": {
+      "title_one": "Kept 1 commit of the deleted worktree",
+      "title_other": "Kept {{count}} commits of the deleted worktree",
+      "description": "No branch leads to them any more. They stay for {{days}} days as {{ref}} in {{repo}}. To get them back, run there: git branch recovered {{ref}}"
+    },
     "worktreeKept": {
       "title": "Worktree kept",
       "uncommitted": "{{path}} has uncommitted changes, so Kettu did not clean it up.",
       "unpushed": "{{path}} has commits that are neither pushed nor merged, so Kettu did not clean it up.",
       "unknown": "Kettu could not check {{path}} for unsaved work, so it did not clean it up.",
       "turn": "This session went on after its work had ended, so Kettu did not clean up {{path}}."
+    },
+    "sessionGone": {
+      "title": "{{agent}} no longer has this conversation",
+      "description": "It goes on in a new {{agent}} session, which gets the conversation saved here."
     },
     "historyUnavailable": {
       "title": "Earlier history is not available",
@@ -291,6 +302,7 @@
       "compacting": "Context window reached its limit. Compacting context before continuing…"
     },
     "turnFailed": "The turn failed",
+    "providerKey": "The model provider refused the request. Check its API key.",
     "protocolConversionFailed": "Protocol conversion failed",
     "protocolBridgeDownloadFailed": "Couldn't download the protocol converter",
     "protocolBridgeUpstreamFailed": "Provider returned an error",
@@ -526,6 +538,9 @@
     "ended": "Finished",
     "failed": "{{name}} failed",
     "timedOut": "The run reached its time limit",
+    "runAt": "Run of {{time}}",
+    "chatGone": "This chat is no longer available to the Bot. Choose another one.",
+    "resultCut": "The rest was cut off here. Open the session in Kettu to read all of it.",
     "needsApproval": "{{name}} needs approval",
     "noScopeMode": "{{agent}} offers no mode for this routine's permissions",
     "modeFailed": "{{agent}} would not set the mode for this routine's permissions",
@@ -865,6 +880,8 @@
     "draftFailed": "{{agent}} could not write the draft: {{reason}}",
     "merge": {
       "stale": "The pull request changed since you opened this. Check it and merge again",
+      "newCommits": "New commits were pushed since you opened this, so nothing was merged. Check them and merge again",
+      "otherRequest": "The server answered with {{found}} instead of {{expected}}, so nothing was merged",
       "blocked": "The pull request can't be merged right now",
       "method": "This repository doesn't allow that way of merging",
       "permission": "Your account isn't allowed to merge this: {{reason}}",
@@ -967,6 +984,7 @@
     "outsideRoot": "Worktree folder outside its root",
     "namesTaken": "Every name from {{first}} to {{last}} is taken",
     "changedSinceInspected": "The worktree changed since it was inspected",
+    "unsavedCommits": "The worktree has commits on no branch or on another one, which removing it could lose. Look at it again, with a current version of Kettu.",
     "notOfProject": "The folder is not a worktree of this project",
     "branchGone": "Branch {{branch}} no longer exists",
     "setupStopped": "stopped",
@@ -1346,7 +1364,8 @@
     },
     "notice": {
       "rerouted": "Codex switched from {{from}} to {{to}}",
-      "configWarning": "Codex configuration warning"
+      "configWarning": "Codex configuration warning",
+      "contextWindow": "Codex uses a {{reported}} context window for this model, not the {{configured}} it is set to."
     },
     "command": {
       "plan": {
@@ -1889,6 +1908,10 @@
     "commentsFull": "{{thread}} holds {{count}} comments",
     "changedSince": "{{id}} is at version {{head}}, and {{changed}} changed since version {{base}}",
     "canvasInvalid": "{{file}} of {{id}} is not valid: {{reason}}",
+    "canvasUnsaved": "The user's latest changes to {{id}} could not be saved yet, so nothing was written over them. Kettu keeps trying to save them; wait a moment, then try again.",
+    "canvasUnsavedRefused": "The user's latest changes to {{id}} cannot be saved, so nothing was written over them. The canvas in Kettu says what the user can do; try again after that.",
+    "canvasUnsavedRead": "The user's latest changes to {{id}} could not be saved yet, so its latest version is without them. Kettu keeps trying to save them; wait a moment, then read it again, or read version {{version}} to see it without them.",
+    "canvasUnsavedReadRefused": "The user's latest changes to {{id}} cannot be saved, so its latest version is without them. The canvas in Kettu says what the user can do; read version {{version}} to see it without them.",
     "pptxNoBytes": "PowerPoint export gave no bytes",
     "importedFrom": "Imported from {{file}}",
     "importedPictures_one": "{{count}} element as a picture",
@@ -1898,6 +1921,7 @@
     "importedDropped_one": "{{count}} element left out",
     "importedDropped_other": "{{count}} elements left out",
     "officeUnreadable": "{{path}} could not be read; it may be damaged or protected",
+    "officeIncomplete": "Not all of {{path}} was read in, so it can’t be saved back; export it as a new file",
     "noQuestion": "No such question is open for this port"
   },
   "workflow": {
@@ -2071,6 +2095,9 @@
       "nativePath": "Its program is named by path, a file in your folder. To publish it, name a file of a GitHub release with url, sha256 and size.",
       "themeAssetMissing": "theme.json names {{file}}, which isn’t in the package. Add the file or fix the path.",
       "themeAssetTooLarge": "{{file}} is larger than a theme package allows. Make it smaller.",
+      "themeEach": "<k-each> draws nothing itself, so “{{name}}” on it does nothing (line {{line}}). Put it on an element inside.",
+      "themeFilter": "It names an SVG filter by an id its file does not have (line {{line}}). Fix the id or add the filter.",
+      "themeKeyframes": "“{{name}}” is also a keyword of CSS animations, so the animation may not play (line {{line}}). Give it another name.",
       "avatarStates": "The avatar {{name}} ({{id}}) is missing {{states}}. A listed avatar needs all five states, as images or drawn by its rig.",
       "closedPlugin": "{{listing}} is a Claude Code or Codex plugin the user published, which takes no new versions. Give this plugin another name to publish it as a new listing.",
       "listingFile": {
@@ -2170,6 +2197,7 @@
     "noPrevious": "There’s no earlier version of this plugin to go back to.",
     "recalled": "Kettu recalled this plugin: {{reason}}",
     "noRestore": "Nothing waits to be restored for this plugin.",
+    "notSaved": "The change couldn’t be saved, so the plugin is as it was before.",
     "noSetting": "This plugin has no setting {{key}} to set.",
     "setting": {
       "noFolder": "There’s no folder at {{path}}.",
@@ -2241,6 +2269,7 @@
       "slot": "{{entry}} is left out: this Kettu has no place named {{slot}}.",
       "slotField": "{{entry}} has a field that does nothing where it’s placed, {{field}}. It’s ignored.",
       "slotWhen": "{{entry}} has a condition this Kettu doesn’t know, {{name}}. It’s ignored.",
+      "slotOf": "{{entry}} is left out: it’s another way to {{other}}, which was left out.",
       "slotIcon": "{{entry}} names an icon this Kettu doesn’t have. It’s left out.",
       "slotIconFile": "The icon {{path}} was left out: {{reason}}",
       "mentionsPermission": "The mention sources are left out: they need the permission prompt.attach, which the plugin doesn’t ask for.",
@@ -2383,6 +2412,7 @@
     "notHttps": "not https"
   },
   "marketSkills": {
+    "cancelled": "The download was cancelled. Nothing was installed.",
     "nameTaken": "You’ve already added a skill named {{name}}, from {{from}}. Remove that one first: an agent keeps only one of two skills with the same name.",
     "badName": "\"{{name}}\" is not a skill name: lowercase letters, digits and hyphens",
     "needsName": "No skill name can be made from \"{{name}}\" or its folder. Add it in the Marketplace, where you can type one.",
@@ -2836,7 +2866,8 @@
     "copyCount": "copy must be a list of at most {{max}} paths",
     "copyPaths": "copy must list paths",
     "copyEntry": "copy: {{entry}} {{reason}}",
-    "setupCommand": "setup must be null or a command of at most {{max}} characters"
+    "setupCommand": "setup must be null or a command of at most {{max}} characters",
+    "setupMinutes": "setupMinutes must be one of {{choices}}"
   },
   "migration": {
     "helperNotTrusted": "This version of Kettu carries no trusted checksum for the migration helper (kettu-migrate.mjs), so it does not download or run it. You can still import a migration folder or a Bot export (.zip).",
@@ -2856,6 +2887,12 @@
   },
   "bot": {
     "mainChat": "Main chat",
+    "groups": {
+      "tooMany": "You can create at most {{max}} Bot groups on this computer",
+      "missing": "Bot group not found",
+      "newer": "These Bot groups were saved by a newer version of Kettu. Update Kettu on the computer they are on to change them.",
+      "notSaved": "The change couldn’t be saved, so the Bot groups are as they were before."
+    },
     "export": {
       "chat": "Chat",
       "you": "You",
@@ -2878,6 +2915,7 @@
     },
     "webhook": {
       "notTaken": "This address takes no calls right now.",
+      "removed": "This webhook was removed.",
       "failedTitle": "“{{name}}” was not done",
       "waitingTitle": "“{{name}}” needs you",
       "changeWaits": "“{{title}}” made a change. Decide whether to merge it.",
@@ -2925,10 +2963,15 @@
         "hostOffline": "The other computer is offline.",
         "grantGone": "This work may no longer go on where it was.",
         "notHandled": "This could not be handled.",
+        "late": {
+          "offline": "The other computer is offline, so your message waits. It goes on once that computer is back.",
+          "unchecked": "Your message still waits: Kettu could not check the work it belongs to. It keeps trying."
+        },
         "waitingOwner": "Waiting for my owner to decide in Kettu.",
         "more": "This is cut short; the rest is in Kettu.",
         "failed": "This did not finish. Look in Kettu.",
         "failedOutside": "This did not finish. The owner has been told.",
+        "interrupted": "This was not finished: Kettu was restarted several times while working on it. Send a new message to start it again.",
         "failedTitle": "An answer in {{chat}} did not finish",
         "done": "Done.",
         "notSent": "Could not send it to the chat.",
@@ -2964,5 +3007,15 @@
     "pluginGone": "The plugin that added this model provider is off or was removed. Turn it on again, or choose another model.",
     "addressChanged": "The addresses of this provider just changed. Check them and try again.",
     "keyUnconfirmed": "The address of {{name}} has changed, so its saved key is not used. Confirm the key or enter it again in Settings › Model providers."
+  },
+  "reminders": {
+    "title": "Time to look at “{{title}}”",
+    "body": "You asked to be reminded",
+    "late": "Meant for {{time}}",
+    "notFound": "This reminder is gone",
+    "handled": "This reminder was already handled",
+    "past": "That time has passed",
+    "tooFar": "That time is too far away",
+    "archived": "Restore the session to set a reminder"
   }
 }

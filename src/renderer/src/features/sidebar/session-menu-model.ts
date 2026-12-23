@@ -31,6 +31,7 @@ export type SessionMenuItem =
   | 'pinGlobal'
   | 'unpin'
   | 'unread'
+  | 'remindMenu'
   | 'rename'
   | 'regenerateTitle'
   | 'fork'
@@ -157,6 +158,8 @@ export interface SessionMenuContext {
   restart?: boolean
   /** The More menu lists the project's scripts. */
   scripts?: boolean
+  /** Its computer keeps reminders. */
+  remind?: boolean
 }
 
 /**
@@ -193,10 +196,12 @@ export function sessionMenuGroups(
     canToggleBotWorkVisibility = false,
     restart = false,
     scripts = false,
+    remind = false,
   }: SessionMenuContext,
 ): SessionMenuItem[][] {
   const running = isRunning(summary)
   const restartItem: SessionMenuItem[] = restart ? ['restart'] : []
+  const remindItem: SessionMenuItem[] = remind ? ['remindMenu'] : []
   // Its parent archives and deletes a subagent, so its menu opens it, finds it, or stops it.
   // Keep destructive Stop out of the leading slot so touch long-press / More taps cannot hit it.
   if (summary.origin === 'subagent') {
@@ -235,22 +240,21 @@ export function sessionMenuGroups(
     const groups: SessionMenuItem[][] =
       place === 'more'
         ? [
-            [...editItems, ...visibilityItem, ...restartItem],
+            [...remindItem, ...editItems, ...visibilityItem, ...restartItem],
             ['openInEditor', 'showInFolder'],
-            ['copySessionId', 'exportConversation'],
+            ['copyMenu'],
             ending,
           ]
         : [
-            [...unreadItem, ...editItems, ...visibilityItem, ...restartItem],
+            [...unreadItem, ...remindItem, ...editItems, ...visibilityItem, ...restartItem],
             [
               ...(projectVisible && !current ? (['referenceInConversation'] as const) : []),
               ...(shown ? [] : (['openInSplit'] as const)),
               ...((summary.prs?.length ?? (summary.pr ? 1 : 0)) > 0
                 ? (['pullRequest'] as const)
                 : []),
-              'copySessionId',
               'showInFolder',
-              'exportConversation',
+              'copyMenu',
             ],
             ending,
           ]
@@ -259,7 +263,8 @@ export function sessionMenuGroups(
       .map((group) => group.filter((item) => !missing.has(item)))
       .filter((group) => group.length > 0)
   }
-  // Bot 主对话归所属 Bot 页面及 Bot 对话菜单管理，侧栏会话行仅保留状态恢复、未读切换、只读导出与停止。
+  // The Bot's page and its chat menu manage a Bot's chat, so its row only recovers it, marks it
+  // unread, regenerates its title, copies or exports it, and stops it.
   if (summary.origin === 'bot_main') {
     const recovery: SessionMenuItem[] =
       !running && (summary.status === 'failed' || summary.status === 'auth_required')
@@ -267,8 +272,8 @@ export function sessionMenuGroups(
         : []
     const groups: SessionMenuItem[][] = [
       recovery,
-      ['unread'],
-      ['copySessionId', 'exportConversation', ...restartItem],
+      ['unread', ...(place === 'row' && rename ? (['regenerateTitle'] as const) : [])],
+      ['copyMenu', ...restartItem],
       running ? ['stop'] : [],
     ]
     return groups.filter((group) => group.length > 0)
@@ -303,7 +308,13 @@ export function sessionMenuGroups(
     })
     const groups: SessionMenuItem[][] = [
       running ? ['stop'] : recovery,
-      [...(pinItems.length > 1 ? (['pinMenu'] as const) : pinItems), 'unread', 'rename'],
+      [
+        ...(pinItems.length > 1 ? (['pinMenu'] as const) : pinItems),
+        'unread',
+        ...remindItem,
+        'rename',
+        'regenerateTitle',
+      ],
       [
         ...(summary.origin === 'user' && !current ? (['referenceInConversation'] as const) : []),
         ...(shown ? [] : (['openInSplit'] as const)),
@@ -316,7 +327,6 @@ export function sessionMenuGroups(
         ...(subagents ? (['subagents'] as const) : []),
         ...(worktreeItems.length > 0 ? (['worktreeMenu'] as const) : []),
         'copyMenu',
-        'exportConversation',
         ...restartItem,
       ],
       ['closeTerminals', ...(canArchive ? (['archive'] as const) : []), 'delete'],
@@ -324,7 +334,7 @@ export function sessionMenuGroups(
     const hidden = new Set<SessionMenuItem>([
       ...(local ? [] : (['showInFolder'] as const)),
       ...(terminal && hasTerminals ? [] : (['closeTerminals'] as const)),
-      ...(rename ? [] : (['rename'] as const)),
+      ...(rename ? [] : (['rename', 'regenerateTitle'] as const)),
     ])
     return groups
       .map((group) => group.filter((item) => !hidden.has(item)))
@@ -334,7 +344,14 @@ export function sessionMenuGroups(
     place === 'more'
       ? [
           recovery,
-          ['rename', 'regenerateTitle', ...pinItems, ...forks, ...newInWorktreeItems],
+          [
+            ...remindItem,
+            'rename',
+            'regenerateTitle',
+            ...pinItems,
+            ...forks,
+            ...newInWorktreeItems,
+          ],
           [
             'openInEditor',
             'showInFolder',
@@ -342,7 +359,7 @@ export function sessionMenuGroups(
             ...(scripts ? (['projectScripts'] as const) : []),
             'closeTerminals',
           ],
-          ['copyResume', 'copySessionId', 'exportConversation', ...restartItem],
+          ['copyMenu', ...restartItem],
           ending,
         ]
       : [
@@ -431,19 +448,9 @@ export function rowWorktreeItems({
   ]
 }
 
-/** What the row menu's Copy submenu holds. */
-export function rowCopyItems({
-  resume,
-  rename,
-}: {
-  resume: boolean
-  rename: boolean
-}): SessionMenuItem[] {
-  return [
-    ...(resume ? (['copyResume'] as const) : []),
-    'copySessionId',
-    ...(rename ? (['regenerateTitle'] as const) : []),
-  ]
+/** What the Copy and export submenu holds. */
+export function rowCopyItems({ resume }: { resume: boolean }): SessionMenuItem[] {
+  return [...(resume ? (['copyResume'] as const) : []), 'copySessionId', 'exportConversation']
 }
 
 export type MultiSessionMenuItem =

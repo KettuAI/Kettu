@@ -1,6 +1,6 @@
 import { memo, useMemo, useState } from 'react'
 import {
-  Archive01Icon,
+  Archive03Icon,
   ArrowDown01Icon,
   ArrowRight01Icon,
   ArrowUp01Icon,
@@ -359,7 +359,7 @@ function BotWorkGroupMenuItems({
         </DropdownMenuItem>
         {finishedIds.length > 0 && (
           <DropdownMenuItem onClick={() => archiveFinishedSessions(finishedIds, t)}>
-            <MenuGlyph icon={Archive01Icon} />
+            <MenuGlyph icon={Archive03Icon} />
             {t('botWork.archiveFinished', { count: finishedIds.length })}
           </DropdownMenuItem>
         )}

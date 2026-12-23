@@ -110,6 +110,7 @@ vi.mock('@renderer/lib/host', () => ({
   botHost: (id: string) => mockBotHost(id),
   botWorkspaceHost: () => null,
   botKey: (hostId: string | null, rawId: string) => mockBotKey(hostId, rawId),
+  rawBotId: (id: string) => mockRawBotId(id),
   botRequestHost: (id: string) => botRequestHosts.get(id) ?? null,
   relinkBotWork: () => [],
   learnBotRequestHost: (id: string, hostId: string | null) => {
@@ -21637,6 +21638,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         const thirdPartyState = (
           marketVersion = '1.0.0',
           manifestVersion = '1.0.0',
+          edits = 0,
         ): import('@shared/themes').ThemesState => ({
           installed: [
             {
@@ -21652,6 +21654,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
                 dark: { colors: { 'bg-app': '#101218', 'text-primary': '#eef2f6' } },
               },
               ignored: [],
+              edits,
               hasCss: true,
               assets: ['assets/aurora.woff2'],
               marketplace: {
@@ -21674,7 +21677,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         const themesGet = vi.fn(async () => nextGetState)
         const installMarketplace = vi.fn(async () => {
           activeCss = '.surface { opacity: 0.99; }'
-          nextGetState = thirdPartyState('1.1.0', '1.0.0')
+          nextGetState = thirdPartyState('1.1.0', '1.0.0', 1)
           listenerRef.current?.(nextGetState)
           return { status: 'installed' as const, id: 'aurora-pack', ignored: [] }
         })
@@ -21734,7 +21737,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(customEl.textWrites).toEqual(['.surface { opacity: 0.96; }'])
         expect(fontEl.textWrites).toHaveLength(1)
 
-        // 3. Updating the active third-party theme (even when only marketplace.version & CSS changed)
+        // 3. Updating the active third-party theme (even when only its CSS changed)
         // keeps the old bundled FontFace and font CSS active while the replacement font loads,
         // and skips redundant themes.get() because themes:changed already delivered the update.
         const getCallsBeforeUpdate = themesGet.mock.calls.length
@@ -21767,7 +21770,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         const staleRead = deferred<import('@shared/themes').ThemesState>()
         themesGet.mockImplementationOnce(() => staleRead.promise)
         const refreshInFlight = themesMod.loadLocalThemes({ force: true })
-        listenerRef.current?.(thirdPartyState('1.2.0', '1.0.0'))
+        listenerRef.current?.(thirdPartyState('1.2.0', '1.0.0', 2))
         staleRead.resolve({
           installed: [],
           chosen: 'aurora-pack',
@@ -33385,5 +33388,112 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(focusing()).toBe('a')
       },
     )
+  })
+
+  describe('Bot group changes and reads out of turn (#10310)', () => {
+    const HOST = 'wsl'
+    const group = (id: string, name: string, order: number) => ({ id, name, order })
+    const S0 = { groups: [group('a', 'A', 0), group('b', 'B', 1)], members: { bot1: 'a' } }
+    const S2 = { ...S0, groups: [group('a', 'A two', 0), group('b', 'B', 1)] }
+    const offline = Object.assign(new Error('offline'), { code: 'host_offline' })
+
+    async function setup() {
+      const store = await import('./bot-groups')
+      const reads: ReturnType<typeof deferred<unknown>>[] = []
+      const answers: ReturnType<typeof deferred<unknown>>[] = []
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        const answer = deferred<unknown>()
+        ;(method === 'bots.groups' ? reads : answers).push(answer)
+        return answer.promise
+      })
+      store.receiveBotGroups(HOST, S0)
+      const move = (botId: string, id: string) =>
+        store.moveBotToGroup(HOST, botId, {
+          ...group(id, id, 0),
+          parts: [{ hostId: HOST, groupId: id }],
+        })
+      const shown = () => store.botGroupsOf(HOST)
+      const kept = () =>
+        (JSON.parse(localStorage.getItem('kettu.botGroups') ?? '{}') as Record<string, unknown>)[
+          HOST
+        ]
+      return { store, reads, answers, move, shown, kept }
+    }
+
+    it('takes back only the change that failed, and keeps what the host told', async () => {
+      const { store, reads, answers, move, shown, kept } = await setup()
+      const first = move('bot1', 'b')
+      const second = move('bot2', 'b')
+      expect(shown()?.members).toEqual({ bot1: 'b', bot2: 'b' })
+
+      const told = { ...S2, members: { bot1: 'a', bot2: 'b' } }
+      store.receiveBotGroups(HOST, told)
+      expect(shown()).toEqual({ ...told, members: { bot1: 'b', bot2: 'b' } })
+      answers[1]!.resolve(undefined)
+      await second
+      answers[0]!.reject(offline)
+      await expect(first).rejects.toBe(offline)
+      expect(shown()).toEqual(told)
+
+      reads[0]!.reject(offline)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(shown()).toEqual(told)
+      expect(kept()).toEqual(told)
+    })
+
+    it('keeps a change that is still on its way when another one fails', async () => {
+      const { answers, move, shown, kept } = await setup()
+      const first = move('bot1', 'b')
+      const second = move('bot2', 'b')
+      answers[0]!.reject(offline)
+      await expect(first).rejects.toBe(offline)
+      expect(shown()?.members).toEqual({ bot1: 'a', bot2: 'b' })
+      // Only what the host told or answered is remembered.
+      expect(kept()).toEqual(S0)
+      answers[1]!.resolve(undefined)
+      await second
+      expect(kept()).toEqual({ ...S0, members: { bot1: 'a', bot2: 'b' } })
+    })
+
+    it('does not let an early read that ends late undo what came meanwhile', async () => {
+      const { store, reads, answers, move, shown } = await setup()
+      const read = store.loadBotGroups(HOST)
+      const moved = move('bot2', 'b')
+      answers[0]!.resolve(undefined)
+      await moved
+      reads[0]!.resolve(S0)
+      await read
+      expect(shown()?.members).toEqual({ bot1: 'a', bot2: 'b' })
+
+      const older = store.loadBotGroups(HOST)
+      store.receiveBotGroups(HOST, S2)
+      reads[1]!.resolve(S0)
+      await older
+      expect(shown()).toEqual(S2)
+
+      const before = store.loadBotGroups(HOST)
+      const after = store.loadBotGroups(HOST)
+      reads[3]!.resolve(S2)
+      await after
+      reads[2]!.resolve(S0)
+      await before
+      expect(shown()).toEqual(S2)
+    })
+
+    it('offers no groups on a host from before them, and forgets a host that left', async () => {
+      const { store, reads, shown, kept } = await setup()
+      const read = store.loadBotGroups(HOST)
+      reads[0]!.reject(Object.assign(new Error('unknown'), { code: 'unknown_method' }))
+      await read
+      expect(shown()).toBeUndefined()
+      expect(kept()).toBeUndefined()
+
+      store.receiveBotGroups(HOST, S0)
+      const late = store.loadBotGroups(HOST)
+      store.receiveBotGroups(HOST, undefined)
+      reads[1]!.resolve(S0)
+      await late
+      expect(shown()).toBeUndefined()
+    })
   })
 })

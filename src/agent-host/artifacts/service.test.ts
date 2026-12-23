@@ -316,7 +316,11 @@ const INITIALIZE = {
  * A service with memory, the Marketplace, computer use, workflow suggestions and next-message
  * suggestions on.
  */
-async function everythingOn(sessions: object = {}, isStep = false): Promise<ArtifactService> {
+async function everythingOn(
+  sessions: object = {},
+  isStep = false,
+  bots?: object,
+): Promise<ArtifactService> {
   const deps = {
     log: () => {},
     plan: {},
@@ -330,6 +334,7 @@ async function everythingOn(sessions: object = {}, isStep = false): Promise<Arti
     inbox: {},
     fileAccess: {},
     skills: { of: () => [] },
+    ...(bots ? { bots } : {}),
   } as unknown as ArtifactServiceDeps
   const service = new ArtifactService(deps)
   services.push(service)
@@ -403,6 +408,46 @@ describe('what an agent reads before it searches its tools', () => {
       const gateway = await viaGateway(service, { tool: name, arguments: {} })
       expect(gateway.isError).toBe(true)
     }
+  })
+
+  it("offers a Routine's session the way to another Bot only in the user's own turn (#10232)", async () => {
+    const info = {
+      id: 's1',
+      title: 's1',
+      agentId: 'codex',
+      projectPath: '/repo',
+      origin: 'routine',
+      startedBy: null,
+      routineOwnerTurn: false,
+    }
+    const call = vi.fn(async () => ({ content: [] }))
+    const service = await everythingOn({ info: () => info }, false, { call })
+    const look = async () => {
+      const { tools } = await rpc<{ tools: Tool[] }>(service, 'tools/list', {})
+      const names = tools.map((tool) => tool.name)
+      return ['list_bots', 'handoff_to_bot', 'start_session', 'create_bot', 'read_bot_work'].filter(
+        (name) => names.includes(name),
+      )
+    }
+    const handOff = () =>
+      rpc<CallToolResult>(service, 'tools/call', { name: 'handoff_to_bot', arguments: {} })
+
+    expect(await look()).toEqual([])
+    const refused = await handOff()
+    expect(refused.isError).toBe(true)
+    expect(texts(refused)).not.toMatch(/start_session|instead.*handoff_to_bot/)
+    expect(call).not.toHaveBeenCalled()
+
+    info.routineOwnerTurn = true
+    expect(await look()).toEqual(['list_bots', 'handoff_to_bot'])
+    expect(service.offersTool('s1', 'handoff_to_bot')).toBe(true)
+    expect((await handOff()).isError).toBeUndefined()
+    expect(call).toHaveBeenCalledTimes(1)
+
+    // The turn ended: the agent's older list no longer counts.
+    info.routineOwnerTurn = false
+    expect((await handOff()).isError).toBe(true)
+    expect(call).toHaveBeenCalledTimes(1)
   })
 
   // Claude Code 把其余 MCP 工具放在搜索后面按需加载；这里固定每次请求都完整发送的那几个。

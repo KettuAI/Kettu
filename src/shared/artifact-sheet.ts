@@ -2,6 +2,14 @@
 // formulas and styles, merges, column widths, row heights and frozen panes. Read alike by the
 // host, which checks, compares, imports and exports it, and by the viewer and the window.
 
+import { officeLosses, type OfficeLoss } from './artifact-office-file'
+import {
+  BOOK_PROTECTION,
+  isProtection,
+  SHEET_PROTECTION,
+  type Protection,
+} from './sheet-protection'
+
 /** A cell's value as written: text, a number, true or false, or empty. */
 export type CellValue = string | number | boolean | null
 
@@ -35,6 +43,10 @@ export interface CellStyle {
   /** A number format as Excel writes one, such as `$#,##0` or `0.0%`. */
   format?: string
   border?: Partial<Record<BorderSideName, BorderSide>>
+  /** Whether the cell stays open to typing in Excel while its sheet is protected. */
+  unlocked?: boolean
+  /** Whether Excel keeps the cell's formula out of sight while its sheet is protected. */
+  hideFormula?: boolean
 }
 
 /** A cell written out: its value, its formula with its last value, its style or a named one. */
@@ -43,6 +55,8 @@ export interface Cell {
   /** A formula, with its `=`. */
   f?: string
   s?: string | CellStyle
+  /** A number's text in the CSV file it is from, such as `1.10`; void once the number differs. */
+  text?: string
 }
 
 /** A cell as written in `cells`: its value alone, where text starting with `=` is a formula. */
@@ -70,6 +84,14 @@ export interface WorkbookSheet {
   filter?: SheetFilter
   /** Charts drawn over the grid from the sheet's own cells. */
   charts?: SheetChart[]
+  /** Whether it has no tab; `very` as in Excel, whose menus do not offer to show it. */
+  hidden?: true | 'very'
+  /** Rows hidden by hand, as `5` or `8:12`; those its filter leaves out are not listed. */
+  hiddenRows?: string[]
+  /** Columns hidden, as `C` or `F:H`. */
+  hiddenColumns?: string[]
+  /** Its protection in Excel, kept for the file. */
+  protection?: Protection
 }
 
 export const FILTER_OPERATORS = ['=', '!=', '>', '>=', '<', '<='] as const
@@ -110,6 +132,8 @@ export interface SheetChart {
   height?: number
   /** Whether the series' names show; on when it has more than one series, and for a pie. */
   legend?: boolean
+  /** Whether rows and columns that are hidden or filtered out are drawn too; off when left out. */
+  hiddenCells?: boolean
 }
 
 /** A chart's size in pixels when the workbook gives none. */
@@ -121,6 +145,8 @@ export interface Workbook {
   /** Named styles cells and formats may name. */
   styles?: Record<string, CellStyle>
   sheets: WorkbookSheet[]
+  /** The protection of its structure in Excel, kept for the file. */
+  protection?: Protection
 }
 
 export const SHEET_LIMITS = {
@@ -231,6 +257,42 @@ export function rangeName(range: CellRange): string {
     : `${from}:${cellName({ row: range.r2, col: range.c2 })}`
 }
 
+/** The last row and column an Excel sheet has, from 0, which a hidden stretch may run on to. */
+export const EXCEL_LAST_ROW = 1_048_575
+export const EXCEL_LAST_COLUMN = 16_383
+
+/** A stretch of rows or columns, from 0, its ends included. */
+export interface LineSpan {
+  from: number
+  to: number
+}
+
+const rowIndex = (text: string) => (/^[1-9][0-9]{0,6}$/.test(text) ? Number(text) - 1 : -1)
+
+/** The stretch `text` names, as `8:12` for rows or `B:D` for columns; null for anything else. */
+export function parseLines(kind: 'rows' | 'columns', text: string): LineSpan | null {
+  const [first, last = first, extra] = text.split(':')
+  if (extra !== undefined || first === undefined || last === undefined) return null
+  const index = kind === 'rows' ? rowIndex : columnIndex
+  const from = index(first)
+  const to = index(last)
+  const end = kind === 'rows' ? EXCEL_LAST_ROW : EXCEL_LAST_COLUMN
+  return from < 0 || to < from || to > end ? null : { from, to }
+}
+
+/** The sheet to show when the one at `asked` is asked for: itself, or the nearest not hidden. */
+export function shownSheetIndex(sheets: readonly { hidden?: unknown }[], asked: number): number {
+  const at = Math.min(Math.max(0, asked), sheets.length - 1)
+  if (!sheets[at]?.hidden) return Math.max(0, at)
+  const next = sheets.findIndex((sheet, i) => i > at && !sheet.hidden)
+  return next >= 0
+    ? next
+    : Math.max(
+        0,
+        sheets.findLastIndex((sheet) => !sheet.hidden),
+      )
+}
+
 function inLimits(range: CellRange): boolean {
   return range.r2 < SHEET_LIMITS.rows && range.c2 < SHEET_LIMITS.columns
 }
@@ -276,6 +338,8 @@ const STYLE_FIELDS = [
   'wrap',
   'format',
   'border',
+  'unlocked',
+  'hideFormula',
 ] as const
 
 class Check {
@@ -297,7 +361,10 @@ class Check {
   style(value: unknown, at: string): void {
     if (!isObject(value)) return void this.add(`${at} must be a style object.`)
     this.fields(value, at, STYLE_FIELDS)
-    for (const key of ['bold', 'italic', 'underline', 'strike', 'wrap'] as const) {
+    for (const key of [
+      ...(['bold', 'italic', 'underline', 'strike', 'wrap'] as const),
+      ...(['unlocked', 'hideFormula'] as const),
+    ]) {
       if (value[key] !== undefined && typeof value[key] !== 'boolean') {
         this.add(`${at}.${key} must be true or false.`)
       }
@@ -401,7 +468,7 @@ function checkCell(check: Check, value: unknown, at: string, names: ReadonlySet<
   if (!isObject(value)) {
     return void check.add(`${at} must be text, a number, true, false, null or {v, f, s}.`)
   }
-  check.fields(value, at, ['v', 'f', 's'])
+  check.fields(value, at, ['v', 'f', 's', 'text'])
   if (value.v !== undefined) {
     if (isObject(value.v) || Array.isArray(value.v)) check.add(`${at}.v must be a plain value.`)
     else checkCell(check, value.v, `${at}.v`, names)
@@ -415,6 +482,10 @@ function checkCell(check: Check, value: unknown, at: string, names: ReadonlySet<
     }
   }
   if (value.s !== undefined) check.styleRef(value.s, `${at}.s`, names)
+  const { text } = value
+  if (text !== undefined && (typeof text !== 'string' || text.length > SHEET_LIMITS.text)) {
+    check.add(`${at}.text must be a number's text as its CSV file has it.`)
+  }
 }
 
 function checkSheet(
@@ -435,7 +506,31 @@ function checkSheet(
     'formats',
     'filter',
     'charts',
+    'hidden',
+    'hiddenRows',
+    'hiddenColumns',
+    'protection',
   ])
+  if (sheet.hidden !== undefined && sheet.hidden !== true && sheet.hidden !== 'very') {
+    check.add(`${at}.hidden must be true or "very", or left out.`)
+  }
+  for (const [key, kind, example] of [
+    ['hiddenRows', 'rows', '"5" or "8:12"'],
+    ['hiddenColumns', 'columns', '"C" or "F:H"'],
+  ] as const) {
+    const lines = sheet[key]
+    if (lines === undefined) continue
+    if (
+      !Array.isArray(lines) ||
+      lines.length > SHEET_LIMITS.rows ||
+      !lines.every((line) => typeof line === 'string' && parseLines(kind, line))
+    ) {
+      check.add(`${at}.${key} must be a list of ${kind} such as ${example}.`)
+    }
+  }
+  if (sheet.protection !== undefined && !isProtection(sheet.protection, SHEET_PROTECTION)) {
+    check.add(`${at}.protection must be left as Kettu wrote it.`)
+  }
   if (typeof sheet.name !== 'string' || !isSheetName(sheet.name)) {
     check.add(
       `${at}.name must be 1 to ${SHEET_LIMITS.name} characters without [ ] : * ? / \\ and not start or end with '.`,
@@ -610,7 +705,17 @@ function checkFilter(check: Check, filter: unknown, at: string): void {
 
 function checkChart(check: Check, chart: unknown, at: string): void {
   if (!isObject(chart)) return void check.add(`${at} must be {type, data, at}.`)
-  check.fields(chart, at, ['type', 'data', 'by', 'title', 'at', 'width', 'height', 'legend'])
+  check.fields(chart, at, [
+    'type',
+    'data',
+    'by',
+    'title',
+    'at',
+    'width',
+    'height',
+    'legend',
+    'hiddenCells',
+  ])
   if (!CHART_TYPES.includes(chart.type as ChartType)) {
     check.add(`${at}.type must be one of ${CHART_TYPES.join(', ')}.`)
   }
@@ -650,6 +755,9 @@ function checkChart(check: Check, chart: unknown, at: string): void {
   if (chart.legend !== undefined && typeof chart.legend !== 'boolean') {
     check.add(`${at}.legend must be true or false.`)
   }
+  if (chart.hiddenCells !== undefined && typeof chart.hiddenCells !== 'boolean') {
+    check.add(`${at}.hiddenCells must be true or false.`)
+  }
 }
 
 /** The workbook in `text`, or what is wrong with it, each problem naming the field to fix. */
@@ -662,7 +770,10 @@ export function parseWorkbook(text: string): { book: Workbook } | { problems: st
   }
   const check = new Check()
   if (!isObject(value)) return { problems: ['workbook.json must be an object with sheets.'] }
-  check.fields(value, 'The workbook', ['title', 'styles', 'sheets'])
+  check.fields(value, 'The workbook', ['title', 'styles', 'sheets', 'protection'])
+  if (value.protection !== undefined && !isProtection(value.protection, BOOK_PROTECTION)) {
+    check.add('protection must be left as Kettu wrote it.')
+  }
   if (value.title !== undefined && (typeof value.title !== 'string' || value.title.length > 200)) {
     check.add('title must be text of at most 200 characters.')
   }
@@ -701,6 +812,9 @@ export function parseWorkbook(text: string): { book: Workbook } | { problems: st
         seen.add(name)
       }
     })
+    if (sheets.every((sheet) => isObject(sheet) && sheet.hidden)) {
+      check.add('Every sheet is hidden; one at least must show.')
+    }
     if (counted.cells > SHEET_LIMITS.cells) {
       check.add(`The workbook has ${counted.cells} cells; it holds at most ${SHEET_LIMITS.cells}.`)
     }
@@ -717,6 +831,8 @@ export interface ResolvedCell {
   value: CellValue
   formula: string | null
   style: CellStyle
+  /** The number's text in its CSV file, while it still is that number. */
+  text?: string
 }
 
 function styleOf(style: string | CellStyle | undefined, book: Workbook): CellStyle {
@@ -732,6 +848,13 @@ function mergeStyle(under: CellStyle, over: CellStyle): CellStyle {
 /** A formula with one `=` at its start. */
 export function normalFormula(formula: string): string {
   return `=${formula.replace(/^=/, '')}`
+}
+
+/** Whether `text` is how a CSV file writes the number a cell holds now. */
+export function isTextOf(text: string, cell: { v?: unknown; f?: unknown }): boolean {
+  return (
+    typeof cell.v === 'number' && !cell.f && text.trim() !== '' && Number(text.trim()) === cell.v
+  )
 }
 
 /**
@@ -771,6 +894,8 @@ export function resolveCells(book: Workbook, sheet: WorkbookSheet): ResolvedCell
     }
     if (input.f !== undefined) cell.formula = normalFormula(input.f)
     if (input.v !== undefined) cell.value = input.v
+    const { text } = input
+    if (text !== undefined && isTextOf(text, input)) cell.text = text
     cell.style = mergeStyle(cell.style, styleOf(input.s, book))
   }
   return [...out.values()]
@@ -836,7 +961,7 @@ export function writeCells(
       name = named.name
     }
     const address = cellName(cell)
-    if (cell.formula === null && name === undefined) {
+    if (cell.formula === null && name === undefined && cell.text === undefined) {
       if (cell.value === null) continue
       // Text that starts with `=` but is no formula is written out, so it is not read as one.
       out[address] =
@@ -849,6 +974,7 @@ export function writeCells(
     if (cell.value !== null) written.v = cell.value
     if (cell.formula !== null) written.f = cell.formula
     if (name !== undefined) written.s = name
+    if (cell.text !== undefined) written.text = cell.text
     out[address] = written
   }
   return out
@@ -910,41 +1036,78 @@ const NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/
 /** A CSV field as a cell: a number where it reads as one, a formula where it starts with `=`. */
 function csvCell(field: string): CellInput | undefined {
   if (field === '') return undefined
-  if (NUMBER.test(field.trim())) {
+  // A leading zero or plus is part of an id or a phone number, which a number would drop.
+  if (NUMBER.test(field.trim()) && !/^\s*(?:\+|-?0\d)/.test(field)) {
     const n = Number(field.trim())
     // Past the safe integers a double no longer tells neighbors apart, so an id stays text.
     const exact = /e/i.test(field) || Math.abs(n) <= Number.MAX_SAFE_INTEGER
-    if (exact && Number.isFinite(n) && String(n).length <= 17) return n
+    if (exact && Number.isFinite(n) && String(n).length <= 17) {
+      if (String(n) === field) return n
+      if (field.length <= SHEET_LIMITS.text) return { v: n, text: field }
+    }
   }
   return field.length > SHEET_LIMITS.text ? field.slice(0, SHEET_LIMITS.text) : field
 }
 
 /**
  * A workbook of one sheet from a CSV text. Past the limits a sheet holds, the rest is left out,
- * and `cut` says that some of it was not empty.
+ * and `lost` counts what of it was not empty.
  */
-export function readCsvWorkbook(text: string, name: string): { book: Workbook; cut: boolean } {
+export function readCsvWorkbook(
+  text: string,
+  name: string,
+): { book: Workbook; lost: OfficeLoss[] } {
   const cells: Record<string, CellInput> = {}
   let count = 0
-  let cut = false
+  const past = new PastLimits()
+  let texts = 0
   parseCsv(text).forEach((fields, row) => {
     fields.forEach((field, col) => {
       const cell = csvCell(field)
       if (cell === undefined) return
-      if (row >= SHEET_LIMITS.rows || col >= SHEET_LIMITS.columns || count >= SHEET_LIMITS.cells) {
-        cut = true
+      if (past.leaves(row, col)) return
+      if (count >= SHEET_LIMITS.cells) {
+        past.cells++
         return
       }
+      if (field.length > SHEET_LIMITS.text) texts++
       cells[cellName({ row, col })] = cell
       count++
     })
   })
-  return { book: { sheets: [{ name: sheetNameFrom(name), cells }] }, cut }
+  return {
+    book: { sheets: [{ name: sheetNameFrom(name), cells }] },
+    lost: officeLosses({ ...past.counts(), texts }),
+  }
 }
 
-/** The workbook `readCsvWorkbook` makes, whether or not it holds all of the text. */
-export function csvWorkbook(text: string, name: string): Workbook {
-  return readCsvWorkbook(text, name).book
+/** Counts what a file holds past the rows, columns and cells a sheet does. */
+export class PastLimits {
+  cells = 0
+  private rows = 0
+  private lastRow = -1
+  private readonly columns = new Set<number>()
+
+  /** Whether the filled cell lies outside, counting it when it does; rows come in order. */
+  leaves(row: number, col: number): boolean {
+    if (row >= SHEET_LIMITS.rows) {
+      if (row !== this.lastRow) this.rows++
+      this.lastRow = row
+      return true
+    }
+    if (col < SHEET_LIMITS.columns) return false
+    this.columns.add(col)
+    return true
+  }
+
+  /** Forgets the last row, for the next sheet. */
+  nextSheet(): void {
+    this.lastRow = -1
+  }
+
+  counts(): { rows: number; columns: number; cells: number } {
+    return { rows: this.rows, columns: this.columns.size, cells: this.cells }
+  }
 }
 
 /** The start of `text` in at most `max` UTF-16 units, as Excel counts, with no character split. */
@@ -1059,30 +1222,6 @@ export function withExcelNames(book: Workbook): Workbook {
   }
 }
 
-function csvField(value: string): string {
-  return /[",\n\r]/.test(value) || value !== value.trim() ? `"${value.replace(/"/g, '""')}"` : value
-}
-
-/**
- * A sheet as CSV: each cell's value, a formula's last value where the workbook has one, else the
- * formula itself, which a spreadsheet reads back as the formula.
- */
-export function sheetCsv(book: Workbook, sheet: WorkbookSheet): string {
-  const cells = resolveCells(book, sheet)
-  const used = usedRange(cells)
-  if (!used) return ''
-  const grid: string[][] = Array.from({ length: used.r2 + 1 }, () =>
-    Array<string>(used.c2 + 1).fill(''),
-  )
-  for (const cell of cells) {
-    if (cell.row > used.r2 || cell.col > used.c2) continue
-    const value = cell.value !== null ? cell.value : cell.formula
-    grid[cell.row]![cell.col] =
-      value === null ? '' : value === true ? 'TRUE' : value === false ? 'FALSE' : String(value)
-  }
-  return `${grid.map((row) => row.map(csvField).join(',')).join('\r\n')}\r\n`
-}
-
 // ------------------------------------------------------------------- changes
 
 /** A rectangle of cells a later version changed, on one sheet. */
@@ -1137,6 +1276,10 @@ function layoutKey(sheet: WorkbookSheet): string {
     sheet.rows ?? {},
     sheet.freeze ?? {},
     sheet.filter ?? {},
+    sheet.hidden ?? false,
+    sheet.hiddenRows ?? [],
+    sheet.hiddenColumns ?? [],
+    sheet.protection ?? {},
   ])
 }
 
@@ -1336,17 +1479,28 @@ export interface ChartData {
   series: { name: string; values: (number | null)[] }[]
 }
 
+/** Which rows and columns, from 0, a sheet does not show, hidden by hand or by its filter. */
+export interface HiddenLines {
+  row(row: number): boolean
+  column(col: number): boolean
+}
+
 /**
- * What a chart draws, from the values its cells hold now; text that is no number is a gap. Rows in
- * `hidden`, as a filter hides them, are left out, as a spreadsheet leaves out what it does not show.
+ * What a chart draws, from the values its cells hold now; text that is no number is a gap. What is
+ * `hidden` is left out, a category together with its values, unless the chart draws hidden cells.
  */
 export function chartData(
   chart: SheetChart,
   valueAt: (at: CellAt) => CellValue | undefined,
-  hidden: ReadonlySet<number> = new Set(),
+  hidden?: HiddenLines,
 ): ChartData | null {
   const parts = chartParts(chart)
   if (!parts) return null
+  const byRows = chart.by === 'rows'
+  const skipped = chart.hiddenCells ? undefined : hidden
+  // A category runs across the series, so the line it lies on is the other way than theirs.
+  const pointShown = (at: CellAt) => !(byRows ? skipped?.column(at.col) : skipped?.row(at.row))
+  const seriesShown = (at: CellAt) => !(byRows ? skipped?.row(at.row) : skipped?.column(at.col))
   const text = (value: CellValue | undefined) =>
     value === null || value === undefined ? '' : String(value)
   const number = (value: CellValue | undefined): number | null => {
@@ -1356,20 +1510,20 @@ export function chartData(
     }
     return null
   }
-  const shown = (at: CellAt) => !hidden.has(at.row)
   return {
+    // Names in a hidden row or column give way to numbers, as in Excel.
     categories: parts.categories
       ? cellsOf(parts.categories)
-          .filter(shown)
-          .map((at) => text(valueAt(at)))
+          .filter(pointShown)
+          .map((at, i) => (seriesShown(at) ? text(valueAt(at)) : String(i + 1)))
       : [],
     series: parts.series
       .map((series, i) => ({ series, i }))
-      .filter(({ series }) => shown(series.name))
+      .filter(({ series }) => seriesShown(series.name))
       .map(({ series, i }) => ({
         name: text(valueAt(series.name)) || `Series ${i + 1}`,
         values: cellsOf(series.values)
-          .filter(shown)
+          .filter(pointShown)
           .map((at) => number(valueAt(at))),
       })),
   }

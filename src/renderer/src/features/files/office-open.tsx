@@ -6,7 +6,12 @@ import { useEffect, useState } from 'react'
 import { Alert02Icon, Tick02Icon, ViewIcon } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
-import { OFFICE_TYPES, type OfficeFormat, type OfficeSummary } from '@shared/artifact-office-file'
+import {
+  OFFICE_TYPES,
+  type OfficeFormat,
+  type OfficeLoss,
+  type OfficeSummary,
+} from '@shared/artifact-office-file'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Button } from '@renderer/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
@@ -14,6 +19,7 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { KIND_ICON } from '@renderer/features/artifacts/kinds'
+import { lossItems } from '@renderer/features/artifacts/save-back'
 import { errorCode, errorMessage, host, learnArtifactHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { artifactsChanged, useArtifactsStore } from '@renderer/stores/artifacts'
@@ -46,15 +52,20 @@ export function OfficeOpenBar({
     ),
   )
   const summary = useOfficeSummary(open, projectPath, path)
+  const refused = summary !== 'reading' && summary !== null && 'refused' in summary
+  const incomplete =
+    summary !== 'reading' && summary !== null && 'lost' in summary && !!summary.lost?.length
   const rows =
     summary === 'reading'
       ? null
-      : summary
-        ? summaryRows(t, i18n.language, summary)
-        : {
-            keeps: t(`office.keeps.${format}`, { returnObjects: true }) as readonly string[],
-            loses: [t(`office.loses.${format}`)],
-          }
+      : refused
+        ? { keeps: [], loses: [t('office.failed', { file, reason: summary.refused })] }
+        : summary
+          ? summaryRows(t, i18n.language, summary)
+          : {
+              keeps: t(`office.keeps.${format}`, { returnObjects: true }) as readonly string[],
+              loses: [t(`office.loses.${format}`)],
+            }
 
   const openNew = async (): Promise<void> => {
     if (busy) return
@@ -63,7 +74,7 @@ export function OfficeOpenBar({
       const { id } = await host('artifacts.openOfficeFile', {
         projectPath,
         path,
-        sync: mode === 'sync',
+        sync: mode === 'sync' && !incomplete,
       })
       learnArtifactHost(id, hostOfPath(projectPath))
       artifactsChanged(hostOfPath(projectPath))
@@ -146,26 +157,39 @@ export function OfficeOpenBar({
               <Skeleton className="h-3.5 w-2/3" />
             </div>
           )}
-          <div className="kp-office__q">{t('office.whenSaving')}</div>
-          <SegmentedControl
-            aria-label={t('office.whenSaving')}
-            variant="tray"
-            size="sm"
-            fullWidth
-            value={mode}
-            onChange={setMode}
-            options={[
-              { value: 'ask', label: t('office.ask') },
-              { value: 'sync', label: t('office.sync') },
-            ]}
-          />
+          {incomplete ? (
+            <p className="kp-office__already">{t('office.incomplete', { file })}</p>
+          ) : (
+            !refused && (
+              <>
+                <div className="kp-office__q">{t('office.whenSaving')}</div>
+                <SegmentedControl
+                  aria-label={t('office.whenSaving')}
+                  variant="tray"
+                  size="sm"
+                  fullWidth
+                  value={mode}
+                  onChange={setMode}
+                  options={[
+                    { value: 'ask', label: t('office.ask') },
+                    { value: 'sync', label: t('office.sync') },
+                  ]}
+                />
+              </>
+            )
+          )}
           {linked && (
             <p className="kp-office__already">{t('office.already', { title: linked.title })}</p>
           )}
           <div className="kp-office__foot">
             {linked ? (
               <>
-                <Button variant="outline" size="sm" disabled={busy} onClick={() => void openNew()}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busy || refused}
+                  onClick={() => void openNew()}
+                >
                   {busy ? t('office.opening') : t('office.openAgain')}
                 </Button>
                 <Button
@@ -183,7 +207,7 @@ export function OfficeOpenBar({
                 <Button variant="outline" size="sm" onClick={() => setOpen(false)}>
                   {t('common:actions.cancel')}
                 </Button>
-                <Button size="sm" disabled={busy} onClick={() => void openNew()}>
+                <Button size="sm" disabled={busy || refused} onClick={() => void openNew()}>
                   {busy ? t('office.opening') : t('office.open', { kind: kindName })}
                 </Button>
               </>
@@ -195,23 +219,37 @@ export function OfficeOpenBar({
   )
 }
 
+/** Why the host would not open the file. */
+interface Refused {
+  refused: string
+}
+
 /**
  * What the host counted in the file, read each time the card opens since the file may have
- * changed; null when the host could not count it, which an older host cannot.
+ * changed, or why it cannot be opened; null when the host could not count it, which an older host
+ * cannot.
  */
 function useOfficeSummary(
   open: boolean,
   projectPath: string,
   path: string,
-): OfficeSummary | 'reading' | null {
-  const [state, setState] = useState<{ key: string; summary: OfficeSummary | null } | null>(null)
+): OfficeSummary | Refused | 'reading' | null {
+  const [state, setState] = useState<{
+    key: string
+    summary: OfficeSummary | Refused | null
+  } | null>(null)
   const key = `${projectPath}\0${path}`
   useEffect(() => {
     if (!open) return
     let current = true
     host('artifacts.officeSummary', { projectPath, path }).then(
       (summary) => current && setState({ key, summary }),
-      () => current && setState({ key, summary: null }),
+      (error: unknown) =>
+        current &&
+        setState({
+          key,
+          summary: errorCode(error) === 'invalid_params' ? { refused: errorMessage(error) } : null,
+        }),
     )
     return () => {
       current = false
@@ -239,6 +277,10 @@ type CountKey =
   | 'pptxDropped'
   | 'xlsxDroppedCharts'
   | 'xlsxDroppedPictures'
+  | 'xlsxHidden'
+
+/** The most lines the card gives what is left out. */
+const LOSS_LINES = 5
 
 /** The card's lines for what comes in and for what is converted or left out. */
 function summaryRows(
@@ -252,6 +294,15 @@ function summaryRows(
   const loses: string[] = []
   const lose = (key: CountKey, count: number) => {
     if (count > 0) loses.push(n(key, count))
+  }
+  const leaveOut = (lost: readonly OfficeLoss[]) => {
+    const items = lossItems(lost)
+    // The card stays short: past a few lines, the rest share one.
+    const lines = items.length > LOSS_LINES ? items.slice(0, LOSS_LINES - 1) : items
+    const rest = items.slice(lines.length)
+    for (const item of [...lines, ...(rest.length > 0 ? [list.format(rest)] : [])]) {
+      loses.push(t('office.count.leftOut', { item }))
+    }
   }
   switch (summary.format) {
     case 'docx':
@@ -293,9 +344,16 @@ function summaryRows(
       if (summary.charts > 0) {
         keeps.push(t('office.count.xlsxCharts', { charts: n('charts', summary.charts) }))
       }
-      lose('xlsxDroppedCharts', summary.droppedCharts)
-      lose('xlsxDroppedPictures', summary.droppedPictures)
-      loses.push(t('office.count.xlsxRest'))
+      if (summary.lost) {
+        leaveOut(summary.lost)
+        lose('xlsxHidden', summary.hiddenSheets ?? 0)
+        loses.push(t('office.count.xlsxLooks'))
+      } else {
+        // An older host counts these alone.
+        lose('xlsxDroppedCharts', summary.droppedCharts)
+        lose('xlsxDroppedPictures', summary.droppedPictures)
+        loses.push(t('office.count.xlsxRest'))
+      }
       break
     case 'csv':
       keeps.push(
@@ -304,6 +362,7 @@ function summaryRows(
           columns: n('columns', summary.columns),
         }),
       )
+      leaveOut(summary.lost ?? [])
       loses.push(t('office.loses.csv'))
       break
   }

@@ -565,7 +565,11 @@ function buildRow(
 ): IslandRow {
   const agent = state.agents.get(summary.agentId)
   const options = state.options.get(summary.agentId)
-  const limit = reachedLimit(agent, sessionModel(options, summary.model), now)
+  // A used-up window that let the last turn finish does not hold the session back.
+  const limit =
+    summary.lastTurn && summary.lastTurn.reason !== 'limit'
+      ? null
+      : reachedLimit(agent, sessionModel(options, summary.model), now)
   const waiting = needsYou(summary)
   const status: IslandStatus = waiting
     ? 'waiting'

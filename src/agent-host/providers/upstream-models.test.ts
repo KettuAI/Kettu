@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ProviderDiscoveredModel, ProviderModel } from '@shared/providers'
+import { markEdits } from './model-edits'
 import { mergeUpstreamModels, type MergeUpstreamOptions } from './upstream-models'
 
 const DAY = 24 * 60 * 60_000
@@ -133,8 +134,103 @@ describe('mergeUpstreamModels', () => {
     ])
   })
 
+  it('fills in a missing price, but not one the user took out (#9904)', () => {
+    const price = { currency: 'USD', input: 3, output: 15 }
+    const upstream = listed('ticked', 'synced', 'preset', 'custom').map((m) => ({ ...m, price }))
+    const taken = { price: null, priceCleared: true, userModified: true }
+    const models = merge(
+      [
+        // A tick marks the model as edited too, which says nothing about its price.
+        stored('ticked', { userModified: true }),
+        stored('synced', taken),
+        stored('preset', { ...taken, source: 'preset' }),
+        stored('custom', { ...taken, source: 'custom' }),
+      ],
+      upstream,
+    )
+    expect(models.get('ticked')?.price).toEqual(price)
+    for (const id of ['synced', 'preset', 'custom']) {
+      expect(models.get(id), id).toMatchObject({ price: null, priceCleared: true })
+    }
+  })
+
   it('keeps what the user edited', () => {
     const edited = stored('glm-5', { name: 'Mine', contextWindow: 9, userModified: true })
-    expect(merge([edited], listed('glm-5')).get('glm-5')).toEqual(edited)
+    expect(merge([edited], listed('glm-5')).get('glm-5')).toMatchObject(edited)
+  })
+
+  it('keeps a model whose details the user edited for as long as it is missing (#10042)', () => {
+    const price = { currency: 'USD', input: 3, output: 15 }
+    const edits: Partial<ProviderModel>[] = [
+      { name: 'Mine' },
+      { contextWindow: 9 },
+      { price },
+      { price: null, priceCleared: true },
+    ]
+    for (const edit of edits) {
+      for (const isLocal of [false, true]) {
+        for (const enabled of [false, true]) {
+          const edited = stored('glm-4', { ...edit, enabled, userModified: true })
+          const options = { isLocal, picked: true }
+          const gone = merge([stored('glm-5'), edited], listed('glm-5'), options)
+          expect(gone.get('glm-4')).toEqual({ ...edited, missingUpstream: true, missingSince: NOW })
+
+          const later = { ...options, now: NOW + 60 * DAY }
+          const kept = merge([...gone.values()], listed('glm-5'), later)
+          expect(kept.get('glm-4')).toEqual(gone.get('glm-4'))
+          const back = merge([...kept.values()], listed('glm-5', 'glm-4'), later)
+          expect(back.get('glm-4')).toMatchObject(edited)
+          expect(back.get('glm-4')?.missingUpstream).toBeUndefined()
+        }
+      }
+    }
+  })
+
+  it('follows the new catalog after another key, with the edits of models both have (#10042)', () => {
+    const edited = stored('both', { name: 'Mine', contextWindow: 9, userModified: true })
+    const models = merge(
+      [edited, stored('old', { name: 'Old', userModified: true })],
+      listed('both', 'new'),
+      { reconnected: true },
+    )
+    expect([...models.keys()]).toEqual(['both', 'new'])
+    expect(models.get('both')).toMatchObject(edited)
+  })
+
+  it('does not take a tick for an edit of the details', () => {
+    const before = [stored('glm-5'), stored('glm-4')]
+    const ticked = markEdits(
+      before.map((model) => ({ ...model, userModified: true })),
+      before,
+    )
+    const gone = merge(ticked, listed('glm-5'))
+    expect(gone.get('glm-4')?.missingUpstream).toBe(true)
+    expect(merge([...gone.values()], listed('glm-5'), { now: NOW + 14 * DAY }).has('glm-4')).toBe(
+      false,
+    )
+
+    // An earlier version saved no difference, which the next listing with the model shows.
+    const older = merge([stored('glm-5'), stored('glm-4', { userModified: true })], listed('glm-4'))
+    expect(merge([...older.values()], listed('glm-5'), { isLocal: true }).has('glm-4')).toBe(false)
+  })
+
+  it('tells an edit of the details from a tick, whichever came first', () => {
+    const plain = stored('glm-4', { contextFilled: true })
+    const tick = (model: ProviderModel) => ({
+      ...model,
+      enabled: !model.enabled,
+      userModified: true,
+    })
+    const mark = (next: ProviderModel, before: ProviderModel) => markEdits([next], [before])[0]!
+
+    const ticked = mark(tick(plain), plain)
+    expect(ticked.onlyTicked).toBe(true)
+    // A client need not send the mark back.
+    expect(mark({ ...tick(ticked), onlyTicked: undefined }, ticked).onlyTicked).toBe(true)
+    const edited = mark({ ...ticked, name: 'Mine' }, ticked)
+    expect(edited.onlyTicked).toBeUndefined()
+    expect(mark(tick(edited), edited).onlyTicked).toBeUndefined()
+    // Saving the form as it was changes nothing.
+    expect(mark({ ...plain, reasoning: false, userModified: true }, plain).onlyTicked).toBe(true)
   })
 })

@@ -729,6 +729,66 @@ describe('releasing live sessions on account switch (#2832)', () => {
     expect(primary.resumedSessions).toHaveLength(1)
   })
 
+  it('takes no plan limits from a turn that began on the account before, and keeps its reply', async () => {
+    const { host, primary } = await startMultiProfileHost()
+    const window = host.connect()
+    primary.holdPrompts = true
+    const session = await window.request('sessions.create', {
+      agentId: 'antigravity',
+      projectPath: host.project,
+    })
+    await window.open(session.id)
+    await window.request('sessions.prompt', {
+      sessionId: session.id,
+      content: [{ type: 'text', text: 'long running task' }],
+    })
+    await window.until(() => primary.prompts.length === 1)
+    const active = primary.prompts[0]!
+    const update = (value: object): Promise<void> =>
+      active.client.notify(methods.client.session.update, {
+        sessionId: active.sessionId,
+        update: value as SessionUpdate,
+      })
+    const report = async (used: number): Promise<void> => {
+      const rateLimit = { status: 'allowed', rateLimitType: 'five_hour', utilization: used }
+      await update({
+        sessionUpdate: 'usage_update',
+        used: 1200 + used * 100,
+        size: 100_000,
+        _meta: { '_claude/rateLimit': rateLimit },
+      })
+      await window.until(() => window.thread(session.id).session.usage?.used === 1200 + used * 100)
+    }
+    const usedPercents = async (): Promise<(number | null)[]> => {
+      const agents = await window.request('agents.list', undefined)
+      return agents.find((a) => a.id === 'antigravity')!.limits.map((l) => l.usedPercent)
+    }
+    await report(0.4)
+    expect(await usedPercents()).toEqual([40])
+
+    primary.account = 'account-b@example.com'
+    primary.authStatus = {
+      state: 'authenticated',
+      accounts: [{ label: 'Google AI Pro', email: 'account-b@example.com', active: true }],
+    }
+    await window.request('agents.authenticate', {
+      agentId: 'antigravity',
+      methodId: 'oauth-personal',
+    })
+    await report(0.5)
+    expect(await usedPercents()).toEqual([])
+
+    await update({
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: 'the result' },
+    })
+    active.resolve({ stopReason: 'end_turn' })
+    await window.until(() => window.thread(session.id).session.status === 'closed')
+    expect(primary.cancelledSessions).toEqual([])
+    const reply = window.entries(session.id).find((e) => e.kind === 'agent')
+    expect(reply).toMatchObject({ markdown: 'the result' })
+  })
+
   it('reattaches on the new account before sending a queued follow-up after a busy turn finishes', async () => {
     const { host, primary } = await startMultiProfileHost()
     const window = host.connect()

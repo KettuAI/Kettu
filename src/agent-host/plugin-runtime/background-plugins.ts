@@ -137,7 +137,7 @@ export class BackgroundPlugins {
     when: { every: number } | { at: number },
   ): Promise<Schedule> {
     return this.queued(async () => {
-      const kept = await this.keptBy(pluginId)
+      const kept = await this.changeable(pluginId)
       const schedule: Schedule =
         'every' in when
           ? { every: when.every, nextAt: this.now() + when.every, own: true }
@@ -153,7 +153,7 @@ export class BackgroundPlugins {
   /** Ends a schedule; false when the plugin has none of that name. */
   cancel(pluginId: string, name: string): Promise<boolean> {
     return this.queued(async () => {
-      const kept = await this.keptBy(pluginId)
+      const kept = await this.changeable(pluginId)
       if (!kept.schedules.delete(name)) return false
       if (this.declared(pluginId)?.schedules.some((item) => item.name === name)) {
         kept.cancelled.add(name)
@@ -164,13 +164,22 @@ export class BackgroundPlugins {
   }
 
   async list(pluginId: string): Promise<PluginBackgroundInfo> {
-    await this.queued(() => this.keptBy(pluginId))
-    return this.info(pluginId) ?? { start: false, lastWokeAt: null, schedules: [] }
+    const kept = await this.queued(async () => {
+      if (this.on(pluginId)) return this.keptBy(pluginId)
+      // Only looked at: what is kept in memory is woken.
+      const read = keptOf(await this.deps.read(pluginId))
+      if (!this.on(pluginId)) this.deps.forget(pluginId)
+      return read
+    })
+    return this.shown(pluginId, kept) ?? { start: false, lastWokeAt: null, schedules: [] }
   }
 
   /** What the plugin's page shows; null for one that never runs by itself. */
   info(pluginId: string): PluginBackgroundInfo | null {
-    const kept = this.kept.get(pluginId)
+    return this.shown(pluginId, this.kept.get(pluginId))
+  }
+
+  private shown(pluginId: string, kept: Kept | undefined): PluginBackgroundInfo | null {
     const declared = this.declared(pluginId)
     if (!declared && !kept?.schedules.size) return null
     return {
@@ -191,6 +200,18 @@ export class BackgroundPlugins {
 
   private declared(pluginId: string): PluginBackgroundDecl | null {
     return this.deps.plugins().find((plugin) => plugin.id === pluginId)?.declared ?? null
+  }
+
+  /** False for one that is off or being uninstalled, before `settle` has let go of it too. */
+  private on(pluginId: string): boolean {
+    return this.deps.plugins().find((plugin) => plugin.id === pluginId)?.on === true
+  }
+
+  /** The schedules of a plugin whose script changes them. */
+  private async changeable(pluginId: string): Promise<Kept> {
+    const kept = this.on(pluginId) ? await this.keptBy(pluginId) : null
+    if (!kept || !this.on(pluginId)) throw new Error('The plugin was stopped')
+    return kept
   }
 
   private async keptBy(pluginId: string): Promise<Kept> {
@@ -268,8 +289,8 @@ export class BackgroundPlugins {
     this.timer = null
     if (this.ended || !this.begun) return
     const next = Math.min(
-      ...[...this.kept.values()].flatMap((kept) =>
-        [...kept.schedules.values()].map((schedule) => schedule.nextAt),
+      ...[...this.kept].flatMap(([pluginId, kept]) =>
+        this.on(pluginId) ? [...kept.schedules.values()].map((schedule) => schedule.nextAt) : [],
       ),
     )
     if (next === Infinity) return
@@ -283,7 +304,8 @@ export class BackgroundPlugins {
     for (const [pluginId, kept] of this.kept) {
       for (const [name, schedule] of kept.schedules) {
         const { every, nextAt } = schedule
-        if (nextAt > now) continue
+        // Left as it is, so that one that is off hears what it missed once it is on again.
+        if (nextAt > now || !this.on(pluginId)) continue
         if (every === null) kept.schedules.delete(name)
         else schedule.nextAt = now + every
         const missed = every === null ? 0 : Math.floor((now - nextAt) / every)
@@ -297,7 +319,8 @@ export class BackgroundPlugins {
   }
 
   private async woke(pluginId: string): Promise<void> {
-    const kept = await this.keptBy(pluginId)
+    const kept = this.kept.get(pluginId)
+    if (!kept || !this.on(pluginId)) return
     kept.lastWokeAt = this.now()
     // Not announced: a wake each minute would have every client read every plugin each minute.
     await this.write(pluginId, kept)
@@ -310,6 +333,7 @@ export class BackgroundPlugins {
   }
 
   private async write(pluginId: string, kept: Kept): Promise<void> {
+    if (!this.on(pluginId)) return
     try {
       await this.deps.write(pluginId, {
         lastWokeAt: kept.lastWokeAt,

@@ -21,6 +21,27 @@ function sha256(text: string): string {
 const FAKE_ANTHROPIC_KEY = ['sk', 'ant', 'api03', '1234567890abcdefghijklmnop'].join('-')
 
 describe('External tool migration integration (#3451)', () => {
+  it('says it cannot migrate without a checksum, and still reads an offline folder (#9866)', async () => {
+    const host = await startTestHost({
+      migratorPinned: { tag: 'v0.1.0', version: '0.1.0', sizeBytes: null, sha256: null },
+    })
+    hosts.push(host)
+    const botDir = path.join(host.dir, 'exported-bot')
+    await mkdir(botDir, { recursive: true })
+    await writeFile(path.join(botDir, 'ROLE.md'), '# Triage\nSort new issues.\n', 'utf8')
+    const port = host.connect()
+
+    expect((await port.request('migration.detect', undefined)).canMigrate).toBe(false)
+    await expect(
+      port.request('migration.scan', { scanId: 'none-1', source: 'paseo' }),
+    ).rejects.toMatchObject({ code: 'unavailable' })
+    const offline = await port.request('migration.inspectOffline', {
+      scanId: 'none-2',
+      targetPath: botDir,
+    })
+    expect(offline.summary.botsTotal).toBe(1)
+  })
+
   it('detects workbenches, verifies & runs on-demand migrator, applies idempotently, and clears cache', async () => {
     const migratorScript = `
 const args = process.argv.slice(2);
@@ -126,6 +147,7 @@ process.stdout.write(JSON.stringify(plan));
     expect(detected.sources.find((s) => s.source === 'orca')?.detected).toBe(true)
     expect(detected.sources.find((s) => s.source === 'paseo')?.detected).toBe(false)
     expect(detected.cache.cached).toBe(false)
+    expect(detected.canMigrate).toBe(true)
 
     // 2. On-demand scan: downloads, SHA-256 verifies, runs in isolated Node child process
     const preview = await port.request('migration.scan', { scanId: 'int-1', source: 'orca' })

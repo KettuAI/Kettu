@@ -36,6 +36,19 @@ export function startedOver(sessionId: string): AgentRequestError {
   )
 }
 
+/** The agent no longer had the session, so the thread goes on in a new one of it. */
+export function sessionGoneNotice(agent: string): {
+  severity: 'info'
+  title: string
+  description: string
+} {
+  return {
+    severity: 'info',
+    title: t('notice.sessionGone.title', { agent }),
+    description: t('notice.sessionGone.description', { agent }),
+  }
+}
+
 /** Agents that take a session up with its first message, so attaching does not show they have it. */
 export const RESUMES_AT_PROMPT: ReadonlySet<HarnessId> = new Set(['claude-code', 'zcode'])
 
@@ -119,6 +132,18 @@ export function outOfCreditNotice(
     description: message,
     cause: 'out_of_credit',
     ...(model ? { model } : {}),
+  }
+}
+
+/** A model gateway refused the request: its key is what to check, not the agent's sign-in. */
+export function providerKeyNotice(
+  record: Pick<SessionRecord, 'provider'>,
+  message: string,
+): { title: string; description: string; providerKey: { providerId: string | null } } {
+  return {
+    title: t('notice.providerKey'),
+    description: message,
+    providerKey: { providerId: record.provider?.providerId ?? null },
   }
 }
 

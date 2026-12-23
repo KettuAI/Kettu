@@ -243,7 +243,7 @@ export type ModelPickerProps = {
   /** Kettu: rows after the switches that act rather than choose */
   actions?: PickerAction[];
   /** Kettu: optional footer node directly under the model listbox (e.g. "+ Connect a model provider") */
-  listFooter?: ReactNode;
+  listFooter?: ReactNode | ((hasMore: boolean) => ReactNode);
   /** Kettu: models behind a More models row, in a card beside the menu with a search field */
   more?: PickerModel[];
   /** Kettu: whether a model of More models matches the search, in place of its name containing it */
@@ -1078,6 +1078,7 @@ export function ModelPicker({
       return;
     }
     lastFocusToken.current = focusListToken;
+    if (visibleModels.length > 0) latest.current.point(startIndex);
     listRef.current?.focus({ preventScroll: true });
   }, [focusListToken, isOpen]);
 
@@ -2192,7 +2193,7 @@ export function ModelPicker({
                   </Fragment>
                 ))}
               </div>
-              {!busy && listFooter}
+              {!busy && (typeof listFooter === "function" ? listFooter(hasMore) : listFooter)}
               {hasMore && (
                 <div ref={moreRef} className="ui-mdpc__more">
                   <button

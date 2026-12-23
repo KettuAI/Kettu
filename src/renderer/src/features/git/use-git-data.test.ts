@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { StateCreator } from 'zustand'
-import type { ChangedFile, CommitDetails, GitStatus, StashEntry } from '@shared/git'
+import type { BranchList, ChangedFile, CommitDetails, GitStatus, StashEntry } from '@shared/git'
 
 interface EffectSlot {
   deps: readonly unknown[] | undefined
@@ -265,7 +265,7 @@ vi.mock('zustand', async () => {
 
 vi.mock('@renderer/lib/host', () => ({
   host: (method: string, params?: unknown) => hostMock(method, params),
-  hostAt: vi.fn(),
+  hostAt: vi.fn(() => new Promise(() => {})),
   errorCode: () => undefined,
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
 }))
@@ -301,17 +301,30 @@ import {
   useGitStore,
 } from '@renderer/stores/git'
 import { normalizeRepoPathKey } from '@renderer/stores/project-repos'
-import { planCommit, resolveChangesDisplay } from './pane/commit-selection'
+import {
+  afterCommit,
+  checkCommit,
+  followChanges,
+  leftOutExcept,
+  planCommit,
+  resolveChangesDisplay,
+  tickedFiles,
+  toggled,
+} from './pane/commit-selection'
 import {
   isPullRequestGuideLockActive,
   resolveCreatePullRequestFormKey,
   usePullRequestDraft,
   type PullRequestGuideLock,
 } from './pane/pr-draft'
+import { guideCommits, NO_PROGRESS, runPrGuide, type PrGuideProgress } from './pane/pr-guide'
 import {
   changesRepoKey,
   clearChangesCache,
   clearCommitCaches,
+  currentRepoKey,
+  retryCommit,
+  useBranches,
   useChanges,
   useCommit,
   useStashes,
@@ -810,6 +823,74 @@ describe('useStashes and useCommit cross-repository isolation', () => {
 
     hook.unmount()
   })
+
+  it('shows one state of a commit everywhere, whichever place reads it (#10145)', async () => {
+    const repo = '/workspace/repo'
+    const oid = 'b'.repeat(40)
+    const details = commitDetails(oid, 'Read at last')
+    let fails = true
+    hostMock.mockImplementation(async () => {
+      if (fails) throw new Error('read timeout')
+      return details
+    })
+
+    const row = mountHook(() => useCommit(repo, oid, true))
+    await flushMicrotasks()
+    expect(row.current).toEqual({ data: null, error: 'read timeout' })
+
+    // The card reads it again; meanwhile the row keeps what it shows.
+    const failedCard = mountHook(() => useCommit(repo, oid, true))
+    expect(row.current.error).toBe('read timeout')
+    await flushMicrotasks()
+    failedCard.unmount()
+    fails = false
+    const card = mountHook(() => useCommit(repo, oid, true))
+    await flushMicrotasks()
+    expect(card.current).toEqual({ data: details, error: null })
+    expect(row.current).toEqual({ data: details, error: null })
+    expect(hostMock).toHaveBeenCalledTimes(3)
+
+    // What was read is not read again.
+    retryCommit(repo, oid)
+    expect(row.current.data).toBe(details)
+    expect(hostMock).toHaveBeenCalledTimes(3)
+    card.unmount()
+    row.unmount()
+  })
+
+  it('reads a failed commit again on a retry, once', async () => {
+    const repo = '/workspace/repo'
+    const oid = 'c'.repeat(40)
+    const details = commitDetails(oid, 'Read at last')
+    hostMock.mockRejectedValueOnce(new Error('read timeout')).mockResolvedValue(details)
+    const row = mountHook(() => useCommit(repo, oid, true))
+    await flushMicrotasks()
+
+    retryCommit(repo, oid)
+    retryCommit(repo, oid)
+    expect(row.current).toEqual({ data: null, error: null })
+    await flushMicrotasks()
+    expect(row.current).toEqual({ data: details, error: null })
+    expect(hostMock).toHaveBeenCalledTimes(2)
+    row.unmount()
+  })
+
+  it('keeps every commit on screen, however many there are', async () => {
+    const repo = '/workspace/repo'
+    hostMock.mockImplementation(async (_method, params) =>
+      commitDetails((params as { oid: string }).oid, 'Subject'),
+    )
+    const rows = Array.from({ length: 80 }, (_, i) =>
+      mountHook(() => useCommit(repo, String(i).padStart(40, '0'), true)),
+    )
+    await flushMicrotasks()
+    for (const row of rows) {
+      row.rerender()
+      expect(row.current.data).not.toBeNull()
+    }
+    expect(hostMock).toHaveBeenCalledTimes(80)
+    for (const row of rows) row.unmount()
+  })
 })
 
 function makePrStatus(
@@ -1272,5 +1353,321 @@ describe('Create PR draft branch & host isolation (#8404)', () => {
       drafting: false,
       draftedFor: pullRequestDraftTarget('feat/a', 'main'),
     })
+  })
+})
+
+describe('files left out of a commit (#10130)', () => {
+  const app = changedFile('app.txt')
+  const renamed = (path: string, oldPath: string): ChangedFile => ({
+    ...changedFile(path, 'renamed'),
+    oldPath,
+  })
+  const names = (files: readonly ChangedFile[], leftOut: readonly string[]): string[] =>
+    tickedFiles(files, leftOut).map((file) => `${file.status} ${file.path}`)
+
+  it.each([
+    ['added', 'untracked'],
+    ['untracked', 'added'],
+    ['modified', 'typechange'],
+    ['modified', 'deleted'],
+  ] as const)('keeps a file left out when it goes from %s to %s', (from, to) => {
+    const before = [app, changedFile('draft.txt', from)]
+    const leftOut = toggled(before, [], before[1]!, false)
+    const after = [app, changedFile('draft.txt', to)]
+    const plan = planCommit({
+      files: after,
+      changesError: null,
+      leftOut,
+      message: 'fix: app',
+      blocked: false,
+      running: false,
+    })
+    expect(plan.paths).toEqual(['app.txt'])
+    expect(toggled(after, leftOut, after[1]!, true)).toEqual([])
+  })
+
+  it('keeps the two entries of one path apart until they become one', () => {
+    const pair = [changedFile('a', 'deleted'), changedFile('a', 'untracked')]
+    for (const entry of pair) {
+      const leftOut = toggled(pair, [], entry, false)
+      expect(tickedFiles(pair, leftOut)).toEqual(pair.filter((file) => file !== entry))
+      expect(followChanges(pair, leftOut)).toBe(leftOut)
+      const merged = [changedFile('a')]
+      expect(names(merged, leftOut)).toEqual([])
+      expect(names(pair, followChanges(merged, leftOut))).toEqual([])
+    }
+  })
+
+  it('follows a rename and its undoing', () => {
+    const before = [app, changedFile('old')]
+    const staged = [app, renamed('new', 'old')]
+    const undone = [app, changedFile('old', 'deleted'), changedFile('new', 'untracked')]
+
+    let leftOut: readonly string[] = toggled(before, [], before[1]!, false)
+    for (const files of [staged, undone, staged]) {
+      expect(names(files, leftOut)).toEqual(['modified app.txt'])
+      leftOut = followChanges(files, leftOut)
+    }
+  })
+
+  it('ticks a rename and a new file at its old path on their own', () => {
+    const files = [renamed('new', 'old'), changedFile('old', 'untracked')]
+    const all = leftOutExcept(files, [])
+    expect(names(files, all)).toEqual([])
+    expect(names(files, toggled(files, all, files[0]!, true))).toEqual(['renamed new'])
+    expect(names(files, toggled(files, all, files[1]!, true))).toEqual(['untracked old'])
+  })
+
+  it('keeps what is left out after a commit of the rest', () => {
+    const files = [app, changedFile('draft.txt', 'added')]
+    const leftOut = toggled(files, [], files[1]!, false)
+    expect(afterCommit(files, leftOut, ['app.txt'])).toEqual(leftOut)
+    expect(afterCommit(files, leftOut, ['draft.txt'])).toEqual([])
+  })
+
+  it('commits only what was shown as ticked', () => {
+    const shown = [app]
+    const draft = changedFile('draft.txt', 'untracked')
+    const ok = { kind: 'ok', paths: ['app.txt'] }
+    expect(checkCommit(shown, [app, draft], ['draft.txt'])).toEqual(ok)
+    // One that appeared since was not shown, so it stays out without stopping the commit.
+    expect(checkCommit(shown, [app, draft], [])).toEqual(ok)
+
+    const changed = { kind: 'changed' }
+    expect(checkCommit(shown, [draft], [])).toEqual(changed)
+    expect(checkCommit(shown, [app], ['app.txt'])).toEqual(changed)
+    expect(checkCommit(shown, [changedFile('app.txt', 'conflicted')], [])).toEqual(changed)
+    // Staged meanwhile, the new file and the deletion the user left out are one rename.
+    expect(
+      checkCommit([changedFile('new', 'untracked')], [renamed('new', 'old')], ['old']),
+    ).toEqual(changed)
+    expect(checkCommit([changedFile('new', 'untracked')], [renamed('new', 'old')], [])).toEqual(
+      changed,
+    )
+    expect(
+      checkCommit(
+        [changedFile('new', 'untracked'), changedFile('old', 'deleted')],
+        [renamed('new', 'old')],
+        [],
+      ),
+    ).toEqual({ kind: 'ok', paths: ['new'] })
+  })
+
+  it('refuses a path with one entry ticked and one left out', () => {
+    const pair = [changedFile('a', 'deleted'), changedFile('a', 'untracked')]
+    const leftOut = toggled(pair, [], pair[0]!, false)
+    expect(checkCommit(tickedFiles(pair, leftOut), pair, leftOut)).toEqual({
+      kind: 'split',
+      path: 'a',
+    })
+  })
+})
+
+describe('the steps from the default branch to a pull request (#10169)', () => {
+  const repo = '/workspace/repo'
+  const app = changedFile('app.txt')
+  const lib = changedFile('lib.txt')
+  const secret = changedFile('secret.txt', 'untracked')
+
+  // The working tree, the branch and what the host was asked to write.
+  let tree: ChangedFile[]
+  let branch: string
+  let writes: unknown[]
+  let fails: string | null
+  let onSwitch: () => void
+  let progress: PrGuideProgress
+
+  const statusNow = (): GitStatus => ({
+    ...makeStatus(repo, { unstaged: tree.length }),
+    head: { branch, oid: '1'.repeat(40), detached: false },
+    push: {
+      kind: 'remote',
+      remote: 'origin',
+      github: { owner: 'octo', repo: 'repo' },
+      branch,
+      setUpstream: branch !== 'main',
+    },
+  })
+
+  const run = (leftOut: string[] = []) => {
+    setLeftOut(repo, leftOut)
+    return runPrGuide({
+      status: statusNow(),
+      branch: 'feat/a',
+      message: 'feat: a',
+      shown: { ticked: tickedFiles(tree, leftOut), leftOut },
+      progress,
+      onProgress: (next) => (progress = next),
+      onStep: () => {},
+      isAlive: () => true,
+    })
+  }
+
+  beforeEach(() => {
+    tree = [app, lib, secret]
+    branch = 'main'
+    writes = []
+    fails = null
+    onSwitch = () => {}
+    progress = NO_PROGRESS
+    useGitStore.setState({ status: {}, leftOut: {}, running: {}, failed: {} })
+    hostMock.mockReset()
+    hostMock.mockImplementation(async (method, params) => {
+      if (method === 'git.changes') return tree
+      if (method === 'git.status') return statusNow()
+      if (method === 'git.currentPullRequest') return null
+      if (method === fails) throw new Error(`${method} failed`)
+      if (method === 'git.switchBranch') {
+        branch = (params as { branch: string }).branch
+        writes.push('switch')
+        onSwitch()
+      } else if (method === 'git.commitChanges') {
+        const { paths } = params as { paths: string[] }
+        tree = tree.filter((file) => !paths.includes(file.path))
+        writes.push(paths)
+      } else if (method === 'git.publishBranch') {
+        writes.push('push')
+      } else {
+        throw new Error(`unexpected method: ${method}`)
+      }
+      return { status: statusNow(), log: '' }
+    })
+  })
+
+  it('commits and pushes only the ticked files', async () => {
+    expect(await run(['secret.txt'])).toMatchObject({ kind: 'done' })
+    expect(writes).toEqual(['switch', ['app.txt', 'lib.txt'], 'push'])
+    expect(tree).toEqual([secret])
+    expect(useGitStore.getState().leftOut[repo]).toEqual(['secret.txt'])
+  })
+
+  it('writes nothing with no file ticked, or with files that changed since', async () => {
+    const all = ['app.txt', 'lib.txt', 'secret.txt']
+    expect(await run(all)).toMatchObject({ kind: 'failed', step: 'commit' })
+
+    const shown = { ticked: [app, lib], leftOut: ['secret.txt'] }
+    tree = [app, secret]
+    const result = await runPrGuide({
+      status: statusNow(),
+      branch: 'feat/a',
+      message: 'feat: a',
+      shown,
+      progress,
+      onProgress: (next) => (progress = next),
+      onStep: () => {},
+      isAlive: () => true,
+    })
+    expect(result).toMatchObject({ kind: 'failed', step: 'commit' })
+    expect(writes).toEqual([])
+    // Nothing ran yet, so the next try takes what is ticked by then.
+    expect(progress).toEqual(NO_PROGRESS)
+  })
+
+  it('checks the files again on the new branch', async () => {
+    const added = changedFile('new', 'untracked')
+    const old = changedFile('old', 'deleted')
+    tree = [added, old]
+    // Staged by a hook, the ticked file and the one left out became one rename.
+    onSwitch = () => (tree = [{ ...changedFile('new', 'renamed'), oldPath: 'old' }])
+    expect(await run(['old'])).toMatchObject({ kind: 'failed', step: 'commit' })
+    expect(writes).toEqual(['switch'])
+
+    // Undone, the retry goes on without a second branch and still leaves the file out.
+    tree = [added, old]
+    expect(await run()).toMatchObject({ kind: 'done' })
+    expect(writes).toEqual(['switch', ['new'], 'push'])
+  })
+
+  it('keeps the first selection when the remaining steps are tried again', async () => {
+    fails = 'git.commitChanges'
+    expect(await run(['secret.txt'])).toMatchObject({ kind: 'failed', step: 'commit' })
+    // One ticked file is gone, one is new, and the one left out was ticked meanwhile.
+    tree = [app, secret, changedFile('later.txt', 'untracked')]
+    fails = null
+    expect(await run()).toMatchObject({ kind: 'done' })
+    expect(writes).toEqual(['switch', ['app.txt'], 'push'])
+  })
+
+  it('makes no second commit when only the push is tried again', async () => {
+    fails = 'git.publishBranch'
+    expect(await run(['secret.txt'])).toMatchObject({ kind: 'failed', step: 'push' })
+    tree = [app, secret]
+    expect(guideCommits(statusNow(), progress)).toBe(false)
+    fails = null
+    expect(await run()).toMatchObject({ kind: 'done' })
+    expect(writes).toEqual(['switch', ['app.txt', 'lib.txt'], 'push'])
+  })
+
+  it('adds no commit to a retry of a try that had none', async () => {
+    tree = []
+    fails = 'git.publishBranch'
+    expect(await run()).toMatchObject({ kind: 'failed', step: 'push' })
+    tree = [secret]
+    fails = null
+    expect(await run()).toMatchObject({ kind: 'done' })
+    expect(writes).toEqual(['switch', 'push'])
+  })
+})
+
+describe('useBranches cross-repository isolation (#10131)', () => {
+  const repoA = '/workspace/repo-a'
+  const repoB = '/workspace/repo-b'
+  const listOf = (name: string): BranchList => ({
+    branches: [{ name, oid: '1'.repeat(40), committedAt: null, current: false, worktree: null }],
+    remoteBranches: [],
+    remotes: [],
+  })
+
+  beforeEach(() => {
+    hostMock.mockReset()
+    useGitStore.setState({ status: {} })
+    receiveGitStatus(makeStatus(repoA))
+    receiveGitStatus(makeStatus(repoB))
+  })
+
+  it('drops the last repository at once and ignores its late answer', async () => {
+    const answers: Record<string, ReturnType<typeof deferred<BranchList>>> = {
+      [repoA]: deferred<BranchList>(),
+      [repoB]: deferred<BranchList>(),
+    }
+    hostMock.mockImplementation((_method, params) => {
+      return answers[(params as { projectPath: string }).projectPath]!.promise
+    })
+    let active = repoA
+    let open = true
+    const hook = mountHook(() => useBranches(active, open))
+    answers[repoA]!.resolve(listOf('only-A'))
+    await flushMicrotasks()
+    expect(hook.current.data).toEqual(listOf('only-A'))
+
+    active = repoB
+    hook.rerender(undefined, { flushEffects: false })
+    expect(hook.current).toEqual({ data: null, error: null, key: currentRepoKey(repoB) })
+    hook.flushEffects()
+
+    // Back in A and in B again, A's second answer comes last.
+    const late = deferred<BranchList>()
+    answers[repoA] = late
+    active = repoA
+    hook.rerender()
+    active = repoB
+    hook.rerender()
+    answers[repoB]!.resolve(listOf('only-B'))
+    await flushMicrotasks()
+    late.resolve(listOf('late-A'))
+    await flushMicrotasks()
+    expect(hook.current.data).toEqual(listOf('only-B'))
+
+    // Closed, the list waits for the next opening of the same repository.
+    open = false
+    hook.rerender()
+    expect(hook.current.data).toEqual(listOf('only-B'))
+    hook.unmount()
+  })
+
+  it('tells when the folder turned into another repository', () => {
+    const before = currentRepoKey(repoA)
+    receiveGitStatus(makeStatus(repoA, { repoRoot: `${repoA}/nested` }))
+    expect(currentRepoKey(repoA)).not.toBe(before)
   })
 })

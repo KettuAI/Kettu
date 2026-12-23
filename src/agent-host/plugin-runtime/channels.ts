@@ -6,7 +6,10 @@
 // permission request asks for, with the session's title, and only a request told this way can be
 // answered from it: nobody should allow what they were not shown.
 
+import { attentionReminder } from '@shared/attention'
 import type { HostToMain } from '@shared/host-control'
+import { redactLogText } from '@shared/log/process-log'
+import { cutText } from '@shared/whole-text'
 import {
   noticeKindOf,
   PLUGIN_CHANNEL_LIMITS,
@@ -53,7 +56,7 @@ export interface PluginChannelsDeps {
 }
 
 function clip(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text
+  return text.length > max ? `${cutText(text, max - 1)}…` : text
 }
 
 /** A notice says nothing of a conversation when no session is behind it. */
@@ -69,10 +72,10 @@ export class PluginChannels {
   /**
    * Tells the channels the notice's kind was sent to. Never waits for one. `facts` is what a
    * permission request asks for: a plugin that may relay answers is told it, and only it can then
-   * answer that request.
+   * answer that request. `full` is all of what a finished Routine run said, its secrets masked.
    */
-  notice(message: Notice, facts?: RequestFacts): void {
-    const kind = noticeKindOf(message.kind)
+  notice(message: Notice, facts?: RequestFacts | null, full?: string): void {
+    const kind = attentionReminder(message) ? 'permission' : noticeKindOf(message.kind)
     const asked =
       facts && message.kind === 'permission' && message.request?.allow && message.request.deny
         ? {
@@ -96,7 +99,11 @@ export class PluginChannels {
             ? clip(message.title, PLUGIN_CHANNEL_LIMITS.noticeTitle)
             : this.deps.plain(kind),
       }
-      if (words) notice.text = clip(message.body, PLUGIN_CHANNEL_LIMITS.noticeText)
+      if (words) {
+        const line = full === undefined ? message.body : redactLogText(message.body)
+        notice.text = clip(line, PLUGIN_CHANNEL_LIMITS.noticeText)
+        if (full !== undefined) notice.fullText = full
+      }
       if (asked && relays) {
         notice.request = {
           id: asked.id,

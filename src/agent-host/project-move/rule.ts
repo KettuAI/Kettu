@@ -64,7 +64,7 @@ export function movePath(value: string, move: PathMove): string | null {
 }
 
 /** A path used as an object's key, which on Windows may be stored in its comparable form. */
-function moveKey(key: string, move: PathMove): string | null {
+export function moveKey(key: string, move: PathMove): string | null {
   const moved = movePath(key, move)
   if (moved === null || move.platform !== 'win32') return moved
   return key === pathKey(key, 'win32') ? pathKey(moved, 'win32') : moved

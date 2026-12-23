@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { Tick02Icon } from '@hugeicons/core-free-icons'
 import { componentId, componentSpec, type ComponentId } from '@shared/theme-components/catalog'
 import type { TemplateErrorCode } from '@shared/theme-components/expression'
-import type { ThemeComponentProblem } from '@shared/theme-components/files'
+import type { ThemeComponentNote, ThemeComponentProblem } from '@shared/theme-components/files'
 import { isComponentPack, readThemeMix, workingComponents } from '@shared/theme-mix'
 import { BUILTIN_THEME_ID, type InstalledTheme } from '@shared/themes'
 import { lazyPart } from '@renderer/components/lazy-part'
@@ -50,7 +50,8 @@ function useComponentName(): (id: ComponentId) => string {
 function previewWidth(id: ComponentId): string | undefined {
   if (id.startsWith('sidebar.')) return 'calc(264px * var(--ui-scale))'
   if (/^(?:menu|tooltip)\./.test(id)) return 'calc(240px * var(--ui-scale))'
-  if (/^(?:dialog|popover|board|panel|tray|window\.toast)/.test(id)) {
+  if (id.startsWith('tray.')) return 'calc(320px * var(--ui-scale))'
+  if (/^(?:dialog|popover|board|panel|window\.toast)/.test(id)) {
     return 'calc(420px * var(--ui-scale))'
   }
   return id.startsWith('ui.') ? 'max-content' : undefined
@@ -59,12 +60,12 @@ function previewWidth(id: ComponentId): string | undefined {
 function Row({
   id,
   by,
-  note,
+  notes = [],
   end,
 }: {
   id: ComponentId
   by: string
-  note?: ReactNode
+  notes?: readonly ThemeComponentNote[]
   end: ReactNode
 }) {
   const nameOf = useComponentName()
@@ -74,7 +75,8 @@ function Row({
       <div className="mx-theme-set-row__head">
         <div className="mx-theme-set-row__text">
           <b>{nameOf(id)}</b>
-          {(note ?? componentSpec(id).trust) && <small>{note ?? t('choose.trust')}</small>}
+          {componentSpec(id).trust && <small>{t('choose.trust')}</small>}
+          <Notes notes={notes} />
         </div>
         <div className="mx-theme-set-row__ctrl">{end}</div>
       </div>
@@ -111,6 +113,18 @@ function useProblem(): (problem: ThemeComponentProblem) => string {
   }
 }
 
+const partOf = (file: string): string => file.replace(/^components\/|\.\w+$/g, '')
+
+/** What to put right in a part that is drawn all the same. */
+function Notes({ notes }: { notes: readonly ThemeComponentNote[] }) {
+  const { t } = useTranslation('components')
+  return notes.map(({ file, line, code, detail }, at) => (
+    <small key={at} className="kc-choose__problem">
+      {t('choose.note', { reason: t(`choose.notes.${code}`, { detail }), file, line })}
+    </small>
+  ))
+}
+
 /** On a theme's page: the parts it draws, each to use on its own. */
 export function ThemeComponentsSection({ item }: { item: InstalledTheme }) {
   const { t } = useTranslation('components')
@@ -123,7 +137,9 @@ export function ThemeComponentsSection({ item }: { item: InstalledTheme }) {
   const problems = item.componentProblems ?? []
   if (components.length === 0 && problems.length === 0) return null
   const sources = componentSources(state, shownId, picks)
-  const wrong = [...Map.groupBy(problems, ({ file }) => file.replace(/^components\/|\.\w+$/g, ''))]
+  const wrong = [...Map.groupBy(problems, ({ file }) => partOf(file))]
+  const notesOf = (name: string): ThemeComponentNote[] =>
+    (item.componentNotes ?? []).filter(({ file }) => partOf(file) === name)
   return (
     <section className="mx-group">
       <div className="mx-themes-head">
@@ -144,6 +160,7 @@ export function ThemeComponentsSection({ item }: { item: InstalledTheme }) {
               key={id}
               id={id}
               by={item.id}
+              notes={notesOf(id)}
               end={
                 inUse && !picked ? (
                   <span className="mx-done">
@@ -177,6 +194,7 @@ export function ThemeComponentsSection({ item }: { item: InstalledTheme }) {
                     {problemText(problem)}
                   </small>
                 ))}
+                <Notes notes={notesOf(name)} />
               </div>
             </div>
           )

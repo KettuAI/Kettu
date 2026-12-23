@@ -33,9 +33,10 @@ import { useHostHas } from '@renderer/lib/host-features'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { openSessionWithArtifact } from '@renderer/stores/view'
 import { useArtifactPublished } from './artifact-host'
+import { savedVersion, takeVersion } from './saved-version'
 import { removeCard } from './card-dust'
 import type { ArtifactKind } from './model'
-import { saveBack, stopSaveBackSync } from './save-back'
+import { saveBack, saveBackBlocked, stopSaveBackSync } from './save-back'
 import { editInNewSession, referenceText } from './send-targets'
 
 /** Whether this browser can save a folder, which exporting a version of several files needs. */
@@ -116,6 +117,8 @@ export interface MenuTarget {
   title: string
   /** The version the copies take: the latest on a card, the one shown in the viewer. */
   version: number
+  /** `version` is the latest, not an earlier one picked in the history. */
+  latest: boolean
   /** All its versions, for the permanent delete's warning. */
   versions: number
   /** The files of `version`, which a browser without a folder picker cannot export as several. */
@@ -188,9 +191,10 @@ export function useEntries(target: MenuTarget, options: MenuOptions): Entry[] {
   const { onOpen, onReload, onVersionHistory, historyOpen, onDeleted, onDownloadPng, onShare } =
     options
 
+  const taken = { ...target, canvas: target.kind === 'canvas' }
   const formats = useArtifactFormats(
     target.deletedAt === null
-      ? { ...target, type: typed ?? (target.kind === 'web' ? 'page' : null) }
+      ? { ...taken, type: typed ?? (target.kind === 'web' ? 'page' : null) }
       : null,
   )
 
@@ -234,10 +238,10 @@ export function useEntries(target: MenuTarget, options: MenuOptions): Entry[] {
             icon: Download04Icon,
             disabled: blocked,
             run: () =>
-              exportWith(target.title, () =>
+              exportWith(target.title, async () =>
                 window.kettu.artifacts.exportAs(
                   artifactRefOf(target.id),
-                  target.version,
+                  await savedVersion(taken),
                   format,
                   format === 'csv' ? target.sheet : undefined,
                 ),
@@ -252,8 +256,8 @@ export function useEntries(target: MenuTarget, options: MenuOptions): Entry[] {
           icon: Download04Icon,
           disabled: noFolder,
           run: () =>
-            exportWith(target.title, () =>
-              window.kettu.artifacts.export(artifactRefOf(target.id), target.version),
+            exportWith(target.title, async () =>
+              window.kettu.artifacts.export(artifactRefOf(target.id), await savedVersion(taken)),
             ),
         },
       ]
@@ -268,25 +272,34 @@ export function useEntries(target: MenuTarget, options: MenuOptions): Entry[] {
   }
   const office = target.officeFile ?? null
   if (office) {
+    const blocked = saveBackBlocked(office)
     exports.push(
       {
         key: 'save-back',
         label: t('saveBack.menu', { file: basename(office.path) }),
         icon: FolderExportIcon,
         divider: true,
-        run: () => saveBack(target.id, target.version, office, office.sync),
+        disabled: blocked !== undefined,
+        note: blocked,
+        run: () =>
+          takeVersion(
+            taken,
+            (version) => saveBack(target.id, version, office, office.sync),
+            failed,
+          ),
       },
       {
         key: 'save-back-sync',
         label: t('saveBack.sync'),
         icon: RefreshIcon,
         checked: office.sync,
+        disabled: blocked !== undefined,
         note:
           !office.sync && office.stopped === 'changed' ? t('saveBack.stoppedChanged') : undefined,
         run: () =>
           office.sync
             ? stopSaveBackSync(target.id, office)
-            : saveBack(target.id, target.version, office, true),
+            : takeVersion(taken, (version) => saveBack(target.id, version, office, true), failed),
       },
     )
   }
@@ -310,16 +323,22 @@ export function useEntries(target: MenuTarget, options: MenuOptions): Entry[] {
       label: t('menu.openInBrowser'),
       icon: LinkSquare02Icon,
       run: () =>
-        void window.kettu.artifacts
-          .openExternal(artifactRefOf(target.id), target.version)
-          .catch(failed),
+        takeVersion(
+          taken,
+          (version) => window.kettu.artifacts.openExternal(artifactRefOf(target.id), version),
+          failed,
+        ),
     })
     entries.push({
       key: 'reveal',
       label: t('menu.showIn', { name: fileManagerName() }),
       icon: FolderOpenIcon,
       run: () =>
-        void window.kettu.artifacts.reveal(artifactRefOf(target.id), target.version).catch(failed),
+        takeVersion(
+          taken,
+          (version) => window.kettu.artifacts.reveal(artifactRefOf(target.id), version),
+          failed,
+        ),
     })
   }
   if (onShare) {

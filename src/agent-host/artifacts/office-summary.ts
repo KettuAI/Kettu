@@ -4,9 +4,12 @@
 
 import path from 'node:path'
 import type JSZip from 'jszip'
-import type { OfficeSummary } from '@shared/artifact-office-file'
-import { csvWorkbook, type Workbook } from '@shared/artifact-sheet'
+import { officeLosses, type OfficeLoss, type OfficeSummary } from '@shared/artifact-office-file'
+import type { Workbook } from '@shared/artifact-sheet'
 import type { PptxImport } from '@shared/pptx-deck'
+import { HostError } from '../errors'
+import { t } from '../i18n'
+import { convertSheetFile, type SheetRead } from './import'
 
 /** Headings and tables in a document's Markdown, outside code blocks. */
 export function markdownCounts(markdown: string): { headings: number; tables: number } {
@@ -110,6 +113,16 @@ export async function xlsxDrawings(
   }
 }
 
+/** The sheet an Excel or CSV file opens as; throws the reason when it would not open. */
+async function sheetOf(file: string, bytes: Uint8Array): Promise<SheetRead> {
+  const read = await convertSheetFile(file, bytes)
+  if (read && !('failed' in read)) return read
+  if (read?.failed === 'too_large') {
+    throw new HostError('invalid_params', t('artifacts.fileTooLarge'))
+  }
+  throw new Error(`${file} does not read as a sheet`)
+}
+
 /** The summary of the file `file` names, from its bytes; throws when it does not read. */
 export async function officeSummary(file: string, bytes: Uint8Array): Promise<OfficeSummary> {
   const extension = path.posix.extname(file).toLowerCase()
@@ -129,19 +142,20 @@ export async function officeSummary(file: string, bytes: Uint8Array): Promise<Of
     return deckSummary(await pptxDeck(bytes))
   }
   if (extension === '.xlsx') {
-    const { xlsxWorkbook } = await import('./types/xlsx')
-    const counts = workbookCounts(await xlsxWorkbook(bytes))
+    const { book, lost } = await sheetOf(file, bytes)
+    const counts = workbookCounts(book)
     const drawn = await xlsxDrawings(bytes)
     return {
       format: 'xlsx',
       ...counts,
       droppedCharts: Math.max(0, drawn.charts - counts.charts),
       droppedPictures: drawn.pictures,
+      lost,
     }
   }
   if (extension === '.csv') {
-    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-    const sheet = csvWorkbook(text, path.posix.basename(file, extension)).sheets[0]
+    const { book, lost } = await sheetOf(file, bytes)
+    const sheet = book.sheets[0]
     let rows = 0
     let columns = 0
     for (const address of Object.keys(sheet?.cells ?? {})) {
@@ -150,9 +164,31 @@ export async function officeSummary(file: string, bytes: Uint8Array): Promise<Of
       rows = Math.max(rows, Number(match[2]))
       columns = Math.max(columns, columnNumber(match[1]!))
     }
-    return { format: 'csv', rows, columns }
+    return { format: 'csv', rows, columns, lost }
   }
   throw new Error(`${file} is no Word, PowerPoint, Excel or CSV file`)
+}
+
+/**
+ * What of the file opening it leaves out that saving back would remove; only sheets count it.
+ * `before` is for a sheet opened before what is hidden and protected was kept, which has neither.
+ */
+export async function officeFileLost(
+  file: string,
+  bytes: Uint8Array,
+  before = false,
+): Promise<OfficeLoss[]> {
+  if (!/\.(?:xlsx|csv)$/i.test(file)) return []
+  const { book, lost } = await sheetOf(file, bytes)
+  if (!before) return lost
+  const counts = Object.fromEntries(lost.map(({ kind, count }) => [kind, count]))
+  counts.hidden ??= 0
+  counts.protection = (counts.protection ?? 0) + (book.protection ? 1 : 0)
+  for (const { hidden, hiddenRows = [], hiddenColumns = [], protection } of book.sheets) {
+    counts.hidden += (hidden ? 1 : 0) + hiddenRows.length + hiddenColumns.length
+    counts.protection += protection ? 1 : 0
+  }
+  return officeLosses(counts)
 }
 
 function columnNumber(letters: string): number {

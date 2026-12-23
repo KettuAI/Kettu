@@ -177,7 +177,13 @@ export type PushTarget =
   | { kind: 'noRemote' } // the repository has no remote at all
   | { kind: 'unknownRemote' } // several remotes and nothing says which one
   | { kind: 'localUpstream' } // the upstream is a branch of this repository
-  | { kind: 'otherName'; upstream: string } // push.default refuses an upstream of another name
+  | {
+      kind: 'otherName' // push.default refuses an upstream of another name
+      upstream: string
+      /** Set when the remote is pushed to another repository than it is fetched from. */
+      github?: { owner: string; repo: string } | null
+      gitlab?: GitLabRepository | null
+    }
 
 export interface CommitSummary {
   oid: string
@@ -1029,6 +1035,10 @@ export interface WorktreeFailure {
   stage: 'copy' | 'setup'
   exitCode: number | null // null when the command did not exit on its own
   message: string
+  /** Set when the setup command ran out of time and was stopped. */
+  timedOut?: true
+  /** With `timedOut`: the limit it ran into. */
+  minutes?: number
 }
 
 /** One linked repository worktree inside a multi-repository session task folder. */
@@ -1060,6 +1070,8 @@ export interface SessionWorktree {
   repositories?: WorktreeRepositoryRecord[]
   /** Repositories left behind after a partial removal (e.g. uncommitted changes). */
   kept?: WorktreeKeptRepository[]
+  /** Commits its removal left no branch for, until the app restarts. */
+  saved?: WorktreeSavedCommits[]
   state: WorktreeState
   failure?: WorktreeFailure // with state 'setup-failed'
   /**
@@ -1086,8 +1098,50 @@ export interface WorktreeRepositoryInspection {
   uncommitted: number
   unpushed: number
   merged: boolean
+  checkout?: string
+  commits?: WorktreeCommit[]
   unsavedHead?: true
+  unsaved?: WorktreeUnsavedCommits
   unlisted?: true
+  unreachable?: true
+}
+
+/** A commit as the question about removing a worktree lists it. */
+export interface WorktreeCommit {
+  oid: string
+  subject: string
+}
+
+/** The commits only the folder's own checkout leads to. */
+export interface WorktreeUnsavedCommits {
+  /** The other local branch checked out there, which keeps them; null when no branch does. */
+  branch: string | null
+  count: number
+  /** The newest of them. */
+  commits: WorktreeCommit[]
+}
+
+/** Commits a removal left no branch for, under a ref of Kettu's own until `until`. */
+export interface WorktreeSavedCommits {
+  repo: string
+  ref: string
+  count: number
+  until: number
+}
+
+/** How long removed commits stay reachable. */
+export const SAVED_COMMITS_DAYS = 30
+
+/** Why a repository of a worktree nobody was asked about stays on disk. */
+export interface WorktreeHold {
+  repo: string
+  path: string
+  /** `unknown`: it cannot be checked, such as on a drive that is not there. */
+  why: 'uncommitted' | 'unpushed' | 'unknown' | 'failed'
+  /** The files or commits. */
+  count?: number
+  /** What Git said, with `failed`. */
+  message?: string
 }
 
 /** A worktree's state when the user is asked what to remove. */
@@ -1104,13 +1158,21 @@ export interface WorktreeInspection {
   unpushed: number
   /** Every change of the branch is already in its base, by ancestry or as a squash merge. */
   merged: boolean
+  /** The commit checked out in the folder; absent when it cannot be read and from older hosts. */
+  checkout?: string
+  /** The newest of the branch's commits that are neither pushed nor merged. */
+  commits?: WorktreeCommit[]
   /**
    * Set when the folder has a commit checked out that is not the branch's and is neither pushed
    * nor merged, or cannot be read.
    */
   unsavedHead?: true
+  /** With `unsavedHead`, when it can be read: the commits. */
+  unsaved?: WorktreeUnsavedCommits
   /** Set when the folder is there but git no longer lists it, so its files cannot be checked. */
   unlisted?: true
+  /** Set when the folder may be on a drive that is not there, so nothing says it is gone. */
+  unreachable?: true
   /** Per-repository inspection entries for a task-folder worktree. */
   repositories?: WorktreeRepositoryInspection[]
 }
@@ -1124,6 +1186,11 @@ export interface ProjectWorktreeSettings {
   copy: string[] // literal paths relative to the project, besides its .worktreeinclude
   setup: string | null // the command run in a new worktree
   waitForSetup: boolean // the first message waits for the command
+  /**
+   * How long the command may run before it is stopped. Hosts that know it always answer it; when a
+   * client leaves it out of a save, the host keeps what it has.
+   */
+  setupMinutes?: SetupMinutes
   /** Default repositories selected for multi-repo worktrees; omitted uses the <= 8 rule. */
   repositories?: 'all' | string[]
   /** Project-level override for new sessions' default workspace; omitted or 'inherit' follows global. */
@@ -1134,6 +1201,15 @@ export interface ProjectWorktreeSettings {
    * save, the host keeps what it has.
    */
   botsOnCurrentBranch?: boolean
+}
+
+/** The limits a project can choose for its setup command. */
+export const SETUP_MINUTES = [10, 30, 60] as const
+export type SetupMinutes = (typeof SETUP_MINUTES)[number]
+export const DEFAULT_SETUP_MINUTES: SetupMinutes = 10
+
+export function isSetupMinutes(value: unknown): value is SetupMinutes {
+  return (SETUP_MINUTES as readonly unknown[]).includes(value)
 }
 
 export const DEFAULT_BRANCH_TEMPLATE = 'kettu/{slug}'
@@ -1217,7 +1293,8 @@ export function sameGithubRepository(a: GithubRepository, b: GithubRepository): 
   )
 }
 
-function sameGitlabProject(a: GitLabRepository, b: GitLabRepository): boolean {
+/** Whether two remotes name one GitLab project. */
+export function sameGitlabProject(a: GitLabRepository, b: GitLabRepository): boolean {
   return a.host === b.host && a.projectPath.toLowerCase() === b.projectPath.toLowerCase()
 }
 
@@ -1228,9 +1305,10 @@ function pushedBranchOf(
   const { push, remote } = status
   if (push?.kind === 'remote') return push
   if (push?.kind === 'otherName' && remote && push.upstream.startsWith(`${remote.name}/`)) {
+    const elsewhere = push.github || push.gitlab
     return {
-      github: remote.github,
-      gitlab: remote.gitlab ?? null,
+      github: elsewhere ? (push.github ?? null) : remote.github,
+      gitlab: (elsewhere ? push.gitlab : remote.gitlab) ?? null,
       branch: push.upstream.slice(remote.name.length + 1),
     }
   }

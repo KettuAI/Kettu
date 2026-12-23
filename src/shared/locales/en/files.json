@@ -131,6 +131,7 @@
     "sheetsHiddenTitle": "Nothing to show",
     "sheetsHiddenDescription": "Every sheet in this workbook is hidden.",
     "sheets": "Sheets of {{name}}",
+    "sheetChartUnread": "Kettu can't show this chart.",
     "sheetZoom": "Table zoom",
     "sheetZoomOut": "Zoom out",
     "sheetZoomIn": "Zoom in",
@@ -530,7 +531,11 @@
       "xlsxDroppedPictures_other": "{{count}} pictures are left out",
       "xlsxRest": "Pivot tables, conditional formatting and macros are left out",
       "csvKeeps": "{{rows}} and {{columns}}, as one sheet",
-      "reading": "Reading the file…"
+      "reading": "Reading the file…",
+      "leftOut": "{{item}}: left out",
+      "xlsxHidden_one": "{{count}} hidden sheet becomes visible",
+      "xlsxHidden_other": "{{count}} hidden sheets become visible",
+      "xlsxLooks": "Theme colors and print settings are left out"
     },
     "whenSaving": "When you save it",
     "ask": "Ask before writing",
@@ -545,7 +550,8 @@
       "document": "a document",
       "slides": "slides",
       "sheet": "a sheet"
-    }
+    },
+    "incomplete": "Not all of this file can be read in, so it can’t be saved back. Changes can be exported as a new file; {{file}} stays as it is."
   },
   "transfer": {
     "download": "Download",

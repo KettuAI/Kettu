@@ -38,6 +38,7 @@
     "move_other": "移动了 {{count}} 个文件",
     "moveNamed": "移动了 {{names}}",
     "moveMore": "移动了 {{names}} 及另外 {{more}} 个文件",
+    "done": "已完成 {{done}} 项",
     "failed": "{{failed}} 项失败"
   },
   "turnCollapse": {
@@ -764,6 +765,7 @@
   },
   "subagent": {
     "fallbackTitle": "子智能体",
+    "thinking_other": "正在思考，约 {{tokens}} token（估算）",
     "tools_other": "{{count}} 个工具"
   },
   "subagentBar": {
@@ -1269,6 +1271,7 @@
     "loading": "正在加载对话…"
   },
   "failed": {
+    "checkProviderKey": "检查 API key",
     "startOver": "用新对话继续",
     "startOverHint": "智能体会开始新对话，并带上已保存的记录。建议先点“重试”，这样能保留智能体自己的上下文。",
     "reportProblem": "报告问题",
@@ -1825,8 +1828,6 @@
   },
   "continueTurn": {
     "continue": "继续",
-    "now": "立即继续",
-    "planned": "将在 {{time}} 自动继续",
     "nowPlanned": "立即继续 · 将在 {{time}} 自动继续",
     "message": "继续"
   },
@@ -1834,6 +1835,8 @@
     "useAnotherProvider": "换一个 API"
   },
   "limitReached": {
+    "otherModels": "其他模型的额度已用完，当前模型仍可使用",
+    "mute": "本周期不再提醒",
     "title": "{{limit}}限额已用完",
     "resets": "{{time}} 重置",
     "note": "可以换一个智能体在这个会话里继续。",
@@ -1853,6 +1856,7 @@
     "loadMore": "加载更多消息",
     "gapFailed": "无法加载更多消息",
     "tokens_other": "{{tokens}} token",
+    "thinkingTokens_other": "约 {{tokens}} token（估算）",
     "phase": {
       "thinking": "正在思考",
       "execute_other": "正在运行 {{count}} 条命令",
@@ -2355,6 +2359,8 @@
     "failedTitle": "工作树没能准备好",
     "failedCopy": "复制本地文件失败。",
     "failedSetup": "初始化命令退出，退出码 {{code}}。",
+    "failedTimedOut": "初始化命令超过 {{minutes}} 分钟，已停止",
+    "changeLimit": "更改时限",
     "failedStopped": "初始化命令没跑完就被结束了。",
     "failedWaits": "第一条消息会等工作树准备好再发给智能体。",
     "retry": "重试",
@@ -3423,6 +3429,7 @@
     "cancel": "取消",
     "sentAuto": "已发回 <b>{{place}}</b> · {{time}}",
     "sentReport": "结果已发回 <b>{{place}}</b> · {{time}}",
+    "sentRoutine": "<b>{{routine}}</b> 的结果已发到 <b>{{place}}</b> · {{time}}",
     "sentGroup": "已发到 <b>{{place}}</b> · {{time}}",
     "sentOwner": "已发到 <b>{{place}}</b> · 你 {{time}} 点了发出",
     "sentEdited": "已发到 <b>{{place}}</b> · 你 {{time}} 改过后发出",

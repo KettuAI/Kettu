@@ -464,6 +464,7 @@ export function SessionMoreMenu({
 }) {
   const { t } = useTranslation('sidebar')
   const [deleting, setDeleting] = useState(false)
+  const [open, setOpen] = useState(false)
   const draw = useWindowAction()
   const own = (
     <button
@@ -480,7 +481,11 @@ export function SessionMoreMenu({
         )).button
   return (
     <>
-      <DropdownMenu onOpenChangeComplete={menu?.onOpenChangeComplete}>
+      <DropdownMenu
+        open={open}
+        onOpenChange={setOpen}
+        onOpenChangeComplete={menu?.onOpenChangeComplete}
+      >
         <Tooltip key={drawnKey(button)}>
           <TooltipTrigger render={<DropdownMenuTrigger render={button} />}>
             {trigger === 'title' ? (
@@ -504,6 +509,7 @@ export function SessionMoreMenu({
             onRename={onRename}
             onNewSubSession={onNewSubSession}
             onDelete={() => setDeleting(true)}
+            onClose={() => setOpen(false)}
             scripts={scripts}
           />
         </DropdownMenuContent>

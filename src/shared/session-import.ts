@@ -17,6 +17,8 @@ export const MAX_IMPORT_REPLICA_TURNS = 500
 export const MAX_IMPORT_REPLICA_TEXT_CHARS = 200_000
 export const DEFAULT_DISCOVER_LIMIT = 100
 export const MAX_DISCOVER_LIMIT = 500
+/** Few, since a caller that no longer wants titles stops by not asking for more. */
+export const MAX_IMPORT_TITLES = 8
 
 export function isSessionImportTier(value: unknown): value is SessionImportTier {
   return value === 'native' || value === 'resumable' || value === 'replica'
@@ -160,6 +162,8 @@ export interface DiscoveredImportSession {
   /** Remote resume ID when distinct from `acpSessionId` (e.g. ZCode `zcodeSid`). */
   remoteSessionId?: string | null
   title: string | null
+  /** No title was found in what a listing reads; `sessions.importableTitles` reads on for it. */
+  titlePending?: true
   firstPrompt: string | null
   createdAt: string | null
   updatedAt: string | null
@@ -196,6 +200,8 @@ export interface DiscoveredImportSession {
   cache?: PromptCache | null
   /** True when an external process (such as a terminal) still holds this session open. */
   held?: boolean
+  /** Its compressed history inflates to more than Kettu reads: it is listed, but not imported. */
+  tooLarge?: true
   /** True when already imported into Kettu (native, resumable, or replica). */
   imported: boolean
   importedSessionId?: string | null
@@ -289,13 +295,37 @@ export interface DiscoverImportableParams {
   cursor?: string
 }
 
+/** Histories of one harness that could not be read, and so are not listed. */
+export interface UnreadableHistories {
+  harnessId: HarnessId
+  count: number
+}
+
 export interface DiscoverImportableResult {
   sessions: DiscoveredImportSession[]
   projects: DiscoveredImportProject[]
   unregisteredConfigDirs: UnregisteredConfigDir[]
   warnings: DiscoveryWarning[]
+  /** Counted in every folder scanned, since an unreadable history does not tell its own. */
+  unreadable?: UnreadableHistories[]
   total: number
   nextCursor: string | null
+}
+
+/** Sessions of an earlier listing whose titles to read on for, at most `MAX_IMPORT_TITLES`. */
+export interface ImportableTitlesParams {
+  dedupeKeys: string[]
+}
+
+export interface ImportableTitle {
+  dedupeKey: string
+  title: string
+  firstPrompt: string | null
+}
+
+/** The titles found; a session without one is left out. */
+export interface ImportableTitlesResult {
+  titles: ImportableTitle[]
 }
 
 /** Ephemeral on-demand preview request (never persisted or logged). */

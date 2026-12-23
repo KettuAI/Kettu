@@ -13,6 +13,7 @@ import {
   PATH_CHARS,
   flag,
 } from '../fields'
+import { marketplaceAddress } from '@shared/marketplace-links'
 import { PLUGIN_FRAME_LIMITS } from '@shared/plugin-frame/policy'
 import {
   marketRead,
@@ -169,7 +170,7 @@ export function marketValidators(
     'market.importMcp': mcpChoices,
     'market.previewMcp': (params) => ({ text: string(fields(params), 'text', 131072) }),
     'market.addMcp': mcpChoices,
-    'market.checkMcp': (params) => ({ serverId: marketServerId(fields(params)) }),
+    'market.checkMcp': (params) => ({ serverId: libraryServerId(fields(params)) }),
     'market.mcpChecks': none,
     'market.connect': (params) => {
       const o = fields(params)
@@ -240,6 +241,7 @@ export function marketValidators(
       return { id, ...(refresh === undefined ? {} : { refresh }) }
     },
     'market.addSkill': (params) => ({ source: skillSource(fields(params).source, platform) }),
+    'market.cancelAddSkill': (params) => ({ id: string(fields(params), 'id', ID_CHARS) }),
     'market.skillFiles': (params) => {
       const o = fields(params)
       const id = string(o, 'id', ID_CHARS)
@@ -476,6 +478,12 @@ export function marketValidators(
       }
     },
     'market.communityListing': (params) => ({ id: listingId(fields(params)) }),
+    'market.sharedListing': (params) => {
+      const address = marketplaceAddress(fields(params).address)
+      if (address === null) throw invalidParams('address must name a Marketplace listing')
+      return { address }
+    },
+    'market.communityNeeds': (params) => ({ id: listingId(fields(params)) }),
     'market.communityFeatured': (params) => {
       const { refresh } = marketRead(params)
       return refresh === undefined ? {} : { refresh }

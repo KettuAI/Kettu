@@ -1183,6 +1183,52 @@ describe('channel chats of a Bot', () => {
     expect((await manager.workOf(bot.id))[0]?.source.repliedAt).toBeTypeOf('number')
   })
 
+  it('keeps a reply for the owner to each message of a thread, sent for that one', async () => {
+    const bot = await manager.create({
+      name: 'Dev',
+      handle: 'dev',
+      agentId: 'claude-code',
+      grants: [{ kind: 'computer', hostId: null, level: 'full' }],
+    })
+    await manager.configureChannel(GH_KEY, { enabled: true, defaultBotId: bot.id })
+    await manager.bindChannel(bot.id, GH_KEY, { enabled: true })
+    const comment = (n: number) =>
+      manager.channels.handlePluginInbound(GH, {
+        channel: 'github',
+        dedupId: `gh-${n}`,
+        chatId: 'KettuAI/Kettu',
+        threadId: 'pr-12',
+        messageId: `comment-${n}`,
+        senderId: `user-${n}`,
+        senderLabel: `user-${n}`,
+        isDirect: false,
+        text: `@dev question ${n}`,
+      })
+    const kept = async () => (await manager.get(bot.id)).channelReplies ?? []
+    await comment(1)
+    const { sessionId } = (await manager.workOf(bot.id))[0]!
+    sent = []
+    await comment(2)
+    latestReply = 'Answer 1'
+    await turnEnds(sessionId!)
+    await vi.waitFor(() => expect(sent).toMatchObject([{ sessionId }]))
+    latestReply = 'Answer 2'
+    await turnEnds(sessionId!)
+    await vi.waitFor(async () => expect(await kept()).toHaveLength(2))
+    const first = (await kept()).find(
+      (item) => (entries.get(item.entryId) as { body?: string }).body === 'Answer 1',
+    )!
+    await manager.answerChannelReply(bot.id, first.id, 'send')
+    expect(delivered).toMatchObject([{ messageId: 'comment-1', payload: { body: 'Answer 1' } }])
+    // The work is about the second message by now, whose answer still waits.
+    expect((await manager.workOf(bot.id))[0]?.source).toMatchObject({
+      messageId: 'comment-2',
+      repliedAt: null,
+    })
+    await manager.answerChannelReply(bot.id, (await kept())[0]!.id, 'send')
+    expect(delivered[1]).toMatchObject({ messageId: 'comment-2', payload: { body: 'Answer 2' } })
+  })
+
   it('goes on in the work of a thread at the level its entry has now', async () => {
     const bot = await manager.create({
       name: 'Dev',

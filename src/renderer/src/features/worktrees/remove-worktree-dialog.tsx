@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Folder01Icon, GitBranchIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { Trans } from '@renderer/components/trans'
 import { useShallow } from 'zustand/react/shallow'
 import {
   AlertDialog,
@@ -21,21 +20,21 @@ import {
 } from '@renderer/components/ui/dialog-parts'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
-import { toast } from '@renderer/components/ui/toast'
 import { basename } from '@renderer/lib/format'
-import { errorCode, errorMessage, host } from '@renderer/lib/host'
+import { errorCode, errorMessage } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import {
   closeRemoval,
   removalChoice,
-  removeWorktree,
+  toastRemoval,
   useWorktreeRemoval,
   type Inspected,
   type RemovalQuestion,
 } from './remove-worktree-model'
+import { WorktreeStake } from './worktree-stake'
 
-/** The question `askRemoveWorktree` asks, mounted once for the window. */
+/** The question `askRemoval` asks, mounted once for the window. */
 export function RemoveWorktreeDialog() {
   const question = useWorktreeRemoval((s) => s.question)
   const busy = useWorktreeRemoval((s) => s.busy)
@@ -59,9 +58,7 @@ type Failure =
 
 function RemovalForm({ question }: { question: RemovalQuestion }) {
   const { t } = useTranslation(['sidebar', 'common'])
-  const { summary, reason } = question
-  const worktree = summary.worktree
-  const title = sessionTitle(summary)
+  const { target } = question
   const [inspected, setInspected] = useState<Inspected | null>(question.inspected)
   const [readError, setReadError] = useState<string | null>(null)
   // Each check of the worktree; 0 while the one handed in is still current.
@@ -82,14 +79,14 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
   useEffect(() => {
     if (attempt === 0) return
     let live = true
-    host('worktrees.inspect', { sessionId: summary.id }).then(
+    target.inspect().then(
       (read) => live && setInspected(read),
       (error: unknown) => live && setReadError(errorMessage(error)),
     )
     return () => {
       live = false
     }
-  }, [summary.id, attempt])
+  }, [target, attempt])
 
   const checkAgain = () => {
     setInspected(null)
@@ -105,19 +102,9 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
     setFailure(null)
     useWorktreeRemoval.setState({ busy: true })
     try {
-      const next = await removeWorktree(summary, branch, inspected)
+      const outcome = await target.remove(branch, inspected)
       closeRemoval()
-      const name = worktree?.branch ?? ''
-      const keptReasons = next.worktree?.kept?.map((item) => item.reason).join('; ')
-      toast(
-        keptReasons
-          ? keptReasons
-          : next.worktree?.state === 'gone'
-            ? t('worktree.removedWithBranch', { branch: name })
-            : branch === 'delete'
-              ? t('worktree.branchKept', { branch: name })
-              : t('worktree.removed', { title }),
-      )
+      if (outcome) toastRemoval(outcome)
     } catch (error) {
       const code = errorCode(error)
       setFailure(
@@ -133,7 +120,6 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
     }
   }
 
-  if (!worktree) return null
   const choice = inspected ? removalChoice(inspected) : null
   const shared = others.length > 0
   const busy = doing !== null
@@ -144,30 +130,24 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
 
   const branchMeta =
     inspected && choice === 'branch'
-      ? t('worktree.mergedMeta', { base: worktree.base })
+      ? t('worktree.mergedMeta', { base: target.base })
       : inspected && choice === 'worktree' && inspected.branchExists
-        ? t('worktree.notMergedMeta', { base: worktree.base })
+        ? t('worktree.notMergedMeta', { base: target.base })
         : undefined
 
   return (
     <AlertDialogContent initialFocus={keep}>
       <AlertDialogHeader>
-        <AlertDialogTitle>{t('worktree.removeTitle', { title })}</AlertDialogTitle>
-        <AlertDialogDescription>
-          {reason === 'archived'
-            ? t('worktree.afterArchive', { title })
-            : reason === 'deleting'
-              ? t('worktree.afterDelete', { title })
-              : t('worktree.keepsConversation')}
-        </AlertDialogDescription>
+        <AlertDialogTitle>{target.heading}</AlertDialogTitle>
+        <AlertDialogDescription>{target.description}</AlertDialogDescription>
       </AlertDialogHeader>
 
-      <DialogList title={hostPath(worktree.path)}>
+      <DialogList title={hostPath(target.path)}>
         <DialogListItem icon={Folder01Icon} mono meta={t('worktree.worktreeMeta')}>
-          {basename(hostPath(worktree.path))}
+          {basename(hostPath(target.path))}
         </DialogListItem>
         <DialogListItem icon={GitBranchIcon} mono meta={branchMeta}>
-          {worktree.branch}
+          {target.branch}
         </DialogListItem>
       </DialogList>
 
@@ -205,32 +185,7 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
         </>
       )}
 
-      {inspected && choice === 'atStake' && (
-        <DialogNote tone="danger">
-          <div>
-            {inspected.uncommitted > 0 && (
-              <span className="block">
-                <Trans
-                  t={t}
-                  i18nKey="worktree.uncommitted"
-                  count={inspected.uncommitted}
-                  components={{ files: <b className="font-semibold text-primary" /> }}
-                />
-              </span>
-            )}
-            {inspected.unpushed > 0 && !inspected.merged && (
-              <span className="block">
-                <Trans
-                  t={t}
-                  i18nKey="worktree.unpushed"
-                  count={inspected.unpushed}
-                  components={{ files: <b className="font-semibold text-primary" /> }}
-                />
-              </span>
-            )}
-          </div>
-        </DialogNote>
-      )}
+      {inspected && <WorktreeStake inspected={inspected} dropsBranch={target.dropsBranch} />}
 
       {failure?.kind === 'conflict' && (
         <DialogNote tone="danger">{t('worktree.conflict')}</DialogNote>
@@ -249,7 +204,7 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
       {failure?.kind === 'other' && <DialogNote tone="danger">{failure.message}</DialogNote>}
 
       <AlertDialogFooter className="sm:flex-wrap">
-        {choice === 'branch' && failure?.kind !== 'conflict' && (
+        {choice === 'branch' && !target.dropsBranch && failure?.kind !== 'conflict' && (
           <Button
             variant="outline"
             size="md"
@@ -277,11 +232,13 @@ function RemovalForm({ question }: { question: RemovalQuestion }) {
             onClick={() => void remove(choice === 'branch' ? 'delete' : 'keep')}
           >
             {spinner(choice === 'branch' ? 'delete' : 'keep')}
-            {choice === 'branch'
-              ? t('worktree.removeAll')
-              : choice === 'worktree'
-                ? t('worktree.removeKeepBranch')
-                : t('worktree.remove')}
+            {target.confirm
+              ? target.confirm
+              : choice === 'branch'
+                ? t('worktree.removeAll')
+                : choice === 'worktree'
+                  ? t('worktree.removeKeepBranch')
+                  : t('worktree.remove')}
           </Button>
         )}
       </AlertDialogFooter>

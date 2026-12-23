@@ -7,9 +7,11 @@ import {
   planAccountKey,
   planAccountKeys,
   planOwnKey,
+  workspaceNames,
 } from '@shared/plan-accounts'
 import { isLimitExhausted, summarizeAgentPlanLimits } from '@shared/plan-limits'
 import type { AgentId } from '@shared/thread'
+import { planTier } from '@renderer/lib/plan-tier'
 
 /** What picking an account's newest plan limit reading inspects on each agent. */
 export type PlanReadingAgent = Pick<
@@ -133,7 +135,10 @@ export interface AccountAgent {
   limits: PlanLimit[]
   /** The account's reset credits at their newest reading; null when it holds none. */
   resets: CardResets | null
-  /** The agent's name, or the account's email when its agents go by different names. */
+  /**
+   * The agent's name, or the account's email when its agents go by different names, followed by the
+   * plan when that email has another workspace here.
+   */
   name: string
   /**
    * True when compact surfaces should display this entry's source computer: either because
@@ -181,6 +186,16 @@ export function accountAgents(
     const email = entry.agent.account?.email?.trim()
     if (email && names.get(entry.key)!.size > 1) entry.name = email
   }
+  const workspaces = workspaceNames(
+    found.map(({ key, name, agent }) => ({
+      key,
+      name,
+      harnessId: agent.harnessId,
+      account: agent.account,
+      plan: planTier(agent.account),
+    })),
+  )
+  for (const entry of found) entry.name = workspaces.get(entry.key) ?? entry.name
   return found
 }
 

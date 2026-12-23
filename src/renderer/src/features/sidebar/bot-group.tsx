@@ -12,7 +12,7 @@ import {
 } from 'react'
 import {
   Add01Icon,
-  Archive01Icon,
+  Archive03Icon,
   ArrowRight01Icon,
   Home01Icon,
   MoreHorizontalIcon,
@@ -32,7 +32,6 @@ import {
   resolveBotLiveSidebarState,
   resolveBotRowRunningHeader,
 } from '@shared/bot-sidebar-state'
-import { reorderGlobalBotOrder, resolveGlobalNewBotTarget } from '@shared/sidebar-bots'
 import {
   BOT_WORKING_STATUSES,
   botChats,
@@ -55,13 +54,9 @@ import {
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { useBotChannels } from '@renderer/features/bots/bot-page-model'
 import { ChannelMark } from '@renderer/features/bots/channel-mark'
@@ -70,7 +65,6 @@ import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { compactAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
-import { hostPlatform } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
@@ -80,17 +74,12 @@ import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { MenuPress, ThemedControl } from '@renderer/features/theme-components/themed-control'
 import { agentName } from '@renderer/stores/agents'
 import { openBotColumn } from '@renderer/stores/bot-panel'
+import { useBotGroupsStore } from '@renderer/stores/bot-groups'
 import { botIdOfSession } from '@renderer/stores/bot-pages'
-import { requestsOfBot, useBotsStore } from '@renderer/stores/bots'
-import {
-  isHostOnline,
-  useOtherHost,
-  useOtherHosts,
-  useResolvedHostLabel,
-} from '@renderer/stores/hosts'
+import { botEmptyStartKey, requestsOfBot, useBotsStore } from '@renderer/stores/bots'
+import { useOtherHost, useResolvedHostLabel } from '@renderer/stores/hosts'
 import {
   botWorkTrees,
-  hostGroup,
   sessionTitle,
   useSessionsStore,
   type SessionNode,
@@ -105,19 +94,19 @@ import {
   openBot,
   openBotEditor,
   openNewSession,
-  THIS_COMPUTER,
   toggleBotExpanded,
   toggleBotsGroup,
   toggleGlobalBotsGroup,
   useViewStore,
 } from '@renderer/stores/view'
 import { countBotRunningSessions } from './bot-group-model'
-import { useBotImportHost, useGlobalBots, useHostBots } from './bot-group-hooks'
+import { useBotImportHost, useGlobalBots, useHostBots, useInGroupOrder } from './bot-group-hooks'
 import { BotFoldAvatars, BotHeadMenuItems, BotHeadMoreButton } from './bot-head'
 import { BotMenuItems, BotSubChatDialogs, BotSubChatMenuItems } from './bot-menu'
 import { startNewBotChat } from './bot-menu-model'
-import { useHostLabel } from './host-label'
+import { SidebarBotList, type RenderBotRow } from './sidebar-bot-list'
 import { RemoteHostPill } from './host-pill'
+import { NewBotHostPickerButton } from './new-bot-button'
 import { resolveRemoteHostPill } from './host-pill-model'
 
 const DeleteBotDialog = lazyPart(() =>
@@ -141,7 +130,6 @@ import { ThemedRowMenu } from './themed-row-menu'
 import { statusFields } from './themed-rows'
 import { RowEnd, SessionIndicator } from './session-indicator'
 import { SidebarFold } from './sidebar-fold'
-import { SortableGroup, SortableList } from './sortable-list'
 import { TreeLine } from './tree-line'
 import { RowHostName } from './row-host-name'
 
@@ -153,135 +141,6 @@ const CHATS_TREE_LEFT = 'var(--bot-tree-x)'
 
 /** As tall as a row's two lines of text: 19 + 2 + 17. */
 const BOT_ROW_AVATAR_SIZE = 38
-
-/** 调整单主机内 Bot 的拖拽顺序并持久化到本设备。 */
-function moveBot(hostId: string | null, bots: readonly BotView[], from: number, to: number): void {
-  const key = hostId ?? THIS_COMPUTER
-  const shown = bots.map((bot) => bot.id)
-  useViewStore.setState((s) => ({
-    botOrder: {
-      ...s.botOrder,
-      [key]: reorderGlobalBotOrder(s.botOrder[key] ?? [], shown, from, to),
-    },
-  }))
-}
-
-/** Updates the cross-host drag order for `global` Bots placement on this device. */
-function moveGlobalBot(visibleIds: readonly string[], from: number, to: number): void {
-  useViewStore.setState((s) => ({
-    globalBotOrder: reorderGlobalBotOrder(s.globalBotOrder, visibleIds, from, to),
-  }))
-}
-
-function HostPickerMenuItem({ hostId, onSelect }: { hostId: string | null; onSelect: () => void }) {
-  const other = useOtherHost(hostId)
-  const label = useHostLabel(hostId)
-  const system = hostId === null ? hostPlatform() : (other?.platform ?? 'linux')
-  return (
-    <DropdownMenuItem onClick={onSelect}>
-      <HostIcon platform={system} className="size-3.5 shrink-0" />
-      <span className="truncate">{label}</span>
-    </DropdownMenuItem>
-  )
-}
-
-/**
- * "New Bot" trigger for multi-host global Bot headers: opens a small host picker when more than
- * one shown host is online, creates directly on the only online host when one is online, and hides
- * when no shown host is online.
- */
-export function NewBotHostPickerButton({
-  hosts,
-  buttonClassName,
-  align = 'start',
-  withTooltip = false,
-  onOpenChange,
-}: {
-  hosts: readonly (string | null)[]
-  buttonClassName: string
-  align?: 'start' | 'end'
-  withTooltip?: boolean
-  onOpenChange?: (open: boolean) => void
-}) {
-  const { t } = useTranslation('bots')
-  const others = useOtherHosts()
-  const [open, setOpen] = useState(false)
-  const [mounted, setMounted] = useState(false)
-  const target = useMemo(() => {
-    const byId = new Map(others.map((host) => [host.id, host]))
-    return resolveGlobalNewBotTarget(hosts, (hostId) =>
-      hostId === null ? true : isHostOnline(byId.get(hostId)?.connection ?? { state: 'offline' }),
-    )
-  }, [hosts, others])
-
-  if (target.kind === 'none') return null
-
-  const label = t('sidebar.add')
-
-  if (target.kind === 'direct') {
-    const button = (
-      <button
-        type="button"
-        tabIndex={-1}
-        aria-label={label}
-        title={withTooltip ? undefined : label}
-        onClick={() => openBotEditor(null, { hostId: target.hostId })}
-        className={buttonClassName}
-      >
-        <Glyph icon={Add01Icon} size={14} />
-      </button>
-    )
-    if (!withTooltip) return button
-    return (
-      <Tooltip>
-        <TooltipTrigger delay={400} render={button} />
-        <TooltipContent side="bottom">{label}</TooltipContent>
-      </Tooltip>
-    )
-  }
-
-  return (
-    <DropdownMenu
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next)
-        if (next) setMounted(true)
-        onOpenChange?.(next)
-      }}
-      onOpenChangeComplete={(next) => {
-        if (!next) setMounted(false)
-      }}
-    >
-      <DropdownMenuTrigger
-        render={
-          <button
-            type="button"
-            tabIndex={-1}
-            aria-label={label}
-            title={label}
-            className={buttonClassName}
-          />
-        }
-      >
-        <Glyph icon={Add01Icon} size={14} />
-      </DropdownMenuTrigger>
-      {mounted && (
-        <DropdownMenuContent align={align}>
-          <DropdownMenuGroup>
-            <DropdownMenuLabel>{t('sidebar.newOnHostTitle')}</DropdownMenuLabel>
-            {target.hostIds.map((hostId) => (
-              <HostPickerMenuItem
-                key={hostId ?? THIS_COMPUTER}
-                hostId={hostId}
-                onSelect={() => openBotEditor(null, { hostId })}
-              />
-            ))}
-          </DropdownMenuGroup>
-        </DropdownMenuContent>
-      )}
-    </DropdownMenu>
-  )
-}
 
 /** 筛选点击卡片时应落入的对话：若存在未读对话且当前未查看，自动跳至最新未读对话。 */
 function openBotSmart(botId: string, unreadState: BotUnreadState, viewing: boolean): void {
@@ -302,6 +161,8 @@ function BotsSectionHeader({
   groupKey,
   onToggle,
   importHost,
+  hosts,
+  merged = false,
   addControl,
   menuActive = false,
 }: {
@@ -311,6 +172,9 @@ function BotsSectionHeader({
   groupKey: string
   onToggle: () => void
   importHost: string | null | undefined
+  /** The computers whose Bots the section lists, in one list of them all with `merged`. */
+  hosts: readonly (string | null)[]
+  merged?: boolean
   addControl?: ReactNode
   menuActive?: boolean
 }) {
@@ -318,7 +182,9 @@ function BotsSectionHeader({
   const [ctxOpen, setCtxOpen] = useState(false)
   const [ctxMounted, setCtxMounted] = useState(false)
   const botIds = useMemo(() => entries.map((entry) => entry.bot.id), [entries])
-  const menuItems = <BotHeadMenuItems importHost={importHost} botIds={botIds} />
+  const menuItems = (
+    <BotHeadMenuItems importHost={importHost} botIds={botIds} hosts={hosts} merged={merged} />
+  )
   const folded = !open && entries.length > 0
 
   const headerButton = (
@@ -387,7 +253,9 @@ export const BotsGroup = memo(function BotsGroup({
   const { t } = useTranslation('bots')
   const loaded = useBotsStore((s) => s.loaded)
   const bots = useHostBots(hostId, away)
-  const entries = useMemo(() => bots.map((bot) => ({ bot, away })), [bots, away])
+  const hosts = useMemo(() => [hostId], [hostId])
+  const listed = useMemo(() => bots.map((bot) => ({ bot, hostId, away })), [bots, hostId, away])
+  const entries = useInGroupOrder(listed, hosts, false)
   const open = useViewStore((s) => isBotsGroupOpen(s.collapsedProjects, hostId))
   if (!loaded) return null
   const label = t('sidebar.section')
@@ -401,6 +269,7 @@ export const BotsGroup = memo(function BotsGroup({
         groupKey={botsGroupKey(hostId)}
         onToggle={() => toggleBotsGroup(hostId)}
         importHost={away ? undefined : hostId}
+        hosts={hosts}
         addControl={
           !away ? (
             <button
@@ -436,7 +305,7 @@ export const GlobalBotsGroup = memo(function GlobalBotsGroup({
 }) {
   const { t } = useTranslation('bots')
   const loaded = useBotsStore((s) => s.loaded)
-  const entries = useGlobalBots(hosts, away)
+  const entries = useInGroupOrder(useGlobalBots(hosts, away), hosts, true)
   const open = useViewStore((s) => isGlobalBotsGroupOpen(s.collapsedProjects))
   const importHost = useBotImportHost(hosts)
   const [addOpen, setAddOpen] = useState(false)
@@ -453,6 +322,8 @@ export const GlobalBotsGroup = memo(function GlobalBotsGroup({
         onToggle={toggleGlobalBotsGroup}
         menuActive={addOpen}
         importHost={importHost}
+        hosts={hosts}
+        merged
         addControl={
           <NewBotHostPickerButton
             hosts={hosts}
@@ -477,41 +348,7 @@ export function GlobalBotList({
   away: readonly string[]
 }) {
   const entries = useGlobalBots(hosts, away)
-  const movable = entries.length > 1
-  return (
-    <div className="kettu-bot-list">
-      <SortableList
-        className="kettu-bot-rows"
-        onMove={(from, to) =>
-          moveGlobalBot(
-            entries.map((entry) => entry.bot.id),
-            from,
-            to,
-          )
-        }
-        onPress={(id) => openBot(id)}
-      >
-        {entries.map((entry, index) => (
-          <SortableGroup
-            key={entry.bot.id}
-            id={entry.bot.id}
-            index={index}
-            disabled={!movable}
-            host={hostGroup(entry.hostId)}
-          >
-            {(handleRef) => (
-              <BotRow
-                bot={entry.bot}
-                hostId={entry.hostId}
-                away={entry.away}
-                handleRef={handleRef}
-              />
-            )}
-          </SortableGroup>
-        ))}
-      </SortableList>
-    </div>
-  )
+  return <SidebarBotList entries={entries} hosts={hosts} away={away} merged renderRow={botRow} />
 }
 
 /** A host's Bots under its heading in the all-hosts view, with no heading of their own. */
@@ -523,31 +360,24 @@ export const HostBots = memo(function HostBots({
   away: boolean
 }) {
   const loaded = useBotsStore((s) => s.loaded)
+  const grouped = useBotGroupsStore((s) => (s.byHost[hostId ?? '']?.groups.length ?? 0) > 0)
   const botCount = useHostBots(hostId, away).length
-  if (!loaded || botCount === 0) return null
+  if (!loaded || (botCount === 0 && !grouped)) return null
   return <BotList hostId={hostId} away={away} />
 })
 
 /** 单台电脑下的 Bot 列表，支持拖拽排序。 */
 export function BotList({ hostId, away }: { hostId: string | null; away: boolean }) {
   const bots = useHostBots(hostId, away)
-  const movable = !away && bots.length > 1
-  return (
-    <div className="kettu-bot-list">
-      <SortableList
-        className="kettu-bot-rows"
-        onMove={(from, to) => moveBot(hostId, bots, from, to)}
-        onPress={(id) => openBot(id)}
-      >
-        {bots.map((bot, index) => (
-          <SortableGroup key={bot.id} id={bot.id} index={index} disabled={!movable}>
-            {(handleRef) => <BotRow bot={bot} hostId={hostId} away={away} handleRef={handleRef} />}
-          </SortableGroup>
-        ))}
-      </SortableList>
-    </div>
-  )
+  const hosts = useMemo(() => [hostId], [hostId])
+  const awayIds = useMemo(() => (away && hostId !== null ? [hostId] : []), [away, hostId])
+  const entries = useMemo(() => bots.map((bot) => ({ bot, hostId, away })), [bots, hostId, away])
+  return <SidebarBotList entries={entries} hosts={hosts} away={awayIds} renderRow={botRow} />
 }
+
+const botRow: RenderBotRow = ({ bot, hostId, away }, handleRef) => (
+  <BotRow bot={bot} hostId={hostId} away={away} handleRef={handleRef} />
+)
 
 const EMPTY_BOT_TREES: SessionNode[] = []
 
@@ -639,7 +469,7 @@ const BotRow = memo(function BotRow({
     useShallow((s) => {
       const map: Record<string, boolean> = {}
       for (const chat of openChats) {
-        if (s.pendingChat?.[chat.id]) map[chat.id] = true
+        if (s.pendingChat?.[botEmptyStartKey(bot.id, chat.id)]) map[chat.id] = true
       }
       return map
     }),
@@ -1332,7 +1162,7 @@ function BotSubChats({
               toast(errorMessage(error), undefined, { tone: 'warning' }),
             ),
         },
-        { icon: Archive01Icon },
+        { icon: Archive03Icon },
       )
     } catch (error) {
       toast(errorMessage(error), undefined, { tone: 'warning' })
@@ -1377,8 +1207,12 @@ function BotSubChats({
           // The main chat goes by its role unless it was given a name.
           const title = isDefault ? chat.title || t('chats.main') : titleOf(chat)
           const selected = viewing && activeChatId === chat.id
-          const isWaiting = (summary?.permissionCount ?? 0) > 0 || chatReqState.waiting.has(chat.id)
-          const isPending = Boolean(pendingChat?.[chat.id]) || (isDefault && pendingMain)
+          const isWaiting =
+            (summary?.permissionCount ?? 0) > 0 ||
+            summary?.folderAsk !== undefined ||
+            chatReqState.waiting.has(chat.id)
+          const isPending =
+            Boolean(pendingChat?.[botEmptyStartKey(bot.id, chat.id)]) || (isDefault && pendingMain)
           const isRunning =
             isPending ||
             summary?.status === 'running' ||

@@ -46,6 +46,7 @@ import {
 } from '@shared/bot-channel-roles'
 import { pluginText, settingTitle, type PluginSetting } from '@shared/plugins'
 import { BOT_VIEW_CHANNEL_GROUPS, type BotPageCursor } from '@shared/bot-paging'
+import { cutText } from '@shared/whole-text'
 import { t } from '../../i18n'
 import { replyQuoteId } from '../channel-chats'
 import type { OutboundFiles } from '../../plugin-runtime/outbound-files'
@@ -119,6 +120,7 @@ const POLICY_IGNORED_ROUTE_REASONS: ReadonlySet<string> = new Set([
   'direct_not_supported',
   'private',
   'paused',
+  'not_allowed',
 ])
 /** 单条出站回执失败摘要的最大保留字符数。 */
 const MAX_REPLY_ERROR_CHARS = 260
@@ -442,7 +444,7 @@ function parseOutboundAudit(raw: unknown): ChannelOutboundAuditEntry[] {
     if (!id || !botId || !channelKey || !chatId) continue
     const at = typeof item.at === 'number' && Number.isFinite(item.at) ? item.at : 0
     const bodyPreview =
-      typeof item.bodyPreview === 'string' ? item.bodyPreview.slice(0, AUDIT_PREVIEW_CHARS) : ''
+      typeof item.bodyPreview === 'string' ? cutText(item.bodyPreview, AUDIT_PREVIEW_CHARS) : ''
     const bodyChars =
       typeof item.bodyChars === 'number' && Number.isFinite(item.bodyChars) && item.bodyChars >= 0
         ? item.bodyChars
@@ -2243,9 +2245,9 @@ export class BotChannelManager {
     error?: string
   }): string {
     const id = newOutboundAuditId()
-    const bodyPreview = input.body.replace(/\s+/g, ' ').slice(0, AUDIT_PREVIEW_CHARS)
+    const bodyPreview = cutText(input.body.replace(/\s+/g, ' '), AUDIT_PREVIEW_CHARS)
     const titlePreview = input.title
-      ? input.title.replace(/\s+/g, ' ').slice(0, AUDIT_PREVIEW_CHARS)
+      ? cutText(input.title.replace(/\s+/g, ' '), AUDIT_PREVIEW_CHARS)
       : undefined
     const entry: ChannelOutboundAuditEntry = {
       id,
@@ -2437,7 +2439,7 @@ export class BotChannelManager {
     const chatId = this.requireString(rawMessage, 'chatId', 200)
     const senderId = this.requireString(rawMessage, 'senderId', 200)
     const senderLabel = this.requireString(rawMessage, 'senderLabel', 120)
-    const text = typeof rawMessage.text === 'string' ? rawMessage.text.slice(0, 16_000) : ''
+    const text = typeof rawMessage.text === 'string' ? cutText(rawMessage.text, 16_000) : ''
     const isDirect = rawMessage.isDirect === true
     const threadId = shortString(rawMessage.threadId, 200)
     const messageId = shortString(rawMessage.messageId, 200)
@@ -2665,7 +2667,7 @@ export class BotChannelManager {
     installed: InstalledBotChannel,
     bot: Bot,
     conn: StoredConnection | null,
-    m: InboundFields,
+    m: Pick<InboundFields, 'chatId' | 'senderId' | 'role'>,
     paired = conn !== null &&
       this.isConnectionOwner(conn, installed.channel.connection!, m.senderId),
   ): ChannelSender {
@@ -2678,6 +2680,25 @@ export class BotChannelManager {
       paired,
       claimed: m.role,
     })
+  }
+
+  /**
+   * Who sent a message that waited and what they may do now; null once its connection, its group or
+   * the shared app no longer takes messages for `bot`.
+   */
+  senderNow(bot: Bot, message: ChannelInboundMessage): ChannelSender | null {
+    const { channelKey, connectionId, chatId, senderId } = message
+    const installed = this.findInstalled(channelKey)
+    if (!installed) return null
+    if (connectionId === null) {
+      const cfg = this.configOf(channelKey)
+      if (!cfg.enabled || !botAllowsSharedChannel(bot, channelKey, cfg.defaultBotId)) return null
+      return this.senderOf(installed, bot, null, message, cfg.ownerIds.includes(senderId))
+    }
+    const conn = this.connections.get(connectionId)
+    if (!conn || bot.channels?.[channelKey]?.enabled !== true) return null
+    if (!message.isDirect && conn.groups[chatId]?.state !== 'joined') return null
+    return this.senderOf(installed, bot, conn, message)
   }
 
   /** A command, else the message for the Bot. */

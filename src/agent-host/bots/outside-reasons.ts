@@ -10,6 +10,7 @@ import { hostOutdated, webhookRefusal } from './webhook-fields'
 function told(cause: BotRequestCause): string {
   if (cause === 'host_outdated') return t('bot.channel.reply.hostOutdated')
   if (cause === 'host_offline') return t('bot.channel.reply.hostOffline')
+  if (cause === 'interrupted') return t('bot.channel.reply.interrupted')
   if (cause === 'no_mode') return t('bot.channel.reply.notHandled')
   return t('bot.channel.reply.grantGone')
 }
@@ -20,8 +21,18 @@ export function namedCause(error: unknown): BotRequestCause | undefined {
   return isRequestCause(cause) ? cause : undefined
 }
 
+const REMOVED = 'webhook_removed'
+
+/** The error for a call whose webhook was removed before the call had its answer. */
+export function webhookRemoved(): HostError {
+  return new HostError('invalid_params', t('bot.webhook.removed'), { reason: REMOVED })
+}
+
 /** Why something failed, as a webhook's caller or someone in a channel is told. */
 export function outsideReason(error: unknown): string {
+  if (error instanceof HostError && (error.data as { reason?: unknown })?.reason === REMOVED) {
+    return error.message
+  }
   const cause = namedCause(error)
   return cause ? told(cause) : t('bot.channel.reply.notHandled')
 }

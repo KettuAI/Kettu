@@ -12,6 +12,8 @@ export interface DiskSessionRecord {
   /** Distinct remote resume ID when the CLI requires `--resume <remoteId>` (e.g. ZCode `zcodeSid`). */
   remoteSessionId?: string | null
   title: string | null
+  /** No title yet, but `readTitle` may find one further into `sourceFile`. */
+  titlePending?: true
   firstPrompt: string | null
   createdAtMs: number | null
   updatedAtMs: number | null
@@ -24,6 +26,8 @@ export interface DiskSessionRecord {
   preferredTier: SessionImportTier
   /** True when earlier history is stored only inside the original tool (Tier B placeholder). */
   historyInOriginalTool?: boolean
+  /** Its compressed history inflates to more than Kettu reads, so it can only be listed. */
+  tooLarge?: true
   /** Shared by the records that are versions of one conversation. */
   versionGroup?: string
   /** Internal host-only source file path hint for faster on-demand preview/replica reads. */
@@ -67,6 +71,8 @@ export interface DiskReaderContext {
 export interface DiskListResult {
   sessions: DiskSessionRecord[]
   warnings?: string[]
+  /** How many histories could not be read, and so are not among `sessions`. */
+  unreadable?: number
 }
 
 export interface DiskSessionReader {
@@ -77,6 +83,8 @@ export interface DiskSessionReader {
     nativeSessionId: string,
     hintFile?: string,
   ): Promise<DiskPreviewData | null>
+  /** Reads on for the title of a session listed with `titlePending`. */
+  readTitle?(file: string): Promise<{ title: string; firstPrompt: string } | null>
   extractTurns?(
     ctx: DiskReaderContext,
     nativeSessionId: string,

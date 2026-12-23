@@ -484,6 +484,7 @@ function ArtifactRow({
           id: artifact.id,
           title: artifact.title,
           version: artifact.version,
+          latest: true,
           versions: artifact.version,
           files: artifact.files,
           sessionId: artifact.sessionId,

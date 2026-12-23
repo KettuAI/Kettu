@@ -41,19 +41,38 @@ export function computeSyncChecksum(value: unknown): string {
   return createHash('sha256').update(canonicalJson(value)).digest('hex')
 }
 
-/** Fields an earlier version drops from an item before it sends it back. */
-const LATER_FIELDS: Readonly<Record<string, readonly string[]>> = {
-  model_provider: ['endpointsModified', 'routeId'],
-  provider_key: ['addresses'],
-  routine: ['keepAllRunSessions', 'hold'],
+type SyncedItem = Record<string, unknown>
+
+const without =
+  (...fields: string[]) =>
+  (item: SyncedItem): SyncedItem =>
+    Object.fromEntries(Object.entries(item).filter(([key]) => !fields.includes(key)))
+
+/** What earlier versions drop from an item before they send it back, the latest addition first. */
+const LATER_FIELDS: Readonly<Record<string, readonly ((item: SyncedItem) => SyncedItem)[]>> = {
+  model_provider: [
+    without('modelEdits'),
+    (item) =>
+      Array.isArray(item.models)
+        ? { ...item, models: item.models.map(without('priceCleared')) }
+        : item,
+    without('endpointsModified', 'routeId'),
+  ],
+  provider_key: [without('addresses')],
+  routine: [without('keepAllRunSessions', 'hold')],
+}
+
+/** The item as each earlier version that knows less of it keeps it, the earliest version last. */
+export function earlierForms(value: unknown): unknown[] {
+  if (typeof value !== 'object' || value === null) return []
+  const steps = LATER_FIELDS[(value as { kind?: string }).kind ?? ''] ?? []
+  let form = value as SyncedItem
+  return steps.map((step) => (form = step(form)))
 }
 
 /** The item as an earlier version keeps it, so what it only left out is no change of the user's. */
 export function withoutLaterFields(value: unknown): unknown {
-  if (typeof value !== 'object' || value === null) return value
-  const fields = LATER_FIELDS[(value as { kind?: string }).kind ?? '']
-  if (!fields?.some((field) => field in value)) return value
-  return Object.fromEntries(Object.entries(value).filter(([key]) => !fields.includes(key)))
+  return earlierForms(value).at(-1) ?? value
 }
 
 /** The clocks a synced record carries. */
@@ -221,12 +240,9 @@ export function mergeCollectionItem<T = unknown>(
 
     if (tombActive) {
       // The deletion only wins over the very content it deleted. A live item without a common
-      // ancestor was never part of that deletion, whatever the clocks say.
-      const liveUnchangedSinceBase =
-        live.checksum !== null &&
-        (live.checksum === tomb.baseChecksum || live.checksum === live.baseChecksum)
-
-      if (liveUnchangedSinceBase) {
+      // ancestor was never part of that deletion, whatever the clocks say, and neither was one
+      // when the deletion does not tell what it deleted.
+      if (live.checksum !== null && live.checksum === tomb.baseChecksum) {
         return {
           winner: tomb === r ? 'remote' : 'local',
           record: {

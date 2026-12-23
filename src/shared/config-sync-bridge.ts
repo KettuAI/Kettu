@@ -10,6 +10,7 @@ import type { InstalledKettuPlugin, PluginSettingValue } from './plugins'
 import type { ProjectIcon } from './project-icon'
 import type { ProjectScript } from './project-scripts'
 import type {
+  ModelEdits,
   ModelPrice,
   ModelProvider,
   ProviderAuthKind,
@@ -207,9 +208,19 @@ export interface HostSyncProviderModel {
   reasoningLevels?: readonly NonNullable<ProviderModel['reasoningLevels']>[number][]
   protocols?: readonly ProviderProtocol[]
   price: ModelPrice | null
+  /** The user took the price out (see `ProviderModel.priceCleared`). */
+  priceCleared?: boolean
   enabled: boolean
   recommended?: boolean
   source: ProviderModel['source']
+}
+
+/** The marks of a model the user changed (see `ProviderModel`). */
+export interface SyncedModelEdits {
+  id: string
+  userModified?: boolean
+  onlyTicked?: boolean
+  edits?: ModelEdits
 }
 
 /** 经 provider 脱敏后的便携模型服务商结构（绝不含 API Key 或敏感 Header）。 */
@@ -233,6 +244,10 @@ export interface HostSyncModelProviderItem {
   models: HostSyncProviderModel[]
   /** True once the user has ticked or unticked a model (see `ModelProvider.modelsPicked`). */
   modelsPicked?: boolean
+  /** What the user edited of the models (see `ProviderModel`); 0.1.99 and earlier omit it. */
+  modelEdits?: SyncedModelEdits[]
+  /** The user chose this version: it applies whole. Set on this computer only, never synced. */
+  replaces?: boolean
   needsCredentials: boolean
 }
 

@@ -1046,6 +1046,10 @@
   .k-mkt-head {
     flex-wrap: wrap;
   }
+  /* Room for the name, so the actions go under it instead of over it */
+  .k-mkt-head__title {
+    flex-basis: calc(240px * var(--ui-scale));
+  }
 }
 
 .k-mkt-agents__agent:disabled {

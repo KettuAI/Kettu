@@ -1,5 +1,13 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -24,6 +32,7 @@ import { HostError } from '../errors'
 import { createExec } from '../git/exec'
 import { agentInboxFile, AgentInboxStore } from '../inbox/store'
 import { createWorktreeGit } from '../worktrees/git'
+import { taskWorktreeRemoval } from './branch-worktrees'
 import { formatWorkflowCompletionReport } from './completion-report'
 import {
   ReportAbortError,
@@ -418,7 +427,10 @@ async function harness(
           base: request.base,
           baseOid: 'c0ffee',
         })),
-      remove: options.removeWorktree ?? (async () => {}),
+      inspect: async () => {
+        throw new Error('Not inspected')
+      },
+      remove: options.removeWorktree ?? (async () => ({ removed: true })),
     },
     titleTask: options.titleTask ?? (async () => null),
     ...(options.titleStep ? { titleStep: options.titleStep } : {}),
@@ -7199,7 +7211,7 @@ steps:
 `
 
   function makeGitRepoFixture(prefix: string) {
-    const fixture = mkdtempSync(path.join(os.tmpdir(), prefix))
+    const fixture = realpathSync(mkdtempSync(path.join(os.tmpdir(), prefix)))
     dirs.push(fixture)
     const repo = path.join(fixture, 'repo')
     mkdirSync(repo)
@@ -7243,13 +7255,10 @@ steps:
         baseOid: runGit(dir, 'rev-parse', 'HEAD'),
       }
     }
-    const removeWorktree: NonNullable<TaskEngineDeps['worktrees']>['remove'] = async (
-      _projectPath,
-      wt,
-    ) => {
-      expect(runGit(wt.path, 'status', '--porcelain')).toBe('')
-      runGit(repo, 'worktree', 'remove', wt.path)
-    }
+    const { remove: removeWorktree } = taskWorktreeRemoval(
+      createWorktreeGit({ exec, platform: process.platform as Platform, homeDir: fixture }),
+      { worktreeUsers: () => [], usersBesideTask: () => [], closeUsers: async () => {} },
+    )
 
     return { fixture, repo, runGit, commitFile, realGit, createWorktree, removeWorktree }
   }
@@ -7282,6 +7291,7 @@ steps:
           releaseRemoval()
           await removalGate
         }
+        return { removed: true }
       },
     })
 
@@ -8583,8 +8593,9 @@ steps:
     const removed: { branch: string; mode: string }[] = []
     const h = await harness({
       workflows: { parallel: PARALLEL },
-      removeWorktree: async (_project, wt, mode) => {
-        removed.push({ branch: wt.branch, mode })
+      removeWorktree: async ({ record }, mode) => {
+        removed.push({ branch: record.branch, mode })
+        return { removed: true }
       },
     })
     const task = await h.start('parallel')
@@ -9068,8 +9079,9 @@ steps:
           baseOid: 'c0ffee',
         }
       },
-      removeWorktree: async (_project, wt, mode) => {
-        removed.push({ branch: wt.branch, mode })
+      removeWorktree: async ({ record }, mode) => {
+        removed.push({ branch: record.branch, mode })
+        return { removed: true }
       },
     })
 
@@ -9360,8 +9372,9 @@ steps:
       titleTask: async () => {
         throw new Error('title generator failed')
       },
-      removeWorktree: async (_project, wt, mode) => {
-        removedOnStartFail.push({ branch: wt.branch, mode })
+      removeWorktree: async ({ record }, mode) => {
+        removedOnStartFail.push({ branch: record.branch, mode })
+        return { removed: true }
       },
     })
     await expect(
@@ -9401,8 +9414,9 @@ steps:
           baseOid: 'c0ffee',
         }
       },
-      removeWorktree: async (_project, wt, mode) => {
-        removedOnClose.push({ branch: wt.branch, mode })
+      removeWorktree: async ({ record }, mode) => {
+        removedOnClose.push({ branch: record.branch, mode })
+        return { removed: true }
       },
     })
     const startPromise = hClose.start('ship')
@@ -9417,8 +9431,9 @@ steps:
     const removedOnCancel: { branch: string; mode: string }[] = []
     const hCancel = await harness({
       workflows: { parallel: PARALLEL },
-      removeWorktree: async (_project, wt, mode) => {
-        removedOnCancel.push({ branch: wt.branch, mode })
+      removeWorktree: async ({ record }, mode) => {
+        removedOnCancel.push({ branch: record.branch, mode })
+        return { removed: true }
       },
     })
     const task = await hCancel.start('parallel')

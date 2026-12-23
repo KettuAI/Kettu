@@ -3,7 +3,8 @@
 // as everywhere on the island.
 
 import type { AgentStatus } from '@shared/agent-host'
-import { updateOffer } from '@shared/agent-update-offer'
+import { updateAgents, updateOffer } from '@shared/agent-update-offer'
+import { sharesEmailAcrossWorkspaces } from '@shared/plan-accounts'
 import {
   limitLevel,
   resetTimeText,
@@ -83,10 +84,8 @@ function agentNotice(hosts: readonly HostState[]): [IslandNotice, NoticeAction] 
   const offering: AgentStatus[] = []
   for (const state of ordered) {
     if (state.host?.offline) continue
-    for (const status of state.agents.values()) {
+    for (const status of updateAgents(state.agents.values())) {
       if (
-        !status.isDefault ||
-        status.disabled ||
         status.updateSkipped ||
         (status.task?.kind === 'update' && status.task.state === 'running') ||
         updateOffer(status) === null ||
@@ -124,6 +123,15 @@ function agentNotice(hosts: readonly HostState[]): [IslandNotice, NoticeAction] 
     },
     'updates',
   ]
+}
+
+/** The account's plan, with the agent's name when its email has another workspace. */
+function limitAccountName(status: AgentStatus, hosts: readonly HostState[]): string {
+  const label = status.account?.label || status.name
+  const shared = hosts.some(({ agents }) =>
+    [...agents.values()].some((other) => sharesEmailAcrossWorkspaces(status, other)),
+  )
+  return shared ? `${label} · ${status.name}` : label
 }
 
 /**
@@ -187,7 +195,7 @@ function limitNotice(
       key: 'limit',
       kind: 'limit',
       marks: [markOf(status)],
-      title: status.account?.label || status.name,
+      title: limitAccountName(status, hosts),
       detail: secondaryNote ? limitCompactLabel(primary) : limitLabel(primary),
       meter: {
         percent: reached ? 100 : shown,

@@ -25,6 +25,7 @@ import type { AgentId, ConfigOption, SessionProviderView } from '@shared/thread'
 import { Icon, Popover } from '@renderer/components/affect/app-shell'
 import { LimitViewSwitch } from '@renderer/components/plan-limit-view'
 import { PlanRings } from '@renderer/components/plan-rings'
+import { Spinner } from '@renderer/components/ui/spinner'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { useLimitView } from '@renderer/hooks/use-limit-view'
 import {
@@ -73,7 +74,7 @@ import {
 } from '@renderer/stores/external-quotas'
 import { botEmptyStartKey, resolveBotEmptyStart, useBotsStore } from '@renderer/stores/bots'
 import { useOverlayPresence } from '@renderer/stores/overlays'
-import { movePlanCard, usePlanOrderStore } from '@renderer/stores/plan-order'
+import { movePlanCard, usePlanCardOrder } from '@renderer/stores/plan-order'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { planLimitWays, readLimitsThrough, setUsageView } from '@renderer/stores/usage'
@@ -435,6 +436,7 @@ function sameRingCardRef(a: RingCardRef | null, b: RingCardRef | null): boolean 
     a.hostId === b.hostId &&
     a.agentId === b.agentId &&
     a.email === b.email &&
+    a.accountId === b.accountId &&
     Boolean(a.external) === Boolean(b.external)
   )
 }
@@ -476,6 +478,7 @@ function useReconciledPlanCards(
       harnessId: card.harnessId,
       name: card.name,
       email: card.account?.email ?? emailByKey.get(card.key) ?? null,
+      accountId: card.account?.id,
       hostId: card.hostId,
       limits: card.limits,
       balances: card.balances,
@@ -665,9 +668,27 @@ export function PlanRing({
   const secondaryNote = exhaustedSecondaryText(exhaustedSecondary)
   const balance = card && windows.length === 0 ? balanceTotal(card.balances) : null
   const shown = card !== null && (windows.length > 0 || balance !== null)
+  const pending = useAgentsStore(
+    (s) =>
+      shownAgent !== null &&
+      !activeProvider &&
+      agentsOn(s, shownAgent.hostId).byId[shownAgent.agentId]?.limitsPending === true,
+  )
   if (!shown && open) setOpen(false)
   if (!shown && hoverOpen) setHoverOpen(false)
-  if (!shown) return null
+  if (!shown) {
+    // The agent was switched to an account whose limits are not read yet.
+    return pending ? (
+      <span
+        role="status"
+        aria-label={t('usage:limits.reading')}
+        title={t('usage:limits.reading')}
+        className={inBar ? 'kettu-ab-btn kettu-ab-ring' : 'ui-as-icon-btn ui-as-user-action'}
+      >
+        <Spinner aria-hidden className="size-4" />
+      </span>
+    ) : null
+  }
 
   const accountLabel =
     windowHost.kind === 'all' && card.hostScoped
@@ -793,7 +814,7 @@ function PlanPopover({ currentKey, close }: { currentKey: string | null; close: 
   const now = useNow()
   const { nativeCards: cards, externalSections } = useReconciledPlanCards(now)
   const current = cards.find((card) => card.key === currentKey) ?? null
-  const order = usePlanOrderStore((s) => s.order)
+  const order = usePlanCardOrder(useShownHostAgents())
   const [draggedCards, setDraggedCards] = useState<PlanCard[] | null>(null)
   const shown = draggedCards ?? popoverCards(cards, current, order)
   const wide = fullWidthCards(shown)

@@ -3,16 +3,19 @@
 // millisecond-level directory existence pills, offline package chooser (with #6809 hook),
 // direct navigation to Session Import 2.0 & existing settings sections, and migrator cache controls.
 
-import { useEffect, useMemo } from 'react'
+import { useMemo } from 'react'
 import { ArrowDataTransferHorizontalIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
   MIGRATION_SOURCE_IDS,
+  MIGRATION_SOURCE_LABELS,
   type DetectedSource,
   type MigrationSourceId,
 } from '@shared/migration-contract'
+import { useMigrationAvailability } from '@renderer/features/migration/use-migration-availability'
+import { useHostContext } from '@renderer/lib/host-features'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { detectMigration, migrationHostKey, useMigrationStore } from '@renderer/stores/migration'
+import { migrationHostKey, useMigrationStore } from '@renderer/stores/migration'
 import { useViewStore } from '@renderer/stores/view'
 import {
   CliSessionsNavRow,
@@ -23,8 +26,8 @@ import {
 } from './migration-rows'
 import type { GroupDef, RowDef, SectionDef } from './model'
 
-function group(id: string, label: string): GroupDef {
-  return { id, label }
+function group(id: string, label: string, description?: string): GroupDef {
+  return { id, label, description }
 }
 
 /**
@@ -38,10 +41,9 @@ export function useMigrationSection(): SectionDef {
   const hostKey = migrationHostKey(hostId)
   const state = useMigrationStore((s) => s.byHost[hostKey])
 
-  useEffect(() => {
-    if (!active) return
-    void detectMigration(hostId)
-  }, [active, hostId])
+  const onHost = useHostContext()
+  const availability = useMigrationAvailability(hostId, active)
+  const unavailable = availability === 'unavailable'
 
   const detectedBySource = useMemo(() => {
     const map = new Map<MigrationSourceId, DetectedSource>()
@@ -56,25 +58,47 @@ export function useMigrationSection(): SectionDef {
     return null
   }, [detectedBySource])
 
-  const workbenchesGroup = group('workbenches', t('migration.groups.workbenches'))
+  const workbenchesGroup = group(
+    'workbenches',
+    t('migration.groups.workbenches'),
+    unavailable ? t('migration.unavailable.instead', onHost) : undefined,
+  )
   const offlineGroup = group('offline', t('migration.groups.offline'))
   const cliAndOtherGroup = group('cli-other', t('migration.groups.cliAndOther'))
   const cacheGroup = group('cache', t('migration.groups.cache'))
 
-  const sourceRows: RowDef[] = MIGRATION_SOURCE_IDS.map((source) => ({
-    id: `migration-${source}`,
-    setting: `migration.${source}` as const,
-    group: workbenchesGroup,
-    layout: 'custom',
-    render: () => (
-      <WorkbenchRow
-        source={source}
-        hostId={hostId}
-        detected={detectedBySource.get(source)?.detected === true}
-        isPrimary={primaryDetectedSource === source}
-      />
-    ),
-  }))
+  const sourceRows: RowDef[] = MIGRATION_SOURCE_IDS.map((source) => {
+    const description = unavailable
+      ? t('migration.unavailable.source', { ...onHost, tool: MIGRATION_SOURCE_LABELS[source] })
+      : availability === 'failed'
+        ? t('migration.checkFailed')
+        : t(`migration.sources.${source}.description`)
+    return {
+      id: `migration-${source}`,
+      setting: `migration.${source}` as const,
+      description,
+      group: workbenchesGroup,
+      layout: 'custom',
+      render: () => (
+        <WorkbenchRow
+          source={source}
+          hostId={hostId}
+          detected={detectedBySource.get(source)?.detected === true}
+          isPrimary={primaryDetectedSource === source}
+          availability={availability}
+          description={description}
+        />
+      ),
+    }
+  })
+
+  const cacheDescription = t(
+    state?.cache?.cached
+      ? 'migration.cache.cachedDescription'
+      : unavailable
+        ? 'migration.cache.unavailableDescription'
+        : 'migration.cache.emptyDescription',
+  )
 
   return {
     id: 'migration',
@@ -107,9 +131,10 @@ export function useMigrationSection(): SectionDef {
       {
         id: 'migration-cache',
         setting: 'migration.cache',
+        description: cacheDescription,
         group: cacheGroup,
         layout: 'custom',
-        render: () => <MigratorCacheRow hostId={hostId} />,
+        render: () => <MigratorCacheRow hostId={hostId} description={cacheDescription} />,
       },
     ],
   }

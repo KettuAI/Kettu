@@ -5,6 +5,7 @@ import {
   applyAgentOfficialDisabled,
   applyAgentProviderBindingPatch,
   applyAgentProviderToggle,
+  applyProviderModelAdd,
   applyProviderModelDelete,
   applyProviderModelToggle,
   applyProviderModelUpsert,
@@ -707,6 +708,9 @@ describe('pure state transform helpers', () => {
     expect(patched.bindings[1]!.terminal?.enabled).toBe(true)
     expect(patched.bindings[1]!.fastModel).toBe('fast-1')
 
+    // A provider the agent does not use stays off.
+    expect(applyAgentProviderBindingPatch(cfg, 'prov-c', { contextWindow: 1000 })).toBe(cfg)
+
     const disabledOfficial = applyAgentOfficialDisabled(patched, true)
     expect(disabledOfficial.officialDisabled).toBe(true)
     expect(applyAgentOfficialDisabled(disabledOfficial, false).officialDisabled).toBeUndefined()
@@ -723,6 +727,11 @@ describe('pure state transform helpers', () => {
     const upserted = applyProviderModelUpsert(batched, makeModel({ id: 'm3', enabled: false }))
     expect(upserted.map((m) => m.id)).toEqual(['m1', 'm2', 'm3'])
     expect(applyProviderModelDelete(upserted, 'm2').map((m) => m.id)).toEqual(['m1', 'm3'])
+
+    // Adding never replaces, and compares ids as written (#9767).
+    const added = applyProviderModelAdd(upserted, makeModel({ id: 'M3', name: 'New' }))
+    expect(added.map((m) => m.id)).toEqual(['m1', 'm2', 'm3', 'M3'])
+    expect(applyProviderModelAdd(added, makeModel({ id: 'm3', name: 'Over' }))).toEqual(added)
 
     const optimisticProvider = applyProviderPatchOptimistic(makeProvider(), {
       followPresetUpdates: true,

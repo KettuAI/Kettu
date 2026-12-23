@@ -9,7 +9,7 @@ import type {
   MigrationProgressEvent,
   MigrationSourceId,
 } from '@shared/migration-contract'
-import { errorMessage, hostAt } from '@renderer/lib/host'
+import { errorCode, errorMessage, hostAt } from '@renderer/lib/host'
 import { readJson, writeJson } from '@renderer/lib/storage'
 
 const ONBOARDING_DISMISSED_KEY = 'kettu:migration-onboarding-dismissed'
@@ -29,6 +29,8 @@ export interface HostMigrationState {
   loading: boolean
   sources: DetectedSource[]
   cache: MigrationCacheStatus | null
+  /** Whether the host's version can migrate from another tool; null until it answered. */
+  canMigrate: boolean | null
   error: string | null
 }
 
@@ -37,7 +39,19 @@ const EMPTY_HOST_STATE: HostMigrationState = {
   loading: false,
   sources: [],
   cache: null,
+  canMigrate: null,
   error: null,
+}
+
+/** `failed` is a check that did not get through and may the next time; `unavailable` is a no. */
+export type MigrationAvailability = 'checking' | 'available' | 'unavailable' | 'failed'
+
+export function migrationAvailability(
+  state: HostMigrationState | undefined,
+): MigrationAvailability {
+  if (state?.canMigrate === true) return 'available'
+  if (state?.canMigrate === false) return 'unavailable'
+  return state?.error ? 'failed' : 'checking'
 }
 
 export function migrationHostKey(hostId: string | null): string {
@@ -68,11 +82,14 @@ export const useMigrationStore = create<MigrationStoreState>(() => ({
 
 const inFlightDetect = new Map<string, Promise<void>>()
 
-/** Runs the millisecond-level external workbench directory existence check & cache status read. */
+/**
+ * Runs the millisecond-level external workbench directory existence check & cache status read.
+ * Only a host that can migrate is not asked again, since another may be updated in the meantime.
+ */
 export async function detectMigration(hostId: string | null, force = false): Promise<void> {
   const key = migrationHostKey(hostId)
   const existing = useMigrationStore.getState().byHost[key]
-  if (!force && existing?.loaded && !existing.error) return
+  if (!force && existing?.canMigrate && !existing.error) return
   const active = inFlightDetect.get(key)
   if (active) return active
 
@@ -98,6 +115,7 @@ export async function detectMigration(hostId: string | null, force = false): Pro
             loading: false,
             sources: result.sources,
             cache: result.cache,
+            canMigrate: result.canMigrate === true,
             error: null,
           },
         },
@@ -110,6 +128,8 @@ export async function detectMigration(hostId: string | null, force = false): Pro
             ...(s.byHost[key] ?? EMPTY_HOST_STATE),
             loaded: true,
             loading: false,
+            // A host from before migration will not learn it by asking again.
+            ...(errorCode(error) === 'unknown_method' ? { canMigrate: false } : {}),
             error: errorMessage(error),
           },
         },

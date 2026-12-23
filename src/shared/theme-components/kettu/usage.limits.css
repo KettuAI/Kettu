@@ -192,3 +192,119 @@ b[data-empty='true'],
 .buttons button:hover {
   color: var(--text-primary);
 }
+
+/* In the menu bar panel: a cell, a row over its bar, and a ring in a strip. */
+.cell,
+.row,
+.mini {
+  box-sizing: border-box;
+  color: var(--tray-ink);
+  font-size: var(--text-caption);
+  cursor: pointer;
+}
+.cell,
+.mini {
+  display: flex;
+  align-items: center;
+  gap: calc(7px * var(--spacing-scale));
+  height: 42px;
+  padding: 0 4px;
+  border-radius: calc(var(--radius) * 4 / 3);
+}
+.mini {
+  justify-content: center;
+  gap: calc(5px * var(--spacing-scale));
+  height: 40px;
+}
+:scope:hover > .cell,
+:scope:hover > .mini {
+  background: var(--tray-tile-hover);
+}
+.stand {
+  display: flex;
+  flex-wrap: wrap;
+  flex: 1;
+  align-items: baseline;
+  gap: 0 4px;
+  min-width: 0;
+  overflow: hidden;
+}
+.who {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.stand .who {
+  flex: 0 0 100%;
+  color: var(--tray-ink-2);
+  line-height: 1.25;
+}
+.cell b,
+.row b,
+.mini b {
+  overflow: hidden;
+  font-weight: 620;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cell b {
+  font-size: calc(11.5px * var(--type-scale-caption));
+  line-height: 1.32;
+}
+.stand .quiet,
+.row .quiet {
+  color: var(--tray-ink-3);
+  white-space: nowrap;
+}
+.stand .quiet {
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: calc(10.5px * var(--type-scale-caption));
+}
+.row {
+  display: flex;
+  flex-direction: column;
+  gap: 3.5px;
+  padding: 1px 0;
+  --k-ok: var(--tray-accent);
+  --k-mid: var(--tray-accent);
+  --k-high: var(--tray-warn-ink);
+  --k-full: var(--tray-danger);
+  --k-track: var(--tray-divider);
+}
+.row .mono {
+  font-family: var(--font-mono);
+}
+.row > .k-bar {
+  flex: none;
+  width: 100%;
+}
+.top {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  line-height: 1.25;
+}
+.row .who {
+  font-weight: 520;
+}
+:scope:hover > .row .who {
+  color: var(--tray-accent);
+}
+.cell b[data-level='high'],
+.row b[data-level='high'] {
+  color: var(--tray-warn-ink);
+}
+.cell b[data-level='full'],
+.row b[data-level='full'] {
+  font-weight: 560;
+}
+.cell b[data-level='full'],
+.row b[data-level='full'],
+.mini b[data-level='full'] {
+  color: var(--tray-danger);
+}
+.mini b[data-level='high'] {
+  color: inherit;
+}

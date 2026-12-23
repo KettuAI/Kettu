@@ -8,9 +8,10 @@ import {
   type BotView,
 } from '@shared/bots'
 import { botDeliveryMerged, botDeliveryWaits, type BotDeliveryAction } from '@shared/bot-delivery'
+import type { WorktreeInspection } from '@shared/git'
 import type { FromSession } from '@shared/thread'
 import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
-import { HostError, notFound } from '../errors'
+import { HostError, isHostError, notFound } from '../errors'
 import { pathKey } from '../paths'
 import {
   deliveryActionText,
@@ -19,7 +20,8 @@ import {
   deliveryMerged,
   isMissingWorktreeOrRepoError,
 } from './delivery'
-import type { WebhookSessions } from './webhook-sessions'
+import type { RequestLedger } from './request-ledger'
+import { HeldCleanups } from './held-cleanups'
 import type { WatchedMap, BotRequestReworkBoundary } from './manager-state'
 import type { BotManagerDeps } from './manager-deps'
 import { DELIVERY_SWEEP_EVERY_MS, DELIVERY_WATCH_MS } from './manager-timings'
@@ -33,7 +35,7 @@ import {
 export interface DeliveryActionsHost {
   readonly deps: BotManagerDeps
   readonly bots: Map<string, Bot>
-  readonly requests: Map<string, BotRequest>
+  readonly requests: RequestLedger
   readonly pendingReports: WatchedMap<string, BotRequest[]>
   disposed(): boolean
   readonly pendingRework: Map<string, BotRequestReworkBoundary>
@@ -47,7 +49,8 @@ export interface DeliveryActionsHost {
     string,
     { failures: number; nextRetryAt: number; stopped: boolean }
   >
-  readonly webhookSessions: WebhookSessions
+  /** Whether a webhook's or a channel's next message goes on in this work's session. */
+  goesOn(request: BotRequest): boolean
   now(): number
   load(): Promise<void>
   refreshReleaseForRequest(bot: Bot | undefined, request: BotRequest): void
@@ -70,7 +73,7 @@ export interface DeliveryActionsHost {
   removeWorkWorktree(
     request: BotRequest,
     why: 'merged' | 'discarded',
-    options?: { explain?: boolean },
+    options?: { explain?: boolean; onUnread?: () => void; expected?: WorktreeInspection },
   ): Promise<'removed' | 'merged_kept' | 'kept' | 'gone'>
   recheckProjectDeliveries(
     projectPath: string,
@@ -79,13 +82,27 @@ export interface DeliveryActionsHost {
   ): Promise<void>
   syncRemoteDelivery(request: BotRequest): Promise<void>
   hasOpenChildWork(request: BotRequest): boolean
+  saveRuntimeSoon(): void
 }
 
 /** What becomes of a finished work's folder: merging, keeping and cleaning up. */
 export class DeliveryActions {
   private deliverySweepInFlight = false
 
-  constructor(private readonly host: DeliveryActionsHost) {}
+  /** Undelivered work whose worktree was in use when it was to be cleaned up. */
+  readonly heldCleanups: HeldCleanups
+
+  constructor(private readonly host: DeliveryActionsHost) {
+    this.heldCleanups = new HeldCleanups({
+      requests: host.requests,
+      now: () => host.now(),
+      disposed: () => host.disposed(),
+      log: (message) => host.deps.log('info', message),
+      inUse: (request) => this.workSessionInUse(request),
+      cleanUp: (request) => this.cleanUpUndelivered(request, 'hold-ended'),
+      changed: () => host.saveRuntimeSoon(),
+    })
+  }
 
   /** Read-only check for whether a local worktree is cleanly merged without attempting removal. */
   private async inspectWorkWorktreeMerged(request: BotRequest): Promise<boolean> {
@@ -121,21 +138,30 @@ export class DeliveryActions {
     } else {
       latest.delivery = deliveryCleaned(latest.delivery, this.host.now(), outcome === 'removed')
     }
-    latest.updatedAt = this.host.now()
-    await this.host.persistRequests()
-    await this.host.syncRemoteDelivery(latest)
-    const bot = this.host.bots.get(latest.botId)
-    if (bot) this.host.syncDeliveryCard(bot, latest)
-    this.host.emitRequest(latest)
-    if (bot) await this.host.emitBotChanged(bot)
+    await this.settleDelivery(latest)
     return true
+  }
+
+  /** Stores a delivery that changed and shows it everywhere. */
+  private async settleDelivery(request: BotRequest): Promise<void> {
+    request.updatedAt = this.host.now()
+    await this.host.persistRequests()
+    await this.host.syncRemoteDelivery(request)
+    const bot = this.host.bots.get(request.botId)
+    if (bot) this.host.syncDeliveryCard(bot, request)
+    this.host.emitRequest(request)
+    if (bot) await this.host.emitBotChanged(bot)
   }
 
   /**
    * The user's answer on a delivery card: hold the merge or let it go on, or, for a change its role
    * file says nothing about, discard it, push it with a pull request or merge it.
    */
-  async deliveryAction(requestId: string, action: BotDeliveryAction): Promise<BotRequest> {
+  async deliveryAction(
+    requestId: string,
+    action: BotDeliveryAction,
+    expected?: WorktreeInspection,
+  ): Promise<BotRequest> {
     await this.host.load()
     this.host.deliveryCleanupFailures.delete(requestId)
     const request = this.host.requests.get(requestId)
@@ -161,8 +187,14 @@ export class DeliveryActions {
       }
       let result: 'removed' | 'merged_kept' | 'kept' | 'gone'
       try {
-        result = await this.host.removeWorkWorktree(request, 'discarded')
+        result = await this.host.removeWorkWorktree(
+          request,
+          'discarded',
+          expected ? { expected } : {},
+        )
       } catch (error) {
+        // It changed since the user looked, so they look again.
+        if (expected && isHostError(error) && error.code === 'conflict') throw error
         if (isMissingWorktreeOrRepoError(error)) {
           this.host.deps.log(
             'warn',
@@ -263,6 +295,18 @@ export class DeliveryActions {
       return 'workPending'
     }
     return null
+  }
+
+  /**
+   * As `workSessionCleanupHold`, for a later try: by then the user may run something in the
+   * worktree, or a restart may have cut off work the user is still to decide on.
+   */
+  private workSessionInUse(request: BotRequest): string | null {
+    const held = this.workSessionCleanupHold(request)
+    if (held !== null || !request.sessionId || request.targetHostId !== null) return held
+    const { sessions } = this.host.deps
+    if (sessions.hasRunningWork?.(request.sessionId) === true) return 'running work'
+    return sessions.workState?.(request.sessionId)?.interrupted != null ? 'interrupted' : null
   }
 
   canAttemptDeliveryCleanup(requestId: string, now: number): boolean {
@@ -386,17 +430,51 @@ export class DeliveryActions {
   }
 
   /**
+   * Tries again for work the user discarded whose worktree could not be removed then. Nobody is
+   * asked now, so it goes only when it holds nothing that would be lost.
+   */
+  private async cleanUpDiscarded(request: BotRequest): Promise<void> {
+    if (this.host.deliveryCleaning.has(request.id) || this.workSessionInUse(request) !== null) {
+      return
+    }
+    this.host.deliveryCleaning.add(request.id)
+    try {
+      const result = await this.host.removeWorkWorktree(request, 'merged')
+      this.host.deliveryCleanupFailures.delete(request.id)
+      const latest = this.host.requests.get(request.id)
+      if (
+        (result !== 'removed' && result !== 'gone') ||
+        latest?.delivery?.choice !== 'discard' ||
+        latest.delivery.cleanedAt !== undefined
+      ) {
+        return
+      }
+      latest.delivery = { ...latest.delivery, cleanedAt: this.host.now() }
+      await this.settleDelivery(latest)
+    } catch (error) {
+      this.recordDeliveryCleanupFailure(request.id, error)
+    } finally {
+      this.host.deliveryCleaning.delete(request.id)
+    }
+    const latest = this.host.requests.get(request.id)
+    if (latest?.delivery?.cleanedAt !== undefined && this.canAutoArchiveFinishedWork(latest)) {
+      await this.maybeAutoArchiveFinishedWork(latest)
+    }
+  }
+
+  /**
    * Removes the worktree of ended work that reported no delivery once nothing in it is left to
-   * keep: no commit outside its base and no uncommitted file. One holding a change stays.
+   * keep: no commit outside its base and no uncommitted file. One holding a change stays. One in
+   * use is tried again once it no longer is.
    */
   async cleanUpUndelivered(request: BotRequest, reason = 'undelivered'): Promise<void> {
-    if (
-      !request.sessionId ||
-      !this.host.requestHasWorktree(request) ||
-      this.host.deliveryCleaning.has(request.id) ||
-      // Its next call goes on in the same worktree; it is cleaned up once no key leads to it.
-      this.host.webhookSessions.holds(request)
-    ) {
+    if (!request.sessionId || !this.host.requestHasWorktree(request)) {
+      this.heldCleanups.drop(request.id)
+      return
+    }
+    // What comes next goes on in the same worktree; it is cleaned up once nothing leads to it.
+    if (this.host.deliveryCleaning.has(request.id) || this.host.goesOn(request)) {
+      if (this.heldCleanups.has(request.id)) this.heldCleanups.wait(request.id, true)
       return
     }
     const held = this.workSessionCleanupHold(request)
@@ -405,13 +483,23 @@ export class DeliveryActions {
         'info',
         `Skipped undelivered worktree cleanup for request ${request.id} (session=${request.sessionId}, branch=${request.branch ?? 'none'}, reason=${reason}): held (${held})`,
       )
+      this.heldCleanups.wait(request.id, false)
       return
     }
     this.host.deliveryCleaning.add(request.id)
     let cleaned = false
     const { status } = request
+    // One that cannot be looked at now, such as on a computer that is offline, may still go later.
+    let unread = false
+    const waitsOn = () => unread && this.heldCleanups.has(request.id)
     try {
-      const result = await this.host.removeWorkWorktree(request, 'merged', { explain: true })
+      const result = await this.host.removeWorkWorktree(request, 'merged', {
+        explain: true,
+        onUnread: () => (unread = true),
+      })
+      // Nothing in it would be lost, but it came to be in use, or is on the computer it is on.
+      if (result === 'merged_kept' || waitsOn()) this.heldCleanups.wait(request.id, true)
+      else this.heldCleanups.drop(request.id)
       if (result === 'removed') {
         this.host.deps.log(
           'info',
@@ -423,6 +511,9 @@ export class DeliveryActions {
         this.host.cleanedUndeliveredWorktrees.add(request.id)
       }
     } catch (error) {
+      if (waitsOn() && !isPermanentDeliveryCleanupError(error)) {
+        this.heldCleanups.wait(request.id, true)
+      } else this.heldCleanups.drop(request.id)
       this.host.deps.log(
         'warn',
         `Could not clean up the worktree of ${request.id}: ${error instanceof Error ? error.message : String(error)}`,
@@ -482,7 +573,7 @@ export class DeliveryActions {
 
   canAutoArchiveFinishedWork(request: BotRequest): boolean {
     if (this.host.disposed() || this.host.requests.get(request.id) !== request) return false
-    if (this.host.webhookSessions.holds(request)) return false
+    if (this.host.goesOn(request)) return false
     const hasWorktree = this.host.requestHasWorktree(request)
     const worktreeCleaned =
       !hasWorktree ||
@@ -588,7 +679,6 @@ export class DeliveryActions {
           !req?.delivery ||
           !this.host.requestHasWorktree(req) ||
           req.delivery.cleanedAt !== undefined ||
-          req.delivery.choice === 'discard' ||
           (req.endedAt ?? req.updatedAt) < since
         ) {
           this.host.deliveryCleanupFailures.delete(requestId)
@@ -598,7 +688,6 @@ export class DeliveryActions {
         (request) =>
           request.delivery !== undefined &&
           request.delivery.cleanedAt === undefined &&
-          request.delivery.choice !== 'discard' &&
           this.host.requestHasWorktree(request) &&
           BOT_TERMINAL_STATUSES.has(request.status) &&
           (request.endedAt ?? request.updatedAt) >= since &&
@@ -623,7 +712,8 @@ export class DeliveryActions {
       }
       for (const request of watched) {
         if (this.host.disposed()) return
-        await this.cleanUpDelivery(request)
+        if (request.delivery?.choice === 'discard') await this.cleanUpDiscarded(request)
+        else await this.cleanUpDelivery(request)
       }
     } finally {
       this.deliverySweepInFlight = false

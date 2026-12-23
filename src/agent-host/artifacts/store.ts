@@ -40,6 +40,7 @@ import { contentPath, versionKey } from './content'
 import { editElement, EditError, type ElementChange } from './element-edit'
 import { newArtifactId, ulid } from './ids'
 import { LiveCanvases, type DetachedCanvas } from './live-canvas'
+import { ViewerEdits } from './viewer-edits'
 import { countPages } from './pages'
 import type {
   ArtifactCallName,
@@ -109,6 +110,10 @@ export interface ArtifactStoreDeps {
   unwatched?(id: string): void
   /** A canvas being worked on changed, for the ports watching the artifact. */
   canvas?(portIds: Iterable<string>, event: CanvasEvent): void
+  /** Asks a window on the port to save the edits its viewers hold, in no version yet. */
+  saveEdits?(portId: string, request: { id: string; client: string; ask: number }): void
+  /** How long the windows asked to save are waited for. */
+  editsWaitMs?: number
   /** How long a canvas stays quiet before the user's changes on it become a version. */
   canvasQuietMs?: number
   /** Initial retry backoff delay for failed live canvas saves. */
@@ -203,6 +208,8 @@ export class ArtifactStore {
   private readonly views = new Map<string, Map<string, string | null>>()
   /** The canvas documents clients are working on, with their changes not yet in a version. */
   readonly canvases: LiveCanvases
+  /** The edits open viewers hold, not yet in a version. */
+  readonly edits: ViewerEdits
   private readonly compared = new Map<string, Promise<ArtifactChanges | null>>()
   /** Highest version notified per artifact so delayed post-write work never sends older versions. */
   private readonly notifiedVersion = new Map<string, number>()
@@ -220,6 +227,11 @@ export class ArtifactStore {
       send: (ports, event) => deps.canvas?.(ports, event),
       ...(deps.canvasQuietMs !== undefined ? { quietMs: deps.canvasQuietMs } : {}),
       ...(deps.canvasRetryMs !== undefined ? { retryMs: deps.canvasRetryMs } : {}),
+    })
+    this.edits = new ViewerEdits({
+      ask: (portId, request) => deps.saveEdits?.(portId, request),
+      now: () => this.now(),
+      ...(deps.editsWaitMs !== undefined ? { waitMs: deps.editsWaitMs } : {}),
     })
   }
 
@@ -341,17 +353,17 @@ export class ArtifactStore {
   }
 
   /**
-   * Reads the latest version under an explicit account id without waiting on `accountTransition`.
+   * Reads a version, the latest by default, under an explicit account id without waiting on `accountTransition`.
    * Used by `LiveCanvases` after awaiting readiness or while flushing an outgoing account.
    */
   getForAccount(
     id: string,
     accountId: string | null,
-    { project }: Reach = {},
+    { project, version }: Reach & { version?: number } = {},
   ): Promise<FoundVersion> {
     return this.callRaw('get', {
       id,
-      version: null,
+      version: version ?? null,
       project: project ?? null,
       accountId,
     })
@@ -382,12 +394,12 @@ export class ArtifactStore {
       at: this.now(),
     })
     if (options.notify === 'if-active') {
-      if (this.accountEpoch === epoch) this.versioned(input.id, version)
+      if (this.accountEpoch === epoch) this.versioned(input.id, version, input.author)
     } else if (
       options.ownerAccountId === null ||
       this.currentAccountId === options.ownerAccountId
     ) {
-      this.versioned(input.id, version)
+      this.versioned(input.id, version, input.author)
     }
     return { version }
   }
@@ -681,7 +693,7 @@ export class ArtifactStore {
       focus ? { doing: doing ?? 'write', focus } : undefined,
       pieces,
     )
-    this.versioned(input.id, version)
+    this.versioned(input.id, version, input.author)
     return { version }
   }
 
@@ -699,22 +711,29 @@ export class ArtifactStore {
     const { project, note, editor, ...rest } = input
     const accountId = this.currentAccountId
     const epoch = this.accountEpoch
-    const { version } = await this.call('restore', {
-      ...rest,
-      project: project ?? null,
-      accountId,
-      note: note ?? null,
-      at: this.now(),
+    const { version } = await this.canvases.restoring(rest, project, (baseVersion) => {
+      if (this.accountEpoch !== epoch) {
+        throw new HostError('conflict', 'Live canvas state was reset')
+      }
+      return this.callRaw('restore', {
+        ...rest,
+        baseVersion,
+        project: project ?? null,
+        accountId,
+        note: note ?? null,
+        at: this.now(),
+      })
     })
     if (this.accountEpoch !== epoch) return { version }
     const pieces = editor ? await this.written(input.id, version) : []
     if (this.accountEpoch !== epoch) return { version }
     this.used(input.id, editor, true, undefined, pieces)
-    this.versioned(input.id, version)
+    this.versioned(input.id, version, input.author)
     return { version }
   }
 
-  private versioned(id: string, version: number): void {
+  private versioned(id: string, version: number, author: string | null): void {
+    if (author === null) this.edits.versioned(id)
     this.deps.changed()
     const highest = this.notifiedVersion.get(id) ?? 0
     if (version <= highest) return
@@ -780,7 +799,9 @@ export class ArtifactStore {
   /** Brings the artifact back from Recently deleted; the user's alone. */
   async undelete(id: string): Promise<void> {
     const { changed } = await this.call('undelete', { id, accountId: this.currentAccountId })
-    if (changed) this.deps.changed()
+    if (!changed) return
+    this.deps.changed()
+    this.canvases.undeleted(id)
   }
 
   /** Removes an artifact in Recently deleted for good; the user's alone. */
@@ -1387,23 +1408,24 @@ export class ArtifactStore {
       ports.delete(portId)
       this.views.get(id)?.delete(portId)
     }
-    if (ports.size === 0) this.unwatched(id)
+    if (ports.size === 0) this.unwatched(id, portId)
     return true
   }
 
   portClosed(portId: string): void {
+    this.edits.portClosed(portId)
     for (const [id, ports] of [...this.watches]) {
       if (!ports.delete(portId)) continue
       this.views.get(id)?.delete(portId)
-      if (ports.size === 0) this.unwatched(id)
+      if (ports.size === 0) this.unwatched(id, null)
       else this.sendActivity(id)
     }
   }
 
-  private unwatched(id: string): void {
+  private unwatched(id: string, portId: string | null): void {
     this.watches.delete(id)
     this.views.delete(id)
-    this.canvases.closed(id)
+    this.canvases.closed(id, portId)
     this.deps.unwatched?.(id)
   }
 }

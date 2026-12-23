@@ -3,6 +3,7 @@
 // few sizes, so the relay learns only those. A message too long for one frame spans several.
 
 import { MAX_NOISE_MESSAGE, type TransportCiphers } from './noise'
+import { wholeJson } from '../whole-text'
 
 /** The longest message, joined from its frames or inflated. */
 export const MAX_MESSAGE = 32 * 1024 * 1024
@@ -91,7 +92,7 @@ function encode(message: ChannelMessage): { kind: number; body: Uint8Array } {
   if (message.kind === 'json') {
     const json = JSON.stringify(message.value) as string | undefined
     if (json === undefined) throw new TypeError('Channel message is not JSON')
-    const body = new TextEncoder().encode(json)
+    const body = new TextEncoder().encode(wholeJson(json))
     checkLength(body.length)
     return { kind: JSON_KIND, body }
   }

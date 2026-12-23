@@ -10,7 +10,7 @@ import {
 } from 'react'
 import {
   Add01Icon,
-  Archive01Icon,
+  Archive03Icon,
   ArrowDown01Icon,
   Cancel01Icon,
   Clock01Icon,
@@ -102,7 +102,6 @@ import { hasMessage } from '@renderer/features/session/composer/drafts'
 import { HostChip } from '@renderer/features/session/composer/host-chip'
 import type { SelectOption } from '@renderer/features/session/composer/levels'
 import { useModeControl } from '@renderer/features/session/composer/mode-control'
-import { BotStartModeEffect } from '@renderer/features/permissions/mode-effects'
 import { isSelect, onCycleKeys } from '@renderer/features/session/composer/options'
 import { PromptBox, type SlashNote } from '@renderer/features/session/composer/prompt-box'
 import { PromptStashTray } from '@renderer/features/session/composer/prompt-stash-tray'
@@ -186,6 +185,7 @@ import { useBrowserStore } from '@renderer/stores/browser'
 import { rawBotIdFromKey, synthesizeOfflineBackupBotView } from '@shared/bot-sidebar-dedupe'
 import { useConfigSyncStore } from '@renderer/stores/config-sync'
 import {
+  botEmptyStartKey,
   isDefaultBotEmptyStart,
   resolveBotEmptyStart,
   useBotsStore,
@@ -243,6 +243,7 @@ import { ChannelMark } from './channel-mark'
 import { useChannelChatHint } from './channel-roles'
 import { useChannelView } from './channel-view'
 import './bot-pages.css'
+import './bot-column-glide.css'
 
 /** 传入 `useStartConfig` 的稳定空对象，隔离常规「新会话」的临时 picks，避免污染 Bot 空对话权限模式。 */
 const EMPTY_START_PICKS: Readonly<Record<string, never>> = {}
@@ -462,12 +463,12 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   }
 
   // 在首帧绘制前写入一次性合成器起点偏移，支持连续点击时中途无缝反向折返。
-  const interruptedTxRef = useRef<number | null>(null)
+  const interruptedRef = useRef<{ x: number; opacity: string | null } | null>(null)
   useLayoutEffect(() => {
     const one = oneRef.current
     const slot = slotRef.current
     if (!one || !dockedGlide || !showProfileArea || floating) {
-      interruptedTxRef.current = null
+      interruptedRef.current = null
       if (one) {
         delete one.dataset.glide
         one.style.removeProperty('--kbp-glide-w')
@@ -477,9 +478,11 @@ export default function BotWorkbench({ botId }: { botId: string }) {
       return
     }
     const width = slot && slot.offsetWidth > 0 ? slot.offsetWidth : dockedWidth
-    const previousTx = interruptedTxRef.current
-    interruptedTxRef.current = null
-    const clampedTx = previousTx === null ? null : Math.min(Math.max(previousTx, 0), width)
+    const previous = interruptedRef.current
+    interruptedRef.current = null
+    const clampedTx = previous && Math.min(Math.max(previous.x, 0), width)
+    const body = slot?.querySelector<HTMLElement>('.kbp-body') ?? null
+    if (previous?.opacity) body?.style.setProperty('--kbp-glide-from-opacity', previous.opacity)
     one.style.setProperty('--kbp-glide-w', `${width}px`)
     if (dockedGlide === 'open') {
       one.style.setProperty('--kbp-glide-open-x', `${clampedTx ?? width}px`)
@@ -490,11 +493,14 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     }
     one.dataset.glide = dockedGlide
     return () => {
-      if (one.dataset.glide && slot) {
-        interruptedTxRef.current = readTranslateX(getComputedStyle(slot).transform)
-      } else {
-        interruptedTxRef.current = null
-      }
+      interruptedRef.current =
+        one.dataset.glide && slot
+          ? {
+              x: readTranslateX(getComputedStyle(slot).transform),
+              opacity: body && getComputedStyle(body).opacity,
+            }
+          : null
+      body?.style.removeProperty('--kbp-glide-from-opacity')
       delete one.dataset.glide
       one.style.removeProperty('--kbp-glide-w')
       one.style.removeProperty('--kbp-glide-open-x')
@@ -505,7 +511,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   useEffect(() => {
     if (!dockedGlide) return
     const timer = window.setTimeout(() => {
-      interruptedTxRef.current = null
+      interruptedRef.current = null
       setDockedGlide(null)
     }, BOT_COLUMN_GLIDE_MS)
     return () => window.clearTimeout(timer)
@@ -1413,7 +1419,7 @@ function TopBarHistoryMenu({
           icon: Undo02Icon,
           onClick: () => void restoreChat(bot.id, target.id).catch(fail),
         },
-        { icon: Archive01Icon },
+        { icon: Archive03Icon },
       )
     } catch (error) {
       fail(error)
@@ -1550,7 +1556,7 @@ function ChatStripRow({
           icon: Undo02Icon,
           onClick: () => void restoreChat(bot.id, target.id).catch(fail),
         },
-        { icon: Archive01Icon },
+        { icon: Archive03Icon },
       )
     } catch (error) {
       fail(error)
@@ -1581,7 +1587,7 @@ function ChatStripRow({
       }
       if (archivedCount > 0) {
         toast(t('chats.archivedOthersToast', { count: archivedCount }), undefined, {
-          icon: Archive01Icon,
+          icon: Archive03Icon,
         })
       }
     } catch (error) {
@@ -1805,7 +1811,7 @@ function ChatChip({
                 />
               }
             >
-              <Glyph icon={isEmpty ? Cancel01Icon : Archive01Icon} size={12} />
+              <Glyph icon={isEmpty ? Cancel01Icon : Archive03Icon} size={12} />
             </TooltipTrigger>
             <TooltipContent>{actionLabel}</TooltipContent>
           </Tooltip>
@@ -1847,7 +1853,7 @@ function ChatChip({
             )}
             <ContextMenuSeparator />
             <ContextMenuItem onClick={onArchive}>
-              <MenuGlyph icon={Archive01Icon} />
+              <MenuGlyph icon={Archive03Icon} />
               <span>{t('chats.archiveThis')}</span>
             </ContextMenuItem>
             <ContextMenuItem variant="destructive" onClick={onRequestDelete}>
@@ -1860,7 +1866,7 @@ function ChatChip({
           <>
             <ContextMenuSeparator />
             <ContextMenuItem onClick={onArchiveOthers}>
-              <MenuGlyph icon={Archive01Icon} />
+              <MenuGlyph icon={Archive03Icon} />
               <span>{t('chats.archiveOthers', { count: otherIdleCount })}</span>
             </ContextMenuItem>
           </>
@@ -2085,7 +2091,7 @@ function AllChatsMenu({
                         onArchive(chat)
                       }}
                     >
-                      <Glyph icon={isEmpty ? Cancel01Icon : Archive01Icon} size={13} />
+                      <Glyph icon={isEmpty ? Cancel01Icon : Archive03Icon} size={13} />
                     </button>
                   )}
                 </DropdownMenuItem>
@@ -2099,7 +2105,7 @@ function AllChatsMenu({
         <DropdownMenuSeparator />
         {shownCanDismiss && (
           <DropdownMenuItem onClick={() => onArchive(shown)}>
-            <MenuGlyph icon={shown.sessionId === null ? Cancel01Icon : Archive01Icon} />
+            <MenuGlyph icon={shown.sessionId === null ? Cancel01Icon : Archive03Icon} />
             <span className="min-w-0 flex-1 truncate">
               {shown.sessionId === null ? t('chats.closeEmpty') : t('chats.archiveThis')}
             </span>
@@ -2113,7 +2119,7 @@ function AllChatsMenu({
         )}
         <DropdownMenuSub>
           <DropdownMenuSubTrigger disabled={archived.length === 0}>
-            <MenuGlyph icon={Archive01Icon} />
+            <MenuGlyph icon={Archive03Icon} />
             <span className="min-w-0 flex-1 truncate">{t('chats.archived')}</span>
             <span className="text-caption text-tertiary tabular-nums">
               {botChatCount(bot, 'archived')}
@@ -2200,13 +2206,15 @@ export function BotEmptyComposer({
   const { t: tc } = useTranslation('composer')
   const shownChat = chat ?? botChats(bot)[0]!
   const isMain = shownChat.kind === 'main'
+  // `pendingMain` is the default chat's, which the first chat need not be any more.
+  const sendsToMain = isMain && isBotDefaultChat(bot, shownChat)
   const showHero = soleEmpty ?? isMain
-  const sendMain = useBotsStore((s) => s.sendMain)
+  const pendingKey = botEmptyStartKey(bot.id, shownChat.id)
   const sendChat = useBotsStore((s) => s.sendChat)
   const storePending = useBotsStore((s) =>
-    isMain
-      ? (s.pendingMain?.[bot.id] ?? s.pendingChat?.[shownChat.id] ?? null)
-      : (s.pendingChat?.[shownChat.id] ?? null),
+    sendsToMain
+      ? (s.pendingMain?.[bot.id] ?? s.pendingChat?.[pendingKey] ?? null)
+      : (s.pendingChat?.[pendingKey] ?? null),
   )
   const sendKey = useSettingsStore((s) => s.settings.general.sendKey)
   const gutter = useScrollbarGutter()
@@ -2284,18 +2292,6 @@ export function BotEmptyComposer({
               !botModeAllowedByCeiling(start.agentId, choice, chatCeiling),
           }
         : {}),
-      explain: (value) => (
-        <BotStartModeEffect
-          hostId={hostId}
-          bot={bot}
-          chat={shownChat}
-          agentId={start.agentId}
-          mode={value}
-          picked={!!start.mode}
-          startMode={startEntry?.startMode}
-          config={startCfg}
-        />
-      ),
       foot:
         chatOutside && chatCeiling !== 'full' ? (
           <span className="mt-1 block border-t border-(--border-subtle) pt-1.5">
@@ -2396,9 +2392,9 @@ export function BotEmptyComposer({
   }, [])
   useEffect(() => {
     const botsState = useBotsStore.getState()
-    const pendingInStore = isMain
-      ? Boolean(botsState.pendingMain?.[bot.id] ?? botsState.pendingChat?.[shownChat.id])
-      : Boolean(botsState.pendingChat?.[shownChat.id])
+    const pendingInStore = sendsToMain
+      ? Boolean(botsState.pendingMain?.[bot.id] ?? botsState.pendingChat?.[pendingKey])
+      : Boolean(botsState.pendingChat?.[pendingKey])
     if (sendingRef.current || pendingInStore) return
     if (offline) {
       prepareBotChatFor(null)
@@ -2413,8 +2409,8 @@ export function BotEmptyComposer({
     offline,
     hostId,
     bot.id,
-    shownChat.id,
-    isMain,
+    pendingKey,
+    sendsToMain,
     composerTarget.botId,
     start.agentId,
     start.model,
@@ -2477,17 +2473,11 @@ export function BotEmptyComposer({
           }
         : undefined
     try {
-      const res = isMain
-        ? await sendMain(bot.id, text, {
-            content,
-            ...(picked ? { start: picked } : {}),
-            ...(claimedPreparedId ? { preparedId: claimedPreparedId } : {}),
-          })
-        : await sendChat(bot.id, shownChat.id, text, {
-            content,
-            ...(picked ? { start: picked } : {}),
-            ...(claimedPreparedId ? { preparedId: claimedPreparedId } : {}),
-          })
+      const res = await sendChat(bot.id, shownChat.id, text, {
+        content,
+        ...(picked ? { start: picked } : {}),
+        ...(claimedPreparedId ? { preparedId: claimedPreparedId } : {}),
+      })
       const createdSessionId = resolveBotChatSessionId(
         { mainSessionId: res.bot.mainSessionId, chats: botChats(res.bot) },
         shownChat,

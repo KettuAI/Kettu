@@ -80,6 +80,7 @@ function ThemedStatus({
   waiting,
   since,
   tokens: added,
+  thought,
   silent,
 }: {
   of: ActiveComponent<'thread.working'>
@@ -88,6 +89,7 @@ function ThemedStatus({
   waiting: boolean
   since: number | null
   tokens: number | null
+  thought: number | null
   silent: { since: number; error: string | null } | null
 }) {
   const now = useSeconds()
@@ -101,6 +103,7 @@ function ThemedStatus({
         waiting,
         ...(since === null ? {} : { since: secondsFrom(since) }),
         ...(added === null ? {} : { tokens: added }),
+        ...(thought === null ? {} : { thinkingTokens: thought }),
         ...(silent
           ? {
               silent: {
@@ -143,6 +146,9 @@ export const TurnStatus = memo(function TurnStatus({
     useShallow((s) => replicaTurnPhase(s.replicas[sessionId])),
   )
   const modelWait = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.modelWait ?? null)
+  const thinkingTokens = useThreadsStore(
+    (s) => s.replicas[sessionId]?.state?.session.thinkingTokens ?? 0,
+  )
   const clockOffset = useThreadsStore((s) => s.replicas[sessionId]?.clockOffset ?? 0)
   const writing = useThreadsStore((s) => replicaWritingId(s.replicas[sessionId]) !== null)
   const asked = useThreadsStore((s) => askedStep(s.replicas[sessionId]?.state))
@@ -224,6 +230,15 @@ export const TurnStatus = memo(function TurnStatus({
               : device.state === 'using'
                 ? t('control:status.using.app', { target: device.name })
                 : (modelWaitLabel ?? t(`thread.phase.${phase}`, { count }))
+  // The thought's estimate follows its own label only, never one of an app or a step to do.
+  const thought =
+    phase === 'thinking' &&
+    thinkingTokens > 0 &&
+    !waiting &&
+    page === null &&
+    device.state !== 'using'
+      ? thinkingTokens
+      : null
   const modelWaitError = showsModelWait && modelWait.error ? modelWait.error : null
   if (themed) {
     return (
@@ -234,6 +249,7 @@ export const TurnStatus = memo(function TurnStatus({
         waiting={waiting}
         since={startedAt === null ? null : startedAt + clockOffset}
         tokens={added}
+        thought={thought}
         silent={
           showsModelWait ? { since: modelWait.since + clockOffset, error: modelWaitError } : null
         }
@@ -276,6 +292,14 @@ export const TurnStatus = memo(function TurnStatus({
         {text}
         {!waiting && <StatusGlint text={text} />}
       </span>
+      {thought !== null && (
+        <>
+          {separator}
+          <span aria-live="off" className="shrink-0 tabular">
+            {t('thread.thinkingTokens', { count: thought, tokens: tokens(thought, tokenUnit) })}
+          </span>
+        </>
+      )}
       {showsModelWait && (
         <>
           {separator}

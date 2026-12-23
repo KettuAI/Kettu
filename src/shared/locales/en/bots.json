@@ -70,6 +70,22 @@
       "more_other": "{{count}} more Bots · show them all",
       "unread": "Unread"
     },
+    "groups": {
+      "createTitle": "New Bot group",
+      "createAssignHint": "“{{bot}}” will be added to this group.",
+      "namePlaceholder": "e.g. Ops, Reviews, Research",
+      "new": "New Bot group…",
+      "newBot": "New Bot in this group…",
+      "renameAria": "Rename Bot group",
+      "emptyHint": "Drag Bots here",
+      "empty": "No Bots",
+      "offline": "This computer is offline",
+      "unchanged": "“{{name}}” wasn’t changed on {{hosts}}",
+      "renamedPartly": "Renamed to “{{name}}”, but not on {{hosts}}",
+      "dissolvedPartly": "Ungrouped “{{name}}”, but not on {{hosts}}",
+      "restoreFailed": "Couldn’t restore “{{name}}” on {{hosts}}",
+      "fileFailed": "Created “{{bot}}”, but couldn’t put it into “{{group}}”: {{error}}"
+    },
     "menu": {
       "edit": "Edit Bot…",
       "showIn": "Show workspace in {{name}}",
@@ -1780,7 +1796,9 @@
       "kept": "worktree kept"
     },
     "waitsTitle": "{{project}} is ready, how to deliver it",
-    "stuckTitle": "{{project}} is not delivered"
+    "stuckTitle": "{{project}} is not delivered",
+    "discardTitle": "Discard “{{summary}}”?",
+    "discardBody": "Its worktree and branch are deleted. This work is saved nowhere else."
   },
   "workflow": {
     "step": "Step {{at}} / {{total}} · {{name}}",
@@ -1903,6 +1921,7 @@
     "onDemandTag": "On-demand script",
     "scanningDetected": "Scanning external Bots…",
     "scanUnavailable": "Couldn’t scan automatically",
+    "orcaUnavailable": "Bots can’t be read from Orca yet. Choose a Kettu export or a Bot folder below.",
     "offlineHeading": "Offline packages & folders",
     "zipCardTitle": "Kettu export (.zip)",
     "zipCardSub": "Exported Bot archive",

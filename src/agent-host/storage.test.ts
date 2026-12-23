@@ -26,17 +26,16 @@ import {
   parseAgentUpdatesFile,
   parseProjectsFile,
   parseRoutinesFile,
-  parseRunningSessionsFile,
   parseSessionsFile,
   projectsFile,
   routinesFile,
-  runningSessionsFile,
   sessionsFile,
   writeFileAtomic,
   writeFileAtomicExclusive,
   type Migration,
   type SessionRecord,
 } from './storage'
+import { parseRunningSessionsFile, runningSessionsFile } from './sessions/running-file'
 import type { UnreadableEntry } from './unreadable'
 import { parseAgentOptionsFile } from './agent-options'
 import { Projects } from './projects'
@@ -580,6 +579,29 @@ describe('the host files', () => {
     await store.flush()
     expect(store.file).toBe(path.join(dir, 'state', 'sessions.json'))
     expect(await sessionsFile(dir, log).load()).toEqual({ version: 1, sessions: [session] })
+  })
+
+  it('repairs a summary an older version cut through an emoji, and only that', async () => {
+    const file = path.join(dir, 'state', 'sessions.json')
+    const cut = (summary: string): SessionRecord => ({
+      ...session,
+      lastTurn: { reason: 'end_turn', endedAt: 5, workedMs: 3, summary },
+    })
+    const records = [cut('done \ud83e'), cut('a\ud83eb'), cut('fine \ud83e\udd8a')]
+    const text = JSON.stringify({ version: 1, sessions: records })
+    await mkdir(path.dirname(file), { recursive: true })
+    // Twice, as an older version that ran in between writes the half back.
+    for (let run = 0; run < 2; run++) {
+      await writeFile(file, text)
+      const store = sessionsFile(dir, log)
+      expect((await store.load()).sessions).toEqual([
+        cut('done '),
+        cut('a\ufffdb'),
+        cut('fine \ud83e\udd8a'),
+      ])
+      await store.flush()
+      expect(await readFile(file, 'utf8')).toBe(text)
+    }
   })
 
   it('validates every session field', () => {
@@ -1498,6 +1520,29 @@ describe('the host files', () => {
     await store.flush()
     expect(await routinesFile(dir, log).load()).toEqual({ version: 1, routines: [routine] })
 
+    // Only a one-time routine that is on owes a run; a wait that does not read is left out.
+    const owed = { for: 'plan_limit' as const, at: 3 }
+    const once = {
+      ...routine,
+      trigger: {
+        kind: 'schedule' as const,
+        schedule: { kind: 'once' as const, at: '2026-11-25T12:01' },
+      },
+    }
+    expect(
+      parseRoutinesFile({
+        routines: [
+          { ...once, waiting: owed },
+          { ...once, waiting: { for: 'rain', at: 3 } },
+          { ...once, enabled: false, waiting: owed },
+          { ...routine, waiting: owed },
+        ],
+      }),
+    ).toEqual({
+      version: 1,
+      routines: [{ ...once, waiting: owed }, once, { ...once, enabled: false }, routine],
+    })
+
     // A routine saved before the setting existed keeps the sessions of its latest 100 runs.
     const older = Object.fromEntries(
       Object.entries(routine).filter(([key]) => key !== 'keptRunSessions'),
@@ -1536,6 +1581,23 @@ describe('the host files', () => {
       version: 1,
       routines: [routine],
     })
+
+    // The chat its results go to is kept whole, and one that names no chat sends nowhere.
+    const deliverTo = {
+      botId: 'bot-1',
+      channelKey: 'plugin:chat:main',
+      chatId: 'dm-1',
+      direct: true,
+      channelTitle: 'Chat',
+      chatTitle: null,
+    }
+    const delivering = { ...withBot, deliverTo }
+    expect(parseRoutinesFile({ routines: [delivering] })).toEqual({
+      version: 1,
+      routines: [delivering],
+    })
+    const broken = { ...withBot, deliverTo: { ...deliverTo, chatId: '' } }
+    expect(parseRoutinesFile({ routines: [broken] })).toEqual({ version: 1, routines: [withBot] })
 
     // Optional inheritBotAgent persists only when true; false is omitted and non-booleans fail.
     const inheriting = { ...routine, botId: 'bot-1', inheritBotAgent: true }
@@ -2576,6 +2638,18 @@ describe('the host files', () => {
       version: 1,
       agents: { antigravity: { account: null, limits: [], acceptedEmail: 'a@example.com' } },
     })
+    // Whose the limits are is kept as hashes only.
+    const owned = (limitsOwner: unknown): unknown =>
+      parseAgentsFile({ agents: { antigravity: { account, limits: [], limitsOwner } } })
+    const hash = 'a1'.repeat(32)
+    expect(owned({ id: 'acct-1', email: hash })).toEqual({
+      version: 1,
+      agents: { antigravity: { account, limits: [], limitsOwner: { id: 'acct-1', email: hash } } },
+    })
+    expect(owned({ email: 'a@example.com' })).toEqual({
+      version: 1,
+      agents: { antigravity: { account, limits: [] } },
+    })
     // Legacy signInEnds fields from older state files are dropped on read.
     const ends = Date.parse('2026-12-02T13:46:01.033Z')
     expect(
@@ -2887,6 +2961,18 @@ describe('the host files', () => {
           origin: 'subagent' as const,
           parentId: 'step-1',
         },
+        {
+          sessionId: 's4',
+          startedAt: 1_764_199_995_000,
+          waitingForUser: false,
+          message: {
+            item: { id: 'q1', at: 1, content: [{ type: 'text' as const, text: 'hi' }] },
+            entryId: 'e:4',
+            giving: true as const,
+          },
+          took: ['q1'],
+          channelMessage: 'm1',
+        },
       ],
     }
     store.save(doc)
@@ -3027,7 +3113,7 @@ describe('the host files', () => {
       // Another client still shows the defaults when it changes only the prefix.
       expect(
         projects.updateWorktreeSettings('/work/app', { branchTemplate: 'alpha/{slug}' }),
-      ).toEqual({ ...saved, branchTemplate: 'alpha/{slug}' })
+      ).toEqual({ ...saved, branchTemplate: 'alpha/{slug}', setupMinutes: 10 })
       projects.updateWorktreeSettings('/work/app', { copy: [] })
       projects.updateWorktreeSettings('/work/app', { defaultWorkspace: 'inherit' })
       await projects.flush()
@@ -3041,8 +3127,66 @@ describe('the host files', () => {
         waitForSetup: false,
         repositories: ['/work/app/api'],
         botsOnCurrentBranch: true,
+        setupMinutes: 10,
       })
       expect(() => reloaded.updateWorktreeSettings('/work/other', { copy: [] })).toThrow()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('limits the setup command to 10 minutes unless the project says otherwise (#10196)', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'kettu-wt-minutes-'))
+    const log = () => {}
+    const load = async () => {
+      const projects = new Projects({
+        file: projectsFile(dir, log),
+        platform: 'linux',
+        now: () => 10,
+        realpath: async (value) => value,
+        isDirectory: async () => true,
+      })
+      await projects.load()
+      return projects
+    }
+    const file = path.join(dir, 'state', 'projects.json')
+    const stored = async () =>
+      (JSON.parse(await readFile(file, 'utf8')) as { projects: { worktree?: object }[] })
+        .projects[0]!.worktree
+
+    try {
+      const projects = await load()
+      await projects.add('/work/app')
+      // As a client from before the setting saves: without it.
+      const older = {
+        branchTemplate: 'kettu/{slug}',
+        copy: [],
+        setup: 'make',
+        waitForSetup: true,
+      }
+      projects.setWorktreeSettings('/work/app', older)
+      await projects.flush()
+      expect(await stored()).toEqual({ setup: 'make' })
+      expect((await load()).worktreeSettings('/work/app').setupMinutes).toBe(10)
+
+      projects.updateWorktreeSettings('/work/app', { setupMinutes: 60 })
+      projects.setWorktreeSettings('/work/app', { ...older, setup: 'make all' })
+      await projects.flush()
+      expect((await load()).worktreeSettings('/work/app')).toMatchObject({
+        setup: 'make all',
+        setupMinutes: 60,
+      })
+
+      // One that does not read is dropped alone.
+      await writeFile(file, (await readFile(file, 'utf8')).replace(/60/, '6000'))
+      expect((await load()).worktreeSettings('/work/app')).toMatchObject({
+        setup: 'make all',
+        setupMinutes: 10,
+      })
+
+      projects.updateWorktreeSettings('/work/app', { setupMinutes: 10 })
+      await projects.flush()
+      expect(await stored()).toEqual({ setup: 'make all' })
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
@@ -3171,6 +3315,22 @@ describe('the host files', () => {
         { providerId: 'my-gemini', auto: true },
       ])
       expect(reloadedGiven.decided).toEqual({ gemini: ['my-gemini', 'glm'] })
+
+      // One provider twice, as a move left it once: the user's own binding stays, in its place.
+      const own = { providerId: 'glm', mainModel: 'glm-5', convert: false }
+      const twice = agentProvidersFile(dir, log)
+      twice.save({
+        version: 1,
+        legacyMigrated: true,
+        agents: {
+          gemini: { bindings: [{ providerId: 'glm', auto: true }, { providerId: 'glm-2' }, own] },
+          codex: { bindings: [own, { providerId: 'glm', auto: true }] },
+        },
+      })
+      await twice.flush()
+      const merged = await agentProvidersFile(dir, log).load()
+      expect(merged.agents.gemini?.bindings).toEqual([{ providerId: 'glm-2' }, own])
+      expect(merged.agents.codex?.bindings).toEqual([own])
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

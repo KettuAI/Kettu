@@ -1045,6 +1045,7 @@ export class ExtensionTools {
           summary: skill.description,
           installed: installedSkillIds.has(skill.id),
           riskSummary: 'content-only',
+          ...(skill.blocked ? { note: `Cannot be installed: ${skill.blocked}` } : {}),
         })
       }
     }
@@ -1515,7 +1516,7 @@ export class ExtensionTools {
             : ''
         const text =
           (again
-            ? `Loaded plugin "${installed.contents.title}" (id ${installed.id}) from its folder again. ${RELOAD_PLUGIN} does so without a card while it asks for nothing more.`
+            ? `Loaded plugin "${installed.contents.title}" (id ${installed.id}) from its folder again. ${RELOAD_PLUGIN} does so without a card while it asks for nothing more and adds or changes no skill, command, role or workflow.`
             : asked
               ? `Installed plugin "${installed.contents.title}" (id ${installed.id}).`
               : `Installed plugin "${installed.contents.title}" (id ${installed.id}); the user can undo this from the thread.`) +
@@ -1578,6 +1579,11 @@ export class ExtensionTools {
         if (!entry) {
           throw new Refusal(
             `Skill "${id}" was not found in the built-in catalog. Use ${SEARCH_MARKETPLACE} to find its exact id.`,
+          )
+        }
+        if (entry.blocked) {
+          throw new Refusal(
+            `Nothing was done: "${entry.name}" cannot be installed. ${entry.blocked}`,
           )
         }
         const conflict = installed.find((s) => s.name === entry.name)

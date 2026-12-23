@@ -53,6 +53,7 @@ import {
 } from '@renderer/stores/updates'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { ReleaseNotesContent, ReleaseNotesSkeleton } from './release-notes-content'
+import { ReleaseNotesRangeNote } from './release-notes-range-note'
 import {
   releaseNotesViewFromItems,
   useCompactDialogHeight,
@@ -119,7 +120,12 @@ function useUpdateDialogRange(
   open: boolean,
   targetVersion: string | null,
   currentVersion: string | null,
-): { range: ReleaseNotesRange | null; loading: boolean } {
+): {
+  range: ReleaseNotesRange | null
+  loading: boolean
+  retrying: boolean
+  retry: () => void
+} {
   const normalizedTarget = targetVersion ? releaseNotesCacheKey(targetVersion) : null
   const normalizedFrom = useMemo(() => {
     if (!normalizedTarget || !currentVersion) return null
@@ -137,6 +143,7 @@ function useUpdateDialogRange(
 
   const [fetched, setFetched] = useState<{ key: string; range: ReleaseNotesRange } | null>(null)
   const [skeletonKey, setSkeletonKey] = useState<string | null>(null)
+  const [retryingKey, setRetryingKey] = useState<string | null>(null)
 
   const resolvedRange =
     cachedRange ?? (rangeKey && fetched?.key === rangeKey ? fetched.range : null)
@@ -173,9 +180,30 @@ function useUpdateDialogRange(
     }
   }, [open, normalizedTarget, normalizedFrom, rangeKey, cachedRange])
 
+  // What was read stays on screen while the rest is asked for again.
+  const retry = () => {
+    if (!normalizedTarget || !rangeKey || retryingKey === rangeKey) return
+    setRetryingKey(rangeKey)
+    window.kettu.updates
+      .releaseNotesRange(normalizedTarget, {
+        ...(normalizedFrom ? { fromVersion: normalizedFrom } : {}),
+        revalidate: true,
+      })
+      .then((nextRange) => {
+        setCachedReleaseNotesRange(nextRange, normalizedFrom)
+        setFetched({ key: rangeKey, range: nextRange })
+      })
+      .catch((error: unknown) =>
+        console.warn(`Could not read the release notes again: ${errorMessage(error)}`),
+      )
+      .finally(() => setRetryingKey((prev) => (prev === rangeKey ? null : prev)))
+  }
+
   return {
     range: resolvedRange,
     loading: Boolean(open && rangeKey && !resolvedRange && skeletonKey === rangeKey),
+    retrying: rangeKey !== null && retryingKey === rangeKey,
+    retry,
   }
 }
 
@@ -199,6 +227,7 @@ export interface UpdateDialogViewProps {
   range?: ReleaseNotesRange | null
   /** 区间聚合日志是否处于加载中（且超过防闪烁阈值）。 */
   rangeLoading?: boolean
+  rangeRetrying?: boolean
   highlights: string[]
   /** 多版本时选中的版本；为空或不在区间内时展示最新版本。 */
   selectedVersion?: string | null
@@ -215,6 +244,8 @@ export interface UpdateDialogViewProps {
   now: number
   defaultButton: RefObject<HTMLButtonElement | null>
   onSelectVersion?: (version: string) => void
+  /** Asks again for the versions of the range that were not read. */
+  onRetryRange: () => void
   onOpenChange: (open: boolean) => void
   onRestartNow: () => void
   onRestartWhenIdle: () => void
@@ -234,6 +265,7 @@ export function UpdateDialogView({
   currentVersion = null,
   range = null,
   rangeLoading = false,
+  rangeRetrying = false,
   highlights,
   selectedVersion = null,
   highlightImageUrl = null,
@@ -246,6 +278,7 @@ export function UpdateDialogView({
   now,
   defaultButton,
   onSelectVersion,
+  onRetryRange,
   onOpenChange,
   onRestartNow,
   onRestartWhenIdle,
@@ -461,6 +494,10 @@ export function UpdateDialogView({
           </div>
         )}
 
+        {range && (
+          <ReleaseNotesRangeNote range={range} retrying={rangeRetrying} onRetry={onRetryRange} />
+        )}
+
         {hasNotesBlock && (
           <div
             data-slot="update-dialog-body-shell"
@@ -570,11 +607,12 @@ export function UpdateDialog() {
     [work, status, hostSupportsConfirm, selfDeviceId],
   )
   const waiting = timing.waiting
-  const { range, loading: rangeLoading } = useUpdateDialogRange(
-    shown,
-    ready?.version ?? null,
-    current,
-  )
+  const {
+    range,
+    loading: rangeLoading,
+    retrying: rangeRetrying,
+    retry: retryRange,
+  } = useUpdateDialogRange(shown, ready?.version ?? null, current)
   const compactHeight = useCompactDialogHeight(shown)
   const [selectedVersion, setSelectedVersion] = useState<string | null>(null)
   const [pendingAction, setPendingAction] = useState<UpdateDialogPendingAction | null>(null)
@@ -695,11 +733,13 @@ export function UpdateDialog() {
       currentVersion={current}
       range={range}
       rangeLoading={rangeLoading}
+      rangeRetrying={rangeRetrying}
       highlights={highlights}
       selectedVersion={activeRelease?.version ?? null}
       highlightImageUrl={highlightImageUrl}
       compactHeight={compactHeight}
       onSelectVersion={setSelectedVersion}
+      onRetryRange={retryRange}
       work={work}
       waiting={waiting}
       timing={timing}

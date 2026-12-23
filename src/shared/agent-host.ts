@@ -79,6 +79,8 @@ export type {
 import type { SessionFailureReason } from './session-failure'
 import type {
   DiscoverImportableParams,
+  ImportableTitlesParams,
+  ImportableTitlesResult,
   DiscoverImportableResult,
   DiscoveredImportProject,
   DiscoveredImportSession,
@@ -198,6 +200,7 @@ import type {
   AgentInboxItem,
   AgentInboxListStatus,
 } from './agent-inbox'
+import type { SessionReminder, SessionReminderHow, SetReminderParams } from './session-reminders'
 import type { ArtifactChanges } from './artifact-changes'
 import type { OfficeSummary } from './artifact-office-file'
 import type { ArtifactConsentAsk, ArtifactConsentRow, RuntimeAnswer } from './artifact-capabilities'
@@ -209,8 +212,8 @@ import type {
   VersionSummary,
 } from './artifacts'
 import type { CommentAnchor, CommentThread, SentThreadScope } from './artifact-comments'
-import type { CanvasEvent, CanvasState } from './artifact-canvas'
-import type { CanvasOp } from './canvas-doc'
+import type { CanvasEvent } from './artifact-canvas'
+import type { ArtifactEditsContract } from './artifact-edits'
 import type { ParamValue } from './artifact-params'
 import type { ArtifactPosition } from './artifact-positions'
 import type { PreviewStyle } from './artifact-runtime/page-messages'
@@ -304,6 +307,7 @@ import type {
 import type { HostLoad, HostLoadWatch } from './host-load'
 import type { IdleReleaseState } from './idle-release'
 import type { ModeRank, WorkflowPermissionMode } from './permission-modes'
+import type { BotGroup, BotGroupsState } from './bot-groups'
 import type { ProjectGroup } from './project-groups'
 export {
   MAX_PROJECT_GROUP_ID,
@@ -314,7 +318,12 @@ export {
 import type { DetectedProjectIcon, ProjectIcon } from './project-icon'
 import type { NoProject } from './no-project'
 export type { NoProject } from './no-project'
-import type { ProjectFolderChange, ProjectFolderCheck, ProjectFolderMove } from './project-move'
+import type {
+  ProjectFolderChange,
+  ProjectFolderCheck,
+  ProjectFolderMove,
+  ProjectOpenCheck,
+} from './project-move'
 export type {
   DetectedProjectIcon,
   ProjectIcon,
@@ -386,6 +395,7 @@ import type {
   MarketPublished,
   MarketPublisher,
   MarketRuntimeTier,
+  MarketSharedListing,
   MarketVersionFiles,
   MineListing,
   PublishDraft,
@@ -407,6 +417,7 @@ import type {
   CommunityInstalled,
   CommunityItem,
   CommunityListing,
+  CommunityNeeds,
   CommunityWorkflow,
 } from './market-community'
 import type { WebLinkPreviewResult } from './plugin-refs'
@@ -472,6 +483,7 @@ import type {
 import type { PortConnectionState } from './port-rpc'
 import type { PathCompletion, PathPlaces } from './remote/host-admin'
 import type { ReportOrigin } from './report'
+import type { RoutineChat, RoutineDelivery } from './routine-delivery'
 import type {
   KeptRunSessions,
   PermissionScope,
@@ -529,6 +541,8 @@ import type {
   TaskStepModelPolicy,
   TaskSummary,
   TaskView,
+  TaskLeftWorktree,
+  TaskWorktreeRemoved,
   TaskWorktreeChoice,
 } from './workflow'
 import type { ClockRequest, UsageScope, UsageStatus, UsageSummary, UsageTotal } from './usage'
@@ -588,7 +602,8 @@ export interface AgentAccount {
   tier?: string
   /**
    * An opaque hash of the vendor's own id for the account, the same on every computer, for an agent
-   * whose sign-in may name no email. Only for comparing accounts: never shown, logged or reported.
+   * whose sign-in may name no email or whose email may have several workspaces. Only for comparing
+   * accounts: never shown, logged or reported.
    */
   id?: string
 }
@@ -898,6 +913,12 @@ export interface AgentTask {
  */
 export type VersionMoveReason = 'registry' | 'manifest' | 'broken' | 'bundled'
 
+/**
+ * What came of reading an agent's options by hand: they were read, they are read once its running
+ * sessions are done, or the agent gives none without a session of the user's.
+ */
+export type OptionsRefresh = 'read' | 'later' | 'unread'
+
 /** The user's own program a start runs, such as Claude Code's or Codex's CLI. */
 export interface AgentCli {
   command: string // looked up on PATH, such as claude
@@ -1155,6 +1176,8 @@ export interface AgentStatus {
   harnessNote?: { title: string; body: string } | null
   limits: PlanLimit[] // subscription windows, see plan limits in the session model
   limitsError?: string // why the last limits read failed, until one succeeds; `limits` stay
+  /** The agent was switched to another account, whose limits are still being read. */
+  limitsPending?: true
   /** Structured recovery action paired with `limitsError`, such as vendor account verification. */
   limitsErrorAction?: LimitsErrorAction
   /** Codex's reset credits on a ChatGPT sign-in; absent when none were read or it holds none. */
@@ -1767,6 +1790,8 @@ export interface SessionSummary {
   // The user marked it unread, which lasts until they open it again. `attention` still names a wait
   // or a failure first; absent otherwise and from older hosts
   manualUnread?: true
+  /** A card about a folder's own settings waits in it, or only below, in one started from it. */
+  folderAsk?: 'here' | 'below'
   // What waits for the user in this session alone: its requests, and on newer hosts its workflow
   // suggestions that wait for an answer, until answered or the session's next turn starts
   permissionCount: number
@@ -1846,12 +1871,6 @@ export interface SessionSummary {
   // Set when an actively running turn was interrupted by a restart, update, or crash; absent when
   // cleared or on older hosts
   interrupted?: SessionInterrupted | null
-  /**
-   * What answers the agent's permission requests besides the user: Kettu, within `scope`, or with
-   * null only the session's permission mode. Absent when something else does and from older hosts,
-   * so a client then says nothing about what the session may do.
-   */
-  permission?: { scope: PermissionScope | null }
   /** 活跃或历史 Swarm 协同的轻量徽标摘要；非 Swarm 会话缺省或为 null。 */
   swarm?: SwarmBadgeSummary | null
 }
@@ -2388,7 +2407,7 @@ export interface RetrySwitchAgentParams {
 export type SessionCreateWorktree =
   { base: string; branch?: string; repositories?: string[] } | { path: string }
 
-export interface HostContract extends PluginContract {
+export interface HostContract extends PluginContract, ArtifactEditsContract {
   'agents.list': { params: void; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
   'agents.reloadEnvironment': { params: void; result: AgentStatus[] }
@@ -2459,6 +2478,8 @@ export interface HostContract extends PluginContract {
   // Reads the options of an agent none are cached for, starting it if need be, before New session
   // has a folder; rejects with the reason.
   'agents.readFirstOptions': { params: { agentId: AgentId }; result: void }
+  // Reads an agent's options now, however fresh the kept ones are; rejects with the reason.
+  'agents.refreshOptions': { params: { agentId: AgentId }; result: OptionsRefresh }
   'agents.refreshLimits': { params: { agentId: AgentId; force?: boolean }; result: void }
   /** Spends one reset credit, which cannot be undone; `requestId` makes a retry spend no second. */
   'agents.spendReset': {
@@ -2621,6 +2642,8 @@ export interface HostContract extends PluginContract {
   }
   // Copies a skill's files onto the host; the caller then adds the entry to settings.marketplace.skills.
   'market.addSkill': { params: { source: SkillSource }; result: MarketSkill }
+  // Stops the download a catalog skill's market.addSkill waits on, which then fails as cancelled.
+  'market.cancelAddSkill': { params: { id: string }; result: void }
   // 读取已安装、内置或本地技能的 SKILL.md 正文与文件树（限大小并防路径穿越）。
   'market.skillFiles': {
     params: { id: string; kind?: 'installed' | 'builtin' | 'local'; path?: string }
@@ -2720,6 +2743,10 @@ export interface HostContract extends PluginContract {
     result: CommunityDirectory
   }
   'market.communityListing': { params: { id: string }; result: CommunityListing }
+  /** The listing a `kettu://marketplace/...` link names; nothing is installed or counted. */
+  'market.sharedListing': { params: { address: string }; result: MarketSharedListing }
+  /** Whether the host's Kettu is too old to install a listing's current version. */
+  'market.communityNeeds': { params: { id: string }; result: CommunityNeeds }
   // What a person at Kettu picked for Discover's Featured, in order; empty when nobody did.
   'market.communityFeatured': { params: { refresh?: boolean }; result: CommunityItem[] }
   // A workflow listing's flow for its page, before it is added: only the current version's
@@ -2850,7 +2877,11 @@ export interface HostContract extends PluginContract {
     result: PublishResult
   }
   'projects.list': { params: void; result: Project[] }
-  'projects.add': { params: { path: string }; result: Project }
+  // Whether to ask the user first, as the folder is an extra one of a project that lost its own.
+  'projects.checkOpen': { params: { path: string }; result: ProjectOpenCheck }
+  // A folder some project has opens that project, also one that lost its own folder, since not
+  // every client can ask. `asNew` makes it a project of its own in that last case.
+  'projects.add': { params: { path: string; asNew?: boolean }; result: Project }
   'projects.update': {
     params: {
       path: string
@@ -3050,6 +3081,16 @@ export interface HostContract extends PluginContract {
   'routines.create': { params: RoutineDraft; result: RoutineView }
   'routines.update': { params: { routineId: string; changes: RoutineChanges }; result: RoutineView }
   'routines.delete': { params: { routineId: string }; result: void }
+  // The chats of a Bot that the owner may have its Routines send their results to.
+  'routines.deliveryTargets': {
+    params: { botId: string }
+    result: { targets: RoutineDelivery[] }
+  }
+  // The owner's pick among them, or null for none. Only Kettu's own pages may set it.
+  'routines.setDelivery': {
+    params: { routineId: string; to: RoutineChat | null }
+    result: RoutineView
+  }
   // `busy` while the routine already has an active run.
   'routines.runNow': { params: { routineId: string }; result: RoutineRun }
   // Any window's or device's answer to a card an agent's Routine tool shows: do it or not; the
@@ -3179,7 +3220,9 @@ export interface HostContract extends PluginContract {
   'bots.cancelRequest': { params: { requestId: string }; result: BotRequest }
   /** The user's answer on a delivery card. */
   'bots.deliveryAction': {
-    params: { requestId: string; action: BotDeliveryAction }
+    // `expected` is what the user was shown before `discard`; without it, a worktree whose work
+    // would be lost stays.
+    params: { requestId: string; action: BotDeliveryAction; expected?: WorktreeInspection }
     result: BotRequest
   }
   // Moves work waiting for its computer to another computer, null for this one.
@@ -3223,6 +3266,14 @@ export interface HostContract extends PluginContract {
   }
   /** Marks the named idle Bots dismissed until they work and go idle for 30 days again. */
   'bots.dismissIdle': { params: { botIds: string[] }; result: { dismissed: number } }
+  // The sidebar groups of the Bots that live on this host.
+  'bots.groups': { params: void; result: BotGroupsState }
+  'bots.createGroup': { params: { name: string; botIds?: string[] }; result: BotGroup }
+  'bots.renameGroup': { params: { id: string; name: string }; result: BotGroup }
+  // Dissolves a group; its Bots, their chats and settings stay as they are.
+  'bots.deleteGroup': { params: { id: string }; result: void }
+  'bots.reorderGroups': { params: { ids: string[] }; result: BotGroup[] }
+  'bots.setGroup': { params: { botId: string; groupId: string | null }; result: void }
   'bots.uploadAvatar': {
     params: {
       botId: string
@@ -3625,6 +3676,13 @@ export interface HostContract extends PluginContract {
     result: TaskView
   }
   'tasks.cancel': { params: { taskId: string }; result: TaskView }
+  // What removing a branch worktree an ended task left would lose, then its removal as shown.
+  'tasks.inspectWorktree': { params: { taskId: string; lane: string }; result: WorktreeInspection }
+  'tasks.leftWorktrees': { params: { taskId: string }; result: TaskLeftWorktree[] }
+  'tasks.removeWorktree': {
+    params: { taskId: string; lane: string; expected: WorktreeInspection }
+    result: TaskWorktreeRemoved
+  }
   // A task that is not running, with its steps' sessions.
   'tasks.delete': { params: { taskId: string }; result: void }
   // A note for the running steps and every later one.
@@ -3673,6 +3731,11 @@ export interface HostContract extends PluginContract {
   'sessions.discoverImportable': {
     params: DiscoverImportableParams
     result: DiscoverImportableResult
+  }
+  // Reads on for the titles of listed sessions marked `titlePending`, a few at a time.
+  'sessions.importableTitles': {
+    params: ImportableTitlesParams
+    result: ImportableTitlesResult
   }
   // Ephemeral on-demand preview for a discovered importable session (never persisted or logged).
   'sessions.previewImportable': {
@@ -4618,7 +4681,8 @@ export interface HostContract extends PluginContract {
   }
   // A version written over the `officeFile` it was opened from, in that file's format; `sync` and
   // `ask` change how later saves go where given. The answer is the path written. A file changed
-  // outside Kettu since it was opened or last written is `conflict` unless `replace`.
+  // outside Kettu since it was opened or last written is `conflict` unless `replace`; one that was
+  // not all read in, which the `officeFile`'s `lost` says, is refused either way.
   'artifacts.saveBack': {
     params: { id: string; version: number; sync?: boolean; ask?: boolean; replace?: boolean }
     result: { path: string }
@@ -4691,23 +4755,6 @@ export interface HostContract extends PluginContract {
   'artifacts.setParams': {
     params: { id: string; baseVersion: number; path: string; values: Record<string, ParamValue> }
     result: { version: number }
-  }
-  // The live canvas document a client works on: the latest version's, with the operations clients
-  // sent since that are not yet in a version.
-  'artifacts.canvas': { params: { id: string }; result: CanvasState }
-  // The user's operations on a canvas, applied in the order they arrive, the last one winning per
-  // property; every port showing the artifact gets them as an `artifacts.canvas` event, the sender
-  // knowing its own by `client` and `clientSeq`, and they become a version once the canvas has been
-  // quiet a while. An old canvas is split into the canvas format first.
-  'artifacts.canvasOps': {
-    params: { id: string; ops: CanvasOp[]; client: string; clientSeq: number }
-    result: { seq: number }
-  }
-  // Converts an old canvas, still one `index.html`, into the canvas format as a new version;
-  // `from` is the version converted, null when it already was a canvas document.
-  'artifacts.canvasConvert': {
-    params: { id: string }
-    result: { version: number; from: number | null }
   }
   // The user's direct edit of one element as a new version; `conflict` when the file changed since
   // `baseVersion`. `style` sets properties of its start tag's style; `text` replaces the text of an
@@ -4857,6 +4904,26 @@ export interface HostContract extends PluginContract {
   'agentInbox.archiveReports': {
     params: AgentInboxArchiveReportsParams
     result: AgentInboxArchiveReportsResult
+  }
+  // Reminders beside sessions, on hosts of `SESSION_REMINDERS_SINCE`: one open for each session.
+  'reminders.list': { params: Record<string, never>; result: { reminders: SessionReminder[] } }
+  'reminders.set': { params: SetReminderParams; result: { reminder: SessionReminder } }
+  // Answers what `reminders.undo` takes; null when none waited.
+  'reminders.cancel': {
+    params: { sessionId: string }
+    result: { cancelled: { id: string; updatedAt: number } | null }
+  }
+  // The first to handle a due one counts; everyone after is answered what it is by then.
+  'reminders.complete': {
+    params: { sessionId: string; id: string; how: SessionReminderHow }
+    result: { reminder: SessionReminder }
+  }
+  // The start of the last thing the session's agent said, for a due reminder to show.
+  'reminders.lastReply': { params: { sessionId: string }; result: { text: string | null } }
+  // Takes back the change that left the reminder at `updatedAt`, while nothing changed it since.
+  'reminders.undo': {
+    params: { sessionId: string; id: string; updatedAt: number }
+    result: { reminder: SessionReminder | null }
   }
   // Any window's or device's answer to a new site's card, `entryId`, which goes to the page that
   // asked; the first counts, as for `permissions.respond`.
@@ -5308,6 +5375,7 @@ export const HOST_METHODS = [
   'agents.cancelTask',
   'agents.readOptions',
   'agents.readFirstOptions',
+  'agents.refreshOptions',
   'agents.refreshLimits',
   'agents.spendReset',
   'agents.details',
@@ -5368,6 +5436,7 @@ export const HOST_METHODS = [
   'market.skills',
   'market.skillRepository',
   'market.addSkill',
+  'market.cancelAddSkill',
   'market.skillFiles',
   'market.reloadSkill',
   'market.localSkillSources',
@@ -5391,6 +5460,8 @@ export const HOST_METHODS = [
   'market.saveDraftEdits',
   'market.community',
   'market.communityListing',
+  'market.sharedListing',
+  'market.communityNeeds',
   'market.communityFeatured',
   'market.communityWorkflow',
   'market.communityInstalled',
@@ -5439,6 +5510,7 @@ export const HOST_METHODS = [
   'projects.cancelDeepScan',
   'projects.addRepository',
   'projects.checkFolder',
+  'projects.checkOpen',
   'projects.changeFolder',
   'projects.folderChange',
   'projects.cancelFolderChange',
@@ -5474,6 +5546,7 @@ export const HOST_METHODS = [
   'sessions.discard',
   'sessions.import',
   'sessions.discoverImportable',
+  'sessions.importableTitles',
   'sessions.previewImportable',
   'sessions.importBatch',
   'sessions.registerImportConfigDir',
@@ -5593,6 +5666,8 @@ export const HOST_METHODS = [
   'routines.create',
   'routines.update',
   'routines.delete',
+  'routines.deliveryTargets',
+  'routines.setDelivery',
   'routines.runNow',
   'routines.answerChange',
   'routines.cancelRun',
@@ -5640,6 +5715,12 @@ export const HOST_METHODS = [
   'bots.deleteRequests',
   'bots.answerChange',
   'bots.dismissIdle',
+  'bots.groups',
+  'bots.createGroup',
+  'bots.renameGroup',
+  'bots.deleteGroup',
+  'bots.reorderGroups',
+  'bots.setGroup',
   'bots.uploadAvatar',
   'bots.applyPackAvatar',
   'bots.readAvatar',
@@ -5724,6 +5805,9 @@ export const HOST_METHODS = [
   'tasks.setAutoPool',
   'tasks.allowSharedReview',
   'tasks.cancel',
+  'tasks.inspectWorktree',
+  'tasks.leftWorktrees',
+  'tasks.removeWorktree',
   'tasks.delete',
   'tasks.note',
   'tasks.pin',
@@ -5851,7 +5935,10 @@ export const HOST_METHODS = [
   'artifacts.setParams',
   'artifacts.canvas',
   'artifacts.canvasOps',
+  'artifacts.canvasSave',
   'artifacts.canvasConvert',
+  'artifacts.edits',
+  'artifacts.saveFirst',
   'artifacts.runtime',
   'artifacts.consent',
   'artifacts.consents',
@@ -5881,6 +5968,12 @@ export const HOST_METHODS = [
   'agentInbox.reopen',
   'agentInbox.archive',
   'agentInbox.archiveReports',
+  'reminders.list',
+  'reminders.set',
+  'reminders.cancel',
+  'reminders.complete',
+  'reminders.lastReply',
+  'reminders.undo',
   'browser.answerOrigin',
   'devices.answerAccess',
   'devices.revokeAccess',
@@ -6044,6 +6137,8 @@ export type HostEvent =
   | { type: 'usage.externalQuotasChanged' } // external quota sources or cached cards changed
   | { type: 'market.discoveryChanged' }
   | { type: 'market.skillTerminalChanged' }
+  // How many files of a catalog skill the host has read, a few times a second while it reads them.
+  | { type: 'market.skillProgress'; id: string; done: number; total: number }
   | { type: 'market.mcpCheckChanged'; serverId: string; check: McpCheck }
   | { type: 'market.mcpToolsChanged'; serverId: string; changes: McpToolChanges | null }
   | { type: 'market.keysChanged' } // the Marketplace's keys changed; a page showing them reads again
@@ -6072,8 +6167,14 @@ export type HostEvent =
   | { type: 'artifacts.version'; id: string; version: number }
   // To every port: the owner's seen version of the artifact moved, as `artifacts.seen` recorded it.
   | { type: 'artifacts.seen'; id: string; version: number }
-  // Syncing an Office file stopped on its own: the file changed outside Kettu
-  | { type: 'artifacts.syncStopped'; id: string; path: string }
+  // Syncing an Office file stopped on its own: the file changed outside Kettu, or holds more than
+  // was read in; older hosts send no reason and mean the first.
+  | {
+      type: 'artifacts.syncStopped'
+      id: string
+      path: string
+      reason?: 'changed' | 'incomplete'
+    }
   // To every port: where agents write the artifact now, null once none does. Hearing it does not
   // count as showing the artifact.
   | { type: 'artifacts.writing'; id: string; writing: ArtifactWritingPlace | null }
@@ -6089,6 +6190,8 @@ export type HostEvent =
   | { type: 'artifacts.comments'; id: string }
   // To the ports watching a canvas: operations in the order they applied, or its document again.
   | ({ type: 'artifacts.canvas' } & CanvasEvent)
+  // To a port one of whose windows, `client`, holds edits: it saves them now and answers.
+  | { type: 'artifacts.saveEdits'; id: string; client: string; ask: number }
   // A stream's event or end, to the port that asked under `stream`.
   | { type: 'artifacts.runtime'; stream: string; answer: RuntimeAnswer }
   // To the ports showing the artifact on the client a page asked from: the user's consent, asked
@@ -6113,6 +6216,7 @@ export type HostEvent =
   | { type: 'routine.run'; run: RoutineRun } // a run's status changed
   | { type: 'bot.changed'; bot: BotView } // Bot definition, role, channels or aggregate status changed
   | { type: 'bot.removed'; botId: string }
+  | { type: 'bot.groupsChanged'; state: BotGroupsState } // This host's Bot groups or who is in them changed
   | { type: 'bot.request'; request: BotRequest } // Dispatched work or offline pending item updated
   | { type: 'bot.requestsRemoved'; botId: string; requestIds: string[] }
   | { type: 'bot.memoryProposals'; botId: string; proposals: BotMemoryProposal[] } // Bot memories waiting for the user
@@ -6148,6 +6252,7 @@ export type HostEvent =
       removedId?: string
       allRead?: boolean
     }
+  | { type: 'reminder.changed'; reminder?: SessionReminder; removedId?: string }
 
 /** 后台任务完整运行日志的分段读取结果（供居中日志弹窗按需向前分页加载与实时跟随）。 */
 export interface TaskLogResult {

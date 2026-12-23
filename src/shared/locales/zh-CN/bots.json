@@ -58,6 +58,22 @@
       "more_other": "另外 {{count}} 个 Bot，点开分区",
       "unread": "未读"
     },
+    "groups": {
+      "createTitle": "新建 Bot 分组",
+      "createAssignHint": "「{{bot}}」将自动加入此分组。",
+      "namePlaceholder": "例如：运维、评审、调研",
+      "new": "新建 Bot 分组…",
+      "newBot": "新建 Bot 到这个分组…",
+      "renameAria": "重命名 Bot 分组",
+      "emptyHint": "将 Bot 拖入此分组",
+      "empty": "暂无 Bot",
+      "offline": "这台电脑离线",
+      "unchanged": "分组「{{name}}」没有改动：{{hosts}}",
+      "renamedPartly": "已改名为「{{name}}」，这些电脑上没有改：{{hosts}}",
+      "dissolvedPartly": "已解散分组「{{name}}」，这些电脑上没有解散：{{hosts}}",
+      "restoreFailed": "分组「{{name}}」没有恢复：{{hosts}}",
+      "fileFailed": "已创建「{{bot}}」，但无法放入分组「{{group}}」：{{error}}"
+    },
     "menu": {
       "edit": "编辑 Bot…",
       "showIn": "在{{name}}中显示工作区",
@@ -1710,7 +1726,9 @@
       "kept": "工作树保留"
     },
     "waitsTitle": "{{project}} 改好了，怎么交付",
-    "stuckTitle": "{{project}} 没交付完"
+    "stuckTitle": "{{project}} 没交付完",
+    "discardTitle": "丢弃「{{summary}}」？",
+    "discardBody": "会删除它的工作树和分支。这些改动没有保存在别处。"
   },
   "workflow": {
     "step": "第 {{at}} 步 / {{total}} · {{name}}",
@@ -1829,6 +1847,7 @@
     "onDemandTag": "按需脚本",
     "scanningDetected": "正在扫描外部 Bot…",
     "scanUnavailable": "无法自动扫描",
+    "orcaUnavailable": "暂时不能从 Orca 读取 Bot。请在下方选择 Kettu 导出包或 Bot 目录。",
     "offlineHeading": "离线包与目录",
     "zipCardTitle": "Kettu 导出包 (.zip)",
     "zipCardSub": "已导出的 Bot 压缩包",

@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Add01Icon,
+  ArrowDown01Icon,
   ArrowExpandIcon,
   BorderAll02Icon,
   ChartColumnIcon,
@@ -32,7 +33,15 @@ import {
   type BookState,
   type BookTrack,
 } from '@shared/artifact-runtime/workbook-sheet'
-import { cellName, parseCell, parseRange, SHEET_FILLS } from '@shared/artifact-sheet'
+import {
+  shownSheetIndex,
+  cellName,
+  parseCell,
+  parseRange,
+  SHEET_FILLS,
+  SHEET_LIMITS,
+} from '@shared/artifact-sheet'
+import { editedCellText, shownCellText } from '@shared/cell-edit'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import {
   dropPendingSheet,
@@ -44,6 +53,7 @@ import {
 import type { ViewerMode } from '@renderer/stores/artifact-viewer'
 import { ArtifactIframe } from './artifact-iframe'
 import { cellSoFar, useFollowScroll, type AgentFollow } from './agent-follow-model'
+import { toast } from '@renderer/components/ui/toast'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { rangeKey, type PlaceAsk, type SheetWalk } from './change-walk'
 import { matchingOpenThread, threadNumbers } from './comment-threads'
@@ -166,11 +176,17 @@ export function WorkbookSheet({
   const { t } = useTranslation('artifacts')
   const { tier } = useShell()
   const version = shown.version
-  const [sheet, setSheet] = useState(0)
+  const [askedSheet, setSheet] = useState(0)
   const [layout, setLayout] = useState<Layout | null>(null)
   const [save, setSave] = useState<Save | null>(null)
   const [select, setSelect] = useState<BookState['select']>(null)
   const [hover, setHover] = useState<Hover | null>(null)
+  // How often the frame turned typed text down; the bar then shows the cell afresh.
+  const [unwritten, setUnwritten] = useState(0)
+  const sayUnwritten = useCallback(
+    (cell: string) => toast(t('sheet.unwritten', { cell }), undefined, { tone: 'warning' }),
+    [t],
+  )
   const pendingKeptRef = useRef<BookKept | null>(null)
   const saveStateRef = useRef<BookSaveState | null>(null)
   // A change edited in an earlier frame that failed or was flushed on unmount, to verify or restore.
@@ -180,6 +196,17 @@ export function WorkbookSheet({
     return s.pendingSheets[id] ?? null
   })
   const sheets = useMemo(() => layout?.sheets ?? book?.sheets ?? [], [layout?.sheets, book?.sheets])
+  const hidden = useMemo(
+    () => new Set(layout ? layout.hidden : book?.hidden),
+    [layout, book?.hidden],
+  )
+  // A hidden sheet has no tab: asking for it shows the nearest one that has.
+  const sheet = hidden.has(askedSheet)
+    ? shownSheetIndex(
+        sheets.map((_, i) => ({ hidden: hidden.has(i) })),
+        askedSheet,
+      )
+    : askedSheet
   const selectedRange = layout?.selection?.range ?? null
   const sheetName = sheets[sheet] ?? null
   useEffect(() => onSheet?.(sheet), [onSheet, sheet])
@@ -266,6 +293,7 @@ export function WorkbookSheet({
   const { reportSaveState, resetUnsaved } = useSheetUnsaved({
     id,
     slot: 'sheet',
+    version: Math.max(version, save?.version ?? 0),
     failed: !!save && ['failed', 'conflict', 'refused'].includes(save.state),
     onRetry: () => link.post({ v: RUNTIME_VERSION, kind: 'select-book-do', do: 'retry' }),
     onDiscard: () => {
@@ -360,6 +388,10 @@ export function WorkbookSheet({
           return
         case 'hover':
           setHover(report.cell === null ? null : report)
+          return
+        case 'unwritten':
+          setUnwritten((n) => n + 1)
+          sayUnwritten(report.cell)
       }
     }
   })
@@ -426,7 +458,7 @@ export function WorkbookSheet({
       ? sheets.findIndex((name) => name.toLowerCase() === landing.sheet!.toLowerCase())
       : 0
     showSheet(Math.max(0, index))
-    goTo(index >= 0 && landing.range ? landing.range : 'A1')
+    goTo(index >= 0 && !hidden.has(index) && landing.range ? landing.range : 'A1')
   }
   useEffect(() => {
     if (askedSeen > 0) onAsked(askedSeen)
@@ -489,13 +521,18 @@ export function WorkbookSheet({
       ...(color && { color }),
     })
 
+  const [tall, setTall] = useState(false)
+  // The sheet the bar's cell is on, which the sheet asked for is not until the frame shows it.
+  const shownSheet = layout?.sheets[layout.sheet] ?? null
+
   return (
     <>
       <div className="awb" data-tier={tier}>
         <FormulaBar
-          key={`${sheet}:${selection?.cell ?? ''}:${selection?.input ?? ''}`}
+          key={`${unwritten}:${shownSheet ?? ''}:${selection?.cell ?? ''}:${selection?.input ?? ''}`}
           cell={selection?.cell ?? null}
           input={selection?.input ?? ''}
+          cut={selection?.cut ?? false}
           editable={editing}
           save={
             save?.state === 'saved' && save.version !== null && save.version < version
@@ -504,14 +541,20 @@ export function WorkbookSheet({
                 ? save
                 : null
           }
+          tall={tall}
+          onTall={setTall}
           onGo={(address) => goTo(address)}
-          onInput={(text) =>
+          onInput={(cell, text) =>
             link.post({
               v: RUNTIME_VERSION,
               kind: 'select-book-input',
-              text: text.slice(0, BOOK_INPUT_CHARS),
+              cell,
+              text,
+              sheet: shownSheet ?? '',
+              was: selection?.input ?? '',
             })
           }
+          onUnwritten={sayUnwritten}
           onRetry={() => link.post({ v: RUNTIME_VERSION, kind: 'select-book-do', do: 'retry' })}
           onUndo={() => link.post({ v: RUNTIME_VERSION, kind: 'select-book-do', do: 'undo' })}
           endRef={endRef}
@@ -679,25 +722,27 @@ export function WorkbookSheet({
               <Icon icon={Add01Icon} size={15} />
             </button>
           )}
-          {sheets.map((name, i) => (
-            <button
-              key={`${i}:${name}`}
-              type="button"
-              role="tab"
-              aria-selected={i === sheet}
-              className="awb-tab"
-              data-on={i === sheet || undefined}
-              data-changed={changedSheets.has(name.toLowerCase()) || undefined}
-              onClick={() => showSheet(i)}
-            >
-              {follow && i === agentSheet && i !== sheet && (
-                <span aria-hidden className="k-agf-tabmark">
-                  {follow.mark}
-                </span>
-              )}
-              {name}
-            </button>
-          ))}
+          {sheets.map((name, i) =>
+            hidden.has(i) ? null : (
+              <button
+                key={`${i}:${name}`}
+                type="button"
+                role="tab"
+                aria-selected={i === sheet}
+                className="awb-tab"
+                data-on={i === sheet || undefined}
+                data-changed={changedSheets.has(name.toLowerCase()) || undefined}
+                onClick={() => showSheet(i)}
+              >
+                {follow && i === agentSheet && i !== sheet && (
+                  <span aria-hidden className="k-agf-tabmark">
+                    {follow.mark}
+                  </span>
+                )}
+                {name}
+              </button>
+            ),
+          )}
           {follow?.writing.live && agentRange ? (
             <span className="awb-status k-agf-status" aria-live="polite">
               <TurnDots phase="working" />
@@ -742,9 +787,11 @@ export function WorkbookSheet({
           setDraft({ sheet, range: selection.range, box })
         }}
         onChanges={() => {
-          const first = changedRanges[0]
+          const place = (name: string) =>
+            sheets.findIndex((each) => each.toLowerCase() === name.toLowerCase())
+          const first = changedRanges.find((range) => !hidden.has(place(range.sheet)))
           if (!first) return
-          const index = sheets.findIndex((name) => name.toLowerCase() === first.sheet.toLowerCase())
+          const index = place(first.sheet)
           if (index >= 0) showSheet(index)
           goTo(first.range)
         }}
@@ -754,14 +801,21 @@ export function WorkbookSheet({
   )
 }
 
-/** The cell's address, fx and what the cell holds, typed into in Edit; the save state at its end. */
+/**
+ * The cell's address, fx and what the cell holds, typed into in Edit; the save state at its end.
+ * It is one line high and opens to show more; Alt+Enter breaks the line and Enter submits.
+ */
 function FormulaBar({
   cell,
   input,
+  cut,
   editable,
   save,
+  tall,
+  onTall,
   onGo,
   onInput,
+  onUnwritten,
   onRetry,
   onUndo,
   endRef,
@@ -769,20 +823,56 @@ function FormulaBar({
 }: {
   cell: string | null
   input: string
+  /** Whether `input` is only the start of what the cell holds, which is then not edited here. */
+  cut: boolean
   editable: boolean
   save: Save | null
+  tall: boolean
+  onTall: (tall: boolean) => void
   onGo: (address: string) => void
-  onInput: (text: string) => void
+  onInput: (cell: string, text: string) => void
+  /** What was typed for `cell` is gone, since another cell or text took its place in the bar. */
+  onUnwritten: (cell: string) => void
   onRetry: () => void
   onUndo: () => void
   endRef?: (el: HTMLElement | null) => void
   pillRef?: (el: HTMLElement | null) => void
 }) {
   const { t } = useTranslation('artifacts')
+  const cutId = useId()
   const [address, setAddress] = useState(cell ?? '')
-  const [text, setText] = useState(input)
+  const [text, setText] = useState(() => shownCellText(input))
+  const writable = editable && !cut && cell !== null && parseCell(cell) !== null
+  // What the cell was last given, so leaving the bar after Enter does not write it again.
+  const given = useRef(input)
+  const cancelled = useRef(false)
+  const submit = () => {
+    if (!writable || cancelled.current) return
+    const next = editedCellText(input, text)
+    if (next === given.current) return
+    given.current = next
+    if (next.length > (next.startsWith('=') ? SHEET_LIMITS.formula : BOOK_INPUT_CHARS)) {
+      toast(t('sheet.typedTooLong'), undefined, { tone: 'warning' })
+    } else onInput(cell, next)
+  }
+  const cancel = (field: HTMLTextAreaElement) => {
+    given.current = input
+    setText(shownCellText(input))
+    // Leaving the bar submits, and would still see the text just dropped.
+    cancelled.current = true
+    field.blur()
+    cancelled.current = false
+  }
+  // Typed and not submitted when the bar turns to another cell, as right after a quick switch.
+  const dropped = useRef<(() => void) | null>(null)
+  useEffect(() => {
+    dropped.current = () => {
+      if (writable && editedCellText(input, text) !== given.current) onUnwritten(cell)
+    }
+  })
+  useEffect(() => () => dropped.current?.(), [])
   return (
-    <div className="awb-fbar">
+    <div className="awb-fbar" data-tall={tall || undefined}>
       <input
         className="awb-ref"
         value={address}
@@ -790,6 +880,8 @@ function FormulaBar({
         spellCheck={false}
         onChange={(event) => setAddress(event.target.value.toUpperCase())}
         onFocus={(event) => event.target.select()}
+        // The address beside the text is that of the cell the text is written to, never one half typed.
+        onBlur={() => setAddress(cell ?? '')}
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing) return
           if (event.key === 'Enter') {
@@ -806,29 +898,52 @@ function FormulaBar({
       <span className="awb-fx" aria-hidden>
         <Icon icon={FunctionIcon} size={15} />
       </span>
-      <input
+      <textarea
         className="awb-formula"
         value={text}
-        readOnly={!editable || cell === null || parseCell(cell) === null}
+        rows={1}
+        wrap={tall ? 'soft' : 'off'}
+        readOnly={!writable}
         aria-label={t('sheet.formula')}
         spellCheck={false}
         maxLength={BOOK_INPUT_CHARS}
         onChange={(event) => setText(event.target.value)}
         onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing) return
-          if (event.key === 'Enter' && editable) {
+          // The Enter that picks what an input method offers, which Safari sends as 229.
+          if (event.nativeEvent.isComposing || event.keyCode === 229) {
+            if (event.key === 'Escape') event.stopPropagation()
+            return
+          }
+          if (event.key === 'Enter') {
             event.preventDefault()
-            if (text !== input) onInput(text)
+            // Typed as the browser would, so undo takes it back.
+            if (!event.altKey) submit()
+            else if (writable) document.execCommand('insertText', false, '\n')
           } else if (event.key === 'Escape') {
             event.stopPropagation()
-            setText(input)
-            event.currentTarget.blur()
+            cancel(event.currentTarget)
           }
         }}
-        onBlur={() => {
-          if (editable && text !== input) onInput(text)
-        }}
+        aria-describedby={cut ? cutId : undefined}
+        onBlur={submit}
       />
+      {cut && (
+        <span id={cutId} className="awb-cut" title={t('sheet.inputCut')}>
+          {t('sheet.inputCut')}
+        </span>
+      )}
+      <button
+        type="button"
+        className="awb-undo awb-tall"
+        aria-expanded={tall}
+        aria-label={t(tall ? 'sheet.formulaLess' : 'sheet.formulaMore')}
+        title={t(tall ? 'sheet.formulaLess' : 'sheet.formulaMore')}
+        // Keeps the caret in the formula.
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => onTall(!tall)}
+      >
+        <Icon icon={ArrowDown01Icon} size={14} />
+      </button>
       {pillRef && <span ref={pillRef} className="awb-fbar__pill" />}
       {save && (
         <span className="awb-fbar__end">

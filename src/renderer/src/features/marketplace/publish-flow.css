@@ -1361,6 +1361,16 @@
   gap: 2px;
 }
 
+/* A list of any length: the whole row, and a line for each. */
+.pf-cells > div[data-wide] {
+  grid-column: 1 / -1;
+}
+
+.pf-cells small > span {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
 .pf-cells b {
   font-size: calc(12.5px * var(--ui-scale));
   font-weight: 500;
@@ -1499,28 +1509,33 @@
   flex: 1;
   min-width: 0;
   text-align: left;
-  font: calc(12.5px * var(--ui-scale))/calc(18px * var(--ui-scale)) var(--font-mono);
+  font: calc(11px * var(--ui-scale))/calc(18px * var(--ui-scale)) var(--font-mono);
   color: var(--fill-ink);
   overflow-wrap: anywhere;
 }
 
 .pf-live__link button {
-  display: inline-grid;
-  place-items: center;
-  width: calc(28px * var(--ui-scale));
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   height: calc(28px * var(--ui-scale));
   flex: none;
-  padding: 0;
+  padding: 0 8px;
   border: 0;
   border-radius: 7px;
-  background: none;
-  color: var(--thread-muted);
+  background: var(--bg-subtle);
+  font-size: calc(12.5px * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  color: var(--fill-ink);
   cursor: pointer;
 }
 
 .pf-live__link button:hover {
   background: var(--bg-hover);
-  color: var(--fill-ink);
+}
+
+.pf-live__link button[data-copied] {
+  color: var(--success);
 }
 
 .pf-live__acts {

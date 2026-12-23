@@ -5,7 +5,9 @@ import {
   unsafeArgvPrefix,
   unsafeCommand,
   unsafeCommandPrefix,
+  unsafeKeptPrefix,
 } from './command-safety'
+import { exceedsRule } from './command-rules'
 
 describe('commandSteps', () => {
   it('splits the steps and removes the quotes', () => {
@@ -390,6 +392,10 @@ describe('unsafeCommand', () => {
       'git add -f x',
       'git diff --output=src/index.ts',
       'git fetch --upload-pack=x origin',
+      'git fetch --upl=x origin',
+      'git fetch -pf origin',
+      'git ls-remote --exec=x origin',
+      'git grep --open=x foo',
       'git grep -O foo',
       'git st',
       'git Reset --hard',
@@ -583,5 +589,152 @@ describe('riskyRequest', () => {
     expect(riskyRequest('edit', undefined)).toBe(false)
     expect(riskyRequest('move', 'rm -rf build')).toBe(false)
     expect(riskyRequest('fetch', undefined)).toBe(false)
+  })
+})
+
+// Options that force a write, write the result to a file, or load code from elsewhere.
+const WRITING = [
+  'git add -f .env',
+  'git add -vf .env',
+  'git add -fv .env',
+  'git add --force .env',
+  'git add --forc .env',
+  'git add src -f',
+  'git commit --force',
+  'git diff --output=out.txt',
+  'git diff --output out.txt',
+  'git diff HEAD --stat --output=out.txt',
+  'git diff --outp=out.txt',
+  'git diff --no-index -O -- --output=out.txt a b',
+  'git log --output=out.txt',
+  'git log -p --output out.txt',
+  'git show HEAD --output=out.txt',
+  'git -C repo diff --output=out.txt',
+  'git --no-pager log --output=out.txt',
+  'git blame --output=out.txt a.ts',
+  'git rev-list --output=out.txt HEAD',
+  'git shortlog --output=out.txt HEAD',
+  'git diff-tree --output=out.txt HEAD',
+  'git stash show -p --output=out.txt',
+  'git stash show --output out.txt',
+  'git stash list -p --output=out.txt',
+  'pnpm exec git diff --output=out.txt',
+  'env CI=1 git diff --output=out.txt',
+  'timeout 5 git log --output=out.txt',
+  "gawk -i inplace '{print}' file",
+  "gawk -iinplace '{print}' file",
+  "gawk --include inplace '{print}' file",
+  "gawk --include=inplace '{print}' file",
+  "gawk --inc=inplace '{print}' file",
+  "gawk '{print}' -i inplace file",
+  'awk -f script.awk file',
+  'awk -fscript.awk file',
+  'awk -F: -f script.awk file',
+  'awk -v a=1 -f script.awk file',
+  'awk --file=script.awk file',
+  'awk --file script.awk file',
+  'awk --fil=script.awk file',
+  'gawk -bf script.awk file',
+  'gawk -E script.awk',
+  'gawk --exec script.awk',
+  "gawk -l ext '{print}' file",
+  "gawk --load=ext '{print}' file",
+  "gawk --lo ext '{print}' file",
+  'gawk \'@load "ext"; {print}\' file',
+  'gawk \'@include "lib"; {print}\' file',
+  "gawk -oout.txt '{print}' file",
+  "gawk --pretty-print=out.txt '{print}' file",
+  "gawk --dump-variables=out.txt '{print}' file",
+  "gawk --profile=out.txt '{print}' file",
+  'mawk -W exec script.awk',
+  'awk \'{ print > "out.txt" }\' file',
+  'awk \'{ printf "%s", $1 >> "out.txt" }\' file',
+  'nawk \'{ print | "sort" }\' file',
+]
+
+// The same commands in their reading form, which must not ask more than before.
+const READING = [
+  'git diff',
+  'git diff --stat HEAD',
+  'git diff --output-indicator-new=x',
+  'git diff -- --output=out.txt',
+  'git log --oneline -n 5',
+  'git log -p -- src',
+  'git show HEAD',
+  'git blame -f a.ts',
+  'git stash list',
+  'git stash show',
+  'git stash show -p',
+  'git add .',
+  'git add -A',
+  'git add -- -f',
+  'git commit -m "fix: read --output and -f"',
+  "awk '{ print $1 }' file",
+  "awk -F: '{ print $1 }' /etc/hosts",
+  "awk -F : -v n=2 '{ print $n }' file",
+  "awk -vn=2 '{ print $n }' file",
+  "awk --field-separator=, '{ print $1 }' file",
+  "awk -- '{ print $1 }' file",
+  'gawk --version',
+]
+
+describe('options that write or load code', () => {
+  it.each(WRITING)('asks for %s, once and as a rule', (command) => {
+    expect(unsafeCommand(command)).toBe(true)
+    expect(unsafeCommandPrefix(command)).toBe(true)
+    expect(unsafeKeptPrefix(command)).toBe(true)
+    expect(exceedsRule(command)).toBe(true)
+  })
+
+  it.each(READING)('does not ask more for %s', (command) => {
+    expect(unsafeCommand(command)).toBe(false)
+    expect(exceedsRule(command)).toBe(false)
+  })
+
+  it('judges the same words as an exec policy prefix', () => {
+    for (const words of [
+      ['git', 'add', '-f'],
+      ['git', 'commit', '--force'],
+      ['git', 'diff', '--output=out.txt'],
+      ['git', 'diff', '--output', 'out.txt'],
+      ['git', 'stash', 'show', '-p', '--output=out.txt'],
+      ['awk', '-f', 'script.awk'],
+      ['gawk', '-i', 'inplace'],
+    ]) {
+      expect(unsafeArgvPrefix(words), words.join(' ')).toBe(true)
+    }
+  })
+})
+
+describe('unsafeKeptPrefix', () => {
+  it('flags a prefix whose later options could write, which the agent would not ask for', () => {
+    for (const command of [
+      'git diff',
+      'git log',
+      'git show',
+      'git add',
+      'git stash show',
+      'git -C repo diff',
+      'pnpm exec git diff',
+      'git clean',
+      'awk',
+    ]) {
+      expect(unsafeKeptPrefix(command), command).toBe(true)
+    }
+    for (const command of ['git status', 'git commit', 'git rev-parse', 'pnpm test', 'ls']) {
+      expect(unsafeKeptPrefix(command), command).toBe(false)
+    }
+    expect(unsafeArgvPrefix(['git', 'diff'])).toBe(true)
+    expect(unsafeArgvPrefix(['git', 'log'])).toBe(true)
+    expect(unsafeArgvPrefix(['git', 'show'])).toBe(true)
+    expect(unsafeArgvPrefix(['git', 'commit'])).toBe(false)
+  })
+
+  it('leaves the reading prefixes to rules Kettu can still ask past', () => {
+    for (const command of ['git diff', 'git log', 'git show', 'git add', 'git stash show']) {
+      expect(unsafeCommandPrefix(command), command).toBe(false)
+    }
+    // What xargs reads is added where no rule or check sees it.
+    expect(unsafeCommandPrefix('xargs git log')).toBe(true)
   })
 })

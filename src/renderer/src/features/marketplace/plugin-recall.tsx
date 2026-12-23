@@ -30,6 +30,7 @@ export function RecallNotice({
   children: ReactNode
 }) {
   const { t } = useTranslation('marketplace')
+  const off = recall.stopFailed ? 'recall.stopFailed' : 'recall.stopped'
   return (
     <section
       className="k-recall"
@@ -40,7 +41,7 @@ export function RecallNotice({
         <Icon icon={Alert02Icon} size={16} />
         <span>
           <b>{t(recall.stopped ? 'recall.title' : 'recall.titleOn')}</b>
-          <small>{t(recall.stopped ? 'recall.stopped' : 'recall.running')}</small>
+          <small>{t(recall.stopped ? off : 'recall.running')}</small>
         </span>
         <time dateTime={new Date(recall.recalledAt).toISOString()}>
           {calendarDate(recall.recalledAt)}

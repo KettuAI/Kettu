@@ -30,6 +30,65 @@ export function officeFileProblem(value: string): string | null {
   return projectFileProblem(value, OFFICE_FORMATS)
 }
 
+/**
+ * What of an Excel or CSV file opening it as a sheet can leave out that saving back would then
+ * remove from the file. How something looks, such as theme colors or print settings, is not here.
+ */
+export const OFFICE_LOSSES = [
+  'rows',
+  'columns',
+  'cells',
+  'sheets',
+  'texts',
+  'formulas',
+  'merges',
+  'filters',
+  'charts',
+  'pictures',
+  'shapes',
+  'comments',
+  'links',
+  'validations',
+  'conditions',
+  'tables',
+  'pivots',
+  'names',
+  'sparklines',
+  'external',
+  'objects',
+  'macros',
+  'hidden',
+  'protection',
+] as const
+
+export type OfficeLossKind = (typeof OFFICE_LOSSES)[number]
+
+export interface OfficeLoss {
+  kind: OfficeLossKind
+  count: number
+}
+
+/** The losses with something to them, in the order they are told. */
+export function officeLosses(counts: Partial<Record<OfficeLossKind, number>>): OfficeLoss[] {
+  return OFFICE_LOSSES.flatMap((kind) => {
+    const count = counts[kind] ?? 0
+    return count > 0 ? [{ kind, count }] : []
+  })
+}
+
+/** Losses as they were stored; null for anything else. */
+export function parseOfficeLosses(value: unknown): OfficeLoss[] | null {
+  if (!Array.isArray(value)) return null
+  const counts: Partial<Record<OfficeLossKind, number>> = {}
+  for (const item of value as unknown[]) {
+    const { kind, count } = (item ?? {}) as Partial<OfficeLoss>
+    if (!OFFICE_LOSSES.includes(kind as OfficeLossKind)) return null
+    if (!Number.isSafeInteger(count) || count! < 1) return null
+    counts[kind!] = count!
+  }
+  return officeLosses(counts)
+}
+
 /** The file of its project an artifact was made from. */
 export interface ArtifactOfficeFile {
   /** Relative to the artifact's project, `/`-separated. */
@@ -41,6 +100,8 @@ export interface ArtifactOfficeFile {
   ask: boolean
   /** Why syncing stopped on its own: the file changed outside Kettu. Cleared when it starts again. */
   stopped?: 'changed'
+  /** What of the file was not read in, for which it is not saved back; absent when all of it was. */
+  lost?: OfficeLoss[]
 }
 
 /**
@@ -81,5 +142,9 @@ export type OfficeSummary =
       charts: number
       droppedCharts: number
       droppedPictures: number
+      /** What keeps it from being saved back; absent from older hosts. */
+      lost?: OfficeLoss[]
+      /** Sheets hidden in the file, which show once it is opened. */
+      hiddenSheets?: number
     }
-  | { format: 'csv'; rows: number; columns: number }
+  | { format: 'csv'; rows: number; columns: number; lost?: OfficeLoss[] }

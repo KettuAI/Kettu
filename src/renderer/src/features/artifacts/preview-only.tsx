@@ -18,10 +18,12 @@ import { useThumbnail, type ThumbnailOf } from './thumbnails'
 export function PreviewOnly({
   id,
   title,
+  canvas,
   summary,
 }: {
   id: string
   title: string
+  canvas: boolean
   summary: ThumbnailOf | null
 }) {
   const shares = useArtifactShares(id)
@@ -31,7 +33,7 @@ export function PreviewOnly({
       <div className="flex max-w-[calc(24rem*var(--ui-scale))] flex-col items-center gap-1">
         {shares ? (
           <ArtifactHostScope id={id}>
-            <Where id={id} title={title} latest={summary?.version ?? null} />
+            <Where id={id} title={title} canvas={canvas} latest={summary?.version ?? null} />
           </ArtifactHostScope>
         ) : (
           <Elsewhere />
@@ -52,7 +54,17 @@ function Elsewhere() {
   )
 }
 
-function Where({ id, title, latest }: { id: string; title: string; latest: number | null }) {
+function Where({
+  id,
+  title,
+  canvas,
+  latest,
+}: {
+  id: string
+  title: string
+  canvas: boolean
+  latest: number | null
+}) {
   const { t } = useTranslation('artifacts')
   const { sharing } = useHostScope()
   const status = sharing.useSharingStore((s) => s.status)
@@ -116,6 +128,8 @@ function Where({ id, title, latest }: { id: string; title: string; latest: numbe
                 title={title}
                 shown={latest}
                 head={latest}
+                canvas={canvas}
+                latest
                 open={panel}
                 onOpenChange={setPanel}
               />

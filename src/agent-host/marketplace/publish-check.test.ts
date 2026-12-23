@@ -773,6 +773,31 @@ steps:
       await put({ 'assets/dark.svg': SVG }, folder)
       expect((await checkFolder(folder, APP)).problems).toEqual([])
     })
+
+    it('stops a theme on what its components get wrong, but not on advice', async () => {
+      const html = 'components/composer.foot.html'
+      const css = 'components/composer.foot.css'
+      await put({
+        'theme.json': THEME_JSON,
+        'assets/a.svg': SVG,
+        [html]: '\n<k-each of="limits" class="row">{item.label}</k-each>',
+        [css]: '@keyframes ease {}\nb { filter: url("assets/a.svg#gone") }',
+      })
+      const check = await checkFolder(root, APP)
+      expect(check.problems.map((p) => [p.path, p.message])).toEqual([
+        [html, expect.stringMatching(/“class”.*line 2/)],
+        [css, expect.stringMatching(/SVG filter.*line 2/)],
+      ])
+      await put({
+        [html]: '<k-each of="limits"><b class="row">{item.label}</b></k-each>',
+        [css]: '@keyframes ease {}',
+      })
+      const advised = await checkFolder(root, APP)
+      expect(advised.problems).toEqual([])
+      expect(advised.theme?.hints).toEqual([
+        expect.objectContaining({ path: css, message: expect.stringMatching(/“ease”.*line 1/) }),
+      ])
+    })
   })
 
   it('refuses a folder holding a secret, without saying the secret', async () => {

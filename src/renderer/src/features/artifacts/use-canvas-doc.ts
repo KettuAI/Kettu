@@ -11,6 +11,7 @@ import { artifactHost, errorMessage, host } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { onArtifactEvent } from '@renderer/stores/artifacts'
 import { useArtifactHostConnected } from './artifact-host'
+import { setCanvasUnsaved } from './canvas-unsaved'
 
 /** How many of this client's changes undo can step back through. */
 const UNDO_DEPTH = 200
@@ -134,6 +135,7 @@ export function useCanvasDoc(id: string, enabled: boolean) {
         sent.current = []
         setState(next)
         setFailed(false)
+        setCanvasUnsaved(artifactHostId, id, next.unsaved ?? null)
         recompute()
       },
       () => {

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
 import { browserExtensionDismissId } from './browser-extension-updates'
-import { skippedAgentVersion, updateOffer } from './agent-update-offer'
+import { skippedAgentVersion, updateAgents, updateOffer } from './agent-update-offer'
 import {
   collectCancellableHarnessTargets,
   collectFleetProgramCommands,
@@ -12,6 +12,7 @@ import {
   FLEET_UPDATE_ROW,
   fleetClientDismissId,
   fleetHarnessDismissId,
+  fleetHarnessRowId,
   fleetHarnessKey,
   fleetHarnessNowTargetOf,
   fleetNodeRowId,
@@ -21,7 +22,6 @@ import {
   parseFleetHarnessKey,
   resolveActiveWaitingHarnessTarget,
   resolveFleetUpdatesNavigation,
-  resolveHarnessListUpdateAction,
   shouldMountFleetSidebarSurface,
   type FleetHarnessBatchEntry,
   type FleetHarnessHostInput,
@@ -1953,6 +1953,119 @@ describe('pendingConfirmKeys dismissibility (#6499)', () => {
   })
 })
 
+describe('a harness used through added agents only (#10057, #10128)', () => {
+  const codex = (id: string, overrides: Partial<AgentStatus> = {}, path = '/usr/bin/codex') =>
+    makeAgent(id as AgentId, {
+      harnessName: 'Codex',
+      cli: {
+        command: 'codex',
+        installed: { path, version: '0.30.0', variable: null, problem: null },
+        method: 'npm',
+        update: { version: '0.31.0', command: 'npm install -g @openai/codex@latest' },
+      },
+      ...overrides,
+    })
+  const unregistered = { registered: false }
+  const running = {
+    task: { kind: 'update', state: 'running', command: 'x', progress: [], error: null },
+  } as unknown as Partial<AgentStatus>
+  const ids = (statuses: AgentStatus[]) => updateAgents(statuses).map((s) => s.id)
+  const summaryOf = (
+    local: AgentStatus[],
+    extra: Partial<Parameters<typeof deriveFleetHarnessSummary>[0]> = {},
+  ) =>
+    deriveFleetHarnessSummary({
+      hosts: [makeHostInput({ hostId: null, hostName: 'Mac', statuses: local })],
+      waiting: [],
+      queued: [],
+      installing: [],
+      batch: [],
+      ...extra,
+    })
+
+  it('lists each program once, through the default agent or else the first that is on', () => {
+    expect(ids([codex('codex', unregistered), codex('codex~1')])).toEqual(['codex~1'])
+    expect(ids([codex('codex', { disabled: true }), codex('codex~1')])).toEqual(['codex~1'])
+    expect(ids([codex('codex~1'), codex('codex')])).toEqual(['codex'])
+    expect(ids([codex('codex~1', { disabled: true }), codex('codex~2'), codex('codex~3')])).toEqual(
+      ['codex~2'],
+    )
+    expect(ids([codex('codex', unregistered), codex('codex~1', { disabled: true })])).toEqual([])
+  })
+
+  it('leaves out an agent whose checks are off, but not another of its harness', () => {
+    const off = { updateChecksOff: true as const }
+    expect(ids([codex('codex', off), codex('codex~1')])).toEqual(['codex~1'])
+    expect(ids([codex('codex', off), codex('codex~1', off)])).toEqual([])
+  })
+
+  it('has one row when agents name different files, as an update is the harness its own', () => {
+    const summary = summaryOf([codex('codex~1'), codex('codex~2', {}, '/opt/codex')])
+    expect(summary.items.map((item) => item.agentId)).toEqual(['codex~1'])
+  })
+
+  it('offers the update to Update all, at the row every agent of the harness leads to', () => {
+    const summary = summaryOf([codex('codex', unregistered), codex('codex~1'), codex('codex~2')])
+    expect(summary.triggerableItems).toHaveLength(1)
+    const [item] = summary.triggerableItems
+    expect(item).toMatchObject({ agentId: 'codex~1', harnessId: 'codex', to: '0.31.0' })
+    const row = fleetHarnessRowId(null, item!.agentId)
+    expect(row).toBe(fleetHarnessRowId(null, 'codex'))
+    expect(row).toBe(fleetHarnessRowId(null, 'codex~2' as AgentId))
+  })
+
+  it('keeps one row, and its dismissal, when the default agent is turned on or off', () => {
+    const work = 'codex~1' as AgentId
+    expect(fleetHarnessDismissId(null, work, '0.31.0')).toBe(
+      fleetHarnessDismissId(null, 'codex', '0.31.0'),
+    )
+    const waiting = summaryOf([codex('codex'), codex(work)], {
+      waiting: [fleetHarnessKey(null, work)],
+    })
+    expect(waiting.items.map((item) => [item.agentId, item.phase])).toEqual([[work, 'waiting']])
+
+    const entry: FleetHarnessBatchEntry = {
+      key: fleetHarnessKey(null, 'codex'),
+      hostId: null,
+      hostName: 'Mac',
+      agentId: 'codex',
+      harnessId: 'codex',
+      name: 'Codex',
+      from: '0.30.0',
+      to: '0.31.0',
+      command: null,
+      ended: null,
+    }
+    const switched = summaryOf([codex('codex', unregistered), codex(work, running)], {
+      installing: [entry.key],
+      batch: [entry],
+    })
+    expect(switched.items.map((item) => [item.agentId, item.phase])).toEqual([[work, 'installing']])
+  })
+
+  it('goes by the agents of each computer', () => {
+    const summary = summaryOf([], {
+      hosts: [
+        makeHostInput({ hostId: null, hostName: 'Mac', statuses: [codex('codex')] }),
+        makeHostInput({
+          hostId: 'h1',
+          hostName: 'Ubuntu',
+          statuses: [codex('codex', unregistered), codex('codex~1'), codex('codex~2')],
+        }),
+        makeHostInput({
+          hostId: 'h2',
+          hostName: 'Windows',
+          statuses: [codex('codex', { disabled: true })],
+        }),
+      ],
+    })
+    expect(summary.items.map((item) => [item.hostId, item.agentId])).toEqual([
+      [null, 'codex'],
+      ['h1', 'codex~1'],
+    ])
+  })
+})
+
 describe('skipped harness versions (#9397)', () => {
   const agy = (to: string, updateSkipped: boolean, overrides: Partial<AgentStatus> = {}) =>
     makeAgent('antigravity', {
@@ -2037,8 +2150,8 @@ describe('skipped harness versions (#9397)', () => {
   })
 })
 
-describe('resolveHarnessListUpdateAction (#6487)', () => {
-  it('routes user-installed cli.update actions to the fleet command-confirmation flow for local and remote scopes', () => {
+describe('updates started from the Harness page (#6487)', () => {
+  it('shows the native update command of a program the user installed', () => {
     const antigravity = makeAgent('antigravity', {
       harnessId: 'antigravity',
       harnessName: 'Google Antigravity',
@@ -2053,15 +2166,6 @@ describe('resolveHarnessListUpdateAction (#6487)', () => {
         method: 'script',
         update: { version: '1.5.32', command: 'agy.exe update' },
       },
-    })
-
-    expect(resolveHarnessListUpdateAction(antigravity, null)).toEqual({
-      kind: 'cli',
-      target: { hostId: null, agentId: 'antigravity' },
-    })
-    expect(resolveHarnessListUpdateAction(antigravity, 'remote-linux')).toEqual({
-      kind: 'cli',
-      target: { hostId: 'remote-linux', agentId: 'antigravity' },
     })
 
     // Confirm command collection still surfaces the native CLI command instead of bypassing confirmation.
@@ -2086,21 +2190,6 @@ describe('resolveHarnessListUpdateAction (#6487)', () => {
         command: 'agy.exe update',
       },
     ])
-  })
-
-  it('keeps Kettu-managed package updates on the direct package route and returns null when up to date', () => {
-    const managed = makeAgent('codex', {
-      harnessId: 'codex',
-      harnessName: 'Codex',
-      update: { adapterVersion: '0.31.0', cliVersion: '0.31.0' },
-    })
-    expect(resolveHarnessListUpdateAction(managed, null)).toEqual({
-      kind: 'package',
-      harnessId: 'codex',
-    })
-
-    const upToDate = makeAgent('codex', { harnessId: 'codex', harnessName: 'Codex' })
-    expect(resolveHarnessListUpdateAction(upToDate, null)).toBeNull()
   })
 
   it('folds offline browser extension dismiss ID into activeDismissIds without flipping hasRemoteParticipation', () => {

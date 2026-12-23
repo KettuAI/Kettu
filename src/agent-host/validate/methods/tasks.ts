@@ -12,7 +12,13 @@ import {
   absolutePath,
   URL_CHARS,
 } from '../fields'
-import { routineChanges, routineDraft, routineId, routineKeptRunSessions } from '../routines'
+import {
+  routineChanges,
+  routineChat,
+  routineDraft,
+  routineId,
+  routineKeptRunSessions,
+} from '../routines'
 import { invalidParams } from '../../errors'
 import { roleSave, roleSlug } from '../roles'
 import {
@@ -42,6 +48,7 @@ import {
   TASK_TITLE_CHARS,
 } from '@shared/workflow'
 import { type WorkflowPermissionMode, isWorkflowPermissionMode } from '@shared/permission-modes'
+import { inspection } from '../git'
 import { autoFixPullRequest } from '../autofix'
 import { githubReferenceOf, GITHUB_PULL_REQUEST_URL } from '@shared/git'
 import type { ValidatorsOf } from './types'
@@ -59,6 +66,13 @@ export function tasksValidators(
       return { routineId: routineId(o), changes: routineChanges(o.changes, platform) }
     },
     'routines.delete': (params) => ({ routineId: routineId(fields(params)) }),
+    'routines.deliveryTargets': (params) => ({
+      botId: string(fields(params), 'botId', ID_CHARS),
+    }),
+    'routines.setDelivery': (params) => {
+      const o = fields(params)
+      return { routineId: routineId(o), to: routineChat(o.to) }
+    },
     'routines.runNow': (params) => ({ routineId: routineId(fields(params)) }),
     'routines.answerChange': (params) => {
       const o = fields(params)
@@ -265,6 +279,19 @@ export function tasksValidators(
       return { taskId: taskId(o), stepId: stepId(o) }
     },
     'tasks.cancel': (params) => ({ taskId: taskId(fields(params)) }),
+    'tasks.inspectWorktree': (params) => {
+      const o = fields(params)
+      return { taskId: taskId(o), lane: string(o, 'lane', ID_CHARS) }
+    },
+    'tasks.leftWorktrees': (params) => ({ taskId: taskId(fields(params)) }),
+    'tasks.removeWorktree': (params) => {
+      const o = fields(params)
+      return {
+        taskId: taskId(o),
+        lane: string(o, 'lane', ID_CHARS),
+        expected: inspection(o.expected, platform),
+      }
+    },
     'tasks.delete': (params) => ({ taskId: taskId(fields(params)) }),
     'tasks.note': (params) => {
       const o = fields(params)

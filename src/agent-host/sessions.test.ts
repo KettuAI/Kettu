@@ -101,12 +101,11 @@ import {
   projectMcpFile,
   projectsFile,
   returnedFile,
-  runningSessionsFile,
   sessionsFile,
-  type RunningSessionsFile,
   type SessionRecord,
   type SessionsFile,
 } from './storage'
+import { runningSessionsFile, type RunningSessionsFile } from './sessions/running-file'
 import {
   FakeAppServer,
   FakeRpcError,
@@ -15873,6 +15872,82 @@ describe('missing-session recovery boundaries', () => {
 })
 
 describe('in-place failure notice upgrade', () => {
+  it('keeps a session a model gateway refused ready to send again (#10148)', async () => {
+    const repo = path.join(dir, 'repo-gateway-refusal')
+    await mkdir(repo, { recursive: true })
+    const quota = 'API Error: 403 Not enough quota to pre-consume for this request'
+    const refusals = [
+      new AgentRequestError('agent_error', quota, null, { reason: 'out_of_credit' }),
+      new AgentRequestError('agent_error', 'API Error: 403 Forbidden', null, {
+        reason: 'provider_key',
+      }),
+    ]
+    const prompt = vi.fn(async () => {
+      const refusal = refusals.shift()
+      if (refusal) throw refusal
+      return { stopReason: 'end_turn' as StopReason, tokens: null }
+    })
+    const connection = {
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({ sessionId: 'acp-gateway', config: [] }),
+      prompt,
+    }
+    const capabilities = {
+      resumeSession: false,
+      loadSession: false,
+      prompt: { image: false, audio: false, embeddedContext: false },
+    }
+    const runtime = { init: { capabilities }, connection }
+    const authRequired = vi.fn()
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          name: () => 'Claude Code',
+          has: () => true,
+          isDisabled: () => false,
+          status: () => ({ state: 'ready', capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+          authRequired,
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown) => config,
+        },
+      },
+    )
+    await sessions.load()
+    const { id } = await sessions.create({
+      agentId: 'claude-code',
+      projectPath: repo,
+      prompt: [{ type: 'text', text: 'first' }],
+    })
+    const settled = (count: number, notices: unknown[]) =>
+      vi.waitFor(async () => {
+        const snap = await sessions.open(id)
+        expect(prompt).toHaveBeenCalledTimes(count)
+        expect(snap.session.status).toBe('ready')
+        expect(snap.entries.filter((e) => e.kind === 'notice')).toMatchObject(notices)
+      })
+    const credit = { cause: 'out_of_credit', description: quota }
+    const key = {
+      cause: 'turn_failed',
+      description: 'API Error: 403 Forbidden',
+      providerKey: { providerId: null },
+    }
+    await settled(1, [credit])
+    await sessions.prompt(id, [{ type: 'text', text: 'second' }])
+    await settled(2, [credit, key])
+    await sessions.prompt(id, [{ type: 'text', text: 'third' }])
+    await settled(3, [credit, key])
+    expect(authRequired).not.toHaveBeenCalled()
+  })
+
   it('upgrades a live inline error notice in place to turn_failed or out_of_credit without duplicating cards', async () => {
     const repo = path.join(dir, 'repo-inline-notice')
     await mkdir(repo, { recursive: true })
@@ -27197,7 +27272,8 @@ describe('bot_target_access 卡片在关闭、超时与重启加载后的终态�
       const shortAsked = sessions.botTargetAccessAsked(
         sessionId,
         fixture.makeAsk('bot-exp', repo),
-        150,
+        // Long enough to outlive the end of the turn on a busy computer.
+        2_000,
       )!
       await fixture.finishTurn(sessions.summary(sessionId).acpSessionId!)
       await vi.waitFor(() => expect(sessions.summary(sessionId).status).toBe('ready'))
@@ -51352,9 +51428,13 @@ describe('running-sessions.json synchronization for workflow steps and child ses
       sessionsChanged: () => {},
       restoreConfig: (_agentId: string, config: unknown) => config,
     }
-    const finishTurn = (acpId: string, stopReason: StopReason = 'end_turn') => {
-      const resolve = pendingTurns.get(acpId)
-      expect(resolve).toBeDefined()
+    const finishTurn = async (acpId: string, stopReason: StopReason = 'end_turn') => {
+      // The prompt goes only once its message is on disk.
+      const resolve = await vi.waitFor(() => {
+        const pending = pendingTurns.get(acpId)
+        expect(pending).toBeDefined()
+        return pending
+      })
       pendingTurns.delete(acpId)
       resolve!({ stopReason, tokens: null, models: [] })
     }
@@ -51438,7 +51518,7 @@ describe('running-sessions.json synchronization for workflow steps and child ses
     expect(sessions.interruptedByUpdate()).toEqual([])
 
     // Completing both turns clears running-sessions.json and busy() completely.
-    harness.finishTurn(sessions.summary(step.id).acpSessionId!)
+    await harness.finishTurn(sessions.summary(step.id).acpSessionId!)
     await sessions.cancel(routine.id)
 
     await vi.waitFor(async () => {
@@ -51566,7 +51646,7 @@ describe('running-sessions.json synchronization for workflow steps and child ses
     ).toEqual([parent.id, childId].sort())
 
     // 3. Parent's foreground turn ends while its subagent and child keep running.
-    harness.finishTurn(parentAcpId)
+    await harness.finishTurn(parentAcpId)
     await vi.waitFor(async () => {
       await runningStore.flush()
       const saved = await readRunningSessions()
@@ -51607,7 +51687,7 @@ describe('running-sessions.json synchronization for workflow steps and child ses
     })
 
     // 5. Child session finishes -> running-sessions.json clears completely.
-    harness.finishTurn(sessions.summary(childId).acpSessionId!)
+    await harness.finishTurn(sessions.summary(childId).acpSessionId!)
     await vi.waitFor(async () => {
       await runningStore.flush()
       const saved = await readRunningSessions()
@@ -51680,8 +51760,8 @@ describe('running-sessions.json synchronization for workflow steps and child ses
         },
       ],
     })
-    harness.finishTurn(stepAcpId)
-    harness.finishTurn(sessions.summary(stepChildId).acpSessionId!)
+    await harness.finishTurn(stepAcpId)
+    await harness.finishTurn(sessions.summary(stepChildId).acpSessionId!)
     await vi.waitFor(async () => {
       await runningStore.flush()
       const saved = await readRunningSessions()
@@ -51890,8 +51970,8 @@ describe('running-sessions.json synchronization for workflow steps and child ses
     expect(new Set(harness.startedAcpIds)).toEqual(new Set(['acp-user-root', 'acp-user-child']))
     expect(sessions.summary('wf-child').interrupted?.reason).toBe('update')
 
-    harness.finishTurn('acp-user-root')
-    harness.finishTurn('acp-user-child')
+    await harness.finishTurn('acp-user-root')
+    await harness.finishTurn('acp-user-child')
     sessions.shutdown()
   })
 
@@ -51956,7 +52036,7 @@ describe('running-sessions.json synchronization for workflow steps and child ses
         },
       ],
     })
-    harness.finishTurn(bgWorkAcpId)
+    await harness.finishTurn(bgWorkAcpId)
     await vi.waitFor(() => expect(sessions.summary(bgWork.id).status).toBe('ready'))
 
     // 3. Remote-style bot_work session whose foreground turn finished while waiting on an active
@@ -51986,7 +52066,7 @@ describe('running-sessions.json synchronization for workflow steps and child ses
       expect(sessions.summary(helperChildId).status).toBe('running')
       expect(acpId && harness.pendingTurns.has(acpId)).toBe(true)
     })
-    harness.finishTurn(parentWorkAcpId)
+    await harness.finishTurn(parentWorkAcpId)
     await vi.waitFor(() => expect(sessions.summary(parentWork.id).status).toBe('ready'))
 
     // 4. Ordinary idle user session only holding a finished-turn background shell stays excluded.
@@ -52006,7 +52086,7 @@ describe('running-sessions.json synchronization for workflow steps and child ses
       patches: [],
       effects: [{ kind: 'backgroundRunning', running: true, listed: false }],
     })
-    harness.finishTurn(idleUserAcpId)
+    await harness.finishTurn(idleUserAcpId)
     await vi.waitFor(() => expect(sessions.summary(idleUserBg.id).status).toBe('ready'))
 
     // All three bot_work sessions (+ the running helper child) are captured for update resume,
@@ -53190,6 +53270,7 @@ describe('Codex compaction failure model switch recovery (#7200)', () => {
     const agentProviders = {
       getConfig: () => ({ bindings: [{ providerId: 'magpie', mainModel: 'gpt-6.3-astra' }] }),
       getProvider: async (id: string) => (id === 'magpie' ? magpieProvider : null),
+      library: {},
       prepareSessionLaunch: async (input: {
         agentId: AgentId
         providerId: string

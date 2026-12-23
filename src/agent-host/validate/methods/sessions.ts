@@ -69,11 +69,12 @@ import {
 } from '@shared/thread'
 import type { RemoteStarterRef } from '@shared/host-dispatch'
 import { IDLE_ARCHIVE_DAYS, isIdleArchiveDays } from '@shared/idle-archive'
-import { worktreeRequest } from '../git'
+import { inspection, worktreeRequest } from '../git'
 import {
   isSessionImportTier,
   MAX_DISCOVER_LIMIT,
   MAX_IMPORT_BATCH_ITEMS,
+  MAX_IMPORT_TITLES,
   MAX_IMPORT_BATCH_CONCURRENCY,
   type SessionImportBatchItem,
 } from '@shared/session-import'
@@ -463,6 +464,14 @@ export function sessionsValidators(
         ...(limit !== undefined ? { limit } : {}),
         ...(cursor !== undefined ? { cursor } : {}),
       }
+    },
+    'sessions.importableTitles': (params) => {
+      const { dedupeKeys } = fields(params)
+      // A key has the path of a config directory in it.
+      if (!Array.isArray(dedupeKeys) || dedupeKeys.length > MAX_IMPORT_TITLES) {
+        throw invalidParams(`dedupeKeys must be a list of at most ${MAX_IMPORT_TITLES} keys`)
+      }
+      return { dedupeKeys: dedupeKeys.map((key) => string({ key }, 'key', PATH_CHARS)) }
     },
     'sessions.previewImportable': (params) => {
       const o = fields(params)
@@ -1149,6 +1158,7 @@ export function sessionsValidators(
           why: o.why,
           ...(o.turnEndedAt === undefined ? {} : { turnEndedAt: count(o, 'turnEndedAt') }),
           ...(o.explain === true ? { explain: true as const } : {}),
+          ...(o.expected === undefined ? {} : { expected: inspection(o.expected, platform) }),
         }
       }
       if (o.op === 'sync') {

@@ -99,6 +99,7 @@ import { useTasksStore } from '@renderer/stores/tasks'
 import { openNewSession, setTaskFlow, taskPanel } from '@renderer/stores/view'
 import { useWorkflowsStore, workflowsKey } from '@renderer/stores/workflows'
 import { DeliverableRows } from './deliverables'
+import { KeptWorktreesCard } from './kept-worktrees'
 import { Flowchart } from './flowchart'
 import { latestRound, progressText, workflowTitle } from './model'
 import {
@@ -107,7 +108,8 @@ import {
   removeStepAttachment,
   type StepAttachmentDraft,
 } from './step-attachments'
-import { CancelTaskDialog, DeleteTaskDialog, TaskMenuItems, TaskTitleField } from './task-menu'
+import { DeleteTasksDialog } from './delete-task-dialog'
+import { CancelTaskDialog, TaskMenuItems, TaskTitleField } from './task-menu'
 import { updateTask } from './actions'
 import { TaskInspector, type TaskInspectorTab } from './task-inspector'
 import { TaskRing } from './task-ring'
@@ -300,6 +302,7 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
       {view && hasNeeds && <PinnedNeedsBar view={view} onFocusNeed={handleFocusNeed} />}
       {/* Top Deliverables Card visible across both Flowchart & Timeline once the task ends */}
       {view && view.status !== 'running' && <TopDeliverablesCard view={view} />}
+      {view && <KeptWorktreesCard view={view} />}
       {flow ? (
         // The vertical flowchart's canvas fills the sheet and pans/zooms smoothly.
         <div className="flex min-h-0 flex-1 flex-col gap-2 px-5 pt-3 pb-3">
@@ -546,8 +549,8 @@ function TaskBar({
         </Button>
       </NoDrag>
       <CancelTaskDialog task={task} open={cancelling} onOpenChange={setCancelling} />
-      <DeleteTaskDialog
-        task={task}
+      <DeleteTasksDialog
+        tasks={[task]}
         open={deleting}
         onOpenChange={setDeleting}
         onDeleted={() => openNewSession(null, null)}

@@ -56,12 +56,15 @@ import {
 import { planMarkdown } from '../plan-revision'
 import {
   findToolEntryId,
+  isEntryOccupied,
   mergeConfig,
   type MapperEffect,
   type MapperOutput,
 } from '../session-updates'
 import { forkPrompt, sidePromptBlocks } from '../side-chat'
+import { readCodexAccountId } from '../vendor-usage/codex'
 import { projectRoots } from '../project-settings'
+import { paced, ReplayGate, type PaceOptions } from '../replay-pace'
 import {
   chatGptPlanLabel,
   mapAccount,
@@ -135,11 +138,9 @@ import { readCodexGeneratedImage } from './generated-image'
 import {
   childThreads,
   childTurnEffect,
-  cleanCodexTitle,
   isReservedCodexTitle,
   normalizeSubagentTitle,
   streamRetryEffect,
-  subagentPathTitle,
   ThreadMapper,
 } from './mapper'
 import {
@@ -174,8 +175,6 @@ import type {
   SandboxPolicy,
   SkillMetadata,
   SkillsListResponse,
-  SubAgentSource,
-  SubAgentThreadSpawnSource,
   Thread,
   ThreadGoalSetResponse,
   ThreadItem,
@@ -195,12 +194,14 @@ import type {
 } from './protocol'
 import { neutralCodexCwd } from './neutral-cwd'
 import { readCodexDefaultMode } from './originator'
+import { codexContextWindows, type CodexContextWindows, type ThreadWindow } from './context-windows'
 import { messageStream, methodNotFound, RpcClosed, RpcError, RpcPeer } from './rpc'
 import {
   shouldWrapSubagentNotification,
   unwrapSubagentNotification,
   wrapSubagentNotification,
 } from './subagent-notification'
+import { firstUserItemText, listedTitle, subagentParentId, subagentTitle } from './thread-titles'
 
 /** What the driver knows of the launch, for the sign-in and sign-out Codex runs in a terminal. */
 export interface CodexLaunch {
@@ -239,6 +240,9 @@ const MODELS_REREAD_MS = 60_000
 
 /** The kinds of thread `thread/list` names, as codex-acp listed them; subagents are left out. */
 const LISTED_SOURCES = ['cli', 'vscode', 'exec', 'appServer', 'unknown']
+
+// Notifications that add to a thread or its turns.
+const CONVERSATION = /^(?:turn\/|item\/|error$)/
 
 // Notifications that change nothing Kettu shows.
 const QUIET = new Set([
@@ -639,6 +643,7 @@ interface BuiltSessionConfig {
   dynamicMcpServers: ReadonlySet<string>
   /** `config/read` response reused when checking Codex's configured `service_tier`. */
   configResponse?: ConfigReadResponse | null
+  window?: ThreadWindow
 }
 
 function sessionConfig(
@@ -1034,6 +1039,19 @@ type Delivery = { method: string; params: unknown }
 type PendingItem =
   { kind: 'notification'; delivery: Delivery } | { kind: 'effects'; effects: MapperEffect[] }
 
+type GeneratedImageFile = Extract<ThreadItem, { type: 'imageGeneration' }> & { savedPath: string }
+
+/** Whether a finished image names its file without carrying the image. */
+function lacksGeneratedImage(item: ThreadItem): item is GeneratedImageFile {
+  return (
+    item.type === 'imageGeneration' &&
+    item.status === 'completed' &&
+    item.failure == null &&
+    !(typeof item.result === 'string' && item.result.trim() !== '') &&
+    Boolean(item.savedPath)
+  )
+}
+
 export interface CodexConnectionTimings {
   /** How long a control-plane RPC stays unanswered before triggering a liveness probe (0 disables). */
   rpcStallProbeMs?: number
@@ -1054,6 +1072,9 @@ export class CodexConnection implements AgentConnection {
   private readonly collectors = new Map<string, (delivery: Delivery) => void>()
   /** Subagent threads, to the thread each runs under. */
   private readonly parents = new Map<string, string>()
+  private readonly gate = new ReplayGate((error) =>
+    this.hooks.log('error', `Codex event held by a replay: ${(error as Error).message}`),
+  )
   /** Formal titles observed for subagent threads (from thread metadata or renames). */
   private readonly subagentTitles = new Map<string, string>()
   /** 当前各线程正阻塞等待用户确认的审批请求数，用于避免切换模式时与阻塞审批互锁。 */
@@ -1102,8 +1123,10 @@ export class CodexConnection implements AgentConnection {
   private initialAccountRead: Promise<AgentAccount | null> | null = null
   /** 递增序号，防止并发 account/read 乱序返回时用旧结果覆盖新结果。 */
   private accountReadSeq = 0
+  private accountAppliedSeq = 0
   private readonly startup = new McpStartup()
   private readonly suggestions = new Map<string, CodexSuggestionState>()
+  private readonly windows: CodexContextWindows
   private readonly rpcStallProbeMs: number
   private readonly livenessTimeoutMs: number
   private readonly stallTimers = new Set<ReturnType<typeof setTimeout>>()
@@ -1118,6 +1141,7 @@ export class CodexConnection implements AgentConnection {
   ) {
     this.rpcStallProbeMs = timings.rpcStallProbeMs ?? DEFAULT_RPC_STALL_PROBE_MS
     this.livenessTimeoutMs = timings.livenessTimeoutMs ?? DEFAULT_LIVENESS_TIMEOUT_MS
+    this.windows = codexContextWindows(launch, (level, message) => hooks.log(level, message))
     const { stream, close } = messageStream(transport)
     this.closeTransport = close
     this.rpc = new RpcPeer(
@@ -1152,6 +1176,7 @@ export class CodexConnection implements AgentConnection {
       this.suggestions.clear()
       this.pending.clear()
       this.startup.close()
+      this.windows.dispose()
     })
   }
 
@@ -1486,8 +1511,12 @@ export class CodexConnection implements AgentConnection {
   }
 
   /** 将 `account/read` 响应合并到当前账号状态，并在身份或套餐变化时失效模型缓存。 */
-  private applyAccountResponse(response: GetAccountResponse): AgentAccount {
+  private applyAccountResponse(response: GetAccountResponse, id: string | null): AgentAccount {
     let account = mapAccount(response)
+    // A sign-in file caught while it is written has no id to give: the same email keeps its own.
+    const known = id ?? (this.account?.email === account.email ? this.account?.id : undefined)
+    if (account.kind === 'account' && known) account.id = known
+    const workspaceChanged = Boolean(this.account?.id && known && this.account.id !== known)
     const raw = response.account
     let jwtPlanChanged = false
     if (raw?.type === 'chatgpt') {
@@ -1500,6 +1529,7 @@ export class CodexConnection implements AgentConnection {
       this.lastAuthChatGptPlan = { email: raw.email, planType: normalizedPlan }
       if (
         sameUnrefreshedJwt &&
+        !workspaceChanged &&
         this.limitPlanOverride !== null &&
         this.limitPlanOverride.email === raw.email
       ) {
@@ -1519,6 +1549,7 @@ export class CodexConnection implements AgentConnection {
     // 账号登录态、邮箱或订阅套餐发生变化（含后台令牌刷新后 JWT 套餐落盘）时失效模型缓存，重新拉取新账号/套餐对应的模型与档位。
     if (
       jwtPlanChanged ||
+      workspaceChanged ||
       (prev !== null &&
         (prev.kind !== account.kind ||
           prev.label !== account.label ||
@@ -1560,6 +1591,23 @@ export class CodexConnection implements AgentConnection {
     }
   }
 
+  /**
+   * Applies the answer with the workspace it is for, which only the sign-in file names. A read that
+   * began meanwhile does not hold it back; one already applied does.
+   */
+  private async takeAccountResponse(
+    response: GetAccountResponse,
+    seq: number,
+  ): Promise<AgentAccount | null> {
+    const id =
+      response.account?.type === 'chatgpt'
+        ? await readCodexAccountId(this.effectiveCodexHome(), response.account.email)
+        : null
+    if (seq < this.accountAppliedSeq) return this.account
+    this.accountAppliedSeq = seq
+    return this.applyAccountResponse(response, id)
+  }
+
   private async refreshAccount(options?: { refreshToken?: boolean }): Promise<AgentAccount | null> {
     const seq = ++this.accountReadSeq
     const shouldRefreshToken =
@@ -1567,7 +1615,7 @@ export class CodexConnection implements AgentConnection {
     try {
       const response = await this.readAccountRpc(shouldRefreshToken)
       if (seq !== this.accountReadSeq) return this.account
-      return this.applyAccountResponse(response)
+      return await this.takeAccountResponse(response, seq)
     } catch (error) {
       if (!this.isClosed && !(error instanceof AgentRequestError && error.kind === 'closed')) {
         this.hooks.log('warn', `Could not read the Codex account: ${(error as Error).message}`)
@@ -1589,7 +1637,7 @@ export class CodexConnection implements AgentConnection {
       return
     }
     if (seq === this.accountReadSeq) {
-      this.applyAccountResponse(response)
+      await this.takeAccountResponse(response, seq)
     }
     if (response.requiresOpenaiAuth && !response.account) {
       throw new AgentRequestError('auth_required', t('codex.signInNeeded'))
@@ -1665,6 +1713,10 @@ export class CodexConnection implements AgentConnection {
         this.modelsStale = false
       })
     return this.modelsRead
+  }
+
+  async refreshModels(): Promise<void> {
+    await this.readModels({ force: true })
   }
 
   /** Reads the models again in the background once the list held is old, for the next thread. */
@@ -1747,10 +1799,15 @@ export class CodexConnection implements AgentConnection {
       this.configuredMcpServers(cwd, options),
     ])
     const built = sessionConfig(cwd, options, folders, configured.mcp)
-    const providerConfig = options.providerLaunch?.codexThreadConfig?.config
-    if (providerConfig) {
+    const provider = options.providerLaunch?.codexThreadConfig
+    if (provider) {
+      const window = provider.window
+        ? await this.windows.prepare(provider.model, provider.window)
+        : undefined
+      const providerConfig = provider.config as Record<string, JsonValue>
       return {
-        config: { ...built.config, ...(providerConfig as Record<string, JsonValue>) },
+        config: { ...built.config, ...providerConfig, ...window?.config },
+        window,
         dynamicMcpServers: built.dynamicMcpServers,
         configResponse: configured.response,
       }
@@ -1972,6 +2029,7 @@ export class CodexConnection implements AgentConnection {
       options.providerLaunch?.effortLevels,
     )
     record.dynamicMcpServers = builtConfig.dynamicMcpServers
+    this.windows.opened(record.id, builtConfig.window)
     if (!codexProvider && !record.customProvider && effectiveResponse.serviceTier === null) {
       const configuredTier = await this.configuredServiceTierFallback(
         cwd,
@@ -2080,6 +2138,7 @@ export class CodexConnection implements AgentConnection {
       options.providerLaunch?.effortLevels,
     )
     record.dynamicMcpServers = builtConfig.dynamicMcpServers
+    this.windows.opened(record.id, builtConfig.window)
     if (
       !known &&
       !codexProvider &&
@@ -2222,6 +2281,19 @@ export class CodexConnection implements AgentConnection {
     options: SessionOptions = {},
   ): Promise<SessionSetup> {
     const record = await this.resume(sessionId, cwd, options)
+    await this.gate.run(record.id, () => this.replayTree(record, options.signal))
+    this.scheduleContextSync(record.id)
+    return this.setup(record, record.customProvider ? null : record.settings.serviceTier)
+  }
+
+  /** Replays a thread, then those of its subagents that Kettu shows. */
+  private async replayTree(record: ThreadRecord, signal: AbortSignal | undefined): Promise<void> {
+    const pace: PaceOptions = {
+      signal,
+      check: () => {
+        if (this.isClosed) throw new AgentRequestError('closed', 'The agent connection closed')
+      },
+    }
     const replayed = new Set<string>([record.id])
     const queue: Array<{ childId: string; parentId: string }> = []
     const enqueue = (parentId: string, children: string[]): void => {
@@ -2231,7 +2303,7 @@ export class CodexConnection implements AgentConnection {
         queue.push({ childId, parentId })
       }
     }
-    const rootReplay = await this.replay(record)
+    const rootReplay = await this.replay(record, record.id, pace)
     enqueue(record.id, rootReplay.children)
     while (queue.length > 0) {
       const { childId, parentId } = queue.shift()!
@@ -2242,7 +2314,7 @@ export class CodexConnection implements AgentConnection {
       }
       const childRecord = this.threads.get(childId) ?? this.child(childId, parentId)
       try {
-        const childReplay = await this.replay(childRecord)
+        const childReplay = await this.replay(childRecord, record.id, pace)
         await this.backfillSubagentTitle(
           childId,
           parentId,
@@ -2251,6 +2323,8 @@ export class CodexConnection implements AgentConnection {
         )
         enqueue(childId, childReplay.children)
       } catch (error: unknown) {
+        signal?.throwIfAborted()
+        pace.check?.()
         this.hooks.log(
           'warn',
           `Could not replay Codex subagent ${childId}: ${(error as Error).message}`,
@@ -2258,8 +2332,6 @@ export class CodexConnection implements AgentConnection {
         await this.backfillSubagentTitle(childId, parentId, null, null)
       }
     }
-    this.scheduleContextSync(record.id)
-    return this.setup(record, record.customProvider ? null : record.settings.serviceTier)
   }
 
   /** The thread's history, oldest first, each item with its turn. */
@@ -2309,7 +2381,11 @@ export class CodexConnection implements AgentConnection {
   }
 
   /** Replays a thread's items to its target; returns discovered subagents and metadata. */
-  private async replay(record: ThreadRecord): Promise<{
+  private async replay(
+    record: ThreadRecord,
+    rootId: string,
+    pace: PaceOptions,
+  ): Promise<{
     children: string[]
     thread: Thread | null
     firstUserText: string | null
@@ -2319,18 +2395,26 @@ export class CodexConnection implements AgentConnection {
     const children: string[] = []
     const codexHome = this.effectiveCodexHome()
     let firstUserText: string | null = null
-    for (const { item } of entries) {
-      if (firstUserText === null && item.type === 'userMessage') {
-        firstUserText = firstUserItemText(item.content)
-      }
-      for (const child of childThreads(item, record.id)) {
-        this.learnChild(child, record.id)
-        if (!children.includes(child)) children.push(child)
-      }
-      const hydrated = await this.hydrateGeneratedImage(record.id, codexHome, item)
+    this.gate.seal(rootId)
+    const apply = (item: ThreadItem): void => {
       const target = this.targets.get(record.id)
-      if (target) target.apply(record.mapper.replay(hydrated, target.context(), record.id))
+      if (target) target.apply(record.mapper.replay(item, target.context(), record.id))
     }
+    await paced(
+      entries,
+      ({ item }) => {
+        if (firstUserText === null && item.type === 'userMessage') {
+          firstUserText = firstUserItemText(item.content)
+        }
+        for (const child of childThreads(item, record.id)) {
+          this.learnChild(child, record.id)
+          if (!children.includes(child)) children.push(child)
+        }
+        if (!lacksGeneratedImage(item) || !codexHome) return apply(item)
+        return this.hydrateGeneratedImage(record.id, codexHome, item).then(apply)
+      },
+      pace,
+    )
     return { children, thread, firstUserText }
   }
 
@@ -2380,19 +2464,9 @@ export class CodexConnection implements AgentConnection {
    */
   private async hydrateGeneratedImage(
     threadId: string,
-    codexHome: string | null,
-    item: ThreadItem,
+    codexHome: string,
+    item: GeneratedImageFile,
   ): Promise<ThreadItem> {
-    if (
-      item.type !== 'imageGeneration' ||
-      item.status !== 'completed' ||
-      item.failure != null ||
-      (typeof item.result === 'string' && item.result.trim() !== '') ||
-      !item.savedPath ||
-      !codexHome
-    ) {
-      return item
-    }
     const data = await readCodexGeneratedImage({
       codexHome,
       threadId,
@@ -2538,6 +2612,7 @@ export class CodexConnection implements AgentConnection {
       customEffortLevels,
     )
     record.dynamicMcpServers = builtConfig.dynamicMcpServers
+    this.windows.opened(record.id, builtConfig.window)
     if (resolvedModeId !== null) {
       record.followConfigPolicy = false
       record.settings = { ...record.settings, mode: resolvedModeId }
@@ -2827,6 +2902,7 @@ export class CodexConnection implements AgentConnection {
       customEffortLevels,
     )
     record.dynamicMcpServers = builtConfig.dynamicMcpServers
+    this.windows.opened(record.id, builtConfig.window)
     if (ask.lightweight) {
       record.settings = suggestionSettings(
         record.settings,
@@ -3061,6 +3137,7 @@ export class CodexConnection implements AgentConnection {
 
   async closeSession(sessionId: string): Promise<void> {
     await this.call('thread/unsubscribe', { threadId: sessionId })
+    this.windows.closed(sessionId)
   }
 
   async archiveSession(sessionId: string): Promise<void> {
@@ -3747,6 +3824,35 @@ export class CodexConnection implements AgentConnection {
   }
 
   private onNotification(method: string, params: unknown): void {
+    const root = this.replayRoot(method, (params ?? {}) as Record<string, unknown>)
+    const handle = (): void => this.handleNotification(method, params)
+    if (root && this.gate.keep(root, handle, CONVERSATION.test(method))) return
+    handle()
+  }
+
+  /** The session whose replay a notification waits for; null for one that never waits. */
+  private replayRoot(method: string, p: Record<string, unknown>): string | null {
+    // The withdrawal of a request reaches it wherever it waits, and an account is no session's.
+    if (method === 'serverRequest/resolved' || method.startsWith('account/')) return null
+    if (method === 'thread/started') {
+      const parent = p.thread ? subagentParentId(p.thread as Thread) : null
+      return parent ? this.topOf(parent) : null
+    }
+    return typeof p.threadId === 'string' ? this.topOf(p.threadId) : null
+  }
+
+  /** The thread at the top of the subagents a thread belongs to, or itself. */
+  private topOf(threadId: string): string {
+    const seen = new Set<string>()
+    let current = threadId
+    while (!seen.has(current)) {
+      seen.add(current)
+      current = this.parents.get(current) ?? current
+    }
+    return current
+  }
+
+  private handleNotification(method: string, params: unknown): void {
     const p = (params ?? {}) as Record<string, unknown>
     switch (method) {
       case 'serverRequest/resolved':
@@ -3899,7 +4005,9 @@ export class CodexConnection implements AgentConnection {
       }
     }
     if (method === 'thread/tokenUsage/updated') {
-      const last = (p.tokenUsage as ThreadTokenUsage | undefined)?.last
+      const usage = p.tokenUsage as ThreadTokenUsage | undefined
+      this.checkWindow(threadId, usage?.modelContextWindow)
+      const last = usage?.last
       if (last && (last.inputTokens > 0 || last.outputTokens > 0)) {
         this.scheduleContextSync(threadId)
       }
@@ -3908,6 +4016,13 @@ export class CodexConnection implements AgentConnection {
       this.turnCompleted(threadId, p.turn as Turn)
       this.scheduleContextSync(threadId)
     }
+  }
+
+  private checkWindow(threadId: string, reported: number | null | undefined): void {
+    const entry = this.windows.notice(threadId, reported)
+    const target = entry && this.targets.get(threadId)
+    if (!target || isEntryOccupied(target.context(), entry.id)) return
+    target.apply({ patches: [{ op: 'entry.add', entry }], effects: [] })
   }
 
   private isCustomProviderThread(threadId: string): boolean {
@@ -4360,6 +4475,11 @@ export class CodexConnection implements AgentConnection {
   ): Promise<unknown> {
     const p = params as { threadId?: string }
     const threadId = typeof p?.threadId === 'string' ? p.threadId : null
+    const replayed = threadId ? this.gate.released(this.topOf(threadId)) : null
+    if (replayed) {
+      await replayed
+      signal.throwIfAborted()
+    }
     const target = threadId ? this.targets.get(threadId) : undefined
     if (refusal(method) === null) throw methodNotFound(method)
     if (!target || !threadId) {
@@ -5365,63 +5485,4 @@ export class CodexConnection implements AgentConnection {
     }
     return mapped.limits
   }
-}
-
-function subAgentSource(thread: Thread): SubAgentSource | null {
-  const source = thread.source
-  if (!source || typeof source !== 'object') return null
-  return source.subAgent ?? source.sub_agent ?? null
-}
-
-function threadSpawnSource(thread: Thread): SubAgentThreadSpawnSource | null {
-  const subAgent = subAgentSource(thread)
-  if (!subAgent || typeof subAgent !== 'object') return null
-  return subAgent.thread_spawn ?? subAgent.threadSpawn ?? null
-}
-
-function subagentParentId(thread: Thread): string | null {
-  if (typeof thread.parentThreadId === 'string' && thread.parentThreadId.trim() !== '') {
-    return thread.parentThreadId
-  }
-  const spawn = threadSpawnSource(thread)
-  const fromSpawn = spawn?.parent_thread_id ?? spawn?.parentThreadId
-  return typeof fromSpawn === 'string' && fromSpawn.trim() !== '' ? fromSpawn : null
-}
-
-function subagentTitle(thread: Thread): string | null {
-  const spawn = threadSpawnSource(thread)
-  const candidates: Array<string | null> = [
-    normalizeSubagentTitle(thread.name),
-    normalizeSubagentTitle(thread.title),
-    normalizeSubagentTitle(thread.agentNickname),
-    normalizeSubagentTitle(thread.agentRole),
-    normalizeSubagentTitle(spawn?.agent_nickname ?? spawn?.agentNickname),
-    normalizeSubagentTitle(spawn?.agent_role ?? spawn?.agentRole),
-    subagentPathTitle(spawn?.agent_path ?? spawn?.agentPath),
-    normalizeSubagentTitle(thread.preview),
-  ]
-  for (const candidate of candidates) {
-    if (candidate) return candidate
-  }
-  const subAgent = subAgentSource(thread)
-  if (typeof subAgent === 'string') return normalizeSubagentTitle(subAgent)
-  if (subAgent && typeof subAgent === 'object') return normalizeSubagentTitle(subAgent.other)
-  return null
-}
-
-function firstUserItemText(content: readonly UserInput[]): string | null {
-  const text = content
-    .flatMap((part) => (part.type === 'text' ? [part.text] : []))
-    .join(' ')
-    .trim()
-  return text === '' ? null : text
-}
-
-function listedTitle(thread: Thread): string | null {
-  for (const title of [thread.name, thread.preview]) {
-    if (!title) continue
-    const collapsed = cleanCodexTitle(title).replace(/\s+/g, ' ').trim()
-    if (collapsed !== '' && !isReservedCodexTitle(collapsed)) return collapsed
-  }
-  return null
 }

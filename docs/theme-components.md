@@ -3,7 +3,7 @@
 <!-- Written from src/shared/theme-components by reference.test.ts. After changing a component, run
      `pnpm vitest run src/shared/theme-components/reference.test.ts -u`. -->
 
-A format 2 theme can draw parts of the interface itself. For each part it holds `components/<part>.html`, a template, and `components/<part>.css`, its style. Kettu fills the template with the part's data, keeps the style to that part, and still does everything a press does. A template to start from stands with each part below, with its style next to it in Kettu's source under `src/shared/theme-components/kettu/`. A part a theme leaves out is drawn by Kettu, and so is one whose template has a mistake; Kettu names the file and the line.
+A format 2 theme can draw parts of the interface itself. For each part it holds `components/<part>.html`, a template, and `components/<part>.css`, its style. Kettu fills the template with the part's data, keeps the style to that part, and still does everything a press does. A template to start from stands with each part below, with its style next to it in Kettu's source under `src/shared/theme-components/kettu/`. A part a theme leaves out is drawn by Kettu, and so is one whose template or style has a mistake; Kettu names the file and the line.
 
 ```html
 <div class="deck">
@@ -20,12 +20,18 @@ A format 2 theme can draw parts of the interface itself. For each part it holds 
 ## Templates
 
 - **`{…}`** in text and attributes shows a value. Paths (`cache.left`, `limits[0].used`), numbers, `'text'`, `+ - * / %`, `== != < > <= >=`, `&& || !`, `a ? b : c`, and formats after `|`. A missing value shows nothing.
+- **What `|` applies to** is all of the expression before it: `a + b | round` rounds the sum.
+  - After `a ? b : c` that is the whole choice, whichever side it takes: `{cache.left ? cache.left : cache.ttl | clock}` shows either one as a clock.
+  - Between `?` and `:` it is that side alone: `{cache.left ? cache.left | clock : 'none'}` leaves `none` as it is (from 0.1.99; before, put that side in parentheses).
+  - For the last side alone, use parentheses: `{cache.state == 'ending' ? 'soon' : (cache.left | clock)}`.
 - **`k-if="…"`** on any element shows it only while the expression holds.
-- **`k-each of="…" as="…"`** repeats what is in it.
+- **`k-each of="…" as="…"`** repeats what is in it. It draws nothing itself and takes only `of`, `as` and `k-if`: put `class`, `k-action` and the like on the element inside (from 0.1.100 the check names what else stands on it; an installed theme is still drawn as before).
 - **`k-action="…"`** makes an element do what the part offers under that name. On anything but a `<button>` Kettu adds the role and the keys. A menu's own element also has `data-popup-open` while it is open.
 - **`k-fold="1"`** hides an element while there is no room for all of it, `1` first.
 - **Elements** are the usual ones of text and layout, `button`, `img` with a `src` in the package's `assets/`, and SVG shapes. There is no script, no link, no form field and no address outside the package. `style` takes no `url()`.
-- **Styles** match only inside the part, and `:scope` is the element around it, which has `data-mode="light"` or `"dark"`. Around a row, a button or a tab it is that control itself, with its states, such as `:scope:hover`, `:scope[data-popup-open]` while its menu is open, and one attribute for every flag that holds: `current` is `:scope[data-current]`. Animations keep to the part too. Use Kettu's tokens, such as `var(--ink)`, so one template suits light and dark, and `var(--ui-scale)` to follow the user's interface size.
+- **Styles** match only inside the part, and `:scope` is the element around it, which has `data-mode="light"` or `"dark"`. Around a row, a button or a tab it is that control itself, with its states, such as `:scope:hover`, `:scope[data-popup-open]` while its menu is open, and one attribute for every flag that holds: `current` is `:scope[data-current]`. Animations keep to the part too: name them with no keyword of `animation`, such as `ease` or `none`, which CSS reads as that keyword. Their steps write no text (from 0.1.99). Use Kettu's tokens, such as `var(--ink)`, so one template suits light and dark, and `var(--ui-scale)` to follow the user's interface size.
+- **`@property`** holds for the whole page, so a part may only register names that start with its own prefix: `--kc-`, the part with `-` for each `.`, and `-`, such as `--kc-composer-foot-turn` in `composer.foot.css`. Any other name counts as a mistake in the style, and Kettu draws the part (from 0.1.99). A property that is only set needs no such name.
+- **The check** runs when a theme is installed, before it is published and again before a part is drawn. It names the file and the line, and leaves out only the part with the mistake.
 - Every part also has `lang` (language of the interface, such as `en` or `zh-CN`) and `mode` (`light` or `dark`).
 
 ### Formats
@@ -581,6 +587,7 @@ The last line of the conversation while the agent works: for how long, and on wh
 | `waiting` | flag | Whether it waits for you |
 | `since` | number | Seconds the turn has run (may be missing) |
 | `tokens` | number | Tokens the turn added (may be missing) |
+| `thinkingTokens` | number | An estimate of the tokens in the thought it is in, to be shown as an estimate (may be missing) |
 | `silent` | group | A model that has not answered for a while (may be missing) |
 | `silent.seconds` | number | Seconds waited |
 | `silent.error` | text | The last error, in words (may be missing) |
@@ -1674,11 +1681,13 @@ To start from:
 
 ### `usage.limits`
 
-The plan limits of one account. The usage page, the account card and its details, and the usage popover under the composer all draw them with this.
+The plan limits of one account. The usage page, the account card and its details, the usage popover under the composer, and the menu bar panel (from 0.1.99) all draw them with this.
 
 | Field | Type | What it is |
 | --- | --- | --- |
-| `place` | text | `usage`, `account`, `details` or `composer` |
+| `place` | text | `usage`, `account`, `details` or `composer`; `account` in the menu bar panel too |
+| `panel` | text | Only in the menu bar panel: `4x2`, two in a row and 42 pixels high; `4x2-bars`, one under the other; or `4x1`, up to four in a row and 40 pixels high (may be missing) |
+| `summary` | text | Only there: how the account stands, such as `28% left` or when it resets (may be missing) |
 | `name` | text | Name of the account or its agent |
 | `agent` | text | Agent, such as `claude-code` (may be missing) |
 | `plan` | text | Plan, such as `Max` (may be missing) |
@@ -1767,11 +1776,36 @@ The plan limits of one account. The usage page, the account card and its details
 | `mark` | Mark of the agent or the provider |
 | `view` | Switch between percent used and percent left |
 | `help` | What to do about a failed reading, with its links |
+| `rings` | Only in the menu bar panel: a ring for each limit around the mark of the agent |
 
 To start from:
 
 ```html
-<div class="{place}" data-state="{state}">
+<div class="cell" k-if="panel == '4x2'">
+  <k-part name="rings" />
+  <div class="stand">
+    <span class="who">{name}</span>
+    <b data-level="{tightest.level}">{summary}</b>
+    <span class="quiet" k-if="tightest && !tightest.reached">{tightest.label}</span>
+  </div>
+</div>
+<div class="row" k-if="panel == '4x2-bars'">
+  <div class="top">
+    <k-part name="mark" size="11" />
+    <span class="who">{name}</span>
+    <k-space />
+    <span class="quiet" k-if="tightest && !tightest.reached">{tightest.label}</span>
+    <b class="{tightest && !tightest.reached ? 'mono' : ''}" data-level="{tightest.level}"
+      >{summary}</b
+    >
+  </div>
+  <k-bar value="{tightest.shown / 100}" height="3" level="{tightest.level}" />
+</div>
+<div class="mini" k-if="panel == '4x1'">
+  <k-part name="rings" />
+  <b data-level="{tightest.level}">{summary}</b>
+</div>
+<div class="{place}" k-if="!panel" data-state="{state}">
   <div class="head">
     <k-part k-if="place != 'composer'" name="mark" size="16" />
     <b class="name">{place == 'composer' ? title : name}</b>
@@ -2849,6 +2883,264 @@ To start from:
   <k-icon name="LinkSquare02" size="15" />
 </button>
 <span class="loading" k-if="loading"></span>
+```
+
+## Menu bar panel
+
+### `tray.widget`
+
+A widget of the menu bar panel, in each of its sizes (from 0.1.99). Kettu arranges the widgets, keeps each to its place and draws the handles to move, resize and remove them. A press on one does `open`, except on `pages`, `limits` and the large `usage`, which hold several things to press.
+
+| Field | Type | What it is |
+| --- | --- | --- |
+| `kind` | text | `new-session`, `open-kettu`, `pages`, `remote`, `island`, `sound`, `prevent-sleep`, `theme`, `usage`, `limits`, `routines` or `plugin` |
+| `size` | text | Columns by rows: `1x1`, `2x1` and `4x1` are one row, 50 pixels high, or 40 for a `4x1` of `new-session`, `routines` or a plugin; `2x2` is 108 high; `4x2` and `4x2-bars` are as high as what they show |
+| `state` | text | `on`, `off`, `busy`, `warning` or `failed` for a switch; `ready`, `busy`, `empty` or `failed` for `usage`, `limits` and a plugin; `ready`, `busy`, `waiting` or `failed` for `routines`; `ready` for the rest |
+| `title` | text | Its name, or the line a plugin gives |
+| `short` | text | Its name or its state in a word or two, for the smallest size |
+| `note` | text | How it stands, in words (may be missing) |
+| `next` | text | When the next routine runs (may be missing) |
+| `shortcut` | text | Its keys, such as `⌘N` (may be missing) |
+| `settings` | text | What the button to its settings is called; only a switch has one (may be missing) |
+| `value` | text | Its figure, such as the cost of the range or the value of a plugin (may be missing) |
+| `unit` | text | What the figure of `usage` counts, in words (may be missing) |
+| `detail` | text | What stands with the figure, such as the tokens (may be missing) |
+| `saved` | text | What came from the prompt cache, or what that saved (may be missing) |
+| `age` | text | How old what it shows is, once it is old (may be missing) |
+| `refreshing` | flag | Whether newer figures are being read |
+| `progress` | number | How far something of a plugin is, 0 to 100 (may be missing) |
+| `tone` | text | Tone a plugin gives: `info`, `success`, `warning` or `danger` (may be missing) |
+| `message` | text | What to say in place of the figures, when it is empty or failed (may be missing) |
+| `hint` | text | A line under that (may be missing) |
+| `button` | text | The words of the button under it: `retry` when reading failed, else `open` (may be missing) |
+| `pages` | list | The pages of `pages` |
+| `pages[].id` | text | Its name, which is its action and the part with its icon |
+| `pages[].label` | text | Its words |
+| `pages[].mark` | text | What its routines want: `waiting`, `failed` or `unread` (may be missing) |
+| `ranges` | list | The ranges the large `usage` can show |
+| `ranges[].id` | text | `today` or `7d`, which is the action that shows it |
+| `ranges[].label` | text | Its words |
+| `ranges[].selected` | flag | Whether it shows |
+| `bars` | list | The usage over time, oldest first |
+| `bars[].label` | text | Its day or hour |
+| `bars[].value` | text | Its cost or its tokens, in words |
+| `bars[].detail` | text | The other of the two (may be missing) |
+| `bars[].share` | number | Its amount against the highest, 0 to 1 |
+| `bars[].peak` | flag | Whether it is the highest |
+| `agents` | list | The agents in the usage of the range |
+| `agents[].id` | text | Its name for Kettu, which is the part with its mark |
+| `agents[].name` | text | Its name |
+| `agents[].tokens` | text | Its tokens, in words |
+| `agents[].cost` | text | Its cost, or that its price is not known |
+| `agents[].share` | number | Its amount against the largest of them, 0 to 1 |
+| `agents[].color` | text | Its color in Kettu’s charts |
+
+| Action | What a press does |
+| --- | --- |
+| `open` | Does what the widget is for: opens the page or the app, or turns the switch |
+| `settings` | Opens the settings of the switch |
+| `retry` | Reads the usage again |
+
+| Part | What Kettu draws |
+| --- | --- |
+| `icon` | Its icon, or moving dots while it is `busy` |
+| `chart` | The bars of the usage, with what each says when pointed at |
+| `accounts` | The plan limits of the accounts, as `limits` arranges them in this size; `usage.limits` draws each |
+
+To start from:
+
+```html
+<div
+  class="tile {size == '4x2-bars' ? 'card' : size == '4x2' ? 'card' : ''}"
+  data-kind="{kind}"
+  data-size="{size}"
+  data-state="{kind == 'usage' || kind == 'plugin' ? '' : state}"
+>
+  <k-each of="pages" as="page">
+    <button class="page" k-action="{page.id}">
+      <i class="mark" k-if="page.mark" data-mark="{page.mark}"></i>
+      <k-part name="{page.id}" size="15" />
+      <span>{page.label}</span>
+    </button>
+  </k-each>
+
+  <div class="small" k-if="size == '1x1'">
+    <i class="dot"></i>
+    <k-part class="icon" name="icon" size="16" />
+    <span>{short}</span>
+  </div>
+
+  <div class="line" k-if="size == '2x1'">
+    <k-part class="icon" name="icon" size="16" />
+    <div class="words">
+      <b>{title}</b>
+      <span class="note">
+        <span class="keys" k-if="shortcut">{shortcut}</span>
+        <i class="dot"></i>
+        <span class="value" k-if="value" data-tone="{tone}">{value}</span>
+        <span class="said" k-if="note">{note}</span>
+        <span class="cut" k-if="next && state != 'busy'">· {next}</span>
+      </span>
+    </div>
+    <button
+      class="gear"
+      k-if="settings"
+      k-action="settings"
+      title="{settings}"
+      aria-label="{settings}"
+    >
+      <svg viewBox="0 0 24 24" width="13" height="13" fill="none">
+        <path d="M9.00005 6C9.00005 6 15 10.4189 15 12C15 13.5812 9 18 9 18" />
+      </svg>
+    </button>
+  </div>
+
+  <div
+    class="line"
+    k-if="size == '4x1' && (kind == 'new-session' || kind == 'routines' || kind == 'plugin')"
+  >
+    <k-part class="icon" name="icon" size="15" />
+    <b>{title}</b>
+    <span class="cut" k-if="detail || (kind == 'plugin' && note)">{detail ? detail : note}</span>
+    <k-space />
+    <span class="keys" k-if="shortcut">{shortcut}</span>
+    <span class="value" k-if="value" data-tone="{tone}">{value}</span>
+    <span class="pill" k-if="kind == 'routines'">{note}</span>
+  </div>
+
+  <div class="line" k-if="size == '4x1' && kind == 'usage'">
+    <k-part class="icon" k-if="state == 'busy'" name="icon" size="12" />
+    <b k-if="state == 'busy'">{message}</b>
+    <div class="words" k-if="state == 'ready'">
+      <span class="figure"><strong>{value}</strong> {unit} <em k-if="saved">{saved}</em></span>
+      <span class="under">{detail}</span>
+    </div>
+    <div class="words" k-if="state == 'empty' || state == 'failed'">
+      <b class="message">{message}</b>
+      <span class="under">{state == 'failed' ? button : unit}</span>
+    </div>
+    <k-part k-if="state == 'ready'" name="chart" />
+    <span k-if="state == 'empty' || state == 'failed'">
+      <svg class="go" viewBox="0 0 24 24" width="13" height="13" fill="none">
+        <path
+          d="M9 6.65032C9 6.65032 15.9383 6.10759 16.9154 7.08463C17.8924 8.06167 17.3496 15 17.3496 15M16.5 7.5L6.5 17.5"
+        />
+      </svg>
+    </span>
+    <i class="wait" k-if="state == 'busy'" style="width: 64px; height: 18px"></i>
+  </div>
+
+  <div class="square" k-if="size == '2x2'">
+    <div>
+      <div class="head">
+        <span>{title}</span>
+        <k-part k-if="state == 'busy'" name="icon" size="10" />
+        <span k-if="state != 'busy'">
+          <svg class="go" viewBox="0 0 24 24" width="12" height="12" fill="none">
+            <path
+              d="M9 6.65032C9 6.65032 15.9383 6.10759 16.9154 7.08463C17.8924 8.06167 17.3496 15 17.3496 15M16.5 7.5L6.5 17.5"
+            />
+          </svg>
+        </span>
+      </div>
+      <strong>{value ? value : '—'}</strong>
+      <span class="under">
+        {state == 'failed' ? message : detail ? detail : unit}
+        <em k-if="saved">· {saved}</em>
+      </span>
+    </div>
+    <k-part class="wide" name="chart" />
+  </div>
+
+  <div
+    class="line press"
+    k-if="kind == 'limits' && size == '4x1' && state == 'empty'"
+    k-action="open"
+  >
+    <k-part class="icon" name="icon" size="15" />
+    <b>{message}</b>
+    <k-space />
+    <svg class="go" viewBox="0 0 24 24" width="12" height="12" fill="none">
+      <path
+        d="M9 6.65032C9 6.65032 15.9383 6.10759 16.9154 7.08463C17.8924 8.06167 17.3496 15 17.3496 15M16.5 7.5L6.5 17.5"
+      />
+    </svg>
+  </div>
+
+  <div class="head" k-if="size == '4x2' || size == '4x2-bars'">
+    <span>{title}</span>
+    <k-part k-if="state == 'busy' || refreshing" name="icon" size="10" />
+    <span class="age" k-if="age && kind == 'limits'">{age}</span>
+    <span class="age" k-if="state == 'busy'">{message}</span>
+    <k-space />
+    <span class="tabs" k-if="state != 'busy' && ranges.length > 0">
+      <k-each of="ranges" as="range">
+        <button k-action="{range.id}" data-on="{range.selected}">{range.label}</button>
+      </k-each>
+    </span>
+    <button class="link" k-if="state == 'ready' || state == 'busy'" k-action="open">
+      <svg class="go" viewBox="0 0 24 24" width="12" height="12" fill="none">
+        <path
+          d="M9 6.65032C9 6.65032 15.9383 6.10759 16.9154 7.08463C17.8924 8.06167 17.3496 15 17.3496 15M16.5 7.5L6.5 17.5"
+        />
+      </svg>
+    </button>
+  </div>
+
+  <div class="hero" k-if="kind == 'usage' && size == '4x2' && state == 'ready'">
+    <div>
+      <strong>{value}</strong>
+      <span class="under">
+        {detail} <span k-if="saved">·</span> <em k-if="saved">{saved}</em>
+      </span>
+    </div>
+    <k-part name="chart" />
+  </div>
+  <div class="hero" k-if="kind == 'usage' && size == '4x2' && state == 'busy'">
+    <div>
+      <i class="wait" style="width: 74px; height: 22px"></i>
+      <i class="wait" style="width: 116px; height: 11px; margin-top: 7px"></i>
+    </div>
+    <i class="wait" style="width: 60px; height: 26px"></i>
+  </div>
+  <div class="old" k-if="age && kind == 'usage' && size == '4x2'">
+    <span>{age}</span>
+    <button class="link" k-action="retry">{button}</button>
+  </div>
+  <div class="shares" k-if="size == '4x2' && agents.length > 0">
+    <k-each of="agents" as="agent">
+      <i style="flex-grow: {agent.share}; background: {agent.color}"></i>
+    </k-each>
+  </div>
+  <div class="agents" k-if="size == '4x2' && agents.length > 0">
+    <k-each of="agents" as="agent">
+      <button k-action="open">
+        <k-part name="{agent.id}" size="12" />
+        <span class="cut">{agent.name}</span>
+        <k-space />
+        <span class="tokens">{agent.tokens}</span>
+        <b>{agent.cost}</b>
+      </button>
+    </k-each>
+  </div>
+
+  <k-part class="accounts" name="accounts" />
+
+  <div
+    class="nothing"
+    k-if="(size == '4x2' || size == '4x2-bars') && (state == 'empty' || state == 'failed')"
+  >
+    <div class="words">
+      <b class="message">{message}</b>
+      <span class="under">{hint}</span>
+    </div>
+    <button k-action="{state == 'failed' ? 'retry' : 'open'}">{button}</button>
+  </div>
+
+  <span class="progress" k-if="progress >= 0" data-tone="{tone}">
+    <i style="width: {progress}%"></i>
+  </span>
+</div>
 ```
 
 ## Settings, dialogs and menus

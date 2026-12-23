@@ -126,7 +126,7 @@ import {
   antigravityTierSignIn,
   parseAntigravityAcpUsage,
 } from '../vendor-usage/antigravity'
-import { AcpMetrics } from './acp-metrics'
+import { AcpMetrics, type RequestLog } from './acp-metrics'
 import { geminiOAuthAuthError, inspectGeminiSavedAuth } from './gemini-auth'
 import {
   GOOSE_SESSION_UPDATE,
@@ -554,6 +554,8 @@ export interface AcpOptions {
   agyAdminSettings?: string
   /** 读取 agy transcript 单步用量的函数，便于单元测试注入。 */
   agyStepReader?: AgyStepReader
+  /** The agent's own record of its model requests, for one that reports only a turn's total. */
+  requestLog?: RequestLog
   /** agy 上下文定义估算器，便于单元测试注入。 */
   agyContext?: AgyContextEstimator
   /** Optional agy transcript tail reader for background-wait detection, injectable for tests. */
@@ -1102,6 +1104,7 @@ export class AcpConnection implements AgentConnection {
   private readonly sessionModelConfigs = new Map<string, ConfigOption[]>()
   /** Latest Hermes `config.yaml` model option read for this connection. */
   private hermesConfigOption: ConfigOption | null = null
+  private hermesProviderKeys: ReadonlyMap<string, string> | undefined
   /** Per-session serialization tail for config mutations and agy access restarts. */
   private readonly configQueues = new Map<string, Promise<void>>()
   /** 正在执行 `session/prompt` 前置准备（配置等待、模型校验、指标基线预热）的待发送回合守卫集合（按 sessionId 索引）。 */
@@ -1759,6 +1762,7 @@ export class AcpConnection implements AgentConnection {
     if (!this.agy) {
       this.acpMetrics = new AcpMetrics({
         target: (id) => this.targets.get(id),
+        ...(hooks.requestLog ? { log: hooks.requestLog } : {}),
       })
     }
     if (this.agy) {
@@ -2240,9 +2244,7 @@ export class AcpConnection implements AgentConnection {
         }
         const mergedBase = mergeConfig(ctx.thread.session.config, mapped)
         const clampedBase = this.agy ? clampConfigThoughtLevel(mergedBase).config : mergedBase
-        let next = this.hermes
-          ? mergeHermesModelConfig(clampedBase, this.hermesConfigOption)
-          : clampedBase
+        let next = this.hermes ? this.withHermesConfig(clampedBase) : clampedBase
         if (this.agy) {
           const access = this.agyAccess.get(sessionId)
           if (access) {
@@ -6402,7 +6404,7 @@ export class AcpConnection implements AgentConnection {
     }
     let mapped = this.config(response.configOptions, null)
     if (this.hermes) {
-      const reconciled = mergeHermesModelConfig(mapped, this.hermesConfigOption)
+      const reconciled = this.withHermesConfig(mapped)
       this.sessionModelConfigs.set(sessionId, reconciled)
       return reconciled
     }
@@ -6613,9 +6615,7 @@ export class AcpConnection implements AgentConnection {
         : null
     if (Array.isArray(responseRecord?.configOptions)) {
       const mapped = this.config(responseRecord.configOptions, null, responseRecord._meta)
-      const reconciled = this.hermes
-        ? mergeHermesModelConfig(mapped, this.hermesConfigOption)
-        : mapped
+      const reconciled = this.hermes ? this.withHermesConfig(mapped) : mapped
       this.sessionModelConfigs.set(sessionId, reconciled)
       return reconciled
     }
@@ -6623,7 +6623,7 @@ export class AcpConnection implements AgentConnection {
       this.sessionModelConfigs.get(sessionId) ??
       this.targets.get(sessionId)?.context().thread.session.config ??
       (fallbackConfig ? [...fallbackConfig] : [])
-    const base = this.hermes ? mergeHermesModelConfig(current, this.hermesConfigOption) : current
+    const base = this.hermes ? this.withHermesConfig(current) : current
     const reportedModelState = readHermesSessionModelState(
       responseRecord?._meta?.[SESSION_MODELS_META],
     )
@@ -6643,13 +6643,17 @@ export class AcpConnection implements AgentConnection {
       } else {
         next = withModelChoiceValue(base, optionId, reportedModelState.currentModelId)
       }
-      const reconciled = this.hermes ? mergeHermesModelConfig(next, this.hermesConfigOption) : next
+      const reconciled = this.hermes ? this.withHermesConfig(next) : next
       this.sessionModelConfigs.set(sessionId, reconciled)
       return reconciled
     }
     const updated = withModelChoiceValue(base, optionId, modelId)
     this.sessionModelConfigs.set(sessionId, updated)
     return updated
+  }
+
+  private withHermesConfig(config: readonly ConfigOption[]): ConfigOption[] {
+    return mergeHermesModelConfig(config, this.hermesConfigOption, this.hermesProviderKeys)
   }
 
   /**
@@ -6676,7 +6680,8 @@ export class AcpConnection implements AgentConnection {
           platform: this.hooks.platform,
         })
         this.hermesConfigOption = read.option
-        next = mergeHermesModelConfig(config, read.option)
+        this.hermesProviderKeys = read.providerKeys
+        next = this.withHermesConfig(config)
       }
     }
     const hasModel = next.some((option) => option.category === 'model')
@@ -7219,6 +7224,7 @@ export class AcpConnection implements AgentConnection {
           sessionId: located.sessionId,
           cwd,
           platform,
+          signal: options.signal,
           deliver: (build) => {
             const out = build(target.context())
             if (!out || (out.patches.length === 0 && out.effects.length === 0)) return false

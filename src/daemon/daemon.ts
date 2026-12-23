@@ -80,7 +80,8 @@ import {
   ensureProtocolBridge,
   registerProtocolBridge,
 } from '../main/native-plugins/protocol-bridge'
-import { recallReader } from '../main/native-plugins/recalls'
+import type { LogFn } from '../agent-host/storage'
+import { keptRecalls, recallReader } from '../main/native-plugins/recalls'
 import { SshAuditLog, sshAuditFile } from '../main/ssh-audit'
 import { SshSecretsStore, sshSecretsFile } from '../main/ssh-secrets'
 import { SshVault, sshVaultFile } from '../main/ssh-vault'
@@ -1105,6 +1106,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     const sshAudit = new SshAuditLog(sshAuditFile(options.dataPath), createLogger('ssh-audit'))
     sshAuditToFlush = sshAudit
     const nativePluginsLog = createLogger('native-plugins')
+    const logNativePlugins: LogFn = (level, message) => nativePluginsLog[level](message)
     const nativePlugins = createDaemonNativePlugins({
       dataPath: options.dataPath,
       version: options.version,
@@ -1114,8 +1116,9 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       recalls: recallReader({
         call: (call) => daemonMarketCall(call),
         allowed: () => daemonMarketCatalogOn(),
-        log: (level, message) => nativePluginsLog[level](message),
+        log: logNativePlugins,
       }),
+      keptRecalls: () => keptRecalls(options.dataPath, logNativePlugins),
     })
     nativePluginsRef = nativePlugins
     registerProtocolBridge(nativePlugins, {
@@ -1606,6 +1609,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
           name: backend.name,
           kind: 'plugin',
           pluginId: backend.pluginId,
+          settingsRevision: backend.settingsRevision,
           ...(backend.description ? { description: backend.description } : {}),
           requiresPro: false,
         })),

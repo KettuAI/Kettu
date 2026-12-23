@@ -64,7 +64,7 @@ import {
   antigravityTierMultiple,
 } from '../vendor-usage/antigravity'
 import { cursorModelsConfigOption, parseCursorModelList } from '../acp/cursor-config'
-import { fingerprintHermesConfig, readHermesConfigOption } from '../acp/hermes-config'
+import { hermesConfigState, readHermesConfigOption } from '../acp/hermes-config'
 import { hasEmptyAgyModelTable, validAgyModelChoices } from '../acp/agy-model'
 import {
   antigravityAuthFailureKind,
@@ -115,6 +115,13 @@ import {
   sameLimitsErrorAction,
   sameEmail,
 } from './accounts'
+import {
+  accountMoved,
+  readForCurrentAccount,
+  readForOther,
+  runsOnOldAccount,
+  settleLimitsOwner,
+} from './limits-owner'
 import {
   EXPIRED_LIMITS_DEBOUNCE_MS,
   LIMITS_BACKOFF_BASE_CAP_MS,
@@ -329,7 +336,11 @@ export class UsageLimits {
     slot.limitsRunProbesPlan = probesPlan
     slot.limitsRun = this.host
       .afterOpenings(slot)
-      .then(() => this.limitedRead(slot, this.readLimits(slot, force, probesPlan)))
+      .then(() => {
+        const read = (): Promise<void> => this.readLimits(slot, force, probesPlan)
+        const ended = (): boolean => this.host.stopped() || this.host.isDisabled(agentId)
+        return this.limitedRead(slot, readForCurrentAccount(slot, read, ended))
+      })
       .then(
         () => {
           if (this.host.isOfficialDisabled(slot.id)) return
@@ -410,7 +421,13 @@ export class UsageLimits {
   limitsReadEnded(slot: Slot, error: string | null, action: LimitsErrorAction | null = null): void {
     if (this.host.isOfficialDisabled(slot.id)) return
     const nextAction = error ? action : null
-    if (slot.limitsError === error && sameLimitsErrorAction(slot.limitsErrorAction, nextAction)) {
+    const waited = slot.limitsPending
+    slot.limitsPending = false
+    if (
+      !waited &&
+      slot.limitsError === error &&
+      sameLimitsErrorAction(slot.limitsErrorAction, nextAction)
+    ) {
       return
     }
     slot.limitsError = error
@@ -721,8 +738,9 @@ export class UsageLimits {
     if (!connection.readLimits && report) {
       const version = runtime.init.version ?? slot.h.binaryVersion
       if (report.version !== undefined && !versionAtLeast(version, report.version)) return
+      const epoch = slot.accountEpoch
       const read = await this.reportLimits(slot, runtime, report)
-      if (read) this.applyVendorUsage(slot, read.usage, read.now)
+      if (read && !readForOther(slot, epoch)) this.applyVendorUsage(slot, read.usage, read.now)
       return
     }
     if (!connection.readLimits) return
@@ -770,12 +788,14 @@ export class UsageLimits {
       return
     }
     let limits: PlanLimit[]
+    const epoch = slot.accountEpoch
     try {
       limits = await connection.readLimits()
     } catch (error) {
+      if (readForOther(slot, epoch)) return
       throw this.limitsError(slot, error)
     }
-    if (this.host.isOfficialDisabled(slot.id)) return
+    if (this.host.isOfficialDisabled(slot.id) || readForOther(slot, epoch)) return
     const now = Date.now()
     slot.limitsReadAt = now
     this.clearLimitsError(slot)
@@ -839,6 +859,7 @@ export class UsageLimits {
     let resets = place ? slot.resets : null
     let error: ResetsError | null = null
     let whamUsage: CodexWhamUsage | null = null
+    const epoch = slot.accountEpoch
     if (place) {
       slot.resetsReadAt = place.now
       try {
@@ -859,7 +880,7 @@ export class UsageLimits {
         )
       }
     }
-    if (this.host.isOfficialDisabled(slot.id)) return
+    if (this.host.isOfficialDisabled(slot.id) || slot.accountEpoch !== epoch) return
     // The expiries are tried again sooner than the next regular read, once.
     if (!retried && !this.host.stopped() && (error === 'details' || error === 'failed')) {
       slot.resetsRetry = setTimeout(() => {
@@ -977,6 +998,7 @@ export class UsageLimits {
     )
       return
     const now = Date.now()
+    const epoch = slot.accountEpoch
     let usage: VendorUsage
     try {
       usage = await reader.read({
@@ -993,6 +1015,7 @@ export class UsageLimits {
           : {}),
       })
     } catch (error) {
+      if (readForOther(slot, epoch)) return
       if (error instanceof KeychainRefused) {
         throw new HostError('agent_error', t('agent.keychainRefused', { agent: slot.name }))
       }
@@ -1004,6 +1027,7 @@ export class UsageLimits {
       }
       throw this.limitsError(slot, error)
     }
+    if (readForOther(slot, epoch)) return
     this.applyVendorUsage(slot, usage, now)
   }
 
@@ -1124,9 +1148,18 @@ export class UsageLimits {
       slot.hermesConfigFingerprint ??
       this.host.hooks().optionsMeta?.(slot.id)?.configFingerprint ??
       null
-    if (last === null) return false
-    const current = await fingerprintHermesConfig(this.hermesConfigOptions(slot))
-    return current !== last
+    const current = await hermesConfigState(this.hermesConfigOptions(slot))
+    if (last !== null) return current.fingerprint !== last
+    // Options kept by a version of Kettu that did not note the file: its time says whether it
+    // changed since they were read, and one that did not is noted now.
+    const meta = this.host.hooks().optionsMeta?.(slot.id) ?? null
+    if (!meta) return false
+    // The file's time has parts of a millisecond, the other one has none.
+    const changedAt = Math.floor(current.mtimeMs)
+    if (changedAt > 0 && (meta.hasModelOption === false || changedAt > meta.observedAt)) return true
+    slot.hermesConfigFingerprint = current.fingerprint
+    this.host.hooks().optionsFingerprintSeen?.(slot.id, current.fingerprint)
+    return false
   }
 
   /**
@@ -1145,7 +1178,9 @@ export class UsageLimits {
       }
       return null
     }
-    const config = [read.option]
+    // The file names the models alone, so what else a session offered stays.
+    const kept = this.host.hooks().optionsMeta?.(slot.id)?.config ?? []
+    const config = [read.option, ...kept.filter(({ category }) => category !== 'model')]
     this.host.hooks().optionsSeen(slot.id, config, this.host.deps.reportsDir)
     slot.hermesConfigFingerprint = read.fingerprint
     this.host.hooks().optionsFingerprintSeen?.(slot.id, read.fingerprint)
@@ -1283,7 +1318,9 @@ export class UsageLimits {
       let triedAcp = false
       if ((!force || !probePlan) && this.canReadAntigravityOverAcp(slot)) {
         triedAcp = true
+        const epoch = slot.accountEpoch
         const liveLimits = await slot.runtime!.connection.readLiveLimits!([...slot.limits.values()])
+        if (readForOther(slot, epoch)) return
         if (liveLimits) {
           if (liveLimits.length > 0) {
             this.applyVendorUsage(slot, { limits: liveLimits, balances: slot.balances }, Date.now())
@@ -1350,7 +1387,9 @@ export class UsageLimits {
       let triedAcp = false
       if (this.canReadAntigravityOverAcp(slot)) {
         triedAcp = true
+        const epoch = slot.accountEpoch
         const liveLimits = await slot.runtime!.connection.readLiveLimits!([...slot.limits.values()])
+        if (readForOther(slot, epoch)) return
         if (liveLimits) {
           if (liveLimits.length > 0) {
             this.applyVendorUsage(slot, { limits: liveLimits, balances: slot.balances }, Date.now())
@@ -1367,6 +1406,7 @@ export class UsageLimits {
     while (slot.agyUsageRead) await slot.agyUsageRead.done
     if (this.host.stopped() || !this.host.has(slot.id) || this.host.isDisabled(slot.id)) return
     const now = Date.now()
+    const epoch = slot.accountEpoch
     const abort = new AbortController()
     let usage: AntigravityUsageResult
     try {
@@ -1400,7 +1440,7 @@ export class UsageLimits {
       })
       usage = await reading
     } catch (error) {
-      if (abort.signal.aborted) return
+      if (abort.signal.aborted || readForOther(slot, epoch)) return
       // Numbers read before stay with the error beside them, and the backoff reads again.
       if (
         error instanceof AntigravityRegionError &&
@@ -1418,12 +1458,13 @@ export class UsageLimits {
     }
     if (abort.signal.aborted) return
     // `agy -p "/usage"` authenticates with the active keyring/file token and writes the observed
-    // email into a fresh CLI log; sync identity before merging limits so an external account switch
-    // clears stale limits and plan labels immediately.
-    const afterSync = await this.syncAntigravityIdentity(slot)
-    if (afterSync.accountSwitched) {
+    // email into a fresh CLI log. An account found changed only now may have changed after the read
+    // began, so its numbers are read again.
+    if ((await this.syncAntigravityIdentity(slot)).accountSwitched) {
       await this.releaseAfterAntigravitySwitch(slot)
+      slot.agyOptionsAllowShrink = true
     }
+    if (readForOther(slot, epoch)) return
     const beforeLimits = [...slot.limits.values()]
     const adminManaged = usage.adminManaged === true
     if (adminManaged) {
@@ -1448,26 +1489,23 @@ export class UsageLimits {
       ? this.isAntigravityCatalogStaleForLimits(slot)
       : this.shouldAutoReprobeStaleAntigravityCatalog(slot)
     const shouldProbePlan =
-      afterSync.accountSwitched ||
-      slot.agyPlanNeedsRefresh ||
-      (probePlan && !signInProbed) ||
-      quotaChanged ||
-      catalogStale
+      slot.agyPlanNeedsRefresh || (probePlan && !signInProbed) || quotaChanged || catalogStale
     if (shouldProbePlan) {
       if (catalogStale) {
         slot.agyStaleCatalogProbedSignature = antigravityQuotaSignature(afterLimits)
       }
       const epochBeforeProbe = slot.agyStateEpoch
       const probed = await this.probeAntigravityPlan(slot, {
-        restartIdle: probePlan && !afterSync.accountSwitched,
-        allowShrink: afterSync.accountSwitched || quotaShrank,
+        restartIdle: probePlan,
+        allowShrink: quotaShrank,
         limitsSnapshot: afterLimits,
         limitsAuthoritative: true,
       })
       if (!probed && slot.runtime?.init.capabilities.authStatus && (quotaChanged || catalogStale)) {
-        if (afterSync.accountSwitched || quotaShrank) slot.agyOptionsAllowShrink = true
+        if (quotaShrank) slot.agyOptionsAllowShrink = true
         this.host.scheduleOptionsRefresh(slot)
       }
+      if (readForOther(slot, epoch)) return
       // Restore freshly read limits, balances, or admin-managed state if a plan change cleared them during the probe.
       if (
         (usage.limits.length > 0 || usage.balances.length > 0 || adminManaged) &&
@@ -1690,7 +1728,7 @@ export class UsageLimits {
     if (slot.def.id !== 'antigravity') return false
     const runtime = slot.runtime
     if (!runtime || runtime.connection.isClosed || !runtime.connection.readLiveLimits) return false
-    if (this.host.hooks().liveSessions(slot.id) <= 0) return false
+    if (this.host.hooks().liveSessions(slot.id) <= 0 || runsOnOldAccount(slot)) return false
     const version =
       runtime.init.version ??
       slot.init?.version ??
@@ -1776,6 +1814,10 @@ export class UsageLimits {
    */
   scheduleDeferredLimitsFlush(slot: Slot, triggerFresh = false, becameIdle = false): void {
     if (this.host.stopped() || slot.def.id !== 'antigravity') return
+    // Once its last session ends, the process from before a switch goes too.
+    if (runsOnOldAccount(slot) && slot.runtime && !slot.signInAbort) {
+      slot.unhealthyRestartPending = true
+    }
     const targetHome = pathKey(this.antigravityHome(slot).home, this.host.deps.platform)
     let hasCandidate = triggerFresh || becameIdle
     if (!hasCandidate) {
@@ -2022,7 +2064,10 @@ export class UsageLimits {
       clearTimeout(timer)
     }
     const { accountSwitched } = await this.syncAntigravityIdentity(slot)
-    if (accountSwitched) await this.releaseAfterAntigravitySwitch(slot)
+    if (accountSwitched) {
+      await this.releaseAfterAntigravitySwitch(slot)
+      this.refreshLimits(agentId).catch(() => {})
+    }
     const email = this.sharedAntigravityEmail(slot)
     // Only the account the user was shown is accepted: it may have changed again since.
     if (email !== null && accept !== undefined && sameEmail(accept, email)) {
@@ -2119,9 +2164,7 @@ export class UsageLimits {
         if (switched && email) {
           accountSwitched = true
           slot.account = { kind: 'account', label, email, ...(tier ? { tier } : {}) }
-          slot.limits.clear()
-          slot.limitsReadAt = 0
-          this.clearLimitsError(slot)
+          accountMoved(slot)
           this.resetLimitsBackoff(slot)
           slot.answeredSignIn = null
           slot.signInAnswered = false
@@ -2200,9 +2243,7 @@ export class UsageLimits {
                 email: observed.email,
                 ...(tier ? { tier } : {}),
               }
-              slot.limits.clear()
-              slot.limitsReadAt = 0
-              this.clearLimitsError(slot)
+              accountMoved(slot)
               this.resetLimitsBackoff(slot)
               slot.answeredSignIn = null
               slot.signInAnswered = false
@@ -2243,6 +2284,7 @@ export class UsageLimits {
       }
     }
 
+    if (settleLimitsOwner(slot)) changed = true
     if (changed) this.host.emit(slot)
     if (accountSwitched || accountIdentityChanged(beforeSnapshot, accountSnapshot(slot))) {
       void this.host.hooks().accountChanged(slot.id)
@@ -2565,9 +2607,11 @@ export class UsageLimits {
       return
     }
     const now = Date.now()
+    const epoch = slot.accountEpoch
     let usage: VendorUsage | null
     try {
       const reply = await connection.request<unknown>('_x.ai/billing', {})
+      if (readForOther(slot, epoch)) return
       usage = parseGrokBilling(reply, now)
       if (!usage) {
         if (signIn?.account) {
@@ -2679,10 +2723,6 @@ export class UsageLimits {
     const wasRequired = slot.signIn === 'required'
     const beforeAccount = slot.account
     const beforeLimits = [...slot.limits.values()]
-    // Keep previously valid balances when a read returns empty limits and empty balances.
-    if (options?.dropLimits || usage.balances.length > 0 || usage.limits.length > 0) {
-      slot.balances = usage.balances
-    }
     if (usage.limits.length > 0 || usage.balances.length > 0) {
       slot.agyLimitsReason = null
     }
@@ -2712,6 +2752,12 @@ export class UsageLimits {
         ...(slot.account ?? { kind: 'account', label: '', email: null }),
         id: usage.accountId,
       }
+    }
+    settleLimitsOwner(slot)
+    slot.limitsPending = false
+    // Keep previously valid balances when a read returns empty limits and empty balances.
+    if (options?.dropLimits || usage.balances.length > 0 || usage.limits.length > 0) {
+      slot.balances = usage.balances
     }
     // 成功读到厂商配额即证明当前凭据有效，需同步翻转登录态避免卡在「需要登录」。
     slot.proxyAuthGuardSeq++

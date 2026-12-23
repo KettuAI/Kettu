@@ -56,12 +56,15 @@ import {
   type TaskStart,
   type TaskSummary,
   type TaskView,
+  type TaskLeftWorktree,
+  type TaskWorktreeRemoved,
 } from '@shared/workflow'
 import {
   isWorkflowStepSystemPromptTitle,
   workflowStepFallbackTitle,
 } from '@shared/workflow-step-title'
 import type { HostParams, KettuRole, SessionSummary } from '@shared/agent-host'
+import type { WorktreeInspection } from '@shared/git'
 import { moveProviderRefs } from '@shared/agent-providers'
 import { harnessOf } from '@shared/agents'
 import type { FromSession } from '@shared/thread'
@@ -88,6 +91,7 @@ import {
 } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import type { AgentId, SessionProviderView } from '@shared/thread'
+import { cutText } from '@shared/whole-text'
 import type { MaterializedStepAttachment } from '../attachments'
 import { HostError, invalidParams, notFound, SESSION_CLOSING } from '../errors'
 import { t } from '../i18n'
@@ -96,6 +100,7 @@ import { isInside, pathKey, samePath } from '../paths'
 import { SYNTHETIC_MODE_ID } from '../session-updates'
 import type { LogFn, WorktreeRecord } from '../storage'
 import type { SessionStart } from '../turn-origin'
+import { BranchWorktrees, type TaskWorktreeRemoval } from './branch-worktrees'
 import type { MergeResult, TaskGit } from './git'
 import { parseWorkflow } from './format'
 import { arrowKey, forwardReach, outcomeOf, stepOf } from './graph'
@@ -262,14 +267,12 @@ export interface TaskSessions {
   ): void
 }
 
-export interface TaskWorktrees {
+export interface TaskWorktrees extends TaskWorktreeRemoval {
   create(
     projectPath: string,
     request: { base: string; branch?: string; repositories?: string[]; text: string },
     first?: Pick<TaskStart, 'agentId' | 'options'>,
   ): Promise<WorktreeRecord>
-  /** Removes a worktree that is done with, never one with changes not committed. */
-  remove(projectPath: string, record: WorktreeRecord, branch: 'keep' | 'delete'): Promise<void>
 }
 
 export type WrittenDocument =
@@ -977,8 +980,7 @@ export class TaskEngine implements TaskSessionHooks {
   private readonly pendingSaves = new Map<string, Promise<void>>()
   /** Per-worktree single-flight merge queue; never nests `this.locked()`. */
   private readonly worktreeMergeLocks = new Map<string, Promise<void>>()
-  /** Tracks lanes currently being removed by `cleanLanes` to avoid duplicate removal calls. */
-  private readonly cleaningLanes = new Set<string>()
+  private readonly branches: BranchWorktrees
   /** Aborted when `close()` runs so in-flight git commands exit cleanly. */
   private readonly closeController = new AbortController()
   private chain: Promise<unknown> = Promise.resolve()
@@ -990,6 +992,13 @@ export class TaskEngine implements TaskSessionHooks {
   private readonly exists: (path: string) => Promise<boolean>
 
   constructor(private readonly deps: TaskEngineDeps) {
+    this.branches = new BranchWorktrees({
+      worktrees: () => deps.worktrees ?? null,
+      tasks: this.tasks,
+      locked: (run) => this.locked(run),
+      save: (task) => this.save(task),
+      log: (level, message) => deps.log(level, message),
+    })
     this.now = deps.now ?? Date.now
     this.random = deps.random ?? (() => randomBytes(6).toString('hex'))
     this.exists = deps.exists ?? pathExists
@@ -1102,6 +1111,10 @@ export class TaskEngine implements TaskSessionHooks {
     })
     this.pendingBootRemoteRefresh = hasRemoteWork
     this.pendingBootReconcile = toReconcile
+    // Reads the disk, which may be slow, so the start does not wait for it.
+    void this.branches.reconcile().catch((error: unknown) => {
+      this.deps.log('warn', `Could not check the tasks' worktrees: ${(error as Error).message}`)
+    })
     if (!this.remoteDeferred) {
       this.startRemote()
     }
@@ -1815,12 +1828,11 @@ export class TaskEngine implements TaskSessionHooks {
     const createdWorktree = worktreeResult.status === 'fulfilled' ? worktreeResult.value : null
     const cleanupCreatedWorktree = async (): Promise<void> => {
       if (!createdWorktree || !worktrees) return
-      await worktrees.remove(projectPath, createdWorktree, 'delete').catch((error: unknown) => {
-        this.deps.log(
-          'warn',
-          `Could not remove orphaned task worktree: ${(error as Error).message}`,
-        )
-      })
+      const target = { projectPath, record: createdWorktree, into: [] }
+      const result = await worktrees.remove(target, 'delete')
+      if (!result.removed) {
+        this.deps.log('warn', `Kept an orphaned task worktree at ${createdWorktree.path}`)
+      }
     }
     if (worktreeResult.status === 'rejected') {
       throw worktreeResult.reason
@@ -1850,7 +1862,7 @@ export class TaskEngine implements TaskSessionHooks {
     const task: TaskRecord = {
       id: `t-${this.random().padEnd(12, '0').slice(0, 12)}`,
       projectPath,
-      title: title.slice(0, 120),
+      title: cutText(title, 120),
       ...(explicitTitle ? { titleManuallySet: true } : {}),
       ...(params.language ? { language: params.language } : {}),
       text: params.text,
@@ -3343,31 +3355,10 @@ export class TaskEngine implements TaskSessionHooks {
     task: TaskRecord,
     created: { projectPath: string; lane: LaneRecord; worktree: WorktreeRecord } | null,
   ): Promise<void> {
-    if (!created || !this.deps.worktrees) return
-    if (this.tasks.get(taskId) === task) {
-      if (task.status !== 'running') {
-        await this.cleanLanes(task)
-      }
-      return
-    }
-    const cleanKey = `${taskId}:${created.lane.id}`
-    if (created.lane.state === 'removed' || this.cleaningLanes.has(cleanKey)) return
-    this.cleaningLanes.add(cleanKey)
-    try {
-      await this.deps.worktrees
-        .remove(created.projectPath, created.worktree, 'delete')
-        .then(() => {
-          created.lane.state = 'removed'
-        })
-        .catch((error: unknown) => {
-          this.deps.log(
-            'warn',
-            `Could not remove orphaned launch worktree: ${(error as Error).message}`,
-          )
-        })
-    } finally {
-      this.cleaningLanes.delete(cleanKey)
-    }
+    if (!created) return
+    if (this.tasks.get(taskId) !== task) {
+      await this.branches.cleanOne(task, created.lane, created.worktree)
+    } else if (task.status !== 'running') await this.branches.clean(task)
   }
 
   private stepEvent(task: TaskRecord, round: RoundRecord, event: 'started' | 'ended'): void {
@@ -3713,14 +3704,11 @@ export class TaskEngine implements TaskSessionHooks {
     })
 
     if (!attached) {
-      await worktrees
-        .remove(plan.projectPath, createdWorktree, 'delete')
-        .catch((error: unknown) => {
-          this.deps.log(
-            'warn',
-            `Could not remove cancelled lane worktree: ${(error as Error).message}`,
-          )
-        })
+      const target = { projectPath: plan.projectPath, record: createdWorktree, into: [] }
+      const result = await worktrees.remove(target, 'delete')
+      if (!result.removed) {
+        this.deps.log('warn', `Kept a cancelled lane worktree at ${createdWorktree.path}`)
+      }
       return { ok: false }
     }
 
@@ -6769,7 +6757,7 @@ export class TaskEngine implements TaskSessionHooks {
       if (lane.id !== MAIN && lane.state === 'open') lane.state = 'abandoned'
     this.armBreakerTimer()
     this.syncRemoteEvents()
-    void this.cleanLanes(task)
+    void this.branches.clean(task)
     if (task.status === 'cancelled') {
       this.deps.agentInbox?.resolveOpenForTask(task.id, this.localSessionIdsOf(task), {
         label: 'Cancelled',
@@ -6797,52 +6785,32 @@ export class TaskEngine implements TaskSessionHooks {
     }
   }
 
-  /** Removes merged and dropped branch worktrees; the task's own stays with its branch. */
-  private async cleanLanes(task: TaskRecord): Promise<void> {
-    const worktrees = this.deps.worktrees
-    if (!worktrees) return
-    const candidates: {
-      lane: LaneRecord
-      worktree: WorktreeRecord
-      branch: 'delete' | 'keep'
-      key: string
-    }[] = []
-    for (const lane of task.lanes) {
-      if (lane.id === MAIN || !lane.worktree) continue
-      if (lane.state !== 'merged' && lane.state !== 'abandoned') continue
-      const key = `${task.id}:${lane.id}`
-      if (this.cleaningLanes.has(key)) continue
-      this.cleaningLanes.add(key)
-      candidates.push({
-        lane,
-        worktree: lane.worktree,
-        branch: lane.state === 'merged' ? 'delete' : 'keep',
-        key,
-      })
+  /** What removing a branch worktree that stayed would lose. */
+  async inspectWorktree(taskId: string, lane: string): Promise<WorktreeInspection> {
+    const state = await this.branches.inspect(this.task(taskId), lane)
+    if (!state) throw new HostError('conflict', t('worktree.changedSinceInspected'))
+    return state
+  }
+
+  /** The worktrees that stay on disk when the task is deleted. */
+  leftWorktrees(taskId: string): Promise<TaskLeftWorktree[]> {
+    return this.branches.left(this.task(taskId))
+  }
+
+  /** Removes a worktree an ended task has on disk, as the user was shown it. */
+  async removeWorktree(
+    taskId: string,
+    lane: string,
+    expected: WorktreeInspection,
+  ): Promise<TaskWorktreeRemoved> {
+    const task = this.task(taskId)
+    const result = await this.branches.removeKept(task, lane, expected)
+    if (!result) throw new HostError('conflict', t('worktree.changedSinceInspected'))
+    return {
+      task: this.view(task),
+      ...(result.removed ? {} : { kept: result.kept }),
+      ...(result.removed && result.saved ? { saved: result.saved } : {}),
     }
-    if (candidates.length === 0) return
-    const removed: LaneRecord[] = []
-    try {
-      for (const item of candidates) {
-        try {
-          await worktrees.remove(task.projectPath, item.worktree, item.branch)
-          removed.push(item.lane)
-        } catch (error) {
-          this.deps.log(
-            'warn',
-            `Could not remove a task's branch worktree: ${(error as Error).message}`,
-          )
-        }
-      }
-    } finally {
-      for (const item of candidates) this.cleaningLanes.delete(item.key)
-    }
-    if (removed.length === 0) return
-    await this.locked(() => {
-      for (const lane of removed) lane.state = 'removed'
-      if (this.tasks.get(task.id) !== task) return
-      this.save(task)
-    })
   }
 
   // What the user does.
@@ -7126,7 +7094,7 @@ export class TaskEngine implements TaskSessionHooks {
       const summary = [choice, text].filter(Boolean).join(' · ')
       if (summary) {
         this.maybeGenerateStepTitle(task, round, summary, {
-          directTitle: firstLine(summary).slice(0, 48),
+          directTitle: cutText(firstLine(summary), 48),
         })
       }
       await this.follow(task, round)
@@ -7341,7 +7309,7 @@ export class TaskEngine implements TaskSessionHooks {
           const summary = [choice, text].filter(Boolean).join(' · ')
           if (summary) {
             this.maybeGenerateStepTitle(task, fresh, summary, {
-              directTitle: firstLine(summary).slice(0, 48),
+              directTitle: cutText(firstLine(summary), 48),
             })
           }
           await this.follow(task, fresh)
@@ -7662,7 +7630,7 @@ export class TaskEngine implements TaskSessionHooks {
       task.status = 'cancelled'
       task.endedAt = this.now()
       this.save(task)
-      void this.cleanLanes(task)
+      void this.branches.clean(task)
       this.deps.agentInbox?.resolveOpenForTask(task.id, this.localSessionIdsOf(task), {
         label: 'Cancelled',
         outcome: 'Task cancelled',
@@ -8276,7 +8244,7 @@ export class TaskEngine implements TaskSessionHooks {
     return this.locked(() => {
       const task = this.task(taskId)
       if (change.title !== undefined && change.title.trim()) {
-        task.title = change.title.trim().slice(0, 120)
+        task.title = cutText(change.title.trim(), 120)
         task.titleManuallySet = true
         this.propagateTaskTitle(task)
       }
@@ -8343,7 +8311,7 @@ export class TaskEngine implements TaskSessionHooks {
   ): Promise<void> {
     try {
       const generated = await this.deps.titleTask(null, text, language, preferred)
-      const clean = generated?.trim().slice(0, 120)
+      const clean = cutText(generated?.trim() ?? '', 120)
       if (!clean || this.closed) return
       await this.locked(() => {
         const task = this.tasks.get(taskId)
@@ -8371,7 +8339,7 @@ export class TaskEngine implements TaskSessionHooks {
     if (round.titleLocked || this.closed) return
     const summary = summaryText.trim()
     if (!summary) return
-    const fallback = options?.directTitle?.trim().slice(0, 60) || null
+    const fallback = cutText(options?.directTitle?.trim() ?? '', 60) || null
     if (!this.deps.titleStep) {
       if (fallback && !round.generatedTitle) {
         round.generatedTitle = fallback
@@ -8403,10 +8371,7 @@ export class TaskEngine implements TaskSessionHooks {
       })
       .then((generated) => {
         const rawClean =
-          generated
-            ?.replace(/^\[[^\]]{1,40}\]\s*/, '')
-            .trim()
-            .slice(0, 60) || null
+          cutText(generated?.replace(/^\[[^\]]{1,40}\]\s*/, '').trim() ?? '', 60) || null
         const clean = rawClean && !isWorkflowStepSystemPromptTitle(rawClean) ? rawClean : null
         if (!clean || this.closed) return
         return this.locked(() => {
@@ -8799,7 +8764,7 @@ function formatPendingRequest(item: PendingSessionRequest): string {
   const ref = item.entryId ? `${item.id} (${item.entryId})` : item.id
   const summary = item.summary?.replace(/\s+/g, ' ').trim()
   if (!summary) return ref
-  const clipped = summary.length > 80 ? `${summary.slice(0, 77)}...` : summary
+  const clipped = summary.length > 80 ? `${cutText(summary, 77)}...` : summary
   return `${ref}: "${clipped}"`
 }
 

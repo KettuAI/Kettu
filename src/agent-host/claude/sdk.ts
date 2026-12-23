@@ -213,6 +213,8 @@ export interface QueryOptions {
   includePartialMessages?: boolean
   forwardSubagentText?: boolean
   perTaskStopAffordance?: boolean
+  /** The level the session starts at, until its flag settings name another. */
+  effort?: string
   /** A `prompt_suggestion` after each turn, which Claude Code skips on its own in some cases. */
   promptSuggestions?: boolean
   settingSources?: SettingSource[]
@@ -379,6 +381,20 @@ export interface SystemMessage {
   subtype: string
   session_id: string
   [key: string]: unknown
+}
+
+/**
+ * How far the thinking block being written has come, while its text is hidden. An estimate, not the
+ * billed output tokens. Older CLIs do not send it.
+ */
+export interface ThinkingTokensMessage extends SystemMessage {
+  subtype: 'thinking_tokens'
+  /** The running total of the current thinking block. */
+  estimated_tokens: number
+  estimated_tokens_delta: number
+  /** Not in the SDK's types, which name no subagent here; read in case one comes. */
+  agent_id?: string
+  parent_tool_use_id?: string | null
 }
 
 /** Safeguards refused a request, and another model answers it instead. */

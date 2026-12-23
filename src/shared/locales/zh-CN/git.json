@@ -218,6 +218,8 @@
     "box": {
       "tickFiles": "勾选要提交的文件",
       "writeMessage": "先写提交信息",
+      "filesChanged": "文件在你勾选之后有变化，这次没有提交。请核对列表后重新提交。",
+      "splitPath": "{{path}} 有两条记录，只勾选了其中一条，而提交会同时包含两条，所以这次没有提交。两条都取消勾选后可以提交其他文件。",
       "cannotPush": "这个分支在这里没有可推送的位置",
       "moreWays": "更多提交方式",
       "commitPushAndPr": "提交、推送并创建 PR"
@@ -413,6 +415,8 @@
         "summaryCommits_other": "当前位于默认分支 {{branch}}，有 {{count}} 个未推送提交。可一步新建特性分支、推送并自动起草 PR。",
         "summaryBoth": "当前位于默认分支 {{branch}}，有 {{changes}} 处未提交改动和 {{commits}} 个未推送提交。可一步新建特性分支、提交、推送并自动起草 PR。",
         "summaryResume": "已切换到分支 {{branch}}，继续完成剩余步骤即可起草 PR。",
+        "notIncluded_other": "有 {{count}} 个改动的文件没有包含在这次提交里。",
+        "nothingTicked": "「更改」里没有勾选任何文件，请先勾选要提交的文件。",
         "branchLabel": "新特性分支名",
         "branchPlaceholder": "例如 feat/my-changes",
         "branchExists": "本地已存在同名分支，请更换名称。",

@@ -19,8 +19,8 @@ import type {
   LimitsErrorAction,
   PlanLimit,
 } from '@shared/agent-host'
+import { updateOffer } from '@shared/agent-update-offer'
 import { signsInWithKeyOnly } from '@shared/agents'
-import { fleetHarnessRowId } from '@shared/fleet-harness-updates'
 import { summarizeAgentPlanLimits } from '@shared/plan-limits'
 import { resolveSignInRecovery } from '@shared/sign-in-recovery'
 import type { HarnessId } from '@shared/thread'
@@ -48,7 +48,7 @@ import { useNow } from '@renderer/lib/use-now'
 import { openSignInPage, usePlanReadings } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openHarnessSettings } from '@renderer/stores/view'
-import { openFleetUpdatesSettings } from './host-sections'
+import { HarnessUpdateButton } from './harness-update'
 import { limitsReadable, percent, useAction } from './agent-helpers'
 import {
   CommandLine,
@@ -135,7 +135,8 @@ export function DismissButton({ onClick }: { onClick: () => void }) {
 /**
  * The button that fixes why a harness cannot run, as Settings draws it: a tool's guide opens in
  * the browser, a program is chosen in the system's dialog, an install opens the install window, and
- * an update shows its command first on this computer, or opens the harness's page on another.
+ * an update starts in place, showing its command first, or opens the harness's page when Kettu
+ * knows none for the program.
  */
 export function ProblemFixButton({
   status,
@@ -178,13 +179,12 @@ export function ProblemFixButton({
         </SetButton>
       )
     case 'update':
-      return (
-        <SetButton
-          variant={variant}
-          onClick={() =>
-            openFleetUpdatesSettings({ focusRow: fleetHarnessRowId(hostId, status.id) })
-          }
-        >
+      return updateOffer(status) ? (
+        <HarnessUpdateButton status={status} variant={variant}>
+          {t('problem.fix.update')}
+        </HarnessUpdateButton>
+      ) : (
+        <SetButton variant={variant} onClick={() => openHarnessSettings(status.harnessId)}>
           {t('problem.fix.update')}
         </SetButton>
       )
@@ -605,13 +605,14 @@ function LimitsVerifyNotice({
 /** Plan usage, one row per window, read afresh while the page shows. */
 export function UsageGroup({
   status,
-  reading,
+  reading: asked,
   running,
 }: {
   status: AgentStatus
   reading: boolean
   running: boolean
 }) {
+  const reading = asked || status.limitsPending === true
   const { request } = useHostScope()
   const { t } = useTranslation(['settings', 'composer', 'usage'])
   const view = useLimitView()

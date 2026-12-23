@@ -26,6 +26,7 @@ import {
 } from './bot-webhook-answers'
 import type { BotChatPage, BotPageCursor } from './bot-paging'
 import type { BotRelocationInfo } from './bot-relocation'
+import type { WorktreeInspection } from './git'
 import type { HostTargetProject } from './host-dispatch'
 import type { MediaFile, MediaGrant } from './media'
 import {
@@ -66,6 +67,7 @@ import type {
 } from './thread'
 
 export { normalizeBotRelocation, type BotRelocationInfo } from './bot-relocation'
+import { cutText } from './whole-text'
 
 /** The twelve flat origami animals a preset avatar draws (never an agent vendor's logo). */
 export const BOT_AVATAR_PRESETS = [
@@ -1079,14 +1081,14 @@ export const BOT_HANDOFF_TITLE_CHARS = 80
 /** A hand-off's title: the one given, or else the first line of what was asked. */
 export function botHandoffTitle(title: string | null | undefined, text: string): string {
   const given = title?.replace(/\s+/g, ' ').trim()
-  if (given) return given.slice(0, BOT_HANDOFF_TITLE_CHARS)
+  if (given) return cutText(given, BOT_HANDOFF_TITLE_CHARS)
   const line =
     text
       .split('\n')
       .map((part) => part.trim())
       .find(Boolean) ?? ''
   return line.length > BOT_HANDOFF_TITLE_CHARS
-    ? `${line.slice(0, BOT_HANDOFF_TITLE_CHARS - 1)}…`
+    ? `${cutText(line, BOT_HANDOFF_TITLE_CHARS - 1)}…`
     : line
 }
 
@@ -1639,7 +1641,7 @@ export function botChannelChat(
 }
 
 function cleanChatText(value: unknown, max: number): string {
-  return typeof value === 'string' ? value.trim().slice(0, max) : ''
+  return typeof value === 'string' ? cutText(value.trim(), max) : ''
 }
 
 function parseBotChatChannel(raw: unknown): BotChatChannel | null {
@@ -2077,6 +2079,8 @@ export interface BotRequestSource extends RoutineRequestSource {
   key?: string
   /** External message or comment ID used for reply threading. */
   messageId?: string | null
+  /** The ID the channel gave the shared app's message it works on, so none is taken twice. */
+  inboundId?: string
   /** Human-readable sender or thread label (display only; never used for auth). */
   senderLabel?: string | null
   /** The webhook entry a call came to when kind === 'webhook'. */
@@ -2244,7 +2248,7 @@ export interface BotRequest {
   cutAt?: number
   /** When its computer came back after `cutAt`; a failure soon after still counts as the cut. */
   reconnectedAt?: number
-  /** How many times its computer cut it off; it resumes on its own only after the first. */
+  /** How many times in a row its computer cut it off before it got any further. */
   interruptions?: number
   /** The first attempt's request id when this redoes earlier work (a retry or another review round). */
   taskId?: string
@@ -2276,6 +2280,8 @@ export interface BotRequest {
   escalatedEntryId?: string | null
   /** The chat session that card is in: the chat the work came from, or else the main chat. */
   escalatedSessionId?: string | null
+  /** The chat session its notice and delivery cards are in, whichever chat is the main one later. */
+  cardSessionId?: string
   /** How its code change is delivered, once its work session checked it and reported. */
   delivery?: BotDelivery
 }
@@ -2854,6 +2860,8 @@ export type BotWorkDeliveryOp =
       turnEndedAt?: number
       /** Says in the session why the worktree stays. */
       explain?: true
+      /** With `discarded`: what the user was shown; without it, work that would be lost stays. */
+      expected?: WorktreeInspection
     }
 
 /** What a work session on another computer answers about its delivery. */
@@ -3050,6 +3058,8 @@ export interface BotMoveBundle {
   memory: BotMoveFile[]
   workspace: BotMoveFile[]
   requests: BotRequest[]
+  /** The name of its sidebar group; a computer from before 0.1.99 leaves it out. */
+  groupName?: string
 }
 
 /**

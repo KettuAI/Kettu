@@ -1,0 +1,148 @@
+import { rmdirSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { BotGroupsState } from '@shared/bot-groups'
+import { BotGroups } from './bot-groups'
+
+let dir: string
+let heard: BotGroupsState[]
+let logged: () => void
+
+const open = (bots = ['a', 'b', 'c']): BotGroups =>
+  new BotGroups({
+    userDataPath: dir,
+    log: () => logged(),
+    load: async () => {},
+    hasBot: (botId) => bots.includes(botId),
+    changed: (state) => heard.push(state),
+  })
+
+beforeEach(async () => {
+  dir = await mkdtemp(path.join(tmpdir(), 'kettu-bot-groups-'))
+  heard = []
+  logged = () => {}
+})
+
+afterEach(() => rm(dir, { recursive: true, force: true }))
+
+const fileOf = () => path.join(dir, 'state', 'bot-groups.json')
+const onDisk = async () => JSON.parse(await readFile(fileOf(), 'utf8')) as unknown
+/** A folder in the place of the file each write goes to first makes every write fail. */
+const failWrites = () => mkdir(`${fileOf()}.tmp`, { recursive: true })
+const allowWrites = () => rm(`${fileOf()}.tmp`, { recursive: true, force: true })
+
+describe('BotGroups', () => {
+  it('is on disk before it answers, and there again after a restart', async () => {
+    const groups = open()
+    const ops = await groups.create(' Ops ', ['a', 'unknown'])
+    const review = await groups.create('Review')
+    await groups.assign('b', review.id)
+    await groups.reorder([review.id, ops.id])
+    await groups.rename(ops.id, 'Operations')
+
+    const state = {
+      groups: [
+        { id: review.id, name: 'Review', order: 0 },
+        { id: ops.id, name: 'Operations', order: 1 },
+      ],
+      members: { a: ops.id, b: review.id },
+    }
+    const file = path.join(dir, 'state', 'bot-groups.json')
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ version: 1, ...state })
+    expect(await open().list()).toEqual(state)
+    expect(heard.at(-1)).toEqual(state)
+  })
+
+  it('ungroups the members of a dissolved group and keeps a group its last Bot left', async () => {
+    const groups = open()
+    const ops = await groups.create('Ops', ['a', 'b'])
+    const review = await groups.create('Review', ['c'])
+    await groups.forget('c')
+    await groups.delete(ops.id)
+    expect(await groups.list()).toEqual({
+      groups: [{ id: review.id, name: 'Review', order: 0 }],
+      members: {},
+    })
+  })
+
+  it('refuses groups and Bots it does not have', async () => {
+    const groups = open()
+    const ops = await groups.create('Ops')
+    await expect(groups.assign('a', 'gone')).rejects.toMatchObject({ code: 'not_found' })
+    await expect(groups.assign('unknown', ops.id)).rejects.toMatchObject({ code: 'not_found' })
+    await expect(groups.rename(ops.id, '  ')).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(groups.delete('gone')).rejects.toMatchObject({ code: 'not_found' })
+    expect((await groups.list()).members).toEqual({})
+  })
+
+  it('puts a Bot that moved in into the group of that name, made once', async () => {
+    const groups = open()
+    const ops = await groups.create('Ops')
+    await groups.join('a', 'ops')
+    await groups.join('b', 'Research')
+    await groups.join('c', 'research')
+    const { groups: listed, members } = await groups.list()
+    expect(listed.map((group) => group.name)).toEqual(['Ops', 'Research'])
+    expect(members).toEqual({ a: ops.id, b: listed[1]!.id, c: listed[1]!.id })
+    expect(await groups.nameFor('b')).toBe('Research')
+  })
+
+  it('refuses every change to a file of a newer version and leaves it alone', async () => {
+    const newer = JSON.stringify({ version: 2, groups: [], members: {} })
+    await mkdir(path.dirname(fileOf()), { recursive: true })
+    await writeFile(fileOf(), newer)
+    const groups = open()
+    await expect(groups.create('Ops', ['a'])).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(groups.join('a', 'Ops')).rejects.toMatchObject({ code: 'unavailable' })
+    expect(await groups.list()).toEqual({ groups: [], members: {} })
+    expect(heard).toEqual([])
+    expect(await readFile(fileOf(), 'utf8')).toBe(newer)
+  })
+
+  it('keeps the groups as they were when a change cannot be written', async () => {
+    const groups = open()
+    const ops = await groups.create('Ops', ['a'])
+    const before = await groups.list()
+    heard = []
+    await failWrites()
+    await expect(groups.create('Review')).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(groups.rename(ops.id, 'Lost')).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(groups.assign('b', ops.id)).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(groups.reorder([ops.id])).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(groups.delete(ops.id)).rejects.toMatchObject({ code: 'unavailable' })
+    expect(await groups.list()).toEqual(before)
+    expect(heard).toEqual([])
+    expect(await onDisk()).toEqual({ version: 1, ...before })
+  })
+
+  it('never writes a refused change when the file is written again later', async () => {
+    const groups = open()
+    const ops = await groups.create('Ops', ['a'])
+    const before = await groups.list()
+    await failWrites()
+    await expect(groups.rename(ops.id, 'Lost')).rejects.toMatchObject({ code: 'unavailable' })
+    await allowWrites()
+    await rm(fileOf())
+    // Whatever the file writes by itself next is what a restart would find.
+    const written = await vi.waitFor(onDisk, { timeout: 10_000, interval: 50 })
+    expect(written).toEqual({ version: 1, ...before })
+  }, 15_000)
+
+  it('keeps a change that came right after a refused one, without the refused one', async () => {
+    const groups = open()
+    const ops = await groups.create('Ops')
+    await failWrites()
+    // The disk takes writes again as soon as the first one failed.
+    logged = () => rmdirSync(`${fileOf()}.tmp`)
+    const refused = groups.rename(ops.id, 'Lost')
+    const second = groups.assign('a', ops.id)
+    await expect(refused).rejects.toMatchObject({ code: 'unavailable' })
+    await second
+    const state = { groups: [{ id: ops.id, name: 'Ops', order: 0 }], members: { a: ops.id } }
+    expect(await groups.list()).toEqual(state)
+    expect(await onDisk()).toEqual({ version: 1, ...state })
+    expect(heard.at(-1)).toEqual(state)
+  })
+})

@@ -4,24 +4,16 @@
 import { Clock01Icon, Copy01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { PublishResult } from '@shared/market-publish'
+import { marketplaceShareUrl } from '@shared/marketplace-links'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Dialog } from '@renderer/components/ui/dialog'
-import { toast } from '@renderer/components/ui/toast'
+import { useCopied } from '@renderer/features/session/entries/use-copied'
 import { SettingsDialogContent } from '@renderer/features/settings/settings-dialog'
 import { FindingsList } from './published-findings'
 import { usePublishedIcon } from './published-hooks'
 import { listingSubject } from './published-model'
 import { ItemTile } from './tiles'
-
-/** The listing's page on the public site, with and without the scheme. */
-function shareAddress(result: Pick<PublishResult, 'handle' | 'slug'>): {
-  full: string
-  shown: string
-} {
-  const shown = `kettu.sh/marketplace/@${result.handle}/${result.slug}`
-  return { full: `https://${shown}`, shown }
-}
 
 export function PublishLiveDialog({
   result,
@@ -44,8 +36,9 @@ export function PublishLiveDialog({
   const findings = held
     ? (result.versions.find((item) => item.version === result.held)?.findings ?? [])
     : []
-  const shared = !held && result.visibility === 'public'
-  const address = shareAddress(result)
+  const byLink = result.visibility === 'link'
+  const link = held ? null : marketplaceShareUrl(result.shareUrl)
+  const [copied, copy] = useCopied()
   const section =
     result.kind === 'skill'
       ? t('marketplace:sections.skills')
@@ -56,12 +49,6 @@ export function PublishLiveDialog({
           : result.kind === 'theme' || result.kind === 'avatar-pack'
             ? t('marketplace:page.tabs.themes')
             : t('marketplace:sections.plugins')
-
-  const copy = () => {
-    void navigator.clipboard?.writeText(address.full).then(() => {
-      toast(t('marketplace:redesign.publish.linkCopied'), undefined, { tone: 'success' })
-    })
-  }
 
   return (
     <Dialog protected surface="publish" open onOpenChange={(open) => !open && onDone()}>
@@ -76,29 +63,40 @@ export function PublishLiveDialog({
           <h2>
             {held
               ? t('marketplace:publishFlow.live.heldTitle', { name: result.name })
-              : t('marketplace:publishFlow.live.title', { name: result.name })}
+              : t(
+                  result.visibility === 'public'
+                    ? 'marketplace:publishFlow.live.title'
+                    : 'marketplace:publishFlow.live.linkTitle',
+                  { name: result.name },
+                )}
           </h2>
           <p data-selectable="">
             {held
-              ? t('marketplace:publishFlow.live.heldBody', { version: result.held })
+              ? t(
+                  result.visibility === 'private'
+                    ? 'marketplace:publishFlow.live.heldBody'
+                    : 'marketplace:publishFlow.live.heldLinkBody',
+                  { version: result.held },
+                )
               : result.visibility === 'private'
                 ? t('marketplace:publishFlow.live.privateBody', { version })
-                : t('marketplace:publishFlow.live.body', { version, section })}
+                : byLink
+                  ? t('marketplace:publishFlow.live.linkBody', { version })
+                  : t('marketplace:publishFlow.live.body', { version, section })}
           </p>
           {held && findings.length > 0 && (
             <div className="pf-live__findings">
               <FindingsList findings={findings} compact />
             </div>
           )}
-          {shared && (
+          {link && (
             <div className="pf-live__link">
-              <code data-selectable="">{address.shown}</code>
-              <button
-                type="button"
-                aria-label={t('marketplace:redesign.publish.copyLink')}
-                onClick={copy}
-              >
-                <Icon icon={Copy01Icon} size={15} />
+              <code data-selectable="">{link.replace(/^https:\/\//, '')}</code>
+              <button type="button" data-copied={copied || undefined} onClick={() => copy(link)}>
+                <Icon icon={copied ? Tick02Icon : Copy01Icon} size={15} />
+                <span aria-live="polite">
+                  {t(copied ? 'marketplace:share.copied' : 'marketplace:share.copy')}
+                </span>
               </button>
             </div>
           )}
@@ -106,6 +104,10 @@ export function PublishLiveDialog({
             {more ? (
               <Button size="md" variant="primary" onClick={onDone}>
                 {t('marketplace:publishFlow.live.next')}
+              </Button>
+            ) : held ? (
+              <Button size="md" variant="primary" onClick={onDone}>
+                {t('marketplace:redesign.common.done')}
               </Button>
             ) : (
               <>

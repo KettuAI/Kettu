@@ -14,6 +14,7 @@ import {
   MIGRATOR_MAX_MANIFEST_BYTES,
   MIGRATOR_RELEASES_URL,
   PINNED_MIGRATOR,
+  trustedMigrator,
   validateMigrationPlanV1,
   validateMigratorManifest,
   type MigrationCacheStatus,
@@ -22,6 +23,7 @@ import {
   type MigrationSourceId,
   type MigratorReleaseManifest,
   type PinnedMigrator,
+  type TrustedMigrator,
 } from '@shared/migration-contract'
 import type { Platform } from '@shared/platform'
 import { HostError, invalidParams } from '../errors'
@@ -116,12 +118,6 @@ export interface RunMigratorScanResult {
   plan: MigrationPlanV1
   manifest: MigratorReleaseManifest
   fromCache: boolean
-}
-
-/** A pinned helper whose size and SHA-256 are both known. */
-interface TrustedMigrator extends PinnedMigrator {
-  sizeBytes: number
-  sha256: string
 }
 
 function sha256Hex(buffer: Uint8Array): string {
@@ -225,11 +221,14 @@ export class MigratorRunner {
 
   /** The helper this version of Kettu may run; throws when it carries no checksum for one. */
   private trustedMigrator(): TrustedMigrator {
-    const { sizeBytes, sha256 } = this.pinned
-    if (sizeBytes === null || sha256 === null) {
-      throw new HostError('unavailable', t('migration.helperNotTrusted'))
-    }
-    return { ...this.pinned, sizeBytes, sha256 }
+    const trusted = trustedMigrator(this.pinned)
+    if (!trusted) throw new HostError('unavailable', t('migration.helperNotTrusted'))
+    return trusted
+  }
+
+  /** Whether a scan can run at all, so that nothing offers one that is sure to be refused. */
+  canMigrate(): boolean {
+    return trustedMigrator(this.pinned) !== null
   }
 
   /** The folder the helper is downloaded from: https, or http from this computer for tests. */

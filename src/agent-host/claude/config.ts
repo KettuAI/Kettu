@@ -2,8 +2,17 @@
 // and values the ACP adapter gave them, so the values a thread stored still apply.
 
 import { canonicalClaudeModel } from '@shared/agents'
+import {
+  ALL_CLAUDE_EFFORTS,
+  LEGACY_CLAUDE_3_RE,
+  VERSIONED_CLAUDE_MODEL_RE,
+  documentedClaudeEfforts,
+  type ClaudeFamily,
+} from '@shared/claude-efforts'
+import { carriedEffort } from '@shared/effort'
 import type { ConfigOption } from '@shared/thread'
 import { t } from '../i18n'
+import { modelRows } from './model-rows'
 import type { ModelInfo, PermissionMode } from './sdk'
 
 export const OPTION_IDS = {
@@ -250,23 +259,18 @@ export function modelInfo(models: readonly ModelInfo[], value: string): ModelInf
   return resolveListedModel(models, value, { allowDefault: true })
 }
 
+export const EFFORT_ENV = 'CLAUDE_CODE_EFFORT_LEVEL'
+
 /** Where a session at its default effort takes the level from, before the model's own default. */
 export interface InheritedEffort {
-  /** `CLAUDE_CODE_EFFORT_LEVEL`. */
+  /** The level `EFFORT_ENV` names, in the environment or in Claude Code's settings. */
   env?: string
   /** The settings' `modelSettings`, whose entries may save a level per model. */
   modelSettings?: unknown
 }
 
 const EFFORT_ORDER: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max']
-const ALL_CLAUDE_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
-const CLAUDE_4_6_EFFORT_LEVELS = ['low', 'medium', 'high', 'max'] as const
 const FALLBACK_SUPPORTED_EFFORT_LEVELS = ['low', 'medium', 'high'] as const
-
-const LEGACY_CLAUDE_3_RE =
-  /(?:^|[^a-z0-9])claude-3(?:[.-]\d{1,2})?-(?:opus|sonnet|haiku)(?=$|[^a-z0-9])/
-const VERSIONED_CLAUDE_MODEL_RE =
-  /(?:^|[^a-z0-9])(fable|opus|sonnet|haiku)[\s_-]+(\d{1,2})(?:[.-](\d{1,2})(?=$|[^0-9]))?(?=$|[^0-9])/
 
 // Claude Code's documented default effort per model (code.claude.com/docs/en/model-config).
 const MODEL_DEFAULT_EFFORT: [pattern: RegExp, level: string][] = [
@@ -275,8 +279,6 @@ const MODEL_DEFAULT_EFFORT: [pattern: RegExp, level: string][] = [
   [/opus-4-7/, 'xhigh'],
 ]
 const DOCUMENTED_DEFAULT_EFFORT = 'high'
-
-type ClaudeFamily = 'fable' | 'opus' | 'sonnet' | 'haiku'
 
 const CONTEXT_SUFFIX_RE = /\[[^\]]+\]$/
 
@@ -373,42 +375,6 @@ function aliasFamilyOf(value: string): ClaudeFamily | null {
   }
 }
 
-/**
- * Resolves documented Claude Code effort levels from a versioned Claude model id or label
- * (`code.claude.com/docs/en/model-config`). Returns `null` when `text` does not name a versioned
- * Claude model, `[]` when it names a known version that does not support effort (e.g. Haiku 4.5,
- * Sonnet 4.5, Opus 4.5, Claude 3.x), or the supported level list otherwise.
- */
-function documentedVersionedLevels(
-  text: string | undefined,
-  restrictFamily?: ClaudeFamily,
-): string[] | null {
-  if (!text) return null
-  const normalized = canonicalClaudeModel(text)
-  if (LEGACY_CLAUDE_3_RE.test(normalized)) return []
-  const match = VERSIONED_CLAUDE_MODEL_RE.exec(normalized)
-  if (!match) return null
-  const family = match[1] as ClaudeFamily
-  if (restrictFamily && family !== restrictFamily) return null
-  const major = Number(match[2])
-  const minor = match[3] !== undefined ? Number(match[3]) : 0
-  switch (family) {
-    case 'fable':
-      return [...ALL_CLAUDE_EFFORT_LEVELS]
-    case 'opus':
-      if (major >= 5 || (major === 4 && minor >= 7)) return [...ALL_CLAUDE_EFFORT_LEVELS]
-      if (major === 4 && minor === 6) return [...CLAUDE_4_6_EFFORT_LEVELS]
-      return []
-    case 'sonnet':
-      if (major >= 5 || (major === 4 && minor >= 7)) return [...ALL_CLAUDE_EFFORT_LEVELS]
-      if (major === 4 && minor === 6) return [...CLAUDE_4_6_EFFORT_LEVELS]
-      return []
-    case 'haiku':
-      if (major >= 6 || (major === 5 && minor >= 5)) return [...ALL_CLAUDE_EFFORT_LEVELS]
-      return []
-  }
-}
-
 export interface ClaudeModelDescriptor {
   value: string
   resolvedModel?: string
@@ -423,20 +389,20 @@ export interface ClaudeModelDescriptor {
  * when the SDK/CLI omits `supportsEffort` / `supportedEffortLevels`.
  */
 export function fallbackClaudeEffortLevels(model: ClaudeModelDescriptor): string[] {
-  const fromResolved = documentedVersionedLevels(model.resolvedModel)
+  const fromResolved = documentedClaudeEfforts(model.resolvedModel)
   if (fromResolved !== null) return fromResolved
 
-  const fromValue = documentedVersionedLevels(model.value)
+  const fromValue = documentedClaudeEfforts(model.value)
   if (fromValue !== null) return fromValue
 
-  const fromDisplay = documentedVersionedLevels(model.displayName)
+  const fromDisplay = documentedClaudeEfforts(model.displayName)
   if (fromDisplay !== null) return fromDisplay
 
   // Description often names the active model for `default` ("Opus 5.5 · ...") or an alias's own
   // version; guard non-default aliases by their own family so comparative copy cannot misfire.
   const aliasFamily = aliasFamilyOf(model.value)
   if (model.value === DEFAULT_MODEL || aliasFamily !== null) {
-    const fromDescription = documentedVersionedLevels(model.description, aliasFamily ?? undefined)
+    const fromDescription = documentedClaudeEfforts(model.description, aliasFamily ?? undefined)
     if (fromDescription !== null) return fromDescription
   }
 
@@ -444,7 +410,7 @@ export function fallbackClaudeEffortLevels(model: ClaudeModelDescriptor): string
   // to effort-capable models in Claude Code; bare `haiku` is left unsupported because it still
   // resolves to Haiku 4.5 (no effort) on Bedrock/Vertex/Foundry/AWS and older CLIs.
   if (aliasFamily === 'fable' || aliasFamily === 'opus' || aliasFamily === 'sonnet') {
-    return [...ALL_CLAUDE_EFFORT_LEVELS]
+    return [...ALL_CLAUDE_EFFORTS]
   }
   if (model.supportsEffort === true) return [...FALLBACK_SUPPORTED_EFFORT_LEVELS]
   return []
@@ -457,11 +423,11 @@ export function fallbackClaudeEffortLevels(model: ClaudeModelDescriptor): string
  */
 export function isKnownUnsupportedClaudeModel(model: ClaudeModelDescriptor): boolean {
   if (model.supportsEffort === false) return true
-  const fromResolved = documentedVersionedLevels(model.resolvedModel)
+  const fromResolved = documentedClaudeEfforts(model.resolvedModel)
   if (fromResolved !== null) return fromResolved.length === 0
-  const fromValue = documentedVersionedLevels(model.value)
+  const fromValue = documentedClaudeEfforts(model.value)
   if (fromValue !== null) return fromValue.length === 0
-  const fromDisplay = documentedVersionedLevels(model.displayName)
+  const fromDisplay = documentedClaudeEfforts(model.displayName)
   if (fromDisplay !== null) return fromDisplay.length === 0
   return false
 }
@@ -609,7 +575,7 @@ function modelDefaultEffort(model: ModelInfo): string {
   ]
   for (const [candidate, restrict] of candidates) {
     if (!candidate) continue
-    if (documentedVersionedLevels(candidate, restrict) === null) continue
+    if (documentedClaudeEfforts(candidate, restrict) === null) continue
     const normalized = canonicalClaudeModel(candidate).replace(/[\s.]+/g, '-')
     return (
       MODEL_DEFAULT_EFFORT.find(([pattern]) => pattern.test(normalized))?.[1] ??
@@ -642,6 +608,15 @@ export function effortInEffect(
   return below.at(-1) ?? levels[0]!
 }
 
+/** The level a session starts at for the one `EFFORT_ENV` names, on a model with `levels`. */
+export function startingEffort(
+  level: string | undefined,
+  levels: readonly string[] | undefined,
+): string | undefined {
+  if (level === undefined || !EFFORT_ORDER.includes(level)) return undefined
+  return levels ? (carriedEffort(levels, level) ?? undefined) : level
+}
+
 export function buildConfig(
   models: readonly ModelInfo[],
   choices: SessionChoices,
@@ -667,43 +642,24 @@ export function buildConfig(
   ]
   if (models.length > 0) {
     // Default, and a full id such as `claude-fable-5-2` that Claude Code lists beside its alias,
-    // show as the alias, such as `opus` or `fable`, that resolves to the same model. Which models
-    // are older is left to the menus, which compare versions within a family.
-    const aliases = models.filter(
-      (m) => m.value !== DEFAULT_MODEL && m.resolvedModel && m.resolvedModel !== m.value,
-    )
-    const aliasOf = (value: string): ModelInfo | undefined => {
-      const exact = aliases.find((a) => a.resolvedModel === value)
-      if (exact) return exact
-      const target = canonicalClaudeModel(value)
-      const suffix = contextSuffixOf(value)
-      const canonical = aliases.filter((a) => canonicalClaudeModel(a.resolvedModel!) === target)
-      if (canonical.length === 0) return undefined
-      return (
-        canonical.find((a) => contextSuffixOf(a.resolvedModel!) === suffix) ??
-        (suffix === '' ? canonical[0] : undefined)
-      )
-    }
+    // show as the row of the same model. Which models are older is left to the menus, which
+    // compare versions within a family.
+    const rows = modelRows(models)
     const listed: NonNullable<ConfigOption['choices']> = models.map((model) => {
-      const same =
-        model.value === DEFAULT_MODEL
-          ? model.resolvedModel
-            ? aliasOf(model.resolvedModel)
-            : undefined
-          : aliasOf(model.value)
+      const row = rows.get(model.value)
       const modelId =
         model.resolvedModel ?? (model.value === DEFAULT_MODEL ? undefined : model.value)
       return {
         value: model.value,
-        name: model.displayName,
+        name: row?.name ?? model.displayName,
         ...(modelId ? { modelId } : {}),
         ...(model.description ? { description: model.description } : {}),
-        ...(same ? { shownAs: same.value } : {}),
+        ...(row?.shownAs ? { shownAs: row.shownAs } : {}),
       }
     })
     // A model the settings name that the list leaves out still shows as the one in use.
     if (!listed.some((choice) => choice.value === choices.model)) {
-      const same = resolveListedModel(models, choices.model) ?? aliasOf(choices.model)
+      const same = resolveListedModel(models, choices.model)
       const sameChoice = same ? listed.find((choice) => choice.value === same.value) : undefined
       const shownAs = sameChoice?.shownAs ?? same?.value
       const visible = shownAs ? listed.find((choice) => choice.value === shownAs) : undefined

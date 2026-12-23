@@ -84,6 +84,7 @@ import {
   type MacDisplayPowerState,
 } from './display-wake'
 import { lockHostScreen, type ScreenLocker } from './screen-lock'
+import { ScreenLockNotices } from './screen-lock-notices'
 
 /** Identity attached to every incoming local, remote, or automated Agent Remote Desktop stream. */
 export interface RemoteDesktopCaller {
@@ -138,6 +139,8 @@ export interface RemoteDesktopHostServiceDeps {
   onPointerInput?: (event: RemoteDesktopPointerEvent, onPrimaryDisplay: boolean) => void
   /** Injectable OS screen lock callback used when `autoLockOnDisconnect` is enabled. */
   lockScreen?: ScreenLocker
+  /** Whether the OS session is locked now. */
+  isScreenLocked?: () => Promise<boolean>
   /** Injectable macOS display wake callback used when 0 active displays are reported. */
   wakeDisplay?: DisplayWaker
   /** Injectable macOS display power-state inspector distinguishing asleep vs headless hosts. */
@@ -389,6 +392,7 @@ export class RemoteDesktopHostService {
   private unsubBridgeState: (() => void) | null = null
   private unsubBridgeRunState: (() => void) | null = null
   private disposed = false
+  private readonly screenLock: ScreenLockNotices<ViewerRecord>
 
   constructor(private readonly deps: RemoteDesktopHostServiceDeps) {
     this.platform = deps.platform ?? process.platform
@@ -406,6 +410,12 @@ export class RemoteDesktopHostService {
         this.syncIndicator()
         this.broadcastStatus()
       },
+    })
+    this.screenLock = new ScreenLockNotices({
+      isScreenLocked: deps.isScreenLocked,
+      viewers: () => [...this.viewers.values()],
+      notice: (viewer, code, message) => this.emitNoticeToViewer(viewer, code, message),
+      rejectFrameWaiters: (viewerId, message) => this.rejectAgentFrameWaiters(viewerId, message),
     })
 
     if (deps.bridge) {
@@ -479,7 +489,12 @@ export class RemoteDesktopHostService {
         await this.bridge.stop()
         this.hasProbedState = this.bridge.state.version !== null
         if (installed && enabled && binaryPath && this.deps.getSettings().enabled) {
-          await this.ensurePluginStarted(binaryPath, this.deps.getInstalledBinary().version)
+          try {
+            await this.ensurePluginStarted(binaryPath, this.deps.getInstalledBinary().version)
+          } catch (error) {
+            // Turned off meanwhile is no failed start, which would roll an update back.
+            if (this.isTurnedOn()) throw error
+          }
         }
         this.broadcastStatus()
       },
@@ -703,6 +718,8 @@ export class RemoteDesktopHostService {
       pluginState = await this.ensurePluginStarted(plugin.binaryPath!, plugin.version)
       this.pluginState = pluginState
     } catch (error) {
+      const disallowed = this.checkAgentCallAllowed(key, isCrossHost, hostLabel)
+      if (disallowed) return disallowed
       return agentFailure(
         'failed',
         `Could not start Remote Desktop plugin on “${hostLabel}”: ${
@@ -2063,9 +2080,14 @@ export class RemoteDesktopHostService {
   private async handleProbePermissions(): Promise<RemoteDesktopHostStatus> {
     if (!this.deps.supported) return this.getStatus()
     const plugin = this.deps.getInstalledBinary()
-    if (!plugin.installed || !plugin.binaryPath) return this.getStatus()
-    await this.ensurePluginStarted(plugin.binaryPath, plugin.version)
-    this.pluginState = await this.bridge.probe()
+    if (!plugin.installed || !plugin.binaryPath || !this.isTurnedOn()) return this.getStatus()
+    try {
+      await this.ensurePluginStarted(plugin.binaryPath, plugin.version)
+      this.pluginState = await this.bridge.probe()
+    } catch (error) {
+      if (!this.isTurnedOn()) return this.getStatus()
+      throw error
+    }
     this.hasProbedState = true
     if (this.platform === 'darwin') {
       const perms = this.effectivePermissions()
@@ -2121,7 +2143,13 @@ export class RemoteDesktopHostService {
     const settings = this.deps.getSettings()
     const wasAlreadyRunning = this.bridge.runState.state === 'running'
 
-    const pluginState = await this.ensurePluginStarted(plugin.binaryPath!, plugin.version)
+    const pluginState = await this.ensurePluginStarted(plugin.binaryPath!, plugin.version).catch(
+      (error: unknown) => {
+        // Turned off meanwhile answers as when it was off from the start.
+        this.assertHostReadyForStreaming()
+        throw error
+      },
+    )
     this.pluginState = pluginState
     abortIfClosed()
 
@@ -2492,6 +2520,8 @@ export class RemoteDesktopHostService {
             activeController: this.activeControllerInfo(),
             agentOperator: this.currentAgentOperator(),
           })
+          // The helper is ready before it captures anything, so this holds with no picture too.
+          void this.screenLock.connected(viewer)
           break
 
         case 'displays.changed':
@@ -2963,12 +2993,29 @@ export class RemoteDesktopHostService {
     return run
   }
 
+  /** On both as a plugin and in the settings. */
+  private isTurnedOn(): boolean {
+    return this.deps.getInstalledBinary().enabled && this.deps.getSettings().enabled
+  }
+
+  private assertTurnedOn(): void {
+    if (this.isTurnedOn()) return
+    throw new PortRequestError({
+      code: 'unavailable',
+      message: 'Turn on Remote Desktop on this computer first',
+    })
+  }
+
+  /** The only way to the program: it starts, and is used, only while Remote Desktop is on. */
   private async ensurePluginStarted(
     binaryPath: string,
     version?: string,
   ): Promise<RemoteDesktopPluginState> {
     const epoch = this.probeEpoch
-    const state = await this.bridge.ensureStarted(binaryPath, version)
+    const assertTurnedOn = (): void => this.assertTurnedOn()
+    assertTurnedOn()
+    const state = await this.bridge.ensureStarted(binaryPath, version, assertTurnedOn)
+    assertTurnedOn()
     if (!this.disposed && this.probeEpoch === epoch) {
       this.pluginState = state
       if (state.version !== null) {
@@ -3844,6 +3891,11 @@ export class RemoteDesktopHostService {
     if (!this.noActiveDisplayTimer) return
     clearTimeout(this.noActiveDisplayTimer)
     this.noActiveDisplayTimer = null
+  }
+
+  /** The OS session was locked, or unlocked. */
+  onScreenLockChanged(locked: boolean): void {
+    if (!this.disposed) this.screenLock.changed(locked)
   }
 
   private emitNoticeToViewer(

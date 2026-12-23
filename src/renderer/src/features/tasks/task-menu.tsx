@@ -1,6 +1,6 @@
 import { useRef, useState, type CSSProperties } from 'react'
 import {
-  Archive01Icon,
+  Archive03Icon,
   Delete02Icon,
   LinkSquare02Icon,
   PencilEdit02Icon,
@@ -20,7 +20,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
-import { Button } from '@renderer/components/ui/button'
 import {
   DropdownMenuGroup,
   DropdownMenuItem,
@@ -95,7 +94,7 @@ export function TaskMenuItems({
         ) : (
           <>
             <DropdownMenuItem onClick={() => archiveTask(task)}>
-              <MenuGlyph icon={Archive01Icon} />
+              <MenuGlyph icon={Archive03Icon} />
               {t('sidebar:row.archive')}
             </DropdownMenuItem>
             <DropdownMenuItem variant="destructive" onClick={onDelete}>
@@ -161,65 +160,6 @@ export function CancelTaskDialog({
           <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
           <AlertDialogAction variant="destructive" onClick={() => void cancel()}>
             {t('menu.cancelConfirm')}
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
-  )
-}
-
-/** Deletes an ended task with its steps' sessions, after a confirmation. */
-export function DeleteTaskDialog({
-  task,
-  open,
-  onOpenChange,
-  onDeleted,
-}: {
-  task: TaskSummary
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  onDeleted?: () => void
-}) {
-  const { t } = useTranslation(['tasks', 'sidebar', 'common'])
-  const remove = async () => {
-    onOpenChange(false)
-    try {
-      await host('tasks.delete', { taskId: task.id })
-      useTasksStore.getState().removed(task.id)
-      onDeleted?.()
-    } catch (error) {
-      toast(errorMessage(error))
-    }
-  }
-  return (
-    <AlertDialog protected surface="confirm" open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>{t('menu.deleteTitle', { title: task.title })}</AlertDialogTitle>
-          <AlertDialogDescription>
-            {task.branch
-              ? t('menu.deleteBodyBranch', { branch: task.branch })
-              : t('menu.deleteBody')}
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          {task.archivedAt === null && (
-            <Button
-              type="button"
-              variant="outline"
-              size="md"
-              className="sm:mr-auto"
-              onClick={() => {
-                onOpenChange(false)
-                archiveTask(task)
-              }}
-            >
-              {t('sidebar:row.archiveInstead')}
-            </Button>
-          )}
-          <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-          <AlertDialogAction variant="destructive" onClick={() => void remove()}>
-            {t('sidebar:row.delete')}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

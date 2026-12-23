@@ -164,12 +164,15 @@
     "titleOneHost": "在 {{host}} 上运行 {{name}} 的更新命令？",
     "titleHost": "在 {{host}} 上运行这些更新命令？",
     "title": "运行这些更新命令？",
-    "bodyOne": "{{name}} 是你自己装的，Kettu 会在后台运行：",
+    "bodyOne": "{{name}} 是你自己装的，Kettu 会在后台更新它。",
     "bodyOneHost": "{{name}} 是你在 {{host}} 上自行安装的，Kettu 会在该电脑上运行对应命令来更新，不中断会话。",
     "bodyHost": "这些是你自行安装的 CLI，Kettu 会在 {{host}} 上后台运行对应更新命令，不会重启 Kettu，也不会中断会话。",
     "body": "这些是你自己装的，Kettu 用各自安装方式对应的命令来更新，在后台依次运行。",
     "bodyFleet": "这些是你自行安装的 CLI，Kettu 会在各自所在的电脑上后台运行对应更新命令，不会重启 Kettu。",
     "run": "运行",
+    "version": "版本",
+    "command": "命令",
+    "program": "程序",
     "copyInUse": "更新的是 Kettu 正在用的这一份：{{path}}"
   },
   "releaseNotes": {
@@ -242,7 +245,11 @@
     "gotIt": "知道了",
     "later": "取消",
     "restartToUpdate": "重启并更新",
-    "openExternalHint": "在默认浏览器中打开"
+    "openExternalHint": "在默认浏览器中打开",
+    "missingVersions": "没能读取这些版本的更新内容：{{versions}}。",
+    "missingCount_other": "{{from}} 到 {{to}} 之间有 {{count}} 个版本的更新内容没能读取。",
+    "missingSome": "{{from}} 到 {{to}} 之间有些版本的更新内容没能读取。",
+    "olderNotShown": "{{version}} 之前的版本没有显示。"
   },
   "fleet": {
     "groupTitle": "更新",

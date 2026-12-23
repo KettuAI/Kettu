@@ -28,6 +28,7 @@ import type {
   InstallOffer,
   InstalledCli,
   McpStatus,
+  OptionsRefresh,
   PlanLimit,
   ProgramMethod,
   ResetSpendCode,
@@ -69,6 +70,7 @@ import {
   AGY_FILE_TOKEN_ENV,
   AGY_ISOLATION_MIN_VERSION,
   AgyLocalSignInRemovalError,
+  antigravityUsageProbeHome,
   isAgyTransientNetworkError,
   probeAntigravityFolder,
   readAgyHomeTokenSummary,
@@ -91,6 +93,7 @@ import {
 } from '@shared/settings'
 import { harnessOf, type AgentId, type ConfigOption, type HarnessId } from '@shared/thread'
 import { DELEGATED_SIGN_IN } from './acp/sign-in'
+import { checkedHidden } from './acp/hidden-sessions'
 import {
   installAdapter,
   NPM_INSTALL_ARGS,
@@ -372,6 +375,15 @@ import {
 } from './agent-manager/timings'
 import { agentError, agentGone, handsOverPage } from './agent-manager/errors'
 import { UsageLimits } from './agent-manager/limits'
+import { mergeObserved } from './agent-manager/observed-limits'
+import {
+  accountMoved,
+  limitsPending,
+  processMoved,
+  restoreLimitsOwner,
+  runsOnOldAccount,
+  settleLimitsOwner,
+} from './agent-manager/limits-owner'
 import { ConfigWatch } from './agent-manager/config-watch'
 
 export class AgentManager {
@@ -499,10 +511,13 @@ export class AgentManager {
       stopProcess: (slot) => this.stopProcess(slot),
       isOfficialDisabled: (agentId) => this.isOfficialDisabled(agentId),
       readOptions: (agentId, folder) => this.readOptions(agentId, folder),
+      readFirstOptions: (agentId, force) => this.readFirstOptions(agentId, force),
+      detect: (h) => this.detect(h),
       usesGenericOptionsFreshness: (slot) => this.usesGenericOptionsFreshness(slot),
       refreshProviders: (slot, force) => this.refreshProviders(slot, force),
       chosenFolder: (slot) => this.chosenFolder(slot),
       readZCodeSignIn: (slot) => this.readZCodeSignIn(slot),
+      emit: (slot) => this.emit(slot),
     })
     this.pluginTrees = deps.trees
       ? new ProgramKeeper({
@@ -1638,6 +1653,7 @@ export class AgentManager {
             chosen: this.chosenFolder(slot),
           })
         : null
+    const program = await this.configWatch.lists.program(slot)
     const launchAbort = new AbortController()
     slot.launchAbort = launchAbort
     const driver = this.driver(slot)
@@ -1792,6 +1808,7 @@ export class AgentManager {
             ? { version: rememberedVersion, capabilities: remembered }
             : null
           slot.runtime = runtime
+          slot.runtimeProgram = program
           slot.proxyRestartPending = false
           slot.unhealthyRestartPending = false
           if (openCodeStartSnapshot) {
@@ -2198,6 +2215,7 @@ export class AgentManager {
     const driver = this.driver(slot)
     const home = this.ownHome(slot)
     const generation = ++slot.runGeneration
+    slot.runEpoch = slot.accountEpoch
     const context = {
       def: slot.def,
       hooks: this.connectionHooks(slot, generation),
@@ -5190,6 +5208,7 @@ export class AgentManager {
     this.registryTimer = null
     if (this.limitsTimer) clearInterval(this.limitsTimer)
     this.limitsTimer = null
+    this.configWatch.stopListWatch()
     this.configWatch.openCodeWatchEnabled = false
     for (const unwatch of this.configWatch.openCodeWatchers.values()) unwatch()
     this.configWatch.openCodeWatchers.clear()
@@ -5265,6 +5284,7 @@ export class AgentManager {
         if (
           throughGateway(slot) ||
           codexWithoutChatGptAuth(slot) ||
+          runsOnOldAccount(slot) ||
           this.isOfficialDisabled(agentId)
         ) {
           return
@@ -5365,42 +5385,19 @@ export class AgentManager {
         ? {
             isBusy: () => this.usageLimits.antigravityBusy(slot),
             limitsObserved: (limits: PlanLimit[], now: number) => {
-              if (limits.length === 0 || throughGateway(slot) || this.isOfficialDisabled(agentId)) {
-                return
-              }
-              const merged = limits.map((limit) => {
-                if (limit.models && limit.models.length > 0) return limit
-                const existing = slot.limits.get(limit.window)
-                const models = existing?.models
-                const existingReset =
-                  existing?.resetsAt !== null && existing?.resetsAt !== undefined
-                    ? existing.resetsAt
-                    : null
-                const keepExistingReset =
-                  limit.resetsAt !== null &&
-                  existingReset !== null &&
-                  (Math.abs(existingReset - limit.resetsAt) < 60_000 ||
-                    (limit.window.startsWith('five_hour_') &&
-                      existingReset > now &&
-                      existingReset <= now + 6 * 60 * 60 * 1_000 &&
-                      limit.resetsAt > now + 6 * 60 * 60 * 1_000))
-                const resetsAt = keepExistingReset ? existingReset : limit.resetsAt
-                return {
-                  ...limit,
-                  resetsAt,
-                  ...(models && models.length > 0 ? { models: [...models] } : {}),
-                }
-              })
+              if (limits.length === 0 || runsOnOldAccount(slot)) return
+              if (throughGateway(slot) || this.isOfficialDisabled(agentId)) return
               this.usageLimits.applyVendorUsage(
                 slot,
-                { limits: merged, balances: slot.balances },
+                { limits: mergeObserved(limits, slot.limits, now), balances: slot.balances },
                 now,
               )
               this.usageLimits.resetLimitsBackoff(slot)
               this.usageLimits.limitsReadEnded(slot, null)
             },
             limitsAdminManaged: (now: number) => {
-              if (throughGateway(slot) || this.isOfficialDisabled(agentId)) return
+              if (throughGateway(slot) || runsOnOldAccount(slot)) return
+              if (this.isOfficialDisabled(agentId)) return
               slot.limitsFailures = 0
               slot.limitsNextReadAt = 0
               slot.limitsFailedAt = 0
@@ -5522,6 +5519,9 @@ export class AgentManager {
     if (before?.kind !== slot.account?.kind || identityChanged) {
       this.usageLimits.resetLimitsBackoff(slot)
     }
+    // Limits are the account's: another one starts without them, whichever agent it is.
+    const moved = settleLimitsOwner(slot)
+    if (moved) processMoved(slot, this.hooks)
     if (codexWorkspaceChanged) {
       slot.limits.clear()
       slot.limitsReadAt = 0
@@ -5532,6 +5532,7 @@ export class AgentManager {
       this.resetCodexCreditsTracking(slot)
     }
     this.emit(slot)
+    if (moved) this.usageLimits.refreshLimits(slot.id).catch(() => {})
     if (identityChanged) {
       void this.hooks.accountChanged(slot.id)
     }
@@ -6025,6 +6026,7 @@ export class AgentManager {
       slot.def.id !== 'codex' ||
       throughGateway(slot) ||
       codexWithoutChatGptAuth(slot) ||
+      details.turnStartedAt < slot.accountMovedAt ||
       this.isOfficialDisabled(agentId)
     ) {
       return
@@ -6108,7 +6110,7 @@ export class AgentManager {
   ): void {
     const slot = this.slots.get(agentId)
     if (!slot || slot.def.id !== 'cursor' || throughGateway(slot)) return
-    if (this.isOfficialDisabled(agentId)) return
+    if (this.isOfficialDisabled(agentId) || details.turnStartedAt < slot.accountMovedAt) return
     const now = details.now ?? Date.now()
     const pool = cursorPoolOf(details.model?.value, slot.cursorAutoModels)
     const proven = [...slot.limits.values()].filter(
@@ -6329,20 +6331,19 @@ export class AgentManager {
       slot.agyOptionsRefreshPending = true
       return null
     }
-    const prevState = slot.state
-    const prevDetail = slot.detail
-    const prevFailures = [...slot.failures]
+    const putBack = this.configWatch.beforeOptionsStart(slot)
     const wasRunning = Boolean(slot.runtime)
     let openCodeCheck: OpenCodeConfigCheck | null = null
     let codexCheck: CodexConfigCheck | null = null
     let claudeCheck: ClaudeConfigCheck | null = null
     let genericCheck: GenericOptionsCheck | null = null
+    const list = () => (openCodeCheck ?? codexCheck ?? claudeCheck)?.list
     let shouldStart = start
     let autoStartedForConfig = false
     try {
       if (slot.def.id === 'opencode') {
         openCodeCheck = await this.configWatch.inspectOpenCodeConfig(slot, folder)
-        if (openCodeCheck.stale) {
+        if (openCodeCheck.needsRead) {
           await this.configWatch.reconcileOpenCodeRuntime(slot, folder, openCodeCheck)
           if (!slot.runtime && (await this.configWatch.canStartOpenCodeForRefresh(slot))) {
             shouldStart = true
@@ -6351,7 +6352,7 @@ export class AgentManager {
         }
       } else if (slot.def.id === 'codex') {
         codexCheck = await this.configWatch.inspectCodexConfig(slot)
-        if (codexCheck.stale) {
+        if (codexCheck.needsRead) {
           await this.configWatch.reconcileCodexRuntime(slot, codexCheck)
           if (!slot.runtime && (await this.configWatch.canStartOpenCodeForRefresh(slot))) {
             shouldStart = true
@@ -6360,7 +6361,7 @@ export class AgentManager {
         }
       } else if (slot.def.id === 'claude-code') {
         claudeCheck = await this.configWatch.inspectClaudeConfig(slot, folder)
-        if (claudeCheck.stale) {
+        if (claudeCheck.needsRead) {
           await this.configWatch.reconcileClaudeRuntime(slot, claudeCheck)
           const busyCount = (this.hooks.busySessions ?? this.hooks.liveSessions)(agentId)
           if (slot.runtime && busyCount > 0 && !start) {
@@ -6413,6 +6414,7 @@ export class AgentManager {
       }
       const runtime = shouldStart ? await this.ensureReady(agentId) : this.runtime(agentId)
       if (!runtime?.connection.unpromptedSessions) {
+        if (runtime) this.configWatch.lists.unread(slot, list(), true)
         if (runtime && genericCheck) {
           const current = await this.configWatch.computeGenericOptionsFingerprint(slot)
           slot.genericOptionsUnsupportedFingerprint =
@@ -6420,6 +6422,7 @@ export class AgentManager {
         }
         return null
       }
+      if (list()?.stale) await runtime.connection.refreshModels?.()
       const config = await this.readInHiddenSession(slot, runtime, log, folder, {
         retryDegradedAgy: slot.def.id === 'antigravity',
         externalConfigChanged: Boolean(codexCheck?.stale),
@@ -6441,12 +6444,14 @@ export class AgentManager {
             )
           await this.configWatch.recordGenericOptionsObserved(slot, genericCheck, healthyModels)
         } else if (genericCheck?.stale) {
-          slot.genericOptionsProbedAt = Date.now()
-          slot.genericOptionsProbedFingerprint = genericCheck.fingerprint
+          this.configWatch.genericOptionsUnread(slot, genericCheck.fingerprint)
         }
+      } else {
+        this.configWatch.lists.unread(slot, list())
       }
       return config
     } catch (error) {
+      this.configWatch.lists.unread(slot, list())
       if (error instanceof AgentRequestError && error.kind === 'auth_required') {
         if (await this.checkProxyUnreachable(agentId, error)) {
           slot.proxySuppressedAuth = true
@@ -6457,22 +6462,11 @@ export class AgentManager {
       }
       this.noteNetworkError(agentId, error)
       if (genericCheck?.stale) {
-        slot.genericOptionsProbedAt = Date.now()
-        slot.genericOptionsProbedFingerprint = genericCheck.fingerprint
+        this.configWatch.genericOptionsUnread(slot, genericCheck.fingerprint)
       }
       // A background config-change refresh (e.g. mid-edit invalid JSON) must not wedge the slot
       // in `failed` and block subsequent refreshes once the user saves valid config.
-      if (
-        autoStartedForConfig &&
-        !slot.runtime &&
-        prevState !== 'failed' &&
-        slot.state === 'failed'
-      ) {
-        slot.failures = prevFailures
-        slot.state = slot.h.detection?.state ?? 'available'
-        slot.detail = prevDetail
-        this.emit(slot)
-      }
+      if (autoStartedForConfig) putBack()
       log(`could not read its options: ${agentError(error).message}`)
       return null
     } finally {
@@ -6495,28 +6489,29 @@ export class AgentManager {
    * callers share a single in-flight probe. An agent that must sign in first, or whose hidden
    * sessions would leave a trace, is not read.
    */
-  readFirstOptions(agentId: AgentId): Promise<void> {
+  readFirstOptions(agentId: AgentId, force = false): Promise<void> {
     if (this.isDisabled(agentId)) return Promise.resolve()
     const slot = this.slot(agentId)
-    slot.firstOptionsRun ??= this.runReadFirstOptions(slot).finally(() => {
+    slot.firstOptionsRun ??= this.runReadFirstOptions(slot, force).finally(() => {
       slot.firstOptionsRun = null
     })
     return slot.firstOptionsRun
   }
 
-  private async runReadFirstOptions(slot: Slot): Promise<void> {
+  private async runReadFirstOptions(slot: Slot, force: boolean): Promise<void> {
     const agentId = slot.id
+    const known = (): boolean => !force && this.hooks.optionsKnown(agentId)
     const wasKnown = this.hooks.optionsKnown(agentId)
     if (slot.def.id === 'cursor') {
       if (slot.h.detection === null) await this.detectAll()
       await this.afterOpenings(slot)
       await slot.limitsRun?.catch(() => {})
       await slot.optionsRun?.catch(() => {})
-      if (this.hooks.optionsKnown(agentId) || slot.signIn === 'required') return
+      if (known() || slot.signIn === 'required') return
       const hasSpec = slot.h.detection?.state === 'available' && Boolean(slot.h.detection.spec)
       if (!hasSpec && !slot.runtime) {
         await this.ensureReady(agentId)
-        if (this.hooks.optionsKnown(agentId) || (slot.signIn as string) === 'required') return
+        if (known() || (slot.signIn as string) === 'required') return
       }
       const log = (message: string): void =>
         this.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
@@ -6559,23 +6554,34 @@ export class AgentManager {
     let genericCheck: GenericOptionsCheck | null = null
     if (slot.def.id === 'opencode') {
       openCodeCheck = await this.configWatch.inspectOpenCodeConfig(slot, undefined)
-      if (openCodeCheck.stale) {
+      if (openCodeCheck.needsRead) {
         await this.configWatch.reconcileOpenCodeRuntime(slot, undefined, openCodeCheck)
       }
     } else if (slot.def.id === 'codex') {
       codexCheck = await this.configWatch.inspectCodexConfig(slot)
-      if (codexCheck.stale) {
+      if (codexCheck.needsRead) {
         await this.configWatch.reconcileCodexRuntime(slot, codexCheck)
       }
     } else if (slot.def.id === 'claude-code') {
       claudeCheck = await this.configWatch.inspectClaudeConfig(slot, undefined)
-      if (claudeCheck.stale) {
+      if (claudeCheck.needsRead) {
         await this.configWatch.reconcileClaudeRuntime(slot, claudeCheck)
       }
     } else if (this.usesGenericOptionsFreshness(slot)) {
       genericCheck = await this.configWatch.inspectGenericOptions(slot)
     }
-    const runtime = await this.ensureReady(agentId)
+    const putBack = this.configWatch.beforeOptionsStart(slot)
+    const runtime = await this.ensureReady(agentId).catch((error: unknown) => {
+      // The kept options still serve, and are read again after a while.
+      if (known()) {
+        putBack()
+        this.configWatch.lists.unread(slot, (openCodeCheck ?? codexCheck ?? claudeCheck)?.list)
+        if (genericCheck?.stale) {
+          this.configWatch.genericOptionsUnread(slot, genericCheck.fingerprint)
+        }
+      }
+      throw error
+    })
     await this.afterOpenings(slot)
     await slot.limitsRun?.catch(() => {})
     await slot.optionsRun?.catch(() => {})
@@ -6585,9 +6591,9 @@ export class AgentManager {
     if (
       !wasKnown &&
       this.hooks.optionsKnown(agentId) &&
-      !openCodeCheck?.stale &&
-      !codexCheck?.stale &&
-      !claudeCheck?.stale &&
+      !openCodeCheck?.needsRead &&
+      !codexCheck?.needsRead &&
+      !claudeCheck?.needsRead &&
       !genericCheck?.stale
     ) {
       return
@@ -6610,13 +6616,16 @@ export class AgentManager {
     }
     const log = (message: string): void =>
       this.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
+    const list = (openCodeCheck ?? codexCheck ?? claudeCheck)?.list
     let read: ConfigOption[] | null
     try {
+      if (force || list?.stale) await runtime.connection.refreshModels?.()
       read = await this.readInHiddenSession(slot, runtime, log, undefined, {
         retryDegradedAgy: slot.def.id === 'antigravity',
         externalConfigChanged: Boolean(codexCheck?.stale),
       })
     } catch (error) {
+      this.configWatch.lists.unread(slot, list)
       if (error instanceof AgentRequestError && error.kind === 'auth_required') {
         if (await this.checkProxyUnreachable(agentId, error)) {
           slot.proxySuppressedAuth = true
@@ -6627,15 +6636,14 @@ export class AgentManager {
       }
       this.noteNetworkError(agentId, error)
       if (genericCheck?.stale) {
-        slot.genericOptionsProbedAt = Date.now()
-        slot.genericOptionsProbedFingerprint = genericCheck.fingerprint
+        this.configWatch.genericOptionsUnread(slot, genericCheck.fingerprint)
       }
       throw agentError(error)
     }
     if (!read) {
+      this.configWatch.lists.unread(slot, list)
       if (genericCheck?.stale) {
-        slot.genericOptionsProbedAt = Date.now()
-        slot.genericOptionsProbedFingerprint = genericCheck.fingerprint
+        this.configWatch.genericOptionsUnread(slot, genericCheck.fingerprint)
       }
       throw new HostError(
         'agent_unavailable',
@@ -6662,8 +6670,7 @@ export class AgentManager {
           )
         await this.configWatch.recordGenericOptionsObserved(slot, genericCheck, healthyModels)
       } else if (genericCheck?.stale) {
-        slot.genericOptionsProbedAt = Date.now()
-        slot.genericOptionsProbedFingerprint = genericCheck.fingerprint
+        this.configWatch.genericOptionsUnread(slot, genericCheck.fingerprint)
       }
     }
   }
@@ -6780,6 +6787,11 @@ export class AgentManager {
           !this.usageLimits.antigravityBusy(slot)
 
         const emptyDevinModels = slot.def.id === 'devin' && !hasModelOption(setup.config)
+        // Signed out or offline, an agent nobody checked may list no models: what is kept stays.
+        const lostModels =
+          !checkedHidden(slot.def.id) &&
+          !hasModelOption(setup.config) &&
+          this.hooks.optionsMeta?.(agentId)?.hasModelOption === true
 
         try {
           if (willRetry) {
@@ -6792,7 +6804,7 @@ export class AgentManager {
             log('hidden session returned an empty or missing model table; keeping cached options')
           } else if (suspiciousShrink) {
             log('hidden session returned a degraded single-model subset; keeping cached options')
-          } else if (emptyDevinModels) {
+          } else if (emptyDevinModels || lostModels) {
             log('hidden session returned no selectable models; keeping cached options')
           } else {
             slot.agyOptionsRefreshPending = false
@@ -6801,13 +6813,13 @@ export class AgentManager {
               slot.agyStaleCatalogProbedSignature = null
             }
             if (setup.config.length > 0) {
-              const seenOptions =
-                allowShrink || options?.externalConfigChanged
-                  ? {
-                      ...(allowShrink ? { allowAgyShrink: true } : {}),
-                      ...(options?.externalConfigChanged ? { externalConfigChanged: true } : {}),
-                    }
-                  : undefined
+              // In Kettu's own folder a new default is the vendor's, not a change of the user's.
+              const keepChoices = !folder && this.usesGenericOptionsFreshness(slot)
+              const seenOptions = {
+                ...(allowShrink ? { allowAgyShrink: true } : {}),
+                ...(options?.externalConfigChanged ? { externalConfigChanged: true } : {}),
+                ...(keepChoices ? { keepChoices } : {}),
+              }
               this.hooks.optionsSeen(
                 agentId,
                 setup.config,
@@ -6894,6 +6906,10 @@ export class AgentManager {
     return this.configWatch.refreshStaleConfigOptions()
   }
 
+  refreshOptions(agentId: AgentId): Promise<OptionsRefresh> {
+    return this.configWatch.refreshOptions(agentId)
+  }
+
   /**
    * 在创建或复用会话前将 `agentId` 的运行态与外部配置变更对齐：
    * 空闲时清理预备草稿并按需重启连接，忙碌时延后刷新/重启并避免打断进行中的会话。
@@ -6913,6 +6929,7 @@ export class AgentManager {
    */
   startOpenCodeConfigWatch(): void {
     this.configWatch.startOpenCodeConfigWatch()
+    this.configWatch.startListWatch()
   }
 
   /** Where the agent reads its configuration and which CLI its adapter runs, for its page. */
@@ -7019,6 +7036,8 @@ export class AgentManager {
       if (this.usageLimits.sharesAntigravitySignIn(slot)) {
         slot.agyAcceptedEmail = entry.acceptedEmail ?? entry.account?.email ?? null
       }
+      restoreLimitsOwner(slot, entry.limitsOwner)
+      if (slot.limits.size !== kept.length) pruned = true
       slot.remembered = rememberedJson(slot, officialDisabled)
       if (slot.def.id === 'antigravity') this.usageLimits.decideSignIn(slot)
       this.emit(slot)
@@ -7241,9 +7260,8 @@ export class AgentManager {
       if (afterSignIn && wasRequired && slot.signIn === 'required' && !signInVerified) {
         this.clearUnverifiableRequiredAfterSignIn(slot)
       }
-      if (slot.def.id === 'devin' && (force || afterSignIn)) {
-        slot.genericOptionsProbedAt = 0
-        slot.genericOptionsProbedFingerprint = null
+      if (afterSignIn || (slot.def.id === 'devin' && force)) {
+        this.configWatch.forgetOptionsFailures(slot)
       }
       if (
         this.usesGenericOptionsFreshness(slot) &&
@@ -8058,14 +8076,10 @@ export class AgentManager {
       }
     }
     if (isAntigravity) {
-      slot.limits.clear()
-      slot.limitsReadAt = 0
-      this.usageLimits.clearLimitsError(slot)
-      this.usageLimits.resetLimitsBackoff(slot)
-    } else {
-      slot.limitsReadAt = 0
-      this.usageLimits.resetLimitsBackoff(slot)
-    }
+      accountMoved(slot)
+      processMoved(slot, this.hooks)
+    } else slot.limitsReadAt = 0
+    this.usageLimits.resetLimitsBackoff(slot)
     if (slot.account?.kind === 'none') slot.account = null
     slot.authenticatedRun = slot.launched
     slot.proxyAuthGuardSeq++
@@ -8123,15 +8137,12 @@ export class AgentManager {
         )
       })
     }
+    this.configWatch.forgetOptionsFailures(slot)
     if (
       (slot.def.id === 'codebuddy' || slot.def.id === 'devin') &&
       !slot.optionsRun &&
       runtime.connection.unpromptedSessions
     ) {
-      if (slot.def.id === 'devin') {
-        slot.genericOptionsProbedAt = 0
-        slot.genericOptionsProbedFingerprint = null
-      }
       this.scheduleOptionsRefresh(slot)
     }
   }
@@ -8231,8 +8242,7 @@ export class AgentManager {
       slot.signInFile = null
       slot.answeredSignIn = null
       slot.signInAnswered = false
-      slot.limits.clear()
-      slot.limitsReadAt = 0
+      accountMoved(slot)
       this.usageLimits.clearAntigravityLimitsDeferred(slot)
       this.emit(slot)
       await this.hooks.accountChanged(agentId)
@@ -8259,10 +8269,8 @@ export class AgentManager {
     slot.claudeTokenIdentityAuthoritative = false
     slot.claudeAuthStatusOAuthToken = false
     slot.grokIdentityCache = null
-    slot.limits.clear()
-    slot.balances = []
-    this.usageLimits.clearLimitsError(slot)
-    slot.limitsReadAt = 0
+    accountMoved(slot)
+    processMoved(slot, this.hooks)
     this.usageLimits.clearAntigravityLimitsDeferred(slot)
     slot.answeredSignIn = null
     slot.signInAnswered = false
@@ -8378,10 +8386,7 @@ export class AgentManager {
     slot.credentialExpired = false
     slot.account = null
     slot.accountRefused = false
-    slot.limits.clear()
-    slot.balances = []
-    this.usageLimits.clearLimitsError(slot)
-    slot.limitsReadAt = 0
+    accountMoved(slot)
     this.usageLimits.clearAntigravityLimitsDeferred(slot)
     slot.answeredSignIn = null
     slot.signInAnswered = false
@@ -8453,6 +8458,11 @@ export class AgentManager {
       }).catch(() => {})
     }
     await this.usageLimits.releaseAfterAntigravitySwitch(slot)
+    // The usage reads' own folder may still name the account before in its logs.
+    await this.usageLimits.cancelAntigravityUsage(slot)
+    const { home } = this.usageLimits.antigravityHome(slot)
+    const probeHome = antigravityUsageProbeHome(home, this.deps.platform)
+    await rm(probeHome, { recursive: true, force: true }).catch(() => {})
     this.resetAntigravityAccountCache(slot, 'signed-in')
     await this.usageLimits.syncAntigravityIdentity(slot)
     if (slot.agyPlanNeedsRefresh || !slot.account?.label || !slot.account?.email) {
@@ -8488,10 +8498,8 @@ export class AgentManager {
     slot.agyPlanNeedsRefresh = true
     slot.agyOptionsAllowShrink = false
     slot.agyStaleCatalogProbedSignature = null
-    slot.limits.clear()
-    slot.limitsReadAt = 0
+    accountMoved(slot)
     this.usageLimits.clearAntigravityLimitsDeferred(slot)
-    this.usageLimits.clearLimitsError(slot)
     this.usageLimits.resetLimitsBackoff(slot)
   }
 
@@ -9231,7 +9239,12 @@ export class AgentManager {
     }))
     const { keySignIn, terminalSignIn } = slot.def
     if (keySignIn) {
-      const method = authMethods.find((item) => item.id === keySignIn.method)
+      let method = authMethods.find((item) => item.id === keySignIn.method)
+      if (!method && !init && this.has(agentId) && h.detection?.state === 'available') {
+        // The key can be set before the first start, which then signs in with it.
+        method = { id: keySignIn.method, name: keySignIn.name, type: 'env' }
+        authMethods.push(method)
+      }
       if (method) {
         method.type = 'env'
         method.envVars = [
@@ -9694,6 +9707,7 @@ export class AgentManager {
           }
         : {}),
       limits: officialDisabled ? [] : [...slot.limits.values()],
+      ...(!officialDisabled && limitsPending(slot) ? { limitsPending: true } : {}),
       ...(!officialDisabled && slot.limitsError ? { limitsError: slot.limitsError } : {}),
       ...(!officialDisabled && slot.limitsError && slot.limitsErrorAction
         ? { limitsErrorAction: slot.limitsErrorAction }

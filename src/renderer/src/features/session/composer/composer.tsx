@@ -170,7 +170,6 @@ import { deletedSessionMentionIds } from './session-mentions'
 import { mentionSurfacesOf } from './mention-surfaces'
 import { OptionMenu } from './control-row'
 import { useModeControl } from './mode-control'
-import { SessionModeEffect } from '@renderer/features/permissions/mode-effects'
 import { ModeSwitchStrip } from './mode-switch-strip'
 import { isSelect, onCycleKeys } from './options'
 import { hasMessage } from './drafts'
@@ -1446,6 +1445,7 @@ function ComposerInner({
       knownLevels: activeEffortOptions?.levels,
       fallbackOption: rawEffort,
       pickedValue: pendingPicked,
+      sessionConfig: pending ? undefined : config,
     })
   }, [
     activeEffortAgentId,
@@ -1454,6 +1454,7 @@ function ComposerInner({
     activeEffortOptions?.levels,
     rawEffort,
     pending,
+    config,
   ])
   const summaryModel = useSessionsStore((s) => s.byId[sessionId]?.model ?? null)
   const limitModel = useMemo(
@@ -1480,12 +1481,19 @@ function ComposerInner({
     const turn = s.byId[sessionId]?.lastTurn
     return turn?.reason === 'limit' ? turn.continuesAt : undefined
   })
+  // A used-up window that let the last turn finish does not hold the next message back.
+  const finishedUnderLimit = useSessionsStore((s) => {
+    if (pending || mustSwitch) return false
+    const turn = s.byId[sessionId]?.lastTurn
+    return turn != null && turn.reason !== 'limit'
+  })
   // Select only the reached limit index and formatted reset time from the 30 s clock so idle
   // composers without a reached limit never re-render on clock ticks.
   const reachedLimitKey = useClock((now) => {
     if (activeRunning || !effectiveLimits || effectiveLimits.length === 0) return ''
     const held = holdingLimit(effectiveLimits, effectiveLimitModel, now)
     if (!held?.reached || (!held.limit.resetsAt && !held.limit.extraUsage)) return ''
+    if (finishedUnderLimit && !held.limit.extraUsage) return ''
     const at = typeof continuesAt === 'number' ? continuesAt : held.limit.resetsAt
     return `${effectiveLimits.indexOf(held.limit)}:${at ? resetTime(at, now) : ''}`
   })
@@ -1607,17 +1615,6 @@ function ComposerInner({
   ])
   const modeControl = useModeControl(mode, set, {
     ...(botModeOptions ?? {}),
-    explain: (value) => (
-      <SessionModeEffect
-        sessionId={sessionId}
-        agentId={modeAgentId}
-        mode={value}
-        current={String(mode?.value)}
-        config={config}
-        bot={session.bot != null}
-        ceiling={botCeiling}
-      />
-    ),
     scopeKey: optionScopeKey,
   })
 
@@ -2648,15 +2645,6 @@ function ComposerInner({
       onAppEvent((event) => {
         if (event.kind !== 'send-composer' || event.sessionId !== sessionId) return
         if (event.paneId === null || event.paneId === paneId) sendFromReply()
-      }),
-    [sessionId, paneId],
-  )
-  const continueFromThread = useEffectEvent(continueTurn)
-  useEffect(
-    () =>
-      onAppEvent((event) => {
-        if (event.kind !== 'continue-turn' || event.sessionId !== sessionId) return
-        if (event.paneId === null || event.paneId === paneId) continueFromThread()
       }),
     [sessionId, paneId],
   )

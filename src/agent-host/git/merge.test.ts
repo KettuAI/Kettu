@@ -489,3 +489,146 @@ describe('merging a merge request on GitLab', () => {
     expect(merges).toHaveLength(1)
   })
 })
+
+// The branch's remote is one project and its merge request belongs to another, which each hold a
+// number 5. Every project answers for itself, as GitLab does.
+function twoProjects(
+  options: { remote?: string; web?: string; own?: string; other?: string; trains?: boolean } = {},
+) {
+  const own = options.own ?? 'upstream/app'
+  const other = options.other ?? 'fork/app'
+  const web = options.web ?? 'https://gitlab.acme.test'
+  const request = (project: string, title: string) => ({
+    iid: 5,
+    title,
+    state: 'opened',
+    web_url: `${web}/${project}/-/merge_requests/5`,
+    references: { full: `${project}!5` },
+    source_branch: 'work',
+    target_branch: 'main',
+    sha: HEAD,
+    detailed_merge_status: 'mergeable',
+    head_pipeline: { status: 'success' },
+    user: { can_merge: true },
+  })
+  const requests: Record<string, Record<string, unknown>> = {
+    [own]: request(own, 'Mine'),
+    [other]: request(other, 'Not mine'),
+  }
+  const calls: string[] = []
+  const hooks = { beforeMerge: (): void => {} }
+  const git = service(options.remote ?? `https://gitlab.acme.test/${other}.git`, (file, args) => {
+    if (args[0] === '--version') return result(0, `${file} version 1.141.0\n`)
+    if (file !== 'glab') return result(1, '', 'not signed in')
+    if (args[0] === 'mr') {
+      return result(0, JSON.stringify(args[1] === 'list' ? [requests[own]] : requests[own]))
+    }
+    if (args[0] !== 'api') return result(1, '', 'unexpected')
+    const put = args.includes('PUT')
+    const path = args.find((arg) => arg.startsWith('projects/'))!
+    calls.push(`${put ? 'PUT' : 'GET'} ${path}`)
+    const [, id = '', rest = ''] = /^projects\/([^/]+)(.*)$/.exec(path) ?? []
+    const mr = requests[decodeURIComponent(id)]
+    if (!mr) return http(404, '404 Project Not Found')
+    if (put) {
+      hooks.beforeMerge()
+      if (!args.includes(`sha=${String(mr.sha)}`)) {
+        return http(409, 'SHA does not match HEAD of source branch')
+      }
+      mr.state = 'merged'
+      return result(0, JSON.stringify(mr))
+    }
+    if (rest.startsWith('/merge_trains/')) return http(404, '404 Not found')
+    if (rest.startsWith('/merge_requests/')) return result(0, JSON.stringify(mr))
+    return result(
+      0,
+      JSON.stringify({ merge_method: 'merge', merge_trains_enabled: options.trains }),
+    )
+  })
+  const url = String(requests[own]!.web_url)
+  const merge = () =>
+    git.mergePullRequest(ROOT, { url, headOid: HEAD, base: 'main', method: 'merge' })
+  return { git, url, requests, own, other, calls, hooks, merge }
+}
+
+describe('merging a merge request of another project than the remote', () => {
+  it.each([
+    ['a fork', {}],
+    ['nested subgroups', { own: 'upstream/team/core/app', other: 'fork/team/app' }],
+    [
+      'a server on its own port',
+      {
+        remote: 'https://gitlab.acme.test:8443/fork/app.git',
+        web: 'https://gitlab.acme.test:8443',
+      },
+    ],
+    [
+      'a server below a path',
+      { remote: 'git@gitlab.acme.test:fork/app.git', web: 'https://gitlab.acme.test/git' },
+    ],
+  ])('asks and merges only its own project: %s', async (_name, options) => {
+    const { git, url, requests, own, other, calls, merge } = twoProjects(options)
+    expect(await git.mergeOptions(ROOT, url)).toMatchObject({ url, blocker: null })
+    expect(await merge()).toMatchObject({ url, title: 'Mine', state: 'merged' })
+    const project = `projects/${encodeURIComponent(own)}`
+    expect(new Set(calls)).toEqual(
+      new Set([
+        `GET ${project}`,
+        `GET ${project}/merge_requests/5`,
+        `PUT ${project}/merge_requests/5/merge`,
+      ]),
+    )
+    expect(requests[other]!.state).toBe('opened')
+  })
+
+  it('merges below a path also where the remote is the same project', async () => {
+    const { calls, merge } = twoProjects({
+      remote: 'git@gitlab.acme.test:upstream/app.git',
+      web: 'https://gitlab.acme.test/git',
+    })
+    expect(await merge()).toMatchObject({ state: 'merged' })
+    expect(calls.at(-1)).toBe('PUT projects/upstream%2Fapp/merge_requests/5/merge')
+  })
+
+  it('looks for the merge train in its own project', async () => {
+    const { git, url, calls } = twoProjects({ trains: true })
+    expect(await git.mergeOptions(ROOT, url)).toMatchObject({ blocker: 'queue' })
+    expect(calls).toContain('GET projects/upstream%2Fapp/merge_trains/merge_requests/5')
+  })
+
+  it.each([
+    ['project', { web_url: 'https://gitlab.acme.test/fork/app/-/merge_requests/5' }, 'fork/app!5'],
+    ['server', { web_url: 'https://gitlab.acme.test:81/upstream/app/-/merge_requests/5' }, ':81/'],
+    ['number', { iid: 6 }, 'upstream/app!6'],
+  ])('refuses when the answer is of another %s, and says so', async (_name, change, found) => {
+    const { git, url, requests, own, calls, merge } = twoProjects()
+    await git.currentPullRequest(ROOT)
+    Object.assign(requests[own]!, change)
+    const refusal = {
+      code: 'conflict',
+      message: expect.stringContaining(found) as string,
+      data: { reason: 'stale' },
+    }
+    await expect(git.mergeOptions(ROOT, url)).rejects.toMatchObject(refusal)
+    await expect(merge()).rejects.toMatchObject(refusal)
+    expect(calls.filter((call) => call.startsWith('PUT'))).toEqual([])
+    expect(await git.currentPullRequest(ROOT)).toMatchObject({ url, number: 5 })
+  })
+
+  it('refuses commits pushed before and after the last check, and says so', async () => {
+    const { git, requests, own, calls, hooks, merge } = twoProjects()
+    await git.currentPullRequest(ROOT)
+    const refusal = {
+      message: expect.stringContaining('New commits') as string,
+      data: { reason: 'stale' },
+    }
+    hooks.beforeMerge = () => {
+      requests[own]!.sha = PUSHED
+    }
+    await expect(merge()).rejects.toMatchObject(refusal)
+    expect(calls.filter((call) => call.startsWith('PUT'))).toHaveLength(1)
+    await expect(merge()).rejects.toMatchObject(refusal)
+    expect(calls.filter((call) => call.startsWith('PUT'))).toHaveLength(1)
+    expect(requests[own]!.state).toBe('opened')
+  })
+})

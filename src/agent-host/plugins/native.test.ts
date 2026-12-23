@@ -5,14 +5,14 @@ import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { appendFile, chmod, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CommunityListing } from '@shared/market-community'
 import type { MarketListing } from '@shared/market-publish'
 import type { ListedNative, PluginNative, ReleasedProgram } from '@shared/plugin-native'
 import type { PluginRecall } from '@shared/plugin-recalls'
 import { tempFolder } from '../testing/temp'
 import { zipFile } from '../testing/zip'
-import { pluginId, PluginsService } from './service'
+import { pluginId, PluginsService, UNINSTALL_UNDO_MS } from './service'
 import { ProgramNeeded, ProgramShelf } from './program-shelf'
 import { emptyPluginsFile, parsePluginsFile, type PluginsFile } from './store'
 
@@ -90,6 +90,10 @@ async function host(releases: readonly Release[], options: { desktop?: boolean }
   const served = new Map(releases.map((item) => [item.url, item.data]))
   const asked: string[] = []
   const gate: { wait: Promise<void> | null } = { wait: null }
+  /** Whether writing the plugins' file fails. */
+  const broken = { file: false }
+  /** The program folders there were each time the file had reached the disk. */
+  const written: string[][] = []
   const recalls: PluginRecall[] = []
   const counted: string[] = []
   const listing = (id = LISTING): MarketListing => ({
@@ -119,6 +123,10 @@ async function host(releases: readonly Release[], options: { desktop?: boolean }
         saved = structuredClone(value)
       },
       flush: async () => {},
+      flushWritten: async () => {
+        written.push(await programs(path.join(root, 'marketplace', 'kettu-plugins', ID)))
+        return !broken.file
+      },
     },
     log: () => {},
     appVersion: '0.3.0',
@@ -173,6 +181,8 @@ async function host(releases: readonly Release[], options: { desktop?: boolean }
     served,
     asked,
     gate,
+    broken,
+    written,
     recalls,
     saved: () => saved,
     install: async () => plugins.install((await plugins.inspect(fromMarket)).token),
@@ -399,6 +409,69 @@ describe('starting the program of a plugin', () => {
   })
 })
 
+describe('a program that is replaced as its plugin is turned on', () => {
+  async function damaged(enabled: boolean) {
+    const one = release('1.0.0')
+    const h = await host([one])
+    h.publish('1.0.0', manifest('1.0.0', [program(one)]))
+    await h.install()
+    if (!enabled) await h.plugins.setEnabled(ID, false)
+    const [dir] = await programs(h.folder)
+    await appendFile(path.join(h.folder, dir!, 'pulse', 'data.txt'), 'damaged')
+    return { h, dir: dir!, record: structuredClone(h.saved().plugins[ID]!) }
+  }
+
+  it('is saved before the one it replaces goes, also when the plugin was on already', async () => {
+    const { h, dir } = await damaged(true)
+    await h.plugins.setEnabled(ID, true)
+    const [now, ...others] = await programs(h.folder)
+    expect(others).toEqual([])
+    expect(now).not.toBe(dir)
+    expect(h.saved().plugins[ID]!.program!.dir).toBe(now)
+    expect(h.written).toEqual([expect.arrayContaining([dir, now])])
+    expect(await h.says()).toBe('1.0.0')
+  })
+
+  it.each([true, false])('is let go of when that is not saved (on before: %s)', async (enabled) => {
+    const { h, dir, record } = await damaged(enabled)
+    h.broken.file = true
+    await expect(h.plugins.setEnabled(ID, true)).rejects.toMatchObject({ code: 'unavailable' })
+    expect(await programs(h.folder)).toEqual([dir])
+    const before = { ...record, updatedAt: expect.any(Number) }
+    expect(h.saved().plugins[ID]).toMatchObject(before)
+
+    h.broken.file = false
+    expect(await h.plugins.setEnabled(ID, true)).toMatchObject({ enabled: true })
+    expect(await h.says()).toBe('1.0.0')
+    expect(await programs(h.folder)).toHaveLength(1)
+  })
+
+  it('is let go of when the items cannot be switched, and the recall stays', async () => {
+    const { h, dir, record } = await damaged(false)
+    h.recalls.push({
+      id: 'r-1',
+      listingId: LISTING,
+      reason: { en: 'It reads your keys.', 'zh-CN': '它读你的密钥。' },
+      recalledAt: 1_000,
+    })
+    await h.plugins.applyRecalls()
+    const { recall } = structuredClone(h.saved().plugins[ID]!)
+    const items = vi.spyOn(
+      h.plugins as unknown as { switchItems(): Promise<boolean> },
+      'switchItems',
+    )
+    items.mockRejectedValueOnce(new Error('no answer'))
+    await expect(h.plugins.setEnabled(ID, true, 'r-1')).rejects.toThrow('no answer')
+    expect(await programs(h.folder)).toEqual([dir])
+    expect(await h.plugins.view(ID)).toMatchObject({ enabled: false, recall: { stopped: true } })
+    await h.plugins.flush()
+    expect(h.saved().plugins[ID]).toMatchObject({ program: record.program, recall })
+
+    expect(await h.plugins.setEnabled(ID, true, 'r-1')).toMatchObject({ enabled: true })
+    expect(await h.says()).toBe('1.0.0')
+  })
+})
+
 describe('another version of the program', () => {
   async function installed() {
     const [one, two] = [release('1.0.0'), release('2.0.0')]
@@ -468,6 +541,66 @@ describe('another version of the program', () => {
     await expect(update).rejects.toThrow(/recalled/)
     expect(h.plugins.nativePlugins()).toEqual([])
     expect(await readdir(path.join(h.plugins.root, '.programs'))).toEqual([])
+  })
+})
+
+describe('installing again while Undo waits', () => {
+  async function uninstalled() {
+    const [one, two] = [release('1.0.0'), release('2.0.0')]
+    const h = await host([one, two])
+    h.publish('1.0.0', manifest('1.0.0', [program(one)]))
+    await h.install()
+    await writeFile(path.join(h.folder, 'data', 'notes.txt'), 'mine')
+    await h.plugins.uninstall(ID, { undoable: true })
+    return { h, two, notes: path.join(h.folder, 'data', 'notes.txt') }
+  }
+
+  it('removes only the new program when it fails', async () => {
+    const { h, two, notes } = await uninstalled()
+    const kept = await programs(h.folder)
+    expect(kept).toHaveLength(1)
+    // This host keeps no skill.
+    h.publish('2.0.0', {
+      ...manifest('2.0.0', [program(two)]),
+      'skills/look/SKILL.md': '---\nname: look\ndescription: Looks.\n---\n',
+    })
+    await expect(h.install()).rejects.toThrow('not used')
+    expect(h.asked).toContain(two.url)
+    expect(await programs(h.folder)).toEqual(kept)
+    await h.plugins.restore(ID)
+    expect(await h.says()).toBe('1.0.0')
+    expect(await readFile(notes, 'utf8')).toBe('mine')
+  })
+
+  it('keeps the data when the time for Undo runs out during the download', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const { h, two, notes } = await uninstalled()
+      h.publish('2.0.0', manifest('2.0.0', [program(two)]))
+      let go = (): void => {}
+      h.gate.wait = new Promise((resolve) => (go = resolve))
+      // Less than what a download may stall for.
+      vi.advanceTimersByTime(UNINSTALL_UNDO_MS - 1_000)
+      const install = h.install()
+      install.catch(() => {})
+      await vi.waitFor(() => expect(h.asked).toContain(two.url))
+      vi.advanceTimersByTime(1_000)
+      // A change in turn: what the timer started is done after it.
+      await h.plugins.applyRecalls()
+      expect(await readFile(notes, 'utf8')).toBe('mine')
+      expect(h.plugins.restorable(ID)).toBe(true)
+
+      h.served.delete(two.url)
+      go()
+      await expect(install).rejects.toThrow(/no file at/)
+      expect(h.plugins.restorable(ID)).toBe(true)
+      vi.advanceTimersByTime(UNINSTALL_UNDO_MS)
+      await h.plugins.applyRecalls()
+      expect(h.plugins.restorable(ID)).toBe(false)
+      expect(existsSync(h.folder)).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

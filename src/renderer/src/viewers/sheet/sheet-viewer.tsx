@@ -5,8 +5,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Cancel01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
+import { flushSync } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import {
+  shownSheetIndex,
   CHART_HEIGHT,
   CHART_WIDTH,
   chartLegend,
@@ -22,7 +24,13 @@ import {
 } from '@shared/artifact-sheet'
 import { createSheetSaveController, SHEET_SAVE_AFTER_MS } from '@shared/artifact-sheet-saver'
 import { MESSAGE_BYTES } from '@shared/artifact-runtime/page-messages'
-import type { BookKept, BookSaveState, BookState } from '@shared/artifact-runtime/workbook-sheet'
+import {
+  fitBookLayout,
+  type BookKept,
+  type BookReport,
+  type BookSaveState,
+  type BookState,
+} from '@shared/artifact-runtime/workbook-sheet'
 import type { ViewerConfig, ViewerView } from '@shared/artifact-types'
 import { Empty, EmptyDescription, EmptyHeader } from '@renderer/components/ui/empty'
 import { Spinner } from '@renderer/components/ui/spinner'
@@ -40,8 +48,12 @@ import { report, useDrive, type BookAsk } from './use-drive'
 const SETTLE_MS = 5_000
 /** How long a page in a frame waits for the window to drive it before it shows its own tabs. */
 const DRIVE_WAIT_MS = 800
-/** Maximum UTF-8 bytes for a save report so a kept span never exceeds MESSAGE_BYTES. */
+/** Maximum UTF-8 bytes for a report, so a kept span or a long cell never exceeds MESSAGE_BYTES. */
 const REPORT_BYTES = MESSAGE_BYTES - 2_048
+
+function reportBytes(value: BookReport): number {
+  return new TextEncoder().encode(JSON.stringify(value)).length
+}
 
 function bookOf(text: string | null | undefined): Workbook | null | 'invalid' {
   if (text === null || text === undefined) return null
@@ -106,6 +118,16 @@ function Loading() {
   )
 }
 
+/** Over the grid while a long cell's text is laid out for an edit, which holds the page still. */
+function Opening() {
+  const { t } = useTranslation('viewers')
+  return (
+    <div role="status" className="sheet-opening">
+      {t('sheet.opening')}
+    </div>
+  )
+}
+
 /** The grid in `container`, made once the page has the room for it. */
 function useGrid(
   container: React.RefObject<HTMLDivElement | null>,
@@ -125,8 +147,10 @@ function useGrid(
         Grid.create(el, darkAtStart.current, {
           moved: () => events.current.moved(),
           edited: () => events.current.edited(),
+          typing: (open) => events.current.typing(open),
           released: () => events.current.released(),
           hovered: (at) => events.current.hovered(at),
+          opening: (now) => events.current.opening(now),
         }),
       )
       .then((created) => {
@@ -264,7 +288,7 @@ function sendSaveReport(
 ): void {
   if (kept !== undefined && kept !== null) {
     const payload = { t: 'save', state, version, undo, kept } as const
-    if (new TextEncoder().encode(JSON.stringify(payload)).length <= REPORT_BYTES) {
+    if (reportBytes(payload) <= REPORT_BYTES) {
       report(payload)
       return
     }
@@ -304,8 +328,10 @@ function DrivenBook({
   const events = useRef<GridEvents>({
     moved: () => {},
     edited: () => {},
+    typing: () => {},
     released: () => {},
     hovered: () => {},
+    opening: () => {},
   })
   const [saver] = useState(() =>
     createSheetSaveController({
@@ -321,6 +347,7 @@ function DrivenBook({
     void saver.flushUrgent()
   }, [saver])
   const grid = useGrid(container, events, flushBeforeDispose)
+  const [opening, setOpening] = useState(false)
   const stateRef = useRef(state)
 
   const sendLayout = useRef(0)
@@ -333,14 +360,22 @@ function DrivenBook({
       const current = saver.shown()
       if (!el || !current) return
       const now = stateRef.current
-      report({
-        t: 'layout',
-        version: current.version,
-        sheets: grid.sheetNames(),
-        sheet: grid.sheetIndex(),
-        selection: grid.selection(),
-        places: now.track.map(({ key, range }) => ({ key, box: grid.boxOf(range, el) })),
-      })
+      const places = now.track.map(({ key, range }) => ({ key, box: grid.boxOf(range, el) }))
+      report(
+        fitBookLayout(
+          {
+            t: 'layout',
+            version: current.version,
+            sheets: grid.sheetNames(),
+            hidden: grid.hiddenSheets(),
+            sheet: grid.sheetIndex(),
+            selection: grid.selection(),
+            places,
+          },
+          REPORT_BYTES,
+          reportBytes,
+        ),
+      )
     })
   }, [grid, saver])
   useLayoutEffect(() => {
@@ -409,6 +444,8 @@ function DrivenBook({
   useEffect(() => {
     events.current = {
       hovered: hover,
+      // At once, as the page stands still from the frame after next.
+      opening: (now) => flushSync(() => setOpening(now)),
       moved: () => {
         hover(null)
         layout()
@@ -417,6 +454,7 @@ function DrivenBook({
         saver.markEdited(stateRef.current.mode === 'edit')
         layout()
       },
+      typing: (open) => saver.markTyping(open),
       released: () => {
         if (!grid || stateRef.current.mode !== 'comment') return
         const picked = grid.selection()
@@ -503,7 +541,10 @@ function DrivenBook({
       if (!grid) return
       switch (ask.do) {
         case 'retry':
-          void saver.retry()
+          void grid
+            .finishTyping()
+            .catch(() => {})
+            .then(() => saver.retry())
           return
         case 'undo':
           void saver.undo()
@@ -515,7 +556,9 @@ function DrivenBook({
           return
         case 'input':
           if (stateRef.current.mode !== 'edit') return
-          grid.input(ask.text)
+          if (!grid.input(ask.text, ask.cell, ask.shown) && ask.cell) {
+            report({ t: 'unwritten', cell: ask.cell })
+          }
           layout()
           return
         case 'format':
@@ -556,6 +599,7 @@ function DrivenBook({
       {source.failed && <Problem reason={null} />}
       {parsed === 'invalid' && <Problem reason={null} />}
       {!grid && !source.failed && <Loading />}
+      {opening && <Opening />}
     </div>
   )
 }
@@ -568,11 +612,14 @@ function PlainBook({ config, view }: { config: ViewerConfig; view: ViewerView })
   const events = useRef<GridEvents>({
     moved: () => {},
     edited: () => {},
+    typing: () => {},
     released: () => {},
     hovered: () => {},
+    opening: () => {},
   })
   const grid = useGrid(container, events)
-  const [sheet, setSheet] = useState(view === 'thumbnail' ? askedSheet() : 0)
+  const [asked, setSheet] = useState(view === 'thumbnail' ? askedSheet() : 0)
+  const sheet = parsed && parsed !== 'invalid' ? shownSheetIndex(parsed.sheets, asked) : asked
   const [settled, setSettled] = useState(false)
   const [drawn, setDrawn] = useState(0)
   useEffect(() => {
@@ -602,21 +649,23 @@ function PlainBook({ config, view }: { config: ViewerConfig; view: ViewerView })
         <ChartLayer grid={grid} container={container} editable={false} onDrawn={setDrawn} />
         {(!grid || !book) && <Loading />}
       </div>
-      {view === 'normal' && book && book.sheets.length > 1 && (
+      {view === 'normal' && book && book.sheets.filter((s) => !s.hidden).length > 1 && (
         <div role="tablist" className="sheet-tabs">
-          {book.sheets.map((s, i) => (
-            <button
-              key={s.name}
-              type="button"
-              role="tab"
-              aria-selected={i === sheet}
-              data-on={i === sheet || undefined}
-              className="sheet-tab"
-              onClick={() => setSheet(i)}
-            >
-              {s.name}
-            </button>
-          ))}
+          {book.sheets.map((s, i) =>
+            s.hidden ? null : (
+              <button
+                key={s.name}
+                type="button"
+                role="tab"
+                aria-selected={i === sheet}
+                data-on={i === sheet || undefined}
+                className="sheet-tab"
+                onClick={() => setSheet(i)}
+              >
+                {s.name}
+              </button>
+            ),
+          )}
         </div>
       )}
     </div>
@@ -631,8 +680,10 @@ function PrintBook({ config }: { config: ViewerConfig }) {
   const events = useRef<GridEvents>({
     moved: () => {},
     edited: () => {},
+    typing: () => {},
     released: () => {},
     hovered: () => {},
+    opening: () => {},
   })
   const grid = useGrid(container, events)
   const [sheets, setSheets] = useState<ReturnType<Grid['shownSheets']> | null>(null)
@@ -660,9 +711,9 @@ function PrintBook({ config }: { config: ViewerConfig }) {
       <div ref={container} className="sheet-grid sheet-grid--hidden" aria-hidden />
       {sheets && parsed && (
         <div className="sheet-print">
-          {sheets.map((sheet, index) => {
+          {sheets.map((sheet) => {
             const styles = new Map(
-              resolveCells(parsed, parsed.sheets[index]!).map((cell) => [
+              resolveCells(parsed, parsed.sheets[sheet.index]!).map((cell) => [
                 `${cell.row},${cell.col}`,
                 cell.style,
               ]),
@@ -672,15 +723,15 @@ function PrintBook({ config }: { config: ViewerConfig }) {
                 <h2>{sheet.name}</h2>
                 <table>
                   <tbody>
-                    {sheet.rows.map((row, r) => (
-                      <tr key={r}>
-                        {row.map((text, c) => {
-                          const style = styles.get(`${r},${c}`) ?? {}
+                    {sheet.rows.map(({ row, cells }) => (
+                      <tr key={row}>
+                        {cells.map(({ col, text }) => {
+                          const style = styles.get(`${row},${col}`) ?? {}
                           const numeric =
                             text !== '' && !Number.isNaN(Number(text.replace(/[$,%\s]/g, '')))
                           return (
                             <td
-                              key={c}
+                              key={col}
                               style={{
                                 fontWeight: style.bold ? 600 : undefined,
                                 fontStyle: style.italic ? 'italic' : undefined,

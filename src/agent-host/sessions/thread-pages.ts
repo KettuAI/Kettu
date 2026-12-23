@@ -11,6 +11,7 @@ import type {
 import { firstLine, OUTLINE_TEXT, outlineText } from '@shared/outline'
 import { longEnough, queryWords } from '@shared/search-fold'
 import { shouldExcludeArchivedBotWorkFromSearch, type BotWorkVisibility } from '@shared/bots'
+import { cutText } from '@shared/whole-text'
 import {
   harnessOf,
   stripLegacyBotContext,
@@ -23,6 +24,7 @@ import {
   type SessionView,
   type SlashCommand,
   type DecisionEntry,
+  type ProjectMcpEntry,
   type SessionProviderView,
   type ThreadEntry,
 } from '@shared/thread'
@@ -77,6 +79,7 @@ import { dismissedReferenceKeys, githubReferenceKey } from './pull-requests'
 import { workDir } from './worktree-records'
 import { storedContext, storedMetrics, modelOf } from './usage-values'
 import type { BotTargetCards } from './bot-target-cards'
+import type { FolderQuestions } from './folder-questions'
 
 /** What it needs of the session manager. */
 export interface ThreadPagesHost {
@@ -87,6 +90,8 @@ export interface ThreadPagesHost {
   readonly seqs: Map<string, number>
   readonly now: () => number
   readonly botTargets: BotTargetCards
+  readonly folderQuestions: FolderQuestions
+  dropSettledDecisions(sessionId: string): Promise<void>
   recordOf(sessionId: string): SessionRecord
   has(sessionId: string): boolean
   summary(sessionId: string): SessionSummary
@@ -142,6 +147,7 @@ export class ThreadPages {
 
   /** 按线程顺序返回当前真正在等待用户处理的条目列表，与 `waitingCountOf` 口径一致。 */
   private waitingEntriesOf(live: Live, now = this.host.now()): ThreadEntry[] {
+    const asks = this.host.folderQuestions.entryOf(live.id)
     const ids = new Set([
       ...[...live.permissions.values()].map(({ toolEntryId }) => toolEntryId),
       ...[...live.workRequests.values()].map(({ entryId }) => entryId),
@@ -150,6 +156,8 @@ export class ThreadPages {
       ...live.setups.values(),
       ...live.fileAccessRequests.values(),
       ...(live.ask ? [live.ask.entryId] : []),
+      // It holds nothing up, so it is not counted, but it waits for an answer all the same.
+      ...(asks === undefined ? [] : [asks]),
     ])
     const at = (id: string): number => live.positions.get(id) ?? Number.MAX_SAFE_INTEGER
     return [...ids]
@@ -294,6 +302,7 @@ export class ThreadPages {
           }
         : page?.session.usage
     const now = this.host.now()
+    const asks = this.host.folderQuestions.entryOf(record.id)
     const snapshot: SessionSnapshot = {
       session: page
         ? {
@@ -308,7 +317,7 @@ export class ThreadPages {
             ...storedMetrics(page.session.speed, page.session.lastRequest, page.session.turnCache),
           }
         : view,
-      entries: page ? page.entries.map((entry) => settled(entry, now)) : [],
+      entries: page ? page.entries.map((entry) => settled(entry, now, asks)) : [],
       seq: this.host.seqs.get(record.id) ?? 0,
       older: page?.older ?? null,
       plan: page?.plan ?? null,
@@ -499,8 +508,9 @@ export class ThreadPages {
       return this.page(sessionId, before, from, images, digest)
     }
     const now = this.host.now()
+    const asks = this.host.folderQuestions.entryOf(sessionId)
     const result: OlderPage = {
-      entries: hydrated.entries.map((entry) => settled(entry, now)),
+      entries: hydrated.entries.map((entry) => settled(entry, now, asks)),
       older: hydrated.older,
     }
     return hydrated.digested ? markPageDigested(result) : result
@@ -589,8 +599,9 @@ export class ThreadPages {
       return this.pageWindow(sessionId, before, options, images, digest)
     }
     const now = this.host.now()
+    const asks = this.host.folderQuestions.entryOf(sessionId)
     const result: PageWindow = {
-      entries: hydrated.entries.map((entry) => settled(entry, now)),
+      entries: hydrated.entries.map((entry) => settled(entry, now, asks)),
       older: hydrated.older,
       newer: hydrated.newer,
     }
@@ -607,7 +618,7 @@ export class ThreadPages {
     if (live && !(entryId in live.thread.byId) && live.positions.has(entryId)) {
       const stored = await this.readStoredEntry(live.record, entryId, images)
       if (!stored) throw notFound(t('session.noEntry'))
-      return settled(stored, this.host.now())
+      return settled(stored, this.host.now(), this.host.folderQuestions.entryOf(sessionId))
     }
     if (live) {
       this.host.botTargets.reconcileBotTargetAccess(live)
@@ -629,7 +640,7 @@ export class ThreadPages {
     if (entry.kind === 'bot_target_access' && entry.outcome === null) {
       await this.host.botTargets.persistStaleBotTargetCards(record, [entry])
     }
-    return settled(entry, this.host.now())
+    return settled(entry, this.host.now(), this.host.folderQuestions.entryOf(sessionId))
   }
 
   /** One entry as the thread store holds it; undefined when it holds none, or cannot be read. */
@@ -664,20 +675,23 @@ export class ThreadPages {
     const record = this.host.recordOf(sessionId)
     const live = this.host.live.get(sessionId)
     if (!live) {
-      if (record.archivedAt !== undefined || !record.waitingDecisions?.length) {
+      const asks = this.host.folderQuestions.entryOf(sessionId)
+      if (record.archivedAt !== undefined || (!record.waitingDecisions?.length && !asks)) {
         return { entries: [] }
       }
+      await this.host.dropSettledDecisions(sessionId)
       const stored = await this.host.readThread(record).catch(() => null)
       if (!stored) return { entries: [] }
       const pending = new Set(record.waitingDecisions)
       const entries = stored.entries
         .map((item) => item.entry)
         .filter(
-          (entry): entry is DecisionEntry =>
-            entry.kind === 'decision' && entry.status === 'waiting' && pending.has(entry.id),
+          (entry): entry is DecisionEntry | ProjectMcpEntry =>
+            (entry.kind === 'decision' && entry.status === 'waiting' && pending.has(entry.id)) ||
+            (entry.kind === 'project_mcp' && entry.decision === null && entry.id === asks),
         )
       const askedAt: Record<string, number> = {}
-      for (const entry of entries) askedAt[entry.id] = entry.at
+      for (const entry of entries) if (entry.kind === 'decision') askedAt[entry.id] = entry.at
       if (images === 'refs' || entries.length === 0) return { entries, askedAt }
       const bytes = new Map<string, string | null>()
       await Promise.all(
@@ -990,7 +1004,7 @@ export class ThreadPages {
         ...outline,
         entries: outline.entries.map((row) => ({
           ...row,
-          text: stripLegacyBotContext(row.text).slice(0, OUTLINE_TEXT),
+          text: cutText(stripLegacyBotContext(row.text), OUTLINE_TEXT),
           title: sanitizedTitle(row.title),
         })),
       }

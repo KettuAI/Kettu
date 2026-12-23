@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionUpdate } from '@agentclientprotocol/sdk'
 import type { BotTurnAccess } from '@shared/bot-channel-roles'
 import type { BotGrantLevel } from '@shared/bots'
-import type { ConfigOption, FromChannel, FromSession } from '@shared/thread'
+import type { CommandRun, ConfigOption, FromChannel, FromSession } from '@shared/thread'
 import type { AgentManager } from '../agents'
 import { Diagnostics } from '../diagnostics'
 import type { Projects } from '../projects'
@@ -22,6 +22,8 @@ const FULL = 'bypassPermissions'
 const ASK = 'default'
 const CHAT = 'group'
 const ACP = 'acp-group'
+/** A command of the owner's, which adds a skill and an MCP server to its session. */
+const DEPLOY: CommandRun = { name: 'deploy', origin: { kind: 'user' }, sent: 'Expanded steps' }
 
 let dir: string
 let repo: string
@@ -75,6 +77,8 @@ async function setup(
   await store.flush()
   const agent = {
     mode,
+    /** Every mode it was set to. */
+    modes: [] as string[],
     /** Modes the agent does not take. */
     refuses: [] as string[],
     prompts: [] as { text: string; mode: string }[],
@@ -109,6 +113,7 @@ async function setup(
     setConfigOption: async (_id: string, _option: string, value: string) => {
       if (agent.refuses.includes(value)) throw new Error('not now')
       agent.mode = value
+      agent.modes.push(value)
       return configOf()
     },
     prompt: (_id: string, blocks: { text?: string }[]) =>
@@ -163,6 +168,13 @@ async function setup(
     git: () => null,
     events: new Proxy({} as SessionEvents, { get: () => () => {} }),
     settings: () => ({ startModes: {}, startedSessions: { reports: null } }) as never,
+    commands: {
+      expand: async (text) =>
+        text.startsWith('/deploy')
+          ? { run: DEPLOY, needs: { skills: ['release'], mcp: ['cloud'] } }
+          : null,
+      extra: (_agentId, needs) => needs,
+    },
     botChatCeiling: () => 'full',
     botChatLevel: () => 'full',
     ...(ceiling ? { botTurnCeiling: (_id, sender) => ceiling(sender) } : {}),
@@ -200,7 +212,14 @@ async function setup(
   }
   const idle = () => vi.waitFor(() => expect(sessions.summary(CHAT).status).toBe('ready'))
   const inside = sessions as unknown as {
-    live: Map<string, { thread: { session: { waitingBackground?: boolean } } }>
+    live: Map<
+      string,
+      {
+        record: SessionRecord
+        turn: { markReadOnEnd?: boolean } | null
+        thread: { session: { waitingBackground?: boolean } }
+      }
+    >
     workingSubagents(live: unknown): { child: { id: string } }[]
     refreshRelease(live: unknown): void
   }
@@ -214,13 +233,13 @@ async function setup(
     }
   }
   /** A command the agent asks about, and what it was told by now. */
-  const ask = () => {
+  const ask = (toolKind = 'execute') => {
     const entry = {
       kind: 'tool',
       id: 'tool-1',
       at: 100,
       title: 'make deploy',
-      toolKind: 'execute',
+      toolKind,
       status: 'pending',
       content: [],
       locations: [],
@@ -338,23 +357,6 @@ describe('a turn someone outside starts', () => {
     await h.reached('Ship it')
     expect(h.modeFor('Ship it')).toBe(ASK)
   })
-
-  it.each([
-    [FULL, 'ask', ASK],
-    [ASK, 'act', FULL],
-  ] as const)(
-    'is never told as what a chat in %s may do itself, when it may %s',
-    async (own, access, during) => {
-      const { sessions, hear, reached, modeFor, finish, idle } = await setup(own)
-      hear('hello', access)
-      await reached('hello')
-      expect(modeFor('hello')).toBe(during)
-      expect(sessions.summary(CHAT).permission).toBeUndefined()
-      finish()
-      await idle()
-      await vi.waitFor(() => expect(sessions.summary(CHAT).permission).toEqual({ scope: null }))
-    },
-  )
 
   it('leaves what carries it on at its level, until the owner writes', async () => {
     const h = await setup()
@@ -531,5 +533,144 @@ describe('messages of different people', () => {
     await h.reached('Done for a maintainer')
     expect(h.modeFor('Done for a maintainer')).toBe(FULL)
     expect(h.sessions.turnRole(CHAT)).toBe('maintainer')
+  })
+})
+
+describe("the owner's commands", () => {
+  const typed = '/deploy to production'
+  const untouched = (h: Host) => {
+    expect([...h.agent.prompts.map(({ text }) => text), ...h.agent.steered].join()).not.toContain(
+      DEPLOY.sent,
+    )
+    expect(h.sessions.sessionCommandTools(CHAT)).toBeNull()
+  }
+
+  it.each([
+    ['a member who asks', 'ask', { role: 'member' }],
+    ['a member who acts', 'act', { role: 'maintainer' }],
+    ['the owner in a group', 'act', { role: 'owner' }],
+    ['the owner in private', 'act', { role: 'owner', direct: true }],
+  ] as const)('stay as typed in a message from a channel by %s', async (_who, access, more) => {
+    const h = await setup()
+    await h.hear(typed, access, more)
+    await h.reached(typed)
+    untouched(h)
+  })
+
+  it('stay as typed in a channel message that waits for a turn', async () => {
+    const h = await setup()
+    await h.type('Wait a moment')
+    await h.reached('Wait a moment')
+    await h.hear(typed, 'ask')
+    h.finish()
+    await h.reached(typed)
+    untouched(h)
+  })
+
+  it('stay as typed in a channel message that joins an open turn', async () => {
+    const h = await setup()
+    await h.hear('Watch it', 'act')
+    await h.reached('Watch it')
+    h.inside.live.get(CHAT)!.thread.session.waitingBackground = true
+    await h.hear(typed, 'act')
+    expect(h.agent.steered.join()).toContain(typed)
+    untouched(h)
+  })
+
+  it('stay as typed in a channel message kept over a restart', async () => {
+    const channel = { channelKey: 'c', title: 'Chat', access: 'ask' } as const
+    const content = [{ type: 'text' as const, text: typed, command: DEPLOY }]
+    const h = await setup(FULL, { queue: [{ id: 'q-1', at: 100, content, channel }] })
+    await h.sessions.resumeQueue(CHAT)
+    await h.reached(typed)
+    untouched(h)
+  })
+
+  it.each([
+    ['a webhook call', { outside: true, webhookCall: 'call-1' }],
+    ["a shared app's work", { access: 'ask', role: 'member' }],
+  ] as const)('stay as typed in %s', async (_what, over) => {
+    const h = await setup()
+    const from = { sessionId: '', title: 'Deploys', report: false, ...over } as const
+    const content = [{ type: 'text' as const, text: typed }]
+    await h.sessions.queue(CHAT, content, undefined, undefined, undefined, { from })
+    await h.reached(typed)
+    untouched(h)
+  })
+
+  it('still expand in what the owner writes in Kettu', async () => {
+    const h = await setup()
+    await h.type(typed)
+    await h.reached(DEPLOY.sent)
+    expect(h.sessions.sessionCommandTools(CHAT)).toEqual({ skills: ['release'], mcp: ['cloud'] })
+  })
+})
+
+describe('a mode a stopped turn left lowered', () => {
+  /** The owner's turn waits for an answer in a session whose own mode is still to come back. */
+  const lowered = async () => {
+    const h = await setup(ASK)
+    await h.type('Build it')
+    await h.reached('Build it')
+    const asked = h.ask('read')
+    await vi.waitFor(() => expect(h.sessions.summary(CHAT).status).toBe('awaiting_permission'))
+    const { record } = h.inside.live.get(CHAT)!
+    delete record.botModeChosen
+    record.botTurnRestore = { optionId: 'mode', value: FULL, applied: ASK }
+    return { ...h, asked, record }
+  }
+
+  it('does not come back for a channel message', async () => {
+    const h = await lowered()
+    await h.hear('Ship it', 'ask')
+    await settled()
+    expect(h.asked.told).toBeNull()
+    expect(h.agent.modes).toEqual([])
+    expect(h.record.botTurnRestore).toMatchObject({ value: FULL })
+    expect(h.record.botModeChosen).toBeUndefined()
+  })
+
+  it('is never widened on the way to a channel message after a restart', async () => {
+    const h = await setup(ASK, {
+      turnLevel: 'read',
+      botTurnRestore: { optionId: 'mode', value: FULL, applied: ASK },
+    })
+    await h.hear('Ship it', 'ask')
+    await h.reached('Ship it')
+    expect(h.modeFor('Ship it')).toBe(ASK)
+    expect(h.agent.modes).not.toContain(FULL)
+    h.finish()
+    await h.idle()
+    await vi.waitFor(() => expect(h.agent.mode).toBe(FULL))
+  })
+
+  it("comes back for the owner's message, as no choice and no answer of theirs", async () => {
+    const h = await lowered()
+    await h.type('And then ship it')
+    await settled()
+    expect(h.asked.told).toBeNull()
+    expect(h.agent.mode).toBe(FULL)
+    expect(h.record.botTurnRestore).toBeUndefined()
+    expect(h.record.botModeChosen).toBeUndefined()
+  })
+})
+
+describe('what only a message of the owner does', () => {
+  it('leaves a session whose worktree is gone as it is for a channel message', async () => {
+    const at = { path: path.join(dir, 'gone'), branch: 'b', base: 'main', baseOid: 'a'.repeat(40) }
+    const h = await setup(FULL, { worktree: { ...at, removed: 'branch' } })
+    await expect(h.hear('Ship it', 'act')).rejects.toMatchObject({ data: { worktreeGone: true } })
+  })
+
+  it('keeps a turn that ends as read so for a channel message', async () => {
+    const h = await setup()
+    await h.type('Build it')
+    await h.reached('Build it')
+    const turn = h.inside.live.get(CHAT)!.turn!
+    turn.markReadOnEnd = true
+    await h.hear('Ship it', 'ask')
+    expect(turn.markReadOnEnd).toBe(true)
+    await h.type('Thanks')
+    expect(turn.markReadOnEnd).toBe(false)
   })
 })

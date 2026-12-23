@@ -8,9 +8,21 @@ import {
   docKeptOf,
 } from './document-sheet'
 import { DECK_NOTES_CHARS, mergeDeckKept, resolveDeckKept } from './deck-sheet'
-import { BOOK_KEPT_CHARS } from './workbook-sheet'
+import {
+  BOOK_KEPT_CHARS,
+  BOOK_START_CHARS,
+  fitBookLayout,
+  sameBookCell,
+  type BookReport,
+} from './workbook-sheet'
 import { MAX_ARTIFACT_SCROLL_PX } from '../artifact-scroll'
-import { MAX_MULTI_SELECT, SNIPPET_CHARS, parseSelectMessage } from './page-messages'
+import {
+  MESSAGE_BYTES,
+  MAX_MULTI_SELECT,
+  SNIPPET_CHARS,
+  parseSelectMessage,
+  selectRate,
+} from './page-messages'
 
 const keyMessage = (extra: Record<string, unknown>) => ({
   v: RUNTIME_VERSION,
@@ -401,6 +413,64 @@ describe('sheet viewer save reports with kept spans', () => {
   })
 })
 
+describe('the cell a workbook selection reports', () => {
+  const bytes = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length
+  const layout = (input: string) => ({
+    t: 'layout' as const,
+    version: 1,
+    sheets: ['Sheet1'],
+    sheet: 0,
+    selection: { range: 'B1', cell: 'B1', input, stats: null },
+    places: [],
+  })
+  /** What the window learns of a B1 that holds `input`; nothing of a report over the size limit. */
+  const seen = (input: string) => {
+    const book: BookReport = fitBookLayout(layout(input), MESSAGE_BYTES - 2_048, bytes)
+    const message = keyMessage({ book })
+    if (bytes(message) > MESSAGE_BYTES) return null
+    const parsed = parseSelectMessage(message)?.book
+    return parsed?.t === 'layout' ? parsed.selection : null
+  }
+
+  it.each([8_192, 8_193, 32_767])('follows to a cell of %i characters, whole', (length) => {
+    const input = 'x'.repeat(length)
+    expect(seen(input)).toEqual({ range: 'B1', cell: 'B1', input, stats: null })
+  })
+
+  it.each([
+    ['more than a cell may hold', 'x'.repeat(32_768)],
+    ['more bytes than a report may take', '\u8868'.repeat(32_767)],
+    ['characters of two units at the cut', 'x' + '\u{1f600}'.repeat(16_383)],
+  ])('follows to a cell of %s, with its start marked as cut', (_, input) => {
+    const selection = seen(input)
+    expect(selection).toMatchObject({ range: 'B1', cell: 'B1', cut: true })
+    expect(input.startsWith(selection!.input)).toBe(true)
+    expect(selection!.input.length).toBeGreaterThanOrEqual(BOOK_START_CHARS - 1)
+    expect(selection!.input).not.toMatch(/[\ud800-\udbff]$/)
+  })
+
+  it('still follows when a page reports too long an input itself', () => {
+    const parsed = parseSelectMessage(keyMessage({ book: layout('x'.repeat(40_000)) }))?.book
+    expect(parsed).toMatchObject({ selection: { cell: 'B1', cut: true } })
+  })
+
+  it('writes only into the cell the bar showed', () => {
+    const shown = { sheet: 'Sheet1', was: 'old' }
+    expect(sameBookCell(shown, { sheet: 'Sheet1', held: 'old' })).toBe(true)
+    expect(sameBookCell(shown, { sheet: 'Sheet1', held: 'other' })).toBe(false)
+    expect(sameBookCell(shown, { sheet: 'Sheet2', held: 'old' })).toBe(false)
+    expect(sameBookCell({ sheet: null, was: null }, { sheet: 'Sheet2', held: 'x' })).toBe(true)
+  })
+
+  it('takes a cell left unwritten only with its address', () => {
+    const report = (cell: unknown) =>
+      parseSelectMessage(keyMessage({ book: { t: 'unwritten', cell } }))?.book
+    expect(report('A1')).toEqual({ t: 'unwritten', cell: 'A1' })
+    expect(report('A1:B2')).toBeUndefined()
+    expect(report(7)).toBeUndefined()
+  })
+})
+
 describe('document and deck kept-edit protocol and reconciliation', () => {
   it('accepts document save kept spans with optional version, hash, and autoSave and drops malformed ones', () => {
     const kept = docKeptOf('# Title\n\nOld text\n', '# Title\n\nNew text\n', 2, true)!
@@ -594,5 +664,18 @@ describe('document scroll reports', () => {
         }),
       ),
     ).toBeNull()
+  })
+})
+
+describe('how a frame may flood the window', () => {
+  it("counts an editor's save reports apart from what typing reports besides", () => {
+    const rate = (extra: Record<string, unknown>) =>
+      selectRate(parseSelectMessage(keyMessage(extra))!)
+    const save = { t: 'save', state: 'saved', version: 2, undo: true }
+    expect(rate({ doc: save })).toBe('save')
+    expect(rate({ deck: save })).toBe('save')
+    expect(rate({ book: save })).toBe('save')
+    expect(rate({ key: 'Escape' })).toBe('pick')
+    expect(rate({ scroll: { path: 'index.html', x: 0, y: 1 } })).toBe('anchor')
   })
 })

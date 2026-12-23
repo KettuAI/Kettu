@@ -40,7 +40,6 @@ import type { ReplayKeeper } from '../artifacts/entries'
 import type { BotTargetAccessAnswer } from '../bots/tools'
 import type { AgentConnection, PermissionAnswer, SessionTarget } from '../connection'
 import { pathKey } from '../paths'
-import type { AnsweredServer } from '../project-mcp'
 import type { FolderServer, FolderSettings } from '../project-settings'
 import type { AgyAutoCompactState } from '../acp/agy-compact'
 import type { LastRequest as SessionLastRequest } from '@shared/model-requests'
@@ -169,6 +168,10 @@ export interface Turn {
   promptDispatched?: boolean
   /** What must finish before the agent gets the prompt; the turn fails when it does. */
   ready?: Promise<void>
+  /** Whether its message goes to the agent (`giving`) or got there (`given`); unset before. */
+  handover?: 'giving' | 'given'
+  /** The queued items it took. */
+  took?: string[]
   /** 取消请求发出后的阶段耗时追踪记录，在 endTurn/failTurn 收敛时消费并输出日志。 */
   cancelTrace?: TurnCancelTrace
   fallback: ReturnType<typeof setTimeout> | null
@@ -799,14 +802,6 @@ export interface ProjectAsk {
   files: string[]
   /** The servers the harness runs itself once the folder's settings may apply. */
   selfRun?: string[]
-}
-
-/** A session's open card for its folder, with what its answer is kept for. */
-export interface ProjectCard {
-  entryId: string
-  folder: string
-  servers: AnsweredServer[]
-  settings: { harness: HarnessId; digest: string } | null
 }
 
 /** 单条 Bot 目标授权卡片的活跃等待者，按 `(sessionId, entryId)` 隔离以避免跨会话冲突并统一管理超时句柄。 */

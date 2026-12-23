@@ -365,14 +365,15 @@ function extractConflictPreview(value: unknown): string {
   return value === null || value === undefined ? '' : String(value)
 }
 
+/** The name of an item, or the title of a memory. */
+function nameIn(value: unknown): unknown {
+  if (!value || typeof value !== 'object') return undefined
+  const { name, title } = value as Record<string, unknown>
+  return name ?? title
+}
+
 function conflictTitleOf(conflict: SyncConflictCopy): string {
-  const candidate =
-    (conflict.localValue && typeof conflict.localValue === 'object'
-      ? (conflict.localValue as Record<string, unknown>).name
-      : undefined) ??
-    (conflict.remoteValue && typeof conflict.remoteValue === 'object'
-      ? (conflict.remoteValue as Record<string, unknown>).name
-      : undefined)
+  const candidate = nameIn(conflict.localValue) ?? nameIn(conflict.remoteValue)
   if (typeof candidate === 'string' && candidate.trim().length > 0) {
     if (conflict.domain === 'commands-roles') {
       return conflict.itemId.startsWith('command:') ? `/${candidate}.md` : `${candidate}.md`
@@ -424,6 +425,8 @@ export class ConfigSyncService {
   private lastError: string | null = null
   private lastVaultGeneration = 0
   private syncing = false
+  /** The plugin backend and its settings, as last seen. */
+  private seenPlugin: string | null = null
   private auto: AutoSync | null = null
   /** The sync that runs by itself, which one the user asks for follows. */
   private automaticSync: Promise<void> | null = null
@@ -511,10 +514,17 @@ export class ConfigSyncService {
 
   private syncAutomatically(): Promise<void> {
     this.automaticSync ??= (async () => {
-      if (isOwnRelaySyncBackendId(this.config.backendId)) {
-        await this.ensureOwnRelayCapabilitiesIfNeeded()
+      let manager: ConfigSyncManager | null
+      try {
+        if (isOwnRelaySyncBackendId(this.config.backendId)) {
+          await this.ensureOwnRelayCapabilitiesIfNeeded()
+        }
+        manager = await this.reconcileManager()
+      } catch (error) {
+        // No sync began that would report this; one that runs by hand reports itself.
+        if (!this.syncing) this.auto?.ended('retry')
+        throw error
       }
-      const manager = await this.reconcileManager()
       // Its relay or plugin is not there yet, which the state already says.
       if (!manager) this.auto?.ended('retry')
       else await this.runSyncInternal(manager, { automatic: true })
@@ -571,6 +581,14 @@ export class ConfigSyncService {
     await this.ensureLoaded()
     await this.reconcileManager()
     await this.emitChanged()
+    const { backendId } = this.config
+    const plugin = this.deps.listPluginBackends?.().find(({ id }) => id === backendId)
+    const seen = plugin && `${plugin.id} ${plugin.settingsRevision ?? 0}`
+    // Its settings may hold the right password now. Not there, it is being loaded again.
+    if (seen && seen !== this.seenPlugin) {
+      this.seenPlugin = seen
+      this.auto?.accountChanged()
+    }
   }
 
   /** 接收来自 remote-host 的在线热推变更通知并触发本地同步合并。 */
@@ -580,6 +598,7 @@ export class ConfigSyncService {
       !this.config.enabled ||
       !this.config.relayPushEnabled ||
       !this.manager ||
+      this.auto?.waitsForUser ||
       this.resolveConfiguredBackendUnavailableError() !== null
     ) {
       return
@@ -1584,6 +1603,7 @@ export class ConfigSyncService {
       const nextManager = new ConfigSyncManager({
         accountId,
         deviceId: this.deps.getDeviceId(),
+        getDeviceName: this.deps.getDeviceName,
         dataDir: backendDir,
         keyStore: this.keyStore,
         backend,
@@ -1686,7 +1706,6 @@ export class ConfigSyncService {
     const stats = manager
       ? await manager.getObjectStats()
       : { objectCount: 0, syncedDomainCount: 0 }
-    const pendingApprovals = manager ? await manager.listPendingApprovals() : []
     const rawConflicts = manager ? await manager.listConflicts() : []
     let snapshots: SyncBackupSnapshot[] = []
     let backupListError: string | null = null
@@ -1699,6 +1718,11 @@ export class ConfigSyncService {
     }
     const remoteBotBackups = manager ? await manager.listRemoteBotBackups() : []
     const localDeviceName = this.deps.getDeviceName()
+    const deviceNames = manager?.deviceNames ?? {}
+    const pendingApprovals = ((await manager?.listPendingApprovals()) ?? []).map((approval) => ({
+      ...approval,
+      sourceDevice: deviceNames[approval.sourceDevice ?? ''] ?? null,
+    }))
 
     const conflicts: ConfigSyncConflictItem[] = rawConflicts.map((c) => ({
       id: c.id,
@@ -1710,8 +1734,8 @@ export class ConfigSyncService {
       detectedAt: c.detectedAt,
       localUpdatedAt: c.localUpdatedAt,
       remoteUpdatedAt: c.remoteUpdatedAt,
-      localDeviceName: c.localDeviceId || localDeviceName,
-      remoteDeviceName: c.remoteDeviceId || 'Remote computer',
+      localDeviceName,
+      remoteDeviceName: deviceNames[c.remoteDeviceId ?? ''] ?? '',
       localPreview: extractConflictPreview(c.localValue),
       remotePreview: extractConflictPreview(c.remoteValue),
     }))

@@ -401,7 +401,7 @@ export function classifyActivityNode(
     const ownWaiting = node.own.permissionCount > 0 || hasWaitingSummary(node.summary)
 
     // 1. bot_work 存在不经 Bot 上报的直审非工具等待项，或其普通子会话在等用户审批时，直接进入 waiting。
-    if (directWaitingCount > 0 || waitingChild) {
+    if (directWaitingCount > 0 || waitingChild || node.summary.folderAsk) {
       return {
         bucket: 'waiting',
         status: {

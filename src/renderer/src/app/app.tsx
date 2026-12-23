@@ -26,6 +26,7 @@ import { InboxAskPrompt } from '@renderer/features/files/inbox-ask'
 import { TransferTray } from '@renderer/features/files/transfer-tray'
 import { LinkConfirmHost } from '@renderer/features/session/link-confirm'
 import { useViewerStore } from '@renderer/stores/viewer'
+import { useTimeAsk } from '@renderer/features/reminders/model'
 import { DebugRestartDialog } from '@renderer/features/shell/debug-mode'
 import { HostBanner } from '@renderer/features/shell/host-banner'
 import { useHostNoticeShift } from '@renderer/features/shell/host-notice'
@@ -40,6 +41,7 @@ import {
   PeekDragHole,
 } from '@renderer/features/shell/top-bar'
 import { NARROW_WINDOW_MAX_WIDTH, usePhoneWindow } from '@renderer/features/shell/narrow'
+import { rideTitleRow } from '@renderer/features/shell/title-row-ride'
 import { SIDEBAR_WIDTH_STORAGE_KEY, useToolbarStore } from '@renderer/features/shell/toolbar-model'
 import { useToolbarLayout } from '@renderer/features/shell/use-toolbar-layout'
 import { useSidebarPeek } from '@renderer/features/shell/sidebar-peek'
@@ -83,6 +85,7 @@ import { useGitStore } from '@renderer/stores/git'
 import { isBotOnlyMigrationPlan } from '@shared/migration-contract'
 import { registerOfflineBotPackageHandler } from '@renderer/features/migration/offline-hook'
 import { hostAt } from '@renderer/lib/host'
+import { useNewBotGroup } from '@renderer/features/sidebar/bot-group-actions'
 import { openImportBotDialog, useImportBotStore } from '@renderer/stores/import-bot'
 import { useMigrationStore } from '@renderer/stores/migration'
 import { useOverlayPresence } from '@renderer/stores/overlays'
@@ -178,6 +181,11 @@ const ImportBotDialogHost = lazyPart(() =>
     default: m.ImportBotDialogHost,
   })),
 )
+const NewBotGroupDialog = lazyPart(() =>
+  import('@renderer/features/sidebar/bot-group-dialog').then((m) => ({
+    default: m.NewBotGroupDialog,
+  })),
+)
 const SignInTerminalDialog = lazyPart(() =>
   import('@renderer/features/agents/sign-in-terminal-dialog').then((m) => ({
     default: m.SignInTerminalDialog,
@@ -190,6 +198,9 @@ const ArchiveConfirmDialog = lazyPart(() =>
 )
 const RestartDialog = lazyPart(() =>
   import('@renderer/features/sidebar/restart-dialog').then((m) => ({ default: m.RestartDialog })),
+)
+const ReminderLayer = lazyPart(() =>
+  import('@renderer/features/reminders/reminder-layer').then((m) => ({ default: m.ReminderLayer })),
 )
 const CloseAllTerminalsDialog = lazyPart(() =>
   import('@renderer/features/terminal/close-all-terminals').then((m) => ({
@@ -305,6 +316,7 @@ export function App() {
   const searchMounted = useMountedOnce(useViewStore((s) => s.searchOpen))
   const sessionImportMounted = useMountedOnce(useSessionImportStore((s) => s.open))
   const archiveConfirmMounted = useMountedOnce(useArchiveQuestion((s) => s.question !== null))
+  const remindersMounted = useMountedOnce(useTimeAsk((s) => s.menu !== null || s.custom !== null))
   const restartMounted = useMountedOnce(useRestartQuestion((s) => s.question !== null))
   const closeTerminalsMounted = useMountedOnce(
     useCloseAllTerminalsQuestion((s) => s.question !== null),
@@ -318,6 +330,7 @@ export function App() {
   const migrationWizardMounted = useMountedOnce(useMigrationStore((s) => s.wizard !== null))
   const signInTerminalMounted = useMountedOnce(useSignInTerminalStore((s) => s.signIn !== null))
   const importBotMounted = useMountedOnce(useImportBotStore((s) => s.open))
+  const newBotGroupMounted = useMountedOnce(useNewBotGroup((s) => s.open))
 
   useEffect(() => {
     return registerOfflineBotPackageHandler(async ({ hostId: targetHostId, targetPath }) => {
@@ -506,6 +519,11 @@ export function App() {
             <ArchiveConfirmDialog />
           </PartBoundary>
         )}
+        {remindersMounted && (
+          <PartBoundary>
+            <ReminderLayer />
+          </PartBoundary>
+        )}
         {restartMounted && (
           <PartBoundary>
             <RestartDialog />
@@ -577,6 +595,11 @@ export function App() {
         {importBotMounted && (
           <PartBoundary>
             <ImportBotDialogHost />
+          </PartBoundary>
+        )}
+        {newBotGroupMounted && (
+          <PartBoundary>
+            <NewBotGroupDialog />
           </PartBoundary>
         )}
         <LinkConfirmHost />
@@ -797,7 +820,7 @@ function WorkbenchFrame({
  * The main area. A toggle slides the sidebar: the content takes its final width at once, held to
  * the right edge, so the thread lays out once while the frame's columns move around it. The frame
  * cuts the sheets to its shape and a wing of sheet fills it while it is wider than they are, so
- * the sheet's edge follows the slide.
+ * the sheet's edge follows the slide, and the title row's right group and the title ride with it.
  */
 function MainFrame() {
   const collapsed = useViewStore((s) => s.sidebarCollapsed)
@@ -805,6 +828,8 @@ function MainFrame() {
   const content = useRef<HTMLDivElement>(null)
   const wing = useRef<HTMLSpanElement>(null)
   const was = useRef(collapsed)
+  // How far a slide had brought the title row when the next one cut it short.
+  const rode = useRef<number | null>(null)
   // The frame's width as last laid out. The frame does not change width on a toggle, so reading it
   // here keeps the toggle from forcing a layout of the whole window inside the click.
   const appWidth = useRef(0)
@@ -884,6 +909,8 @@ function MainFrame() {
   useLayoutEffect(() => {
     if (was.current === collapsed) return
     was.current = collapsed
+    const from = rode.current
+    rode.current = null
     const box = frame.current
     const inner = content.current
     const app = box?.closest<HTMLElement>('.ui-as-app')
@@ -900,12 +927,8 @@ function MainFrame() {
       if (collapsed || app.hasAttribute('data-peek')) {
         side = isActivityStyle ? ACTIVITY_BAR_COLUMN_WIDTH * uiScale() : cached.frameGap
       } else {
-        const inlineSide = parseFloat(app.style.getPropertyValue('--side-w'))
-        side = Number.isFinite(inlineSide)
-          ? inlineSide
-          : isActivityStyle
-            ? ACTIVITY_SIDEBAR_WIDTH_DEFAULT
-            : SIDEBAR_WIDTH_DEFAULT
+        // As measured, since a medium window shows it narrower than it was dragged to.
+        side = useToolbarStore.getState().sidebarWidth
       }
     } else {
       const rawSide = parseFloat(getComputedStyle(app).getPropertyValue('--side-col'))
@@ -922,12 +945,15 @@ function MainFrame() {
     // Over the sheets' rounded left edge, so the two meet as one sheet.
     wing.current.style.right = `${width - radius}px`
     box.dataset.sliding = ''
+    const ride = rideTitleRow(app, box, { edge: side, hiding: collapsed, from })
     const end = () => {
+      const shown = ride.stop()
       inner.style.width = ''
       wing.current?.style.removeProperty('right')
       delete box.dataset.sliding
       app.removeEventListener('transitionend', onEnd)
       clearTimeout(timer)
+      return shown
     }
     const onEnd = (event: TransitionEvent) => {
       if (event.target === app && event.propertyName === 'grid-template-columns') end()
@@ -935,7 +961,11 @@ function MainFrame() {
     app.addEventListener('transitionend', onEnd)
     // The columns' glide lasts 420 ms; a slide that never reports its end still ends.
     const timer = setTimeout(end, 700)
-    return end
+    return () => {
+      const cut = 'sliding' in box.dataset
+      const shown = end()
+      rode.current = cut ? shown : null
+    }
   }, [collapsed])
 
   return (

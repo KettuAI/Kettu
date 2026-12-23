@@ -16,7 +16,6 @@ import {
   formatHookFailureMarkdown,
   formatHookFailureTitle,
 } from '@shared/hook-failure'
-import { canonicalClaudeModel } from '@shared/agents'
 import { kettuGatewayCallOf } from '@shared/mcp-call'
 import { addSpeedSample, latestTime, timeRequest } from '@shared/output-speed'
 import { agentEntryBefore } from '../artifacts/entries'
@@ -58,6 +57,7 @@ import {
   type SubagentState,
 } from '../session-updates'
 import type {
+  ApiUsage,
   AssistantMessage,
   ContentBlock,
   ModelRefusalFallbackMessage,
@@ -66,6 +66,7 @@ import type {
   StoredMessage,
   StreamEvent,
   SystemMessage,
+  ThinkingTokensMessage,
   ToolResultBlock,
   ToolUseBlock,
   ToolUseSummaryMessage,
@@ -75,6 +76,8 @@ import { isClaudeRowlessCall, isClaudeRowWhenFailed } from '../plan-tool'
 import { SERVICE_NAME } from '../service-name'
 import { workflowToolStructured } from '../workflow/tools'
 import type { ResolvedContextWindow } from './compact-window'
+import { claudeModelName } from './model-rows'
+import { ThinkingTokens } from './thinking-tokens'
 import { PLAN_TOOLS, resultContent, startsBackgroundWork, SUBAGENT_TOOLS, toolView } from './tools'
 
 /** When a main-thread request went out and started its output, and its output tokens. */
@@ -286,15 +289,6 @@ interface StreamLane {
   streamed: Set<'agent' | 'thought'>
 }
 
-/** A model id as Anthropic writes the name, such as `Opus 5.6`; another id stays as it is. */
-function claudeModelName(id: string): string {
-  const match = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?$/.exec(canonicalClaudeModel(id))
-  if (!match) return id
-  const [, family, major, minor] = match
-  const version = minor === undefined ? major : `${major}.${minor}`
-  return `${family!.charAt(0).toUpperCase()}${family!.slice(1)} ${version}`
-}
-
 /** Why safeguards refused, in Kettu's words, then in the API's when it explains itself. */
 function refusalReasons(message: Readonly<Record<string, unknown>>): string[] {
   const explanation = nonEmptyString(message.api_refusal_explanation)?.trim()
@@ -386,6 +380,7 @@ export class ClaudeMapper {
   private readonly failedHooks = new Map<string, { entryId: string; count: number }>()
   /** A refusal no other model took over, until the message that says what to do about it. */
   private refusal: { entryId: string | null; reasons: string[] } | null = null
+  private readonly thinking: ThinkingTokens
 
   constructor(
     /** The session's own id, Claude Code's. */
@@ -398,7 +393,9 @@ export class ClaudeMapper {
     }),
     /** The folder Claude Code keeps its Plan mode plans in, outside the project; null if unknown. */
     private readonly plans: string | null = null,
-  ) {}
+  ) {
+    this.thinking = new ThinkingTokens(sessionId, (id) => this.running.has(id))
+  }
 
   /** The session a message belongs to: a subagent's, or this one. */
   private route(message: { agent_id?: string; parent_tool_use_id?: string | null }): string {
@@ -409,6 +406,16 @@ export class ClaudeMapper {
 
   /** What one live message adds to the sessions it belongs to; null for one Kettu does not know. */
   live(message: SdkMessage): Delivery[] | null {
+    const ended = this.thinking.follow(message, this.route(message as StreamEvent))
+    const deliveries = this.mapped(message)
+    return ended.length > 0 ? [...ended, ...(deliveries ?? [])] : deliveries
+  }
+
+  private thinkingTokens(message: ThinkingTokensMessage): Delivery[] {
+    return this.thinking.estimate(message, this.route(message))
+  }
+
+  private mapped(message: SdkMessage): Delivery[] | null {
     switch (message.type) {
       case 'stream_event':
         return this.streamEvent(message as StreamEvent)
@@ -563,9 +570,11 @@ export class ClaudeMapper {
         return [ended, this.artifactWrite(sessionId, write, 'done')]
       }
       case 'message_delta': {
-        const tokens = event.usage?.output_tokens
-        if (lane === '' && this.timing && typeof tokens === 'number') this.timing.tokens = tokens
-        return []
+        const { usage } = event
+        if (lane !== '' || !this.timing || !usage) return []
+        const tokens = usage.output_tokens
+        if (typeof tokens === 'number') this.timing.tokens = tokens
+        return [{ sessionId, map: (ctx) => this.requestCounts(ctx, usage) }]
       }
       case 'message_stop': {
         const timing = this.timing
@@ -870,6 +879,29 @@ export class ClaudeMapper {
         },
       })
     }
+    return out
+  }
+
+  /**
+   * The latest request's input as its end counts it: a compatible gateway may start with an
+   * estimate. Counts it leaves out stay, and zero is a count. Only the request's own numbers
+   * change; the turn's totals come with its result.
+   */
+  private requestCounts(ctx: MapperContext, usage: ApiUsage): MapperOutput {
+    const out = output()
+    const last = ctx.thread.session.lastRequest
+    // One with its output has ended: this request was not noted as the latest.
+    if (ctx.replaying || !last || last.output !== null) return out
+    const input = usage.input_tokens ?? last.input
+    const cacheRead = usage.cache_read_input_tokens ?? last.cacheRead
+    const cacheWrite = usage.cache_creation_input_tokens ?? last.cacheWrite
+    if (last.input === input && last.cacheRead === cacheRead && last.cacheWrite === cacheWrite) {
+      return out
+    }
+    out.patches.push({
+      op: 'session.update',
+      changes: { lastRequest: { ...last, input, cacheRead, cacheWrite } },
+    })
     return out
   }
 
@@ -1417,6 +1449,8 @@ export class ClaudeMapper {
           },
         ]
       }
+      case 'thinking_tokens':
+        return this.thinkingTokens(message as ThinkingTokensMessage)
       case 'init':
         // A process that just started sends its first request now, not when the turn began.
         this.lastSentAt = Date.now()
@@ -2273,10 +2307,18 @@ export class ClaudeMapper {
     messages: readonly StoredMessage[],
     prompter: { parentId: string; messageId: string } | null = null,
   ): Delivery[] {
+    return [...this.replayBatches(messages, prompter)].flat()
+  }
+
+  /** What `replay` gives, message by message. */
+  *replayBatches(
+    messages: readonly StoredMessage[],
+    prompter: { parentId: string; messageId: string } | null = null,
+  ): Generator<Delivery[]> {
     this.prompter = prompter
-    const deliveries: Delivery[] = []
     for (const message of messages) {
       if (message.parent_tool_use_id && !prompter) continue
+      const deliveries: Delivery[] = []
       const common = {
         parent_tool_use_id: null,
         uuid: message.uuid,
@@ -2289,8 +2331,8 @@ export class ClaudeMapper {
         const inner = message.message as UserMessage['message']
         deliveries.push(...this.user({ type: 'user', message: inner, ...common }, true))
       }
+      yield deliveries.filter((delivery) => delivery.sessionId === this.sessionId)
     }
-    return deliveries.filter((delivery) => delivery.sessionId === this.sessionId)
   }
 }
 

@@ -6,6 +6,42 @@ export type ThemeAssetKind = 'image' | 'svg' | 'video' | 'font' | 'audio' | 'cod
 const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
 const URL_SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:/
 
+/** What an asset of a package is by its extension, or null for a file no theme may hold. */
+export function classifyAssetKind(relativePath: string): ThemeAssetKind | null {
+  const slash = relativePath.lastIndexOf('/')
+  const name = slash >= 0 ? relativePath.slice(slash + 1) : relativePath
+  const dot = name.lastIndexOf('.')
+  const ext = dot > 0 ? name.slice(dot).toLowerCase() : ''
+  if (
+    ext === '.png' ||
+    ext === '.jpg' ||
+    ext === '.jpeg' ||
+    ext === '.webp' ||
+    ext === '.gif' ||
+    ext === '.avif'
+  ) {
+    return 'image'
+  }
+  if (ext === '.svg') return 'svg'
+  if (ext === '.mp4' || ext === '.webm') return 'video'
+  if (ext === '.woff2' || ext === '.ttf' || ext === '.otf') return 'font'
+  if (ext === '.wav' || ext === '.mp3' || ext === '.ogg' || ext === '.m4a' || ext === '.flac') {
+    return 'audio'
+  }
+  if (ext === '.json') return 'code'
+  return null
+}
+
+/** The kinds of a theme's assets, which the check of its CSS and its components looks them up in. */
+export function themeAssetKinds(assets: readonly string[] = []): Map<string, ThemeAssetKind> {
+  const kinds = new Map<string, ThemeAssetKind>()
+  for (const asset of assets) {
+    const kind = classifyAssetKind(asset)
+    if (kind) kinds.set(asset, kind)
+  }
+  return kinds
+}
+
 /** 1-based line number for a 0-based character offset in `text`. */
 export function lineAtOffset(text: string, offset: number): number {
   const limit = Math.max(0, Math.min(offset, text.length))

@@ -4,6 +4,7 @@ import type { ArtifactSummary } from '@shared/artifacts'
 import { toast } from '@renderer/components/ui/toast'
 import { artifactRefOf, errorMessage } from '@renderer/lib/host'
 import { useHostHas } from '@renderer/lib/host-features'
+import { takeVersion } from './saved-version'
 import type { CanvasAgent, DocPageActions } from './canvas-editor'
 import { docLayout } from './canvas-model'
 import { handOff } from './handoff'
@@ -23,6 +24,7 @@ export function useDocActions({
   id,
   title,
   shown,
+  latest,
   doc,
   summary,
   agents,
@@ -31,6 +33,8 @@ export function useDocActions({
   id: string
   title: string
   shown: ShownVersion | null
+  /** `shown` is the latest version, not an earlier one picked in the history. */
+  latest: boolean
   /** The document as the editor shows it, with the user's changes not yet saved. */
   doc: ShownVersion['doc']
   summary: ArtifactSummary | null
@@ -47,19 +51,21 @@ export function useDocActions({
         renders && shown
           ? (page) => {
               const index = indexOf(page.id)
-              window.kettu.artifacts
-                .png(
-                  artifactRefOf(id),
-                  shown.version,
-                  { group: 0, index: Math.max(0, index) + 1, file: page.file },
-                  clampSize(page.width, page.height),
-                  `${title} - ${page.name}`,
-                )
-                .catch((error: unknown) =>
+              takeVersion(
+                { id, version: shown.version, canvas: true, latest },
+                (version) =>
+                  window.kettu.artifacts.png(
+                    artifactRefOf(id),
+                    version,
+                    { group: 0, index: Math.max(0, index) + 1, file: page.file },
+                    clampSize(page.width, page.height),
+                    `${title} - ${page.name}`,
+                  ),
+                (error) =>
                   toast(t('canvas.pngFailed', { error: errorMessage(error) }), undefined, {
                     tone: 'warning',
                   }),
-                )
+              )
             }
           : null,
       present: (page) => present(page.id),
@@ -88,5 +94,5 @@ export function useDocActions({
           )
       },
     }
-  }, [renders, shown, doc, summary, agents, id, title, present, t])
+  }, [renders, shown, latest, doc, summary, agents, id, title, present, t])
 }

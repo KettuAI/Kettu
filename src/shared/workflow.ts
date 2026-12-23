@@ -3,6 +3,7 @@
 // its clients.
 
 import type { ContinuePausedInfo } from './agent-host'
+import type { WorktreeHold, WorktreeInspection, WorktreeSavedCommits } from './git'
 import { HARNESS_IDS, harnessOf, isAgentId } from './agents'
 import { pickLocalized } from './listing-locale'
 import type { CatalogServer, SkillSource } from './marketplace'
@@ -879,6 +880,41 @@ export interface TaskView extends TaskSummary {
   circuitBreaker?: TaskCircuitBreaker | null
   /** What it delivered so far; absent from an older host. */
   deliverables?: TaskDeliverable[]
+  /** Worktrees of its parallel branches that were not removed; absent when there are none. */
+  keptWorktrees?: TaskKeptWorktree[]
+}
+
+/** A parallel branch's worktree that an ended task left on disk, since it holds work. */
+export interface TaskKeptWorktree {
+  lane: string
+  path: string
+  branch: string
+  holds: WorktreeHold[]
+}
+
+/** A worktree of an ended task that is still on disk, as looked at before the task is deleted. */
+export interface TaskLeftWorktree {
+  lane: string
+  path: string
+  branch: string
+  /** The task's own, which stays with its branch however the task ended. */
+  own?: true
+  /** What in it is kept nowhere else; `unknown` when its drive is not there. */
+  holds: WorktreeHold[]
+  /** Why it could not be looked at. */
+  unchecked?: string
+  /** How many sessions outside the task work in it. */
+  others?: number
+  /** What removing it would lose, to send back as shown; absent when it cannot be removed. */
+  state?: WorktreeInspection
+}
+
+export interface TaskWorktreeRemoved {
+  task: TaskView
+  /** What keeps the rest of it on disk, when not all of it could go. */
+  kept?: WorktreeHold[]
+  /** Commits no branch has any more, and where they stay for a while. */
+  saved?: WorktreeSavedCommits[]
 }
 
 /**

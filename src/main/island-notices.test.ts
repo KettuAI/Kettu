@@ -305,6 +305,26 @@ describe('Dynamic Island limit notices for Antigravity model pools', () => {
     expect(revoked[0]?.level).toBe('reached')
   })
 
+  it('says each workspace of one email on its own, by the agent that is in it', () => {
+    const tracker = new LimitNotices()
+    const workspace = (id: 'codex' | 'codex~2', usedPercent: number) =>
+      makeAgent({
+        id,
+        harnessId: 'codex',
+        name: id === 'codex' ? 'Codex' : 'Codex Work',
+        account: { kind: 'account', label: 'ChatGPT Business', email: 'me@example.com', id },
+        limits: [makeLimit({ window: 'seven_day', label: 'Weekly', usedPercent })],
+      })
+    expect(tracker.observe(workspace('codex', 50), NOW)).toEqual([])
+    expect(tracker.observe(workspace('codex~2', 20), NOW)).toEqual([])
+    const reached = tracker.observe(workspace('codex', 100), NOW)
+    expect(reached.map((notice) => notice.account)).toEqual(['ChatGPT Business · Codex'])
+    expect(tracker.observe(workspace('codex~2', 20), NOW)).toEqual([])
+    const other = tracker.observe(workspace('codex~2', 100), NOW)
+    expect(other.map((notice) => notice.account)).toEqual(['ChatGPT Business · Codex Work'])
+    expect(other[0]?.key).not.toBe(reached[0]?.key)
+  })
+
   it('announces a window rounded to 100% before its reset as reached (#9154)', () => {
     const tracker = new LimitNotices()
     const observe = (usedPercent: number, now = NOW) =>
@@ -980,6 +1000,27 @@ describe('Dynamic Island offline remote host notice exclusion (#8413)', () => {
       { harness: 'codex', color: 'green' },
     ])
     expect(built.actions.get('agent-updates')).toBe('updates')
+  })
+
+  it('names a harness once when only its added agents are on (#10128)', () => {
+    const agent = (id: string, overrides: Partial<AgentStatus> = {}) =>
+      makeUpdatableAgent({
+        id: id as AgentStatus['id'],
+        harnessId: 'codex',
+        harnessName: 'Codex',
+        name: id,
+        isDefault: false,
+        ...overrides,
+      })
+    const titles = (agents: AgentStatus[]) =>
+      buildNotices(null, [makeHost(agents)], NOW, 'used').notices.map((notice) => notice.title)
+    const only = titles([agent('codex~1')])
+    expect(only).toHaveLength(1)
+    const defaultOff = agent('codex', { isDefault: true, registered: false })
+    expect(titles([defaultOff, agent('codex~1'), agent('codex~2')])).toEqual(only)
+    expect(titles([agent('codex', { isDefault: true }), agent('codex~1')])).toEqual(only)
+    expect(titles([defaultOff, agent('codex~1', { disabled: true })])).toEqual([])
+    expect(titles([defaultOff, agent('codex~1', { updateChecksOff: true })])).toEqual([])
   })
 
   it('drops stale remote agent-update and limit notices when IslandBridge receives remoteClosed', async () => {

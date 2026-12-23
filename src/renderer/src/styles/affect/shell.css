@@ -1,42 +1,5 @@
 /* shell: the window frame on AffectUI's App Shell (components/affect/app-shell.tsx). Its variables
-   point at the shell's tokens; the page is the desk, which <html> paints once. */
-.ui-as.ui-as {
-  --tray: var(--shell-tray);
-  --card: var(--shell-card);
-  --page: var(--bg-sidebar);
-  --panel: var(--bg-app);
-  --line: var(--border-subtle);
-  --line-soft: var(--shell-line-soft);
-  --strong: var(--shell-strong);
-  --ink: var(--shell-ink);
-  --text: var(--shell-text);
-  --muted: var(--shell-muted);
-  --faint: var(--shell-faint);
-  --placeholder: var(--shell-faint);
-  --chip: var(--shell-chip);
-  --chip-hover: var(--shell-chip-hover);
-  --hover: var(--shell-hover);
-  --accent: var(--shell-accent);
-  --button: var(--shell-button);
-  --button-hover: var(--shell-button-hover);
-  --accent-soft: var(--shell-accent-soft);
-  --shadow: var(--shell-shadow);
-  --card-shadow: var(--shell-card-shadow);
-  --card-shadow-hover: var(--shell-card-shadow-hover);
-  --frame: var(--shell-frame);
-  --line-strong: var(--shell-line-strong);
-  --edge-active: var(--shell-edge-active);
-  --subtle: var(--shell-subtle);
-  --disabled: var(--shell-disabled);
-  --on-ink: var(--shell-on-ink);
-  --ink-hover: var(--shell-ink-hover);
-  --select: var(--shell-select);
-  --toggle-off: var(--switch-off);
-  --switch-on: var(--shell-switch-on);
-  --logo-bg: var(--shell-logo-bg);
-  --radius-panel: var(--radius-card);
-  --font: var(--font-sans);
-}
+   are in shell-variables.css; the page is the desk, which <html> paints once. */
 [data-installed-theme] .ui-as-app > .ui-as-scrim {
   background: var(--scrim);
 }
@@ -235,7 +198,8 @@
 .ui-as-app > .ui-as-side > * {
   --side-w: inherit;
 }
-/* The sidebar's width while it is shown, which the corner's row keeps while it is not. */
+/* The sidebar's width while it is shown, which the corner's row keeps while it is not, so what it
+   folds stays the same. */
 .kettu-frame.ui-as-app {
   --side-open: var(--side-w, 272px);
 }
@@ -274,24 +238,48 @@
     z-index: 51;
   }
 }
-/* While the sidebar slides, the frame cuts the sheets to its shape and draws their edge under the
-   title row, and a wing of sheet fills it where it is wider than they are (app/app.tsx). */
+/* While the sidebar slides, the frame cuts the sheets to its shape, the title row over a card with
+   round left corners, and draws the card's left edge; a wing of sheet fills it where it is wider
+   than they are (app/app.tsx). Their other edges stay their own. */
 .kettu-slide[data-sliding] {
   overflow: clip;
+  clip-path: shape(
+    from 0 0,
+    hline to 100%,
+    vline to 100%,
+    hline to var(--radius-card),
+    arc to 0 calc(100% - var(--radius-card)) of var(--radius-card) cw,
+    vline to calc(var(--title-row) + var(--radius-card)),
+    arc to var(--radius-card) var(--title-row) of var(--radius-card) cw,
+    hline to 0,
+    close
+  );
 }
+/* The left half of a card's edge. The line is translucent, so it lies on one of the sheet's color:
+   over a sheet's own line it would come out darker. */
 .kettu-slide[data-sliding]::after {
   content: '';
   position: absolute;
-  inset: var(--title-row) 0 0;
-  border: var(--border-width) solid var(--border-subtle);
+  inset: var(--title-row) auto 0 0;
+  width: calc(2 * (var(--radius-card) + var(--border-width)));
   border-radius: var(--radius-card);
+  box-shadow:
+    inset 0 0 0 var(--border-width) var(--border-subtle),
+    inset 0 0 0 var(--border-width) var(--bg-app);
+  clip-path: inset(0 50% 0 0);
   pointer-events: none;
+}
+/* What cuts a title riding in from left of its sheet (features/shell/title-row-ride.ts), which the
+   frame's own shape cuts meanwhile. */
+.kettu-slide[data-sliding] [data-title-rides] {
+  overflow: visible !important;
 }
 .kettu-slide__wing {
   display: none;
   position: absolute;
   inset-block: var(--title-row) 0;
   left: 0;
+  border-block: var(--border-width) solid var(--border-subtle);
   background: var(--bg-app);
 }
 .kettu-slide[data-sliding] > .kettu-slide__wing {
@@ -397,16 +385,30 @@
   height: var(--title-row);
   padding-left: var(--corner-start);
 }
-/* The row ends at the sidebar's right edge, with the sidebar's own padding there, and stays while
-   the sidebar is collapsed or floats. A narrow window has the right group in its drawer. */
+/* The row ends at the sidebar's right edge, with the sidebar's own padding there. A narrow window
+   has the right group in its drawer. */
 @container ui-as (min-width: 760px) {
   .kettu-frame.ui-as-app > .ui-as-corner {
     width: var(--side-open);
     padding-right: 8px;
   }
-}
-.kettu-frame .ui-as-corner > .kettu-side-head-actions {
-  margin-left: auto;
+  /* What is between the two groups: all the room there is beside the sidebar, and with the sidebar
+     hidden or floating no more than a gap (TOOLBAR_CLOSED_GAP), so the right group closes up to the
+     left one and a head's title follows it. features/shell/title-row-ride.ts moves them there. */
+  .kettu-frame.ui-as-app > .ui-as-corner::after {
+    content: '';
+    order: 1;
+    flex: 1 1 12px;
+    min-width: 0;
+    margin-right: calc(-1 * var(--corner-gap));
+  }
+  .kettu-frame.ui-as-app:is([data-collapsed], [data-peek]) > .ui-as-corner::after {
+    flex-grow: 0;
+  }
+  .kettu-frame.ui-as-app > .ui-as-corner > .kettu-side-head-actions {
+    flex: none;
+    order: 2;
+  }
 }
 /* The corner's gap is between the lights and the buttons only: the two groups may come closer,
    as far as the folding in features/shell/use-toolbar-layout.ts lets them. */
@@ -479,6 +481,10 @@
 }
 .kettu-frame > .ui-as-resizer {
   -webkit-app-region: no-drag;
+}
+/* The line runs down the card, not through the title row or the window's notice above it. */
+.kettu-frame > .ui-as-resizer::after {
+  top: calc(var(--notice-room, 0px) + var(--title-row) - var(--frame-gap));
 }
 /* A sheet: a card on the desk that starts under the title row, with the sheet's head on the desk
    above it. The card is drawn behind the sheet's content; the edge is a border of the sheet too, so

@@ -19,6 +19,7 @@ import {
   type Schedule,
   runDigest,
 } from '@shared/routines'
+import type { RoutineWaitReason } from '@shared/routine-wait'
 import type { AgentId } from '@shared/thread'
 import { startConfig, startValues } from '@renderer/features/session/new-session/start-options'
 import { limitPhrase, shortDuration } from '@renderer/lib/format'
@@ -290,6 +291,15 @@ export function runSummary(run: RunDigest): string {
   return output || runStatus(run)
 }
 
+/** What became of the result of a run whose routine sends it to a chat; null for any other. */
+export function runDelivery({ delivery }: Pick<RoutineRun, 'delivery'>): string | null {
+  if (!delivery) return null
+  const { channelTitle, chatTitle, direct, state, error } = delivery
+  const chat = `${channelTitle} · ${direct ? i18n.t('routines:delivery.private') : (chatTitle ?? i18n.t('routines:delivery.group'))}`
+  const said = i18n.t(`routines:delivery.${state}`, { chat })
+  return error && state !== 'gone' ? `${said} ${error}` : said
+}
+
 export function firstLine(text: string): string {
   return markdownFirstLine(text).slice(0, 200)
 }
@@ -320,6 +330,8 @@ export type RoutineState =
   | { kind: 'off' }
   | { kind: 'done' }
   | { kind: 'paused'; pause: RoutinePause | null }
+  /** A one-time routine that could not run at its time and does so later. */
+  | { kind: 'owed'; for: RoutineWaitReason; pause: RoutinePause | null }
   | { kind: 'next'; at: number }
   | { kind: 'on' }
 
@@ -335,6 +347,9 @@ export function routineState(routine: RoutineView): RoutineState {
     return { kind: 'running', status: active.status, since: active.startedAt }
   }
   if (active?.status === 'queued') return { kind: 'queued' }
+  if (routine.waiting) {
+    return { kind: 'owed', for: routine.waiting.for, pause: routine.pause }
+  }
   if (routine.state === 'off') return { kind: 'off' }
   if (routine.state === 'done') return { kind: 'done' }
   if (routine.state === 'paused') return { kind: 'paused', pause: routine.pause }
@@ -426,6 +441,8 @@ export function stateText(routine: RoutineView, now = Date.now()): string {
       return i18n.t('routines:state.done')
     case 'paused':
       return pausedText(state.pause, now, routineHost(routine.id))
+    case 'owed':
+      return owedNotice(state, now, routineHost(routine.id))
     case 'next':
       return nextText(state.at, now)
     case 'on':
@@ -480,6 +497,29 @@ export function pauseNotice(
       ? i18n.t('routines:pause.resumes', { time })
       : i18n.t('routines:pause.resumesDay', { day, time })
   return i18n.t('routines:pause.notice', { use, resume })
+}
+
+/** What a one-time routine still waits for, and that it then runs once. */
+export function owedNotice(
+  state: Extract<RoutineState, { kind: 'owed' }>,
+  now = Date.now(),
+  hostId: string | null = null,
+): string {
+  const then = i18n.t(`routines:owed.${state.for}.then`)
+  if (state.for !== 'plan_limit' || !state.pause) return then
+  const limit = pauseWindow(state.pause, hostId)
+  const { usedPercent, resetsAt } = state.pause
+  const use =
+    usedPercent === null
+      ? i18n.t('routines:pause.limitReached', { limit })
+      : i18n.t('routines:pause.limitUsed', { limit, percent: Math.round(usedPercent) })
+  if (resetsAt === null) return i18n.t('routines:owed.notice', { then, use })
+  const { day, time } = pauseEnd(resetsAt, now)
+  const resume =
+    day === null
+      ? i18n.t('routines:owed.after', { time })
+      : i18n.t('routines:owed.afterDay', { day, time })
+  return i18n.t('routines:owed.notice', { then: resume, use })
 }
 
 /** The window a pause names, by the label the agent's limits give it. */

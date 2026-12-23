@@ -113,7 +113,12 @@ import {
   type BotTaskFocus,
 } from '@renderer/stores/bot-panel'
 import { ensureBotChat, useBotChatOfSession, useBotRequest } from '@renderer/stores/bot-pages'
-import { requestsOfBot, useBotsStore, useBotWorkVisibility } from '@renderer/stores/bots'
+import {
+  botSendPending,
+  requestsOfBot,
+  useBotsStore,
+  useBotWorkVisibility,
+} from '@renderer/stores/bots'
 import { useResolvedHostLabel, useResolveHostLabel } from '@renderer/stores/hosts'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { botWorkTrees, useSessionsStore } from '@renderer/stores/sessions'
@@ -169,6 +174,7 @@ import {
 } from './bot-tasks'
 import { CopyWorkSessionDialog } from './copy-work-session-dialog'
 import { DeliveryMergeButton } from './delivery-merge-button'
+import { answerDelivery } from './discard-work'
 import { revealBotRequest } from './reveal-request'
 import { useBotMemoryAccess } from './use-bot-memory-access'
 import { useBotRequestSource } from './use-bot-request-source'
@@ -257,11 +263,7 @@ function useBotAvatarStatus(
   away: boolean,
 ): BotStatus {
   const openChats = useMemo(() => botChats(bot).filter((chat) => !chat.archived), [bot])
-  const hasPendingSend = useBotsStore(
-    (s) =>
-      Boolean(s.pendingMain?.[bot.id]) ||
-      openChats.some((chat) => Boolean(s.pendingChat?.[chat.id])),
-  )
+  const hasPendingSend = useBotsStore((s) => botSendPending(s, bot, openChats))
   return useSessionsStore(
     (s) =>
       resolveBotLiveSidebarState({
@@ -908,7 +910,6 @@ function useTaskActions(bot: BotView, setCopy: (request: BotRequest) => void): T
   const moveRequest = useBotsStore((s) => s.moveRequest)
   const archiveRequests = useBotsStore((s) => s.archiveRequests)
   const unarchiveRequests = useBotsStore((s) => s.unarchiveRequests)
-  const deliveryAction = useBotsStore((s) => s.deliveryAction)
   const showChat = useBotsStore((s) => s.showChat)
   const targets = useBotsStore((s) => s.targets)
   const botHome = useBotsStore((s) => s.homes[bot.id] ?? null) ?? botHost(bot.id)
@@ -971,7 +972,7 @@ function useTaskActions(bot: BotView, setCopy: (request: BotRequest) => void): T
         }
       })
     },
-    deliver: (request, action) => act(request.id, () => deliveryAction(request.id, action)),
+    deliver: (request, action) => act(request.id, () => answerDelivery(request, action)),
     open: (request) => {
       if (request.sessionId) {
         openSession(request.sessionId, onHost(request.targetHostId, request.projectPath))

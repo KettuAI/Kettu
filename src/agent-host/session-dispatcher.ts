@@ -31,6 +31,7 @@ import {
   type RemoteDispatchResult,
   type RemoteHistoryTurn,
   type RemoteSessionInspect,
+  type RemoteStoppedSession,
   type RemoteToolDelivery,
   type RemoteToolMarkReadResult,
   type RemoteToolStopResult,
@@ -43,6 +44,7 @@ import type { Platform } from '@shared/platform'
 import { formatPortErrorMessage, type PortErrorCode } from '@shared/port-rpc'
 import type { SessionEndedFailure, SessionFailureReason } from '@shared/session-failure'
 import type { FromBot, FromSession, SessionStatus, StopReason, UserContent } from '@shared/thread'
+import { cutText } from '@shared/whole-text'
 import { HostError, invalidParams } from './errors'
 import { isAbsolutePath, samePath } from './paths'
 import { classifyRemoteSessionFailure } from './session-failure'
@@ -55,6 +57,8 @@ const MAX_KEPT_DISPATCHES = 200
 const MAX_PREVIEW_CHARS = 200
 const MAX_SUMMARY_CHARS = 320
 const MAX_ERROR_CHARS = 320
+/** A dispatch that started its session, and the follow-ups to it, whose ids add a round. */
+const STARTED_ID_PREFIX = 'rdisp-'
 
 /** One cross-host dispatch in the ledger the host persists. */
 export interface PersistedRemoteDispatch {
@@ -151,7 +155,7 @@ export interface SessionDispatcherDeps {
 function clampLine(text: string, maxChars: number): string {
   const cleaned = text.replace(/\s+/g, ' ').trim()
   if (cleaned.length <= maxChars) return cleaned
-  return `${cleaned.slice(0, maxChars - 1).trimEnd()}…`
+  return `${cutText(cleaned, maxChars - 1).trimEnd()}…`
 }
 
 function localAgentStatus(status: AgentStatus): HostTargetAgent['status'] | null {
@@ -286,6 +290,29 @@ export class SessionDispatcher {
       if (!item.settled && item.originSessionId === originSessionId) return true
     }
     return false
+  }
+
+  /**
+   * The sessions these started on other computers whose work has not ended. One they only sent a
+   * message to, or that the user handed over there by hand, is someone else's and left out.
+   */
+  async openSessionsStartedBy(
+    originSessionIds: ReadonlySet<string>,
+  ): Promise<(RemoteStoppedSession & { originSessionId: string })[]> {
+    await this.load()
+    const open = new Map<string, RemoteStoppedSession & { originSessionId: string }>()
+    for (const item of this.dispatches.values()) {
+      if (item.settled || item.kind !== 'agent' || !item.id.startsWith(STARTED_ID_PREFIX)) continue
+      if (!originSessionIds.has(item.originSessionId)) continue
+      open.set(this.summaryCacheKey(item.targetHostId, item.targetSessionId), {
+        id: item.targetSessionId,
+        title: item.targetTitle,
+        hostId: item.targetHostId,
+        hostName: item.targetHostName,
+        originSessionId: item.originSessionId,
+      })
+    }
+    return [...open.values()]
   }
 
   private orderedUnsettledDispatches(hostId: string, sessionId: string): PersistedRemoteDispatch[] {
@@ -865,7 +892,7 @@ export class SessionDispatcher {
         params: createParams,
       })
 
-      delegationId = `rdisp-${randomUUID()}`
+      delegationId = `${STARTED_ID_PREFIX}${randomUUID()}`
       now = this.now()
       // 远端若将未注册的 linked worktree 解析回其所属逻辑项目，以远端实际逻辑项目记录账本与卡片。
       resolvedProjectPath =
@@ -1966,7 +1993,7 @@ export class SessionDispatcher {
     })
 
     // 1. Write or update the origin's completion or failure card, for manual and agent dispatches.
-    if (item.kind === 'manual' || item.id.startsWith('rdisp-')) {
+    if (item.kind === 'manual' || item.id.startsWith(STARTED_ID_PREFIX)) {
       await this.deps
         .recordDelegation({
           sessionId: item.originSessionId,

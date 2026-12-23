@@ -455,6 +455,11 @@
     "count": "计数",
     "address": "单元格",
     "formula": "公式",
+    "formulaMore": "展开公式栏",
+    "formulaLess": "收起公式栏",
+    "inputCut": "内容太长，这里只显示开头，不能编辑。",
+    "typedTooLong": "没有写入：一个单元格最多 32,767 个字符，公式最多 8,192 个。",
+    "unwritten": "没有写入 {{cell}}：显示的单元格已经变了，请核对后重新输入。",
     "comment": "评论",
     "filter": "筛选",
     "format": {
@@ -515,7 +520,25 @@
     "focusPage": "聚焦",
     "pngFailed": "无法保存图片。{{error}}",
     "fitWidth": "适合宽度",
-    "tooLarge": "这块画布已达到大小上限，删掉一些笔迹或标注后才能继续编辑。"
+    "tooLarge": "这块画布已达到大小上限，删掉一些笔迹或标注后才能继续编辑。",
+    "unsaved": {
+      "lead": "还没保存",
+      "retrying": " · 正在继续尝试，保存成功前智能体不能修改",
+      "too_large": " · 超过大小上限，请删掉一些笔迹或标注",
+      "refused": " · 请在历史里恢复一个较早的版本，再重试",
+      "still": "改动还是没能保存，仍然保留在画布上。",
+      "kept": {
+        "retrying": "最新的改动还没保存。",
+        "too_large": "最新的改动没保存，请删掉一些笔迹或标注。",
+        "refused": "最新的改动没保存，请先恢复一个较早的版本。"
+      }
+    }
+  },
+  "unsaved": {
+    "failed": "已停下：最新的改动没能保存。",
+    "no_answer": "已停下：一个打开的查看器里有没保存的改动，但它没有回应。",
+    "unknown": "已停下：最新的改动可能还没保存。",
+    "olderHost": "它所在的电脑用的是旧版 Kettu，其他窗口里没保存的改动可能不在里面。"
   },
   "history": {
     "title": "历史",
@@ -1268,13 +1291,43 @@
         "stays": ["按这份幻灯片重新写出；导入时转成图片的内容仍是图片"]
       },
       "xlsx": {
-        "goes": ["图片和数据透视表", "数据验证、条件格式和宏", "Kettu 读不了的图表"],
-        "stays": ["值、公式、样式、合并、列宽、冻结、筛选和图表"]
+        "goes": ["主题颜色，以及同一单元格内的混合格式", "打印设置和行列分组"],
+        "stays": ["值、公式、样式、合并、列宽、冻结、筛选和图表", "保护设置；隐藏的内容仍然隐藏"]
       },
       "csv": {
         "goes": ["其他工作表", "公式和样式"],
         "stays": ["第一个工作表的值（公式存成计算结果）"]
       }
+    },
+    "incomplete": "文件没有完整读入，少了{{items}}。请导出为新文件。",
+    "syncIncomplete": "{{file}} 没有完整读入，已停止同步",
+    "syncIncompleteDescription": "原文件保持不变。请把这份表格导出为新文件。",
+    "loss": {
+      "rows_other": "第 10,000 行之后的 {{count}} 行",
+      "columns_other": "IV 列之后的 {{count}} 列",
+      "cells_other": "超出 20 万个上限的 {{count}} 个单元格",
+      "sheets_other": "第 64 个之后的 {{count}} 个工作表",
+      "texts_other": "{{count}} 处超过 32,767 字的文本",
+      "formulas_other": "{{count}} 个数组公式或超长公式",
+      "merges_other": "{{count}} 处合并单元格",
+      "filters_other": "{{count}} 条筛选条件",
+      "charts_other": "{{count}} 个 Kettu 读不全的图表",
+      "pictures_other": "{{count}} 张图片",
+      "shapes_other": "{{count}} 个形状或文本框",
+      "comments_other": "{{count}} 条批注",
+      "links_other": "{{count}} 个链接",
+      "validations_other": "{{count}} 条数据验证",
+      "conditions_other": "{{count}} 条条件格式",
+      "tables_other": "{{count}} 个 Excel 表格区域",
+      "pivots_other": "{{count}} 个数据透视表",
+      "names_other": "{{count}} 个命名区域",
+      "sparklines_other": "{{count}} 组迷你图",
+      "external_other": "{{count}} 个外部文件或数据源链接",
+      "objects_other": "{{count}} 个嵌入对象、控件或切片器",
+      "macros_other": "{{count}} 个宏工程",
+      "hidden_other": "{{count}} 处隐藏的工作表、行或列",
+      "protection_other": "{{count}} 项 Kettu 读不全的保护设置",
+      "more_other": "另外 {{count}} 类内容"
     }
   }
 }

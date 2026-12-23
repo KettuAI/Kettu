@@ -39,7 +39,9 @@ import {
 import { isMemoryIndexFile, MEMORY_INDEX_FILE } from '../memory/entry-file'
 import { canonicalPath, folderName, isAbsolutePath, isInside, pathKey } from '../paths'
 import { corruptName, writeFileAtomic } from '../storage'
+import { holdsAnswers, movedAnswers } from './answers'
 import { anyMade, countRows, databaseRoom, moveDatabases, type DatabaseOptions } from './databases'
+import { folderGone } from './gone'
 import {
   FileError,
   Interrupted,
@@ -174,7 +176,10 @@ function withOwnFolder(before: unknown, after: unknown, move: PathMove): unknown
   const projects = (after.projects as unknown[]).map((project, index) => {
     const was = old[index]
     if (!isJson(project) || !isJson(was) || typeof was.path !== 'string') return project
-    if (typeof project.path !== 'string' || project.path === was.path) return project
+    // Another project may only have it as an extra folder when its own is gone.
+    if (typeof project.path !== 'string' || project.path === was.path) {
+      return withoutExtra(project, move.to, move.platform)
+    }
     const derived =
       project.customName !== true && project.name === folderName(was.path, move.platform)
     const next = {
@@ -228,6 +233,7 @@ function withMovedFolders(before: unknown, after: unknown): unknown {
 }
 
 function movedFile(name: string, value: unknown, move: PathMove): unknown {
+  if (holdsAnswers(name)) return movedAnswers(name, value, move)
   const moved = moveJson(value, move)
   if (moved === value) return value
   if (name === 'projects.json') return withOwnFolder(value, moved, move)
@@ -273,15 +279,23 @@ async function memoryFolders(userDataPath: string, move: PathMove): Promise<Memo
   return out
 }
 
+/** What tells two names apart on a disk that ignores case and how accents are composed. */
+const nameKey = (name: string): string => name.normalize('NFC').toLowerCase()
+
+/** As long as an entry's id may be. */
+const ID_CHARS = 64
+
 /**
- * A free name for an entry in a folder that already has one of that name. A deleted entry's name
- * is not free: on other computers the entry may still have it.
+ * A free name for an entry in a folder that already has one of that name. The names in `kept` are
+ * not free either: one that comes from another folder keeps its own where it can, and on other
+ * computers a deleted entry may still be there.
  */
-function freeName(name: string, taken: ReadonlySet<string>, deleted: ReadonlySet<string>): string {
+function freeName(name: string, taken: ReadonlySet<string>, kept: ReadonlySet<string>): string {
   const stem = name.slice(0, -3)
   for (let n = 2; ; n++) {
-    const next = `${stem.slice(0, 70)}-${n}.md`
-    if (!taken.has(next.toLowerCase()) && !deleted.has(next.toLowerCase())) return next
+    const end = `-${n}`
+    const next = `${stem.slice(0, ID_CHARS - end.length)}${end}.md`
+    if (!taken.has(nameKey(next)) && !kept.has(nameKey(next))) return next
   }
 }
 
@@ -303,58 +317,109 @@ function mergedDeletions(one: Deletions, other: Deletions): Deletions {
   return merged
 }
 
+/** An index with its links pointing to the entries' new names, and every other line as it was. */
+function relinked(index: string, renamed: ReadonlyMap<string, string>): string {
+  // On a disk that ignores case a link opens its entry however it is written.
+  const anyCase = new Map([...renamed].map(([from, to]) => [nameKey(from), to]))
+  // Each link is looked up once: a new name may be the old one of another entry.
+  return index.replace(/^- \[.*$/gm, (line) =>
+    line.replace(/\]\(([^()]+)\)/g, (link, name: string) => {
+      const next = renamed.get(name) ?? anyCase.get(nameKey(name))
+      return next === undefined ? link : `](${next})`
+    }),
+  )
+}
+
 const indexLines = (text: string): string[] =>
   text.split(/\r?\n/).filter((line) => line.startsWith('- ['))
 
-async function memoryOps(folder: MemoryFolder, move: PathMove): Promise<JournalOp[]> {
-  const project = movePath(folder.project, move)!
-  const target = path.join(path.dirname(folder.dir), projectDirName(project))
-  if (target === folder.dir) return []
+/** The file that serves as a folder's index, whatever its case. */
+const indexIn = (names: readonly string[]): string | undefined =>
+  names.includes(MEMORY_INDEX_FILE) ? MEMORY_INDEX_FILE : names.find(isMemoryIndexFile)
+
+/** The index of a folder whose project moves, under the project's new name. */
+function movedIndex(index: string, folder: MemoryFolder, project: string, move: PathMove): string {
+  const head = `# Project memory: ${folderName(folder.project, move.platform)}`
+  const rest = index.slice(head.length)
+  if (!index.startsWith(head) || !/^\r?\n/.test(rest)) return index
+  return `# Project memory: ${folderName(project, move.platform)}${rest}`
+}
+
+/** Moves every folder that ends up in `target` as one, so none takes a name another one has. */
+async function mergeOps(
+  target: string,
+  folders: readonly MemoryFolder[],
+  move: PathMove,
+): Promise<JournalOp[]> {
   const there = await namesIn(target)
-  const taken = new Set(there.map((name) => name.toLowerCase()))
-  const ops: JournalOp[] = []
-  const renamed = new Map<string, string>()
-  const deleted = mergedDeletions(await deletionsIn(target), await deletionsIn(folder.dir))
-  const gone = new Set(Object.keys(deleted).map((id) => `${id}.md`.toLowerCase()))
-  let index: string | null = null
-  for (const name of await namesIn(folder.dir)) {
-    const file = path.join(folder.dir, name)
-    if (!(await stat(file)).isFile()) throw new Error(`${file} is not a file`)
-    if (name === MEMORY_INDEX_FILE) index = await readFile(file, 'utf8')
-    else if (name === 'project.json') {
-      if (!taken.has(name)) {
-        const read = (await readJson(file))!
-        ops.push(writeOp(path.join(target, name), formatted(moveJson(read.value, move), read.text)))
-      }
-    } else if (name !== DELETIONS_FILE || there.length === 0) {
-      const next = taken.has(name.toLowerCase()) ? freeName(name, taken, gone) : name
-      taken.add(next.toLowerCase())
-      if (next !== name) renamed.set(name, next)
-      ops.push(copyOp(file, path.join(target, next)))
-    }
-    ops.push({ kind: 'remove', file })
+  // The index is written last, so no entry may have its name.
+  const taken = new Set([...there, MEMORY_INDEX_FILE].map(nameKey))
+  let hasProject = there.includes('project.json')
+  const sources: { folder: MemoryFolder; names: string[] }[] = []
+  let deleted = await deletionsIn(target)
+  for (const folder of folders) {
+    sources.push({ folder, names: await namesIn(folder.dir) })
+    deleted = mergedDeletions(deleted, await deletionsIn(folder.dir))
   }
-  if (there.length > 0 && gone.size > 0) {
+  const gone = Object.keys(deleted).map((id) => `${id}.md`)
+  const kept = new Set([...gone, ...sources.flatMap(({ names }) => names)].map(nameKey))
+  const merges = there.length > 0 || folders.length > 1
+  const known = indexIn(there)
+  let index = known === undefined ? null : await readFile(path.join(target, known), 'utf8')
+  let indexed = false
+  const ops: JournalOp[] = []
+  for (const { folder, names } of sources) {
+    const project = movePath(folder.project, move)!
+    const own = indexIn(names)
+    const renamed = new Map<string, string>()
+    for (const name of names) {
+      const file = path.join(folder.dir, name)
+      if (!(await stat(file)).isFile()) throw new Error(`${file} is not a file`)
+      if (name === 'project.json') {
+        if (!hasProject) {
+          const read = (await readJson(file))!
+          const text = formatted(moveJson(read.value, move), read.text)
+          ops.push(writeOp(path.join(target, name), text))
+          hasProject = true
+        }
+      } else if (name !== own && (name !== DELETIONS_FILE || !merges)) {
+        const next = taken.has(nameKey(name)) ? freeName(name, taken, kept) : name
+        taken.add(nameKey(next))
+        renamed.set(name, next)
+        ops.push(copyOp(file, path.join(target, next)))
+      }
+      ops.push({ kind: 'remove', file })
+    }
+    if (own === undefined) continue
+    const text = await readFile(path.join(folder.dir, own), 'utf8')
+    const moved = relinked(movedIndex(text, folder, project, move), renamed)
+    index = index === null ? moved : `${[index.trimEnd(), ...indexLines(moved)].join('\n')}\n`
+    indexed = true
+  }
+  if (merges && gone.length > 0) {
     // An entry that one of the folders still has is not deleted.
-    const left = Object.entries(deleted).filter(([id]) => !taken.has(`${id}.md`.toLowerCase()))
+    const left = Object.entries(deleted).filter(([id]) => !taken.has(nameKey(`${id}.md`)))
     ops.push(writeOp(path.join(target, DELETIONS_FILE), deletionsText(Object.fromEntries(left))))
   }
-  if (index !== null) {
-    const old = folderName(folder.project, move.platform)
-    const head = `# Project memory: ${old}`
-    const text = index.startsWith(`${head}\n`)
-      ? `# Project memory: ${folderName(project, move.platform)}${index.slice(head.length)}`
-      : index
-    const known = there.includes(MEMORY_INDEX_FILE)
-      ? await readFile(path.join(target, MEMORY_INDEX_FILE), 'utf8')
-      : null
-    const lines = indexLines(text).map((line) => {
-      for (const [from, to] of renamed) line = line.replace(`](${from})`, `](${to})`)
-      return line
-    })
-    const merged = known === null ? text : `${known.trimEnd()}\n${lines.join('\n')}\n`
-    ops.push(writeOp(path.join(target, MEMORY_INDEX_FILE), merged))
+  if (indexed && index !== null) ops.push(writeOp(path.join(target, MEMORY_INDEX_FILE), index))
+  return ops
+}
+
+async function memoryOps(folders: readonly MemoryFolder[], move: PathMove): Promise<JournalOp[]> {
+  const targets = new Map<string, { target: string; from: MemoryFolder[] }>()
+  for (const folder of folders) {
+    const target = path.join(
+      path.dirname(folder.dir),
+      projectDirName(movePath(folder.project, move)!),
+    )
+    const key = pathKey(await canonicalPath(target), move.platform)
+    if (key === pathKey(await canonicalPath(folder.dir), move.platform)) continue
+    const group = targets.get(key)
+    if (group) group.from.push(folder)
+    else targets.set(key, { target, from: [folder] })
   }
+  const ops: JournalOp[] = []
+  for (const { target, from } of targets.values()) ops.push(...(await mergeOps(target, from, move)))
   return ops
 }
 
@@ -375,9 +440,7 @@ async function opsFor(
     const value = movedFile(path.basename(file), read.value, move)
     if (value !== read.value) ops.push(writeOp(file, formatted(value, read.text)))
   }
-  for (const folder of await memoryFolders(userDataPath, move)) {
-    ops.push(...(await memoryOps(folder, move)))
-  }
+  ops.push(...(await memoryOps(await memoryFolders(userDataPath, move), move)))
   return ops
 }
 
@@ -478,8 +541,10 @@ export async function moveRefusal(
     for (const folder of project.folders ?? []) {
       if (movePath(folder, move) !== null) continue
       const key = await realKey(folder, platform)
-      // The project's own extra folder may become its folder.
-      if (!moves || key !== targetKey) extras.set(key, project.name)
+      // The project's own extra folder may become its folder, and so may one of a project whose
+      // own folder is gone: it leaves that project's list.
+      if (key === targetKey && (moves || (await folderGone(project.path, platform)))) continue
+      extras.set(key, project.name)
     }
   }
   for (const folder of landing) {

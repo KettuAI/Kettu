@@ -1,6 +1,16 @@
 // Brings a provider's stored models in line with what the provider lists now.
 
 import {
+  MODEL_EDIT_FIELDS,
+  fieldValues,
+  hasEditedFields,
+  isUnset,
+  modelEdits,
+  sameField,
+  withField,
+  withModelEdits,
+} from '@shared/model-edits'
+import {
   NEW_MODEL_MS,
   continuesSeries,
   newModelsPolicy,
@@ -8,6 +18,7 @@ import {
 } from '@shared/provider-new-models'
 import {
   PROVIDER_MAX_MODELS,
+  type ModelEdits,
   type ProviderDiscoveredModel,
   type ProviderModel,
   type ProviderNewModels,
@@ -44,7 +55,8 @@ function expired(model: ProviderModel, now: number): ProviderModel {
 
 /**
  * Whether a model the provider stopped listing stays: one the user added or a preset has always,
- * a synced one while its tick says something the user chose and may want back.
+ * one whose details the user edited until they delete it or connect to another catalog, and any
+ * other synced one while its tick says something the user chose and may want back.
  */
 function staysMissing(
   model: ProviderModel,
@@ -52,11 +64,12 @@ function staysMissing(
   policy: ProviderNewModels,
 ): boolean {
   if (model.source !== 'synced') return true
+  // Another key or address has a catalog of its own.
+  if (options.reconnected) return false
+  if (hasEditedFields(model)) return true
   if (model.missingSince !== undefined && options.now - model.missingSince >= MISSING_KEPT_MS) {
     return false
   }
-  // Another key or address has a catalog of its own.
-  if (options.reconnected) return false
   // What was in the menu may be in use, except that a proxy on this computer lists what it is
   // signed in to, which comes and goes. Of the rest, only what the user took out is remembered.
   return model.enabled
@@ -64,11 +77,39 @@ function staysMissing(
     : policy === 'all' && options.picked === true
 }
 
+/** The model with what the provider says now about the fields the user did not edit. */
+function refreshed(model: ProviderModel, match: ProviderDiscoveredModel): ProviderModel {
+  const edits: ModelEdits = { ...modelEdits(model) }
+  let base = { ...model }
+  for (const field of MODEL_EDIT_FIELDS) {
+    if (edits[field] === 'maybe') edits[field] = !sameField(model, match, field)
+    const listed = fieldValues(match, field)
+    const says =
+      field === 'contextWindow'
+        ? match.contextWindow !== null
+        : field === 'price'
+          ? Boolean(match.price)
+          : Object.keys(listed).length > 0
+    if (!says) continue
+    if (edits[field]) base.reported = { ...base.reported, ...structuredClone(listed) }
+    if (field === 'price') {
+      // A preset's own price list and what the user typed or took out stand.
+      if (base.priceCleared) continue
+      if (base.price !== null && (base.source !== 'synced' || edits.price)) continue
+    } else if (edits[field] && !isUnset(base, field)) continue
+    base = withField(base, field, { ...fieldValues(base, field), ...structuredClone(listed) })
+    if (field === 'contextWindow') delete base.contextFilled
+  }
+  if (match.maxOutputTokens !== undefined) base.maxOutputTokens = match.maxOutputTokens
+  if (match.protocols !== undefined) base.protocols = [...match.protocols]
+  return model.userModified || model.edits ? withModelEdits(base, edits) : base
+}
+
 /**
  * Reconciles a provider's stored models against a fresh `/v1/models` listing:
  * - A complete listing (the default) marks the models it lacks as `missingUpstream`, or removes
  *   them when nothing about them is worth keeping; a partial one leaves them as they are.
- * - Data on the models it has is refreshed unless the user edited them (`userModified`).
+ * - Data on the models it has is refreshed, except for the fields the user edited.
  * - Models it has for the first time are added, ticked as the provider's choice for new ones says.
  */
 export function mergeUpstreamModels(
@@ -121,27 +162,9 @@ export function mergeUpstreamModels(
       else if (staysMissing(model, options, policy)) nextModels.push(missing(model))
       continue
     }
-    const base = { ...model }
+    const base = refreshed(model, match)
     delete base.missingUpstream
     delete base.missingSince
-    if (!model.userModified) {
-      if (match.name !== undefined) base.name = match.name
-      if (match.maxOutputTokens !== undefined) base.maxOutputTokens = match.maxOutputTokens
-      if (match.reasoning !== undefined) base.reasoning = match.reasoning
-      if (match.reasoningLevels !== undefined) base.reasoningLevels = [...match.reasoningLevels]
-      if (match.protocols !== undefined) base.protocols = [...match.protocols]
-    }
-    if (
-      match.contextWindow !== null &&
-      (!model.userModified || model.contextWindow === null || model.contextFilled)
-    ) {
-      base.contextWindow = match.contextWindow
-      delete base.contextFilled
-    }
-    // A preset's own price list and what the user typed stand.
-    if (match.price && (base.price === null || (base.source === 'synced' && !base.userModified))) {
-      base.price = { ...match.price }
-    }
     if (untouched && ticked(base.id)) base.enabled = true
     nextModels.push(withPublicContext(base))
   }

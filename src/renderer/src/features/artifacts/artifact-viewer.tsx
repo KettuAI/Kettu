@@ -129,6 +129,7 @@ import { ChangePill } from './change-pill'
 import { atMaxZoom, atMinZoom } from './camera'
 import { CanvasEditor, type CanvasStates } from './canvas-editor'
 import { CanvasControls, useCanvasState } from './canvas-controls'
+import { saveCanvas, useCanvasUnsaved } from './canvas-unsaved'
 import { changeCount } from './change-words'
 import { canInlineDeckThread, canInlineDocThread } from './comment-threads'
 import type { PageActions } from './canvas-view'
@@ -143,6 +144,7 @@ import { AgentFollowLayer } from './agent-follow'
 import type { AgentFollow, AgentSight } from './agent-follow-model'
 import { isEditable, modeKey } from './keys'
 import { artifactKind, daysLeft } from './model'
+import { takeVersion } from './saved-version'
 import { guardArtifactLeave, useArtifactTitle } from './unsaved'
 import { HeldCard } from './edit-panel'
 import { handOffPageErrors, handOffRepair } from './page-error-handoff'
@@ -463,6 +465,8 @@ export default function ArtifactViewer(place: ViewerPlace) {
     [latest, docShown, liveCanvas],
   )
   const doc = shownCanvas.doc
+  const canvasUnsaved = useCanvasUnsaved(id)
+  const [savingCanvas, setSavingCanvas] = useState(false)
   // A canvas in the earlier format of one HTML file turns into a canvas document the first time it
   // opens, once: a version that already did, and was undone, stays as it is.
   const [converted, setConverted] = useState<{ from: number; to: number } | null>(null)
@@ -676,21 +680,23 @@ export default function ArtifactViewer(place: ViewerPlace) {
         ? clampSize(page.width, page.height)
         : clampSize(rect?.width ?? 1280, rect?.height ?? 800)
       const name = page && pageName ? `${title} - ${pageName(index!)}` : title
-      window.kettu.artifacts
-        .png(
-          artifactRefOf(id),
-          shown.version,
-          page ? { group: page.group, index: page.index } : null,
-          size,
-          name,
-        )
-        .catch((error: unknown) =>
+      takeVersion(
+        { id, version: shown.version, canvas: shown.canvas !== null, latest },
+        (version) =>
+          window.kettu.artifacts.png(
+            artifactRefOf(id),
+            version,
+            page ? { group: page.group, index: page.index } : null,
+            size,
+            name,
+          ),
+        (error) =>
           toast(t('canvas.pngFailed', { error: errorMessage(error) }), undefined, {
             tone: 'warning',
           }),
-        )
+      )
     },
-    [shown, id, title, pageName, t],
+    [shown, latest, id, title, pageName, t],
   )
   const actions = useMemo<PageActions>(
     () => ({
@@ -703,6 +709,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
     id,
     title,
     shown: shown ?? null,
+    latest,
     doc,
     summary: summary ?? null,
     agents,
@@ -996,7 +1003,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
 
   // The pill at the content's top, one at a time and in this order for every kind: the computer
   // offline, the artifact deleted while it shows, an earlier version picked in History, Recently
-  // deleted, an agent writing it, an old canvas, then what changed, which stays while the
+  // deleted, a canvas whose changes are not saved, an agent writing it, an old canvas, then what changed, which stays while the
   // before-and-after switch shows the version before, since it says what that compares.
   let pill: React.ReactNode = null
   const changePill =
@@ -1123,6 +1130,24 @@ export default function ArtifactViewer(place: ViewerPlace) {
             busy: restoring,
             restores: true,
             run: () => restore(() => restoreArtifact(id)),
+          },
+        ]}
+      />
+    )
+  } else if (canvasUnsaved && latest && docShown) {
+    pill = (
+      <Pill
+        lead={t('canvas.unsaved.lead')}
+        rest={<span>{t(`canvas.unsaved.${canvasUnsaved}`)}</span>}
+        keepRest
+        actions={[
+          {
+            label: t('viewer.offline.retryNow'),
+            busy: savingCanvas,
+            run: () => {
+              setSavingCanvas(true)
+              void saveCanvas(artifactHost(id), id).finally(() => setSavingCanvas(false))
+            },
           },
         ]}
       />
@@ -1404,7 +1429,9 @@ export default function ArtifactViewer(place: ViewerPlace) {
   let layout: 'float' | 'beside' = 'beside'
   let ground: 'dots' | 'plain' = 'plain'
   if (states.error === 'previewOnly') {
-    body = <PreviewOnly id={id} title={title} summary={summary ?? null} />
+    body = (
+      <PreviewOnly id={id} title={title} canvas={kind === 'canvas'} summary={summary ?? null} />
+    )
   } else if (states.error) {
     if (kind === 'canvas' || kind === 'slides') ground = 'dots'
     // The shell stays: the kind's sketch, why, Retry or what else may open, and the agent's repair.
@@ -2158,7 +2185,14 @@ export default function ArtifactViewer(place: ViewerPlace) {
     onOpenMain: panel ? () => openArtifact(id) : null,
     share:
       showing && shown && shares && !states.gone && !states.inTrash
-        ? { id, title, shown: shown.version, head: head ?? shown.version }
+        ? {
+            id,
+            title,
+            shown: shown.version,
+            head: head ?? shown.version,
+            canvas: shown.canvas !== null,
+            latest,
+          }
         : null,
     exporting:
       showing && shown && summary && !summary.deletedAt ? (
@@ -2166,6 +2200,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
           id={id}
           title={title}
           version={shown.version}
+          latest={latest}
           files={shown.files}
           type={summary.type}
           canvas={shown.canvas !== null}
@@ -2183,6 +2218,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             id,
             title,
             version: shown?.version ?? summary.version,
+            latest: earlier === null,
             versions: summary.version,
             files: shown?.files ?? summary.files,
             sessionId: summary.sessionId,

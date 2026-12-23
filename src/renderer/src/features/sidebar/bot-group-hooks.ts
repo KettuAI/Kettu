@@ -1,13 +1,17 @@
 import { useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
+import { botGroupKey, botGroupRowIds, botGroupRows, type BotGroupRow } from '@shared/bot-groups'
 import { visibleBotsForHost } from '@shared/bot-sidebar-dedupe'
 import { botChats, type BotRequest, type BotView } from '@shared/bots'
 import {
   collectGlobalSidebarBots,
   resolveGlobalNewBotTarget,
+  type GlobalNewBotTarget,
   type GlobalSidebarBotEntry,
 } from '@shared/sidebar-bots'
-import { useBotsStore } from '@renderer/stores/bots'
+import { rawBotId } from '@renderer/lib/host'
+import { useBotGroupsStore } from '@renderer/stores/bot-groups'
+import { botSendPending, useBotsStore } from '@renderer/stores/bots'
 import { isHostOnline, useOtherHosts } from '@renderer/stores/hosts'
 import { useConfigSyncStore } from '@renderer/stores/config-sync'
 import { activeBotSessionsByBotId, botWorkTrees, useSessionsStore } from '@renderer/stores/sessions'
@@ -61,7 +65,82 @@ export function useBotSectionEntries(
       }))
     })
   }, [merged, hosts, away, byId, homes, remoteBotBackups, botOrder])
-  return merged ? global : perHost
+  return useInGroupOrder(merged ? global : perHost, hosts, merged)
+}
+
+/** The groups the sidebar lists for these computers, one row for each name with `merged`. */
+export function useBotGroupRows(hosts: readonly (string | null)[], merged: boolean): BotGroupRow[] {
+  const byHost = useBotGroupsStore((s) => s.byHost)
+  const order = useViewStore((s) => s.globalBotGroupOrder)
+  return useMemo(
+    () =>
+      botGroupRows(
+        hosts.map((hostId) => ({ hostId, state: byHost[hostId ?? ''] })),
+        { merge: merged, order },
+      ),
+    [hosts, byHost, merged, order],
+  )
+}
+
+/** The row a Bot is listed in, by its id; undefined for one in no group. */
+export function useBotGroupRowOf(
+  rows: readonly BotGroupRow[],
+): (hostId: string | null, botId: string) => string | undefined {
+  const byHost = useBotGroupsStore((s) => s.byHost)
+  return useMemo(() => {
+    const rowIds = botGroupRowIds(rows)
+    return (hostId, botId) => {
+      const groupId = byHost[hostId ?? '']?.members[rawBotId(botId)]
+      return groupId === undefined ? undefined : rowIds.get(botGroupKey({ hostId, groupId }))
+    }
+  }, [byHost, rows])
+}
+
+/** Bots in the order the list shows them: group by group, then the ones in none. */
+export function useInGroupOrder<T extends { bot: BotView; hostId: string | null }>(
+  entries: T[],
+  hosts: readonly (string | null)[],
+  merged: boolean,
+): T[] {
+  const rows = useBotGroupRows(hosts, merged)
+  const rowOf = useBotGroupRowOf(rows)
+  return useMemo(() => {
+    if (rows.length === 0) return entries
+    const places = new Map(rows.map((row) => [row.id, row.order]))
+    const placeOf = ({ bot, hostId }: T): number =>
+      places.get(rowOf(hostId, bot.id) ?? '') ?? rows.length
+    return [...entries].sort((a, b) => {
+      const host = merged ? 0 : hosts.indexOf(a.hostId) - hosts.indexOf(b.hostId)
+      return host || placeOf(a) - placeOf(b)
+    })
+  }, [entries, hosts, merged, rowOf, rows])
+}
+
+/** Where a new Bot can be made among `hosts`: on one computer, or on one to pick. */
+export function useNewBotTarget(hosts: readonly (string | null)[]): GlobalNewBotTarget {
+  const others = useOtherHosts()
+  return useMemo(() => {
+    const byId = new Map(others.map((host) => [host.id, host]))
+    return resolveGlobalNewBotTarget(hosts, (hostId) =>
+      hostId === null ? true : isHostOnline(byId.get(hostId)?.connection ?? { state: 'offline' }),
+    )
+  }, [hosts, others])
+}
+
+/**
+ * Where a heading's new group is made: this computer when it is shown, else the first online one
+ * that can group Bots. Undefined when none is online, null when none of those can.
+ */
+export function useNewBotGroupHost(
+  hosts: readonly (string | null)[],
+): { hostId: string | null } | null | undefined {
+  const target = useNewBotTarget(hosts)
+  const byHost = useBotGroupsStore((s) => s.byHost)
+  if (target.kind === 'none') return undefined
+  const online = target.kind === 'direct' ? [target.hostId] : target.hostIds
+  const able = online.filter((hostId) => byHost[hostId ?? ''] !== undefined)
+  if (able.length === 0) return null
+  return { hostId: able.includes(null) ? null : able[0]! }
 }
 
 /** Returns merged, deduplicated Bots across `hosts` in cross-host global order. */
@@ -126,10 +205,7 @@ export function useBotsSectionSummary(
     (entry) =>
       !entry.away &&
       entry.bots.some(
-        (bot) =>
-          !bot.paused &&
-          (Boolean(pendingMain?.[bot.id]) ||
-            botChats(bot).some((chat) => !chat.archived && Boolean(pendingChat?.[chat.id]))),
+        (bot) => !bot.paused && botSendPending({ pendingMain, pendingChat }, bot, botChats(bot)),
       ),
   )
   const hasRunningSession = useSessionsStore((s) => {
@@ -195,9 +271,7 @@ export function useBotFoldStates(
         const counts = folderStatusCounts(trees.get(bot.id) ?? [])
         if (bot.needsYouCount > 0 || (counts?.waiting ?? 0) > 0) return 'waiting'
         if ((counts?.failed ?? 0) > 0) return 'failed'
-        const pending =
-          Boolean(pendingMain?.[bot.id]) ||
-          botChats(bot).some((chat) => !chat.archived && Boolean(pendingChat?.[chat.id]))
+        const pending = botSendPending({ pendingMain, pendingChat }, bot, botChats(bot))
         const running =
           !bot.paused &&
           (pending ||
@@ -226,13 +300,7 @@ export function useBotFoldStates(
  * first online one; undefined when none is online.
  */
 export function useBotImportHost(hosts: readonly (string | null)[]): string | null | undefined {
-  const others = useOtherHosts()
-  return useMemo(() => {
-    const byId = new Map(others.map((host) => [host.id, host]))
-    const target = resolveGlobalNewBotTarget(hosts, (hostId) =>
-      hostId === null ? true : isHostOnline(byId.get(hostId)?.connection ?? { state: 'offline' }),
-    )
-    if (target.kind === 'none') return undefined
-    return target.kind === 'direct' ? target.hostId : (target.hostIds[0] ?? null)
-  }, [hosts, others])
+  const target = useNewBotTarget(hosts)
+  if (target.kind === 'none') return undefined
+  return target.kind === 'direct' ? target.hostId : (target.hostIds[0] ?? null)
 }

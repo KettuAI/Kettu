@@ -3,6 +3,7 @@
 
 import { pullRequestTargetOf, type GitStatus, type GitTools, type PushTarget } from '@shared/git'
 import { hostPath } from '@renderer/lib/host-paths'
+import type { GitOperationRequest } from '@renderer/stores/git'
 
 export type OperationKind = 'fetch' | 'pull' | 'push' | 'publishBranch' | 'publishRepo'
 
@@ -133,6 +134,15 @@ type RemoteTarget = Extract<PushTarget, { kind: 'remote' }>
 /** Where a push or a branch publish goes, when it goes anywhere. */
 export function pushTargetOf(status: GitStatus): RemoteTarget | null {
   return status.push?.kind === 'remote' ? status.push : null
+}
+
+/** Push, or publish to where push goes when the branch has no upstream yet. */
+export function pushRequest(status: GitStatus): GitOperationRequest | null {
+  const target = pushTargetOf(status)
+  if (!target) return null
+  return target.setUpstream
+    ? { kind: 'publishBranch', remote: target.remote }
+    : { kind: 'push', remote: target.remote, branch: target.branch }
 }
 
 /** A push or publish that would land straight on the default branch, which asks first. */

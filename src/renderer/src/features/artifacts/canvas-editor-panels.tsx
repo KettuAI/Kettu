@@ -13,6 +13,7 @@ import { ColorInput } from './edit-panel'
 import type { EditorFrame } from './editor'
 import { CardHead, KeptNote, Notice, SaveChip, UndoButton } from './tool-parts'
 import { useUnsaved } from './unsaved'
+import { trackEdits, useViewerEdits } from './viewer-edits'
 import { useEditRun } from './use-edit-run'
 
 const tweakCoordinator = createArtifactTweakCoordinator()
@@ -196,9 +197,10 @@ function TweakBody({
     return () => {
       mountedRef.current = false
       window.removeEventListener('pagehide', onPageHide)
+      if (saver.hasPending()) trackEdits(artifactId, saver.flushIfScheduled())
       saver.dispose()
     }
-  }, [saver])
+  }, [saver, artifactId])
 
   const runUndo = async (): Promise<boolean> => {
     if (readOnly || !run.undo) return false
@@ -243,6 +245,11 @@ function TweakBody({
     isDirty: run.isFailed,
     save: saveNow,
     discard,
+  })
+
+  useViewerEdits(artifactId, {
+    pending: () => saver.hasPending() || run.isFailed(),
+    save: async () => (await saveNow()) && !run.isFailed(),
   })
 
   const write = () => {

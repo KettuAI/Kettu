@@ -390,7 +390,7 @@
     },
     "autoArchiveFinishedSessions": {
       "name": "Allow agents to archive sessions",
-      "description": "On by default. Grants agents permission to archive finished sessions when needed—finished sessions are not automatically archived after every task. Turn off to block agents from archiving regular sessions.",
+      "description": "On by default. Grants agents permission to archive finished sessions when needed—finished sessions are not automatically archived after every task. Turn off to block agents from archiving regular sessions. Sub-sessions an agent started itself are not affected.",
       "keywords": "archive agent session permission sidebar keep manual auto archive finished"
     },
     "archiveInactive": {
@@ -778,7 +778,7 @@
       "leftNote": "Beside the traffic lights; stays shown when the sidebar is collapsed",
       "leftNoteBand": "At the left edge; stays shown when the sidebar is collapsed",
       "right": "Right",
-      "rightNote": "At the sidebar’s right edge; stays in place when the sidebar is collapsed",
+      "rightNote": "At the sidebar’s right edge; moves beside the left buttons when the sidebar is collapsed",
       "alwaysShown": "Always shown",
       "alwaysShownDescription": "Always shown in the toolbar.",
       "rowDescription": "Shown in the title bar toolbar. Drag in Settings to reorder or move between sides.",
@@ -4989,9 +4989,8 @@
     "updateAvailable": "Update available {{version}}",
     "updateAvailableGeneric": "Update available",
     "checkUpdates": {
-      "group": "Updates",
       "name": "Check for agent updates",
-      "description": "Kettu looks for new versions of your agents once a day and tells you when there is one. Turned off, it does not check, notify you or show badges, and the copies it installed stay on their version. You can still check here yourself.",
+      "description": "Kettu looks for new versions of your agents once a day and tells you when there is one. Turned off, it does not check, notify you or show badges, and the copies it installed stay on their version. You can still check on the Harness page yourself.",
       "keywords": "update version check notify badge reminder harness agent"
     }
   },
@@ -6057,6 +6056,8 @@
       "baseAddressHint": "Changing the host or port updates all protocol endpoints below.",
       "modelIdLabel": "Model ID",
       "modelIdPlaceholder": "deepseek-chat",
+      "modelIdTaken": "“{{name}}” already has this ID.",
+      "editTakenModel": "Edit that model",
       "contextLengthLabel": "Context length",
       "reasoningLabel": "Reasoning model",
       "reasoningLevelsLabel": "Reasoning effort levels",
@@ -6168,6 +6169,7 @@
       "conflictTitle": "{{count}} concurrent text conflict(s)",
       "badgeDualCopy": "Both copies kept",
       "conflictSummary": "{{title}} was edited both here and on “{{remote}}”",
+      "unnamedComputer": "another computer",
       "compareConflicts": "Compare",
       "handoffTitle": "Key transfer request from another device",
       "handoffSummary": "From {{device}} · Security code {{code}}",
@@ -6415,12 +6417,28 @@
         "title": "Conflicts & local rollback snapshots",
         "description": "Concurrent edits to text items keep both copies and never overwrite silently. A local snapshot is taken before a sync replaces or deletes anything here.",
         "noConflicts": "No concurrent text conflicts need attention.",
-        "badgeCommand": "Slash command conflict",
-        "badgeSetting": "Setting conflict",
-        "badgeWorkflow": "Workflow conflict",
+        "badge": {
+          "setting": "Setting conflict",
+          "theme": "Theme conflict",
+          "skill": "Skill conflict",
+          "mcp": "MCP server conflict",
+          "workflow": "Workflow conflict",
+          "command": "Slash command conflict",
+          "role": "Role conflict",
+          "plugin": "Plugin conflict",
+          "memory": "Memory conflict",
+          "secret": "Credential conflict",
+          "project": "Project conflict",
+          "bot": "Bot conflict",
+          "routine": "Routine conflict",
+          "provider": "Model provider conflict",
+          "ssh": "SSH server conflict",
+          "network": "Host or network conflict"
+        },
         "occurredAt": "Detected {{age}}",
         "localVersion": "This computer ({{device}})",
         "remoteVersion": "Remote ({{device}})",
+        "remoteVersionUnnamed": "Remote (another computer)",
         "keepLocal": "Keep local",
         "useRemote": "Use remote",
         "keepBoth": "Keep both",
@@ -6665,6 +6683,14 @@
     "notDetected": "Not detected",
     "migrateButton": "Migrate…",
     "chooseFolderButton": "Choose folder…",
+    "checkFailed": "Couldn’t check whether migration is available.",
+    "unavailable": {
+      "pill": "Not available yet",
+      "source": "This version of Kettu can’t migrate from {{tool}} yet.",
+      "source_web": "The version of Kettu on {{host}} can’t migrate from {{tool}} yet.",
+      "instead": "Migrating from other tools is not available yet. For now, open a project folder from the sidebar, or import a migration folder, a Bot export or local CLI sessions here.",
+      "instead_web": "Migrating from other tools is not available on {{host}} yet. For now, open a project folder from the sidebar, or import a migration folder, a Bot export or local CLI sessions here."
+    },
     "sources": {
       "orca": {
         "name": "Orca",
@@ -6703,6 +6729,7 @@
       "cachedDescription": "Downloaded on demand and verified before execution. Automatically cleared after migration finishes.",
       "emptyTitle": "No cached migrator",
       "emptyDescription": "Downloaded on demand (~30 KB) when you start a migration and cleared automatically when finished.",
+      "unavailableDescription": "Nothing is downloaded while migration is not available.",
       "clearButton": "Clear cache",
       "clearedToast": "Migrator cache cleared"
     },

@@ -106,13 +106,15 @@ function ReplyLine({
         ? 'channelReply.failed'
         : entry.report
           ? 'channelReply.sentReport'
-          : entry.by === 'owner'
-            ? entry.edited
-              ? 'channelReply.sentEdited'
-              : 'channelReply.sentOwner'
-            : entry.chatTitle
-              ? 'channelReply.sentGroup'
-              : 'channelReply.sentAuto'
+          : entry.routine
+            ? 'channelReply.sentRoutine'
+            : entry.by === 'owner'
+              ? entry.edited
+                ? 'channelReply.sentEdited'
+                : 'channelReply.sentOwner'
+              : entry.chatTitle
+                ? 'channelReply.sentGroup'
+                : 'channelReply.sentAuto'
   return (
     <div
       data-entry-id={entry.id}
@@ -126,7 +128,12 @@ function ReplyLine({
         className={cn('size-3.5 shrink-0', sent && 'ks-settings-line__done')}
       />
       <span className="min-w-0 truncate">
-        <Trans t={t} i18nKey={key} values={{ place, time }} components={{ b: <b dir="auto" /> }} />
+        <Trans
+          t={t}
+          i18nKey={key}
+          values={{ place, time, routine: entry.routine ?? '' }}
+          components={{ b: <b dir="auto" /> }}
+        />
       </span>
       {files && <span className="shrink-0">· {files}</span>}
     </div>

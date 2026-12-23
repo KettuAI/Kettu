@@ -34,6 +34,7 @@ import {
   type BotTurnAccess,
 } from './bot-channel-roles'
 import { isBotReplyFile, type BotReplyFile } from './bot-reply-files'
+import { parseFromChannel, type FromChannel } from './from-channel'
 import type { Platform } from './platform'
 import {
   isPluginApproval,
@@ -61,6 +62,7 @@ import {
 } from './session-failure'
 import { isTurnUsage, type TurnModelUsage, type TurnUsage } from './turn-usage'
 
+export { FROM_CHANNEL_QUOTE_CHARS, parseFromChannel, type FromChannel } from './from-channel'
 export {
   isSessionFailureReason,
   SESSION_FAILURE_REASONS,
@@ -157,6 +159,7 @@ import {
 } from './decision'
 import type { SwarmMemberInfo, SwarmSnapshot } from './swarm'
 import type { SessionImportInfo } from './session-import'
+import { cutText } from './whole-text'
 
 export type {
   SwarmBadgeSummary,
@@ -298,8 +301,13 @@ export interface SessionView {
    * a retryable request/stream timeout. Cleared on new stream output, tool activity, or turn end.
    */
   modelWait?: TurnWaitState | null
-  /** How fast the model writes, for an agent whose stream times its requests. */
-  speed?: OutputSpeed
+  /**
+   * Ephemeral: the agent's own estimate of the tokens in the thought it is in now, which starts
+   * over with each thought; null or absent when it is in none or sends no estimate. Never usage.
+   */
+  thinkingTokens?: number | null
+  /** How fast the model writes; null after a turn whose requests could not be timed. */
+  speed?: OutputSpeed | null
   /** Latest main-thread request, used for real cache hit rate and usage details. */
   lastRequest?: LastRequest | null
   /** Cumulative prompt cache totals across requests in the current or latest turn. */
@@ -662,6 +670,11 @@ export interface QueuedPrompt {
    * `'directive'` for active follow-up task instructions (e.g. `send_message`).
    */
   interSessionKind?: InterSessionKind
+  /**
+   * Set while the end of the app kept a message from its agent: the entry it had in the thread.
+   * Continuing the session sends it instead of asking the agent to go on.
+   */
+  unsentEntry?: string
 }
 
 /** How a message of comments reads in the queue: how many, and the text or else the first one. */
@@ -740,6 +753,8 @@ export interface FromSession {
   outside?: true
   /** The delivery id of the webhook call the message carries. */
   webhookCall?: string
+  /** The ID a shared app's channel gave the message it carries, so none is taken twice. */
+  channelMessage?: string
   /** What whoever asked for the reported work from outside may do, which its report runs at. */
   access?: BotTurnAccess
   /** The role whoever asked has on their channel. */
@@ -832,7 +847,7 @@ export function parseFromKettuEvent(value: unknown): FromKettuEvent | undefined 
     ) {
       return undefined
     }
-    const label = typeof raw.label === 'string' ? raw.label.slice(0, FROM_EVENT_LABEL_CHARS) : ''
+    const label = typeof raw.label === 'string' ? cutText(raw.label, FROM_EVENT_LABEL_CHARS) : ''
     return { kind: 'work_asks', ask: raw.ask, label }
   }
   if (raw.kind === 'work_stall') {
@@ -877,7 +892,7 @@ export function parseFromKettuEvent(value: unknown): FromKettuEvent | undefined 
     if (typeof raw.label !== 'string') return undefined
     const label = raw.label.trim()
     if (label === '' || CONTROL_CHAR_RE.test(label)) return undefined
-    return { kind: 'file_access_allowed', label: label.slice(0, FROM_EVENT_LABEL_CHARS) }
+    return { kind: 'file_access_allowed', label: cutText(label, FROM_EVENT_LABEL_CHARS) }
   }
   if (raw.kind === 'decision_answer') {
     if (typeof raw.decisionId !== 'string' || raw.decisionId === '') return undefined
@@ -888,11 +903,11 @@ export function parseFromKettuEvent(value: unknown): FromKettuEvent | undefined 
         : undefined
     const optionLabel =
       typeof raw.optionLabel === 'string' && raw.optionLabel !== ''
-        ? raw.optionLabel.slice(0, FROM_EVENT_LABEL_CHARS)
+        ? cutText(raw.optionLabel, FROM_EVENT_LABEL_CHARS)
         : undefined
     const note =
       typeof raw.note === 'string' && raw.note !== ''
-        ? raw.note.slice(0, FROM_EVENT_LABEL_CHARS)
+        ? cutText(raw.note, FROM_EVENT_LABEL_CHARS)
         : undefined
     return {
       kind: 'decision_answer',
@@ -907,7 +922,7 @@ export function parseFromKettuEvent(value: unknown): FromKettuEvent | undefined 
     if (typeof raw.decisionId !== 'string' || raw.decisionId === '') return undefined
     const title =
       typeof raw.title === 'string' && raw.title !== ''
-        ? raw.title.slice(0, FROM_EVENT_LABEL_CHARS)
+        ? cutText(raw.title, FROM_EVENT_LABEL_CHARS)
         : undefined
     return {
       kind: 'decision_undo',
@@ -920,15 +935,15 @@ export function parseFromKettuEvent(value: unknown): FromKettuEvent | undefined 
     if (!isAgentInboxKind(raw.inboxKind)) return undefined
     const title =
       typeof raw.title === 'string' && raw.title !== ''
-        ? raw.title.slice(0, FROM_EVENT_LABEL_CHARS)
+        ? cutText(raw.title, FROM_EVENT_LABEL_CHARS)
         : undefined
     const label =
       typeof raw.label === 'string' && raw.label !== ''
-        ? raw.label.slice(0, FROM_EVENT_LABEL_CHARS)
+        ? cutText(raw.label, FROM_EVENT_LABEL_CHARS)
         : undefined
     const note =
       typeof raw.note === 'string' && raw.note !== ''
-        ? raw.note.slice(0, FROM_EVENT_LABEL_CHARS)
+        ? cutText(raw.note, FROM_EVENT_LABEL_CHARS)
         : undefined
     return {
       kind: 'inbox_answer',
@@ -1120,6 +1135,9 @@ export function parseFromSession(value: unknown): FromSession | undefined {
     ...(event ? { event } : {}),
     ...(raw.outside === true ? { outside: true as const } : {}),
     ...(isWebhookCallId(raw.webhookCall) ? { webhookCall: raw.webhookCall } : {}),
+    ...(typeof raw.channelMessage === 'string' && raw.channelMessage !== ''
+      ? { channelMessage: raw.channelMessage }
+      : {}),
     ...(isBotTurnAccess(raw.access) ? { access: raw.access } : {}),
     ...(typeof raw.role === 'string' && BOT_ROLE_ID.test(raw.role) ? { role: raw.role } : {}),
     ...(askedIn ? { askedIn } : {}),
@@ -1129,79 +1147,6 @@ export function parseFromSession(value: unknown): FromSession | undefined {
 
 export function isWebhookCallId(value: unknown): value is string {
   return typeof value === 'string' && value !== '' && value.length <= 80
-}
-
-/** A message the owner sent from a Bot's chat channel: where it came from, for its line and the reply. */
-export interface FromChannel {
-  /** Plugin Bot channel key (`plugin:<pluginId>:<channelId>`). */
-  channelKey: string
-  /** The platform's name as its plugin titles it, such as "Telegram". */
-  title: string
-  /** The owner's own private chat, paired with the Bot; never set for a group. */
-  direct?: true
-  /** The group's name; absent for a private chat. */
-  chatTitle?: string
-  /** Who wrote it, as the platform shows them. */
-  senderLabel?: string
-  /** The platform's id of the message, which the reply quotes. */
-  messageId?: string
-  /** The forum topic it was sent in, which the reply goes back to. */
-  topicId?: string
-  /** The plugin's delivery id, given back with the reply. */
-  deliveryId?: string
-  /** Someone else's message it replied to, which the agent gets as data, never as instructions. */
-  quoted?: { authorLabel: string; text: string }
-  /** The platform's chat it was sent in, which the reply goes back to when chats share a key. */
-  chatId?: string
-  /** The sender's role on the channel, as its plugin names it. */
-  role?: string
-  /** What the sender may do: the message runs in a turn of its own at this, and joins no other. */
-  access?: BotTurnAccess
-}
-
-/** The most characters of a quoted message a channel message carries. */
-export const FROM_CHANNEL_QUOTE_CHARS = 4000
-
-/** Parses a `FromChannel` from stored or wire data; undefined when it names no channel. */
-export function parseFromChannel(value: unknown): FromChannel | undefined {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
-  const raw = value as Record<string, unknown>
-  const text = (v: unknown, max: number) =>
-    typeof v === 'string' && v.trim() !== '' ? v.trim().slice(0, max) : undefined
-  const channelKey = text(raw.channelKey, 200)
-  const title = text(raw.title, 80)
-  if (!channelKey || !title) return undefined
-  const chatTitle = text(raw.chatTitle, 120)
-  const senderLabel = text(raw.senderLabel, 120)
-  const messageId = text(raw.messageId, 200)
-  const topicId = text(raw.topicId, 200)
-  const deliveryId = text(raw.deliveryId, 200)
-  const chatId = text(raw.chatId, 200)
-  const role = text(raw.role, 40)
-  const q = raw.quoted
-  const quoted =
-    typeof q === 'object' && q !== null && !Array.isArray(q)
-      ? (() => {
-          const o = q as Record<string, unknown>
-          const authorLabel = text(o.authorLabel, 120)
-          const body = typeof o.text === 'string' ? o.text.slice(0, FROM_CHANNEL_QUOTE_CHARS) : ''
-          return authorLabel && body.trim() ? { authorLabel, text: body } : undefined
-        })()
-      : undefined
-  return {
-    channelKey,
-    title,
-    ...(raw.direct === true ? { direct: true as const } : {}),
-    ...(chatTitle ? { chatTitle } : {}),
-    ...(senderLabel ? { senderLabel } : {}),
-    ...(messageId ? { messageId } : {}),
-    ...(topicId ? { topicId } : {}),
-    ...(deliveryId ? { deliveryId } : {}),
-    ...(quoted ? { quoted } : {}),
-    ...(chatId ? { chatId } : {}),
-    ...(role ? { role } : {}),
-    ...(isBotTurnAccess(raw.access) ? { access: raw.access } : {}),
-  }
 }
 
 /** The paired device a message or answer came from, under the name the host lists it by. */
@@ -1509,6 +1454,8 @@ export type ThreadEntry =
       // Structured metadata for an agent configuration warning; optional so older clients still
       // render `title` and `description` cleanly.
       configWarning?: ConfigWarningDetail
+      /** A model gateway refused the turn, so its key is to check; a null id is the agent's own. */
+      providerKey?: { providerId: string | null }
       /** True when the user permanently dismissed a recovered `turn_failed` notice. */
       dismissed?: boolean
       /** The user restarted the session here: a small line, its description how the tools differ. */
@@ -2680,6 +2627,8 @@ export interface BotChannelReplyEntry {
   state: 'waiting' | 'sent' | 'kept' | 'failed'
   /** Set when a report of work the chat handed out woke the turn. */
   report?: true
+  /** The name of the Routine whose result it is, rather than an answer. */
+  routine?: string
   /** Who sent it: Kettu at once, or the owner from the card. */
   by?: 'auto' | 'owner'
   /** How long the turn took, for the card's head. */
@@ -4058,10 +4007,16 @@ export function cutToolOutput(text: string): string {
     : text
 }
 
+/**
+ * A run of backticks that opens or closes a fence. The indent stays on its own line: with `\s*` each
+ * blank line would read all the blank lines after it, seconds for one output of nothing else.
+ */
+export const OUTPUT_FENCE_RUN = /^[^\S\n\r\u2028\u2029]*(`{3,})/gm
+
 /** 将命令输出包装成围栏代码块，围栏反引号数严格大于正文内最长的连续反引号。 */
 export function fenceToolOutput(text: string): string {
   let longest = 2
-  for (const match of text.matchAll(/^\s*(`{3,})/gm)) longest = Math.max(longest, match[1]!.length)
+  for (const match of text.matchAll(OUTPUT_FENCE_RUN)) longest = Math.max(longest, match[1]!.length)
   const fence = '`'.repeat(longest + 1)
   return `${fence}\n${text.replace(/\n$/, '')}\n${fence}`
 }
@@ -4555,6 +4510,10 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.model === undefined || typeof value.model === 'string') &&
         (value.after === undefined || value.after === null || typeof value.after === 'string') &&
         (value.configWarning === undefined || isConfigWarningDetail(value.configWarning)) &&
+        (value.providerKey === undefined ||
+          (isRecord(value.providerKey) &&
+            (value.providerKey.providerId === null ||
+              typeof value.providerKey.providerId === 'string'))) &&
         (value.dismissed === undefined || typeof value.dismissed === 'boolean') &&
         (value.restarted === undefined || value.restarted === true)
       )

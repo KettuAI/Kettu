@@ -21,6 +21,7 @@ import {
   type DiscoverImportableParams,
   type DiscoverImportableResult,
   type DiscoveryWarning,
+  type ImportableTitle,
   type PreviewImportableParams,
   type SessionImportPreview,
   type SessionImportTier,
@@ -29,7 +30,7 @@ import {
 import type { HostSettings } from '@shared/settings'
 import type { AgentConnection, AgentInit, ListedSession } from '../connection'
 import type { Env } from '../find-command'
-import { mapLimit } from '../map-limit'
+import { limiter, mapLimit } from '../map-limit'
 import { claudeEntrypoint } from '../claude/entrypoint'
 import { HostError } from '../errors'
 import { findHolder, readLastRequest } from '../outside-sessions'
@@ -55,6 +56,7 @@ import {
 const TARGET_SCAN_CONCURRENCY = 4
 const CACHE_LIMIT = 4_000
 const PROTOCOL_MAX_PAGES = 10
+const TITLE_READ_CONCURRENCY = 4
 
 export interface DiscoveryAgentInfo {
   id: AgentId
@@ -212,6 +214,10 @@ export class SessionImportDiscoveryService {
   /** Bounded host-side metadata cache keyed by canonical dedupeKey (never persisted, never holds bodies). */
   private readonly cache = new Map<string, CachedDiscoveryEntry>()
   private readonly now: () => number
+  /** Titles read after a listing, by dedupeKey, so that later listings have them at once. */
+  private readonly titles = new Map<string, ImportableTitle>()
+  /** Shared by all callers, since the files are on the same disk. */
+  private readonly titleReads = limiter(TITLE_READ_CONCURRENCY)
 
   constructor(private readonly deps: DiscoveryServiceDeps) {
     this.now = deps.now ?? Date.now
@@ -259,6 +265,40 @@ export class SessionImportDiscoveryService {
       const oldest = this.cache.keys().next().value
       if (oldest !== undefined) this.cache.delete(oldest)
     }
+  }
+
+  /** Reads on for the titles of listed sessions; only files a listing found are ever read. */
+  async readTitles(dedupeKeys: readonly string[]): Promise<ImportableTitle[]> {
+    const found = await Promise.all(
+      dedupeKeys.map(async (key): Promise<ImportableTitle | null> => {
+        const entry = this.cache.get(key)
+        if (!entry) return null
+        await this.fillTitle(entry)
+        const { title, firstPrompt } = entry.session
+        return title === null ? null : { dedupeKey: key, title, firstPrompt }
+      }),
+    )
+    return found.filter((item) => item !== null)
+  }
+
+  private async fillTitle({ session, sourceFile }: CachedDiscoveryEntry): Promise<void> {
+    if (!session.titlePending || !sourceFile) return
+    const key = session.dedupeKey
+    let known = this.titles.get(key)
+    if (!known) {
+      const reader = diskReaderFor(session.harnessId)
+      const read = await this.titleReads(async () => reader?.readTitle?.(sourceFile) ?? null)
+      if (!read) return
+      known = { dedupeKey: key, ...read }
+      this.titles.set(key, known)
+      if (this.titles.size > CACHE_LIMIT) {
+        const oldest = this.titles.keys().next().value
+        if (oldest !== undefined) this.titles.delete(oldest)
+      }
+    }
+    session.title = known.title
+    session.firstPrompt = known.firstPrompt
+    delete session.titlePending
   }
 
   /**
@@ -427,6 +467,7 @@ export class SessionImportDiscoveryService {
     const warnings: DiscoveryWarning[] = []
     const byKey = new Map<string, CachedDiscoveryEntry>()
     const unregisteredCounts = new Map<string, UnregisteredConfigDir>()
+    const unreadable = new Map<HarnessId, number>()
 
     // 1. Primary channel: bounded parallel disk scans (no agent spawns).
     await mapLimit(targets, TARGET_SCAN_CONCURRENCY, async (target) => {
@@ -452,6 +493,10 @@ export class SessionImportDiscoveryService {
       }
       for (const w of result.warnings ?? []) {
         warnings.push({ harnessId: target.harnessId, agentId: target.agentId, message: w })
+      }
+      if (result.unreadable) {
+        const known = unreadable.get(target.harnessId) ?? 0
+        unreadable.set(target.harnessId, known + result.unreadable)
       }
       if (target.unregistered && result.sessions.length > 0) {
         const existingDir = unregisteredCounts.get(target.canonicalConfigDir)
@@ -585,6 +630,9 @@ export class SessionImportDiscoveryService {
         (a, b) => b.sessionCount - a.sessionCount,
       ),
       warnings,
+      ...(unreadable.size > 0
+        ? { unreadable: [...unreadable].map(([harnessId, count]) => ({ harnessId, count })) }
+        : {}),
       total: matched.length,
       nextCursor,
     }
@@ -887,7 +935,10 @@ export class SessionImportDiscoveryService {
       canonicalConfigDir,
       nativeSessionId: input.nativeSessionId,
     })
-    if (cached) return cached
+    if (cached) {
+      await this.fillTitle(cached)
+      return cached
+    }
 
     const reader = diskReaderFor(input.harnessId)
     if (!reader || !configDir) return null
@@ -933,6 +984,7 @@ export class SessionImportDiscoveryService {
         matched = built
       }
     }
+    if (matched) await this.fillTitle(matched)
     return matched
   }
 
@@ -968,7 +1020,10 @@ export class SessionImportDiscoveryService {
         input.nativeSessionId,
         input.sourceFile,
       )
-      .catch(() => [])
+      .catch((error: unknown) => {
+        if (error instanceof HostError) throw error
+        return []
+      })
   }
 
   private async collectProtocolSessions(
@@ -1015,6 +1070,7 @@ export class SessionImportDiscoveryService {
       nativeSessionId: raw.nativeSessionId,
       remoteSessionId: raw.remoteSessionId,
     })
+    const read = raw.titlePending ? this.titles.get(dedupeKey) : undefined
 
     const session: DiscoveredImportSession = {
       dedupeKey,
@@ -1022,8 +1078,9 @@ export class SessionImportDiscoveryService {
       agentId: target.agentId,
       acpSessionId: raw.nativeSessionId,
       ...(raw.remoteSessionId ? { remoteSessionId: raw.remoteSessionId } : {}),
-      title: raw.title,
-      firstPrompt: raw.firstPrompt,
+      title: read?.title ?? raw.title,
+      ...(raw.titlePending && !read ? { titlePending: true as const } : {}),
+      firstPrompt: read?.firstPrompt ?? raw.firstPrompt,
       createdAt: toIsoTimestamp(raw.createdAtMs),
       updatedAt: toIsoTimestamp(raw.updatedAtMs),
       model: raw.model,
@@ -1044,6 +1101,7 @@ export class SessionImportDiscoveryService {
       channel: 'disk',
       ...(raw.cache !== undefined ? { cache: raw.cache } : {}),
       ...(raw.held !== undefined ? { held: raw.held } : {}),
+      ...(raw.tooLarge ? { tooLarge: true as const } : {}),
       imported: importedMatch !== null,
       ...(importedMatch
         ? {
@@ -1176,6 +1234,8 @@ export class SessionImportDiscoveryService {
       importedSessionId: a.importedSessionId ?? b.importedSessionId,
       importedProjectPath: a.importedProjectPath ?? b.importedProjectPath,
     }
+    if (merged.title === null && (a.titlePending || b.titlePending)) merged.titlePending = true
+    else delete merged.titlePending
     map.set(key, {
       session: merged,
       sourceFile: existing.sourceFile ?? incoming.sourceFile,

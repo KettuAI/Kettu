@@ -719,7 +719,8 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
 
     const sessionsGroup = group('sessions', t('storage.groups.sessions'))
     const importGroup = group('import', t('storage.groups.import'), {
-      description: t('storage.import.description'),
+      // The part says so itself while the host cannot migrate from other tools.
+      description: migration.rows[0]?.group?.description ?? t('storage.import.description'),
     })
     const usageGroup = group('usage', t('storage.groups.usage'))
     const dangerGroup = group('danger', t('advanced.groups.danger'))

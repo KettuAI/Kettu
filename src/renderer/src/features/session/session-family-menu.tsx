@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useState } from 'react'
 import { GlideList } from '@renderer/components/glide-list'
 import {
   Alert02Icon,
-  Archive01Icon,
+  Archive03Icon,
   ArrowDown01Icon,
   ArrowLeft01Icon,
   ArrowRight01Icon,
@@ -351,8 +351,8 @@ export function SessionFamilyPopoverContent({
           },
         },
         skippedForTerminals > 0
-          ? { icon: Archive01Icon, tone: 'warning' }
-          : { icon: Archive01Icon },
+          ? { icon: Archive03Icon, tone: 'warning' }
+          : { icon: Archive03Icon },
       )
     } catch (error) {
       toast(errorMessage(error), undefined, { tone: 'warning' })
@@ -544,7 +544,7 @@ export function SessionFamilyPopoverContent({
                   {archiving ? (
                     <Spinner className="size-3" />
                   ) : (
-                    <Icon icon={Archive01Icon} size={12} />
+                    <Icon icon={Archive03Icon} size={12} />
                   )}
                   <span>{t('sessionFamily.finished.archiveAll')}</span>
                 </button>

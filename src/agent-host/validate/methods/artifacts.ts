@@ -8,6 +8,7 @@ import {
   absolutePath,
   sessionId,
   string,
+  nonNegInt,
   ID_CHARS,
   optionalString,
 } from '../fields'
@@ -31,6 +32,7 @@ import { officeFileProblem } from '@shared/artifact-office-file'
 import { checkedStyle, EDIT_TEXT_CHARS } from '@shared/artifact-runtime/page-messages'
 import { parseArtifactPosition } from '@shared/artifact-positions'
 import { PARAMS_MAX, type ParamValue } from '@shared/artifact-params'
+import { EDITS_STATES } from '@shared/artifact-edits'
 import { type CanvasOp, parseCanvasOps, CanvasError } from '@shared/canvas-doc'
 import { EXPORT_FORMATS, type ArtifactExportFormat } from '@shared/artifact-types'
 import { SHEET_LIMITS, type SheetResults } from '@shared/artifact-sheet'
@@ -259,6 +261,19 @@ export function artifactsValidators(platform: Platform): ValidatorsOf<'artifacts
     },
     'artifacts.canvas': artifact,
     'artifacts.canvasConvert': artifact,
+    'artifacts.canvasSave': artifact,
+    'artifacts.saveFirst': artifact,
+    'artifacts.edits': (params) => {
+      const o = fields(params)
+      const state = EDITS_STATES.find((known) => known === o.state)
+      if (!state) throw invalidParams(`state must be one of ${EDITS_STATES.join(', ')}`)
+      return {
+        id: artifactId(o),
+        client: string(o, 'client', ID_CHARS),
+        state,
+        ...(o.ask === undefined ? {} : { ask: nonNegInt(o, 'ask') }),
+      }
+    },
     'artifacts.canvasOps': (params) => {
       const o = fields(params)
       let ops: CanvasOp[]
