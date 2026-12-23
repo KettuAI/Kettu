@@ -37,6 +37,7 @@ import {
 import { officeLosses, type OfficeLoss } from '@shared/artifact-office-file'
 import { hiddenLines, hiddenSpans, linesText } from '@shared/sheet-lines'
 import { EXCEL_ROW_PX, readXlsxParts } from '@shared/xlsx-read'
+import { cellsOnly, PART_NODES } from './xlsx-cells'
 import { xlsxLosses } from './xlsx-losses'
 import { addXlsxParts } from './xlsx-parts'
 import { hiddenToEnd, readXlsxSettings, type SheetSettings } from './xlsx-settings'
@@ -356,7 +357,9 @@ export async function xlsxWorkbook(bytes: Uint8Array): Promise<XlsxRead> {
   })
   const follow = (formula: string) =>
     renamed.size > 0 ? renameInFormula(formula, renamed, known) : formula
-  await file.xlsx.load(Buffer.from(bytes) as unknown as ArrayBuffer)
+  await file.xlsx.load(Buffer.from(await cellsOnly(bytes)) as unknown as ArrayBuffer, {
+    ignoreNodes: PART_NODES,
+  })
   const settings = await readXlsxSettings(bytes)
   const styles = new Map<string, { name: string; style: CellStyle }>()
   const sheets: WorkbookSheet[] = []
