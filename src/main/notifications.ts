@@ -285,7 +285,7 @@ export function notifyDiscovery(
   }
   // The same request again, now that its device confirmed the code, is no new notice, even when
   // the first one was dismissed or failed.
-  if (notifiedRequest === event.requestId) return
+  if (notifiedRequest === event.requestId || event.request.approved) return
   if (focusedAppWindow()) {
     playScenarioSound('approval', settings, { focused: true })
     return

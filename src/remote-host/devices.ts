@@ -181,9 +181,10 @@ export class DeviceStore {
 
   /**
    * Pairs a device, replacing the entry of the same key and taking the key off the removed list;
-   * null when the device is not valid.
+   * null when the device is not valid. `store` is asked right before the device is kept, in the
+   * same step, and with a false nothing changes.
    */
-  async add(device: NewDevice): Promise<PairedDevice | null> {
+  async add(device: NewDevice, store?: () => boolean): Promise<PairedDevice | null> {
     const key = publicKeyBytes(device.publicKey)
     if (!key || !isDeviceName(device.name)) return null
     if (!isDeviceField(device.kind) || !isDeviceField(device.platform)) return null
@@ -192,6 +193,7 @@ export class DeviceStore {
     if (account !== null && !isAccountId(account)) return null
     const id = await deviceId(key)
     if (!this.byId.has(id) && this.byId.size >= MAX_DEVICES) return null
+    if (store && !store()) return null
     const added: PairedDevice = {
       id,
       publicKey: device.publicKey,

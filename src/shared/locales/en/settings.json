@@ -4556,6 +4556,11 @@
       "check": "Check that {{name}} shows the same code.",
       "reject": "Don’t add",
       "waiting": "Waiting for {{name}} to confirm the code…",
+      "adding": "Adding {{name}}…",
+      "addedAnyway": "“{{name}}” had already been added",
+      "lost": "Lost the connection to {{host}}, which may still add {{name}}",
+      "mayAdd": "Couldn’t take that back. This computer may still add {{name}}",
+      "mayAddOn": "Couldn’t take that back. {{host}} may still add {{name}}",
       "ended": {
         "cancelled": "{{name}} stopped asking to connect",
         "expired": "The request from {{name}} expired",

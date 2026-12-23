@@ -4,7 +4,15 @@
 // computer may all use are asked as one, under the batch's combined code. Web clients never approve
 // discovery requests; they only hear when a device joined.
 
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type FormEvent,
+} from 'react'
 import { RefreshIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { DEVICE_NAME_CHARS } from '@shared/remote/device'
@@ -27,12 +35,19 @@ import { errorMessage, isWindowRevokedError, reloadAppWindow } from '@renderer/l
 import { currentLocale } from '@renderer/lib/i18n'
 import { usePersistentStyles, type PersistentStyleSheet } from '@renderer/lib/persistent-styles'
 import { isWeb } from '@renderer/lib/platform'
-import { useSeconds } from '@renderer/lib/use-now'
+import { subscribeSeconds } from '@renderer/lib/use-now'
 import { useConnectionStore } from '@renderer/stores/connection'
 import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { LoadingDots, SetButton, WindowRevokedNotice } from './controls'
 import { askRemoveDevice } from './device-remove'
-import { nextShownDiscovery, type DiscoveryEntry, type ShownDiscovery } from './discovery-queue'
+import {
+  graceLeft,
+  discoveryDeadline,
+  keptDiscovery,
+  nextShownDiscovery,
+  type DiscoveryEntry,
+  type ShownDiscovery,
+} from './discovery-queue'
 import { PairCode } from './host-account'
 import { onHostRequests } from './host-requests'
 import { closeRequest } from './pair-close'
@@ -46,6 +61,19 @@ import {
   SettingsDialogHeader,
   SettingsField,
 } from './settings-dialog'
+
+/** What this window did with a request, kept past its dialog so the host's end is told rightly. */
+interface Handled {
+  /** Tells the request from another of the same id, as after the host restarted. */
+  startedAt: number
+  name: string
+  /** Add was sent for it, so the host may add the device. */
+  add: boolean
+  /** Its dialog closed before the host said how it ended. */
+  closed: 'here' | 'gone' | 'expired' | null
+  /** The host said how it ended. */
+  ended: boolean
+}
 
 /** Ends worth a word once the dialog is gone; Add and Don't add were the owner's own. */
 type QuietEnd = Exclude<DiscoveryEnd, 'added' | 'rejected'>
@@ -79,9 +107,18 @@ export function DiscoveryRequestDialog() {
     held.current = change(held.current)
     setShownEntries(held.current)
   }
-  // The requests answered here, whose end needs no word of where they were answered.
-  const answered = useRef(new Map<string, 'add' | 'reject'>())
-  const answerRef = useRef<((add: boolean) => void) | null>(null)
+  const handled = useRef(new Map<string, Handled>())
+  const handle = (entry: DiscoveryEntry, change: Partial<Handled>): Handled => {
+    const { startedAt, device } = entry.request
+    const before = handled.current.get(entry.key)
+    const now = {
+      ...(before ?? { startedAt, name: device.name, add: false, closed: null, ended: false }),
+      ...change,
+    }
+    handled.current.set(entry.key, now)
+    return now
+  }
+  const [approved, setApproved] = useState<ShownDiscovery | null>(null)
   // The dialog itself takes focus, so no button shows a ring nor is pressed by a stray Enter.
   const popup = useRef<HTMLDivElement>(null)
   const hosts = useHostsStore((s) => s.status?.hosts ?? null)
@@ -93,32 +130,113 @@ export function DiscoveryRequestDialog() {
     [hosts],
   )
 
+  const drop = (gone: DiscoveryEntry[]): void => {
+    const keys = new Set(gone.map((entry) => entry.key))
+    setEntries((now) => now.filter((entry) => !keys.has(entry.key)))
+  }
+
+  /** The host may add the device although this window's answer was to be taken back. */
+  const mayAdd = ({ hostId, request }: DiscoveryEntry): void => {
+    const { name } = request.device
+    const host = hostId === null ? null : hostNamed(hostId)
+    toast(
+      host
+        ? t('remote.discovery.mayAddOn', { name, host })
+        : t('remote.discovery.mayAdd', { name }),
+      undefined,
+      { tone: 'warning' },
+    )
+  }
+
+  const answeredElsewhere = (entry: DiscoveryEntry): void => {
+    toast(t('remote.discovery.gone', { name: entry.request.device.name }), undefined, {
+      tone: 'info',
+    })
+  }
+
+  /**
+   * Don't add, however far the requests are: the dialog closes at once, and each host turns its
+   * request down or takes the add back. A host that no longer can says how it ended, or never
+   * knew of taking back.
+   */
+  const leave = (leaving: DiscoveryEntry[], reachable = true): void => {
+    drop(leaving)
+    for (const entry of leaving) {
+      handle(entry, { closed: 'here' })
+      const now = (): Handled => handle(entry, {})
+      if (!reachable) {
+        if (now().add) mayAdd(entry)
+        continue
+      }
+      answerOn(entry, false, '').then(
+        (result) => {
+          if (result !== 'gone' || now().ended) return
+          if (now().add) mayAdd(entry)
+          else answeredElsewhere(entry)
+        },
+        // One never approved here ends on its own when it expires.
+        () => {
+          if (now().add && !now().ended) mayAdd(entry)
+        },
+      )
+    }
+  }
+
+  // A host that never says how a request ended does not keep the dialog up.
+  const soonest = Math.min(...entries.map((entry) => entry.deadline))
+  useEffect(() => {
+    if (!Number.isFinite(soonest)) return
+    const timer = setTimeout(() => {
+      const over = held.current.filter((entry) => entry.deadline <= soonest)
+      drop(over)
+      for (const entry of over) handle(entry, { closed: 'expired' })
+      for (const name of new Set(over.map((entry) => entry.request.device.name))) {
+        toast(t('remote.discovery.ended.expired', { name }), undefined, { tone: 'info' })
+      }
+    }, graceLeft(soonest))
+    return () => clearTimeout(timer)
+    // The handlers read refs, and t only words the toast.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [soonest])
+
   useEffect(() => {
     let live = true
     const take = (hostId: string | null, { requestId, request }: DiscoveryRequestEvent): void => {
       const key = keyOf(hostId, requestId)
       if (request.state === 'confirm') {
-        setEntries((now) => {
-          const at = now.findIndex((entry) => entry.key === key)
-          const entry: DiscoveryEntry = { key, hostId, requestId, request }
-          if (at < 0) return [...now, entry]
-          return now.map((kept, index) => (index === at ? entry : kept))
-        })
+        if (handled.current.get(key)?.startedAt !== request.startedAt) handled.current.delete(key)
+        // Closed here already: only its end is still of interest.
+        if (handled.current.get(key)?.closed) return
+        const before = held.current.find(
+          (entry) => entry.key === key && entry.request.startedAt === request.startedAt,
+        )
+        // Approved elsewhere before this window asked, so there is nothing left to ask.
+        if (!before && request.approved) return
+        const heard = discoveryDeadline(request, performance.now())
+        const deadline = before ? Math.min(before.deadline, heard) : heard
+        const entry: DiscoveryEntry = { key, hostId, requestId, request, deadline }
+        setEntries((now) =>
+          now.some((kept) => kept.key === key)
+            ? now.map((kept) => (kept.key === key ? entry : kept))
+            : [...now, entry],
+        )
         return
       }
       const gone = held.current.find((entry) => entry.key === key)
-      if (!gone) return
-      setEntries((now) => now.filter((entry) => entry.key !== key))
-      const mine = answered.current.get(key)
-      answered.current.delete(key)
-      const name = gone.request.device.name
+      if (gone) drop([gone])
+      const mine = gone ? handle(gone, { ended: true }) : handled.current.get(key)
+      if (!mine) return
+      mine.ended = true
+      const { name } = mine
       const { reason, answeredOn } = request
       const place = answeredOn ?? (hostId === null ? null : hostNamed(hostId))
-      if (mine === 'add' && reason === 'added') {
-        toast(t('remote.pair.added', { name }))
-      } else if (mine) {
-        // Turned down here, or ended while the answer was on its way.
-        if (reason !== 'added' && reason !== 'rejected') quietEnd(reason, name)
+      if (reason === 'added' && mine.add) {
+        // Too late to take back, which must not pass for not added.
+        if (mine.closed === 'here') {
+          toast(t('remote.discovery.addedAnyway', { name }), undefined, { tone: 'warning' })
+        } else toast(t('remote.pair.added', { name }))
+      } else if (mine.closed && reason !== 'added') {
+        // Turned down here, or told as over already.
       } else if ((reason === 'added' || reason === 'rejected') && place) {
         toast(t(`remote.discovery.answeredOn.${reason}`, { name, place }), undefined, {
           tone: 'info',
@@ -167,15 +285,33 @@ export function DiscoveryRequestDialog() {
           discovery: take,
           joined: (hostId, { device }) => joined(hostId, device, hostNamed(hostId) ?? ''),
           opened: (hostId) => {
+            const before = held.current.filter((entry) => entry.hostId === hostId)
             window.kettu.hosts
               .request(hostId, 'remote.pendingDiscovery', undefined)
               .then((pending) => {
-                if (live && pending) take(hostId, pending as DiscoveryRequestEvent)
+                if (!live) return
+                if (pending) return take(hostId, pending as DiscoveryRequestEvent)
+                // They ended while the connection was away, without a word of how.
+                const over = before.filter((entry) => held.current.includes(entry))
+                drop(over)
+                for (const entry of over) {
+                  handle(entry, { closed: 'gone' })
+                  answeredElsewhere(entry)
+                }
               })
               // Older hosts or hosts that disallow desktop approval simply return null or fail quietly.
               .catch(() => {})
           },
-          closed: (hostId) => setEntries((now) => now.filter((entry) => entry.hostId !== hostId)),
+          closed: (hostId) => {
+            const lost = held.current.filter((entry) => entry.hostId === hostId)
+            drop(lost)
+            const host = hostNamed(hostId) ?? ''
+            for (const { key, request } of lost) {
+              if (!handled.current.get(key)?.add) continue
+              const { name } = request.device
+              toast(t('remote.discovery.lost', { name, host }), undefined, { tone: 'warning' })
+            }
+          },
         })
     return () => {
       live = false
@@ -187,8 +323,13 @@ export function DiscoveryRequestDialog() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const shown = isWeb ? null : nextShownDiscovery(entries, relayIds)
-  const shownKey = shown?.entries.map((entry) => entry.key).join(' ') ?? ''
+  const shown = isWeb
+    ? null
+    : (keptDiscovery(approved, entries) ?? nextShownDiscovery(entries, relayIds))
+  // Those of the question whose host did not say how they ended.
+  const asking = shown?.entries.filter((entry) => entries.includes(entry)) ?? []
+  const shownKey =
+    shown?.entries.map((entry) => `${entry.key}:${entry.request.startedAt}`).join(' ') ?? ''
   const hostOf = (entry: DiscoveryEntry): string | null => {
     if (entry.hostId === null) return null
     const found = hosts?.find((host) => host.id === entry.hostId)
@@ -203,7 +344,7 @@ export function DiscoveryRequestDialog() {
       onOpenChange={(next, details) => {
         if (next) return
         // It needs an answer: a click outside keeps it, Esc or the close button is Don't add.
-        if (closeRequest(true, details.reason) === 'reject') answerRef.current?.(false)
+        if (closeRequest(true, details.reason) === 'reject') leave(asking)
       }}
     >
       <SettingsDialogContent ref={popup} initialFocus={popup} className="sm:max-w-110">
@@ -213,17 +354,22 @@ export function DiscoveryRequestDialog() {
           <DiscoveryConfirm
             key={shownKey}
             shown={shown}
+            asking={asking}
             hosts={shown.entries.map(hostOf)}
-            answerRef={answerRef}
-            onAnswered={(entry, add) => answered.current.set(entry.key, add ? 'add' : 'reject')}
+            onApprove={(adding) => {
+              for (const entry of adding) handle(entry, { add: true })
+              setApproved(shown)
+            }}
             onGone={(entry) => {
-              answered.current.delete(entry.key)
-              setEntries((now) => now.filter((kept) => kept.key !== entry.key))
+              const before = handled.current.get(entry.key)
+              if (before?.ended) return
+              handle(entry, { add: false, closed: before?.closed ?? 'gone' })
+              // Closed meanwhile, the answer to taking it back says the same.
+              if (before?.closed) return
+              drop([entry])
+              answeredElsewhere(entry)
             }}
-            onRejected={(gone) => {
-              const keys = new Set(gone.map((entry) => entry.key))
-              setEntries((now) => now.filter((entry) => !keys.has(entry.key)))
-            }}
+            onLeave={(reachable) => leave(asking, reachable)}
           />
         )}
       </SettingsDialogContent>
@@ -243,77 +389,65 @@ function DiscoveryStyles() {
 
 function DiscoveryConfirm({
   shown: { entries, group },
+  asking,
   hosts,
-  answerRef,
-  onAnswered,
+  onApprove,
   onGone,
-  onRejected,
+  onLeave,
 }: {
   shown: ShownDiscovery
+  /** The requests of it that did not end yet. */
+  asking: DiscoveryEntry[]
   /** Each request's host by display name, null for this computer. */
   hosts: (string | null)[]
-  answerRef: { current: ((add: boolean) => void) | null }
-  onAnswered: (entry: DiscoveryEntry, add: boolean) => void
+  onApprove: (entries: DiscoveryEntry[]) => void
   /** It was answered elsewhere first, or ended. */
   onGone: (entry: DiscoveryEntry) => void
-  /** Turned down here: the dialog moves on without waiting for the hosts. */
-  onRejected: (entries: DiscoveryEntry[]) => void
+  /** Don't add, which works at any time; `reachable`: whether this window can still tell a host. */
+  onLeave: (reachable: boolean) => void
 }) {
   const { t } = useTranslation(['settings', 'common'])
   const first = entries[0]!
-  const { device, expiresAt } = first.request
+  const { device } = first.request
   const [name, setName] = useState(device.name)
-  const [answering, setAnswering] = useState(false)
-  const [approved, setApproved] = useState(false)
+  const [sending, setSending] = useState(false)
+  // The requests whose host took the add.
+  const [taken, setTaken] = useState<ReadonlySet<string>>(new Set())
   const [error, setError] = useState<string | null>(null)
   const [errorRevoked, setErrorRevoked] = useState(false)
   const connectionRevoked = useConnectionStore((s) => s.agentHost === 'revoked')
   const windowRevoked = errorRevoked || connectionRevoked
   const trimmed = name.trim()
   const valid = trimmed.length > 0 && [...trimmed].length <= DEVICE_NAME_CHARS
-  const confirmed = entries.every((entry) => entry.request.deviceConfirmed)
+  const confirmed = asking.every((entry) => entry.request.deviceConfirmed)
+  const answering = sending || (asking.length > 0 && asking.every((entry) => taken.has(entry.key)))
   const code = useGroupCode(group, entries) ?? (group ? null : first.request.code)
-  const soonest = Math.min(...entries.map((entry) => entry.request.expiresAt))
 
-  const answer = (add: boolean): void => {
-    if (!add && windowRevoked) {
-      onRejected(entries)
-      return
-    }
-    if (answering || (add && (!valid || code === null))) return
-    setAnswering(true)
+  const approve = (): void => {
+    if (answering || !valid || code === null) return
+    const adding = asking.filter((entry) => !taken.has(entry.key))
+    setSending(true)
     setError(null)
     setErrorRevoked(false)
-    const named = add ? trimmed : ''
-    for (const entry of entries) onAnswered(entry, add)
-    if (!add) onRejected(entries)
-    void Promise.allSettled(
-      entries.map((entry) =>
-        answerOn(entry, add, named).then((result) => {
-          if (result !== 'gone') return
-          onGone(entry)
-          toast(t('remote.discovery.gone', { name: device.name }), undefined, { tone: 'info' })
-        }),
-      ),
-    ).then((results) => {
-      const failed = results.find((result) => result.status === 'rejected')
-      // Don't add closed the dialog already; a request ends on its own when it expires.
-      if (!add) return
-      if (failed) {
-        setAnswering(false)
+    onApprove(adding)
+    void Promise.allSettled(adding.map((entry) => answerOn(entry, true, trimmed))).then(
+      (results) => {
+        const took = adding.filter((_, index) => {
+          const result = results[index]!
+          return result.status === 'fulfilled' && result.value !== 'gone'
+        })
+        setTaken((before) => new Set([...before, ...took.map((entry) => entry.key)]))
+        setSending(false)
+        results.forEach((result, index) => {
+          if (result.status === 'fulfilled' && result.value === 'gone') onGone(adding[index]!)
+        })
+        const failed = results.find((result) => result.status === 'rejected')
+        if (!failed) return
         setError(errorMessage(failed.reason))
         setErrorRevoked(isWindowRevokedError(failed.reason))
-        return
-      }
-      setApproved(true)
-    })
+      },
+    )
   }
-  useEffect(() => {
-    answerRef.current = answer
-    return () => {
-      answerRef.current = null
-    }
-  })
 
   const submit = (event: FormEvent): void => {
     event.preventDefault()
@@ -321,7 +455,7 @@ function DiscoveryConfirm({
       reloadAppWindow()
       return
     }
-    answer(true)
+    approve()
   }
   const named = hosts.filter((host): host is string => host !== null)
   const body = group
@@ -391,20 +525,23 @@ function DiscoveryConfirm({
       </SettingsDialogBody>
       <SettingsDialogFooter
         start={
-          (approved || answering) && !confirmed ? (
-            // Owner approved first: wait until the device confirms the verification code.
+          answering ? (
             <span role="status" className="kettu-sd__status">
               <LoadingDots decorative className="size-3" />
-              {t('remote.discovery.waiting', { name: device.name })}
+              {t(confirmed ? 'remote.discovery.adding' : 'remote.discovery.waiting', {
+                name: device.name,
+              })}
             </span>
           ) : (
-            <ExpiresIn expiresAt={Number.isFinite(soonest) ? soonest : expiresAt} />
+            <ExpiresIn
+              deadline={Math.min(...(asking.length ? asking : entries).map((e) => e.deadline))}
+            />
           )
         }
       >
         {windowRevoked ? (
           <>
-            <SetButton size="md" type="button" variant="ghost" onClick={() => onRejected(entries)}>
+            <SetButton size="md" type="button" variant="ghost" onClick={() => onLeave(false)}>
               {t('common:actions.close')}
             </SetButton>
             <SetButton
@@ -419,13 +556,7 @@ function DiscoveryConfirm({
           </>
         ) : (
           <>
-            <SetButton
-              size="md"
-              type="button"
-              variant="ghost"
-              disabled={answering}
-              onClick={() => answer(false)}
-            >
+            <SetButton size="md" type="button" variant="ghost" onClick={() => onLeave(true)}>
               {t('remote.discovery.reject')}
             </SetButton>
             <SetButton
@@ -468,12 +599,14 @@ function useGroupCode(group: PairGroup | null, entries: DiscoveryEntry[]): strin
 }
 
 /** How long is left to answer, quietly at the footer's start. */
-function ExpiresIn({ expiresAt }: { expiresAt: number }) {
+function ExpiresIn({ deadline }: { deadline: number }) {
   const { t } = useTranslation('settings')
-  const now = useSeconds()
+  const read = useCallback(
+    () => Math.max(0, Math.ceil((deadline - performance.now()) / 1000)),
+    [deadline],
+  )
+  const seconds = useSyncExternalStore(subscribeSeconds, read, read)
   return (
-    <span className="k-num">
-      {t('remote.pair.expiresIn', { time: countdown(expiresAt - now) })}
-    </span>
+    <span className="k-num">{t('remote.pair.expiresIn', { time: countdown(seconds * 1000) })}</span>
   )
 }
