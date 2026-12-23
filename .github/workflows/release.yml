@@ -104,9 +104,31 @@ jobs:
           HAS_APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD != '' }}
           HAS_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID != '' }}
 
+  # Decides before anything is built where the protocol bridge comes from: the previous release when
+  # native/bridge is as it was there, else a build. A bridge that changed without a version of its
+  # own ends the run here. The script says which release is the previous one.
+  bridge-source:
+    name: Protocol bridge source
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      runner: ${{ steps.plan.outputs.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - id: plan
+        run: node tools/workflow/protocol-bridge-source.mjs plan --version "$VERSION"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+
   build:
     name: ${{ matrix.os }}
-    needs: [version, mac-signing]
+    needs: [version, mac-signing, bridge-source]
     strategy:
       fail-fast: false
       matrix:
@@ -287,11 +309,14 @@ jobs:
         if: matrix.target == '--linux --x64'
         run: command -v xvfb-run >/dev/null || (sudo apt-get update && sudo apt-get install -y xvfb)
       - name: GUI smoke test
-        if: matrix.target == '--mac --arm64' || matrix.target == '--linux --x64'
+        if: matrix.target == '--mac --arm64' || matrix.target == '--linux --x64' || matrix.target == '--win --x64'
         shell: bash
         run: |
           if [ "$RUNNER_OS" = macOS ]; then
             app="$(ls -d dist/mac*/Kettu.app | head -n 1)/Contents/MacOS/Kettu"
+            run() { node tools/gui-smoke/run.mjs --app "$app" "$@"; }
+          elif [ "$RUNNER_OS" = Windows ]; then
+            app="$PWD/dist/win-unpacked/Kettu.exe"
             run() { node tools/gui-smoke/run.mjs --app "$app" "$@"; }
           else
             app="$PWD/dist/linux-unpacked/kettu"
@@ -305,7 +330,7 @@ jobs:
           run --locale zh-CN --sidebar activity --out "$RUNNER_TEMP/gui-smoke/zh-CN-activity" || status=1
           exit "$status"
       - name: Keep the GUI smoke screenshots
-        if: always() && (matrix.target == '--mac --arm64' || matrix.target == '--linux --x64')
+        if: always() && (matrix.target == '--mac --arm64' || matrix.target == '--linux --x64' || matrix.target == '--win --x64')
         uses: actions/upload-artifact@v7
         with:
           name: gui-smoke-${{ matrix.os }}
@@ -343,29 +368,42 @@ jobs:
           if-no-files-found: error
 
   # The protocol bridge is no part of the installers or the daemon's package: the app and the
-  # daemon download it the first time a provider needs it. Every target builds here from one
-  # macOS runner, which signs and notarizes the macOS builds like the other native components;
-  # each asset is named by the bridge's own version, which the release's manifest pins. It never
-  # takes MACOS_RUNNER: the Apple silicon build would wait for it there, and both change the user's
-  # keychain search list, so they must not share a Mac.
+  # daemon download it the first time a provider needs it. Each asset is named by the bridge's own
+  # version, which the release's manifest pins. An unchanged bridge is taken from the previous
+  # release on a Linux runner, once its files pass that release's signed manifest; files that do not
+  # pass fail the job, and are never replaced by a build. Otherwise every target builds here from
+  # one macOS runner, which signs and notarizes the macOS builds like the other native components.
+  # It is an Intel one, since Apple silicon runners can be out for longer than a job waits, and never
+  # MACOS_RUNNER: the Apple silicon build would wait for it there, and both change the user's keychain
+  # search list, so they must not share a Mac.
   protocol-bridge:
     name: Protocol bridge
-    needs: [version, mac-signing]
-    runs-on: macos-latest
+    needs: [version, mac-signing, bridge-source]
+    runs-on: ${{ needs.bridge-source.outputs.runner }}
     permissions:
       contents: read
     env:
       MAC_SIGNED: ${{ needs.mac-signing.outputs.signed == 'true' }}
+      REUSED_TAG: ${{ needs.bridge-source.outputs.tag }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: 24
+      - name: Take the files of the previous release
+        if: env.REUSED_TAG != ''
+        run: >-
+          node tools/workflow/protocol-bridge-source.mjs fetch
+          --tag "$REUSED_TAG" --out protocol-bridge
+        env:
+          GH_TOKEN: ${{ github.token }}
       - uses: actions/setup-go@v7
+        if: env.REUSED_TAG == ''
         with:
           go-version-file: native/bridge/go.mod
           cache-dependency-path: native/bridge/go.sum
       - name: Build every target
+        if: env.REUSED_TAG == ''
         shell: bash
         run: |
           version="$(node -p "require('./native/bridge/version.json').version")"
@@ -378,7 +416,7 @@ jobs:
           done
           ls -l protocol-bridge
       - name: Write the App Store Connect API key
-        if: env.MAC_SIGNED == 'true' && needs.mac-signing.outputs.notarize == 'api-key'
+        if: env.REUSED_TAG == '' && env.MAC_SIGNED == 'true' && needs.mac-signing.outputs.notarize == 'api-key'
         run: |
           (umask 077 && printf '%s\n' "$APPLE_API_KEY" > "$RUNNER_TEMP/notarization-key.p8")
           if ! grep -q -- '-----BEGIN PRIVATE KEY-----' "$RUNNER_TEMP/notarization-key.p8"; then
@@ -388,6 +426,7 @@ jobs:
         env:
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
       - name: Sign and notarize the macOS builds
+        if: env.REUSED_TAG == ''
         shell: bash
         run: |
           for binary in protocol-bridge/kettu-protocol-bridge-*-darwin-*; do
