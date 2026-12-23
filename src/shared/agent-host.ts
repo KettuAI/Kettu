@@ -312,6 +312,9 @@ export {
   type ProjectGroup,
 } from './project-groups'
 import type { DetectedProjectIcon, ProjectIcon } from './project-icon'
+import type { NoProject } from './no-project'
+export type { NoProject } from './no-project'
+import type { ProjectFolderChange, ProjectFolderCheck, ProjectFolderMove } from './project-move'
 export type {
   DetectedProjectIcon,
   ProjectIcon,
@@ -396,6 +399,7 @@ import type {
   SourceFollow,
 } from './market-publish'
 import type { PluginReportEntry } from './plugin-activity'
+import type { UnreadableNotice } from './unreadable'
 import type { ConvertFrom, PluginConverted } from './plugin-convert'
 import type {
   BundlePlan,
@@ -469,6 +473,7 @@ import type { PortConnectionState } from './port-rpc'
 import type { PathCompletion, PathPlaces } from './remote/host-admin'
 import type { ReportOrigin } from './report'
 import type {
+  KeptRunSessions,
   PermissionScope,
   RoutineChanges,
   RoutineDraft,
@@ -1707,26 +1712,6 @@ export interface ProjectAddRepositoryResult {
   alreadyPresent: boolean
 }
 
-/** The sidebar's No project group, which holds the sessions started without a project. */
-export interface NoProject {
-  pinnedAt: number | null
-  /** Most recent scratch conversation activity timestamp (ms), including archived sessions. */
-  lastActivityAt?: number
-  /** How the No project group's sessions are ordered; absent on older hosts. */
-  sessionSort?: SessionSortMode
-  /** Ordered row IDs kept for the No project group's `custom` sort. */
-  sessionOrder?: string[]
-  /** How the Pinned group's sessions and tasks are ordered; absent on older hosts. */
-  pinnedSessionSort?: PinnedSessionSortMode
-  /** Ordered row IDs kept for the Pinned group's `custom` sort. */
-  pinnedSessionOrder?: string[]
-  /**
-   * Ordered pinned folder keys (project paths or No project keys) once the user reorders the
-   * Pinned group; null until reordered, absent on older hosts that cannot reorder pinned projects.
-   */
-  pinnedProjectOrder?: string[] | null
-}
-
 export type SessionAttention = 'none' | 'permission' | 'unread' | 'error'
 
 /**
@@ -2899,6 +2884,15 @@ export interface HostContract extends PluginContract {
     params: { path: string; repositoryPath: string }
     result: ProjectAddRepositoryResult
   }
+  // Whether the project can have the folder `to` in place of its own, and what would follow it.
+  'projects.checkFolder': { params: { path: string; to: string }; result: ProjectFolderCheck }
+  // Gives the project the folder `to`: waits for the work on this host to end, taking no new work,
+  // then starts the host again with everything moved, or with everything as it was.
+  'projects.changeFolder': { params: { path: string; to: string }; result: ProjectFolderChange }
+  // The change under way on this host and how the last one ended.
+  'projects.folderChange': { params: void; result: ProjectFolderChange }
+  // Stops the wait; `cancelled` is false once the change is being made.
+  'projects.cancelFolderChange': { params: void; result: { cancelled: boolean } }
   'projects.remove': { params: { path: string }; result: void }
   'projects.archive': { params: { path: string }; result: Project }
   'projects.unarchive': { params: { path: string }; result: Project }
@@ -2920,6 +2914,11 @@ export interface HostContract extends PluginContract {
   'projects.reorderGroups': { params: { ids: string[] }; result: ProjectGroup[] }
   // Saves the custom order of pinned projects and No project groups in the sidebar's Pinned group.
   'projects.setPinnedOrder': { params: { order: string[] }; result: void }
+  /**
+   * Moves made on another host, with their folders as this computer names them, for the order of
+   * pinned projects it keeps. Each is made once, whichever window or device tells of it.
+   */
+  'projects.followMoves': { params: { moves: ProjectFolderMove[] }; result: void }
   // Updates how a project, No project (`path: null`), or the Pinned group (`pinned: true`)
   // sorts its sessions and tasks, optionally saving a custom row order.
   'projects.setSessionSort': {
@@ -3062,6 +3061,11 @@ export interface HostContract extends PluginContract {
   'routines.runs': {
     params: { routineId: string; before?: number }
     result: RunPage
+  }
+  // How many sessions keeping only so many runs would delete now.
+  'routines.countRemoved': {
+    params: { routineId: string; keptRunSessions: KeptRunSessions }
+    result: { count: number }
   }
   // The routine's page is shown: its ended runs count as seen.
   'routines.markSeen': { params: { routineId: string }; result: void }
@@ -3828,7 +3832,8 @@ export interface HostContract extends PluginContract {
     result: TaskLogResult
   }
   'sessions.retry': {
-    params: { sessionId: string; switchAgent?: RetrySwitchAgentParams }
+    // `startOver` goes on in a new conversation of the agent, where the error offers it.
+    params: { sessionId: string; switchAgent?: RetrySwitchAgentParams; startOver?: boolean }
     result: void
   }
   // Drops the continuation Kettu planned after the plan window that stopped the last turn resets.
@@ -4203,6 +4208,8 @@ export interface HostContract extends PluginContract {
   // The sessions this client holds an unsent draft for, all of them, which are not archived on
   // their own; ids that are not this host's are left out.
   'sessions.reportDrafts': { params: { sessionIds: string[] }; result: void }
+  // The damaged files the user has not been told of; `seen` marks those with these ids as told.
+  'sessions.unreadable': { params: { seen?: string[] }; result: UnreadableNotice[] }
   // How many sessions archiving after these days without activity would take now.
   'sessions.countInactive': { params: { days: IdleArchiveDays }; result: { count: number } }
   // Messages the host kept to give back, oldest first, for a session or for New session (null);
@@ -4815,7 +4822,7 @@ export interface HostContract extends PluginContract {
     result: { dispatched: boolean }
   }
   // Non-blocking Agent inbox messages (`post_inbox` and auto turn-end/failure reports).
-  // With `page` it answers that many items and the cursor of the next page; hosts before 0.1.99
+  // With `page` it answers that many items and the cursor of the next page; hosts before 0.1.98
   // take no notice of it and answer everything, as every host does for a client that omits it.
   'agentInbox.list': {
     params: { status?: AgentInboxListStatus; limit?: number; page?: number; cursor?: string }
@@ -5429,6 +5436,10 @@ export const HOST_METHODS = [
   'projects.deepScan',
   'projects.cancelDeepScan',
   'projects.addRepository',
+  'projects.checkFolder',
+  'projects.changeFolder',
+  'projects.folderChange',
+  'projects.cancelFolderChange',
   'projects.remove',
   'projects.archive',
   'projects.unarchive',
@@ -5441,6 +5452,7 @@ export const HOST_METHODS = [
   'projects.deleteGroup',
   'projects.reorderGroups',
   'projects.setPinnedOrder',
+  'projects.followMoves',
   'projects.setSessionSort',
   'projects.noProject',
   'projects.worktreeSettings',
@@ -5570,6 +5582,7 @@ export const HOST_METHODS = [
   'sessions.dismissReference',
   'sessions.delete',
   'sessions.reportDrafts',
+  'sessions.unreadable',
   'sessions.countInactive',
   'sessions.removeEmpty',
   'sessions.takeReturned',
@@ -5582,6 +5595,7 @@ export const HOST_METHODS = [
   'routines.answerChange',
   'routines.cancelRun',
   'routines.runs',
+  'routines.countRemoved',
   'routines.markSeen',
   'bots.list',
   'bots.get',
@@ -6013,6 +6027,7 @@ export type HostEvent =
       projectGroups?: ProjectGroup[]
     }
   | { type: 'projects.deepScanProgress'; progress: ProjectDeepScanProgress }
+  | { type: 'projects.folderChangeChanged'; change: ProjectFolderChange }
   | { type: 'environment.changed'; info: EnvironmentInfo }
   | { type: 'proxy.healthChanged'; status: ProxyHealthStatus }
   | { type: 'git.changed'; status: GitStatus }

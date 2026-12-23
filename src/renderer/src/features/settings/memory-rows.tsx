@@ -30,6 +30,7 @@ import type {
 import { BUILTIN_MEMORY_BACKEND_ID, MEMORY_LAYERS } from '@shared/plugin-memory'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { ListFailed, type ListFailedProps } from '@renderer/components/list-failed'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { toast } from '@renderer/components/ui/toast'
@@ -55,7 +56,7 @@ import {
   SettingSwitch,
   Skel,
 } from './controls'
-import { useImportScan, useWriter } from './memory-data'
+import { useImportScan, useWriter, type FailedProjectRead } from './memory-data'
 import { memoryItemKey, NEW_MEMORY } from './memory-items'
 import {
   backendDisplayName,
@@ -952,15 +953,35 @@ export function MemoryPending() {
   )
 }
 
-export function ListFailed({ error, onRetry }: { error: string; onRetry: () => void }) {
-  const { t } = useTranslation('settings')
+/** Above a layer's list: `text` tells what failed when it is not a refresh of what shows. */
+export function MemoryFailed(props: ListFailedProps) {
   return (
     <div className="ui-sg-row">
-      <ControlError error={t('memory.loadFailed', { error })} wrap />
-      <span className="ui-sg-control">
-        <SetButton onClick={onRetry}>{t('memory.retry')}</SetButton>
-      </span>
+      <ListFailed {...props} />
     </div>
+  )
+}
+
+/** The projects an all-projects list could not read, each with why. */
+export function ProjectsFailed({
+  failed,
+  onRetry,
+}: {
+  failed: readonly FailedProjectRead[]
+  onRetry: () => void
+}) {
+  const { t } = useTranslation('settings')
+  return (
+    <MemoryFailed text={t('memory.project.failed', { count: failed.length })} onRetry={onRetry}>
+      <ul className="k-mem-failed__list">
+        {failed.map(({ project, error }) => (
+          <li key={project.path} title={`${project.path}\n${error}`}>
+            <b>{project.name || basename(project.path)}</b>
+            <span>{error}</span>
+          </li>
+        ))}
+      </ul>
+    </MemoryFailed>
   )
 }
 

@@ -997,6 +997,21 @@
       "description": "What your plugins have to say. Each shows under the plugin’s name.",
       "keywords": "plugin extension notice alert"
     },
+    "pluginKinds": {
+      "name": "Kinds from plugins",
+      "description": "What each plugin notifies you of. Turn a kind off, or choose its sound and when it shows.",
+      "keywords": "plugin extension kind notice sound mute background",
+      "badge": "Plugin",
+      "how": "How {{kind}} shows",
+      "when": {
+        "always": "Always",
+        "alwaysHint": "Shows even while a Kettu window is in front.",
+        "background": "Background",
+        "backgroundHint": "Shows only while no Kettu window is in front."
+      },
+      "sound": "Sound",
+      "sameSound": "Same as a finished turn"
+    },
     "sound": {
       "name": "Play a sound",
       "description": "Configure subtle per-scenario sounds for approvals, finished turns, Bots, subtasks, and errors, with inline preview.",
@@ -2289,10 +2304,10 @@
     },
     "idle": {
       "group": "Idle sessions",
-      "keywords": "idle release memory process prompt cache Claude Code",
+      "keywords": "idle release memory process limit prompt cache Claude Code Google Antigravity Codebuddy Pi DeepSeek",
       "release": {
         "name": "Release idle sessions’ agents",
-        "description": "Ending an idle session’s agent process frees memory. Your next message brings it back, and its first reply comes a few seconds later. Sessions with running work are not affected. For Claude Code for now.",
+        "description": "Ending an idle session’s agent process frees memory. Your next message brings it back, and its first reply comes a few seconds later. Sessions with running work are not affected. The times apply to every agent. A limit on idle processes counts only Claude Code, Google Antigravity, Codebuddy Code, Pi and DeepSeek Harness.",
         "auto": "Auto",
         "custom": "Custom",
         "never": "Never"
@@ -2304,7 +2319,7 @@
         "tightLimit": "Memory is tight: released {{outOfView}} after leaving view or after {{inView}} idle in view, at most {{limit}} idle.",
         "unknown": "The memory state could not be read: released {{outOfView}} after leaving view or after {{inView}} idle in view.",
         "critical": "Memory is critical: idle sessions are released now.",
-        "noneKept": "This computer has little memory: idle sessions are released now."
+        "noneKept": "This computer has little memory: agents the idle process limit counts are released as soon as they are idle, others {{outOfView}} after leaving view or after {{inView}} idle in view."
       },
       "outOfView": {
         "name": "After leaving view",
@@ -2319,7 +2334,7 @@
         "description": "Beyond it, the session used least recently is released first.",
         "none": "No limit"
       },
-      "cacheNote": "Neither waits past a session’s prompt cache, after which its next turn writes the cache again anyway.",
+      "cacheNote": "With Claude Code, neither time waits past a session’s prompt cache, after which its next turn writes the cache again anyway. Other agents do not report how long their cache lasts, so they follow the times as set.",
       "never": "Idle sessions keep their agent. Archiving, deleting, switching agent and quitting Kettu still end it.",
       "compact": {
         "name": "Compact context while idle",
@@ -5077,6 +5092,8 @@
       "all": "All projects",
       "addTarget": "Add to project",
       "filterBy": "Show only {{project}}",
+      "failed_one": "Couldn’t read the latest memory of {{count}} project",
+      "failed_other": "Couldn’t read the latest memory of {{count}} projects",
       "count_one": "{{count}} entry",
       "count_other": "{{count}} entries"
     },
@@ -5560,6 +5577,9 @@
       "selectNone": "Select none",
       "added": "Added",
       "gitOnly": "Git only",
+      "nonAscii_one": "Not listed: {{names}}. Its Host name in ~/.ssh/config has characters other than English letters and digits. Put an English name first on its Host line, or add it by hand.",
+      "nonAscii_other": "{{count}} not listed: {{names}}. Their Host names in ~/.ssh/config have characters other than English letters and digits. Put an English name first on each Host line, or add them by hand.",
+      "nameSeparator": ", ",
       "group": "Put in group",
       "production": "Mark as production",
       "foot": "They sign in the way ssh does in your terminal, no password needed. Each is checked once added.",

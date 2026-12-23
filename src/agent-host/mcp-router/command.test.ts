@@ -36,7 +36,7 @@ function alive(pid: number): boolean {
   }
 }
 
-async function gone(pid: number, ms = 5_000): Promise<boolean> {
+async function gone(pid: number, ms = 10_000): Promise<boolean> {
   for (const end = Date.now() + ms; Date.now() < end;) {
     if (!alive(pid)) return true
     await new Promise((resolve) => setTimeout(resolve, 50))

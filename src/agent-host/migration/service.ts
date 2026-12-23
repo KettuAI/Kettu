@@ -5,7 +5,7 @@
 // executing repo init scripts.
 
 import { randomUUID } from 'node:crypto'
-import { realpath, stat } from 'node:fs/promises'
+import { stat } from 'node:fs/promises'
 import path from 'node:path'
 import { HARNESS_IDS, isHarnessId, type AgentId, type HarnessId } from '@shared/agents'
 import {
@@ -61,7 +61,7 @@ import { notFound } from '../errors'
 import { getEnv } from '../find-command'
 import { t } from '../i18n'
 import { cut, hasEntryHeader, parseEntry } from '../memory/entry-file'
-import { normalizeLocalPath, pathKey } from '../paths'
+import { canonicalPath, normalizeLocalPath, pathKey } from '../paths'
 import { canonicalizeConfigDir, primaryConfigDirFor } from '../session-import/config-dirs'
 import { detectExternalWorkbenches } from './detect'
 import { MigratorRunner } from './migrator-runner'
@@ -131,17 +131,6 @@ async function dirExists(folderPath: string): Promise<boolean> {
     return (await stat(folderPath)).isDirectory()
   } catch {
     return false
-  }
-}
-
-/** The real path; for a folder that is gone, that of the nearest one still there and the rest. */
-async function canonicalPath(folderPath: string): Promise<string> {
-  try {
-    return await realpath(folderPath)
-  } catch {
-    const parent = path.dirname(folderPath)
-    if (parent === folderPath) return folderPath
-    return path.join(await canonicalPath(parent), path.basename(folderPath))
   }
 }
 

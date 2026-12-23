@@ -113,8 +113,10 @@ import { isPermissionScope, isRoutineReportPolicy } from '@shared/routines'
 import { invalidParams, notFound } from '../errors'
 import { isAbsolutePath, isInside, samePath } from '../paths'
 import { writeFileAtomic, type LogFn } from '../storage'
+import { UnreadableEntries } from '../unreadable'
 import { BotRecords, localBotRecords, type BotListEntry } from './bot-records'
 import type { BotRecordStore } from './records/calls'
+import { readHandoffLedger, type HandoffLedger } from './handoff-ledger'
 import { RequestStore } from './request-store'
 import { parseHeldReplyFiles, type HeldReplyFile } from './reply-files'
 import { parseWebhookSessionsState, type WebhookSessionsState } from './webhook-sessions'
@@ -1869,6 +1871,9 @@ export class BotStorage {
   private readonly workspaceBytesGeneration = new Map<string, number>()
   readonly records: BotRecords
   readonly requests: RequestStore
+  /** What did not read of the requests and of the hand-offs. */
+  readonly unreadable: readonly [UnreadableEntries, UnreadableEntries]
+  private handoffsStuck = false
 
   constructor(
     userDataPath: string,
@@ -1891,7 +1896,10 @@ export class BotStorage {
       parseRequest,
       this.now,
     )
-    this.requests = new RequestStore(this.requestsFile, this.records, log, this.now, parseRequest)
+    const requests = new UnreadableEntries(this.requestsFile, 'botRequests', log, this.now)
+    const handoffs = new UnreadableEntries(this.handoffsFile, 'botHandoffs', log, this.now)
+    this.unreadable = [requests, handoffs]
+    this.requests = new RequestStore(this.requestsFile, this.records, log, requests, parseRequest)
   }
 
   /** 失效指定 Bot 的工作区体积缓存并单调递增代际，防止在途旧扫描结果回写污染缓存。 */
@@ -2743,40 +2751,35 @@ export class BotStorage {
   }
 
   /** Loads in-flight hand-offs and the latest ones that ended, the newest of those first. */
-  async loadHandoffLedger(): Promise<{
-    handoffs: BotHandoffRecord[]
-    history: BotHandoffView[]
-    requestChildHandoffs: Record<string, BotChildHandoffOutcome[]>
-  }> {
+  async loadHandoffLedger(): Promise<HandoffLedger> {
+    const [, unreadable] = this.unreadable
+    await unreadable.load()
     const text = await readText(this.handoffsFile)
-    if (!text) return { handoffs: [], history: [], requestChildHandoffs: {} }
+    const { ledger, left, whole } = readHandoffLedger(text, unreadable, {
+      handoff: parseHandoff,
+      view: parseHandoffView,
+      outcome: parseChildHandoffOutcome,
+    })
+    ledger.history = ledger.history
+      .sort((a, b) => (b.endedAt ?? b.createdAt) - (a.endedAt ?? a.createdAt))
+      .slice(0, MAX_HANDOFF_HISTORY)
     try {
-      const parsed = JSON.parse(text) as Partial<HandoffsEnvelope>
-      const handoffs = Array.isArray(parsed.handoffs)
-        ? parsed.handoffs
-            .map(parseHandoff)
-            .filter((item): item is BotHandoffRecord => item !== null)
-        : []
-      const history = Array.isArray(parsed.history)
-        ? parsed.history
-            .map(parseHandoffView)
-            .filter((item): item is BotHandoffView => item !== null)
-            .sort((a, b) => (b.endedAt ?? b.createdAt) - (a.endedAt ?? a.createdAt))
-            .slice(0, MAX_HANDOFF_HISTORY)
-        : []
-      const requestChildHandoffs: Record<string, BotChildHandoffOutcome[]> = {}
-      if (isRecord(parsed.requestChildHandoffs)) {
-        for (const [reqId, rawOutcomes] of Object.entries(parsed.requestChildHandoffs)) {
-          if (!reqId) continue
-          const outcomes = parseChildHandoffOutcomes(rawOutcomes)
-          if (outcomes.length > 0) requestChildHandoffs[reqId] = outcomes
-        }
-      }
-      return { handoffs, history, requestChildHandoffs }
+      if (!whole) await unreadable.lose()
+      const { changed, finish } = await unreadable.settle(left)
+      if (!changed) return ledger
+      const { handoffs, history, requestChildHandoffs } = ledger
+      const written = this.saveHandoffs(handoffs, history, requestChildHandoffs)
+      await written.then(finish, (error: unknown) =>
+        this.log('warn', `Could not write the bot handoffs ledger: ${String(error)}`),
+      )
     } catch (error) {
-      this.log('warn', `Could not read bot handoffs ledger: ${(error as Error).message}`)
-      return { handoffs: [], history: [], requestChildHandoffs: {} }
+      this.handoffsStuck = true
+      this.log(
+        'error',
+        `Could not keep ${this.handoffsFile}, so it is not written: ${String(error)}`,
+      )
     }
+    return ledger
   }
 
   /** Atomically persists in-flight @Bot handoffs ordered by creation time, and those that ended. */
@@ -2785,6 +2788,7 @@ export class BotStorage {
     history: readonly BotHandoffView[] = [],
     requestChildHandoffs?: Record<string, BotChildHandoffOutcome[]>,
   ): Promise<void> {
+    if (this.handoffsStuck) return
     const ordered = [...handoffs].sort((a, b) => a.createdAt - b.createdAt)
     const ended = [...history]
       .sort((a, b) => (b.endedAt ?? b.createdAt) - (a.endedAt ?? a.createdAt))

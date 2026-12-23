@@ -995,6 +995,21 @@
       "description": "插件发出的通知，标题里会写明是哪个插件。",
       "keywords": "插件 扩展 通知 提醒 plugin"
     },
+    "pluginKinds": {
+      "name": "插件的各类通知",
+      "description": "每个插件会通知你哪些事。可以关掉某一类，或选择它的提示音和显示时机。",
+      "keywords": "插件 扩展 通知 类别 提示音 静音 后台 plugin",
+      "badge": "插件",
+      "how": "“{{kind}}”怎么显示",
+      "when": {
+        "always": "始终",
+        "alwaysHint": "Kettu 窗口位于前台时也显示。",
+        "background": "仅后台",
+        "backgroundHint": "仅在没有 Kettu 窗口位于前台时显示。"
+      },
+      "sound": "提示音",
+      "sameSound": "与“回合完成”相同"
+    },
     "sound": {
       "name": "播放提示音",
       "description": "为审批弹窗、回合完成、Bot、子任务与报错分别配置克制的短提示音，支持点击试听。",
@@ -2274,10 +2289,10 @@
     },
     "idle": {
       "group": "空闲会话",
-      "keywords": "空闲 释放 内存 进程 prompt cache Claude Code",
+      "keywords": "空闲 释放 内存 进程 上限 prompt cache Claude Code Google Antigravity Codebuddy Pi DeepSeek",
       "release": {
         "name": "释放空闲会话的智能体",
-        "description": "释放会结束空闲会话的智能体进程来省内存，下次发消息时接回，第一句回复会晚几秒。在跑工作的会话不受影响。现在用于 Claude Code。",
+        "description": "释放会结束空闲会话的智能体进程来省内存，下次发消息时接回，第一句回复会晚几秒。在跑工作的会话不受影响。释放时间对所有智能体生效；空闲进程的上限只计 Claude Code、Google Antigravity、Codebuddy Code、Pi 和 DeepSeek Harness。",
         "auto": "自动",
         "custom": "自定义",
         "never": "不释放"
@@ -2289,7 +2304,7 @@
         "tightLimit": "现在内存偏紧：离开前台 {{outOfView}}、在前台空闲 {{inView}}后释放，空闲进程最多 {{limit}} 个。",
         "unknown": "读不到内存状态：离开前台 {{outOfView}}、在前台空闲 {{inView}}后释放。",
         "critical": "现在内存紧张：空闲的会话立刻释放。",
-        "noneKept": "这台电脑内存少：空闲的会话立刻释放。"
+        "noneKept": "这台电脑内存少：计入空闲进程上限的智能体一空闲就释放，其他的离开前台 {{outOfView}}、在前台空闲 {{inView}}后释放。"
       },
       "outOfView": {
         "name": "离开前台后",
@@ -2304,7 +2319,7 @@
         "description": "超过时先释放最久没用的会话。",
         "none": "不限"
       },
-      "cacheNote": "两个时长都不超过会话的 prompt cache 过期：过期后下一轮本来就要重新写入缓存。",
+      "cacheNote": "使用 Claude Code 时，两个时长都不超过会话的 prompt cache 过期：过期后下一轮本来就要重新写入缓存。其他智能体不提供缓存时长，按设置的时长释放。",
       "never": "空闲的会话一直留着智能体，只在归档、删除、换智能体和退出时结束。",
       "compact": {
         "name": "会话空闲时压缩上下文",
@@ -4989,6 +5004,7 @@
       "all": "全部项目",
       "addTarget": "添加到项目",
       "filterBy": "仅显示 {{project}}",
+      "failed_other": "{{count}} 个项目的最新记忆没能读取",
       "count_other": "{{count}} 条"
     },
     "you": "你",
@@ -5450,6 +5466,8 @@
       "selectNone": "全不选",
       "added": "已添加",
       "gitOnly": "只能用于 Git",
+      "nonAscii_other": "有 {{count}} 台没有列出：{{names}}。它们在 ~/.ssh/config 里的 Host 名含有中文等非英文字符。在 Host 那一行最前面加一个英文名，或者手动添加。",
+      "nameSeparator": "、",
       "group": "放进分组",
       "production": "标记为生产环境",
       "foot": "照终端里 ssh 的方式登录，不用填密码。加好后每台检测一次。",

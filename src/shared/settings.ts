@@ -47,6 +47,7 @@ import {
   type SidebarStyle,
 } from './sidebar-style'
 import type { AgentId, HarnessId } from './thread'
+import type { PluginNoticeChoices } from './plugin-notice-choices'
 import type { PluginSlotChoices } from './plugin-slot-key'
 import {
   DEFAULT_TOOLBAR_HIDDEN,
@@ -276,6 +277,8 @@ export interface SettingsFile {
   startedSessionsLimitsVersion?: 1
   /** Set once Usage on this computer was turned on for a file from when it defaulted to off. */
   usageLogsVersion?: 1
+  /** The changes of a project's folder the settings have followed, by id. */
+  projectMoves?: string[]
   initialSetup: InitialSetup
   general: {
     language: LanguageSetting
@@ -407,6 +410,7 @@ export interface SettingsFile {
     updates: boolean // Kettu's new version downloaded, or waiting for a step of the user's
     planLimits: boolean // a plan limit window at 90%, used up, or reset after it was used up
     plugins: boolean // what plugins say with the system.notify permission
+    pluginKinds: PluginNoticeChoices // how the kinds of notices plugins declare show, by entry; replaced whole
     sound: boolean
     soundTiming: NotificationSoundTiming // play only in background or always
     sounds: NotificationSoundMap // per-scenario preset; merged by scenario on update
@@ -1390,6 +1394,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     updates: true,
     planLimits: true,
     plugins: true,
+    pluginKinds: {},
     sound: false,
     soundTiming: DEFAULT_NOTIFICATION_SOUND_TIMING,
     sounds: { ...DEFAULT_NOTIFICATION_SOUNDS },

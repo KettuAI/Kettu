@@ -157,11 +157,16 @@ describe('the direct port web client SPA routes with cache-busting query params'
       expect(asset.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
 
       // The empty document a plugin's own page is written into.
-      const shell = await fetch(`${spaBase}${SANDBOX_FRAME_PATHS.strict}`)
+      const shell = await fetch(`${spaBase}${SANDBOX_FRAME_PATHS.plugin}`)
       expect(await shell.text()).toBe(SANDBOX_SHELL_HTML)
       expect(shell.headers.get('content-security-policy')).toBe(sandboxFrameCsp('strict'))
       expect(shell.headers.get('connection-allowlist')).toBe('()')
       expect(shell.headers.get('x-frame-options')).toBeNull()
+      // Artifacts have the addresses under /frame/ here, so theirs is a page like any other.
+      const none = await fetch(`${spaBase}${SANDBOX_FRAME_PATHS.strict}`)
+      expect(await none.text()).toContain('kettu-web')
+      expect(none.headers.get('connection-allowlist')).toBeNull()
+      expect(none.headers.get('x-frame-options')).toBe('DENY')
     } finally {
       spaWeb.endAll()
       await new Promise((resolve) => spaListener.close(resolve))

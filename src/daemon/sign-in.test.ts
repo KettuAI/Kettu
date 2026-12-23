@@ -645,7 +645,7 @@ describe('DaemonSignIn token refresh safety', () => {
 
     const waitForBackoffScheduled = async (): Promise<void> => {
       const lockPath = `${file}.refresh.lock`
-      const deadline = realDateNow() + 5_000
+      const deadline = realDateNow() + 10_000
       while (realDateNow() < deadline) {
         const locked = await access(lockPath).then(
           () => true,

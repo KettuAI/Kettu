@@ -175,6 +175,29 @@ describe('terminals an agent starts', () => {
     expect(ptys).toHaveLength(0)
   })
 
+  it('has the terminals from before a move follow it, once', async () => {
+    const { manager } = host(undefined, undefined, ['/work/app', '/work/app-new'])
+    const size = { cols: 80, rows: 24 }
+    const project = async (id: string) =>
+      (await manager.list()).find((info) => info.id === id)?.projectPath
+    vi.setSystemTime(1000)
+    const p = await manager.create('window', { ...size, projectPath: '/work/app' })
+    const d = await manager.create('window', { ...size, projectPath: '/work/app-new' })
+    const P = { id: '1', from: '/work/app', to: '/work/app-old', at: 2000 }
+    const D = { id: '2', from: '/work/app-new', to: '/work/app', at: 3000 }
+    manager.projectsMoved([P])
+    for (let start = 0; start < 2; start++) {
+      manager.projectsMoved([P, D])
+      expect([await project(p.id), await project(d.id)]).toEqual(['/work/app-old', '/work/app'])
+    }
+    // Opened after all of it, on a terminal host that has not heard of any.
+    const other = host().manager
+    vi.setSystemTime(4000)
+    const later = await other.create('window', { ...size, projectPath: '/work/app' })
+    other.projectsMoved([P, D])
+    expect(await other.list()).toMatchObject([{ id: later.id, projectPath: '/work/app' }])
+  })
+
   it("reaches only its own session's terminals", async () => {
     const { manager, ptys } = host()
     const id = terminalOf(await manager.agentCall(RUN))

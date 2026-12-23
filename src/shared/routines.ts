@@ -130,6 +130,10 @@ export interface Routine {
   reportPolicy?: RoutineReportPolicy
   timeLimitMinutes: TimeLimitMinutes
   keptRunSessions: KeptRunSessions // the latest runs whose sessions it keeps
+  /** Keeps every run's session; `keptRunSessions` is then what older versions go by. */
+  keepAllRunSessions?: boolean
+  /** A smaller number set on another computer, which waits for the user's answer on this one. */
+  waitingKeptRunSessions?: KeptRunSessions
   enabled: boolean
   /** A session that came through a channel made or changed it, which its runs keep. */
   startedOutside?: true
@@ -166,7 +170,14 @@ export const ROUTINE_ID = /^r-[0-9a-f]{12}$/
 /** A new routine, as the renderer asks for one; the host adds the rest. */
 export type RoutineDraft = Omit<
   Routine,
-  'id' | 'createdAt' | 'updatedAt' | 'checkedThrough' | 'enabled' | 'startedOutside' | 'hold'
+  | 'id'
+  | 'createdAt'
+  | 'updatedAt'
+  | 'checkedThrough'
+  | 'enabled'
+  | 'startedOutside'
+  | 'waitingKeptRunSessions'
+  | 'hold'
 > & {
   /** Optional initial enabled state (defaults to true; external migrations pass false). */
   enabled?: boolean

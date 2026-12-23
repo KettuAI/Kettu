@@ -18,6 +18,7 @@ import {
   type HostSyncInstalledPlugin,
   type HostSyncMemoryEntry,
   type HostSyncDeletedMemory,
+  type HostSyncMemoryProject,
   type HostSyncProjectMetaItem,
   type SyncUnavailableScope,
 } from '@shared/config-sync-bridge'
@@ -29,6 +30,7 @@ import {
   type SyncOptionalDomains,
 } from '@shared/config-sync'
 import type { KettuBuiltinGroup } from '@shared/kettu-builtin'
+import { syncedKeptRuns } from '@shared/kept-runs'
 import { HANDLE, LISTING_ID, VERSION } from '@shared/market-publish'
 import type { MarketServer, MarketSkill, McpRun, McpSpec, McpValue } from '@shared/marketplace'
 import type { McpProjects } from '@shared/mcp-insight'
@@ -204,6 +206,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'notifications.updates',
   'notifications.planLimits',
   'notifications.plugins',
+  'notifications.pluginKinds',
   'notifications.sound',
   'notifications.soundTiming',
   'notifications.sounds',
@@ -582,6 +585,7 @@ export interface PortableRoutineItem {
   reportPolicy?: Routine['reportPolicy']
   timeLimitMinutes: TimeLimitMinutes
   keptRunSessions: Routine['keptRunSessions']
+  keepAllRunSessions?: boolean
   /** The turn that made or changed it, null for the owner's own; an older Kettu omits it. */
   hold?: Routine['hold'] | null
   /** 远端模板恒为 false，跨机应用时绝不允许自动激活重复触发。 */
@@ -831,6 +835,8 @@ export interface LocalSyncInput {
   memories?: HostSyncMemoryEntry[]
   /** The memories that are gone because they were deleted. */
   deletedMemories?: HostSyncDeletedMemory[]
+  /** The open projects, by which a memory from another computer finds its own. */
+  memoryProjects?: HostSyncMemoryProject[]
   /** Memory backend routing config (`defaultBackend` + `layerOverrides`), exported under `settings`. */
   memoryProviders?: MemoryProvidersConfig
   /** 结构化 E2EE 凭据库输入，仅导出至独立 HKDF 子密钥加密的 `secrets` 域。 */
@@ -1752,7 +1758,7 @@ export function sanitizeRoutineTemplate(routine: Routine): PortableRoutineItem {
       : {}),
     ...(routine.reportPolicy !== undefined ? { reportPolicy: routine.reportPolicy } : {}),
     timeLimitMinutes: routine.timeLimitMinutes,
-    keptRunSessions: routine.keptRunSessions,
+    ...syncedKeptRuns(routine),
     hold: routineHoldOf(routine),
     enabled: false,
   }

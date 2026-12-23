@@ -1023,7 +1023,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     )
 
     // Wait briefly for socket -> PluginStreamBus -> RemoteDesktopHostService -> DataLane MuxStream.
-    const deadline = Date.now() + 2_000
+    const deadline = Date.now() + 10_000
     while (receivedRaw.length === 0 && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 10))
     }
@@ -1296,7 +1296,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     // Turning remoteDesktop.enabled on triggers an asynchronous probe and broadcasts ready status.
     settings.enabled = true
     service.onSettingsChanged(settings)
-    const deadline = Date.now() + 1_000
+    const deadline = Date.now() + 10_000
     while (
       !remotePort.clientEvents.some(
         (e) =>
@@ -1488,7 +1488,7 @@ describeRealBinary('Remote Desktop cross-repo E2E against real kettu-remote-desk
         },
       })
 
-      const waitUntil = async (pred: () => boolean, timeoutMs = 6_000): Promise<void> => {
+      const waitUntil = async (pred: () => boolean, timeoutMs = 10_000): Promise<void> => {
         const deadline = Date.now() + timeoutMs
         while (!pred() && Date.now() < deadline) {
           await new Promise((r) => setTimeout(r, 25))

@@ -61,6 +61,8 @@ export type TerminalCall =
     }
   /** The session's terminals, the user's included, each with whether its agent may use it. */
   | { kind: 'list'; sessionId: string }
+  /** Every terminal that runs something, of any session or none, for the host's own use. */
+  | { kind: 'running'; sessionId: '' }
   /**
    * Gives or takes back the session's agent the use of a terminal the user opened in it. Only the
    * agent host sends it, once the user allowed it in a card, shared it, or took it back.
@@ -133,6 +135,10 @@ export type TerminalCallResult =
     }
   | { kind: 'output'; terminal: AgentTerminal; output: string; reason?: TerminalWaitReason }
   | { kind: 'list'; terminals: AgentTerminal[] }
+  | {
+      kind: 'running'
+      terminals: { id: string; title: string; projectPath: string; sessionId: string | null }[]
+    }
   | { kind: 'closed' }
   /** The terminal is the user's and the agent may not use it yet: the agent host asks them. */
   | { kind: 'ask'; terminal: AgentTerminal }

@@ -787,6 +787,28 @@ describe('options', () => {
     ])
   })
 
+  it('moves a session only when its project got another folder', async () => {
+    const setup = await connect()
+    setup.server.on('GET', /^\/api\/session\/ses_moved$/, () => ({
+      data: {
+        id: 'ses_moved',
+        time: { created: 1, updated: 2 },
+        location: { directory: '/old/app' },
+        title: 'Moved',
+      },
+    }))
+    const resume = async (folderMoved: boolean): Promise<void> => {
+      setup.connection.register('ses_moved', new TestThread('ses_moved'))
+      await setup.connection.resumeSession('ses_moved', '/new/app', { folderMoved })
+    }
+    await resume(false)
+    expect(setup.server.posts(/\/move$/)).toEqual([])
+    await resume(true)
+    expect(setup.server.posts(/\/move$/)).toMatchObject([
+      { path: '/api/session/ses_moved/move', body: { directory: '/new/app' } },
+    ])
+  })
+
   it('invalidates Windows folder offers across case/slash variants and drops stale in-flight reads', async () => {
     const winCwd = 'C:\\work\\app'
     const setup = await connect(new FakeServer(), { platform: 'win32', offerRetryMs: 5 })

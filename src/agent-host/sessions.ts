@@ -137,7 +137,7 @@ import {
 } from '@shared/permission-modes'
 import { botDeliveryOver } from '@shared/bot-delivery'
 import { resolveBotMcpToolTarget } from '@shared/bot-mcp-grants'
-import { readHoldOf, readStartValues } from '@shared/bot-read-agents'
+import { readStartValues } from '@shared/bot-read-agents'
 import { resolveHarnessCapabilities } from '@shared/harness-capabilities'
 import { PROMPT_BYTES, promptShare } from '@shared/attachments'
 import {
@@ -231,7 +231,6 @@ import {
 } from '@shared/bots'
 import {
   BOT_WORKSPACE_LEVEL,
-  botTurnLevel,
   botWorktreeForLevel,
   grantLevelOfScope,
   grantLevelOfWorkflowPermission,
@@ -591,6 +590,7 @@ import type {
   ToolStopResult,
   ToolSwitchAgentParams,
 } from './session-tools/types'
+import { resumeFailure, type ResumeFailure } from './resume-failure'
 import { classifySessionFailure } from './session-failure'
 import {
   defaultMode,
@@ -785,6 +785,7 @@ import type {
   AntigravitySubagentUsageTarget,
 } from './usage/antigravity-subagents'
 import { priceFor } from './usage/model'
+import type { UnreadableEntries } from './unreadable'
 import { buildTurnUsage, recordRows, repriceTurnUsage } from './usage/record'
 import {
   type Live,
@@ -887,6 +888,7 @@ import {
   githubReferenceKey,
   sessionPullRequests,
 } from './sessions/pull-requests'
+import { RunRetention } from './sessions/run-retention'
 import {
   workDir,
   cloneWorktreeRecord,
@@ -910,6 +912,8 @@ import {
   turnEndText,
   stepLimit,
   outOfCreditNotice,
+  startedOver,
+  RESUMES_AT_PROMPT,
 } from './sessions/notices'
 import {
   isTakeoverCarry,
@@ -1027,6 +1031,7 @@ import { levelLeft, mayShareTurn, OutsideTurns, type LevelPrompt } from './sessi
 import { sessionSentRefs } from './sessions/sent-refs'
 import { SideQuestions } from './sessions/side-questions'
 import { BotLevels } from './sessions/bot-levels'
+import { droppedNotice, planBotTurn, type BotTurnPlan } from './sessions/bot-turn-plan'
 import { routineHoldOfTurn } from './sessions/routine-holds'
 import { assertHeldToRead, assertReadHold, assertRunHold } from './sessions/read-hold'
 import { SessionImports } from './sessions/imports'
@@ -1453,6 +1458,8 @@ export class SessionManager {
   /** Whether a sweep of unreferenced prompt prefix files is waiting to run. */
   private promptPrefixSweepPending = false
   private readonly sideQuestions: SideQuestions
+  /** Which sessions of a routine's old runs stay. */
+  readonly runRetention: RunRetention
   private readonly outsideTurns: OutsideTurns
   /** What plugins do with sessions. */
   readonly steering: PluginSteering
@@ -1819,6 +1826,19 @@ export class SessionManager {
       drainQueue: (live, chosen) => this.drainQueue(live, chosen),
       drainInterSessionSync: (live) => this.drainInterSessionSync(live),
     })
+    this.runRetention = new RunRetention({
+      record: (sessionId) =>
+        this.records.has(sessionId)
+          ? (this.live.get(sessionId)?.record ?? this.records.get(sessionId))
+          : undefined,
+      descendants: (sessionId) => this.descendants(sessionId),
+      inUse: (record) => this.heldInUse(record),
+      waitsForUser: (record) =>
+        this.waitingRequestsOf(record, this.live.get(record.id)) > 0 ||
+        this.summary(record.id).permissionCount > 0,
+      userEntries: async (record) => (await this.readKind(record, 'user'))?.entries ?? null,
+      workHold: (family) => this.familyWorkHold(family),
+    })
     this.sideQuestions = new SideQuestions({
       deps: this.deps,
       records: this.records,
@@ -1849,7 +1869,10 @@ export class SessionManager {
       threads: deps.threads ?? null,
       sessions: () =>
         sessionSentRefs({
-          statuses: [deps.file.status, deps.returned.status],
+          statuses: [
+            deps.file.unreadable?.any ? 'corrupt' : deps.file.status,
+            deps.returned.status,
+          ],
           records: this.records,
           live: this.live,
           kept: [
@@ -2081,6 +2104,21 @@ export class SessionManager {
 
   has(sessionId: string): boolean {
     return this.live.has(sessionId) || this.records.has(sessionId)
+  }
+
+  /** Whether the session may be one the list on disk holds and that did not read: not a gone one. */
+  isUnreadable(sessionId: string): boolean {
+    return !this.has(sessionId) && this.deps.file.unreadable?.mayHold(sessionId) === true
+  }
+
+  /** What did not read of the session list. */
+  get unreadable(): UnreadableEntries | undefined {
+    return this.deps.file.unreadable
+  }
+
+  /** Whether the list is known in part only, so what no session refers to may still be needed. */
+  private get listIncomplete(): boolean {
+    return this.deps.file.readOnly || this.deps.file.unreadable?.any === true
   }
 
   /** Whether a session itself, an ancestor, or its owning project is archived. */
@@ -5634,10 +5672,12 @@ export class SessionManager {
     resolve?.({ ...outcome, ...(device ? { device } : {}) })
   }
 
-  /** Ends every SSH card still waiting for the user, in every session: managed SSH was turned off. */
-  endSshAsks(): void {
+  /** Ends the SSH cards still waiting for the user, in every session, or `only` one of them. */
+  endSshAsks(only?: { sessionId: string; entryId: string }): void {
     for (const live of [...this.live.values()]) {
+      if (only && only.sessionId !== live.id) continue
       for (const [origin, entryId] of [...live.origins]) {
+        if (only && only.entryId !== entryId) continue
         if (origin.startsWith('ssh-access:')) {
           this.settleSshAccessWait(live.id, entryId, { decision: 'ended' })
         } else if (origin.startsWith('ssh-exec:')) {
@@ -7313,7 +7353,8 @@ export class SessionManager {
   }
 
   /** Whether a Bot's chat session is open, archived, or no longer one of its chats. */
-  botChatState(sessionId: string, botId: string): 'active' | 'archived' | 'missing' {
+  botChatState(sessionId: string, botId: string): 'active' | 'archived' | 'missing' | 'unreadable' {
+    if (this.isUnreadable(sessionId)) return 'unreadable'
     const live = this.live.get(sessionId)
     if (live?.prepared) return 'missing'
     const record = live?.record ?? this.records.get(sessionId)
@@ -14060,6 +14101,7 @@ export class SessionManager {
     params: Parameters<SessionManager['create']>[0],
     portId?: string,
   ): Promise<SessionSummary> {
+    this.refuseWhileHeld()
     const { agents, projects, scratch } = this.deps
     if (!agents.has(params.agentId))
       throw invalidParams(t('agent.unknown', { agent: params.agentId }))
@@ -18240,7 +18282,13 @@ export class SessionManager {
       )
       this.update(live, { status: 'auth_required', error: null })
     } else {
-      this.update(live, { status: 'failed', error: { message: mapped.message } })
+      const canStartOver =
+        failure.action !== 'create' &&
+        (this.movedResume(live, error) ?? 'temporary') !== 'temporary'
+      this.update(live, {
+        status: 'failed',
+        error: { message: mapped.message, ...(canStartOver ? { canStartOver: true } : {}) },
+      })
       // A session still being created is in front of the user, and create rejects instead.
       if (live.saved)
         this.deps.events.attention(live.id, 'error', this.titleOf(live), mapped.message)
@@ -18681,10 +18729,11 @@ export class SessionManager {
       ...(afterCleanIdleRelease ? { afterCleanIdleRelease: true } : {}),
       ...(isOmp
         ? {
-            allowDetachedModelFallback: true,
+            allowDetachedModelFallback: !live.record.folderMoved,
             ...(ompFallbackModel ? { fallbackModel: ompFallbackModel } : {}),
           }
         : {}),
+      ...(live.record.folderMoved ? { folderMoved: true } : {}),
     }
     // Remember whether this Kettu-created session is still empty before prepareReplay resets it.
     const canRenewEmpty =
@@ -18783,7 +18832,8 @@ export class SessionManager {
         }
       } catch (error) {
         attach.providerLaunch?.bridgeLease?.release()
-        const missingOmpModel = isOmp ? parseOmpModelRestoreError(error) : null
+        const moved = this.movedResume(live, error)
+        const missingOmpModel = isOmp && !moved ? parseOmpModelRestoreError(error) : null
         if (missingOmpModel) {
           const probed = await this.probeDetachedOmpFallbackConfig(
             live,
@@ -18909,6 +18959,9 @@ export class SessionManager {
               detachFailedLoad()
               throw this.failStart(live, error, { action: useLoad ? 'load' : 'resume' })
             }
+          } else if (moved) {
+            detachFailedLoad()
+            throw this.failStart(live, error, { action: useLoad ? 'load' : 'resume' })
           } else {
             // Persisted thread uses a different Codex model_provider than the session's target.
             // Replay uncached history under the original provider when possible, then detach and
@@ -19019,7 +19072,7 @@ export class SessionManager {
           if (
             canRenewEmpty &&
             error instanceof AgentRequestError &&
-            (unknownSession(error) || piResumeExited) &&
+            (moved ? moved === 'missing' : unknownSession(error) || piResumeExited) &&
             checked === error
           ) {
             let freshAttach: SessionOptions | undefined
@@ -20823,6 +20876,33 @@ export class SessionManager {
   }
 
   /**
+   * Goes on in a new conversation of the agent, given the saved one, where the agent did not take a
+   * session up after its project got another folder and did not say why. The agent's own session
+   * stays the record's until the new one is open.
+   */
+  async startOver(sessionId: string, portId?: string): Promise<void> {
+    this.refuseWhileHeld()
+    this.assertRegistered(sessionId)
+    const live = this.live.get(sessionId)
+    if (
+      !live?.record.folderMoved ||
+      live.record.origin === 'subagent' ||
+      live.thread.session.status !== 'failed' ||
+      live.opening ||
+      this.hasActiveTransition(live) ||
+      this.isTeardownPending(sessionId)
+    ) {
+      throw busyError(live?.thread.session.status ?? 'closed')
+    }
+    live.startOver = true
+    if (live.failure?.action === 'prompt') return this.retry(sessionId, portId)
+    // Nothing waits to be sent, so the next message opens the new conversation.
+    live.failure = null
+    this.update(live, { status: 'closed', error: null })
+    this.touch(sessionId)
+  }
+
+  /**
    * Retries a failed turn on a `bot_work` session in place, allowing recovery of a clean worktree
    * removed on failure. Returns true when a retry turn or reopen actually started.
    */
@@ -20835,6 +20915,7 @@ export class SessionManager {
     portId?: string,
     options?: { recoverGoneWorktree?: boolean; switchAgent?: RetrySwitchAgentParams },
   ): Promise<boolean> {
+    this.refuseWhileHeld()
     const switchAgent = options?.switchAgent
     if (switchAgent) {
       this.assertRegistered(sessionId)
@@ -21100,7 +21181,11 @@ export class SessionManager {
         // The turn attaches the session again if it has to.
         await this.recoverMissingStartOptionsForRetry(live)
         if (live.closing || this.live.get(sessionId) !== live || live.opening) return false
-        if (this.sharedOutside(live.record) && (await this.writtenOutside(live.record))) {
+        if (
+          !live.startOver &&
+          this.sharedOutside(live.record) &&
+          (await this.writtenOutside(live.record))
+        ) {
           await this.runOpening(live)
           if (live.closing || this.live.get(sessionId) !== live) return false
           if (live.thread.session.status !== 'ready') {
@@ -23163,12 +23248,18 @@ export class SessionManager {
       const initialMode = await resolveAttachInitialMode(attach)
       if (initialMode !== undefined) attach = { ...attach, initialMode }
       if (afterCleanIdleRelease) attach = { ...attach, afterCleanIdleRelease: true }
+      if (record.folderMoved) attach = { ...attach, folderMoved: true }
       if (isOmp) {
-        attach = { ...attach, allowDetachedModelFallback: options?.recoverMissingHistory !== false }
+        attach = {
+          ...attach,
+          allowDetachedModelFallback:
+            options?.recoverMissingHistory !== false && !record.folderMoved,
+        }
       }
       if (ompFallbackModel) attach = { ...attach, fallbackModel: ompFallbackModel }
       if (options?.signal) attach = { ...attach, signal: options.signal }
       try {
+        if (live.startOver) throw startedOver(record.acpSessionId)
         const setup = await connection.resumeSession(
           record.acpSessionId,
           resolvedCwd ?? (await this.cwdOf(live)),
@@ -23218,8 +23309,9 @@ export class SessionManager {
       } catch (error) {
         attach.providerLaunch?.bridgeLease?.release()
         if (options?.signal?.aborted) throw error
-        const missingOmpModel = isOmp ? parseOmpModelRestoreError(error) : null
-        if (carry) {
+        const moved = this.movedResume(live, error)
+        const missingOmpModel = isOmp && !moved ? parseOmpModelRestoreError(error) : null
+        if (carry && (!moved || moved === 'missing')) {
           // The session it had is gone, so it starts over with the whole conversation.
           carry.fromTurn = 1
           const freshAttach = await this.freshAttachForRenew(live, runtime, attach)
@@ -23317,12 +23409,18 @@ export class SessionManager {
               )
               this.save(live)
             }
-          } else if (error instanceof AgentRequestError && unknownSession(error)) {
-            const checked = this.otherConfig(live, error)
+          } else if (
+            moved
+              ? moved === 'missing'
+              : error instanceof AgentRequestError && unknownSession(error)
+          ) {
+            const checked = live.startOver ? error : this.otherConfig(live, error)
             if (checked !== error) throw checked
-            const unanswered = this.neverAnswered(live, error)
+            const unanswered = this.hasNeverAnswered(live)
             if (!unanswered && options?.recoverMissingHistory === false) throw error
-            const freshAttach = await this.freshAttachForRenew(live, runtime, attach)
+            const freshAttach = await this.freshAttachForRenew(live, runtime, attach, {
+              preservePromptPrefix: moved !== null,
+            })
             try {
               const renewedSetup = await this.renew(
                 live,
@@ -23351,7 +23449,7 @@ export class SessionManager {
                 `Session ${live.id} (${record.agentId}): history missing on resume; renewed with carried context`,
               )
             }
-          } else if (harnessOf(record.agentId) === 'pi' && isPiResumeStartExit(error)) {
+          } else if (!moved && harnessOf(record.agentId) === 'pi' && isPiResumeStartExit(error)) {
             const unanswered = this.hasNeverAnswered(live)
             if (!unanswered && options?.recoverMissingHistory === false) throw error
             const freshAttach = await this.freshAttachForRenew(live, runtime, attach, {
@@ -23401,12 +23499,18 @@ export class SessionManager {
       const initialMode = await resolveAttachInitialMode(attach)
       if (initialMode !== undefined) attach = { ...attach, initialMode }
       if (afterCleanIdleRelease) attach = { ...attach, afterCleanIdleRelease: true }
+      if (record.folderMoved) attach = { ...attach, folderMoved: true }
       if (isOmp) {
-        attach = { ...attach, allowDetachedModelFallback: options?.recoverMissingHistory !== false }
+        attach = {
+          ...attach,
+          allowDetachedModelFallback:
+            options?.recoverMissingHistory !== false && !record.folderMoved,
+        }
       }
       if (ompFallbackModel) attach = { ...attach, fallbackModel: ompFallbackModel }
       if (options?.signal) attach = { ...attach, signal: options.signal }
       try {
+        if (live.startOver) throw startedOver(record.acpSessionId)
         const loaded = await this.loadQuietly(live, connection, attach)
         if (isOmp && loaded.modelFallback?.detached) {
           attach.providerLaunch?.bridgeLease?.release()
@@ -23450,7 +23554,8 @@ export class SessionManager {
         }
       } catch (error) {
         attach.providerLaunch?.bridgeLease?.release()
-        const missingOmpModel = isOmp ? parseOmpModelRestoreError(error) : null
+        const moved = this.movedResume(live, error)
+        const missingOmpModel = isOmp && !moved ? parseOmpModelRestoreError(error) : null
         if (missingOmpModel) {
           const recoveredOmp = await this.recoverOmpAttachModelRestore({
             live,
@@ -23496,6 +23601,39 @@ export class SessionManager {
               )
               this.save(live)
             }
+          } else if (moved === 'missing') {
+            const checked = live.startOver ? error : this.otherConfig(live, error)
+            if (checked !== error) throw checked
+            const unanswered = this.hasNeverAnswered(live)
+            if (!unanswered && options?.recoverMissingHistory === false) throw error
+            const freshAttach = await this.freshAttachForRenew(live, runtime, attach, {
+              preservePromptPrefix: true,
+            })
+            try {
+              const renewedSetup = await this.renew(
+                live,
+                connection,
+                freshAttach,
+                runtime,
+                resolvedCwd,
+              )
+              this.adoptBridgeLease(live, freshAttach.providerLaunch)
+              config = renewedSetup.config
+              modelLevels = renewedSetup.modelLevels
+              modelSpeeds = renewedSetup.modelSpeeds
+            } catch (renewErr) {
+              freshAttach.providerLaunch?.bridgeLease?.release()
+              throw renewErr
+            }
+            if (!unanswered) {
+              // The agent keeps its history by folder and has none of it at the project's new one.
+              record.carry = { entryId: RECOVERED_CARRY_ID, fromTurn: 1 }
+              this.save(live)
+              this.deps.diagnostics.log(
+                'warn',
+                `Session ${live.id} (${record.agentId}): not taken up in its project's new folder; renewed with carried context`,
+              )
+            }
           } else {
             throw this.otherConfig(live, error)
           }
@@ -23533,6 +23671,10 @@ export class SessionManager {
       throw new HostError('busy', t('session.openFirst'))
     }
     if (connection.isClosed) throw new AgentRequestError('closed', 'The agent connection closed')
+    if (record.folderMoved && !RESUMES_AT_PROMPT.has(harnessOf(record.agentId))) {
+      delete record.folderMoved
+      this.save(live)
+    }
     this.attach(live, connection)
     this.attachedOn(live, version, resumed)
     this.checkRewind(live, connection)
@@ -24371,13 +24513,12 @@ export class SessionManager {
     return connection
   }
 
-  /**
-   * Claude Code and Codex keep no history for a session nothing was sent to, so they cannot resume
-   * one: an agent that never answered loses nothing when the session starts over.
-   */
-  private neverAnswered(live: Live, error: unknown): boolean {
-    if (!(error instanceof AgentRequestError) || !unknownSession(error)) return false
-    return this.hasNeverAnswered(live)
+  /** What a failed resume says of a session whose project got another folder; null for any other. */
+  private movedResume(live: Live, error: unknown): ResumeFailure | null {
+    const { record } = live
+    if (!record.folderMoved) return null
+    if (live.startOver) return 'missing'
+    return resumeFailure(record.agentId, record.acpSessionId, error)
   }
 
   /**
@@ -24436,7 +24577,7 @@ export class SessionManager {
       this.promptPrefixSweepTimer = null
     }
     this.promptPrefixSweepPending = false
-    if (this.deps.file.readOnly) return 0
+    if (this.listIncomplete) return 0
     return this.promptPrefixes.sweep(() => this.referencedPromptPrefixHashes())
   }
 
@@ -24533,7 +24674,7 @@ export class SessionManager {
     if (dirtyIds.length > 0) {
       this.saveIndex(dirtyIds)
     }
-    await this.promptPrefixes.sweep(() => this.referencedPromptPrefixHashes())
+    await this.sweepPromptPrefixes()
   }
 
   private async loadFrozenPromptPrefix(
@@ -24746,6 +24887,7 @@ export class SessionManager {
       return null
     }
 
+    if (record.folderMoved) return null
     // Session explicitly targets a different model_provider than the persisted thread.
     // Codex 0.174+ forbids changing model_provider on thread/resume, so start a fresh thread
     // under the target provider and carry Kettu's stored conversation into the next turn.
@@ -24871,6 +25013,8 @@ export class SessionManager {
       this.saveIndex(live.id)
     }
     live.record.acpSessionId = setup.sessionId
+    delete live.record.folderMoved
+    live.startOver = false
     delete live.record.outsideTail
     delete live.record.codexStuckCompactionModel
     live.codexLastCompletedModel = null
@@ -25214,6 +25358,7 @@ export class SessionManager {
     device?: FromDevice,
     language?: string,
   ): Promise<void> {
+    this.refuseWhileHeld()
     this.assertRegisteredOrPreSendRescuable(sessionId)
     await this.assertSubagentCanPrompt(sessionId)
     this.refuseIfCannotSend(sessionId, { allowRecoverGoneWorktree: true })
@@ -28775,6 +28920,7 @@ export class SessionManager {
     }
     if (
       this.stopped ||
+      this.runsHeld() ||
       !this.isLiveCurrent(live.id, live) ||
       live.applyingPendingSwitch ||
       this.hasActiveTransition(live) ||
@@ -31012,11 +31158,34 @@ export class SessionManager {
         if (!live.record.provider) {
           this.deps.agents.signedIn(live.record.agentId, { verified: true })
         }
+        if (result.stopReason !== 'cancelled') delete live.record.folderMoved
         this.endTurn(live, turn, result.stopReason, result.tokens, result.models)
         return
       } catch (error) {
         this.disarmSilentStallTimer(turn)
         if (turn.ended || live.turn !== turn) return
+        const moved =
+          turn.hadOutput || turn.cancelRequested || live.closing || live.removing || this.stopped
+            ? null
+            : this.movedResume(live, error)
+        if (moved && moved !== 'temporary') {
+          await this.detachStale(live)
+          if (turn.ended || live.turn !== turn || live.closing || live.removing || this.stopped) {
+            return
+          }
+          if (turn.cancelRequested) {
+            this.endTurn(live, turn, 'cancelled', null)
+            return
+          }
+          const checked = this.otherConfig(live, error)
+          if (moved === 'missing' && checked === error && attempt === 0) {
+            live.startOver = true
+            attempt++
+            continue
+          }
+          this.failConnect(live, turn, checked)
+          return
+        }
         if (
           attempt === 0 &&
           !turn.hadOutput &&
@@ -31349,6 +31518,7 @@ export class SessionManager {
   private canStartIdleCompact(live: Live): boolean {
     if (
       this.stopped ||
+      this.runsHeld() ||
       !this.isLiveCurrent(live.id, live) ||
       this.isArchived(live.record) ||
       live.record.origin === 'subagent' ||
@@ -39844,6 +40014,8 @@ export class SessionManager {
       connection.unregister(oldAcpSessionId, live.target)
     }
     live.record.acpSessionId = setup.sessionId
+    delete live.record.folderMoved
+    live.startOver = false
     delete live.record.outsideTail
     delete live.record.codexStuckCompactionModel
     live.codexLastCompletedModel = null
@@ -40642,8 +40814,11 @@ export class SessionManager {
   private async inactiveWorkHold(sessionId: string): Promise<IdleArchiveHold | null> {
     const root = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
     if (!root) return 'gone'
+    return this.familyWorkHold([root, ...this.inactiveFamily(sessionId)])
+  }
+
+  private async familyWorkHold(family: readonly SessionRecord[]): Promise<IdleArchiveHold | null> {
     const seen = new Set<string>()
-    const family = [root, ...this.inactiveFamily(sessionId)]
     for (const { id, worktree, agentWorktree } of family) {
       if (agentWorktree && (await isFolder(agentWorktree.path))) return 'worktree'
       // One whose record could not be read says nothing of what is on disk.
@@ -42687,6 +42862,7 @@ export class SessionManager {
   private drainInterSessionSync(live: Live): boolean {
     if (
       this.stopped ||
+      this.runsHeld() ||
       this.restartHoldsTurns(live) ||
       !this.isLiveCurrent(live.id, live) ||
       live.applyingPendingSwitch !== null ||
@@ -42728,7 +42904,7 @@ export class SessionManager {
         this.isBotWorkReadOnly(live.id)
       )
     const plan = needsBotClamp
-      ? this.botTurnPlan(live, bot, batch[0]!.from?.outside === true)
+      ? this.botTurnPlan(live, bot.level, batch[0]!.from?.outside === true)
       : null
     if (needsBotClamp ? plan === null : this.outsideTurns.refuses(live, batch[0]!)) {
       // The agent or its modes changed since the Bot sent it: nothing can hold it to its level.
@@ -42740,16 +42916,8 @@ export class SessionManager {
         `Dropped a Bot's message to session ${live.id}: its agent has no mode narrow enough.`,
       )
       for (const item of batch) this.noteDroppedCall(live, item)
-      if (batch.some((item) => !item.from?.webhookCall)) {
-        void this.addBotNotice(live.id, {
-          severity: 'warning',
-          title: t('session.messageDropped.title'),
-          description: t('session.messageDropped.description', {
-            from: batch[0]!.from?.title ?? '',
-            agent: this.deps.agents.name(live.record.agentId),
-          }),
-        })
-      }
+      const notice = droppedNotice(batch, this.deps.agents.name(live.record.agentId))
+      if (notice) void this.addBotNotice(live.id, notice)
       const started = this.drainInterSessionSync(live)
       if (!started) this.touch(live.id)
       return started
@@ -43258,7 +43426,7 @@ export class SessionManager {
     if (!canSend(status) && !working) {
       throw busyError(status, this.sessionErrorForTool(live.record, live))
     }
-    const plan = this.botTurnPlan(live, bot, this.isFromOutside(from))
+    const plan = this.botTurnPlan(live, bot.level, this.isFromOutside(from))
     if (plan === null) {
       throw new HostError(
         'restricted',
@@ -43320,39 +43488,9 @@ export class SessionManager {
     return { delivered: 'queued' }
   }
 
-  /**
-   * How a Bot's turn at `level` runs in the session now: as it is, or in `mode` with Kettu
-   * answering inside `scope`; null when the agent has no mode narrow enough.
-   */
-  private botTurnPlan(
-    live: Live,
-    { level }: Pick<NonNullable<FromSession['bot']>, 'level'>,
-    outside: boolean,
-  ): { optionId: string; mode: string; scope: PermissionScope | null } | { mode: null } | null {
-    const config = live.thread.session.config
-    const restore = live.record.botTurnRestore
-    // While a Bot's lowered mode is still set, the user's own mode is the one to compare with.
-    const userConfig = restore
-      ? config.map((option) =>
-          option.id === restore.optionId ? { ...option, value: restore.value } : option,
-        )
-      : config
-    const agentId = live.record.agentId
-    if (outside && level === 'read' && readHoldOf(agentId) === 'none') return null
-    const turn = botTurnLevel(level, this.starterRankFromConfig(agentId, userConfig))
-    if (!turn.lowers || turn.level === 'full') return { mode: null }
-    const asking = askingModeForScope(agentId, scopeLevelOf(turn.level))
-    const option = config.find(
-      (candidate) => candidate.category === 'mode' && candidate.type === 'select',
-    )
-    if (asking === null || !option || !option.choices?.some((c) => c.value === asking)) {
-      return null
-    }
-    return {
-      optionId: option.id,
-      mode: asking,
-      scope: BOT_GATED_HARNESSES.has(harnessOf(agentId)) ? scopeOfLevel(turn.level) : null,
-    }
+  /** How a Bot's turn runs in the session now; null when the agent has no mode narrow enough. */
+  private botTurnPlan(live: Live, level: BotGrantLevel, outside: boolean): BotTurnPlan | null {
+    return planBotTurn(live, level, outside, (id, config) => this.starterRankFromConfig(id, config))
   }
 
   /** Starts a Bot's queued message once its narrower mode is set; puts it back on a failure. */
@@ -44829,6 +44967,22 @@ export class SessionManager {
    * 用户发消息不会自动恢复已归档会话；默认仍拒绝已删分支工作树（保留重启恢复等自动路径的保护），
    * 仅在用户显式续聊且工作树元数据可读时允许进入发送并按需重建新工作树。
    */
+  private runsHeld(): boolean {
+    return (this.deps.runsHeld?.() ?? null) !== null
+  }
+
+  private refuseWhileHeld(): void {
+    const reason = this.deps.runsHeld?.() ?? null
+    if (reason !== null) throw new HostError('busy', reason)
+  }
+
+  /** Runs may start again: what waited in the queues meanwhile goes on. */
+  runsReleased(): void {
+    for (const live of [...this.live.values()]) {
+      if (!this.drainInterSessionSync(live)) this.drainQueue(live)
+    }
+  }
+
   private refuseIfCannotSend(
     sessionId: string,
     options?: { allowRecoverGoneWorktree?: boolean },
@@ -46077,7 +46231,7 @@ export class SessionManager {
    */
   removeEmptyOnce(keep: readonly string[] = []): Promise<void> {
     // The run records itself before it removes the threads, so a caller meanwhile waits for it.
-    if (!this.emptyRemoval && this.emptySessionsRemovedAt === null && !this.deps.file.readOnly) {
+    if (!this.emptyRemoval && this.emptySessionsRemovedAt === null && !this.listIncomplete) {
       this.emptyRemoval = this.removeEmpty(new Set(keep))
     }
     return this.emptyRemoval ?? Promise.resolve()

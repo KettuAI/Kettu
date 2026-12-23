@@ -5,6 +5,7 @@ import {
   SPEED_BASIS,
   SPEED_RECENT,
   displaySpeed,
+  generationSpeed,
   tokensPerSecond,
   type OutputSpeed,
   type SpeedSample,
@@ -81,7 +82,7 @@ function requestTime(
 
 function SpeedPart({ speed }: { speed: OutputSpeed }) {
   const { t } = useTranslation('composer')
-  const { last, recent, turn, session } = speed
+  const { last, recent, turn, session, firstToken } = speed
   const shown = displaySpeed(speed)
   const average = (totals: SpeedTotals) =>
     t(totals.approx > 0 ? 'usage.speed.averageApprox' : 'usage.speed.average', {
@@ -96,6 +97,7 @@ function SpeedPart({ speed }: { speed: OutputSpeed }) {
   const averageAt = turnRate !== null && recent.length > 1 ? (turnRate / peak) * 100 : null
   const { total, wait } = requestTime(speed, last)
   const generating = wait === null ? total : Math.max(0, total - wait)
+  const generationRate = generationSpeed(last)
   const seconds = (ms: number) => t('usage.speed.seconds', { seconds: measure(ms / 1000) })
   const showSession = session.requests > (shown.scope === 'turn' ? turn.requests : 1)
   return (
@@ -207,11 +209,32 @@ function SpeedPart({ speed }: { speed: OutputSpeed }) {
             </span>
           </div>
         )}
+        {generationRate !== null && (
+          <dl className="kettu-speed__rows">
+            <dt>{t('usage.speed.generationOnly')}</dt>
+            <dd>{t('usage.speed.rate', { rate: measure(generationRate) })}</dd>
+          </dl>
+        )}
       </div>
-      {showSession && (
-        <dl className="kettu-speed__foot">
-          <dt>{t('usage.speed.sessionAverage')}</dt>
-          <dd>{average(session)}</dd>
+      {(showSession || firstToken) && (
+        <dl className="kettu-speed__rows" data-foot>
+          {showSession && (
+            <>
+              <dt>{t('usage.speed.sessionAverage')}</dt>
+              <dd>{average(session)}</dd>
+            </>
+          )}
+          {firstToken && (
+            <>
+              <dt>{t('usage.speed.firstTokenAverage')}</dt>
+              <dd>
+                {t('usage.speed.firstTokenAverageValue', {
+                  seconds: measure(firstToken.ms / firstToken.requests / 1000),
+                  count: firstToken.requests,
+                })}
+              </dd>
+            </>
+          )}
         </dl>
       )}
     </div>

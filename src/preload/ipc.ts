@@ -8,7 +8,7 @@ import type {
   IpcSendContract,
   PreloadEventContract,
 } from '@shared/ipc'
-import type { ClientPort, PortTransport } from './port-client'
+import { resetOf, type ClientPort, type PortTransport } from './port-client'
 
 const REMOTE_PREFIX = /^Error invoking remote method '[^']+': (?:[A-Za-z]*Error: )?/
 
@@ -73,10 +73,7 @@ export function hostTransport(
     },
     onReset: (listener) => {
       ipcRenderer.on(resetChannel, (_, event: PreloadEventContract[typeof resetChannel]) => {
-        listener({
-          failed: event?.failed === true,
-          ...(event?.revoked === true ? { revoked: true } : {}),
-        })
+        listener(resetOf(event))
       })
     },
   }

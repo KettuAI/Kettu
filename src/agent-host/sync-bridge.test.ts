@@ -327,6 +327,8 @@ async function createTestHarness(options?: {
       cancel: async () => {},
       delete: async () => {},
       has: () => false,
+      runHold: () => null,
+      settledRunHold: async () => null,
       summary: () => null,
     },
     agents: {
