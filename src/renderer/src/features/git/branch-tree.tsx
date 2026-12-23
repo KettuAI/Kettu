@@ -34,7 +34,7 @@ import { ChangeRow, Count, ErrorRow, LineCounts, LoadingRows, PartHead, ROW } fr
 import { pushFromPopover } from './steps'
 import { useCommitCards, type Cards } from './commit-cards'
 import { planSync, pushTargetOf, PUSH_LABEL, PUSHING, type OperationKind } from './sync'
-import { loadCommit, useCommit } from './use-git-data'
+import { loadCommit, retryCommit, useCommit } from './use-git-data'
 
 /** Commits shown before "N more": the newest local ones, and the nearest pushed one. */
 const LOCAL_SHOWN = 3
@@ -367,7 +367,11 @@ export function CommitRow({
   const now = useNow()
   const [copied, setCopied] = useState(false)
   const open = cards.open.has(commit.oid)
-  const toggle = cards.toggle(commit.oid)
+  const retry = (): void => retryCommit(status.projectPath, commit.oid)
+  const toggle = (): void => {
+    if (!open) retry()
+    cards.toggle(commit.oid)()
+  }
   const details = useCommit(status.projectPath, commit.oid, open || pane)
   const remoteHost = remoteHostOf(status.remote)
   const commitUrl = remoteCommitUrl(status.remote, commit.oid)
@@ -518,7 +522,12 @@ export function CommitRow({
               />
             ))
           ) : details.error ? (
-            <ErrorRow message={details.error} />
+            <div className="flex flex-col items-start gap-1.5 pb-1.5 pl-8">
+              <ErrorRow message={details.error} />
+              <Button variant="outline" size="xs" onClick={retry}>
+                {t('pane.changes.retry')}
+              </Button>
+            </div>
           ) : (
             <LoadingRows />
           )}
