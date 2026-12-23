@@ -275,8 +275,8 @@ export function ActivityView() {
   }
 
   const handleOpenCompletedSession = useCallback(
-    (item: ActivitySession, opened: SessionSummary) => {
-      const ids = unreadIdsForOpen(item, opened, activeIdsRef.current)
+    (item: ActivitySession, opened: SessionSummary, rolledUp: boolean) => {
+      const ids = unreadIdsForOpen(item, opened, rolledUp, activeIdsRef.current)
       if (ids.length === 0) return
       void markSessionsRead(ids)
     },
@@ -445,7 +445,7 @@ const ActivitySection = memo(function ActivitySection({
   pickable?: ReadonlySet<string>
   selecting?: boolean
   action?: ReactNode
-  onOpenSession?: (item: ActivitySession, opened: SessionSummary) => void
+  onOpenSession?: (item: ActivitySession, opened: SessionSummary, rolledUp: boolean) => void
   onOpenTask?: (item: ActivityTask, opened: TaskSummary) => void
 }) {
   const pickKeyOf = (item: ActivityItem): CompletedPickKey => {
@@ -575,7 +575,7 @@ const ActivitySessionItem = memo(function ActivitySessionItem({
   item: ActivitySession
   pickKey: CompletedPickKey
   showHost: boolean
-  onOpenSession?: (item: ActivitySession, opened: SessionSummary) => void
+  onOpenSession?: (item: ActivitySession, opened: SessionSummary, rolledUp: boolean) => void
 }) {
   if (item.botRole === 'main' && item.botId) {
     return (
@@ -610,7 +610,7 @@ const BotMainActivityItem = memo(function BotMainActivityItem({
   botId: string
   pickKey: CompletedPickKey
   showHost: boolean
-  onOpenSession?: (item: ActivitySession, opened: SessionSummary) => void
+  onOpenSession?: (item: ActivitySession, opened: SessionSummary, rolledUp: boolean) => void
 }) {
   const { t } = useTranslation('sidebar')
   const hostName = useHostLabel(item.hostId)
@@ -621,7 +621,8 @@ const BotMainActivityItem = memo(function BotMainActivityItem({
   const onOpen = useMemo(
     () =>
       onOpenSession
-        ? (opened: SessionSummary) => onOpenSession(itemRef.current, opened)
+        ? (opened: SessionSummary, rolledUp = false) =>
+            onOpenSession(itemRef.current, opened, rolledUp)
         : undefined,
     [onOpenSession],
   )
@@ -676,7 +677,7 @@ const StandardOrBotWorkActivityItem = memo(function StandardOrBotWorkActivityIte
   item: ActivitySession
   pickKey: CompletedPickKey
   showHost: boolean
-  onOpenSession?: (item: ActivitySession, opened: SessionSummary) => void
+  onOpenSession?: (item: ActivitySession, opened: SessionSummary, rolledUp: boolean) => void
 }) {
   const { t } = useTranslation('sidebar')
   const hostName = useHostLabel(item.hostId)
@@ -687,7 +688,8 @@ const StandardOrBotWorkActivityItem = memo(function StandardOrBotWorkActivityIte
   const onOpen = useMemo(
     () =>
       onOpenSession
-        ? (opened: SessionSummary) => onOpenSession(itemRef.current, opened)
+        ? (opened: SessionSummary, rolledUp = false) =>
+            onOpenSession(itemRef.current, opened, rolledUp)
         : undefined,
     [onOpenSession],
   )

@@ -225,7 +225,7 @@ import type { ArtifactEditsContract } from './artifact-edits'
 import type { ParamValue } from './artifact-params'
 import type { ArtifactPosition } from './artifact-positions'
 import type { PreviewStyle } from './artifact-runtime/page-messages'
-import type { ArtifactExportFormat, ArtifactTypeInfo } from './artifact-types'
+import type { ArtifactExportFormat, ArtifactOf, ArtifactTypeInfo } from './artifact-types'
 import type { SheetResults } from './artifact-sheet'
 import type { BotDeliveryAction } from './bot-delivery'
 import type {
@@ -1830,11 +1830,11 @@ export interface SessionSummary {
   // When a Bot's work session for another computer last reported its change ready to deliver,
   // which that computer then reads; absent otherwise and from older hosts
   botDeliveryAt?: number
-  // When the user last sent a Bot's work session for another computer on, by that computer's clock,
-  // so the Bot counts its work as running again; absent otherwise and from older hosts
+  // When the user last sent a Bot's work for another computer on, by its clock, so it runs again
   botResumedAt?: number
-  // Set when an actively running turn was interrupted by a restart, update, or crash; absent when
-  // cleared or on older hosts
+  // Set once the user looked at a Bot's work session after its last change
+  botSeen?: true
+  // Set when a restart, update or crash cut off a running turn; absent from older hosts
   interrupted?: SessionInterrupted | null
   /** 活跃或历史 Swarm 协同的轻量徽标摘要；非 Swarm 会话缺省或为 null。 */
   swarm?: SwarmBadgeSummary | null
@@ -4605,12 +4605,12 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
     params: ExternalQuotaRefreshInput | void
     result: ExternalQuotaSnapshot
   }
-  // Every artifact, newest first, or those in Recently deleted, the latest deletion first.
-  'artifacts.list': { params: { deleted?: boolean }; result: ArtifactSummary[] }
+  // Every artifact, newest first, or the deleted ones, latest first; `types` as in `ArtifactOf`.
+  'artifacts.list': { params: { deleted?: boolean; types?: string[] }; result: ArtifactSummary[] }
   // Opaque ids of artifacts owned by another Kettu account and hidden from the current account.
   'artifacts.hidden': { params: void; result: string[] }
   // The latest version without `version`.
-  'artifacts.read': { params: { id: string; version?: number }; result: ArtifactContent }
+  'artifacts.read': { params: ArtifactOf; result: ArtifactContent }
   // The bytes of one file of a version, as an export takes them.
   'artifacts.file': {
     params: { id: string; version: number; path: string }
@@ -4634,7 +4634,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   // What changed from version `from` to `to`, any two versions, worked out from their content as
   // the shared comparison does; null when nothing did.
   'artifacts.changes': {
-    params: { id: string; from: number; to: number }
+    params: { id: string; from: number; to: number; types?: string[] }
     result: { changes: ArtifactChanges | null }
   }
   'artifacts.rename': { params: { id: string; title: string }; result: void }

@@ -24,6 +24,7 @@ import {
   KeyboardIcon,
   PaintBoardIcon,
   GridTableIcon,
+  HierarchySquare02Icon,
   PencilEdit02Icon,
   PieChartIcon,
   Presentation01Icon,
@@ -805,6 +806,7 @@ const KIND_ICON: Record<ArtifactKind, IconSvgElement> = {
   web: BrowserIcon,
   canvas: PaintBoardIcon,
   sheet: GridTableIcon,
+  diagram: HierarchySquare02Icon,
 }
 
 /** One result as the menu's row: its mark, its name, a line about it and when, and its keys. */

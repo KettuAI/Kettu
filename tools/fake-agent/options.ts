@@ -199,7 +199,7 @@ export interface ScenarioOptions {
   atEnd: boolean // requests: usage only as the turn ends, as OpenCode reports it
   read: string | null // artifacts: the artifact to read instead
   site: string | null // artifacts: an image of the project, for a page of several files instead
-  type: string | null // artifacts: a type to make an artifact of instead, document, slides or sheet
+  type: string | null // artifacts: a type to make an artifact of instead, document, slides, sheet or diagram
   from: string[] // artifacts: folders of the project to make one artifact of each instead
   untilCancel: boolean // artifacts: the turn runs on after its calls until it is cancelled
   child: string | null // artifacts: the calls come from this subagent session, as OpenCode's do

@@ -46,12 +46,12 @@ export function ModePill({
   const { t } = useTranslation('artifacts')
   const current = shownMode(kind, mode)
   const compact = size === 'sm'
-  const note = (value: ViewerMode) => t(`viewer.pill.notes.${kind ?? 'canvas'}.${value}`)
+  const notes = t('viewer.pill.notes', { returnObjects: true })[kind ?? 'canvas']
   const items: MenuItem[] = modesOf(kind).map((value) => {
     const why = value === 'view' ? null : (off ?? (value === 'edit' ? editOff : null))
     return {
       label: t(`viewer.pill.${value}`),
-      description: why ?? note(value),
+      description: why ?? notes[value],
       icon: ICONS[value],
       checked: value === current,
       disabled: why !== null,

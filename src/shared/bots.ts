@@ -1831,6 +1831,8 @@ export interface BotView extends Bot {
   status: BotStatus
   /** Whether this Bot has unseen completed work (main reply or dispatched task) since last opened. */
   unread: boolean
+  /** Whether some of its work failed and the user has not seen that; absent from older hosts. */
+  workFailed?: boolean
   /** Unarchived requests currently active or waiting for user approval. */
   activeCount: number
   /** Requests requiring user approval or attention after failure. */
@@ -2229,6 +2231,8 @@ export interface BotRequest {
   error: string | null
   /** Why `error`, which names a computer, came about: those outside are told only this. */
   errorCause?: { cause: BotRequestCause; error: string }
+  /** Whether the user has seen that it failed; absent while it has not, and from older hosts. */
+  failureSeen?: boolean
   /** Idempotency deduplication key (e.g. external channel delivery or issue key). */
   dedupKey: string | null
   createdAt: number
@@ -2989,6 +2993,8 @@ export type BotRemoteEvent =
       deliveryAt?: number | null
       /** When the user last sent the work session on, by the remote host's clock. */
       resumedAt?: number
+      /** Set once the user looked at the work session there after its last change. */
+      seen?: true
       /** Webhook calls the work session took but never ran, by delivery id. */
       droppedCalls?: string[]
       /** Owning Bot id when this summary belongs to a Bot work session. */
