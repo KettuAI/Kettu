@@ -5,6 +5,7 @@
 import type { Dirent, Stats } from 'node:fs'
 import { lstat, open, readdir, stat } from 'node:fs/promises'
 import path from 'node:path'
+import { t } from '@shared/hosts-text'
 
 const CHUNK_BYTES = 64 * 1024
 const MAX_ARCHIVE_ENTRIES = 100_000
@@ -66,6 +67,8 @@ export interface ResolvedZipEntry {
   archivePath: string
   fsPath: string | null // null for directory entries
   mtimeMs: number
+  /** The file's size when it was collected, which picks its header; 0 for directory entries. */
+  size: number
 }
 
 export interface ZipCollectFs {
@@ -76,6 +79,11 @@ export interface ZipCollectFs {
 
 export interface CollectZipEntriesOptions {
   fs?: ZipCollectFs
+}
+
+export interface StreamZipOptions {
+  /** The size from which a file takes ZIP64 fields, for tests. */
+  sizeLimit?: number
 }
 
 export class ZipArchiveError extends Error {
@@ -113,6 +121,11 @@ export function isZipLimitError(error: unknown): boolean {
   return error.code === 'DEPTH_LIMIT' || error.code === 'ENTRY_LIMIT'
 }
 
+/** Whether a file reached the ZIP64 limit while it was packed, after its header went out without. */
+export function isZipGrownError(error: unknown): boolean {
+  return error instanceof ZipArchiveError && error.code === 'FILE_GREW'
+}
+
 interface CentralDirRecord {
   nameBytes: Uint8Array
   flags: number
@@ -122,6 +135,8 @@ interface CentralDirRecord {
   size: number
   localHeaderOffset: number
   isDir: boolean
+  /** Whether the local header has the ZIP64 field, whatever size the file ended up with. */
+  zip64?: boolean
 }
 
 function dosDateTime(mtimeMs: number): { dosTime: number; dosDate: number } {
@@ -364,7 +379,7 @@ export async function collectZipEntries(
     if (info.isSymbolicLink()) return
 
     if (info.isFile()) {
-      pushUnique({ archivePath: clean, fsPath, mtimeMs: info.mtimeMs }, fsPath)
+      pushUnique({ archivePath: clean, fsPath, mtimeMs: info.mtimeMs, size: info.size }, fsPath)
       return
     }
     if (!info.isDirectory()) return
@@ -383,7 +398,7 @@ export async function collectZipEntries(
     }
     children.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
     if (children.length === 0) {
-      pushUnique({ archivePath: `${clean}/`, fsPath: null, mtimeMs: info.mtimeMs }, fsPath)
+      pushUnique({ archivePath: `${clean}/`, fsPath: null, mtimeMs: info.mtimeMs, size: 0 }, fsPath)
       return
     }
     for (const child of children) {
@@ -412,7 +427,10 @@ export async function collectZipEntries(
       })
     }
     if (info.isFile()) {
-      pushUnique({ archivePath: base, fsPath: target.fsPath, mtimeMs: info.mtimeMs }, target.fsPath)
+      pushUnique(
+        { archivePath: base, fsPath: target.fsPath, mtimeMs: info.mtimeMs, size: info.size },
+        target.fsPath,
+      )
     } else if (info.isDirectory()) {
       let children: Dirent[]
       try {
@@ -428,7 +446,10 @@ export async function collectZipEntries(
       }
       children.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
       if (children.length === 0) {
-        pushUnique({ archivePath: `${base}/`, fsPath: null, mtimeMs: info.mtimeMs }, target.fsPath)
+        pushUnique(
+          { archivePath: `${base}/`, fsPath: null, mtimeMs: info.mtimeMs, size: 0 },
+          target.fsPath,
+        )
       } else {
         for (const child of children) {
           if (signal?.aborted) throw new Error('Archive cancelled')
@@ -446,26 +467,36 @@ function buildLocalHeader(
   flags: number,
   dosTime: number,
   dosDate: number,
+  zip64: boolean,
 ): Uint8Array {
-  const buf = new Uint8Array(30 + nameBytes.length)
+  const extraLen = zip64 ? 20 : 0
+  // The sizes follow in the data descriptor; with ZIP64 the sentinel points at the extra field,
+  // which tells readers that go front to back that the descriptor's sizes take 8 bytes.
+  const headerSize = zip64 ? ZIP64_SIZE_LIMIT : 0
+  const buf = new Uint8Array(30 + nameBytes.length + extraLen)
   const view = new DataView(buf.buffer)
   view.setUint32(0, 0x04034b50, true) // local file header signature
-  view.setUint16(4, ZIP_VERSION_CLASSIC, true) // version needed (2.0)
+  view.setUint16(4, zip64 ? ZIP_VERSION_64 : ZIP_VERSION_CLASSIC, true) // version needed
   view.setUint16(6, flags, true)
   view.setUint16(8, 0, true) // STORE (no compression)
   view.setUint16(10, dosTime, true)
   view.setUint16(12, dosDate, true)
   view.setUint32(14, 0, true) // crc32 in data descriptor
-  view.setUint32(18, 0, true) // compressed size in data descriptor
-  view.setUint32(22, 0, true) // uncompressed size in data descriptor
+  view.setUint32(18, headerSize, true) // compressed size
+  view.setUint32(22, headerSize, true) // uncompressed size
   view.setUint16(26, nameBytes.length, true)
-  view.setUint16(28, 0, true)
+  view.setUint16(28, extraLen, true)
   buf.set(nameBytes, 30)
+  if (zip64) {
+    view.setUint16(30 + nameBytes.length, ZIP64_EXTRA_HEADER_ID, true)
+    view.setUint16(32 + nameBytes.length, 16, true) // two 8-byte sizes, left zero
+  }
   return buf
 }
 
-export function buildDataDescriptor(crc32: number, size: number): Uint8Array {
-  if (size >= ZIP64_SIZE_LIMIT) {
+/** `zip64` says whether the file's local header has the ZIP64 field, which sets the sizes' width. */
+export function buildDataDescriptor(crc32: number, size: number, zip64: boolean): Uint8Array {
+  if (zip64) {
     const buf = new Uint8Array(24)
     const view = new DataView(buf.buffer)
     view.setUint32(0, 0x08074b50, true) // data descriptor signature
@@ -492,7 +523,7 @@ export function buildCentralHeader(rec: CentralDirRecord): Uint8Array {
 
   const buf = new Uint8Array(46 + rec.nameBytes.length + extraLen)
   const view = new DataView(buf.buffer)
-  const version = needZip64 ? ZIP_VERSION_64 : ZIP_VERSION_CLASSIC
+  const version = needZip64 || rec.zip64 ? ZIP_VERSION_64 : ZIP_VERSION_CLASSIC
   view.setUint32(0, 0x02014b50, true) // central file header signature
   view.setUint16(4, version, true) // version made by
   view.setUint16(6, version, true) // version needed
@@ -598,7 +629,9 @@ export function buildZipEndRecords(
 export async function* streamZipEntries(
   entries: readonly ResolvedZipEntry[],
   signal?: AbortSignal,
+  options?: StreamZipOptions,
 ): AsyncGenerator<Uint8Array> {
+  const sizeLimit = options?.sizeLimit ?? ZIP64_SIZE_LIMIT
   const records: CentralDirRecord[] = []
   let offset = 0
 
@@ -609,6 +642,7 @@ export async function* streamZipEntries(
     const isDir = entry.fsPath === null
     const flags = isDir ? UTF8_ONLY_FLAGS : UTF8_AND_DATA_DESCRIPTOR_FLAGS
     const localHeaderOffset = offset
+    const zip64 = !isDir && entry.size >= sizeLimit
 
     let crc = 0
     let size = 0
@@ -627,7 +661,7 @@ export async function* streamZipEntries(
         })
       }
       try {
-        const header = buildLocalHeader(nameBytes, flags, dosTime, dosDate)
+        const header = buildLocalHeader(nameBytes, flags, dosTime, dosDate, zip64)
         offset += header.byteLength
         yield header
 
@@ -647,6 +681,12 @@ export async function* streamZipEntries(
             })
           }
           if (bytesRead === 0) break
+          if (!zip64 && size + bytesRead >= sizeLimit) {
+            throw new ZipArchiveError(t('remote.archiveFileGrew'), {
+              code: 'FILE_GREW',
+              archivePath: entry.archivePath,
+            })
+          }
           const slice = new Uint8Array(bytesRead)
           slice.set(buffer.subarray(0, bytesRead))
           crc = crc32Update(crc, slice)
@@ -657,11 +697,11 @@ export async function* streamZipEntries(
       } finally {
         await handle.close().catch(() => {})
       }
-      const desc = buildDataDescriptor(crc, size)
+      const desc = buildDataDescriptor(crc, size, zip64)
       offset += desc.byteLength
       yield desc
     } else {
-      const header = buildLocalHeader(nameBytes, flags, dosTime, dosDate)
+      const header = buildLocalHeader(nameBytes, flags, dosTime, dosDate, zip64)
       offset += header.byteLength
       yield header
     }
@@ -675,6 +715,7 @@ export async function* streamZipEntries(
       size,
       localHeaderOffset,
       isDir,
+      zip64,
     })
   }
 

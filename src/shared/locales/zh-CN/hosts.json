@@ -24,6 +24,7 @@
     "streamGivenUp": "那台电脑中止了这次传输",
     "fileShort": "文件变短了，读不满 {{size}} 字节",
     "bytesUnreadable": "没能读取文件内容",
+    "archiveFileGrew": "有文件在打包时增长到了 4 GiB 以上，请重新下载。",
     "sshTooSlow": "ssh：命令耗时太久，已被停止",
     "pageNotFound": "找不到这个页面。",
     "pageUnreadable": "Kettu 读不了这个文件。",

@@ -8,6 +8,7 @@ import type { PortError } from '@shared/port-rpc'
 import { BYTES_PER_FRAME, type Channel } from '@shared/remote/channel'
 import type { StreamCancel, StreamEnd } from '@shared/remote/streams'
 import type { Transport } from '@shared/remote/transport'
+import { isZipGrownError } from './zip-stream'
 
 /** What the transport may hold before a stream waits for it to drain. */
 export const HIGH_WATER = 256 * 1024
@@ -205,7 +206,11 @@ export class Downloads {
       if (download.over) return
       const ended = error instanceof EndedEarly
       // Never the error's own message, which may name the file.
-      const key = ended ? 'remote.fileShort' : 'remote.bytesUnreadable'
+      const key = ended
+        ? 'remote.fileShort'
+        : isZipGrownError(error)
+          ? 'remote.archiveFileGrew'
+          : 'remote.bytesUnreadable'
       const { message, log } = words(key, { size: source.size ?? 0 })
       const failed: PortError = { code: 'internal', message }
       this.options.send({ type: 'stream.cancel', stream, error: failed })
