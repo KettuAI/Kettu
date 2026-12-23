@@ -630,6 +630,7 @@
     "sessionsEmptyProject": "本项目还没有别的会话",
     "sessionsEmptySearchInProject": "没有标题或项目含「{{query}}」的会话 · 试试切到",
     "sessionsEmptyAll": "没有匹配的会话",
+    "sessionsSearchingArchived": "正在搜索已归档的会话…",
     "sessionsKeysScope": "⇥ 切换范围",
     "cannotReferenceCurrent": "不能引用当前会话",
     "cannotReferenceType": "此会话无法引用",

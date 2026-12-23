@@ -8,6 +8,7 @@ import { create } from 'zustand'
 import { resolveTargetAgentState } from '@shared/agent-availability'
 import type { DelegateAgentStatus, DelegateTargetAgent, SessionSummary } from '@shared/agent-host'
 import type { AgentId } from '@shared/agents'
+import type { ArchivedMentionSearch } from '@shared/archived-mentions'
 import {
   botGrantForSessionCandidate,
   filterGrantedBotSessions,
@@ -39,7 +40,6 @@ import { hostPlatform } from '@renderer/lib/platform'
 import { hostProviderStateOf, useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import {
-  hostSupportsArchivedLazy,
   hydrateSessionSummaryResult,
   useHostSupportsArchivedLazy,
 } from '@renderer/stores/archived-sessions'
@@ -51,6 +51,7 @@ import { useThreadsStore } from '@renderer/stores/threads'
 import { filterDelegateAgents, isDelegatableAgentStatus } from './delegation'
 import { readDraftSessionMentions, writeDraft, writeDraftSessionMentions } from './drafts'
 import { addStoredRefs } from './stored-refs'
+import { useArchivedMentions } from './use-archived-mentions'
 
 interface SessionMentionsStore {
   /** By draft: a Bot main session id or `bot:<botId>` draft key. */
@@ -537,74 +538,37 @@ export function checkComposerSessionEligibility(
 }
 
 const NO_SESSIONS: GrantedBotSessionRow[] = []
-const NO_ARCHIVED_SUMMARIES: readonly SessionSummary[] = []
 const EMPTY_REGULAR: FilteredMentionableSessions & {
   totalUnfiltered: number
   totalThisProjectUnfiltered: number
+  searchingArchived: boolean
 } = {
   thisProject: [],
   other: [],
   all: [],
   totalUnfiltered: 0,
   totalThisProjectUnfiltered: 0,
+  searchingArchived: false,
 }
 const EMPTY_BOT_GRANTED: { rows: GrantedBotSessionRow[]; totalCount: number } = {
   rows: NO_SESSIONS,
   totalCount: 0,
 }
 
-/**
- * Fetches archived sessions from this computer and online paired hosts on demand when the
- * user toggles "Show archived" in the `@` session browser.
- */
-function useLazyArchivedSessions(enabled: boolean): readonly SessionSummary[] {
-  const hostsStatus = useHostsStore((s) => (enabled ? s.status : null))
-  const [items, setItems] = useState<readonly SessionSummary[]>(NO_ARCHIVED_SUMMARIES)
-
-  useEffect(() => {
-    if (!enabled) return
-    let cancelled = false
-    const targets: (string | null)[] = []
-    if (hostSupportsArchivedLazy(null)) targets.push(null)
-    for (const entry of hostsStatus?.hosts ?? []) {
-      if (!isAway(entry.connection) && hostSupportsArchivedLazy(entry.id)) {
-        targets.push(entry.id)
-      }
+/** Checks archived sessions against the menu's rules, reading hosts, projects and Bots once. */
+function createArchivedCheck(): ArchivedMentionSearch['mentionable'] {
+  const maps = buildLookupMaps()
+  return (summary, lookup) => {
+    const parents: Record<string, SessionSummary> = {}
+    let parent = summary.parentId === null ? undefined : lookup(summary.parentId)
+    while (parent && !parents[parent.id]) {
+      parents[parent.id] = parent
+      parent = parent.parentId === null ? undefined : lookup(parent.parentId)
     }
-    if (targets.length === 0) return
-    void Promise.allSettled(
-      // The first page leaves out sub-sessions archived with their parent; the second adds them
-      // without taking places from the first.
-      targets.flatMap((hostId) =>
-        [false, true].map(async (includeDescendants) => {
-          const params = { limit: 100, ...(includeDescendants ? { includeDescendants } : {}) }
-          const res =
-            hostId === null
-              ? await host('sessions.listArchived', params)
-              : await hostAt(hostId, 'sessions.listArchived', params)
-          return res.items.map((item) => item.summary)
-        }),
-      ),
-    ).then((results) => {
-      if (cancelled) return
-      const merged: SessionSummary[] = []
-      const seen = new Set<string>()
-      for (const result of results) {
-        if (result.status !== 'fulfilled') continue
-        for (const summary of result.value) {
-          if (seen.has(summary.id)) continue
-          seen.add(summary.id)
-          merged.push(summary)
-        }
-      }
-      setItems(merged)
+    return isMentionableRegularCandidate(summaryToCandidate(summary, maps, parents), {
+      includeArchived: true,
     })
-    return () => {
-      cancelled = true
-    }
-  }, [enabled, hostsStatus])
-
-  return enabled ? items : NO_ARCHIVED_SUMMARIES
+  }
 }
 
 /**
@@ -626,14 +590,24 @@ export function useRegularMentionableSessions({
   hostId: string | null
   projectPath: string | null
   includeArchived: boolean
-}): FilteredMentionableSessions & { totalUnfiltered: number; totalThisProjectUnfiltered: number } {
+}): FilteredMentionableSessions & {
+  totalUnfiltered: number
+  totalThisProjectUnfiltered: number
+  searchingArchived: boolean
+} {
   const { t } = useTranslation('composer')
   const active = enabled && query !== null
   const sessionsById = useSessionsStore((s) => (active ? s.byId : null))
   const projects = useProjectsStore((s) => (active ? s.projects : null))
   const hostsStatus = useHostsStore((s) => (active ? s.status : null))
   const botsById = useBotsStore((s) => (active ? s.byId : null))
-  const lazyArchived = useLazyArchivedSessions(active && includeArchived)
+  const archived = useArchivedMentions({
+    enabled: active && includeArchived,
+    query: query ?? '',
+    hostId: currentHostId,
+    projectPath,
+    createCheck: createArchivedCheck,
+  })
   const untitledLabel = t('mentions.untitledSession')
   const noProjectLabel = t('place.noProject')
 
@@ -658,7 +632,7 @@ export function useRegularMentionableSessions({
       : hostPlatform()
 
     const byId: Record<string, SessionSummary> = { ...sessionsById }
-    for (const summary of lazyArchived) byId[summary.id] ??= summary
+    for (const summary of archived.summaries) byId[summary.id] ??= summary
 
     const maps = { hostNames, hostPlatforms, offlineHosts, projects: projects ?? [] }
     const candidates: BotSessionMentionCandidate[] = []
@@ -688,6 +662,7 @@ export function useRegularMentionableSessions({
             currentProjectPlatform,
             includeArchived,
             query,
+            matchedIds: archived.matchedIds,
             untitledLabel,
             noProjectLabel,
           })
@@ -696,6 +671,7 @@ export function useRegularMentionableSessions({
       ...filtered,
       totalUnfiltered: unfiltered.all.length,
       totalThisProjectUnfiltered: unfiltered.thisProject.length,
+      searchingArchived: archived.searching,
     }
   }, [
     active,
@@ -703,7 +679,7 @@ export function useRegularMentionableSessions({
     projects,
     hostsStatus,
     botsById,
-    lazyArchived,
+    archived,
     excludeSessionId,
     currentHostId,
     projectPath,
