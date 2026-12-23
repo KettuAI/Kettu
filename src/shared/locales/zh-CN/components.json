@@ -103,6 +103,12 @@
       "image": "包里没有“{{detail}}”这张图片",
       "css": "样式无法识别"
     },
+    "note": "{{reason}}（{{file}}:{{line}}）",
+    "notes": {
+      "each-attribute": "“{{detail}}”写在 <k-each> 上不起作用，要写到里面的元素上。",
+      "css-url": "样式引用的 SVG 滤镜在对应的文件里不存在。",
+      "keyframes-keyword": "“{{detail}}”也是 CSS 动画的关键字，动画要换个名字。"
+    },
     "count_other": "{{count}} 个组件"
   },
   "inspect": {

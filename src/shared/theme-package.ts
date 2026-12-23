@@ -5,9 +5,11 @@ import { parse as parseJsonc, type ParseError } from 'jsonc-parser'
 import { isReadmeFile, LISTING_FILE, LISTING_FILE_BYTES } from './listing-manifest'
 import {
   checkComponent,
+  componentNotes,
   componentFile,
   COMPONENTS_DIR,
   THEME_COMPONENT_MAX_BYTES,
+  type ThemeComponentNote,
   type ThemeComponentProblem,
   type ThemeComponentSource,
 } from './theme-components/files'
@@ -48,6 +50,8 @@ export interface CheckedThemePackage {
   components: ThemeComponentSource[]
   /** Components that do not read; Kettu draws those parts itself. */
   componentProblems: ThemeComponentProblem[]
+  /** What to put right in components that are drawn all the same. */
+  componentNotes: ThemeComponentNote[]
   files: ThemePackageFile[]
 }
 
@@ -1029,6 +1033,7 @@ export function validateThemePackage(
 
   const components: ThemeComponentSource[] = []
   const componentProblems: ThemeComponentProblem[] = []
+  const notes: ThemeComponentNote[] = []
   for (const { id, kind, file } of componentFiles) {
     let text: string
     try {
@@ -1043,6 +1048,7 @@ export function validateThemePackage(
   }
   for (const component of components) {
     componentProblems.push(...checkComponent(component, assets))
+    notes.push(...componentNotes(component, assets, svgFilterIds))
   }
   const leftOut = new Set(unknownFiles)
 
@@ -1057,6 +1063,7 @@ export function validateThemePackage(
       assets,
       components,
       componentProblems,
+      componentNotes: notes,
       files: ordered.filter((file) => !leftOut.has(file.path)),
     },
   }

@@ -380,7 +380,11 @@ export async function restorePlugin(scope: HostScope, plugin: InstalledKettuPlug
     void market.loadCommunityInstalled(true)
     toast(t('get.uninstall.restored', { name }), undefined, { tone: 'success' })
   } catch (error) {
-    warn(t('get.uninstall.restoreFailed', { name, error: errorMessage(error) }))
+    const text = t('get.uninstall.restoreFailed', { name, error: errorMessage(error) })
+    // With a conflict there is nothing left to undo; anything else can be tried again.
+    if (errorCode(error) === 'conflict') return warn(text)
+    const again = { label: t('get.ready.undo'), onClick: () => void restorePlugin(scope, plugin) }
+    toast(text, again, { tone: 'warning' })
   }
 }
 

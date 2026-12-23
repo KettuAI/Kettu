@@ -125,11 +125,7 @@ export class RecallHold {
    */
   async settle(record: PluginRecord): Promise<boolean> {
     const known = record.fingerprint !== undefined
-    try {
-      await this.fingerprint(record)
-    } catch (error) {
-      this.steps.log('warn', `Could not read the package of ${record.id}: ${logText(error)}`)
-    }
+    await this.identify(record)
     if (!this.list()) return !known && record.fingerprint !== undefined
     const recall = this.on(record)
     const held = record.recall
@@ -153,6 +149,39 @@ export class RecallHold {
       this.steps.log('warn', `Turned off the plugin ${record.id} for the recall ${recall.id}`)
     }
     return changed
+  }
+
+  /**
+   * Notes the recall on every plugin that is on and named, and has it off, in one go once all were
+   * looked at. Whether a record changed.
+   */
+  async holdBack(
+    records: readonly PluginRecord[],
+    touch: (record: PluginRecord) => void,
+  ): Promise<boolean> {
+    if (!this.list()) return false
+    const on = records.filter((record) => record.enabled)
+    const unknown = on.filter((record) => record.fingerprint === undefined)
+    for (const record of unknown) await this.identify(record)
+    const named = on.flatMap((record) => {
+      const recall = this.on(record)
+      return recall ? [{ record, recall }] : []
+    })
+    for (const { record, recall } of named) {
+      record.recall = { ...recallNotice(recall), wasEnabled: true }
+      record.enabled = false
+      touch(record)
+      this.steps.log('warn', `Kept the plugin ${record.id} off for the recall ${recall.id}`)
+    }
+    return named.length > 0 || unknown.some((record) => record.fingerprint !== undefined)
+  }
+
+  private async identify(record: PluginRecord): Promise<void> {
+    try {
+      await this.fingerprint(record)
+    } catch (error) {
+      this.steps.log('warn', `Could not read the package of ${record.id}: ${logText(error)}`)
+    }
   }
 
   private async release(record: PluginRecord, held: HeldRecall): Promise<boolean> {

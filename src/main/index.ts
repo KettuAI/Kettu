@@ -171,7 +171,8 @@ import {
   type NativePluginFetchResponse,
 } from './native-plugins/manifest'
 import { ensureProtocolBridge, registerProtocolBridge } from './native-plugins/protocol-bridge'
-import { recallReader } from './native-plugins/recalls'
+import { keptRecalls, recallReader } from './native-plugins/recalls'
+import type { LogFn } from '../agent-host/storage'
 import {
   RemoteDesktopHostService,
   type RemoteDesktopLanePortMessage,
@@ -1252,6 +1253,7 @@ async function start(): Promise<void> {
   let updaterMade: Updater | null = null
   const islandLog = createLogger('island')
   const nativePluginsLog = createLogger('native-plugins')
+  const logNativePlugins: LogFn = (level, message) => nativePluginsLog[level](message)
   // 客户端原生插件（Tier 3）通用宿主：负责按 OS 过滤目录、受管目录装卸、验签与生命周期管理。
   const nativePlugins = new ClientNativePluginHost({
     baseDir: join(app.getPath('userData'), 'native-plugins'),
@@ -1281,11 +1283,8 @@ async function start(): Promise<void> {
             : null,
     legacyDynamicIslandEnabled: () => settings.get().notifications.island,
     log: nativePluginsLog,
-    recalls: recallReader({
-      call: callMarket,
-      allowed: marketCatalogOn,
-      log: (level, message) => nativePluginsLog[level](message),
-    }),
+    recalls: recallReader({ call: callMarket, allowed: marketCatalogOn, log: logNativePlugins }),
+    keptRecalls: () => keptRecalls(userDataPath, logNativePlugins),
     onChanged: (snapshot) => broadcast('native-plugins:changed', snapshot),
   })
   // 防止 nativePlugins 与 settings.notifications.island 双向同步时产生重入循环。
@@ -3260,6 +3259,7 @@ async function start(): Promise<void> {
         thumbnails: true,
         partThumbnails: true,
         pinnedModels: true,
+        refreshOptions: true,
         maxPinnedModels: MAX_PINNED_MODELS,
         sessionImportV2: true,
         migration: true,

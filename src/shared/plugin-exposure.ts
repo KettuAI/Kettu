@@ -26,6 +26,7 @@ export const HOST_METHODS_OPEN = {
     'agents.environment',
     'agents.readOptions',
     'agents.readFirstOptions',
+    'agents.refreshOptions',
     'agents.details',
     'agents.claudeSettings',
     'agents.autoCompact',
