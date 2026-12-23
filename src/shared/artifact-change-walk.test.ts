@@ -276,6 +276,17 @@ describe('web artifact change-walk and entry resolution', () => {
     })
   })
 
+  it('keeps the width a canvas camera was left in, and nothing that is not one', () => {
+    const place = { kind: 'page', id: 'canvas-1' } as const
+    const camera = { x: 10, y: 20, z: 1, fitted: false }
+    const kept = (width: unknown) =>
+      parseArtifactPosition({ place, camera: { ...camera, width } })?.camera
+    expect(kept(560)).toEqual({ ...camera, width: 560 })
+    expect(kept(undefined)).toEqual(camera)
+    expect(kept(0)).toEqual(camera)
+    expect(kept('560')).toEqual(camera)
+  })
+
   it('keeps multi-HTML and canvas change-walk jumping working cleanly', () => {
     // Mixed update with one changed HTML page and non-HTML assets lands on the changed HTML page.
     const singlePageUpdate: ArtifactChanges = {

@@ -279,7 +279,7 @@ export function PageSheet({
             style={{ left: g.left + TAG_INSET, top: TAG_INSET }}
           />
         )}
-        {/* Narrow, the pill above says which version this is. */}
+        {/* Narrow, the dock says which version this is; an earlier one opened has the notice. */}
         {room > 0 && before !== null && tier !== 'narrow' && (
           <span className="aps-before" style={{ left: g.left + TAG_INSET, top: TAG_INSET }}>
             {t('sheet.before', { version: before })}

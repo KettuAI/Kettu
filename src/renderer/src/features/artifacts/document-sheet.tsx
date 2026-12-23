@@ -160,6 +160,8 @@ interface Draft {
   box: DocBox
   /** The words selected, which the frame marks while the comment is written. */
   quote: string | null
+  /** Words are written in it, so nothing but its own buttons closes it. */
+  typed?: boolean
 }
 
 /** A document's sections as the bar offers them, and the way to one. */
@@ -308,6 +310,12 @@ export function DocumentSheet({
   const [embedded, setEmbedded] = useState(false)
   const [draft, setDraft] = useState<Draft | null>(null)
   const [openThread, setOpenThread] = useState<string | null>(null)
+  // An empty comment box goes with the mode it was opened in.
+  const [draftMode, setDraftMode] = useState(mode)
+  if (draftMode !== mode) {
+    setDraftMode(mode)
+    if (draft && !draft.typed) setDraft(null)
+  }
   const [selection, setSelection] = useState<Selection | null>(null)
   const selectionRef = useRef<Selection | null>(null)
   useEffect(() => {
@@ -573,6 +581,8 @@ export function DocumentSheet({
           setEmbedded(true)
           return
         case 'pick': {
+          // A double click picks words; their own bar offers the comment.
+          if (selectionRef.current) return
           const existing = comments.blocks
             ? matchingOpenThread(
                 comments.threads ?? [],
@@ -612,6 +622,7 @@ export function DocumentSheet({
           const next = doc.at === null ? null : (doc as Selection)
           selectionRef.current = next
           setSelection(next)
+          if (next) setDraft((d) => (d && d.quote === null && !d.typed ? null : d))
           return
         }
         case 'format':
@@ -1276,7 +1287,16 @@ export function DocumentSheet({
                   height: draft.box.height,
                 }
                 return (
-                  <div key={`${draft.at}`} ref={popRef} className="ads-pop" style={popStyle(place)}>
+                  <div
+                    key={`${draft.at}`}
+                    ref={popRef}
+                    className="ads-pop"
+                    style={popStyle(place)}
+                    onInput={(event) => {
+                      const typed = (event.target as HTMLTextAreaElement).value !== ''
+                      setDraft((d) => d && { ...d, typed })
+                    }}
+                  >
                     {comments.draft(anchor, () => setDraft(null))}
                   </div>
                 )

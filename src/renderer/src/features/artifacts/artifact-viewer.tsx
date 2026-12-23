@@ -1747,7 +1747,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             reloads={artifact.reloads}
             since={since}
             editor={latest ? (editor ?? undefined) : undefined}
-            before={earlier}
+            before={comparing ? earlier : null}
             stopped={artifact.stopped}
             onRestart={artifact.restart}
             onReload={artifact.reload}
