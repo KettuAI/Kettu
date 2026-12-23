@@ -250,6 +250,8 @@ export interface SyncConflictCopy {
   remoteValue: unknown
   localChecksum: string
   remoteChecksum: string
+  /** The item the other version came as, when that is the same memory under another project name. */
+  fromItemId?: string
   resolved: boolean
 }
 
