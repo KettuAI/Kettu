@@ -1,3 +1,4 @@
+import { transcriptCommands } from '@shared/console-transcript'
 import type { Platform } from '@shared/platform'
 import { sessionHost } from '@renderer/lib/host'
 import { hostPlatform } from '@renderer/lib/platform'
@@ -18,15 +19,17 @@ export function isTranscript(language: string): boolean {
   return TRANSCRIPT.has(language.toLowerCase())
 }
 
-/** What a block runs: a transcript's `$ ` lines, else the whole block. */
-export function blockCommand(code: string, language: string): string {
-  const text = code.replace(/\n$/, '')
-  if (!isTranscript(language)) return text
-  return text
-    .split('\n')
-    .filter((line) => line.startsWith('$ '))
-    .map((line) => line.slice(2))
-    .join('\n')
+/**
+ * What Copy takes from a block and what Run runs: a transcript's commands, else the whole block.
+ * A transcript whose commands cannot be told from its output is copied as it shows, and one that
+ * is not whole does not run, which `run` is null for.
+ */
+export function blockCommand(code: string, language: string): { copy: string; run: string | null } {
+  const text = code.replace(/\r?\n$/, '')
+  if (!isTranscript(language)) return { copy: text, run: text }
+  const commands = transcriptCommands(text)
+  if (!commands || commands.text.trim() === '') return { copy: text, run: null }
+  return { copy: commands.text, run: commands.complete ? commands.text : null }
 }
 
 /** The system of the host a session is on, or null while another host is not known yet. */
