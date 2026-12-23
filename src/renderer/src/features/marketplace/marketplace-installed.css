@@ -1143,12 +1143,13 @@
   font-weight: var(--weight-semibold);
 }
 
-/* One pixel wide and scaled to its tab, so it slides and resizes without layout. */
+/* Scaled to its tab, so it slides and resizes without layout. Its own width is large, since the
+   browser rounds it to whole device pixels and scaling a narrow one would multiply the error. */
 .mk5-ktabs__line {
   position: absolute;
   top: 0;
   left: 0;
-  width: 1px;
+  width: 1000px;
   height: 2px;
   background: var(--fill-ink);
   transform-origin: 0 0;

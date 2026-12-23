@@ -3,6 +3,7 @@ import { DragDropProvider, PointerSensor, type DragEndEvent } from '@dnd-kit/rea
 import { isSortable } from '@dnd-kit/react/sortable'
 import { ArrowRight01Icon, PieChartIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { accountBalances } from '@shared/account-balances'
 import type { ProviderBalance } from '@shared/agent-host'
 import {
   decodeProviderModelChoice,
@@ -76,6 +77,7 @@ import { botEmptyStartKey, resolveBotEmptyStart, useBotsStore } from '@renderer/
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { movePlanCard, usePlanCardOrder } from '@renderer/stores/plan-order'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { planLimitWays, readLimitsThrough, setUsageView } from '@renderer/stores/usage'
 import { ONLINE_HOSTS, openUsage, useViewStore } from '@renderer/stores/view'
@@ -104,6 +106,7 @@ import {
   type RingCardRef,
 } from './model'
 import { PlanLimitCard, PlanLimitCardDetails } from './plan-limit-card'
+import { UsageButton } from './usage-button'
 
 /**
  * Reads the plan limits the popover lists again, each account once through one of its hosts; the
@@ -187,7 +190,7 @@ function useAccountsWithLimits(focusHost?: string | null): AccountAgent[] {
     const withLimits = accountAgents(shown, readings).filter(
       (a) =>
         a.limits.length > 0 ||
-        (a.agent.balances?.length ?? 0) > 0 ||
+        accountBalances(a.agent).length > 0 ||
         (a.agent.providers?.some((p) => (p.usage?.limits.length ?? 0) > 0) ?? false),
     )
     return focusUnidentifiedAccounts(withLimits, targetHost)
@@ -556,7 +559,10 @@ function useReconciledPlanCards(
   }, [accounts, windowHosts, byHost, ringSources, now])
 }
 
-/** The current account's plan windows or balance, with a popover for all accounts. */
+/**
+ * The current account's plan windows or balance, with a popover for all accounts; without either,
+ * the way to Usage while the sidebar hides its page.
+ */
 export function PlanRing({
   placement = 'footer',
   tabIndex,
@@ -674,6 +680,10 @@ export function PlanRing({
       !activeProvider &&
       agentsOn(s, shownAgent.hostId).byId[shownAgent.agentId]?.limitsPending === true,
   )
+  // With Usage out of the sidebar, the ring's place still leads there. Not before the agents are
+  // known, or the button would flash where the ring is about to be.
+  const usageHidden = useSettingsStore((s) => s.settings.appearance.sidebarHidden.includes('usage'))
+  const agentsLoaded = useAgentsStore((s) => s.loaded)
   if (!shown && open) setOpen(false)
   if (!shown && hoverOpen) setHoverOpen(false)
   if (!shown) {
@@ -687,6 +697,8 @@ export function PlanRing({
       >
         <Spinner aria-hidden className="size-4" />
       </span>
+    ) : usageHidden && agentsLoaded ? (
+      <UsageButton placement={placement} tabIndex={tabIndex} />
     ) : null
   }
 

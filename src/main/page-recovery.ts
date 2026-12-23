@@ -85,8 +85,9 @@ export function watchPage(window: BrowserWindow, wanted: boolean): void {
 /**
  * Before the window shows: a page that lost its process loads again, and the window shows once it
  * has drawn, so it never shows empty. True when the window will show, or is asking, by itself.
+ * `show` replaces the plain showing of a window that has not been up yet.
  */
-export function revivePage(window: BrowserWindow): boolean {
+export function revivePage(window: BrowserWindow, show: () => void = () => window.show()): boolean {
   const page = pages.get(window)
   if (!page) return false
   page.wanted = true
@@ -101,7 +102,7 @@ export function revivePage(window: BrowserWindow): boolean {
     window.once('ready-to-show', () => {
       if (window.isDestroyed()) return
       if (window.isMinimized()) window.restore()
-      window.show()
+      show()
       window.focus()
     })
   }

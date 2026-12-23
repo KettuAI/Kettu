@@ -2,7 +2,12 @@
 // it, what the page sends back, and the checks a client makes of it. Everything a page sends is
 // untrusted: only the shapes below pass, each field capped.
 
-import { RUNTIME_PATH, RUNTIME_VERSION, type RuntimeAnswer } from '../artifact-capabilities'
+import {
+  RUNTIME_MESSAGE_BYTES,
+  RUNTIME_PATH,
+  RUNTIME_VERSION,
+  type RuntimeAnswer,
+} from '../artifact-capabilities'
 import { artifactPathProblem, isHtmlPath } from '../artifact-files'
 import { MAX_ARTIFACT_SCROLL_PX } from '../artifact-scroll'
 import { parseDeckReport, type DeckDrive, type DeckReport } from './deck-sheet'
@@ -13,6 +18,8 @@ export { RUNTIME_PATH, RUNTIME_VERSION, type RuntimeAnswer }
 
 /** The most a page's message may be, as UTF-8 bytes. */
 export const MESSAGE_BYTES = 64 * 1024
+/** The most a message with the cells a user copied may be, which are longer than any report. */
+export const COPY_MESSAGE_BYTES = RUNTIME_MESSAGE_BYTES
 
 export const SNIPPET_CHARS = 120
 /** The most elements a single marquee selection may report. */
@@ -138,6 +145,12 @@ export interface SelectMessage {
   anchor?: AnchorRectReport
   /** Current document scroll offset reported while scroll tracking is active. */
   scroll?: PageScrollReport
+}
+
+/** The most bytes `message` may be, still unchecked: more for copied cells than for the rest. */
+export function pageMessageLimit(message: unknown): number {
+  const book = isRecord(message) ? message.book : null
+  return isRecord(book) && book.t === 'copy' ? COPY_MESSAGE_BYTES : MESSAGE_BYTES
 }
 
 /** How a frame's messages are counted, each kind on its own. */

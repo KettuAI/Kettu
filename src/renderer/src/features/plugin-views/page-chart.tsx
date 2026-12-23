@@ -344,7 +344,7 @@ function Donut({ block }: { block: PluginChartBlock }) {
           <small>{active ? active.name : (block.series[0]?.name ?? '')}</small>
         </span>
       </div>
-      <ul className="kpv-donut__key">
+      <ul className="kpv-donut__key" data-selectable="">
         {slices.map((slice, i) => (
           <li
             key={i}
@@ -369,10 +369,10 @@ function Card({ block, children }: { block: PluginChartBlock; children: ReactNod
     <section className="kpv-panel kpv-chart" aria-label={title}>
       {(title || description || key) && (
         <header className="kpv-panel__head">
-          {title && <h3>{title}</h3>}
-          {description && <p>{description}</p>}
+          {title && <h3 data-selectable="">{title}</h3>}
+          {description && <p data-selectable="">{description}</p>}
           {key && (
-            <ul className="kpv-key">
+            <ul className="kpv-key" data-selectable="">
               {series.map(({ name }, s) => (
                 <li key={s}>
                   <i style={{ background: SERIES_COLORS[s] }} />

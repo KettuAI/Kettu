@@ -2,6 +2,7 @@
 // and its file; the approval for one the user has not approved, or that changed since, and Update
 // for one from the Kettu Marketplace whose listing has a newer version.
 
+import { useInstalledText } from './use-item-text'
 import { useEffect, useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
@@ -104,7 +105,6 @@ import {
   pinOf,
   pinValues,
   runsSteps,
-  workflowDescription,
   workflowGroup,
   workflowName,
   workflowState,
@@ -142,6 +142,7 @@ export function WorkflowListing({
   const scope = useHostScope()
   const { entries, loaded, error } = useWorkflows()
   const entry = entries.find((e) => e.id === id) ?? null
+  const texts = useInstalledText()
   const locale = i18n.language
   const [duplicating, setDuplicating] = useState(false)
   const [toggling, setToggling] = useState(false)
@@ -175,8 +176,9 @@ export function WorkflowListing({
   const state = workflowState(entry)
   const listed = listingOrigin(entry)
   const kettu = kettuPublisher(entry)
-  const name = workflowName(entry, locale)
-  const description = cleanItemCopy(workflowDescription(entry, locale))
+  const text = texts.workflow(entry)
+  const { name } = text
+  const description = cleanItemCopy(text.description)
   const related = entries
     .filter((e) => e.id !== entry.id && workflowGroup(e) === workflowGroup(entry))
     .slice(0, RELATED)

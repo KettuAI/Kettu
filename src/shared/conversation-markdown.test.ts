@@ -51,6 +51,7 @@ const context: ExportContext = {
     video: 'Video',
     subagent: 'Subagent',
     startedSession: (title) => `Started ${title}`,
+    emptyReply: 'The agent returned nothing.',
     failed: 'failed',
     cancelled: 'cancelled',
     separator: ': ',
@@ -107,6 +108,28 @@ function sections(markdown: string): { heading: string; blocks: Node[] }[] {
 const headings = (markdown: string) => sections(markdown).map((section) => section.heading)
 
 describe('an exported conversation', () => {
+  it('says where the agent returned nothing', () => {
+    const end = (id: string): ThreadEntry => ({
+      kind: 'turn_end',
+      id,
+      stopReason: 'end_turn',
+      durationMs: 1,
+    })
+    const ask = user(text('Why?'))
+    const markdown = exported(
+      ask,
+      agent('\n'),
+      end('e:1'),
+      user(text('Well?')),
+      agent('A.'),
+      end('e:2'),
+    )
+    expect(markdown).toContain(
+      '## You\n\nWhy?\n\n## Agent\n\nThe agent returned nothing.\n\n## You',
+    )
+    expect(markdown.match(/returned nothing/g)).toHaveLength(1)
+  })
+
   it.each([
     ['backticks', '```ts\nconst a = 1', '```', 'const a = 1'],
     ['tildes', '~~~\nconst a = 1', '~~~', 'const a = 1'],

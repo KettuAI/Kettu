@@ -11,6 +11,7 @@ import {
 import type { ThreadJumps } from './thread'
 import { useJumpToMessage } from './outline/use-jump'
 import { findPassage } from './passage-range'
+import { letSmoothScroll } from './scroll-steady'
 
 // Painted over the passages of comments waiting in the composer, and more strongly over the one
 // whose row is pointed at. Highlights are named once for the document, so every thread on screen
@@ -203,6 +204,7 @@ export function ReplyMarks({
         if (!rect) return false
         const bounds = view.getBoundingClientRect()
         const top = view.scrollTop + rect.top - bounds.top - view.clientHeight / 3
+        letSmoothScroll(view)
         view.scrollTo({ top, behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
         if (
           options?.flash &&

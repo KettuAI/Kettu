@@ -3984,6 +3984,16 @@ const ENTRIES = {
     kind: 'info',
     get: (file) => file.diagnostics.verboseUntil !== null,
   },
+  'advanced.hardware-acceleration': {
+    section: 'advanced',
+    row: 'hardware-acceleration',
+    group: 'advanced.groups.graphics',
+    name: 'advanced.hardwareAcceleration.name',
+    description: 'advanced.hardwareAcceleration.description',
+    keywords: 'advanced.hardwareAcceleration.keywords',
+    part: 'desktop',
+    kind: 'action',
+  },
   'advanced.debug-mode': {
     section: 'advanced',
     row: 'debug-mode',

@@ -8,6 +8,7 @@ import {
 } from 'react'
 import { ImageAdd02Icon, Copy01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import type { CarriedMedia } from '@shared/media'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -17,6 +18,7 @@ import {
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { ClipboardBlocked } from '@renderer/lib/clipboard-access'
 import { errorMessage } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { cn } from '@renderer/lib/utils'
@@ -57,7 +59,7 @@ export function MessagePicture({
   buttons?: boolean
   children: ReactNode
 } & Omit<ComponentProps<'span'>, 'children'>) {
-  const { t } = useTranslation('session')
+  const { t } = useTranslation(['session', 'common'])
   const [pointed, setPointed] = useState(false)
   const [copied, setCopied] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
@@ -65,12 +67,23 @@ export function MessagePicture({
 
   const show = (frame: HTMLElement) =>
     setPointed(buttons && frame.offsetWidth >= ROOMY.width && frame.offsetHeight >= ROOMY.height)
+  const failed = (text: 'viewer.copyFailed' | 'viewer.saveFailed') => (error: unknown) =>
+    toast(`${t(text)} ${errorMessage(error)}`, undefined, { tone: 'warning' })
+  const save = (media: string | CarriedMedia) =>
+    void window.kettu.media.saveAs(media).catch(failed('viewer.saveFailed'))
   const copy = (done: () => void) => {
     readPicture(picture)
-      .then(({ media, mimeType }) => copyPicture(media, mimeType))
-      .then(done, (error: unknown) =>
-        toast(`${t('viewer.copyFailed')} ${errorMessage(error)}`, undefined, { tone: 'warning' }),
+      .then(({ media, mimeType }) =>
+        copyPicture(media, mimeType).then(done, (error: unknown) => {
+          if (!(error instanceof ClipboardBlocked)) throw error
+          toast(
+            t('common:clipboard.noPictures'),
+            { label: t('common:clipboard.savePicture'), onClick: () => save(media) },
+            { tone: 'warning' },
+          )
+        }),
       )
+      .catch(failed('viewer.copyFailed'))
   }
   const copyFromButton = () =>
     copy(() => {

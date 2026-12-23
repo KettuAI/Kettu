@@ -521,6 +521,7 @@
     "inputCut": "Too long to edit here. Only the start is shown.",
     "typedTooLong": "Not written: a cell holds at most 32,767 characters, and a formula 8,192.",
     "unwritten": "Not written to {{cell}}: the cell shown had changed. Check it and type again.",
+    "copyTooLong": "Not copied: these cells hold too much for one copy. Select fewer.",
     "comment": "Comment",
     "filter": "Filter",
     "format": {

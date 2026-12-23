@@ -232,6 +232,7 @@ import {
   sidebarScroller,
   useSidebarGlide,
 } from './sidebar-glide'
+import { useShownRows } from './shown-rows'
 import { setSidebarTabStopKey, tabStopKey, useIsGroupTabStop } from './tab-stop-store'
 import { useOpenProject } from './use-open-project'
 import { SidebarFilterBar } from './sidebar-view-controls'
@@ -319,6 +320,7 @@ export function SidebarList() {
   const { t } = useTranslation(['sidebar', 'common'])
   const listRef = useRef<HTMLDivElement>(null)
   useSidebarGlide(listRef)
+  useShownRows(listRef)
   const projects = useProjectsStore((s) => s.projects)
   const visibleProjects = useMemo(() => activeProjects(projects), [projects])
   const nameHints = useMemo(() => projectNameHints(visibleProjects), [visibleProjects])

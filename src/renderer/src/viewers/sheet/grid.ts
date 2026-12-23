@@ -12,7 +12,13 @@ import {
   type IDisposable,
   type Univer,
 } from '@univerjs/presets'
-import type { FRange, FWorkbook, FWorksheet } from '@univerjs/preset-sheets-core'
+import {
+  CopyCommand,
+  CutCommand,
+  type FRange,
+  type FWorkbook,
+  type FWorksheet,
+} from '@univerjs/preset-sheets-core'
 import {
   shownSheetIndex,
   cellName,
@@ -45,6 +51,7 @@ import {
   type BookSelection,
   type BookStats,
 } from '@shared/artifact-runtime/workbook-sheet'
+import { copyOutside } from './copy'
 import { deferLongCells } from './long-cell'
 import {
   keptOfSheet,
@@ -75,6 +82,8 @@ export interface GridEvents {
   hovered: (at: CellAt | null) => void
   /** A long cell's text is about to be laid out for an edit, which blocks the page, or was. */
   opening: (now: boolean) => void
+  /** The user copied or cut cells; false leaves them to the grid to write to the clipboard. */
+  copied: (text: string, html: string) => boolean
 }
 
 /** A chart where it shows: its place in the page, in CSS pixels, and what it draws. */
@@ -106,6 +115,8 @@ export class Grid {
   private highlights: IDisposable[] = []
   /** Who redraws what lies over the grid when it scrolls, switches sheet or recalculates. */
   private readonly watchers = new Set<() => void>()
+  /** Takes what the grid copies while a menu's command is answered. */
+  private taking: ((text: string, html: string) => void) | null = null
   private readonly listeners: IDisposable[] = []
 
   private constructor(
@@ -200,6 +211,24 @@ export class Grid {
     if (this.book?.isCellEditing()) await this.book.endEditingAsync(true)
   }
 
+  /**
+   * Copies or cuts the selected cells into the event of a menu's command; false when that is not
+   * the grid's to do, as while a cell is open for typing.
+   */
+  copySelection(cut: boolean, into: DataTransfer): boolean {
+    if (!this.book || this.book.isCellEditing()) return false
+    let copied = false
+    this.taking = (text, html) => {
+      into.setData('text/plain', text)
+      into.setData('text/html', html)
+      copied = true
+    }
+    // The grid gets to its writing before this returns.
+    void this.api.executeCommand(cut ? CutCommand.id : CopyCommand.id)
+    this.taking = null
+    return copied
+  }
+
   /** Calls `fn` when what lies over the grid should be drawn again; returns the stop. */
   watch(fn: () => void): () => void {
     this.watchers.add(fn)
@@ -220,6 +249,13 @@ export class Grid {
       if (this.book) this.api.disposeUnit(this.book.getId())
       this.book = this.api.createWorkbook(univerData(book, this.face)) as FWorkbook
       // The services it uses are there once the engine has made its first workbook.
+      if (!this.longCells) {
+        copyOutside(this.univer, (text, html) => {
+          if (!this.taking) return this.events.copied(text, html)
+          this.taking(text, html)
+          return true
+        })
+      }
       this.longCells ??= deferLongCells(
         this.univer,
         () => this.editable,

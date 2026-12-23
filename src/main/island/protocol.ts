@@ -187,6 +187,8 @@ export type MainToIsland =
       kind: PopKind
       title: string
       body: string
+      /** Says the state in place of the kind's own word; an older helper ignores it. */
+      label?: string
       /** Whose mark leads a pop with no row; null or absent for Kettu's fox. */
       mark?: IslandMark | null
       /** A plan limit window's displayed percentage (used or left), for its ring. */

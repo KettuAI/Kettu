@@ -19,6 +19,7 @@ import {
   PLUGIN_FRAME_DOCUMENT_BYTES,
   PLUGIN_FRAME_HEADER_CSP,
 } from '@shared/plugin-frame/policy'
+import { onPageGone } from '../page-cleanup'
 import { refuseRequests } from '../request-filter'
 
 export const GENUI_SCHEME = 'kettu-genui'
@@ -167,7 +168,7 @@ export class GenUiFrames {
     if (this.watched.has(contents)) return
     this.watched.add(contents)
     contents.on('did-navigate', () => this.clear(contents))
-    contents.once('destroyed', () => this.clear(contents))
+    onPageGone(contents, () => this.clear(contents))
   }
 
   /** Whether `url` is an active isolated GenUI frame root URL registered for `contents`. */
@@ -192,6 +193,12 @@ export class GenUiFrames {
   isPluginFrame(frame: WebFrameMain | null | undefined): boolean {
     const host = frameGenUi(frame)
     return host !== null && this.kindOf(host) === 'plugin'
+  }
+
+  /** Whether app shortcuts typed in `frame` go to the app: in a card and in a plugin's page. */
+  passesKeys(frame: WebFrameMain | null | undefined): boolean {
+    const host = frameGenUi(frame)
+    return host !== null && this.kindOf(host) !== undefined
   }
 }
 

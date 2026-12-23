@@ -7,6 +7,7 @@ import type { SessionFindMatch } from '@shared/agent-host'
 import { emitAppEvent } from '@renderer/app/events'
 import { MessageScrollerProvider } from '@renderer/components/ui/message-scroller'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import { MarkdownFindBar } from '@renderer/features/files/markdown-find-bar'
 import { clearFileFindMarks, setFileFindMarks } from '@renderer/features/files/markdown-find-marks'
 import { FindInSession } from '@renderer/features/session/find/find-in-session'
 import { clearMarks, entryRangesOf, setMarks } from '@renderer/features/session/find/find-marks'
@@ -188,5 +189,82 @@ describe('two find bars at once', () => {
     expect(painted('file-find-match')).toEqual(['b'])
     clearFileFindMarks(left)
     expect(highlights.size).toBe(0)
+  })
+})
+
+describe('finding inside folded parts of a previewed file', () => {
+  const FOLDED = `
+    <details id="outer"><summary>More</summary><p>outer budget</p>
+      <details id="inner"><summary>Inner</summary><p>deep budget</p></details>
+    </details>
+    <details id="mine" open><summary>Mine</summary><p>my budget</p></details>
+    <p>plain budget</p>`
+
+  function Preview() {
+    const viewport = useRef<HTMLDivElement>(null)
+    const content = useRef<HTMLDivElement>(null)
+    return (
+      <TooltipProvider>
+        <MarkdownFindBar
+          readerKey="file"
+          contentKey="text"
+          viewportRef={viewport}
+          contentRef={content}
+        />
+        <div ref={viewport}>
+          <div ref={content} dangerouslySetInnerHTML={{ __html: FOLDED }} />
+        </div>
+      </TooltipProvider>
+    )
+  }
+
+  async function find(query: string) {
+    const { container } = render(<Preview />, guard.rootOptions)
+    act(() => emitAppEvent({ kind: 'find-in-file', target: 'file' }))
+    await wait(50)
+    const input = container.querySelector<HTMLInputElement>('.km-find__input')!
+    fireEvent.change(input, { target: { value: query } })
+    return {
+      container,
+      input,
+      count: () => container.querySelector('.km-find__count')?.textContent,
+      open: () => [...container.querySelectorAll('details[open]')].map((fold) => fold.id),
+    }
+  }
+
+  it('opens every level around the match, and folds them again after it', async () => {
+    const { input, count, open } = await find('budget')
+    expect(count()).toBe('1 / 4')
+    expect(open()).toEqual(['outer', 'mine'])
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(open()).toEqual(['outer', 'inner', 'mine'])
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(open()).toEqual(['mine'])
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true })
+    expect(open()).toEqual(['outer', 'inner', 'mine'])
+    fireEvent.keyDown(input, { key: 'Escape' })
+    expect(open()).toEqual(['mine'])
+  })
+
+  it('leaves a title that shows anyway folded', async () => {
+    const { count, open } = await find('Inner')
+    expect(count()).toBe('1 / 1')
+    expect(open()).toEqual(['outer', 'mine'])
+  })
+
+  it('keeps what the user opened or closed meanwhile', async () => {
+    const { container, input, open } = await find('deep')
+    expect(open()).toEqual(['outer', 'inner', 'mine'])
+    const outer = container.querySelector<HTMLDetailsElement>('#outer')!
+    const toggle = () => {
+      const before = outer.open
+      fireEvent.click(outer.querySelector('summary')!)
+      // happy-dom may not toggle by itself.
+      outer.open = !before
+    }
+    toggle()
+    toggle()
+    fireEvent.keyDown(input, { key: 'Escape' })
+    expect(open()).toEqual(['outer', 'mine'])
   })
 })

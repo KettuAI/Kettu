@@ -2,6 +2,12 @@
 
 import type { PlanLimit } from '@shared/agent-host'
 
+/**
+ * The harnesses whose every read says whether paid or granted usage covers a reached limit, so an
+ * earlier read's `extraUsage` is never carried over once it runs out.
+ */
+export const OWN_EXTRA_USAGE: ReadonlySet<string> = new Set(['kiro', 'qoder', 'qoder-cn'])
+
 /** `limits` with the models and the steadier reset time of the ones `known` already. */
 export function mergeObserved(
   limits: readonly PlanLimit[],

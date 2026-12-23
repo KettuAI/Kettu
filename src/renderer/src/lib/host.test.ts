@@ -3187,6 +3187,140 @@ describe('plan-limit views respect officialDisabled (#6702)', () => {
     expect(singleUsage.cards.every((card) => card.showHostLabel === false)).toBe(true)
   })
 
+  describe('OpenCode workspaces and own balances on the Usage page', () => {
+    const now = 1_800_000_000_000
+    const limit = (usedPercent: number, ago: number) => ({
+      window: 'rolling',
+      label: 'Rolling',
+      usedPercent,
+      resetsAt: now + 3_600_000,
+      state: 'ok' as const,
+      observedAt: now - ago,
+    })
+    const agentOf = (overrides: Partial<AgentStatus>): AgentStatus =>
+      ({
+        id: 'opencode',
+        harnessId: 'opencode',
+        harnessName: 'OpenCode',
+        name: 'OpenCode',
+        state: 'available',
+        signIn: 'signed-in',
+        account: { kind: 'external', label: 'OpenCode Console', email: null },
+        limits: [],
+        capabilities: { reports: true },
+        ...overrides,
+      }) as AgentStatus
+    const openCode = (
+      workspace: string | undefined,
+      usedPercent: number,
+      ago: number,
+      state: 'ready' | 'error' = 'ready',
+    ) =>
+      agentOf({
+        providers: [
+          {
+            id: 'opencode',
+            name: 'OpenCode Console',
+            methods: [],
+            accounts: [],
+            loginCommand: '',
+            usage: {
+              state,
+              limits: [limit(usedPercent, ago)],
+              balances: [],
+              observedAt: now - ago,
+              error: state === 'error' ? 'Usage could not be read.' : null,
+              ...(workspace ? { workspace } : {}),
+            },
+          },
+        ],
+      })
+    const cardsOf = (hosts: { hostId: string | null; agents: AgentStatus[] }[]) =>
+      usageCards(hosts, newestReadings(hosts), {}, {}, now).cards
+
+    it('is one card for one workspace, at its newest reading, with every computer (#9867)', () => {
+      const hosts = [
+        { hostId: null, agents: [openCode('hash-1', 20, 60_000)] },
+        { hostId: HOST_A, agents: [openCode('hash-1', 35, 1_000)] },
+      ]
+      const cards = cardsOf(hosts)
+      expect(cards).toHaveLength(1)
+      expect(cards[0]?.rings.map((ring) => ring.percent)).toEqual([35])
+      expect(cards[0]?.places.map((place) => place.hostId)).toEqual([null, HOST_A])
+      // The key is saved with the cards' order, so it names no workspace.
+      expect(cards[0]?.key).toBe('/opencode:opencode')
+
+      // A failed read keeps an older number, which the other computer's newer one replaces.
+      const failed = cardsOf([
+        { hostId: null, agents: [openCode('hash-1', 20, 60_000, 'error')] },
+        { hostId: HOST_A, agents: [openCode('hash-1', 35, 1_000)] },
+      ])
+      expect(failed.map((card) => [card.state, card.rings[0]?.percent])).toEqual([['ready', 35]])
+
+      // With the first computer away, the card is read through the other.
+      expect(limitWays(hosts, (hostId) => hostId === HOST_A).get('/opencode')).toEqual([
+        { hostId: HOST_A, agentId: 'opencode' },
+      ])
+      expect(limitWays(hosts, () => true).get('/opencode')).toEqual([
+        { hostId: null, agentId: 'opencode' },
+      ])
+    })
+
+    it('stays a card per computer when the workspace is another or not known (#9867)', () => {
+      for (const [mine, other] of [
+        ['hash-1', 'hash-2'],
+        ['hash-1', undefined],
+        [undefined, undefined],
+      ]) {
+        const cards = cardsOf([
+          { hostId: null, agents: [openCode(mine, 20, 60_000)] },
+          { hostId: HOST_A, agents: [openCode(other, 35, 1_000)] },
+        ])
+        expect(cards.map((card) => card.rings[0]?.percent)).toEqual([20, 35])
+      }
+    })
+
+    it('has a card for a DeepSeek Harness balance, and says a failed read (#10393)', () => {
+      const deepSeek = (balance: AgentStatus['balance'], signIn: AgentStatus['signIn']) =>
+        agentOf({
+          id: 'deepseek',
+          harnessId: 'deepseek',
+          name: 'DeepSeek Harness',
+          account: { kind: 'account', label: 'DeepSeek account', email: null },
+          capabilities: { reports: false } as AgentStatus['capabilities'],
+          signIn,
+          balance,
+        })
+      const wallets = [
+        { label: 'Recharge balance', amount: 88.5, currency: 'CNY' },
+        { label: 'Bonus balance', amount: 10, currency: 'CNY' },
+      ]
+      const usage = { limits: [], observedAt: now, error: null }
+      const ready = { ...usage, state: 'ready' as const, balances: wallets }
+      const only = (agent: AgentStatus) => cardsOf([{ hostId: null, agents: [agent] }])
+
+      expect(only(deepSeek(ready, 'signed-in'))).toMatchObject([
+        { state: 'ready', balances: wallets, totals: [{ amount: 98.5, currency: 'CNY' }] },
+      ])
+      expect(only(deepSeek({ ...ready, balances: [wallets[0]!] }, 'signed-in'))).toMatchObject([
+        { state: 'ready', balances: [wallets[0]], totals: [] },
+      ])
+      expect(
+        only(
+          deepSeek(
+            { ...usage, state: 'error', balances: [], error: 'Sign in again.' },
+            'signed-in',
+          ),
+        ),
+      ).toMatchObject([{ state: 'failed', limitsError: 'Sign in again.', readAt: null }])
+      expect(only(deepSeek(ready, 'required'))).toEqual([])
+
+      // It is read when the page opens, not only from Settings.
+      const hosts = [{ hostId: null, agents: [deepSeek(null, 'signed-in')] }]
+      expect([...limitWays(hosts, () => true).keys()]).toEqual(['/deepseek'])
+    })
+  })
+
   it('never merges quotas across uncertain-identity Claude Code agents even when observedAt differs (#8060)', () => {
     const now = 1_800_000_000_000
     const makeClaude = (overrides: Partial<AgentStatus>): AgentStatus =>

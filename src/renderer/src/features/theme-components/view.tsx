@@ -162,7 +162,12 @@ function draw(nodes: readonly TemplateNode[], scope: TemplateScope, drawing: Dra
         </Fragment>
       )
     }
-    const element = elementOf(node, index, scope, drawing)
+    const drawn = elementOf(node, index, scope, drawing)
+    // A button without an action is a stop too, such as one whose action does nothing now.
+    const element =
+      drawn && node.tag === 'button' && drawing.roving
+        ? cloneElement(drawn as ReactElement<Record<string, unknown>>, { tabIndex: -1 })
+        : drawn
     if (!element || node.action === undefined) return element
     const name = text(valueOf(node.action, scope))
     const action = Object.hasOwn(drawing.actions, name)

@@ -15,6 +15,7 @@ import {
   createProxyAgent,
   isLoopbackHost,
   normalizeProxyUrl,
+  redactCredentialsInText,
   resolveProxyForUrl,
   type ResolvedProxy,
   type SystemProxyResolver,
@@ -285,7 +286,11 @@ function exchange(options: Exchange): Promise<IncomingMessage> {
     outgoing.on('error', (error) => {
       signal.removeEventListener('abort', abort)
       if (agent) agent.destroy()
-      reject(signal.aborted ? signal.reason : new TypeError(error.message, { cause: error }))
+      if (signal.aborted) return reject(signal.reason as Error)
+      // Node names the proxy in a failed tunnel's error, with the sign-in its address carries.
+      error.message = redactCredentialsInText(error.message)
+      if (error.stack) error.stack = redactCredentialsInText(error.stack)
+      reject(new TypeError(error.message, { cause: error }))
     })
     outgoing.end(options.body ?? undefined)
   })

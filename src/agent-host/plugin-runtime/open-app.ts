@@ -9,13 +9,18 @@
 import { spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { close, constants, open } from 'node:fs'
-import { mkdtemp, realpath, rm } from 'node:fs/promises'
+import { realpath } from 'node:fs/promises'
 import { Socket } from 'node:net'
-import os from 'node:os'
 import path from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import type { Env } from '../find-command'
 import { runTool, type ProcessControl, type ProcessId } from '../process-tree'
+import {
+  makeProgramFolder,
+  PIPE_NAMES,
+  removeOnceOpen,
+  removeProgramFolder,
+} from './program-folders'
 
 /** A started program, as `child_process` gives one and as an opened app is made to look. */
 export interface ProgramChild {
@@ -112,8 +117,8 @@ export async function openApp(
 ): Promise<{ child: ProgramChild; root: ProcessId }> {
   const app = await realpath(bundle)
   const before = new Set(await appsAt(app))
-  const folder = await mkdtemp(path.join(os.tmpdir(), 'kettu-program-'))
-  const names = ['in', 'out', 'err'].map((name) => path.join(folder, name))
+  const folder = await makeProgramFolder()
+  const names = PIPE_NAMES.map((name) => path.join(folder, name))
   const pipes: Pipe[] = []
   try {
     await runTool('/usr/bin/mkfifo', ['-m', '600', ...names], TOOL_MS)
@@ -121,7 +126,7 @@ export async function openApp(
     still()
   } catch (error) {
     for (const { read, write } of pipes) for (const fd of [read, write]) closeFd(fd)
-    await rm(folder, { recursive: true, force: true })
+    await removeProgramFolder(folder)
     throw error
   }
   const [input, output, errors] = pipes as [Pipe, Pipe, Pipe]
@@ -156,7 +161,7 @@ export async function openApp(
   const release = (): void => {
     for (const fd of [input.read, output.write, errors.write]) closeFd(fd)
     child.stdin.destroy()
-    void rm(folder, { recursive: true, force: true }).catch(() => {})
+    void removeProgramFolder(folder)
   }
   const find = async (): Promise<number | null> =>
     (await appsAt(app).catch(() => [])).find((pid) => !before.has(pid)) ?? null
@@ -190,6 +195,8 @@ export async function openApp(
   }
 
   const found = pid
+  // Not left to the end of the app: when Kettu quits, nothing is done after it.
+  void removeOnceOpen(folder, found)
   const rows = await control.list().catch(() => [])
   const startedAt = rows.find((row) => row.pid === found)?.startedAt ?? Date.now()
   void opened.then(async () => {

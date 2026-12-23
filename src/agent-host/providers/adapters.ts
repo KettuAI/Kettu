@@ -24,6 +24,7 @@ import {
   providerModelEffortLevels,
   resolveProviderRoute,
 } from '@shared/agent-providers'
+import { piClaudeTraits, piThinkingLevels } from '@shared/pi-levels'
 import type { Platform } from '@shared/platform'
 import {
   isLoopbackUrl,
@@ -47,7 +48,6 @@ import { isKettuCatalog, setCatalog, type CodexWindow } from '../codex/model-cat
 import type { SealedConfigBackups } from '../config-backup'
 import { getEnv, type Env } from '../find-command'
 import { openCodeUserConfigFiles } from '../opencode/config-fingerprint'
-import { modelThinkingLevels } from '../pi/options'
 import { piAgentDir } from '../pi/session-files'
 import { isObject, readSettings } from '../settings-file'
 import {
@@ -74,7 +74,6 @@ import {
   PROVIDER_EXTENSION_SOURCE,
   PROVIDER_EXTENSION_VARIABLE,
 } from './provider-extension'
-import { piClaudeTraits } from './pi-claude'
 import type { ProviderPresetHint } from './port'
 
 /** Claude Code 用于自定义模型服务商的环境变量列表。 */
@@ -1000,10 +999,7 @@ export function buildSessionProviderLaunch(
         // The levels the entry offers, unless the user listed the model's own.
         effortLevels: modelMeta?.reasoningLevels?.length
           ? effortLevels
-          : modelThinkingLevels({
-              provider: providerKey,
-              ...piModels.find((m) => m.id === model)!,
-            }),
+          : piThinkingLevels(piModels.find((m) => m.id === model)!),
       }
     }
 

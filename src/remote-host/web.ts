@@ -15,6 +15,7 @@ import { ARTIFACT_ENTRY, artifactFileType, isHtmlPath } from '@shared/artifact-f
 import { parseServed, servedHtml } from '@shared/artifact-page'
 import {
   ARTIFACT_PERMISSIONS_POLICY,
+  NO_LINK_LOOKUPS,
   SANDBOX_DIRECTIVE,
   SANDBOX_FRAME_PATHS,
   SANDBOX_SHELL_HTML,
@@ -134,6 +135,7 @@ function frameHeaders(
 ): Record<string, string> {
   return {
     'Content-Security-Policy': frameCsp(host, folder, strict),
+    ...NO_LINK_LOOKUPS,
     'Permissions-Policy': ARTIFACT_PERMISSIONS_POLICY,
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
@@ -467,7 +469,7 @@ async function readRoot(root: string): Promise<Map<string, WebFile>> {
   return files
 }
 
-/** The empty document a plugin's own page is written into, on an origin of its own. */
+/** The empty document a plugin's own page or a card is written into, on an origin of its own. */
 function pluginShell(request: IncomingMessage, response: ServerResponse): void {
   const body = Buffer.from(SANDBOX_SHELL_HTML)
   response.writeHead(200, {

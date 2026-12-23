@@ -3,6 +3,7 @@
 // senders between them, the push gateway's for APNs and Web Push's for browsers. Only a host with
 // its Ed25519 key has them, since every push is signed.
 
+import { attentionBackgroundTasks } from '@shared/attention'
 import { t } from '@shared/hosts-text'
 import type {
   HostActivityLimit,
@@ -13,6 +14,7 @@ import type {
 } from '@shared/host-control'
 import { addLogSecret } from '@shared/log/process-log'
 import type { PairedDevice } from '@shared/remote/device'
+import type { HostAttention } from '@shared/remote/host-admin'
 import type { DiscoveryRequestEvent } from '@shared/remote/discovery'
 import {
   DEFAULT_CHOICES,
@@ -179,6 +181,8 @@ export function parseAttention(value: unknown): Attention | null {
     ) {
       attention.changedFiles = changedFiles
     }
+    const background = attentionBackgroundTasks(value as HostAttention)
+    if (background > 0) attention.body = t('push.stillRunning', { count: background, body })
   }
   if (kind === 'permission' && typeof request === 'object' && request !== null) {
     const { id, allow, deny, actionKind, quickOptions, diffAdded, diffRemoved } = request as Record<

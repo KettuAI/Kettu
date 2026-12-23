@@ -271,7 +271,14 @@ export interface Welcome {
   type: 'welcome'
   /** The version both sides speak from here on. */
   protocol: number
-  host: { name: string; platform: Platform; version: string; systemName?: string }
+  host: {
+    name: string
+    platform: Platform
+    version: string
+    systemName?: string
+    /** The device id the host connects to other hosts as, which tells it among their devices. */
+    deviceId?: string
+  }
   /** What the host offers beyond the base protocol. */
   features: string[]
   /** Who this device is on the host: the owner, for every paired device. */
@@ -618,7 +625,7 @@ export function parseWelcome(value: unknown): Welcome | null {
   if (type !== 'welcome' || !isVersion(protocol)) return null
   if (protocol < MIN_PROTOCOL_VERSION || protocol > PROTOCOL_VERSION) return null
   if (typeof host !== 'object' || host === null) return null
-  const { name, platform, version, systemName } = host as Record<string, unknown>
+  const { name, platform, version, systemName, deviceId } = host as Record<string, unknown>
   if (!isHostField(name) || !isClientField(platform) || !isClientField(version)) return null
   if (typeof device !== 'object' || device === null) return null
   const { id, name: deviceName } = device as Record<string, unknown>
@@ -632,6 +639,7 @@ export function parseWelcome(value: unknown): Welcome | null {
       platform: platform as Platform,
       version,
       ...(isHostField(systemName) ? { systemName } : {}),
+      ...(typeof deviceId === 'string' && DEVICE_ID.test(deviceId) ? { deviceId } : {}),
     },
     features: Array.isArray(features)
       ? features.filter((feature): feature is string => typeof feature === 'string')

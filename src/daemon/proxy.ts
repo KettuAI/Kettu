@@ -2,10 +2,14 @@
 // custom proxy, else the proxy variables the daemon runs with, plus automatic NO_PROXY bypass
 // for any active self-hosted relay (`ownRelay`).
 
+import { lookup } from 'node:dns'
 import { setGlobalProxyFromEnv } from 'node:http'
+import type { LookupFunction } from 'node:net'
 import type { Platform } from '@shared/platform'
+import { hasBypassRange } from '@shared/proxy-bypass'
 import { orderedEnabledOwnRelays, type ProxySettings, type SettingsFile } from '@shared/settings'
 import type { Env } from '../agent-host/find-command'
+import { proxyFetch } from '../agent-host/proxy-fetch'
 import { applyProxy } from '../agent-host/shell-env'
 
 const PROXY_VARIABLES = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY'].flatMap((name) => [
@@ -114,7 +118,8 @@ export function resetDaemonProcessProxyForTests(): void {
 
 /**
  * A fetch through the proxy `proxy()` sets. Node's fetch takes its proxy from the whole process,
- * so each request first sets it there when the setting changed since the last one.
+ * so each request first sets it there when the setting changed since the last one. Node knows no
+ * address ranges in NO_PROXY, so with one there each request is sent the way the agent host does.
  */
 export function proxiedFetch(
   proxy: () => ProxySettings,
@@ -122,7 +127,13 @@ export function proxiedFetch(
   ownRelayUrl?: () => OwnRelayBypassInput,
 ): (url: string, init: RequestInit) => Promise<Response> {
   return (url, init) => {
-    applyDaemonProcessProxy(proxy(), env, ownRelayUrl?.() ?? null)
-    return fetch(url, init)
+    const variables = applyDaemonProcessProxy(proxy(), env, ownRelayUrl?.() ?? null)
+    const noProxy = variables['NO_PROXY'] || variables['no_proxy'] || ''
+    if (!hasBypassRange(noProxy)) return fetch(url, init)
+    // A lookup of its own keeps a direct request off the process's fetch, which has the proxy.
+    const send = proxyFetch(() => variables, daemonPlatform(), {
+      lookup: lookup as LookupFunction,
+    })
+    return send(url, init)
   }
 }

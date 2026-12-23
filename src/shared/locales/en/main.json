@@ -125,8 +125,8 @@
     "quit": "Quit"
   },
   "notifications": {
-    "stillRunning_one": "{{count}} background task still running · {{body}}",
-    "stillRunning_other": "{{count}} background tasks still running · {{body}}",
+    "stillRunning_one": "Replied, {{count}} background task still running · {{body}}",
+    "stillRunning_other": "Replied, {{count}} background tasks still running · {{body}}",
     "testTitle": "Kettu",
     "testBody": "Notifications are on. This is how an agent that needs you will reach you.",
     "onHost": "{{host}} · {{title}}",
