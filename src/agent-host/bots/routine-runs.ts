@@ -534,7 +534,8 @@ export class BotRoutineRuns {
       }
     }
 
-    if (run.status === 'failed' || run.status === 'timed_out') {
+    // A Routine with a chat of its own says it there and nowhere else.
+    if (!routine.deliverTo && (run.status === 'failed' || run.status === 'timed_out')) {
       const reason = run.error?.message ?? `Routine ${run.status}`
       await this.host.channels.notifyOwnerAlert(
         botId,

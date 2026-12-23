@@ -428,6 +428,7 @@ import {
   setWorkError,
   workErrorCause,
 } from './outside-reasons'
+import { RoutineResults } from './routine-results'
 import { BotRoutineRuns } from './routine-runs'
 import { DeliveryActions } from './delivery-actions'
 import { WorkStall } from './work-stall'
@@ -446,6 +447,8 @@ export class BotManager {
   private readonly storage: BotStorage
   readonly channels: BotChannelManager
   private readonly channelInbound: ChannelInbound
+  /** Sends the results of Routines to the chats their owner picked. */
+  readonly routineResults: RoutineResults
   private readonly channelReplies: ChannelReplies
   private readonly bots = new WatchedMap<string, Bot>(() => this.sshAccessChanged())
   /** Bots whose sessions are being taken down or let go; they may use no server any more. */
@@ -853,7 +856,15 @@ export class BotManager {
         this.capRequestLevel(bot, request, target, temporary),
     })
     this.channelReplies = new ChannelReplies(this.channelRepliesHost())
-    this.channelInbound = new ChannelInbound(this.channelInboundHost())
+    const inboundHost = this.channelInboundHost()
+    this.channelInbound = new ChannelInbound(inboundHost)
+    this.routineResults = new RoutineResults({
+      ...inboundHost,
+      channels: this.channels,
+      inbound: this.channelInbound,
+      load: () => this.load(),
+      wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms).unref()),
+    })
     this.pages = new BotPages({
       load: () => this.load(),
       bots: this.bots,

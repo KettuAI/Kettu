@@ -1045,7 +1045,9 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
       'the Bot’s own workspace without creating a project worktree—enabling `allowSubsessions` lets ' +
       'that scheduled coordinator call `list_targets` and `start_session` to dispatch isolated ' +
       'worktree sub-sessions, and `reportPolicy` (`always` | `on_error` | `never`) controls ' +
-      'whether completed runs wake the Bot main chat.\n' +
+      'whether completed runs wake the Bot main chat. The user may pick, on the Routine’s page ' +
+      'alone, one paired private chat or joined group that gets the full result of each run; no ' +
+      'tool sets or changes it.\n' +
       '- Self-management (`get_bot`, `create_bot`, `update_bot`, `delete_bot`) & Kettu settings: ' +
       'call `get_bot` before `update_bot` when changing `grants` or `roleMarkdown` so existing ' +
       'entries are preserved; ONLY call mutating tools when the user explicitly asks. In an ' +

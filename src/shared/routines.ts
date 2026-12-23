@@ -4,6 +4,7 @@ import type { SessionSummary } from './agent-host'
 import { HARNESS_IDS, harnessOf } from './agents'
 import type { BotGrantLevel } from './bots'
 import type { WorkflowPermissionMode } from './permission-modes'
+import type { RoutineDelivery, RunDelivery } from './routine-delivery'
 import type { AgentId, HarnessId, StopReason, TokenTotals } from './thread'
 
 /** Every harness Kettu supports can run routines. */
@@ -139,6 +140,8 @@ export interface Routine {
   startedOutside?: true
   /** That session's turn, the lowest level of several; gone once the owner saves the Routine. */
   hold?: RoutineHold
+  /** The chat its results go to, which only the owner picks: no draft or change carries it. */
+  deliverTo?: RoutineDelivery
   createdAt: number
   updatedAt: number
   checkedThrough: number // every scheduled time up to here has run, been skipped or caught up
@@ -178,6 +181,7 @@ export type RoutineDraft = Omit<
   | 'startedOutside'
   | 'waitingKeptRunSessions'
   | 'hold'
+  | 'deliverTo'
 > & {
   /** Optional initial enabled state (defaults to true; external migrations pass false). */
   enabled?: boolean
@@ -236,6 +240,8 @@ export interface RoutineRun {
   usage: TokenTotals | null
   changedFiles: string[] // paths its edits touched, relative to the project
   seen: boolean
+  /** What became of its result, for a routine that sends it to a chat. */
+  delivery?: RunDelivery
 }
 
 /** How many runs of one routine the history reads at a time. */
