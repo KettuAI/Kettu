@@ -3411,7 +3411,6 @@
     "empty": "No branches yet. Send a message or edit an earlier prompt to explore branches.",
     "loading": "Loading branches…",
     "switching": "Switching…",
-    "retry": "Retry",
     "loadFailed": "Could not load branches: {{error}}",
     "switchFailed": "Could not switch branch: {{error}}",
     "blockedRunning": "Switching branches is disabled while the agent is running.",

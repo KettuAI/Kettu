@@ -3268,7 +3268,6 @@
     "empty": "暂无分支记录。发送消息或从历史消息重新编辑后即可在此浏览分支。",
     "loading": "正在加载分支…",
     "switching": "正在切换…",
-    "retry": "重试",
     "loadFailed": "加载分支失败：{{error}}",
     "switchFailed": "切换分支失败：{{error}}",
     "blockedRunning": "智能体运行中，暂时禁止切换分支。",

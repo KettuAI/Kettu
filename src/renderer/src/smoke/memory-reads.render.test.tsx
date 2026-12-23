@@ -93,7 +93,7 @@ describe('failed memory reads', () => {
     expect(read.current.items?.map((item) => item.id)).toEqual(['e0', 'e1', 'e2', 'e3', 'e4', 'e5'])
     expect(read.current).toMatchObject({ error: null, moreFailed: false })
   })
-  it('tells of a failed refresh under the old lists, until a retry works (#9498)', async () => {
+  it('tells of a failed refresh above the old lists, until a retry works (#9498)', async () => {
     useViewStore.setState({ settings: { open: true, section: 'memory', item: null } })
     let down = false
     const section = mount(
@@ -113,11 +113,10 @@ describe('failed memory reads', () => {
     down = true
     act(() => memoryChanged(null))
     await settle()
-    expect(ids()).toEqual(
-      expect.arrayContaining(['entry:g/mine', 'global-failed', 'project-failed']),
-    )
-    expect(ids().at(-1)).toBe('project-failed')
-    expect(ids().at(-2)).toMatch(/^entry:p\/tests\//)
+    const shown = ids()
+    expect(shown.indexOf('global-failed')).toBe(shown.indexOf('entry:g/mine') - 1)
+    expect(shown.at(-2)).toBe('project-failed')
+    expect(shown.at(-1)).toMatch(/^entry:p\/tests\//)
 
     down = false
     const { container } = render(
