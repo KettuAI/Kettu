@@ -20472,10 +20472,9 @@ export class SessionManager {
       const status = live.thread.session.status
       if (!CONNECTED.has(status) || status === 'starting' || status === 'auth_required') {
         // 即使会话处于 auth_required/failed/closed 等非活跃态，若仍有未决目标授权卡片，连接断开后须立即结算。
-        if (status !== 'starting') {
-          this.botTargets.reconcileBotTargetAccess(live, { force: 'ended' })
-          if (this.waitingCountOf(live) > 0) this.clearPermissions(live, 'withdrawn')
-        }
+        if (status === 'starting') continue
+        this.botTargets.reconcileBotTargetAccess(live, { force: 'ended' })
+        if (this.waitingCountOf(live) > 0) this.clearPermissions(live, 'withdrawn')
         continue
       }
       const turn = live.turn?.ended === false ? live.turn : null
@@ -38821,9 +38820,7 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     const workReq = live?.workRequests.get(requestId)
     if (live && workReq) {
-      if (!this.deps.botWorkRequestAnswered) {
-        throw notFound(t('session.waiting.permission.gone'))
-      }
+      if (!this.deps.botWorkRequestAnswered) throw notFound(t('session.waiting.permission.gone'))
       return this.deps
         .botWorkRequestAnswered(sessionId, requestId, answer, device)
         .then((result) => {
