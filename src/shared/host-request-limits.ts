@@ -48,6 +48,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'agents.cancelTask': HOST_MS,
   'agents.readOptions': AGENT_MS,
   'agents.readFirstOptions': AGENT_MS,
+  'agents.refreshOptions': AGENT_MS,
   'agents.refreshLimits': AGENT_MS,
   'agents.spendReset': AGENT_MS,
   'agents.details': AGENT_MS,

@@ -55,6 +55,8 @@ export interface AgentOptionsFile {
   agents: Partial<Record<AgentId, AgentOptions>>
   /** Last observed external config fingerprint per agent (host-only, never broadcast). */
   configFingerprints?: Partial<Record<AgentId, string>>
+  /** The program, by version and file, each agent's options were read from (host-only). */
+  programs?: Partial<Record<AgentId, string>>
   /** Last observed agent-native slash commands per agent and folder (host-only, never broadcast). */
   commands?: Partial<Record<AgentId, CachedAgentCommands>>
 }
@@ -928,6 +930,7 @@ function withModelSpeeds<T extends Pick<AgentOptions, 'speeds' | 'noSpeeds'>>(
 export class AgentOptionsStore {
   private readonly byAgent = new Map<AgentId, AgentOptions>()
   private readonly fingerprints = new Map<AgentId, string>()
+  private readonly programs = new Map<AgentId, string>()
   private readonly commands = new Map<AgentId, CachedAgentCommands>()
 
   constructor(
@@ -953,6 +956,9 @@ export class AgentOptionsStore {
       if (typeof fingerprint === 'string' && fingerprint.length > 0) {
         this.fingerprints.set(agentId, fingerprint)
       }
+    }
+    for (const [agentId, program] of Object.entries(file.programs ?? {}) as [AgentId, string][]) {
+      this.programs.set(agentId, program)
     }
     for (const [agentId, entry] of Object.entries(file.commands ?? {}) as [
       AgentId,
@@ -1028,6 +1034,17 @@ export class AgentOptionsStore {
     if (before === fingerprint) return
     if (fingerprint === null) this.fingerprints.delete(agentId)
     else this.fingerprints.set(agentId, fingerprint)
+    this.saveFile()
+  }
+
+  /** The program `agentId`'s cached options were read from, or null when it was not noted. */
+  programOf(agentId: AgentId): string | null {
+    return this.programs.get(agentId) ?? null
+  }
+
+  setProgram(agentId: AgentId, program: string): void {
+    if (this.programs.get(agentId) === program) return
+    this.programs.set(agentId, program)
     this.saveFile()
   }
 
@@ -1456,6 +1473,7 @@ export class AgentOptionsStore {
       ...(this.fingerprints.size > 0
         ? { configFingerprints: Object.fromEntries(this.fingerprints) }
         : {}),
+      ...(this.programs.size > 0 ? { programs: Object.fromEntries(this.programs) } : {}),
       ...(this.commands.size > 0 ? { commands: Object.fromEntries(this.commands) } : {}),
     })
   }
@@ -1749,6 +1767,16 @@ function slashCommandList(value: unknown): SlashCommand[] {
   return value.map(slashCommandOf).filter((entry): entry is SlashCommand => entry !== null)
 }
 
+function stringsByAgent(data: unknown): Partial<Record<AgentId, string>> {
+  const found: Partial<Record<AgentId, string>> = {}
+  if (!isRecord(data)) return found
+  for (const agentId of Object.keys(data).filter(isAgentId)) {
+    const value = data[agentId]
+    if (typeof value === 'string' && value.length > 0) found[agentId] = value
+  }
+  return found
+}
+
 // A cache of what the agents offered: an entry that does not parse is dropped, not the file.
 export function parseAgentOptionsFile(data: Record<string, unknown>): AgentOptionsFile | string {
   if (!isRecord(data.agents)) return 'agents is not an object'
@@ -1811,13 +1839,8 @@ export function parseAgentOptionsFile(data: Record<string, unknown>): AgentOptio
     const sanitized = sanitizeAgentOptionsEntry(rawEntry).entry
     if (sanitized && !holdsNothing(sanitized)) agents[agentId] = sanitized
   }
-  const configFingerprints: Partial<Record<AgentId, string>> = {}
-  if (isRecord(data.configFingerprints)) {
-    for (const agentId of Object.keys(data.configFingerprints).filter(isAgentId)) {
-      const value = data.configFingerprints[agentId]
-      if (typeof value === 'string' && value.length > 0) configFingerprints[agentId] = value
-    }
-  }
+  const configFingerprints = stringsByAgent(data.configFingerprints)
+  const programs = stringsByAgent(data.programs)
   const commands: Partial<Record<AgentId, CachedAgentCommands>> = {}
   if (isRecord(data.commands)) {
     for (const agentId of Object.keys(data.commands).filter(isAgentId)) {
@@ -1846,6 +1869,7 @@ export function parseAgentOptionsFile(data: Record<string, unknown>): AgentOptio
     version: 1,
     agents,
     ...(Object.keys(configFingerprints).length > 0 ? { configFingerprints } : {}),
+    ...(Object.keys(programs).length > 0 ? { programs } : {}),
     ...(Object.keys(commands).length > 0 ? { commands } : {}),
   }
 }
