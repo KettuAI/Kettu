@@ -1503,6 +1503,19 @@ describe('the host files', () => {
       version: 1,
       routines: [{ ...routine, keptRunSessions: 100 }],
     })
+    // Keeping all is a mark beside the largest number, since versions before 0.1.98 refuse the
+    // whole file for another one. A number another computer chose waits beside the one in effect.
+    const all = { ...routine, keptRunSessions: 200, keepAllRunSessions: true }
+    const waiting = { ...routine, keptRunSessions: 100, waitingKeptRunSessions: 10 }
+    expect(parseRoutinesFile({ routines: [all, waiting] })).toEqual({
+      version: 1,
+      routines: [all, waiting],
+    })
+    expect(
+      parseRoutinesFile({
+        routines: [{ ...routine, keepAllRunSessions: 'yes', waitingKeptRunSessions: 30 }],
+      }),
+    ).toEqual({ version: 1, routines: [routine] })
     expect(parseRoutinesFile({ routines: [{ ...routine, keptRunSessions: 30 }] })).toBe(
       'routine 0 is malformed',
     )
@@ -1595,6 +1608,11 @@ describe('the host files', () => {
           rememberedRepositories: ['packages/nested/deep'],
         },
       ],
+    })
+    expect(parseProjectsFile({ projects: [], followedMoves: ['a', 1, 'b'] })).toEqual({
+      version: 1,
+      projects: [],
+      followedMoves: ['a', 'b'],
     })
     expect(parseProjectsFile({ projects: [{ ...project, addedAt: -1 }] })).toBe(
       'project 0 is malformed',

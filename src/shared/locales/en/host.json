@@ -1792,6 +1792,7 @@
     "refused": "pi refused it"
   },
   "cline": {
+    "historyUnread": "Cline did not give the history of this session",
     "mode": {
       "name": "Mode",
       "plan": "Plan",
@@ -2776,6 +2777,16 @@
     "primaryFolderRequired": "The primary source folder cannot be removed",
     "duplicateFolder": "{{path}} is already listed in this project",
     "folderInOtherProject": "{{path}} already belongs to {{name}}",
+    "folderChanging": "A project's folder is being changed. Work can start again once that is done or cancelled.",
+    "folderRefused": "The project cannot have that folder.",
+    "folderInterrupted": "The change was interrupted, and everything was put back as it was. You can try again.",
+    "folderFile": "This file could not be written: {{file}} ({{reason}}). Close the program that uses it, or unlock it if it is locked or read-only, then try again.",
+    "folderSpace": "The disk is {{size}} short. Kettu keeps a copy of the files it replaces until the change is done, and its databases need some room to change.",
+    "folderStuck": "Changing a project's folder was interrupted, and this file could not be put back yet: {{file}} ({{reason}}). Close the program that uses it, or unlock it if it is locked or read-only, then try again. The old contents are kept, and Kettu opens no data until they are back.",
+    "folderDiskFull": "The disk is full. Free up some space, then try again.",
+    "folderStuckFull": "Changing a project's folder is not finished, because the disk is full. Free up some space, then try again. Nothing is lost, and Kettu opens no data until the change has ended.",
+    "folderHalf": "Changing a project's folder is not finished: this file could not be changed yet: {{file}} ({{reason}}). Close the program that uses it, or unlock it if it is locked or read-only, then try again. Other data already has the new folder, so Kettu opens none until this file has it too.",
+    "folderDamaged": "Changing a project's folder was interrupted, and the record of how far it got cannot be read: {{file}}. Only part of the data may have the new folder, so Kettu opens none. Please report this problem, and delete nothing beside this file: the old contents are kept there.",
     "conflictsWithDirectScratch": "{{path}} overlaps the folder currently used directly for no-project sessions. Change that folder or turn on per-session scratch-* subfolders in Settings > Storage first.",
     "nameTooLong": "Project name must be at most {{max}} characters",
     "repositoryOutsideProject": "Selected folder must be inside this project",

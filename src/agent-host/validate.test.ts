@@ -1759,6 +1759,14 @@ describe('createValidators', () => {
     ).toEqual({ path: '/a', repositoryPath: '/a/packages/nested/repo' })
     rejects(() => posix['projects.addRepository']({ path: '/a', repositoryPath: 'relative' }))
     rejects(() => windows['projects.addRepository']({ path: 'C:\\a', repositoryPath: '/posix' }))
+
+    for (const method of ['projects.checkFolder', 'projects.changeFolder'] as const) {
+      expect(posix[method]({ path: '/a', to: '/b' })).toEqual({ path: '/a', to: '/b' })
+      rejects(() => posix[method]({ path: '/a' }))
+      rejects(() => posix[method]({ path: '/a', to: 'relative' }))
+      rejects(() => posix[method]({ path: 'relative', to: '/b' }))
+      rejects(() => windows[method]({ path: 'C:\\a', to: '/posix' }))
+    }
   })
 
   it('keeps optional fields out when absent', () => {
@@ -1943,6 +1951,8 @@ describe('createValidators', () => {
   it('checks sessions.retry with and without optional switchAgent', () => {
     const retry = posix['sessions.retry']
     expect(retry({ sessionId: 's', extra: 1 })).toEqual({ sessionId: 's' })
+    expect(retry({ sessionId: 's', startOver: true })).toEqual({ sessionId: 's', startOver: true })
+    expect(() => retry({ sessionId: 's', startOver: 'yes' })).toThrow()
     expect(
       retry({
         sessionId: 's',
@@ -2367,6 +2377,24 @@ describe('routine requests', () => {
     })
     rejects(() => posix['routines.update']({ routineId, changes: { keptRunSessions: 0 } }))
     rejects(() => posix['routines.update']({ routineId, changes: { keptRunSessions: 1000 } }))
+  })
+
+  it('takes the mark to keep all only as a boolean, and counts for one of the choices', () => {
+    const routineId = 'r-0123456789ab'
+    const all = { keptRunSessions: 200, keepAllRunSessions: true }
+    expect(posix['routines.create']({ ...draft, ...all })).toMatchObject(all)
+    expect(posix['routines.update']({ routineId, changes: all })).toEqual({
+      routineId,
+      changes: all,
+    })
+    rejects(() => posix['routines.create']({ ...draft, keepAllRunSessions: 'yes' }))
+    rejects(() => posix['routines.update']({ routineId, changes: { keepAllRunSessions: 1 } }))
+    expect(posix['routines.countRemoved']({ routineId, keptRunSessions: 10 })).toEqual({
+      routineId,
+      keptRunSessions: 10,
+    })
+    rejects(() => posix['routines.countRemoved']({ routineId, keptRunSessions: 30 }))
+    rejects(() => posix['routines.countRemoved']({ keptRunSessions: 10 }))
   })
 
   it('validates botId on routine create and update', () => {

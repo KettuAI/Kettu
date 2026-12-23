@@ -241,7 +241,8 @@ export interface SessionView {
   usage: SessionUsage | null
   /** Ephemeral context snapshot; absent on hosts that only answer context requests. */
   context?: ContextReport
-  error: { message: string; detail?: string } | null
+  /** `canStartOver`: the agent may no longer have the session, so a new conversation is offered. */
+  error: { message: string; detail?: string; canStartOver?: true } | null
   turnStartedAt: number | null
   turnStartUsed: number | null // usage.used when the running turn started, for what it adds
   createdAt: number

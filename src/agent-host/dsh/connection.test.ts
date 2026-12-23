@@ -4503,6 +4503,48 @@ describe('dsh write-handle ownership serialization (#8278)', () => {
     }
   })
 
+  it('resumes at once in a new project folder and reports a session it does not have', async () => {
+    const root = await makeTempDir('kettu-dsh-folder-moved-')
+    const procs: ReturnType<typeof createLockCheckedDsh>[] = []
+    const connection = new DshConnection({
+      def: DEEPSEEK,
+      spec: {
+        command: 'dsh',
+        args: [],
+        env: {},
+        shell: false,
+        display: { command: 'dsh', args: [], env: {} },
+      },
+      env: { HOME: root, DSH_HOME: path.join(root, 'dsh') },
+      spawn: (req) => {
+        const p = createLockCheckedDsh({
+          procId: procs.length + 1,
+          activeWriters: new Map(),
+          signal: req.signal,
+          onRequest: (msg) =>
+            msg.method === 'session/resume'
+              ? { error: { code: -32000, message: 'session "gone" not found' } }
+              : undefined,
+        })
+        procs.push(p)
+        return p.child
+      },
+      hooks: { log: () => {}, traffic: () => {}, ignored: () => {}, account: () => {} },
+    })
+    try {
+      await expect(
+        connection.resumeSession('gone', root, {
+          providerLaunch: makeProviderLaunch(),
+          folderMoved: true,
+        }),
+      ).rejects.toThrow('session "gone" not found')
+      expect(procs[0]!.received.some((m) => m.method === 'session/prompt')).toBe(false)
+    } finally {
+      for (const p of procs) p.finishExit(0)
+      connection.close()
+    }
+  })
+
   it('retries transient session/resume write-handle contention on the same process and stops cleanly when persistent', async () => {
     const root = await makeTempDir('kettu-dsh-lock-retry-')
     const activeWriters = new Map<string, number>()

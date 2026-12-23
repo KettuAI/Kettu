@@ -1779,6 +1779,7 @@
     "refused": "pi 拒绝了这个请求"
   },
   "cline": {
+    "historyUnread": "Cline 没有给出这个会话的历史记录",
     "mode": {
       "name": "模式",
       "plan": "计划",
@@ -2759,6 +2760,16 @@
     "primaryFolderRequired": "主源文件夹无法移除",
     "duplicateFolder": "{{path}} 已在该项目中",
     "folderInOtherProject": "{{path}} 已属于项目 {{name}}",
+    "folderChanging": "正在更换一个项目的文件夹。完成或取消后才能开始新的运行。",
+    "folderRefused": "这个项目不能使用该文件夹。",
+    "folderInterrupted": "更换中断了，所有内容都已退回原样。可以再试一次。",
+    "folderFile": "没能写入这个文件：{{file}}（{{reason}}）。请关闭正在使用它的程序；如果它被锁定或设为只读，先解除，再试一次。",
+    "folderSpace": "磁盘空间不够，还差 {{size}}。更换完成前，Kettu 会保留被替换文件的副本，改动数据库也要占用一些空间。",
+    "folderStuck": "更换项目文件夹时中断，这个文件还没能放回原样：{{file}}（{{reason}}）。请关闭正在使用它的程序；如果它被锁定或设为只读，先解除，再重试。原来的内容都有备份，放回之前 Kettu 不会打开数据，以免损坏。",
+    "folderDiskFull": "磁盘满了。请腾出一些空间，再试一次。",
+    "folderStuckFull": "更换项目文件夹还没有完成，因为磁盘满了。请腾出一些空间，再重试。数据没有丢失，更换结束之前 Kettu 不会打开数据。",
+    "folderHalf": "更换项目文件夹还没有完成，这个文件暂时改不了：{{file}}（{{reason}}）。请关闭正在使用它的程序；如果它被锁定或设为只读，先解除，再重试。其他数据已经换到新文件夹，所以这个文件改好之前 Kettu 不会打开数据。",
+    "folderDamaged": "更换项目文件夹时中断，记录进度的文件读不出来：{{file}}。可能只有一部分数据换到了新文件夹，所以 Kettu 不会打开数据。请反馈这个问题，不要删除这个文件旁边的任何内容，原来的内容保存在那里。",
     "conflictsWithDirectScratch": "{{path}} 与当前直用的无项目会话默认目录存在路径重叠，请先在「设置 › 存储」更改该目录或开启“为每个会话创建独立 scratch-* 子目录”。",
     "nameTooLong": "项目名称最多 {{max}} 个字符",
     "repositoryOutsideProject": "请选择当前项目内的文件夹",

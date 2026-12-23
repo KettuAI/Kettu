@@ -182,6 +182,8 @@ export interface OpenParams {
 export interface OpenResult {
   /** Cline has the session, so its next request carries on from it. */
   stored: boolean
+  /** A resume found no session in Cline's store, or could not read what is there. */
+  missing?: 'none' | 'unread'
   settings: ClineSettings
   providers: ClineProvider[]
   models: ClineModel[]

@@ -2,13 +2,13 @@
 // for the New routine form. Keeps project, agent, option values, read roots, and Bot assignment
 // strictly aligned with the target host across window host switches and draft restores.
 
+import { keptRunsOf, type KeptRuns } from '@shared/kept-runs'
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import {
   DEFAULT_KEPT_RUN_SESSIONS,
   DEFAULT_SCHEDULE,
   DEFAULT_SCOPE,
   DEFAULT_TIME_LIMIT,
-  type KeptRunSessions,
   type PermissionScope,
   type RoutineDraft,
   type RoutineOption,
@@ -47,7 +47,7 @@ export interface NewRoutineFormState {
   userPickedAgent: boolean
   values: NewRoutineOptionValues
   timeLimit: TimeLimitMinutes
-  kept: KeptRunSessions
+  kept: KeptRuns
   scope: PermissionScope
   readRoots: string[]
   permissionMode: WorkflowPermissionMode | null
@@ -581,7 +581,7 @@ export function resolveInitialNewRoutineForm(
       userPickedAgent,
       values,
       timeLimit: copy?.draft.timeLimitMinutes ?? DEFAULT_TIME_LIMIT,
-      kept: copy?.draft.keptRunSessions ?? DEFAULT_KEPT_RUN_SESSIONS,
+      kept: copy ? keptRunsOf(copy.draft) : DEFAULT_KEPT_RUN_SESSIONS,
       scope: copy ? { ...copy.draft.scope } : { ...(seed?.scope ?? DEFAULT_SCOPE) },
       readRoots,
       permissionMode: copy?.draft.permissionMode ?? null,
