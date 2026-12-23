@@ -6,6 +6,8 @@ import {
   sessionImportDedupeKey,
   type DiscoverImportableParams,
   type DiscoverImportableResult,
+  type ImportableTitlesParams,
+  type ImportableTitlesResult,
   type PreviewImportableParams,
   type SessionImportBatchItemResult,
   type SessionImportBatchParams,
@@ -163,6 +165,11 @@ export class SessionImports {
       }
     }
     return this.host.deps.importDiscovery.discover(params)
+  }
+
+  /** Reads on for the titles a listing left pending. */
+  async importableTitles({ dedupeKeys }: ImportableTitlesParams): Promise<ImportableTitlesResult> {
+    return { titles: (await this.host.deps.importDiscovery?.readTitles(dedupeKeys)) ?? [] }
   }
 
   /** Ephemeral on-demand preview for a candidate session (never persisted or logged). */

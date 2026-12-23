@@ -53,6 +53,7 @@ const READS = new Set([
   'fileDiff',
   'get',
   'held',
+  'importableTitles',
   'incoming',
   'issue',
   'list',

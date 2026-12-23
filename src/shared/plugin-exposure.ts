@@ -162,6 +162,7 @@ export const HOST_METHODS_OPEN = {
     'sessions.archivedStats',
     'sessions.summary',
     'sessions.discoverImportable',
+    'sessions.importableTitles',
     'sessions.outlineTitles',
     'sessions.runningWork',
     'sessions.usages',

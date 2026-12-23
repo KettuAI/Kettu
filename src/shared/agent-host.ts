@@ -79,6 +79,8 @@ export type {
 import type { SessionFailureReason } from './session-failure'
 import type {
   DiscoverImportableParams,
+  ImportableTitlesParams,
+  ImportableTitlesResult,
   DiscoverImportableResult,
   DiscoveredImportProject,
   DiscoveredImportSession,
@@ -3701,6 +3703,11 @@ export interface HostContract extends PluginContract {
     params: DiscoverImportableParams
     result: DiscoverImportableResult
   }
+  // Reads on for the titles of listed sessions marked `titlePending`, a few at a time.
+  'sessions.importableTitles': {
+    params: ImportableTitlesParams
+    result: ImportableTitlesResult
+  }
   // Ephemeral on-demand preview for a discovered importable session (never persisted or logged).
   'sessions.previewImportable': {
     params: PreviewImportableParams
@@ -5523,6 +5530,7 @@ export const HOST_METHODS = [
   'sessions.discard',
   'sessions.import',
   'sessions.discoverImportable',
+  'sessions.importableTitles',
   'sessions.previewImportable',
   'sessions.importBatch',
   'sessions.registerImportConfigDir',
