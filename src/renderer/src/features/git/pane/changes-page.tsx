@@ -51,7 +51,7 @@ import { sameRepoPath } from '@renderer/stores/project-repos'
 import { type Loaded, peekFileDiff, useFileDiff } from '../use-git-data'
 import {
   committable,
-  isFileLeftOut,
+  leftOutFiles,
   leftOutExcept,
   resolveChangesDisplay,
   toggled,
@@ -145,7 +145,7 @@ export function ChangesPage({
     filesRef.current = files
   }, [files])
 
-  const leftOutSet = useMemo<ReadonlySet<string>>(() => new Set(leftOut), [leftOut])
+  const leftOutSet = useMemo(() => leftOutFiles(files, leftOut), [files, leftOut])
   const duplicatePaths = useMemo<ReadonlySet<string>>(() => {
     const seen = new Set<string>()
     const dupes = new Set<string>()
@@ -166,10 +166,7 @@ export function ChangesPage({
     }
     return { insertions: ins, deletions: del }
   }, [clean])
-  const ticked = useMemo(
-    () => clean.filter((file) => !isFileLeftOut(file, leftOutSet)),
-    [clean, leftOutSet],
-  )
+  const ticked = useMemo(() => clean.filter((file) => !leftOutSet.has(file)), [clean, leftOutSet])
   const state: TickState =
     ticked.length === 0 ? 'none' : ticked.length === clean.length ? 'all' : 'some'
 
@@ -222,9 +219,9 @@ export function ChangesPage({
   }, [])
 
   const handleTick = useCallback(
-    (path: string, on: boolean) => {
+    (file: ChangedFile, on: boolean) => {
       const current = useGitStore.getState().leftOut[projectPath] ?? NO_PATHS
-      setLeftOut(projectPath, toggled(current, path, on))
+      setLeftOut(projectPath, toggled(filesRef.current, current, file, on))
     },
     [projectPath],
   )
@@ -322,7 +319,7 @@ export function ChangesPage({
               indeterminate={state === 'some'}
               aria-label={t('pane.changes.tickAll')}
               onCheckedChange={() =>
-                setLeftOut(projectPath, state === 'all' ? clean.map(changeEntryKey) : [])
+                setLeftOut(projectPath, leftOutExcept(files, state === 'all' ? [] : null))
               }
             />
             <span className="font-medium text-primary">
@@ -396,7 +393,7 @@ export function ChangesPage({
                       status={status}
                       panelProjectPath={rowPanelProjectPath}
                       file={file}
-                      ticked={!isFileLeftOut(file, leftOutSet)}
+                      ticked={!leftOutSet.has(file)}
                       expanded={false}
                       shown={shownPath === file.path}
                       ambiguousPath={duplicatePaths.has(file.path)}
@@ -422,7 +419,7 @@ export function ChangesPage({
                     status={status}
                     panelProjectPath={rowPanelProjectPath}
                     file={file}
-                    ticked={!isFileLeftOut(file, leftOutSet)}
+                    ticked={!leftOutSet.has(file)}
                     expanded={expandedPaths.has(entryKey)}
                     shown={shownPath === file.path}
                     ambiguousPath={duplicatePaths.has(file.path)}
@@ -443,7 +440,7 @@ export function ChangesPage({
                   status={status}
                   panelProjectPath={rowPanelProjectPath}
                   file={file}
-                  ticked={!isFileLeftOut(file, leftOutSet)}
+                  ticked={!leftOutSet.has(file)}
                   expanded={expandedPaths.has(entryKey)}
                   shown={shownPath === file.path}
                   ambiguousPath={duplicatePaths.has(file.path)}
@@ -497,7 +494,7 @@ const FileEntry = memo(function FileEntry({
   shown: boolean
   /** True when another change row shares `file.path` (e.g. staged deletion + untracked file). */
   ambiguousPath: boolean
-  onTick: (key: string, on: boolean) => void
+  onTick: (file: ChangedFile, on: boolean) => void
   onToggle: (key: string) => void
   blocked: boolean
   /** Applies content-visibility containment to collapsed rows outside VirtualRows. */
@@ -582,7 +579,7 @@ const FileEntry = memo(function FileEntry({
           checked={ticked}
           disabled={conflicted}
           aria-label={t('pane.changes.tick', { name })}
-          onCheckedChange={(on) => onTick(entryKey, on)}
+          onCheckedChange={(on) => onTick(file, on)}
         />
         <button
           type="button"
