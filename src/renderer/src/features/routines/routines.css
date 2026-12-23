@@ -1400,9 +1400,6 @@ button.k-run:focus-visible {
 .k-perm-extra {
   margin-top: 12px;
 }
-.k-perm-effect:empty {
-  display: none;
-}
 .k-perm-select {
   display: inline-flex;
   align-items: center;
