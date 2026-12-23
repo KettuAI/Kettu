@@ -1,13 +1,15 @@
 // Requests from devices of the same Kettu account to be added: one at a time, each asked of the
 // host's owner for DISCOVERY_ASK_MS, in the host's own windows and on every paired device. The
 // first answer counts. A device is added only once the owner said add and the device's user said
-// the codes match. DISCOVERY_STRIKES requests in a row that end without one stop the host taking
-// any for DISCOVERY_COOLDOWN_MS.
+// the codes match, and until it is stored the approver may take that back and the time may run
+// out. DISCOVERY_STRIKES requests in a row that end without one stop the host taking any for
+// DISCOVERY_COOLDOWN_MS.
 
 import {
   DISCOVERY_ASK_MS,
   DISCOVERY_COOLDOWN_MS,
   DISCOVERY_STRIKES,
+  type DiscoveryApprover,
   type DiscoveryEnd,
   type DiscoveryRequestEvent,
   type PairGroup,
@@ -15,8 +17,14 @@ import {
 } from '@shared/remote/discovery'
 import type { PairingDevice } from '@shared/remote/pairing'
 
-/** How a request ends for its connection: added under `name`, or not and why. */
-export type DiscoveryOutcome = { add: true; name: string } | { add: false; reason: DiscoveryEnd }
+type NotAdded = Exclude<DiscoveryEnd, 'added'>
+
+/**
+ * What both sides said, for the request's connection: add it under `name`, which `store` has the
+ * last word on and `ended` settles for when it ends before that, or not and why.
+ */
+export type DiscoveryOutcome =
+  { add: true; name: string; ended: Promise<NotAdded> } | { add: false; reason: NotAdded }
 
 /** A connection's hold on the one request, from its handshake on. */
 export interface DiscoverySlot {
@@ -37,10 +45,12 @@ interface Request extends DiscoverySlot {
   requestId: number | null
   asked: Asked | null
   /** The answer that counted: the name to add under, and the paired device that gave it. */
-  owner: { name: string; by: string | null } | null
+  owner: { name: string; by: DiscoveryApprover | null } | null
   confirmed: boolean
   timer: ReturnType<typeof setTimeout> | null
   settle: ((outcome: DiscoveryOutcome) => void) | null
+  /** Set once both sides said yes. */
+  ended: ((reason: NotAdded) => void) | null
 }
 
 export interface DiscoveryOptions {
@@ -95,6 +105,7 @@ export class DiscoveryRequests {
       confirmed: false,
       timer: null,
       settle: null,
+      ended: null,
     }
     this.request = request
     return request
@@ -128,15 +139,23 @@ export class DiscoveryRequests {
 
   /**
    * The owner's answer, from the host itself or from the paired device `by` names; a no ends the
-   * request. False when another answer counted already, or the request is over. The same approver
-   * may update the pending name while still waiting for the device's confirmation.
+   * request. False when another answer counted already, or the request is over. The approver whose
+   * yes counted may take it back until the device is stored, and correct the name while still
+   * waiting for the device's confirmation.
    */
-  answer(requestId: number, add: boolean, name: string, by: string | null = null): boolean {
+  answer(
+    requestId: number,
+    add: boolean,
+    name: string,
+    by: DiscoveryApprover | null = null,
+  ): boolean {
     const request = this.request
-    if (!request || request.requestId !== requestId || !request.timer) return false
+    if (!request || request.requestId !== requestId || !this.inTime(request)) return false
     if (request.owner) {
-      if (!add || request.owner.by !== by) return false
-      request.owner = { name, by }
+      if ((request.owner.by?.id ?? null) !== (by?.id ?? null)) return false
+      if (!add) this.end(request, 'rejected', by)
+      else if (request.confirmed) return false
+      else request.owner = { name, by }
       return true
     }
     if (!add) {
@@ -151,17 +170,24 @@ export class DiscoveryRequests {
   /** The device's user said the codes match, which every place asking hears. */
   confirm(slot: DiscoverySlot): void {
     const request = this.request
-    if (request !== slot || !request.timer || request.confirmed) return
+    if (request !== slot || request.confirmed || !this.inTime(request)) return
     request.confirmed = true
-    if (!request.owner) this.options.send(this.event(request))
+    this.options.send(this.event(request))
     this.decide(request)
   }
 
-  /** The device was added, which clears the strikes. */
-  added(slot: DiscoverySlot): void {
-    if (this.request !== slot) return
+  /**
+   * The last word before the device is stored, asked in the same step as storing it: true when the
+   * request still stands, which ends it as added and clears the strikes. After a false, nothing of
+   * the device may be kept.
+   */
+  store(slot: DiscoverySlot): boolean {
+    const request = this.request
+    if (request !== slot || !request.owner || !request.confirmed) return false
+    if (!this.inTime(request)) return false
     this.strikes = 0
-    this.close(this.request, 'added')
+    this.close(request, 'added')
+    return true
   }
 
   /**
@@ -185,35 +211,41 @@ export class DiscoveryRequests {
 
   private decide(request: Request): void {
     if (!request.owner || !request.confirmed) return
-    const settle = request.settle
+    const { settle, owner } = request
     request.settle = null
-    if (request.timer) clearTimeout(request.timer)
-    request.timer = null
-    settle?.({ add: true, name: request.owner.name })
+    const ended = new Promise<NotAdded>((resolve) => {
+      request.ended = resolve
+    })
+    settle?.({ add: true, name: owner.name, ended })
   }
 
-  private end(
-    request: Request,
-    reason: Exclude<DiscoveryEnd, 'added'>,
-    by: string | null = null,
-  ): void {
+  /** Whether an asked request may go on; one whose timer is late, as after a sleep, ends here. */
+  private inTime(request: Request): boolean {
+    if (!request.timer || !request.asked) return false
+    if (this.now() < request.asked.expiresAt) return true
+    this.end(request, 'expired')
+    return false
+  }
+
+  private end(request: Request, reason: NotAdded, by: DiscoveryApprover | null = null): void {
     if (this.request !== request) return
     if (reason !== 'stopped' && ++this.strikes >= (this.options.strikes ?? DISCOVERY_STRIKES)) {
       this.strikes = 0
       this.coolUntil = this.now() + (this.options.cooldownMs ?? DISCOVERY_COOLDOWN_MS)
     }
-    const settle = request.settle
+    const { settle, ended } = request
     request.settle = null
     this.close(request, reason, by)
     settle?.({ add: false, reason })
+    ended?.(reason)
   }
 
-  private close(request: Request, reason: DiscoveryEnd, by: string | null = null): void {
+  private close(request: Request, reason: DiscoveryEnd, by: DiscoveryApprover | null = null): void {
     if (request.timer) clearTimeout(request.timer)
     request.timer = null
     this.request = null
     if (request.requestId === null) return
-    const answeredOn = by ?? (reason === 'added' ? request.owner?.by : null)
+    const answeredOn = (by ?? (reason === 'added' ? request.owner?.by : null))?.name
     this.options.send({
       requestId: request.requestId,
       request: { state: 'closed', reason, ...(answeredOn ? { answeredOn } : {}) },
@@ -230,7 +262,9 @@ export class DiscoveryRequests {
         code,
         startedAt,
         expiresAt,
+        remainingMs: Math.max(0, expiresAt - this.now()),
         deviceConfirmed: request.confirmed,
+        ...(request.owner ? { approved: true as const } : {}),
         transcript,
         ...(group ? { group } : {}),
       },

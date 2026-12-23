@@ -63,6 +63,8 @@ async function setup(
     disconnectHoldMs?: number
     ttlMs?: number
     now?: () => number
+    /** How long a discovery request may take. */
+    askMs?: number
     admin?: RemoteServerOptions['admin']
     /** Whether the host has its signing key, and so sends notifications. */
     push?: boolean
@@ -113,7 +115,10 @@ async function setup(
     ...(options.ttlMs ? { ttlMs: options.ttlMs } : {}),
   })
   const discoveryEvents: DiscoveryRequestEvent[] = []
-  const discovery = new DiscoveryRequests({ send: (event) => discoveryEvents.push(event) })
+  const discovery = new DiscoveryRequests({
+    send: (event) => discoveryEvents.push(event),
+    ...(options.askMs ? { askMs: options.askMs } : {}),
+  })
   discovery.setEnabled(true)
   // What reached the agent host, and whether its port was closed.
   const forwarded: unknown[] = []
@@ -1637,7 +1642,7 @@ describe('pairing with a device of the account', () => {
     await exchange.channel.send(LAPTOP_HELLO)
     await exchange.channel.send({ type: 'pair-confirm' })
     await expect.poll(() => t.discoveryEvents.length).toBeGreaterThan(0)
-    t.discovery.answer(1, true, 'Laptop', 'Phone')
+    t.discovery.answer(1, true, 'Laptop', { id: t.phone.id, name: 'Phone' })
     await expect.poll(() => t.joined.map((entry) => entry.via)).toEqual(['account'])
     expect(t.discoveryEvents.at(-1)?.request).toEqual({
       state: 'closed',
@@ -1688,9 +1693,10 @@ describe('pairing with a device of the account', () => {
     await expect.poll(() => t.discoveryEvents.length).toBe(1)
 
     expect(t.discovery.answer(1, true, 'Mistyped laptop')).toBe(true)
-    // Another device or a rejection after owner approval still does not override the first answer.
-    expect(t.discovery.answer(1, true, 'Other device name', 'Phone')).toBe(false)
-    expect(t.discovery.answer(1, false, '')).toBe(false)
+    // Another device overrides the first answer neither with a name of its own nor with a no.
+    const phone = { id: t.phone.id, name: 'Phone' }
+    expect(t.discovery.answer(1, true, 'Other device name', phone)).toBe(false)
+    expect(t.discovery.answer(1, false, '', phone)).toBe(false)
     // Re-running `kettu requests add <name>` from the host updates the pending name.
     expect(t.discovery.answer(1, true, 'Corrected laptop')).toBe(true)
 
@@ -1703,6 +1709,111 @@ describe('pairing with a device of the account', () => {
         device: { id, name: 'Corrected laptop' },
       })
     expect(t.devices.get(id)?.name).toBe('Corrected laptop')
+  })
+})
+
+describe('ending a request of the account that was approved', () => {
+  const phone = { id: 'phone-1', name: 'Phone' }
+
+  /** A laptop asks and the phone says add; `stall` holds back its record until it is called. */
+  async function approved(options: { askMs?: number } = {}) {
+    const t = await setup(options)
+    const key = await generateKeyPair()
+    const id = await deviceId(key.publicKey)
+    const exchange = await deviceDiscovery(await t.discover(key))
+    if (!('code' in exchange)) throw new Error('The host refused the exchange')
+    const { channel } = exchange
+    const messages = heard(channel)
+    let release = (): void => {}
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const add = t.devices.add.bind(t.devices)
+    const adds: Promise<unknown>[] = []
+    const stall = (): void => {
+      vi.spyOn(t.devices, 'add').mockImplementation((...args) => {
+        const adding = held.then(() => add(...args))
+        adds.push(adding)
+        return adding
+      })
+    }
+    await channel.send(LAPTOP_HELLO)
+    await expect.poll(() => t.discoveryEvents.length).toBe(1)
+    expect(t.discovery.answer(1, true, 'Laptop', phone)).toBe(true)
+    const confirm = () => channel.send({ type: 'pair-confirm' })
+    const ended = () => t.discoveryEvents.at(-1)?.request
+    /** Nothing of the laptop is kept, in memory or on disk, even once its record may be written. */
+    const nothingKept = async (): Promise<void> => {
+      release()
+      await Promise.all(adds)
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(t.devices.list().map((device) => device.id)).toEqual([t.phone.id])
+      expect(t.devices.removedWithKey(key.publicKey)).toBeNull()
+      expect(t.activity.list(id)).toEqual([])
+      expect(t.joined).toEqual([])
+      expect(messages.filter((value) => (value as { type: string }).type === 'welcome')).toEqual([])
+    }
+    return { t, id, channel, messages, stall, adds, confirm, ended, nothingKept }
+  }
+
+  it('takes the add back for the approver alone, and a later confirm adds nothing', async () => {
+    const { t, channel, messages, confirm, ended, nothingKept } = await approved()
+    // Another device of the same name is another approver, and so is the host itself.
+    expect(t.discovery.answer(1, false, '', { id: 'phone-2', name: 'Phone' })).toBe(false)
+    expect(t.discovery.answer(1, false, '')).toBe(false)
+    expect(t.discoveryEvents).toHaveLength(1)
+
+    expect(t.discovery.answer(1, false, '', phone)).toBe(true)
+    await confirm().catch(() => {})
+    await channel.closed
+    expect(messages).toEqual([{ type: 'closing', reason: 'rejected' }])
+    expect(ended()).toEqual({ state: 'closed', reason: 'rejected', answeredOn: 'Phone' })
+    await nothingKept()
+  })
+
+  it('keeps a device whose confirm came first, and says so to a late taking back', async () => {
+    const { t, id, messages, confirm, ended } = await approved()
+    await confirm()
+    await expect.poll(() => messages[0]).toMatchObject({ type: 'welcome' })
+    expect(t.discovery.answer(1, false, '', phone)).toBe(false)
+    expect(ended()).toEqual({ state: 'closed', reason: 'added', answeredOn: 'Phone' })
+    expect(t.devices.get(id)?.name).toBe('Laptop')
+  })
+
+  it('says the device confirmed, and still takes the add back before it is stored', async () => {
+    const { t, channel, messages, stall, adds, confirm, ended, nothingKept } = await approved()
+    stall()
+    await confirm()
+    await expect
+      .poll(ended)
+      .toMatchObject({ state: 'confirm', deviceConfirmed: true, approved: true })
+    await expect.poll(() => adds.length).toBe(1)
+    expect(t.discovery.answer(1, false, '', phone)).toBe(true)
+    await channel.closed
+    expect(messages).toEqual([{ type: 'closing', reason: 'rejected' }])
+    expect(ended()).toMatchObject({ state: 'closed', reason: 'rejected' })
+    await nothingKept()
+  })
+
+  it('expires when it stalls after both sides said yes', async () => {
+    const { t, channel, stall, confirm, ended, nothingKept } = await approved({ askMs: 1_500 })
+    stall()
+    await confirm()
+    await expect.poll(ended, { timeout: 5_000 }).toEqual({ state: 'closed', reason: 'expired' })
+    await channel.closed
+    expect(t.discovery.answer(1, true, 'Laptop', phone)).toBe(false)
+    await nothingKept()
+    // The next device may ask.
+    const next = await deviceDiscovery(await t.discover(await generateKeyPair()))
+    expect('code' in next).toBe(true)
+  })
+
+  it('keeps nothing of a device that left while it was being added', async () => {
+    const { channel, stall, adds, confirm, ended, nothingKept } = await approved()
+    stall()
+    await confirm()
+    await expect.poll(() => adds.length).toBe(1)
+    channel.close()
+    await expect.poll(ended).toEqual({ state: 'closed', reason: 'cancelled' })
+    await nothingKept()
   })
 })
 

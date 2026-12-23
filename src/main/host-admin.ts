@@ -23,6 +23,7 @@ import {
 } from '@shared/remote/device'
 import {
   parseReverseHost,
+  type DiscoveryApprover,
   type DiscoveryRequestEvent,
   type ReverseGrant,
   type ReverseHost,
@@ -259,7 +260,12 @@ export interface AdminRemote {
   /** The request of a device of the account that waits now, if any. */
   pendingDiscovery(): DiscoveryRequestEvent | null
   /** An answer to it from the paired device named `by`: true when it was the first and counted. */
-  answerDiscovery(requestId: number, add: boolean, name: string, by: string): Promise<boolean>
+  answerDiscovery(
+    requestId: number,
+    add: boolean,
+    name: string,
+    by: DiscoveryApprover,
+  ): Promise<boolean>
   /**
    * Keeps the calling device's own host as a host of this computer's client; `unsupported` where
    * there is none, as under the daemon, and null when it could not be kept.
@@ -975,7 +981,7 @@ export class HostAdmin {
         }
         const { requestId, add, name } = fields(params)
         if (typeof add !== 'boolean') throw invalid('"add" must be a boolean')
-        const by = this.deviceNamed(deviceId)
+        const by = { id: deviceId, name: this.deviceNamed(deviceId) }
         const counted = await remote.answerDiscovery(
           pairingCode(requestId),
           add,
