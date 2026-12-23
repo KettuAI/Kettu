@@ -125,8 +125,8 @@ describe('project menu copyPath item (#6125)', () => {
     expect(isProjectMenuItemDisabled('settings', { gone: true, away: false })).toBe(false)
     expect(isProjectMenuItemDisabled('changeFolder', { gone: true, away: false })).toBe(false)
     expect(isProjectMenuItemDisabled('changeFolder', { gone: false, away: true })).toBe(true)
-    expect(hostChangesProjectFolder('0.1.98')).toBe(false)
-    expect(hostChangesProjectFolder('0.1.99')).toBe(true)
+    expect(hostChangesProjectFolder('0.1.97')).toBe(false)
+    expect(hostChangesProjectFolder('0.1.98')).toBe(true)
     expect(
       isProjectMenuItemDisabled('changeFolder', {
         gone: true,
