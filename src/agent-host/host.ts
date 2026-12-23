@@ -11499,7 +11499,7 @@ export class AgentHost {
       },
       'sessions.unwatch': ({ sessionId }, { portId }) => sessions.unwatch(sessionId, portId),
       'sessions.show': ({ sessionIds, focused, opened }, { portId, device }) => {
-        this.reminders.shown(sessionIds, device?.id ?? null)
+        this.reminders.shown(opened ?? sessionIds, device?.id ?? null)
         return sessions.show(sessionIds, portId, focused, opened)
       },
       'sessions.prompt': ({ sessionId, content, language }, { portId, device }) => {

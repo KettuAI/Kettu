@@ -1,6 +1,6 @@
 // Keeps a component's style sheet to its own part of the interface.
 
-import { generate, ident, parse, walk, type CssNode } from 'css-tree'
+import { generate, ident, parse, walk, type CssNode, type Declaration } from 'css-tree'
 
 /** The attribute selector of a drawn component, which `Themed` puts on the element around it. */
 export const componentSelector = (id: string, by: string): string =>
@@ -33,6 +33,84 @@ export function foreignProperties(css: string, id: string): { name: string; line
 // Rules that name something for the whole page, so they stand outside the scope.
 const GLOBAL_RULES = new Set(['keyframes', '-webkit-keyframes', 'font-face', 'property'])
 
+const isKeyframes = (node: CssNode): boolean =>
+  node.type === 'Atrule' && /^(?:-webkit-)?keyframes$/.test(atRuleName(node.name))
+
+/** The words `animation` reads as one of its other values, by the value they set. */
+const ANIMATION_KEYWORDS: ReadonlyMap<string, string> = new Map(
+  Object.entries({
+    easing: 'ease linear ease-in ease-out ease-in-out step-start step-end',
+    count: 'infinite',
+    direction: 'normal reverse alternate alternate-reverse',
+    fill: 'none forwards backwards both',
+    state: 'running paused',
+  }).flatMap(([value, words]) => words.split(' ').map((word) => [word, value] as const)),
+)
+const EASING_FUNCTIONS = new Set(['cubic-bezier', 'steps', 'linear'])
+/** Words that never name an animation unless they are quoted. */
+const RESERVED_NAMES = new Set([
+  'none',
+  'initial',
+  'inherit',
+  'unset',
+  'revert',
+  'revert-layer',
+  'default',
+])
+
+/** The animations `css` names with a word `animation` reads as something else. */
+export function keywordAnimations(css: string): { name: string; line: number }[] {
+  const found: { name: string; line: number }[] = []
+  walk(parse(css, { positions: true }), (node) => {
+    if (node.type !== 'Atrule' || !isKeyframes(node) || !node.prelude) return
+    walk(node.prelude, (part) => {
+      if (part.type !== 'Identifier' && part.type !== 'String') return
+      const name = part.type === 'Identifier' ? ident.decode(part.name) : part.value
+      const word = name.toLowerCase()
+      if (!ANIMATION_KEYWORDS.has(word) && !RESERVED_NAMES.has(word)) return
+      found.push({ name, line: node.loc?.start.line ?? 1 })
+    })
+  })
+  return found
+}
+
+/**
+ * The parts of an `animation` or `animation-name` that name an animation. As CSS reads the
+ * shorthand, a word is a keyword while the value it sets is still open, and only then a name, of
+ * which each item of the list has one. What a function holds is never one.
+ */
+function animationNames({ property, value }: Declaration): CssNode[] {
+  const shorthand = /^(?:-webkit-)?animation(-name)?$/.exec(ident.decode(property).toLowerCase())
+  if (!shorthand || value.type !== 'Value') return []
+  const found: CssNode[] = []
+  let named = false
+  let set = new Set<string>()
+  value.children.forEach((node) => {
+    if (node.type === 'Operator' && node.value === ',') {
+      named = false
+      set = new Set()
+      return
+    }
+    if (node.type === 'Number') set.add('count')
+    if (node.type === 'Function' && EASING_FUNCTIONS.has(ident.decode(node.name).toLowerCase())) {
+      set.add('easing')
+    }
+    if (named || (node.type !== 'Identifier' && node.type !== 'String')) return
+    if (node.type === 'Identifier') {
+      const word = ident.decode(node.name).toLowerCase()
+      const sets = shorthand[1] ? undefined : ANIMATION_KEYWORDS.get(word)
+      if (sets && !set.has(sets)) {
+        set.add(sets)
+        return
+      }
+      if (RESERVED_NAMES.has(word)) return
+    }
+    named = true
+    found.push(node)
+  })
+  return found
+}
+
 /**
  * `css`, already checked, matching only inside the component it belongs to. Its animations are
  * renamed, so one theme's `spin` never plays in another part of the page.
@@ -42,8 +120,6 @@ export function scopeComponentCss(css: string, id: string, by: string): string {
   if (ast.type !== 'StyleSheet') return ''
   const prefix = `kc-${by}-${id.replaceAll('.', '-')}-`
   const names = new Set<string>()
-  const isKeyframes = (node: CssNode): boolean =>
-    node.type === 'Atrule' && /^(?:-webkit-)?keyframes$/.test(atRuleName(node.name))
   walk(ast, (node) => {
     if (node.type !== 'Atrule' || !isKeyframes(node) || !node.prelude) return
     walk(node.prelude, (part) => {
@@ -55,12 +131,16 @@ export function scopeComponentCss(css: string, id: string, by: string): string {
     })
   })
   if (names.size > 0) {
-    walk(ast, function (node) {
-      if (node.type !== 'Identifier' || !this.declaration) return
-      const property = this.declaration.property.toLowerCase()
-      if (!/^(?:-webkit-)?animation(?:-name)?$/.test(property)) return
-      const name = ident.decode(node.name)
-      if (names.has(name)) node.name = ident.encode(prefix + name)
+    walk(ast, (node) => {
+      if (node.type !== 'Declaration') return
+      for (const part of animationNames(node)) {
+        if (part.type === 'String') {
+          if (names.has(part.value)) part.value = prefix + part.value
+        } else if (part.type === 'Identifier') {
+          const name = ident.decode(part.name)
+          if (names.has(name)) part.name = ident.encode(prefix + name)
+        }
+      }
     })
   }
   const outside: string[] = []
