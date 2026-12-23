@@ -1895,8 +1895,6 @@
   },
   "continueTurn": {
     "continue": "Continue",
-    "now": "Continue now",
-    "planned": "Continues automatically at {{time}}",
     "nowPlanned": "Continue now · continues automatically at {{time}}",
     "message": "Continue"
   },
