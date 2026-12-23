@@ -894,7 +894,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   const triggerEffortLabel = (() => {
     if (!triggerDial) return null
     const stop = triggerDial.stops.find((s) => s.value === triggerDial.shown)
-    return stop && !stop.isDefault ? names.level(stop) : null
+    return stop && !stop.isDefault ? stop.name : null
   })()
 
   const triggerFlags = useMemo(
@@ -1786,7 +1786,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     !isRolesView && !reading && shownDial
       ? shownDial.stops.map((s) => ({
           id: s.value,
-          label: names.level(s),
+          label: s.name,
           ...(s.isDefault ? { trigger: false as const } : {}),
         }))
       : []
