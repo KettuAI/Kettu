@@ -134,6 +134,7 @@ import {
   type BotManagePage,
 } from '@renderer/stores/view'
 import { AgentModelPicker } from './agent-model-picker'
+import { useReadLimitNote } from './read-limit-note'
 import { AvatarPicker, type PendingAvatarUpload } from './avatar-picker'
 import { BotAvatar } from './bot-avatar'
 import {
@@ -1283,6 +1284,7 @@ function ProjectsPage({
   const save = useSave(bot.id)
   const servers = useSshServers(home)
   const grants = Array.isArray(bot.grants) ? bot.grants : []
+  const readLimit = useReadLimitNote(home, bot.agentId, grants)
   const setGrants = (nextGrants: BotGrant[]) => void save({ grants: nextGrants })
   const places = grants
     .map((grant, index) => ({ grant, index }))
@@ -1293,7 +1295,17 @@ function ProjectsPage({
       <Section
         label={t('manage.granted')}
         count={places.length || undefined}
-        foot={t('manage.levelsNote')}
+        foot={
+          <>
+            {t('manage.levelsNote')}
+            {readLimit && (
+              <>
+                <br />
+                {readLimit}
+              </>
+            )}
+          </>
+        }
       >
         {places.length === 0 && (
           <div className="k-row">

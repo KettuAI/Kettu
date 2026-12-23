@@ -772,6 +772,7 @@
     "ledgerStaysItem": "Work sessions they opened stay in their projects"
   },
   "grants": {
+    "readNotHeld": "Kettu does not limit {{agent}}: with Read it still runs its own way. Work from outside that may only read is not given to it.",
     "levels": {
       "read": "Read only",
       "write": "Read-write files",

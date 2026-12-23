@@ -39,7 +39,6 @@ const PLATFORM = process.platform as Platform
 const MODES: Partial<Record<AgentId, string[]>> = {
   codex: ['read-only', 'agent', 'agent-full-access'],
   opencode: ['plan', 'build', 'yolo'],
-  cursor: ['ask', 'agent', 'yolo'],
   antigravity: ['default', 'accept-edits', 'auto', 'plan', ANTIGRAVITY_FULL_ACCESS],
 }
 const CHANNEL = 'plugin:chat:main'
@@ -551,7 +550,7 @@ describe('a later call with the same key', { timeout: 30_000 }, () => {
   it.each([
     ['codex', 'agent-full-access', 'read-only'],
     ['codex', 'agent', 'read-only'],
-    ['opencode', 'build', 'plan'],
+    ['antigravity', ANTIGRAVITY_FULL_ACCESS, 'default'],
   ] as const)(
     'keeps its own level in the session the owner put in another mode (%s, %s)',
     async (agentId, mode, own) => {
@@ -1408,26 +1407,6 @@ describe('a later message in a thread whose session the owner changed', { timeou
     const h = await startHost()
     await vi.waitFor(() => expect(h.turns).toHaveLength(1), { timeout: 8000 })
     expect(h.turns[0]!.mode).toBe(CODEX_FULL)
-  })
-
-  it('runs in the usual mode of an agent that has none for its level', async () => {
-    const h = await startHost('cursor')
-    const botId = await botOnChannel(h, 'read', { agentId: 'cursor' })
-    await h.say(botId, 'first', 'thread')
-    await h.reached('first')
-    const usual = h.modesFor('first')
-    h.endTurn('first')
-    const sessionId = (await h.work(botId))[0]!.sessionId!
-    await vi.waitFor(() => expect(h.sessions.summary(sessionId).status).toBe('ready'))
-    expect(await h.say(botId, 'second', 'thread')).toEqual({ accepted: true })
-    await h.reached('second')
-    expect(h.modesFor('second')).toEqual(usual)
-    h.endTurn('second')
-    // Full access the owner gave it is never what someone else's message runs with.
-    await vi.waitFor(() => expect(h.sessions.summary(sessionId).status).toBe('ready'))
-    await widen(h, sessionId, 'yolo')
-    expect(await h.say(botId, 'third', 'thread')).toMatchObject({ accepted: false })
-    expect(h.modesFor('third')).toEqual([])
   })
 
   it('keeps its own level where the owner chose a narrower mode for themselves', async () => {

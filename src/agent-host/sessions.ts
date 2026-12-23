@@ -137,6 +137,7 @@ import {
 } from '@shared/permission-modes'
 import { botDeliveryOver } from '@shared/bot-delivery'
 import { resolveBotMcpToolTarget } from '@shared/bot-mcp-grants'
+import { readHoldOf, readStartValues } from '@shared/bot-read-agents'
 import { resolveHarnessCapabilities } from '@shared/harness-capabilities'
 import { PROMPT_BYTES, promptShare } from '@shared/attachments'
 import {
@@ -1019,6 +1020,7 @@ import { mayShareTurn, OutsideTurns, type LevelPrompt } from './sessions/outside
 import { sessionSentRefs } from './sessions/sent-refs'
 import { SideQuestions } from './sessions/side-questions'
 import { BotLevels } from './sessions/bot-levels'
+import { assertHeldToRead, assertReadHold } from './sessions/read-hold'
 import { SessionImports } from './sessions/imports'
 import { DecisionCards } from './sessions/decision-cards'
 import { SessionTitles } from './sessions/session-titles'
@@ -6273,6 +6275,7 @@ export class SessionManager {
       params.level,
       requestedModeGrantLevel(params.agentId, params.mode),
     )
+    assertReadHold(params, level, agents.name(params.agentId))
     let worktree: WorktreeRecord | undefined
     let newWorktree = false
     if (
@@ -6374,6 +6377,7 @@ export class SessionManager {
           if (modeOptId) live.startValues[modeOptId] = requestedMode
         }
       }
+      if (level === 'read') live.startValues = readStartValues(params.agentId, live.startValues)
       await this.startNew(live)
     } catch (error) {
       if (this.live.get(live.id) === live) {
@@ -17096,6 +17100,7 @@ export class SessionManager {
       throw routineStartCancelled()
     }
     if (live.startedMode) await this.applyStartedMode(live, runtime.connection)
+    assertHeldToRead(live, this.deps.agents.name(agentId))
     if (gone()) {
       if (live.removing || !this.has(live.id)) throw removedWhileStarting()
       return
@@ -42558,7 +42563,9 @@ export class SessionManager {
         live.record.bot?.botId === bot.id &&
         this.isBotWorkReadOnly(live.id)
       )
-    const plan = needsBotClamp ? this.botTurnPlan(live, bot.level) : null
+    const plan = needsBotClamp
+      ? this.botTurnPlan(live, bot, batch[0]!.from?.outside === true)
+      : null
     if (needsBotClamp ? plan === null : this.outsideTurns.refuses(live, batch[0]!)) {
       // The agent or its modes changed since the Bot sent it: nothing can hold it to its level.
       live.pendingInterSession = live.pendingInterSession.filter((item) => !batchIds.has(item.id))
@@ -42569,6 +42576,16 @@ export class SessionManager {
         `Dropped a Bot's message to session ${live.id}: its agent has no mode narrow enough.`,
       )
       for (const item of batch) this.noteDroppedCall(live, item)
+      if (batch.some((item) => !item.from?.webhookCall)) {
+        void this.addBotNotice(live.id, {
+          severity: 'warning',
+          title: t('session.messageDropped.title'),
+          description: t('session.messageDropped.description', {
+            from: batch[0]!.from?.title ?? '',
+            agent: this.deps.agents.name(live.record.agentId),
+          }),
+        })
+      }
       const started = this.drainInterSessionSync(live)
       if (!started) this.touch(live.id)
       return started
@@ -43073,7 +43090,7 @@ export class SessionManager {
     if (!canSend(status) && !working) {
       throw busyError(status, this.sessionErrorForTool(live.record, live))
     }
-    const plan = this.botTurnPlan(live, bot.level)
+    const plan = this.botTurnPlan(live, bot, this.isFromOutside(from))
     if (plan === null) {
       throw new HostError(
         'restricted',
@@ -43141,7 +43158,8 @@ export class SessionManager {
    */
   private botTurnPlan(
     live: Live,
-    level: BotGrantLevel,
+    { level }: Pick<NonNullable<FromSession['bot']>, 'level'>,
+    outside: boolean,
   ): { optionId: string; mode: string; scope: PermissionScope | null } | { mode: null } | null {
     const config = live.thread.session.config
     const restore = live.record.botTurnRestore
@@ -43154,6 +43172,7 @@ export class SessionManager {
     const turn = botTurnLevel(level, this.starterRankFromConfig(live.record.agentId, userConfig))
     if (!turn.lowers || turn.level === 'full') return { mode: null }
     const agentId = live.record.agentId
+    if (outside && turn.level === 'read' && readHoldOf(agentId) === 'none') return null
     const asking = askingModeForScope(agentId, scopeLevelOf(turn.level))
     const option = config.find(
       (candidate) => candidate.category === 'mode' && candidate.type === 'select',

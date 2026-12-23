@@ -62,6 +62,7 @@ import {
   type BotPrefillDraft,
 } from '@renderer/stores/view'
 import { AgentModelPicker, type AgentChoice } from './agent-model-picker'
+import { useReadLimitNote } from './read-limit-note'
 import {
   AvatarPicker,
   type PendingAvatarUpload,
@@ -258,6 +259,7 @@ export default function NewBotPage({
         : activeServerHandleError
   const homeName = chosenHome.name || t('thisComputer')
   const displayName = name.trim() || t('create.namePlaceholder')
+  const readLimit = useReadLimitNote(home, choice?.agentId, grants)
   const places = grants.flatMap((grant, index) =>
     isBotPlaceGrant(grant) ? [{ grant, index }] : [],
   )
@@ -666,7 +668,7 @@ export default function NewBotPage({
                 </div>
               </div>
             </ResourceGroup>
-            <ResourceGroup label={t('create.places')} count={places.length}>
+            <ResourceGroup label={t('create.places')} count={places.length} note={readLimit}>
               {places.map(grantRow)}
               <AddGrantRow
                 home={home}

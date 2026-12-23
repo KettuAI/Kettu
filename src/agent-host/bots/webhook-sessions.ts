@@ -18,6 +18,7 @@ import {
 import { effectiveBotRequestLevel, grantLevelRank } from '@shared/bot-grants'
 import type { BotWebhookCause } from '@shared/bot-webhook-answers'
 import { HostError, invalidParams } from '../errors'
+import { t } from '../i18n'
 import { outsideReason, outsideWorkError } from './outside-reasons'
 import { headerToken, isHostOutdated, queryToken, webhookRefusal } from './webhook-fields'
 import { webhookBodyKey, type WebhookCall, type WebhookKeyAsk } from './webhooks'
@@ -456,7 +457,7 @@ export class WebhookSessions {
       const allowed = this.host.allowedLevel(bot, hook)
       if (!hook.enabled || isBotPrivate(bot) || allowed === null) {
         const cause = !hook.enabled ? 'off' : isBotPrivate(bot) ? 'private' : 'grant_gone'
-        this.drop(bot, session, call, 'failed', cause, `${hook.name} takes no calls any more.`)
+        this.drop(bot, session, call, 'failed', cause, t('bot.webhook.notTaken'))
         continue
       }
       if (bot.paused) return

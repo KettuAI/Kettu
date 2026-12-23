@@ -1,7 +1,9 @@
 // Which Bot sessions go on after a restart, in what order and with what words.
 
-import { type Bot, type BotRequest, compareBotQueue } from '@shared/bots'
+import { type Bot, type BotGrantLevel, type BotRequest, compareBotQueue } from '@shared/bots'
 import type { FromSession, SessionInterrupted, StopReason } from '@shared/thread'
+import { t } from '../i18n'
+import { hostOutdated } from './webhook-fields'
 
 /** Work that gave its slot up waiting for the user: timed out, or queued to carry on. */
 export function isReleased(request: BotRequest): boolean {
@@ -92,4 +94,33 @@ export function resumeFrom(
   reason: 'cut' | 'background' | 'released',
 ): FromSession {
   return { sessionId: '', title: bot.name, report: false, event: { kind: 'resumed', reason } }
+}
+
+/** The first version that resumes work from outside at the level it is sent with. */
+const RESUME_LEVEL_VERSION = '0.1.99'
+
+/**
+ * `from` for work someone outside asked for that goes on on a paired computer, with the level it
+ * runs at there. Fails when that computer would go by its session's own mode instead, which its
+ * owner may have widened since.
+ */
+export function resumeFromOutside(
+  bot: Pick<Bot, 'id' | 'name' | 'avatar'>,
+  from: FromSession,
+  work: { level: BotGrantLevel; asker: Pick<FromSession, 'access' | 'role' | 'askedIn'> },
+  there: { hostName: string; outsideTurns?: true; outsideOnly?: true } | null,
+): FromSession {
+  if (there && there.outsideTurns !== true && there.outsideOnly !== true) {
+    throw hostOutdated(
+      t('bot.work.resumeNeedsUpdate', { name: there.hostName, version: RESUME_LEVEL_VERSION }),
+    )
+  }
+  const { level, asker } = work
+  return {
+    ...from,
+    ...asker,
+    outside: true,
+    access: level === 'read' ? 'ask' : (asker.access ?? 'act'),
+    bot: { id: bot.id, name: bot.name, avatar: bot.avatar, level },
+  }
 }
