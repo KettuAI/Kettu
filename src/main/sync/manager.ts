@@ -59,6 +59,7 @@ import {
   withoutLaterFields,
   type CollectionItemRecord,
 } from './merge'
+import { isProjectLeft, mayStillExist, projectsLeft } from './deletions'
 import {
   assertNoSensitiveLeak,
   assertSafeSecretsVaultItem,
@@ -2342,6 +2343,9 @@ export class ConfigSyncManager {
         }
       }
 
+      const left = projectsLeft(listRes.items, (meta) =>
+        wireToLogical.get(itemKey(meta.domain, meta.itemId)),
+      )
       for (const meta of listRes.items) {
         if (this.disposed) {
           this.runState = 'idle'
@@ -2508,6 +2512,25 @@ export class ConfigSyncManager {
               record: existingState?.record ?? remoteTomb,
             }
             dirtyItemKeys.delete(key)
+            pulledCount += 1
+            continue
+          }
+          if (
+            existingState &&
+            !existingState.record.deleted &&
+            isProjectLeft(meta.domain, logicalItemId, left)
+          ) {
+            // Another computer only lost sight of the project: send back what it took along.
+            draftState.lamport = remoteTomb.lamport + 1
+            draftState.items[key] = {
+              ...existingState,
+              etag: null,
+              revision: remoteDeleteRevision,
+              remoteItemId: meta.itemId,
+              pendingUpload: true,
+              record: { ...existingState.record, lamport: draftState.lamport, baseChecksum: null },
+            }
+            dirtyItemKeys.add(key)
             pulledCount += 1
             continue
           }
@@ -3758,6 +3781,7 @@ export class ConfigSyncManager {
           continue
         }
         if (!entry.record.deleted) {
+          if (mayStillExist(entry.record, exported, state.items)) continue
           state.lamport += 1
           entry.record = createTombstoneRecord({
             domain,

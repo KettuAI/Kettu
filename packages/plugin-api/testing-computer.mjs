@@ -132,6 +132,68 @@ function pageAfter(all, limit, cursor) {
  * @property {{ key: string, root: string }} [chosen] The setting it is in, and where its folder is.
  */
 
+/**
+ * The program of the plugin's own.
+ * @param {Harness} harness
+ */
+function computerNative({ need, emit, options }) {
+  /** @type {import('./testing.d.ts').TestNative} */
+  const native = {
+    running: false,
+    starts: 0,
+    sent: [],
+    async start() {
+      if (native.running) return
+      native.running = true
+      native.starts++
+      await options.nativeStart?.(native)
+    },
+    async say(message) {
+      if (!native.running) throw new Error('The program does not run')
+      await emit('native.message', { message: JSON.parse(JSON.stringify(message)) })
+    },
+    async exit(how = {}) {
+      if (!native.running) return
+      native.running = false
+      const outcome = how.outcome ?? 'ended'
+      await emit('native.exited', { exitCode: null, signal: null, ...how, outcome })
+      if (outcome === 'restarting') await native.start()
+    },
+  }
+  /** @param {any[]} args */
+  const none = (args) => {
+    need('native')
+    if (args.some((arg) => arg !== undefined)) throw new Error('This call takes no arguments')
+  }
+  /** @type {Record<string, Call>} */
+  const calls = {
+    'native.start': async (...args) => {
+      none(args)
+      await native.start()
+      return null
+    },
+    'native.stop': async (...args) => {
+      none(args)
+      await native.exit({ outcome: 'stopped' })
+      return null
+    },
+    'native.send': async (message) => {
+      need('native')
+      const text = JSON.stringify(message)
+      if (text === undefined) {
+        throw new Error('Give the value to send: anything JSON can write')
+      }
+      if (!native.running) {
+        throw new Error('The program does not run; start it with native.start')
+      }
+      native.sent.push(JSON.parse(text))
+      await options.nativeSend?.(JSON.parse(text), native)
+      return null
+    },
+  }
+  return { calls, native }
+}
+
 /** @param {Harness} harness */
 function computerFiles({ permissions, need, now, later, emit, options, chosen }) {
   /** @type {Map<string, Folder>} */
@@ -866,13 +928,15 @@ function computerGit({ need, now, options }) {
 export function testComputer(harness) {
   const { calls: fileCalls, files, settingChanged } = computerFiles(harness)
   const { calls: programCalls, commands, programs } = computerPrograms(harness)
+  const { calls: nativeCalls, native } = computerNative(harness)
   const { calls: repositoryCalls, gitCalls } = computerGit(harness)
   return {
-    calls: { ...fileCalls, ...programCalls, ...repositoryCalls },
+    calls: { ...fileCalls, ...programCalls, ...nativeCalls, ...repositoryCalls },
     files,
     settingChanged,
     commands,
     programs,
+    native,
     gitCalls,
   }
 }

@@ -6,6 +6,7 @@ import type {
   BotInboundResult,
   ConnectorSessionResult,
   KettuCalls,
+  KettuEvents,
   KettuToolCallOptions,
   KettuToolPart,
   PluginFilePath,
@@ -147,6 +148,24 @@ export interface TestProgram {
   output(text: string, stream?: 'stdout' | 'stderr'): Promise<void>
   /** Ends it and sends `process.exit`. */
   exit(exitCode?: number, signal?: string | null): Promise<void>
+}
+
+/** The plugin's own program, which a test speaks for. */
+export interface TestNative {
+  running: boolean
+  /** How often it was started. */
+  starts: number
+  /** What `native.send` sent, in order. */
+  sent: unknown[]
+  /** Starts it as Kettu does by itself with `start: "auto"`. */
+  start(): Promise<void>
+  /** Writes one message, which sends `native.message`. */
+  say(message: unknown): Promise<void>
+  /**
+   * Ends it by itself and sends `native.exited`, with the outcome `ended` when left out. With
+   * `restarting` it runs again at once.
+   */
+  exit(how?: Partial<KettuEvents['native.exited']>): Promise<void>
 }
 
 type GitCall = Extract<keyof KettuCalls, `git.${string}`>
@@ -338,6 +357,10 @@ export interface PluginHarnessOptions {
   ) => Partial<PluginProgramResult> | void | Promise<Partial<PluginProgramResult> | void>
   /** Handler invoked on `process.start`, before the plugin gets the program's id. */
   processStart?: (program: TestProgram) => void | Promise<void>
+  /** Handler invoked when the plugin's own program starts, before `native.start` resolves. */
+  nativeStart?: (native: TestNative) => void | Promise<void>
+  /** Handler invoked on `native.send`, which can answer with `native.say`. */
+  nativeSend?: (message: unknown, native: TestNative) => void | Promise<void>
   /**
    * What calls of `git.*` answer. One that is left out acts on a repository on `main` without
    * changes, history or a pull request.
@@ -399,6 +422,8 @@ export interface PluginTestHarness {
   commands: RecordedCommand[]
   /** The programs of `process.start`, those that ended too. */
   programs: TestProgram[]
+  /** The program of the plugin's own. */
+  native: TestNative
   /** Every call of `git.*`, in order. */
   gitCalls: RecordedGitCall[]
   /** What each `views.refresh` named, in the order they were called. */

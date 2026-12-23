@@ -324,6 +324,8 @@ describe('what stays closed', () => {
     }
     await put('data/state/settings.json')
     await put('data/marketplace/kettu-plugins/other/data/x.json')
+    await put('data/marketplace/kettu-plugins/p/p-0123456789ab/pulse')
+    await put('data/marketplace/kettu-plugins/.programs/waiting/pulse')
     await put('.kettu/agents/claude-code/.credentials.json')
     await put('.kettu/worktrees/app-1/readme.md', 'work')
     await put('.ssh/id_ed25519')
@@ -353,6 +355,9 @@ describe('what stays closed', () => {
   const CLOSED = [
     'data/state/settings.json',
     'data/marketplace/kettu-plugins/other/data/x.json',
+    // The plugin's own program, before and after it was put in place.
+    'data/marketplace/kettu-plugins/p/p-0123456789ab/pulse',
+    'data/marketplace/kettu-plugins/.programs/waiting/pulse',
     '.kettu/agents/claude-code/.credentials.json',
     '.ssh/id_ed25519',
     '.config/gh/hosts.yml',

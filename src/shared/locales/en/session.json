@@ -2802,7 +2802,8 @@
       "roles": "Roles",
       "workflows": "Workflows",
       "themes": "Themes",
-      "templates": "Templates"
+      "templates": "Templates",
+      "native": "Its own program"
     },
     "workflowGroup": {
       "steps": "Steps",

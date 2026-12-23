@@ -35,6 +35,7 @@ export const PERMISSION_TABLE = {
   'files.write': { risk: 'high', text: 'filesWrite' },
   'files.anywhere': { risk: 'high', text: 'filesAnywhere' },
   'process.run': { risk: 'high', text: 'processRun' },
+  native: { risk: 'high', text: 'native' },
   terminal: { risk: 'high', text: 'terminal' },
   'git.read': { risk: 'caution', text: 'gitRead' },
   'git.write': { risk: 'high', text: 'gitWrite' },

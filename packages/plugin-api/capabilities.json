@@ -170,6 +170,18 @@
       }
     },
     {
+      "permission": "native",
+      "risk": "high",
+      "title": {
+        "en": "Bring its own program",
+        "zh-CN": "带自己的程序"
+      },
+      "description": {
+        "en": "Runs a program of its own on this computer, as you. It can do anything you can, including reading files that hold your sign-ins. The permissions here don’t hold it back, and Kettu doesn’t see what it does.",
+        "zh-CN": "在这台电脑上以你的身份运行它自己的程序。你能做的它都能做，包括读取存着登录信息的文件；这里的权限管不住它，Kettu 也看不到它做了什么。"
+      }
+    },
+    {
       "permission": "terminal",
       "risk": "high",
       "title": {
@@ -689,6 +701,9 @@
     "git.status": "git.read",
     "git.switch": "git.write",
     "models.ask": "models.ask",
+    "native.send": "native",
+    "native.start": "native",
+    "native.stop": "native",
     "network.close": null,
     "network.download": "network",
     "network.fetch": "network",
@@ -861,6 +876,8 @@
     "files.changed": "files.read",
     "process.output": "process.run",
     "process.exit": "process.run",
-    "git.changed": "git.read"
+    "git.changed": "git.read",
+    "native.message": "native",
+    "native.exited": "native"
   }
 }
