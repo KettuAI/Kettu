@@ -867,6 +867,8 @@
     "draftFailed": "{{agent}} could not write the draft: {{reason}}",
     "merge": {
       "stale": "The pull request changed since you opened this. Check it and merge again",
+      "newCommits": "New commits were pushed since you opened this, so nothing was merged. Check them and merge again",
+      "otherRequest": "The server answered with {{found}} instead of {{expected}}, so nothing was merged",
       "blocked": "The pull request can't be merged right now",
       "method": "This repository doesn't allow that way of merging",
       "permission": "Your account isn't allowed to merge this: {{reason}}",
