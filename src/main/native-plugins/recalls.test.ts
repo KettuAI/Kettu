@@ -304,34 +304,42 @@ describe('a program that does not stop', () => {
 })
 
 describe('a recall beside another operation', () => {
-  it('does not start a component that is uninstalled meanwhile', async () => {
+  it('does not start a component that is being uninstalled', async () => {
     const { host, programs, saved } = await setUp({ [A]: {}, [B]: {} })
     await host.applyRecalls(listOf({ id: A }, { id: B }))
-    const slow = deferred()
-    programs[A]!.before = () => slow.promise
-    const applied = host.applyRecalls(listOf())
-    await host.uninstall(B)
     const { starts } = programs[B]!
+    const slow = deferred()
+    programs[B]!.stop = () => slow.promise
+    const uninstalled = host.uninstall(B)
+    await host.applyRecalls(listOf())
     slow.resolve()
-    await applied
-    expect(programs[B]!.running).toBe(false)
+    await uninstalled
+    expect(programs[A]!.running).toBe(true)
     expect(programs[B]!.starts).toBe(starts)
+    expect(programs[B]!.running).toBe(false)
     expect(await saved(B)).toMatchObject({ installed: false, enabled: false })
   })
 
-  it('leaves a version alone that was installed meanwhile and is not recalled', async () => {
-    const { host, programs, bundle, saved } = await setUp({ [A]: {}, [B]: {} })
-    await bundle(B)
+  it('leaves a version alone that is installed meanwhile and is not recalled', async () => {
+    const { host, programs, bundle, saved } = await setUp({ [A]: {} })
+    await bundle(A)
     const slow = deferred()
-    programs[A]!.before = () => slow.promise
-    const applied = host.applyRecalls(listOf({ id: A }, { id: B, versions: '<3.0.0' }))
-    await host.uninstall(B)
-    await host.install(B)
+    const stopping = deferred()
+    programs[A]!.before = () => {
+      programs[A]!.before = () => {}
+      stopping.resolve()
+      return slow.promise
+    }
+    const applied = host.applyRecalls(listOf({ id: A, versions: '<3.0.0' }))
+    await stopping.promise
+    const installed = host.uninstall(A).then(() => host.install(A))
+    // Without the lock the new version is there by now, and the old stop then hits it.
+    await Promise.race([installed, new Promise((resolve) => setTimeout(resolve, 200))])
     slow.resolve()
-    await applied
-    expect(programs[B]!.running).toBe(true)
-    expect(await saved(B)).toMatchObject({ version: '3.0.0', enabled: true })
-    expect(await saved(B)).not.toHaveProperty('recall')
+    await Promise.all([applied, installed])
+    expect(programs[A]!.running).toBe(true)
+    expect(await saved(A)).toMatchObject({ version: '3.0.0', enabled: true })
+    expect(await saved(A)).not.toHaveProperty('recall')
   })
 
   it('stops a component whose turn-on was under way when the recall came', async () => {
