@@ -112,7 +112,7 @@ function track(show: (options: AffectToastOptions) => ToastId, options: AffectTo
 export interface ToastActionSpec {
   label: string
   icon?: IconSvgElement
-  onClick: () => void
+  onClick: (button: HTMLElement) => void
   /** Keeps the toast open after the action is clicked so the caller controls dismissal. */
   keepOpen?: boolean
 }
@@ -124,7 +124,7 @@ const actionOf = (action: ToastActionSpec) => ({
   }),
   onClick: (event: MouseEvent<HTMLButtonElement>) => {
     if (action.keepOpen) event.preventDefault()
-    action.onClick()
+    action.onClick(event.currentTarget)
   },
 })
 

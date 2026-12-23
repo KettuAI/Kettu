@@ -1,10 +1,12 @@
 import { Notification, type BrowserWindow } from 'electron'
+import type { HostEvent } from '@shared/agent-host'
 import type { HostToMain } from '@shared/host-control'
 import type { DiscoveryRequestEvent } from '@shared/remote/discovery'
 import {
-  ATTENTION_SETTING,
   attentionBackgroundTasks,
   attentionNotice,
+  attentionReminder,
+  attentionSetting,
   attentionSoundScenario,
   attentionTarget,
   attentionText,
@@ -99,7 +101,7 @@ export function playAttentionSound(
   options?: { focused?: boolean },
 ): void {
   if (!attentionTarget(message)) return
-  if (!settings.notifications[ATTENTION_SETTING[message.kind]]) return
+  if (!settings.notifications[attentionSetting(message)]) return
   playScenarioSound(attentionSoundScenario(message), settings, options)
 }
 
@@ -157,7 +159,7 @@ export function notifyAttention(
     log.warn('Ignored a malformed attention message')
     return
   }
-  if (!settings.notifications[ATTENTION_SETTING[message.kind]]) return
+  if (!settings.notifications[attentionSetting(message)]) return
   const title = host
     ? t('notifications.onHost', { host: host.name, title: message.title })
     : message.title
@@ -175,6 +177,7 @@ export function notifyAttention(
   // Agent ids repeat across hosts, so a pause on one never replaces another's.
   const key = host ? `${host.id}:${target.key}` : target.key
   const answer = message.kind === 'permission' ? validAnswer(message.allowOnce) : null
+  const reminder = attentionReminder(message)
   const text = attentionText({ ...message, title })
   const background = attentionBackgroundTasks(message)
   shown.get(key)?.close()
@@ -194,7 +197,14 @@ export function notifyAttention(
             { type: 'button' as const, text: t('notifications.open') },
           ],
         }
-      : {}),
+      : reminder
+        ? {
+            actions: [
+              { type: 'button' as const, text: t('notifications.open') },
+              { type: 'button' as const, text: t('notifications.remindAgain') },
+            ],
+          }
+        : {}),
   })
   const forget = (): void => {
     if (shown.get(key) === notification) shown.delete(key)
@@ -205,6 +215,11 @@ export function notifyAttention(
   })
   notification.on('action', (details) => {
     forget()
+    if (reminder && details.actionIndex === 1 && command.kind === 'open-session') {
+      const { sessionId } = command
+      sendCommand({ kind: 'snooze-reminder', sessionId, reminder, title })
+      return
+    }
     const allowed =
       details.actionIndex === 0 &&
       answer !== null &&
@@ -219,6 +234,21 @@ export function notifyAttention(
   })
   shown.set(key, notification)
   notification.show()
+}
+
+/** A session's reminder was handled or put off, on whichever computer: its notification goes. */
+export function closeReminder(sessionId: string, hostId: string | null = null): void {
+  const key = `reminder:${sessionId}`
+  shown.get(hostId === null ? key : `${hostId}:${key}`)?.close()
+}
+
+/** Another computer said what became of one of its reminders. */
+export function closeRemoteReminder(hostId: string, event: unknown): void {
+  const { type, reminder } = (event ?? {}) as Partial<
+    Extract<HostEvent, { type: 'reminder.changed' }>
+  >
+  if (type !== 'reminder.changed' || !reminder || reminder.status === 'due') return
+  closeReminder(reminder.sessionId, hostId)
 }
 
 /** The request a notification may allow once, when the host sent one that reads as one. */

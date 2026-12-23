@@ -51,7 +51,7 @@ import type { DebugStatus } from './debug'
 import type { ComputerPermissionKind, ComputerUseStatus } from './computer-use'
 import type { FileAccessStatus, StartAccessRecovery } from './file-access'
 import type { EditorApp, EditorList } from './editors'
-import type { AttentionNotice } from './attention'
+import type { AttentionNotice, AttentionReminder } from './attention'
 import type { BusySession, BusyTerminal } from './host-control'
 import type { HostSessionChange } from './host-sessions'
 import type { Locale } from './locale'
@@ -315,7 +315,11 @@ export type AppCommand =
       entryId?: string
       hostId?: string
       fromDeepLink?: boolean
+      /** The reminder this handles, whose notice was opened. */
+      reminderId?: string
     }
+  /** Put a due reminder off: its notice shows in the window, with the times to pick from. */
+  | { kind: 'snooze-reminder'; sessionId: string; reminder: AttentionReminder; title: string }
   /** Read-only navigation to an already-registered project from a `kettu://project` deep link. */
   | { kind: 'open-project-target'; path?: string; id?: string; hostId?: string }
   | { kind: 'open-overview-request'; sessionId: string; entryId: string; enlarge?: boolean }

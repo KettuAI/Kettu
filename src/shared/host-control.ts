@@ -1,3 +1,4 @@
+import type { AttentionReminder } from './attention'
 import type { McpInstallEntry } from './mcp-discovery'
 // Messages between main and the hosts: over `utilityProcess` messaging in the desktop app, or the
 // IPC of `child_process.fork` when a host runs under Node.js.
@@ -662,6 +663,8 @@ export type HostToMain =
       backgroundTasks?: number
       /** Optional sound scenario override (for example, Bot or subtask turn completion). */
       soundScenario?: NotificationSoundScenario
+      /** A reminder came due, sent as a turn that ended since older clients know that kind. */
+      reminder?: AttentionReminder
       title: string
       body: string
       // A request the notification may allow once itself, without opening the session.
