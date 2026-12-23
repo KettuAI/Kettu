@@ -550,6 +550,8 @@ export interface AcpOptions {
    * read under it, and its print mode runs with it as the home folder.
    */
   home?: string
+  /** An administrator's agy settings file elsewhere than its usual place, injectable for tests. */
+  agyAdminSettings?: string
   /** 读取 agy transcript 单步用量的函数，便于单元测试注入。 */
   agyStepReader?: AgyStepReader
   /** agy 上下文定义估算器，便于单元测试注入。 */
@@ -1110,7 +1112,7 @@ export class AcpConnection implements AgentConnection {
   private readonly agySessionGrants = new Map<string, AgySessionGrants>()
   /** agy 用户 settings.json 中 permissions.ask 规则缓存（按文件 mtime 自动刷新）。 */
   private readonly agyUserAskRules = new AgyUserAskRules()
-  private readonly agyAskPolicies = new AgyAskPolicies()
+  private readonly agyAskPolicies: AgyAskPolicies
   /** The prompts of each agy turn running, for an agy that takes a message into one. */
   private readonly chains = new Map<string, PromptChain>()
   /** agy's commands, by session: the turn's, and those that outlived theirs. */
@@ -1244,6 +1246,13 @@ export class AcpConnection implements AgentConnection {
     private readonly transport: AcpTransport,
     private readonly hooks: AcpHooks,
   ) {
+    this.agyAskPolicies = new AgyAskPolicies({
+      home: hooks.home,
+      adminFile: hooks.agyAdminSettings,
+      platform: hooks.platform,
+      env: hooks.env,
+      log: (message) => hooks.log('warn', message),
+    })
     const app = client({ name: 'Kettu' })
       .onNotification(methods.client.session.update, (ctx) => {
         this.openAsks.ended(ctx.params.sessionId, ctx.params.update)
@@ -1295,7 +1304,7 @@ export class AcpConnection implements AgentConnection {
         let agyDecision: ReturnType<typeof evaluateAgyPermission> | null = null
         let agyGrants: AgySessionGrants | undefined
         let agyMcp: AgyMcpIdentity | null | undefined
-        // What the user's own agy settings want asked, which nothing saved in Kettu may answer.
+        // What agy's settings want asked, which nothing saved in Kettu may answer.
         let agyAsks = { ask: false, rule: false }
 
         if (this.agy) {
@@ -1323,7 +1332,7 @@ export class AcpConnection implements AgentConnection {
                 : 'powershell'
               : 'posix'
           if (!fullAccess && askRulesWin(this.version)) {
-            agyAsks = mustAsk(asked, await this.agyAskPolicies.read(this.hooks.home), {
+            agyAsks = mustAsk(asked, await this.agyAskPolicies.read(), {
               cwd,
               platform: evalPlatform,
               mcp: agyMcp,
