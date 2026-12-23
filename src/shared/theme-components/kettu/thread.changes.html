@@ -1,0 +1,29 @@
+<div class="card">
+  <div class="head">
+    <button class="toggle" k-action="more">
+      <k-icon class="chevron" name="{open ? 'ArrowDown01' : 'ArrowRight01'}" size="14" />
+      <b>{label}</b>
+      <span class="muted" k-if="repositories">· {repositories}</span>
+      <span class="added" k-if="added != null">+{added}</span>
+      <span class="removed" k-if="removed != null">−{removed}</span>
+    </button>
+    <k-space />
+    <button class="button" k-if="undo" k-action="undo" aria-label="{undo}" title="{undo}">
+      <k-icon name="Undo02" size="14" /><span>{undo}</span>
+    </button>
+    <button class="button" k-if="review" k-action="review" aria-label="{review}" title="{review}">
+      <k-icon name="View" size="14" /><span>{review}</span>
+    </button>
+    <button
+      class="button"
+      k-if="commit"
+      k-action="commit"
+      data-main="true"
+      aria-label="{commit}"
+      title="{commit}"
+    >
+      <k-icon name="GitPullRequest" size="14" /><span>{commit}</span>
+    </button>
+  </div>
+  <k-part name="list" />
+</div>

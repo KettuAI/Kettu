@@ -1,21 +1,28 @@
 // Plugin views, format 1. A plugin declares its views in its manifest, and its script answers with
 // the data of one when it is opened; Kettu draws that data with its own components and never runs
-// the plugin's code in a window. A view has one of four kinds, and each draws one shape of data.
+// the plugin's code in a window. Five kinds each draw one shape of data: a list, a detail, a form,
+// actions, or a page the plugin puts together from blocks. The sixth, `custom`, is a page of the
+// plugin's own HTML in a frame that reaches nothing but the plugin's script (`plugin-frame/`).
 // A view may also be a pane, which opens as a tab of the side panel, and a plugin may declare
 // actions that Search lists and that run its script.
+
+import type { PluginPageBlock, PluginTableAsks } from './plugin-page'
+import type { PluginViewAbout, PluginViewSubject } from './plugin-slot-content'
 
 /** The version of the view format. A version only ever adds fields, so Kettu passes over ones it does not know. */
 export const PLUGIN_VIEW_FORMAT = 1
 
-export const PLUGIN_VIEW_KINDS = ['list', 'detail', 'form', 'actions'] as const
+export const PLUGIN_VIEW_KINDS = ['list', 'detail', 'form', 'actions', 'page', 'custom'] as const
 export type PluginViewKind = (typeof PLUGIN_VIEW_KINDS)[number]
+/** The kinds Kettu draws itself, from the data the script gives. */
+export type PluginDrawnKind = Exclude<PluginViewKind, 'custom'>
 
 export function isPluginViewKind(value: unknown): value is PluginViewKind {
   return (PLUGIN_VIEW_KINDS as readonly unknown[]).includes(value)
 }
 
-/** What a script is asked, as events its listeners answer. */
-export const PLUGIN_VIEW_EVENTS = ['view.data', 'view.action', 'action.run'] as const
+/** What a script is asked, as events its listeners answer, and what its own pages tell it. */
+export const PLUGIN_VIEW_EVENTS = ['view.data', 'view.action', 'action.run', 'ui.message'] as const
 
 /** The icons a view may use, by name; one it does not know is left out. */
 export const PLUGIN_VIEW_ICONS = [
@@ -84,7 +91,8 @@ export const PLUGIN_FIELD_KEY = /^[a-z][a-zA-Z0-9_]{0,63}$/
 
 /**
  * What one view may hold. A text over its limit is cut; more rows than `rows` are dropped and the
- * list says so; any other list over its limit is refused, with the reason.
+ * list says so; any other list over its limit is refused, with the reason. A page's own limits are
+ * in `plugin-page.ts`.
  */
 export const PLUGIN_VIEW_LIMITS = {
   /** Views one plugin declares. */
@@ -93,7 +101,12 @@ export const PLUGIN_VIEW_LIMITS = {
   searchActions: 24,
   params: 8,
   paramValue: 200,
-  rows: 200,
+  /** A window draws only the rows near what is on screen. */
+  rows: 5_000,
+  /** What a client that does not draw pages gets, which may draw every row. */
+  plainRows: 200,
+  groups: 100,
+  groupTitle: 120,
   rowId: 128,
   title: 200,
   subtitle: 300,
@@ -116,6 +129,7 @@ export const PLUGIN_VIEW_LIMITS = {
   formDescription: 300,
   options: 50,
   optionValue: 200,
+  textLines: 20,
   placeholder: 120,
   textValue: 2_000,
   textDefaultMax: 500,
@@ -124,6 +138,13 @@ export const PLUGIN_VIEW_LIMITS = {
   emptyDescription: 300,
   notice: 300,
   error: 300,
+  /** The least and the most seconds between two reads of a view that names `refreshSeconds`. */
+  refreshLeast: 5,
+  refreshMost: 86_400,
+  /** Open tables a window may say the page or the order of. */
+  tables: 40,
+  /** Pictures a window may say it has. */
+  known: 100,
 } as const
 
 /** What a manifest declares of a view; the script gives what it shows. */
@@ -141,6 +162,10 @@ export interface PluginViewDecl {
    * whether it is connected. Never with `pane`.
    */
   page?: true
+  /** Of a `custom` view: its HTML file, `./` and a path in `PLUGIN_FRAME_FOLDER`. */
+  entry?: string
+  /** Of a `custom` view: the plugin's view that is shown where its page cannot be. */
+  fallback?: string
 }
 
 /** What a manifest declares of an action Search lists; its script runs it. */
@@ -190,19 +215,44 @@ export interface PluginViewRow {
   badges?: PluginViewBadge[]
   /** A figure at the row's end. */
   end?: string
+  /** The group of the list it stands in; the rows of no group come first. */
+  group?: string
+  progress?: PluginProgress
+  /** A time in milliseconds: the row's end counts on from it, in the window. */
+  since?: number
   /** The first runs when the row is clicked; every one is in the row's menu. */
   actions?: PluginViewAction[]
+}
+
+/** How far something is: `done` of `total`, which is 100 when left out. */
+export interface PluginProgress {
+  done: number
+  total: number
+  tone?: PluginViewTone
+}
+
+/** A heading over some of a list's rows. */
+export interface PluginListGroup {
+  id: string
+  title: string
+  /** A figure beside the title, such as how many there are. */
+  end?: string
 }
 
 interface ViewCommon {
   /** The short parts of what the view shows, such as a project and a period, on its context bar. */
   scope?: string[]
+  /** While the view is on screen, it is read again this often. */
+  refreshSeconds?: number
   /** Buttons at the foot. */
   actions?: PluginViewAction[]
+  /** The view stands in for a `custom` one, which the client that asked does not draw. */
+  standsIn?: true
 }
 
 export interface PluginListContent extends ViewCommon {
   kind: 'list'
+  groups?: PluginListGroup[]
   rows: PluginViewRow[]
   /** Rows past the limit were dropped. */
   truncated?: boolean
@@ -245,10 +295,43 @@ export type PluginFormField =
       placeholder?: string
       maxLength: number
       required?: boolean
+      /** More than one draws a field of that many lines. */
+      lines?: number
+    })
+  // The rest stand only in a page's forms, since the apps that draw no page do not know them.
+  | (FormFieldCommon & {
+      type: 'number'
+      value: number | null
+      min?: number
+      max?: number
+      step?: number
+      unit?: string
+      required?: boolean
+    })
+  | (FormFieldCommon & {
+      type: 'choices'
+      options: { value: string; label: string }[]
+      value: string[]
+    })
+  | (FormFieldCommon & {
+      /** Its value only ever goes to the script. */
+      type: 'secret'
+      placeholder?: string
+      maxLength: number
+      required?: boolean
+    })
+  | (FormFieldCommon & {
+      type: 'url'
+      value: string
+      placeholder?: string
+      required?: boolean
     })
 
-/** The values a form sends: a switch's boolean, a choice's value or a text. */
-export type PluginFormValues = Record<string, string | boolean>
+/** A switch's boolean, a choice's value, a text, a number or null for none, or several choices. */
+export type PluginFormValue = string | boolean | number | null | string[]
+
+/** The values a form sends, by the keys of its fields. */
+export type PluginFormValues = Record<string, PluginFormValue>
 
 export interface PluginFormContent extends ViewCommon {
   kind: 'form'
@@ -263,8 +346,26 @@ export interface PluginActionsContent extends ViewCommon {
   actions: PluginViewAction[]
 }
 
-export type PluginViewContent =
-  PluginListContent | PluginDetailContent | PluginFormContent | PluginActionsContent
+export interface PluginPageContent extends ViewCommon {
+  kind: 'page'
+  blocks: PluginPageBlock[]
+}
+
+export interface PluginCustomContent extends ViewCommon {
+  kind: 'custom'
+  /** The plugin's page with everything it uses in it, as the package has it. */
+  html: string
+}
+
+/** A view Kettu draws from the script's data. */
+export type PluginDrawnContent =
+  | PluginListContent
+  | PluginDetailContent
+  | PluginFormContent
+  | PluginActionsContent
+  | PluginPageContent
+
+export type PluginViewContent = PluginDrawnContent | PluginCustomContent
 
 /**
  * Why a view or an action did not come out. `not_found`: the view is not one of a plugin that is on.
@@ -297,19 +398,43 @@ export type PluginViewActionResult =
   | { ok: true; notice?: string; open?: { view: string; params?: PluginViewParams } }
   | { ok: false; error: PluginViewError }
 
+/** What a window says it shows a view beside, for the host to look up; never what a script gets. */
+export interface PluginViewPlace {
+  /** The session in front. */
+  sessionId?: string
+  /** The project of a new session that has not started. */
+  projectPath?: string
+  /** What a view in a content slot is shown for. */
+  about?: PluginViewAbout
+}
+
 /** What the script is asked on `view.data`. */
 export interface PluginViewDataRequest {
   view: string
   params: PluginViewParams
   locale: string
+  /** With `sessions.summary`: the session and the project in front, each when there is one. */
+  context?: PluginViewContext
+  /** What the user picked in the tables of a page that have `paging`. */
+  tables?: PluginTableAsks
+  /** For a view in a content slot: the entry that holds it, and the file, code or call it shows. */
+  subject?: PluginViewSubject
+}
+
+/** The session is as `sessions.list` gives it to the same plugin. */
+export interface PluginViewContext {
+  session?: object
+  project?: object
 }
 
 /** What the script is asked on `view.action`. */
 export interface PluginViewActionRequest extends PluginViewDataRequest {
   action: string
+  /** The block of a page the action is in, when it has an id. */
+  block?: string
   /** The row whose action it is. */
   row?: string
-  /** The form's values, for an action of a form view. */
+  /** The form's values, for an action of a form. */
   values?: PluginFormValues
 }
 
@@ -317,11 +442,95 @@ export interface PluginViewActionRequest extends PluginViewDataRequest {
 export interface PluginActionRunRequest {
   action: string
   locale: string
+  context?: PluginViewContext
+}
+
+/** What the script is told on `ui.message`: one of its `custom` views said something. */
+export interface PluginFrameMessage extends Omit<PluginViewDataRequest, 'tables'> {
+  /** The open page that said it, for an answer to that one alone. */
+  frame: string
+  message: unknown
 }
 
 /** What `plugins.viewAction` takes beyond the view. */
 export interface PluginViewActionInput {
   action: string
+  block?: string
   row?: string
   values?: PluginFormValues
+}
+
+/** What `plugins.viewData` takes beyond the view. */
+export interface PluginViewDataInput extends PluginViewPlace {
+  tables?: PluginTableAsks
+  /** The pictures of the view the window has already, by their hash. */
+  known?: string[]
+}
+
+/** One view of a plugin, as a window asks for it. */
+interface PluginViewAsk {
+  pluginId: string
+  viewId: string
+  params?: PluginViewParams
+}
+
+/** The host's calls for the views of plugins. */
+export interface PluginViewContract {
+  // A view of a plugin that is on, as its script gives it now. A script that fails, hangs or
+  // answers badly gives `ok: false` with why, never an error, so one view alone shows it.
+  'plugins.viewData': { params: PluginViewAsk & PluginViewDataInput; result: PluginViewResult }
+  // Tells a view's script that one of its actions ran, with a form's values, and says what it answered.
+  'plugins.viewAction': {
+    params: PluginViewAsk & PluginViewActionInput & PluginViewPlace
+    result: PluginViewActionResult
+  }
+  // A window opened the page of a `custom` view, by an id it made up for it. From here on the
+  // page's messages go by that id, so a page never says which plugin or view it is.
+  'plugins.frameOpen': { params: PluginViewAsk & PluginViewPlace & { frame: string }; result: void }
+  // The page said something, as JSON; `clicked` when the user clicked or typed in it just before.
+  'plugins.frameSay': {
+    params: { frame: string; message: string; clicked?: true }
+    result: PluginFrameSaid
+  }
+  // A line about the page for the plugin's own log, such as an error in its code.
+  'plugins.frameLog': { params: { frame: string; text: string }; result: void }
+  'plugins.frameClose': { params: { frame: string }; result: void }
+}
+
+export const PLUGIN_VIEW_METHODS = [
+  'plugins.viewData',
+  'plugins.viewAction',
+  'plugins.frameOpen',
+  'plugins.frameSay',
+  'plugins.frameLog',
+  'plugins.frameClose',
+] as const satisfies readonly (keyof PluginViewContract)[]
+
+/** The id a window gives a page it opens. */
+export const PLUGIN_FRAME_ID = /^[0-9a-f]{32}$/
+
+/** Whether the script took the message in; `not_found` for a page the host does not know (any more). */
+export type PluginFrameSaid = { ok: true } | { ok: false; error: PluginViewError }
+
+/** The script says something to open pages of its `custom` views in this window, as JSON. */
+export interface PluginFrameToldEvent {
+  type: 'plugins.frameTold'
+  frames: string[]
+  message: string
+}
+
+/** A view whose script has new data for it; without parameters, whatever it was opened with. */
+export interface PluginViewChange {
+  view: string
+  params?: PluginViewParams
+}
+
+/**
+ * A plugin's script has new data for these of its views, or for all of them. Sent to the windows
+ * that read one: those that show one read it again.
+ */
+export interface PluginViewChangedEvent {
+  type: 'plugins.viewChanged'
+  pluginId: string
+  views: PluginViewChange[] | null
 }

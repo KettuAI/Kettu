@@ -28,6 +28,7 @@ import type { NotificationSoundScenario } from './notification-sounds'
 import type { Platform } from './platform'
 import type { RemoteDesktopBinaryViewerOpenParams } from './remote-desktop'
 import type { PlanLimitNoticeLevel } from './plan-limits'
+import type { PluginSystemAnswer, PluginSystemCall, PluginSystemEvent } from './plugin-system'
 import type { PortError } from './port-rpc'
 import type { ProtocolBridgeFailureCode } from './protocol-bridge'
 import type { DeviceActivity, PairedVia } from './remote/activity'
@@ -59,6 +60,7 @@ import type {
   HostSyncApplyResult,
   HostSyncSnapshot,
 } from './config-sync-bridge'
+import type { PluginRecallList } from './plugin-recalls'
 import type { PluginRemoteAnswer, PluginRemoteCall } from './plugin-remote'
 import type {
   PluginSyncBackendAnswer,
@@ -301,10 +303,16 @@ export type MainToHost =
   | { type: 'reveal-path-result'; callId: number; ok: boolean }
   // `host:open-browser` 的应答：主进程是否成功在宿主机系统默认浏览器中打开链接。
   | { type: 'open-browser-result'; callId: number; ok: boolean }
+  // The answer to a host:plugin-system: what a plugin asked of the system, done or why not.
+  | { type: 'plugin-system-result'; callId: number; answer: PluginSystemAnswer }
+  // The user clicked a plugin's notification, or pressed a combination a plugin holds.
+  | { type: 'plugin-system-event'; event: PluginSystemEvent }
   // The answer to a host:resolve-proxy: PAC proxy string from the OS/Chromium proxy stack, or null.
   | { type: 'proxy-result'; callId: number; proxy: string | null }
   // How far the download a host:protocol-bridge started has come, 0 to 100.
   | { type: 'protocol-bridge-progress'; callId: number; percent: number }
+  // The bridge was recalled: the running one ends, and the next use asks for it again.
+  | { type: 'protocol-bridge-stop' }
   // The answer to a host:protocol-bridge: the installed binary, or why it could not be installed.
   | {
       type: 'protocol-bridge-result'
@@ -778,6 +786,9 @@ export type HostToMain =
   | { type: 'host:reveal-path'; callId: number; path: string; isDirectory: boolean }
   // 请求主进程在宿主机系统默认浏览器中打开受信任的 http(s) 登录链接；由 open-browser-result 应答。
   | { type: 'host:open-browser'; callId: number; url: string }
+  // What a plugin's script asks of the system, which only main reaches; answered by
+  // plugin-system-result.
+  | { type: 'host:plugin-system'; callId: number; call: PluginSystemCall }
   // Ask main to bring the desktop window back to the foreground after a browser OAuth callback settles.
   | { type: 'host:focus-window' }
   // Ask main or the daemon to resolve the OS system proxy for an http(s) URL; answered by proxy-result.
@@ -832,6 +843,8 @@ export type HostToMain =
   | { type: 'host:plugin-host'; run: boolean }
   // The index of the themes plugins bring changed, so the themes are read again.
   | { type: 'host:plugin-themes' }
+  // The recalls of malicious plugins as last read, for the native ones, which main or the daemon runs.
+  | { type: 'host:plugin-recalls'; list: PluginRecallList }
   // Append one host-local Managed SSH audit record to ssh-audit.jsonl.
   | { type: 'host:ssh-audit'; record: SshAuditRecord }
   // Persist Managed SSH probe results (status, remote OS, known_hosts metadata) into ssh-servers.json.

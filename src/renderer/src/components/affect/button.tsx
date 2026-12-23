@@ -10,6 +10,8 @@ import {
   type SyntheticEvent,
   type ReactNode,
 } from "react";
+import { ThemedLabelButton } from "../ui/themed-button";
+import { useUiPart } from "../ui/ui-part";
 
 /*
  * Button – a single self-contained file, clean style.
@@ -29,7 +31,40 @@ export type ButtonProps = ComponentPropsWithRef<"button"> & {
   iconRight?: ReactNode;
 };
 
-export function Button({
+/** Drawn by the theme in use when it has a button of its own */
+export function Button(props: ButtonProps) {
+  const of = useUiPart("ui.button");
+  if (!of) return <KettuButton {...props} />;
+  const { variant = "primary", size, loading = false, icon, iconRight, children, className, onClick, ...rest } = props;
+  return (
+    <ThemedLabelButton
+      of={of}
+      variant={THEMED[variant] ?? "primary"}
+      size={size}
+      busy={loading}
+      icon={icon}
+      iconRight={iconRight}
+      className={`ui-buttonc ${className ?? ""}`}
+      render={
+        <button
+          type="button"
+          aria-busy={loading || undefined}
+          aria-disabled={loading || undefined}
+          {...rest}
+          onClick={loading ? (event) => event.preventDefault() : onClick}
+        />
+      }
+      fallback={<KettuButton {...props} />}
+    >
+      {children}
+    </ThemedLabelButton>
+  );
+}
+
+/** The variants by the names a theme knows them by */
+const THEMED = { primary: "primary", secondary: "outline", ghost: "ghost", destructive: "danger" } as const;
+
+function KettuButton({
   variant = "primary",
   size = "md",
   loading = false,
@@ -210,6 +245,7 @@ function contentKey(node: ReactNode) {
 
 /* ---------- Styles ---------- */
 
+// One the theme draws keeps the class, which places it on its page, and none of these rules
 export const css = /* css */ `
 /* Colors and motion as variables – override them on .ui-buttonc (see Theming in the docs) */
 .ui-buttonc {
@@ -507,4 +543,4 @@ export const css = /* css */ `
   --ui-btnc-shine: #ffffff;
   --ui-btnc-focus: rgba(77, 141, 255, 0.5);
 }
-`;
+`.replace(/\.ui-buttonc(?![\w-])/g, ".ui-buttonc:where(:not([data-kc]))");

@@ -1,8 +1,9 @@
 // Host-managed WebSocket connections for Kettu plugins (`network.ws.open/send/close`).
 // Enforces the same `network:<domain>` public-only allowlist and `network.custom` explicit-origin
-// lock as `network.fetch`, honors Settings › Advanced, environment, and OS system proxies (HTTP,
-// HTTPS, and SOCKS5), caps open sockets and frame sizes per plugin, supports both UTF-8 text and
-// base64-encoded binary frames (e.g. Feishu pbbp2 protobuf), and tears down all sockets on unload.
+// lock as `network.fetch`, and like it reaches any public address with `network:*`, following
+// redirects of the handshake. Honors Settings › Advanced, environment, and OS system proxies (HTTP,
+// HTTPS, and SOCKS5), caps frame sizes, supports both UTF-8 text and base64-encoded binary frames
+// (e.g. Feishu pbbp2 protobuf), and tears down all sockets on unload.
 
 import { randomUUID } from 'node:crypto'
 import type http from 'node:http'
@@ -11,7 +12,6 @@ import WebSocket, { type RawData } from 'ws'
 import type { Platform } from '@shared/platform'
 import { PLUGIN_WS_EVENTS, PLUGIN_WS_LIMITS } from '@shared/plugin-bot-channels'
 import type { Env } from '../find-command'
-import { t } from '../i18n'
 import {
   createProxyAgent,
   resolveProxyForUrl,
@@ -19,12 +19,18 @@ import {
   type ResolvedProxy,
   type SystemProxyResolver,
 } from '../proxy-resolve'
-import type { PluginApiCall } from './call'
+import type { PluginApiCall, PluginCallContext } from './call'
 import {
   checkPluginNetworkTarget,
   FETCH_URL_CHARS,
   formatPluginNetworkError,
+  headersAfter,
+  MAX_REDIRECTS,
   publicLookup,
+  reachesAny,
+  redirectOf,
+  redirectTarget,
+  requestBytes,
 } from './network'
 
 const MAX_HEADERS = 32
@@ -45,10 +51,6 @@ const FORBIDDEN_HEADERS = new Set([
 export interface PluginWebSocketsDeps {
   deliver(pluginId: string, event: string, payload: unknown): void
   customOrigins?: (pluginId: string) => readonly string[]
-  /** How many Bot channel connections a plugin runs, each of which may hold a socket. */
-  connections?: (pluginId: string) => number
-  /** A plugin was refused a socket, or has one again after that: `refusal` says so. */
-  refusalChanged?: () => void
   env?: () => Env
   /** Resolves the OS system proxy when no env or custom proxy applies. */
   resolveSystemProxy?: SystemProxyResolver
@@ -70,6 +72,18 @@ interface ManagedSocket {
   ws: WebSocket | null
   agent: http.Agent | https.Agent | null
   closed: boolean
+  record: PluginCallContext['record']
+  /** Checks where a redirect leads; null where the plugin's permission follows none. */
+  redirect: ((from: URL, location: string) => { url: URL; custom: boolean }) | null
+  redirects: number
+}
+
+/** One attempt to connect, at the address asked for or where that one redirected to. */
+interface Attempt {
+  url: URL
+  custom: boolean
+  headers: Record<string, string>
+  protocols: string[] | undefined
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -102,20 +116,18 @@ function rawDataToBuffer(data: RawData): Buffer {
 
 export class PluginWebSockets {
   private readonly sockets = new Map<string, ManagedSocket>()
-  /** What a plugin was told when it had all the sockets it may have, until it gets one again. */
-  private readonly refused = new Map<string, string>()
   private readonly platform: Platform
 
   constructor(private readonly deps: PluginWebSocketsDeps) {
     this.platform = deps.platform ?? (process.platform as Platform)
   }
 
-  /** Why a plugin was last refused a socket, for its page; null when nothing holds it back. */
-  refusal(pluginId: string): string | null {
-    return this.refused.get(pluginId) ?? null
-  }
-
-  open(pluginId: string, permissions: readonly string[], rawOptions: unknown): { id: string } {
+  open(
+    pluginId: string,
+    permissions: readonly string[],
+    rawOptions: unknown,
+    record?: PluginCallContext['record'],
+  ): { id: string } {
     if (!isRecord(rawOptions) || typeof rawOptions.url !== 'string') {
       throw new Error('options.url must be a WebSocket URL')
     }
@@ -125,26 +137,12 @@ export class PluginWebSockets {
     const url = URL.parse(rawOptions.url)
     if (!url) throw new Error('The address is not a valid URL')
 
-    let activeForPlugin = 0
-    for (const item of this.sockets.values()) {
-      if (item.pluginId === pluginId) activeForPlugin++
-    }
-    const allowed = PLUGIN_WS_LIMITS.baseSockets + (this.deps.connections?.(pluginId) ?? 0)
-    if (activeForPlugin >= allowed) {
-      const text = t('plugins.network.tooManySockets', { count: allowed })
-      if (this.refused.get(pluginId) !== text) {
-        this.refused.set(pluginId, text)
-        this.deps.log?.('warn', `${pluginId}: ${text}`)
-        this.deps.refusalChanged?.()
-      }
-      throw new Error(text)
-    }
-
-    const origins = this.deps.customOrigins?.(pluginId) ?? []
-    const { custom } = checkPluginNetworkTarget(url, permissions, origins, {
-      public: 'wss:',
-      custom: ['wss:', 'ws:'],
-    })
+    const check = (address: URL): { custom: boolean } =>
+      checkPluginNetworkTarget(address, permissions, this.deps.customOrigins?.(pluginId) ?? [], {
+        public: 'wss:',
+        custom: ['wss:', 'ws:'],
+      })
+    const { custom } = check(url)
 
     const headers = parseHeaders(rawOptions.headers)
     let protocols: string[] | undefined
@@ -166,60 +164,108 @@ export class PluginWebSockets {
     }
 
     const id = `ws_${randomUUID().replace(/-/g, '').slice(0, 12)}`
-    const managed: ManagedSocket = { id, pluginId, ws: null, agent: null, closed: false }
+    const managed: ManagedSocket = {
+      id,
+      pluginId,
+      ws: null,
+      agent: null,
+      closed: false,
+      record,
+      redirect: !reachesAny(permissions)
+        ? null
+        : (from, location) =>
+            redirectTarget(from, location, (target) => {
+              // A server names where to go as http, since that is what a handshake is.
+              const next = new URL(target.replace(/^http/, 'ws'))
+              return { url: next, ...check(next) }
+            }),
+      redirects: 0,
+    }
+    // Held before it is connected, so that `close` and an unload find it.
+    this.sockets.set(id, managed)
+    try {
+      this.connect(managed, { url, custom, headers, protocols })
+    } catch (error) {
+      this.sockets.delete(id)
+      throw error
+    }
+    return { id }
+  }
 
+  /** Finds the proxy, at once where the environment says it all, and connects through it. */
+  private connect(managed: ManagedSocket, attempt: Attempt): void {
+    const { url, headers } = attempt
+    managed.record?.({ kind: 'network', target: url.host, sent: requestBytes(url, headers) })
     const httpEquivalent = new URL(url.toString().replace(/^ws/, 'http'))
     const env = this.deps.env ? this.deps.env() : {}
     const { resolved, bypassedByNoProxy } = resolveProxyFromEnv(httpEquivalent, env, this.platform)
-
     if (resolved.url !== null || bypassedByNoProxy || !this.deps.resolveSystemProxy) {
-      this.attachSocket(managed, url, httpEquivalent, custom, headers, protocols, resolved)
-      this.sockets.set(id, managed)
-    } else {
-      // Reserve the slot while system proxy resolution is in flight so the cap and close() work.
-      this.sockets.set(id, managed)
-      let asyncResolved: ResolvedProxy = { url: null, source: 'direct' }
-      void resolveProxyForUrl(httpEquivalent, env, this.platform, this.deps.resolveSystemProxy)
-        .then((proxy) => {
-          asyncResolved = proxy
-          if (managed.closed || !this.sockets.has(id)) return
-          this.attachSocket(managed, url, httpEquivalent, custom, headers, protocols, proxy)
-        })
-        .catch((error: unknown) => {
-          const removed = this.sockets.get(id)
-          const wasOpen = removed !== undefined && !removed.closed
-          managed.closed = true
-          this.sockets.delete(id)
-          managed.agent?.destroy()
-          managed.agent = null
-          if (!wasOpen) return
-          const formatted = formatPluginNetworkError(error, httpEquivalent, asyncResolved)
-          this.deps.deliver(pluginId, PLUGIN_WS_EVENTS.error, {
-            id,
-            message: formatted.message.slice(0, 500),
-          })
-          this.deps.deliver(pluginId, PLUGIN_WS_EVENTS.close, {
-            id,
-            code: 1006,
-            reason: formatted.message.slice(0, 200),
-          })
-        })
+      this.attachSocket(managed, attempt, httpEquivalent, resolved)
+      return
     }
+    let asyncResolved: ResolvedProxy = { url: null, source: 'direct' }
+    void resolveProxyForUrl(httpEquivalent, env, this.platform, this.deps.resolveSystemProxy)
+      .then((proxy) => {
+        asyncResolved = proxy
+        if (managed.closed || !this.sockets.has(managed.id)) return
+        this.attachSocket(managed, attempt, httpEquivalent, proxy)
+      })
+      .catch((error: unknown) =>
+        this.fail(managed, formatPluginNetworkError(error, httpEquivalent, asyncResolved)),
+      )
+  }
 
-    if (this.refused.delete(pluginId)) this.deps.refusalChanged?.()
-    return { id }
+  /** Tells the plugin that a socket never opened. */
+  private fail(managed: ManagedSocket, error: Error): void {
+    const { id, pluginId } = managed
+    const wasOpen = !managed.closed && this.sockets.has(id)
+    managed.closed = true
+    managed.ws = null
+    this.sockets.delete(id)
+    managed.agent?.destroy()
+    managed.agent = null
+    if (!wasOpen) return
+    this.deps.deliver(pluginId, PLUGIN_WS_EVENTS.error, {
+      id,
+      message: error.message.slice(0, 500),
+    })
+    this.deps.deliver(pluginId, PLUGIN_WS_EVENTS.close, {
+      id,
+      code: 1006,
+      reason: error.message.slice(0, 200),
+    })
+  }
+
+  /** Goes where the handshake was redirected to, or fails with why it does not. */
+  private follow(
+    managed: ManagedSocket,
+    attempt: Attempt,
+    status: number,
+    location: string | null,
+  ): void {
+    try {
+      if (location === null) throw new Error(`Unexpected server response: ${status}`)
+      if (++managed.redirects > MAX_REDIRECTS) {
+        throw new Error(`${attempt.url.host} redirects more than ${MAX_REDIRECTS} times`)
+      }
+      const next = managed.redirect!(attempt.url, location)
+      managed.agent?.destroy()
+      managed.agent = null
+      const headers = headersAfter(attempt.headers, attempt.url, next.url)
+      this.connect(managed, { ...attempt, ...next, headers })
+    } catch (error) {
+      this.fail(managed, error as Error)
+    }
   }
 
   private attachSocket(
     managed: ManagedSocket,
-    url: URL,
+    attempt: Attempt,
     httpEquivalent: URL,
-    custom: boolean,
-    headers: Record<string, string>,
-    protocols: string[] | undefined,
     resolvedProxy: ResolvedProxy,
   ): void {
     const { id, pluginId } = managed
+    const { url, custom, headers, protocols } = attempt
     const isSecure = url.protocol === 'wss:'
     const agent = resolvedProxy.url
       ? createProxyAgent(resolvedProxy.url, isSecure, {
@@ -250,19 +296,31 @@ export class PluginWebSockets {
 
     managed.agent = agent
     managed.ws = ws
+    const current = (): boolean => managed.ws === ws && !managed.closed && this.sockets.has(id)
+
+    if (managed.redirect) {
+      ws.on('unexpected-response', (_, response) => {
+        const status = response.statusCode ?? 0
+        if (!current()) return
+        managed.ws = null
+        ws.terminate()
+        this.follow(managed, attempt, status, redirectOf(status, response.headers.location))
+      })
+    }
 
     ws.on('open', () => {
-      if (managed.closed || !this.sockets.has(id)) return
+      if (!current()) return
       this.deps.deliver(pluginId, PLUGIN_WS_EVENTS.open, { id })
     })
 
     ws.on('message', (data: RawData, isBinary: boolean) => {
-      if (managed.closed || !this.sockets.has(id)) return
+      if (!current()) return
       const buf = rawDataToBuffer(data)
       if (buf.length > PLUGIN_WS_LIMITS.maxFrameBytes) {
         ws.close(1009, 'Frame too large')
         return
       }
+      managed.record?.({ kind: 'network', target: url.host, count: 0, received: buf.length })
       this.deps.deliver(pluginId, PLUGIN_WS_EVENTS.message, {
         id,
         data: isBinary ? buf.toString('base64') : buf.toString('utf8'),
@@ -271,7 +329,7 @@ export class PluginWebSockets {
     })
 
     ws.on('error', (error: Error) => {
-      if (managed.closed || !this.sockets.has(id)) return
+      if (!current()) return
       const formatted = formatPluginNetworkError(error, httpEquivalent, resolvedProxy)
       this.deps.deliver(pluginId, PLUGIN_WS_EVENTS.error, {
         id,
@@ -280,11 +338,10 @@ export class PluginWebSockets {
     })
 
     ws.on('close', (code: number, reason: Buffer) => {
-      const removed = this.sockets.get(id)
-      if (!removed) return
-      removed.closed = true
+      if (!current()) return
+      managed.closed = true
       this.sockets.delete(id)
-      removed.agent?.destroy()
+      agent?.destroy()
       this.deps.deliver(pluginId, PLUGIN_WS_EVENTS.close, {
         id,
         code,
@@ -318,6 +375,12 @@ export class PluginWebSockets {
       throw new Error(`Frame exceeds ${PLUGIN_WS_LIMITS.maxFrameBytes / 1024} KB limit`)
     }
     managed.ws.send(payload)
+    managed.record?.({
+      kind: 'network',
+      target: new URL(managed.ws.url).host,
+      count: 0,
+      sent: byteLen,
+    })
     return null
   }
 
@@ -347,7 +410,6 @@ export class PluginWebSockets {
 
   /** Closes every open WebSocket owned by a plugin (on deactivate, crash, or uninstall). */
   closeAll(pluginId: string): void {
-    if (this.refused.delete(pluginId)) this.deps.refusalChanged?.()
     for (const [id, managed] of [...this.sockets.entries()]) {
       if (managed.pluginId !== pluginId) continue
       managed.closed = true
@@ -384,7 +446,8 @@ export function wsCalls(sockets: PluginWebSockets): Record<string, PluginApiCall
   return {
     'network.ws.open': {
       permission: 'network',
-      run: ({ pluginId, permissions }, [options]) => sockets.open(pluginId, permissions, options),
+      run: ({ pluginId, permissions, record }, [options]) =>
+        sockets.open(pluginId, permissions, options, record),
     },
     'network.ws.send': {
       permission: 'network',

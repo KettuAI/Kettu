@@ -1,0 +1,14 @@
+<k-ring k-if="look == 'ring'" value="{value}" size="{size}" width="{width}" gap="{gap}" />
+<k-arc k-if="look == 'arc'" value="{value}" size="{size}" width="{width}" />
+<svg k-if="look == 'pie'" viewBox="0 0 16 16" width="{size}" height="{size}">
+  <circle class="disc" cx="8" cy="8" r="7.5" />
+  <circle
+    class="wedge"
+    cx="8"
+    cy="8"
+    r="3.75"
+    pathLength="100"
+    stroke-dasharray="{value * 100} 100"
+    transform="rotate(-90 8 8)"
+  />
+</svg>

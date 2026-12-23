@@ -22,6 +22,7 @@ export class PluginStorage {
   constructor(
     private readonly folder: (pluginId: string) => string,
     private readonly log: LogFn,
+    private readonly name = STORAGE_FILE,
   ) {}
 
   async get(pluginId: string, key: string): Promise<unknown> {
@@ -55,7 +56,7 @@ export class PluginStorage {
   }
 
   private file(pluginId: string): string {
-    return path.join(this.folder(pluginId), STORAGE_FILE)
+    return path.join(this.folder(pluginId), this.name)
   }
 
   private read(pluginId: string): Promise<Entries> {
@@ -92,7 +93,7 @@ export class PluginStorage {
       const tmp = `${file}.tmp`
       // The folder is the plugin's own: a write after it was removed fails instead of making it.
       try {
-        await writeFile(tmp, JSON.stringify(next))
+        await writeFile(tmp, JSON.stringify(next), { mode: 0o600 })
         await renameWithRetry(tmp, file)
         notifyStorageWrite(file, true)
       } catch (error) {

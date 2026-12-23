@@ -348,20 +348,9 @@
 
 /* Private storage meter bar */
 .pf-meter {
-  display: block;
-  height: 4px;
-  margin-top: 4px;
+  --bar-track: var(--bg-hover);
   max-width: calc(160px * var(--ui-scale));
-  border-radius: 2px;
-  background: var(--bg-hover);
-  overflow: hidden;
-}
-
-.pf-meter i {
-  display: block;
-  height: 100%;
-  border-radius: 2px;
-  background: var(--control-on);
+  margin-top: 4px;
 }
 
 /* Two-column listing and Needs-you grids */

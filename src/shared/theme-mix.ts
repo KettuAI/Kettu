@@ -1,7 +1,8 @@
 // Accessor for persisted theme mix overrides; defaults every slot to follow the chosen theme
 // and keeps theme-supplied app and tray icons opt-in.
 
-import { BUILTIN_THEME_ID, THEME_ID } from './themes'
+import type { ComponentId } from './theme-components/catalog'
+import { BUILTIN_THEME_ID, THEME_ID, type InstalledTheme } from './themes'
 
 export type ThemeMixSlot = 'backgrounds' | 'fileIcons' | 'sounds' | 'code'
 
@@ -75,6 +76,49 @@ export function readComponentPicks(value: unknown): Readonly<Record<string, stri
       (entry): entry is [string, string] => typeof entry[1] === 'string' && THEME_ID.test(entry[1]),
     ),
   )
+}
+
+/** A theme that brings components and nothing else: using it leaves the colors as they are. */
+export function isComponentPack({ theme, components, hasCss }: InstalledTheme): boolean {
+  const { light, dark, fonts, tokens, backgrounds, window, icons, sounds } = theme
+  return (
+    (components?.length ?? 0) > 0 &&
+    !hasCss &&
+    [light, dark, fonts, tokens, backgrounds, window, icons, sounds].every((part) => !part)
+  )
+}
+
+/** The parts a theme draws, without those whose template or style has a mistake. */
+export function workingComponents({
+  components = [],
+  componentProblems = [],
+}: InstalledTheme): ComponentId[] {
+  const wrong = new Set<string>(
+    componentProblems.map(({ file }) => file.replace(/^components\/|\.(?:html|css)$/g, '')),
+  )
+  return components.filter((id) => !wrong.has(id))
+}
+
+/** Whether every part a component pack draws is the one in use. */
+export function packInUse(item: InstalledTheme, picks: Readonly<Record<string, string>>): boolean {
+  const drawn = workingComponents(item)
+  return drawn.length > 0 && drawn.every((id) => picks[id] === item.id)
+}
+
+/** What using a theme changes: its own look, or for a component pack only the parts it draws. */
+export function themeChoice(
+  id: string,
+  installed: readonly InstalledTheme[],
+  picks: Readonly<Record<string, string>>,
+): { colorTheme: string } | { themeComponents: Record<string, string> } {
+  const item = installed.find((entry) => entry.id === id)
+  if (!item || !isComponentPack(item)) return { colorTheme: id }
+  return {
+    themeComponents: {
+      ...picks,
+      ...Object.fromEntries(workingComponents(item).map((component) => [component, id])),
+    },
+  }
 }
 
 function toIdSet(installedIds: ReadonlySet<string> | readonly string[]): ReadonlySet<string> {

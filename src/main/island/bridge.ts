@@ -12,6 +12,8 @@ import { shownPercent, type LimitView } from '@shared/plan-limits'
 import { limitReaders } from '@shared/session-groups'
 import type { IslandStyle, ReduceMotion } from '@shared/settings'
 import { harnessOf, type AgentId } from '@shared/thread'
+import { PlacedEntries, type PlacedEntry } from '@shared/plugin-placed'
+import type { PluginSlotKey } from '@shared/plugin-slot-key'
 import type { UpdateStatus } from '@shared/updates'
 import { islandT, t } from '../i18n'
 import {
@@ -133,6 +135,8 @@ export interface IslandBridgeDeps {
   updateStatus(): UpdateStatus | null
   /** Plan limit percentage display mode; defaults to `'used'` when omitted. */
   limitView?: () => LimitView
+  /** The lines of plugins the user put on the island; none when omitted. */
+  pluginLines?: () => PluginSlotKey[]
   /** A notice was clicked: restart into the update, or open the page it is about. */
   noticeAction(action: NoticeAction): void
   status(state: IslandState): void
@@ -244,6 +248,19 @@ export class IslandBridge {
   private limitsReadAt = -Infinity
   private readonly hosts = new Map<string, Host>()
   private local: IslandConnection | null = null
+  private lines: PlacedEntry[] = []
+  private readonly placed = new PlacedEntries({
+    slot: 'island.item',
+    request: (method, params) =>
+      this.local?.request(method, params) ?? Promise.reject(new Error('Not connected')),
+    changed: (entries) => {
+      this.lines = entries
+      this.changed()
+    },
+    warn: (error) => this.deps.log.warn(`Could not read a plugin's line: ${errorLog(error)}`),
+  })
+  /** The lines that are followed now, as one string. */
+  private followed = ''
   private locale: string
   private colorMode: ColorMode
   private reduceMotion: ReduceMotion
@@ -310,6 +327,7 @@ export class IslandBridge {
   /** The settings changed: the switch, the language, the limit view, the style, or the color mode. */
   settingsChanged(): void {
     this.apply()
+    this.followLines()
     const locale = this.deps.locale()
     const limitView = this.deps.limitView?.() ?? 'used'
     const limitViewChanged = limitView !== this.limitView
@@ -574,6 +592,7 @@ export class IslandBridge {
   private setPhase(phase: Phase): void {
     if (phase === this.phase) return
     this.phase = phase
+    this.followLines()
     this.deps.status(this.state())
   }
 
@@ -982,10 +1001,14 @@ export class IslandBridge {
       warn: (message) => this.deps.log.warn(message),
     })
     const connection = this.deps.connectLocal(
-      (event) => feed.event(event),
+      (event) => {
+        feed.event(event)
+        this.placed.event(event)
+      },
       () => {
         if (this.local !== connection) return
         this.local = null
+        this.followLines()
         feed.clear()
         this.hosts.delete(LOCAL)
       },
@@ -993,6 +1016,7 @@ export class IslandBridge {
     if (!connection) return
     this.local = connection
     this.hosts.set(LOCAL, { key: LOCAL, host: null, feed, request: connection.request })
+    this.followLines()
     feed.load().then(
       // A reloaded host is sent whole, as after the agent host restarted.
       () => {
@@ -1001,6 +1025,16 @@ export class IslandBridge {
       (error: unknown) =>
         this.deps.log.warn(`Could not read this computer's sessions: ${errorLog(error)}`),
     )
+  }
+
+  /** Follows the plugins' lines while the island runs, and again once the user picks others. */
+  private followLines(): void {
+    const shown = this.local !== null && this.phase !== 'off' && this.phase !== 'failed'
+    const lines = shown ? (this.deps.pluginLines?.() ?? []) : []
+    if (lines.join() === this.followed) return
+    this.followed = lines.join()
+    if (lines.length === 0) this.placed.clear()
+    else void this.placed.follow(lines)
   }
 
   private addRemote(id: string, name: string, open: boolean): void {
@@ -1181,7 +1215,7 @@ export class IslandBridge {
   /** The view now; null when what a host sent could not be read into one. */
   private build(now = this.now()): BuiltView | null {
     try {
-      return buildView(this.hostStates(), now, this.deps.updateStatus(), this.limitView)
+      return buildView(this.hostStates(), now, this.deps.updateStatus(), this.limitView, this.lines)
     } catch (error) {
       this.deps.log.error(`Could not build the island's view: ${errorText(error)}`)
       return null

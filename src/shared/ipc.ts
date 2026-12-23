@@ -166,6 +166,7 @@ import type {
 import type { ThemeInstallResult, ThemeMarketplaceInstallResult, ThemesState } from './themes'
 import type { IslandState } from './island'
 import type { NativePluginId, NativePluginRecord, NativePluginsSnapshot } from './native-plugins'
+import type { PluginSlotKey } from './plugin-slot-key'
 import type { AgentId, HarnessId } from './thread'
 import type {
   TrayHostAgents,
@@ -322,6 +323,8 @@ export type AppCommand =
   | { kind: 'open-usage' }
   | { kind: 'open-artifacts' }
   | { kind: 'open-marketplace' }
+  /** What a plugin's line outside the window leads to, by its entry and the line's id. */
+  | { kind: 'open-plugin-line'; entry: PluginSlotKey; item?: string }
   /** The sidebar's update card, with its list when it has one. */
   | { kind: 'open-updates' }
   | { kind: 'go-back' }
@@ -505,6 +508,11 @@ export interface IpcInvokeContract {
   'dialog:choose-mcpb-file': { args: []; result: string | null }
   'dialog:choose-extension-file': { args: []; result: string | null }
   'dialog:choose-publish-zip': { args: []; result: string | null }
+  // A folder or file of the user's for a setting, starting at the one it holds now.
+  'dialog:choose-path': {
+    args: [kind: 'folder' | 'file', current: string | null]
+    result: string | null
+  }
   'dialog:choose-migration-folder': { args: [defaultPath: string | null]; result: string | null }
   'dialog:choose-migration-package': {
     args: [mode: 'auto' | 'file' | 'folder']
@@ -538,6 +546,7 @@ export interface IpcInvokeContract {
   }
   // `name`: the zip's file name, as the Bot's host gave it; the path written, false when cancelled.
   'dialog:export-bot': { args: [name: string, zip: ArrayBuffer]; result: string | false }
+  'dialog:export-file': { args: [name: string, content: ArrayBuffer]; result: string | false }
   // Copies a file from a local Bot's workspace to where the save dialog chooses; false if cancelled.
   'dialog:save-bot-file': { args: [botId: string, path: string]; result: boolean }
   // `defaultPath`: the folder the dialog opens in, the session's; an empty list when cancelled.
@@ -603,10 +612,14 @@ export interface IpcInvokeContract {
   'island:retry': { args: []; result: void }
   /** 客户端原生插件（Tier 3）：列出、安装、卸载、启停与重启本机原生插件。 */
   'native-plugins:list': { args: []; result: NativePluginRecord[] }
-  'native-plugins:install': { args: [id: NativePluginId]; result: NativePluginRecord }
+  /** A recalled plugin is installed or turned on only with that recall's id as the user's yes. */
+  'native-plugins:install': {
+    args: [id: NativePluginId, acceptRecall: string | null]
+    result: NativePluginRecord
+  }
   'native-plugins:uninstall': { args: [id: NativePluginId]; result: NativePluginRecord }
   'native-plugins:set-enabled': {
-    args: [id: NativePluginId, enabled: boolean]
+    args: [id: NativePluginId, enabled: boolean, acceptRecall: string | null]
     result: NativePluginRecord
   }
   'native-plugins:restart': { args: [id: NativePluginId]; result: NativePluginRecord }
@@ -660,6 +673,8 @@ export interface IpcInvokeContract {
   'artifact:close': { args: [url: string]; result: void }
   /** Registers an isolated Tier-2 GenUI HTML document bound to the calling window and returns its URL. */
   'genui:open-frame': { args: [html: string]; result: string }
+  /** The same for a plugin's own page, under its stricter policy. */
+  'genui:open-plugin-frame': { args: [html: string]; result: string }
   /** Releases and revokes an isolated Tier-2 GenUI frame URL previously opened by the calling window. */
   'genui:close-frame': { args: [url: string]; result: void }
   'artifact:thumbnail': {
@@ -1519,10 +1534,12 @@ export interface KettuApi {
       size: { width: number; height: number },
     ): Promise<string | null>
   }
-  /** Desktop isolated frames for Tier-2 GenUI HTML micro-apps; absent in the web client. */
+  /** Desktop isolated frames for GenUI micro-apps and plugins' own pages; absent in the web client. */
   genui?: {
     /** Registers an isolated HTML document bound to this window and returns its `kettu-genui://` URL. */
     openFrame(html: string): Promise<string>
+    /** The same for a plugin's own page, under its stricter policy. */
+    openPluginFrame(html: string): Promise<string>
     /** Revokes and frees a previously opened `kettu-genui://` frame URL. */
     closeFrame(url: string): Promise<void>
   }
@@ -1907,6 +1924,8 @@ export interface KettuApi {
     chooseExtensionFile(): Promise<string | null>
     /** Picks a local .zip archive for publishing to the Marketplace. */
     choosePublishZip(): Promise<string | null>
+    /** Picks a folder or file for a setting, starting at the one it holds now. */
+    choosePath(kind: 'folder' | 'file', current?: string | null): Promise<string | null>
     /** Picks an external workbench directory to scan read-only (shows hidden folders). */
     chooseMigrationFolder(defaultPath?: string | null): Promise<string | null>
     /** Picks a standard migration folder (`kettu-migration.json`), Bot `.zip`, or `ROLE.md` folder. */
@@ -1927,6 +1946,11 @@ export interface KettuApi {
      * browser downloaded it, or false when the user cancelled.
      */
     exportBot(name: string, zip: ArrayBuffer): Promise<string | boolean>
+    /**
+     * Asks where to save a file a plugin made of what the user exports. The path written, true
+     * where a browser downloaded it, or false when the user cancelled.
+     */
+    exportFile(name: string, content: ArrayBuffer): Promise<string | boolean>
     /**
      * Asks where to save a copy of a local Bot's workspace file. Returns true when saved, or false
      * when the user cancelled.
@@ -2025,9 +2049,13 @@ export interface KettuApi {
   /** 客户端原生插件（Tier 3）：按需装卸、启停、独立更新与运行状态订阅。 */
   nativePlugins: {
     list(): Promise<NativePluginRecord[]>
-    install(id: NativePluginId): Promise<NativePluginRecord>
+    install(id: NativePluginId, acceptRecall?: string): Promise<NativePluginRecord>
     uninstall(id: NativePluginId): Promise<NativePluginRecord>
-    setEnabled(id: NativePluginId, enabled: boolean): Promise<NativePluginRecord>
+    setEnabled(
+      id: NativePluginId,
+      enabled: boolean,
+      acceptRecall?: string,
+    ): Promise<NativePluginRecord>
     restart(id: NativePluginId): Promise<NativePluginRecord>
     checkUpdates(id?: NativePluginId | null): Promise<NativePluginRecord[]>
     update(id: NativePluginId): Promise<NativePluginRecord>

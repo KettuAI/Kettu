@@ -25,6 +25,8 @@ export type MessageActionsProps = {
   extraActions?: { key: string; tip: string; label: string; icon: ReactNode; onClick?: () => void; disabled?: boolean }[];
   /** Buttons of your own before the built-in ones, as `extraActions` */
   leadingActions?: { key: string; tip: string; label: string; icon: ReactNode; onClick?: () => void; disabled?: boolean }[];
+  /** Buttons after `extraActions` that come drawn, in this bar's classes */
+  slot?: ReactNode;
   /** Copy's words, for a translation */
   labels?: { copy?: string; copied?: string; copyMessage?: string };
   /** Copy's icon and its copied state, instead of the built-in glyphs */
@@ -182,6 +184,7 @@ export function MessageActions({
   className,
   extraActions = [],
   leadingActions = [],
+  slot,
   after,
   labels,
   copyIcon,
@@ -516,6 +519,7 @@ export function MessageActions({
             children: <span className="ui-mac__icon">{a.icon}</span>,
           }),
         )}
+        {slot}
         {after && <span className="ui-mac__after">{after}</span>}
       </div>
 

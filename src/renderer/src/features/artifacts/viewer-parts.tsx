@@ -4,7 +4,7 @@ import type { ArtifactScrollTarget } from '@shared/artifact-scroll'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Kbd } from '@renderer/components/ui/kbd'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { cn } from '@renderer/lib/utils'
+import { EmptyNote } from '@renderer/components/ui/empty'
 import type { CanvasControls } from './canvas-controls'
 import { CanvasView, type PageActions } from './canvas-view'
 import type { ArtifactEditor } from './editor'
@@ -73,16 +73,15 @@ export function ViewerEmpty({
 }) {
   return (
     <div className="k-av-empty">
-      <div className="ui-as-empty" data-bare="">
-        {icon && (
-          <span className={cn('ui-as-empty__icon', danger && 'k-av-empty__danger')}>
-            <Icon icon={icon} size={18} />
-          </span>
-        )}
-        <b className="ui-as-empty__title">{title}</b>
-        <p className="ui-as-empty__text">{text}</p>
+      <EmptyNote
+        bare
+        icon={icon && <Icon icon={icon} size={18} />}
+        danger={danger}
+        title={title}
+        text={text}
+      >
         {children && <div className="k-av-empty__acts">{children}</div>}
-      </div>
+      </EmptyNote>
     </div>
   )
 }

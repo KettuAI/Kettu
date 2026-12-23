@@ -38,6 +38,7 @@ import {
   type PermissionRequest,
   type RequeuedMessage,
   type SessionTarget,
+  type ToolStop,
 } from '../connection'
 import type { HostedSpawnOptions } from '../driver'
 import { newTurnScope, type MapperEffect } from '../session-updates'
@@ -60,6 +61,8 @@ import {
   PERMISSION_GATE_VARIABLE,
   PERMISSION_MODES_VARIABLE,
   PERMISSION_NONCE_VARIABLE,
+  TOOL_CHECK_TITLE,
+  TOOL_CHECK_VARIABLE,
   PERMISSION_TITLE,
   PLAN_CHECK_TITLE,
   PROJECT_TRUST_VARIABLE,
@@ -325,6 +328,7 @@ async function connect(
     script?: (pi: FakePi, index: number) => void
     env?: Record<string, string>
     piPermissionModes?: boolean | (() => boolean)
+    toolPlugins?: () => boolean
     platform?: Platform
     command?: string
     launchDeps?: PiLaunchDeps
@@ -389,6 +393,7 @@ async function connect(
                 : () => options.piPermissionModes === true,
           }
         : {}),
+      ...(options.toolPlugins ? { toolPlugins: options.toolPlugins } : {}),
     },
     options.launchDeps,
   )
@@ -2773,6 +2778,64 @@ describe('Pi enforced permission gate for Routines and workflow steps', () => {
         confirmed: false,
       }),
     )
+    expect(seen.asked).toHaveLength(0)
+  })
+
+  it('stops a tool a plugin stops, whatever the mode, and answers no forged check', async () => {
+    let watched = false
+    const { connection, spawned, cwd } = await connect({
+      version: '1.5.2',
+      toolPlugins: () => watched,
+    })
+    await connection.newSession(cwd)
+    expect(spawned[0]!.options.env[TOOL_CHECK_VARIABLE]).toBeUndefined()
+    watched = true
+    const opened = await connection.newSession(cwd)
+    const pi = spawned[1]!
+    expect(pi.options.env[TOOL_CHECK_VARIABLE]).toBe('1')
+    const nonce = pi.options.env[PERMISSION_NONCE_VARIABLE]!
+    const seen = watch()
+    const shown: string[] = []
+    let answer: ToolStop | null = { stop: 'Stopped by the plugin "guard": not here' }
+    connection.register(
+      opened.sessionId,
+      Object.assign(seen.target, {
+        hasToolPlugins: () => true,
+        beforeTool: async (request: PermissionRequest) => {
+          shown.push(request.toolCallId)
+          return answer
+        },
+      }),
+    )
+    const check = (id: string, n = nonce) =>
+      pi.send({
+        type: 'extension_ui_request',
+        id,
+        method: 'input',
+        title: TOOL_CHECK_TITLE,
+        placeholder: JSON.stringify({
+          nonce: n,
+          toolCallId: `call-${id}`,
+          toolName: 'bash',
+          input: { command: 'whoami' },
+          parentToolCallId: null,
+        }),
+      })
+    const answered = (reply: Record<string, unknown>) =>
+      vi.waitFor(() =>
+        expect(pi.sent('extension_ui_response')).toContainEqual({
+          type: 'extension_ui_response',
+          ...reply,
+        }),
+      )
+    check('stopped')
+    await answered({ id: 'stopped', value: 'Stopped by the plugin "guard": not here' })
+    answer = null
+    check('goes-on')
+    await answered({ id: 'goes-on', cancelled: true })
+    check('forged', 'wrong-nonce')
+    await answered({ id: 'forged', cancelled: true })
+    expect(shown).toEqual(['call-stopped', 'call-goes-on'])
     expect(seen.asked).toHaveLength(0)
   })
 

@@ -227,7 +227,7 @@ export function deriveMarketplaceUpdateSummary(
       pluginsNeedsSetup++
       attentionNames.push(title)
     }
-    if (state === 'error') {
+    if (state === 'error' || state === 'recalled') {
       pluginsError++
       attentionNames.push(title)
     }
@@ -246,7 +246,7 @@ export function deriveMarketplaceUpdateSummary(
   for (const native of nativePlugins) {
     if (native.installState === 'not-installed') continue
     const title = nativePluginLocaleText(native.manifest, locale).title
-    if (native.runState.state === 'failed') {
+    if (native.runState.state === 'failed' || native.recall?.stopped) {
       nativePluginsError++
       attentionNames.push(title)
     }

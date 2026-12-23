@@ -1,0 +1,186 @@
+:scope {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 316px;
+  padding: 12px 14px;
+  border-radius: var(--radius-card);
+  background: var(--usage-well);
+  color: var(--text-tertiary);
+  font-size: calc(11.5px * var(--ui-scale));
+}
+.head,
+.legend {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.head {
+  justify-content: space-between;
+  margin-bottom: 28px;
+}
+h3 {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: calc(13px * var(--ui-scale));
+  font-weight: 600;
+}
+.legend {
+  flex-wrap: wrap;
+}
+.legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.legend i {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+.legend b {
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+.legend [aria-pressed='false'] {
+  opacity: 0.45;
+}
+p {
+  margin: auto;
+}
+.mean i {
+  width: 12px;
+  height: 0;
+  border-top: 1.6px solid var(--text-primary);
+  border-radius: 0;
+  opacity: 0.55;
+}
+.mean[data-dashed='true'] i {
+  border-top-style: dashed;
+}
+.plot {
+  display: flex;
+  flex: 1;
+  gap: 8px;
+}
+.scale {
+  display: flex;
+  flex-direction: column-reverse;
+  justify-content: space-between;
+  text-align: right;
+}
+.scale span {
+  height: 0;
+  line-height: 0;
+}
+.field {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+.line,
+.average {
+  position: absolute;
+  right: 0;
+  left: 0;
+  border-top: 1px solid var(--border-subtle);
+}
+.line:first-child {
+  border-color: var(--border-strong);
+}
+.average {
+  border-top: 1.4px dashed var(--text-primary);
+  opacity: 0.5;
+}
+.slot {
+  position: relative;
+  display: flex;
+  flex: 1;
+  align-items: flex-end;
+  justify-content: center;
+  min-width: 0;
+}
+.slot[data-weekend='true'],
+.slot:hover,
+.weekends i {
+  background: var(--hover);
+}
+.stack {
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 1.5px;
+  width: 70%;
+  max-width: 22px;
+}
+.stack[data-hour='true'] {
+  width: 64%;
+}
+.stack i {
+  flex-basis: 0;
+  min-height: 1px;
+}
+.stack i:last-child {
+  border-radius: 3px 3px 0 0;
+}
+.usual {
+  position: absolute;
+  right: 2px;
+  left: 2px;
+  border-top: 1.6px solid var(--text-primary);
+  opacity: 0.5;
+}
+.peak {
+  position: absolute;
+  margin-bottom: 4px;
+  color: var(--text-primary);
+  font-weight: 600;
+  white-space: nowrap;
+}
+/* clear of the line of now, whose word stands on its left */
+.peak[data-beside='true'] {
+  left: calc(100% + 2px);
+}
+.axis {
+  position: absolute;
+  top: calc(100% + 6px);
+  white-space: nowrap;
+}
+.slot[data-now='true'] .axis {
+  color: var(--text-primary);
+}
+.now {
+  position: absolute;
+  top: -4px;
+  bottom: 0;
+  border-left: 1px dashed var(--text-tertiary);
+  pointer-events: none;
+}
+.now span {
+  position: absolute;
+  top: -4px;
+  right: 5px;
+}
+.now[data-start='true'] span {
+  right: auto;
+  left: 5px;
+}
+.facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin-top: 28px;
+  font-size: calc(12px * var(--ui-scale));
+}
+.weekends {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+}
+.weekends i {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}

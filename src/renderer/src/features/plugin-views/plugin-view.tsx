@@ -1,12 +1,23 @@
 // A plugin's view drawn with Kettu's own parts, in the desktop app and in the web client alike.
-// The plugin's script only gives data, which the host checks; nothing here runs plugin code, and
-// a view that fails shows its own error without touching the window around it.
+// The plugin's script only gives data, which the host checks. A page of the plugin's own runs in a
+// frame that reaches nothing of the window (`plugin-frame.tsx`), under a bar that says whose it is.
+// A view that fails shows its own error without touching the window around it.
 
-import { useState, type ReactNode } from 'react'
-import { Alert02Icon, ArrowLeft01Icon, ArrowReloadHorizontalIcon } from '@hugeicons/core-free-icons'
+import { useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+  Alert02Icon,
+  ArrowLeft01Icon,
+  ArrowReloadHorizontalIcon,
+  InformationCircleIcon,
+} from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import type { PluginViewAction, PluginViewContent, PluginViewParams } from '@shared/plugin-views'
+import type {
+  PluginViewAction,
+  PluginViewContent,
+  PluginViewParams,
+  PluginViewPlace,
+} from '@shared/plugin-views'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -35,6 +46,8 @@ import { ActionsBody } from './actions-body'
 import { DetailBody } from './detail-body'
 import { FormBody } from './form-body'
 import { ListBody } from './list-body'
+import { PageBody } from './page-body'
+import { PageMaker, PluginFrame } from './plugin-frame'
 import {
   usePluginView,
   type ActionExtra,
@@ -46,58 +59,91 @@ import './plugin-views.css'
 export interface PluginViewProps {
   /** Asks the host the plugin is installed on. */
   request: HostRequest
+  /** That host, null being this computer. */
+  hostId: string | null
   pluginId: string
   /** The view to open first; an action that opens another goes forward from it, and Back returns. */
   viewId: string
   params?: PluginViewParams
+  /** The session or project the view stands beside, which the script is told if it may know. */
+  place?: PluginViewPlace
   /** Changes when the plugin's package or settings change, refreshing the view in place. */
   revision?: string
   /** Draws the context bar of a pane: what the view shows, Back and Refresh. On by default. */
   bar?: boolean
+  /** A page of the plugin's own is as high as its content, as a view Kettu draws always is. */
+  fit?: boolean
   /** More tools at the end of the context bar, after Refresh. */
   tools?: ReactNode
   className?: string
 }
 
-/** Opens one view of a plugin; another plugin, view or parameters start it over. */
+const NOWHERE: PluginViewPlace = {}
+
+/**
+ * Opens one view of a plugin; another plugin, view, parameters or session in front start it over,
+ * since what it showed may be about the one before.
+ */
 export function PluginView(props: PluginViewProps) {
   const params = props.params ?? {}
-  const key = `${props.pluginId}/${props.viewId}/${JSON.stringify(params)}`
-  return <OpenView key={key} {...props} params={params} />
+  const place = props.place ?? NOWHERE
+  const key = JSON.stringify([props.hostId, props.pluginId, props.viewId, params, place])
+  return <OpenView key={key} {...props} params={params} place={place} />
 }
 
 function OpenView({
   request,
+  hostId,
   pluginId,
   viewId,
   params,
+  place,
   revision,
   bar = true,
+  fit = false,
   tools,
   className,
-}: PluginViewProps & { params: PluginViewParams }) {
+}: PluginViewProps & { params: PluginViewParams; place: PluginViewPlace }) {
   const { t } = useTranslation(['plugin-views', 'common'])
-  const view = usePluginView(request, pluginId, { view: viewId, params }, revision)
-  const [confirming, setConfirming] = useState<{ action: PluginViewAction; extra: ActionExtra }>()
-  const [asking, setAsking] = useState(false)
-  const { execute } = view
-  const handle: ActionHandle = {
-    busy: view.busy,
-    run: (action, extra = {}) => {
-      if (action.open) {
-        view.open({ view: action.open.view, params: action.open.params ?? {} })
-      } else if (action.destructive) {
-        setConfirming({ action, extra })
-        setAsking(true)
-      } else {
-        void execute(action, extra)
-      }
-    },
-  }
-  const { state } = view
+  const root = useRef<HTMLDivElement>(null)
+  const view = usePluginView(
+    request,
+    { hostId, pluginId, place },
+    { view: viewId, params },
+    root,
+    revision,
+  )
+  const [confirming, setConfirming] = useState<{
+    action: PluginViewAction
+    extra: ActionExtra
+    done?: () => void
+  }>()
+  const [asksFirst, setAsksFirst] = useState(false)
+  const { state, busy, asks, asking, ask, open, execute } = view
+  const own = state.status === 'ready' && state.view.kind === 'custom' ? state.view : null
+  const handle = useMemo<ActionHandle>(
+    () => ({
+      busy,
+      asks,
+      asking,
+      ask,
+      run: (action, extra = {}, done) => {
+        if (action.open) {
+          open({ view: action.open.view, params: action.open.params ?? {} })
+        } else if (action.destructive) {
+          setConfirming({ action, extra, ...(done ? { done } : {}) })
+          setAsksFirst(true)
+        } else {
+          void execute(action, extra, done)
+        }
+      },
+    }),
+    [busy, asks, asking, ask, open, execute],
+  )
   return (
-    <div className={cn('kpv', className)} data-state={state.status}>
-      {bar && (
+    <div ref={root} className={cn('kpv', className)} data-state={state.status}>
+      {/* A page of the plugin's own never stands without the name of who made it. */}
+      {(bar || own) && (
         <div className="kpv-bar" data-back={view.depth > 1 || undefined}>
           {view.depth > 1 && (
             <Button
@@ -111,8 +157,12 @@ function OpenView({
             </Button>
           )}
           <div className="kpv-scope">
-            {state.status === 'ready' &&
-              state.view.scope?.map((part, i) => <span key={i}>{part}</span>)}
+            {own ? (
+              <PageMaker hostId={hostId} pluginId={pluginId} />
+            ) : (
+              state.status === 'ready' &&
+              state.view.scope?.map((part, i) => <span key={i}>{part}</span>)
+            )}
           </div>
           <Button
             variant="quiet"
@@ -122,11 +172,11 @@ function OpenView({
             aria-label={t('refresh')}
             title={t('refresh')}
             disabled={view.refreshing || state.status === 'loading'}
-            onClick={view.reload}
+            onClick={() => void view.reload()}
           >
             {view.refreshing ? (
               <svg width={15} height={15} viewBox="0 0 24 24" fill="none" aria-hidden>
-                <Turning spin="kpv-turn">
+                <Turning>
                   <HugeiconsIcon
                     icon={ArrowReloadHorizontalIcon}
                     strokeWidth={1.9}
@@ -142,15 +192,43 @@ function OpenView({
           {tools}
         </div>
       )}
-      <div className="kpv-scroll">
-        <Content
-          state={state}
-          handle={handle}
-          reload={view.reload}
-          back={view.depth > 1 ? view.back : undefined}
+      {state.status === 'ready' && state.stale && (
+        <p className="kpv-stale" role="status">
+          <Glyph icon={Alert02Icon} size={14} />
+          <span>{t('stale')}</span>
+          <button type="button" className="focus-ring" onClick={() => void view.reload()}>
+            {t('retry')}
+          </button>
+        </p>
+      )}
+      {state.status === 'ready' && state.view.standsIn && (
+        <p className="kpv-stale">
+          <Glyph icon={InformationCircleIcon} size={14} />
+          <span>{t('custom.standsIn')}</span>
+        </p>
+      )}
+      {own ? (
+        <PluginFrame
+          key={state.status === 'ready' ? state.revision : 0}
+          html={own.html}
+          request={request}
+          hostId={hostId}
+          pluginId={pluginId}
+          entry={view.entry}
+          place={place}
+          fit={fit}
         />
-      </div>
-      <AlertDialog protected surface="confirm" open={asking} onOpenChange={setAsking}>
+      ) : (
+        <div className="kpv-scroll">
+          <Content
+            state={state}
+            handle={handle}
+            reload={() => void view.reload()}
+            back={view.depth > 1 ? view.back : undefined}
+          />
+        </div>
+      )}
+      <AlertDialog protected surface="confirm" open={asksFirst} onOpenChange={setAsksFirst}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
@@ -165,9 +243,11 @@ function OpenView({
             <AlertDialogAction
               variant="destructive"
               onClick={() => {
-                if (!asking) return
-                setAsking(false)
-                if (confirming) void execute(confirming.action, confirming.extra)
+                if (!asksFirst) return
+                setAsksFirst(false)
+                if (confirming) {
+                  void execute(confirming.action, confirming.extra, confirming.done)
+                }
               }}
             >
               {confirming?.action.label}
@@ -244,6 +324,8 @@ function Body({
       return <FormBody key={revision} view={view} handle={handle} />
     case 'actions':
       return <ActionsBody view={view} handle={handle} />
+    case 'page':
+      return <PageBody view={view} handle={handle} />
     default:
       // A host newer than this window may have a kind it does not draw.
       return (

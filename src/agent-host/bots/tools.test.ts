@@ -842,6 +842,74 @@ describe('Bot peer handoff and on-request Bot creation (#3905)', () => {
     expect(handoffSpy).not.toHaveBeenCalled()
   })
 
+  it('hands on work that may only read once the owner said yes, and not when they said no', async () => {
+    const ops = makeBotView({ id: 'bot-ops-1', handle: 'ops', name: 'Ops' })
+    const handoffSpy = vi.fn(async () => ({ botSessionId: 'work-ops-1', entryId: 'entry-1' }))
+    const answers: ((answer: BotTargetAccessAnswer) => void)[] = []
+    const waits: number[] = []
+    const tools = new BotTools({
+      list: async () => ({ bots: [ops], requests: [], channels: [] }),
+      get: async () => ops,
+      findByHandle: () => ops,
+      create: vi.fn(),
+      update: vi.fn(),
+      delete: vi.fn(),
+      workOf: async () => [],
+      handoff: handoffSpy,
+      handoffAsk: async ({ text }) => ({
+        botId: 'bot-dev-1',
+        botName: 'Dev',
+        botHandle: 'dev',
+        hostId: null,
+        hostName: '@ops',
+        platform: 'darwin',
+        online: true,
+        alreadyAuthorizedHost: false,
+        requestedProjectPath: null,
+        requestedProjectName: null,
+        availableProjects: [],
+        existingProjects: [],
+        reason: text,
+        handoff: { botId: ops.id, name: ops.name, handle: ops.handle, text },
+      }),
+      accessWaitMs: () => 24 * 60 * 60_000,
+      askTargetAccess: (_sessionId, _ask, waitMs) => {
+        waits.push(waitMs)
+        return { entryId: 'card', answer: new Promise((resolve) => answers.push(resolve)) }
+      },
+      countSessions: () => 0,
+      allowAgentHandoff: () => true,
+      botIdOfSession: () => 'bot-dev-1',
+      sessionAgent: () => 'claude-code',
+      agents: () => [makeAgent('claude-code')],
+      ask: () => null,
+      settle: () => {},
+    })
+    const call = () =>
+      tools.call({ sessionId: 'group-1', project: '/tmp/ws' }, HANDOFF_TO_BOT, {
+        bot: 'ops',
+        text: 'Restart staging',
+      })
+
+    const declined = call()
+    await vi.waitFor(() => expect(answers).toHaveLength(1))
+    expect(handoffSpy).not.toHaveBeenCalled()
+    answers[0]!({ decision: 'decline' })
+    expect((await declined).isError).toBe(true)
+    expect(handoffSpy).not.toHaveBeenCalled()
+
+    // The same call made again while the card waits follows it instead of asking twice.
+    const both = [call(), call()]
+    await vi.waitFor(() => expect(answers).toHaveLength(2))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    answers[1]!({ decision: 'allow_once', projectMode: 'selected_projects', projectPaths: [] })
+    for (const result of await Promise.all(both)) expect(result.isError).toBeFalsy()
+    expect(answers).toHaveLength(2)
+    expect(waits).toEqual([24 * 60 * 60_000, 24 * 60 * 60_000])
+    expect(handoffSpy).toHaveBeenCalledTimes(1)
+    expect(handoffSpy).toHaveBeenCalledWith(expect.objectContaining({ allowedByOwner: true }))
+  })
+
   it('blocks create_bot when the turn was not started by the user', async () => {
     const devBot = makeBotView()
     const askSpy = vi.fn()

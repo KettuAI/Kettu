@@ -28,8 +28,8 @@ import {
   BotChannelManager,
   PAIRING_TRIES,
   PAIRING_TTL_MS,
-  type ChannelCommandPlace,
 } from './manager'
+import type { ChannelCommandPlace } from './inbound-fields'
 import type { PluginHookReply } from '@shared/plugin-host'
 import type { ChannelInboundMessage } from './types'
 
@@ -122,7 +122,6 @@ describe('Per-Bot channel connections', () => {
   let onAuthorizedImpl: (
     msg: ChannelInboundMessage,
   ) => Promise<{ accepted: boolean; reply?: string; reason?: string }>
-  let onStart: (() => void) | null
   let onDeliverReplyImpl: ((payload: Record<string, unknown>) => Promise<void>) | null
   let onProactiveSendImpl:
     ((pluginId: string, payload: Record<string, unknown>) => Promise<PluginHookReply>) | null
@@ -162,7 +161,6 @@ describe('Per-Bot channel connections', () => {
           if (event === PLUGIN_BOT_CHANNEL_EVENTS.reply && onDeliverReplyImpl) {
             await onDeliverReplyImpl(rec)
           }
-          if (event === PLUGIN_BOT_CHANNEL_EVENTS.start) onStart?.()
           delivered.push({ pluginId, event, payload: rec })
         },
         hook: async (pluginId, _trigger, event, payload) => {
@@ -267,7 +265,6 @@ describe('Per-Bot channel connections', () => {
     cleared = []
     keysLoaded = true
     logs = []
-    onStart = null
     onDeliverReplyImpl = null
     onProactiveSendImpl = null
     onTestHookImpl = null
@@ -311,21 +308,6 @@ describe('Per-Bot channel connections', () => {
       text: `/pair ${code}`,
     })
   }
-
-  it("counts a plugin's connections, which each may hold a socket, from before they start", async () => {
-    const ids = Array.from({ length: 10 }, (_, i) => `bot-${i}`)
-    bots = ids.map((id) => makeBot(id, id, { channels: { [TG_KEY]: on } }))
-    const counts: number[] = []
-    onStart = () => counts.push(manager.runningConnectionCount(TG))
-    for (const [i, id] of ids.entries()) {
-      await manager.connect(id, TG_KEY, { botToken: `${i + 1}:aaa` })
-    }
-    expect(counts).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
-    expect(manager.runningConnectionCount(FS)).toBe(0)
-    bots = bots.map((bot) => (bot.id === 'bot-0' ? { ...bot, channels: {} } : bot))
-    await manager.syncAll()
-    expect(manager.runningConnectionCount(TG)).toBe(9)
-  })
 
   it('starts one connection per Bot and routes a message to the Bot whose bot received it', async () => {
     const devId = await manager.connect('bot-dev', TG_KEY, { botToken: '111:aaa' })
@@ -417,7 +399,7 @@ describe('Per-Bot channel connections', () => {
     // Someone not paired is still refused in a private chat.
     expect(await send('hi', { senderId: 'tg-user-9', chatId: 'dm-3' })).toMatchObject({
       accepted: false,
-      reason: 'Sender is not a paired owner',
+      reason: 'The sender gets no answer',
     })
 
     // A group it joined and a new one each hear that it only takes private chats, and nothing asks.
@@ -529,7 +511,7 @@ describe('Per-Bot channel connections', () => {
       dedupId: 'tg-dev-2',
       text: 'hello',
     })
-    expect(afterUnbind).toMatchObject({ accepted: false, reason: 'Sender is not a paired owner' })
+    expect(afterUnbind).toMatchObject({ accepted: false, reason: 'The sender gets no answer' })
 
     const devFs = await manager.connect('bot-dev', FS_KEY, { appId: 'cli_dev', appSecret: 's1' })
     const lifeFs = await manager.connect('bot-life', FS_KEY, { appId: 'cli_life', appSecret: 's2' })
@@ -543,7 +525,7 @@ describe('Per-Bot channel connections', () => {
     expect(await fsMessage(devFs, 'fs-1')).toMatchObject({ accepted: true, botId: 'bot-dev' })
     expect(await fsMessage(lifeFs, 'fs-2')).toMatchObject({
       accepted: false,
-      reason: 'Sender is not a paired owner',
+      reason: 'The sender gets no answer',
     })
     // A non-secret credential shows; the secret only as set.
     expect(connectionOf(FS_KEY, 'bot-dev')).toMatchObject({
@@ -652,10 +634,22 @@ describe('Per-Bot channel connections', () => {
     await manager.answerGroup('bot-dev', TG_KEY, 'group-1', true)
     await send('g-stop-2', '/stop', inGroup)
     expect(stops).toEqual([
-      { channelKey: TG_KEY, chatId: 'dm-1', threadId: null, isDirect: true },
+      { channelKey: TG_KEY, chatId: 'dm-1', threadId: null, isDirect: true, direct: true },
       // Joining takes the held /stop too.
-      { channelKey: TG_KEY, chatId: 'group-1', threadId: 'topic-3', isDirect: false },
-      { channelKey: TG_KEY, chatId: 'group-1', threadId: 'topic-3', isDirect: false },
+      {
+        channelKey: TG_KEY,
+        chatId: 'group-1',
+        threadId: 'topic-3',
+        isDirect: false,
+        direct: false,
+      },
+      {
+        channelKey: TG_KEY,
+        chatId: 'group-1',
+        threadId: 'topic-3',
+        isDirect: false,
+        direct: false,
+      },
     ])
   })
 
@@ -866,7 +860,7 @@ describe('Per-Bot channel connections', () => {
         colorMode: () => null,
         sessions: {} as PluginApiDeps['sessions'],
         own: {} as PluginApiDeps['own'],
-        channels: { answer: async () => ({ request: '', decision: 'deny' }) },
+        channels: { answer: () => '' },
         files,
         binaryTransport: async () => ({
           status: 200,

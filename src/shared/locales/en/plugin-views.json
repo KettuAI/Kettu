@@ -12,7 +12,51 @@
   "moreFor": "More actions for {{title}}",
   "empty": "Nothing here yet",
   "truncated": "Showing the first {{count}}",
+  "stale": "Couldn’t refresh. This is from before.",
+  "chart": {
+    "plot": "{{title}}, a chart: use the arrow keys to read its values",
+    "none": "No data yet",
+    "unknown": "No data",
+    "total": "Total",
+    "other": "Other"
+  },
+  "table": {
+    "rows_one": "{{shown}} row",
+    "rows_other": "{{shown}} rows",
+    "page": "Page {{page}}",
+    "pageOf": "Page {{page}} of {{pages}}",
+    "previous": "Previous page",
+    "next": "Next page"
+  },
+  "form": {
+    "number": "Enter a number",
+    "least": "Enter {{number}} or more",
+    "most": "Enter {{number}} or less",
+    "url": "Enter an address that starts with https:// or http://"
+  },
+  "image": "Picture not available",
   "newerKettu": "This view needs a newer Kettu to show.",
+  "custom": {
+    "by": "Page by the plugin {{plugin}}",
+    "frame": "{{view}}, a page by {{plugin}}",
+    "standsIn": "This browser can’t show the plugin’s own page, so this is its plain view. The Kettu app shows the page itself.",
+    "reload": "Reload page",
+    "noAnswer": "The plugin couldn’t handle that",
+    "stopped": {
+      "failed": "The page didn’t open",
+      "hung": "The page stopped answering",
+      "flood": "The page was stopped",
+      "focus": "The page was stopped",
+      "left": "The page was stopped"
+    },
+    "stoppedText": {
+      "failed": "It may be too large for this computer, or something blocked it.",
+      "hung": "It was closed so it can’t slow Kettu down.",
+      "flood": "It sent the plugin more messages than Kettu allows.",
+      "focus": "It kept taking the keyboard while you typed somewhere else.",
+      "left": "A plugin’s page can’t open another address or load itself again."
+    }
+  },
   "confirm": {
     "default": "",
     "title": "{{label}}?"
@@ -27,7 +71,6 @@
     "invalid": "The plugin sent something Kettu can’t show",
     "request_failed": "Couldn’t load this view"
   },
-  "actionNoPanel": "“{{label}}” has a pane to show, but no session on the same computer is open. Open one and run it again.",
   "actionError": {
     "not_found": "{{label}} isn’t available anymore",
     "disabled": "{{label}} didn’t run: the plugin was turned off after it crashed too often",
@@ -37,6 +80,32 @@
     "failed": "{{label}} didn’t work",
     "invalid": "{{label}} got an answer Kettu can’t use",
     "request_failed": "{{label}} didn’t run"
+  },
+  "slots": {
+    "home": "Manage {{plugin}}",
+    "openPlugin": "Open plugin",
+    "broken": "{{plugin}} couldn’t show this. Open its page",
+    "more": "More from plugins",
+    "show": "Show",
+    "wantsView": "{{plugin}} has something to show",
+    "page": {
+      "title": "Plugin page",
+      "computer": "Computer",
+      "gone": "This page isn’t available",
+      "goneText": "Its plugin was turned off or removed, or no longer has this page."
+    },
+    "hide": "Hide",
+    "failed": "{{plugin}} didn’t answer",
+    "lines_one": "{{count}} line from plugins",
+    "lines_other": "{{count}} lines from plugins",
+    "exportAs": "Export as",
+    "drawnBy": "Drawn by {{plugin}}",
+    "setUp": "Set up {{plugin}}",
+    "fromPlugins": "From plugins",
+    "showCall": "Show the call",
+    "showCard": "Show the card",
+    "ownPreview": "Kettu",
+    "previewWith": "Show with"
   },
   "projectAdd": {
     "confirm": "Add as project",

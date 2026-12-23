@@ -1,0 +1,46 @@
+:scope {
+  display: grid;
+  gap: 5px;
+  padding: 5px 8px 6px;
+  touch-action: none;
+}
+.label {
+  color: var(--composer-text);
+}
+.track {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(var(--count), minmax(0, 1fr));
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--composer-chip);
+}
+.thumb {
+  position: absolute;
+  inset: 2px auto 2px 2px;
+  width: calc((100% - 4px) / var(--count));
+  border-radius: 6px;
+  background: var(--composer-thumb);
+  box-shadow: var(--composer-thumb-shadow);
+  transform: translateX(calc(var(--index) * 100%));
+  transition: transform var(--duration-base) var(--ease-standard);
+}
+.level {
+  position: relative;
+  height: calc(24px * var(--ui-scale));
+  padding: 0 4px;
+  overflow: hidden;
+  border: 0;
+  background: none;
+  color: var(--composer-text);
+  font: inherit;
+  font-size: var(--text-small);
+  font-weight: 500;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.level:hover,
+.level[data-chosen='true'] {
+  color: var(--composer-strong);
+}

@@ -1,0 +1,66 @@
+:scope {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border-soft);
+  border-radius: 12px;
+  background: var(--bg-surface);
+  color: var(--text-tertiary);
+  font-size: calc(11.5px * var(--ui-scale));
+  text-align: left;
+  transition: border-color var(--duration-fast) var(--ease-standard);
+}
+:scope:is(button):hover {
+  border-color: var(--border-strong);
+}
+.top,
+.value,
+.meters {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.top {
+  justify-content: space-between;
+  min-height: 16px;
+  color: var(--text-secondary);
+}
+.value {
+  align-items: baseline;
+}
+.value b {
+  color: var(--text-primary);
+  font-size: calc(20px * var(--ui-scale));
+  font-weight: 600;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+.value span,
+.detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 99px;
+  background: var(--text-disabled);
+}
+.dot[data-tone='ok'] {
+  background: var(--thread-done);
+}
+.dot[data-tone='running'],
+.dot[data-tone='new'] {
+  background: var(--info);
+}
+.dot[data-tone='waiting'] {
+  background: var(--attention-dot);
+}
+.dot[data-tone='danger'] {
+  background: var(--danger);
+}

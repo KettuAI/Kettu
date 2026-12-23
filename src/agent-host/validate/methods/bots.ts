@@ -26,6 +26,7 @@ import {
   botChatStart,
   grantLevel,
   botMoveBundle,
+  botPage,
   externalMaxLevel,
   botWebhookInput,
   webhookId,
@@ -47,6 +48,7 @@ import {
   type BotWebhookInput,
   BOT_SPACE_ADD_MAX_BYTES,
 } from '@shared/bots'
+import { parseRolePatch } from '@shared/bot-channel-roles'
 import { isBotDeliveryAction } from '@shared/bot-delivery'
 import {
   isValidAvatarPackId,
@@ -220,6 +222,37 @@ export function botsValidators(
     },
     'bots.list': none,
     'bots.get': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
+    'bots.chats': (params) => {
+      const o = fields(params)
+      const archived = optionalFlag(o, 'archived')
+      const chatId = optionalString(o, 'chatId', ID_CHARS)
+      const sessionId = optionalString(o, 'sessionId', ID_CHARS)
+      return {
+        ...botPage(o),
+        ...(archived !== undefined ? { archived } : {}),
+        ...(chatId !== undefined ? { chatId } : {}),
+        ...(sessionId !== undefined ? { sessionId } : {}),
+      }
+    },
+    'bots.requests': (params) => {
+      const o = fields(params)
+      const requestId = optionalString(o, 'requestId', ID_CHARS)
+      const sessionId = optionalString(o, 'sessionId', ID_CHARS)
+      return {
+        ...botPage(o),
+        ...(requestId !== undefined ? { requestId } : {}),
+        ...(sessionId !== undefined ? { sessionId } : {}),
+      }
+    },
+    'bots.keptWork': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
+    'bots.webhookCalls': (params) => {
+      const o = fields(params)
+      return { ...botPage(o), webhookId: webhookId(o) }
+    },
+    'bots.channelGroups': (params) => {
+      const o = fields(params)
+      return { ...botPage(o), channelKey: botChannelKeyField(o) }
+    },
     'bots.show': (params) => {
       const o = fields(params)
       const opened = optionalFlag(o, 'opened')
@@ -666,7 +699,9 @@ export function botsValidators(
         binding.scope = normalized[channelKey]?.scope ?? []
       }
       if (raw.maxLevel !== undefined) binding.maxLevel = externalMaxLevel(raw.maxLevel)
-      return { botId, channelKey, binding }
+      const roles = parseRolePatch(raw)
+      if (!roles) throw invalidParams('access must be ignore, ask or act by role')
+      return { botId, channelKey, binding: { ...binding, ...roles } }
     },
     'bots.grantConfirm': (params) => {
       const o = fields(params)

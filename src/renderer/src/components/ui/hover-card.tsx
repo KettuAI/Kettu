@@ -1,6 +1,8 @@
 import { PreviewCard as PreviewCardPrimitive } from '@base-ui/react/preview-card'
 import { useProtectedContainer } from '@renderer/components/ui/protected-surface'
 import { HostPopoverTopLayer } from '@renderer/components/ui/top-layer'
+import { ThemedPopup } from '@renderer/components/ui/themed-popup'
+import { useThemedSurface } from '@renderer/components/ui/themed-surface'
 import { cn } from 'cn'
 import { menuCollisionPadding } from '@renderer/lib/platform'
 import { useOverlayRoot } from '@renderer/stores/overlays'
@@ -46,6 +48,19 @@ function HoverCardContent({
     | 'collisionAvoidance'
   >) {
   const protectedContainer = useProtectedContainer()
+  const themed = useThemedSurface('popover.frame')
+  const own = (
+    <PreviewCardPrimitive.Popup
+      data-slot="hover-card-content"
+      data-kettu-slot="popover"
+      data-overlay-layer=""
+      className={cn(
+        'z-50 w-64 origin-(--transform-origin) rounded-xl bg-popover p-2.5 text-sm text-popover-foreground shadow-menu outline-hidden transition-[opacity,transform] duration-(--duration-frame-rise) ease-out-quint data-[ending-style]:duration-(--duration-fast) data-[ending-style]:ease-standard data-[side=bottom]:[--hover-y:-4px] data-[side=inline-end]:[--hover-x:-4px] data-[side=inline-start]:[--hover-x:4px] data-[side=left]:[--hover-x:4px] data-[side=right]:[--hover-x:-4px] data-[side=top]:[--hover-y:4px] data-[starting-style]:opacity-0 data-[starting-style]:[transform:translate3d(var(--hover-x,0px),var(--hover-y,0px),0)_scale(0.985)] data-[ending-style]:opacity-0 data-[ending-style]:[transform:translate3d(var(--hover-x,0px),var(--hover-y,0px),0)_scale(0.985)] motion-reduce:transition-none motion-reduce:data-[starting-style]:[transform:none] motion-reduce:data-[ending-style]:[transform:none]',
+        className,
+      )}
+      {...props}
+    />
+  )
   return (
     <PreviewCardPrimitive.Portal
       data-slot="hover-card-portal"
@@ -65,16 +80,26 @@ function HoverCardContent({
           collisionAvoidance={collisionAvoidance}
           className="isolate z-(--layer-menu) has-[>.pointer-events-none]:pointer-events-none app-region-no-drag"
         >
-          <PreviewCardPrimitive.Popup
-            data-slot="hover-card-content"
-            data-kettu-slot="popover"
-            data-overlay-layer=""
-            className={cn(
-              'z-50 w-64 origin-(--transform-origin) rounded-xl bg-popover p-2.5 text-sm text-popover-foreground shadow-menu outline-hidden transition-[opacity,transform] duration-(--duration-frame-rise) ease-out-quint data-[ending-style]:duration-(--duration-fast) data-[ending-style]:ease-standard data-[side=bottom]:[--hover-y:-4px] data-[side=inline-end]:[--hover-x:-4px] data-[side=inline-start]:[--hover-x:4px] data-[side=left]:[--hover-x:4px] data-[side=right]:[--hover-x:-4px] data-[side=top]:[--hover-y:4px] data-[starting-style]:opacity-0 data-[starting-style]:[transform:translate3d(var(--hover-x,0px),var(--hover-y,0px),0)_scale(0.985)] data-[ending-style]:opacity-0 data-[ending-style]:[transform:translate3d(var(--hover-x,0px),var(--hover-y,0px),0)_scale(0.985)] motion-reduce:transition-none motion-reduce:data-[starting-style]:[transform:none] motion-reduce:data-[ending-style]:[transform:none]',
-              className,
-            )}
-            {...props}
-          />
+          {themed ? (
+            <ThemedPopup
+              of={themed}
+              kind="card"
+              popup={
+                <PreviewCardPrimitive.Popup
+                  data-kettu-slot="popover"
+                  data-overlay-layer=""
+                  {...props}
+                />
+              }
+              slot="hover-card-content"
+              className={cn('w-64 p-2.5 text-sm', className)}
+              fallback={own}
+            >
+              {props.children}
+            </ThemedPopup>
+          ) : (
+            own
+          )}
         </PreviewCardPrimitive.Positioner>
       </HostPopoverTopLayer>
     </PreviewCardPrimitive.Portal>

@@ -26,6 +26,8 @@ import {
   type ContextReport,
 } from '@shared/context'
 import { changedCount, type McpRunState, type SessionMcpServer } from '@shared/mcp-insight'
+import { Bar } from '@renderer/components/ui/bar'
+import { Ring } from '@renderer/components/ui/ring'
 import {
   McpToolChangesDialog,
   McpToolChangesTag,
@@ -104,6 +106,7 @@ import { loadContext, refreshLimits } from '@renderer/stores/usage'
 import {
   isBotBoardPanel,
   openMarketplace,
+  openUsage,
   toggleSidePane,
   useViewStore,
 } from '@renderer/stores/view'
@@ -111,6 +114,8 @@ import { itemKey } from '@renderer/features/marketplace/model'
 import { ItemTile } from '@renderer/features/marketplace/tiles'
 import { contextTone, METER, useContextReading, useShownCacheHit } from './context-reading'
 import type { ThemedTrigger } from '@renderer/features/theme-components/active'
+import { LimitsPart } from '@renderer/features/usage/limits-part'
+import { agentName } from '@renderer/stores/agents'
 import { REQUESTS_ICON } from '@renderer/features/requests/icon'
 import { readsModelRequests } from '@renderer/features/requests/support'
 import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
@@ -132,56 +137,6 @@ const HOUR = 60 * MINUTE
 /** Active model's tightest non-expired plan limit, switching to active resource packs when covered. */
 function activeModelLimit(limits: PlanLimit[], now: number): PlanLimit | null {
   return selectActiveModelLimit(limits, now)
-}
-
-const RING_TONE = {
-  // A plan limit's pie, in the color of its level (lib/plan-limit.ts).
-  'limit-ok': 'text-limit-ok',
-  'limit-warn': 'text-limit-warn',
-  'limit-bad': 'text-limit-bad',
-  muted: 'text-muted-foreground',
-  low: 'text-usage-green',
-  medium: 'text-usage-blue',
-  high: 'text-usage-orange',
-  critical: 'text-usage-red',
-} as const
-
-/**
- * A pie on a disc tinted in its color: a filling wedge, which a short arc would not be, cannot
- * read as a spinner, and the disc shows how much is left.
- */
-export function Ring({
-  share,
-  tone,
-  className,
-}: {
-  share: number
-  tone: keyof typeof RING_TONE
-  /** Its size: 16 px unless given. */
-  className?: string
-}) {
-  // A circle stroked as wide as its diameter paints the wedge that its dash covers.
-  const r = 3.75
-  const c = 2 * Math.PI * r
-  return (
-    <svg
-      aria-hidden
-      viewBox="0 0 16 16"
-      className={cn('size-4 shrink-0 -rotate-90', RING_TONE[tone], className)}
-    >
-      <circle cx="8" cy="8" r="7.5" className="fill-current opacity-(--ring-tint)" />
-      <circle
-        cx="8"
-        cy="8"
-        r={r}
-        fill="none"
-        strokeWidth={r * 2}
-        strokeDasharray={c}
-        strokeDashoffset={c * (1 - Math.min(1, Math.max(0, share)))}
-        className="stroke-current transition-[stroke-dashoffset] duration-(--duration-slow) ease-out-quint"
-      />
-    </svg>
-  )
 }
 
 /**
@@ -262,23 +217,6 @@ export function CacheButton({
   )
 }
 
-function CacheArc({ share }: { share: number }) {
-  const clamped = Math.min(1, Math.max(0, share))
-  return (
-    <svg className="kettu-cache__arc" viewBox="0 0 64 36" aria-hidden>
-      <path d="M6 32a26 26 0 0 1 52 0" pathLength={100} className="kettu-cache__track" />
-      {clamped > 0 && (
-        <path
-          d="M6 32a26 26 0 0 1 52 0"
-          pathLength={100}
-          className="kettu-cache__fill"
-          strokeDasharray={`${clamped * 100} 100`}
-        />
-      )}
-    </svg>
-  )
-}
-
 function CacheHitRows({
   hit,
   lastHit = null,
@@ -348,7 +286,7 @@ function CachePart({
   const share = Math.min(1, Math.max(0, left / cache.ttl))
   return (
     <div className="kettu-cache">
-      <CacheArc share={share} />
+      <Ring look="arc" value={share} size={57} width={5} className="kettu-cache__arc" />
       <b>{t('usage.cache.title')}</b>
       <span className="kettu-cache__line tabular">
         {expired ? (
@@ -594,14 +532,7 @@ export function ContextButton({
               data-alert={quotaAlert ? '' : undefined}
               title={quotaTitle}
             >
-              <span className="kettu-tray-quota__bar" aria-hidden>
-                <span
-                  className="kettu-tray-quota__fill"
-                  style={{
-                    transform: `scaleX(${Math.min(1, Math.max(0, quotaPercent / 100))})`,
-                  }}
-                />
-              </span>
+              <Bar className="kettu-tray-quota__bar" value={quotaPercent} />
               <span className="kettu-tray-quota__window">{limitLength(activeLimit)}</span>
               <span className="tabular kettu-tray-quota__percent">{quotaPercent}%</span>
               {resetText && <span className="tabular kettu-tray-quota__reset">{resetText}</span>}
@@ -613,7 +544,7 @@ export function ContextButton({
               data-level={pending ? 'ok' : METER[tone]}
               title={contextTitle}
             >
-              <MeterRing share={share} level={METER[tone]} />
+              <Ring value={share} className="kettu-meter-ring" data-level={METER[tone]} />
               <span className="tabular kettu-tray-meter__percent">
                 {pending ? '—' : `${read?.error ? '≈' : ''}${percent}%`}
               </span>
@@ -680,6 +611,10 @@ export function ContextButton({
                 limits={limits}
                 holding={holding}
                 account={account}
+                onOpen={() => {
+                  setOpen(false)
+                  openUsage()
+                }}
               />
             )}
           </div>
@@ -1009,28 +944,6 @@ function McpServerRow({
         </DropdownMenu>
       )}
     </li>
-  )
-}
-
-/** The tray's ring: a thin ink ring that takes the warning or danger color when tight, 14 px. */
-function MeterRing({ share, level }: { share: number; level: string }) {
-  const r = 5.75
-  const c = 2 * Math.PI * r
-  const used = Math.min(1, Math.max(0, share))
-  return (
-    <svg className="kettu-meter-ring" data-level={level} viewBox="0 0 14 14" aria-hidden>
-      <circle cx="7" cy="7" r={r} className="kettu-meter-ring__track" />
-      {used > 0 && (
-        <circle
-          cx="7"
-          cy="7"
-          r={r}
-          className="kettu-meter-ring__arc"
-          strokeDasharray={`${used * c} ${c}`}
-          transform="rotate(-90 7 7)"
-        />
-      )}
-    </svg>
   )
 }
 
@@ -1938,32 +1851,47 @@ function PlanLimits({
   limits,
   holding,
   account,
+  onOpen,
 }: {
   agentId?: AgentId | null
   limits: PlanLimit[]
   holding: PlanLimit[]
   account: AgentAccount | null
+  onOpen: () => void
 }) {
   const { t } = useTranslation('composer')
   const agentDot = useAgentDot(agentId ?? null, undefined)
   if (limits.length === 0) return null
   const plan = account?.label ? joinPlanTier(account.label, account.tier) : null
   return (
-    <div className="kettu-ctx__plan">
-      <div className="kettu-ctx__plan-head">
-        <span className="kettu-ctx__plan-title">
-          {agentDot && <AgentColorDot color={agentDot} size={6} />}
-          <span className="whitespace-nowrap">{t('usage.limits.title')}</span>
-          <PlanViewToggle />
-        </span>
-        {plan && (
-          <span className="kettu-ctx__tier" title={plan}>
-            {plan}
+    <LimitsPart
+      place="composer"
+      name={agentId ? agentName(agentId) : (account?.label ?? '')}
+      agent={agentId}
+      plan={plan}
+      limits={limits}
+      holding={holding}
+      mark={agentId && <AgentMark agent={agentId} size={16} />}
+      view={<PlanViewToggle />}
+      onOpen={onOpen}
+      root={<div />}
+    >
+      <div className="kettu-ctx__plan">
+        <div className="kettu-ctx__plan-head">
+          <span className="kettu-ctx__plan-title">
+            {agentDot && <AgentColorDot color={agentDot} size={6} />}
+            <span className="whitespace-nowrap">{t('usage.limits.title')}</span>
+            <PlanViewToggle />
           </span>
-        )}
+          {plan && (
+            <span className="kettu-ctx__tier" title={plan}>
+              {plan}
+            </span>
+          )}
+        </div>
+        <PlanLimitGroups limits={limits} holding={holding} />
       </div>
-      <PlanLimitGroups limits={limits} holding={holding} />
-    </div>
+    </LimitsPart>
   )
 }
 

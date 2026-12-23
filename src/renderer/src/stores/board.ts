@@ -117,8 +117,12 @@ export function setBoardSectionOrder(order: readonly BoardSectionId[]): void {
   useBoardStore.setState({ sectionOrder: normalized })
 }
 
-export function moveBoardSection(from: number, to: number): void {
-  const current = useBoardStore.getState().sectionOrder
+/** Moves a section; `current` is the order it was dragged in, where a theme gave its own. */
+export function moveBoardSection(
+  from: number,
+  to: number,
+  current: readonly BoardSectionId[] = useBoardStore.getState().sectionOrder,
+): void {
   if (from < 0 || to < 0 || from >= current.length || to >= current.length || from === to) return
   const next = [...current]
   const [moved] = next.splice(from, 1)

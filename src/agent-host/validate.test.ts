@@ -719,6 +719,23 @@ describe('createValidators', () => {
       enabled: false,
     })
     rejects(() => posix['plugins.setEnabled']({ pluginId }))
+    expect(posix['plugins.setEnabled']({ pluginId, enabled: true, acceptRecall: 'r-1' })).toEqual({
+      pluginId,
+      enabled: true,
+      acceptRecall: 'r-1',
+    })
+    expect(posix['plugins.install']({ token, acceptRecall: 'r-1' })).toEqual({
+      token,
+      acceptRecall: 'r-1',
+    })
+    rejects(() => posix['plugins.install']({ token, acceptRecall: '' }))
+    rejects(() => posix['plugins.setEnabled']({ pluginId, enabled: true, acceptRecall: true }))
+    const activity = [{ kind: 'network', target: 'a.example.com', count: 1, firstAt: 1, lastAt: 2 }]
+    const report = { pluginId, category: 'malicious', reason: 'It sent my keys away.' }
+    expect(posix['plugins.report']({ ...report, activity })).toEqual({ ...report, activity })
+    rejects(() => posix['plugins.report']({ ...report, category: 'spam' }))
+    rejects(() => posix['plugins.report']({ ...report, reason: ' ' }))
+    rejects(() => posix['plugins.report']({ ...report, activity: [{ kind: 'network' }] }))
     expect(posix['plugins.uninstall']({ pluginId, undoable: true })).toEqual({
       pluginId,
       undoable: true,
@@ -727,6 +744,8 @@ describe('createValidators', () => {
     for (const method of [
       'plugins.uninstall',
       'plugins.restore',
+      'plugins.activity',
+      'plugins.clearActivity',
       'plugins.reload',
       'plugins.applyUpdate',
       'plugins.declineUpdate',
@@ -771,6 +790,19 @@ describe('createValidators', () => {
     rejects(() => posix['plugins.viewData']({ pluginId, viewId: '../x' }))
     rejects(() => posix['plugins.viewData']({ pluginId: 'x', viewId: 'issues' }))
     rejects(() => posix['plugins.viewData']({ pluginId, viewId: 'issues', params: { id: 3 } }))
+    const asked = {
+      pluginId,
+      viewId: 'issues',
+      params: {},
+      sessionId: 's1',
+      projectPath: '/work/app',
+      tables: { runs: { page: 2 } },
+      known: ['ab12'],
+    }
+    expect(posix['plugins.viewData']({ ...asked, junk: 1 })).toEqual(asked)
+    rejects(() => posix['plugins.viewData']({ ...asked, projectPath: 'app' }))
+    rejects(() => posix['plugins.viewData']({ ...asked, tables: { runs: { page: '2' } } }))
+    rejects(() => posix['plugins.viewData']({ ...asked, known: [1] }))
     expect(
       posix['plugins.viewAction']({
         pluginId,
@@ -791,7 +823,10 @@ describe('createValidators', () => {
     rejects(() => posix['plugins.viewAction']({ pluginId, viewId: 'label' }))
     rejects(() => posix['plugins.viewAction']({ pluginId, viewId: 'label', action: 'a b' }))
     rejects(() =>
-      posix['plugins.viewAction']({ pluginId, viewId: 'label', action: 'save', values: { a: 1 } }),
+      posix['plugins.viewAction']({ pluginId, viewId: 'label', action: 'save', values: { a: {} } }),
+    )
+    rejects(() =>
+      posix['plugins.viewAction']({ pluginId, viewId: 'label', action: 'save', block: 'a b' }),
     )
   })
 
@@ -804,6 +839,102 @@ describe('createValidators', () => {
     rejects(() => posix['plugins.actionRun']({ pluginId }))
     rejects(() => posix['plugins.actionRun']({ pluginId, actionId: 'a b' }))
     rejects(() => posix['plugins.actionRun']({ pluginId: 'x', actionId: 'create' }))
+
+    const run = (subject: unknown, more: Record<string, unknown> = {}) =>
+      posix['plugins.slotRun']({ pluginId, entryId: 'sum', subject, ...more })
+    expect(run({ kind: 'text', text: 'a', junk: 1 }, { sessionId: 's1', junk: 1 })).toEqual({
+      pluginId,
+      entryId: 'sum',
+      subject: { kind: 'text', text: 'a' },
+      sessionId: 's1',
+    })
+    // A name and password in a page's address are the user's own.
+    const page = { kind: 'page', url: 'https://me:secret@example.com/a?b=1', title: 'A' }
+    expect(run(page).subject).toEqual({ ...page, url: 'https://example.com/a?b=1' })
+    for (const url of ['file:///etc/passwd', 'chrome://settings', 'javascript:alert(1)', 'x', 7]) {
+      rejects(() => run({ ...page, url }))
+    }
+    rejects(() => run({ kind: 'text', text: 'x'.repeat(150_001) }))
+    rejects(() => run({ kind: 'artifact' }))
+    rejects(() => run({ kind: 'terminal', id: 's1' }))
+    rejects(() => run(null))
+    rejects(() => run({ kind: 'text', text: 'a' }, { entryId: 'A b' }))
+    rejects(() => run({ kind: 'text', text: 'a' }, { pluginId: 'x' }))
+  })
+
+  it('takes only what each entry of a plugin is clicked on', () => {
+    const entry = { pluginId: 'p0123456789ab', entryId: 'sum' }
+    const run = (subject: unknown) => posix['plugins.slotRun']({ ...entry, subject }).subject
+    for (const subject of [
+      { kind: 'draft', text: '' },
+      { kind: 'draft', text: 'a', cut: true },
+      { kind: 'session', id: 's1' },
+      { kind: 'project', path: '/home/me/notes' },
+      { kind: 'item' },
+      { kind: 'item', id: 'tests' },
+      { kind: 'result', id: 'r1' },
+      { kind: 'window' },
+    ]) {
+      expect(run({ ...subject, junk: 1 })).toEqual(subject)
+    }
+    rejects(() => run({ kind: 'draft', text: 'x'.repeat(150_001) }))
+    rejects(() => run({ kind: 'draft' }))
+    rejects(() => run({ kind: 'session' }))
+    rejects(() => run({ kind: 'project', path: 'notes' }))
+    rejects(() => run({ kind: 'item', id: 'x'.repeat(101) }))
+    rejects(() => run({ kind: 'result' }))
+  })
+
+  it('checks what a view of a plugin is shown for', () => {
+    const view = { pluginId: 'p0123456789ab', viewId: 'table' }
+    const about = (given: unknown) => posix['plugins.viewData']({ ...view, about: given }).about
+    for (const given of [
+      { kind: 'card', entry: 'minutes' },
+      { kind: 'file', entry: 'csv', projectPath: '/home/me/notes', path: 'a/b.csv' },
+      { kind: 'file', entry: 'csv', projectPath: '/home/me/notes', path: 'b.csv', sessionId: 's1' },
+      { kind: 'code', entry: 'csv', language: 'csv', code: 'a,b' },
+      { kind: 'tool', entry: 'look', sessionId: 's1', callId: 'c1' },
+    ]) {
+      expect(about({ ...given, junk: 1 })).toEqual(given)
+    }
+    rejects(() => about({ kind: 'page', entry: 'csv' }))
+    rejects(() => about({ kind: 'card' }))
+    rejects(() => about({ kind: 'card', entry: 'A b' }))
+    rejects(() => about({ kind: 'file', entry: 'csv', projectPath: 'notes', path: 'b.csv' }))
+    const file = { kind: 'file', entry: 'csv', projectPath: '/home/me/notes' }
+    rejects(() => about(file))
+    rejects(() => about({ ...file, path: '/etc/passwd' }))
+    const code = 'x'.repeat(200_001)
+    rejects(() => about({ kind: 'code', entry: 'csv', language: 'csv', code }))
+    rejects(() => about({ kind: 'tool', entry: 'look', sessionId: 's1' }))
+  })
+
+  it('checks what the entries of plugins are asked for', () => {
+    const entry = { pluginId: 'p0123456789ab', entryId: 'sum' }
+    const items = posix['plugins.slotItems']
+    expect(items({ ...entry, sessionId: 's1', fresh: true, junk: 1 })).toEqual({
+      ...entry,
+      sessionId: 's1',
+      fresh: true,
+    })
+    rejects(() => items({ ...entry, entryId: 'A b' }))
+    rejects(() => items({ ...entry, fresh: 'yes' }))
+
+    expect(posix['plugins.placed']({ slot: 'tray.widget', junk: 1 })).toEqual({
+      slot: 'tray.widget',
+    })
+    rejects(() => posix['plugins.placed']({ slot: 'board.status' }))
+
+    const search = posix['plugins.slotSearch']
+    expect(search({ ...entry, query: 'a', junk: 1 })).toEqual({ ...entry, query: 'a' })
+    rejects(() => search({ ...entry, query: 'x'.repeat(501) }))
+
+    const save = posix['plugins.slotExport']
+    const given = { ...entry, of: 'artifact', title: 'A', type: 'document', text: '# A' }
+    expect(save({ ...given, junk: 1 })).toEqual(given)
+    expect(save({ ...given, title: 'x'.repeat(400) }).title).toHaveLength(300)
+    rejects(() => save({ ...given, of: 'file' }))
+    rejects(() => save({ ...given, text: 7 }))
   })
 
   it('checks where a skill to add comes from', () => {
@@ -5454,6 +5585,31 @@ describe('worktree requests', () => {
         bot: botMeta,
       }),
     )
+  })
+
+  it('takes pages of a Bot only with a bounded size and a whole cursor', () => {
+    const botId = 'bot-aabbcc112233'
+    const before = { at: 5, id: 'chat-1' }
+    expect(posix['bots.chats']({ botId, archived: true, before, limit: 100 })).toEqual({
+      botId,
+      archived: true,
+      before,
+      limit: 100,
+    })
+    expect(posix['bots.requests']({ botId, sessionId: 's-1' })).toEqual({ botId, sessionId: 's-1' })
+    expect(
+      posix['bots.channelGroups']({ botId, channelKey: 'plugin:p1:telegram', before: null }),
+    ).toEqual({
+      botId,
+      channelKey: 'plugin:p1:telegram',
+      before: null,
+    })
+    for (const limit of [0, 101, 1.5, '5']) rejects(() => posix['bots.chats']({ botId, limit }))
+    for (const cursor of [{ at: 5 }, { at: 'x', id: 'a' }, 'chat-1']) {
+      rejects(() => posix['bots.requests']({ botId, before: cursor }))
+    }
+    rejects(() => posix['bots.webhookCalls']({ botId }))
+    rejects(() => posix['bots.chats']({ before }))
   })
 
   it('校验 bots.workspaceList / workspaceRead / workspaceClean / workspaceReveal 参数并拒绝越界路径', () => {

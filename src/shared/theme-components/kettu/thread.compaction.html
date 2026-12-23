@@ -1,0 +1,15 @@
+<div class="line">
+  <hr />
+  <button k-if="more" k-action="more" class="words">
+    <k-icon name="Layers01" size="14" /> {label}
+    <k-icon name="{open ? 'ArrowUp01' : 'ArrowDown01'}" size="12" />
+  </button>
+  <span class="words" k-if="!more" data-state="{state}">
+    <k-icon name="{state == 'failed' ? 'Alert02' : 'Layers01'}" size="14" /> {label}
+  </span>
+  <hr />
+</div>
+<div class="summary" k-if="open">
+  <b>{heading}</b>
+  <k-part name="summary" />
+</div>

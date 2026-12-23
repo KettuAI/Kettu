@@ -24,6 +24,7 @@ import {
 } from './network'
 import type { OutboundFiles } from './outbound-files'
 import { ownCalls, type PluginOwnDeps } from './own-api'
+import type { PluginProjectRefs } from './project-refs'
 import { projectCalls, type PluginProjectsDeps } from './projects-api'
 import { providersCalls, type PluginProvidersDeps } from './providers-api'
 import { quotaCalls, type PluginQuotaInvalidateDeps } from './quota-source'
@@ -99,6 +100,8 @@ export interface PluginApiDeps {
   quota?: PluginQuotaInvalidateDeps
   /** User-confirmed local folder project registration (`projects.add`). */
   projects?: PluginProjectsDeps
+  /** The key and name a plugin gets for a folder. */
+  projectRefs?: Pick<PluginProjectRefs, 'one'>
   /** The calls of the parts in `domains/`, by name. */
   domains?: Readonly<Record<string, PluginApiCall>>
 }
@@ -162,6 +165,7 @@ export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, Pl
       customOrigins: deps.customOrigins,
       customTransport: deps.customTransport,
       isSyncBackend: deps.isSyncBackend,
+      files: deps.files,
     }),
     'network.download': deps.files
       ? networkDownload(deps.binaryTransport ?? createBinaryHttpsTransport(), {
@@ -187,7 +191,7 @@ export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, Pl
     ...usageCalls(deps.usage),
     ...providersCalls(deps.providers),
     ...quotaCalls(deps.quota),
-    ...projectCalls(deps.projects),
+    ...projectCalls(deps.projects, deps.projectRefs),
     ...deps.domains,
   })
 }

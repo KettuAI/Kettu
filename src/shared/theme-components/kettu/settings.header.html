@@ -1,0 +1,12 @@
+<button class="back" k-if="thing" k-action="back">
+  <k-icon name="ArrowLeft01" size="14" /><k-part name="back" />
+</button>
+<div class="head">
+  <k-part class="mark" name="mark" />
+  <div class="text" data-thing="{thing}">
+    <k-part class="title" name="title" />
+    <k-part class="description" name="description" />
+    <k-part class="state" name="state" />
+  </div>
+  <k-part class="actions" name="actions" />
+</div>

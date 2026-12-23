@@ -3694,6 +3694,7 @@ describe('BotTools work-request MCP tools and shared schema (#3901)', () => {
     expect(okAnswer.isError).toBeUndefined()
     expect(answerWorkRequest).toHaveBeenCalledWith({
       botId: bot.id,
+      callerSessionId: 'main-1',
       workSessionId: 'work-1',
       requestId: 'req-1',
       answer: { optionId: 'reject-once', note: 'Not needed' },

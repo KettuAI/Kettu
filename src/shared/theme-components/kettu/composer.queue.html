@@ -1,0 +1,18 @@
+<div class="line" style="opacity: {shown}">
+  <span class="number">{number}</span>
+  <k-part class="text" name="report" />
+  <span class="text" k-if="text">{text}</span>
+  <span class="dim" k-if="words.attachments">{words.attachments}</span>
+  <span class="dim" k-if="from">{from}</span>
+  <span k-if="paused"
+    >{words.paused} <button class="resume" k-action="resume">{words.resume}</button></span
+  >
+  <span class="count" k-if="front && count > 1">
+    {words.count} <k-icon name="{open ? 'ArrowDown01' : 'ArrowUp01'}" size="12" />
+  </span>
+  <span class="actions" data-single="{count == 1}">
+    <button k-if="canSend" k-action="send"><k-icon name="ArrowTurnBackward" size="14" /></button>
+    <button k-if="canEdit" k-action="edit"><k-icon name="Undo03" size="14" /></button>
+    <button k-action="remove"><k-icon name="Cancel01" size="14" /></button>
+  </span>
+</div>

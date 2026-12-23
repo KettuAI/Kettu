@@ -22,6 +22,7 @@ import { prStateText } from '@renderer/features/git/pr-text'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { SWARM_ICON } from '@renderer/features/swarm/swarm-icon'
 import { cn } from '@renderer/lib/utils'
+import { useHeaderChip } from './header-chip'
 import { BranchNavigatorPopoverContent } from './branch-navigator'
 import { sessionLinkProps, useLinkSessionId } from './open-link'
 import { PlanChipPopoverContent, PlanRing } from './plan-chip'
@@ -75,6 +76,7 @@ export function SessionHeaderOverflow({
 }: SessionHeaderOverflowProps) {
   const { t } = useTranslation('session')
   const { t: tg } = useTranslation('git')
+  const chip = useHeaderChip()
   const [open, setOpen] = useState(false)
   const [subView, setSubView] = useState<OverflowSubView | null>(null)
   const resolvedSessionId = useLinkSessionId(summary.id)
@@ -100,7 +102,7 @@ export function SessionHeaderOverflow({
         <TooltipTrigger
           render={
             <PopoverTrigger
-              render={
+              render={chip(
                 <button
                   type="button"
                   aria-label={triggerLabel}
@@ -108,8 +110,9 @@ export function SessionHeaderOverflow({
                   className="ks-chip ks-chip--overflow app-region-no-drag"
                 >
                   <span className="tabular">+{hiddenIds.length}</span>
-                </button>
-              }
+                </button>,
+                { id: 'more', label: triggerLabel, count: `+${hiddenIds.length}` },
+              )}
             />
           }
         />

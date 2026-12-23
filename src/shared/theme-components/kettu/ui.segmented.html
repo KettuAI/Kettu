@@ -1,0 +1,14 @@
+<div class="track" data-look="{look}" data-size="{size}" data-full="{full}">
+  <k-each of="options" as="option">
+    <button
+      class="choice"
+      k-action="{option.id}"
+      data-chosen="{option.chosen}"
+      data-off="{option.disabled}"
+    >
+      <k-part k-if="option.icon" name="{option.icon}" />
+      <k-part class="label" name="{option.content}" />
+      <span class="count" k-if="option.count">{option.count}</span>
+    </button>
+  </k-each>
+</div>

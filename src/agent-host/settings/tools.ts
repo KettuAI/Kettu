@@ -7,9 +7,13 @@
 // value never leaves the host.
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
+import { isAgentId, type AgentId } from '@shared/agents'
 import { CONTROL_WAIT_MS } from '@shared/control'
 import type { SettingFacts, SettingsSnapshot } from '@shared/host-control'
+import type { ModeRank } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
+import { TOOL_CLOSED } from '@shared/plugin-tools'
+import { lockedNow } from '@shared/proxy-text'
 import type { SettingsFile, SettingsPatch } from '@shared/settings'
 import type { GateAction, GateDecision } from '../permission-gates'
 import {
@@ -19,7 +23,6 @@ import {
   coerce,
   keywordKeys,
   literalWords,
-  lockedNow,
   mergePatches,
   optionsOf,
   optionWords,
@@ -37,9 +40,17 @@ import {
   type SettingScalar,
   type CatalogSection,
 } from '@shared/settings-catalog'
+import {
+  closedSetting,
+  NO_WIDER_THAN_AUTO,
+  pluginAccess,
+  startModeRank,
+} from '@shared/settings-plugins'
 import type { SettingChangeItem, SettingsChangeOutcome } from '@shared/thread'
 import { matchesWords } from '@shared/word-match'
 import type { Caller } from '../artifacts/tools'
+import { callingPlugin } from '../session-tools/plugin-caller'
+import { widerThanAllowed } from '../sessions/plugin-steering'
 
 export const FIND_SETTINGS = 'find_settings'
 export const OPEN_SETTINGS = 'open_settings'
@@ -186,6 +197,11 @@ export interface SettingsToolsDeps {
   apply(patch: SettingsPatch): Promise<SettingsSnapshot>
   /** Sets a setting a plugin declares, kept in the plugin's own record; throws why it cannot. */
   setPluginSetting(pluginId: string, key: string, value: SettingScalar): Promise<void>
+  /**
+   * How far the user lets a plugin's sessions with the agent go. It follows the start mode a plugin
+   * may change, so without this check a plugin could let itself go further.
+   */
+  pluginCeiling?(pluginId: string, agentId: AgentId): Promise<ModeRank>
   /** Updates a MemoryService routing setting (`memory.defaultBackend` / `memory.layerOverrides.*`). */
   setMemorySetting?(id: SettingId, value: SettingScalar): Promise<void>
   local(): Promise<LocalFacts>
@@ -288,6 +304,11 @@ function fields(input: unknown, allowed: readonly string[]): Record<string, unkn
   return o
 }
 
+/** A plugin asks nobody, so the rows that keep the user safe are closed to it. */
+function isPlugin(caller: Caller): boolean {
+  return caller.external?.transport === 'plugin'
+}
+
 /** Keys in a fixed order, so two equal objects read the same. */
 function stable(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`
@@ -318,7 +339,7 @@ export class SettingsTools {
     try {
       switch (name) {
         case FIND_SETTINGS:
-          return await this.find(input)
+          return await this.find(caller, input)
         case OPEN_SETTINGS:
           return await this.openRow(caller, input)
         case CHANGE_SETTINGS:
@@ -414,7 +435,14 @@ export class SettingsTools {
     return { id: parsed.id, item: parsed.item, entry }
   }
 
-  private async find(input: unknown): Promise<CallToolResult> {
+  /** How far the plugin that calls may let the agent go; the least when nothing says so. */
+  private async ceilingOf(caller: Caller, agentId: string | null): Promise<ModeRank> {
+    const pluginId = callingPlugin(caller)
+    if (pluginId === null || !isAgentId(agentId)) return 1
+    return (await this.deps.pluginCeiling?.(pluginId, agentId)) ?? 1
+  }
+
+  private async find(caller: Caller, input: unknown): Promise<CallToolResult> {
     const o = fields(input, ['query'])
     const query = o.query === undefined || o.query === null ? '' : o.query
     if (typeof query !== 'string' || query.length > QUERY_CHARS) {
@@ -435,7 +463,8 @@ export class SettingsTools {
       )
     }
     const full = words !== '' && rows.length <= MAX_FOUND
-    const listed = rows.map((row) => this.describe(row, ctx, snapshot, facts, full))
+    const plugin = isPlugin(caller)
+    const listed = rows.map((row) => this.describe(row, ctx, snapshot, facts, full, plugin))
     const lines: string[] = []
     let section: string | null = null
     for (const row of listed) {
@@ -573,8 +602,21 @@ export class SettingsTools {
   private access(
     row: Row,
     file: SettingsSnapshot['file'],
+    plugin: boolean,
   ): { may: 'yes' | 'asks' | 'no'; how: string } {
     const { entry } = row
+    const closed = plugin ? closedSetting(entry) : null
+    if (closed) {
+      return {
+        may: 'no',
+        how: `closed to plugins: ${TOOL_CLOSED[closed]}; only the user changes it, on the page`,
+      }
+    }
+    if (plugin && changeable(entry) && !lockedNow(row.id, file, row.item)) {
+      const limit = pluginAccess(entry)
+      const only = typeof limit === 'object' ? `, to ${limit.only}` : ''
+      return { may: 'yes', how: `a plugin may change it${only}; it applies at once` }
+    }
     if (changeable(entry) && !lockedNow(row.id, file, row.item)) {
       if (entry.access === 'raise') {
         return {
@@ -626,6 +668,7 @@ export class SettingsTools {
     snapshot: SettingsSnapshot,
     facts: SettingFacts,
     full: boolean,
+    plugin: boolean,
   ) {
     const { entry } = row
     const id = toolId(row.id, row.item)
@@ -636,21 +679,25 @@ export class SettingsTools {
     const place = this.place(row, ctx, t)
     const value = this.valueOf(row, snapshot, facts)
     const text = this.valueText(row, value, ctx, t)
-    const access = this.access(row, snapshot.file)
+    const access = this.access(row, snapshot.file, plugin)
+    const limit = plugin ? pluginAccess(entry) : 'open'
     const takes =
       access.may === 'no'
         ? undefined
         : entry.kind === 'choice'
-          ? optionsOf(entry, ctx, row.item).map((o) => ({
-              value: o.value,
-              label: this.label(o.label, ctx, t),
-            }))
+          ? optionsOf(entry, ctx, row.item)
+              .filter((o) => typeof limit !== 'object' || limit.allows(o.value, ctx, row.item))
+              .map((o) => ({
+                value: o.value,
+                label: this.label(o.label, ctx, t),
+              }))
           : entry.kind === 'switch'
             ? [
                 { value: true, label: t('agentSettings.on') },
                 { value: false, label: t('agentSettings.off') },
               ]
             : undefined
+    const own = entry.own?.(ctx, row.item)
     const description = full ? this.descriptionOf(row, ctx, t) : undefined
     // A secret's value, whatever the owner sent, goes out only as whether it is set.
     const shown = entry.kind === 'secret' ? undefined : value
@@ -662,13 +709,15 @@ export class SettingsTools {
           : 'value: not read here',
       takes && takes.length > 0
         ? `takes ${takes.map((o) => `${JSON.stringify(o.value)} (${o.label})`).join(', ')}`
-        : entry.kind === 'number' && access.may !== 'no'
-          ? entry.nullable
-            ? `takes a whole number from ${entry.min} to ${entry.max}, or null for unlimited`
-            : `takes a whole number from ${entry.min} to ${entry.max}`
-          : entry.kind === 'text' && access.may !== 'no'
-            ? `takes a text of at most ${entry.chars} characters, "" to clear it`
-            : null,
+        : own && access.may !== 'no'
+          ? `takes ${own.takes}`
+          : entry.kind === 'number' && access.may !== 'no'
+            ? entry.nullable
+              ? `takes a whole number from ${entry.min} to ${entry.max}, or null for unlimited`
+              : `takes a whole number from ${entry.min} to ${entry.max}`
+            : entry.kind === 'text' && access.may !== 'no'
+              ? `takes a text of at most ${entry.chars} characters, "" to clear it`
+              : null,
       access.how,
     ].filter((bit): bit is string => bit !== null)
     const englishPart = english !== name ? ` (${english})` : ''
@@ -756,6 +805,7 @@ export class SettingsTools {
     const local = await this.deps.local()
     const ctx = this.context(snapshot, local)
     const facts = { ...snapshot.facts, ...local.facts }
+    const plugin = isPlugin(caller)
     const seen = new Set<string>()
     const items: { row: Row; to: SettingScalar; from: SettingScalar; item: SettingChangeItem }[] =
       []
@@ -777,14 +827,33 @@ export class SettingsTools {
       seen.add(id)
       const place = this.place(row, ctx, this.deps.words)
       const name = this.nameOf(row, ctx, this.deps.words)
-      if (!changeable(row.entry) || lockedNow(row.id, snapshot.file, row.item)) {
-        problems.push(`${id} (${place} › ${name}): ${this.access(row, snapshot.file).how}.`)
+      const access = this.access(row, snapshot.file, plugin)
+      if (access.may === 'no') {
+        problems.push(`${id} (${place} › ${name}): ${access.how}.`)
         continue
       }
       const coerced = coerce(row.entry, ctx, row.item, change.value)
       if ('error' in coerced) {
         problems.push(`${id} (${place} › ${name}) ${coerced.error}.`)
         continue
+      }
+      const limit = plugin ? pluginAccess(row.entry) : 'open'
+      if (typeof limit === 'object' && !limit.allows(coerced.value, ctx, row.item)) {
+        problems.push(
+          `${id} (${place} › ${name}): a plugin may set only ${limit.only}, since ` +
+            `${TOOL_CLOSED.trust}; ${JSON.stringify(coerced.value)} is not known to be one.`,
+        )
+        continue
+      }
+      if (limit === NO_WIDER_THAN_AUTO) {
+        const ceiling = await this.ceilingOf(caller, row.item)
+        const rank = startModeRank(coerced.value, ctx, row.item)
+        if (rank === null || rank > ceiling) {
+          problems.push(
+            `${id} (${place} › ${name}): ${widerThanAllowed(ceiling, String(coerced.value))}`,
+          )
+          continue
+        }
       }
       const from = this.valueOf(row, snapshot, facts) ?? null
       if (sameValue(from, coerced.value)) {
@@ -831,7 +900,7 @@ export class SettingsTools {
       } catch (error) {
         throw new Refusal(`Nothing was changed: ${(error as Error).message}`)
       }
-      this.deps.recorded(
+      const line = this.deps.recorded(
         caller.sessionId,
         items.map(({ item }) => item),
       )
@@ -839,6 +908,7 @@ export class SettingsTools {
         items.map(({ item }) => item),
         false,
         already,
+        line !== null,
       )
     }
     const card = this.deps.ask(caller.sessionId, { items: items.map(({ item }) => item) })
@@ -940,13 +1010,15 @@ function changedResult(
   items: SettingChangeItem[],
   asked: boolean,
   already: string,
+  /** The thread shows the change; a caller without a session has none. */
+  inThread = true,
 ): CallToolResult {
   const lines = items.map(
     (item) => `${item.place} › ${item.name}: ${item.from.text} → ${item.to.text}`,
   )
   const text =
     `${asked ? 'The user pressed Change. ' : ''}Changed ${lines.join('; ')}.${already} ` +
-    'It takes effect at once; the thread shows a line the user can undo.'
+    `It takes effect at once${inThread ? '; the thread shows a line the user can undo' : ''}.`
   return reply(text, { changed: true, rows: items.map((item) => item.id) })
 }
 

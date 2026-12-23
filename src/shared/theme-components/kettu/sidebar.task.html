@@ -1,0 +1,36 @@
+<button class="fold lead" k-if="steps && gutter" k-action="toggle" aria-label="{labels.toggle}">
+  <k-icon k-if="expanded" name="ArrowDown01" size="12" />
+  <k-icon k-if="!expanded" name="ArrowRight01" size="12" />
+</button>
+<k-part name="ring" class="steps" />
+<span class="text">
+  <span class="first">
+    <span class="title">{title}</span>
+    <k-part name="pulls" class="badge" />
+    <button class="fold" k-if="steps && !gutter" k-action="toggle" aria-label="{labels.toggle}">
+      {step ? step.at + '/' + step.total : steps}
+      <k-icon k-if="expanded" name="ArrowDown01" size="11" />
+      <k-icon k-if="!expanded" name="ArrowRight01" size="11" />
+    </button>
+    <span class="count" k-if="gutter && step">{step.at}/{step.total}</span>
+  </span>
+  <small k-if="context">{context}</small>
+</span>
+<span class="end">
+  <em k-if="draft">{labels.draft}</em>
+  <em k-if="host">{host}</em>
+  <k-part name="status" />
+</span>
+<span class="tools" k-if="!selecting">
+  <button k-action="more" title="{labels.more}" aria-label="{labels.more}">
+    <k-icon name="MoreHorizontal" size="15" />
+  </button>
+  <button
+    k-if="canArchive"
+    k-action="archive"
+    title="{labels.archive}"
+    aria-label="{labels.archive}"
+  >
+    <k-icon name="Archive01" size="14" />
+  </button>
+</span>

@@ -127,7 +127,7 @@ export function JobState({
 /** A row of a receipt or notice: opens the job in the Bot's Tasks. */
 export function JobRow({ botId, job: stored }: { botId: string; job: BotReceiptJob }) {
   const { t } = useTranslation('bots')
-  const { job, request } = useLiveJob(stored)
+  const { job, request } = useLiveJob(botId, stored)
   const bot = useBotsStore((s) => s.byId[botId])
   const botHome = useBotsStore((s) => s.homes[botId] ?? null) ?? botHost(botId)
   const targetHostName = useResolvedHostLabel(job.targetHostId, job.targetHostName, botHome)

@@ -7,6 +7,7 @@ import { csstreeInlineData } from './tools/build/csstree-inline-data'
 import { noCircularChunks } from './tools/build/no-circular-chunks'
 import { pageRuntime } from './tools/build/page-runtime'
 import { pdfjsData } from './tools/build/pdfjs-data'
+import { pluginFrame } from './tools/build/sandbox-shim'
 import { ssh2PureJs } from './tools/build/ssh2-pure-js'
 import { startupGroup } from './tools/build/startup-groups'
 import { iconSet } from './tools/build/icon-set'
@@ -21,36 +22,68 @@ const runtime = (): ReturnType<typeof pageRuntime> =>
 const normalizeId = (id: string): string => id.split('?')[0]!.replaceAll('\\', '/')
 
 // Icons shared with the standalone overlay and tray entries stay outside the main window's
-// vendor-icons chunk so lightweight windows never preload the full app icon set.
+// vendor-icons chunk so lightweight windows never preload the full app icon set. They include those
+// a plugin may name for its tile.
 const LIGHTWEIGHT_ENTRY_ICONS = new Set([
   'Alert02Icon',
   'AlignBoxTopCenterIcon',
+  'ArrowReloadHorizontalIcon',
   'ArrowRight01Icon',
   'ArrowTurnBackwardIcon',
   'ArrowUpRight01Icon',
+  'Bug01Icon',
+  'Calendar01Icon',
   'Cancel01Icon',
+  'ChartLineData01Icon',
+  'Clock01Icon',
+  'CodeIcon',
   'Coffee01Icon',
   'Coins01Icon',
+  'Comment01Icon',
   'ComputerIcon',
   'ComputerPhoneSyncIcon',
   'Cursor02Icon',
   'DarkModeIcon',
+  'DatabaseIcon',
+  'Delete02Icon',
+  'File01Icon',
+  'Flag01Icon',
+  'Folder01Icon',
+  'GitBranchIcon',
+  'GitPullRequestIcon',
+  'GlobeIcon',
+  'InformationCircleIcon',
   'Key01Icon',
+  'Link01Icon',
+  'ListViewIcon',
+  'LockIcon',
+  'Mail01Icon',
   'MinusSignIcon',
   'Moon02Icon',
+  'Notification01Icon',
   'PencilEdit02Icon',
   'PieChartIcon',
+  'PlayIcon',
   'PlusSignIcon',
+  'PuzzleIcon',
   'RefreshIcon',
+  'RocketIcon',
+  'Search01Icon',
+  'Settings01Icon',
   'SlidersHorizontalIcon',
+  'SparklesIcon',
   'StackStarIcon',
+  'StarIcon',
   'StopCircleIcon',
   'Store01Icon',
   'Sun03Icon',
+  'Tag01Icon',
   'Tick02Icon',
   'TimeScheduleIcon',
+  'UserIcon',
   'VolumeHighIcon',
   'VolumeOffIcon',
+  'Wrench01Icon',
 ])
 
 const INDEX_CORE_PRELOAD_RE =
@@ -130,6 +163,7 @@ export default defineConfig({
       cn({ full: true, out: 'src/lib/cn-tables.ts' }),
       notices(),
       runtime(),
+      pluginFrame(resolve('src/renderer/src/lib/plugin-frame/runtime.ts')),
       pdfjsData(),
       noCircularChunks(),
     ],
@@ -171,7 +205,7 @@ export default defineConfig({
               // which would bring the parser into every window's launch.
               {
                 name: 'theme-css',
-                test: /[\\/](?:src[\\/]shared[\\/](?:theme-css|theme-components[\\/](?!layout).*)\.ts|node_modules[\\/](?:css-tree|mdn-data|source-map-js)[\\/].*)$/,
+                test: /[\\/](?:src[\\/]shared[\\/](?:theme-css(?:-text)?|theme-components[\\/](?!layout).*)\.ts|node_modules[\\/](?:css-tree|mdn-data|source-map-js)[\\/].*)$/,
                 includeDependenciesRecursively: false,
                 priority: 41,
               },
@@ -205,7 +239,7 @@ export default defineConfig({
               },
               {
                 name: 'tray-shared',
-                test: /[\\/]src[\\/]renderer[\\/]src[\\/](?:components[\\/](?:plan-rings\.tsx|ui[\\/]protected-surface-context\.ts)|features[\\/](?:routines[\\/]signal\.ts|session[\\/](?:turn-dots\.tsx|dot-loops\.ts|turn-dot-patterns\.ts)|shell[\\/]glyph\.tsx|usage[\\/](?:model|plan-cards)\.ts)|hooks[\\/]use-dark\.ts|lib[\\/](?:cn-tables|host|host-paths|i18n|page-visibility|plan-limit|plan-readings|plan-tier|platform|theme-assets|theme-code-registry|theme-fonts|theme-icon-registry|use-now|utils)\.ts|lib[\\/]themed-hugeicons\.tsx|stores[\\/](?:settings|settings-store|themes|thread-width)\.ts)$/,
+                test: /[\\/]src[\\/]renderer[\\/]src[\\/](?:components[\\/](?:plan-rings\.tsx|ui[\\/]protected-surface-context\.ts)|features[\\/](?:plugin-views[\\/]icons\.ts|routines[\\/]signal\.ts|session[\\/](?:turn-dots\.tsx|dot-loops\.ts|turn-dot-patterns\.ts)|shell[\\/]glyph\.tsx|slots[\\/]plugin-icon\.ts|usage[\\/](?:model|plan-cards)\.ts)|hooks[\\/]use-dark\.ts|lib[\\/](?:cn-tables|host|host-paths|i18n|page-visibility|plan-limit|plan-readings|plan-tier|platform|theme-assets|theme-code-registry|theme-fonts|theme-icon-registry|use-now|utils)\.ts|lib[\\/]themed-hugeicons\.tsx|stores[\\/](?:settings|settings-store|themes|thread-width)\.ts)$/,
                 tags: ['$initial'],
                 includeDependenciesRecursively: false,
                 priority: 25,

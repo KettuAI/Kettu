@@ -883,8 +883,8 @@ export const CONTEXT_WINDOW_PRESETS: readonly number[] = [
 /** 将 token 数格式化为界面紧凑标签（如 "128K"、"256K"、"1M"）。 */
 export function formatContextTokens(tokens: number): string {
   if (!Number.isFinite(tokens) || tokens <= 0) return ''
-  if (tokens >= 1_000_000 && tokens % 1_000_000 === 0) {
-    return `${tokens / 1_000_000}M`
+  if (tokens >= 1_000_000) {
+    return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`
   }
   if (tokens >= 1_000) {
     return `${Math.round(tokens / 1_000)}K`

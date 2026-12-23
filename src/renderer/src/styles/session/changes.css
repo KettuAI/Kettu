@@ -13,7 +13,14 @@
   background: var(--bg-code-block);
   box-shadow: var(--code-block-ring);
 }
-.ks-changes [data-diff-block] {
+/* The list alone, in a card a theme draws. */
+.kettu-changes-list {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--thread-hover);
+}
+.ks-changes [data-diff-block],
+.kettu-changes-list [data-diff-block] {
   border: 0;
   box-shadow: none;
 }

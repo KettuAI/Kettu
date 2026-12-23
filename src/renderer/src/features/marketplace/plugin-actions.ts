@@ -14,7 +14,7 @@ import { errorCode, errorMessage } from '@renderer/lib/host'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import type { HostScope } from '@renderer/stores/host-scope'
 import { busyKey, setBusy } from '@renderer/stores/marketplace'
-import { pluginTitle } from './plugin-model'
+import { filledSettings, pluginTitle } from './plugin-model'
 
 // Bound to the namespace only: each call reads the language shown at the time.
 const t = i18n.getFixedT(null, 'marketplace')
@@ -46,15 +46,21 @@ export function discardPlan(scope: HostScope, token: string): void {
 }
 
 /**
- * Installs the package a plan named. Throws why it could not, which the consent shows; the page
- * it lands on says it was installed.
+ * Installs the package a plan named with the plugins it needs, which the consent listed; it said
+ * why when a recall names it. Throws why it could not, which the consent shows; the page it lands on says it was installed.
  */
 export async function installPlan(
   scope: HostScope,
   plan: PluginPlan,
 ): Promise<InstalledKettuPlugin> {
-  const plugin = await scope.request('plugins.install', { token: plan.token })
+  const required = plan.requires?.flatMap((needed) => needed.plan?.token ?? []) ?? []
+  const plugin = await scope.request('plugins.install', {
+    token: plan.token,
+    ...(plan.recall ? { acceptRecall: plan.recall.id } : {}),
+    ...(required.length > 0 ? { required } : {}),
+  })
   scope.useMarketplaceStore.getState().putPlugin(plugin)
+  if (required.length > 0) void scope.useMarketplaceStore.getState().loadPlugins()
   void scope.useMarketplaceStore.getState().loadCommunityInstalled(true)
   return plugin
 }
@@ -91,15 +97,36 @@ async function change(
   }
 }
 
+/** `acceptRecall` is the recall the user read before turning the plugin on in spite of it. */
 export function setPluginOn(
   scope: HostScope,
   plugin: InstalledKettuPlugin,
   enabled: boolean,
+  acceptRecall?: string,
 ): Promise<InstalledKettuPlugin | null> {
   return change(
     scope,
     plugin,
-    () => scope.request('plugins.setEnabled', { pluginId: plugin.id, enabled }),
+    () =>
+      scope.request('plugins.setEnabled', {
+        pluginId: plugin.id,
+        enabled,
+        ...(acceptRecall ? { acceptRecall } : {}),
+      }),
+    'toast.changeFailed',
+  )
+}
+
+/** Opens what the plugin listens on to the local network, or keeps it to its computer. */
+export function setPluginListenLan(
+  scope: HostScope,
+  plugin: InstalledKettuPlugin,
+  open: boolean,
+): Promise<InstalledKettuPlugin | null> {
+  return change(
+    scope,
+    plugin,
+    () => scope.request('plugins.setListenLan', { pluginId: plugin.id, open }),
     'toast.changeFailed',
   )
 }
@@ -311,17 +338,18 @@ export async function uninstallPlugin(
     toast(t('get.uninstall.done', { name }), undefined, { tone: 'success' })
     return
   }
-  const secrets = plugin.contents.settings
-    .filter((setting) => plugin.secretsSet?.includes(setting.key))
-    .map((setting) => settingTitle(setting, currentLocale()))
+  const { secrets, others } = filledSettings(plugin)
   const what = new Intl.ListFormat(currentLocale(), { type: 'conjunction' }).format([
-    ...secrets,
-    t('get.uninstall.doneSettings'),
+    ...secrets.map((setting) => settingTitle(setting, currentLocale())),
+    ...(others.length > 0 ? [t('get.uninstall.doneSettings')] : []),
   ])
   toast(
     t('get.uninstall.done', { name }),
     { label: t('get.ready.undo'), onClick: () => void restorePlugin(scope, plugin) },
-    { tone: 'success', description: t('get.uninstall.doneNote', { what }) },
+    {
+      tone: 'success',
+      description: what ? t('get.uninstall.doneNote', { what }) : t('get.uninstall.doneNoteHeld'),
+    },
   )
 }
 

@@ -1,0 +1,12 @@
+<k-part name="icon" class="icon" />
+<span class="text">
+  <span class="line">
+    <k-part name="title" class="name" />
+    <k-part name="about" class="about" />
+  </span>
+  <k-part name="snippet" class="snippet" />
+</span>
+<span class="when" k-if="when">{when}</span>
+<span class="keys" k-if="keys.length" aria-hidden="true">
+  <k-each of="keys" as="key"><kbd>{key}</kbd></k-each>
+</span>

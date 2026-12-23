@@ -121,6 +121,8 @@ export interface HostedContext extends DriverContext {
    * sessions (opt-in; off by default so Pi stays native). A test may leave it out.
    */
   piPermissionModes?: () => boolean
+  /** Whether a plugin looks at every tool before it runs, so a session that starts now shows them. */
+  toolPlugins?: () => boolean
 }
 
 export interface HostedDriver extends StoredConfig {

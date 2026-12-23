@@ -26,6 +26,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { openSettingsRow } from '@renderer/stores/view'
 import { SetButton } from '../controls'
 import {
+  consoleInText,
   extractReadableServerError,
   openExternalUrl,
   protocolBrandId,
@@ -124,6 +125,8 @@ export interface ProviderErrorAlertProps {
   onEditAddress?: () => void
   onChangeKey?: () => void
   retrying?: boolean
+  /** While adding: one without money left can be added all the same. */
+  adding?: boolean
 }
 
 export function ProviderErrorAlert({
@@ -138,6 +141,7 @@ export function ProviderErrorAlert({
   onEditAddress,
   onChangeKey,
   retrying = false,
+  adding = false,
 }: ProviderErrorAlertProps) {
   const { t } = useTranslation('settings')
   const consoleLabel = consoleName || providerName
@@ -147,17 +151,21 @@ export function ProviderErrorAlert({
       case 'auth_invalid':
         return {
           title: t('providers.errors.authInvalidTitle'),
-          detail: t('providers.errors.authInvalidDetail', { console: consoleLabel }),
+          detail: t('providers.errors.authInvalidDetail', { console: consoleInText(consoleLabel) }),
         }
       case 'auth_forbidden':
         return {
           title: t('providers.errors.authForbiddenTitle'),
-          detail: t('providers.errors.authForbiddenDetail', { console: consoleLabel }),
+          detail: t('providers.errors.authForbiddenDetail', {
+            console: consoleInText(consoleLabel),
+          }),
         }
       case 'insufficient_balance':
         return {
           title: t('providers.errors.insufficientBalanceTitle'),
-          detail: t('providers.errors.insufficientBalanceDetail'),
+          detail: adding
+            ? t('providers.add.outOfBalanceDetail')
+            : t('providers.errors.insufficientBalanceDetail'),
         }
       case 'rate_limited':
         return {
@@ -196,7 +204,11 @@ export function ProviderErrorAlert({
   const topUpHref = dashboardUrl || consoleUrl || null
 
   return (
-    <div className="k-alert kmp-alert" data-tone="red" role="alert">
+    <div
+      className="k-alert kmp-alert"
+      data-tone={adding && errorKind === 'insufficient_balance' ? 'amber' : 'red'}
+      role="alert"
+    >
       <Icon icon={Alert02Icon} size={18} />
       <span className="k-alert__body">
         <b>{title}</b>

@@ -43,6 +43,7 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Calendar } from '@renderer/components/ui/calendar'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
+import { SheetInput } from '@renderer/components/ui/themed-field'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useNow } from '@renderer/lib/use-now'
 import { Row, Select } from './kit'
@@ -337,8 +338,8 @@ export function ScheduleField({
             <small>{t('schedule.cronNote')}</small>
           </span>
           <span className="k-cron__field">
-            <input
-              className="ui-sg-input k-mono"
+            <SheetInput
+              className="k-mono"
               value={current.expression}
               aria-label={t('schedule.expression')}
               aria-invalid={!!problem || undefined}
@@ -450,9 +451,9 @@ function ClockField({
   onBlur?: () => void
 }) {
   return (
-    <input
+    <SheetInput
       type="time"
-      className="ui-sg-input k-time"
+      className="k-time"
       value={value}
       aria-label={label}
       onChange={(event) => onChange(event.target.value)}

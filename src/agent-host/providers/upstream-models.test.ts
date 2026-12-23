@@ -113,6 +113,26 @@ describe('mergeUpstreamModels', () => {
     expect(models.get('claude-opus-4-5')?.contextWindow).toBeGreaterThan(100_000)
   })
 
+  it('takes the prices a provider lists, unless the user or a preset gave one', () => {
+    const price = { currency: 'USD', input: 3, output: 15 }
+    const own = { currency: 'CNY', input: 1, output: 2 }
+    const upstream = listed('a', 'b', 'c', 'd').map((model) => ({ ...model, price }))
+    const models = merge(
+      [
+        stored('a', { price: own }),
+        stored('b', { price: own, userModified: true }),
+        stored('c', { price: own, source: 'preset' }),
+      ],
+      upstream,
+    )
+    expect(['a', 'b', 'c', 'd'].map((id) => models.get(id)?.price)).toEqual([
+      price,
+      own,
+      own,
+      price,
+    ])
+  })
+
   it('keeps what the user edited', () => {
     const edited = stored('glm-5', { name: 'Mine', contextWindow: 9, userModified: true })
     expect(merge([edited], listed('glm-5')).get('glm-5')).toEqual(edited)

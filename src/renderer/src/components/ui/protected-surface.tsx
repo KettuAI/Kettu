@@ -42,6 +42,8 @@ import {
 import {
   ProtectedHostModeContext,
   ProtectedPortalContext,
+  TrustSurfaceContext,
+  useIsolatesTrust,
   useProtectedContainer,
   useProtectedHostMode,
 } from './protected-surface-context'
@@ -305,7 +307,29 @@ export interface ProtectedSurfaceProps {
   children: ReactNode
 }
 
-// Isolates a trust surface inside a Shadow Root styled only with the built-in theme.
+/** Marks a dialog that asks for trust and that the theme draws; `of` is null for any other. */
+export function TrustSurface({
+  of,
+  children,
+}: {
+  of: ProtectedSurfaceKind | null
+  children: ReactNode
+}) {
+  return (
+    <TrustSurfaceContext value={of}>
+      {of ? (
+        <div data-kettu-trust={of} className="contents">
+          {children}
+        </div>
+      ) : (
+        children
+      )}
+    </TrustSurfaceContext>
+  )
+}
+
+// A surface that asks for trust: drawn by the theme like what is around it, or, when the user wants
+// that, inside a Shadow Root styled only with the built-in theme.
 export function ProtectedSurface({
   surface,
   scope = 'plain',
@@ -314,9 +338,19 @@ export function ProtectedSurface({
   children,
 }: ProtectedSurfaceProps) {
   const outerProtected = useProtectedContainer()
+  const isolates = useIsolatesTrust(surface)
   if (outerProtected) {
     const scoped = wrapWithScope(scope, children)
     return className ? <div className={className}>{scoped}</div> : <>{scoped}</>
+  }
+  if (!isolates) {
+    return (
+      <TrustSurfaceContext value={surface}>
+        <div data-kettu-trust={surface} className={`kettu-trust ${className ?? ''}`.trim()}>
+          {wrapWithScope(scope, children)}
+        </div>
+      </TrustSurfaceContext>
+    )
   }
   if (elevated) {
     return (

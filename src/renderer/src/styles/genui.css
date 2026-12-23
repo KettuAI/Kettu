@@ -614,34 +614,24 @@
 }
 
 .ks-genui-progress__track {
-  width: 100%;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--bg-subtle);
-  overflow: hidden;
+  --bar-height: 6px;
+  --bar-fill: var(--focus);
 }
 
-.ks-genui-progress__fill {
-  height: 100%;
-  border-radius: 999px;
-  background: var(--focus);
-  transition: width var(--duration-md) ease;
+.ks-genui-progress__track[data-tone='ok'] {
+  --bar-fill: var(--success);
 }
 
-.ks-genui-progress__fill--ok {
-  background: var(--success);
+.ks-genui-progress__track[data-tone='warn'] {
+  --bar-fill: var(--warning);
 }
 
-.ks-genui-progress__fill--warn {
-  background: var(--warning);
+.ks-genui-progress__track[data-tone='danger'] {
+  --bar-fill: var(--danger);
 }
 
-.ks-genui-progress__fill--danger {
-  background: var(--danger);
-}
-
-.ks-genui-progress__fill--fox {
-  background: var(--attention-dot);
+.ks-genui-progress__track[data-tone='fox'] {
+  --bar-fill: var(--attention-dot);
 }
 
 .ks-genui-kv {
@@ -1083,40 +1073,6 @@
 :root[data-reduce-motion='always'] .ks-genui-switch__track,
 :root[data-reduce-motion='always'] .ks-genui-switch__thumb {
   transition: none;
-}
-
-.ks-genui-segmented {
-  display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(0, 1fr);
-  gap: calc(2px * var(--spacing-scale));
-  padding: 3px;
-  border-radius: calc(var(--radius) * 1.5);
-  background: var(--bg-subtle);
-}
-
-.ks-genui-segmented__btn {
-  border: none;
-  border-radius: calc(var(--radius) * 7 / 6);
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: calc(12.5px * var(--type-scale-small));
-  font-weight: var(--weight-medium);
-  padding: 6px 10px;
-  cursor: pointer;
-  transition:
-    background-color var(--duration-xs) ease,
-    color var(--duration-xs) ease,
-    box-shadow var(--duration-xs) ease;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.ks-genui-segmented__btn[aria-pressed='true'] {
-  background: var(--bg-raised);
-  color: var(--text-primary);
-  box-shadow: var(--elevation-raised);
 }
 
 .ks-genui-radio-grid {

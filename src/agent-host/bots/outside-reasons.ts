@@ -1,7 +1,8 @@
 // What those outside Kettu are told when a message or work fails for a reason that names a computer:
 // the same failure in words without its name, version or folder, which only Kettu itself shows.
 
-import type { BotRemoteAnswer, BotRequest, BotRequestCause } from '@shared/bots'
+import type { BotRequestCause } from '@shared/bot-webhook-answers'
+import type { BotRemoteAnswer, BotRequest } from '@shared/bots'
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import { hostOutdated, webhookRefusal } from './webhook-fields'

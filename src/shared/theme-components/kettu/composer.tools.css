@@ -1,0 +1,43 @@
+:scope {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  margin-top: 14px;
+}
+.add,
+.mode {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: calc(28px * var(--ui-scale));
+  border: 0;
+  border-radius: 99px;
+  background: none;
+  color: var(--composer-muted);
+  font: inherit;
+  white-space: nowrap;
+}
+.add {
+  width: calc(28px * var(--ui-scale));
+}
+.mode {
+  padding: 0 8px;
+}
+.add:hover,
+.mode:hover,
+[data-popup-open] {
+  background: var(--composer-hover-fill);
+  color: var(--composer-ink);
+}
+.add:disabled {
+  opacity: 0.45;
+}
+.mode[data-full='true'] {
+  color: var(--danger);
+}
+.model {
+  flex: 0 1 auto;
+}

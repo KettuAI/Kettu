@@ -1,0 +1,11 @@
+<button class="row" k-action="open" data-state="{state}">
+  <k-part class="agent" name="agent" size="16" />
+  <span class="name">{name}</span>
+  <span class="about">{about}</span>
+  <span class="meta" k-if="meta">{meta}</span>
+  <i class="waiting" k-if="state == 'waiting'"></i>
+  <k-icon class="failed" k-if="state == 'failed'" name="AlertCircle" size="14" />
+  <i class="running" k-if="state == 'running'"></i>
+  <k-icon class="done" k-if="state == 'done'" name="Tick02" size="12" />
+  <k-icon class="chevron" name="ArrowRight01" size="16" />
+</button>

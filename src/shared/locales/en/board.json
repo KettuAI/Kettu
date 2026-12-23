@@ -29,6 +29,7 @@
     "drawerTitleFailed_other": "{{count}} more items in {{section}} (includes failed)",
     "hasFailed": "Contains failed items",
     "moreEnded": "Ended",
+    "more": "More",
     "moreArchived": "Archived",
     "moreArtifacts": "More artifacts",
     "rollupNeeds_one": "{{count}} waiting",

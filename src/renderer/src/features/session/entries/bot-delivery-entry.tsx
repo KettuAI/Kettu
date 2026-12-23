@@ -35,6 +35,7 @@ import { shortDuration } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
+import { useBotRequest } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
 import { openSession } from '@renderer/stores/view'
 import { TurnDots } from '../turn-dots'
@@ -51,7 +52,7 @@ export const BotDeliveryEntry = memo(function BotDeliveryEntry({ sessionId, entr
 
 function DeliveryCard({ entry, className }: { entry: Delivery; className?: string }) {
   const { t } = useTranslation('bots')
-  const live = useBotsStore((s) => s.requestsById[entry.requestId]?.delivery)
+  const live = useBotRequest(entry.botId, entry.requestId)?.delivery
   const botName = useBotsStore((s) => s.byId[entry.botId]?.name ?? '')
   const act = useBotsStore((s) => s.deliveryAction)
   const [busy, setBusy] = useState(false)

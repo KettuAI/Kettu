@@ -59,6 +59,11 @@ export class AgentTrees {
 
   constructor(private readonly options: AgentTreesOptions) {}
 
+  /** Lists and ends processes. */
+  get control(): ProcessControl {
+    return this.options.control
+  }
+
   /** Reads what the last host left; `stopLeftovers` stops it. */
   async load(): Promise<void> {
     this.leftovers = (await this.options.file.load()).processes

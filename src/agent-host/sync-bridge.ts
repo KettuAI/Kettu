@@ -22,6 +22,7 @@ import {
   type SyncUnavailableScope,
 } from '@shared/config-sync-bridge'
 import type { MemoryLayer, MemoryScope } from '@shared/memory'
+import { pluginProvider } from '@shared/plugin-additions'
 import type { DeletedEntry } from './memory/builtin-driver'
 import type { ProjectIcon } from '@shared/project-icon'
 import type { ProjectScript } from '@shared/project-scripts'
@@ -147,7 +148,8 @@ export class AgentHostSyncBridge {
         return []
       }),
       Promise.resolve()
-        .then(() => this.deps.providers.list())
+        // What a plugin added comes and goes with it, on the computer it is installed on.
+        .then(() => this.deps.providers.list().filter(({ id }) => pluginProvider(id) === null))
         .catch((error: unknown) => {
           unavailableScopes.push('optional.modelProviders')
           const msg = `Failed to read model providers for sync: ${errorMessage(error)}`
@@ -562,6 +564,7 @@ export class AgentHostSyncBridge {
       const providerOutcomes: HostSyncApplyItemOutcome[] = []
       for (const provider of request.providerUpserts) {
         try {
+          if (pluginProvider(provider.id)) throw new Error('It belongs to a plugin')
           const res = await this.deps.providers.syncUpsertStructure(provider)
           if (res.warning) warnings.push(res.warning)
           if (res.status === 'skipped') {
@@ -583,6 +586,7 @@ export class AgentHostSyncBridge {
       const providerDeleteOutcomes: HostSyncApplyItemOutcome[] = []
       for (const providerId of request.providerDeletes) {
         try {
+          if (pluginProvider(providerId)) throw new Error('It belongs to a plugin')
           await this.deps.providers.syncRemoveStructure(providerId)
         } catch (error) {
           const reason = errorMessage(error)

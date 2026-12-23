@@ -30,6 +30,7 @@ import { emitAppEvent } from '@renderer/app/events'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
+import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { eventOriginTarget } from '@renderer/lib/affect-popover'
 import { errorMessage, host } from '@renderer/lib/host'
 import { formatShortcut } from '@renderer/lib/platform'
@@ -44,6 +45,7 @@ import { canSendQueuedPromptNow, firstSendableQueuedPrompt, runQueuedSendNow } f
 import { settleQueuedRequest } from './queue-request'
 import { tightenQueueScroll } from './queue-stack-state'
 import { queuedAttachments, removeQueuedWithUndo } from './queue-undo'
+import { ThemedQueueCard } from './themed-queue-card'
 
 function promptText(item: QueuedPrompt): string {
   const raw = item.content
@@ -146,6 +148,7 @@ export function QueueStack({
   closeRef?: RefObject<(() => void) | null>
 }) {
   const { t } = useTranslation('session')
+  const cardTheme = useThemeComponent('composer.queue')
   const hostId = hostOfSession(session)
   const steering = useAgentsStore(
     (s) => !!agentsOn(s, hostId).byId[session.agentId]?.capabilities.steering,
@@ -444,7 +447,21 @@ export function QueueStack({
                 ? t('queue.comments', { count: item.comments.count, text: item.comments.text })
                 : promptText(item)))
           const attachments = queuedAttachments(item).length
-          return (
+          const canSend = running && canInterruptOrSteer && canSendQueuedPromptNow(item)
+          const canEdit = !report && !item.kettu && !item.approval
+          const sendTip = t(steering ? 'queue.steer' : 'queue.stopAndSend')
+          const sendKeys =
+            canHintShortcut && firstSendable?.id === item.id ? 'Mod+Enter' : undefined
+          const from = [
+            item.device && t('queue.from', { device: item.device.name }),
+            item.from &&
+              !report &&
+              !decisionEvent &&
+              (item.from.bot?.name || item.from.title) &&
+              t('queue.fromSession', { title: item.from.bot?.name ?? item.from.title }),
+            item.kettu && !report && !decisionEvent && t('queue.fromKettu'),
+          ].filter((one): one is string => !!one)
+          const card = (
             <div
               key={item.id}
               className="kettu-queue__card"
@@ -484,22 +501,11 @@ export function QueueStack({
                   )}
                 </span>
               )}
-              {item.device && (
-                <span className="kettu-queue__from">
-                  {t('queue.from', { device: item.device.name })}
+              {from.map((one) => (
+                <span key={one} className="kettu-queue__from">
+                  {one}
                 </span>
-              )}
-              {item.from &&
-                !report &&
-                !decisionEvent &&
-                (item.from.bot?.name || item.from.title) && (
-                  <span className="kettu-queue__from">
-                    {t('queue.fromSession', { title: item.from.bot?.name ?? item.from.title })}
-                  </span>
-                )}
-              {item.kettu && !report && !decisionEvent && (
-                <span className="kettu-queue__from">{t('queue.fromKettu')}</span>
-              )}
+              ))}
               {i === 0 && queuePaused && (
                 <span className="kettu-queue__paused">
                   {t('queue.paused')}
@@ -513,19 +519,17 @@ export function QueueStack({
                 <Glyph icon={ArrowUp01Icon} size={12} />
               </span>
               <span className="kettu-queue__actions">
-                {running && canInterruptOrSteer && canSendQueuedPromptNow(item) && (
+                {canSend && (
                   <QueueAction
                     label={t('queue.sendNow')}
-                    tip={t(steering ? 'queue.steer' : 'queue.stopAndSend')}
-                    shortcut={
-                      canHintShortcut && firstSendable?.id === item.id ? 'Mod+Enter' : undefined
-                    }
+                    tip={sendTip}
+                    shortcut={sendKeys}
                     onClick={() => sendNow(item)}
                   >
                     <ReturnGlyph />
                   </QueueAction>
                 )}
-                {!report && !item.kettu && !item.approval && (
+                {canEdit && (
                   <QueueAction label={t('queue.edit')} onClick={() => edit(item)}>
                     <Glyph icon={Undo03Icon} size={14} />
                   </QueueAction>
@@ -535,6 +539,57 @@ export function QueueStack({
                 </QueueAction>
               </span>
             </div>
+          )
+          if (!cardTheme) return card
+          const paused = i === 0 && queuePaused
+          return (
+            <ThemedQueueCard
+              key={item.id}
+              of={cardTheme}
+              card={card}
+              data={{
+                number: i + 1,
+                count: n,
+                text: text || (attachments === 0 && !report ? t('queue.attachment') : ''),
+                ...(from.length > 0 ? { from: from.join(' · ') } : {}),
+                paused,
+                front: p.front > 0.5,
+                shown: p.content,
+                open,
+                canSend,
+                canEdit,
+                words: {
+                  attachments:
+                    attachments > 0 ? t('queue.attachments', { count: attachments }) : '',
+                  count: t('queue.count', { count: n }),
+                  paused: t('queue.paused'),
+                  resume: t('queue.resume'),
+                },
+              }}
+              report={report && <QueueReportRow from={report} ended={report.ended} />}
+              send={
+                canSend
+                  ? {
+                      label: t('queue.sendNow'),
+                      tip: [sendTip, sendKeys && formatShortcut(sendKeys)]
+                        .filter(Boolean)
+                        .join(' '),
+                      onPress: () => sendNow(item),
+                    }
+                  : null
+              }
+              edit={
+                canEdit
+                  ? { label: t('queue.edit'), tip: t('queue.edit'), onPress: () => edit(item) }
+                  : null
+              }
+              remove={{
+                label: t('queue.remove'),
+                tip: t('queue.remove'),
+                onPress: () => remove(item),
+              }}
+              resume={paused ? { label: t('queue.resume'), onPress: resume } : null}
+            />
           )
         })}
       </div>

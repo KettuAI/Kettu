@@ -12,6 +12,7 @@ import type { AgentId } from '@shared/agents'
 import { loadEngine, type Engine } from '../../plugin-host/engine'
 import { createPluginService } from '../../plugin-host/start'
 import type { CachedAgentUsageSnapshot } from '../agent-manager/deps'
+import type { BucketPage, BucketQuery, BucketRow } from '../usage/db'
 import { missingPermission } from './call'
 import { PluginHostClient } from './client'
 import {
@@ -19,6 +20,8 @@ import {
   stableAccountKey,
   stableHostId,
   usageCalls,
+  type PluginUsageBuckets,
+  type PluginUsageBucketsListResult,
   type PluginUsageLimitsListResult,
 } from './usage-api'
 
@@ -527,5 +530,133 @@ describe('usage.limits.list cached snapshot reading, multi-account stability and
       'claude-code',
       'antigravity',
     ])
+  })
+})
+
+describe('usage.buckets.list', () => {
+  const Q = 900_000
+  const row = (quarter: number, extra: Partial<BucketRow> = {}): BucketRow => ({
+    quarter,
+    source: 'kettu',
+    agentId: 'codex',
+    model: 'gpt-5',
+    project: '/home/me/repo',
+    requests: 1,
+    turns: 1,
+    input: 10,
+    output: 2,
+    reasoning: 1,
+    cacheRead: 5,
+    cacheWrite: 0,
+    cacheWrite1h: 0,
+    cost: 0.5,
+    ...extra,
+  })
+  function store(page: BucketPage) {
+    const read = vi.fn<(query: BucketQuery) => Promise<BucketPage>>(async () => page)
+    const buckets: PluginUsageBuckets = {
+      read,
+      folders: async () => [
+        { folder: '/home/me/repo', project: '/home/me/repo' },
+        { folder: '/home/me/worktrees/repo-1', project: '/home/me/repo' },
+        { folder: '/tmp/scratch', project: null },
+      ],
+      projectOf: (folder) => (folder === '' || folder === '/tmp/scratch' ? null : '/home/me/repo'),
+      sources: () => ({ codex: 'kettu' }),
+      refs: {
+        of: async (folders) =>
+          folders.map((folder) => ({
+            projectKey: folder ? 'key-repo' : null,
+            projectName: folder ? 'repo' : null,
+          })),
+      },
+    }
+    const calls = usageCalls({
+      hostId: () => 'host-1',
+      cachedLimits: () => [makeSnapshot()],
+      buckets,
+    })
+    const list = async (input: unknown) =>
+      (await calls['usage.buckets.list']!.run(CONTEXT, [input])) as PluginUsageBucketsListResult
+    return { read, list, calls }
+  }
+
+  it('needs usage.read and a range, and refuses what it does not know', async () => {
+    const { calls, list, read } = store({ rows: [], next: null })
+    expect(calls['usage.buckets.list']!.permission).toBe('usage.read')
+    for (const bad of [
+      undefined,
+      {},
+      { from: 0 },
+      { from: 5, to: 5 },
+      { from: -1, to: 5 },
+      { from: 0, to: 'now' },
+      { from: 0, to: 1e18 },
+      { from: 0, to: Q, agentId: '../x' },
+      { from: 0, to: Q, source: 'all' },
+      { from: 0, to: Q, limit: 0 },
+      { from: 0, to: Q, limit: 2_001 },
+      { from: 0, to: Q, cursor: "1' OR 1" },
+      { from: 0, to: Q, project: '/home/me/repo' },
+    ]) {
+      await expect(list(bad), JSON.stringify(bad)).rejects.toThrow()
+    }
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  it('counts a worktree with its project and names no folder and no address', async () => {
+    const { list } = store({
+      rows: [
+        row(4),
+        row(4, { project: '/home/me/worktrees/repo-1', cost: null }),
+        row(4, { project: '/tmp/scratch', cost: null }),
+      ],
+      next: 5,
+    })
+    const page = await list({ from: 0, to: 10 * Q })
+    expect(page.buckets).toHaveLength(2)
+    expect(page.buckets[0]).toMatchObject({
+      quarterMs: 4 * Q,
+      projectKey: 'key-repo',
+      rows: 2,
+      turns: 2,
+      inputTokens: 20,
+      cacheReadTokens: 10,
+      estUsd: 0.5,
+      counted: true,
+      accountKey: stableAccountKey('codex', 'alice@example.com'),
+    })
+    // No price is told as none, never as free.
+    expect(page.buckets[1]).toMatchObject({ projectKey: null, estUsd: null })
+    expect(page.nextCursor).toBe('5')
+    expect(JSON.stringify(page)).not.toMatch(/\/home|\/tmp|@/)
+  })
+
+  it('reads whole quarter hours from where the cursor is, of the folders of one project', async () => {
+    const { list, read } = store({ rows: [], next: null })
+    await list({ from: Q + 1, to: 3 * Q, agentId: 'codex', source: 'log', limit: 7 })
+    expect(read).toHaveBeenLastCalledWith({
+      from: 2,
+      to: 3,
+      agentId: 'codex',
+      source: 'log',
+      limit: 7,
+    })
+    await list({ from: 0, to: 9 * Q, cursor: '5', projectKey: 'key-repo' })
+    expect(read).toHaveBeenLastCalledWith({
+      from: 5,
+      to: 9,
+      limit: 500,
+      projects: ['/home/me/repo', '/home/me/worktrees/repo-1'],
+    })
+    // A cursor never reaches before the range that was asked for.
+    await list({ from: 4 * Q, to: 9 * Q, cursor: '1' })
+    expect(read.mock.lastCall![0].from).toBe(4)
+    read.mockClear()
+    expect(await list({ from: 0, to: Q, projectKey: 'key-other' })).toMatchObject({
+      buckets: [],
+      nextCursor: null,
+    })
+    expect(read).not.toHaveBeenCalled()
   })
 })

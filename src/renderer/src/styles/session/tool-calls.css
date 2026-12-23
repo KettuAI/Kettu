@@ -1172,3 +1172,10 @@
   background: none;
   box-shadow: none;
 }
+
+/* A step or a sub-agent a theme draws, just brought into view. */
+:where(.kettu-marked) {
+  border-radius: var(--subagent-radius);
+  outline: 1.5px solid var(--focus-ring-color);
+  outline-offset: -1.5px;
+}

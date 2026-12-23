@@ -13,15 +13,18 @@ function fold(root: HTMLElement): void {
   for (const item of items) item.removeAttribute('data-kc-folded')
   if (root.clientWidth === 0) return
   const rows = new Set(items.flatMap((item) => item.parentElement ?? []))
+  // Kettu's own parts would rather shrink than run over, so they keep their size while it measures.
+  root.setAttribute('data-kc-measuring', '')
   const steps = [...new Set(items.map((item) => Number(item.dataset['kcFold'])))].sort(
     (a, b) => a - b,
   )
   for (const step of steps) {
-    if (!overflows(root, rows)) return
+    if (!overflows(root, rows)) break
     for (const item of items) {
       if (Number(item.dataset['kcFold']) === step) item.setAttribute('data-kc-folded', '')
     }
   }
+  root.removeAttribute('data-kc-measuring')
 }
 
 /** Leaves out what has `k-fold`, 1 first, while the component has no room for all of it. */

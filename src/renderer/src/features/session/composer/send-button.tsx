@@ -12,10 +12,10 @@ import { HostPopoverTopLayer } from '@renderer/components/ui/top-layer'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { formatShortcut } from '@renderer/lib/platform'
-import { cn } from '@renderer/lib/utils'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { TurnDots } from '../turn-dots'
 import { DESCRIBED_ROW, ItemText } from './menu-parts'
+import { SendFace } from './send-face'
 import { isStopGuarded } from './stop-guard'
 
 // Held this long, the Send button offers Send now beside Queue it.
@@ -39,17 +39,16 @@ export function SendButton({
   className?: string
 }) {
   return (
-    <button
-      type="button"
-      data-kettu-slot="composer-send"
+    <SendFace
+      state={busy ? 'sending' : 'send'}
       aria-label={label}
       aria-busy={busy || undefined}
       disabled={disabled || busy}
       onClick={onClick}
-      className={cn('ui-ccc__send kettu-send', className)}
+      className={className}
     >
       {busy ? <TurnDots phase="working" /> : <ArrowUpGlyph />}
-    </button>
+    </SendFace>
   )
 }
 
@@ -89,15 +88,13 @@ export function ContinueButton({
     <Tooltip>
       {/* Keep a stable wrapper so hovering still opens the tooltip while the button is disabled. */}
       <TooltipTrigger render={<span className="kettu-send-wrap" />}>
-        <button
-          type="button"
-          data-kettu-slot="composer-send"
+        <SendFace
+          state={busy ? 'continuing' : 'continue'}
           data-continue=""
           aria-label={label}
           aria-busy={busy || undefined}
           disabled={busy}
           onClick={onClick}
-          className="ui-ccc__send kettu-send"
         >
           {busy ? (
             <TurnDots phase="working" />
@@ -109,7 +106,7 @@ export function ContinueButton({
               />
             </svg>
           )}
-        </button>
+        </SendFace>
       </TooltipTrigger>
       <TooltipContent>{label}</TooltipContent>
     </Tooltip>
@@ -130,9 +127,8 @@ export function StopButton({
     <Tooltip>
       {/* Keep a stable wrapper so hovering still opens the tooltip while the button is disabled. */}
       <TooltipTrigger render={<span className="kettu-send-wrap" />}>
-        <button
-          type="button"
-          data-kettu-slot="composer-send"
+        <SendFace
+          state={stopping ? 'stopping' : 'stop'}
           aria-label={stopping ? stoppingLabel : t('prompt.stop')}
           aria-busy={stopping || undefined}
           data-stop=""
@@ -142,7 +138,6 @@ export function StopButton({
             if (stopping || isStopGuarded()) return
             onStop()
           }}
-          className="ui-ccc__send kettu-send"
         >
           {stopping ? (
             <Spinner aria-hidden role={undefined} aria-label={undefined} />
@@ -151,7 +146,7 @@ export function StopButton({
               <rect x="4" y="4" width="8" height="8" rx="1.6" fill="currentColor" />
             </svg>
           )}
-        </button>
+        </SendFace>
       </TooltipTrigger>
       <TooltipContent>
         {stopping ? (
@@ -230,10 +225,9 @@ export function QueueButton({
       <Tooltip>
         <TooltipTrigger
           render={
-            <button
+            <SendFace
+              state="queue"
               ref={anchor}
-              type="button"
-              data-kettu-slot="composer-send"
               aria-label={t('prompt.send')}
               onPointerDown={press}
               onPointerUp={release}
@@ -244,7 +238,6 @@ export function QueueButton({
                 else if (steers) onSteer()
                 else onQueue()
               }}
-              className="ui-ccc__send kettu-send"
             />
           }
         >

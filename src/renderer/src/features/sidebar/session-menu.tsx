@@ -86,8 +86,12 @@ import {
   evaluateSessionsForComposer,
   findFrontComposer,
 } from '@renderer/features/session/composer/composer-targets'
-import { exportConversation } from '@renderer/features/session/export-conversation'
+import {
+  exportConversation,
+  exportedConversation,
+} from '@renderer/features/session/export-conversation'
 import { sessionLinkProps } from '@renderer/features/session/open-link'
+import { ExportFormats, MenuSlot } from '@renderer/features/slots/menu-slot'
 import { ProjectScriptsMenu } from '@renderer/features/session/project-scripts-menu'
 import type { SessionWorkspaceModel } from '@renderer/features/session/session-header-hooks'
 import { TurnDots } from '@renderer/features/session/turn-dots'
@@ -867,11 +871,14 @@ export function SessionMenuItems({
         )
       case 'exportConversation':
         return (
-          <DropdownMenuItem key={name} {...props} onClick={() => exportConversation(summary)}>
-            <MenuGlyph icon={Download04Icon} />
-            {t('export.menu')}
-            {shortcut}
-          </DropdownMenuItem>
+          <Fragment key={name}>
+            <DropdownMenuItem {...props} onClick={() => exportConversation(summary)}>
+              <MenuGlyph icon={Download04Icon} />
+              {t('export.menu')}
+              {shortcut}
+            </DropdownMenuItem>
+            <ExportFormats hostId={hostId} exported={() => exportedConversation(summary)} />
+          </Fragment>
         )
       case 'showInParent':
         return (
@@ -1047,11 +1054,20 @@ export function SessionMenuItems({
     removeWorktree: context.removeWorktree,
   })
   const copyItems = rowCopyItems({ resume: context.resume, rename: context.rename })
+  const groups = sessionMenuGroups(summary, context)
   return (
     <>
       {what && <MenuWhat name={sessionTitle(summary)} hostId={hostId} />}
-      {sessionMenuGroups(summary, context).map((group, index) => (
+      {groups.map((group, index) => (
         <DropdownMenuGroup key={group[0]}>
+          {index === groups.length - 1 && (
+            <MenuSlot
+              place="session"
+              hostId={hostId}
+              sessionId={id}
+              subject={() => ({ kind: 'session', id })}
+            />
+          )}
           {index > 0 && <DropdownMenuSeparator />}
           {group.map(item)}
         </DropdownMenuGroup>

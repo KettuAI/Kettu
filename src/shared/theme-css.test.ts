@@ -158,12 +158,8 @@ describe('theme CSS security validator', () => {
     ['word separator in counters()', '.a::after { content: counters(step, "x"); }'],
     ['long separator in counters()', '.a::after { content: counters(step, "..."); }'],
     ['non-empty trailing string', '.a::after { content: url("assets/dot.svg") "x"; }'],
-  ])('rejects unsafe content value: %s', (_, css) => {
-    const result = validateThemeCss(`\n\n${css}`, ASSETS)
-    expect(result).toEqual({
-      ok: false,
-      error: { code: 'css-content', file: 'theme.css', line: 3 },
-    })
+  ])('takes text in content: %s', (_, css) => {
+    expect(validateThemeCss(css, ASSETS).ok).toBe(true)
   })
 
   it.each([
@@ -174,7 +170,7 @@ describe('theme CSS security validator', () => {
     ['nested in a custom property', '.a { --x: calc(1px * attr(data-n)); }'],
     ['mixed case', '.a { width: AtTr(data-w px); }'],
     ['escaped name', '.a { --x: \\61 ttr(data-secret); }'],
-  ])('rejects attr() in any value: %s', (_, css) => {
+  ])('rejects attr() in any value but content: %s', (_, css) => {
     expect(validateThemeCss(`\n${css}`, ASSETS)).toEqual({
       ok: false,
       error: { code: 'css-syntax', file: 'theme.css', line: 2 },
@@ -233,13 +229,13 @@ describe('theme CSS security validator', () => {
   it('reports the earliest violation by line order', () => {
     const css = [
       '.ok { color: #fff; }',
-      '.first { content: "spoof"; }',
-      '.second { background: url("https://evil.test/x.png"); }',
+      '.first { background: url("https://evil.test/x.png"); }',
+      '.second { behavior: url("assets/bg.png"); }',
     ].join('\n')
     const result = validateThemeCss(css, ASSETS)
     expect(result).toEqual({
       ok: false,
-      error: { code: 'css-content', file: 'theme.css', line: 2 },
+      error: { code: 'css-url', file: 'theme.css', line: 2 },
     })
   })
 

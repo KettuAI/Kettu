@@ -2,7 +2,7 @@
 // its latest runs as a strip you can point at, and what its last run said. The cards of a row
 // share their rows through a subgrid, so each part lines up across the row.
 
-import { useId, useRef, useState, type ReactNode } from 'react'
+import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import {
   Alert02Icon,
   ArrowUpRight01Icon,
@@ -15,6 +15,7 @@ import {
   PlayIcon,
   StopCircleIcon,
 } from '@hugeicons/core-free-icons'
+import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { resolveRoutineBot, scopedRoutineBotId } from '@shared/routine-bot'
 import { FAILED_RUN_STATUSES, type RoutineView, type RunDigest } from '@shared/routines'
@@ -28,6 +29,14 @@ import {
 } from '@renderer/components/ui/context-menu'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { TurnDots } from '@renderer/features/session/turn-dots'
+import {
+  buttonAction,
+  buttonData,
+  known,
+  type PartButton,
+} from '@renderer/features/theme-components/data'
+import { opensOnPress } from '@renderer/features/theme-components/opens-on-press'
+import { ThemePart } from '@renderer/features/theme-components/theme-part'
 import { basename, mediumAgo, shortDuration } from '@renderer/lib/format'
 import { errorMessage, routineHost } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
@@ -308,192 +317,291 @@ export function RoutineCard({
     routine.botId && routine.projectPath === null ? null : (projectName ?? t('routine.noProject')),
   ]
 
+  const mark = bot ? (
+    <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={22} />
+  ) : (
+    <span aria-hidden className="k-rk__mark">
+      <AgentMark agent={effectiveAgentId} size={14} hostId={routineOn} />
+    </span>
+  )
+  const menu = (
+    <Dropdown
+      align="end"
+      items={routineMenu(routine, t, {
+        onOpen: open,
+        onMarkRead: unseenKind ? markRead : undefined,
+        onViewRun: viewRun,
+        onViewLastRun: routine.lastRun?.sessionId ? viewLastRun : undefined,
+        onStopRun: stopRun,
+        onRunNow,
+        onDuplicate: duplicate,
+        onToggle: toggle,
+        onDelete,
+      })}
+      trigger={({ open: shown, toggle: flip }) => (
+        <button
+          type="button"
+          className="ui-as-icon-btn"
+          tabIndex={-1}
+          aria-label={t('routine.more')}
+          aria-haspopup="menu"
+          aria-expanded={shown}
+          onClick={flip}
+        >
+          <Icon icon={MoreHorizontalIcon} size={15} />
+        </button>
+      )}
+    />
+  )
+  const onSwitch = (
+    <Toggle
+      on={routine.enabled}
+      tabIndex={tabbable ? 0 : -1}
+      label={t(routine.enabled ? 'page.switchOff' : 'page.switchOn', { name })}
+      onChange={toggle}
+    />
+  )
+  const strip = (
+    <RunStrip
+      runs={runs}
+      slot={slot}
+      label={t('card.strip')}
+      tabbable={tabbable}
+      renderTip={renderTip}
+      onOpen={(index) => {
+        const run = runs[index]
+        if (run) viewRunOf(run)
+      }}
+    />
+  )
+  const press = opensOnPress(open)
+  const onMenuKey = (event: KeyboardEvent): boolean => {
+    if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return false
+    event.preventDefault()
+    more.current?.querySelector('button')?.click()
+    return true
+  }
+  const runButton: PartButton = { id: 'run', label: t('card.runNow'), run: onRunNow }
+  const viewButton: PartButton = {
+    id: 'view',
+    label: t('card.openRun'),
+    run: viewRun,
+    off: !activeRun?.sessionId || openingRun,
+  }
+  const buttons =
+    state.kind === 'next' || state.kind === 'paused' || state.kind === 'on'
+      ? [runButton]
+      : state.kind === 'running' || state.kind === 'waiting'
+        ? [viewButton]
+        : []
+
   return (
     <ContextMenu onOpenChange={setContextOpen}>
-      <div
-        role="listitem"
-        className="ui-sg-card k-rk"
-        data-off={routine.state === 'off' || undefined}
-        data-active={activeRun ? activeRun.status : undefined}
-        data-unseen={unseenKind ?? undefined}
-      >
-        <ContextMenuTrigger
-          render={
-            <button
-              type="button"
-              className="k-rk__open"
-              data-routine-row=""
-              data-held={contextOpen || undefined}
-              tabIndex={tabbable ? 0 : -1}
-              aria-label={t('page.open', { name })}
-              aria-describedby={`${id}-who ${id}-next ${id}-last`}
-              onClick={open}
-              onFocus={onFocus}
-              onKeyDown={(event) => {
-                if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
-                  event.preventDefault()
-                  more.current?.querySelector('button')?.click()
-                } else if (event.key === 'Enter' || event.key === ' ') {
-                  event.preventDefault()
-                  open()
+      <ThemePart
+        id="routines.card"
+        draw={() => ({
+          data: {
+            name,
+            who,
+            ...known({
+              project: where[1],
+              host: where[0],
+              progress: slot?.kind === 'next' ? slot.progress : null,
+              span: runs.length > 0 ? stripSpan(runs, routine.state !== 'off', now) : null,
+              verdict: verdictText(verdict, t),
+              news: unseenLabel,
+              noRuns: last ? null : t('card.noRuns'),
+              noRunsHint: last ? null : t('card.neverHint'),
+              last: last && {
+                status: runWord(last),
+                bad: FAILED_RUN_STATUSES.includes(last.status),
+                ...known({ when: lastFacts(last, now).join(' · ') }),
+                said: runLine(last) ?? '',
+              },
+            }),
+            ...nextFacts(routine, state, now, routineOn, t),
+            away: hostAway,
+            on: routine.enabled,
+            state: state.kind,
+            runs: runs.map((run) => {
+              const at = runAt(run)
+              return {
+                id: run.id,
+                status: run.status,
+                label: at === null ? runWord(run) : `${runDay(at, now)} · ${runWord(run)}`,
+              }
+            }),
+            verdictTone:
+              verdict.streak || verdict.failed > 0
+                ? 'bad'
+                : verdict.total > 0 && verdict.succeeded === verdict.total
+                  ? 'ok'
+                  : '',
+            newsBad: unseenKind === 'failed',
+            buttons: buttons.map(buttonData),
+          },
+          actions: {
+            last: last?.sessionId ? () => viewRunOf(last) : undefined,
+            toggle: () => toggle(!routine.enabled),
+          },
+          actionOf: (id) => {
+            const run = runs.find((one) => one.id === id)
+            return run ? (run.sessionId ? () => viewRunOf(run) : null) : buttonAction(buttons)(id)
+          },
+          parts: { mark, switch: onSwitch, strip, menu: <span ref={more}>{menu}</span> },
+          root: {
+            render: (
+              <ContextMenuTrigger
+                render={
+                  <div
+                    {...press}
+                    data-routine-row=""
+                    data-held={contextOpen || undefined}
+                    tabIndex={tabbable ? 0 : -1}
+                    aria-label={t('page.open', { name })}
+                    onFocus={onFocus}
+                    onKeyDown={(event) => {
+                      if (event.target !== event.currentTarget || !onMenuKey(event))
+                        press.onKeyDown(event)
+                    }}
+                  />
                 }
-              }}
-            />
-          }
-        />
-        <div className="k-rk__top">
-          {bot ? (
-            <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={22} />
-          ) : (
-            <span aria-hidden className="k-rk__mark">
-              <AgentMark agent={effectiveAgentId} size={14} hostId={routineOn} />
-            </span>
-          )}
-          <span id={`${id}-who`} className="k-rk__who">
-            <b>{who}</b>
-            {where.map((part, i) =>
-              part === null ? null : (
-                <span
-                  key={i}
-                  className="k-rk__where"
-                  data-host={i === 0 || undefined}
-                  title={i === 0 ? part : undefined}
-                >
-                  <span aria-hidden className="k-rk__sep">
-                    ·
+              />
+            ),
+          },
+        })}
+      >
+        <div
+          role="listitem"
+          className="ui-sg-card k-rk"
+          data-off={routine.state === 'off' || undefined}
+          data-active={activeRun ? activeRun.status : undefined}
+          data-unseen={unseenKind ?? undefined}
+        >
+          <ContextMenuTrigger
+            render={
+              <button
+                type="button"
+                className="k-rk__open"
+                data-routine-row=""
+                data-held={contextOpen || undefined}
+                tabIndex={tabbable ? 0 : -1}
+                aria-label={t('page.open', { name })}
+                aria-describedby={`${id}-who ${id}-next ${id}-last`}
+                onClick={open}
+                onFocus={onFocus}
+                onKeyDown={(event) => {
+                  if (onMenuKey(event)) return
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault()
+                    open()
+                  }
+                }}
+              />
+            }
+          />
+          <div className="k-rk__top">
+            {mark}
+            <span id={`${id}-who`} className="k-rk__who">
+              <b>{who}</b>
+              {where.map((part, i) =>
+                part === null ? null : (
+                  <span
+                    key={i}
+                    className="k-rk__where"
+                    data-host={i === 0 || undefined}
+                    title={i === 0 ? part : undefined}
+                  >
+                    <span aria-hidden className="k-rk__sep">
+                      ·
+                    </span>
+                    {i === 0 && hostAway ? (
+                      <span className="k-rk__away">{t('card.offline', { host: part })}</span>
+                    ) : (
+                      <span>{part}</span>
+                    )}
                   </span>
-                  {i === 0 && hostAway ? (
-                    <span className="k-rk__away">{t('card.offline', { host: part })}</span>
-                  ) : (
-                    <span>{part}</span>
+                ),
+              )}
+            </span>
+            <span ref={more} className="k-rk__more">
+              {menu}
+            </span>
+            <span className="k-rk__switch">{onSwitch}</span>
+          </div>
+          <h3 className="k-rk__name">{name}</h3>
+          <div id={`${id}-next`} className="k-rk__next">
+            <NextLine
+              routine={routine}
+              state={state}
+              now={now}
+              tabbable={tabbable}
+              hostId={routineOn}
+              onRunNow={onRunNow}
+              onViewRun={viewRun}
+              openingRun={openingRun}
+            />
+          </div>
+          <div className="k-rk__runs">
+            {strip}
+            <div className="k-rk__caption">
+              <span>{stripSpan(runs, routine.state !== 'off', now)}</span>
+              {verdict.total > 0 && <Verdict verdict={verdict} />}
+            </div>
+          </div>
+          <div id={`${id}-last`} className="k-rk__last">
+            {last ? (
+              <button
+                type="button"
+                className="k-rk__last-open"
+                tabIndex={-1}
+                disabled={!last.sessionId}
+                onClick={() => viewRunOf(last)}
+              >
+                <span className="k-rk__last-head">
+                  <RunGlyph
+                    run={last}
+                    unseen={
+                      unseenKind === 'failed'
+                        ? 'error'
+                        : unseenKind === 'ended'
+                          ? 'unread'
+                          : undefined
+                    }
+                  />
+                  <b data-tone={FAILED_RUN_STATUSES.includes(last.status) ? 'bad' : undefined}>
+                    {runWord(last)}
+                  </b>
+                  <span className="k-rk__last-meta">
+                    {lastFacts(last, now)
+                      .map((part) => ` · ${part}`)
+                      .join('')}
+                  </span>
+                  {unseenLabel && (
+                    <span
+                      className="k-rk__pill"
+                      data-tone={unseenKind === 'failed' ? 'bad' : 'new'}
+                    >
+                      {unseenLabel}
+                    </span>
                   )}
                 </span>
-              ),
+                <span className="k-rk__last-text">{runLine(last)}</span>
+              </button>
+            ) : (
+              <span className="k-rk__last-open" data-empty="">
+                <span className="k-rk__last-head">
+                  <span className="k-rk-glyph" data-tone="quiet">
+                    <span aria-hidden className="k-rk-glyph__ring" />
+                  </span>
+                  <b>{t('card.noRuns')}</b>
+                </span>
+                <span className="k-rk__last-text">{t('card.neverHint')}</span>
+              </span>
             )}
-          </span>
-          <span ref={more} className="k-rk__more">
-            <Dropdown
-              align="end"
-              items={routineMenu(routine, t, {
-                onOpen: open,
-                onMarkRead: unseenKind ? markRead : undefined,
-                onViewRun: viewRun,
-                onViewLastRun: routine.lastRun?.sessionId ? viewLastRun : undefined,
-                onStopRun: stopRun,
-                onRunNow,
-                onDuplicate: duplicate,
-                onToggle: toggle,
-                onDelete,
-              })}
-              trigger={({ open: shown, toggle: flip }) => (
-                <button
-                  type="button"
-                  className="ui-as-icon-btn"
-                  tabIndex={-1}
-                  aria-label={t('routine.more')}
-                  aria-haspopup="menu"
-                  aria-expanded={shown}
-                  onClick={flip}
-                >
-                  <Icon icon={MoreHorizontalIcon} size={15} />
-                </button>
-              )}
-            />
-          </span>
-          <span className="k-rk__switch">
-            <Toggle
-              on={routine.enabled}
-              tabIndex={tabbable ? 0 : -1}
-              label={t(routine.enabled ? 'page.switchOff' : 'page.switchOn', { name })}
-              onChange={toggle}
-            />
-          </span>
-        </div>
-        <h3 className="k-rk__name">{name}</h3>
-        <div id={`${id}-next`} className="k-rk__next">
-          <NextLine
-            routine={routine}
-            state={state}
-            now={now}
-            tabbable={tabbable}
-            hostId={routineOn}
-            onRunNow={onRunNow}
-            onViewRun={viewRun}
-            openingRun={openingRun}
-          />
-        </div>
-        <div className="k-rk__runs">
-          <RunStrip
-            runs={runs}
-            slot={slot}
-            label={t('card.strip')}
-            tabbable={tabbable}
-            renderTip={renderTip}
-            onOpen={(index) => {
-              const run = runs[index]
-              if (run) viewRunOf(run)
-            }}
-          />
-          <div className="k-rk__caption">
-            <span>{stripSpan(runs, routine.state !== 'off', now)}</span>
-            {verdict.total > 0 && <Verdict verdict={verdict} />}
           </div>
         </div>
-        <div id={`${id}-last`} className="k-rk__last">
-          {last ? (
-            <button
-              type="button"
-              className="k-rk__last-open"
-              tabIndex={-1}
-              disabled={!last.sessionId}
-              onClick={() => viewRunOf(last)}
-            >
-              <span className="k-rk__last-head">
-                <RunGlyph
-                  run={last}
-                  unseen={
-                    unseenKind === 'failed'
-                      ? 'error'
-                      : unseenKind === 'ended'
-                        ? 'unread'
-                        : undefined
-                  }
-                />
-                <b data-tone={FAILED_RUN_STATUSES.includes(last.status) ? 'bad' : undefined}>
-                  {runWord(last)}
-                </b>
-                <span className="k-rk__last-meta">
-                  {[
-                    runAt(last) === null ? null : mediumAgo(last.endedAt ?? runAt(last)!, now),
-                    last.endedAt !== null && !FAILED_RUN_STATUSES.includes(last.status)
-                      ? shortDuration(last.workingMs)
-                      : null,
-                  ]
-                    .filter((part): part is string => !!part)
-                    .map((part) => ` · ${part}`)
-                    .join('')}
-                </span>
-                {unseenLabel && (
-                  <span className="k-rk__pill" data-tone={unseenKind === 'failed' ? 'bad' : 'new'}>
-                    {unseenLabel}
-                  </span>
-                )}
-              </span>
-              <span className="k-rk__last-text">{runLine(last)}</span>
-            </button>
-          ) : (
-            <span className="k-rk__last-open" data-empty="">
-              <span className="k-rk__last-head">
-                <span className="k-rk-glyph" data-tone="quiet">
-                  <span aria-hidden className="k-rk-glyph__ring" />
-                </span>
-                <b>{t('card.noRuns')}</b>
-              </span>
-              <span className="k-rk__last-text">{t('card.neverHint')}</span>
-            </span>
-          )}
-        </div>
-      </div>
+      </ThemePart>
       <ContextMenuContent side="bottom" align="start">
         <RoutineMenuItems
           routine={routine}
@@ -510,6 +618,89 @@ export function RoutineCard({
       </ContextMenuContent>
     </ContextMenu>
   )
+}
+
+/** When the latest run ended, and how long it took when it went well. */
+const lastFacts = (last: RunDigest, now: number): string[] =>
+  [
+    runAt(last) === null ? null : mediumAgo(last.endedAt ?? runAt(last)!, now),
+    last.endedAt !== null && !FAILED_RUN_STATUSES.includes(last.status)
+      ? shortDuration(last.workingMs)
+      : null,
+  ].filter((part): part is string => !!part)
+
+/** The strip's verdict in words, for a theme that draws the card. */
+function verdictText(
+  verdict: ReturnType<typeof stripVerdict>,
+  t: TFunction<'routines'>,
+): string | null {
+  if (verdict.total === 0) return null
+  if (verdict.streak) {
+    return t(verdict.streak.timedOut ? 'card.streakTimedOut' : 'card.streak', {
+      count: verdict.streak.count,
+    })
+  }
+  if (verdict.succeeded === verdict.total) return t('card.allSucceeded')
+  return [
+    t('card.succeeded', { count: verdict.succeeded }),
+    verdict.failed > 0
+      ? t('card.failed', { count: verdict.failed })
+      : verdict.skipped > 0
+        ? t('card.skipped', { count: verdict.skipped })
+        : null,
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+
+/** What the card's line says of the next run or the one under way, in words. */
+function nextFacts(
+  routine: RoutineView,
+  state: RoutineState,
+  now: number,
+  hostId: string | null,
+  t: TFunction<'routines'>,
+): { status: string; detail?: string; wait?: string; hint?: string } {
+  const schedule = scheduleWords(routine.trigger.schedule)
+  switch (state.kind) {
+    case 'next':
+      return {
+        status: clockTime(state.at),
+        detail: t('card.dayAndSchedule', { day: dayWord(state.at, now), schedule }),
+        ...known({ wait: untilTime(state.at, now) }),
+      }
+    case 'waiting':
+      return {
+        status: t('card.waiting'),
+        ...known({ detail: state.since === null ? null : runningFor(state.since, now) }),
+      }
+    case 'running':
+      return {
+        status: t(state.status === 'starting' ? 'card.starting' : 'card.running'),
+        ...known({
+          detail: state.since === null ? null : runningFor(state.since, now),
+          hint:
+            routine.nextRunAt === null
+              ? null
+              : t('card.nextThen', { when: runDay(routine.nextRunAt, now) }),
+        }),
+      }
+    case 'queued':
+      return { status: t('card.queued'), hint: t('card.queuedHint') }
+    case 'paused':
+      return {
+        status: t('card.paused'),
+        detail: schedule,
+        ...known({
+          wait: state.pause?.resetsAt
+            ? t('card.resumesAt', { time: clockTime(state.pause.resetsAt) })
+            : null,
+          hint: state.pause && pauseNotice(state.pause, now, hostId),
+        }),
+      }
+    default:
+      return { status: t(`card.${state.kind}`), detail: schedule }
+  }
 }
 
 /** The strip's verdict: a streak of failures, else the counts that matter. */

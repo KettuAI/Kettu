@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { Alert02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SidebarMarketplaceSignal } from '@shared/marketplace-updates'
+import type { PluginBadge } from '@shared/plugin-slots'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { formatBadgeCount } from '@renderer/features/overview/inbox-model'
@@ -39,6 +40,24 @@ export function OverviewBadge({ waiting }: { waiting: number }) {
       </span>
       <span aria-hidden className="kettu-overview-badge__dot" />
     </>
+  )
+}
+
+/** What a plugin's script put on its page: a number, or a dot for something new without one. */
+export function PluginBadgeMark({ badge }: { badge: PluginBadge }) {
+  const { t } = useTranslation('sidebar')
+  if (badge !== true) {
+    return (
+      <span className="ui-as-side__count" title={badge.toLocaleString()}>
+        {badge > 999 ? '999+' : badge}
+      </span>
+    )
+  }
+  const label = t('nav.pluginNew')
+  return (
+    <span className="kettu-market-signal__slot" title={label} aria-label={label}>
+      <span aria-hidden className="kettu-market-signal__dot" />
+    </span>
   )
 }
 

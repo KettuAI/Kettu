@@ -1,0 +1,64 @@
+<k-part name="engine" />
+<button
+  k-action="back"
+  title="{labels.back}"
+  aria-label="{labels.back}"
+  aria-disabled="{!can.back}"
+  k-if="!readOnly"
+>
+  <k-icon name="ArrowLeft01" size="15" />
+</button>
+<button
+  k-action="forward"
+  title="{labels.forward}"
+  aria-label="{labels.forward}"
+  aria-disabled="{!can.forward}"
+  k-if="!readOnly"
+>
+  <k-icon name="ArrowRight01" size="15" />
+</button>
+<button
+  k-action="reload"
+  title="{labels.reload}"
+  aria-label="{labels.reload}"
+  k-if="!readOnly && !loading"
+>
+  <k-icon name="Reload" size="15" />
+</button>
+<button
+  k-action="stop"
+  title="{labels.stop}"
+  aria-label="{labels.stop}"
+  k-if="!readOnly && loading"
+>
+  <k-icon name="Cancel01" size="15" />
+</button>
+<span class="address"><k-part name="address" /></span>
+<button
+  k-action="point"
+  title="{labels.point}"
+  aria-label="{labels.point}"
+  aria-disabled="{!can.point}"
+  aria-pressed="{pointing}"
+  k-if="!readOnly"
+>
+  <k-icon name="CursorRectangleSelection01" size="15" />
+</button>
+<k-part name="size" />
+<button k-action="find" title="{labels.find}" aria-label="{labels.find}" aria-pressed="{finding}">
+  <k-icon name="Search01" size="15" />
+</button>
+<button k-action="tools" title="{labels.tools}" aria-label="{labels.tools}" aria-pressed="{tools}">
+  <k-icon name="CodeSquare" size="15" />
+  <i k-if="errors > 0"></i>
+</button>
+<k-part name="plugins" />
+<button
+  k-action="open"
+  title="{labels.open}"
+  aria-label="{labels.open}"
+  aria-disabled="{!can.open}"
+>
+  <k-icon name="LinkSquare02" size="15" />
+</button>
+<span class="loading" k-if="loading"></span>

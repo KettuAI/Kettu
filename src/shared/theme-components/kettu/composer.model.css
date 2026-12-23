@@ -1,0 +1,43 @@
+:scope {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  height: calc(28px * var(--ui-scale));
+  padding: 0 6px;
+  overflow: hidden;
+  border-radius: 6px;
+  color: var(--composer-text);
+  font-weight: 500;
+  white-space: nowrap;
+}
+:scope:hover,
+:scope[aria-expanded='true'] {
+  background: var(--composer-hover-fill);
+  color: var(--composer-ink);
+}
+.agent {
+  flex: none;
+  justify-content: center;
+  width: calc(18px * var(--ui-scale));
+  color: var(--composer-strong);
+}
+.agent[data-warning='true'] {
+  opacity: 0.5;
+}
+.name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.name,
+.on {
+  color: color-mix(in srgb, var(--control-on) 77%, transparent);
+}
+.role,
+.more {
+  color: var(--composer-muted);
+  font-weight: 400;
+}
+.arrow {
+  color: var(--composer-faint);
+}
