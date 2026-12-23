@@ -8425,6 +8425,13 @@ export class TaskEngine implements TaskSessionHooks {
       })
   }
 
+  /** The tasks with a step that starts here and has no session to show for it yet. */
+  startingTasks(): { id: string; title: string }[] {
+    return [...this.tasks.values()]
+      .filter((task) => task.rounds.some((round) => round.state === 'starting' && !round.hostId))
+      .map(({ id, title }) => ({ id, title }))
+  }
+
   /** The user changed how many step sessions may work at once. */
   limitChanged(): void {
     void this.locked(() => this.pump())

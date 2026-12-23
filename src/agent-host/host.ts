@@ -18,9 +18,8 @@ import {
   type DeviceCallAnswer,
   type DeviceLeaseHolder,
 } from '@shared/device-agent'
-import { projectScriptCommandProblem } from '@shared/project-scripts'
 import type { ProtocolBridgeStatus } from '@shared/protocol-bridge'
-import { replyRunNotice, type TerminalCall, type TerminalCallAnswer } from '@shared/terminal-agent'
+import type { TerminalCall, TerminalCallAnswer } from '@shared/terminal-agent'
 import { DeviceAccessStore } from './devices/access'
 import { ArtifactPositionStore, LOCAL_DEVICE } from './artifacts/positions'
 import { ArtifactProjectFiles, csvShapeOf } from './artifacts/project-files'
@@ -463,7 +462,10 @@ import {
   type FolderServer,
 } from './project-settings'
 import { ProjectMcpAnswers } from './project-mcp'
+import { beginFolderChange, HostFolderChange } from './host/folder-change'
+import { TerminalRuns } from './host/terminal-runs'
 import { Projects } from './projects'
+import type { ProjectFolderChangeResult, ProjectFolderMove } from '@shared/project-move'
 import { stopAgyWorker } from './acp/agy-worker-client'
 import { claudeOutside } from './outside-sessions'
 import { claudeCacheTtl, createClaudeTranscriptPathCache } from './prompt-cache'
@@ -634,7 +636,6 @@ import {
   sharedWith,
   FOLDER_HELD_HARNESSES,
   QUESTION_HARNESSES,
-  REPLY_RUN_ERRORS,
   fromDevice,
   imagesFor,
   digestsFor,
@@ -672,6 +673,8 @@ export class AgentHost {
   /** 主机上是否找到了设备工具；探测完成前为 null，按找到处理。 */
   private devicesFound: boolean | null = null
   readonly projects: Projects
+  /** The change of a project's folder under way, which holds every new run. */
+  private readonly folderChange: HostFolderChange
   readonly scratch: ScratchFolders
   private readonly worktrees: WorktreeManager
   readonly agents: AgentManager
@@ -1001,6 +1004,7 @@ export class AgentHost {
   readonly bots: BotManager
   /** What the user sends to Bots' work sessions, which starts ended work again. */
   private readonly userSends: BotWorkUserSends
+  private readonly terminalRuns: TerminalRuns
   private readonly botTools: BotTools
   /** 统一跨会话与跨主机调度内核。 */
   readonly dispatcher: SessionDispatcher
@@ -1317,8 +1321,27 @@ export class AgentHost {
   private readonly stopStorageWatch: () => void
   private readonly catalog: readonly AgentDefinition[]
 
-  private constructor(private readonly options: HostOptions) {
+  private constructor(
+    private readonly options: HostOptions,
+    folderMoves: readonly ProjectFolderMove[] = [],
+    lastFolderChange: ProjectFolderChangeResult | null = null,
+  ) {
     const { platform } = options
+    this.folderChange = new HostFolderChange(
+      {
+        options,
+        projects: () => this.projects,
+        sessions: () => this.sessions,
+        routines: () => this.routines,
+        tasks: () => this.tasks,
+        bots: () => this.bots,
+        agents: () => this.agents,
+        terminalCall: (call) => this.terminalCall(call),
+        changed: (change) => this.broadcast({ type: 'projects.folderChangeChanged', change }),
+        shutdown: () => this.shutdown(),
+      },
+      lastFolderChange,
+    )
     this.settings = options.settings
     this.liveActivityEnabled = options.liveActivityEnabled ?? true
     setLocale(options.settings.locale)
@@ -1935,6 +1958,7 @@ export class AgentHost {
       file: projectsFile(options.userDataPath, log),
       platform,
       exec: this.execRunner.exec,
+      moves: folderMoves,
       checkFolder: (canonical) => {
         if (this.scratch.conflictsWithActiveDirectRoot(canonical)) {
           throw invalidParams(t('project.conflictsWithDirectScratch', { path: canonical }))
@@ -3265,6 +3289,7 @@ export class AgentHost {
     })
 
     this.sessions = new SessionManager({
+      runsHeld: () => this.runsHeld(),
       platform,
       appVersion: options.appVersion,
       userDataPath: options.userDataPath,
@@ -4082,6 +4107,7 @@ export class AgentHost {
       else if (isDiskFullError(outcome.error)) this.sessions.reportDiskFull(outcome.file)
     })
     this.routines = new RoutinesManager({
+      runsHeld: () => this.runsHeld(),
       userDataPath: options.userDataPath,
       file: routinesFile(options.userDataPath, log),
       threads: this.threads,
@@ -4147,8 +4173,17 @@ export class AgentHost {
     this.userSends = new BotWorkUserSends(this.sessions, {
       rearmForRework: (...args) => this.bots.rearmForRework(...args),
     })
+    this.terminalRuns = new TerminalRuns({
+      runsHeld: () => this.runsHeld(),
+      sessions: this.sessions,
+      projects: this.projects,
+      agents: this.agents,
+      userSends: this.userSends,
+      terminalCall: (call) => this.terminalCall(call),
+    })
     const botRecords = this.threads
     this.bots = new BotManager({
+      runsHeld: () => this.folderChange.held,
       userDataPath: options.userDataPath,
       sshAccessChanged: () => this.sshTools.botAccess.changed(),
       ...(botRecords
@@ -4742,7 +4777,7 @@ export class AgentHost {
           this.agentInbox.removeForTasks([taskId])
         },
       },
-      workingLimit: () => this.settings.workflow.maxWorkingSteps,
+      workingLimit: () => (this.folderChange.held ? 0 : this.settings.workflow.maxWorkingSteps),
       defaultStepAgent: () =>
         this.settings.workflow.defaultStepAgent ?? DEFAULT_WORKFLOW_STEP_AGENT,
       pullRequests: (sessionIds) =>
@@ -5026,7 +5061,8 @@ export class AgentHost {
   }
 
   /** Loads the state, answers `host:ready`, and resolves the environment in the background. */
-  static async start(options: HostOptions): Promise<AgentHost> {
+  static async start(given: HostOptions): Promise<AgentHost> {
+    const { options, moves, last } = await beginFolderChange(given)
     await moveHarnessInstalls(
       path.join(options.userDataPath, 'agents'),
       harnessesFolder(options),
@@ -5056,7 +5092,7 @@ export class AgentHost {
         `Could not clear the files of sessions on model providers: ${String(error)}`,
       ),
     )
-    const host = new AgentHost(options)
+    const host = new AgentHost(options, moves, last)
     options.onCreated?.(host)
     const [
       ,
@@ -8479,7 +8515,8 @@ export class AgentHost {
 
   /** The computer slept or woke, so the routines' timer starts over from the wall clock. */
   power(state: 'suspend' | 'resume'): void {
-    this.routines.power(state)
+    // While runs are held the schedule stays stopped, and goes on once they are released.
+    if (state === 'suspend' || !this.folderChange.held) this.routines.power(state)
     void this.bots.power(state).catch((error: unknown) => {
       writeLog('warn', 'bots', `Could not settle Bot work after ${state}: ${String(error)}`)
     })
@@ -8491,6 +8528,11 @@ export class AgentHost {
     if (working === this.botWorking) return
     this.botWorking = working
     this.options.send({ type: 'host:bot-work-working', working })
+  }
+
+  /** Why no run may start now: a project's folder is being changed. Null when they may. */
+  private runsHeld(): string | null {
+    return this.folderChange.held ? t('project.folderChanging') : null
   }
 
   busy(requestId: number): void {
@@ -9842,98 +9884,6 @@ export class AgentHost {
   }
 
   /**
-   * The user's Run on a shell code block of a session's reply: a new terminal of the session's
-   * agent runs it, the way the agent's own terminal tool does, and unless `notify` is false the
-   * session is told which, queued while a turn runs. An agent that cannot follow the terminal is
-   * never told, whatever the client asks. A subagent's reply runs for the session it runs under,
-   * which has the terminals and takes prompts.
-   */
-  private async runReplyCommand(
-    params: { sessionId: string; command: string; notify: boolean },
-    portId: string,
-    device: PortDevice | null,
-  ): Promise<{ terminalId: string; notified: boolean }> {
-    const sessionId = this.sessions.browserSession(params.sessionId)
-    const agentId = sessionId ? this.sessions.sessionAgent(sessionId) : null
-    if (!sessionId || !agentId) throw new HostError('not_found', t('session.notFound'))
-    const folder = this.sessions.sessionFolder(sessionId) ?? this.sessions.sessionProject(sessionId)
-    if (!folder) throw new HostError('restricted', t('hostError.noFolder'))
-    const answer = await this.terminalCall({
-      kind: 'reply',
-      sessionId,
-      agentId,
-      folder,
-      command: params.command,
-      fromDevice: device !== null,
-    })
-    if ('error' in answer) {
-      throw new HostError(REPLY_RUN_ERRORS[answer.error.code], answer.error.message)
-    }
-    if (answer.result.kind !== 'terminal') throw new HostError('internal', 'No terminal opened')
-    const terminalId = answer.result.terminal.id
-    if (!params.notify) return { terminalId, notified: false }
-    try {
-      // Read now rather than before the run: the switches may have changed meanwhile.
-      if (!this.agents.status(agentId).followsTerminals) return { terminalId, notified: false }
-      const text = replyRunNotice(terminalId, params.command)
-      await this.userSends.run(sessionId, () =>
-        this.sessions.queue(sessionId, [{ type: 'text', text }], portId, fromDevice(device)),
-      )
-      return { terminalId, notified: true }
-    } catch (error) {
-      writeLog('warn', 'host', `A reply's run could not be told: ${(error as Error).message}`)
-      return { terminalId, notified: false }
-    }
-  }
-
-  /**
-   * 在当前会话目录（含 worktree）的内置终端中一键执行项目已持久化的自定义脚本。
-   * 仅从后端持久化记录读取命令并再次校验安全边界，拒绝未持久化或越界目录执行。
-   */
-  private async runProjectScript(
-    params: { sessionId: string; scriptId: string },
-    device: PortDevice | null,
-  ): Promise<{ terminalId: string }> {
-    const sessionId = this.sessions.browserSession(params.sessionId)
-    if (!sessionId) throw new HostError('not_found', t('session.notFound'))
-    const folder = this.sessions.sessionFolder(sessionId) ?? this.sessions.sessionProject(sessionId)
-    if (!folder) throw new HostError('restricted', t('hostError.noFolder'))
-    const ownerPath = this.sessions.sessionProjectOwner(sessionId)
-    const projectPath = this.sessions.sessionProject(sessionId)
-    const project =
-      (ownerPath ? this.projects.find(ownerPath) : undefined) ??
-      (projectPath ? this.projects.find(projectPath) : undefined) ??
-      (projectPath ? await this.projects.matchRepository(projectPath) : undefined)
-    if (!project) {
-      throw new HostError(
-        'not_found',
-        t('project.noProject', { path: ownerPath ?? projectPath ?? folder }),
-      )
-    }
-    const script = project.scripts?.find((item) => item.id === params.scriptId)
-    if (!script) {
-      throw new HostError('not_found', `Project script "${params.scriptId}" was not found`)
-    }
-    const problem = projectScriptCommandProblem(script.command)
-    if (problem !== null) {
-      throw new HostError('invalid_params', `Project script cannot run (${problem})`)
-    }
-    const answer = await this.terminalCall({
-      kind: 'script',
-      sessionId,
-      folder,
-      command: script.command,
-      name: script.name,
-      fromDevice: device !== null,
-    })
-    if ('error' in answer) {
-      throw new HostError(REPLY_RUN_ERRORS[answer.error.code], answer.error.message)
-    }
-    if (answer.result.kind !== 'terminal') throw new HostError('internal', 'No terminal opened')
-    return { terminalId: answer.result.terminal.id }
-  }
-
-  /**
    * The terminals, browser tabs and devices a user's message references: the session's agent may
    * use them from now on, as the user shared them. A terminal of a session that exists gets the
    * allow at once, so its tab says so; the rest is given on the agent's first call, as New
@@ -10386,6 +10336,7 @@ export class AgentHost {
       clearTimeout(this.activityTimer)
       this.activityTimer = null
     }
+    this.folderChange.dispose()
     this.stopping ??= (async () => {
       for (const controller of this.activeWorkflowPlans.values()) controller.abort()
       this.activeWorkflowPlans.clear()
@@ -11234,6 +11185,10 @@ export class AgentHost {
         projects.cancelDeepScan(projects.matchPrimary(path), scanId),
       'projects.addRepository': ({ path, repositoryPath }) =>
         projects.addRepository(projects.matchPrimary(path), repositoryPath),
+      'projects.checkFolder': ({ path, to }) => this.folderChange.check(path, to),
+      'projects.changeFolder': ({ path, to }) => this.folderChange.start(mcpId(), path, to),
+      'projects.folderChange': () => this.folderChange.state(),
+      'projects.cancelFolderChange': () => ({ cancelled: this.folderChange.cancel() }),
       'projects.remove': async ({ path }) => {
         const record = projects.matchPrimary(path)
         await sessions.removeProject(record.path, record.folders)
@@ -11267,6 +11222,7 @@ export class AgentHost {
       'projects.deleteGroup': ({ id }) => projects.deleteGroup(id),
       'projects.reorderGroups': ({ ids }) => projects.reorderGroups(ids),
       'projects.setPinnedOrder': ({ order }) => projects.setPinnedProjectOrder(order),
+      'projects.followMoves': ({ moves }) => projects.followMoves(moves),
       'projects.setSessionSort': ({ path, pinned, sort, order }) => {
         if (pinned) {
           projects.setPinnedSessionSort(sort, order)
@@ -11474,13 +11430,14 @@ export class AgentHost {
           ...(maxBytes !== undefined ? { maxBytes } : {}),
           ...(beforeOffset !== undefined ? { beforeOffset } : {}),
         }),
-      'sessions.retry': async ({ sessionId, switchAgent }, { portId }) => {
+      'sessions.retry': async ({ sessionId, switchAgent, startOver }, { portId }) => {
         if (sessions.isBotWork(sessionId)) {
           await sessions.assertUserRetryableBotWork(sessionId)
           await this.userSends.run(sessionId, () => sessions.retryBotWork(sessionId, portId))
           return
         }
         sessions.assertUserWritable(sessionId)
+        if (startOver) return sessions.startOver(sessionId, portId)
         return sessions.retry(sessionId, portId, switchAgent)
       },
       'sessions.cancelContinue': ({ sessionId }) => sessions.cancelContinue(sessionId),
@@ -11824,11 +11781,11 @@ export class AgentHost {
       },
       'sessions.runCommand': (params, { portId, device }) => {
         sessions.assertUserWritable(params.sessionId)
-        return this.runReplyCommand(params, portId, device)
+        return this.terminalRuns.command(params, portId, device)
       },
       'sessions.runProjectScript': (params, { device }) => {
         sessions.assertUserWritable(params.sessionId)
-        return this.runProjectScript(params, device)
+        return this.terminalRuns.script(params, device)
       },
       'sessions.unqueue': ({ sessionId, itemId, holdForUndo, holdForEdit }) => {
         sessions.assertUserWritable(sessionId)

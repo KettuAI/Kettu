@@ -1,5 +1,6 @@
 // Project paths: canonicalization and comparison by the platform's rules.
 
+import { realpath } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { isWindowsUrlPathname, normalizeWindowsUrlPathname } from '@shared/windows-path'
@@ -93,6 +94,17 @@ export async function canonicalizePath(
   const resolved = api(platform).resolve(value)
   const real = await realpath(resolved)
   return trimTrailingSeparators(platform === 'win32' ? stripWindowsPrefix(real) : real, platform)
+}
+
+/** The real path; for a folder that is gone, that of the nearest one still there and the rest. */
+export async function canonicalPath(folderPath: string): Promise<string> {
+  try {
+    return await realpath(folderPath)
+  } catch {
+    const parent = path.dirname(folderPath)
+    if (parent === folderPath) return folderPath
+    return path.join(await canonicalPath(parent), path.basename(folderPath))
+  }
 }
 
 /**

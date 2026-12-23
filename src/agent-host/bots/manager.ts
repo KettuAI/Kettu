@@ -10726,7 +10726,13 @@ export class BotManager {
     return request
   }
 
+  /** Work may start again: every Bot's line goes on. */
+  runsReleased(): void {
+    this.scheduleDrainForBots(this.bots.keys())
+  }
+
   private hasConcurrencySlot(bot: Bot, options?: { excludeIds?: ReadonlySet<string> }): boolean {
+    if (this.deps.runsHeld?.()) return false
     const botLimit = bot.limits.maxConcurrent
     const globalLimit = this.globalSettings().maxConcurrent
     if (botLimit === null && globalLimit === null) return true

@@ -111,6 +111,12 @@ export interface UtilityHostConfig<ToChild, FromChild extends { type: string }> 
   shutdownMessage: ToChild
   readyType: FromChild['type']
   stoppedType: FromChild['type']
+  /** Says that the process ends itself and wants another in its place at once, which is no crash. */
+  renewingType?: FromChild['type']
+  /** Says that this start does long work first, so it gets `SLOW_START_MS` to be ready. */
+  slowStartType?: FromChild['type']
+  /** Carries a `message` for the user on why it cannot run, shown once it stays down. */
+  stuckType?: FromChild['type']
   onMessage(message: FromChild): void
   /** Called each time a process reports ready, after the pages waiting for it got their ports. */
   onReady?(): void
@@ -121,6 +127,8 @@ export interface UtilityHostConfig<ToChild, FromChild extends { type: string }> 
 }
 
 const READY_TIMEOUT_MS = 20_000
+/** Long enough to move a very large history, and still an end for one that hangs. */
+const SLOW_START_MS = 30 * 60_000
 const KILL_GRACE_MS = 2000
 const HISTORY_LIMIT = 100
 
@@ -144,6 +152,9 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
   private idleTimer: NodeJS.Timeout | null = null
   private exited: Promise<void> | null = null
   private cleanStop = false
+  private renewing = false
+  /** Why the last process said it cannot run. */
+  private stuck: string | null = null
   private shutDown = false
   private idleStopping = false
   private restartAfterIdleStop = false
@@ -406,6 +417,8 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
   private spawn(): void {
     this.clearIdleTimer()
     this.cleanStop = false
+    this.renewing = false
+    this.stuck = null
     this.idleStopping = false
     this.restartAfterIdleStop = false
     this.status = 'starting'
@@ -442,10 +455,15 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
     })
     child.postMessage(this.config.initMessage())
     for (const message of this.config.startMessages?.() ?? []) child.postMessage(message)
+    this.awaitReady(child, READY_TIMEOUT_MS)
+  }
+
+  private awaitReady(child: UtilityProcess, timeoutMs: number): void {
+    if (this.readyTimer) clearTimeout(this.readyTimer)
     this.readyTimer = setTimeout(() => {
-      this.log.error(`No ready message within ${READY_TIMEOUT_MS} ms; killing it`)
+      this.log.error(`No ready message within ${timeoutMs} ms; killing it`)
       child.kill()
-    }, READY_TIMEOUT_MS)
+    }, timeoutMs)
   }
 
   private receive(child: UtilityProcess, message: unknown): void {
@@ -475,6 +493,19 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
         this.log.error('Ready handler failed', error)
       }
       this.scheduleIdleCheck()
+      return
+    }
+    if (typed.type === this.config.slowStartType) {
+      if (this.status === 'starting') this.awaitReady(child, SLOW_START_MS)
+      return
+    }
+    if (typed.type === this.config.renewingType) {
+      this.renewing = true
+      return
+    }
+    if (typed.type === this.config.stuckType) {
+      const { message: reason } = message as { message?: unknown }
+      if (typeof reason === 'string') this.stuck = reason
       return
     }
     if (typed.type === this.config.stoppedType) {
@@ -524,6 +555,13 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
       this.log.info(`Stopped with code ${code}${clean ? '' : ' without reporting a clean stop'}`)
       return
     }
+    if (this.renewing && clean) {
+      this.record('exit', 'renewing')
+      this.log.info('Starting it again, as it asked')
+      this.resetClients(false)
+      this.spawn()
+      return
+    }
     this.record('crash', `code ${code}`)
     this.log.error(`Exited unexpectedly with code ${code}`)
     this.scheduleRestart()
@@ -571,7 +609,11 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
 
   private sendReset(webContents: WebContents, failed: boolean, revoked = false): void {
     if (webContents.isDestroyed() || !this.config.channel) return
-    const event: HostResetEvent = revoked ? { failed, revoked: true } : { failed }
+    const event: HostResetEvent = {
+      failed,
+      ...(revoked ? { revoked: true } : {}),
+      ...(failed && !revoked && this.stuck !== null ? { reason: this.stuck } : {}),
+    }
     webContents.send(`${this.config.channel}:reset`, event)
   }
 

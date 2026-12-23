@@ -1609,6 +1609,11 @@ describe('the host files', () => {
         },
       ],
     })
+    expect(parseProjectsFile({ projects: [], followedMoves: ['a', 1, 'b'] })).toEqual({
+      version: 1,
+      projects: [],
+      followedMoves: ['a', 'b'],
+    })
     expect(parseProjectsFile({ projects: [{ ...project, addedAt: -1 }] })).toBe(
       'project 0 is malformed',
     )

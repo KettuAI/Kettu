@@ -61,6 +61,7 @@ type Section = Exclude<
   | 'remoteDirectVersion'
   | 'startedSessionsLimitsVersion'
   | 'usageLogsVersion'
+  | 'projectMoves'
 >
 
 /** The keys this browser keeps, by section: every key the host does not take. */
@@ -72,6 +73,7 @@ const CLIENT_KEYS: Partial<Record<Section, readonly string[]>> = Object.fromEntr
       section === 'remoteDirectVersion' ||
       section === 'startedSessionsLimitsVersion' ||
       section === 'usageLogsVersion' ||
+      section === 'projectMoves' ||
       section === 'hostWorkspaces'
     ) {
       return []

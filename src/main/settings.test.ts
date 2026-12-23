@@ -6064,6 +6064,53 @@ describe('notifications.botWork setting (#5503)', () => {
     expect(DEFAULT_SETTINGS.usage.fromComputer).toBe(true)
   })
 
+  it("has a project's servers follow it to its new folder, once for each move", async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-settings-moves-'))
+    const at = (name: string) => resolve('/w', name)
+    const server = (id: string, mode: 'only' | 'except', project: string) => ({
+      id: `manual:00000000-0000-4000-8000-00000000000${id === 'p' ? 1 : 2}`,
+      name: id,
+      title: id,
+      source: 'manual' as const,
+      version: null,
+      spec: { type: 'stdio' as const, command: at('app'), args: [at('app')], env: [] },
+      agents: 'all' as const,
+      on: true,
+      importedFrom: [{ path: join(at(project), '.mcp.json'), project: at(project) }],
+      projects: { mode, paths: [at(project), at('app-2')] },
+    })
+    const P = { id: '1', from: at('app'), to: at('app-old'), at: 1 }
+    const D = { id: '2', from: at('app-new'), to: at('app'), at: 2 }
+    const platform = process.platform as 'darwin' | 'win32' | 'linux'
+    try {
+      let store = await SettingsStore.load(dir)
+      store.update({
+        marketplace: {
+          mcpEdit: { put: [server('p', 'only', 'app'), server('d', 'except', 'app-new')] },
+        },
+      })
+      const changes: string[][] = []
+      store.onChange((_, changed) => changes.push([...changed]))
+      store.followMoves([P], platform)
+      expect(changes).toEqual([['marketplace']])
+      for (let start = 0; start < 3; start++) {
+        await store.flush()
+        store = await SettingsStore.load(dir)
+        store.followMoves([P, D], platform)
+        const [p, d] = store.get().marketplace.mcp
+        expect(p!.projects).toEqual({ mode: 'only', paths: [at('app-old'), at('app-2')] })
+        expect(p!.importedFrom).toEqual([
+          { path: join(at('app-old'), '.mcp.json'), project: at('app-old') },
+        ])
+        expect(p!.spec).toMatchObject({ command: at('app'), args: [at('app')] })
+        expect(d!.projects).toEqual({ mode: 'except', paths: [at('app'), at('app-2')] })
+      }
+      expect(() => store.update({ projectMoves: [] })).toThrow()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('loads persisted settings referencing retired harn without quarantine, clears defaultAgent, and skips it on first start (#7461)', async () => {
     const retiredDir = await mkdtemp(join(tmpdir(), 'kettu-settings-retired-harn-'))
     try {

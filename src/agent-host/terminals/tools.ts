@@ -602,6 +602,8 @@ export class TerminalTools {
       }
       case 'ask':
         return failure('not_allowed', 'The user has not allowed this terminal.')
+      case 'running':
+        return failure('unavailable', 'The terminal gave no answer.')
       case 'closed':
         return reply('The terminal is closed.', { closed: true })
       case 'held': {
