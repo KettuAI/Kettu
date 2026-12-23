@@ -669,7 +669,7 @@ describe('第三方 syncBackend 插件端到端闭环（Free 账号免 Pro + 零
           `,
         },
       },
-      (id, _, args) =>
+      async (id, _, args) =>
         fetchCall.run({ pluginId: id, permissions: ['network:*.example.com'] }, args),
     )
     const backend = new PluginSyncStorageBackend({

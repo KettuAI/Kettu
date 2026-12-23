@@ -348,7 +348,10 @@ describe('when an automatic sync fails (#8680)', () => {
       backendId: id,
       invoke: async () => ({ ok: false, code: 'invalid_response', message: 'No', status: 401 }),
     })
-    vault.failure = await refused.status().catch((error: Error) => error as never)
+    vault.failure = await refused.status().then(
+      () => null,
+      (error: Error) => error,
+    )
     a.set(TITLES, 'changed')
     await pass(3 * PULL_INTERVAL_MS, MINUTE)
     expect(vault.pulls).toBe(1)
