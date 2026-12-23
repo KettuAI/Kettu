@@ -49,6 +49,7 @@ import {
   RemoveProviderConfirmDialog,
   UpdateKeyDialog,
 } from './provider-detail-dialogs'
+import { ProviderAgentsSection } from './provider-agents-section'
 import { ProviderModelsSection } from './provider-models-section'
 import { openProviderPlugin } from './provider-owner'
 import { ProviderPluginLine } from './provider-plugin'
@@ -358,6 +359,8 @@ function ProviderDetailBody({
           </div>
         )
       )}
+
+      <ProviderAgentsSection provider={provider} onError={setError} />
 
       <ProviderModelsSection
         provider={provider}
