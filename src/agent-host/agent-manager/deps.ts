@@ -133,6 +133,8 @@ export interface AgentTimings {
   optionsMs: number
   /** How old a non-running agent's cached options may be before refreshing on demand. */
   optionsStaleMs: number
+  /** How often cached options are looked at in the background for being stale. */
+  optionsWatchMs: number
   /** Cooldown before retrying a failed or empty stale-options refresh for the same binary. */
   optionsStaleRetryMs: number
   /** How long a read of a per-session agent's own waits for its sessions that are opening. */
@@ -170,6 +172,7 @@ export const AGENT_TIMINGS: AgentTimings = {
   limitsReadMs: 90_000,
   optionsMs: 30_000,
   optionsStaleMs: 6 * 60 * 60_000,
+  optionsWatchMs: 30 * 60_000,
   optionsStaleRetryMs: 5 * 60_000,
   openingWaitMs: 30_000,
   updateViewMs: 20_000,
@@ -218,11 +221,15 @@ export interface AgentSessionHooks {
   optionsMeta?(agentId: AgentId): {
     observedAt: number
     configFingerprint: string | null
+    /** The program the options were read from; null when not noted, undefined when not kept. */
+    program?: string | null
     hasModelOption?: boolean
     config?: readonly ConfigOption[]
   } | null
   /** Persists the external config fingerprint reflected in `agentId`'s cached options. */
   optionsFingerprintSeen?(agentId: AgentId, fingerprint: string): void
+  /** Persists the program `agentId`'s cached options were read from. */
+  optionsProgramSeen?(agentId: AgentId, program: string): void
   /** The config options of a hidden session in `folder`, at the agent's own values. */
   optionsSeen(
     agentId: AgentId,

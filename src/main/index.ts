@@ -3260,6 +3260,7 @@ async function start(): Promise<void> {
         thumbnails: true,
         partThumbnails: true,
         pinnedModels: true,
+        refreshOptions: true,
         maxPinnedModels: MAX_PINNED_MODELS,
         sessionImportV2: true,
         migration: true,

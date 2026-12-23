@@ -10786,8 +10786,14 @@ export class AgentHost {
       'agents.checkUpdates': () => agents.checkUpdates(),
       'agents.skipUpdate': ({ agentId }) => agents.skipUpdate(agentId),
       'agents.unskipUpdate': ({ agentId }) => agents.unskipUpdate(agentId),
-      'agents.update': ({ agentId }) => agents.update(agentId),
-      'agents.updateCli': ({ agentId }) => agents.updateCli(agentId),
+      'agents.update': async ({ agentId }) => {
+        await agents.update(agentId)
+        void agents.refreshStaleConfigOptions()
+      },
+      'agents.updateCli': async ({ agentId }) => {
+        await agents.updateCli(agentId)
+        void agents.refreshStaleConfigOptions()
+      },
       'agents.setApiKey': ({ agentId, ...input }) => agents.setApiKey(agentId, input),
       'agents.clearApiKey': ({ agentId }) => agents.clearApiKey(agentId),
       'agents.install': ({ agentId, method }) => agents.install(agentId, method),
@@ -10817,6 +10823,11 @@ export class AgentHost {
           return
         }
         await agents.readFirstOptions(agentId)
+      },
+      'agents.refreshOptions': async ({ agentId }) => {
+        const result = await agents.refreshOptions(agentId)
+        if (result === 'read') await sessions.refreshAgentModels(agentId)
+        return result
       },
       'agents.refreshLimits': ({ agentId, force }) => agents.refreshLimits(agentId, { force }),
       'agents.spendReset': ({ agentId, creditId, requestId }) =>

@@ -770,6 +770,15 @@ export function refreshPreparedForProject(projectPath: string): void {
   void prepare(target, true)
 }
 
+/** The agent's models were read again, so a prepared session with the older list is replaced. */
+export function refreshPreparedForAgent(hostId: string | null, agentId: AgentId): void {
+  const current = useAgentOptionsStore.getState().prepared
+  if (!shown || !target || !current?.summary) return
+  if (target.hostId !== hostId || target.agentId !== agentId) return
+  keepDraftOptions(current)
+  void prepare(target, true)
+}
+
 const setFirstRead = (hostId: string | null, agentId: AgentId, read: FirstRead | null): void =>
   useAgentOptionsStore.setState((s) => {
     const firstReads = { ...s.firstReads }

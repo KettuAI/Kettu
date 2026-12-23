@@ -483,6 +483,38 @@ describe('Hermes ACP SessionModelState parsing, merging & in-session switching',
     expect(afterSwitch[0]?.value).toBe('deepseek-v3')
   })
 
+  it('lists a model once when Hermes names its provider by the key (#9980)', () => {
+    const parsed = parseHermesConfigYaml(
+      [
+        'model:',
+        '  default: gpt-5.6',
+        'providers:',
+        '  openai-api:',
+        '    name: OpenAI API',
+        '    models: [gpt-5.6, gpt-5.6-mini]',
+        'custom_providers:',
+        '  - name: My Gateway',
+        '    models: [glm-5.2]',
+      ].join('\n'),
+    )
+    const live = sessionModelStateConfigOption({
+      currentModelId: 'custom:openai-api:gpt-5.6',
+      availableModels: [
+        { modelId: 'custom:openai-api:gpt-5.6', name: 'gpt-5.6' },
+        { modelId: 'custom:my-gateway:glm-5.2', name: 'glm-5.2' },
+      ],
+    })
+    const merged = mergeHermesModelConfig(
+      live ? [live] : [],
+      hermesModelsConfigOption(parsed),
+      parsed.providerKeys,
+    ).find((option) => option.category === 'model')
+    const names = merged?.choices?.map((choice) => choice.value.split(':').at(-1))
+    expect(names?.filter((name) => name === 'gpt-5.6')).toHaveLength(1)
+    expect(names?.filter((name) => name === 'glm-5.2')).toHaveLength(1)
+    expect(names).toContain('gpt-5.6-mini')
+  })
+
   it('reconciles ACP session/new models (SessionModelState) with config.yaml and switches via session/set_model', async () => {
     const root = await createTempDir()
     await mkdir(path.join(root, '.hermes'), { recursive: true })

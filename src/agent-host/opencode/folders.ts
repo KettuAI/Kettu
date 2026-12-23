@@ -33,6 +33,11 @@ export class OpenCodeFolders extends FolderConnections<OpenCodeConnection> {
     return this.held.stored
   }
 
+  refreshModels(): Promise<void> {
+    this.invalidateOffers()
+    return Promise.resolve()
+  }
+
   /** Drops cached folder offers on every started OpenCode server. */
   invalidateOffers(cwd?: string): void {
     this.held.invalidateOffers(cwd)

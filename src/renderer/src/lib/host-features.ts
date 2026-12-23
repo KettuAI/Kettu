@@ -17,6 +17,7 @@ export type HostFeature = keyof Pick<
   | 'thumbnails'
   | 'partThumbnails'
   | 'pinnedModels'
+  | 'refreshOptions'
   | 'drives'
   | 'places'
   | 'mkdir'
