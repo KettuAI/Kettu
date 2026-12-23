@@ -1,7 +1,7 @@
 import { type CSSProperties, Fragment, type ReactNode, useEffect, useRef, useState } from 'react'
 import {
   Add01Icon,
-  Archive01Icon,
+  Archive03Icon,
   ArrowMoveDownRightIcon,
   Cancel01Icon,
   CancelCircleIcon,
@@ -914,7 +914,7 @@ export function SessionMenuItems({
               disabled
               title={t('row.archiveBotWorkRunningTooltip')}
             >
-              <MenuGlyph icon={Archive01Icon} />
+              <MenuGlyph icon={Archive03Icon} />
               {t('row.archive')}
               <span className="ml-auto pl-3 text-xs text-tertiary">
                 {t('row.archiveBotWorkRunningHint')}
@@ -926,7 +926,7 @@ export function SessionMenuItems({
         const archiveIcon = archivePending ? (
           <RingSpinner aria-hidden className="size-3.5" />
         ) : (
-          <MenuGlyph icon={Archive01Icon} />
+          <MenuGlyph icon={Archive03Icon} />
         )
         if (subSessions === 0) {
           return (
@@ -1313,7 +1313,7 @@ export function MultiSessionMenuItems({
                 const archiveIcon = archivePending ? (
                   <RingSpinner aria-hidden className="size-3.5" />
                 ) : (
-                  <MenuGlyph icon={Archive01Icon} />
+                  <MenuGlyph icon={Archive03Icon} />
                 )
                 if (subSessions === 0) {
                   return (
