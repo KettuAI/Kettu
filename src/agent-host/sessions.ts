@@ -794,7 +794,6 @@ import {
   type OriginRequest,
   type BotTargetWait,
   type AppRequest,
-  type ProjectCard,
   type HeldUnqueuedPrompt,
   type PreparedSlot,
   type BotPreparedSlot,
@@ -1045,6 +1044,7 @@ import { SessionImports } from './sessions/imports'
 import { MovedBotChats, refuseMovedChat, type LeavingBotChats } from './sessions/moved-bot-chats'
 import { DecisionCards } from './sessions/decision-cards'
 import { SessionTitles } from './sessions/session-titles'
+import { FolderQuestions, folderQuestionsFile } from './sessions/folder-questions'
 import { ProjectGate } from './sessions/project-gate'
 import { BotTargetCards } from './sessions/bot-target-cards'
 import { SessionWorktrees } from './sessions/session-worktrees'
@@ -1217,8 +1217,8 @@ export class SessionManager {
   }>()
   /** Each first use of an app that waits, by the computer use service's request id. */
   private readonly appRequests = new Map<number, AppRequest>()
-  /** Each session's card holding its folder's own servers and settings while it waits. */
-  private readonly projectCards = new Map<string, ProjectCard>()
+  /** The cards holding a session's folder's own servers and settings, while they wait. */
+  private readonly folderQuestions: FolderQuestions
   /** Memory proposals and writes being answered or taken back, by session and entry, with who. */
   private readonly memoryAnswers = new Map<string, FromDevice | null>()
   /** Each setup that waits, by the computer use service's request id, with who said Not now. */
@@ -1484,6 +1484,12 @@ export class SessionManager {
   private readonly commandLists: CommandLists
 
   constructor(private readonly deps: SessionManagerDeps) {
+    this.folderQuestions = new FolderQuestions(
+      { live: this.live, records: this.records, touch: (sessionId) => this.touch(sessionId) },
+      folderQuestionsFile(path.dirname(deps.file.file), (level, message) =>
+        deps.diagnostics.log(level, message),
+      ),
+    )
     this.archivedList = new ArchivedList({
       deps: this.deps,
       records: this.records,
@@ -1551,9 +1557,13 @@ export class SessionManager {
       closeAll: (records, kept, options) => this.closeAll(records, kept, options),
     })
     this.projectGate = new ProjectGate({
+      records: this.records,
+      folderQuestions: this.folderQuestions,
+      revive: (sessionId) => this.revive(sessionId),
+      readThread: (record, window) => this.readThread(record, window),
+      ensureWhole: (live) => this.ensureWhole(live),
       deps: this.deps,
       live: this.live,
-      projectCards: this.projectCards,
       releasing: this.releasing,
       recordOf: (sessionId) => this.recordOf(sessionId),
       has: (sessionId) => this.has(sessionId),
@@ -1689,6 +1699,7 @@ export class SessionManager {
       historyEntries: (sessionId) => this.historyEntries(sessionId),
     })
     this.threadPages = new ThreadPages({
+      folderQuestions: this.folderQuestions,
       deps: this.deps,
       records: this.records,
       live: this.live,
@@ -2112,6 +2123,7 @@ export class SessionManager {
     this.returned = (await this.deps.returned.load()).messages
     await this.deps.projectMcp?.load()
     await this.deps.projectHooks?.load()
+    await this.projectGate.loadQuestions()
     // A limit that reset while Kettu was closed still carries its sessions on, once.
     if (this.deps.settings().continueAfterLimit) {
       for (const record of this.records.values()) {
@@ -2137,6 +2149,7 @@ export class SessionManager {
       this.deps.returned.flush(),
       this.deps.projectMcp?.flush(),
       this.deps.projectHooks?.flush(),
+      this.folderQuestions.flush(),
       this.deps.options?.flush(),
       this.deps.prepared?.flush(),
     ])
@@ -2642,6 +2655,10 @@ export class SessionManager {
     if (permissionCount > 0) attention = 'permission'
     else if (this.failureShown(record, live)) attention = 'error'
     else if (this.isUnread(record, live)) attention = 'unread'
+    const folderAsk =
+      record.archivedAt === undefined && !live?.prepared && this.folderQuestions.asks(record.id)
+    // Nothing waits on it, so a failure or an unread reply is named first.
+    if (folderAsk && attention === 'none') attention = 'permission'
     const git = this.deps.git()
     const dismissed = dismissedReferenceKeys(record)
     const rawPr =
@@ -2665,6 +2682,7 @@ export class SessionManager {
       status,
       ...(formatSessionError(session?.error) ? { error: formatSessionError(session?.error)! } : {}),
       attention,
+      ...(folderAsk ? { folderAsk: true as const } : {}),
       ...(this.markedUnread(record) ? { manualUnread: true as const } : {}),
       permissionCount,
       ...(directPermissionCount > 0 ? { directPermissionCount } : {}),
@@ -11899,8 +11917,8 @@ export class SessionManager {
     entryId: string,
     decision: ProjectMcpDecision,
     device?: FromDevice,
-  ): void {
-    this.projectGate.answerProjectMcp(sessionId, entryId, decision, device)
+  ): Promise<void> {
+    return this.projectGate.answerProjectMcp(sessionId, entryId, decision, device)
   }
 
   /** Lists all folders with recorded project config authorization decisions for Settings. */
@@ -12340,13 +12358,7 @@ export class SessionManager {
         resolve({ kind: 'ended' })
       }
     }
-    // A card still waiting goes unanswered; the session's next start asks again.
-    const card = this.projectCards.get(live.id)
-    const waiting = card ? live.thread.byId[card.entryId] : undefined
-    if (card && waiting?.kind === 'project_mcp' && waiting.decision === null) {
-      this.emit(live, [{ op: 'entry.update', id: card.entryId, changes: { decision: 'timeout' } }])
-    }
-    this.projectCards.delete(live.id)
+    this.projectGate.leave(live)
     this.flushPatches(live)
     if (live.checkpointTimer) clearTimeout(live.checkpointTimer)
     if (live.releaseTimer) clearTimeout(live.releaseTimer)
@@ -19336,7 +19348,8 @@ export class SessionManager {
         const stored = await this.readThread(live.record, true).catch(() => null)
         if (stored && stored.entries.length > 0) {
           const now = this.now()
-          restored = stored.entries.map(({ entry }) => settled(entry, now))
+          const asks = this.folderQuestions.entryOf(live.id)
+          restored = stored.entries.map(({ entry }) => settled(entry, now, asks))
         }
       }
       if (live.closing || this.live.get(live.id) !== live) return
@@ -22876,7 +22889,7 @@ export class SessionManager {
     const now = this.now()
     let settledBotTarget = false
     for (const { pos, entry } of entries) {
-      const shown = settled(entry, now)
+      const shown = settled(entry, now, this.folderQuestions.entryOf(live.id))
       if (shown !== entry) {
         live.dirty.add(entry.id)
         if (entry.kind === 'bot_target_access') settledBotTarget = true
@@ -40690,6 +40703,7 @@ export class SessionManager {
       })
       for (const item of all) {
         await this.decisions.withdrawSessionDecisions(item.id)
+        this.projectGate.withdraw(item.id)
       }
       await this.closeAll(all, true)
       await this.syncUpstreamArchive(this.activeArchiveTree(record, staying), true)
@@ -46072,6 +46086,7 @@ export class SessionManager {
   }
 
   private forget(sessionId: string, portIds?: readonly string[]): void {
+    this.folderQuestions.delete(sessionId)
     this.sideQuestions.endSide([sessionId], true)
     void this.discardHeldUnqueued(sessionId)
     this.discardHeldEdit(sessionId)

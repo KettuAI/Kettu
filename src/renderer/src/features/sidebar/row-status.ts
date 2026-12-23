@@ -23,7 +23,7 @@ export function hasNamedBackground(background: Background): boolean {
 
 /** What a row's status slot can show. */
 export interface RowStatus {
-  /** Permission requests waiting for an answer. */
+  /** Permission requests waiting for an answer, and a folder's question as one. */
   waiting: number
   failed: boolean
   running: boolean
@@ -78,7 +78,7 @@ const sumBackground = (nodes: readonly SessionNode[]): Background | null =>
  */
 export function rowStatus(node: SessionNode, rolledUp: boolean): RowStatus {
   const own: RowStatus = {
-    waiting: node.own.permissionCount,
+    waiting: node.own.permissionCount || (node.summary.folderAsk ? 1 : 0),
     failed: failed(node),
     running: node.own.running,
     interrupted: interrupted(node),
@@ -88,7 +88,10 @@ export function rowStatus(node: SessionNode, rolledUp: boolean): RowStatus {
   }
   if (!rolledUp || node.children.length === 0) return own
   return {
-    waiting: node.permissionCount,
+    waiting:
+      node.permissionCount ||
+      own.waiting ||
+      (node.children.some((c) => c.summary.folderAsk) ? 1 : 0),
     failed: own.failed || node.children.some(failed),
     running: node.running,
     interrupted: own.interrupted || node.children.some(interrupted),
