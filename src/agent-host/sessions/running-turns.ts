@@ -27,7 +27,7 @@ export interface RunningTurnsHost {
   /** Drops an entry and all after it from the thread, stored too. */
   cutThread(live: Live, entryId: string): void
   /** Saves the attachments' records at once. */
-  saveAttachments(): void
+  saveAttachments(): Promise<void>
   /** Takes a session the index does not have yet. */
   add(record: SessionRecord): void
 }
@@ -98,7 +98,7 @@ export class RunningTurns {
     if (
       sessions.some((item) => item.message && promptAttachmentIds(item.message.item).length > 0)
     ) {
-      this.host.saveAttachments()
+      void this.host.saveAttachments()
     }
     running.save({ version: 1, updatedAt: this.host.now(), gracefulShutdown, sessions })
   }
@@ -207,9 +207,10 @@ export class RunningTurns {
     this.sync()
   }
 
-  /** Resolves once a message the session took is on disk. */
+  /** Resolves once a message the session took is on disk, with what it refers to. */
   async kept(): Promise<void> {
-    await Promise.all([this.host.running?.flushWritten(), this.host.file.flushWritten()])
+    const { running, file } = this.host
+    await Promise.all([running?.flushWritten(), file.flushWritten(), this.host.saveAttachments()])
   }
 
   /** Puts back in each session what the end of the app kept from its agent. */

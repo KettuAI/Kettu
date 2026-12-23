@@ -1813,7 +1813,7 @@ export class SessionManager {
       unread: () => (this.previousRunning?.sessions.length ?? 0) > 0,
       active: () => this.activeRunningSnapshots(),
       cutThread: (live, id) => this.cutThread(live, id),
-      saveAttachments: () => void this.deps.attachments?.flush(),
+      saveAttachments: async () => this.deps.attachments?.flush(),
       add: (record) => {
         this.records.set(record.id, record)
         this.indexRecordLinks(record)

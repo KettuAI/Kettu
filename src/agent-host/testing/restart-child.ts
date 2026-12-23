@@ -7,6 +7,7 @@ import type { HostMethod, HostParams } from '@shared/agent-host'
 import { BotManager } from '../bots/manager'
 import type { ChannelInboundMessage } from '../bots/channels/types'
 import { PluginsService, type InstalledBotChannel } from '../plugins/service'
+import type { SessionManager } from '../sessions'
 import { JsonFile } from '../storage'
 import type { ChildCall, ChildNews, HoldPoint } from './restart-host'
 import { inProcessLauncher, loadFakeAgent, startTestHost, type InProcessLauncher } from './harness'
@@ -32,6 +33,9 @@ const dir = process.argv[2]!
 const tell = (news: ChildNews): void => void process.send!(news)
 /** Where the process stops and waits to be ended. */
 const holds = new Set<HoldPoint>(JSON.parse(process.argv[3]!) as HoldPoint[])
+
+/** What a session took is on disk, which a busy computer may take a while for. */
+let kept = async (): Promise<void> => {}
 
 function stopAt(point: HoldPoint): Promise<never> | null {
   if (!holds.has(point)) return null
@@ -60,9 +64,13 @@ function watched(base: InProcessLauncher): InProcessLauncher {
         async transform(message, controller) {
           const params = message.params ?? {}
           const session = String(params.sessionId)
-          if (message.method === 'session/new') await stopAt('session opens')
+          if (message.method === 'session/new' && holds.has('session opens')) {
+            await kept()
+            await stopAt('session opens')
+          }
           if (message.method === 'session/resume' || message.method === 'session/load') {
             settings.set(session, {})
+            if (holds.has('session resumes')) await kept()
             await stopAt('session resumes')
           }
           if (message.method === 'session/set_config_option') {
@@ -146,6 +154,8 @@ async function main(): Promise<void> {
     launcher: watched(inProcessLauncher(fake, env)),
   })
   host.host.setMarketKeys({}, {}, {}, {}, undefined, {}, {})
+  const { sessions } = host.host as unknown as { sessions: SessionManager }
+  kept = () => sessions.runningTurns.kept()
   const window = host.connect()
   const bots = (host.host as unknown as { bots: typeof inside }).bots
   line = lineLength(bots)
