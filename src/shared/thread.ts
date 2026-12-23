@@ -3989,10 +3989,16 @@ export function cutToolOutput(text: string): string {
     : text
 }
 
+/**
+ * A run of backticks that opens or closes a fence. The indent stays on its own line: with `\s*` each
+ * blank line would read all the blank lines after it, seconds for one output of nothing else.
+ */
+export const OUTPUT_FENCE_RUN = /^[^\S\n\r\u2028\u2029]*(`{3,})/gm
+
 /** 将命令输出包装成围栏代码块，围栏反引号数严格大于正文内最长的连续反引号。 */
 export function fenceToolOutput(text: string): string {
   let longest = 2
-  for (const match of text.matchAll(/^\s*(`{3,})/gm)) longest = Math.max(longest, match[1]!.length)
+  for (const match of text.matchAll(OUTPUT_FENCE_RUN)) longest = Math.max(longest, match[1]!.length)
   const fence = '`'.repeat(longest + 1)
   return `${fence}\n${text.replace(/\n$/, '')}\n${fence}`
 }
