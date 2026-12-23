@@ -368,6 +368,8 @@ export function ArtifactShell({
   const rightRoom = rightShown && !narrow ? RIGHT_W + EDGE : 0
   const contentRight = frameYields ? rightRoom : 0
   const insetRight = rightRoom - contentRight
+  const openLeft = leftPops ? null : leftShown
+  const openRight = rightShown && !frameYields
 
   const setTarget = (slot: Slot, el: HTMLElement | null) =>
     setTargets((was) => (was[slot] === el ? was : { ...was, [slot]: el }))
@@ -411,6 +413,7 @@ export function ArtifactShell({
       width,
       tight,
       insets: { left: leftRoom, right: insetRight },
+      open: { left: openLeft, right: openRight },
       cards: { left: activeLeftCard, right: activeRightCard },
       targets,
       leftCard: hasLeft ? { shown: leftShown, popped: leftPops, setShown: setLeft } : null,
@@ -425,6 +428,8 @@ export function ArtifactShell({
       tight,
       leftRoom,
       insetRight,
+      openLeft,
+      openRight,
       activeLeftCard,
       activeRightCard,
       targets,

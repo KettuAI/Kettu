@@ -101,7 +101,14 @@ export function DiagramSheet({
   const [stage, setStage] = useState<HTMLElement | null>(null)
   const insets: Insets = { top: 0, bottom: DOCK_ROOM, left: cards.left, right: cards.right }
   const followScroll = useFollowScroll(follow)
-  const view = useDiagramCamera(stage, page.id, drawing.bounds, insets, followScroll.moved)
+  const view = useDiagramCamera(
+    stage,
+    page.id,
+    drawing.bounds,
+    insets,
+    followScroll.moved,
+    shell.open,
+  )
   const { camera, size, show } = view
   const setPage = useCallback((next: string) => setViewerState(id, { page: next }), [id])
 

@@ -29,6 +29,7 @@ import type { AgentId } from '@shared/agents'
 import type { ArtifactDoing, ArtifactFocus } from '@shared/artifacts'
 import type { PageKey } from '@shared/artifact-runtime/page-messages'
 import { clampArtifactScrollPosition, type ArtifactScrollTarget } from '@shared/artifact-scroll'
+import { countCards, roomBeside, type SideCards } from '@shared/artifact-fit'
 import { artifactLink } from '@shared/artifact-links'
 import { whollyChanged } from '@shared/artifact-change-walk'
 import { strokePath } from '@shared/canvas-stroke'
@@ -68,6 +69,7 @@ import {
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import {
   between,
+  landOn,
   livePages,
   NAME_MIN_WIDTH,
   reveal,
@@ -95,7 +97,7 @@ import { framePageUrl } from './use-artifact'
 import { NOTE_COLOR_VAR } from './canvas-tools'
 import { DockButton, ViewerDock, ViewerZoom, type DockAsk } from './viewer-dock'
 import { ViewerSlot } from './viewer-shell'
-import { useShell } from './viewer-shell-context'
+import { sideRoom, useShell } from './viewer-shell-context'
 import { useFailedFrames } from './frame-failures'
 import { PieceFault, StageNote } from './viewer-states'
 import type { AgentFollow } from './agent-follow-model'
@@ -145,9 +147,7 @@ const DRAG_SLOP = 3
 const LABEL_BAND = 24
 /** The live frames at most, nearest the middle first; the others near the view show pictures. */
 const LIVE_MAX = 16
-/** Room kept around the frames when landing on a page and around an opened frame. */
-const SIDE = 48
-const LAND_TOP = 96
+/** Room kept around an opened frame. */
 const OPEN_SIDE = 32
 const OPEN_TOP = 24
 /** The view's top a followed frame is kept clear of, for the floating controls over it. */
@@ -155,7 +155,6 @@ const FOLLOW_TOP = 56
 /** Room an opened frame keeps under a pill at the content's top. */
 const OPEN_PILL = 44
 const OPEN_BOTTOM = 72
-const ZOOM_FLOOR = 0.2
 /** How long the frames of a page that is left take to fade, and those of the next to rise. */
 const PAGE_OUT_MS = 140
 /** How long a frame landed on flashes: two pulses. */
@@ -405,7 +404,7 @@ export const CanvasEditor = memo(function CanvasEditor({
 }) {
   const { t } = useTranslation('artifacts')
   const doc = canvas.doc
-  const { insets, tier, cards } = useShell()
+  const { insets, tier, cards, open } = useShell()
   const activeCanvas = useViewerState(artifactId, (s) => s.page)
   const selection = useViewerState(artifactId, (s) => s.selection)
   const focused = useViewerState(artifactId, (s) => s.opened)
@@ -483,6 +482,8 @@ export const CanvasEditor = memo(function CanvasEditor({
   const fitted = useRef(false)
   const [measured, setMeasured] = useState(false)
   const atFit = useRef(false)
+  /** The cards the last fit counted. */
+  const counted = useRef<SideCards | null>(null)
   const glideTo = useRef<AnimationPlaybackControls | null>(null)
   const liveFrame = useRef(0)
   const [live, setLive] = useState<ReadonlySet<string>>(new Set())
@@ -578,10 +579,9 @@ export const CanvasEditor = memo(function CanvasEditor({
     const { x, y, z } = camera.current
     if (fitted.current && !openedRef.current)
       saveCamera(artifactId, shownKey, {
-        x,
-        y,
-        z,
+        ...camera.current,
         fitted: atFit.current,
+        cards: counted.current,
         width: view.current.width,
       })
     for (const el of layers.current) {
@@ -637,34 +637,31 @@ export const CanvasEditor = memo(function CanvasEditor({
 
   // What covers the view's sides and top now, read when something is brought into sight: a card or
   // a notice that comes or goes moves nothing by itself.
-  const covered = useRef({ left: 0, right: 0, top: OPEN_TOP })
+  const covered = useRef({ left: 0, right: 0, top: OPEN_TOP, open })
   useLayoutEffect(() => {
     covered.current = {
       left: insets.left,
       right: insets.right,
       top: OPEN_TOP + (pill ? OPEN_PILL : 0),
+      open,
     }
-  }, [insets.left, insets.right, pill])
+  }, [insets.left, insets.right, pill, open])
 
-  // Landing on a page fits its frames' width from their top, never above 100% or under 20%.
-  const landing = useCallback((): Camera => {
-    const bounds = layout?.bounds
-    const { width, height } = view.current
-    if (!bounds || bounds.width === 0) return { x: width / 2, y: height / 2, z: 1 }
-    const { left, right } = covered.current
-    const room = Math.max(1, width - left - right - 2 * SIDE)
-    const z = Math.min(1, Math.max(ZOOM_FLOOR, room / bounds.width))
-    return {
-      z,
-      x: left + SIDE + Math.max(0, (room - bounds.width * z) / 2) - bounds.x * z,
-      y: top + LAND_TOP - bounds.y * z,
-    }
-  }, [layout, top])
-
-  const land = useCallback(
-    (glides: boolean) => (glides ? moveTo(landing(), true) : place(landing(), true)),
-    [landing, moveTo, place],
+  // Where the page lands, counting the cards open now, or those `last` counted.
+  const landing = useCallback(
+    (last: SideCards | null = null): Camera => {
+      counted.current = countCards(last, covered.current.open)
+      const beside = roomBeside(counted.current, sideRoom(view.current.width))
+      return landOn(layout?.bounds, view.current, top, beside)
+    },
+    [layout, top],
   )
+  const land = useCallback(() => moveTo(landing(), true), [landing, moveTo])
+  // A view still fitted as its size changes goes on fitting the way it did.
+  const refit = useCallback(() => place(landing(counted.current), true), [landing, place])
+  useLayoutEffect(() => {
+    if (atFit.current && counted.current?.left === null && open.left !== null) refit()
+  }, [open.left, refit])
 
   const zoomAround = useCallback(
     (z: number) => {
@@ -728,8 +725,11 @@ export const CanvasEditor = memo(function CanvasEditor({
     if (saved && !saved.fitted) {
       const shift = saved.width ? (view.current.width - saved.width) / 2 : 0
       place({ x: saved.x + shift, y: saved.y, z: saved.z })
-    } else land(false)
-  }, [artifactId, shownKey, place, land])
+    } else {
+      counted.current = saved?.cards ?? null
+      refit()
+    }
+  }, [artifactId, shownKey, place, refit])
 
   // The room an opened frame is read in: the view less the cards, the top and the dock.
   const readingRoom = useCallback((): Room => {
@@ -782,7 +782,7 @@ export const CanvasEditor = memo(function CanvasEditor({
         setMeasured(true)
         restore()
       } else if (openedRef.current) setResized((n) => n + 1)
-      else if (atFit.current) land(false)
+      else if (atFit.current) refit()
       else {
         // The middle of the view stays the middle, whatever its width becomes.
         const { x, y, z } = camera.current
@@ -802,7 +802,7 @@ export const CanvasEditor = memo(function CanvasEditor({
       resizeDefer.dispose()
       observer.disconnect()
     }
-  }, [land, place, restore])
+  }, [refit, place, restore])
 
   // Another page takes the camera it was left at, or lands on its frames.
   const lastCanvas = useRef(shownKey)
@@ -859,8 +859,8 @@ export const CanvasEditor = memo(function CanvasEditor({
     if (focused === was) return
     if (focusedPage) {
       if (!was) {
-        const c = camera.current
-        keepCameraBeforeOpen(artifactId, shownKey, { ...c, fitted: atFit.current })
+        const way = { fitted: atFit.current, cards: counted.current }
+        keepCameraBeforeOpen(artifactId, shownKey, { ...camera.current, ...way })
       }
       openAt(focusedPage, was ? cameraGlide : openGlide)
       return
@@ -871,6 +871,7 @@ export const CanvasEditor = memo(function CanvasEditor({
       leaveInPlace.current = false
       return
     }
+    if (back) counted.current = back.cards ?? null
     if (back) moveTo({ x: back.x, y: back.y, z: back.z }, back.fitted, openGlide)
     else moveTo(landing(), true, openGlide)
     requestAnimationFrame(() => stage.current?.focus({ preventScroll: true }))
@@ -925,7 +926,7 @@ export const CanvasEditor = memo(function CanvasEditor({
     () =>
       controls.attach({
         zoomStep: (direction) => zoomAround(stepZoom(camera.current.z, direction)),
-        fitAll: () => land(true),
+        fitAll: land,
         fitSelected: () => {
           const box = union(pages.filter((p) => shownSelection.includes(p.id)))
           if (box) revealFrame(box)
@@ -1223,7 +1224,7 @@ export const CanvasEditor = memo(function CanvasEditor({
     } else if (key === 'ArrowRight') stepSelection(1)
     else if (key === 'ArrowLeft') stepSelection(-1)
     else if (key === 'Enter' && shownSelection.length === 1) setFocused(shownSelection[0]!)
-    else if (event.shiftKey && event.code === 'Digit1') land(true)
+    else if (event.shiftKey && event.code === 'Digit1') land()
     else if (event.shiftKey && event.code === 'Digit0') zoomAround(1)
     else if (key === '+' || key === '=') zoomAround(stepZoom(camera.current.z, 1))
     else if (key === '-') zoomAround(stepZoom(camera.current.z, -1))
@@ -1846,7 +1847,7 @@ export const CanvasEditor = memo(function CanvasEditor({
         fit={focusedPage ? fit : null}
         onFit={(next) => setViewerState(artifactId, { fit: next })}
         onZoom={(direction) => zoomAround(stepZoom(camera.current.z, direction))}
-        onWidth={() => land(true)}
+        onWidth={land}
         onScale={(z) => zoomAround(z)}
       />
       {opened && opened.long && openedPage && (

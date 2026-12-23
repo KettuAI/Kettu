@@ -1,4 +1,5 @@
 import { createContext, useContext } from 'react'
+import type { SideCards, SideRoom } from '@shared/artifact-fit'
 import type { MenuItem } from '@renderer/components/affect/app-shell'
 
 /**
@@ -19,6 +20,15 @@ export const STACK_PX = 560
 export const LEFT_W = 264
 export const RIGHT_W = 320
 export const EDGE = 12
+
+/** The room an open card takes at each side of a view this wide: none where it lies over or under. */
+export function sideRoom(width: number): SideRoom {
+  const tier = tierOf(width)
+  return {
+    left: tier === 'wide' ? LEFT_W + EDGE : 0,
+    right: tier === 'narrow' ? 0 : RIGHT_W + EDGE,
+  }
+}
 
 /**
  * A place in the shell a kind fills: the contents card and its head, its own right card, the tools
@@ -47,6 +57,8 @@ export interface ShellValue {
   width: number
   tight: boolean
   insets: Insets
+  /** Which cards are open beside the content, for a fit to count. */
+  open: SideCards
   /** Active side-card containers (left or right); null when closed or docked at the bottom. */
   cards: { left: HTMLElement | null; right: HTMLElement | null }
   targets: Record<Slot, HTMLElement | null>
@@ -66,6 +78,7 @@ export const NO_SHELL: ShellValue = {
   width: 0,
   tight: false,
   insets: { left: 0, right: 0 },
+  open: { left: false, right: false },
   cards: { left: null, right: null },
   targets: { left: null, leftHead: null, right: null, dock: null, zoom: null, pill: null },
   leftCard: null,

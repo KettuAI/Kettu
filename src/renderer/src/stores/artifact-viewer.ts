@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { normalizeWebPageFile } from '@shared/artifact-change-walk'
 import { normalizeArtifactVersionPatch, type ArtifactCompareState } from '@shared/artifact-compare'
+import type { SideCards } from '@shared/artifact-fit'
 import {
   ArtifactScrollStore,
   type ArtifactScrollPosition,
@@ -29,6 +30,8 @@ export interface ViewerCamera {
   z: number
   /** Whether it was fitted to the pages, so it fits them again in another size. */
   fitted: boolean
+  /** The cards its last fit counted, so it goes on fitting the same way. */
+  cards?: SideCards | null
   /** The view's width it was left in, so another width shows the same middle. */
   width?: number
 }

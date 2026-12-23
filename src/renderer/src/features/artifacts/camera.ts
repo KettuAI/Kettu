@@ -1,6 +1,7 @@
 // The canvas's camera: where its pages show on screen, how it zooms and fits, which pages stay
 // live, and which labels have room.
 
+import type { SideRoom } from '@shared/artifact-fit'
 import { ROW_GAP, type PlacedPage } from './canvas'
 
 /** Screen = canvas * z + (x, y), in CSS pixels of the view. */
@@ -30,6 +31,9 @@ export const MAX_ZOOM = 4
 const FIT_SIDE = 48
 const FIT_ABOVE = 78
 const FIT_BELOW = 48
+/** Room left above the frames a canvas lands on, and the zoom it lands at least at. */
+const LAND_ABOVE = 96
+const LAND_FLOOR = 0.2
 
 export function clampZoom(z: number): number {
   return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z))
@@ -59,6 +63,18 @@ export function fitBox(box: Box, view: Size, top = 0, bottom = 0, left = 0, righ
     z,
     x: left + FIT_SIDE + (room.width - box.width * z) / 2 - box.x * z,
     y: top + FIT_ABOVE + (room.height - box.height * z) / 2 - box.y * z,
+  }
+}
+
+/** Where a canvas lands: its frames' width from their top, never above 100% or under 20%. */
+export function landOn(box: Box | undefined, view: Size, top: number, beside: SideRoom): Camera {
+  if (!box || box.width === 0) return { x: view.width / 2, y: view.height / 2, z: 1 }
+  const room = Math.max(1, view.width - beside.left - beside.right - 2 * FIT_SIDE)
+  const z = Math.min(1, Math.max(LAND_FLOOR, room / box.width))
+  return {
+    z,
+    x: beside.left + FIT_SIDE + Math.max(0, (room - box.width * z) / 2) - box.x * z,
+    y: top + LAND_ABOVE - box.y * z,
   }
 }
 
