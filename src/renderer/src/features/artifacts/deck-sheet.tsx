@@ -8,6 +8,7 @@ import {
   useState,
   type CSSProperties,
   type ReactNode,
+  type Ref,
 } from 'react'
 import {
   ArrowLeft01Icon,
@@ -91,6 +92,7 @@ import {
 } from './viewer-dock'
 import { ViewerSlot } from './viewer-shell'
 import { useShell } from './viewer-shell-context'
+import { useCardGlide } from './card-room'
 import { WriterTag } from './viewer-states'
 import './document-sheet.css'
 import './deck-sheet.css'
@@ -540,6 +542,7 @@ export function DeckSheet({
 
   // Turning: the slide slides in from its side, as presenting does.
   const slideBox = useRef<HTMLDivElement>(null)
+  const notesBox = useRef<HTMLDivElement>(null)
   const go = useCallback(
     (next: number) => {
       if (!deck) return
@@ -832,6 +835,12 @@ export function DeckSheet({
   const place = ready
     ? slidePlace(deck, room, insets, zoomAsked, narrow, notesRoom)
     : { x: 0, y: 0, z: 1 }
+  useCardGlide(slideBox, insets.right, { left: place.x, top: place.y, size: place.z })
+  useCardGlide(notesBox, insets.right, {
+    left: place.x,
+    top: place.y + (deck?.height ?? 0) * place.z + NOTES_GAP,
+    size: 1,
+  })
   const shownW = (deck?.width ?? 0) * place.z
   const shownH = (deck?.height ?? 0) * place.z
   // A slide larger than the room, at its width or its own size, scrolls.
@@ -997,6 +1006,7 @@ export function DeckSheet({
             </div>
             {ready && notesOn && (
               <Notes
+                box={notesBox}
                 slide={current}
                 text={notesText}
                 editable={notesEditable}
@@ -1151,6 +1161,7 @@ export function DeckSheet({
 
 /** The speaker notes under the slide, as wide as it; typed in place in Edit. */
 function Notes({
+  box,
   slide,
   text,
   editable,
@@ -1158,6 +1169,7 @@ function Notes({
   onChange,
   onLeave,
 }: {
+  box: Ref<HTMLDivElement>
   slide: number
   text: string
   editable: boolean
@@ -1167,7 +1179,7 @@ function Notes({
 }) {
   const { t } = useTranslation('artifacts')
   return (
-    <div className="adk-notes" data-edit={editable || undefined} style={style}>
+    <div ref={box} className="adk-notes" data-edit={editable || undefined} style={style}>
       <span className="adk-notes__head">
         <b>{t('deck.notes')}</b>
         <span>{t('deck.slide', { number: slide })}</span>

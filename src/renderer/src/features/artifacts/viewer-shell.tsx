@@ -32,7 +32,7 @@ import {
 } from '@shared/markdown-toc'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
-import { cardIn, cardOut } from '@renderer/lib/motion'
+import { viewerCard } from '@renderer/lib/motion'
 import { cn } from '@renderer/lib/utils'
 import { useBackLayer } from '@renderer/stores/back-layers'
 import { isEditable } from './keys'
@@ -135,13 +135,13 @@ export interface LeftCard {
  * One artifact viewer's frame, the same for every kind, in the main area and in a session's side
  * panel: the bar on top, the content on the shell's ground, and around it the contents card on the
  * left, one card on the right, the tools at the foot's middle, the zoom at its right and a notice
- * at the top. The cards float: opening one moves nothing else, except that content read as text
- * gives the right card room.
+ * at the top. The cards float: opening one moves neither these nor the other card, and only the
+ * right one, beside the content, makes it give room. At the bottom of a narrow view it does not.
  */
 export function ArtifactShell({
   where,
   bar,
-  yields,
+  frameYields,
   ground,
   left,
   right,
@@ -150,8 +150,11 @@ export function ArtifactShell({
 }: {
   where: 'main' | 'panel'
   bar: ReactNode
-  /** The content gives the right card room, so none of its words are covered. */
-  yields: boolean
+  /**
+   * The content's frame ends where the right card begins. The other kinds are told how much the card
+   * covers and make room themselves.
+   */
+  frameYields: boolean
   ground: 'dots' | 'stage' | 'paper' | 'plain'
   left: LeftCard | null
   right: RightContent | null
@@ -167,7 +170,6 @@ export function ArtifactShell({
   const leftOpenerRef = useRef<HTMLElement | null>(null)
   const wasLeftPoppedRef = useRef(false)
   const [width, setWidth] = useState(0)
-  const [bottomH, setBottomH] = useState(0)
   const [foldedZoom, setFoldedZoom] = useState<FoldedZoom | null>(null)
   const full = where === 'main' || expanded
   const [targets, setTargets] = useState<Record<Slot, HTMLElement | null>>(NO_SHELL.targets)
@@ -197,9 +199,9 @@ export function ArtifactShell({
     }
   }, [])
 
-  // Below wide the cards take turns: the right one folds the left, which comes back after it.
+  // Narrow, the cards take turns: the right one folds the left, which comes back after it.
   const leftWanted = left ? (left.open ?? (tier === 'wide' && left.byDefault)) : false
-  const leftShown = leftWanted && (tier === 'wide' || !right)
+  const leftShown = leftWanted && (!narrow || !right)
   const rightShown = right !== null
   const leftPops = tier !== 'wide'
   // The dock and close helpers read these when invoked so callbacks keep stable identities.
@@ -365,9 +367,7 @@ export function ArtifactShell({
   const leftWidth = leftResizable && left?.resizable ? clampTocWidth(left.resizable.width) : LEFT_W
   const leftRoom = leftShown && !leftPops ? leftWidth + EDGE : 0
   const rightRoom = rightShown && !narrow ? RIGHT_W + EDGE : 0
-  // Only the right card moves content, and only content read as text. A canvas keeps its camera.
-  const contentRight = yields ? rightRoom : 0
-  const contentBottom = yields && rightShown && narrow ? bottomH + 2 * EDGE : 0
+  const contentRight = frameYields ? rightRoom : 0
   const insetRight = rightRoom - contentRight
 
   const setTarget = (slot: Slot, el: HTMLElement | null) =>
@@ -395,8 +395,8 @@ export function ArtifactShell({
         leftFocusPendingRef.current = false
         leftOpenerRef.current = null
       }
-      // Below wide, opening the left card puts the right one away.
-      if (shown && now.tier !== 'wide') now.right?.onClose()
+      // Narrow, opening the left card puts the right one away.
+      if (shown && now.tier === 'narrow') now.right?.onClose()
       chooseLeft(shown)
     },
     [chooseLeft],
@@ -440,18 +440,6 @@ export function ArtifactShell({
     ],
   )
 
-  const bottomCard = useRef<ResizeObserver | null>(null)
-  const measureBottom = useCallback((el: HTMLDivElement | null) => {
-    bottomCard.current?.disconnect()
-    bottomCard.current = null
-    if (!el) return
-    const observer = new ResizeObserver(([entry]) => {
-      if (entry) setBottomH(Math.round(entry.borderBoxSize[0]?.blockSize ?? 0))
-    })
-    observer.observe(el)
-    bottomCard.current = observer
-  }, [])
-
   const slide = (side: 'left' | 'right' | 'bottom' | 'top') => {
     if (reduce)
       return { initial: false as const, exit: { opacity: 0, transition: { duration: 0 } } }
@@ -465,8 +453,8 @@ export function ArtifactShell({
             : { y: 12 }
     return {
       initial: { opacity: 0, filter: 'blur(6px)', ...from },
-      animate: { opacity: 1, filter: 'blur(0px)', x: 0, y: 0, transition: cardIn },
-      exit: { opacity: 0, filter: 'blur(6px)', ...from, transition: cardOut },
+      animate: { opacity: 1, filter: 'blur(0px)', x: 0, y: 0, transition: viewerCard },
+      exit: { opacity: 0, filter: 'blur(6px)', ...from, transition: viewerCard },
     }
   }
 
@@ -597,7 +585,6 @@ export function ArtifactShell({
   const style = {
     '--avs-left-w': `${leftWidth}px`,
     '--avs-content-r': `${contentRight}px`,
-    '--avs-content-b': `${contentBottom}px`,
   } as CSSProperties
 
   return (
@@ -676,7 +663,7 @@ export function ArtifactShell({
             {right && (
               <motion.div
                 key={narrow ? 'bottom' : 'right'}
-                ref={narrow ? measureBottom : rightCardEl}
+                ref={narrow ? undefined : rightCardEl}
                 className="avs-card"
                 data-side={narrow ? 'bottom' : 'right'}
                 {...slide(narrow ? 'bottom' : 'right')}

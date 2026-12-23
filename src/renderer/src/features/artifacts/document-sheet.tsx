@@ -108,6 +108,7 @@ import {
   type DockTool,
 } from './viewer-dock'
 import { useShell } from './viewer-shell-context'
+import { columnPlace, useCardGlide } from './card-room'
 import './document-sheet.css'
 
 /** The reading column, and the room on either side of it in the main area and in the side panel. */
@@ -259,7 +260,7 @@ export function DocumentSheet({
   skipInitialRestore?: boolean
 }) {
   const { t } = useTranslation('artifacts')
-  const { tier, leftCard } = useShell()
+  const { tier, leftCard, insets } = useShell()
   const reduce = useReducedMotionConfig()
   const dark = useDark()
   const root = useRef<HTMLDivElement>(null)
@@ -291,10 +292,13 @@ export function DocumentSheet({
   const marking = walked && walk.marking
   const docParagraphs = useDocParagraphs(id, version)
   const paragraphs = docParagraphs?.paragraphs ?? null
-  const pad = compact ? PAD_COMPACT : PAD
-  const width = room || 1280
-  const textWidth = Math.max(200, Math.min(COLUMN, width - 2 * pad))
-  const textLeft = (width - textWidth) / 2
+  const {
+    frame: width,
+    left: textLeft,
+    width: textWidth,
+    pad,
+  } = columnPlace(room || 1280, insets.right, COLUMN, compact ? PAD_COMPACT : PAD)
+  useCardGlide(content, insets.right, { left: textLeft, top: 0, size: 1 })
 
   // A document opens ready to type in.
   const opened = useRef(false)
@@ -837,6 +841,44 @@ export function DocumentSheet({
     }
   }, [syncView, room])
 
+  // A column that gets narrower beside a card breaks its lines anew: the paragraph being read stays
+  // where it was on screen.
+  const readAt = useRef<{ at: number; part: number; gap: number; until: number } | null>(null)
+  const columnWas = useRef(textWidth)
+  useLayoutEffect(() => {
+    if (columnWas.current === textWidth) return
+    columnWas.current = textWidth
+    const top = scroller.current?.scrollTop ?? 0
+    readAt.current = null
+    if (top <= 0 || !layout) return
+    // The places come in no order: the one at the view's top, else the nearest to it.
+    const off = (p: { y: number; height: number }) => Math.max(p.y - top, top - (p.y + p.height), 0)
+    const read = layout.places.reduce<(typeof layout.places)[number] | null>(
+      (best, p) => (best === null || off(p) < off(best) ? p : best),
+      null,
+    )
+    if (!read) return
+    const part = Math.max(0, Math.min(1, (top - read.y) / Math.max(1, read.height)))
+    readAt.current = {
+      at: read.at,
+      part,
+      gap: top - (read.y + part * read.height),
+      until: performance.now() + 1000,
+    }
+  }, [textWidth, layout])
+  useLayoutEffect(() => {
+    const read = readAt.current
+    const sc = scroller.current
+    if (!read || !sc || !layout) return
+    const now = layout.places.find((p) => p.at === read.at)
+    if (!now || performance.now() > read.until) return
+    const top = Math.round(now.y + read.part * now.height + read.gap)
+    if (Math.abs(sc.scrollTop - top) < 1) return
+    sc.scrollTop = top
+    lastProgrammaticTopRef.current = sc.scrollTop
+    syncView()
+  }, [layout, syncView])
+
   // Queue scroll restoration on initial mount and on panel switches while mounted; in-place
   // version changes keep the current viewport without replaying another version's saved offset.
   useLayoutEffect(() => {
@@ -1216,7 +1258,7 @@ export function DocumentSheet({
           <div
             ref={content}
             className="ads-content"
-            style={sheetHeight !== null ? { height: sheetHeight } : undefined}
+            style={{ width, ...(sheetHeight !== null && { height: sheetHeight }) }}
           >
             <ArtifactIframe
               iframeRef={attachFrame}

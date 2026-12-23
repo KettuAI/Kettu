@@ -48,7 +48,8 @@ import { Kbd } from '@renderer/components/ui/kbd'
 import { toast } from '@renderer/components/ui/toast'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { useHostHas } from '@renderer/lib/host-features'
-import { cameraGlide, openGlide } from '@renderer/lib/motion'
+import { cameraGlide, openGlide, viewerCard } from '@renderer/lib/motion'
+import { slideClear } from './card-room'
 import { cn } from '@renderer/lib/utils'
 import { ArtifactIframe } from './artifact-iframe'
 import {
@@ -403,7 +404,7 @@ export const CanvasEditor = memo(function CanvasEditor({
 }) {
   const { t } = useTranslation('artifacts')
   const doc = canvas.doc
-  const { insets, tier } = useShell()
+  const { insets, tier, cards } = useShell()
   const activeCanvas = useViewerState(artifactId, (s) => s.page)
   const selection = useViewerState(artifactId, (s) => s.selection)
   const focused = useViewerState(artifactId, (s) => s.opened)
@@ -687,6 +688,38 @@ export const CanvasEditor = memo(function CanvasEditor({
     },
     [moveTo],
   )
+
+  // A card that opens on the right moves the canvas only where it would cover what is selected, or
+  // the frame open: sideways, just far enough, at the same zoom. Closing it moves nothing.
+  const cardWas = useRef(cards.right)
+  useEffect(() => {
+    const card = cards.right
+    const opens = card !== null && cardWas.current === null
+    cardWas.current = card
+    if (!opens) return
+    const at = camera.current
+    const now = openedRef.current
+    const box = now
+      ? pages.find((p) => p.id === now.id)
+      : union(pages.filter((p) => shownSelection.includes(p.id)))
+    if (!box) return
+    const over = {
+      x: view.current.width - insets.right,
+      y: 0,
+      width: insets.right,
+      height: card.offsetTop + card.offsetHeight,
+    }
+    const by = slideClear(box, at, over, insets.left)
+    if (by === 0) return
+    const target = { ...at, x: at.x - by }
+    if (now) {
+      openedRef.current = null
+      const next = { ...now, x: now.x - by, camera: { ...now.camera, x: now.camera.x - by } }
+      moveTo(target, false, viewerCard, () => setOpened(next))
+    } else moveTo(target, false, viewerCard)
+    // Only a card that opens asks; a selection made beside one is brought into sight on its own.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cards.right])
 
   // The camera the page was left at, when the viewer showed it before, else the landing.
   const restore = useCallback(() => {

@@ -18,8 +18,8 @@
     0.5px 0 0 var(--line-strong);
   /* A change of width moves it; the page reflows once, at the end. */
   transition:
-    left var(--duration-card-in) var(--ease-out-quint),
-    width var(--duration-card-in) var(--ease-out-quint);
+    left var(--avs-card-time) var(--ease-out-quint),
+    width var(--avs-card-time) var(--ease-out-quint);
 }
 .aps-sheet[data-fill] {
   box-shadow: none;

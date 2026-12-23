@@ -1,8 +1,8 @@
 /* The artifact viewer's one shell, in the main area and in a session's side panel: the bar
    (viewer-bar.css), then the content on the shell's ground with the contents card on its left, one
    card on its right, the tools at its foot and a notice at its top. They float at one distance from
-   the edges, and none of them moves for another; only --avs-content-r and -b, the room content read
-   as text gives the right card, follow a card. */
+   the edges, and none of them moves for another; only --avs-content-r, the room a web page's or a
+   spreadsheet's frame gives the right card, follows a card. */
 
 /* Not inherited, so dragging the contents card's edge restyles only what reads them instead of the
    whole document, canvas, deck or spreadsheet. */
@@ -14,21 +14,15 @@
   syntax: '*';
   inherits: false;
 }
-@property --avs-content-b {
-  syntax: '*';
-  inherits: false;
-}
 .avs > .avs-body {
   --avs-left-w: inherit;
   --avs-content-r: inherit;
-  --avs-content-b: inherit;
 }
 .avs > .avs-body > :is(.avs-card[data-side='left'], .avs-left-resizer) {
   --avs-left-w: inherit;
 }
 .avs > .avs-body > .avs-content {
   --avs-content-r: inherit;
-  --avs-content-b: inherit;
 }
 
 .avs-main {
@@ -39,6 +33,8 @@
 }
 .avs {
   --avs-gap: 12px;
+  /* A card coming or going, and what makes room for it. */
+  --avs-card-time: calc(280ms * var(--motion-scale));
   /* The tools: their buttons, and the whole piece around them. */
   --avs-tool: round(28px * var(--ui-scale), 2px);
   --avs-foot: calc(var(--avs-tool) + 8px);
@@ -70,7 +66,7 @@
 .avs-content {
   position: absolute;
   inset: 0;
-  padding: 0 var(--avs-content-r) var(--avs-content-b) 0;
+  padding-right: var(--avs-content-r);
   border-radius: inherit;
   background: var(--bg-sidebar);
 }

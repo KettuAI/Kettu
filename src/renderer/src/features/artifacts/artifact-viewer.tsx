@@ -2210,7 +2210,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
       <ArtifactShell
         where={place.where}
         bar={bar}
-        yields={kind === 'document' || kind === 'slides' || kind === 'web'}
+        frameYields={kind === 'web' || kind === 'sheet'}
         ground={ground}
         left={leftCard}
         right={shellRight}
