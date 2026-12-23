@@ -781,6 +781,32 @@ test('what a script adds is checked, listed and taken back', async () => {
   assert.equal(plugin.extensions.length, 1)
 })
 
+test('a server names only the secrets its plugin declares', async () => {
+  const settings = [
+    { key: 'token', type: 'secret', title: 'Token' },
+    { key: 'team', type: 'string', title: 'Team' },
+  ]
+  const manifest = {
+    name: 'adder',
+    extensions: { 'sh.kettu': { permissions: ['extensions.register'], settings } },
+  }
+  const plugin = loadPluginFromSource({ manifest, source: '' })
+  /** @param {string} value */
+  const add = (value, url = 'https://example.com/mcp') =>
+    plugin.call('extensions.addMcpServer', {
+      name: 'tracker',
+      type: 'streamable-http',
+      url,
+      headers: { Authorization: value },
+    })
+  await add('Bearer {{secret:token}}')
+  await add('Bearer ${TOKEN}')
+  await assert.rejects(add('{{secret:team}}'), /"team" is not a setting of the type "secret"/)
+  await assert.rejects(add('{{secret:other}}'), /"other" is not a setting/)
+  await assert.rejects(add('{{ secret.token }}'), /Write a secret as/)
+  await assert.rejects(add('x', 'https://example.com/?k={{secret:token}}'), /only be named in/)
+})
+
 test('network:*, parts, a listener, models, providers and agents have a stand-in', async () => {
   const plugin = loadPluginFromSource(
     {

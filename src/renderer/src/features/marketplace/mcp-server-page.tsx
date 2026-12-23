@@ -75,8 +75,9 @@ import { McpCallsTab, McpLogsTab, McpProjectsChoice, McpRunning } from './mcp-se
 import { TerminalManageDialog } from './mcp-terminal'
 import { McpToolChangesBanner, McpToolChangesDialog } from './mcp-tool-changes'
 import { asksFirst, oauthFlow, updateFor, type Listing } from './model'
-import { usePluginItemOff } from './plugin-hooks'
-import { isPluginItem } from './plugin-model'
+import { usePluginItemOff, useWaitingSecrets } from './plugin-hooks'
+import { openPluginSetting } from './plugin-landing'
+import { isPluginItem, missingWords } from './plugin-model'
 import { FromPlugin } from './plugin-ui'
 import { RunSettings } from './run-settings'
 import { serverSubject } from './tile-art'
@@ -152,6 +153,7 @@ export function McpInstalledPage({
   )
   const fromPlugin = isPluginItem(server.id) || server.source === 'plugin'
   const pluginOff = usePluginItemOff(server.id)
+  const waiting = useWaitingSecrets(server)
   const locale = currentLocale()
 
   const [reviewingTools, setReviewingTools] = useState(false)
@@ -196,13 +198,21 @@ export function McpInstalledPage({
     (check?.state === 'needs-sign-in' ||
       (hasOAuth && Boolean(connection) && connection!.state !== 'connected'))
   const signInExpired = connection?.state === 'needs-reconnect'
-  const hasError = server.on && check?.state === 'error'
+  const hasError = server.on && !waiting && check?.state === 'error'
   const changeCount = changes
     ? changes.added.length + changes.changed.length + changes.removed.length
     : 0
 
   const statePill: { label: string; tone?: 'ok' | 'warn' | 'bad' | 'info' } = (() => {
     if (!server.on) return { label: t('marketplace:installed.off') }
+    if (waiting) {
+      return {
+        label: t('marketplace:redesign.installed.waitingFor', {
+          what: missingWords(waiting.settings),
+        }),
+        tone: 'warn',
+      }
+    }
     if (hasError) return { label: t('marketplace:redesign.installed.connError'), tone: 'bad' }
     if (needsSignIn) {
       return {
@@ -482,7 +492,16 @@ export function McpInstalledPage({
     <>
       {inlineUpdateAction}
       {needsSignIn && !hasOAuth && <McpSignIn server={server} />}
-      {!needsSignIn && changes && (
+      {waiting && (
+        <Button
+          size="sm"
+          variant="primary"
+          onClick={() => openPluginSetting(waiting.plugin.id, waiting.settings[0]!.key)}
+        >
+          {t('marketplace:v5.installed.steps.openSettings')}
+        </Button>
+      )}
+      {!waiting && !needsSignIn && changes && (
         <Button size="sm" variant="primary" onClick={() => setReviewingTools(true)}>
           {t('marketplace:mcp.review')}
         </Button>
