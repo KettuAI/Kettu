@@ -1,11 +1,13 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { AccountStatus } from '@shared/account'
 import { CONFIG_SYNC_DOMAINS, type ConfigSyncDomain } from '@shared/config-sync'
 import { InMemorySyncKeyStore } from './crypto'
-import type { LocalSyncAdapter, SyncApplyBatch } from './manager'
+import { SettingsStore } from '../settings'
+import { DesktopLocalSyncAdapter } from './local-adapter'
+import { ConfigSyncManager, type LocalSyncAdapter, type SyncApplyBatch } from './manager'
 import type { LocalSyncInput } from './provider'
 import { ConfigSyncService } from './service'
 import { FakeVault } from './testing/fakes'
@@ -249,4 +251,101 @@ describe('keeping both versions of a sync conflict (#9723)', () => {
       await expectRefused({ vault, here, conflict: deleted })
     },
   )
+})
+
+/** Two computers with files of their own, which share the file `ship` of the kind. */
+async function withFiles(domain: 'workflows' | 'commands-roles', folder: string, ending: string) {
+  const vault = new FakeVault()
+  const keyStore = new InMemorySyncKeyStore()
+  await keyStore.saveKey('acc', new Uint8Array(32).fill(7))
+  const device = async (deviceId: string) => {
+    const root = await mkdtemp(join(tmpdir(), 'kettu-keep-both-'))
+    cleanups.push(() => rm(root, { recursive: true, force: true }))
+    const dir = join(root, folder)
+    await mkdir(dir, { recursive: true })
+    const manager = new ConfigSyncManager({
+      accountId: 'acc',
+      deviceId,
+      dataDir: join(root, 'sync'),
+      keyStore,
+      backend: vault,
+      adapter: new DesktopLocalSyncAdapter({
+        userDataPath: root,
+        settings: await SettingsStore.load(root),
+      }),
+      enabledDomains: [domain],
+      requireExecutableGate: false,
+    })
+    return {
+      root,
+      dir,
+      manager,
+      write: (stem: string, text: string) => writeFile(join(dir, stem + ending), text),
+      sync: async () => expect(await manager.sync()).toMatchObject({ status: 'ok' }),
+      texts: async () => {
+        const names = await readdir(dir)
+        const read = names.map(async (name) => [
+          name.slice(0, -ending.length),
+          await readFile(join(dir, name), 'utf8'),
+        ])
+        return Object.fromEntries(await Promise.all(read)) as Record<string, string>
+      },
+    }
+  }
+  const here = await device('here')
+  const other = await device('other')
+  await here.write('ship', 'start')
+  for (const { sync } of [here, other]) await sync()
+  /** Both edit it, and both versions are kept here. */
+  const keepBoth = async (round: number) => {
+    await here.write('ship', `mine ${round}`)
+    await other.write('ship', `theirs ${round}`)
+    await other.sync()
+    await here.sync()
+    const [conflict] = await here.manager.listConflicts()
+    await here.manager.resolveConflict(conflict!.id, 'both')
+  }
+  return { here, other, keepBoth }
+}
+
+describe.each([
+  ['workflows', 'workflows', '.yaml'],
+  ['commands-roles', 'marketplace/commands', '.md'],
+  ['commands-roles', 'marketplace/roles', '.md'],
+] as const)('keeping both versions of %s in %s again (#9809)', (domain, folder, ending) => {
+  it('leaves the earlier copies as they are, edited or not', async () => {
+    const { here, other, keepBoth } = await withFiles(domain, folder, ending)
+    await keepBoth(1)
+    const first = Object.keys(await here.texts()).find((name) => name !== 'ship')!
+    for (const { sync } of [here, other, here]) await sync()
+    await keepBoth(2)
+    expect(Object.values(await here.texts()).sort()).toEqual(['mine 2', 'theirs 1', 'theirs 2'])
+    for (const { sync } of [here, other, here]) await sync()
+    await here.write(first, 'edited since')
+    await keepBoth(3)
+    const kept = ['edited since', 'mine 3', 'theirs 2', 'theirs 3']
+    expect(Object.values(await here.texts()).sort()).toEqual(kept)
+    for (const { sync } of [here, other, here]) await sync()
+    expect(await other.texts()).toEqual(await here.texts())
+  })
+
+  it('leaves a file that does not sync as it is', async () => {
+    const { here, keepBoth } = await withFiles(domain, folder, ending)
+    const binary = 'not\0text'
+    await here.write('Ship-Conflict-Other', binary)
+    await keepBoth(1)
+    const texts = await here.texts()
+    expect(texts['Ship-Conflict-Other']).toBe(binary)
+    expect(Object.values(texts).sort()).toEqual(['mine 1', binary, 'theirs 1'])
+  })
+})
+
+it('does not give a copy the name of a workflow of a plugin (#9809)', async () => {
+  const { here, keepBoth } = await withFiles('workflows', 'workflows', '.yaml')
+  const entries = { 'ship-conflict-other': { source: 'plugin' } }
+  await mkdir(join(here.root, 'state'), { recursive: true })
+  await writeFile(join(here.root, 'state', 'workflows.json'), JSON.stringify({ entries }))
+  await keepBoth(1)
+  expect(Object.keys(await here.texts())).not.toContain('ship-conflict-other')
+  expect(Object.values(await here.texts()).sort()).toEqual(['mine 1', 'theirs 1'])
 })

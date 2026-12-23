@@ -106,6 +106,12 @@ async function computer(
     titles: async () => (await memory.list(scope())).map(({ title }) => title).sort(),
     add: (title: string) =>
       memory.save(scope(), null, { title, description: '', body: `${title}.` }, BY),
+    edit: async (title: string, body: string) => {
+      const entry = (await memory.list(scope())).find((one) => one.title === title)!
+      return memory.save(scope(), entry.id, { title, description: '', body }, BY)
+    },
+    text: async (title: string) =>
+      (await memory.list(scope())).find((one) => one.title === title)?.body,
     remove: async (title: string) => {
       const entry = (await memory.list(scope())).find((one) => one.title === title)
       return memory.remove(scope(), entry!.id, BY)
@@ -229,6 +235,100 @@ it('syncs the memories of one repository in folders of different names', async (
   await both.b.remove('Other')
   await both.settle()
   expect(await both.a.titles()).toEqual([])
+})
+
+describe.each([
+  ['the same name', '/a/app'],
+  ['different names', '/a/app-old'],
+])('a memory deleted on one computer, in folders of %s', (_, pathA) => {
+  const share = async () => {
+    const both = await pair('github.com/x/app', pathA)
+    await both.settle()
+    return both
+  }
+
+  it.each(['local', 'remote'] as const)(
+    'stays where it was edited until the user chooses the %s side',
+    async (choice) => {
+      const { a, b, settle } = await share()
+      await b.remove('Note')
+      expect(await b.manager.sync()).toMatchObject({ status: 'ok' })
+      await a.edit('Note', 'edited')
+      for (let round = 0; round < 3; round++) {
+        await settle()
+        expect(await a.text('Note')).toBe('edited')
+        expect(await a.manager.listConflicts()).toMatchObject([
+          { localValue: { body: 'edited' }, remoteValue: null },
+        ])
+      }
+      const [conflict] = await a.manager.listConflicts()
+      await a.manager.resolveConflict(conflict!.id, choice)
+      await settle()
+      const left = choice === 'local' ? 'edited' : undefined
+      expect([await a.text('Note'), await b.text('Note')]).toEqual([left, left])
+      expect([await a.titles(), await b.titles()]).toEqual(Array(2).fill(left ? BOTH : ['Other']))
+      expect(await a.manager.listConflicts()).toEqual([])
+      expect(await b.manager.listConflicts()).toEqual([])
+    },
+  )
+
+  it('stays when it is edited while the deletion arrives', async () => {
+    const { a, b, vault, settle } = await share()
+    await b.remove('Note')
+    expect(await b.manager.sync()).toMatchObject({ status: 'ok' })
+    const get = vault.get.bind(vault)
+    vault.get = async (...item) => {
+      vault.get = get
+      await a.edit('Note', 'edited')
+      return get(...item)
+    }
+    await settle()
+    expect(await a.text('Note')).toBe('edited')
+    expect(await a.manager.listConflicts()).toHaveLength(1)
+  })
+
+  it('stays when it was edited and only some of the deletions arrived', async () => {
+    const { a, b, vault, settle } = await share()
+    await b.remove('Note')
+    const remove = vault.delete.bind(vault)
+    let sent = 0
+    vault.delete = async (params) => {
+      if (sent++ > 0) throw new Error('offline')
+      return remove(params)
+    }
+    await b.manager.sync()
+    vault.delete = remove
+    await a.edit('Note', 'edited')
+    await settle()
+    expect(await a.text('Note')).toBe('edited')
+  })
+
+  it('goes without a question when the other computer wrote what is here', async () => {
+    const { a, b, settle } = await share()
+    await b.edit('Note', 'from b')
+    expect(await b.manager.sync()).toMatchObject({ status: 'ok' })
+    expect(await a.manager.sync()).toMatchObject({ status: 'ok' })
+    expect(await a.text('Note')).toBe('from b')
+    await b.remove('Note')
+    expect(await b.manager.sync()).toMatchObject({ status: 'ok' })
+    expect(await a.manager.sync()).toMatchObject({ status: 'ok', conflicts: [] })
+    expect(await a.titles()).toEqual(['Other'])
+    await settle()
+    expect([await a.titles(), await b.titles()]).toEqual([['Other'], ['Other']])
+    expect(await a.manager.listConflicts()).toEqual([])
+  })
+
+  it('goes when the project is only opened again after the deletion', async () => {
+    const { a, b, settle } = await share()
+    a.projects.splice(0)
+    await b.remove('Note')
+    await settle()
+    await a.changeFolder('app-new')
+    a.projects.push(a.project)
+    expect(await a.titles()).toEqual(BOTH)
+    await settle()
+    expect([await a.titles(), await b.titles()]).toEqual([['Other'], ['Other']])
+  })
 })
 
 /** What may keep a computer from finding memories that nobody deleted. */

@@ -3,6 +3,7 @@
 // project has here, and one for each other name. Such an item only replaces the file when it was
 // made from what the file holds. A version the file already had is old, however late it arrives,
 // and two versions made apart are a conflict. The clocks of the computers never decide it.
+// A deletion comes once for each name, too, and is one deletion of the file.
 
 import type { SyncConflictCopy } from '@shared/config-sync'
 import type { HostSyncMemoryEntry, HostSyncMemoryProject } from '@shared/config-sync-bridge'
@@ -10,6 +11,7 @@ import { matchLocalProject, type MatchableProject } from '../../agent-host/porta
 import {
   computeSyncChecksum,
   createActiveRecord,
+  createTombstoneRecord,
   mergeCollectionItem,
   type CollectionItemRecord,
 } from './merge'
@@ -24,6 +26,8 @@ export interface KnownMemoryVersions {
   known: Record<string, string[]>
   /** What each item says it replaces, unless a version before 0.1.98 sent it. */
   replaced: Record<string, string[]>
+  /** The text each item held that was deleted in the cloud and could not be deleted here yet. */
+  deleted?: Record<string, string>
 }
 
 interface Item {
@@ -33,6 +37,7 @@ interface Item {
   pendingApplyReason?: string
   pendingLocalChecksum?: string | null
   pendingDeleteApply?: 'deferred' | 'failed'
+  pendingDeleteApplyReason?: string
   pendingUpload?: boolean
   conflictHold?: boolean
   etag: string | null
@@ -51,6 +56,9 @@ interface Batch {
 }
 
 const keyOf = (itemId: string): string => `memory\0${itemId}`
+
+/** Names a text, whenever it was written. */
+const textOf = (memory: HostSyncMemoryEntry): string => computeSyncChecksum(contentOf(memory))
 
 const contentOf = ({ title, description, body }: HostSyncMemoryEntry): string =>
   JSON.stringify([title, description, body])
@@ -76,6 +84,8 @@ export class MemoryVersions {
   private readonly versions: KnownMemoryVersions
   /** The version each item had in the cloud when this sync began. */
   private readonly before = new Map<string, string>()
+  /** The text each item had by then, also of one that was deleted and still waits for it here. */
+  private readonly texts = new Map<string, string>()
 
   /** Notes the versions `state` holds, before the sync changes it. */
   constructor(state: State, projects: readonly HostSyncMemoryProject[] = []) {
@@ -90,10 +100,15 @@ export class MemoryVersions {
     const items = Object.values(state.items)
       .filter(({ record }) => record.domain === 'memory' && record.itemId.startsWith('project:'))
       .sort((a, b) => a.revision - b.revision)
-    for (const { record, pendingApply, gated } of items) {
+    for (const { record, pendingApply, pendingDeleteApply, gated } of items) {
       const { itemId } = record
       if (old.known[itemId]) this.versions.known[itemId] = old.known[itemId]
       if (old.replaced[itemId]) this.versions.replaced[itemId] = old.replaced[itemId]
+      const text = record.deleted
+        ? pendingDeleteApply && old.deleted?.[itemId]
+        : textOf(record.value as HostSyncMemoryEntry)
+      if (text) this.texts.set(itemId, text)
+      if (text && record.deleted) (this.versions.deleted ??= {})[itemId] = text
       if (record.deleted || pendingApply || gated || record.checksum !== record.baseChecksum) {
         continue
       }
@@ -129,6 +144,96 @@ export class MemoryVersions {
         .filter((one): one is string => typeof one === 'string' && VERSION.test(one))
         .slice(-KEPT_VERSIONS)
     } else delete this.versions.replaced[itemId]
+  }
+
+  /**
+   * Makes one deletion of those that mean the same memory here, `local`: its own item decides, and
+   * a deletion under another name only counts for the very text it deleted. `batches` are about to
+   * be applied, and a conflict that this settles leaves `conflicts`.
+   */
+  settleDeletes(
+    batches: Array<Batch & { deletes: Array<{ domain: string; itemId: string }> }>,
+    state: State,
+    local: Readonly<Record<string, HostSyncMemoryEntry>>,
+    conflicts: SyncConflictCopy[],
+    now: number,
+  ): void {
+    /** The memories here that the batches delete or replace already. */
+    const settled = new Set<string | null>()
+    for (const { upserts, deletes } of batches) {
+      for (const { domain, itemId } of deletes) if (domain === 'memory') settled.add(itemId)
+      for (const { domain, value } of upserts) {
+        const memory = value as HostSyncMemoryEntry
+        if (domain === 'memory' && memory.layer === 'project') settled.add(this.localId(memory))
+      }
+    }
+    for (const { deletes } of batches) {
+      for (const deletion of [...deletes]) {
+        const { domain, itemId } = deletion
+        if (domain !== 'memory' || !itemId.startsWith('project:')) continue
+        const text = this.texts.get(itemId)
+        if (text) (this.versions.deleted ??= {})[itemId] = text
+        const localId = this.localIdOfDeleted(itemId)
+        const here = localId ? local[localId] : undefined
+        if (!localId || !here || localId === itemId) continue
+        deletes.splice(deletes.indexOf(deletion), 1)
+        delete this.versions.deleted?.[itemId]
+        const item = state.items[keyOf(itemId)]
+        delete item?.pendingDeleteApply
+        delete item?.pendingDeleteApplyReason
+        delete item?.pendingLocalChecksum
+        if (settled.has(localId) || text !== textOf(here)) continue
+        if (!this.takeDeletion(localId, here, state, conflicts, now)) continue
+        settled.add(localId)
+        deletes.push({ domain, itemId: localId })
+      }
+    }
+  }
+
+  /** The item of the memory here that the agent host deletes for `itemId`. */
+  private localIdOfDeleted(itemId: string): string | null {
+    const [, key = '', ...id] = itemId.split(':')
+    const projectKey = matchLocalProject({ projectKey: key }, this.projects)
+    return projectKey && memoryItemId({ layer: 'project', id: id.join(':'), projectKey })
+  }
+
+  /** Marks the memory here, which is what was deleted, as deleted; false while it is held. */
+  private takeDeletion(
+    localId: string,
+    here: HostSyncMemoryEntry,
+    state: State,
+    conflicts: SyncConflictCopy[],
+    now: number,
+  ): boolean {
+    const own = state.items[keyOf(localId)]
+    if (own?.pendingApply || own?.gated) return false
+    const open = state.conflicts.filter(
+      (one) => !one.resolved && one.domain === 'memory' && one.itemId === localId,
+    )
+    if (own?.conflictHold && open.length === 0) return false
+    if (open.some(({ remoteChecksum }) => remoteChecksum !== 'deleted')) return false
+    for (const conflict of open) {
+      conflict.resolved = true
+      const index = conflicts.indexOf(conflict)
+      if (index >= 0) conflicts.splice(index, 1)
+    }
+    state.lamport += 1
+    state.items[keyOf(localId)] = {
+      ...(own ?? { etag: null, revision: 0 }),
+      conflictHold: false,
+      pendingUpload: false,
+      pendingDeleteApply: 'failed',
+      pendingLocalChecksum: computeSyncChecksum(here),
+      record: createTombstoneRecord({
+        domain: 'memory',
+        itemId: localId,
+        lamport: state.lamport,
+        deletedAt: now,
+        deviceId: own?.record.deviceId ?? 'remote',
+        baseChecksum: null,
+      }),
+    }
+    return true
   }
 
   /**
