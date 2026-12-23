@@ -6358,6 +6358,7 @@ export class AgentManager {
     let codexCheck: CodexConfigCheck | null = null
     let claudeCheck: ClaudeConfigCheck | null = null
     let genericCheck: GenericOptionsCheck | null = null
+    const { cursor } = this.configWatch
     const list = () => (openCodeCheck ?? codexCheck ?? claudeCheck)?.list
     let shouldStart = start
     let autoStartedForConfig = false
@@ -6408,16 +6409,15 @@ export class AgentManager {
         }
       }
       if (slot.def.id === 'cursor') {
-        if (this.hooks.optionsKnown(agentId)) return null
         if (slot.h.detection === null) await this.detectAll()
+        if (!(await cursor.due(slot))) return null
         const hasSpec = slot.h.detection?.state === 'available' && Boolean(slot.h.detection.spec)
         if (!hasSpec && !slot.runtime) {
           if (!shouldStart) return null
           await this.ensureReady(agentId)
-          if (this.hooks.optionsKnown(agentId) || (slot.signIn as string) === 'required')
-            return null
+          if (!(await cursor.due(slot)) || (slot.signIn as string) === 'required') return null
         }
-        return await this.usageLimits.readCursorCliModels(slot, log, { strict: false })
+        return await cursor.read(slot, log, { strict: false })
       }
       if (slot.def.id === 'hermes') {
         const stale = await this.usageLimits.hasStaleHermesConfig(slot)
@@ -6528,15 +6528,15 @@ export class AgentManager {
       await this.afterOpenings(slot)
       await slot.limitsRun?.catch(() => {})
       await slot.optionsRun?.catch(() => {})
-      if (known() || slot.signIn === 'required') return
-      const hasSpec = slot.h.detection?.state === 'available' && Boolean(slot.h.detection.spec)
-      if (!hasSpec && !slot.runtime) {
+      const { cursor } = this.configWatch
+      if ((!force && !(await cursor.due(slot))) || slot.signIn === 'required') return
+      if (!slot.runtime && !(slot.h.detection?.state === 'available' && slot.h.detection.spec)) {
         await this.ensureReady(agentId)
         if (known() || (slot.signIn as string) === 'required') return
       }
       const log = (message: string): void =>
         this.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
-      await this.usageLimits.readCursorCliModels(slot, log, { strict: true })
+      await cursor.read(slot, log, { strict: true })
       return
     }
     if (slot.def.id === 'hermes') {

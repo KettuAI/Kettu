@@ -4,6 +4,7 @@
 
 import type { ModelProvider } from '@shared/agent-host'
 import { carriedEffort, formatEffortLabel } from '@shared/effort'
+import { piThinkingLevels } from '@shared/pi-levels'
 import type { ConfigOption } from '@shared/thread'
 import { t } from '../i18n'
 import type { PiModel } from './protocol'
@@ -35,31 +36,6 @@ export function isPiMode(value: string): value is PiMode {
 // The models an extension reports are bounded, since the extension runs in the agent.
 const MAX_SCOPE = 10_000
 
-const PI_THINKING_LEVELS: readonly string[] = [
-  'off',
-  'minimal',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-]
-
-/**
- * Derives the thinking levels a native Pi model supports from its `reasoning` flag and optional
- * `thinkingLevelMap` (matching Pi's `off..high` defaults, `null` exclusions, and opt-in `xhigh`/`max`).
- */
-export function modelThinkingLevels(model: PiModel): string[] {
-  if (model.reasoning !== true) return []
-  const map = model.thinkingLevelMap
-  return PI_THINKING_LEVELS.filter((level) => {
-    const mapped = map?.[level]
-    if (mapped === null) return false
-    if (level === 'xhigh' || level === 'max') return typeof mapped === 'string'
-    return true
-  })
-}
-
 function thinkingOption(levels: readonly string[], value: string): ConfigOption {
   return {
     id: CONFIG.level,
@@ -82,7 +58,7 @@ export function modelLevels(models: readonly PiModel[]): Record<string, ConfigOp
     if (!model.provider || !model.id || model.provider.startsWith('kettu_')) continue
     const key = modelValue(model)
     if (model.reasoning === true) {
-      const levels = modelThinkingLevels(model)
+      const levels = piThinkingLevels(model)
       result[key] =
         levels.length > 0
           ? thinkingOption(levels, levels.includes('medium') ? 'medium' : levels[0]!)
@@ -283,7 +259,7 @@ export function configOptions(choices: Choices): ConfigOption[] {
       choices.levels.length > 0
         ? choices.levels
         : activeModel?.reasoning === true
-          ? modelThinkingLevels(activeModel)
+          ? piThinkingLevels(activeModel)
           : []
     const levels = baseLevels.includes(choices.level) ? baseLevels : [...baseLevels, choices.level]
     options.push(thinkingOption(levels, choices.level))

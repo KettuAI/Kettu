@@ -5,7 +5,9 @@ import { useTranslation } from 'react-i18next'
 import type { AgentStatus } from '@shared/agent-host'
 import { RefreshIcon } from '@renderer/components/refresh-icon'
 import { openHarnessPage } from '@renderer/features/agents/problem-fix'
+import { openAgentSession } from '@renderer/features/agents/open-agent-session'
 import { useModelRefresh } from '@renderer/features/agents/use-model-refresh'
+import { useModelsNeedSession } from '@renderer/features/agents/use-models-need-session'
 import { confirmCliUpdate } from '@renderer/features/updates/command-confirm-model'
 import { cn } from '@renderer/lib/utils'
 
@@ -77,6 +79,40 @@ export function ModelsNeedUpdate({
           {t('agentPicker.newer.update')}
         </button>
       )}
+    </div>
+  )
+}
+
+/** Says that the agent's new models appear once a session is opened, with a button that opens one. */
+export function ModelsNeedSession({
+  hostId,
+  status,
+  onLeave,
+  className,
+}: {
+  hostId: string | null
+  status: AgentStatus
+  onLeave: () => void
+  className?: string
+}) {
+  const { t } = useTranslation('composer')
+  if (!useModelsNeedSession(hostId, status)) return null
+  const text = t('agentPicker.needSession.text', { agent: status.harnessName })
+  return (
+    <div className={cn('flex items-center gap-2.5 text-muted-foreground', className)}>
+      <span className="min-w-0 flex-1 truncate text-left" title={text}>
+        {text}
+      </span>
+      <button
+        type="button"
+        className="kmp-link shrink-0"
+        onClick={() => {
+          onLeave()
+          openAgentSession(status.id, hostId)
+        }}
+      >
+        {t('agentPicker.needSession.open')}
+      </button>
     </div>
   )
 }
