@@ -24,6 +24,7 @@ import {
   listed,
   needsYou,
   runningSubagentCounts,
+  waitsForBackground,
 } from '@shared/session-groups'
 import type { ToolKind } from '@shared/thread'
 import { modelWaitKind, type TurnPhase } from '@shared/turn-phase'
@@ -436,7 +437,12 @@ export function buildIslandSnapshot(input: BuildIslandSnapshotInput): IslandSnap
       const isRunning = !isWaiting && !isSignIn && isGroupRunning(summary, subagents)
       const isStarting = !isWaiting && !isSignIn && !isRunning && summary.status === 'starting'
       const isUnread =
-        !isWaiting && !isSignIn && !isRunning && !isStarting && summary.attention === 'unread'
+        !isWaiting &&
+        !isSignIn &&
+        !isRunning &&
+        !isStarting &&
+        summary.attention === 'unread' &&
+        !waitsForBackground(summary, subagents)
 
       if (isWaiting || isSignIn) waiting++
       else if (isRunning) running++

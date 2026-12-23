@@ -131,6 +131,7 @@
     "searchedScope": "只搜了{{scope}}，按 Tab 搜更多。",
     "includeArchived": "包含已归档",
     "archivedTag": "已归档",
+    "subSessionOf": "“{{title}}”的子会话",
     "tryIncludeArchived": "搜索已归档会话",
     "archivedMatches_other": "已归档会话中有 {{count}} 条匹配",
     "none": {
@@ -148,6 +149,7 @@
     "loading": "正在加载…",
     "loadingArchived": "正在读取已归档会话…",
     "searching": "正在搜索对话…",
+    "searchingPlugins": "插件正在搜索…",
     "minChars": "至少输入 2 个字才搜对话。",
     "failed": "没能搜索对话",
     "failedOnHosts": "没能搜索 {{hosts}} 上的对话",

@@ -144,6 +144,7 @@ import {
 import { commentsMessage } from '../entries/reply-quote'
 import { CommentList } from './comment-list'
 import { awaitsAnswer, endedOnRejection } from '../turn-phase'
+import { useArrivalFocus } from './arrival-focus'
 import { formatAttachedArtifactsPrompt } from './artifact-attachments'
 import {
   attachmentContent,
@@ -1642,14 +1643,15 @@ function ComposerInner({
   })
 
   // A session shown, started or done with its turn focuses its composer, in the pane in focus
-  // only, when the focus is nowhere else, as after New session's composer gave way to it.
+  // only, when the focus is nowhere in use, as after New session's composer gave way to it.
   const focused = usePane()?.focused ?? true
   const ready = status === 'ready'
+  const takesFocus = useArrivalFocus(sessionId)
   useEffect(() => {
     // A phone raises its keyboard only when the box is tapped.
     if (!focused || starting || phone) return
-    if (document.activeElement === document.body) box.editor.current?.focus()
-  }, [starting, ready, focused, box.editor, phone])
+    if (takesFocus()) box.editor.current?.focus()
+  }, [starting, ready, focused, box.editor, phone, takesFocus])
 
   // Clicking Edit on a workflow card brings the composer into view, focuses it and pulses its ring.
   const editingNonce = editingSuggestion?.nonce ?? 0
