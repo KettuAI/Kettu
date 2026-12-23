@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   checkHarnessProviderCompatibility,
   HARNESS_SUPPORTED_PROTOCOLS,
+  resolveProviderEffortOption,
   supportsModelProviders,
   supportsTerminalProviderConfig,
 } from '@shared/agent-providers'
@@ -2429,6 +2430,26 @@ describe('Claude models on the Anthropic protocol of Pi', () => {
       thinkingLevelMap: { off: null, minimal: null, medium: null },
     })
   })
+
+  it.each(['claude-opus-5-6', 'claude-opus-4-6', 'claude-haiku-4-5', 'deepseek-v4.1'])(
+    'starts %s with the levels New session shows for it',
+    (id) => {
+      for (const protocol of ['anthropic', 'chat'] as const) {
+        const record = { ...claudeProvider([id]), endpoints: { [protocol]: 'https://relay.test' } }
+        const shown = resolveProviderEffortOption({
+          harnessId: 'pi',
+          providerView: { providerId: 'relay', model: id },
+          providerRecord: record,
+          knownLevels: undefined,
+          fallbackOption: undefined,
+          pickedValue: undefined,
+        })
+        expect(shown?.choices.map((choice) => choice.value)).toEqual(
+          launch('pi', [id], protocol).effortLevels,
+        )
+      }
+    },
+  )
 
   it('adds nothing on another protocol, and the same fields to the provider extension', () => {
     expect(launch('pi', ['claude-opus-5-6'], 'chat').piProvider?.models[0]).not.toHaveProperty(

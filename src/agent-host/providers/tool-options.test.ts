@@ -778,4 +778,29 @@ describe('mergeProviderToolOptions (#6793)', () => {
       ),
     ).toEqual({ value: newChoices[0], choices: newChoices })
   })
+
+  it("tells an agent the levels OpenCode listed for a provider's model, with its own models on or off", () => {
+    const provider = makeProvider()
+    const encoded = encodeProviderModelChoice(provider.id, 'MiniMax-M4')
+    const level: ConfigOption = {
+      id: 'effort',
+      name: 'Effort',
+      category: 'thought_level',
+      type: 'select',
+      value: 'default',
+      choices: ['default', 'low', 'high'].map((value) => ({ value, name: value })),
+    }
+    for (const officialDisabled of [true, false]) {
+      const levelsWith = (levels: Record<string, ConfigOption>) =>
+        mergeProviderToolOptions({
+          agentId: 'opencode',
+          cached: { agentId: 'opencode', config: [], levels, remembered: {}, observedAt: 1 },
+          config: { bindings: [{ providerId: provider.id }], officialDisabled },
+          providers: [provider],
+          officialSignedOut: false,
+        })?.levels[encoded]?.choices?.map((choice) => choice.value)
+      expect(levelsWith({ [encoded]: level })).toEqual(['default', 'low', 'high'])
+      expect(levelsWith({})).toBeUndefined()
+    }
+  })
 })
