@@ -3540,11 +3540,17 @@ describe('files.read text encodings (#6679)', () => {
   it('makes a UTF-8 file read-only while another encoding is chosen for it', async () => {
     const { files, root } = await setup()
     await writeFile(path.join(root, 'a.txt'), text)
-    const read = (file: 'big5' | 'utf-8' | null) =>
-      files.read(root, 'a.txt', false, false, async () => ({ file, project: null }))
+    const read = (file: 'big5' | 'utf-8' | null, insisted = false) =>
+      files.read(root, 'a.txt', false, false, async () => ({ file, project: null, insisted }))
     expect(await read(null)).toMatchObject({ text, editable: true })
     expect(await read('utf-8')).toMatchObject({ text, editable: true })
-    expect(await read('big5')).toMatchObject({ editable: false, encoding: { used: 'big5' } })
+    expect(await read('big5', true)).toMatchObject({ editable: false, encoding: { used: 'big5' } })
+    // A choice kept from before that the text reads badly in is passed over (#9818).
+    expect(await read('big5')).toMatchObject({
+      text,
+      editable: true,
+      encoding: { used: 'utf-8', chosen: null, passedOver: 'big5' },
+    })
   })
 
   it('keeps binary files binary', async () => {
