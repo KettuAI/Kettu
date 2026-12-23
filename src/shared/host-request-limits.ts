@@ -110,6 +110,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'market.skills': AGENT_MS,
   'market.skillRepository': AGENT_MS,
   'market.addSkill': NONE,
+  'market.cancelAddSkill': HOST_MS,
   'market.skillFiles': AGENT_MS,
   'market.reloadSkill': HOST_MS,
   'market.localSkillSources': AGENT_MS,

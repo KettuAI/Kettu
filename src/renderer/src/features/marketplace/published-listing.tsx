@@ -41,6 +41,7 @@ import {
   useRelist,
   useUnlist,
 } from './published-hooks'
+import { ProblemList } from './publish-parts'
 import { FindingsList } from './published-findings'
 import { previewItem } from './published-keys'
 import { MoreMenu } from './published'
@@ -155,8 +156,8 @@ function ListingDetail({
         : t('redesign.listing.visUnlistedDesc')
 
   const openFix = () => {
-    if (origin?.path && !isWeb) openPublishFolder({ path: origin.path, draftId: null })
-    else if (refused && !isWeb) openPublishFolder({ path: refused.path, draftId: refused.id })
+    if (refused && !isWeb) openPublishFolder({ path: refused.path, draftId: refused.id })
+    else if (origin?.path && !isWeb) openPublishFolder({ path: origin.path, draftId: null })
     else setDialog({ kind: 'details', listing })
   }
 
@@ -308,6 +309,7 @@ function ListingDetail({
                       </span>
                     </b>
                     {refused.error && <small data-selectable="">{refused.error}</small>}
+                    <ProblemList problems={refused.problems} />
                   </div>
                   <div className="mx-row__end">
                     <Button size="sm" variant="secondary" onClick={openFix}>

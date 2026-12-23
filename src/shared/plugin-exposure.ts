@@ -191,6 +191,7 @@ export const HOST_METHODS_OPEN = {
     'market.checkMcp',
     'market.mcpStop',
     'market.addSkill',
+    'market.cancelAddSkill',
     'market.reloadSkill',
     'market.syncLocalSkills',
     'market.importExternalSkill',

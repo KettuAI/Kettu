@@ -21,6 +21,7 @@ import {
   withGivenNames,
 } from '@shared/local-skill-batch'
 import {
+  ADD_CANCELLED,
   githubSkillUpdateUrl,
   resolveSkillName,
   skillNameProblem,
@@ -37,7 +38,7 @@ import {
   type SkillRepositorySpec,
 } from './skill-catalog'
 import { isIgnoredSkillEntry } from './ignored-entries'
-import { MarketSkillsService, skillsCatalogFile } from './skills'
+import { MarketSkillsService, skillsCatalogFile, type RepositoryCopy } from './skills'
 
 const SKILL_MD = (name = 'demo-skill', description = 'Demo skill for local import tests.') =>
   `---\nname: ${name}\ndescription: ${description}\n---\n\n# ${name}\n`
@@ -1441,6 +1442,8 @@ describe('the skill catalog', () => {
   describe('read by folder', () => {
     type Files = Record<string, string>
     const LINK = 'link:'
+    /** A file GitHub says is far larger than a skill may be. */
+    const HUGE = 'huge:'
 
     /** GitHub with one repository, example/kit: its files at each commit, and the branch's commit. */
     function github(commits: Record<string, Files>) {
@@ -1449,7 +1452,7 @@ describe('the skill catalog', () => {
         limited: false,
         /** What was asked for since it was last emptied. */
         asked: [] as string[],
-        onFile: () => {},
+        onFile: (() => {}) as (name: string) => void | Promise<void>,
       }
       const limit = () =>
         new Response('', {
@@ -1481,14 +1484,14 @@ describe('the skill catalog', () => {
               type: 'blob',
               mode: text === LINK ? '120000' : name.endsWith('.sh') ? '100755' : '100644',
               sha: blobSha(Buffer.from(text)),
-              size: Buffer.byteLength(text),
+              size: text === HUGE ? 60 * 1024 * 1024 : Buffer.byteLength(text),
             }),
           )
           return Response.json({ tree, truncated: false })
         }
         const [, , , commit, ...rest] = url.pathname.split('/')
         const name = rest.map(decodeURIComponent).join('/')
-        state.onFile()
+        await state.onFile(name)
         const text = commits[commit!]?.[name]
         return text === undefined ? new Response('', { status: 404 }) : new Response(text)
       }
@@ -1517,7 +1520,9 @@ describe('the skill catalog', () => {
         [COMMIT_B]: kitFiles('two'),
       })
       // The branch moves while the first files are on their way.
-      state.onFile = () => (state.head = COMMIT_B)
+      state.onFile = () => {
+        state.head = COMMIT_B
+      }
       const service = makeService([], fetcher, [byFolder])
       const read = await service.skills()
       expect(read.error).toBeNull()
@@ -1582,6 +1587,118 @@ describe('the skill catalog', () => {
       expect(state.asked.some((url) => url.startsWith('codeload'))).toBe(false)
     })
 
+    /** So many small files of a skill, all with one content. */
+    const many = (skill: string, count: number): Files =>
+      Object.fromEntries(
+        Array.from({ length: count }, (_, i) => [`skills/${skill}/assets/${i}.txt`, 'x']),
+      )
+    const installed = async () =>
+      (await readdir(path.join(userDataPath, 'marketplace', 'skills')).catch(() => [])).length
+
+    it('lists skills over the limits with the reason, and installs up to 5,000 files', async () => {
+      const { state, fetcher } = github({
+        [COMMIT_A]: {
+          'skills/large/SKILL.md': SKILL_MD('large'),
+          'skills/large/video.mp4': HUGE,
+          'skills/many/SKILL.md': SKILL_MD('many'),
+          ...many('many', 1_200),
+          'skills/wide/SKILL.md': SKILL_MD('wide'),
+          ...many('wide', 5_000),
+        },
+      })
+      const service = makeService([], fetcher, [byFolder])
+      const { catalog } = await service.skills()
+      expect(catalog.map((skill) => [skill.name, skill.blocked])).toEqual([
+        ['large', 'The skill is larger than 50 MB'],
+        ['many', undefined],
+        ['wide', 'The skill holds more than 5000 files'],
+      ])
+      state.asked = []
+      for (const name of ['large', 'wide']) {
+        await expect(service.add({ kind: 'catalog', id: `example/kit:${name}` })).rejects.toThrow(
+          'The skill',
+        )
+      }
+      // A page that is only looked at reads the list alone.
+      const page = await service.skillFiles({ id: 'example/kit:many' })
+      expect(page.truncated).toBe(true)
+      expect(state.asked).toEqual([])
+      // The reason is still there after a restart.
+      const again = await makeService([], fetcher, [byFolder]).skills()
+      expect(again.catalog.map((skill) => Boolean(skill.blocked))).toEqual([true, false, true])
+
+      const added = await service.add({ kind: 'catalog', id: 'example/kit:many' })
+      expect(await readdir(path.join(service.managedSkillDir(added), 'assets'))).toHaveLength(1_200)
+      // Now that the copy has every file, it is installed from there.
+      await service.add({ kind: 'catalog', id: 'example/kit:many' })
+    }, 60_000)
+
+    it('installs nothing of a download that fails or is cancelled, and goes on from there', async () => {
+      const parts = Array.from({ length: 30 }, (_, i) => `skills/alpha/part-${i}.md`)
+      const { state, fetcher } = github({
+        [COMMIT_A]: {
+          'skills/alpha/SKILL.md': SKILL_MD('alpha'),
+          ...Object.fromEntries(parts.map((name) => [name, name])),
+        },
+      })
+      const service = makeService([], fetcher, [byFolder])
+      await service.skills()
+      const id = 'example/kit:alpha'
+      const reads = () => state.asked.filter((url) => url.includes('/part-')).length
+
+      state.asked = []
+      state.onFile = (name) => {
+        if (name === parts[20]) throw new Error('socket closed')
+      }
+      await expect(service.add({ kind: 'catalog', id })).rejects.toThrow('socket closed')
+      expect(await installed()).toBe(0)
+
+      state.onFile = () => service.cancelAdd(id)
+      await expect(service.add({ kind: 'catalog', id })).rejects.toMatchObject({
+        data: { reason: ADD_CANCELLED },
+      })
+      expect(await installed()).toBe(0)
+
+      state.asked = []
+      state.onFile = () => {}
+      const added = await service.add({ kind: 'catalog', id })
+      expect(reads()).toBeLessThan(15)
+      expect(await readdir(service.managedSkillDir(added))).toHaveLength(31)
+    })
+
+    it('reads a copy that left out large skills once more though its commit is the same', async () => {
+      const files = {
+        'skills/alpha/SKILL.md': SKILL_MD('alpha'),
+        'skills/wide/SKILL.md': SKILL_MD('wide'),
+        ...many('wide', 1_500),
+      }
+      const { fetcher } = github({ [COMMIT_A]: files })
+      const file = skillsCatalogFile(userDataPath, () => {})
+      await putFiles(path.join(userDataPath, 'marketplace', 'catalog', 'example-kit', COMMIT_A), {
+        'alpha/SKILL.md': SKILL_MD('alpha'),
+      })
+      const alpha = { name: 'alpha', description: 'Alpha.', path: 'skills/alpha' }
+      const now = Date.now()
+      const before = {
+        fetchedAt: now,
+        commit: COMMIT_A,
+        etag: null,
+        dir: COMMIT_A,
+        skills: [{ ...alpha, license: null, allowedTools: [] }],
+        naming: 2,
+      }
+      file.save({
+        version: 2,
+        repositories: { 'example/kit': before as unknown as RepositoryCopy },
+      })
+      await file.flush()
+      let time = now
+      const service = makeService([], fetcher, [byFolder], () => time)
+      expect(await listed(service)).toEqual({ alpha: 'alpha' })
+      time += 25 * 60 * 60_000
+      expect(await listed(service)).toEqual({ alpha: 'alpha', wide: 'wide' })
+    })
+
     it('adds from a repository whose archive is over 64 MB', async () => {
       const { state, fetcher } = github({ [COMMIT_A]: kitFiles('one') })
       const service = makeService([], fetcher, [])
@@ -1620,6 +1737,18 @@ describe('the skill catalog', () => {
       const added = await service.add({ kind: 'github', url: `${url}/mobile` })
       expect(added).toMatchObject({ name: 'mobile', displayName: 'Mobile Design' })
     })
+  })
+
+  it('lists a skill of an archive that is over the limits with the reason', async () => {
+    const files = Array.from({ length: 1_000 }, (_, i) => ({
+      name: `kit-main/skills/wide/${i}.txt`,
+      data: 'x',
+    }))
+    const skill = { name: 'kit-main/skills/wide/SKILL.md', data: SKILL_MD('wide') }
+    const tar = gzTar([skill, ...files], COMMIT_A)
+    const service = makeService([], async () => new Response(tar), [spec('kit')])
+    const { catalog } = await service.skills()
+    expect(catalog.map((item) => item.blocked)).toEqual(['The skill holds more than 1000 files'])
   })
 
   it('lists each repository once, with folders inside it', () => {
