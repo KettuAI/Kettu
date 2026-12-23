@@ -533,34 +533,30 @@ export function mapPullRequestStack(raw: unknown, url: string): PullRequestStack
   }
 }
 
-/**
- * Maps the JSON of `gh pr list` to a branch lookup. When several pull requests share a
- * head branch, an open one wins over a closed one, then the first (newest) one.
- */
-export function mapBranchPullRequests(
-  raw: unknown,
-  headOwner: string | null = null,
-): Map<string, BranchPullRequest> {
+/** A listed pull request with its head: the branch, and the account whose repository has it. */
+export interface PullRequestHead {
+  branch: string
+  /** Empty when the head repository is gone. */
+  owner: string
+  pullRequest: BranchPullRequest
+}
+
+/** Maps the JSON of `gh pr list`, newest first. */
+export function mapPullRequestHeads(raw: unknown): PullRequestHead[] {
   if (!Array.isArray(raw)) throw new LocalizedError({ key: 'git.unexpected.pullRequestList' })
-  const byBranch = new Map<string, BranchPullRequest>()
+  const heads: PullRequestHead[] = []
   for (const item of raw) {
     if (!isObject(item)) continue
     const branch = text(item.headRefName)
     const url = text(item.url)
     const number = typeof item.number === 'number' ? item.number : NaN
     if (!branch || !url || Number.isNaN(number)) continue
-    if (headOwner !== null) {
-      const owner = isObject(item.headRepositoryOwner) ? text(item.headRepositoryOwner.login) : ''
-      if (owner.toLowerCase() !== headOwner.toLowerCase()) continue
-    }
+    const owner = isObject(item.headRepositoryOwner) ? text(item.headRepositoryOwner.login) : ''
     const state = pullRequestState(item)
     const failing = state === 'open' && summarizeChecks(item.statusCheckRollup).state === 'failing'
-    const entry = { number, state, url, failing }
-    const existing = byBranch.get(branch)
-    const live = (state: PullRequestState): boolean => state === 'open' || state === 'draft'
-    if (!existing || (!live(existing.state) && live(entry.state))) byBranch.set(branch, entry)
+    heads.push({ branch, owner, pullRequest: { number, state, url, failing } })
   }
-  return byBranch
+  return heads
 }
 
 /** How long a live session/board waits before polling its branch PR again. */

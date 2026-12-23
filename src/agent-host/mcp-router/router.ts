@@ -145,6 +145,8 @@ export interface RouterDeps {
   home: string
   log: LogFn
   fetch?: typeof fetch
+  /** Whether a server is at the address on this computer that its plugin declares. */
+  declaredLocal?(server: MarketServer): boolean
   /** Anti-DNS-rebinding public HTTPS fetch used for non-local remote servers. */
   publicFetch?: typeof fetch
   /** How command servers are started and stopped, their trees recorded with the agents'. */
@@ -737,7 +739,7 @@ export class McpRouter {
       throw new McpEndpointError('Cannot build a remote fetch for a non-HTTP server.')
     }
     const address = new URL(server.spec.url)
-    const allowLocalFetch = allowsLocalMcpFetch(server)
+    const allowLocalFetch = allowsLocalMcpFetch(server, this.deps.declaredLocal?.(server))
     const base = allowLocalFetch
       ? (this.deps.fetch ?? fetch)
       : (this.deps.publicFetch ??

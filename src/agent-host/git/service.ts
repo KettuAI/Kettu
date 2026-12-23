@@ -78,7 +78,7 @@ import {
 import {
   fetchFailedRunLog,
   fetchPullRequestReviewContext,
-  listBranchPullRequests,
+  listPullRequestHeads,
   probeToolsDetailed,
   searchRepositoryReferences,
   viewAvatarUrl,
@@ -86,17 +86,20 @@ import {
   viewIssueByUrl,
   viewPullRequestByUrl,
   viewPullRequestStackByUrl,
+  type GhOutcome,
 } from './gh'
-import { nextPollDelayMs } from './github'
+import { nextPollDelayMs, type PullRequestHead } from './github'
 import { createKnownGitlabHostsReader, viewCurrentMergeRequest } from './glab'
 import {
   ghRepository,
+  matchBranchPullRequests,
   mergeRequestLookup,
   pullRequestListings,
   pullRequestLookups,
   type PullRequestListing,
 } from './pull-request-target'
 import type { GlabFailureReason } from './gitlab'
+import type { GithubRepo } from './parse'
 import {
   MERGE_RECHECK_MS,
   mergePullRequest,
@@ -473,11 +476,8 @@ export function createGitService(
   const pullRequestCache = new Map<string, { at: number; value: PullRequest }>()
   const pullRequestLoads = new Map<string, Promise<PullRequest>>()
   /** 按 GitHub owner/repo 聚合的分支 PR 列表短期缓存与单飞请求，避免多 worktree 重复调用 gh pr list。 */
-  const branchListCache = new Map<string, { at: number; value: Map<string, BranchPullRequest> }>()
-  const branchListLoads = new Map<
-    string,
-    Promise<Awaited<ReturnType<typeof listBranchPullRequests>>>
-  >()
+  const branchListCache = new Map<string, { at: number; value: PullRequestHead[] }>()
+  const branchListLoads = new Map<string, ReturnType<typeof listPullRequestHeads>>()
   const issueCache = new Map<string, { at: number; value: IssueLookup }>()
   const issueLoads = new Map<string, Promise<IssueLookup>>()
   const stackCache = new Map<string, { at: number; value: PullRequestStackLookup }>()
@@ -598,15 +598,17 @@ export function createGitService(
         )
       }
 
-      const branchEntry = state.branchPullRequests.get(nextPr.head)
-      if (branchEntry && branchEntry.url === nextPr.url) {
-        const failing = nextPr.state === 'open' && nextPr.checks.state === 'failing'
-        if (branchEntry.state !== nextPr.state || branchEntry.failing !== failing) {
-          const nextMap = new Map(state.branchPullRequests)
-          nextMap.set(nextPr.head, { ...branchEntry, state: nextPr.state, failing })
-          setBranchPullRequests(state, nextMap)
-        }
+      // A checked out fork's branch may have another name here than the pull request's head.
+      const failing = nextPr.state === 'open' && nextPr.checks.state === 'failing'
+      let changed = false
+      const nextMap = new Map(state.branchPullRequests)
+      for (const [branch, entry] of nextMap) {
+        if (entry.url !== nextPr.url) continue
+        if (entry.state === nextPr.state && entry.failing === failing) continue
+        nextMap.set(branch, { ...entry, state: nextPr.state, failing })
+        changed = true
       }
+      if (changed) setBranchPullRequests(state, nextMap)
     }
   }
 
@@ -1538,21 +1540,21 @@ export function createGitService(
     }
   }
 
-  function branchListKey({ repository, headOwner }: PullRequestListing): string {
-    return `${ghRepository(repository)}\0${headOwner ?? ''}`.toLowerCase()
-  }
-
   async function loadBranchPullRequests(
     listings: readonly PullRequestListing[],
+    entries: readonly [string, string][],
     projectPath: string,
-  ): Promise<Awaited<ReturnType<typeof listBranchPullRequests>>> {
+  ): Promise<GhOutcome<Map<string, BranchPullRequest>>> {
     const outcomes = await Promise.all(
-      listings.map((listing) => loadSharedBranchPullRequests(listing, projectPath)),
+      listings.map(async (listing) => ({
+        listing,
+        outcome: await loadSharedPullRequestHeads(listing.repository, projectPath),
+      })),
     )
     const merged = new Map<string, BranchPullRequest>()
-    for (const outcome of outcomes) {
+    for (const { listing, outcome } of outcomes) {
       if (!outcome.ok) return outcome
-      for (const [branch, entry] of outcome.value) {
+      for (const [branch, entry] of matchBranchPullRequests(listing, outcome.value, entries)) {
         if (!merged.has(branch)) merged.set(branch, entry)
       }
     }
@@ -1560,18 +1562,18 @@ export function createGitService(
   }
 
   /** 同源 GitHub 仓库的分支 PR 列表按 30s 缓存与单飞请求复用，消除多 worktree 并发 gh pr list。 */
-  async function loadSharedBranchPullRequests(
-    listing: PullRequestListing,
+  async function loadSharedPullRequestHeads(
+    repository: GithubRepo,
     projectPath: string,
-  ): Promise<Awaited<ReturnType<typeof listBranchPullRequests>>> {
-    const repoKey = branchListKey(listing)
+  ): ReturnType<typeof listPullRequestHeads> {
+    const repoKey = ghRepository(repository).toLowerCase()
     const cached = branchListCache.get(repoKey)
     if (cached && now() - cached.at < PULL_REQUEST_MIN_INTERVAL_MS) {
       return { ok: true, value: cached.value }
     }
     const existing = branchListLoads.get(repoKey)
     if (existing) return existing
-    const load = listBranchPullRequests(exec, projectPath, listing)
+    const load = listPullRequestHeads(exec, projectPath, repository)
       .then((outcome) => {
         if (outcome.ok) {
           branchListCache.set(repoKey, { at: now(), value: outcome.value })
@@ -1613,7 +1615,7 @@ export function createGitService(
       branch === null
         ? null
         : viewCurrentPullRequest(exec, state.projectPath, pullRequestLookups(status, entries)),
-      loadBranchPullRequests(pullRequestListings(status, entries), state.projectPath),
+      loadBranchPullRequests(pullRequestListings(status, entries), entries, state.projectPath),
     ])
     const view =
       found?.ok && branch !== null
@@ -1797,10 +1799,7 @@ export function createGitService(
   function invalidateBranchListFor(state: ProjectState): void {
     const github = state.status?.remote?.github
     if (!github) return
-    const prefix = `${ghRepository(github)}\0`.toLowerCase()
-    for (const key of branchListCache.keys()) {
-      if (key.startsWith(prefix)) branchListCache.delete(key)
-    }
+    branchListCache.delete(ghRepository(github).toLowerCase())
   }
 
   /**

@@ -17,7 +17,7 @@ What the plugin adds is the plugin's, like what its package holds. It shows on t
 | `command` | `stdio`                  | A program on the user's `PATH`, or a file of the package starting with `./` |
 | `args`    | `stdio`, optional        | A list of texts                                                             |
 | `env`     | `stdio`, optional        | Variables by name                                                           |
-| `url`     | `streamable-http`, `sse` | `https:`, or `http:` to this computer                                       |
+| `url`     | `streamable-http`, `sse` | `https:` to a public address, or `http:` to this computer (from 0.1.99)     |
 | `headers` | the same, optional       | Headers by name                                                             |
 
 It is the entry of a package's [`mcp.json`](../plugins.md#portable-mcpjson) with its name beside it, goes through the same check, and `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` in `args` and `env` are filled in the same way.
