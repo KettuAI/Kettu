@@ -12,6 +12,12 @@ export const SIDEBAR_WIDTH_MAX = 400
 /** Minimum drag room kept between the toolbar's left and right button groups (px). */
 export const TOOLBAR_DRAG_GAP = 6
 
+/**
+ * Room between the two groups while the sidebar is hidden, when they close up (px). The row keeps
+ * less when the sidebar's width leaves less; `.ui-as-corner::after` in shell.css draws it.
+ */
+export const TOOLBAR_CLOSED_GAP = 12
+
 /** Extra room needed before a folded toolbar button unfolds again (px). */
 export const TOOLBAR_FOLD_HYSTERESIS = 4
 
@@ -56,6 +62,8 @@ export interface ToolbarFoldResult {
   visibleLeft: ToolbarItem[]
   visibleRight: ToolbarItem[]
   showMore: boolean
+  /** Room left between the two groups (px). */
+  gap: number
 }
 
 function sumWidths(items: readonly ToolbarFoldItem[]): number {
@@ -104,6 +112,7 @@ export function computeToolbarFold(input: ToolbarFoldInput): ToolbarFoldResult {
       visibleLeft: input.leftItems.map((item) => item.id),
       visibleRight: input.rightItems.map((item) => item.id),
       showMore: false,
+      gap: 0,
     }
   }
 
@@ -142,6 +151,7 @@ export function computeToolbarFold(input: ToolbarFoldInput): ToolbarFoldResult {
     visibleLeft: input.leftItems.slice(leftFolded).map((item) => item.id),
     visibleRight: input.rightItems.slice(rightFolded).map((item) => item.id),
     showMore: target > 0,
+    gap: Math.max(0, room[target]! + dragGap),
   }
 }
 

@@ -1130,6 +1130,7 @@ export function SurfaceTabs({
   const asked = closing[0] ?? null
   return (
     <div
+      data-corner-head={maximized ? '' : undefined}
       className={cn(
         'kp-head kp-head--tabs app-region-drag',
         SHEET_HEAD,
