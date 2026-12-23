@@ -175,7 +175,6 @@ Name each event under `events` in the manifest: the event wakes the script, and 
 | `session.activityChanged`                | `sessions.summary` |                                                             | every origin            |
 | `session.output`                         | `sessions.content` | no `session`: `{ sessionId, origin, chunks }`               | every origin            |
 | `session.started`                        | `sessions.summary` |                                                             | the user's own sessions |
-| `session.turnStarted`                    | `sessions.summary` |                                                             | the user's own sessions |
 | `session.turnEnded`                      | `sessions.summary` | `outcome`, `durationMs`; `usage` only with `usage.read` too | the user's own sessions |
 | `session.toolFinished`                   | `sessions.summary` | `kind`, `status`; `title` only with `sessions.content`      | the user's own sessions |
 
@@ -183,7 +182,7 @@ Name each event under `events` in the manifest: the event wakes the script, and 
 
 ### `session.activityChanged`
 
-A tool started or ended, a step of the plan was done, the phase or the state changed, something began or stopped in the background, or a request came to wait. The first change comes at once. Those that follow within 400 ms come together, as one event with the session as it is by then, so a session sends at most about three a second and the last state always arrives. An event tells what is so now, not what happened: a tool that ran for 20 ms may never be seen. Use `session.toolFinished` to count tools.
+A tool started or ended, a step of the plan was done, the phase or the state changed, something began or stopped in the background, or a request came to wait. The first change comes at once. Those that follow within 400 ms come together, as one event with the session as it is by then, so a session sends at most about three a second and the last state always arrives. No event is only for the start of a turn: this one comes then, with `state` at `running` and `turnStartedAt` set. An event tells what is so now, not what happened: a tool that ran for 20 ms may never be seen. Use `session.toolFinished` to count tools.
 
 ```js
 const working = new Map()

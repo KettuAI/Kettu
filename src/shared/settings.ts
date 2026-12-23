@@ -404,6 +404,7 @@ export interface SettingsFile {
     botWork: boolean // a Bot's background work session finished a turn or failed
     updates: boolean // Kettu's new version downloaded, or waiting for a step of the user's
     planLimits: boolean // a plan limit window at 90%, used up, or reset after it was used up
+    plugins: boolean // what plugins say with the system.notify permission
     sound: boolean
     soundTiming: NotificationSoundTiming // play only in background or always
     sounds: NotificationSoundMap // per-scenario preset; merged by scenario on update
@@ -1384,6 +1385,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     botWork: false,
     updates: true,
     planLimits: true,
+    plugins: true,
     sound: false,
     soundTiming: DEFAULT_NOTIFICATION_SOUND_TIMING,
     sounds: { ...DEFAULT_NOTIFICATION_SOUNDS },

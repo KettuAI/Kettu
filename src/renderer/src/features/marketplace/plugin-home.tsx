@@ -22,15 +22,18 @@ import {
   Message01Icon,
   Search01Icon,
   SidebarRightIcon,
+  SquareLock02Icon,
   Tick02Icon,
   UserMultiple02Icon,
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { sortedBotsForHost } from '@shared/bot-sidebar-dedupe'
+import { TOOL_STOP_AGENTS } from '@shared/plugin-controls'
 import { parseLinkPattern } from '@shared/plugin-refs'
 import { slotOffered, slotSpec } from '@shared/plugin-slots'
 import {
+  declaredSettings,
   missingSettings,
   PLUGIN_LOG_BUFFER_LIMIT,
   pluginItemId,
@@ -91,10 +94,13 @@ import {
   restoreSkippedUpdate,
   setPluginOn,
 } from './plugin-actions'
+import { PluginBackgroundSection } from './plugin-background'
 import { useInstalledPlugins, usePluginPublisher } from './plugin-hooks'
 import { Line, PermissionLine, PluginUpdateDialog } from './plugin-install'
+import { PluginListenersSection } from './plugin-listeners'
 import { takePluginLanding, usePluginLanding, type PluginLanding } from './plugin-landing'
 import {
+  addedRows,
   contentsRows,
   mergeTemplateRows,
   missingWords,
@@ -104,8 +110,10 @@ import {
   SCRIPT_ICON,
   settingRow,
 } from './plugin-model'
+import { PluginControlsSection } from './plugin-controls'
+import { PluginNeedsSection } from './plugin-needs'
 import { PluginRecallPanel } from './plugin-recall-panel'
-import { PluginChannelSection, PluginSettingRow } from './plugin-settings'
+import { PluginChannelSection, PluginSettingCards } from './plugin-settings'
 import {
   PluginControls,
   PluginInstalledSide,
@@ -804,6 +812,7 @@ function PluginBody({
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
+  const agentName = useAgentName()
   const { entries: workflows } = useWorkflows()
   const [removing, setRemoving] = useState(false)
   const [loadedTemplates, setLoadedTemplates] = useState<{
@@ -871,26 +880,18 @@ function PluginBody({
     allItemRows.filter((row) => row.kind !== 'command' && row.kind !== 'role'),
     liveTemplates,
   )
-  const manifestCmdRoleRows = allItemRows.filter(
+  const added = addedRows(plugin.added)
+  const manifestCmdRoleRows = [...allItemRows, ...added].filter(
     (row) => row.kind === 'command' || row.kind === 'role',
   )
   return (
     <FlashContext.Provider value={flash}>
       <div className="k-mkt-body__main kettu-sd k-plug-home">
         <PluginDiagnosticsSection plugin={plugin} state={state} logsHandle={logsHandle} />
-        {contents.settings.length > 0 && (
-          <section className="k-plug-sec" data-attention={attention || undefined}>
+        {declaredSettings(contents).length > 0 && (
+          <section className="k-plug-sec">
             <h3>{t('plugin.page.settings')}</h3>
-            <div className="ui-sg-card">
-              {contents.settings.map((setting) => (
-                <PluginSettingRow
-                  key={setting.key}
-                  plugin={plugin}
-                  setting={setting}
-                  focus={setting.key === focus}
-                />
-              ))}
-            </div>
+            <PluginSettingCards plugin={plugin} missing={attention ? missing : []} focus={focus} />
             {attention && (
               <p className="k-plug-missing" role="status">
                 <Icon icon={Alert02Icon} size={14} />
@@ -899,13 +900,22 @@ function PluginBody({
             )}
           </section>
         )}
+        <PluginControlsSection plugin={plugin} />
         {(contents.channels ?? []).map((channel) => (
           <PluginChannelSection key={channel.id} plugin={plugin} channel={channel} />
         ))}
         <StatusSection plugin={plugin} />
+        <PluginListenersSection plugin={plugin} />
+        <PluginBackgroundSection plugin={plugin} />
         <WhereSection plugin={plugin} />
+        <PluginNeedsSection plugin={plugin} />
         <PluginCommandsAndRolesSection pluginId={plugin.id} fallbackRows={manifestCmdRoleRows} />
         <PluginItemsSection rows={nonCommandRoleRows} resolveOpen={resolveOpenItem} />
+        <PluginItemsSection
+          heading={t('plugin.item.added')}
+          rows={added.filter((row) => row.kind !== 'command')}
+          resolveOpen={resolveOpenItem}
+        />
         {contents.script && (
           <section className="k-plug-sec">
             <h3>
@@ -921,6 +931,19 @@ function PluginBody({
               {permissions.map((row) => (
                 <PermissionLine key={row.permission} row={row} />
               ))}
+              {contents.events.includes('session.beforeTool') && (
+                <Line
+                  icon={SquareLock02Icon}
+                  title={t('plugin.script.stopsTools', {
+                    agents: new Intl.ListFormat(currentLocale(), { type: 'conjunction' })
+                      .formatToParts(TOOL_STOP_AGENTS.map(agentName))
+                      // Chinese sets a space between its own words and Latin names.
+                      .map(({ value }) => value.replace(/^\p{Script=Han}+$/u, ' $& '))
+                      .join(''),
+                  })}
+                  note={t('plugin.script.stopsToolsNote')}
+                />
+              )}
               {contents.hooks && (
                 <Line
                   icon={Alert02Icon}
@@ -1050,19 +1073,8 @@ function PluginCommandsAndRolesSection({
   )
 }
 
-/**
- * The line under the head: a limit the script has run into, else what it says about itself (errors
- * use the crash banner).
- */
+/** The line under the head: what the script says about itself (errors use the crash banner). */
 function StatusLine({ plugin, state }: { plugin: InstalledKettuPlugin; state: PluginState }) {
-  if (state !== 'error' && plugin.heldBack) {
-    return (
-      <p className="k-plug-status" data-state="warn" data-selectable="" role="status">
-        <Icon icon={Alert02Icon} size={14} />
-        {plugin.heldBack}
-      </p>
-    )
-  }
   if (state === 'error' || !plugin.status) return null
   return (
     <p className="k-plug-status" data-selectable="">

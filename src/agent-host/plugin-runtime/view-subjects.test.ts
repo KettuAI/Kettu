@@ -52,7 +52,7 @@ const call: PluginViewAbout = { kind: 'tool', entry: 'run', sessionId: 's1', cal
 describe('what a view is shown for', () => {
   it('is only what the entry that holds the view takes', async () => {
     const { subjects: of, file } = subjects({
-      file: { at: '/work/data/a.CSV', size: 3, text: 'a,b' },
+      file: { at: 'Work/data/a.CSV', size: 3, text: 'a,b' },
     })
     expect(await of.of('on', 'board', { kind: 'card', entry: 'card' })).toEqual({
       slot: 'overview.card',
@@ -79,12 +79,12 @@ describe('what a view is shown for', () => {
 
   it('counts every file it was given in the plugin’s activity', async () => {
     const { subjects: of, record } = subjects({
-      file: { at: '/work/data/a.CSV', size: 3, text: 'a' },
+      file: { at: 'Work/data/a.CSV', size: 3, text: 'a' },
     })
     await of.of('on', 'table', csv)
     expect(record).toHaveBeenCalledWith('on', {
       kind: 'file-read',
-      target: '/work/data/a.CSV',
+      target: 'Work/data/a.CSV',
       received: 3,
     })
   })

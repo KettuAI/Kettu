@@ -30,6 +30,8 @@ const SINGLE_HEADER =
   'Assigned target agent & model (invoke `start_session` with these exact parameters for the referenced task):'
 const PLURAL_HEADER =
   'Assigned target agents & models (invoke `start_session` with these exact parameters for each referenced subtask):'
+/** The lines a block of assigned agents and models starts with. */
+export const MODEL_MENTION_HEADERS: readonly string[] = [SINGLE_HEADER, PLURAL_HEADER]
 
 /**
  * An inline agent & model assignment reference stored in a composer draft (`[[model:<id>]]`)

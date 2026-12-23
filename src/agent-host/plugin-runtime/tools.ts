@@ -5,10 +5,12 @@
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import type { AgentId } from '@shared/agents'
+import { isExternalStarter } from '@shared/external-mcp'
 import { PluginRequestError } from '@shared/plugin-host'
 import { pluginToolName, toolTrigger, type PluginToolSchema } from '@shared/plugins'
 import type { InstalledTool } from '../plugins/service'
 import type { LogFn } from '../storage'
+import { PluginSessionCalls } from './session-calls'
 
 /** The most of a tool's answer an agent is given, cut at its end. */
 export const TOOL_RESULT_CHARS = 100_000
@@ -116,6 +118,9 @@ function answerText(answer: unknown): string {
 }
 
 export class PluginTools {
+  /** The sessions whose agents a plugin's tools work for now. */
+  readonly sessionCalls = new PluginSessionCalls()
+
   constructor(private readonly deps: PluginToolsDeps) {}
 
   /** The tools by their names on the service. A name two plugins would share goes to the first. */
@@ -187,7 +192,11 @@ export class PluginTools {
     if ('error' in checked) return failed(checked.error)
     try {
       await this.deps.client.activate(tool.pluginId, toolTrigger(tool.name))
-      const answer = await this.deps.client.call(tool.pluginId, tool.name, [checked.value])
+      // An external MCP client is no session the plugin could work for.
+      const session = isExternalStarter(sessionId) ? null : sessionId
+      const answer = await this.sessionCalls.during(tool.pluginId, session, () =>
+        this.deps.client.call(tool.pluginId, tool.name, [checked.value, { session }]),
+      )
       return { content: [{ type: 'text', text: answerText(answer) }] }
     } catch (error) {
       const reason = reasonOf(error)

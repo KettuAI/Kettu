@@ -975,6 +975,11 @@
       "description": "某个额度用到 90%、用完，或者用完后重置了。",
       "keywords": "额度 限额 套餐 用量 limit"
     },
+    "plugins": {
+      "name": "插件",
+      "description": "插件发出的通知，标题里会写明是哪个插件。",
+      "keywords": "插件 扩展 通知 提醒 plugin"
+    },
     "sound": {
       "name": "播放提示音",
       "description": "为审批弹窗、回合完成、Bot、子任务与报错分别配置克制的短提示音，支持点击试听。",
@@ -2611,7 +2616,11 @@
         "description": "添加未出现在内置列表中的自定义或中转模型 ID。",
         "addButton": "添加模型 ID…"
       }
-    }
+    },
+    "fromPlugin": "来自 {{plugin}}",
+    "plugin": "插件",
+    "pluginNote": "这个智能体由它添加，也随它一起移除。",
+    "openPlugin": "打开插件"
   },
   "about": {
     "version": {
@@ -4870,6 +4879,7 @@
   },
   "memory": {
     "keywords": "记忆 记住 忘掉 笔记 偏好 全局 项目 memory remember forget notes global project",
+    "forgotten_other": "{{plugin}} 删除了 {{count}} 条记忆",
     "switch": {
       "name": "使用记忆",
       "on": "打开时，每个智能体开会话都会拿到记忆，也能往里记。在 Kettu 的会话里，Harness 自己的记忆会关掉。",
@@ -5713,7 +5723,8 @@
         "confirmAction": "移除"
       },
       "offEverywhere": "已关闭，不在任何菜单里",
-      "rename": "改名"
+      "rename": "改名",
+      "pluginNote": "密钥和地址在插件里设置。在某个智能体里打开后，那个智能体才会用它。"
     },
     "add": {
       "title": "添加服务商",
