@@ -1090,6 +1090,7 @@ export class AcpV2Connection implements AgentConnection {
     this.connection = app.connect(this.tap(transport.stream))
     this.acpMetrics = new AcpMetrics({
       target: (id) => this.targets.get(id),
+      ...(hooks.requestLog ? { log: hooks.requestLog } : {}),
     })
     void this.connection.closed.then(() => {
       this.agyStreamRetry?.stop()

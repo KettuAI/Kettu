@@ -61,7 +61,8 @@ function strings(value: unknown, name: RegExp): [string, string][] | null {
   return entries as [string, string][]
 }
 
-function loopback(host: string): boolean {
+/** Whether a URL's host is this computer, where a package's server may use plain `http`. */
+export function loopback(host: string): boolean {
   return host === 'localhost' || host === '[::1]' || /^127(\.\d{1,3}){3}$/.test(host)
 }
 

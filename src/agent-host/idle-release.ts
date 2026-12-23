@@ -216,6 +216,8 @@ export class IdleRelease {
   private generation = 0
   private inflight: Promise<void> | null = null
   private failed = false
+  /** Whether the setting was `auto` when last looked at. */
+  private auto = false
 
   constructor(private readonly deps: IdleReleaseDeps) {}
 
@@ -226,6 +228,7 @@ export class IdleRelease {
   start(): void {
     if (this.started) return
     this.started = true
+    this.auto = this.deps.settings().release === 'auto'
     this.syncTimer()
   }
 
@@ -263,10 +266,21 @@ export class IdleRelease {
     return this.state()
   }
 
-  /** The fallback or the setting changed: polling state and idle sessions are looked at again. */
+  /**
+   * The fallback or the setting changed: polling state and idle sessions are looked at again. A
+   * switch to `auto` reads the memory first, since nothing read it under the other modes.
+   */
   notify(): void {
+    const switched = !this.auto && this.deps.settings().release === 'auto'
+    this.auto = this.deps.settings().release === 'auto'
     this.syncTimer()
-    this.deps.changed()
+    if (!this.started || !switched) {
+      this.deps.changed()
+      return
+    }
+    void this.readNow().then(() => {
+      if (this.started) this.deps.changed()
+    })
   }
 
   private shouldPoll(): boolean {
