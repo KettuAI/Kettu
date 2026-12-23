@@ -39,6 +39,7 @@ import { loadSiteIcons, useSiteIcon } from '@renderer/stores/site-icons'
 import { shortLinkPath, type Chip } from './chips'
 import { MODE_GLYPH, modeLook } from './modes'
 import { useSessionMentionDeleted } from './session-mentions'
+import { useLevelName } from './level-name'
 import { Glyph } from '@renderer/features/shell/glyph'
 
 /** How a chip stands: as typed, under the pointer, chosen in the text, or naming what is gone. */
@@ -305,7 +306,9 @@ function ModelBody({
   const modeLabel = chip.model.modeLabel ?? modeId
   const look = modeId ? modeLook(modeId) : null
   const modeIsFull = Boolean(modeId && (look === 'full' || isFullAccessMode(modeId)))
-  const effortLabel = chip.model.effortLabel ?? chip.model.effort ?? null
+  const levelName = useLevelName()
+  const effort = chip.model.effort ?? chip.model.effortLabel
+  const effortLabel = effort ? levelName(effort, chip.model.effortLabel) : null
 
   return (
     <>

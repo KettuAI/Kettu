@@ -181,6 +181,10 @@
     opacity: 1;
     pointer-events: auto;
   }
+  /* One avatar or +N beside the room of the two buttons. */
+  .kettu-host-row[data-has-tools] .kettu-row-end:has(> .kettu-bot-fold) {
+    min-width: calc(76px * var(--ui-scale));
+  }
   .kettu-host-row .kettu-row-end > .kettu-bot-fold + .kettu-host-row__end {
     min-width: calc(48px * var(--ui-scale));
     transition: opacity var(--duration-fast) ease;

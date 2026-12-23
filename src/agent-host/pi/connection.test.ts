@@ -5684,11 +5684,11 @@ describe('Pi native modelLevels and thinking-level fallback (#6306)', () => {
         type: 'select',
         value: 'medium',
         choices: [
-          { value: 'off', name: 'Thinking: off' },
-          { value: 'minimal', name: 'Thinking: minimal' },
-          { value: 'low', name: 'Thinking: low' },
-          { value: 'medium', name: 'Thinking: medium' },
-          { value: 'high', name: 'Thinking: high' },
+          { value: 'off', name: 'Off' },
+          { value: 'minimal', name: 'Minimal' },
+          { value: 'low', name: 'Low' },
+          { value: 'medium', name: 'Medium' },
+          { value: 'high', name: 'High' },
         ],
       })
       expect(levels?.['relay/mapped-reasoner']).toMatchObject({
@@ -5697,10 +5697,10 @@ describe('Pi native modelLevels and thinking-level fallback (#6306)', () => {
         type: 'select',
         value: 'low',
         choices: [
-          { value: 'low', name: 'Thinking: low' },
-          { value: 'high', name: 'Thinking: high' },
-          { value: 'xhigh', name: 'Thinking: xhigh' },
-          { value: 'max', name: 'Thinking: max' },
+          { value: 'low', name: 'Low' },
+          { value: 'high', name: 'High' },
+          { value: 'xhigh', name: 'Xhigh' },
+          { value: 'max', name: 'Max' },
         ],
       })
       expect('relay/unknown-flag' in (levels ?? {})).toBe(false)

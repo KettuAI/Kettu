@@ -5792,6 +5792,7 @@ describe('appearance effort picker settings', () => {
     const store = await SettingsStore.load(dir)
     expect(store.get().appearance.effortStyle).toBe('morph')
     expect(store.get().appearance.effortGlow).toBe(false)
+    expect(store.get().appearance.effortTranslated).toBe(false)
 
     for (const effortStyle of ['morph', 'vernier', 'spectrum', 'harmonic', 'classic'] as const) {
       expect(validateSettingsPatch({ appearance: { effortStyle } })).toEqual({
@@ -5804,11 +5805,15 @@ describe('appearance effort picker settings', () => {
 
     expect(() => validateSettingsPatch({ appearance: { effortStyle: 'dial' as never } })).toThrow()
     expect(() => validateSettingsPatch({ appearance: { effortGlow: 'yes' as never } })).toThrow()
+    expect(() =>
+      validateSettingsPatch({ appearance: { effortTranslated: 'zh' as never } }),
+    ).toThrow()
 
     store.update({
       appearance: {
         effortStyle: 'vernier',
         effortGlow: true,
+        effortTranslated: true,
       },
     })
     await store.flush()
@@ -5818,6 +5823,7 @@ describe('appearance effort picker settings', () => {
     const reloaded = (await SettingsStore.load(dir)).get().appearance
     expect(reloaded.effortStyle).toBe('vernier')
     expect(reloaded.effortGlow).toBe(true)
+    expect(reloaded.effortTranslated).toBe(true)
 
     const legacy = parseSettingsFile({
       version: 1,

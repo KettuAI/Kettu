@@ -156,6 +156,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   // Note: appearance.uiSize stays local-only: it depends on each computer's screen.
   'appearance.effortStyle',
   'appearance.effortGlow',
+  'appearance.effortTranslated',
   'appearance.textSize',
   'appearance.codeSize',
   'appearance.codeLigatures',
