@@ -23,6 +23,8 @@ export class StreamedText {
       case 'entry.add': {
         const { entry } = patch
         if (entry.kind !== 'agent' && entry.kind !== 'thought') return patch
+        // A replayed entry can come without its text.
+        if (typeof entry.markdown !== 'string') return patch
         const markdown = this.hold(session, entry.id, entry.markdown)
         return markdown === entry.markdown ? patch : { ...patch, entry: { ...entry, markdown } }
       }

@@ -21,7 +21,7 @@ import {
 import { effectiveBotRequestLevel, grantLevelRank } from '@shared/bot-grants'
 import type { Platform } from '@shared/platform'
 import { FROM_CHANNEL_QUOTE_CHARS, type FromChannel, type FromSession } from '@shared/thread'
-import { cutText } from '@shared/whole-text'
+import { cutText, repairCutText } from '@shared/whole-text'
 import { t } from '../i18n'
 import type { BotSessionBridge, DispatchParams } from './manager-deps'
 import type { ChannelCommandPlace } from './channels/inbound-fields'
@@ -278,7 +278,7 @@ export class ChannelInbound {
       const was = key ? before.keyTitle : (before.chatTitle ?? fallback)
       const named =
         existing.titleManuallySet === true ||
-        (was !== undefined && existing.title !== cutText(was, BOT_CHAT_TITLE_CHARS))
+        (was !== undefined && repairCutText(existing.title) !== cutText(was, BOT_CHAT_TITLE_CHARS))
       const changed: BotChat = {
         ...existing,
         channel,
