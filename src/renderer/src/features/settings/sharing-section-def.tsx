@@ -5,7 +5,7 @@ import { Share08Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { mediumAgo } from '@renderer/lib/format'
-import { useHostHas } from '@renderer/lib/host-features'
+import { useHostContext, useHostHas } from '@renderer/lib/host-features'
 import { artifactListShown, useArtifactsStore } from '@renderer/stores/artifacts'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useViewStore } from '@renderer/stores/view'
@@ -20,6 +20,7 @@ import {
   SharingPending,
 } from './sharing-section'
 import type { RowDef, SectionDef } from './model'
+import { UnlinkedRow } from './unlinked-pages'
 import { group } from './section-group'
 
 /** Each published artifact's title, read while there are published pages to name. */
@@ -45,6 +46,9 @@ export function useSharingSection(): SectionDef {
   const account = useSharingStore((s) => s.status?.cloudflare ?? null)
   const kettu = useSharingStore((s) => s.status?.kettu.account ?? null)
   const pages = useSharingStore(useShallow((s) => s.status?.published ?? []))
+  const unlinked = useSharingStore(useShallow((s) => s.status?.unlinked ?? []))
+  const unanswered = useSharingStore((s) => (s.status?.unanswered?.length ?? 0) > 0)
+  const onHost = useHostContext()
   const blocked = useSharingStore(useShallow((s) => s.status?.auto.blocked ?? []))
   // 仅在分享设置页激活时请求产物标题列表。
   const titles = usePublishedTitles(active && hostId === null && pages.length > 0)
@@ -148,8 +152,28 @@ export function useSharingSection(): SectionDef {
       setting: 'sharing.published',
       group: group('published', t('sharing.groups.published')),
       layout: 'custom',
-      render: () => <p className="ui-ss-empty">{t('sharing.published.empty')}</p>,
+      render: () => (
+        <p className="ui-ss-empty">
+          {t(unanswered ? 'sharing.published.unanswered' : 'sharing.published.empty')}
+        </p>
+      ),
     })
+  }
+  if (unlinked.length > 0) {
+    const list = group('unlinked', t('sharing.unlinked.title'), {
+      count: unlinked.length,
+      description: t('sharing.unlinked.description', onHost),
+    })
+    published.push(
+      ...unlinked.map((page): RowDef => ({
+        id: `unlinked-${page.ref}`,
+        setting: 'sharing.published',
+        item: { name: page.url, description: t('sharing.unlinked.title') },
+        group: list,
+        layout: 'custom',
+        render: () => <UnlinkedRow page={page} />,
+      })),
+    )
   }
   // Cloudflare account only shows in local mode (when Kettu cloud is off).
   if (cloudOff) rows.push(cloudflare, ...published)

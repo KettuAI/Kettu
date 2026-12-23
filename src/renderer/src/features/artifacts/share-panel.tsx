@@ -57,7 +57,7 @@ function Part({ open, children }: { open: boolean; children: ReactNode }) {
 export function SharePanel({ share, onSettings }: { share: Share; onSettings: () => void }) {
   const { t } = useTranslation('artifacts')
   const now = useNow()
-  const { page, doing, canManage } = share
+  const { page, pending, doing, canManage } = share
   const root = useRef<HTMLDivElement>(null)
   // What a part showed stays in it while it closes.
   const [lastPage, setLastPage] = useState(page)
@@ -105,7 +105,7 @@ export function SharePanel({ share, onSettings }: { share: Share; onSettings: ()
             size="lg"
             fullWidth
             value={share.target}
-            disabled={doing !== null}
+            disabled={doing !== null || pending !== null}
             onChange={share.chooseTarget}
             options={[
               { value: 'kettu', label: t('share.targets.kettu') },
@@ -116,14 +116,15 @@ export function SharePanel({ share, onSettings }: { share: Share; onSettings: ()
       )}
       <div className="k-share-block">
         {levels && (
-          <SegmentedControl<ShareAccess>
+          <SegmentedControl<ShareAccess | 'unknown'>
             aria-label={t('share.who')}
             variant="tray"
             size="lg"
             fullWidth
-            value={share.access}
-            disabled={doing !== null}
-            onChange={share.setAccess}
+            // Without an answer none is known to be the page's; the notice says which it may be.
+            value={pending ? 'unknown' : share.access}
+            disabled={doing !== null || pending !== null}
+            onChange={(next) => next !== 'unknown' && share.setAccess(next)}
             options={SHARE_ACCESS.map((access) => ({
               value: access,
               label: t(`share.access.${access}`),
@@ -148,7 +149,7 @@ export function SharePanel({ share, onSettings }: { share: Share; onSettings: ()
       </Part>
       <Notice share={share} onSettings={onSettings} />
       <Act share={share} onSettings={onSettings} />
-      <Part open={page !== null && canManage}>
+      <Part open={(page !== null && canManage) || (pending !== null && !pending.otherAccount)}>
         <Foot share={share} />
       </Part>
     </div>
@@ -272,7 +273,7 @@ function Hint({ share }: { share: Share }) {
     )
   }
   // The notice says how it may stand; a line here would say what is no longer sure.
-  if (share.unsure) return null
+  if (share.unsure || share.pending) return null
   if (target === 'cloudflare') {
     text = page || share.cloudflare ? t('share.cloudflarePublic') : t('share.selfHosted.connect')
   } else if (page || share.signedIn) {
@@ -398,6 +399,21 @@ function useNotice(share: Share, onSettings: () => void): NoticeOf | null {
   const check = { label: t('share.checkAgain'), run: share.check, busy: share.checking }
   const again = { label: t('share.tryAgain'), run: share.retry }
   if (share.doing) return null
+  if (share.pending) {
+    const may = t(`share.pending.${share.pending.access}`)
+    if (share.pending.otherAccount) {
+      return {
+        tone: 'bad',
+        text: t('share.failedStill', { reason: may, still: t('share.pending.otherAccount') }),
+      }
+    }
+    const reason = t(share.unreached ? 'share.pending.unreached' : 'share.pending.unanswered')
+    return {
+      tone: 'bad',
+      text: t('share.failedStill', { reason, still: may }),
+      next: { ...check, label: t('share.check') },
+    }
+  }
   if (page && share.unsure) {
     return { tone: 'bad', text: t(`share.unsure.${share.access}`), next: check }
   }
@@ -434,6 +450,7 @@ function useNotice(share: Share, onSettings: () => void): NoticeOf | null {
     }[failure.failed]
     return { tone: 'bad', text: still ? t('share.failedStill', { reason, still }) : reason, next }
   }
+  if (share.unmatched) return { tone: 'warn', text: t('share.unmatched'), next: settings }
   if (page?.codeLocked && share.canManage) {
     return {
       tone: 'warn',
@@ -450,6 +467,7 @@ function useNotice(share: Share, onSettings: () => void): NoticeOf | null {
   }
   if (stopped)
     return { tone: 'plain', text: t(stopped.code ? 'share.stoppedCode' : 'share.stopped') }
+  if (share.notMade) return { tone: 'plain', text: t('share.notMade') }
   if (share.skipped && share.target === 'kettu' && share.signedIn) {
     return {
       tone: 'warn',
@@ -502,7 +520,8 @@ function Act({ share, onSettings }: { share: Share; onSettings: () => void }) {
     act = {
       label: t(doing?.kind === 'publish' ? 'share.publishing' : 'share.publish'),
       busy: doing?.kind === 'publish',
-      disabled: doing !== null || share.codeInvalid || share.full !== null,
+      disabled:
+        doing !== null || share.codeInvalid || share.full !== null || share.pending !== null,
       run: share.publish,
       note: share.showsNote ? t('share.disclosure') : undefined,
     }
@@ -550,12 +569,14 @@ function pageNote(share: Share, t: TFunction<'artifacts'>): string | null {
 /** Which version the page shows, and stopping, which asks once in the same place. */
 function Foot({ share }: { share: Share }) {
   const { t } = useTranslation('artifacts')
-  const { doing, page } = share
+  const { doing, page, pending } = share
   const stopping = doing?.kind === 'stop'
   if (share.asking || stopping) {
     return (
       <div className="k-share-foot" role="group" aria-label={t('share.stop')}>
-        <span aria-live="polite">{t(stopping ? 'share.stopping' : 'share.stopAsk')}</span>
+        <span aria-live="polite">
+          {t(stopping ? 'share.stopping' : pending ? 'share.pending.stopAsk' : 'share.stopAsk')}
+        </span>
         {!stopping && (
           <Button
             variant="outline"
@@ -582,11 +603,13 @@ function Foot({ share }: { share: Share }) {
   return (
     <div className="k-share-foot">
       <span>
-        {share.follows
-          ? t('share.follows')
-          : share.behind
-            ? t('share.behind', { version: page?.version })
-            : t('share.newest')}
+        {!page
+          ? t('share.pending.foot')
+          : share.follows
+            ? t('share.follows')
+            : share.behind
+              ? t('share.behind', { version: page?.version })
+              : t('share.newest')}
       </span>
       <Button
         variant="ghost"

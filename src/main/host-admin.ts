@@ -314,6 +314,8 @@ export interface AdminSharing {
   openLink(id: unknown): Promise<SharingOpenResult>
   visitors(id: unknown): Promise<number | null>
   unpublish(id: unknown): Promise<SharingResult>
+  openPage(ref: unknown): Promise<SharingOpenResult>
+  stopPage(ref: unknown): Promise<SharingResult>
   setAuto(enabled: unknown): SharingResult
 }
 
@@ -1139,6 +1141,10 @@ export class HostAdmin {
         return this.sharing().visitors(fields(params).id)
       case 'sharing.unpublish':
         return this.sharing().unpublish(fields(params).id)
+      case 'sharing.openPage':
+        return this.sharing().openPage(fields(params).ref)
+      case 'sharing.stopPage':
+        return this.sharing().stopPage(fields(params).ref)
       case 'sharing.setAuto':
         return this.sharing().setAuto(fields(params).enabled)
       case 'updates.status': {

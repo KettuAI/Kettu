@@ -58,6 +58,7 @@ function Where({ id, canvas, latest }: { id: string; canvas: boolean; latest: nu
   const status = sharing.useSharingStore((s) => s.status)
   const [panel, setPanel] = useState(false)
   const published = status?.published.find((page) => page.id === id) ?? null
+  const unanswered = status?.unanswered?.some((sent) => sent.id === id) === true
 
   // Until the host has said what it published, or with no version to publish, nothing is offered.
   if (!status || (!published && latest === null)) return <Elsewhere />
@@ -82,7 +83,13 @@ function Where({ id, canvas, latest }: { id: string; canvas: boolean; latest: nu
     <>
       <b className="text-sm font-medium text-primary">{t('viewer.previewOnly.sharedTitle')}</b>
       <p className="text-xs text-secondary">
-        {published ? t('viewer.previewOnly.published') : t('viewer.previewOnly.unpublished')}
+        {t(
+          published
+            ? 'viewer.previewOnly.published'
+            : unanswered
+              ? 'viewer.previewOnly.unanswered'
+              : 'viewer.previewOnly.unpublished',
+        )}
       </p>
       {published && latest !== null && published.version < latest && (
         <p className="text-xs text-secondary">
@@ -107,7 +114,7 @@ function Where({ id, canvas, latest }: { id: string; canvas: boolean; latest: nu
             aria-expanded={panel}
             onClick={() => setPanel((shown) => !shown)}
           >
-            {t('viewer.previewOnly.publish')}
+            {t(unanswered ? 'viewer.previewOnly.check' : 'viewer.previewOnly.publish')}
           </Button>
         )}
         {/* Stays while the page is published from it, so the link appears in the same panel. */}

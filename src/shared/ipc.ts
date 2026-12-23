@@ -120,9 +120,11 @@ import type {
   ShareAccess,
   SharingConnectResult,
   SharingOpenResult,
+  SharingPageInvokes,
   SharingResult,
   SharingStatus,
   SharingTarget,
+  UnlinkedPagesApi,
 } from './sharing'
 import type {
   ManagedSshServer,
@@ -453,7 +455,7 @@ export type AppIconBundleStatus =
   'unsupported' | 'idle' | 'applied' | 'reset' | 'unwritable' | 'not-packaged' | 'failed'
 
 /** Request/response contract of every `ipcRenderer.invoke` channel, keyed by channel name. */
-export interface IpcInvokeContract extends screens.ScreenWindowInvokes {
+export interface IpcInvokeContract extends screens.ScreenWindowInvokes, SharingPageInvokes {
   'app:get-info': { args: []; result: AppInfo }
   /** Whether the user is at the computer and the calling window is the one they look at. */
   'app:user-at-window': { args: []; result: boolean }
@@ -765,9 +767,6 @@ export interface IpcInvokeContract extends screens.ScreenWindowInvokes {
   }
   'sharing:set-code': { args: [id: string, code: string]; result: SharingResult }
   'sharing:new-code': { args: [id: string]; result: SharingResult }
-  'sharing:open-link': { args: [id: string]; result: SharingOpenResult }
-  'sharing:visitors': { args: [id: string]; result: number | null }
-  'sharing:unpublish': { args: [id: string]; result: SharingResult }
   // Fills or clears inputs of a server the settings keep; answers which inputs are set, never values.
   'marketplace:set-keys': { args: [patch: MarketKeysPatch]; result: MarketKeyState }
   'marketplace:set-agent-env': {
@@ -1573,7 +1572,7 @@ export interface KettuApi {
     onChanged(listener: (status: AccountStatus) => void): () => void
   }
   /** Publishing artifacts online; main holds the account's token and makes every request. */
-  sharing: {
+  sharing: UnlinkedPagesApi & {
     status(): Promise<SharingStatus>
     /** Reads the Kettu account's pages and storage from the service again. */
     refresh(): Promise<SharingStatus>

@@ -23,6 +23,13 @@ export interface KettuPage extends KettuAccess {
   id: string
   url: string
   bytes: number
+  /** When it was first published, by the service's clock; null from one that does not say. */
+  createdAt: number | null
+  /**
+   * The id its first publish carried, null for a page published without one; absent from a service
+   * that does not know such ids.
+   */
+  publishId?: string | null
 }
 
 /** The account's pages and its cloud storage, in bytes. */
@@ -73,6 +80,11 @@ function record(value: unknown): Record<string, unknown> | null {
 const isSize = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 
+function timeOf(value: unknown): number | null {
+  const time = typeof value === 'string' ? Date.parse(value) : NaN
+  return Number.isFinite(time) ? time : null
+}
+
 /**
  * The level a page answer names; a service from before levels names none, and its pages are
  * public. A code comes only with the `code` level.
@@ -107,12 +119,17 @@ export class KettuShare implements SharingProvider {
     _headers: Record<string, string>,
     access: ShareAccess,
     code?: string,
+    publishId?: string,
   ): Promise<Published> {
     const body = await this.request(`?access=${access}`, {
       method: 'POST',
       body: form(files),
       create: true,
-      ...(code !== undefined ? { headers: { 'x-share-code': code } } : {}),
+      headers: {
+        ...(code !== undefined ? { 'x-share-code': code } : {}),
+        // A service that knows it answers a repeated request with the page there is.
+        ...(publishId !== undefined ? { 'idempotency-key': publishId } : {}),
+      },
     })
     const id = body?.id
     const url = pageUrl(body?.url)
@@ -199,6 +216,10 @@ export class KettuShare implements SharingProvider {
         id: entry.id,
         url,
         bytes: isSize(entry.bytes) ? entry.bytes : 0,
+        createdAt: timeOf(entry.createdAt),
+        ...(typeof entry.publishId === 'string' || entry.publishId === null
+          ? { publishId: entry.publishId }
+          : {}),
         ...accessOf(entry),
       })
     }

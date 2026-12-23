@@ -18,6 +18,7 @@ import {
   type JsonFileFlushOptions,
 } from '../json-file'
 import { createLogger } from '../log'
+import type { UnansweredPublish } from './unanswered'
 
 const log = createLogger('sharing')
 
@@ -25,6 +26,9 @@ const VERSION = 3
 const MAX_PUBLISHED = 10_000
 const MAX_DECLINED = 10_000
 const MAX_PENDING_CLEANUPS = 10_000
+const MAX_UNANSWERED = 1_000
+const MAX_PAGES_BEFORE = 100_000
+const PUBLISH_ID = /^[0-9a-f-]{36}$/
 const MAX_TOKEN_CHARS = 16_384
 const SUBDOMAIN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 export const CLOUDFLARE_WORKER = /^ob-[a-z2-7]{16}$/
@@ -146,6 +150,8 @@ export interface SharingFile {
   auto: AutoState | null
   /** Cloudflare Workers from incomplete publishes waiting to be deleted or reused on retry. */
   pendingCleanups?: PendingCleanup[]
+  /** First publishes to Kettu under way or without an answer, at most one for an artifact. */
+  unanswered?: UnansweredPublish[]
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -265,6 +271,40 @@ function parsePendingCleanup(raw: unknown): PendingCleanup | null {
   }
 }
 
+function parseUnanswered(raw: unknown): UnansweredPublish | null {
+  if (!isRecord(raw)) return null
+  const { id, publishId, accountId, accountEmail, version, sentAt, access, bytes, before } = raw
+  if (typeof id !== 'string' || !ARTIFACT_ID.test(id)) return null
+  if (typeof publishId !== 'string' || !PUBLISH_ID.test(publishId)) return null
+  if (typeof accountId !== 'string' || !KETTU_ACCOUNT.test(accountId)) return null
+  if (
+    accountEmail !== null &&
+    (typeof accountEmail !== 'string' || accountEmail.length > MAX_EMAIL_CHARS)
+  ) {
+    return null
+  }
+  if (!Number.isSafeInteger(version) || (version as number) < 1) return null
+  if (!Number.isSafeInteger(sentAt) || (sentAt as number) < 0) return null
+  if (!SHARE_ACCESS.includes(access as ShareAccess)) return null
+  if (!Number.isSafeInteger(bytes) || (bytes as number) < 0) return null
+  const known =
+    Array.isArray(before) &&
+    before.length <= MAX_PAGES_BEFORE &&
+    before.every((ref) => typeof ref === 'string' && KETTU_PAGE.test(ref))
+  return {
+    id,
+    publishId,
+    accountId,
+    accountEmail,
+    version: version as number,
+    sentAt: sentAt as number,
+    access: access as ShareAccess,
+    bytes: bytes as number,
+    before: known ? (before as string[]) : null,
+    ...(raw.unmatched === true ? { unmatched: true as const } : {}),
+  }
+}
+
 /** The file as main keeps it, from version 1, 2 or 3; null for anything else. */
 export function parseSharingFile(raw: unknown): SharingFile | null {
   if (!isRecord(raw) || (raw.version !== 1 && raw.version !== 2 && raw.version !== VERSION)) {
@@ -306,12 +346,23 @@ export function parseSharingFile(raw: unknown): SharingFile | null {
       pendingCleanups.push(entry)
     }
   }
+  const unanswered: UnansweredPublish[] = []
+  if (Array.isArray(raw.unanswered)) {
+    for (const value of raw.unanswered.slice(0, MAX_UNANSWERED)) {
+      const entry = parseUnanswered(value)
+      // One that cannot be read says nothing, and is no reason to lose the pages that can.
+      if (!entry || ids.has(entry.id)) continue
+      ids.add(entry.id)
+      unanswered.push(entry)
+    }
+  }
   return {
     version: VERSION,
     account,
     published,
     auto,
     ...(pendingCleanups.length > 0 ? { pendingCleanups } : {}),
+    ...(unanswered.length > 0 ? { unanswered } : {}),
   }
 }
 
@@ -426,13 +477,26 @@ export class SharingStore {
     const existing = this.pendingCleanups()
     const next = existing.filter((item) => !(item.accountId === accountId && item.ref === ref))
     if (next.length === existing.length) return
-    this.state = {
-      version: this.state.version,
-      account: this.state.account,
-      published: this.state.published,
-      auto: this.state.auto,
-      ...(next.length > 0 ? { pendingCleanups: next } : {}),
-    }
+    this.state = { ...this.state, pendingCleanups: next.length > 0 ? next : undefined }
+    this.save()
+  }
+
+  unanswered(): readonly UnansweredPublish[] {
+    return this.state.unanswered ?? []
+  }
+
+  /** Keeps a first publish that is about to be sent, in place of an earlier one of its artifact. */
+  setUnanswered(entry: UnansweredPublish): void {
+    const rest = this.unanswered().filter((item) => item.id !== entry.id)
+    this.state = { ...this.state, unanswered: [...rest, entry] }
+    this.save()
+  }
+
+  /** What became of an artifact's first publish is known, unless a later one took its place. */
+  dropUnanswered(publishId: string): void {
+    const rest = this.unanswered().filter((item) => item.publishId !== publishId)
+    if (rest.length === this.unanswered().length) return
+    this.state = { ...this.state, unanswered: rest.length > 0 ? rest : undefined }
     this.save()
   }
 
@@ -446,12 +510,13 @@ export class SharingStore {
             (item) => !(item.accountId === page.accountId && item.ref === page.ref),
           )
         : existingPending
+    // Its page is known now.
+    const unanswered = this.unanswered().filter((entry) => entry.id !== page.id)
     this.state = {
-      version: this.state.version,
-      account: this.state.account,
+      ...this.state,
       published: [...published, page],
-      auto: this.state.auto,
-      ...(nextPending.length > 0 ? { pendingCleanups: nextPending } : {}),
+      pendingCleanups: nextPending.length > 0 ? nextPending : undefined,
+      unanswered: unanswered.length > 0 ? unanswered : undefined,
     }
     this.save()
   }
