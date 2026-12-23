@@ -705,6 +705,8 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
     const binding = await this.bus.bindNativePluginSocket(REMOTE_DESKTOP_ID, {
       socketPath,
       token,
+      // For `RemoteDrag`, whose push of the pointer goes out while Windows holds the main thread.
+      writesAtOnce: this.platform === 'win32',
     })
     this.binding = binding
 

@@ -119,6 +119,8 @@ export interface BindNativeSocketOptions {
   socketPath?: string
   /** 指定 32 字节一次性会话认证令牌（缺省自动随机生成）。 */
   token?: Uint8Array
+  /** Hands every frame to the system at once instead of letting Node queue it, see `writeAtOnce`. */
+  writesAtOnce?: boolean
 }
 
 export interface PluginStreamBusDeps {
@@ -293,6 +295,17 @@ interface PendingInboundOpen {
   readonly done: () => void
 }
 
+/**
+ * `socket.write` holds bytes back while the ones before them are still on their way out, until the
+ * event loop turns again. A frame that has to leave while the loop stands still, as it does when
+ * Windows moves a window of this app, goes straight to the system instead, in the same order.
+ */
+function writeAtOnce(socket: Socket, bytes: Buffer): void {
+  socket._write(bytes, 'buffer' as BufferEncoding, (error) => {
+    if (error) socket.destroy(error)
+  })
+}
+
 /** 单个已通过 32 字节一次性令牌认证的 Tier 3 原生插件本地连接会话。 */
 class NativeSocketSession {
   private readonly decoder = new PluginStreamFrameDecoder()
@@ -310,6 +323,7 @@ class NativeSocketSession {
     private readonly openTimeoutMs: number,
     private readonly log: LogFn,
     private readonly onClosed: () => void,
+    private readonly writesAtOnce: boolean,
   ) {
     socket.on('data', (chunk: Buffer) => this.handleChunk(chunk))
     socket.on('close', () => this.close('Native plugin local socket closed'))
@@ -832,7 +846,12 @@ class NativeSocketSession {
     if (this.closed || this.socket.destroyed) return false
     try {
       const encoded = encodeBusFrame(frame)
-      this.socket.write(encoded)
+      if (this.writesAtOnce)
+        writeAtOnce(
+          this.socket,
+          Buffer.from(encoded.buffer, encoded.byteOffset, encoded.byteLength),
+        )
+      else this.socket.write(encoded)
       return true
     } catch {
       return false
@@ -845,6 +864,7 @@ interface NativeSocketEndpoint {
   readonly socketPath: string
   readonly expectedToken: Buffer
   readonly server: Server
+  readonly writesAtOnce: boolean
   readonly unauthSockets: Set<Socket>
   tokenConsumed: boolean
   failedAuthAttempts: number
@@ -1064,6 +1084,7 @@ export class PluginStreamBus {
       socketPath,
       expectedToken,
       server,
+      writesAtOnce: options.writesAtOnce === true,
       unauthSockets: new Set<Socket>(),
       tokenConsumed: false,
       failedAuthAttempts: 0,
@@ -1330,6 +1351,7 @@ export class PluginStreamBus {
         () => {
           if (endpoint.session === session) endpoint.session = null
         },
+        endpoint.writesAtOnce,
       )
       endpoint.session = session
 
