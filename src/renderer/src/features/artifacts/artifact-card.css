@@ -799,6 +799,18 @@
   place-items: center;
   background: var(--bg-app);
 }
+/* The panel in the thread cuts the page's foot off, so the drawing keeps to the part in sight: the
+   panel's height less the room over the page. */
+.k-art[data-form='created'] .k-th--diagram {
+  grid-template-rows: min(100%, 248px - 28px);
+  align-content: start;
+  padding: 14px;
+}
+.k-art[data-form='updated'] .k-th--diagram {
+  grid-template-rows: min(100%, 118px - 16px);
+  align-content: start;
+  padding: 8px;
+}
 /* A canvas's pages lie on a light desk in either theme, as their content is light. */
 .k-th--image[data-canvas] {
   background: color-mix(in oklab, var(--canvas-ink) 5%, var(--canvas));

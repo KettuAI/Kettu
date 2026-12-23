@@ -3,6 +3,7 @@
 // are fitted in beside them. All of it is worked out in "along" (the way the page reads) and
 // "across", and turned to x and y at the end, so the four directions share one layout.
 
+import { Blocks, NEAR, type Tie } from './align'
 import type { Box, DiagramNode, DiagramPage, Direction, PlacedNode, PlacedPage } from './format'
 import { isPlaced } from './format'
 import { LANE_TITLE, nodeSize, stackedTitle, textWidth } from './measure'
@@ -15,9 +16,12 @@ const PART_GAP = 48
 const LOOSE_IN_ROW = 6
 /** The clear space a new node takes around itself among placed ones. */
 const CLEAR = 20
+/** Between the lines that turn between two ranks, and how many have room there as it is. */
+const TRACK = 14
+const TRACKS = 3
 
 /** A box as the layout sees it: `a` along and `c` across, with its sizes in both. */
-interface Flat {
+export interface Flat {
   a: number
   c: number
   la: number
@@ -28,7 +32,7 @@ function sideways(direction: Direction): boolean {
   return direction === 'right' || direction === 'left'
 }
 
-function flatten(box: Box, direction: Direction): Flat {
+export function flatten(box: Box, direction: Direction): Flat {
   switch (direction) {
     case 'right':
       return { a: box.x, c: box.y, la: box.w, lc: box.h }
@@ -58,10 +62,16 @@ function unflatten(flat: Flat, direction: Direction): Box {
 }
 
 /** The page's edges between two different nodes that are both laid out, in ids. */
-type Links = readonly { from: string; to: string }[]
+type Links = readonly Link[]
+interface Link {
+  from: string
+  to: string
+  /** Whether it stands for an edge that leads back, turned around. */
+  back?: boolean
+}
 
 /** Which edges close a loop, which ranking turns around; found without recursion. */
-function forward(ids: readonly string[], links: Links): { from: string; to: string }[] {
+function forward(ids: readonly string[], links: Links): Link[] {
   const out = new Map<string, { to: string; at: number }[]>(ids.map((id) => [id, []]))
   links.forEach((link, at) => out.get(link.from)!.push({ to: link.to, at }))
   const state = new Map<string, 1 | 2>()
@@ -83,7 +93,9 @@ function forward(ids: readonly string[], links: Links): { from: string; to: stri
       }
     }
   }
-  return links.map((link, at) => (back.has(at) ? { from: link.to, to: link.from } : link))
+  return links.map((link, at) =>
+    back.has(at) ? { from: link.to, to: link.from, back: true } : link,
+  )
 }
 
 /** Each node's rank: one past the furthest of those before it. */
@@ -120,42 +132,22 @@ function average(values: readonly number[]): number {
   return values.reduce((sum, value) => sum + value, 0) / values.length
 }
 
-/**
- * The places nearest to `wanted` that keep the order and leave `gap` between neighbours: each run
- * that would overlap moves as one to where it is off by the least.
- */
-function settleRow(wanted: readonly number[], sizes: readonly number[], gap: number): number[] {
-  const offsets: number[] = []
-  let at = 0
-  for (const size of sizes) {
-    offsets.push(at)
-    at += size + gap
-  }
-  const runs: { sum: number; count: number }[] = []
-  wanted.forEach((want, i) => {
-    let run = { sum: want - offsets[i]!, count: 1 }
-    while (runs.length > 0) {
-      const last = runs.at(-1)!
-      if (last.sum / last.count <= run.sum / run.count) break
-      run = { sum: last.sum + run.sum, count: last.count + run.count }
-      runs.pop()
-    }
-    runs.push(run)
-  })
-  return runs
-    .flatMap((run) => Array.from({ length: run.count }, () => run.sum / run.count))
-    .map((base, i) => base + offsets[i]!)
-}
-
 interface Item {
   id: string
   la: number
   lc: number
   rank: number
+  decision: boolean
 }
 
-/** The room between two ranks: enough for the longest words on an edge that crosses it. */
-function rankGaps(page: DiagramPage, rank: ReadonlyMap<string, number>): (rank: number) => number {
+/**
+ * The room between two ranks: enough for the longest words on an edge that crosses it, and for
+ * the lines that turn there one beside another.
+ */
+function rankGaps(
+  page: DiagramPage,
+  rank: ReadonlyMap<string, number>,
+): (rank: number, turns?: number) => number {
   const gaps = new Map<number, number>()
   const flat = sideways(page.direction ?? 'right')
   for (const edge of page.edges) {
@@ -165,7 +157,10 @@ function rankGaps(page: DiagramPage, rank: ReadonlyMap<string, number>): (rank: 
     const room = flat ? Math.min(180, textWidth(edge.text, 12)) + 44 : 64
     gaps.set(Math.min(a, b), Math.max(gaps.get(Math.min(a, b)) ?? RANK_GAP, room))
   }
-  return (r) => gaps.get(r) ?? RANK_GAP
+  return (r, turns = 0) => {
+    const room = gaps.get(r)
+    return (room ?? RANK_GAP) + Math.max(0, Math.min(turns, 16) - (room ? 0 : TRACKS)) * TRACK
+  }
 }
 
 /** Puts the nodes of each rank in the order that crosses the fewest edges it finds. */
@@ -191,81 +186,166 @@ function order(rows: string[][], links: Links): void {
   }
 }
 
+/**
+ * The way on from each decision that stands straight after it, among those to the next rank: the
+ * middle one of three or more, and of two the one that leads back, whose line then has a side of
+ * its own to come in at.
+ */
+function mainWays(rows: readonly (readonly string[])[], items: readonly Item[], links: Links) {
+  const place = new Map(rows.flatMap((row, rank) => row.map((id, i) => [id, { rank, i }] as const)))
+  const out = new Map<string, Link[]>()
+  for (const link of links) {
+    const own = out.get(link.from)
+    if (own) own.push(link)
+    else out.set(link.from, [link])
+  }
+  const returns = (from: string, to: string): boolean => {
+    const seen = new Set([from])
+    const queue = [from]
+    for (let at = queue.pop(); at !== undefined; at = queue.pop()) {
+      if (links.some((link) => link.back && link.from === to && link.to === at)) return true
+      for (const link of out.get(at) ?? []) {
+        if (link.back || seen.has(link.to)) continue
+        seen.add(link.to)
+        queue.push(link.to)
+      }
+    }
+    return false
+  }
+  const main: [string, string][] = []
+  for (const { id, decision } of items) {
+    if (!decision) continue
+    const { rank } = place.get(id)!
+    const next = [
+      ...new Set(
+        (out.get(id) ?? []).flatMap((link) =>
+          !link.back && place.get(link.to)!.rank === rank + 1 ? [link.to] : [],
+        ),
+      ),
+    ]
+    if (next.length === 0) continue
+    const sorted = next.toSorted((x, y) => place.get(x)!.i - place.get(y)!.i)
+    const way =
+      next.length === 2
+        ? (next.find((to) => returns(to, id)) ?? next[0]!)
+        : sorted[(sorted.length - 1) >> 1]!
+    main.push([id, way])
+  }
+  return main
+}
+
+/** The most lines that turn beside one another right after a rank. */
+function turnsAfter(links: Links, middle: (id: string) => number): number {
+  const spans = new Map<string, { low: number; high: number }>()
+  const outs = new Map<string, number>()
+  for (const { from } of links) outs.set(from, (outs.get(from) ?? 0) + 1)
+  for (const { from, to } of links) {
+    const [a, b] = [middle(from), middle(to)]
+    if (a === b) continue
+    // Those that lead only to one and the same node turn on one line.
+    const key = outs.get(from) === 1 ? `to ${to}` : from
+    const { low, high } = spans.get(key) ?? { low: a, high: a }
+    spans.set(key, { low: Math.min(low, a, b), high: Math.max(high, a, b) })
+  }
+  const all = [...spans.values()]
+  return Math.max(
+    0,
+    ...all.map((one) => all.filter((o) => o.low <= one.low && o.high >= one.low).length),
+  )
+}
+
 /** Lays out one joined part of a page without lanes, from 0,0. */
-function layPart(items: readonly Item[], links: Links, gap: (rank: number) => number) {
-  const size = new Map(items.map((item) => [item.id, item]))
+function layPart(
+  items: readonly Item[],
+  links: Links,
+  gap: (rank: number, turns: number) => number,
+): Map<string, Flat> {
+  const size = new Map<string, Omit<Item, 'decision'>>(items.map((item) => [item.id, item]))
   const first = Math.min(...items.map((item) => item.rank))
   const last = Math.max(...items.map((item) => item.rank))
   const rows: string[][] = Array.from({ length: last - first + 1 }, () => [])
   for (const item of items) rows[item.rank - first]!.push(item.id)
   // A long edge holds a thin place in every rank it passes, so nodes leave it a way through.
-  const chain: { from: string; to: string }[] = []
+  const decisions = new Set(items.flatMap((item) => (item.decision ? [item.id] : [])))
+  const heads = new Map<string, Set<string>>()
+  for (const { from, to } of links) heads.set(to, (heads.get(to) ?? new Set()).add(from))
+  const parts = (id: string): boolean =>
+    !decisions.has(id) && links.filter((link) => link.from === id && alone(link.to)).length > 1
+  const alone = (id: string): boolean => heads.get(id)!.size === 1
+  const chain: Tie[] = []
+  const ways: string[][] = []
   let thin = 0
   for (const link of links) {
     const from = size.get(link.from)!.rank
     const to = size.get(link.to)!.rank
-    let before = link.from
+    const way = [link.from]
     for (let rank = from + 1; rank < to && thin < 2000; rank++) {
       // A space is in no node's id.
       const id = `via ${thin++}`
       size.set(id, { id, la: 0, lc: 4, rank })
       rows[rank - first]!.push(id)
-      chain.push({ from: before, to: id })
-      before = id
+      way.push(id)
     }
-    chain.push({ from: before, to: link.to })
+    way.push(link.to)
+    ways.push(way)
+    // A node stands over the middle of those that only it leads to, from the last ones up, and
+    // what a decision leads to beside its main way stands over its own.
+    const over = !alone(link.to) ? 1 : parts(link.to) ? 0.05 : decisions.has(link.from) ? 1 : 8
+    way.slice(1).forEach((id, i) => {
+      chain.push({ from: way[i]!, to: id, pull: way.length > 2 ? 0.1 : over })
+    })
   }
   order(rows, chain)
 
-  const near = new Map<string, string[]>()
-  for (const { from, to } of chain) {
-    near.set(from, [...(near.get(from) ?? []), to])
-    near.set(to, [...(near.get(to) ?? []), from])
+  const blocks = new Blocks(rows, (id) => size.get(id)!.lc, NODE_GAP, chain)
+  for (const pair of mainWays(rows, items, links)) blocks.join(pair)
+  for (const way of ways) if (way.length > 3) blocks.join(way.slice(1, -1))
+  // One that alone leads to one that nothing else leads to stands in line with it.
+  const near = ways.flatMap((way) => (way.length === 2 ? [`${way[0]!} ${way[1]!}`] : []))
+  const pairs = [...new Set(near)].map((pair) => pair.split(' ') as [string, string])
+  const outs = new Map<string, number>()
+  const ins = new Map<string, number>()
+  for (const [from, to] of pairs) {
+    outs.set(from, (outs.get(from) ?? 0) + 1)
+    ins.set(to, (ins.get(to) ?? 0) + 1)
   }
-  const middle = new Map<string, number>()
-  for (const row of rows) {
-    const total = row.reduce((sum, id) => sum + size.get(id)!.lc + NODE_GAP, -NODE_GAP)
-    let at = -total / 2
-    for (const id of row) {
-      middle.set(id, at + size.get(id)!.lc / 2)
-      at += size.get(id)!.lc + NODE_GAP
-    }
-  }
-  const rankOf = (id: string): number => size.get(id)!.rank
-  for (let pass = 0; pass < 12; pass++) {
-    const down = pass % 2 === 0
-    for (const row of down ? rows : rows.toReversed()) {
-      const wanted = row.map((id) => {
-        const all = near.get(id) ?? []
-        const side = all.filter((to) => rankOf(to) < rankOf(id) === down)
-        const seen = pass >= 10 || side.length === 0 ? all : side
-        const mid = seen.length > 0 ? average(seen.map((to) => middle.get(to)!)) : middle.get(id)!
-        return mid - size.get(id)!.lc / 2
-      })
-      const placed = settleRow(
-        wanted,
-        row.map((id) => size.get(id)!.lc),
-        NODE_GAP,
-      )
-      row.forEach((id, i) => middle.set(id, placed[i]! + size.get(id)!.lc / 2))
-    }
-  }
+  for (const pair of pairs) if (outs.get(pair[0]) === 1 && ins.get(pair[1]) === 1) blocks.join(pair)
+  blocks.relax(100)
+  // Where the ways out of a node meet again is in line with it too.
+  const next = new Map<string, Set<string>>()
+  for (const [from, to] of pairs) next.set(from, (next.get(from) ?? new Set()).add(to))
+  const meets = [...next].flatMap(([from, over]) => {
+    const count = new Map<string, number>()
+    for (const id of over)
+      for (const to of next.get(id) ?? []) count.set(to, (count.get(to) ?? 0) + 1)
+    return [...count].flatMap(([to, n]) => (n > 1 ? [[from, to]] : []))
+  })
+  blocks.straighten([...ways, ...meets])
+  blocks.relax(50)
+  blocks.straighten([...ways, ...meets])
 
   const flats = new Map<string, Flat>()
   let a = 0
   rows.forEach((row, i) => {
     const deep = Math.max(...row.map((id) => size.get(id)!.la))
+    const own = new Set(row)
     for (const id of row) {
       const item = size.get(id)!
       if (id.startsWith('via ')) continue
       flats.set(id, {
         a: a + (deep - item.la) / 2,
-        c: middle.get(id)! - item.lc / 2,
+        c: blocks.of(id) - item.lc / 2,
         la: item.la,
         lc: item.lc,
       })
     }
-    a += deep + gap(i + first)
+    const after = chain.filter((link) => own.has(link.from))
+    a +=
+      deep +
+      gap(
+        i + first,
+        turnsAfter(after, (id) => blocks.of(id)),
+      )
   })
   return flats
 }
@@ -282,7 +362,10 @@ function extent(flats: Iterable<Flat>): { a0: number; a1: number; c0: number; c1
 }
 
 /** The parts of a page that edges join, each in the page's order. */
-function joined(ids: readonly string[], links: Links): string[][] {
+export function joined(
+  ids: readonly string[],
+  links: readonly { from: string; to: string }[],
+): string[][] {
   const head = new Map(ids.map((id) => [id, id]))
   const find = (id: string): string => {
     let at = id
@@ -306,7 +389,7 @@ function flatSize(node: DiagramNode, direction: Direction): { la: number; lc: nu
   return sideways(direction) ? { la: w, lc: h } : { la: h, lc: w }
 }
 
-function linksOf(page: DiagramPage): { from: string; to: string }[] {
+function linksOf(page: DiagramPage): Link[] {
   const nodes = new Set(page.nodes.filter((n) => n.shape !== 'lane').map((n) => n.id))
   return page.edges.filter((e) => e.from !== e.to && nodes.has(e.from) && nodes.has(e.to))
 }
@@ -330,6 +413,7 @@ function layWhole(page: DiagramPage, direction: Direction): Map<string, Flat> {
       part.map((id) => ({
         id,
         rank: rank.get(id)!,
+        decision: byId.get(id)!.shape === 'decision',
         ...flatSize(byId.get(id)!, direction),
       })),
       links.filter((link) => inside.has(link.from)),
@@ -657,13 +741,22 @@ function fitIn(page: DiagramPage, direction: Direction): Map<string, Flat> {
         flat.a >= lane.a + LANE_TITLE + 8
       )
     }
+    // On a page without lanes it does not stand a little off line with what it is joined to.
+    const neat = ({ c: at }: Flat): boolean =>
+      lanes.length > 0 ||
+      around.every((f) => {
+        const off = Math.abs(f.c + f.lc / 2 - at - size.lc / 2)
+        return off === 0 || off >= NEAR
+      })
     let flat: Flat | undefined
     for (const step of STEPS) {
       const near = { ...size, a: a + step.a, c: c + step.c }
-      if (free(near)) {
+      if (!free(near)) continue
+      if (neat(near)) {
         flat = near
         break
       }
+      flat ??= near
     }
     // Nothing near is free: past everything, where the lane or the page grows.
     flat ??= lane

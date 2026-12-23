@@ -112,14 +112,27 @@ export function wrapText(text: string, width: number, size: number = FONT_SIZE):
   return lines
 }
 
+/** How wide the longest word of a text is, which a line holds whole where it can. */
+function longestWord(text: string): number {
+  return Math.max(
+    0,
+    ...text
+      .split('\n')
+      .flatMap(pieces)
+      .map((piece) => textWidth(piece)),
+  )
+}
+
 /** As `wrapText`, with the lines of each paragraph about as long, for words in a shape's middle. */
 function wrapEven(text: string, width: number): string[] {
   return text.split('\n').flatMap((paragraph) => {
     const lines = wrapText(paragraph, width)
     if (lines.length === 1) return lines
-    // The narrowest they go without a line more.
-    let low = textWidth(paragraph) / lines.length / 2
+    // The narrowest they go without a line more, and without a word that breaks.
+    let low = Math.max(textWidth(paragraph) / lines.length / 2, longestWord(paragraph))
     let high = width
+    if (low >= high) return lines
+    if (wrapText(paragraph, low).length <= lines.length) return wrapText(paragraph, low)
     while (high - low > 0.5) {
       const middle = (low + high) / 2
       if (wrapText(paragraph, middle).length > lines.length) low = middle
@@ -268,13 +281,18 @@ export function nodeSize(node: DiagramNode): { w: number; h: number } {
   }
   let w = node.w ?? room.w
   if (node.w === undefined) {
+    // A word breaks only when it is longer than the widest the shape grows to.
+    const word = longestWord(node.text)
+    let least = room.w
+    while (least < room.max && textRoom(node.shape, least, 1000).w < word) least += 2
+    w = least
     if (node.shape === 'text') {
       const longest = Math.max(...node.text.split('\n').map((line) => textWidth(line)))
       w = Math.min(room.max, Math.max(room.w, Math.ceil(longest / 2) * 2 + 4))
     } else {
       // A little wider rather than a line more, as far as the shape goes.
       while (w < room.max && heightAt(w) > room.h) w = Math.min(room.max, w + 12)
-      while (w - 12 >= room.w && heightAt(w - 12) === heightAt(w)) w -= 12
+      while (w - 12 >= least && heightAt(w - 12) === heightAt(w)) w -= 12
     }
   }
   return { w, h: node.h ?? heightAt(w) }

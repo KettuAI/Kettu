@@ -4,7 +4,8 @@
 import type { Box, DiagramNode, DiagramPage, PlacedNode } from './format'
 import { placeNodes } from './layout'
 import { FONT_SIZE, LANE_TITLE, LINE_HEIGHT, clipText, nodeLines, stackedTitle } from './measure'
-import { DATA_RIM, type EdgePath, type Point, routeEdges } from './routes'
+import { DATA_RIM, type Point } from './ports'
+import { type EdgePath, routeEdges } from './routes'
 
 export interface DrawnNode {
   node: PlacedNode

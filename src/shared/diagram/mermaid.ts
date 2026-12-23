@@ -82,6 +82,9 @@ const NAMED: Readonly<Record<string, NodeShape>> = {
 
 const COLOR_HINT = `a node takes a color with a class named ${DIAGRAM_COLORS.join(', ')}, as in A:::green`
 
+/** Other names people and agents write for a color. */
+const ALSO: Readonly<Record<string, DiagramColor>> = { purple: 'violet' }
+
 const KEYWORDS =
   /^(?:subgraph|end|direction|classDef|class|style|linkStyle|click|accTitle|accDescr|href)(?![\p{L}\p{M}\p{N}_-])/u
 const ID_AT = /[\p{L}\p{M}\p{N}_](?:[\p{L}\p{M}\p{N}_]|-(?![-.=>])|(?<=-)[\p{L}\p{M}\p{N}_])*/uy
@@ -226,8 +229,9 @@ class Reader {
 
   classes(id: string, names: string, line: number): void {
     for (const name of names.split(/[\s,]+/).filter(Boolean)) {
-      if ((DIAGRAM_COLORS as readonly string[]).includes(name)) {
-        this.node(id).color = name as DiagramColor
+      const color = Object.hasOwn(ALSO, name) ? ALSO[name] : name
+      if ((DIAGRAM_COLORS as readonly string[]).includes(color!)) {
+        this.node(id).color = color as DiagramColor
       } else if (name === 'text' || name === 'note') this.node(id).shape = name
       else this.note(line, `The class ${name} is left out; ${COLOR_HINT}.`)
     }

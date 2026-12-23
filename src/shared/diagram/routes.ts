@@ -3,14 +3,12 @@
 // the clear lines between the nodes finds the way around. Nothing here is stored: the same page
 // always gives the same routes.
 
-import type { Box, DiagramEdge, NodeShape, PlacedNode, PlacedPage, Side } from './format'
+import type { Box, DiagramEdge, Direction, PlacedNode, PlacedPage, Side } from './format'
 import { edgeKeys } from './format'
+import { flatten } from './layout'
 import { LABEL_SIZE, clipText, textWidth } from './measure'
-
-export interface Point {
-  x: number
-  y: number
-}
+import { OUT, type Point, STUB, center, port } from './ports'
+import { SHORT, TURNED, type TreeWay, treeWays } from './trees'
 
 export interface EdgePath {
   /** As `edgeKeys` names it. */
@@ -25,12 +23,13 @@ export interface EdgePath {
 
 /** How far a route keeps from the nodes it passes. */
 const CLEAR = 14
-/** How far it runs straight out of a node before it turns. */
-const STUB = 14
 /** Between edges that share a side. */
 const SPREAD = 14
 export const LABEL_HEIGHT = 20
 const MAX_LABEL = 180
+
+/** How far a line that comes back on the side it left by stands off, and the next one past it. */
+const WIDE = [24, 36] as const
 
 /** How wide the strips are that drawn lines are kept by. */
 const STRIP = 8
@@ -51,42 +50,6 @@ const SEARCH_BUDGET = 1_500_000
 
 /** The most edges on a page whose ways are also weighed by what they cross and searched again. */
 const FINE_EDGES = 160
-
-const OUT: Readonly<Record<Side, Point>> = {
-  top: { x: 0, y: -1 },
-  right: { x: 1, y: 0 },
-  bottom: { x: 0, y: 1 },
-  left: { x: -1, y: 0 },
-}
-
-function center(box: Box): Point {
-  return { x: box.x + box.w / 2, y: box.y + box.h / 2 }
-}
-
-/** The point `offset` along a side from its middle, on the shape's own outline. */
-function port(node: Box & { shape: NodeShape }, side: Side, offset: number): Point {
-  const mid = center(node)
-  const upright = side === 'left' || side === 'right'
-  const half = (upright ? node.h : node.w) / 2
-  const reach = (upright ? node.w : node.h) / 2
-  // A decision is left and reached at its corners.
-  const off = node.shape === 'decision' ? 0 : Math.max(-half * 0.8, Math.min(half * 0.8, offset))
-  let inset = 0
-  if (node.shape === 'start-end' && upright) {
-    const r = Math.min(node.h / 2, node.w / 2)
-    inset = r - Math.sqrt(Math.max(0, r * r - off * off))
-  } else if (node.shape === 'data' && !upright) {
-    inset = DATA_RIM * (1 - Math.sqrt(1 - (off / half) ** 2))
-  }
-  const out = OUT[side]
-  return {
-    x: mid.x + out.x * (reach - inset) + (upright ? 0 : off),
-    y: mid.y + out.y * (reach - inset) + (upright ? off : 0),
-  }
-}
-
-/** Half the height of the ellipse on top of a data node. */
-export const DATA_RIM = 9
 
 function crosses(a: Point, b: Point, box: Box, clear: number): boolean {
   return (
@@ -142,6 +105,11 @@ function tidy(points: readonly Point[]): Point[] {
   return out
 }
 
+/** How long a level or upright line is. */
+function span(a: Point, b: Point): number {
+  return Math.abs(a.x - b.x) + Math.abs(a.y - b.y)
+}
+
 function lengthCost(points: readonly Point[]): number {
   let cost = (points.length - 2) * BEND
   for (let i = 1; i < points.length; i++) {
@@ -186,6 +154,8 @@ class Router {
     page: { nodes: readonly PlacedNode[] },
     /** Whether the page is small enough to weigh what a way crosses. */
     private readonly fine: boolean,
+    /** Whether the page has no lanes, where a line has no short bends. */
+    private readonly plain: boolean,
   ) {
     this.nodes = new Map(page.nodes.map((node) => [node.id, node]))
     this.solid = page.nodes.filter((node) => node.shape !== 'lane')
@@ -224,16 +194,20 @@ class Router {
         [points[0]!, points[1]!],
         [points.at(-1)!, points.at(-2)!],
       ] as const) {
-        if (Math.abs(a.x - b.x) + Math.abs(a.y - b.y) < CLEAR) cost += 200
+        if (span(a, b) < CLEAR) cost += 200
       }
     }
     for (let i = 1; i < points.length; i++) {
       const a = points[i - 1]!
       const b = points[i]!
       if (cost >= most) return cost
+      if (this.plain && span(a, b) < SHORT) cost += 200
       for (const box of around) {
         if (crosses(a, b, box, 0)) cost += CROSSING
-        else if (crosses(a, b, box, CLEAR - 4)) cost += 60
+        else if (crosses(a, b, box, CLEAR - 4)) {
+          // On a page without lanes it does not run along the very edge of one either.
+          cost += this.plain && crosses(a, b, box, CLEAR / 2) ? 300 : 60
+        }
       }
       // Back through the node it left, or through the one it reaches.
       for (const box of ends) if (crosses(a, b, box, -1)) cost += CROSSING
@@ -254,7 +228,9 @@ class Router {
     if (this.fine) {
       for (const lines of this.drawn.values()) {
         for (const line of lines) {
-          if (line.from !== edge.from && line.to !== edge.to && over(a, b, line)) cost += OVER_LINE
+          if (line.from !== edge.from && line.to !== edge.to && over(a, b, line)) {
+            cost += this.plain ? OVER_LINE * 8 : OVER_LINE
+          }
         }
       }
     }
@@ -289,9 +265,17 @@ class Router {
   }
 
   /** The elbows from one side to another: straight over the middle, or round either end. */
-  private elbows(start: Point, out: Side, end: Point, into: Side, from: Box, to: Box): Point[][] {
-    const a = { x: start.x + OUT[out].x * STUB, y: start.y + OUT[out].y * STUB }
-    const b = { x: end.x + OUT[into].x * STUB, y: end.y + OUT[into].y * STUB }
+  private elbows(
+    start: Point,
+    out: Side,
+    end: Point,
+    into: Side,
+    from: Box,
+    to: Box,
+    stub = STUB,
+  ): Point[][] {
+    const a = { x: start.x + OUT[out].x * stub, y: start.y + OUT[out].y * stub }
+    const b = { x: end.x + OUT[into].x * stub, y: end.y + OUT[into].y * stub }
     const ways: Point[][] = []
     const level = OUT[out].x !== 0
     const flat = OUT[into].x !== 0
@@ -375,6 +359,14 @@ class Router {
           : 0
         for (const points of this.elbows(start, out, end, into, from, to)) {
           ways.push({ points, out, into, around, least: crowd + lengthCost(points) })
+        }
+        if (!this.plain || out !== into) continue
+        // From a side to the same side it stands off a little further, where there is room.
+        for (const way of ways) if (way.out === out && way.into === into) way.least += 40
+        for (const stub of WIDE) {
+          for (const points of this.elbows(start, out, end, into, from, to, stub)) {
+            ways.push({ points, out, into, around, least: crowd + lengthCost(points) })
+          }
         }
       }
     }
@@ -519,6 +511,32 @@ class Router {
     }
   }
 
+  /** A way without the short bends that can be drawn straight, by moving one of the lines beside. */
+  smooth(points: Point[], edge: DiagramEdge): Point[] {
+    let out = points
+    for (let i = 1; i + 2 < out.length; i++) {
+      const [a, b] = [out[i]!, out[i + 1]!]
+      if (span(a, b) >= SHORT) continue
+      const level = a.y === b.y
+      const moved = (from: number, to: number, by: Point): Point[] =>
+        tidy(
+          out.map((p, n) =>
+            n < from || n > to ? p : level ? { x: by.x, y: p.y } : { x: p.x, y: by.y },
+          ),
+        )
+      // The line before it moves onto the one after, or the other way; the ends hold still.
+      const tries = [
+        ...(i > 1 ? [moved(i - 1, i, b)] : []),
+        ...(i + 3 < out.length ? [moved(i + 1, i + 2, a)] : []),
+      ].filter((way) => this.clear(way, edge))
+      const best = tries.sort((x, y) => this.price(x, edge) - this.price(y, edge))[0]
+      if (!best) continue
+      out = best
+      i = 0
+    }
+    return out
+  }
+
   draw(edge: DiagramEdge, points: readonly Point[]): void {
     for (let i = 1; i < points.length; i++) {
       const a = points[i - 1]!
@@ -637,34 +655,95 @@ function sideTo(node: PlacedNode, other: PlacedNode): Side {
 
 const ALL: readonly Side[] = ['right', 'bottom', 'left', 'top']
 
+/** Whether an edge leads back against the way the page reads. */
+function leadsBack(router: Router, edge: DiagramEdge, direction: Direction): boolean {
+  const from = flatten(router.node(edge.from), direction)
+  const to = flatten(router.node(edge.to), direction)
+  return to.a + to.la <= from.a
+}
+
+/**
+ * The sides an edge that is in no tree may use on a page without lanes. One that leads back goes
+ * from side to side, and one that leads on never leaves backwards.
+ */
+function sidesOf(
+  page: Pick<PlacedPage, 'nodes' | 'edges' | 'direction'>,
+  router: Router,
+  edge: DiagramEdge,
+  at: number,
+  used: ReadonlyMap<string, number>,
+): { outs: readonly Side[]; intos: readonly Side[] } {
+  const direction = page.direction ?? 'right'
+  const { start, end, low, high } = TURNED[direction]
+  const from = flatten(router.node(edge.from), direction)
+  const to = flatten(router.node(edge.to), direction)
+  const beside = { outs: [high, low], intos: [high, low] }
+  if (leadsBack(router, edge, direction)) {
+    // Where the ways out of a decision take both its sides, it comes in with what leads there.
+    const taken = [high, low].every((side) => used.has(`out ${side} ${edge.to}`))
+    return router.node(edge.to).shape === 'decision' && taken
+      ? { outs: [high, low], intos: [high, low, start] }
+      : beside
+  }
+  if (from.a + from.la > to.a) return { outs: ALL, intos: ALL }
+  // The second edge between the same two would lie on the first.
+  const twin = page.edges.findIndex((other) => other.from === edge.from && other.to === edge.to)
+  if (twin !== at) return beside
+  const straight = router.best(edge, [end], [start], { out: 0, into: 0 })
+  if (straight.clear && !straight.poor && straight.points.length <= 4) {
+    return { outs: [end], intos: [start] }
+  }
+  return { outs: [end, high, low], intos: [start, high, low] }
+}
+
 /** Every edge of the page with the way it takes. */
-export function routeEdges(page: Pick<PlacedPage, 'nodes' | 'edges'>): EdgePath[] {
+export function routeEdges(page: Pick<PlacedPage, 'nodes' | 'edges' | 'direction'>): EdgePath[] {
   const fine = page.edges.length <= FINE_EDGES
-  const router = new Router(page, fine)
+  const plain = page.nodes.every((node) => node.shape !== 'lane')
+  const router = new Router(page, fine, plain)
+  const trees = plain
+    ? treeWays(page, (points, edge) => router.clear(points, edge))
+    : new Map<number, TreeWay>()
+  const drawTrees = (): void => {
+    for (const [i, { points }] of trees) router.draw(page.edges[i]!, points)
+  }
   const keys = edgeKeys(page.edges)
   // First each edge alone, to learn which sides it uses.
   const used = new Map<string, number>()
-  const sides = page.edges.map((edge) => {
-    if (edge.from === edge.to) return null
-    const found = router.best(
-      edge,
-      edge.fromSide ? [edge.fromSide] : ALL,
-      edge.toSide ? [edge.toSide] : ALL,
-      { out: 0, into: 0 },
-      used,
-    )
-    for (const at of [`out ${found.out} ${edge.from}`, `into ${found.into} ${edge.to}`]) {
+  const use = (edge: DiagramEdge, { out, into }: { out: Side; into: Side }): void => {
+    for (const at of [`out ${out} ${edge.from}`, `into ${into} ${edge.to}`]) {
       used.set(at, (used.get(at) ?? 0) + 1)
     }
+  }
+  for (const [i, tree] of trees) use(page.edges[i]!, tree)
+  drawTrees()
+  const free = page.edges.map(() => ({ outs: ALL, intos: ALL }))
+  const sides: ({ points: Point[]; out: Side; into: Side } | null)[] = page.edges.map(() => null)
+  // On a page without lanes those that lead back come last, to the sides the others leave free.
+  const late = page.edges.map((edge) => plain && leadsBack(router, edge, page.direction ?? 'right'))
+  const all = [...page.edges.keys()]
+  for (const i of [...all.filter((n) => !late[n]), ...all.filter((n) => late[n])]) {
+    const edge = page.edges[i]!
+    if (edge.from === edge.to) continue
+    const open = plain ? sidesOf(page, router, edge, i, used) : { outs: ALL, intos: ALL }
+    if (edge.fromSide) open.outs = [edge.fromSide]
+    if (edge.toSide) open.intos = [edge.toSide]
+    free[i] = open
+    const tree = trees.get(i)
+    sides[i] = tree ?? null
+    if (tree) continue
+    const found = router.best(edge, open.outs, open.intos, { out: 0, into: 0 }, used)
+    sides[i] = found
+    use(edge, found)
     router.draw(edge, found.points)
-    return found
-  })
+  }
   router.forget()
+  drawTrees()
 
   // Then those that share a side are set apart, in the order of where they go.
   const shared = new Map<string, { edge: number; end: 'out' | 'into'; toward: number }[]>()
   sides.forEach((side, i) => {
-    if (!side) return
+    if (!side || trees.has(i)) return
     const edge = page.edges[i]!
     for (const end of ['out', 'into'] as const) {
       const id = end === 'out' ? edge.from : edge.to
@@ -699,7 +778,12 @@ export function routeEdges(page: Pick<PlacedPage, 'nodes' | 'edges'>): EdgePath[
   // Two sides that face each other a little off line are joined straight.
   page.edges.forEach((edge, i) => {
     const side = sides[i]
-    if (!side || OUT[side.out].x !== -OUT[side.into].x || OUT[side.out].y !== -OUT[side.into].y) {
+    if (
+      !side ||
+      trees.has(i) ||
+      OUT[side.out].x !== -OUT[side.into].x ||
+      OUT[side.out].y !== -OUT[side.into].y
+    ) {
       return
     }
     const from = router.node(edge.from)
@@ -728,22 +812,26 @@ export function routeEdges(page: Pick<PlacedPage, 'nodes' | 'edges'>): EdgePath[
     side: { out: Side; into: Side },
     offset: { out: number; into: number },
   ): Point[] => {
-    const plain = router.best(edge, [side.out], [side.into], offset)
-    if (plain.clear && !(plain.poor && fine)) return plain.points
+    const short = router.best(edge, [side.out], [side.into], offset)
+    if (short.clear && !(short.poor && fine)) return short.points
     const from = router.node(edge.from)
     const to = router.node(edge.to)
     const found =
       router.search(edge, side.out, side.into, offset) ??
-      (plain.clear
+      (short.clear
         ? null
         : router.search(edge, edge.fromSide ?? sideTo(from, to), edge.toSide ?? sideTo(to, from), {
             out: 0,
             into: 0,
           }))
-    if (!found) return plain.points
-    return !plain.clear || router.price(found, edge) < router.price(plain.points, edge)
+    if (!found) return short.points
+    return !short.clear || router.price(found, edge) < router.price(short.points, edge)
       ? found
-      : plain.points
+      : short.points
+  }
+  const way: typeof elbow = (edge, side, offset) => {
+    const points = elbow(edge, side, offset)
+    return plain ? router.smooth(points, edge) : points
   }
 
   const loops = new Map<string, number>()
@@ -782,7 +870,9 @@ export function routeEdges(page: Pick<PlacedPage, 'nodes' | 'edges'>): EdgePath[
       ]
       if (router.clear(curveLines(points), edge)) return { key, edge, points, curved: true }
     }
-    const points = elbow(edge, side, offset)
+    const tree = trees.get(i)
+    if (tree) return { key, edge, points: tree.points, curved: false }
+    const points = way(edge, side, offset)
     router.draw(edge, points)
     return { key, edge, points, curved: false }
   })
@@ -810,18 +900,17 @@ export function routeEdges(page: Pick<PlacedPage, 'nodes' | 'edges'>): EdgePath[
       if (!runs || !side || path.curved || path.edge.route === 'line') return
       router.forget(path.edge)
       router.words = words
-      let points = elbow(path.edge, side, offsets[i]!)
+      let points = way(path.edge, side, offsets[i]!)
       // Or it leaves or arrives on another side.
-      const { fromSide, toSide } = path.edge
-      const round = router.best(
-        path.edge,
-        fromSide ? [fromSide] : ALL,
-        toSide ? [toSide] : ALL,
-        { out: 0, into: 0 },
-        used,
-      ).points
+      const { outs, intos } = free[i]!
+      const round = trees.has(i)
+        ? points
+        : router.best(path.edge, outs, intos, { out: 0, into: 0 }, used).points
       if (router.price(round, path.edge) + POOR < router.price(points, path.edge)) points = round
-      if (router.price(points, path.edge) < router.price(path.points, path.edge)) {
+      if (
+        router.price(points, path.edge) < router.price(path.points, path.edge) &&
+        (router.clear(points, path.edge) || !router.clear(path.points, path.edge))
+      ) {
         path.points = points
         lines[i] = points
         label(i)
