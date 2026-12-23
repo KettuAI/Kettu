@@ -212,7 +212,8 @@ describe('when cloud sync runs by itself (#8680)', () => {
     a.computer.online = false
     await pass(MINUTE)
     a.computer.online = true
-    await vi.advanceTimersByTimeAsync(15_000)
+    // The network is noticed after 5 seconds, and the wake-up comes before the pull it asked for.
+    await vi.advanceTimersByTimeAsync(6_000)
     a.service.resumed()
     await pass(MINUTE)
     expect(vault.pulls).toBe(2)
