@@ -23,7 +23,7 @@ import {
 import { toast } from '@renderer/components/ui/toast'
 import { MenuGlyph } from '@renderer/features/shell/glyph'
 import { errorMessage } from '@renderer/lib/host'
-import { useOtherHost, useOtherHosts } from '@renderer/stores/hosts'
+import { useHomeHost, useOtherHost, useOtherHosts } from '@renderer/stores/hosts'
 import {
   canSortProjectSessions,
   noProjectKey,
@@ -55,20 +55,23 @@ export function MenuWhat({
   const { t, i18n } = useTranslation('sidebar')
   const host = useOtherHost(hostId)
   const others = useOtherHosts()
+  const homeName = useHomeHost()?.name
   const several = hostIds && hostIds.length > 1 ? hostIds : null
   const where = several
     ? t('rowMenu.onHost', {
         name: new Intl.ListFormat(i18n.language, { type: 'conjunction' }).format(
           several.map((id) =>
             id === null
-              ? t('rowMenu.thisComputer')
+              ? (homeName ?? t('rowMenu.thisComputer'))
               : (others.find((other) => other.id === id)?.name ?? t('hosts.unknown')),
           ),
         ),
       })
-    : hostId === null
+    : hostId === null && !homeName
       ? t('rowMenu.thisComputer')
-      : t('rowMenu.onHost', { name: host?.name ?? t('hosts.unknown') })
+      : t('rowMenu.onHost', {
+          name: (hostId === null ? homeName : host?.name) ?? t('hosts.unknown'),
+        })
   return (
     <div role="presentation" data-menu-what="" className="kettu-menu-what">
       <span className="kettu-menu-what__name">{name}</span>

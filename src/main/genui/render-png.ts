@@ -44,7 +44,7 @@ function getRenderSession(): Session {
 function wrapHtmlForCapture(html: string): string {
   const headInject =
     `<meta http-equiv="Content-Security-Policy" content="${GENUI_SANDBOX_CSP}">` +
-    '<style>html,body{margin:0;padding:0;background:#ffffff;color:#1f1f1f;font-family:-apple-system,BlinkMacSystemFont,"Inter","PingFang SC",sans-serif}*,*::before,*::after{box-sizing:border-box;scrollbar-width:none !important}</style>'
+    '<style>html,body{margin:0;padding:0;background:#ffffff;color:#1f1f1f;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif}*,*::before,*::after{box-sizing:border-box;scrollbar-width:none !important}</style>'
   return injectSandboxedHtmlHead(html, headInject, { fragmentHeadPrefix: '<meta charset="utf-8">' })
 }
 

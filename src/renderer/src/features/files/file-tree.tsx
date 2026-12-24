@@ -57,6 +57,7 @@ import {
 import { toast } from '@renderer/components/ui/toast'
 import { chooseFiles } from '@renderer/features/session/composer/attachments'
 import { PaneIcon, PaneSpinner } from '@renderer/features/shell/panel-button'
+import { hostOfPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import {
   fileManagerName,
@@ -485,7 +486,8 @@ export function FileTree({
     }
   }, [projectPath, toReadKey])
   const webHostId = useWebHostStore((s) => (isWeb ? (s.host?.id ?? null) : null))
-  const targetHostId = isWeb ? webHostId : undefined
+  // Another computer's project names its host in its path.
+  const targetHostId = isWeb && hostOfPath(projectPath) === null ? webHostId : undefined
   const clipboard = useFilesStore((s) =>
     clipboardMatchesProject(s.clipboard, projectPath, targetHostId) ? s.clipboard : null,
   )

@@ -147,7 +147,7 @@ async function createMediaWorkerHarness(
   })
   const link = { request } as unknown as HostLink
 
-  startMediaWorker(link, '/assets/media-worker.js')
+  startMediaWorker('/assets/media-worker.js')
 
   const dispatchFetch = async (
     urlPath: string,
@@ -1623,7 +1623,7 @@ describe('web Blob fallback file downloads without Service Worker (#7229, #7230)
 
     const close1 = vi.fn()
     await expect(
-      harness.saveMedia(harness.link, opened.grant.url, async () => ({
+      harness.saveMedia(opened.grant.url, async () => ({
         update: vi.fn(),
         close: close1,
       })),
@@ -1634,7 +1634,7 @@ describe('web Blob fallback file downloads without Service Worker (#7229, #7230)
     mode = 'truncate'
     const close2 = vi.fn()
     await expect(
-      harness.saveMedia(harness.link, opened.grant.url, async () => ({
+      harness.saveMedia(opened.grant.url, async () => ({
         update: vi.fn(),
         close: close2,
       })),

@@ -310,7 +310,7 @@ function AlertDialogTitle({
           className={cn(
             moved
               ? 'm-0 min-w-0 max-w-full wrap-anywhere'
-              : 'min-w-0 max-w-full text-[calc(16px*var(--type-scale-heading)*var(--ui-scale))] leading-6 font-medium tracking-[-0.1px] wrap-anywhere text-(--shell-strong)',
+              : 'min-w-0 max-w-full text-[calc(16px*var(--type-scale-heading)*var(--ui-scale))] leading-6 font-medium wrap-anywhere text-(--shell-strong)',
             className,
           )}
           {...props}

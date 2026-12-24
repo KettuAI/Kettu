@@ -59,6 +59,7 @@ import {
   setHandoffNote,
   useHandoffNote,
 } from '@renderer/stores/handoff-notes'
+import { useLocalHostLabel } from '@renderer/stores/hosts'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { taskPanel } from '@renderer/stores/view'
@@ -461,6 +462,7 @@ function StepDetailBody({
     round?.by ??
     null
   const models = useModelText(effectiveHostId, pick)
+  const homeLabel = useLocalHostLabel(t('pin.thisComputer'))
   const session = useSessionsStore((s) => (round?.sessionId ? s.byId[round.sessionId] : undefined))
 
   if (!step || !summary) return null
@@ -606,7 +608,7 @@ function StepDetailBody({
                 size={12}
                 className={cn('shrink-0', remoteHost ? 'text-(--control-on)' : 'text-icon')}
               />
-              <span className="truncate">{remoteHost ?? t('pin.thisComputer')}</span>
+              <span className="truncate">{remoteHost ?? homeLabel}</span>
             </div>
           </div>
 

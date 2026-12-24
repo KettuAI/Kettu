@@ -14,6 +14,12 @@ export const isHosted = isWeb && window.kettu.hosted === true
 /** The web client a relay the owner runs serves, which reaches its hosts through that relay. */
 export const isRelayPage = isWeb && window.kettu.relayPage === true
 
+/**
+ * Whether the window shows several computers together: the desktop app, and the web clients that
+ * reach theirs through a relay. The page a computer serves itself shows that one alone.
+ */
+export const multiHost = !isWeb || isHosted || isRelayPage
+
 export type WebClientMode = 'hosted' | 'relay' | 'direct'
 
 /** How the web client reaches hosts: Kettu's hosted page, an owner's relay, or a host's direct port. */

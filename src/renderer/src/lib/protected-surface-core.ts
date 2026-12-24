@@ -320,10 +320,10 @@ export const PROTECTED_SURFACE_BASE_CSS = `
   --user-ui-face: initial;
   --user-prose-face: initial;
   --user-code-face: initial;
-  --theme-ui-face: var(--face-inter);
-  --theme-ui-latin: 'Inter Variable';
-  --theme-prose-face: var(--face-inter);
-  --theme-prose-latin: 'Inter Variable';
+  --theme-ui-face: var(--face-system);
+  --theme-ui-latin: var(--face-system-latin);
+  --theme-prose-face: var(--face-system);
+  --theme-prose-latin: var(--face-system-latin);
   --theme-code-face: 'JetBrains Mono Variable', var(--face-system-mono);
   --theme-code-latin: 'JetBrains Mono Variable', var(--face-system-mono-latin);
   --ui-face: var(--theme-ui-face);
@@ -333,8 +333,8 @@ export const PROTECTED_SURFACE_BASE_CSS = `
   --display-face: var(--ui-face);
   --font-sans: var(--ui-face);
   --font-mono: var(--code-face);
-  --ui-features: 'cv11';
-  --prose-features: 'cv11';
+  --ui-features: normal;
+  --prose-features: normal;
   --prose-scale: 1;
   color: var(--text-primary);
   font-family: var(--font-sans);
