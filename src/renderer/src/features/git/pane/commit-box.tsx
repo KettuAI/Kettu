@@ -19,6 +19,7 @@ import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { platform } from '@renderer/lib/platform'
 import { isShortcutRecordingActive, useFormattedShortcut } from '@renderer/lib/shortcuts'
+import { refreshFiles } from '@renderer/stores/files'
 import { useSettingsStore } from '@renderer/stores/settings'
 import {
   clearCommitBoxProblem,
@@ -36,6 +37,12 @@ import {
   useCommitAction,
   useGitStore,
 } from '@renderer/stores/git'
+import {
+  clearAllPartialForProject,
+  clearPartialForFiles,
+  collectPartialFileCommits,
+  usePartialSelections,
+} from '@renderer/stores/git-partial-selection'
 import { GitBar } from '../parts/bar'
 import { GitIconButton } from '../parts/button'
 import { CommitSplitButton } from '../parts/commit-split-button'
@@ -100,6 +107,7 @@ export function CommitBox({
   const hostId = hostOfPath(projectPath)
   const box = useGitStore((s) => s.box[projectPath] ?? EMPTY_BOX)
   const leftOut = useGitStore((s) => s.leftOut[projectPath] ?? NO_PATHS)
+  const partialMap = usePartialSelections(projectPath)
   const gh = useGitStore((s) => ghStateOf(s, hostId))
   const glab = useGitStore((s) => glabStateOf(s, hostId, status.remote?.gitlab))
   const pr = useGitStore((s) => s.currentPr[projectPath] ?? null)
@@ -134,8 +142,9 @@ export function CommitBox({
   })
   const { ticked, total } = commitPlan
   const changesUnavailable = !files || changesError !== null
+  const hasPartial = ticked.some((file) => Boolean(partialMap[file.path]))
   const tickState: TickState =
-    ticked.length === 0 ? 'none' : ticked.length === total ? 'all' : 'some'
+    ticked.length === 0 ? 'none' : ticked.length === total && !hasPartial ? 'all' : 'some'
 
   // Clear stale draft/commit errors when opening the pane or switching repositories.
   useEffect(() => {
@@ -183,8 +192,11 @@ export function CommitBox({
 
   const write = async (): Promise<void> => {
     if (busy || changesUnavailable || commitPlan.paths.length === 0) return
+    const partialFiles = collectPartialFileCommits(projectPath, commitPlan.paths)
     await generateCommitMessage(projectPath, commitPlan.paths, {
       isVisible: () => alive.current,
+      onConflict: () => refreshFiles(projectPath),
+      ...(partialFiles.length > 0 ? { partialFiles } : {}),
     })
   }
 
@@ -239,15 +251,31 @@ export function CommitBox({
         return
       }
       const { paths } = check
+      const partialFiles = collectPartialFileCommits(projectPath, paths)
       const done = await runStep(
         projectPath,
         action === 'amend'
-          ? { kind: 'amend', message, paths, expectedHead: status.head.oid! }
-          : { kind: 'commit', message, paths },
+          ? {
+              kind: 'amend',
+              message,
+              paths,
+              expectedHead: status.head.oid!,
+              ...(partialFiles.length > 0 ? { partialFiles } : {}),
+            }
+          : {
+              kind: 'commit',
+              message,
+              paths,
+              ...(partialFiles.length > 0 ? { partialFiles } : {}),
+            },
         { quietFailure: true, noNext: action === 'push' || action === 'pr' },
       )
       settle()
       if (!done) {
+        if (partialFiles.length > 0) {
+          refreshFiles(projectPath)
+          refreshGitProject(projectPath)
+        }
         updateCommitBox(projectPath, {
           problem: useGitStore.getState().failed[projectPath]?.log ?? '',
         })
@@ -259,7 +287,9 @@ export function CommitBox({
         setCommitAction(projectPath, 'commit')
       }
       updateCommitBox(projectPath, { ...EMPTY_BOX })
+      clearPartialForFiles(projectPath, paths)
       setLeftOut(projectPath, afterCommit(now, leftOutNow(), paths))
+      refreshFiles(projectPath)
       if (action === 'push' || action === 'pr') void pushNow(projectPath)
       if (action === 'pr') setGitPaneTab(panel, 'pr')
     },
@@ -410,6 +440,7 @@ export function CommitBox({
 
   const handleToggleAll = (): void => {
     if (!files || changesError !== null) return
+    clearAllPartialForProject(projectPath)
     setLeftOut(projectPath, leftOutExcept(files, tickState === 'all' ? [] : null))
   }
 

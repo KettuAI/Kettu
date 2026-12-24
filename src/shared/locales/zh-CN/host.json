@@ -255,6 +255,9 @@
       "unsupported": "{{agent}} 不能关闭并恢复会话，因此无法重启",
       "subagent": "子代理会随启动它的会话一起重启",
       "stillExiting": "{{agent}} 的旧进程还没有退出，请稍后再试。"
+    },
+    "external": {
+      "keepsAgent": "这段对话是外部账号里的，不能换给别的智能体。"
     }
   },
   "notice": {
@@ -926,7 +929,7 @@
     },
     "unusableRemote": "远程名 {{remote}} 不能使用",
     "unusableBranch": "分支名 {{branch}} 不能使用",
-    "branchAlreadyExists": "本地已有同名分支 {{branch}}",
+    "branchAlreadyExists": "分支 {{branch}} 已存在",
     "remoteBranchNotFound": "找不到远端分支 {{remote}}/{{branch}}",
     "createWithRemote": "不能同时新建分支并检出远端分支",
     "switchStashedThenFailed": "未提交的更改已保存在储藏里（{{stash}}），但切换到 {{branch}} 失败：{{detail}}",
@@ -956,6 +959,17 @@
       "tooLarge": "{{path}} 太大，不能逐处还原",
       "encodingMismatch": "上次提交和工作区的编码不同，不能逐处还原：{{path}}"
     },
+    "partialCommit": {
+      "stale": "{{path}} 在查看对比后已变动，这次没有提交。请重新核对后再试。",
+      "invalidPath": "不是有效的仓库内文件路径：{{path}}",
+      "symlink": "符号链接或经过符号链接的路径不能部分提交：{{path}}",
+      "notRegularFile": "{{path}} 不是普通文件，只能整体提交",
+      "tooLarge": "{{path}} 太大，不能只提交其中一部分",
+      "binary": "二进制文件只能整体提交：{{path}}",
+      "encodingMismatch": "上次提交和工作区的编码不同，不能只提交 {{path}} 的一部分",
+      "noChanges": "请至少勾选 {{path}} 中的一处改动",
+      "duplicatePath": "{{path}} 存在重复的部分提交项"
+    },
     "notRepositoryName": "{{name}} 不是有效的仓库名",
     "noPullRequestUrl": "gh 没有输出新 PR 的链接",
     "notPullRequestUrl": "不是 GitHub PR 的链接：{{url}}",
@@ -966,7 +980,6 @@
     "unusableCommitId": "提交哈希 {{oid}} 不能使用",
     "unusableTagMessage": "标签说明过长或包含非法字符",
     "commitNotFound": "此仓库中找不到提交 {{oid}}",
-    "branchAlreadyExists": "分支 {{branch}} 已存在",
     "tagAlreadyExists": "标签 {{tag}} 已存在",
     "noCommits": "此分支还没有提交",
     "mergeCommitNoCherryPick": "合并提交不能拣选",
@@ -2964,6 +2977,28 @@
     "scriptInvalid": "Kettu 无法保存这个脚本：{{reason}}"
   },
   "bot": {
+    "external": {
+      "noWork": "{{name}} 是另一个服务里的账号，不能在这里跑任务。可以给它发消息，或者把活交给它。",
+      "staysHere": "{{name}} 只能在这台电脑上连着它自己的账号。想用别的账号，再连一个就行。",
+      "noNewChat": "这个账号没有别的对话能从 Kettu 里打开。",
+      "job": {
+        "paused": "{{name}} 已暂停，现在不收消息。",
+        "signedOut": "{{name}} 要重新登录后才能收消息，请在 Kettu 里重新登录。",
+        "unreachable": "现在连不上 {{name}}，过一会儿再试。",
+        "textOnly": "目前只能把文字交给 {{name}}。",
+        "files": "它做好的文件留在账号里：{{names}}",
+        "takenBack": "还没发出去就被撤回了。",
+        "stopped": "用户停止了它。",
+        "wentOn": "用户在那段对话里接着聊了，回复留在那边。",
+        "closed": "还没等到回复，那段对话就关掉了。",
+        "noAnswer": "一直没有等到回复。"
+      },
+      "subtask": {
+        "in_progress": "子任务在做：{{title}}",
+        "completed": "子任务做完了：{{title}}",
+        "failed": "子任务没做成：{{title}}"
+      }
+    },
     "mainChat": "主对话",
     "handoff": {
       "chatClosed": "{{name}} 的对话在消息送达前已关闭，消息没有发出。请重新发送。"

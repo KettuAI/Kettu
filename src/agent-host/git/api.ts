@@ -1,7 +1,11 @@
 // The git service's interface, as the rest of the agent host uses it.
 
 import type { AutoFixContext } from '@shared/autofix'
-import type { DiffRevertOutcome, DiffUndoRevertOutcome } from '@shared/diff-change'
+import type {
+  DiffRevertOutcome,
+  DiffUndoRevertOutcome,
+  PartialFileCommit,
+} from '@shared/diff-change'
 import type {
   BranchGraphPage,
   BranchList,
@@ -140,8 +144,17 @@ export interface GitServiceApi {
   /**
    * Commits the working tree state of the changed files at `paths`, relative to the repository
    * root, with a rename's old path, and leaves every other change, staged or not, as it was.
+   * When `options.partialFiles` is provided, those files are committed partially in a temporary index.
    */
-  commitChanges(projectPath: string, message: string, paths: string[]): Promise<GitOperation>
+  commitChanges(
+    projectPath: string,
+    message: string,
+    paths: string[],
+    options?: {
+      partialFiles?: readonly PartialFileCommit[]
+      choiceOf?: (file: string) => Promise<EncodingChoice>
+    },
+  ): Promise<GitOperation>
   /**
    * Amends HEAD with the working tree state of `paths`, after re-verifying inside the repository's
    * exclusive lock that HEAD still matches `expectedHead`, is not pushed to any remote, and is not
@@ -152,6 +165,10 @@ export interface GitServiceApi {
     message: string,
     paths: string[],
     expectedHead: string,
+    options?: {
+      partialFiles?: readonly PartialFileCommit[]
+      choiceOf?: (file: string) => Promise<EncodingChoice>
+    },
   ): Promise<GitOperation>
   /** Runs `git init` in `projectPath` when it is not already inside a repository. */
   init(projectPath: string): Promise<GitOperation>
@@ -186,10 +203,10 @@ export interface GitServiceApi {
   ): Promise<{ status: GitStatus } & DiffUndoRevertOutcome>
   /** Lists stash entries for the repository, newest first (`stash@{0}` first). */
   stashes(projectPath: string): Promise<StashEntry[]>
-  /** Saves working tree changes onto the stash stack. */
+  /** Saves working tree changes (optionally restricted to `paths`) onto the stash stack. */
   stashPush(
     projectPath: string,
-    options?: { message?: string; includeUntracked?: boolean },
+    options?: { message?: string; includeUntracked?: boolean; paths?: string[] },
   ): Promise<GitOperation>
   /** Applies a stash entry onto the working tree while keeping it on the stack. */
   stashApply(projectPath: string, ref: string, oid?: string): Promise<GitOperation>
@@ -206,10 +223,10 @@ export interface GitServiceApi {
   ): Promise<GitOperation>
   /** Creates a local tag on commit `oid`, annotated when `message` is non-blank. */
   createTag(projectPath: string, name: string, oid: string, message?: string): Promise<GitOperation>
-  /** Cherry-picks commit `oid` onto HEAD as a new commit, or stops cleanly on conflicts. */
-  cherryPick(projectPath: string, oid: string): Promise<GitCommitActionResult>
-  /** Reverts commit `oid` as a new commit, or stops cleanly on conflicts. */
-  revert(projectPath: string, oid: string): Promise<GitCommitActionResult>
+  /** Cherry-picks one or more commits (oldest to newest) onto HEAD, or stops cleanly on conflicts. */
+  cherryPick(projectPath: string, oid: string | readonly string[]): Promise<GitCommitActionResult>
+  /** Reverts one or more commits (newest to oldest) as new commits, or stops cleanly on conflicts. */
+  revert(projectPath: string, oid: string | readonly string[]): Promise<GitCommitActionResult>
   /** Continues a stopped cherry-pick or revert once conflicts are resolved. */
   continueOperation(
     projectPath: string,
@@ -219,6 +236,8 @@ export interface GitServiceApi {
   abortOperation(projectPath: string, kind?: GitResumableOperation): Promise<GitOperation>
   /** Lists files differing between commit `oid` and the working tree (including untracked). */
   compareWorkingTree(projectPath: string, oid: string): Promise<ChangedFile[]>
+  /** Lists files differing between commit `base` and commit `head`. */
+  compareCommits(projectPath: string, base: string, head: string): Promise<ChangedFile[]>
   /** Opens a pull request, or finds the open one that stands in its way, with `existing` set. */
   createPullRequest(
     projectPath: string,
@@ -253,7 +272,14 @@ export interface GitServiceApi {
    * What a commit message for the changed files at `paths` is written from; refuses a path that
    * names no change, as `commitChanges` does.
    */
-  commitContext(projectPath: string, paths: string[]): Promise<CommitContext>
+  commitContext(
+    projectPath: string,
+    paths: string[],
+    options?: {
+      partialFiles?: readonly PartialFileCommit[]
+      choiceOf?: (file: string) => Promise<EncodingChoice>
+    },
+  ): Promise<CommitContext>
   /**
    * What a pull request's title and description are written from: the commits and files of the
    * branch against `base`, the default branch's remote tracking ref while `base` is that branch.

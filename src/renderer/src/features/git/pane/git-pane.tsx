@@ -43,6 +43,7 @@ import {
   useGitStore,
   type GitPaneTab,
 } from '@renderer/stores/git'
+import { prunePartialSelections } from '@renderer/stores/git-partial-selection'
 import {
   findProjectForRepoPath,
   formatRepoLocation,
@@ -78,6 +79,7 @@ import { openChangeDiff } from '../open-change-diff'
 import { GitBar, GitNotice } from '../parts/bar'
 import { GitIconButton } from '../parts/button'
 import { cappedCount } from '../parts/capped-count'
+import { EMPTY_LIST_SELECTION, type ListSelectionState } from '../parts/list-selection'
 import { pushRefused } from '../sync'
 import { useBranches, useChanges, useStashes } from '../use-git-data'
 import { ChangesMoreItems } from './changes-more-menu'
@@ -100,6 +102,26 @@ import { prPageHasPrimaryAction } from './pr-data'
 import { PrHeaderTools, PullRequestPage } from './pr-page'
 import { formatDeepScanProgress, notifyDeepScanResult } from './repo-discovery'
 import { useSessionTouchedPaths } from './session-changes'
+
+const MAX_SAVED_SELECTIONS = 24
+const savedHistorySelection = new Map<string, ListSelectionState>()
+
+function readSavedHistorySelection(key: string): ListSelectionState {
+  return savedHistorySelection.get(key) ?? EMPTY_LIST_SELECTION
+}
+
+function writeSavedHistorySelection(key: string, state: ListSelectionState): void {
+  if (state.selected.size === 0) {
+    savedHistorySelection.delete(key)
+    return
+  }
+  savedHistorySelection.delete(key)
+  savedHistorySelection.set(key, state)
+  if (savedHistorySelection.size > MAX_SAVED_SELECTIONS) {
+    const oldest = savedHistorySelection.keys().next().value
+    if (oldest !== undefined) savedHistorySelection.delete(oldest)
+  }
+}
 
 /**
  * The side panel's Git pane: a header with the branch and how it stands to its remote, and three
@@ -319,9 +341,12 @@ export default function GitPane({
   const [selectedChange, setSelectedChange] = useState<{ repo: string; file: ChangedFile } | null>(
     null,
   )
-  const [historySelected, setHistorySelected] = useState<{ repo: string; oid: string | null }>({
-    repo: '',
-    oid: null,
+  const [historySelected, setHistorySelected] = useState<{
+    key: string
+    state: ListSelectionState
+  }>({
+    key: '',
+    state: EMPTY_LIST_SELECTION,
   })
   const [customHistorySource, setCustomHistorySource] = useState<{
     repo: string
@@ -362,7 +387,11 @@ export default function GitPane({
 
   const activeSelectedChange =
     selectedChange && selectedChange.repo === changesPath ? selectedChange.file : null
-  const selectedHistoryOid = historySelected.repo === changesPath ? historySelected.oid : null
+  const historySelectionKey = `${panel}\0${changesPath}`
+  const historySelection =
+    historySelected.key === historySelectionKey
+      ? historySelected.state
+      : readSavedHistorySelection(historySelectionKey)
 
   // Default maximized History to All branches when entered fresh, while preserving narrow scope
   // and loaded pages when maximizing from an already-visited narrow History tab.
@@ -374,11 +403,11 @@ export default function GitPane({
     }
     if (!visitedNarrowHistoryRef.current && !autoOpenedMaxHistoryRef.current) {
       autoOpenedMaxHistoryRef.current = true
-      if (historyScope !== 'all' && selectedHistoryOid === null) {
+      if (historyScope !== 'all' && historySelection.selected.size === 0) {
         setHistoryScope('all')
       }
     }
-  }, [historyScope, maximized, selectedHistoryOid, setHistoryScope, tab])
+  }, [historyScope, historySelection.selected.size, maximized, setHistoryScope, tab])
 
   const headBranch = status?.head.branch ?? null
   const effectiveHistorySource = useMemo<HistorySource>(() => {
@@ -422,9 +451,9 @@ export default function GitPane({
   useEffect(() => {
     if (!changes.data || changes.error !== null) return
     const current = useGitStore.getState().leftOut[changesPath]
-    if (!current) return
-    const next = followChanges(changes.data, current)
-    if (next !== current) setLeftOut(changesPath, [...next])
+    const next = current ? followChanges(changes.data, current) : []
+    if (current && next !== current) setLeftOut(changesPath, [...next])
+    prunePartialSelections(changesPath, changes.data, next)
   }, [changes, changesPath])
 
   // Load multi-repo summaries on demand when opening a task-folder worktree or multi-repo project.
@@ -470,11 +499,12 @@ export default function GitPane({
     },
     [changesPath],
   )
-  const handleSelectHistoryOid = useCallback(
-    (oid: string | null) => {
-      setHistorySelected({ repo: changesPath, oid })
+  const handleHistorySelectionChange = useCallback(
+    (state: ListSelectionState) => {
+      writeSavedHistorySelection(historySelectionKey, state)
+      setHistorySelected({ key: historySelectionKey, state })
     },
-    [changesPath],
+    [historySelectionKey],
   )
   const handleHistoryScrollTopChange = useCallback(
     (scrollTop: number) => {
@@ -957,8 +987,8 @@ export default function GitPane({
                     onStashChanged={stashes.refresh}
                     sort={historySort}
                     onSortChange={setHistorySort}
-                    selectedOid={selectedHistoryOid}
-                    onSelectOid={handleSelectHistoryOid}
+                    selection={historySelection}
+                    onSelectionChange={handleHistorySelectionChange}
                     getInitialScrollTop={getInitialHistoryScrollTop}
                     onScrollTopChange={handleHistoryScrollTopChange}
                     onOpenChanges={() => setGitPaneTab(panel, 'changes')}
@@ -973,8 +1003,8 @@ export default function GitPane({
                     scope={historyScope}
                     graph={historyGraph}
                     search={historySearch}
-                    selectedOid={selectedHistoryOid}
-                    onSelectOid={handleSelectHistoryOid}
+                    selection={historySelection}
+                    onSelectionChange={handleHistorySelectionChange}
                     getInitialScrollTop={getInitialHistoryScrollTop}
                     onScrollTopChange={handleHistoryScrollTopChange}
                     onOpenChanges={() => setGitPaneTab(panel, 'changes')}

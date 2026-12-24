@@ -1,5 +1,6 @@
 // Git RPC request handlers forwarded from the agent host to GitServiceApi.
 
+import type { PartialFileCommit } from '@shared/diff-change'
 import type { Platform } from '@shared/platform'
 import { HostError } from '../errors'
 import { t } from '../i18n'
@@ -36,7 +37,11 @@ export interface GitHandlerDeps {
   encodingChoice: (root: string, file: string) => Promise<EncodingChoice>
   fileWriter?: FileWriteLock
   notifyFilesChanged?: (root: string) => void
-  commitMessage: (projectPath: string, paths: string[]) => Promise<string>
+  commitMessage: (
+    projectPath: string,
+    paths: string[],
+    partialFiles?: readonly PartialFileCommit[],
+  ) => Promise<string>
   pullRequestDraft: (
     projectPath: string,
     base: string,
@@ -159,7 +164,8 @@ export function gitHandlers(deps: GitHandlerDeps): Pick<Handlers, GitMethod> {
     },
     'git.commit': ({ projectPath, oid }) => gitProjectCall(projectPath, (g, p) => g.commit(p, oid)),
     'git.changes': ({ projectPath }) => gitProjectCall(projectPath, (g, p) => g.changes(p)),
-    'git.commitMessage': ({ projectPath, paths }) => commitMessage(projectPath, paths),
+    'git.commitMessage': ({ projectPath, paths, partialFiles }) =>
+      commitMessage(projectPath, paths, partialFiles),
     'git.pullRequestDraft': ({ projectPath, base }) => pullRequestDraft(projectPath, base),
     'git.incoming': ({ projectPath, from }) =>
       gitProjectCall(projectPath, (g, p) => g.incoming(p, from)),
@@ -199,10 +205,20 @@ export function gitHandlers(deps: GitHandlerDeps): Pick<Handlers, GitMethod> {
       ),
     'git.publishBranch': ({ projectPath, remote, tags }) =>
       gitProjectCall(projectPath, (g, p) => g.publishBranch(p, remote, tags)),
-    'git.commitChanges': ({ projectPath, message, paths }) =>
-      gitProjectCall(projectPath, (g, p) => g.commitChanges(p, message, paths)),
-    'git.amendCommit': ({ projectPath, expectedHead, message, paths }) =>
-      gitProjectCall(projectPath, (g, p) => g.amendCommit(p, message, paths, expectedHead)),
+    'git.commitChanges': ({ projectPath, message, paths, partialFiles }) =>
+      gitProjectCall(projectPath, (g, p) =>
+        g.commitChanges(p, message, paths, {
+          ...(partialFiles ? { partialFiles } : {}),
+          choiceOf: (file) => encodingChoice(p, file),
+        }),
+      ),
+    'git.amendCommit': ({ projectPath, expectedHead, message, paths, partialFiles }) =>
+      gitProjectCall(projectPath, (g, p) =>
+        g.amendCommit(p, message, paths, expectedHead, {
+          ...(partialFiles ? { partialFiles } : {}),
+          choiceOf: (file) => encodingChoice(p, file),
+        }),
+      ),
     'git.init': ({ projectPath }) =>
       gitProjectCall(projectPath, async (g, p) => {
         const done = await g.init(p)
@@ -246,8 +262,8 @@ export function gitHandlers(deps: GitHandlerDeps): Pick<Handlers, GitMethod> {
         return outcome
       }),
     'git.stashes': ({ projectPath }) => gitProjectCall(projectPath, (g, p) => g.stashes(p)),
-    'git.stashPush': ({ projectPath, message, includeUntracked }) =>
-      gitProjectCall(projectPath, (g, p) => g.stashPush(p, { message, includeUntracked })),
+    'git.stashPush': ({ projectPath, message, includeUntracked, paths }) =>
+      gitProjectCall(projectPath, (g, p) => g.stashPush(p, { message, includeUntracked, paths })),
     'git.stashApply': ({ projectPath, ref, oid }) =>
       gitProjectCall(projectPath, (g, p) => g.stashApply(p, ref, oid)),
     'git.stashPop': ({ projectPath, ref, oid }) =>
@@ -258,15 +274,18 @@ export function gitHandlers(deps: GitHandlerDeps): Pick<Handlers, GitMethod> {
       gitProjectCall(projectPath, (g, p) => g.createBranch(p, branch, from, checkout)),
     'git.createTag': ({ projectPath, name, oid, message }) =>
       gitProjectCall(projectPath, (g, p) => g.createTag(p, name, oid, message)),
-    'git.cherryPick': ({ projectPath, oid }) =>
-      gitProjectCall(projectPath, (g, p) => g.cherryPick(p, oid)),
-    'git.revert': ({ projectPath, oid }) => gitProjectCall(projectPath, (g, p) => g.revert(p, oid)),
+    'git.cherryPick': ({ projectPath, oid, oids }) =>
+      gitProjectCall(projectPath, (g, p) => g.cherryPick(p, oids ?? oid!)),
+    'git.revert': ({ projectPath, oid, oids }) =>
+      gitProjectCall(projectPath, (g, p) => g.revert(p, oids ?? oid!)),
     'git.continueOperation': ({ projectPath, kind }) =>
       gitProjectCall(projectPath, (g, p) => g.continueOperation(p, kind)),
     'git.abortOperation': ({ projectPath, kind }) =>
       gitProjectCall(projectPath, (g, p) => g.abortOperation(p, kind)),
     'git.compareWorkingTree': ({ projectPath, oid }) =>
       gitProjectCall(projectPath, (g, p) => g.compareWorkingTree(p, oid)),
+    'git.compareCommits': ({ projectPath, base, head }) =>
+      gitProjectCall(projectPath, (g, p) => g.compareCommits(p, base, head)),
     'git.pullRequest': ({ url, fresh }) => gitCall((g) => g.pullRequest(url, fresh)),
     'git.issue': ({ url, fresh }) => gitCall((g) => g.issue(url, fresh)),
     'git.stack': ({ url, fresh }) => gitCall((g) => g.stack(url, fresh)),

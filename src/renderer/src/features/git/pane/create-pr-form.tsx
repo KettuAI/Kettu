@@ -34,6 +34,7 @@ import { Textarea } from '@renderer/components/ui/textarea'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { errorMessage, host } from '@renderer/lib/host'
+import { collectPartialFileCommits } from '@renderer/stores/git-partial-selection'
 import { isMod } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import {
@@ -317,7 +318,12 @@ function CreatePullRequestForm({
         if (alive.current) setWritingCommit(false)
         return
       }
-      const written = await host('git.commitMessage', { projectPath, paths: check.paths })
+      const partialFiles = collectPartialFileCommits(projectPath, check.paths)
+      const written = await host('git.commitMessage', {
+        projectPath,
+        paths: check.paths,
+        ...(partialFiles.length > 0 ? { partialFiles } : {}),
+      })
       if (!alive.current) return
       setCommitMsg(written)
       setWritingCommit(false)

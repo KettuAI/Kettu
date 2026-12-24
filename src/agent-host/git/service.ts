@@ -46,6 +46,7 @@ import {
 import { createCoalescer, type Coalescer } from './coalesce'
 import { createCommitAuthorAvatarResolver } from './commit-avatars'
 import { readCommitContext } from './commit-context'
+import { commitWithPartialFiles } from './partial-commit'
 import { readPullRequestContext, resolvePullRequestBaseRef } from './pull-request-context'
 import { createPullRequestActions } from './pull-request-actions'
 import { NO_CHOICE } from '../text-encoding/decode'
@@ -2436,19 +2437,38 @@ export function createGitService(
       })
     },
 
-    commitChanges(projectPath, message, paths) {
+    commitChanges(projectPath, message, paths, options) {
       return exclusive(projectPath, async (status) => {
         const root = checkWorkingTree(status)
         const { files } = await selectChanges(status, paths)
+        const partial = options?.partialFiles
+        if (partial && partial.length > 0) {
+          const pathApi = process.platform === 'win32' ? win32 : posix
+          return commitWithPartialFiles(exec, root, message, files, partial, {
+            ...(options?.choiceOf
+              ? { choiceOf: (rel) => options.choiceOf!(pathApi.join(root, rel)) }
+              : {}),
+          })
+        }
         return commitFiles(exec, root, message, files)
       })
     },
 
-    amendCommit(projectPath, message, paths, expectedHead) {
+    amendCommit(projectPath, message, paths, expectedHead, options) {
       return exclusive(projectPath, async (status) => {
         const root = checkWorkingTree(status)
         await checkAmendTarget(exec, root, expectedHead)
         const { files } = await selectChanges(status, paths)
+        const partial = options?.partialFiles
+        if (partial && partial.length > 0) {
+          const pathApi = process.platform === 'win32' ? win32 : posix
+          return commitWithPartialFiles(exec, root, message, files, partial, {
+            amend: true,
+            ...(options?.choiceOf
+              ? { choiceOf: (rel) => options.choiceOf!(pathApi.join(root, rel)) }
+              : {}),
+          })
+        }
         return commitFiles(exec, root, message, files, { amend: true })
       })
     },
@@ -2684,13 +2704,20 @@ export function createGitService(
       })
     },
 
-    async commitContext(projectPath, paths) {
+    async commitContext(projectPath, paths, options) {
       const state = await resolveProject(projectPath)
       const status = await knownStatus(state)
       if (!status.repo) throw new Error(t('git.notRepository'))
+      const root = status.repo.root
       const { files } = await selectChanges(status, paths, { lineCounts: true })
-      await assertRenameOldPathsSafe(status.repo.root, files, 'commit')
-      return readCommitContext(exec, status.repo.root, files, status.head.oid === null)
+      await assertRenameOldPathsSafe(root, files, 'commit')
+      const pathApi = process.platform === 'win32' ? win32 : posix
+      return readCommitContext(exec, root, files, status.head.oid === null, {
+        ...(options?.partialFiles ? { partialFiles: options.partialFiles } : {}),
+        ...(options?.choiceOf
+          ? { choiceOf: (rel) => options.choiceOf!(pathApi.join(root, rel)) }
+          : {}),
+      })
     },
 
     async pullRequestContext(projectPath, base, options) {

@@ -308,7 +308,7 @@ interface ComposerSessionSlice {
   subagentCanCancel: boolean | undefined
 }
 
-const ComposerQueueSlot = memo(function ComposerQueueSlot({
+export const ComposerQueueSlot = memo(function ComposerQueueSlot({
   sessionId,
   onBeforeOpen,
   closeRef,

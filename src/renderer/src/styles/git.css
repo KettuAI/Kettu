@@ -68,6 +68,15 @@
 :root[data-window-unfocused] .kg-list .kg-row[data-selected] {
   background: var(--git-select-idle);
 }
+/* Adjacent selected rows join into one continuous band instead of showing rounded notches. */
+.kg-row[data-selected][data-selected-prev] {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+.kg-row[data-selected][data-selected-next] {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
 .kg-row__main {
   display: flex;
   flex: 1;
@@ -1403,6 +1412,10 @@
   --diffs-bg-separator-override: var(--git-bar);
   --diffs-font-size: calc(11px * var(--ui-scale));
   --diffs-line-height: calc(18px * var(--ui-scale));
+}
+/* Side-panel docked summary when several History commits are selected at once. */
+.kg-hist-multi {
+  max-height: 44%;
 }
 
 /* Maximized Changes & PR left columns sit on window gray. */

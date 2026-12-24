@@ -330,6 +330,7 @@
       "unavailable": "当前会话暂时无法接收消息。"
     },
     "revertChange": "还原这一处",
+    "includeInCommit": "纳入提交",
     "reverted": "已还原这一处",
     "undoRevert": "撤销",
     "revertUnsaved": "编辑器中有未保存的更改，保存后再还原",

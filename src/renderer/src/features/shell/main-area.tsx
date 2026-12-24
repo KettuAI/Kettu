@@ -330,6 +330,7 @@ function MainAreaContent() {
             prefill={main.prefill ?? null}
             hostId={main.hostId ?? null}
             groupName={main.groupName ?? null}
+            connect={main.connect ?? null}
           />
         </PartBoundary>
       </PageSheet>

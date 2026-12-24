@@ -170,6 +170,7 @@ import { sessionFolder } from '@renderer/lib/session-folder'
 import { loadSiteDomains } from '@renderer/lib/site-domain'
 import { whenIdle } from '@renderer/lib/when-idle'
 import { receiveBotGroups } from '@renderer/stores/bot-groups'
+import { receiveExternalConnect } from '@renderer/stores/external-connects'
 import {
   botsHostClosed,
   botsHostOpened,
@@ -475,6 +476,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       return
     case 'bot.removed':
       useBotsStore.getState().receiveRemoved(event.botId, hostId)
+      return
+    case 'bot.externalConnect':
+      receiveExternalConnect(hostId, event.state)
       return
     case 'bot.groupsChanged':
       receiveBotGroups(hostId, event.state)

@@ -255,6 +255,9 @@
       "unsupported": "{{agent}} cannot close a session and resume it, so it cannot be restarted",
       "subagent": "A subagent restarts with the session that started it",
       "stillExiting": "{{agent}}'s old process has not exited yet. Try again in a moment."
+    },
+    "external": {
+      "keepsAgent": "This conversation belongs to an external account, so it can’t move to another agent."
     }
   },
   "notice": {
@@ -941,7 +944,7 @@
     },
     "unusableRemote": "Unusable remote name: {{remote}}",
     "unusableBranch": "Unusable branch name: {{branch}}",
-    "branchAlreadyExists": "A local branch named {{branch}} already exists",
+    "branchAlreadyExists": "A branch named {{branch}} already exists",
     "remoteBranchNotFound": "Remote branch {{remote}}/{{branch}} was not found",
     "createWithRemote": "Cannot combine creating a branch with checking out a remote branch",
     "switchStashedThenFailed": "Your uncommitted changes were saved in the stash ({{stash}}), but switching to {{branch}} failed: {{detail}}",
@@ -971,6 +974,17 @@
       "tooLarge": "{{path}} is too large to revert one change at a time",
       "encodingMismatch": "Cannot revert one change because HEAD and the working tree use different encodings: {{path}}"
     },
+    "partialCommit": {
+      "stale": "{{path}} changed since you viewed the diff, so nothing was committed. Review it again and retry.",
+      "invalidPath": "Not a valid repository file path: {{path}}",
+      "symlink": "Cannot partially commit a symbolic link or a path through one: {{path}}",
+      "notRegularFile": "{{path}} is not a regular file and must be committed as a whole",
+      "tooLarge": "{{path}} is too large to commit in part",
+      "binary": "Binary files must be committed as a whole: {{path}}",
+      "encodingMismatch": "Cannot commit part of {{path}} because HEAD and the working tree use different encodings",
+      "noChanges": "Select at least one change in {{path}} to commit",
+      "duplicatePath": "Duplicate partial commit entry for {{path}}"
+    },
     "notRepositoryName": "Not a repository name: {{name}}",
     "noPullRequestUrl": "gh did not print the new pull request's URL",
     "notPullRequestUrl": "Not a GitHub pull request URL: {{url}}",
@@ -981,7 +995,6 @@
     "unusableCommitId": "Unusable commit id: {{oid}}",
     "unusableTagMessage": "Tag message is too long or contains invalid characters",
     "commitNotFound": "Commit {{oid}} was not found in this repository",
-    "branchAlreadyExists": "A branch named {{branch}} already exists",
     "tagAlreadyExists": "A tag named {{tag}} already exists",
     "noCommits": "This branch has no commits yet",
     "mergeCommitNoCherryPick": "Merge commits cannot be cherry-picked",
@@ -2985,6 +2998,28 @@
     "scriptInvalid": "Kettu cannot save this script: {{reason}}"
   },
   "bot": {
+    "external": {
+      "noWork": "{{name}} is an account at another service, so it can’t run work here. Send it a message or hand it a job instead.",
+      "staysHere": "{{name}} stays connected to its account on this computer. To use another account, connect that one as well.",
+      "noNewChat": "This account has no other conversations that can be opened from Kettu.",
+      "job": {
+        "paused": "{{name}} is paused, so it takes no messages now.",
+        "signedOut": "{{name}} has to be signed in to again before it takes anything. The user does that in Kettu.",
+        "unreachable": "{{name}} can’t be reached right now. Try again later.",
+        "textOnly": "Only text can be handed to {{name}} for now.",
+        "files": "Files it made, which stay in the account: {{names}}",
+        "takenBack": "It was taken back before it was sent.",
+        "stopped": "The user stopped it.",
+        "wentOn": "The user went on in that conversation, so its answer stays there.",
+        "closed": "Its conversation was closed before the answer came.",
+        "noAnswer": "No answer came."
+      },
+      "subtask": {
+        "in_progress": "Subtask running: {{title}}",
+        "completed": "Subtask finished: {{title}}",
+        "failed": "Subtask failed: {{title}}"
+      }
+    },
     "mainChat": "Main chat",
     "handoff": {
       "chatClosed": "{{name}}’s chat was closed before the message got there, so nothing was sent. Send it again."

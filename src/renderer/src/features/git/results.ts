@@ -48,6 +48,7 @@ export type ResultKey =
   | 'result.discardedOne'
   | 'result.discarded'
   | 'result.stashed'
+  | 'result.stashedMany'
   | 'result.stashApplied'
   | 'result.stashPopped'
   | 'result.stashDropped'
@@ -176,8 +177,11 @@ export function successNote(
         ? note('result.discardedOne', { name: fileName(paths[0]!) }, 'success')
         : note('result.discarded', { count: paths.length }, 'success')
     }
-    case 'stashPush':
+    case 'stashPush': {
+      const count = request.fileCount ?? request.paths?.length ?? 0
+      if (count > 0) return note('result.stashedMany', { count }, 'success')
       return note('result.stashed', {}, 'success')
+    }
     case 'stashApply':
       return note('result.stashApplied', { ref: request.ref }, 'success')
     case 'stashPop':
