@@ -226,9 +226,11 @@ export function BotStateBanner({
       <span className="kbb-banner__text">
         <b>{t('state.pausedTitle', { name: bot.name })}</b>
         {' · '}
-        {bot.activeCount > 0
-          ? t('state.pausedBodyActive', { count: bot.activeCount })
-          : t('state.pausedBody')}
+        {bot.external
+          ? t('external.away.paused')
+          : bot.activeCount > 0
+            ? t('state.pausedBodyActive', { count: bot.activeCount })
+            : t('state.pausedBody')}
       </span>
       <Button
         type="button"

@@ -95,11 +95,16 @@
     "toggleTerminal": "显示或隐藏终端",
     "newTerminal": "新建终端",
     "askSelection": "询问选中的内容",
+    "gitCommit": "提交",
+    "gitCommitAndPush": "提交并推送",
+    "gitNextChange": "下一处改动",
+    "gitPreviousChange": "上一处改动",
     "groups": {
       "general": "通用",
       "sessions": "会话",
       "composer": "输入框",
-      "terminal": "终端"
+      "terminal": "终端",
+      "git": "Git"
     },
     "sideChat": "打开、聚焦或收起侧聊"
   },

@@ -11,6 +11,7 @@ import {
 } from 'react'
 import { DIFFS_TAG_NAME } from '@pierre/diffs'
 import type { ChangedFile } from '@shared/git'
+import { matchesShortcutEvent, resolveShortcut } from '@shared/shortcuts'
 import { conflictsFirst } from '@renderer/features/git/change-order'
 import { openChangeDiff } from '@renderer/features/git/open-change-diff'
 import { usePullRequestFilesByUrl } from '@renderer/features/git/pane/pr-data'
@@ -18,8 +19,11 @@ import { buildGitFileTree, flattenGitFileTree } from '@renderer/features/git/par
 import { useChanges, useCommit } from '@renderer/features/git/use-git-data'
 import { host } from '@renderer/lib/host'
 import { dialogOpen } from '@renderer/lib/overlay-layers'
+import { platform } from '@renderer/lib/platform'
+import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
 import { diffId, diffKey, type DiffTarget } from '@renderer/stores/files'
 import { useGitStore } from '@renderer/stores/git'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { frameChange, rowsOfChange, type DiffChanges } from './diff-changes'
 import type { SplitDiffHandle } from './split-diff'
 
@@ -352,19 +356,125 @@ export function useChangeStepper(
 }
 
 const VIEW = '[data-diff-tab]'
+const TERMINAL_SELECTOR = '.xterm, [data-terminal], [data-bottom-terminal]'
 
-/** F7 and Shift+F7 go through the changes of the diff in view, or of the one that has the focus. */
+export interface ActiveDiffStepper {
+  canPrevious: boolean
+  canNext: boolean
+  step: (direction: StepDirection) => void
+}
+
+interface RegisteredDiffStepper extends ActiveDiffStepper {
+  view: RefObject<HTMLElement | null>
+}
+
+const registeredSteppers = new Set<RegisteredDiffStepper>()
+const stepperListeners = new Set<() => void>()
+
+function notifyDiffSteppers(): void {
+  for (const listener of stepperListeners) listener()
+}
+
+/** Subscribes to changes in mounted diff tabs and their next/previous change availability. */
+export function subscribeDiffStepper(listener: () => void): () => void {
+  stepperListeners.add(listener)
+  return () => {
+    stepperListeners.delete(listener)
+  }
+}
+
+function hasBlockingDialog(ignoreSearch: boolean): boolean {
+  if (!ignoreSearch) return dialogOpen()
+  if (typeof document === 'undefined') return false
+  for (const el of document.querySelectorAll<HTMLElement>(
+    '[role="dialog"], [role="alertdialog"]',
+  )) {
+    if (el.closest('[data-kettu-region="search"]')) continue
+    if (el.checkVisibility({ visibilityProperty: true })) return true
+  }
+  return false
+}
+
+/**
+ * Returns the currently visible diff tab's stepper using the same focus and dialog rules as
+ * `useStepKeys`, or null when no diff tab can be stepped right now.
+ */
+export function activeDiffStepper(options?: { ignoreSearch?: boolean }): ActiveDiffStepper | null {
+  if (typeof document === 'undefined' || registeredSteppers.size === 0) return null
+  const ignoreSearch = options?.ignoreSearch === true
+  const blocking = hasBlockingDialog(ignoreSearch)
+  const candidates: { entry: RegisteredDiffStepper; el: HTMLElement }[] = []
+  for (const entry of registeredSteppers) {
+    const el = entry.view.current
+    if (!el || !el.isConnected || !el.checkVisibility()) continue
+    const inDialog = el.closest('[role=dialog]') !== null
+    if (blocking ? !inDialog : inDialog) continue
+    candidates.push({ entry, el })
+  }
+  if (candidates.length === 0) return null
+  const active = document.activeElement
+  const chosen =
+    (active ? candidates.find(({ el }) => el.contains(active)) : undefined) ?? candidates[0]!
+  return {
+    canPrevious: chosen.entry.canPrevious,
+    canNext: chosen.entry.canNext,
+    step: chosen.entry.step,
+  }
+}
+
+/** Registers a mounted diff preview so the Git menu and command palette can step its changes. */
+export function useRegisterDiffStepper(
+  view: RefObject<HTMLElement | null>,
+  canPrevious: boolean,
+  canNext: boolean,
+  step: (direction: StepDirection) => void,
+): void {
+  const entryRef = useRef<RegisteredDiffStepper | null>(null)
+  useEffect(() => {
+    const entry: RegisteredDiffStepper = { view, canPrevious, canNext, step }
+    entryRef.current = entry
+    registeredSteppers.add(entry)
+    notifyDiffSteppers()
+    return () => {
+      registeredSteppers.delete(entry)
+      if (entryRef.current === entry) entryRef.current = null
+      notifyDiffSteppers()
+    }
+    // Register once per mounted view ref; capability and callback updates run below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- view ref is stable across renders
+  }, [view])
+
+  useEffect(() => {
+    const entry = entryRef.current
+    if (!entry) return
+    const changed = entry.canPrevious !== canPrevious || entry.canNext !== canNext
+    entry.canPrevious = canPrevious
+    entry.canNext = canNext
+    entry.step = step
+    if (changed) notifyDiffSteppers()
+  }, [canPrevious, canNext, step])
+}
+
+/** Next/Previous change shortcuts (F7 / Shift+F7 by default) step through the active diff view. */
 export function useStepKeys(
   view: RefObject<HTMLElement | null>,
   step: (direction: StepDirection) => void,
 ): void {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'F7' || event.ctrlKey || event.metaKey || event.altKey) return
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+      if (isShortcutRecordingActive()) return
+      const overrides = useSettingsStore.getState().settings.shortcuts?.overrides
+      const nextBinding = resolveShortcut('gitNextChange', overrides)
+      const prevBinding = resolveShortcut('gitPreviousChange', overrides)
+      let direction: StepDirection | null = null
+      if (matchesShortcutEvent(event, nextBinding, platform)) direction = 1
+      else if (matchesShortcutEvent(event, prevBinding, platform)) direction = -1
+      if (direction === null) return
       const own = view.current
-      if (event.defaultPrevented || !own?.checkVisibility()) return
-      // A program in a terminal has an F7 of its own.
-      if (event.target instanceof Element && event.target.closest('.xterm')) return
+      if (!own?.checkVisibility()) return
+      // A program in a terminal has function keys of its own.
+      if (event.target instanceof Element && event.target.closest(TERMINAL_SELECTOR)) return
       const dialog = own.closest('[role=dialog]')
       if (!dialog && dialogOpen()) return
       const shown = [...document.querySelectorAll<HTMLElement>(VIEW)].filter(
@@ -373,7 +483,7 @@ export function useStepKeys(
       const chosen = shown.find((one) => one.contains(document.activeElement)) ?? shown[0]
       if (chosen !== own) return
       event.preventDefault()
-      step(event.shiftKey ? -1 : 1)
+      step(direction)
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)

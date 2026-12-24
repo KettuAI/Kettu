@@ -5,7 +5,9 @@ import {
   extractDiffChangeRefs,
   hashDiffChange,
   isValidDiffChangeRef,
+  reconcileExcludedChanges,
   revertChangeInLines,
+  selectIncludedChanges,
   splitLinesKeepEol,
   validateChangesAgainstLines,
 } from './diff-change'
@@ -188,5 +190,33 @@ describe('diff-change locators and splicing', () => {
         { contentHash: sameHash },
       ]),
     ).toEqual([`${sameHash}:0`, `${otherHash}:0`, `${sameHash}:1`])
+  })
+
+  it('reconciles unticked change keys across file edits and selects included changes', () => {
+    const hA = hashDiffChange(['a\n'], ['A\n'])
+    const hB = hashDiffChange(['b\n'], ['B\n'])
+    const hC = hashDiffChange(['c\n'], ['C\n'])
+    const hNew = hashDiffChange(['d\n'], ['D\n'])
+
+    // Unchanged unticked change keeps its unticked state when new changes arrive or others shift.
+    expect(reconcileExcludedChanges([`${hNew}:0`, `${hB}:0`, `${hC}:0`], [`${hB}:0`])).toEqual({
+      kind: 'partial',
+      excludedKeys: [`${hB}:0`],
+    })
+    // Removing the only unticked change returns to all ticked.
+    expect(reconcileExcludedChanges([`${hA}:0`, `${hC}:0`], [`${hB}:0`])).toEqual({ kind: 'all' })
+    // Removing all ticked changes so only unticked remain marks the file as none ticked.
+    expect(reconcileExcludedChanges([`${hB}:0`], [`${hB}:0`])).toEqual({ kind: 'none' })
+    // Empty diff returns all (nothing left to exclude).
+    expect(reconcileExcludedChanges([], [`${hB}:0`])).toEqual({ kind: 'all' })
+
+    const changes = [
+      { oldStart: 0, oldCount: 1, newStart: 0, newCount: 1, contentHash: hA },
+      { oldStart: 2, oldCount: 1, newStart: 2, newCount: 1, contentHash: hB },
+      { oldStart: 4, oldCount: 1, newStart: 4, newCount: 1, contentHash: hC },
+    ]
+    const keys = diffChangeIdentityKeys(changes)
+    expect(selectIncludedChanges(changes, keys, [`${hA}:0`, `${hC}:0`])).toEqual([changes[1]])
+    expect(selectIncludedChanges(changes, keys, [])).toEqual(changes)
   })
 })

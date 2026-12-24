@@ -27,7 +27,7 @@ import { Diff } from '@renderer/features/session/markdown'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { fileManagerName } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
-import { diffId, openFile } from '@renderer/stores/files'
+import { diffId, openFile, refreshFiles } from '@renderer/stores/files'
 import {
   EMPTY_BOX,
   generateCommitMessage,
@@ -39,6 +39,11 @@ import {
   updateCommitBox,
   useGitStore,
 } from '@renderer/stores/git'
+import {
+  clearPartialForFiles,
+  collectPartialFileCommits,
+  usePartialSelections,
+} from '@renderer/stores/git-partial-selection'
 import { sameRepoPath } from '@renderer/stores/project-repos'
 import { useViewStore } from '@renderer/stores/view'
 import { conflictsFirst } from '../change-order'
@@ -118,6 +123,7 @@ export function ChangesPage({
   const repoRoot = status.repo?.root ?? projectPath
   const { data, error } = changes
   const leftOut = useGitStore((s) => s.leftOut[projectPath] ?? NO_PATHS)
+  const partialMap = usePartialSelections(projectPath)
   const ask = useGitStore((s) => s.commitAsk[projectPath])
   // The change the panel's diff tab shows or showed last, whose row is marked.
   const shown = useViewStore((s) => s.sideDoc[panel])
@@ -136,6 +142,13 @@ export function ChangesPage({
     if (!taken) return
     const nextLeftOut = leftOutExcept(data, taken.only)
     setLeftOut(projectPath, nextLeftOut)
+    if (taken.only !== null) {
+      const excluded = leftOutFiles(data, nextLeftOut)
+      clearPartialForFiles(
+        projectPath,
+        data.filter((file) => excluded.has(file)).map((file) => file.path),
+      )
+    }
     setCommitAction(projectPath, taken.action)
     autoTickRef.current = { key: `${sessionId ?? ''}\0${projectPath}`, enabled: groupBySession }
     if (taken.action === 'amend') {
@@ -157,7 +170,12 @@ export function ChangesPage({
         ),
       ]
       if (tickedPaths.length > 0 && (!afterClear.edited || afterClear.message.trim() === '')) {
-        void generateCommitMessage(projectPath, tickedPaths, { quiet: true })
+        const partialFiles = collectPartialFileCommits(projectPath, tickedPaths)
+        void generateCommitMessage(projectPath, tickedPaths, {
+          quiet: true,
+          onConflict: () => refreshFiles(projectPath),
+          ...(partialFiles.length > 0 ? { partialFiles } : {}),
+        })
       }
     }
     requestAnimationFrame(() => focusCommit())
@@ -210,12 +228,14 @@ export function ChangesPage({
     autoTickRef.current = { key: scopeKey, enabled: true }
     const currentLeftOut = useGitStore.getState().leftOut[projectPath] ?? NO_PATHS
     if (justToggledOn || currentLeftOut.length === 0) {
-      setLeftOut(
+      const nextLeftOut = leftOutExcept(
+        files,
+        thisSessionFiles.map((file) => file.path),
+      )
+      setLeftOut(projectPath, nextLeftOut)
+      clearPartialForFiles(
         projectPath,
-        leftOutExcept(
-          files,
-          thisSessionFiles.map((file) => file.path),
-        ),
+        otherFiles.map((file) => file.path),
       )
     }
   }, [
@@ -261,6 +281,7 @@ export function ChangesPage({
 
   const handleTick = useCallback(
     (file: ChangedFile, on: boolean) => {
+      clearPartialForFiles(projectPath, [file.path])
       const current = useGitStore.getState().leftOut[projectPath] ?? NO_PATHS
       setLeftOut(projectPath, toggled(filesRef.current, current, file, on))
     },
@@ -269,6 +290,10 @@ export function ChangesPage({
 
   const handleTickFolder = useCallback(
     (folderFiles: readonly ChangedFile[], on: boolean) => {
+      clearPartialForFiles(
+        projectPath,
+        folderFiles.map((file) => file.path),
+      )
       const current = useGitStore.getState().leftOut[projectPath] ?? NO_PATHS
       setLeftOut(projectPath, toggledMany(filesRef.current, current, folderFiles, on))
     },
@@ -339,11 +364,12 @@ export function ChangesPage({
   const selection = useMemo<GitFileTreeSelection | undefined>(() => {
     if (hasConflicts) return undefined
     return {
-      stateOf: (file): CheckState => (leftOutSet.has(file) ? 'off' : 'on'),
+      stateOf: (file): CheckState =>
+        leftOutSet.has(file) ? 'off' : partialMap[file.path] ? 'mixed' : 'on',
       onToggleFile: handleTick,
       onToggleFolder: handleTickFolder,
     }
-  }, [hasConflicts, leftOutSet, handleTick, handleTickFolder])
+  }, [hasConflicts, leftOutSet, partialMap, handleTick, handleTickFolder])
 
   const sections = useMemo<readonly GitFileTreeSection[]>(() => {
     if (conflicted.length > 0) {

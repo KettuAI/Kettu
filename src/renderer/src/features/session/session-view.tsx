@@ -119,6 +119,7 @@ export function SessionView({
   archivedBar,
   awayBar,
   lockedBar,
+  composer,
   embedded = false,
 }: {
   sessionId: string
@@ -130,6 +131,8 @@ export function SessionView({
   awayBar?: ReactNode
   /** The composer's place while the page holding the session takes no messages, such as a paused Bot's. */
   lockedBar?: ReactNode
+  /** A composer of the page that holds the session, such as an external Bot's, in place of its own. */
+  composer?: ReactNode
   /** Compact mode when embedded inside a secondary workbench pane (e.g. TaskInspector). */
   embedded?: boolean
 }) {
@@ -219,6 +222,7 @@ export function SessionView({
       archivedBar={archivedBar}
       awayBar={awayBar}
       lockedBar={lockedBar}
+      composer={composer}
       embedded={embedded}
     />
   )
@@ -230,6 +234,7 @@ function SessionBody({
   archivedBar,
   awayBar,
   lockedBar,
+  composer,
   embedded,
 }: {
   summary: SessionSummary
@@ -237,6 +242,7 @@ function SessionBody({
   archivedBar?: ReactNode
   awayBar?: ReactNode
   lockedBar?: ReactNode
+  composer?: ReactNode
   embedded: boolean
 }) {
   const { t } = useTranslation(['session', 'common', 'control'])
@@ -581,7 +587,12 @@ function SessionBody({
           agentName={name}
           working={running}
           commenting={
-            !!session && !away && !archived && (!isSubagent || swarmDirect) && !unreadableWorktree
+            !!session &&
+            !away &&
+            !archived &&
+            (!isSubagent || swarmDirect) &&
+            !unreadableWorktree &&
+            composer === undefined
           }
           locked={Boolean(lockedBar)}
         />
@@ -713,18 +724,20 @@ function SessionBody({
                       // Its menus and its tray, grown upward, open over the thread above it.
                       <div className="relative z-10 flex min-h-0 flex-col has-aria-expanded:z-20">
                         {/* An agent removed or turned off: the session goes on with another one. */}
-                        <Composer
-                          key={sessionId}
-                          sessionId={sessionId}
-                          agentName={name}
-                          mustSwitch={agentRemoved || agentOff}
-                          swarmWorker={swarmDirect && swarmMember ? swarmMember : undefined}
-                          trayState={stateRow}
-                          trayAgentId={summary.agentId}
-                          trayHostId={hostId}
-                          trayShowComputer={computer}
-                          trayShowBackground={!showFloatingBoard && !swarmDirect}
-                        />
+                        {composer ?? (
+                          <Composer
+                            key={sessionId}
+                            sessionId={sessionId}
+                            agentName={name}
+                            mustSwitch={agentRemoved || agentOff}
+                            swarmWorker={swarmDirect && swarmMember ? swarmMember : undefined}
+                            trayState={stateRow}
+                            trayAgentId={summary.agentId}
+                            trayHostId={hostId}
+                            trayShowComputer={computer}
+                            trayShowBackground={!showFloatingBoard && !swarmDirect}
+                          />
+                        )}
                       </div>
                     ) : (
                       <ComposerPlaceholder agentId={summary.agentId} hostId={hostId} />

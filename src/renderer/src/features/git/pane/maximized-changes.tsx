@@ -13,7 +13,7 @@ import { useTranslation } from 'react-i18next'
 import type { ChangedFile, GitStatus } from '@shared/git'
 import { DiffPreview } from '@renderer/features/files/diff-preview'
 import { useUiScale } from '@renderer/lib/ui-scale'
-import { diffId } from '@renderer/stores/files'
+import { diffId, reloadOpenDiff, useFilesStore } from '@renderer/stores/files'
 import { sameRepoPath } from '@renderer/stores/project-repos'
 import type { DocTab } from '@renderer/stores/view'
 import { conflictsFirst } from '../change-order'
@@ -176,6 +176,33 @@ export function MaximizedChanges({
       ...(repoPath ? { repoPath } : {}),
     }
   }, [activeFile, diffProject, isSubRepo, repoRoot, status.projectPath])
+
+  const refreshTick = useFilesStore(
+    (s) =>
+      (s.refreshTick[status.projectPath] ?? 0) +
+      (isSubRepo ? (s.refreshTick[diffProject] ?? 0) : 0),
+  )
+  const lastReloadSignalRef = useRef<string | null>(null)
+  const diffTabRef = useRef(diffTab)
+  useLayoutEffect(() => {
+    diffTabRef.current = diffTab
+  }, [diffTab])
+  useEffect(() => {
+    const tab = diffTabRef.current
+    if (!tab) return
+    const signal = `${diffProject}\0${tab.id}\0${status.head.oid ?? ''}\0${refreshTick}`
+    if (lastReloadSignalRef.current === null) {
+      lastReloadSignalRef.current = signal
+      return
+    }
+    if (lastReloadSignalRef.current === signal) return
+    const prevTabPrefix = lastReloadSignalRef.current.split('\0').slice(0, 2).join('\0')
+    lastReloadSignalRef.current = signal
+    // Only reload when the same open diff stays mounted across a commit, conflict, or disk refresh.
+    if (prevTabPrefix === `${diffProject}\0${tab.id}`) {
+      void reloadOpenDiff(diffProject, tab)
+    }
+  }, [diffProject, diffTab?.id, status.head.oid, refreshTick])
 
   const handleContainerKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {

@@ -452,13 +452,14 @@ export function QueueStack({
           const sendTip = t(steering ? 'queue.steer' : 'queue.stopAndSend')
           const sendKeys =
             canHintShortcut && firstSendable?.id === item.id ? 'Mod+Enter' : undefined
+          const sender = item.from && (item.from.job ?? item.from.bot)?.name
           const from = [
             item.device && t('queue.from', { device: item.device.name }),
             item.from &&
               !report &&
               !decisionEvent &&
-              (item.from.bot?.name || item.from.title) &&
-              t('queue.fromSession', { title: item.from.bot?.name ?? item.from.title }),
+              (sender || item.from.title) &&
+              t('queue.fromSession', { title: sender ?? item.from.title }),
             item.kettu && !report && !decisionEvent && t('queue.fromKettu'),
           ].filter((one): one is string => !!one)
           const card = (

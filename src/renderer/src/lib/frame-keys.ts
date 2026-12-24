@@ -19,7 +19,7 @@ export function frameShortcuts(
   panes: number,
 ): string[] {
   return [
-    ...CUSTOMIZABLE_SHORTCUTS.filter((def) => !def.desktopOnly).map((def) =>
+    ...CUSTOMIZABLE_SHORTCUTS.filter((def) => !def.desktopOnly && !def.focusScope).map((def) =>
       resolveShortcut(def.id, overrides),
     ),
     ...(platform === 'darwin' ? ['Mod+[', 'Mod+]'] : ['Alt+Left', 'Alt+Right']),
