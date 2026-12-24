@@ -1227,7 +1227,7 @@ async function run(
       )
       // A running daemon signs in to the relay, or out of it, with the new sign-in at once.
       await callControl(socket, 'account.reload', undefined, 5000).catch((error: unknown) => {
-        if (error instanceof ControlError && error.code === 'account_unavailable') {
+        if (error instanceof ControlError && error.code === 'unavailable') {
           process.stderr.write(`kettu: ${error.message}\n`)
         }
       })

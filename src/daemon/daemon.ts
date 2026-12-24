@@ -731,10 +731,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     },
     'account.reload': async () => {
       if (accountProblem !== null) {
-        throw new ControlError(
-          'account_unavailable',
-          `The daemon cannot use an account: ${accountProblem}`,
-        )
+        throw new ControlError('unavailable', `The daemon cannot use an account: ${accountProblem}`)
       }
       await account?.reload()
       return null

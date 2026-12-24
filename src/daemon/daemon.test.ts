@@ -214,7 +214,7 @@ describeUnix('startDaemon startup failure rollback', () => {
 
     const [relay, reload, state] = answers
     expect(relay).toMatchObject({ state: 'signed_out', accountProblem: reason })
-    expect(reload).toMatchObject({ code: 'account_unavailable' })
+    expect(reload).toMatchObject({ code: 'unavailable' })
     expect(state).toMatchObject({ error: expect.stringContaining(reason) })
   })
 
