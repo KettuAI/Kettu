@@ -1265,12 +1265,15 @@ export function isConfigValue(option: ConfigOption, value: string | boolean): bo
   return typeof value === 'string' && !!option.choices?.some((choice) => choice.value === value)
 }
 
+/** The most characters of a command or a file name that count as one line. */
+export const ONE_LINE_CHARS = 60
+
 /**
  * A command of more than one step, or too long for one line: a card shows it in full below its
  * header, and a notification, which shows one line, does not offer to allow it.
  */
 export function previewsCommand(command: string): boolean {
-  return command.length > 60 || /&&|\|\||[;|\n]/.test(command)
+  return command.length > ONE_LINE_CHARS || /&&|\|\||[;|\n]/.test(command)
 }
 
 /**

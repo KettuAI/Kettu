@@ -1,8 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import { attentionSoundScenario } from '@shared/attention'
 import { DEFAULT_NOTIFICATION_SOUNDS } from '@shared/notification-sounds'
-import type { ThreadState } from '@shared/thread'
-import { replySummary, shouldSuppressBotWorkAttention, turnEndedSoundScenario } from './attention'
+import type { PendingPermission, ThreadState, ToolEntry } from '@shared/thread'
+import {
+  allowOnceOption,
+  liveQuickOptions,
+  replySummary,
+  requestText,
+  shouldSuppressBotWorkAttention,
+  turnEndedSoundScenario,
+  workRequestNotice,
+} from './attention'
 
 describe('bot_work notification filtering and sound routing (#5503)', () => {
   it('routes bot_work finished-turn sound scenario to subtask (default muted) instead of bot', () => {
@@ -77,5 +85,159 @@ describe('replySummary', () => {
     expect(replySummary(replied('Formats `*.ts` and `*.js` with `snake_case` in 2 * 3 * 4'))).toBe(
       'Formats *.ts and *.js with snake_case in 2 * 3 * 4',
     )
+  })
+})
+
+describe('a request in a notification', () => {
+  const FOLDER = '/work/app'
+  const options: PendingPermission['options'] = [
+    { id: 'once', name: 'Allow', kind: 'allow_once' },
+    { id: 'always', name: 'Always allow', kind: 'allow_always' },
+    { id: 'no', name: 'Deny', kind: 'reject_once' },
+  ]
+  const tool = (changes: Partial<ToolEntry>): ToolEntry => ({
+    kind: 'tool',
+    id: 't',
+    title: 'Clean up old files',
+    toolKind: 'execute',
+    status: 'pending',
+    locations: [],
+    content: [],
+    permission: null,
+    permissionResult: null,
+    ...changes,
+  })
+  const run = (rawInput: string) => tool({ rawInput })
+  const files = (toolKind: ToolEntry['toolKind'], ...paths: string[]) =>
+    tool({ toolKind, locations: paths.map((path) => ({ path })) })
+  /** Its text, and whether the notification and the quick options offer to allow it. */
+  const said = (entry: ToolEntry) => {
+    const allow = allowOnceOption(entry, options, FOLDER)
+    const quick = liveQuickOptions(entry, options, undefined, false, FOLDER).quickOptions
+    expect(quick !== undefined).toBe(allow !== null)
+    return { text: requestText(entry, FOLDER), allow }
+  }
+
+  it('offers Allow once for a command it shows whole', () => {
+    expect(said(run('pnpm test'))).toEqual({ text: 'Wants to run pnpm test', allow: 'once' })
+    expect(said(run('x'.repeat(60))).allow).toBe('once')
+    expect(said(run('x'.repeat(61))).allow).toBeNull()
+    expect(said(run('ls && rm a')).allow).toBeNull()
+  })
+
+  it.each([undefined, '', ' \n', '{}'])(
+    'never shows the title as the command, nor offers to allow it, with input %j',
+    (rawInput) => {
+      const entry = tool(rawInput === undefined ? {} : { rawInput })
+      expect(said(entry)).toEqual({
+        text: 'Wants to run a command. The agent says: Clean up old files',
+        allow: null,
+      })
+      expect(requestText({ ...entry, title: ' ' }, FOLDER)).toBe('Wants to run a command')
+    },
+  )
+
+  it('says how many lines follow the first that holds something', () => {
+    const more = (text: string) => ({ text, allow: null })
+    expect(said(run('cd app\nrm -r out\n\nls'))).toEqual(
+      more('Wants to run cd app \u2026 and 2 more lines'),
+    )
+    expect(said(run('\n  \nrm -r out\nls\n'))).toEqual(
+      more('Wants to run rm -r out \u2026 and 1 more line'),
+    )
+    expect(said(run('# Tidy up\nrm -r out'))).toEqual(
+      more('Wants to run # Tidy up \u2026 and 1 more line'),
+    )
+    expect(said(run('\nls'))).toEqual(more('Wants to run ls'))
+    expect(said(run(`${'x'.repeat(500)}\nls`)).text).toMatch(/ \u2026 and 1 more line$/)
+  })
+
+  it('offers no Allow once for a command that hides some of its text', () => {
+    expect(said(run('ls \u202e/tmp')).allow).toBeNull()
+    expect(said(run('ls\u200b')).allow).toBeNull()
+    expect(said(run(`ls${' '.repeat(20)}-R`)).allow).toBeNull()
+    expect(said(run('echo \u{1f469}\u200d\u{1f4bb} \u0645\u0631\u062d\u0628\u0627')).allow).toBe(
+      'once',
+    )
+  })
+
+  it('names the one file it may allow a change of', () => {
+    expect(said(files('edit', '/work/app/src/a.ts'))).toEqual({
+      text: 'Wants to edit src/a.ts',
+      allow: 'once',
+    })
+    expect(said(files('delete', '/etc/hosts'))).toEqual({
+      text: 'Wants to delete /etc/hosts',
+      allow: 'once',
+    })
+    expect(said(files('edit', '/work/app/a.ts', '/work/app/b.ts'))).toEqual({
+      text: 'Wants to edit a.ts and 1 more file',
+      allow: null,
+    })
+    expect(
+      said({
+        ...files('edit', '/work/app/a.ts'),
+        content: [{ type: 'diff', path: '/work/app/b.ts', oldText: null, newText: 'b' }],
+      }).allow,
+    ).toBeNull()
+    expect(said(files('move')).allow).toBeNull()
+    expect(said(files('delete', `/${'x'.repeat(60)}`)).allow).toBeNull()
+    expect(said(files('delete', '/work/app/a\u202e.ts')).allow).toBeNull()
+  })
+
+  it('names an MCP tool without input as the tool it is', () => {
+    const mcp = { title: 'mcp__docs__list' }
+    for (const toolKind of ['execute', 'other'] as const) {
+      expect(said(tool({ ...mcp, toolKind }))).toEqual({
+        text: 'Wants to use mcp__docs__list',
+        allow: null,
+      })
+    }
+  })
+
+  it('offers no Allow once where its text is a question or its request a plan', () => {
+    const permission = { requestId: 'r', options, plan: { markdown: '# Plan' } }
+    expect(
+      allowOnceOption({ ...run('ls'), permission } as unknown as ToolEntry, options, FOLDER),
+    ).toBeNull()
+  })
+
+  it("shows the command of a Bot's work session, never its title in its place", () => {
+    const permission: PendingPermission = { requestId: 'r', options }
+    const notice = (rawInput?: string) =>
+      workRequestNotice(
+        {
+          kind: 'bot_work_request',
+          workSessionId: 'w',
+          workSessionTitle: 'Tidy',
+          workAgentId: 'codex',
+          workHostId: null,
+          workHostName: null,
+          toolTitle: 'Clean up old files',
+          toolKind: 'execute',
+          locations: [],
+          ...(rawInput === undefined ? {} : { rawInput }),
+          permission,
+          permissionResult: null,
+        },
+        permission,
+        FOLDER,
+      )
+    expect(notice('rm -r out')).toEqual({
+      body: 'Wants to run rm -r out',
+      request: {
+        id: 'r',
+        allow: { optionId: 'once', name: 'Allow' },
+        deny: { optionId: 'no', name: 'Deny' },
+      },
+    })
+    expect(notice('ls\nrm -r out')).toEqual({
+      body: 'Wants to run ls \u2026 and 1 more line',
+      request: { id: 'r' },
+    })
+    expect(notice()).toEqual({
+      body: 'Wants to run a command. The agent says: Clean up old files',
+      request: { id: 'r' },
+    })
   })
 })
