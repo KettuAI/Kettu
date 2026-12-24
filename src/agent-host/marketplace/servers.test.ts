@@ -71,3 +71,91 @@ it('says which servers a session is not handed, and why (#10025)', () => {
   expect(handed.map((server) => server.name)).toEqual(['fine'])
   expect(skipped).toEqual(['key: key', 'sign: sign-in'])
 })
+
+describe("a server the agent's own configuration has too (#10855)", () => {
+  const same = (name: string, of = name): OwnServer => ({
+    name,
+    endpoint: { type: 'http', url: `https://${of}.example/mcp` },
+  })
+  const give = (
+    agentId: AgentId,
+    servers: MarketServer[],
+    options: Partial<Parameters<typeof libraryServers>[4]> = {},
+  ) => {
+    const handed: string[] = []
+    const copies: string[] = []
+    const list = libraryServers(servers, new Map(), agentId, ALL_TRANSPORTS, {
+      platform: 'linux',
+      router,
+      handed: (server, name, how) => handed.push(`${server.name} ${how} ${name}`),
+      copies: (server, names) => copies.push(`${server.name}: ${names.join(', ')}`),
+      ...options,
+    })
+    return {
+      handed,
+      copies,
+      list: list.map((server) => [
+        server.name,
+        ...((server.type === 'http' && server.replaces) || []),
+      ]),
+    }
+  }
+  const agents: AgentId[] = ['claude-code', 'codex', 'pi', 'opencode', 'gemini', 'copilot']
+
+  it('is not handed again when Kettu asks nothing more of it', () => {
+    for (const agentId of agents) {
+      const { list, handed } = give(agentId, [remote('docs')], { own: [same('docs')] })
+      expect(list, agentId).toEqual([])
+      expect(handed, agentId).toEqual(['docs own docs'])
+    }
+    // Not known to run its own, so it goes on getting Kettu's.
+    expect(give('cursor', [remote('docs')], { own: [same('docs')] }).list).toEqual([['docs']])
+  })
+
+  it("is Kettu's to run with tools off, held back, or a value or sign-in its own lacks", () => {
+    const limited = { ...remote('docs'), toolsOff: ['write'] }
+    const own = [same('docs')]
+    const names = (servers: MarketServer[], more = {}) => give('pi', servers, { own, ...more }).list
+    const kettus = [['docs-kettu', 'docs']]
+    expect(names([limited])).toEqual(kettus)
+    expect(names([remote('docs')], { holds: () => true })).toEqual(kettus)
+    expect(names([remote('docs', { oauth: { flow: 'browser' } })])).toEqual(kettus)
+    const headers = [{ name: 'X-Team', value: 'a' }]
+    expect(names([remote('docs', { headers })])).toEqual(kettus)
+    const with_ = (values: Record<string, string>) => ({ own: [{ ...same('docs'), values }] })
+    expect(names([remote('docs', { headers })], with_({ 'x-team': 'b' }))).toEqual(kettus)
+    expect(names([remote('docs', { headers })], with_({ 'x-team': 'a' }))).toEqual([])
+  })
+
+  it("puts Kettu's in the place of the agent's own, or says that it cannot", () => {
+    const limited = [{ ...remote('docs'), toolsOff: ['write'] }]
+    const own = [same('docs'), same('alias', 'docs')]
+    const of = (agentId: AgentId, more = {}) => {
+      const { list, copies } = give(agentId, limited, { own, ...more })
+      return { list, copies }
+    }
+    for (const agentId of ['codex', 'pi'] as const)
+      expect(of(agentId), agentId).toEqual({
+        list: [['docs-kettu', 'docs', 'alias']],
+        copies: [],
+      })
+    expect(of('claude-code')).toEqual({ list: [['docs', 'alias']], copies: [] })
+    expect(of('gemini')).toEqual({ list: [['docs', 'alias']], copies: ['docs: alias'] })
+    expect(of('copilot').copies).toEqual(['docs: docs, alias'])
+    expect(of('cursor').copies).toEqual(['docs: docs, alias'])
+    const ownMcp = { sameName: 'own', leavesOut: false } as const
+    expect(of('pi', { ownMcp }).copies).toEqual(['docs: docs, alias'])
+  })
+
+  it('stays beside another server of the same name', () => {
+    for (const agentId of [...agents, 'cursor'] as AgentId[]) {
+      const { list } = give(agentId, [remote('docs')], { own: [same('docs', 'other')] })
+      expect(list, agentId).toEqual([['docs-kettu']])
+    }
+    // Pi counts names that differ in - and _ as one, and one that is off still has its name.
+    expect(give('pi', [remote('my-docs')], { own: [same('my_docs', 'other')] }).list).toEqual([
+      ['my-docs-kettu'],
+    ])
+    expect(give('pi', [remote('docs')], { reservedNames: ['docs'] }).list).toEqual([['docs-kettu']])
+  })
+})

@@ -283,11 +283,6 @@ export interface AgentInit {
     mcpSse: boolean
     /** MCP servers the agent starts as programs and talks to over stdio. */
     mcpStdio: boolean
-    /**
-     * Merges a server it is handed key by key into a server of the same name in its own
-     * configuration instead of replacing it, so a library server must not take that name.
-     */
-    mcpMergesSameName?: boolean
     prompt: PromptCapabilities
   }
   authMethods: AuthMethodInfo[]

@@ -74,7 +74,8 @@ export interface SessionToolNames {
 /** How a session's agent reached a library server it was handed. */
 export interface McpHanded {
   name: string
-  how: 'router' | 'agent' | 'gateway'
+  /** `own` is a server the agent has in its own configuration already. */
+  how: 'router' | 'agent' | 'gateway' | 'own'
 }
 
 /** Runs a memory request, its refusals crossing the port with `memory_<code>` as `data.reason`. */

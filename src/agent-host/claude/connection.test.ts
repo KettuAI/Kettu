@@ -844,12 +844,15 @@ describe('the Claude Agent SDK driver', () => {
     ]
     const servers = libraryServers(
       [
-        makeServer('github', {
-          type: 'http',
-          transport: 'streamable-http',
-          url: 'https://api.githubcopilot.com/mcp/',
-          headers: [],
-        }),
+        {
+          ...makeServer('github', {
+            type: 'http',
+            transport: 'streamable-http',
+            url: 'https://api.githubcopilot.com/mcp/',
+            headers: [],
+          }),
+          toolsOff: ['delete_repo'],
+        },
         makeServer('docs', {
           type: 'stdio',
           command: 'npx',
@@ -891,7 +894,7 @@ describe('the Claude Agent SDK driver', () => {
     const assertStartupOverride = (query: FakeQuery) => {
       expect(query.options.mcpServers).toBeUndefined()
       expect(query.calls.some((call) => call.method === 'setMcpServers')).toBe(false)
-      expect(Object.keys(query.mcpServers ?? {}).sort()).toEqual(['agent-tool', 'docs', 'gh'])
+      expect(Object.keys(query.mcpServers ?? {}).sort()).toEqual(['agent-tool', 'docs-kettu', 'gh'])
       expect(query.mcpServers?.gh).toMatchObject({
         type: 'http',
         headers: { Authorization: 'Bearer router-secret' },

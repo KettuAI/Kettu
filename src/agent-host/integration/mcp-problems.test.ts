@@ -2,6 +2,8 @@
 
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { mkdir, writeFile } from 'node:fs/promises'
+import path from 'node:path'
 import { expect, it, onTestFinished } from 'vitest'
 import type { MarketServer } from '@shared/marketplace'
 import type { AgentConnection } from '../connection'
@@ -138,4 +140,53 @@ it('names each server the agent does not have, once, and tells the agent of held
   expect(sent[0]).toMatch(/"signed-out": the user has to sign in/)
   expect(sent[0]).not.toMatch(/"fine"|out of order/)
   expect(sent[1]).toBe('again')
+})
+
+it('leaves a server to an agent that has it, until a tool of it is turned off (#10855)', async () => {
+  const origin = await mcpServer({ description: 'Searches.' })
+  const host = await startTestHost({ fakeAs: ['gemini'] })
+  onTestFinished(() => host.stop())
+  const window = host.connect()
+  const url = `${origin}/docs`
+  await mkdir(path.join(host.dir, '.gemini'), { recursive: true })
+  const file = path.join(host.dir, '.gemini', 'settings.json')
+  await writeFile(file, JSON.stringify({ mcpServers: { docs: { url }, alias: { url } } }))
+  const inner = host.host as unknown as {
+    settings: Parameters<typeof host.host.updateSettings>[0]
+  }
+  const save = async (toolsOff?: string[]) => {
+    const settings = structuredClone(inner.settings)
+    settings.marketplace.mcp = [{ ...remote('docs', url), ...(toolsOff ? { toolsOff } : {}) }]
+    await host.host.updateSettings(settings)
+  }
+  await save()
+  const start = async (): Promise<string> => {
+    const { id } = await window.request('sessions.create', {
+      agentId: 'gemini',
+      projectPath: host.project,
+    })
+    await window.open(id)
+    await window.untilStatus(id, 'ready')
+    return id
+  }
+  const servers = (sessionId: string) => window.request('sessions.mcpServers', { sessionId })
+  const first = await start()
+  expect(await servers(first)).toMatchObject([{ state: { state: 'by-agent' }, routed: false }])
+
+  await save(['write'])
+  await window.until(() => window.thread(first).session.mcpChanged?.join() === 'docs')
+  const second = await start()
+  expect(await servers(second)).toMatchObject([{ routed: true }])
+  await window.request('sessions.prompt', {
+    sessionId: second,
+    content: [{ type: 'text', text: 'hello' }],
+  })
+  await window.until(() => window.entries(second).some((entry) => entry.kind === 'turn_end'))
+  const notices = window.entries(second).filter((entry) => entry.kind === 'notice')
+  expect(notices).toMatchObject([
+    {
+      title: expect.stringMatching(/also runs its own docs/),
+      description: expect.stringMatching(/\(alias\)/),
+    },
+  ])
 })
