@@ -56,6 +56,8 @@ export interface BranchPullRequest {
 export interface GitServiceDeps {
   /** The resolved agent environment, so git and gh are found as the agents find them. */
   env: NodeJS.ProcessEnv
+  /** Waited for before a command that reaches the network; `setEnvironment` may come meanwhile. */
+  ready?: () => Promise<void>
   log(level: 'info' | 'warn' | 'error', message: string): void
 }
 

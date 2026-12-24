@@ -5379,6 +5379,12 @@
       "changePassword": "Change password…",
       "changeSignIn": "Change sign-in…"
     },
+    "syncedKey": {
+      "title": "Host key differs on another computer",
+      "body": "This computer trusts <code1>{{here}}</code1>, {{device}} trusts <code2>{{there}}</code2>. Both stay as they are, and this server is not synced until you choose. Check with the server which one is right.",
+      "keep": "Keep this computer’s",
+      "take": "Use the other one"
+    },
     "edit": {
       "hostKeyUnchecked": "Not checked yet.",
       "trustedInKnownHosts": "Trusted in {{path}}.",
@@ -6240,6 +6246,10 @@
       "conflictSummary": "{{title}} was edited both here and on “{{remote}}”",
       "unnamedComputer": "another computer",
       "compareConflicts": "Compare",
+      "pausedTitle_one": "{{count}} item is no longer synced automatically: {{names}}",
+      "pausedTitle_other": "{{count}} items are no longer synced automatically: {{names}}",
+      "badgePaused": "Paused",
+      "pausedDesc": "It kept changing back and forth between your computers. Set it as you want it on one of them, then sync now. The rest syncs as usual.",
       "handoffTitle": "Key transfer request from another device",
       "handoffSummary": "From {{device}} · Security code {{code}}",
       "verifyHandoff": "Verify code"

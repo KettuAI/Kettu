@@ -27,6 +27,7 @@ import {
 } from './bot-webhook-answers'
 import type { BotChatPage, BotPageCursor } from './bot-paging'
 import type { BotRelocationInfo } from './bot-relocation'
+import type { BotWorker } from './bot-worker'
 import type { WorktreeInspection } from './git'
 import type { HostTargetProject } from './host-dispatch'
 import type { MediaFile, MediaGrant } from './media'
@@ -2978,7 +2979,7 @@ export type BotRemoteEvent =
   | { kind: 'host_online'; hostId: string; hostName: string }
   | { kind: 'host_offline'; hostId: string }
   | { kind: 'host_renamed'; hostId: string; hostName: string }
-  | {
+  | ({
       kind: 'session_update'
       hostId: string
       sessionId: string
@@ -3014,11 +3015,11 @@ export type BotRemoteEvent =
       worktree?: boolean
       /** Base branch/ref of the remote worktree, when applicable. */
       baseBranch?: string | null
-    }
+    } & BotWorker)
   | { kind: 'session_removed'; hostId: string; sessionId: string }
 
 /** What a session looks like to the Bot that started it, read again after its computer came back. */
-export interface BotWorkSessionState {
+export interface BotWorkSessionState extends BotWorker {
   status: string
   permissionCount: number
   error: string | null
@@ -3028,8 +3029,6 @@ export interface BotWorkSessionState {
   archivedAt?: number | null
   pinnedAt?: number | null
   interrupted?: SessionInterrupted | null
-  /** The agent the session runs on now; absent from an older Kettu. */
-  agentId?: AgentId
   /** A webhook's session whose permissions the owner never changed; absent otherwise. */
   outsideOnly?: true
   /** What comes from outside runs there at its own level, whatever the session's mode is. */
