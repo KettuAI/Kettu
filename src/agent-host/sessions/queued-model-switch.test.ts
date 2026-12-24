@@ -106,6 +106,8 @@ async function createHarness(options?: {
   agentId?: AgentId
   steering?: boolean
   providers?: ModelProvider[]
+  /** Whether Kettu can read the windows of the providers' models. */
+  knowsWindows?: boolean
   initialModel?: string
   modelChoices?: { value: string; name: string }[]
   initialEffort?: string
@@ -160,6 +162,7 @@ async function createHarness(options?: {
     port: {
       listProviders: async () => providers,
       getProvider: async (id) => providerMap.get(id) ?? null,
+      ...(options?.knowsWindows ? { getProviderSync: (id) => providerMap.get(id) ?? null } : {}),
       listPresets: async () => [],
       readProviderKey: async () => 'sk-test-provider-key',
       importProvider: async () => providers[0]!,
@@ -872,6 +875,29 @@ describe('SessionManager 运行中预约模型与同协议服务商切换 (#4809
     await h.sessions.queue(sessionId, [{ type: 'text', text: 'after-switch' }], 'win-1')
     await vi.waitFor(() => expect(h.promptCalls).toHaveLength(1))
     expect(h.promptCalls[0]!.modelAtCall).toBe('claude-sonnet-5-5')
+    h.finishPrompt(0, 'end_turn')
+  })
+
+  it('starts Claude Code again with the window of the model it goes to (#10939)', async () => {
+    const h = await createHarness({ knowsWindows: true })
+    const provider = { providerId: 'provider-a', protocol: 'anthropic' as const }
+    const sessionId = await h.startSession({ ...provider, model: 'claude-opus-5-5' })
+    const usage = { used: 50_000, size: 4_194_304, cost: null, tokens: null }
+    h.targets.get('acp-1')?.apply({
+      patches: [{ op: 'session.update', changes: { usage } }],
+      effects: [],
+    })
+
+    await h.sessions.setProvider(sessionId, { ...provider, model: 'deepseek-v4.1-flash-1017' })
+    const { session } = await h.sessions.open(sessionId)
+    expect(session.usage).toMatchObject({ used: 50_000, size: 128_000 })
+
+    await h.sessions.queue(sessionId, [{ type: 'text', text: 'after-switch' }], 'win-1')
+    await vi.waitFor(() => expect(h.promptCalls).toHaveLength(1))
+    expect(h.launchHistory.at(-1)?.providerLaunch?.claudeFlagEnv).toMatchObject({
+      ANTHROPIC_MODEL: 'deepseek-v4.1-flash-1017',
+      CLAUDE_CODE_MAX_CONTEXT_TOKENS: '128000',
+    })
     h.finishPrompt(0, 'end_turn')
   })
 

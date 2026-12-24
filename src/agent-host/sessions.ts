@@ -917,6 +917,7 @@ import {
 } from './sessions/notices'
 import { mcpNote, mcpNotices } from './sessions/mcp-notices'
 import { retryWaitState } from './sessions/model-retry'
+import { contextAfterSwitch, providerWindow } from './sessions/model-window'
 import {
   isTakeoverCarry,
   idNumber,
@@ -12861,8 +12862,11 @@ export class SessionManager {
       live.contextOverflowCompactTried = false
       live.contextOverflowNoticeShown = false
       live.agyAutoCompact = createAgyAutoCompactState()
+      const { context, usage } = contextAfterSwitch(this.deps, live)
       this.update(live, {
-        context: { key: '', breakdown: null, loading: false, error: null },
+        context,
+        // A count that came with the change is the new model's own.
+        ...(usage && !hadUsagePatch ? { usage } : {}),
         ...(syncedProvider ? { provider: syncedProvider } : {}),
       })
       if (syncedProvider && live.saved && !hadConfigPatch) this.persist(live)
@@ -26068,9 +26072,7 @@ export class SessionManager {
       pendingProvider: null,
       ...(nextConfig ? { config: nextConfig } : {}),
       ...(prevPid !== nextPid ? { cacheDrop: null } : {}),
-      ...(modelChanged
-        ? { context: { key: '', breakdown: null, loading: false, error: null } }
-        : {}),
+      ...(modelChanged ? contextAfterSwitch(this.deps, live) : {}),
     })
     if (hasTurns && prevPid !== nextPid) {
       const name = providerName(this.deps.agentProviders, provider)
@@ -26094,9 +26096,13 @@ export class SessionManager {
         this.save(live)
       }
       if (provider && live.connection && prev?.model !== provider.model) {
-        // Codex keeps the context window a thread was opened with, and Claude Code the effort levels.
+        // Codex and Claude Code keep the context window they opened with, the latter also the levels.
+        const windowOf = (view: SessionProviderView | null) =>
+          providerWindow(this.deps, live.record.agentId, view)
         const staysOpen =
           harnessOf(live.record.agentId) !== 'codex' &&
+          (harnessOf(live.record.agentId) !== 'claude-code' ||
+            windowOf(prev) === windowOf(provider)) &&
           this.providerEfforts.covers(live, provider) &&
           (!prev?.protocol || !provider.protocol || prev.protocol === provider.protocol)
         const modelOpt = live.thread.session.config.find((o) => o.category === 'model')
@@ -39737,10 +39743,9 @@ export class SessionManager {
           this.update(live, {
             config: next,
             ...(syncedProvider ? { provider: syncedProvider } : {}),
-            ...(modelChanged
-              ? { context: { key: '', breakdown: null, loading: false, error: null } }
-              : {}),
+            ...(modelChanged ? contextAfterSwitch(this.deps, live) : {}),
           })
+          if (modelChanged) this.refreshContext(live, this.timings.contextDebounceMs)
           if (live.saved) {
             this.persist(live)
             if (syncedProvider) this.touch(live.id)
@@ -39882,9 +39887,7 @@ export class SessionManager {
     this.update(live, {
       config: this.withPendingModel(live, next),
       ...(syncedProvider ? { provider: syncedProvider } : {}),
-      ...(modelChanged
-        ? { context: { key: '', breakdown: null, loading: false, error: null } }
-        : {}),
+      ...(modelChanged ? contextAfterSwitch(this.deps, live) : {}),
     })
     if (live.record.origin === 'task' && option.category === 'mode' && typeof value === 'string') {
       this.syncTaskModeOverride(live, value)
