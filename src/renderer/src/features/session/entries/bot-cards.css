@@ -487,6 +487,31 @@ button.ks-botrow:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
+/* What a subtask of an external account did, a line for each step. */
+.ks-substeps {
+  display: grid;
+  gap: 8px;
+}
+.ks-substeps li {
+  display: flex;
+  gap: 12px;
+  min-width: 0;
+  font-size: var(--ui-size);
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+.ks-substeps time {
+  flex: none;
+  font-size: var(--text-small);
+  line-height: calc(var(--ui-size) * 1.6);
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.ks-substeps span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 /* A job handed to another Bot: the ticket when it goes out and the card of what came back. */
 .ks-botho {
   display: flex;

@@ -3608,6 +3608,11 @@
       "muse": "去 Muse 里处理",
       "cue": "去 Manus 里处理",
       "dots": "去 ChatGPT 里处理"
+    },
+    "subtask": {
+      "running": "子任务在做",
+      "success": "子任务做完了",
+      "error": "子任务没做成"
     }
   }
 }

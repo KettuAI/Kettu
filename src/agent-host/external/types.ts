@@ -2,7 +2,11 @@
 // a client that speaks its interface; the connection turns what a client reads into the thread.
 
 import type { ExternalProvider } from '@shared/agents'
-import type { ExternalAbilities, ExternalConversation } from '@shared/external-bots'
+import type {
+  ExternalAbilities,
+  ExternalConversation,
+  ExternalSubtask,
+} from '@shared/external-bots'
 import type { PermissionKind } from '@shared/thread'
 
 /** The account's own conversation, which every service has one of. */
@@ -44,6 +48,13 @@ export type ExternalMessage = {
       title: string
       detail: string
       status: 'in_progress' | 'completed' | 'failed'
+    }
+  /** Work the assistant set going beside the conversation. */
+  | {
+      kind: 'subtask'
+      title: string
+      status: 'in_progress' | 'completed' | 'failed'
+      subtask: ExternalSubtask
     }
   | { kind: 'error'; text: string }
 )

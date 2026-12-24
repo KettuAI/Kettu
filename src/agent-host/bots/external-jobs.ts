@@ -95,6 +95,8 @@ export interface JobTurn {
   state: 'waiting' | 'running' | 'writing' | 'over'
   reply: string | null
   failure: string | null
+  /** A turn ended after it. */
+  ended: boolean
   /** Someone said something else in the conversation since. */
   followed: boolean
   /** The user's own `@handle`. */
@@ -110,7 +112,7 @@ const BUSY: ReadonlySet<string> = new Set(['starting', 'running', 'awaiting_perm
 export function jobTurnOf(thread: ThreadState, jobId: string, alone: boolean): JobTurn | null {
   const entries = threadEntries(thread)
   const at = entries.findLastIndex((one) => one.kind === 'user' && one.from?.job?.id === jobId)
-  const none = { reply: null, failure: null, followed: false, own: false }
+  const none = { reply: null, failure: null, ended: false, followed: false, own: false }
   if (at < 0) {
     const queued = thread.session.queue.some((one) => one.from?.job?.id === jobId)
     return queued ? { state: 'waiting', ...none } : null
@@ -148,7 +150,7 @@ export function jobTurnOf(thread: ThreadState, jobId: string, alone: boolean): J
   else if (writing) state = 'writing'
   // The turn is not under way yet in the moment its message is put into the thread.
   else if (!followed && !ended && !reply && !failure) state = 'waiting'
-  return { state, reply, failure, followed, own }
+  return { state, reply, failure, ended, followed, own }
 }
 
 /** All of what a job sends, which is what the card that asked for it showed. */
@@ -281,9 +283,8 @@ export class ExternalJobs {
         if (key) await this.host.settle(record, 'failed', t(`bot.external.job.${key}`), true)
         continue
       }
-      if (turn.state === 'running') this.sent.add(record.id)
       if (turn.state !== 'over') continue
-      if (!this.sent.has(record.id)) {
+      if (!this.sent.has(record.id) && !turn.ended) {
         if (!read || !(turn.reply || turn.failure || turn.followed)) continue
       }
       await this.end(record, turn, reason === 'cancelled' && !turn.followed)
@@ -527,7 +528,11 @@ export class ExternalJobs {
     const open = this.openIn(sessionId)
     const thread = open.length > 0 ? this.host.deps.sessions.openThread?.(sessionId) : null
     const alone = startsNew(this.host.bots.get(open[0]?.botId ?? ''))
-    return open.find((one) => thread && jobTurnOf(thread, one.id, alone)?.state === 'running')
+    return open.find((one) => {
+      const turn = thread && jobTurnOf(thread, one.id, alone)
+      // One from before a restart has no turn of its own, and may still wait for its answer.
+      return turn && (turn.state === 'running' || (this.kept.has(one.id) && !turn.followed))
+    })
   }
 
   private chatOf(sessionId: string): { bot: Bot; chat: BotChat } | null {

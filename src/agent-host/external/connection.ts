@@ -610,10 +610,12 @@ export class ExternalConnection implements AgentConnection {
       chats.see(chat, message.id, entryId === entryIdOf(message.id) ? undefined : entryId)
     }
     // One the assistant sent on its own is a turn of its own, which marks it unread and tells the
-    // user as the Bot's notifications say; so does an answer whose turn ended with Kettu.
-    const answers = chat.asking && added.replied && !(read.working ?? added.streaming)
-    const announce = !turn && !fresh && (answers || (proactive && this.options.receives()))
-    if (!turn && !(read.working ?? added.streaming)) chat.asking = false
+    // user as the Bot's notifications say; so does an answer whose turn ended with Kettu. While
+    // that answer is still waited for, a word in between ends nothing.
+    const done = !(read.working ?? added.streaming)
+    const ends = chat.asking ? added.replied && done : proactive && this.options.receives()
+    const announce = !turn && !fresh && ends
+    if (!turn && done) chat.asking = false
     chat.imported = true
     if (added.changed || first) {
       if (!fresh) chat.usedAt = this.now()

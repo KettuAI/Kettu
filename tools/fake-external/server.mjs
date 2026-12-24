@@ -320,6 +320,8 @@ function cue(method, query, body, key) {
     const data = who.talks[0].subtasks ?? []
     return ok({ data: query.get('agent_id') === 'agent-default' ? data : [] })
   }
+  const task = who.talks[0].subtasks?.find((one) => one.id === id)
+  if (task && method === 'task.listMessages') return ok({ messages: task.said.toReversed() })
   if (!place) return cueFail(404, 'not_found', 'No such task')
   if (method === 'task.detail') {
     return ok({ task: { id: place.id, title: place.title, updated_at: seconds(place.updatedAt) } })
@@ -342,12 +344,25 @@ function cue(method, query, body, key) {
         id: randomUUID(),
         title: 'Compare the five offers',
         created_at: seconds(now() + 1500),
+        updated_at: seconds(now() + 1500),
+        status: 'running',
+        task_url: 'https://manus.im/app',
+        said: [],
       }
-      place.subtasks = [
-        ...(place.subtasks ?? []),
-        { ...task, status: 'running', task_url: 'https://manus.im/app' },
-      ]
-      later(6000, () => (place.subtasks.at(-1).status = 'stopped'))
+      place.subtasks = [...(place.subtasks ?? []), task]
+      const says = (after, content, status) =>
+        later(after, () => {
+          const at = now()
+          task.said.push({
+            id: randomUUID(),
+            timestamp: at,
+            type: 'assistant_message',
+            assistant_message: { content, attachments: [] },
+          })
+          Object.assign(task, { status, updated_at: seconds(at) })
+        })
+      says(3000, 'Five offers are in, two of them over the budget.', 'running')
+      says(8000, 'The third one is cheapest with everything included.', 'stopped')
     }
     answer(place, words, 'cue')
     return ok({ task_id: place.id })

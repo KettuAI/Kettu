@@ -1,6 +1,7 @@
 // How a message of an external account becomes an entry of the thread. The entry's id comes from
 // the message's own, so one read twice is never shown twice.
 
+import { isDeepStrictEqual } from 'node:util'
 import type { ExternalProvider } from '@shared/external-bots'
 import type {
   ContentRef,
@@ -9,6 +10,7 @@ import type {
   ThreadEntry,
   UserContent,
 } from '@shared/thread'
+import { t } from '../i18n'
 import type { ExternalClient, ExternalFile, ExternalMessage } from './types'
 
 const INLINE_FILE = 12 * 1024 * 1024
@@ -71,6 +73,17 @@ export async function externalEntry(
       permissionResult: null,
     }
   }
+  if (message.kind === 'subtask') {
+    return {
+      kind: 'tool',
+      id,
+      toolKind: 'other',
+      locations: [],
+      permission: null,
+      permissionResult: null,
+      ...subtaskFields(message),
+    }
+  }
   const files = await Promise.all(
     message.files.map((file) => externalFile(client, file, options.readFiles)),
   )
@@ -94,6 +107,17 @@ export async function externalEntry(
   }
 }
 
+/** The title and content are for clients that do not draw a subtask as one. */
+function subtaskFields({ title, status, subtask }: ExternalMessage & { kind: 'subtask' }) {
+  const markdown = subtask.steps.map((step) => step.text).join('\n\n')
+  return {
+    title: t(`bot.external.subtask.${status}`, { title }),
+    status,
+    content: markdown ? [{ type: 'markdown' as const, markdown }] : [],
+    subtask,
+  }
+}
+
 /** What changed in a message the thread already shows; null when nothing did. */
 export function externalChanges(entry: ThreadEntry, message: ExternalMessage): EntryChanges | null {
   if (entry.kind === 'agent' && message.kind === 'agent') {
@@ -106,6 +130,11 @@ export function externalChanges(entry: ThreadEntry, message: ExternalMessage): E
   if (entry.kind === 'tool' && message.kind === 'step') {
     if (entry.status === message.status && entry.title === message.title) return null
     return { status: message.status, title: message.title }
+  }
+  if (entry.kind === 'tool' && message.kind === 'subtask') {
+    const same =
+      isDeepStrictEqual(entry.subtask, message.subtask) && entry.status === message.status
+    return same ? null : subtaskFields(message)
   }
   return null
 }

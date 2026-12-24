@@ -35,7 +35,13 @@ import {
   type BotTurnAccess,
 } from './bot-channel-roles'
 import { isBotReplyFile, type BotReplyFile } from './bot-reply-files'
-import { parseFromExternalJob, type FromExternalApp, type FromExternalJob } from './external-bots'
+import {
+  isExternalSubtask,
+  parseFromExternalJob,
+  type ExternalSubtask,
+  type FromExternalApp,
+  type FromExternalJob,
+} from './external-bots'
 import { parseFromChannel, type FromChannel } from './from-channel'
 import type { Platform } from './platform'
 import type { PluginItemRef } from './plugin-item-ref'
@@ -3051,6 +3057,8 @@ export interface ToolEntry {
   undone?: boolean
   /** Upstream auto-review decision metadata (e.g. Antigravity CLI 1.5.25+ `autoReview`). */
   autoReview?: ToolAutoReview
+  /** The assistant of an external Bot set this going beside the conversation. */
+  subtask?: ExternalSubtask
 }
 
 /** Structured trigger reported by an agent's automatic permission review (e.g. agy 1.5.25+). */
@@ -4509,6 +4517,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         isListOf(value.locations, isRecord) &&
         (value.description === undefined || typeof value.description === 'string') &&
         (value.undone === undefined || typeof value.undone === 'boolean') &&
+        (value.subtask === undefined || isExternalSubtask(value.subtask)) &&
         (value.autoReview === undefined || isToolAutoReview(value.autoReview)) &&
         (value.permission == null ||
           (isRecord(value.permission) &&

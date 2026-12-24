@@ -356,6 +356,27 @@ export interface FromExternalJob {
   own?: true
 }
 
+/** Work an assistant set going beside its conversation, as far as the service tells of it. */
+export interface ExternalSubtask {
+  title: string
+  /** When it last did something; for one that is over, when it ended. */
+  at: number | null
+  /** What it said on the way, the oldest first. */
+  steps: { at: number | null; text: string }[]
+}
+
+export function isExternalSubtask(value: unknown): value is ExternalSubtask {
+  if (typeof value !== 'object' || value === null) return false
+  const { title, at, steps } = value as Record<string, unknown>
+  const time = (one: unknown): boolean => one === null || typeof one === 'number'
+  if (typeof title !== 'string' || !time(at) || !Array.isArray(steps)) return false
+  return steps.every((step: unknown) => {
+    if (typeof step !== 'object' || step === null) return false
+    const one = step as Record<string, unknown>
+    return typeof one.text === 'string' && time(one.at)
+  })
+}
+
 export function parseFromExternalJob(value: unknown): FromExternalJob | undefined {
   if (typeof value !== 'object' || value === null) return undefined
   const { id, botId, name, avatar, agentId, own } = value as Record<string, unknown>

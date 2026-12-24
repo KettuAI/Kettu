@@ -2942,6 +2942,11 @@
         "wentOn": "用户在那段对话里接着聊了，回复留在那边。",
         "closed": "还没等到回复，那段对话就关掉了。",
         "noAnswer": "一直没有等到回复。"
+      },
+      "subtask": {
+        "in_progress": "子任务在做：{{title}}",
+        "completed": "子任务做完了：{{title}}",
+        "failed": "子任务没做成：{{title}}"
       }
     },
     "mainChat": "主对话",

@@ -2963,6 +2963,11 @@
         "wentOn": "The user went on in that conversation, so its answer stays there.",
         "closed": "Its conversation was closed before the answer came.",
         "noAnswer": "No answer came."
+      },
+      "subtask": {
+        "in_progress": "Subtask running: {{title}}",
+        "completed": "Subtask finished: {{title}}",
+        "failed": "Subtask failed: {{title}}"
       }
     },
     "mainChat": "Main chat",

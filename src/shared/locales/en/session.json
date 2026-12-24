@@ -3777,6 +3777,11 @@
       "muse": "Answer in Muse",
       "cue": "Answer in Manus",
       "dots": "Answer in ChatGPT"
+    },
+    "subtask": {
+      "running": "Subtask running",
+      "success": "Subtask finished",
+      "error": "Subtask failed"
     }
   }
 }

@@ -1,7 +1,11 @@
 // An account at cue, through its public API. Each assistant of the account has one conversation,
 // so in Kettu they are the account's conversations.
 
-import { EXTERNAL_ABILITIES, type ExternalConversation } from '@shared/external-bots'
+import {
+  EXTERNAL_ABILITIES,
+  type ExternalConversation,
+  type ExternalSubtask,
+} from '@shared/external-bots'
 import {
   ExternalError,
   IMAGE_TYPES,
@@ -29,6 +33,11 @@ const MAX_FILE = 20 * 1024 * 1024
 const SUBTASKS = 20
 /** They change slowly, and each look counts against the reads the API takes. */
 const SUBTASKS_MS = 6_000
+/** What a subtask did takes a read of its own, so a long history is filled in bit by bit. */
+const SUBTASK_READS = 4
+const SUBTASK_EVENTS = 60
+const SUBTASK_STEPS = 12
+const STEP_CHARS = 400
 
 export class CueClient implements ExternalClient {
   readonly provider = 'cue' as const
@@ -40,6 +49,8 @@ export class CueClient implements ExternalClient {
   /** Each conversation's assistant, by the task it is. */
   private readonly agents = new Map<string, string>()
   private readonly started = new Map<string, { at: number; tasks: Json[] }>()
+  /** What each subtask did, as of the state it was read in. */
+  private readonly steps = new Map<string, { of: string; steps: ExternalSubtask['steps'] }>()
 
   constructor(
     private readonly api: CueApi,
@@ -83,8 +94,8 @@ export class CueClient implements ExternalClient {
       verbose: 'true',
     })
     const read = readCueEvents(list(answer.messages), this.askTypes)
-    const steps = await this.subtasks(conversation, read)
-    return steps.length > 0 ? { ...read, messages: inOrder([...read.messages, ...steps]) } : read
+    const tasks = await this.subtasks(conversation, read)
+    return tasks.length > 0 ? { ...read, messages: inOrder([...read.messages, ...tasks]) } : read
   }
 
   async send(conversation: string | null, message: ExternalSend): Promise<ExternalSent> {
@@ -149,31 +160,52 @@ export class CueClient implements ExternalClient {
     return text(record(answer.task).id) ?? text(agents[0]?.task_id)
   }
 
-  /** The tasks the assistant started since the oldest message shown, one line each. */
+  /** The tasks the assistant started since the oldest message shown. */
   private async subtasks(conversation: string, read: ExternalRead): Promise<ExternalMessage[]> {
     const agent =
       this.agents.get(conversation) ??
       (conversation === MAIN_CONVERSATION ? 'agent-default' : undefined)
     const from = read.messages.find((message) => message.at !== null)?.at
     if (!agent || from == null) return []
-    const tasks = await this.startedBy(agent)
+    const tasks = (await this.startedBy(agent)).filter((task) => {
+      const at = time(task.created_at)
+      return text(task.id) !== null && at !== null && at >= from && task.status !== 'deleted'
+    })
+    await this.readSteps(tasks)
     return tasks.flatMap((task): ExternalMessage[] => {
       const id = text(task.id)
-      const at = time(task.created_at)
-      if (!id || at === null || at < from || task.status === 'deleted') return []
+      if (!id) return []
       const status =
         task.status === 'error' ? 'failed' : task.status === 'stopped' ? 'completed' : 'in_progress'
+      const title = text(task.title) ?? ''
       return [
         {
           id: `task:${id}`,
-          at,
-          kind: 'step',
-          title: text(task.title) ?? '',
-          detail: text(task.task_url) ?? '',
+          at: time(task.created_at),
+          kind: 'subtask',
+          title,
           status,
+          subtask: { title, at: time(task.updated_at), steps: this.steps.get(id)?.steps ?? [] },
         },
       ]
     })
+  }
+
+  /** Reads what the tasks did that changed since they were last read, the latest ones first. */
+  private async readSteps(tasks: readonly Json[]): Promise<void> {
+    const stateOf = (task: Json): string => `${text(task.status)} ${time(task.updated_at)}`
+    const changed = tasks
+      .filter((task) => this.steps.get(text(task.id) ?? '')?.of !== stateOf(task))
+      .sort((a, b) => (time(b.created_at) ?? 0) - (time(a.created_at) ?? 0))
+      .slice(0, SUBTASK_READS)
+    await Promise.all(
+      changed.map(async (task) => {
+        const id = text(task.id) ?? ''
+        const query = { task_id: id, limit: String(SUBTASK_EVENTS), order: 'desc', verbose: 'true' }
+        const answer = await this.api.get('task.listMessages', query).catch(() => null)
+        if (answer) this.steps.set(id, { of: stateOf(task), steps: stepsOf(list(answer.messages)) })
+      }),
+    )
   }
 
   private async startedBy(agent: string): Promise<Json[]> {
@@ -185,6 +217,26 @@ export class CueClient implements ExternalClient {
     this.started.set(agent, { at: Date.now(), tasks })
     return tasks
   }
+}
+
+/** What a subtask said on the way; for one that said nothing, the tools it used. */
+function stepsOf(events: readonly Json[]): ExternalSubtask['steps'] {
+  const { messages } = readCueEvents(events, new Map())
+  const said = messages.flatMap((message) =>
+    message.kind === 'agent' || message.kind === 'error' ? [message] : [],
+  )
+  const steps =
+    said.length > 0
+      ? said.map(({ at, text: words }) => ({ at, text: words }))
+      : messages.flatMap((one) => (one.kind === 'step' ? [{ at: one.at, text: one.title }] : []))
+  return steps
+    .map(({ at, text: words }) => ({ at, text: words.replace(/\s+/g, ' ').trim() }))
+    .filter((step) => step.text !== '')
+    .slice(-SUBTASK_STEPS)
+    .map(({ at, text: words }) => ({
+      at,
+      text: words.length > STEP_CHARS ? `${words.slice(0, STEP_CHARS)}\u2026` : words,
+    }))
 }
 
 const inOrder = (messages: ExternalMessage[]): ExternalMessage[] =>
