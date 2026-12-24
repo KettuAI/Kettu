@@ -40,12 +40,12 @@ const SHOWN: ShownVersion = {
   loadFrom: new Map(),
 }
 const EDITING: EditorState = {
-  mode: 'off',
+  mode: null,
   picked: null,
   pickedGroup: null,
   pin: null,
   typing: false,
-} as EditorState
+}
 
 function Viewer({
   id,
