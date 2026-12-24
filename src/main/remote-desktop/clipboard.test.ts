@@ -3,9 +3,12 @@ import type { RemoteDesktopInputEvent } from '@shared/remote-desktop'
 import {
   clipboardParts,
   REMOTE_DESKTOP_CLIPBOARD_CHARS,
+  writesElsewhere,
+  writesNewest,
   type ClipboardText,
 } from '@shared/remote-desktop-clipboard'
-import { ClipboardShare, ownClipboard } from './clipboard'
+import type { SafeIpcHandle } from '../native-plugins/ipc'
+import { ClipboardShare, ownClipboard, registerPageClipboardIpc } from './clipboard'
 
 const COPY: RemoteDesktopInputEvent = { kind: 'key', code: 'KeyC', action: 'down' }
 
@@ -77,7 +80,7 @@ describe('ClipboardShare', () => {
     const { clipboard, share, sent } = await setUp()
     share.noteInput(COPY)
     const [part] = clipboardParts(0, 'theirs')
-    expect(await share.receive(part!, true)).toEqual({ text: 'theirs', kept: true })
+    expect(await share.keep(share.receive(part!)!)).toBe(true)
     await vi.advanceTimersByTimeAsync(5_000)
     expect(clipboard.written).toEqual(['theirs'])
     expect(sent).toEqual([])
@@ -96,20 +99,43 @@ describe('ClipboardShare', () => {
     expect(sent).toEqual(clipboardParts(0, 'copied'))
 
     share.noteInput(COPY)
-    await share.receive(clipboardParts(0, 'theirs')[0]!, true)
+    await share.keep(share.receive(clipboardParts(0, 'theirs')[0]!)!)
     const before = clipboard.reads
     await vi.advanceTimersByTimeAsync(150)
     expect(clipboard.reads).toBe(before)
   })
 
-  it('leaves the clipboard alone when it is not shared or cannot be written', async () => {
+  it('says that the clipboard cannot be written', async () => {
     const { clipboard, share, warn } = await setUp()
     const [part] = clipboardParts(0, 'theirs')
-    expect(await share.receive(part!, false)).toEqual({ text: 'theirs', kept: false })
-    expect(clipboard.written).toEqual([])
     clipboard.write = () => Promise.reject(new Error('busy'))
-    expect(await share.receive(part!, true)).toEqual({ text: 'theirs', kept: false })
+    expect(await share.keep(share.receive(part!)!)).toBe(false)
     expect(warn).toHaveBeenCalledOnce()
+  })
+
+  it('leaves out what a newer text took the place of, but never one to be pasted', async () => {
+    const { clipboard, share, warn } = await setUp()
+    const came = (text: string, paste = false) => share.receive(clipboardParts(0, text, paste)[0]!)!
+    const [first, pasted, third] = [came('first'), came('pasted', true), came('third')]
+    expect(await share.keep(first)).toBe(false)
+    expect(await share.keep(pasted)).toBe(true)
+    expect(await share.keep(third)).toBe(true)
+    expect(clipboard.written).toEqual(['pasted', 'third'])
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it('never sends what an older look found after a newer one', async () => {
+    const { clipboard, share, sent } = await setUp()
+    const answers: ((held: ClipboardText) => void)[] = []
+    clipboard.read = () => new Promise((resolve) => void answers.push(resolve))
+    share.noteInput(COPY)
+    await vi.advanceTimersByTimeAsync(350)
+    expect(answers).toHaveLength(2)
+    answers[1]!({ kind: 'text', text: 'newest' })
+    await vi.advanceTimersByTimeAsync(0)
+    answers[0]!({ kind: 'text', text: 'older' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sent).toEqual(clipboardParts(0, 'newest'))
   })
 
   it('stops with the device, and starts anew with the next', async () => {
@@ -124,6 +150,40 @@ describe('ClipboardShare', () => {
     share.noteInput(COPY)
     await vi.advanceTimersByTimeAsync(5_000)
     expect([...sent, ...next]).toEqual([])
+  })
+})
+
+describe("the clipboard of the app's own pages", () => {
+  it('ends the write of a page for the next one, which it writes after it', async () => {
+    const handlers = new Map<string, (event: never, ...args: unknown[]) => unknown>()
+    const written: string[] = []
+    const ends: (() => void)[] = []
+    registerPageClipboardIpc(
+      ((channel: string, _: number, handler: never) =>
+        void handlers.set(channel, handler)) as unknown as SafeIpcHandle,
+      {
+        has: async () => false,
+        readText: async () => written.at(-1) ?? '',
+        writeText: (text) => {
+          written.push(text)
+          return new Promise((resolve) => void ends.push(resolve))
+        },
+      },
+    )
+    const ask = (text: string) =>
+      handlers.get('remote-desktop:write-clipboard')!(undefined as never, text) as Promise<void>
+    // As the page does it, which stops waiting for one as soon as a newer one comes.
+    const write = writesNewest(writesElsewhere(ask))
+    const copies = [write('first'), write('second'), write('third')]
+    // The page has asked for the third by now, which waits for the clipboard to be done.
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(written).toEqual(['first'])
+    ends[0]!()
+    await vi.waitFor(() => expect(written).toEqual(['first', 'third']), { timeout: 3_000 })
+    ends[1]!()
+    await vi.waitFor(() => ends.at(-1)!())
+    await Promise.all(copies)
+    expect(written.at(-1)).toBe('third')
   })
 })
 

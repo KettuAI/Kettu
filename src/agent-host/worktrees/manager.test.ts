@@ -43,7 +43,7 @@ function makeGitStub(overrides: Partial<WorktreeGit> = {}): WorktreeGit {
       base: 'main',
       baseOid: '0123456789abcdef',
     }),
-    recreate: async () => undefined,
+    recreate: async () => [],
     prune: async () => undefined,
     ...overrides,
   }

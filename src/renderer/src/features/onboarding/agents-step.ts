@@ -1,5 +1,6 @@
 import type { AgentStatus } from '@shared/agent-host'
 import { errorMessage } from '@renderer/lib/host'
+import { allFailed } from '@renderer/features/session/new-session/start-options'
 import {
   menuAgents,
   type AgentsLoadStatus,
@@ -7,11 +8,13 @@ import {
   type AgentsStoreHook,
 } from '@renderer/stores/agents'
 
-export type OnboardingAgentsPhase = 'loading' | 'failed' | 'empty' | 'ready'
+export type OnboardingAgentsPhase = 'loading' | 'failed' | 'empty' | 'unstarted' | 'ready'
 
 export interface OnboardingAgentsStepState {
   phase: OnboardingAgentsPhase
   agents: AgentStatus[]
+  /** Whether an agent has started, which alone makes the heading call them ready. */
+  started: boolean
   error: string | null
   canRetry: boolean
   canSkip: boolean
@@ -37,13 +40,15 @@ export function resolveOnboardingAgentsStep(
   agents: AgentStatus[],
 ): OnboardingAgentsStepState {
   if (loaded) {
-    const phase: OnboardingAgentsPhase = agents.length === 0 ? 'empty' : 'ready'
+    const phase: OnboardingAgentsPhase =
+      agents.length === 0 ? 'empty' : allFailed(agents) ? 'unstarted' : 'ready'
     return {
       phase,
       agents,
+      started: agents.some((agent) => agent.state === 'ready'),
       error: null,
-      canRetry: false,
-      canSkip: phase === 'empty',
+      canRetry: phase === 'unstarted',
+      canSkip: phase !== 'ready',
       canStart: phase === 'ready',
     }
   }
@@ -51,6 +56,7 @@ export function resolveOnboardingAgentsStep(
     return {
       phase: 'failed',
       agents: NO_ONBOARDING_AGENTS,
+      started: false,
       error: loadError?.trim() || null,
       canRetry: true,
       canSkip: true,
@@ -60,6 +66,7 @@ export function resolveOnboardingAgentsStep(
   return {
     phase: 'loading',
     agents: NO_ONBOARDING_AGENTS,
+    started: false,
     error: null,
     canRetry: false,
     canSkip: false,

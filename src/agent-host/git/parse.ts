@@ -1,6 +1,7 @@
 // Pure parsers for the machine-readable output of git, gh, and glab.
 
 import {
+  gitlabFullPath,
   sameGithubRepository,
   sameGitlabProject,
   type BranchGraphRef,
@@ -244,9 +245,7 @@ function remoteRepositories(
 
   const urls = values(`remote.${remote}.url`)
   const fetch = firstKnown(...urls.slice(0, 1))
-  const path = fetch.github
-    ? `${fetch.github.owner}/${fetch.github.repo}`
-    : fetch.gitlab?.projectPath
+  const path = fetch.github ? `${fetch.github.owner}/${fetch.github.repo}` : fetch.gitlab?.fullPath
   // `git@github-work:owner/repo` is how an SSH configuration picks a key for the same repository.
   const isAlias = (url: string): boolean => {
     const address = url.toLowerCase().replace(/(?:\.git)?\/?$/, '')
@@ -510,7 +509,7 @@ function indexKnownGitlabHosts(knownHosts: Iterable<string | KnownGitlabHost> | 
 
 function parseGitlabPath(
   rawPath: string,
-): { namespace: string; repo: string; projectPath: string } | null {
+): { namespace: string; repo: string; fullPath: string } | null {
   if (!rawPath || rawPath.includes('?') || rawPath.includes('#')) return null
   const stripped = rawPath.replace(/^\//, '').replace(/\/$/, '')
   if (!stripped) return null
@@ -538,7 +537,7 @@ function parseGitlabPath(
 
   const repo = normalized[normalized.length - 1]!
   const namespace = normalized.slice(0, -1).join('/')
-  return { namespace, repo, projectPath: `${namespace}/${repo}` }
+  return { namespace, repo, fullPath: `${namespace}/${repo}` }
 }
 
 /**
@@ -627,7 +626,8 @@ export function parseGitlabRemote(
     glabHost,
     namespace: path.namespace,
     repo: path.repo,
-    projectPath: path.projectPath,
+    fullPath: path.fullPath,
+    projectPath: path.fullPath,
   }
 }
 
@@ -651,7 +651,7 @@ export function parseGitRemote(
     return {
       provider: 'gitlab',
       ...gitlab,
-      webUrl: `${gitlab.webOrigin}/${gitlab.projectPath}`,
+      webUrl: `${gitlab.webOrigin}/${gitlabFullPath(gitlab)}`,
     }
   }
   return null

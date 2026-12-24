@@ -104,7 +104,8 @@ Says what one of the plugin's entries in `statusbar.item`, `board.status`, `tray
 | `options.session`        | `string`                    | Only in this session, for `statusbar.item` and `board.status`. Needs the permission `sessions.summary`        |
 | `options.refreshSeconds` | `number`                    | Ask `slot.item` this many seconds later, while the entry is on screen: 15 to 86,400                           |
 
-- Without `session` it shows in every session that was given nothing of its own.
+- Without `session` it shows in every session that was given nothing of its own by `ui.setItem`.
+- It takes the place of what `slot.item` answered before, in every language: in that session, or without `session` in all of them. Before Kettu 0.1.105 a session that had an answer kept it when the item was set without `session`.
 - It stays until the next call. When the script stops, windows keep the last line and ask `slot.item` when they next show the entry.
 - `null` hides the entry, and it is not asked for: a line with nothing to say takes no room.
 - It fails for an entry that shows no items, for a field that is too long, and for a session `sessions.get` does not know.
