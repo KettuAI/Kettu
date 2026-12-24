@@ -31,8 +31,8 @@ const YES_OR_NO: ReadonlySet<string> = new Set([
   'mapreduceAction',
 ])
 
-/** What can only be turned down here: agreeing takes a choice or a value the card has no place for. */
-const ONLY_NO: ReadonlySet<string> = new Set([
+/** What is answered in cue's own app: agreeing takes a choice or a value the card has no place for. */
+const ANSWERED_THERE: ReadonlySet<string> = new Set([
   'webdevRequestSecrets',
   'metaMarketingAction',
   'needConnectMyBrowser',
@@ -59,10 +59,7 @@ function files(value: unknown): ExternalFile[] {
 /** The answer to send for what the user picked on the card. */
 export function cueAnswer(type: string, optionId: string): Json {
   const accept = optionId === 'allow_once'
-  if (type === 'apiHighCreditNotice') return { action: accept ? 'accept' : 'reject' }
-  if (type === 'needConnectMyBrowser' || type === 'selfConfigSaveAction') return { action: 'skip' }
-  if (type === 'addonInteraction') return { action: 'decline' }
-  return { accept }
+  return type === 'apiHighCreditNotice' ? { action: accept ? 'accept' : 'reject' } : { accept }
 }
 
 /** Whether all the answer takes is a yes or a no, for a type newer than the list above. */
@@ -82,8 +79,8 @@ function askOf(detail: Json): { ask: ExternalAsk; type: string } | null {
   const both =
     YES_OR_NO.has(type) ||
     type === 'apiHighCreditNotice' ||
-    (!ONLY_NO.has(type) && takesYesOrNo(record(detail.confirm_input_schema)))
-  const options = both ? [yes, no] : ONLY_NO.has(type) ? [no] : []
+    (!ANSWERED_THERE.has(type) && takesYesOrNo(record(detail.confirm_input_schema)))
+  const options = both ? [yes, no] : []
   return { ask: { id, title: text(detail.waiting_description) ?? type, detail: '', options }, type }
 }
 
@@ -125,7 +122,8 @@ export function readCueEvents(events: readonly Json[], types: Map<string, string
       const options = Array.isArray(question.options)
         ? question.options.filter((item): item is string => typeof item === 'string')
         : []
-      const shown = options.length > 0 ? `${words}\n\n${options.map((o) => `- ${o}`).join('\n')}` : words
+      const shown =
+        options.length > 0 ? `${words}\n\n${options.map((o) => `- ${o}`).join('\n')}` : words
       const proactive = answered && body.delivery_kind !== 'progress'
       if (shown.trim() || own.length > 0) {
         messages.push({

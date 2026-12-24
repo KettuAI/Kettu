@@ -7,7 +7,8 @@
 //   KETTU_FAKE_MUSED=$PWD/tools/fake-external/mused.mjs \
 //   KETTU_FAKE_CODEX=$PWD/tools/fake-external/codex.mjs pnpm dev
 //
-// A message with "approve" in it asks for an approval, "later" is followed by one the assistant
+// A message with "approve" in it asks for an approval, with "elsewhere" too for one that cue takes
+// only in its own app, "later" is followed by one the assistant
 // sends on its own, "fail" ends in an error and "slow" takes its time. `POST /control` changes the
 // rest: { service, do: 'say' | 'user' | 'down' | 'up' | 'signOut' | 'signIn' | 'account', ... }.
 
@@ -146,7 +147,12 @@ function answer(place, text, service) {
   const wait = 1800 * steps
   if (/approve/i.test(text) && service !== 'dots') {
     later(wait, () => {
-      place.ask = { id: randomUUID(), title: 'https://booking.example.com/pay', then: finish }
+      place.ask = {
+        id: randomUUID(),
+        title: 'https://booking.example.com/pay',
+        there: /elsewhere/i.test(text),
+        then: finish,
+      }
       changed(service)
     })
   } else later(wait, finish)
@@ -403,8 +409,10 @@ function cueStatus(place) {
   const status_detail = ask
     ? {
         waiting_for_event_id: ask.id,
-        waiting_for_event_type: 'gmailSendAction',
-        waiting_description: 'Send the mail to lin@example.com',
+        waiting_for_event_type: ask.there ? 'webdevRequestSecrets' : 'gmailSendAction',
+        waiting_description: ask.there
+          ? 'Add the key of the site'
+          : 'Send the mail to lin@example.com',
       }
     : undefined
   const agent_status = ask ? 'waiting' : place.working ? 'running' : 'stopped'

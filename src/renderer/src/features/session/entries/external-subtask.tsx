@@ -58,7 +58,7 @@ export function ExternalSubtaskRow({
         onOpenChange={onOpenChange}
         summary={
           <span className="flex min-w-0 items-baseline" title={title}>
-            <span className="ks-tool-target min-w-0 truncate" data-search-body="">
+            <span className="ks-tool-target min-w-0 truncate" data-counted="" data-search-body="">
               {title}
             </span>
             {over && at !== null && (
