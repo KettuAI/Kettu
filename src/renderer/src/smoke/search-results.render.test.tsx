@@ -255,6 +255,53 @@ describe('what a plugin found for the query before (#10103)', () => {
       ['plugins.slotRun', expect.objectContaining({ subject: { kind: 'result', id: 'a2' } })],
     ])
   })
+
+  it('is not shown for another computer that brings the same source (#10598)', async () => {
+    const on = (missing: string[]) =>
+      ({
+        plugins: [source.plugin],
+        settings: [],
+        installed: ['notes'],
+        names: {},
+        slots: {
+          'search.source': [{ ...source, plugin: { ...source.plugin, missing } as never }],
+        },
+        loaded: true,
+      }) as unknown as HostSurfaces
+    const show = (byHost: Record<string, HostSurfaces>) =>
+      act(async () => usePluginSurfacesStore.setState({ byHost }))
+    const asked: string[] = []
+    let answerOther: (result: unknown) => void = () => {}
+    answers['sessions.search'] = () => ({ hits: [], indexing: null })
+    answers['sessions.listArchived'] = () => page([])
+    answers['plugins.slotSearch'] = () => ({ ok: true, rows: [{ id: 'a1', title: 'Here' }] })
+    Object.assign(window.kettu as unknown as Record<string, unknown>, {
+      hosts: {
+        request: (hostId: string, method: string) => {
+          if (method !== 'plugins.slotSearch') return NOTHING
+          asked.push(hostId)
+          return new Promise((resolve) => (answerOther = resolve))
+        },
+      },
+    })
+    useHostsStore.setState({
+      status: { hosts: [{ id: 'other', name: 'Other', connection: { state: 'online' } }] } as never,
+    })
+    await show({ '': on([]) })
+    open([session('s', 'Alpine')], 'all')
+    type('alpha')
+    await vi.waitFor(() => expect(titles()).toContain('Here'))
+
+    // The same source, now of the other computer, where it is not set up yet.
+    await show({ other: on(['token']) })
+    expect(titles()).not.toContain('Here')
+    await show({ other: on([]) })
+    expect(titles()).not.toContain('Here')
+    expect(document.body.textContent).toContain('Plugins are searching')
+    await vi.waitFor(() => expect(asked).toEqual(['other']))
+    await act(async () => answerOther({ ok: true, rows: [{ id: 'b1', title: 'There' }] }))
+    expect(titles()).toContain('There')
+  })
 })
 
 describe('"Show all" from among all results (#10704)', () => {

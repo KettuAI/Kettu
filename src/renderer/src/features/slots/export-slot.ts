@@ -2,6 +2,7 @@
 // plugin's script, what it gives becomes one file, and the user says where that is saved.
 
 import type { PluginSlotExportResult } from '@shared/plugin-slot-content'
+import { safeName } from '@shared/file-name'
 import { savedVersion, type VersionTaken } from '@renderer/features/artifacts/saved-version'
 import { exportWith } from '@renderer/features/artifacts/menu-entries'
 import { openPluginPage } from '@renderer/features/marketplace/plugin-landing'
@@ -16,6 +17,14 @@ export interface Exported {
   title: string
   type?: string
   text: () => Promise<string>
+}
+
+/** A name of 100 characters, the most `safeName` keeps, has room for `.txt`. */
+const STEM_CHARS = 96
+
+/** The file's name when the plugin gives none. */
+function titleName(title: string): string {
+  return `${safeName(Array.from(title).slice(0, STEM_CHARS).join(''), 'export')}.txt`
 }
 
 /** The pieces of a file in one buffer. */
@@ -49,7 +58,10 @@ export function exportInFormat(entry: PluginEntry, { of, title, type, text }: Ex
       clickFailed({ hostId, pluginId, label: entry.label }, made.error)
       return false
     }
-    return window.kettu.dialogs.exportFile(made.name ?? `${title}.txt`, await joined(made.content))
+    return window.kettu.dialogs.exportFile(
+      made.name ?? titleName(title),
+      await joined(made.content),
+    )
   })
 }
 
