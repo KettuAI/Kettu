@@ -76,6 +76,7 @@ import {
   PaneIcon,
   PanelButton,
 } from '@renderer/features/shell/panel-button'
+import { openComputerSettings } from '@renderer/features/settings/host-sections'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { usePreviewChoice } from '@renderer/features/slots/preview-choice'
 import { FileSlot, PreviewChoiceMenu } from '@renderer/features/slots/preview-slot'
@@ -86,7 +87,7 @@ import {
   downloadProjectFile,
   transferHostIdOf,
 } from '@renderer/stores/transfers'
-import { openSettings, openSettingsItem, panelSession } from '@renderer/stores/view'
+import { panelSession } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { bytes, clock } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
@@ -1305,13 +1306,7 @@ function BinaryFile({
         title={t('preview.oldHostTitle', { name: host.name })}
         description={t('preview.oldHostDescription', { version: host.version })}
       >
-        <button
-          type="button"
-          className="kp-btn"
-          onClick={() =>
-            hostId === null ? openSettings('hosts') : openSettingsItem('hosts', hostId)
-          }
-        >
+        <button type="button" className="kp-btn" onClick={() => openComputerSettings(hostId)}>
           {t('preview.oldHostOpen', { name: host.name })}
         </button>
       </Notice>

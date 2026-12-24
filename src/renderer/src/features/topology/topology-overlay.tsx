@@ -19,9 +19,13 @@ import { isWeb } from '@renderer/lib/platform'
 import { scopeOfHost } from '@renderer/stores/host-scope'
 import { connectTo, useOtherHosts } from '@renderer/stores/hosts'
 import { closeTopology, useTopologyStore, type TopologyScope } from '@renderer/stores/topology'
-import { openSettings, openSettingsItem } from '@renderer/stores/view'
+import { openSettings } from '@renderer/stores/view'
 import { Segmented, SetButton } from '../settings/controls'
-import { openHostSettingsItem, openHostSettingsRow } from '../settings/host-sections'
+import {
+  openComputerSettings,
+  openHostSettingsItem,
+  openHostSettingsRow,
+} from '../settings/host-sections'
 import { useDiscoveredHosts, useRereadDiscovered } from '../settings/use-discovered'
 import { otherCenter, pathColor, relayName, remoteOffText, viaName, type T } from './labels'
 import { TopologyGraph, TopologyLegend } from './topology-graph'
@@ -94,7 +98,7 @@ function Sheet() {
       if (host) connectTo(host)
     } else if (end.kind === 'device' && end.deviceId) {
       openHostSettingsItem(end.pairedWith?.[0] ?? null, 'remote', end.deviceId)
-    } else if (end.hostId) openSettingsItem('hosts', end.hostId)
+    } else if (end.hostId) openComputerSettings(end.hostId)
   }
   const relaySettings = (): void => {
     closeTopology()

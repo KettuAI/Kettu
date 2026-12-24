@@ -5,6 +5,7 @@ import {
   resolveFleetUpdatesNavigation,
 } from '@shared/fleet-harness-updates'
 import { useSettingsHostStore } from '@renderer/stores/host-scope'
+import { isAway, otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { guardSettingsNavigation } from '@renderer/stores/unsaved-guard'
 import {
   clearArchivedFilter,
@@ -122,6 +123,20 @@ export function openHostSettingsItem(
   }
   if (leavesSettings) guardSettingsNavigation(apply)
   else apply()
+}
+
+/**
+ * Opens a computer's page from one of its own entries, such as its menu in the sidebar, with the
+ * host's sections switched to it too, so that a change made next is not made on another computer.
+ * One that is away cannot be set, so only its page opens.
+ */
+export function openComputerSettings(hostId: string | null): void {
+  const host = otherHosts(useHostsStore.getState()).find((other) => other.id === hostId)
+  if (hostId === null || (host && !isAway(host.connection))) {
+    openHostSettingsItem(hostId, 'hosts', hostId)
+  } else {
+    openSettingsItem('hosts', hostId)
+  }
 }
 
 /** Opens one of the host's sections, or an item's page there, at a row, which flashes. */
