@@ -101,6 +101,7 @@ import type {
   AntigravitySessionUsageTarget,
   AntigravitySubagentUsageTarget,
 } from '../usage/antigravity-subagents'
+import type { GivenTools } from './tool-reminders'
 import type { UsageRow } from '../usage/model'
 
 export interface SessionTimings {
@@ -304,6 +305,8 @@ export interface SessionMcp {
    * request from its agent; `null` when the session has no active own-server grant.
    */
   hasConnected?(sessionId: string): boolean | null
+  /** Kettu's tools as the session's agent has them now; null for one that was given none. */
+  given?(sessionId: string): GivenTools | null
   toolsChanged?(sessionId: string): void
   turnEnded(sessionId: string): void
   /**

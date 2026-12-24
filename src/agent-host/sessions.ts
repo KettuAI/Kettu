@@ -1009,6 +1009,7 @@ import { PluginRequests } from './sessions/plugin-requests'
 import { requestFacts, type PluginRoute } from './plugin-runtime/hooks'
 import { PluginRouting, type RoutedAccount } from './sessions/plugin-routing'
 import { PlanNotes, unfinishedPlan } from './sessions/plan-notes'
+import { ToolReminders } from './sessions/tool-reminders'
 import { PluginSteering } from './sessions/plugin-steering'
 import { FollowedBrowser } from './sessions/followed-browser'
 import type { StartFromToolParams } from './sessions/start-from-tool'
@@ -1480,6 +1481,10 @@ export class SessionManager {
   private readonly roundBreaks = new RoundBreaks({
     now: () => this.now(),
     nextId: (live) => this.nextId(live),
+  })
+  private readonly toolReminders = new ToolReminders({
+    given: (sessionId) => this.deps.mcp?.given?.(sessionId) ?? null,
+    log: (message) => this.deps.diagnostics.log('info', message),
   })
   private readonly planNotes = new PlanNotes({
     now: () => this.now(),
@@ -12866,6 +12871,7 @@ export class SessionManager {
     // A compacted context lost what went ahead of a prompt, so the next prompt sends it again.
     if (!live.replaying && output.patches.some((patch) => compacted(live.thread, patch))) {
       live.compactedSinceBaseline = true
+      this.toolReminders.mark(live, 'compaction')
       // 压缩完成后标记 Bot 主对话上下文为脏，确保下一轮自动重新注入角色、记忆目录与活跃工作摘要，防止失忆。
       if (live.record.origin === 'bot_main') {
         this.dirtyBotContextSessions.add(live.id)
@@ -19304,6 +19310,7 @@ export class SessionManager {
       wanted = restored.wanted
     }
     this.opened(live, config, modelLevels, modelSpeeds)
+    if (resumed) this.toolReminders.mark(live, 'resume')
     if (useLoad && !renewed) {
       this.seedCache(live)
       await this.noteOutsideTail(live.record)
@@ -22590,6 +22597,7 @@ export class SessionManager {
    * lifetime, that its first request is to say how much of the cache it read.
    */
   private attachedOn(live: Live, version: string | undefined, resumed: boolean): void {
+    if (resumed) this.toolReminders.mark(live, 'resume')
     live.resumeRead = null
     if (version === undefined) return
     live.harnessVersion = version
@@ -28176,7 +28184,7 @@ export class SessionManager {
       if (live.turn && !live.turn.ended && !live.turn.settledByWait) {
         this.emitWaitingTurnEnd(live, live.turn, this.now())
       }
-      let steerWire: PromptBlock[] = resolved.wire
+      let steerWire = this.toolReminders.with(live, resolved.wire)
       if (botContext) {
         steerWire = [{ type: 'text', text: `${botContext}\n\n` }, ...steerWire]
       }
@@ -28191,6 +28199,7 @@ export class SessionManager {
         steerOptions(requeueContent, isAutomatic(item)),
       )
       if (outcome === 'promptRequired') return queueAtFront()
+      this.toolReminders.sent(live)
       if (botContext) this.dirtyBotContextSessions.delete(live.id)
       const now = this.now()
       // A follow-up sent while idle waiting on background work begins a new turn rather than
@@ -28720,7 +28729,7 @@ export class SessionManager {
         if (fromWaiting && live.turn && !live.turn.ended && !live.turn.settledByWait) {
           this.emitWaitingTurnEnd(live, live.turn, this.now())
         }
-        let steerWire: PromptBlock[] = resolved.wire
+        let steerWire = this.toolReminders.with(live, resolved.wire)
         if (botContext) {
           steerWire = [{ type: 'text', text: `${botContext}\n\n` }, ...steerWire]
         }
@@ -28751,6 +28760,7 @@ export class SessionManager {
           }
           return 'promptRequired'
         }
+        this.toolReminders.sent(live)
         if (botContext) this.dirtyBotContextSessions.delete(live.id)
         const now = this.now()
         const steered: ThreadEntry = {
@@ -30972,6 +30982,7 @@ export class SessionManager {
         }
         if (cancelledBeforePrompt()) return
         if (cachedPluginAttachments.length > 0) wire = [...wire, ...cachedPluginAttachments]
+        wire = this.toolReminders.with(live, wire, slash, ahead ?? '')
         // Someone else's message the owner replied to in a chat channel goes as data after theirs.
         if (opening?.kind === 'user') {
           wire = this.withChannelBlocks(wire, opening.channel)
@@ -31004,6 +31015,7 @@ export class SessionManager {
           return
         }
         turn.promptDispatched = true
+        this.toolReminders.turn(live)
         if (harnessOf(live.record.agentId) === 'codex') {
           turn.codexModel = this.activeCodexModelOf(live)
         }
