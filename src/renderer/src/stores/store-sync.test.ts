@@ -6379,7 +6379,12 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           }),
         )
         const whole = box(0, rows.length)
-        const chunk = { getBoundingClientRect: whole, querySelectorAll: () => blocks }
+        const chunk = {
+          getBoundingClientRect: whole,
+          querySelectorAll: () => blocks,
+          contains: () => true,
+          hasAttribute: () => false,
+        }
         const item = Object.assign(new HTMLElement(), {
           dataset: { messageId: 'a1' },
           clientWidth: 700,
@@ -6557,7 +6562,14 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         getBoundingClientRect: whole,
         querySelectorAll: (selector: string) =>
           selector === '.markdown-chunk'
-            ? [{ getBoundingClientRect: whole, querySelectorAll: () => rows.map(blockOf) }]
+            ? [
+                {
+                  getBoundingClientRect: whole,
+                  querySelectorAll: () => rows.map(blockOf),
+                  contains: () => true,
+                  hasAttribute: () => false,
+                },
+              ]
             : rows.map(blockOf),
       })
       Object.assign(content, {
