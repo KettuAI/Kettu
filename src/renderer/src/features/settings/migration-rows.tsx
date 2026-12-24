@@ -142,8 +142,8 @@ export function OfflinePackageRow({ hostId }: { hostId: string | null }) {
         description={t('migration.offline.description')}
       />
       <span className="ui-sg-control">
-        {/* Only the macOS dialog takes a file or a folder in one, and another host is asked by path. */}
-        {isWeb || (isMac && hostId === null) ? (
+        {/* Only the macOS dialog takes a file or a folder in one; the picker by path takes either. */}
+        {isMac && !isWeb && hostId === null ? (
           <SetButton
             variant="secondary"
             loading={picking}
