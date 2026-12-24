@@ -62,6 +62,7 @@ import {
   type ReleaseNotesView,
 } from './release-notes-view'
 import { RunningWorkList } from './running-work'
+import { clearBeat, setBeatInterval } from '@renderer/lib/beat'
 
 // 弹窗打开期间持续轮询运行中的会话与终端状态。
 const WORK_POLL_MS = 2000
@@ -106,10 +107,10 @@ function useNow(open: boolean): number {
     if (!open) return
     const tick = (): void => setNow(Date.now())
     const first = setTimeout(tick, 0)
-    const timer = setInterval(tick, 1000)
+    const timer = setBeatInterval(tick, 1000)
     return () => {
       clearTimeout(first)
-      clearInterval(timer)
+      clearBeat(timer)
     }
   }, [open])
   return now
