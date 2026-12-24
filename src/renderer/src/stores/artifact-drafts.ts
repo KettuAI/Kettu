@@ -91,6 +91,20 @@ function storageOn(db: IDBDatabase): DraftStorage {
         }
         return () => draft
       }),
+    mark: (keys, staleAt) =>
+      run('readwrite', (rows) => {
+        for (const key of keys) {
+          const read = rows.get(key) as IDBRequest<DraftRow | undefined>
+          read.onsuccess = () => {
+            if (!read.result) return
+            const row = read.result
+            if (staleAt === null) delete row.staleAt
+            else row.staleAt = staleAt
+            rows.put(row)
+          }
+        }
+        return done
+      }),
   }
 }
 
@@ -107,9 +121,12 @@ function opened(): Promise<Drafts | null> {
       client,
       storage: storageOn(await open()),
       live: async () => {
-        const { held } = await navigator.locks.query()
+        // One still asked for is of a window that is opening.
+        const { held = [], pending = [] } = await navigator.locks.query()
         return new Set(
-          held?.flatMap(({ name }) => (name?.startsWith(LOCK) ? [name.slice(LOCK.length)] : [])),
+          [...held, ...pending].flatMap(({ name }) =>
+            name?.startsWith(LOCK) ? [name.slice(LOCK.length)] : [],
+          ),
         )
       },
     })

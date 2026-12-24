@@ -37,6 +37,7 @@ import {
   PATH_CHARS,
   optionalString,
 } from './fields'
+import { asker } from './marketplace'
 
 export function validateImportReplica(value: unknown): ImportReplicaPayload {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -354,7 +355,7 @@ function contentRef(value: unknown, at: string): { ref: ContentRef; bytes: numbe
       if (/\s/.test(word)) throw invalidParams(`${at}: word must not hold white space`)
       const name = string(o, 'name', PLUGIN_REF_LIMITS.itemTitle)
       return {
-        ref: { kind: 'plugin', pluginId, source, item, word, name },
+        ref: { kind: 'plugin', pluginId, source, item, word, name, ...asker(o) },
         bytes: item.length + word.length + name.length,
       }
     }

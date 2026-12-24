@@ -1,0 +1,4 @@
+/* Tailwind looks for classes under the page's own folder, which holds none of the components. */
+@import '../../styles/globals.css';
+@source '../../components';
+@source '../../features/session/composer';

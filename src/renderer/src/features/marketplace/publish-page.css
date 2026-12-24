@@ -675,7 +675,7 @@ button.pp-pop__r {
 }
 
 .pp-diff > div[data-k='chg'] > :first-child {
-  color: var(--primary-foreground);
+  color: var(--control-on);
 }
 
 .pp-diff b {

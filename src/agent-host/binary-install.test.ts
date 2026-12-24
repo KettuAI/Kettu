@@ -173,6 +173,29 @@ describe('CLAUDE_CODE install metadata, routeFolder and updatePlan on Windows', 
     ).toBe('C:\\Users\\alice\\.local\\bin')
   })
 
+  it('updates an npm install on Windows once it brings claude.exe (#10734)', async () => {
+    const npmPrefix = 'C:\\Users\\alice\\AppData\\Roaming\\npm'
+    const program = `${npmPrefix}\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe`
+    const ctx = { ...planContext({ platform: 'win32' }), program, npmPrefix }
+
+    const plan = await updatePlan(CLAUDE_CODE.installs!, 'npm', ctx)
+    expect(plan?.command).toBe(
+      `npm install -g --prefix ${npmPrefix} '@anthropic-ai/claude-code@latest'`,
+    )
+    expect(plan?.run?.program).toBe(ctx.npm)
+    expect(plan?.run?.args.slice(0, 5)).toEqual([
+      'install',
+      '-g',
+      '--prefix',
+      npmPrefix,
+      '@anthropic-ai/claude-code@latest',
+    ])
+    // Other package managers may skip the script that puts claude.exe in place.
+    for (const manager of ['pnpm', 'bun', 'yarn'] as const) {
+      expect(await updatePlan(CLAUDE_CODE.installs!, manager, ctx)).toBeNull()
+    }
+  })
+
   it('still detects legacy npm installs while suppressing npm updates on Windows', async () => {
     const installs = CLAUDE_CODE.installs!
 
