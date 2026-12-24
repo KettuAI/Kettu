@@ -9446,6 +9446,28 @@ steps:
     h.engine.close()
   })
 
+  it('tells where commits are kept also when a part of the worktree stays (#10532)', async () => {
+    const kept = [{ repo: '/repo/web', path: '/wt/web', why: 'uncommitted' as const, count: 1 }]
+    const saved = [{ repo: '/repo/api', ref: 'refs/kettu/removed/1', count: 1, until: 1 }]
+    const h = await harness({
+      workflows: { ship: SHIP },
+      removeWorktree: async () => ({ removed: false, kept, saved }),
+    })
+    const task = await h.start('ship')
+    await h.engine.cancel(task.id)
+    await h.settle()
+    const shown = {
+      exists: true,
+      branchExists: true,
+      head: null,
+      uncommitted: 1,
+      unpushed: 0,
+      merged: false,
+    }
+    expect(await h.engine.removeWorktree(task.id, 'main', shown)).toMatchObject({ kept, saved })
+    h.engine.close()
+  })
+
   it('#6887: cleans up worktrees on start failure/close and on cancel of parallel lanes', async () => {
     const removedOnStartFail: { branch: string; mode: string }[] = []
     const hFail = await harness({

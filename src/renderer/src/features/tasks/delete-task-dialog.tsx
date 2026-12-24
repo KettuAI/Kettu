@@ -116,6 +116,7 @@ function DeleteForm({
     const going = along ? removable : []
     const saved: WorktreeSavedCommits[] = []
     const deleted = new Set<string>()
+    let stopped = false
     setFailure(null)
     if (going.length > 0) setBusy(true)
     else close()
@@ -123,7 +124,7 @@ function DeleteForm({
       for (const task of tasks) {
         // Before the task, so that one that cannot go is still listed by it.
         for (const entry of going) {
-          if (entry.task.id === task.id) saved.push(...(await removeLeft(entry)))
+          if (entry.task.id === task.id) await removeLeft(entry, saved)
         }
         await host('tasks.delete', { taskId: task.id })
         useTasksStore.getState().removed(task.id)
@@ -132,6 +133,7 @@ function DeleteForm({
       if (going.length > 0) close()
       onDeleted?.()
     } catch (error) {
+      stopped = true
       if (going.length === 0) toast(errorMessage(tooOldForTask(error)))
       else {
         setFailure(errorMessage(tooOldForTask(error)))
@@ -142,7 +144,9 @@ function DeleteForm({
       }
     } finally {
       setBusy(false)
-      if (saved.length > 0) toastRemoval({ text: t('leftBehind.removed'), saved })
+      if (saved.length > 0) {
+        toastRemoval({ text: t(stopped ? 'leftBehind.partly' : 'leftBehind.removed'), saved })
+      }
     }
   }
 
