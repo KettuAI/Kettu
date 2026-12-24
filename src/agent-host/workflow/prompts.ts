@@ -17,6 +17,7 @@ import {
   type WorkflowStep,
 } from '@shared/workflow'
 import { SERVICE_NAME } from '../service-name'
+import { askUserText, lastReportBlock, WAIT_FIELD } from './ask-user'
 import { stepOf } from './graph'
 import type { RoundRecord, TaskRecord } from './model'
 import { cutText } from '@shared/whole-text'
@@ -34,7 +35,8 @@ const HOW =
   `to fix when something is missing; fix it and report again. Do not end your turn before your ` +
   `report is accepted. When the step made something for the user beyond its document, such as an ` +
   `installer or a build sent to a store, pass it in \`deliverables\`, so the user finds it when ` +
-  `the task ends.`
+  `the task ends. ` +
+  askUserText(`call \`${REPORT_TOOL}\` with only \`${WAIT_FIELD}\`, your question,`)
 
 /** 交互式步骤（interactive: true）的流程说明：允许与用户自由多轮对话，待用户确认后再上报。 */
 const HOW_INTERACTIVE =
@@ -334,7 +336,7 @@ export function againPrompt(
 export function reminderPrompt(picking: boolean): string {
   return picking
     ? `Your report was accepted, but you have not picked who does the next steps. Call \`${PICK_TOOL}\` with a pick for each step the report's result listed.`
-    : `Your step is not reported yet. If it is done, call \`${REPORT_TOOL}\` now with an outcome and what the step hands in; if it is not, finish it first. Kettu stops the task for the user if this turn also ends without a report.`
+    : `Your step is not reported yet. If it is done, call \`${REPORT_TOOL}\` now with an outcome and what the step hands in; if it is not, finish it first. If you wait for the user, call it with only \`${WAIT_FIELD}\`, your question, and end your turn: the step then stays open until they reply. Kettu stops the task for the user if this turn also ends without a report.`
 }
 
 /** Sent when the user retries a step whose turn a used-up plan limit stopped. */
@@ -375,6 +377,11 @@ export function notePrompt(text: string): string {
   return `A note from the user for this task, to keep in mind from now on:\n\n${text}`
 }
 
+/** How a step that reports in its reply asks the user. */
+const ASK_IN_REPLY =
+  `end your reply with a \`${REMOTE_REPORT_FENCE}\` block that holds only ` +
+  `\`{ "${WAIT_FIELD}": "Your question" }\``
+
 /** 远端步骤通用的结构化回报格式说明。 */
 function remoteHowText(step: WorkflowStep, coordinatorName: string): string {
   const outcomes = step.outcomes.map((o) => `"${o.name}"`).join(', ')
@@ -400,7 +407,8 @@ function remoteHowText(step: WorkflowStep, coordinatorName: string): string {
     `  "note": "What you did and how you verified it"${docField}\n` +
     '}\n```\n\n' +
     `Optional: include \`"deliverables": [{ "title": "...", "detail": "...", "path": "..." }]\` ` +
-    `(or \`"url": "https://..."\`) for files or links you produced beyond the document.`
+    `(or \`"url": "https://..."\`) for files or links you produced beyond the document. ` +
+    askUserText(ASK_IN_REPLY)
   )
 }
 
@@ -511,7 +519,8 @@ function localStructuredHowText(step: WorkflowStep): string {
     `  "note": "What you did and how you verified it"${docField}\n` +
     '}\n```\n\n' +
     `Optional: include \`"deliverables": [{ "title": "...", "detail": "...", "path": "..." }]\` ` +
-    `(or \`"url": "https://..."\`) for files or links you produced beyond the document.`
+    `(or \`"url": "https://..."\`) for files or links you produced beyond the document. ` +
+    askUserText(ASK_IN_REPLY)
   )
 }
 
@@ -611,7 +620,8 @@ export function remoteReminderPrompt(step: WorkflowStep, failures: readonly stri
     REMOTE_REPORT_FENCE +
     `\n{\n  "outcome": <one of ${outcomes}>,\n  "note": "Summary of what you did and checked"${docHint}\n}\n` +
     '```\n\n' +
-    `Kettu stops the step for the user if this turn also ends without a valid report.`
+    `If you wait for the user instead, ${ASK_IN_REPLY}: the step then stays open until they ` +
+    `reply. Kettu stops the step for the user if this turn also ends without a valid report.`
   )
 }
 
@@ -627,11 +637,7 @@ export type ParsedRemoteStepReport =
 
 /** 从远端会话最新回复中解析最后一个 `kettu-step-report` 结构化回报块。 */
 export function parseRemoteStepReport(reply: string): ParsedRemoteStepReport {
-  const pattern = /(`{3,})kettu-step-report[ \t]*\r?\n([\s\S]*?)\r?\n\1(?=[ \t]*(?:\r?\n|$))/g
-  let lastBody: string | null = null
-  for (const match of reply.matchAll(pattern)) {
-    lastBody = match[2] ?? null
-  }
+  const lastBody = lastReportBlock(reply)
   if (lastBody === null) {
     return {
       ok: false,

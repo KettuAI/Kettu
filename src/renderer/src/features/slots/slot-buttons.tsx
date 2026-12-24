@@ -38,8 +38,8 @@ const LOOK: Record<SlotBar, { className: string; size: number; fits: number }> =
   message: { className: 'ui-mac__btn', size: 16, fits: 2 },
   selection: { className: 'ks-reply-pill k-slot-pill', size: 14, fits: 2 },
   composer: { className: 'ks-stash-trigger focus-ring', size: 16, fits: 2 },
-  viewer: { className: 'avs-bar__btn', size: 15, fits: 2 },
-  'viewer-panel': { className: 'kp-tool avs-ctx__tool', size: 15, fits: 2 },
+  viewer: { className: 'avs-btn', size: 16, fits: 2 },
+  'viewer-panel': { className: 'avs-btn', size: 16, fits: 2 },
   browser: { className: 'kp-tool app-region-no-drag', size: 15, fits: 1 },
 }
 

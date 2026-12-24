@@ -2733,6 +2733,7 @@
     },
     "check": {
       "report": "Report · {{outcome}}",
+      "asks": "Waiting for you",
       "reportPlain": "Report",
       "pick": "Pick · {{steps}}",
       "accepted": "Accepted",
@@ -2769,6 +2770,7 @@
         "pick": "Next, {{agent}} picks who does {{steps}}.",
         "endDone": "The task is done.",
         "endDropped": "The task ends as dropped.",
+        "user": "Reply here and the step goes on.",
         "retryReport": "{{agent}} fixes this and reports again.",
         "retryPick": "{{agent}} picks again.",
         "stop": "This step is closed; stopped reporting.",

@@ -1177,7 +1177,12 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
         data-changes={showChanges || undefined}
         data-still={state?.still || undefined}
         aria-busy={!loaded}
-        style={{ '--doc-scale': (state?.size ?? 100) / 100 } as React.CSSProperties}
+        style={
+          {
+            '--doc-scale': (state?.size ?? 100) / 100,
+            ...(state && { '--doc-pad': `${state.pad}px` }),
+          } as React.CSSProperties
+        }
         onClick={onClick}
       >
         {!loaded && (

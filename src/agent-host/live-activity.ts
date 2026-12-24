@@ -550,7 +550,7 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
         body = t('tasks.liveAsking')
       }
     } else if (focusRound && askingRounds.includes(focusRound)) {
-      body = t('tasks.liveAsking')
+      body = t(focusRound.question ? 'tasks.liveAwaitingUser' : 'tasks.liveAsking')
     } else if (focusRound?.state === 'reviewing') {
       body = t('tasks.liveReviewing')
     } else if (focusRound?.state === 'person') {

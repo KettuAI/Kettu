@@ -27,6 +27,7 @@ import {
   type PageBox,
   type PageSelection,
   PAGE_ERRORS,
+  MODE_KEYS,
   PAGE_KEYS,
   type Pin,
   type RuntimeConfig,
@@ -382,6 +383,7 @@ export function start(config: RuntimeConfig): void {
   let marqueeHits: Element[] = []
   let keepScroll = false
   let passKeys = false
+  let passModes = false
   let scrollTrackOn = false
   let scrollChannel = ''
   let scrollListening = false
@@ -1568,6 +1570,7 @@ export function start(config: RuntimeConfig): void {
       case 'select-keys':
         if (typeof message.channel === 'string' && message.channel !== '') channel = message.channel
         passKeys = message.on === true
+        passModes = message.modes === true
         return
       case 'select-doc':
       case 'select-deck':
@@ -1603,9 +1606,15 @@ export function start(config: RuntimeConfig): void {
   window.addEventListener(
     'keydown',
     (event) => {
-      if (!passKeys || !channel || event.metaKey || event.ctrlKey || event.altKey) return
-      const key = event.key.length === 1 ? event.key.toLowerCase() : event.key
-      if (!(PAGE_KEYS as readonly string[]).includes(key)) return
+      if (!channel || event.metaKey || event.ctrlKey || event.altKey) return
+      const pressed = event.key.length === 1 ? event.key.toLowerCase() : event.key
+      // By the key's place, as the viewer reads them; only a real press counts, none a script made.
+      const mode =
+        passModes && event.isTrusted && !event.shiftKey && !event.isComposing && !event.repeat
+          ? MODE_KEYS.find((k) => event.code === `Key${k.toUpperCase()}`)
+          : undefined
+      const key = mode ?? (passKeys ? PAGE_KEYS.find((k) => k === pressed) : undefined)
+      if (!key) return
       const target = event.target as HTMLElement | null
       if (
         target?.closest?.(

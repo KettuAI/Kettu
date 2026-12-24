@@ -63,6 +63,7 @@ import { frameHandOff } from './handoff'
 import { pointBox, unionRects, type LiveAnchor } from './pop-place'
 import { NEW_SESSION, useSendTargets, useTargetName } from './send-targets'
 import type { Presence, ShownVersion } from './use-artifact'
+import type { ChangeWalk } from './use-change-walk'
 import { HistoryCard } from './version-history'
 import type { RightContent } from './viewer-shell'
 import './viewer-tools.css'
@@ -128,6 +129,9 @@ export interface ToolsInput {
   commentsError: string | null
   versions: VersionSummary[] | null
   versionsError: string | null
+  /** What changed, which the history goes through. */
+  walk: ChangeWalk | null
+  onStep: (direction: 1 | -1) => void
   presence: Presence | null
   /** The canvas document shown, and its page on screen. */
   doc: CanvasDoc | null
@@ -912,6 +916,8 @@ export function useViewerTools(input: ToolsInput) {
           error={input.versionsError}
           shown={input.picked}
           head={head}
+          walk={input.walk}
+          onStep={input.onStep}
         />
       ),
       onClose: close,
@@ -948,11 +954,6 @@ export function useViewerTools(input: ToolsInput) {
           onDeleteBatch={canDeleteComment ? requestBatchDelete : null}
           selecting={selectingComments}
           onSelectingChange={setSelectingComments}
-          hint={
-            input.mode === 'comment'
-              ? t(input.doc ? 'comments.hintCanvas' : 'comments.hintPage')
-              : t('comments.hintOff')
-          }
           emptyText={
             input.mode === 'comment'
               ? t(input.doc ? 'comments.emptyTextOn' : 'comments.emptyTextPageOn')

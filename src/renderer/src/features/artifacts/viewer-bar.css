@@ -1,0 +1,524 @@
+/* The artifact viewer's bar: three groups, one height and one radius. Sizes follow the interface
+   size and land on whole, even pixels, so an icon and its word share a centre line at every size;
+   widths with words in them round up the same way, so nothing after them falls between pixels. */
+
+.avs {
+  --avs-bar: round(32px * var(--ui-scale), 2px);
+  --avs-ctl: round(24px * var(--ui-scale), 2px);
+  --avs-r: calc(var(--radius) * 7 / 6);
+  --avs-r-in: calc(var(--radius) * 5 / 6);
+}
+.avs[data-full] {
+  --avs-bar: round(40px * var(--ui-scale), 2px);
+  --avs-ctl: round(28px * var(--ui-scale), 2px);
+  --avs-r: calc(var(--radius) * 4 / 3);
+  --avs-r-in: var(--radius);
+}
+.avs-top {
+  flex: none;
+  height: var(--avs-bar);
+  padding: 0 calc((var(--avs-bar) - var(--avs-ctl)) / 2);
+  /* Drawn inside, not a border: one would centre the buttons half a pixel up. */
+  box-shadow: inset 0 calc(var(--hairline) * -1) 0 var(--border-subtle);
+}
+/* In the window's corner the bar is the title row, as high as the window's own buttons need. */
+.avs-top:has(> :is([data-corner-space], [data-caption-space])) {
+  height: max(var(--avs-bar), var(--top-bar));
+}
+.avs-top:has(> [data-corner-space]) {
+  column-gap: 10px;
+  padding-left: round(up, var(--corner-inset), 1px);
+}
+/* Their width follows the interface size as it comes; the bar after them starts on a whole pixel. */
+.avs-top > [data-corner-space] {
+  width: calc-size(max-content, round(up, size, 1px));
+}
+/* Too narrow to share a row with the window's buttons: the bar has the one under them. */
+.avs[data-stacked] .avs-top:has(> [data-corner-space]) {
+  flex-wrap: wrap;
+  align-content: flex-start;
+  row-gap: 0;
+  height: calc(var(--top-bar) + var(--avs-bar));
+  padding-left: calc((var(--avs-bar) - var(--avs-ctl)) / 2);
+}
+.avs[data-stacked] .avs-top > [data-corner-space] {
+  flex-basis: 100%;
+  height: var(--top-bar);
+}
+.avs[data-stacked] .avs-top > [data-corner-space] ~ [data-caption-space] {
+  display: none;
+}
+.avs[data-stacked] .avs-top > [data-corner-space] ~ .avs-room {
+  flex-basis: 100%;
+  height: var(--avs-bar);
+}
+/* What the window's own buttons leave; the bar takes an even part of it, so its halves are whole. */
+.avs-room {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+}
+.avs-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(min-content, 1fr);
+  align-items: center;
+  gap: 8px;
+  width: round(down, 100%, 2px);
+  min-width: 0;
+  height: 100%;
+}
+/* Under 480 px the place needs the room more than the modes need the middle. */
+.avs-bar[data-tight] {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+.avs[data-tier='wide'] .avs-bar {
+  gap: 12px;
+}
+.avs-bar__left,
+.avs-bar__right {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+.avs-bar__right {
+  justify-content: flex-end;
+}
+.avs-bar__faces {
+  display: flex;
+  flex: none;
+  margin-left: auto;
+}
+
+/* Every word the bar may show, laid out unseen, so what fits is measured and not guessed. */
+.avs-ruler {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+}
+.avs-ruler > span {
+  display: flex;
+  width: max-content;
+}
+.avs-ruler i {
+  flex: none;
+  font: var(--weight-medium) var(--text-small) / 1 var(--font-sans);
+  white-space: nowrap;
+}
+.avs[data-full] .avs-ruler i {
+  font-size: var(--ui-size);
+}
+.avs-ruler i::before {
+  content: attr(data-said);
+}
+.avs-ruler i[data-key='control'] {
+  width: var(--avs-ctl);
+}
+.avs-ruler i:is([data-key='count'], [data-key^='version'], [data-key='timed'], [data-key='sub']) {
+  font-weight: var(--weight-normal);
+  font-variant-numeric: tabular-nums;
+}
+.avs .avs-ruler i:is([data-key='count'], [data-key^='version'], [data-key='timed']) {
+  font-size: var(--text-small);
+}
+.avs-ruler i[data-key='cap'] {
+  width: round(down, 280px * var(--ui-scale), 2px);
+}
+.avs[data-where='main'] .avs-ruler i[data-key='cap'] {
+  width: round(down, 200px * var(--ui-scale), 2px);
+}
+.avs-ruler i[data-key='title'] {
+  font: var(--weight-semibold) var(--ui-size) / 1.2 var(--font-sans);
+}
+
+/* ---------- Its buttons ---------- */
+
+.avs-btn {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: var(--avs-ctl);
+  height: var(--avs-ctl);
+  padding: 0;
+  border-radius: var(--avs-r);
+  font: var(--weight-medium) var(--text-small) / 1 var(--font-sans);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  -webkit-app-region: no-drag;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.avs[data-full] .avs-btn {
+  font-size: var(--ui-size);
+}
+.avs-btn:is([data-words], .avs-ver, .avs-place__btn),
+.avs-share .k-share > .ui-buttonc:not([data-compact]) {
+  width: max-content;
+  width: calc-size(max-content, round(up, size, 2px));
+  padding: 0 8px;
+}
+.avs-btn > svg {
+  flex: none;
+  color: var(--text-tertiary);
+  transition: color var(--duration-fast) ease;
+}
+.avs-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.avs-btn:is([aria-pressed='true'], [aria-expanded='true']) {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+}
+.avs-btn:is(:hover, [aria-pressed='true'], [aria-expanded='true']) > svg {
+  color: var(--text-primary);
+}
+.avs-btn:focus-visible,
+.avs-bar__switch:focus-visible {
+  outline: calc(var(--border-width-focus) + 0.5px) solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+.avs-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--control-on);
+}
+
+/* Share brings its own button, which reads as the ones beside it. */
+.avs-share {
+  display: inline-flex;
+  flex: none;
+  -webkit-app-region: no-drag;
+}
+.avs-share .k-share > .ui-buttonc {
+  gap: 6px;
+  height: var(--avs-ctl);
+  min-height: 0;
+  border-radius: var(--avs-r);
+  background: transparent;
+  box-shadow: none;
+  font: var(--weight-medium) var(--text-small) / 1 var(--font-sans);
+  color: var(--text-secondary);
+  /* Not its size: it takes its word or not with the buttons beside it. */
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.avs[data-full] .avs-share .k-share > .ui-buttonc {
+  font-size: var(--ui-size);
+}
+.avs-share .k-share > .ui-buttonc[data-compact] {
+  width: var(--avs-ctl);
+  min-width: 0;
+  padding: 0;
+}
+.avs-share .k-share > .ui-buttonc svg {
+  width: 16px;
+  height: 16px;
+  color: var(--text-tertiary);
+}
+.avs-share .k-share > .ui-buttonc:is(:hover, [aria-expanded='true']) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.avs-share .k-share > .ui-buttonc:is(:hover, [aria-expanded='true']) svg {
+  color: var(--text-primary);
+}
+/* Folded into More, Share keeps only its popover, which opens from where the button was. */
+.avs-share[data-folded] .k-share > :not(.ui-as-popover) {
+  display: none;
+}
+
+/* ---------- Where you are ---------- */
+
+.avs-switcher {
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.avs-switcher:has(> [data-bare]) {
+  flex: none;
+}
+.avs-switcher .ui-as-menu {
+  width: 320px;
+}
+/* The kind's mark is larger than a menu's own icons: the row centres its whole box. */
+.avs-switcher .ui-as-menu__logo {
+  width: 22px;
+  height: 22px;
+}
+.avs-bar__switch {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  width: calc-size(max-content, round(up, size, 2px));
+  height: var(--avs-ctl);
+  padding: 0 8px 0 4px;
+  border-radius: var(--avs-r);
+  color: var(--text-primary);
+  -webkit-app-region: no-drag;
+  transition: background-color var(--duration-fast) ease;
+}
+.avs-bar__switch[data-bare] {
+  flex: none;
+  gap: 4px;
+  padding: 0 4px;
+}
+button.avs-bar__switch:hover,
+.avs-bar__switch[aria-expanded='true'] {
+  background: var(--bg-hover);
+}
+.avs-bar__switch > svg:last-child {
+  flex: none;
+  color: var(--text-tertiary);
+}
+.avs-bar__mark,
+.avs-switcher__mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius);
+  background: var(--chip);
+  color: var(--muted);
+}
+:is(.avs-bar__mark, .avs-switcher__mark)[data-kind='document'] {
+  background: var(--kind-document-tint);
+  color: var(--kind-document);
+}
+:is(.avs-bar__mark, .avs-switcher__mark)[data-kind='slides'] {
+  background: var(--kind-slides-tint);
+  color: var(--kind-slides);
+}
+:is(.avs-bar__mark, .avs-switcher__mark)[data-kind='sheet'] {
+  background: var(--kind-sheet-tint);
+  color: var(--kind-sheet);
+}
+:is(.avs-bar__mark, .avs-switcher__mark)[data-kind='web'] {
+  background: var(--kind-web-tint);
+  color: var(--kind-web);
+}
+:is(.avs-bar__mark, .avs-switcher__mark)[data-kind='canvas'] {
+  background: var(--kind-canvas-tint);
+  color: var(--kind-canvas);
+}
+:is(.avs-bar__mark, .avs-switcher__mark)[data-kind='diagram'] {
+  background: var(--kind-diagram-tint);
+  color: var(--kind-diagram);
+}
+.avs-bar__title {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font: var(--weight-semibold) var(--ui-size) / 1.2 var(--font-sans);
+  color: var(--text-primary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+/* One of the left group gives way at a time, so the ones after it stay on whole pixels: the title,
+   and once only its mark is left (bar-fit.ts), or beside a conversation, the place. */
+.avs-place {
+  display: flex;
+  flex: none;
+  min-width: 0;
+}
+:is(.avs[data-where='panel'] .avs-place, .avs-switcher:has(> [data-bare]) ~ .avs-place),
+.avs-bar__switch[data-bare] ~ .avs-place {
+  flex: 0 1 auto;
+}
+.avs-btn.avs-place__btn {
+  flex: 0 1 auto;
+  gap: 5px;
+  min-width: 0;
+  max-width: round(down, 280px * var(--ui-scale), 2px);
+  padding: 0 6px 0 8px;
+  color: var(--text-primary);
+}
+.avs[data-where='main'] .avs-btn.avs-place__btn {
+  max-width: round(down, 200px * var(--ui-scale), 2px);
+}
+.avs-place__btn[data-flash] {
+  background: color-mix(in srgb, var(--control-on) 8%, transparent);
+  box-shadow: 0 0 0 2px var(--control-on-tint);
+}
+.avs-place__name,
+.avs-place__sub {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.35;
+}
+.avs-place__sub {
+  font-weight: var(--weight-normal);
+  color: var(--text-secondary);
+}
+.avs-place__btn small {
+  flex: none;
+  font-size: var(--text-small);
+  font-weight: var(--weight-normal);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+}
+.avs-place__writer {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--artifact-writing) 14%, transparent);
+  color: var(--artifact-writing);
+}
+.avs-btn.avs-ver {
+  padding: 0 6px;
+  font-size: var(--text-small);
+  font-weight: var(--weight-normal);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+}
+/* On the corner, so one that comes or goes moves nothing. */
+.avs-ver > .avs-dot {
+  position: absolute;
+  top: calc(50% - 10px * var(--ui-scale));
+  right: 0;
+}
+.avs-btn.avs-ver:is(:hover, [aria-pressed='true']) {
+  color: var(--text-primary);
+}
+.avs-btn.avs-ver[data-tone='earlier'] {
+  background: color-mix(in srgb, var(--attention) 10%, transparent);
+  color: color-mix(in srgb, var(--attention) 80%, var(--text-primary));
+}
+
+/* ---------- What a click does ---------- */
+
+.avs-seg {
+  display: inline-flex;
+  flex: none;
+  -webkit-app-region: no-drag;
+}
+.avs-seg .avs-seg__track {
+  gap: 2px;
+  height: var(--avs-ctl);
+  padding: 2px;
+  border-radius: var(--avs-r);
+}
+.avs-seg :is(.avs-seg__part, [data-slot='segmented-thumb']) {
+  border-radius: var(--avs-r-in);
+}
+.avs-seg .avs-seg__part {
+  flex: none;
+  height: 100%;
+  padding: 0;
+}
+/* The size is the words' own, so the thumb and every part start on a whole pixel. */
+.avs-seg__in {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: calc-size(max-content, round(up, size, 2px));
+  padding: 0 8px;
+  font: var(--weight-medium) var(--text-small) / 1 var(--font-sans);
+  white-space: nowrap;
+}
+.avs-seg__in > svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+.avs[data-full] .avs-seg__in {
+  padding: 0 10px;
+  font-size: var(--ui-size);
+}
+.avs-bar[data-tight] .avs-seg__in {
+  padding: 0 6px;
+}
+/* The count's room is there while there is none, so one that comes or goes moves nothing. */
+.avs-seg__in[data-mode='comment'] {
+  --avs-n: round(20px * var(--ui-scale), 2px);
+  padding-inline: calc(4px + var(--avs-n) / 2);
+}
+.avs[data-full] .avs-seg__in[data-mode='comment'] {
+  padding-inline: calc(8px + var(--avs-n) / 2);
+}
+.avs-seg__in[data-mode='comment'][data-counted] {
+  padding-inline: 4px calc(4px + var(--avs-n));
+}
+.avs[data-full] .avs-seg__in[data-mode='comment'][data-counted] {
+  padding-inline: 8px calc(8px + var(--avs-n));
+}
+.avs-seg__n {
+  position: absolute;
+  top: calc(50% - var(--avs-n) * 2 / 5);
+  right: 4px;
+  min-width: calc(var(--avs-n) * 4 / 5);
+  height: calc(var(--avs-n) * 4 / 5);
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--bg-selected);
+  font-size: calc(10px * var(--type-scale-caption) * var(--ui-scale));
+  font-variant-numeric: tabular-nums;
+  line-height: calc(var(--avs-n) * 4 / 5);
+  text-align: center;
+  color: var(--text-secondary);
+}
+.avs[data-full] .avs-seg__n {
+  right: 6px;
+}
+.avs-seg__n[data-waiting] {
+  background: var(--control-on);
+  color: var(--on-fill);
+}
+@media (prefers-reduced-motion: reduce) {
+  .avs-btn {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='always'] .avs-btn {
+  transition: none;
+}
+
+/* ---------- Who is here ---------- */
+
+.avs-bar .ui-agc.k-av-faces {
+  margin: 0 6px 0 2px;
+}
+.avs:not([data-full]) .k-av-faces .ui-agc__face {
+  width: round(20px * var(--ui-scale), 2px);
+  height: round(20px * var(--ui-scale), 2px);
+  margin-left: -4px;
+  font-size: calc(10px * var(--type-scale-caption) * var(--ui-scale));
+  box-shadow:
+    0 0 0 1.5px var(--bg-app),
+    inset 0 0 0 0.5px var(--border-default);
+}
+.avs:not([data-full]) .k-av-faces .ui-agc__face:first-child {
+  margin-left: 0;
+}
+.avs:not([data-full]) .k-av-faces .ui-agc__face-more {
+  width: auto;
+  min-width: 20px;
+  padding: 0 5px;
+}
+.avs:not([data-full]) .k-av-faces :is(.ui-agc__face-mark, .ui-agc__face-mark svg) {
+  width: 12px;
+  height: 12px;
+}
+.avs:not([data-full]) .k-av-faces .ui-agc__face-initial {
+  font-size: calc(10px * var(--type-scale-caption) * var(--ui-scale));
+}

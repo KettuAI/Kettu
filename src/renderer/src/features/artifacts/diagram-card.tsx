@@ -1,7 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import {
   CircleIcon,
-  Comment01Icon,
   DatabaseIcon,
   DiamondIcon,
   Layout2RowIcon,
@@ -15,9 +14,10 @@ import { useTranslation } from 'react-i18next'
 import { nodeKey } from '@shared/artifact-change-walk'
 import { nodeName } from '@shared/diagram/drawing'
 import type { Diagram, DiagramNode, NodeShape } from '@shared/diagram/format'
-import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { TreeView, type TreeNode } from '@renderer/components/affect/tree-view'
-import { setViewerState, useViewerState, type PagesFilter } from '@renderer/stores/artifact-viewer'
+import { setViewerState, useViewerState } from '@renderer/stores/artifact-viewer'
+import { ContentsFilter, ContentsFoot } from './contents-parts'
+import { RowMarks } from './row-marks'
 import { useTreeGlide } from './tree-glide'
 import { ViewerSlot } from './viewer-shell'
 import { useShell } from './viewer-shell-context'
@@ -43,6 +43,7 @@ export function DiagramCard({
   page,
   node,
   changed,
+  marking,
   comments,
   writing,
   onPage,
@@ -54,6 +55,8 @@ export function DiagramCard({
   node: string | null
   /** By `nodeKey`: the version that changed the node, and how many open threads it has. */
   changed: ReadonlyMap<string, number>
+  /** Whether the changes are marked: until the user has seen them, and while the history is open. */
+  marking: boolean
   comments: ReadonlyMap<string, number>
   writing: { key: string; mark: ReactNode } | null
   onPage: (id: string) => void
@@ -75,29 +78,6 @@ export function DiagramCard({
   const [, attachTree] = useTreeGlide()
 
   const items = useMemo<TreeNode[]>(() => {
-    const marks = (keys: string[], count: number | null) => {
-      const version = Math.max(0, ...keys.map((key) => changed.get(key) ?? 0))
-      const threads = keys.reduce((sum, key) => sum + (comments.get(key) ?? 0), 0)
-      const writer = writing && keys.includes(writing.key) ? writing.mark : null
-      if (!version && !threads && !writer && count === null) return undefined
-      return (
-        <span className="k-pages__marks">
-          {writer && (
-            <span className="k-pages__writer" title={t('viewer.writing.row')}>
-              {writer}
-            </span>
-          )}
-          {version > 0 && <span className="k-pages__dot" title={t('pages.version', { version })} />}
-          {threads > 0 && (
-            <span className="k-pages__cm">
-              <HugeiconsIcon icon={Comment01Icon} size={12} strokeWidth={1.9} />
-              {threads}
-            </span>
-          )}
-          {count !== null && <span className="k-pages__meta">{count}</span>}
-        </span>
-      )
-    }
     return diagram.pages.flatMap((each, i) => {
       const keep = (n: DiagramNode) => {
         const key = nodeKey(each.id, n.id)
@@ -108,33 +88,58 @@ export function DiagramCard({
       }
       const shown = each.nodes.filter(keep)
       if (narrowed && shown.length === 0) return []
+      const keys = each.nodes.map((n) => nodeKey(each.id, n.id))
+      const whole = keys.length > 0 && keys.every((key) => changed.has(key))
+      const folded = !narrowed && !expanded.includes(each.id)
       return [
         {
           id: each.id,
           label: each.name,
           icon: <span className="k-pages__idx">{i + 1}</span>,
-          meta: marks(
-            each.nodes.map((n) => nodeKey(each.id, n.id)),
-            each.nodes.length,
+          // A page all of whose nodes changed says so itself; folded, it speaks for any of them.
+          meta: (
+            <RowMarks
+              writer={writing && keys.includes(writing.key) ? writing.mark : null}
+              comments={comments.get(each.id)}
+              changed={
+                marking && (whole || (folded && keys.some((key) => changed.has(key))))
+                  ? t('pages.changed')
+                  : null
+              }
+              count={each.nodes.length}
+            />
           ),
-          children: shown.map((n) => ({
-            id: nodeKey(each.id, n.id),
-            label: nodeName(n) || n.id,
-            icon: <HugeiconsIcon icon={ICONS[n.shape]} size={16} strokeWidth={1.9} />,
-            meta: marks([nodeKey(each.id, n.id)], null),
-          })),
+          children: shown.map((n) => {
+            const key = nodeKey(each.id, n.id)
+            const version = changed.get(key)
+            return {
+              id: key,
+              label: nodeName(n) || n.id,
+              icon: <HugeiconsIcon icon={ICONS[n.shape]} size={16} strokeWidth={1.9} />,
+              meta: (
+                <RowMarks
+                  writer={writing?.key === key ? writing.mark : null}
+                  comments={comments.get(key)}
+                  changed={
+                    marking && version !== undefined && !whole
+                      ? t('pages.version', { version })
+                      : null
+                  }
+                  count={null}
+                />
+              ),
+            }
+          }),
         },
       ]
     })
-  }, [diagram, changed, comments, writing, filter, needle, narrowed, t])
+  }, [diagram, changed, marking, comments, writing, filter, needle, narrowed, expanded, t])
 
   const count = (keys: Iterable<string>) => {
     const has = new Set(keys)
-    return (
-      diagram.pages
-        .flatMap((each) => each.nodes.map((n) => nodeKey(each.id, n.id)))
-        .filter((key) => has.has(key)).length || undefined
-    )
+    return diagram.pages
+      .flatMap((each) => each.nodes.map((n) => nodeKey(each.id, n.id)))
+      .filter((key) => has.has(key)).length
   }
   return (
     <>
@@ -150,7 +155,7 @@ export function DiagramCard({
             setQuery('')
           }}
         >
-          <HugeiconsIcon icon={Search01Icon} size={14} strokeWidth={1.9} />
+          <HugeiconsIcon icon={Search01Icon} size={16} strokeWidth={1.9} />
         </button>
       </ViewerSlot>
       <div className="k-pages">
@@ -172,21 +177,12 @@ export function DiagramCard({
             }}
           />
         )}
-        <div className="k-pages__filter">
-          <SegmentedControl<PagesFilter>
-            variant="tray"
-            size="sm"
-            fullWidth
-            aria-label={t('pages.filter')}
-            value={filter}
-            onChange={(next) => setViewerState(artifactId, { pagesFilter: next })}
-            options={[
-              { value: 'all', label: t('pages.all') },
-              { value: 'changed', label: t('pages.changed'), count: count(changed.keys()) },
-              { value: 'comments', label: t('pages.comments'), count: count(comments.keys()) },
-            ]}
-          />
-        </div>
+        <ContentsFilter
+          artifactId={artifactId}
+          label={t('pages.filter')}
+          changed={count(changed.keys())}
+          comments={count(comments.keys())}
+        />
         <div ref={attachTree} className="k-pages__tree">
           {narrowed && items.length === 0 ? (
             <NoneHere
@@ -220,6 +216,7 @@ export function DiagramCard({
             />
           )}
         </div>
+        <ContentsFoot />
       </div>
     </>
   )
