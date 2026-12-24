@@ -8,7 +8,8 @@ import type {
   AgentTask,
   EnvironmentInfo,
 } from '@shared/agent-host'
-import { filterValidAgentStatuses, hasValidAgentId } from '@shared/agents'
+import { externalProvider, filterValidAgentStatuses, hasValidAgentId } from '@shared/agents'
+import { EXTERNAL_NAMES } from '@shared/external-bots'
 import {
   awaitsPackage,
   hasProgram,
@@ -690,6 +691,8 @@ export function agentName(agentId: AgentId, hostId: string | null = null): strin
   const listed = Object.hasOwn(byId, agentId) ? byId[agentId]?.name : undefined
   const harness = harnessOf(agentId)
   const known = Object.hasOwn(AGENT_NAMES, harness) ? AGENT_NAMES[harness] : undefined
+  const service = externalProvider(agentId)
+  if (service) return EXTERNAL_NAMES[service]
   return (
     listed ??
     // 本机智能体的自定义名称保存在 settings 中，状态尚未加载完成前可先行回退。

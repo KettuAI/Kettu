@@ -129,6 +129,8 @@ export class ExternalConnection implements AgentConnection {
   private readonly speed: number
   private timer: ReturnType<typeof setTimeout> | null = null
   private failures = 0
+  /** When the service last answered. */
+  reachedAt: number | null = null
   private current: ExternalState | null = null
   private identified: Promise<void> | null = null
 
@@ -540,7 +542,9 @@ export class ExternalConnection implements AgentConnection {
     }
     target.apply(out)
     if (announce) {
-      const effects = [{ kind: 'agentTurn' as const, phase: 'ended' as const, result: over('end_turn') }]
+      const effects = [
+        { kind: 'agentTurn' as const, phase: 'ended' as const, result: over('end_turn') },
+      ]
       target.apply({ patches: [], effects })
     }
     return added
@@ -593,7 +597,13 @@ export class ExternalConnection implements AgentConnection {
           patches: [
             {
               op: 'entry.add',
-              entry: { kind: 'notice', id: entryId, severity: 'warning', title: ask.title, answerThere },
+              entry: {
+                kind: 'notice',
+                id: entryId,
+                severity: 'warning',
+                title: ask.title,
+                answerThere,
+              },
             },
           ],
           effects: [],
@@ -707,6 +717,7 @@ export class ExternalConnection implements AgentConnection {
 
   private reached(): void {
     this.failures = 0
+    this.reachedAt = this.now()
     this.tell('ready', null)
   }
 
@@ -728,7 +739,8 @@ export class ExternalConnection implements AgentConnection {
     this.timer = null
     if (this.ended) return
     const pace = this.options.client.idlePollMs
-    const wait = ms ?? Math.min(pace * 2 ** Math.min(this.failures, 4), Math.max(pace, BACKOFF_MOST_MS))
+    const wait =
+      ms ?? Math.min(pace * 2 ** Math.min(this.failures, 4), Math.max(pace, BACKOFF_MOST_MS))
     this.timer = setTimeout(() => void this.look(), this.scaled(wait))
     this.timer.unref()
   }

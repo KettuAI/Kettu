@@ -114,6 +114,8 @@ export class ExternalAccounts {
   private readonly accounts = new Map<AgentId, ExternalAccount>()
   private readonly running = new Map<AgentId, Running>()
   private readonly states = new Map<AgentId, { state: ExternalState; detail: string | null }>()
+  /** When a connection that is over last heard from its service. */
+  private readonly synced = new Map<AgentId, number>()
   private saving: Promise<void> = Promise.resolve()
 
   constructor(private readonly deps: ExternalAccountsDeps) {}
@@ -169,6 +171,11 @@ export class ExternalAccounts {
     return this.states.get(agentId) ?? { state: 'ready', detail: null }
   }
 
+  /** When the service last answered, null while it has not since Kettu started. */
+  syncedAt(agentId: AgentId): number | null {
+    return this.running.get(agentId)?.connection.reachedAt ?? this.synced.get(agentId) ?? null
+  }
+
   async conversations(agentId: AgentId): Promise<ExternalConversation[]> {
     return (await this.ready(agentId)).connection.conversations()
   }
@@ -197,6 +204,7 @@ export class ExternalAccounts {
     const account = this.accounts.get(agentId)
     this.accounts.delete(agentId)
     this.states.delete(agentId)
+    this.synced.delete(agentId)
     await this.deps.agents.removePluginAgent(agentId)
     if (account?.secret) await this.deps.secrets.set(account.secret, null)
     await rm(this.folder(agentId), { recursive: true, force: true })
@@ -439,6 +447,7 @@ export class ExternalAccounts {
     const running = { client, connection }
     this.running.set(agentId, running)
     void connection.closed.then(() => {
+      if (connection.reachedAt !== null) this.synced.set(agentId, connection.reachedAt)
       if (this.running.get(agentId) === running) this.running.delete(agentId)
     })
     return connection
@@ -451,7 +460,13 @@ export class ExternalAccounts {
     return new ExternalConnection({
       client: {
         provider: 'muse',
-        abilities: { conversations: false, newConversation: false, images: false, approvals: false, cancel: false },
+        abilities: {
+          conversations: false,
+          newConversation: false,
+          images: false,
+          approvals: false,
+          cancel: false,
+        },
         turnPollMs: 1_000_000,
         idlePollMs: 1_000_000,
         account: nobody,

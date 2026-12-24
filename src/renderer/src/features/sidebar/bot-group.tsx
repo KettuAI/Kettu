@@ -38,6 +38,7 @@ import {
   type BotRequest,
   type BotView,
 } from '@shared/bots'
+import { canStartChat, externalPlace } from '@shared/external-bots'
 import { botChatDraftId } from '@shared/sidebar-drafts'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
@@ -51,6 +52,7 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
+import { chatTitleText } from '@renderer/features/bots/bot-chat-parts'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { useBotChannels } from '@renderer/features/bots/bot-page-model'
 import { useOpenWork } from '@renderer/features/bots/use-bot-open-work'
@@ -77,12 +79,7 @@ import {
 import { botIdOfSession, loadAllBotChats } from '@renderer/stores/bot-pages'
 import { botEmptyStartKey, requestsOfBot, useBotsStore } from '@renderer/stores/bots'
 import { useOtherHost, useResolvedHostLabel } from '@renderer/stores/hosts'
-import {
-  botWorkTrees,
-  sessionTitle,
-  useSessionsStore,
-  type SessionNode,
-} from '@renderer/stores/sessions'
+import { botWorkTrees, useSessionsStore, type SessionNode } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import {
   botsGroupKey,
@@ -534,7 +531,7 @@ const BotRow = memo(function BotRow({
   }, [bot, chatSummaries, tree, requests, away, liveState.liveWorkingCount])
   const openNeedsYou = () => {
     openBot(bot.id)
-    openBotColumn(bot.id, 'tasks')
+    if (!bot.external) openBotColumn(bot.id, 'tasks')
   }
   const lastActivityAt = useMemo(
     () => botLastActivityAt(bot, openChats, chatSummaries, requests),
@@ -737,9 +734,11 @@ const BotRow = memo(function BotRow({
         <span className="kettu-bot-row__head">
           <span className="ui-as-side__text kettu-bot-row__name">{bot.name}</span>
           <RowHostName hostId={home} />
-          <span className="kettu-bot-row__agent" title={modelShort}>
-            <AgentMark agent={bot.agentId} hostId={home} size={12} className="shrink-0" />
-          </span>
+          {!bot.external && (
+            <span className="kettu-bot-row__agent" title={modelShort}>
+              <AgentMark agent={bot.agentId} hostId={home} size={12} className="shrink-0" />
+            </span>
+          )}
           {isBotPrivate(bot) && (
             <span className="kettu-bot-row__lock" title={t('bots:collab.privateMark')}>
               <Glyph icon={SquareLock01Icon} size={12} />
@@ -826,7 +825,7 @@ const BotRow = memo(function BotRow({
             ref={moreRef}
           />
         )),
-        new: away ? null : () => startNewBotChat(bot.id),
+        new: away || !canStartChat(bot) ? null : () => startNewBotChat(bot.id),
         toggle: expandable ? () => toggleBotExpanded(bot.id) : null,
         needs: away ? null : openNeedsYou,
       }}
@@ -925,7 +924,7 @@ const BotRow = memo(function BotRow({
               </DropdownMenuTrigger>
               {moreMounted && <DropdownMenuContent align="start">{menuItems}</DropdownMenuContent>}
             </DropdownMenu>
-            {!away && (
+            {!away && canStartChat(bot) && (
               <button
                 type="button"
                 tabIndex={-1}
@@ -1110,6 +1109,13 @@ function BotRowSub({
         </>
       )
       break
+    case 'external':
+      content = (
+        <span className="kettu-bot-row__tag" data-tone="attention">
+          {t(`external.line.${line.state}`)}
+        </span>
+      )
+      break
     case 'idle':
       switch (idleSummary.kind) {
         case 'preview':
@@ -1231,7 +1237,7 @@ function BotSubChats({
   const titleOf = useCallback(
     (chat: BotChat) => {
       const summary = chat.sessionId ? useSessionsStore.getState().byId[chat.sessionId] : undefined
-      return chat.title || (summary ? sessionTitle(summary) : t('chats.untitled'))
+      return chatTitleText(chat, summary, t)
     },
     [t],
   )
@@ -1335,6 +1341,7 @@ function BotSubChats({
         treeLeft={CHATS_TREE_LEFT}
         openChatCount={openChats.length}
         away={away}
+        external={externalPlace(bot, chat)}
         selected={selected}
         isWaiting={isWaiting}
         isWorking={isPending || chatReqState.working.has(chat.id)}

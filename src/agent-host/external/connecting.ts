@@ -199,7 +199,13 @@ export class ExternalConnecting {
       const { env, spawn } = context
       await signInToMuse({ program, folder, env, spawn, signal })
       tell({ phase: 'checking' })
-      const account = { agentId, provider: request.provider, accountId: '', name: null, email: null }
+      const account = {
+        agentId,
+        provider: request.provider,
+        accountId: '',
+        name: null,
+        email: null,
+      }
       return { info: await this.who(accounts.client(account, context), signal) }
     })
   }

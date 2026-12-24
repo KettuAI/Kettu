@@ -52,6 +52,11 @@ export const EXTERNAL_ABILITIES: Readonly<Record<ExternalProvider, ExternalAbili
   },
 }
 
+/** Whether the user can start another conversation with a Bot. */
+export function canStartChat(bot: { external?: ExternalBotAccount }): boolean {
+  return !bot.external || EXTERNAL_ABILITIES[bot.external.provider].newConversation
+}
+
 /** What the services are called, which no language translates. */
 export const EXTERNAL_NAMES: Readonly<Record<ExternalProvider, string>> = {
   muse: 'Muse',
@@ -138,6 +143,16 @@ export interface ExternalBotState {
   detail: string | null
   /** Who is signed in, as the service calls them. */
   accountName: string | null
+  /** When the service last answered; null while it has not since Kettu started. */
+  syncedAt: number | null
+}
+
+/** What keeps a Bot's account from taking messages, null while nothing does. */
+export function externalTrouble(
+  bot: Pick<BotView, 'externalState'>,
+): Exclude<ExternalState, 'ready'> | null {
+  const state = bot.externalState?.state ?? 'ready'
+  return state === 'ready' ? null : state
 }
 
 /** Which conversation of the account a chat stands for; see `conversationOfChat`. */
@@ -170,6 +185,15 @@ export function conversationOfChat(
   )
   if (!taken || !bot.external) return EXTERNAL_MAIN
   return EXTERNAL_ABILITIES[bot.external.provider].newConversation ? null : EXTERNAL_MAIN
+}
+
+/** Whether a chat of an external Bot is the account's main conversation; undefined for other Bots. */
+export function externalPlace(
+  bot: Pick<Bot, 'chats' | 'external'>,
+  chat: BotChat,
+): 'main' | 'other' | undefined {
+  if (!bot.external) return undefined
+  return conversationOfChat(bot, chat) === EXTERNAL_MAIN ? 'main' : 'other'
 }
 
 /** The conversations of the account, for the menu that switches between them. */
@@ -279,7 +303,10 @@ export interface ExternalBotContract {
   }
   /** Starts a sign-in, which goes on by itself; `bot.externalConnect` events tell how it goes. */
   'bots.externalConnect': { params: ExternalConnectRequest; result: { connectId: string } }
-  'bots.externalConnectState': { params: { connectId: string }; result: ExternalConnectState | null }
+  'bots.externalConnectState': {
+    params: { connectId: string }
+    result: ExternalConnectState | null
+  }
   'bots.externalConnectCancel': { params: { connectId: string }; result: void }
   'bots.externalConversations': { params: { botId: string }; result: ExternalConversationList }
   /** Opens a conversation of the account as a chat, bringing back one that was put away. */

@@ -181,9 +181,15 @@ export class ExternalBots implements ExternalAccountsBots, ExternalConnectingBot
   view(bot: Bot): ExternalBotState | undefined {
     if (!bot.external) return undefined
     const { external: accounts } = this.host.deps
-    if (!accounts) return { state: 'signed_out', detail: null, accountName: null }
+    if (!accounts) {
+      return { state: 'signed_out', detail: null, accountName: null, syncedAt: null }
+    }
     const account = accounts.get(bot.agentId)
-    return { ...accounts.state(bot.agentId), accountName: account?.name ?? account?.email ?? null }
+    return {
+      ...accounts.state(bot.agentId),
+      accountName: account?.name ?? account?.email ?? null,
+      syncedAt: accounts.syncedAt(bot.agentId),
+    }
   }
 
   /** A client turned to the Bot, showing `sessionId`, null for a chat that is not open yet. */
@@ -239,7 +245,9 @@ export class ExternalBots implements ExternalAccountsBots, ExternalConnectingBot
     const external = { id: conversation }
     await this.host.change(botId, (now) => {
       const known = botChats(now).find((one) => one.id === id) ?? chat
-      return known.external && known.sessionId ? now : this.host.withChat(now, { ...known, external })
+      return known.external && known.sessionId
+        ? now
+        : this.host.withChat(now, { ...known, external })
     })
     bot = this.botWith(botId)
     if (isBotDefaultChat(bot, { id })) await this.host.openMain(botId)

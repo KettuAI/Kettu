@@ -108,6 +108,7 @@ import { getReenterableRemoteDesktopSession } from '@renderer/stores/remote-desk
 import type { RoutineExampleId } from '@renderer/features/routines/examples'
 import type { RoutineDuplicateDraft } from '@renderer/features/routines/model'
 import type { BotAvatar, BotCreatedBy, BotExampleId, BotGrant, BotLimits } from '@shared/bots'
+import type { ExternalProvider } from '@shared/external-bots'
 import { isNarrowWindow, isPhoneWindow, NARROW_WINDOW } from '@renderer/features/shell/narrow'
 import { armStopGuard } from '@renderer/features/session/composer/stop-guard'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -188,6 +189,8 @@ type PageView =
       hostId?: string | null
       /** The name of the sidebar group the new Bot goes into. */
       groupName?: string
+      /** Connecting an account at another service: which one to pick, or the one picked. */
+      connect?: 'choose' | ExternalProvider
     }
   // The Artifacts page, opened from the sidebar; with `deleted`, its Recently deleted view.
   | { kind: 'artifacts'; deleted?: true }
@@ -3106,12 +3109,14 @@ export function openBotEditor(
     prefill,
     hostId = null,
     groupName,
+    connect,
   }: {
     replace?: boolean
     example?: BotExampleId
     prefill?: BotPrefillDraft
     hostId?: string | null
     groupName?: string
+    connect?: 'choose' | ExternalProvider
   } = {},
 ): void {
   if (botId !== null) {
@@ -3131,6 +3136,7 @@ export function openBotEditor(
           ...(prefill ? { prefill } : {}),
           ...(botId === null && hostId !== null ? { hostId } : {}),
           ...(groupName ? { groupName } : {}),
+          ...(connect ? { connect } : {}),
         },
         settings: { ...s.settings, open: false },
       }))
@@ -5607,7 +5613,7 @@ export function viewKey(view: HistoryView): string {
     case 'bot':
       return `bot:${view.botId}`
     case 'bot-edit':
-      return `bot-edit:${view.botId ?? view.example ?? 'new'}${view.hostId ? `@${view.hostId}` : ''}`
+      return `bot-edit:${view.botId ?? view.example ?? 'new'}${view.hostId ? `@${view.hostId}` : ''}${view.connect && view.connect !== 'choose' ? `+${view.connect}` : ''}`
     case 'artifacts':
       return view.deleted ? 'artifacts:deleted' : 'artifacts'
     case 'marketplace': {

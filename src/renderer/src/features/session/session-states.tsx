@@ -227,17 +227,20 @@ export function FirstMessage({
   hostId,
   content,
   startedAt,
+  doing,
 }: {
   agentId: AgentId
   hostId: string | null
   content: UserContent[]
   startedAt?: number
+  /** What goes on until the session shows, where it is not an agent that starts. */
+  doing?: string
 }) {
   const { t } = useTranslation('session')
   const progress = useAgentsStore((s) => agentsOn(s, hostId).byId[agentId]?.progress ?? NO_LINES)
   const state = useAgentsStore((s) => agentsOn(s, hostId).byId[agentId]?.state)
   const sdk = useInstallsSdk(agentId, hostId)
-  const label = startLine(t, state, sdk, agentId, hostId)
+  const label = doing ?? startLine(t, state, sdk, agentId, hostId)
   const attachments = contentAttachments(content)
   const rest = content.filter((c) => c.type !== 'ref' || c.ref.kind !== 'attachment')
   return (
