@@ -1080,6 +1080,7 @@ import {
   turnUsageOf,
 } from './sessions/plugin-sessions'
 import { ArchivedList } from './sessions/archived-list'
+import { noteMissingUpstream } from './sessions/missing-upstream'
 import { CommandLists } from './sessions/command-lists'
 import { StreamedText } from './sessions/streamed-text'
 import { tellOwnPlan } from './sessions/own-plan'
@@ -45718,9 +45719,12 @@ export class SessionManager {
     const synced: typeof targets = []
     for (const target of targets) {
       try {
-        if (archive) await target.runtime.connection.archiveSession!(target.acpSessionId)
-        else await target.runtime.connection.unarchiveSession!(target.acpSessionId)
-        synced.push(target)
+        const { connection } = target.runtime
+        const outcome = archive
+          ? await connection.archiveSession!(target.acpSessionId)
+          : await connection.unarchiveSession!(target.acpSessionId)
+        if (outcome === 'missing') noteMissingUpstream(this.deps.agents.name(target.agentId))
+        else synced.push(target)
       } catch (error) {
         if (error instanceof AgentRequestError && unknownSession(error)) continue
         this.deps.diagnostics.log(
@@ -45984,7 +45988,9 @@ export class SessionManager {
         let itemFailed: unknown = null
         for (const { agentId, acpSessionId, runtime } of entries) {
           try {
-            await runtime.connection.deleteSession(acpSessionId)
+            if ((await runtime.connection.deleteSession(acpSessionId)) === 'missing') {
+              noteMissingUpstream(this.deps.agents.name(agentId))
+            }
           } catch (error) {
             if (error instanceof AgentRequestError && unknownSession(error)) continue
             this.deleteFailed(item, error)

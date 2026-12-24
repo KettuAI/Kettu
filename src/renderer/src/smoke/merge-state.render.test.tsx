@@ -24,7 +24,7 @@ const REMOTES = {
       host: 'gitlab.com',
       webOrigin: 'https://gitlab.com',
       glabHost: 'gitlab.com',
-      projectPath: 'me/app',
+      fullPath: 'me/app',
       namespace: 'me',
       repo: 'app',
     },
