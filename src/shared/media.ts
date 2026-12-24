@@ -147,6 +147,16 @@ export interface MediaGrant {
   tooLarge?: boolean
 }
 
+const OFFICE_TYPES: ReadonlySet<string> = new Set([DOCX_TYPE, XLSX_TYPE, XLS_TYPE, PPTX_TYPE])
+
+/** Whether Kettu's own views leave a file out for its size. */
+export function isTooLargeToShow(
+  grant: Pick<MediaGrant, 'mimeType' | 'size' | 'tooLarge'>,
+): boolean {
+  if (grant.tooLarge) return true
+  return OFFICE_TYPES.has(grant.mimeType) && grant.size > OFFICE_PREVIEW_LIMIT
+}
+
 /** `media.open`: a grant, or why there is none. */
 export type MediaOpenResult =
   | { kind: 'granted'; grant: MediaGrant }
