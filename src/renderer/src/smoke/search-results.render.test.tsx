@@ -256,3 +256,28 @@ describe('what a plugin found for the query before (#10103)', () => {
     ])
   })
 })
+
+describe('"Show all" from among all results (#10704)', () => {
+  const said = Array.from({ length: 8 }, (_, index) => session(`c${index}`, `Talk ${index + 1}`))
+  const named = Array.from({ length: 6 }, (_, index) =>
+    session(`s${index}`, `Pinecone ${index + 1}`),
+  )
+
+  it.each([
+    ['a group before it', named],
+    ['no group before it', []],
+  ])('goes on from the first row it adds, with %s', async (_, before) => {
+    answers['sessions.search'] = () => ({ hits: said.map((item) => hit(item)), indexing: null })
+    open([...before, ...said], 'all')
+    type('pinecone')
+    await vi.waitFor(() => expect(titles()).toContain('Show all 8'))
+    const shown = titles().filter((title) => title?.startsWith('Talk'))
+    expect(shown).toHaveLength(3)
+    const at = titles().indexOf('Show all 8')
+    for (let index = 0; index < at; index++) fireEvent.keyDown(field(), { key: 'ArrowDown' })
+    fireEvent.keyDown(field(), { key: 'Enter' })
+    await vi.waitFor(() => expect(rows()).toHaveLength(8))
+    expect(titles().slice(0, 3)).toEqual(shown)
+    expect(rows().findIndex((row) => row.getAttribute('aria-selected') === 'true')).toBe(3)
+  })
+})
