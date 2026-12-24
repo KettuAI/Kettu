@@ -19,7 +19,7 @@ const LOOKS_AFTER_MS = [100, 300, 700, 1_500]
  * How long an app that is told to paste has the clipboard to itself. On Windows only one at a time
  * can open it, and an app that is turned away pastes nothing.
  */
-const PASTE_MS = 200
+export const PASTE_MS = 200
 
 /** This computer's clipboard. Lines end in a line feed on the way, and as Windows has them there. */
 export function ownClipboard(
