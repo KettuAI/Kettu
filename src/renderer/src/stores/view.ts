@@ -122,7 +122,7 @@ import {
   settingsPlace,
   type SettingsPart,
   type SettingsSection,
-} from '@shared/settings-catalog'
+} from '@shared/settings-places'
 import type { UnsavedGuardScope } from '@shared/unsaved-guard'
 
 /** Pre-filled New Bot draft opened from "Edit first" on a create_bot proposal card. */
