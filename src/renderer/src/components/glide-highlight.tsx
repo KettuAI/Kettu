@@ -13,6 +13,8 @@ type Box = {
   width: number
   height: number
   clip: string | null
+  /** Its row ends within the list, so it does too. */
+  inside: boolean
   glides: boolean
 }
 
@@ -116,6 +118,8 @@ export function GlideHighlight({ className, rest }: { className?: string; rest?:
       const clip = cut
         ? `inset(${inset(edges.top - y)} ${inset(x + width - edges.right)} ${inset(y + height - edges.bottom)} ${inset(edges.left - x)})`
         : null
+      // Both widths are rounded, each its own way.
+      const inside = x + width <= list.clientWidth + 1
       const shouldGlide = glides && !sameRow
       setBox((last) =>
         last &&
@@ -123,9 +127,10 @@ export function GlideHighlight({ className, rest }: { className?: string; rest?:
         last.y === y &&
         last.width === width &&
         last.height === height &&
-        last.clip === clip
+        last.clip === clip &&
+        last.inside === inside
           ? last
-          : { x, y, width, height, clip, glides: shouldGlide && last !== null },
+          : { x, y, width, height, clip, inside, glides: shouldGlide && last !== null },
       )
     }
     const place = () => measure(true)
@@ -175,7 +180,17 @@ export function GlideHighlight({ className, rest }: { className?: string; rest?:
         box ? { x: box.x, y: box.y, opacity: 1, clipPath: box.clip ?? 'none' } : { opacity: 0 }
       }
       transition={box?.glides ? glide : { duration: box ? 0 : 0.1 }}
-      style={box ? { width: box.width, height: box.height } : undefined}
+      // A rounded width can pass the list's edge by a part of a pixel when the display is scaled, and
+      // that much is enough for a horizontal scrollbar.
+      style={
+        box
+          ? {
+              width: box.width,
+              height: box.height,
+              maxWidth: box.inside ? `calc(100% - ${box.x}px)` : undefined,
+            }
+          : undefined
+      }
       className={cn('pointer-events-none absolute top-0 left-0 rounded-lg bg-selected', className)}
     />
   )
