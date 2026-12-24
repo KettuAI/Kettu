@@ -29,6 +29,7 @@ import { openGitDialog, useGitStore } from '@renderer/stores/git'
 import { GitSection } from '../parts/bar'
 import { GitRowMain } from '../parts/list'
 import { gitRowsGlide } from '../parts/list-rows'
+import { GIT_MENU_CLASS } from '../parts/menu'
 import { runStep } from '../steps'
 import { historySourceKey, historySourceLabel, type HistorySource } from './history-sources-model'
 
@@ -309,7 +310,13 @@ export function HistorySourcesList({
             if (!open) setMenuState(null)
           }}
         >
-          <DropdownMenuContent anchor={menuState.anchor} side="right" align="start" sideOffset={0}>
+          <DropdownMenuContent
+            anchor={menuState.anchor}
+            side="right"
+            align="start"
+            sideOffset={0}
+            className={GIT_MENU_CLASS}
+          >
             {menuState.source.kind === 'local' && (
               <>
                 {menuState.source.name !== status.head.branch && (

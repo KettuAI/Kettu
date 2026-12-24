@@ -14,6 +14,7 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import { openSessionLink, useLinkSessionId } from '@renderer/features/session/open-link'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { isMod } from '@renderer/lib/platform'
+import { cn } from '@renderer/lib/utils'
 import { handOffAllDiscussionsText, handOffDiscussionText } from '../hand-off'
 import { openChangeDiff } from '../open-change-diff'
 import { GitBar } from '../parts/bar'
@@ -35,12 +36,15 @@ export function PrDiscussionsView({
   panelProjectPath,
   pr,
   onBack,
+  onSelectFile,
   onHandOff,
 }: {
   status: GitStatus
   panelProjectPath: string
   pr: PullRequest
-  onBack: () => void
+  onBack?: () => void
+  /** When set (e.g. maximized PR split), switches the detail column in place instead of opening a side tab. */
+  onSelectFile?: (file: ChangedFile) => void
   onHandOff: (text: string) => void
 }) {
   const { t } = useTranslation(['git', 'common'])
@@ -85,11 +89,17 @@ export function PrDiscussionsView({
           insertions: null,
           deletions: null,
         }
+        if (onSelectFile) {
+          onSelectFile(file)
+          return
+        }
         openChangeDiff(status, file, headRef, {
           preview: true,
           fromPanel: true,
           baseRef,
           prUrl: pr.url,
+          prBase: pr.base,
+          prHead: pr.head,
           panelProjectPath,
         })
         return
@@ -97,7 +107,17 @@ export function PrDiscussionsView({
       const fallbackUrl = thread.comments[0]?.url ?? pr.url
       openSessionLink(fallbackUrl, sessionId)
     },
-    [filesState.data, pr.headOid, pr.url, status, panelProjectPath, sessionId],
+    [
+      filesState.data,
+      onSelectFile,
+      pr.headOid,
+      pr.url,
+      pr.base,
+      pr.head,
+      status,
+      panelProjectPath,
+      sessionId,
+    ],
   )
 
   const handleHandOffOne = useCallback(
@@ -115,13 +135,20 @@ export function PrDiscussionsView({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <header className="flex h-9 shrink-0 items-center gap-1 border-b border-(--git-line) px-2">
-        <GitIconButton
-          icon={ArrowLeft01Icon}
-          label={t('common:actions.back')}
-          inRow
-          onClick={onBack}
-        />
+      <header
+        className={cn(
+          'flex h-9 shrink-0 items-center gap-1 border-b border-(--git-line)',
+          onBack ? 'px-2' : 'pr-2 pl-3',
+        )}
+      >
+        {onBack && (
+          <GitIconButton
+            icon={ArrowLeft01Icon}
+            label={t('common:actions.back')}
+            inRow
+            onClick={onBack}
+          />
+        )}
         <span className="min-w-0 flex-1 truncate text-control font-medium text-primary">
           {t('pane.pr.unresolvedDiscussions')}
         </span>

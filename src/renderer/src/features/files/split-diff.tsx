@@ -82,9 +82,10 @@ export type { DiffRevertControl, SplitDiffNoteSpec }
 const RECENTER_MARGIN_PX = 160
 
 export interface SplitDiffCommitHeader {
-  parent: string | null
-  ref: string
-  subject: string | null
+  leftHash: string | null
+  leftLabel: string | null
+  rightHash: string | null
+  rightLabel: string | null
 }
 
 export interface SplitDiffHandle {
@@ -1614,20 +1615,26 @@ function SplitDiffImpl({
         <div className="ksd__head" data-split-commit-header="">
           <div className="ksd__head-side">
             <PaneIcon icon={SquareLock02Icon} size={13} />
-            {commitHeader.parent && (
-              <span className="ksd__head-hash">{commitHeader.parent.slice(0, 7)}</span>
+            {commitHeader.leftHash && (
+              <span className="ksd__head-hash">{commitHeader.leftHash.slice(0, 7)}</span>
             )}
-            <span className="ksd__head-text">{t('diff.parentCommit')}</span>
+            {commitHeader.leftLabel && (
+              <span className="ksd__head-text" title={commitHeader.leftLabel}>
+                {commitHeader.leftLabel}
+              </span>
+            )}
           </div>
           <div className="ksd__head-mid" aria-hidden />
           <div className="ksd__head-side">
             <PaneIcon icon={SquareLock02Icon} size={13} />
-            <span className="ksd__head-hash ksd__head-hash--new">
-              {commitHeader.ref.slice(0, 7)}
-            </span>
-            {commitHeader.subject && (
-              <span className="ksd__head-text" title={commitHeader.subject}>
-                {commitHeader.subject}
+            {commitHeader.rightHash && (
+              <span className="ksd__head-hash ksd__head-hash--new">
+                {commitHeader.rightHash.slice(0, 7)}
+              </span>
+            )}
+            {commitHeader.rightLabel && (
+              <span className="ksd__head-text" title={commitHeader.rightLabel}>
+                {commitHeader.rightLabel}
               </span>
             )}
           </div>

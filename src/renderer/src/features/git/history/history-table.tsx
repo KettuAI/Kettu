@@ -32,7 +32,7 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { copyOrTell } from '@renderer/lib/clipboard'
-import { fullTime, mediumAgo } from '@renderer/lib/format'
+import { commitTableTime, fullTime } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { useUiScale } from '@renderer/lib/ui-scale'
 import { useClock } from '@renderer/lib/use-now'
@@ -61,6 +61,7 @@ import {
 } from '../parts/context-menu-anchor'
 import { LineCounts } from '../parts/counts'
 import { GIT_ROW_HEIGHT, gitVirtualRowsGlide } from '../parts/list-rows'
+import { GIT_MENU_CLASS } from '../parts/menu'
 import { BranchSwitcherPopover, type BranchFromCommit } from '../switcher'
 import { loadCommit } from '../use-git-data'
 import { CommitAuthors } from './commit-authors'
@@ -915,7 +916,7 @@ export function HistoryTable({
             anchor={headerMenuAnchor}
             side="bottom"
             align="start"
-            className="w-48"
+            className={cn(GIT_MENU_CLASS, 'w-48')}
           >
             <DropdownMenuCheckboxItem
               checked={prefs.showGraph}
@@ -1183,7 +1184,7 @@ function TableCommitTime({
 }) {
   const relative = useClock((now) => {
     void language
-    return mediumAgo(authoredAt, now)
+    return commitTableTime(authoredAt, now)
   })
   const exact = useMemo(() => {
     void language

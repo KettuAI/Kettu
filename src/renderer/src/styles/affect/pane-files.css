@@ -501,9 +501,6 @@
   --diffs-dark-bg: var(--bg-app);
   --diffs-bg-separator-override: var(--git-bar);
 }
-.kp-doc[data-diff-tab] .kp-doc__hint {
-  background: linear-gradient(transparent, var(--bg-app) 40%);
-}
 /* The file's name comes before the version it is compared with. */
 @container diff (width < 560px) {
   .kp-doc__ref > span {

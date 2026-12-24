@@ -27,7 +27,7 @@ export const HISTORY_COLUMN_BOUNDS: Record<
   { defaultWidth: number; min: number; max: number }
 > = {
   author: { defaultWidth: 136, min: 80, max: 280 },
-  time: { defaultWidth: 104, min: 72, max: 200 },
+  time: { defaultWidth: 136, min: 72, max: 200 },
   id: { defaultWidth: 78, min: 64, max: 140 },
   changes: { defaultWidth: 108, min: 76, max: 168 },
 }

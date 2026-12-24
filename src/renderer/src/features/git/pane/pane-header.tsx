@@ -29,6 +29,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { hostPath } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
+import { cn } from '@renderer/lib/utils'
 import { openGitDialog, useGitStore } from '@renderer/stores/git'
 import {
   executeAbortOperation,
@@ -38,6 +39,7 @@ import type { MergedRepositoryItem } from '@renderer/stores/project-repos'
 import { BranchSwitcherPopover } from '../switcher'
 import { continueCommand } from '../next-step'
 import { GitBar } from '../parts/bar'
+import { GIT_MENU_CLASS } from '../parts/menu'
 import { branchName, fetchedText, isLinkedWorktree } from '../popover-keys'
 import { runStep } from '../steps'
 import { lastLine } from '../sync'
@@ -249,7 +251,7 @@ export function MoreMenu({
         </TooltipTrigger>
         <TooltipContent>{fetching ? t('status.running.fetch') : t('pane.more')}</TooltipContent>
       </Tooltip>
-      <DropdownMenuContent align="end" className="w-60">
+      <DropdownMenuContent align="end" className={cn(GIT_MENU_CLASS, 'w-60')}>
         {resumable && (
           <>
             <Tooltip>

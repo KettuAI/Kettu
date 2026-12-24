@@ -1102,7 +1102,10 @@
   --diff-modified: #009fff;
   --diff-gutter-fg: var(--syntax-comment);
   --diff-separator-bg: var(--bg-subtle);
-  --diff-selection-bg: var(--selection);
+  --diff-selection-bg: light-dark(
+    color-mix(in srgb, var(--focus) 28%, transparent),
+    color-mix(in srgb, var(--focus) 38%, transparent)
+  );
 
   /* Component slot color token defaults for the built-in light theme. */
   --message-user-fg: rgb(0 0 0 / 88%);
@@ -2882,6 +2885,10 @@
   --diff-gone-word: light-dark(
     color-mix(in srgb, var(--syntax-comment) 24%, transparent),
     color-mix(in srgb, var(--syntax-comment) 26%, transparent)
+  );
+  --diff-selection-bg: light-dark(
+    color-mix(in srgb, var(--focus) 28%, transparent),
+    color-mix(in srgb, var(--focus) 38%, transparent)
   );
   --terminal-selection-inactive: color-mix(in srgb, var(--terminal-selection) 45%, transparent);
   --terminal-scrollbar: color-mix(in srgb, var(--terminal-foreground) 18%, transparent);

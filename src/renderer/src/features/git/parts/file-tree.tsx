@@ -22,6 +22,7 @@ import { VirtualRows } from '@renderer/features/files/virtual-rows'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { cn } from '@renderer/lib/utils'
 import { GitSection } from './bar'
+import { GIT_MENU_CLASS } from './menu'
 import { LineCounts } from './counts'
 import {
   buildVisibleRows,
@@ -687,6 +688,7 @@ const FileRow = memo(function FileRow({
             sideOffset={0}
             align="start"
             alignOffset={4}
+            className={GIT_MENU_CLASS}
           >
             {renderContextMenu(file, () => setMenuOpen(false))}
           </DropdownMenuContent>

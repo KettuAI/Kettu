@@ -2784,7 +2784,7 @@ body > div[id^='dkettu-mermaid-'] {
   font-variant-ligatures: var(--code-ligatures);
 }
 
-/* The Files pane keeps theme tints; lines picked to mention take the selection's fox tint. */
+/* The Files pane keeps theme tints; selected diff lines take a focus-derived blue tint. */
 .files-diff {
   --diffs-light-bg: var(--diff-bg);
   --diffs-dark-bg: var(--diff-bg);

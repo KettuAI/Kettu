@@ -1,6 +1,8 @@
 import type { ComponentProps, ReactNode } from 'react'
 import { DropdownMenu, DropdownMenuContent } from '@renderer/components/ui/dropdown-menu'
+import { cn } from '@renderer/lib/utils'
 import type { GitContextMenuAnchor } from './context-menu-anchor'
+import { GIT_MENU_CLASS } from './menu'
 
 /**
  * Shared controlled context / row-action menu for Git lists (commits, files, branches, stashes).
@@ -48,7 +50,7 @@ export function GitContextMenu({
         sideOffset={sideOffset ?? (fromPoint ? 0 : 4)}
         align={align}
         alignOffset={alignOffset ?? (fromPoint ? 4 : 0)}
-        className={className}
+        className={cn(GIT_MENU_CLASS, className)}
       >
         {children}
       </DropdownMenuContent>

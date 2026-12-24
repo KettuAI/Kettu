@@ -37,6 +37,7 @@
     "weeksShort": "{{count}} 周",
     "justNow": "刚刚",
     "yesterday": "昨天",
+    "yesterdayAt": "昨天 {{time}}",
     "onDate": "{{date}}",
     "minAgo": "{{count}} 分钟前",
     "hAgo": "{{count}} 小时前",

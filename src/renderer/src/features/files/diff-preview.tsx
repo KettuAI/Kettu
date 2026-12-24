@@ -45,6 +45,8 @@ import { Button } from '@renderer/components/ui/button'
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { Spinner } from '@renderer/components/ui/spinner'
@@ -58,11 +60,13 @@ import {
 } from '@renderer/features/git/pane/pr-discussions-data'
 import { GitNotice } from '@renderer/features/git/parts/bar'
 import { LineCounts } from '@renderer/features/git/parts/counts'
+import { GIT_MENU_CLASS } from '@renderer/features/git/parts/menu'
 import { LinkSessionContext } from '@renderer/features/session/open-link'
 import { useWideEnough } from '@renderer/features/session/markdown/use-wide-enough'
 import { PaneContext, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
+import { cn } from '@renderer/lib/utils'
 import { setFileDiffStyle, useFileDiffStyle, type DiffStyle } from '@renderer/stores/diff-style'
 import { useGitStore } from '@renderer/stores/git'
 import {
@@ -479,6 +483,22 @@ export function DiffPreview({
     </GitNotice>
   ) : null
 
+  const revertToastEl = revertToast ? (
+    <div role="status" aria-live="polite" className="kp-diff-toast" data-revert-toast="">
+      <span>{t('diff.reverted')}</span>
+      <button
+        type="button"
+        className="kp-diff-toast__undo"
+        data-revert-undo=""
+        disabled={revertToast.undoing}
+        onClick={() => void handleUndoRevert()}
+      >
+        {revertToast.undoing && <Spinner className="size-3" />}
+        {t('diff.undoRevert')}
+      </button>
+    </div>
+  ) : null
+
   return (
     <div
       ref={root}
@@ -511,6 +531,7 @@ export function DiffPreview({
           pendingRestoreRef={pendingRestoreRef}
           revertBanner={revertBanner}
           hasRevertToast={revertToast !== null}
+          revertToast={revertToastEl}
         />
       ) : (
         <>
@@ -562,22 +583,8 @@ export function DiffPreview({
               />
             )}
           </div>
+          {revertToastEl}
         </>
-      )}
-      {revertToast && (
-        <div role="status" aria-live="polite" className="kp-diff-toast" data-revert-toast="">
-          <span>{t('diff.reverted')}</span>
-          <button
-            type="button"
-            className="kp-diff-toast__undo"
-            data-revert-undo=""
-            disabled={revertToast.undoing}
-            onClick={() => void handleUndoRevert()}
-          >
-            {revertToast.undoing && <Spinner className="size-3" />}
-            {t('diff.undoRevert')}
-          </button>
-        </div>
       )}
     </div>
   )
@@ -695,16 +702,7 @@ function Bar({
             </>
           )}
           {layout}
-          <PanelButton
-            label={t('diff.openFile')}
-            disabled={diff.projectFile === null}
-            onClick={() =>
-              diff.projectFile !== null && openFile(projectPath, diff.projectFile, null, FROM_PANEL)
-            }
-          >
-            <PaneIcon icon={File01Icon} />
-          </PanelButton>
-          {encoding && <More projectPath={projectPath} diff={diff} encoding={encoding} />}
+          <More projectPath={projectPath} diff={diff} encoding={encoding} />
         </>
       }
     >
@@ -739,7 +737,7 @@ const encodingTargetOf = (projectPath: string, diff: DiffTarget): EncodingTarget
   repository: true,
 })
 
-/** The diff's own menu, which has the encoding its text is shown in. */
+/** The diff's own menu: open file and text encoding. */
 function More({
   projectPath,
   diff,
@@ -747,7 +745,7 @@ function More({
 }: {
   projectPath: string
   diff: DiffTarget
-  encoding: ShownDiffEncoding
+  encoding?: ShownDiffEncoding
 }) {
   const { t } = useTranslation('files')
   return (
@@ -770,12 +768,27 @@ function More({
         </TooltipTrigger>
         <TooltipContent>{t('panel.more')}</TooltipContent>
       </Tooltip>
-      <DropdownMenuContent align="end" className="w-56">
-        <EncodingSubmenu
-          target={encodingTargetOf(projectPath, diff)}
-          shown={encoding}
-          onChosen={() => showOpenDiff(projectPath, diff)}
-        />
+      <DropdownMenuContent align="end" className={cn(GIT_MENU_CLASS, 'w-56')}>
+        <DropdownMenuItem
+          disabled={diff.projectFile === null}
+          onClick={() =>
+            diff.projectFile !== null && openFile(projectPath, diff.projectFile, null, FROM_PANEL)
+          }
+        >
+          <PaneIcon icon={File01Icon} size={14} />
+          {t('diff.openFile')}
+        </DropdownMenuItem>
+        {encoding && (
+          <>
+            <DropdownMenuSeparator />
+            <EncodingSubmenu
+              contentClassName={GIT_MENU_CLASS}
+              target={encodingTargetOf(projectPath, diff)}
+              shown={encoding}
+              onChosen={() => showOpenDiff(projectPath, diff)}
+            />
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   )
@@ -847,6 +860,7 @@ function Changes({
   pendingRestoreRef,
   revertBanner,
   hasRevertToast,
+  revertToast,
 }: {
   projectPath: string
   panel?: string
@@ -873,6 +887,7 @@ function Changes({
   pendingRestoreRef: RefObject<PendingPostMutation | null>
   revertBanner: ReactNode
   hasRevertToast: boolean
+  revertToast: ReactNode
 }) {
   const { t } = useTranslation(['files', 'composer'])
   const { t: tGit } = useTranslation('git')
@@ -885,6 +900,7 @@ function Changes({
   const repoPath = diff.repoPath ?? projectPath
   const prUrl = diff.prUrl ?? null
   const currentPr = useGitStore((s) => (prUrl ? (s.currentPr[repoPath] ?? null) : null))
+  const repoStatus = useGitStore((s) => (prUrl ? (s.status[repoPath] ?? null) : null))
   const discussionsState = usePullRequestDiscussionsByUrl(
     repoPath,
     prUrl,
@@ -1142,13 +1158,45 @@ function Changes({
     }
   }, [canRevert, hasDirtyEditor, t, revertingIndex, handleTriggerRevert])
 
-  const commitHeader = useMemo(
-    () =>
-      isSplit && diff.ref !== null
-        ? { parent: files.parent, ref: diff.ref, subject: files.subject }
-        : null,
-    [diff.ref, files.parent, files.subject, isSplit],
-  )
+  const commitHeader = useMemo(() => {
+    if (!isSplit || diff.ref === null) return null
+    if (prUrl) {
+      const matchedPr = currentPr && currentPr.url === prUrl ? currentPr : null
+      return {
+        leftHash: diff.baseRef ?? files.parent,
+        leftLabel: diff.prBase ?? matchedPr?.base ?? null,
+        rightHash: diff.ref,
+        rightLabel: diff.prHead ?? matchedPr?.head ?? repoStatus?.head.branch ?? null,
+      }
+    }
+    if (diff.toWorkingTree) {
+      return {
+        leftHash: diff.ref,
+        leftLabel: files.subject,
+        rightHash: null,
+        rightLabel: t('files:diff.workingTree'),
+      }
+    }
+    return {
+      leftHash: files.parent,
+      leftLabel: t('files:diff.parentCommit'),
+      rightHash: diff.ref,
+      rightLabel: files.subject,
+    }
+  }, [
+    currentPr,
+    diff.baseRef,
+    diff.prBase,
+    diff.prHead,
+    diff.ref,
+    diff.toWorkingTree,
+    files.parent,
+    files.subject,
+    isSplit,
+    prUrl,
+    repoStatus?.head.branch,
+    t,
+  ])
 
   const handleFindSummary = useCallback((summary: { total: number; capped: boolean }) => {
     setFindSummary((prev) =>
@@ -1703,6 +1751,7 @@ function Changes({
               </button>
             </div>
           )}
+          {revertToast}
         </div>
         {askOpen && (
           <DiffAskBar

@@ -21,9 +21,11 @@ import {
 import { Glyph } from '@renderer/features/shell/glyph'
 import { shortAgo } from '@renderer/lib/format'
 import { useNow } from '@renderer/lib/use-now'
+import { cn } from '@renderer/lib/utils'
 import { openGitDialog, useGitStore } from '@renderer/stores/git'
 import { GitContextMenu } from '../parts/context-menu'
 import { pointAnchor, type PointAnchor } from '../parts/context-menu-anchor'
+import { GIT_MENU_CLASS } from '../parts/menu'
 import { StashContextMenuItems } from '../parts/stash-menu'
 import { runStep } from '../steps'
 import {
@@ -129,12 +131,12 @@ export function ChangesMoreItems({
       </DropdownMenuItem>
       {stashes.length > 0 && (
         <DropdownMenuSub>
-          <DropdownMenuSubTrigger>
+          <DropdownMenuSubTrigger disabled={blocked || running !== null}>
             <Glyph icon={ArchiveArrowUpIcon} />
             <span className="flex-1 truncate">{t('pane.changes.popStash')}</span>
             <span className="text-small text-tertiary tabular">{stashes.length}</span>
           </DropdownMenuSubTrigger>
-          <DropdownMenuSubContent className="w-72">
+          <DropdownMenuSubContent className={cn(GIT_MENU_CLASS, 'w-72')}>
             {stashes.map((entry) => (
               <DropdownMenuItem
                 key={`${entry.ref}:${entry.oid}`}
@@ -181,7 +183,7 @@ export function ChangesMoreItems({
                     <Glyph icon={ArrowTurnBackwardIcon} />
                     {t('pane.stash.applyTooltip')}
                   </DropdownMenuSubTrigger>
-                  <DropdownMenuSubContent className="w-72">
+                  <DropdownMenuSubContent className={cn(GIT_MENU_CLASS, 'w-72')}>
                     {stashes.map((entry) => (
                       <DropdownMenuItem
                         key={`apply:${entry.ref}:${entry.oid}`}
@@ -200,7 +202,7 @@ export function ChangesMoreItems({
                     <Glyph icon={Delete02Icon} />
                     {t('pane.stash.drop')}
                   </DropdownMenuSubTrigger>
-                  <DropdownMenuSubContent className="w-72">
+                  <DropdownMenuSubContent className={cn(GIT_MENU_CLASS, 'w-72')}>
                     {stashes.map((entry) => (
                       <DropdownMenuItem
                         key={`drop:${entry.ref}:${entry.oid}`}
