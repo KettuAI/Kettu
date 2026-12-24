@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { constants, watch, type FSWatcher } from 'node:fs'
+import { constants, type FSWatcher } from 'node:fs'
 import { lstat, open, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { MARKET_NAME, type MarketServer } from '@shared/marketplace'
 import { mcpFingerprint } from '@shared/mcp-fingerprint'
 import { endpointOf, type OwnServer } from './servers'
 import { JsonFile, type LogFn } from '../storage'
+import { WatchedFolderGoneError, watchUntilGone } from '../watch-until-gone'
 import { isBridgeSpec } from './mcp-terminal-files'
 import type {
   McpDiscovery,
@@ -359,6 +360,12 @@ export class McpDiscoveryService {
     return { servers, errors, notice: servers.some(({ isNew }) => isNew) ? this.notice : null }
   }
 
+  private changedSoon(): void {
+    clearTimeout(this.timer)
+    this.timer = setTimeout(() => this.deps.changed(), 150)
+    this.timer.unref()
+  }
+
   private async watchFiles(files: readonly McpConfigFile[]): Promise<void> {
     const wanted = new Map<string, Set<string>>()
     const found = new Map<string, boolean>()
@@ -394,17 +401,17 @@ export class McpDiscoveryService {
         continue
       }
       try {
-        const watcher = watch(folder, { persistent: false }, (_event, name) => {
+        const watcher = watchUntilGone(folder, { persistent: false }, (_event, name) => {
           const current = this.watches.get(folder)
           if (name !== null && !current?.files.has(name.toString())) return
-          clearTimeout(this.timer)
-          this.timer = setTimeout(() => this.deps.changed(), 150)
-          this.timer.unref()
+          this.changedSoon()
         })
         this.watches.set(folder, { files: names, watch: watcher })
-        watcher.on('error', () => {
+        watcher.on('error', (error) => {
           watcher.close()
           if (this.watches.get(folder)?.watch === watcher) this.watches.delete(folder)
+          // Reading again watches the nearest folder that is left, which sees this one return.
+          if (error instanceof WatchedFolderGoneError) this.changedSoon()
         })
       } catch {
         // Read failures are reported by the scan even when the folder cannot be watched.

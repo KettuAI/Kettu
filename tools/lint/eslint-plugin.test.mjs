@@ -3,7 +3,8 @@
 // React reports at runtime (error #185, and hooks called as initializers or updaters), and the
 // window contents rule against one that ends the app. The error text rule guards against a failed
 // host request shown as "[object Object]", the replacement text rule against content that breaks an
-// exported file, and the one way out rule against a request that misses the proxy.
+// exported file, the one way out rule against a request that misses the proxy, and the bare watch
+// rule against a watch that never stops firing.
 import { RuleTester } from 'eslint'
 import tseslint from 'typescript-eslint'
 import { describe, it } from 'vitest'
@@ -401,5 +402,32 @@ tester.run('one-way-out', rules['one-way-out'], {
     past("import { createProxyAgent, resolveProxyForUrl } from './proxy-resolve'", 2),
     past("import WebSocket from 'ws'; new WebSocket(url)"),
     past('new WebSocket(url)'),
+  ],
+})
+
+/** @param {string} code */
+const bare = (code) => ({ code, errors: [{ messageId: 'bare' }] })
+
+tester.run('no-bare-watch', rules['no-bare-watch'], {
+  valid: [
+    "import { watchUntilGone } from './watch-until-gone'; watchUntilGone(dir, {}, changed)",
+    "import type { FSWatcher } from 'node:fs'; import { readFileSync, type watch } from 'node:fs'",
+    "import fs from 'node:fs'; fs.readFileSync(file)",
+    'const watch = this.options.watch; watch(dir, {}, changed)',
+    "import { watch } from './git/watch'; watch(dir)",
+    'function read(fs) { return fs.watch(dir) }',
+  ],
+  invalid: [
+    bare("import { watch } from 'node:fs'"),
+    bare("import { watch as fsWatch, type FSWatcher } from 'fs'"),
+    bare("import { watch } from 'node:fs/promises'"),
+    bare("export { watch } from 'node:fs'"),
+    bare("import fs from 'node:fs'; fs.watch(dir, changed)"),
+    bare("import * as fs from 'fs'; fs['watch'](dir, changed)"),
+    bare("import fs from 'node:fs'; fs.promises.watch(dir)"),
+    bare("import { promises } from 'node:fs'; promises.watch(dir)"),
+    bare("import fs from 'node:fs'; const { watch } = fs"),
+    bare("const { watch } = await import('node:fs')"),
+    bare("require('fs').watch(dir, changed)"),
   ],
 })

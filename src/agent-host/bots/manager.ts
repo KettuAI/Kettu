@@ -467,6 +467,7 @@ import { BotPages } from './bot-pages'
 import { BotChatViews } from './chat-view'
 import { RequestLedger } from './request-ledger'
 import { WebhookCallLog } from './webhook-calls'
+import { takeOverForCall } from './webhook-follow'
 
 /** Who asked for work from outside, and where. */
 type Asker = Pick<BotRequestSource, 'access' | 'role' | 'askedIn'>
@@ -1364,6 +1365,7 @@ export class BotManager {
     if (!lastRuntime) return this.runtimeWrite
     return this.writeRuntime({
       ...lastRuntime,
+      webhookSessions: this.webhookSessions.snapshot(),
       channelWaiting: this.channelInbound.waiting.snapshot(),
     })
   }
@@ -1489,7 +1491,12 @@ export class BotManager {
     this.startupSettling = false
     this.drainQueuedResumesAgain = false
     // A message handed over just now leaves the line on disk too, or the next start repeats it.
-    const handedOver = settledWithin(this.channelInbound.waiting.settled(), HANDOVER_END_MS)
+    const handedOver = settledWithin(
+      Promise.all([this.channelInbound.waiting.settled(), this.webhookSessions.settled()]).then(
+        () => {},
+      ),
+      HANDOVER_END_MS,
+    )
     await Promise.all([
       this.drainWrites(),
       handedOver.then(() => this.drainWrites()),
@@ -8870,6 +8877,9 @@ export class BotManager {
     const { blocks, openingText } = userBlocksOf(params)
     const hadMain = Boolean(bot.mainSessionId)
     const into = options.into && this.openChatOf(bot, options.into)?.id
+    if (options.into && !into) {
+      throw new HostError('conflict', t('bot.handoff.chatClosed', { name: bot.name }))
+    }
     const { sessionId, release } = into
       ? await this.ensureChatSessionForSend(bot.id, into, openingText, undefined)
       : await this.ensureMainSessionForSend(bot.id, openingText, {
@@ -12752,14 +12762,28 @@ export class BotManager {
       }
       throw error
     }
+    // The session has the message, so nothing from here on may count as a failure to send it.
+    const note = (error: unknown): null => {
+      this.deps.log('warn', `Work ${request.id} got a message, not recorded: ${String(error)}`)
+      return null
+    }
+    await this.recordWorkMessage(request, snapshot, note).catch(note)
+    return { request, delivery }
+  }
+
+  private async recordWorkMessage(
+    request: BotRequest,
+    snapshot: BotRequestReworkSnapshot,
+    note: (error: unknown) => null,
+  ): Promise<void> {
     const botBeforeSync = this.bots.get(request.botId)
     const titleSync = botBeforeSync
-      ? await this.syncChatTitleFromTask(botBeforeSync, request)
+      ? await this.syncChatTitleFromTask(botBeforeSync, request).catch(note)
       : null
     const titledBot = titleSync?.bot ?? botBeforeSync
     if (request.status === 'running') {
       request.updatedAt = this.now()
-      await this.persistRequests()
+      await this.persistRequests().catch(note)
       if (request.delivery !== snapshot.delivery) {
         await this.syncRemoteDelivery(request).catch(() => {})
       }
@@ -12770,7 +12794,6 @@ export class BotManager {
     } else if (titleSync?.rollback && titledBot) {
       await this.emitBotChanged(this.bots.get(request.botId) ?? titledBot)
     }
-    return { request, delivery }
   }
 
   /** Returns the dispatch ledger for a single Bot (used by MCP read_bot_work). */
@@ -14044,25 +14067,18 @@ export class BotManager {
         ),
       open: (bot, hook, call, repeatId) => this.openWebhookWork(bot, hook, call, repeatId),
       follow: async (bot, hook, request, call, repeatId, level) => {
-        const { source, dedupKey, archivedAt, workedMs, startedAt, updatedAt, status } = request
-        const before = effectiveBotRequestLevel(request)
+        const { status } = request
         const rearmed = this.reworkRearmTokens.get(request)
         const restedSince = this.restedSince(request)
         this.markCallResult(request)
         const from = this.buildWorkFrom(bot, request, level)
-        if (level !== before) this.setWebhookWorkLevel(request, level)
-        request.source = {
-          ...source,
-          webhookKey: call.key,
-          deliveryId: call.deliveryId,
-          asked: cutText(hook.instruction.trim(), ASKED_CHARS),
-        }
-        request.dedupKey = repeatId
-        // Dismissing it from Tasks left its session as it was.
-        request.archivedAt = null
-        delete request.workedMs
-        request.startedAt = this.now()
-        request.updatedAt = request.startedAt
+        const { key, deliveryId } = call
+        const asked = cutText(hook.instruction.trim(), ASKED_CHARS)
+        const undo = takeOverForCall(
+          request,
+          { key, deliveryId, asked, repeatId, level, now: this.now() },
+          (to) => this.setWebhookWorkLevel(request, to),
+        )
         // What the owner allowed "just this once" was for the call it was asked for.
         const settleOnce = request.sessionId ? this.onceGrants.take(request.sessionId) : null
         try {
@@ -14075,7 +14091,8 @@ export class BotManager {
           // The send put the work back as it was, and nothing else has touched it.
           const token = this.reworkRearmTokens.get(request)
           const asBefore = request.status === status && (token === undefined || token === rearmed)
-          if (asBefore) request.updatedAt = updatedAt
+          undo(asBefore)
+          void this.persistRequests().catch(() => {})
           const now = this.bots.get(bot.id)
           settleOnce?.(
             asBefore &&
@@ -14088,12 +14105,6 @@ export class BotManager {
               now?.grants === bot.grants &&
               now.grantHolds === bot.grantHolds,
           )
-          if (level !== before) this.setWebhookWorkLevel(request, before)
-          request.source = source
-          request.dedupKey = dedupKey
-          request.startedAt = startedAt
-          if (request.archivedAt === null) request.archivedAt = archivedAt
-          if (workedMs !== undefined) request.workedMs = workedMs
           throw error
         }
       },
@@ -14161,6 +14172,7 @@ export class BotManager {
       },
       sameDay: sameLocalDay,
       changed: () => {
+        if (this.disposed) return void this.saveWaitingMessages()
         this.saveRuntimeSoon()
         if (this.loaded) this.armWaitExpiry()
       },

@@ -924,6 +924,36 @@ describe('BotManager chats', () => {
     ])
   })
 
+  it('fails a hand-off whose chat was closed before it got there, and sends it nowhere else', async () => {
+    const manager = h.makeManager()
+    const bot = await manager.create({ name: 'Dev', handle: 'dev', agentId: 'claude-code' })
+    await manager.sendMain({ botId: bot.id, text: 'First thread' })
+    const { chatId } = await manager.newChat(bot.id)
+    await manager.sendChat({ botId: bot.id, chatId, text: 'Second thread' })
+    const updates = vi.spyOn(h.bridge, 'updateHandoffEntry')
+    const hand = () =>
+      manager.handoff({ botId: bot.id, sessionId: 'mine', text: 'Ship it', byUser: true })
+    const before = h.sent.length
+    const opened = h.sessions.size
+
+    const inside = manager as unknown as { emitHandoffBots(record: unknown): Promise<void> }
+    const emit = inside.emitHandoffBots.bind(manager)
+    vi.spyOn(inside, 'emitHandoffBots').mockImplementationOnce(async (record) => {
+      await manager.archiveChat(bot.id, 'main')
+      await emit(record)
+    })
+    await expect(hand()).rejects.toThrow('nothing was sent')
+    expect(h.sent).toHaveLength(before)
+    expect(h.sessions.size).toBe(opened)
+    expect(updates).toHaveBeenCalled()
+    expect(JSON.stringify(updates.mock.calls.at(-1))).toContain('"status":"failed"')
+
+    // The next one goes to the chat that is the main one by now, as any other message does.
+    const { botSessionId } = await hand()
+    expect(h.sent.at(-1)).toMatchObject({ sessionId: botSessionId })
+    expect(h.sent.at(-1)!.text).toContain('Ship it')
+  })
+
   it('支持归档默认对话并由最近活跃个人对话自动接任，归档最后一个对话后回空白页并在恢复时接任', async () => {
     const manager = h.makeManager()
     const bot = await manager.create({ name: 'Dev', handle: 'dev', agentId: 'claude-code' })

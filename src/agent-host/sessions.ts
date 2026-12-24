@@ -412,6 +412,7 @@ import type { RoutineAnswer, RoutineAsk } from './routines/tools'
 import type { McpAnswer, McpAsk } from './marketplace/mcp-tools'
 import type { ExtensionAnswer, ExtensionAsk } from './marketplace/extension-tools'
 import { chatTurnOf, channelDataBlocks, senderBlock, type ChatTurn } from './bots/channel-chats'
+import { isInBotWorkspace } from './bots/own-workspace'
 import {
   checksPassed,
   CHECKS_FAILED_TEXT,
@@ -3668,7 +3669,7 @@ export class SessionManager {
     return false
   }
 
-  private *allRecords(): IterableIterator<SessionRecord> {
+  *allRecords(): IterableIterator<SessionRecord> {
     yield* this.records.values()
     for (const live of this.live.values()) yield live.record
   }
@@ -14149,6 +14150,8 @@ export class SessionManager {
       currentBranch?: boolean
       /** Set false to skip adding the folder to the main sidebar project list (used by Bot extra folders). */
       registerProject?: boolean
+      /** No project was named, so it works where its starter does. */
+      inStarterFolder?: boolean
       /**
        * Optional authorized grant roots that must contain the resolved `projectPath` via realpath
        * (enforced for remote Bot subdirectory dispatches to prevent symlink escapes).
@@ -14398,7 +14401,9 @@ export class SessionManager {
         requestedExistingWorktree.path,
       )
     }
-    if (!isScratch && params.registerProject !== false) {
+    const staysOut =
+      params.inStarterFolder === true && (await isInBotWorkspace(projectPath, this.deps))
+    if (!isScratch && params.registerProject !== false && !staysOut) {
       await projects.add(projectPath)
     }
     const projectOwner =
@@ -18481,8 +18486,9 @@ export class SessionManager {
       return this.open(sessionId, images, digest)
     if (page) {
       if (!isEmptyStoredThread(record, page.entries, page.from, page.older)) {
-        // A program outside Kettu holds the session or wrote to it: it comes back through its revive.
-        if ((await this.outsideState(record)) === 'current') {
+        // Through its revive when a program outside Kettu has it, or entries are to be taken back.
+        const kept = !this.runningTurns.takesBack(record)
+        if (kept && (await this.outsideState(record)) === 'current') {
           const hydrated = await this.hydratePage(sessionId, page)
           await this.botTargets.persistStaleBotTargetCards(record, hydrated?.entries)
           if (this.live.has(sessionId) || !this.has(sessionId)) {
@@ -42392,6 +42398,7 @@ export class SessionManager {
       agentId,
       projectPath: resolvedTarget,
       ...(!detached && sameProject && sameHost ? { parentId: callerId } : {}),
+      inStarterFolder: params.projectPath === undefined,
       ...(existingWorktree ? { existingWorktree } : {}),
       options,
       prompt: [{ type: 'text', text: params.prompt }],
@@ -42982,9 +42989,9 @@ export class SessionManager {
       batch.map((item) => ({ ...item, own: false })),
     )
     const now = this.now()
-    let lastEntryId: string | null = null
-    for (const item of batch) {
-      lastEntryId = this.addPrompt(
+    const sent = batch.map((item) => ({
+      item,
+      entryId: this.addPrompt(
         live,
         item.content,
         now,
@@ -42995,13 +43002,13 @@ export class SessionManager {
         undefined,
         undefined,
         { deferTouch: true },
-      )
-    }
+      ),
+    }))
     const wireContent = this.interSessionWireContent(batch)
     const interSessionKind = this.interSessionKindOfBatch(batch)
     this.persist(live)
-    this.startTurn(live, wireContent, now, lastEntryId, null, interSessionKind)
-    if (live.turn) live.turn.took = [...batchIds]
+    this.startTurn(live, wireContent, now, sent.at(-1)!.entryId, null, interSessionKind)
+    if (live.turn) Object.assign(live.turn, { took: [...batchIds], batch: sent })
     this.syncRunningSnapshot()
     return true
   }
@@ -45336,6 +45343,11 @@ export class SessionManager {
     // The sidebar lists only active projects, so restore or re-add the owning project if needed.
     const { projectPath } = record
     const { projects, platform } = this.deps
+    // Never auto-register a Bot workspace or extra folder as a sidebar project on unarchive.
+    const isBotNonProject =
+      record.origin === 'bot_work' ||
+      (record.origin === 'routine' && record.bot !== undefined) ||
+      (await isInBotWorkspace(projectPath, this.deps))
     if (typeof projects.find === 'function') {
       const hasFindPrimary = typeof projects.findPrimary === 'function'
       const explicitOwner =
@@ -45349,9 +45361,6 @@ export class SessionManager {
           : undefined) ??
         projects.find(projectPath) ??
         explicitOwner
-      // Never auto-register a Bot workspace or extra folder as a sidebar project on unarchive.
-      const isBotNonProject =
-        record.origin === 'bot_work' || (record.origin === 'routine' && record.bot !== undefined)
       if (!owner && !this.isScratchRecord(record) && !isBotNonProject) {
         await this.deps.projects.add(projectPath)
       } else if (
@@ -45363,12 +45372,7 @@ export class SessionManager {
       }
     } else {
       const listed = this.owningProjectOf(record) !== undefined
-      if (
-        !listed &&
-        !this.isScratchRecord(record) &&
-        record.origin !== 'bot_work' &&
-        !(record.origin === 'routine' && record.bot !== undefined)
-      ) {
+      if (!listed && !this.isScratchRecord(record) && !isBotNonProject) {
         await this.deps.projects.add(projectPath)
       }
     }
@@ -46807,7 +46811,7 @@ export class SessionManager {
     if (this.stopped) return []
     const previous = this.previousRunning
     this.previousRunning = null
-    this.runningTurns.restore(previous)
+    const restored = this.runningTurns.restore(previous)
     const now = this.now()
 
     const candidates = new Map<string, SessionInterrupted>()
@@ -46876,9 +46880,9 @@ export class SessionManager {
     }
 
     // Before the snapshot goes: what it held is only in the index from here on.
-    if (marked.length > 0) {
+    if (marked.length > 0 || restored) {
       this.saveIndex()
-      await this.deps.file.flush()
+      await this.runningTurns.indexed()
       for (const sessionId of marked) {
         this.touch(sessionId)
       }

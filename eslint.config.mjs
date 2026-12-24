@@ -194,6 +194,12 @@ export default defineConfig([
     rules: { 'kettu/one-way-out': 'error' },
   },
   {
+    files: ['src/**/*.ts'],
+    ignores: ['src/renderer/**', 'src/agent-host/watch-until-gone.ts', '**/*.test.ts'],
+    plugins: { kettu },
+    rules: { 'kettu/no-bare-watch': 'error' },
+  },
+  {
     // Where the shared parts themselves are drawn, and affectUI's own. A sheet's charts are the file's.
     files: ['src/renderer/src/**/*.tsx'],
     ignores: [
