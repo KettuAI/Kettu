@@ -92,7 +92,7 @@ export function selectAllSplitSide(
     let lastLine = -1
     let lastIndex = -1
     for (const seg of options.layout.segments) {
-      if (seg.kind === 'fold') continue
+      if (seg.kind === 'fold' || seg.kind === 'note') continue
       const count = seg.kind === 'same' ? seg.count : side === 'left' ? seg.oldCount : seg.newCount
       if (count <= 0) continue
       const baseLine = side === 'left' ? seg.oldLine : seg.newLine
@@ -141,7 +141,7 @@ export function extractSplitSelectionText(
   if (options?.isPartial && options.layout) {
     const out: string[] = []
     for (const seg of options.layout.segments) {
-      if (seg.kind === 'fold') continue
+      if (seg.kind === 'fold' || seg.kind === 'note') continue
       const count =
         seg.kind === 'same' ? seg.count : selection.side === 'left' ? seg.oldCount : seg.newCount
       if (count <= 0) continue
@@ -282,7 +282,7 @@ export function lineAtSplitY(
   let lastHit: SplitYLineHit | null = null
 
   const segmentLines = (seg: (typeof segments)[number]) => {
-    if (seg.kind === 'fold') return null
+    if (seg.kind === 'fold' || seg.kind === 'note') return null
     const count = seg.kind === 'same' ? seg.count : side === 'left' ? seg.oldCount : seg.newCount
     if (count <= 0) return null
     return {
@@ -291,6 +291,7 @@ export function lineAtSplitY(
       baseLine: side === 'left' ? seg.oldLine : seg.newLine,
       baseIndex: side === 'left' ? seg.oldIndex : seg.newIndex,
       count,
+      notes: seg.kind === 'change' ? seg.notes : undefined,
     }
   }
 
@@ -306,9 +307,26 @@ export function lineAtSplitY(
         return { line: info.baseLine, lineIndex: info.baseIndex, edge: 'before' }
       }
       if (contentY < info.y + info.h) {
+        let adjustedY = contentY
+        if (info.notes) {
+          for (const note of info.notes) {
+            if (note.side !== side) continue
+            if (contentY >= note.y + note.height) {
+              adjustedY -= note.height
+            } else if (contentY >= note.y) {
+              const upper = contentY < note.y + note.height / 2
+              const k = upper ? note.afterOffset : Math.min(info.count - 1, note.afterOffset + 1)
+              return {
+                line: info.baseLine + k,
+                lineIndex: info.baseIndex + k,
+                edge: upper ? 'after' : 'before',
+              }
+            }
+          }
+        }
         const k = Math.max(
           0,
-          Math.min(info.count - 1, Math.floor((contentY - info.y) / layout.rowHeight)),
+          Math.min(info.count - 1, Math.floor((adjustedY - info.y) / layout.rowHeight)),
         )
         return {
           line: info.baseLine + k,
@@ -324,7 +342,7 @@ export function lineAtSplitY(
       continue
     }
 
-    if (seg.kind === 'fold') {
+    if (seg.kind === 'fold' || seg.kind === 'note') {
       const y = side === 'left' ? seg.yl : seg.yr
       const h = side === 'left' ? seg.hl : seg.hr
       if (contentY >= y && contentY < y + h) {

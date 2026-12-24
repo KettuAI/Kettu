@@ -464,6 +464,7 @@ import type {
   MemoryProvidersUpdate,
   MemoryScope,
 } from './memory'
+import type { GitDiscussionsContract } from './git-discussions'
 import { GIT_COMMIT_ACTION_METHODS } from './git'
 import type {
   BranchGraphPage,
@@ -2399,6 +2400,7 @@ export interface HostContract
     PluginContract,
     ArtifactEditsContract,
     GitDiffContract,
+    GitDiscussionsContract,
     GitSwitchContract,
     GitStashContract,
     GitCommitActionContract {
@@ -5825,6 +5827,9 @@ export const HOST_METHODS = [
   'git.mergePullRequest',
   'git.checkFailures',
   'git.pullRequestFiles',
+  'git.pullRequestDiscussions',
+  'git.replyPullRequestDiscussion',
+  'git.resolvePullRequestDiscussion',
   'git.commit',
   'git.changes',
   'git.commitMessage',
