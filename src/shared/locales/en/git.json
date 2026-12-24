@@ -191,7 +191,8 @@
       "abort": "Abort",
       "resolveFirst": "Resolve the conflicts first",
       "continueHint": "Continue the operation in progress",
-      "abortHint": "Abort and restore the state before"
+      "abortHint": "Abort and restore the state before",
+      "step": "{{current}} of {{total}}"
     },
     "openRepository": "Open repository on GitHub",
     "openRepositoryGitLab": "Open repository on GitLab",
@@ -248,6 +249,11 @@
       "retry": "Retry",
       "discardFile": "Discard changes",
       "discardFileEllipsis": "Discard…",
+      "tickMany": "Tick {{count}} files",
+      "untickMany": "Untick {{count}} files",
+      "copyPaths": "Copy {{count}} paths",
+      "stashManyEllipsis": "Stash {{count}} files…",
+      "discardManyEllipsis": "Discard {{count}} files…",
       "binary": "Binary file, no inline preview.",
       "tooLarge": "Changes are too large for an inline preview.",
       "tooLargeDiff": "Changes exceed the 256 KB preview limit.",
@@ -313,15 +319,28 @@
       "loadMore": "Load more commits",
       "noChangedFiles": "No file changes in this commit.",
       "noWorkingTreeDiff": "No differences with the working tree.",
+      "noCommitsDiff": "No differences between these commits.",
       "commitActions": "Commit actions",
+      "multi": {
+        "selectedCount": "{{count}} commits selected",
+        "filesCount_one": "{{count}} file",
+        "filesCount_other": "{{count}} files",
+        "noChangedFiles": "No file changes in these commits.",
+        "truncated": "Showing files from the first {{count}} selected commits."
+      },
       "menu": {
+        "compareFirstAndLast": "Compare first and last",
         "compareWorkingTree": "Compare with working tree",
         "newBranchFromHere": "New branch from here…",
         "tag": "Tag…",
         "cherryPickOnto": "Cherry-pick onto {{branch}}",
         "cherryPick": "Cherry-pick",
+        "cherryPickManyOnto": "Cherry-pick {{count}} commits onto {{branch}}",
+        "cherryPickMany": "Cherry-pick {{count}} commits",
         "revertCommit": "Revert this commit",
+        "revertMany": "Revert {{count}} commits",
         "copyId": "Copy ID",
+        "copyIds": "Copy {{count}} IDs",
         "cherryPickReason": {
           "merge": "Can’t cherry-pick a merge commit",
           "onBranch": "Already on this branch",
@@ -336,7 +355,8 @@
         },
         "actionReason": {
           "operation": "Finish the operation in progress first",
-          "busy": "Waiting for the current operation"
+          "busy": "Waiting for the current operation",
+          "singleOnly": "Only available for a single commit"
         }
       },
       "authors": {
@@ -681,7 +701,11 @@
     },
     "saveStash": {
       "title": "Stash current changes",
-      "description": "Save your working tree changes to the stash. You can pop them anytime from More."
+      "description": "Save your working tree changes to the stash. You can pop them anytime from More.",
+      "titleMany_one": "Stash {{count}} file",
+      "titleMany_other": "Stash {{count}} files",
+      "descriptionMany_one": "Save this selected file to the stash and leave other changes in the working tree.",
+      "descriptionMany_other": "Save the {{count}} selected files to the stash and leave other changes in the working tree."
     },
     "dropStash": {
       "title": "Drop {{ref}}?",
@@ -838,18 +862,26 @@
     "discarded_one": "Discarded the changes to {{count}} file",
     "discarded_other": "Discarded the changes to {{count}} files",
     "stashed": "Saved changes to stash",
+    "stashedMany_one": "Saved {{count}} file to stash",
+    "stashedMany_other": "Saved {{count}} files to stash",
     "stashApplied": "Applied {{ref}}",
     "stashPopped": "Popped {{ref}}",
     "stashDropped": "Dropped {{ref}}",
     "tagCreated": "Created tag {{tag}}",
     "cherryPicked": "Cherry-picked {{oid}} onto {{branch}}",
+    "cherryPickedMany": "Cherry-picked {{count}} commits onto {{branch}}",
     "cherryPickConflict_one": "Cherry-pick stopped on 1 conflict",
     "cherryPickConflict_other": "Cherry-pick stopped on {{count}} conflicts",
+    "cherryPickConflictStep_one": "Cherry-pick stopped on 1 conflict ({{current}} of {{total}})",
+    "cherryPickConflictStep_other": "Cherry-pick stopped on {{count}} conflicts ({{current}} of {{total}})",
     "cherryPickContinued": "Finished cherry-pick",
     "cherryPickAborted": "Aborted cherry-pick and restored previous state",
     "reverted": "Reverted {{oid}}",
+    "revertedMany": "Reverted {{count}} commits",
     "revertConflict_one": "Revert stopped on 1 conflict",
     "revertConflict_other": "Revert stopped on {{count}} conflicts",
+    "revertConflictStep_one": "Revert stopped on 1 conflict ({{current}} of {{total}})",
+    "revertConflictStep_other": "Revert stopped on {{count}} conflicts ({{current}} of {{total}})",
     "revertContinued": "Finished revert",
     "revertAborted": "Aborted revert and restored previous state",
     "stashedAndSwitched": "Stashed changes and switched to {{branch}}",

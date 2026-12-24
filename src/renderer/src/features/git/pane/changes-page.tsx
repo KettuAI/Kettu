@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
+  ArchiveArrowDownIcon,
   ArrowRight01Icon,
+  Cancel01Icon,
   Copy01Icon,
   Delete02Icon,
   File01Icon,
   FolderOpenIcon,
   GitCompareIcon,
+  Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { changeEntryKey, type ChangedFile, type GitStatus } from '@shared/git'
@@ -51,6 +54,8 @@ import {
   type GitFileTreeSection,
   type GitFileTreeSelection,
 } from '../parts/file-tree'
+import { folderCheckState } from '../parts/file-tree-model'
+import { EMPTY_LIST_SELECTION, type ListSelectionState } from '../parts/list-selection'
 import { ErrorRow } from '../rows'
 import { projectRelative } from '../sync'
 import { type Loaded, peekFileDiff, useFileDiff } from '../use-git-data'
@@ -119,6 +124,7 @@ export function ChangesPage({
   const { data, error } = changes
   const leftOut = useGitStore((s) => s.leftOut[projectPath] ?? NO_PATHS)
   const ask = useGitStore((s) => s.commitAsk[projectPath])
+  const running = useGitStore((s) => s.running[projectPath] ?? null)
   // The change the panel's diff tab shows or showed last, whose row is marked.
   const shown = useViewStore((s) => s.sideDoc[panel])
   const blocked = !!status.operation || status.changes.conflicted > 0
@@ -247,16 +253,45 @@ export function ChangesPage({
         ? shown.slice(diffPrefix.length)
         : null
   const rowPanelProjectPath = isSubRepo ? ownerFolder : undefined
-  // The row last used is the selected one, until the panel shows another file's change.
-  const [picked, setPicked] = useState<{ key: string; shown: string | null } | null>(null)
-  const pickedKey =
-    selectedFilePath !== undefined ? null : picked && picked.shown === shownPath ? picked.key : null
-  const handlePick = useCallback(
-    (key: string, file: ChangedFile | null) => {
-      setPicked({ key, shown: shownPath })
-      onSelectFile?.(file)
+  // Multi-selection state for rows; resets when an external diff tab / F7 stepper navigates to
+  // a different file.
+  const [selectionHolder, setSelectionHolder] = useState<{
+    projectPath: string
+    state: ListSelectionState
+    prevShown: string | null
+    expectedShown: string | null
+  }>(() => ({
+    projectPath,
+    state: EMPTY_LIST_SELECTION,
+    prevShown: shownPath,
+    expectedShown: shownPath,
+  }))
+  const selectionMatchesShown =
+    selectionHolder.projectPath === projectPath &&
+    (selectedFilePath !== undefined
+      ? shownPath === selectionHolder.expectedShown
+      : shownPath === selectionHolder.prevShown || shownPath === selectionHolder.expectedShown)
+  const treeSelectionState = selectionMatchesShown ? selectionHolder.state : EMPTY_LIST_SELECTION
+
+  const handleSelectionStateChange = useCallback(
+    (next: ListSelectionState, activeFile: ChangedFile | null) => {
+      const expectedShown =
+        selectedFilePath !== undefined
+          ? (activeFile?.path ?? shownPath)
+          : next.selected.size === 1 && activeFile
+            ? activeFile.path
+            : shownPath
+      setSelectionHolder({
+        projectPath,
+        state: next,
+        prevShown: shownPath,
+        expectedShown,
+      })
+      if (activeFile || next.selected.size <= 1) {
+        onSelectFile?.(activeFile)
+      }
     },
-    [shownPath, onSelectFile],
+    [projectPath, selectedFilePath, shownPath, onSelectFile],
   )
 
   const handleTick = useCallback(
@@ -316,6 +351,41 @@ export function ChangesPage({
       })
     },
     [status.projectPath, duplicatePaths],
+  )
+
+  const discardMany = useCallback(
+    (selectedFiles: readonly ChangedFile[]) => {
+      const cleanSelected = committable(selectedFiles)
+      if (cleanSelected.length === 0) return
+      const entries = cleanSelected.map((file) => ({ path: file.path, status: file.status }))
+      const hasAmbiguous = cleanSelected.some((file) => duplicatePaths.has(file.path))
+      openGitDialog(status.projectPath, {
+        kind: 'discard',
+        entries,
+        ...(hasAmbiguous ? {} : { paths: cleanSelected.map((file) => file.path) }),
+      })
+    },
+    [status.projectPath, duplicatePaths],
+  )
+
+  const stashMany = useCallback(
+    (selectedFiles: readonly ChangedFile[]) => {
+      const cleanSelected = committable(selectedFiles)
+      if (cleanSelected.length === 0) return
+      const pathSet = new Set<string>()
+      for (const file of cleanSelected) {
+        pathSet.add(file.path)
+        if (file.oldPath) pathSet.add(file.oldPath)
+      }
+      openGitDialog(status.projectPath, {
+        kind: 'saveStash',
+        files,
+        changesError: changes.error,
+        paths: [...pathSet],
+        selectedFiles: cleanSelected,
+      })
+    },
+    [status.projectPath, files, changes.error],
   )
 
   const projectFileOf = useCallback(
@@ -539,6 +609,68 @@ export function ChangesPage({
     ],
   )
 
+  const renderMultiContextMenu = useCallback(
+    (selectedFiles: readonly ChangedFile[]) => {
+      const count = selectedFiles.length
+      const cleanSelected = committable(selectedFiles)
+      const tickable = !hasConflicts ? cleanSelected : []
+      const allTicked =
+        tickable.length > 0 &&
+        folderCheckState(tickable, (file) => (leftOutSet.has(file) ? 'off' : 'on')) === 'on'
+      const canStash =
+        !blocked && status.head.oid !== null && cleanSelected.length > 0 && running === null
+      const canDiscard = !discardBlocked && cleanSelected.length > 0
+      const allPaths = selectedFiles.map((file) => hostFilePath(repoRoot, file.path)).join('\n')
+
+      return (
+        <>
+          {tickable.length > 0 && (
+            <DropdownMenuItem onClick={() => handleTickFolder(tickable, !allTicked)}>
+              <Glyph icon={allTicked ? Cancel01Icon : Tick02Icon} size={14} />
+              {t(allTicked ? 'pane.changes.untickMany' : 'pane.changes.tickMany', {
+                count: tickable.length,
+              })}
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem onClick={() => copyFilePathText(allPaths)}>
+            <Glyph icon={Copy01Icon} size={14} />
+            {t('pane.changes.copyPaths', { count })}
+          </DropdownMenuItem>
+          {cleanSelected.length > 0 && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem disabled={!canStash} onClick={() => stashMany(cleanSelected)}>
+                <Glyph icon={ArchiveArrowDownIcon} size={14} />
+                {t('pane.changes.stashManyEllipsis', { count: cleanSelected.length })}
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                variant="destructive"
+                disabled={!canDiscard}
+                onClick={() => discardMany(cleanSelected)}
+              >
+                <Glyph icon={Delete02Icon} size={14} />
+                {t('pane.changes.discardManyEllipsis', { count: cleanSelected.length })}
+              </DropdownMenuItem>
+            </>
+          )}
+        </>
+      )
+    },
+    [
+      hasConflicts,
+      leftOutSet,
+      blocked,
+      status.head.oid,
+      running,
+      discardBlocked,
+      repoRoot,
+      handleTickFolder,
+      stashMany,
+      discardMany,
+      t,
+    ],
+  )
+
   const renderInlineDiff = useCallback(
     (file: ChangedFile, panelId: string) => {
       const name = file.path.slice(file.path.lastIndexOf('/') + 1)
@@ -585,10 +717,11 @@ export function ChangesPage({
       <GitFileTree
         sections={sections}
         selection={selection}
-        selectedKey={pickedKey}
+        multiSelect
+        selectionState={treeSelectionState}
+        onSelectionStateChange={handleSelectionStateChange}
         selectedFilePath={shownPath}
         showLineCounts={showLineCounts}
-        onSelectKey={handlePick}
         onOpenFile={handleOpenFile}
         onToggleInline={handleToggleInline}
         expandedInlineKeys={expandedPaths}
@@ -596,6 +729,7 @@ export function ChangesPage({
         renderFileActions={onPreviewFile ? undefined : renderFileActions}
         fileActionSlots={onPreviewFile ? 0 : 2}
         renderFileContextMenu={renderFileContextMenu}
+        renderMultiContextMenu={renderMultiContextMenu}
         resetKey={projectPath}
         aria-label={t('pane.tab.changes')}
       />

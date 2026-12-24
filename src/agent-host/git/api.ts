@@ -186,10 +186,10 @@ export interface GitServiceApi {
   ): Promise<{ status: GitStatus } & DiffUndoRevertOutcome>
   /** Lists stash entries for the repository, newest first (`stash@{0}` first). */
   stashes(projectPath: string): Promise<StashEntry[]>
-  /** Saves working tree changes onto the stash stack. */
+  /** Saves working tree changes (optionally restricted to `paths`) onto the stash stack. */
   stashPush(
     projectPath: string,
-    options?: { message?: string; includeUntracked?: boolean },
+    options?: { message?: string; includeUntracked?: boolean; paths?: string[] },
   ): Promise<GitOperation>
   /** Applies a stash entry onto the working tree while keeping it on the stack. */
   stashApply(projectPath: string, ref: string, oid?: string): Promise<GitOperation>
@@ -206,10 +206,10 @@ export interface GitServiceApi {
   ): Promise<GitOperation>
   /** Creates a local tag on commit `oid`, annotated when `message` is non-blank. */
   createTag(projectPath: string, name: string, oid: string, message?: string): Promise<GitOperation>
-  /** Cherry-picks commit `oid` onto HEAD as a new commit, or stops cleanly on conflicts. */
-  cherryPick(projectPath: string, oid: string): Promise<GitCommitActionResult>
-  /** Reverts commit `oid` as a new commit, or stops cleanly on conflicts. */
-  revert(projectPath: string, oid: string): Promise<GitCommitActionResult>
+  /** Cherry-picks one or more commits (oldest to newest) onto HEAD, or stops cleanly on conflicts. */
+  cherryPick(projectPath: string, oid: string | readonly string[]): Promise<GitCommitActionResult>
+  /** Reverts one or more commits (newest to oldest) as new commits, or stops cleanly on conflicts. */
+  revert(projectPath: string, oid: string | readonly string[]): Promise<GitCommitActionResult>
   /** Continues a stopped cherry-pick or revert once conflicts are resolved. */
   continueOperation(
     projectPath: string,
@@ -219,6 +219,8 @@ export interface GitServiceApi {
   abortOperation(projectPath: string, kind?: GitResumableOperation): Promise<GitOperation>
   /** Lists files differing between commit `oid` and the working tree (including untracked). */
   compareWorkingTree(projectPath: string, oid: string): Promise<ChangedFile[]>
+  /** Lists files differing between commit `base` and commit `head`. */
+  compareCommits(projectPath: string, base: string, head: string): Promise<ChangedFile[]>
   /** Opens a pull request, or finds the open one that stands in its way, with `existing` set. */
   createPullRequest(
     projectPath: string,

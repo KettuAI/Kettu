@@ -184,7 +184,8 @@
       "abort": "放弃",
       "resolveFirst": "请先解决冲突",
       "continueHint": "继续当前正在进行的操作",
-      "abortHint": "放弃操作并回到操作前的状态"
+      "abortHint": "放弃操作并回到操作前的状态",
+      "step": "第 {{current}} 个，共 {{total}} 个"
     },
     "openRepository": "在 GitHub 上打开仓库",
     "openRepositoryGitLab": "在 GitLab 上打开仓库",
@@ -238,6 +239,11 @@
       "retry": "重试",
       "discardFile": "放弃更改",
       "discardFileEllipsis": "丢弃…",
+      "tickMany": "勾选 {{count}} 个文件",
+      "untickMany": "取消勾选 {{count}} 个文件",
+      "copyPaths": "复制 {{count}} 个路径",
+      "stashManyEllipsis": "储藏 {{count}} 个文件…",
+      "discardManyEllipsis": "丢弃 {{count}} 个文件…",
       "binary": "二进制文件，无法行内预览。",
       "tooLarge": "改动过大，无法行内预览。",
       "tooLargeDiff": "改动超过 256 KB 预览上限，无法预览。",
@@ -303,15 +309,27 @@
       "loadMore": "加载更多提交",
       "noChangedFiles": "这个提交没有文件改动。",
       "noWorkingTreeDiff": "和工作区没有差异。",
+      "noCommitsDiff": "这两个提交之间没有差异。",
       "commitActions": "提交操作",
+      "multi": {
+        "selectedCount": "已选 {{count}} 个提交",
+        "filesCount_other": "{{count}} 个文件",
+        "noChangedFiles": "这些提交没有文件改动。",
+        "truncated": "仅显示前 {{count}} 个选中提交的文件。"
+      },
       "menu": {
+        "compareFirstAndLast": "对比第一个和最后一个",
         "compareWorkingTree": "和工作区对比",
         "newBranchFromHere": "从这里新建分支…",
         "tag": "打标签…",
         "cherryPickOnto": "拣选到 {{branch}}",
         "cherryPick": "拣选",
+        "cherryPickManyOnto": "拣选 {{count}} 个提交到 {{branch}}",
+        "cherryPickMany": "拣选 {{count}} 个提交",
         "revertCommit": "还原这个提交",
+        "revertMany": "还原 {{count}} 个提交",
         "copyId": "复制哈希",
+        "copyIds": "复制 {{count}} 个哈希",
         "cherryPickReason": {
           "merge": "合并提交不能拣选",
           "onBranch": "此分支已有这个提交",
@@ -326,7 +344,8 @@
         },
         "actionReason": {
           "operation": "先完成正在进行的操作",
-          "busy": "等待正在进行的操作结束"
+          "busy": "等待正在进行的操作结束",
+          "singleOnly": "仅支持单个提交"
         }
       },
       "authors": {
@@ -658,7 +677,9 @@
     },
     "saveStash": {
       "title": "储藏当前更改",
-      "description": "把当前工作区的更改先收起来，随时可以从「更多」里取出。"
+      "description": "把当前工作区的更改先收起来，随时可以从「更多」里取出。",
+      "titleMany_other": "储藏 {{count}} 个文件",
+      "descriptionMany_other": "将选中的 {{count}} 个文件存为储藏，其余更改保留在工作区。"
     },
     "dropStash": {
       "title": "删除 {{ref}}？",
@@ -800,16 +821,21 @@
     "discardedOne": "已丢弃 {{name}} 的更改",
     "discarded_other": "已丢弃 {{count}} 个文件的更改",
     "stashed": "已将更改储藏起来",
+    "stashedMany_other": "已将 {{count}} 个文件储藏起来",
     "stashApplied": "已应用 {{ref}}",
     "stashPopped": "已取出 {{ref}}",
     "stashDropped": "已删除 {{ref}}",
     "tagCreated": "已打标签 {{tag}}",
     "cherryPicked": "已将 {{oid}} 拣选到 {{branch}}",
+    "cherryPickedMany": "已将 {{count}} 个提交拣选到 {{branch}}",
     "cherryPickConflict_other": "拣选停在 {{count}} 个冲突上",
+    "cherryPickConflictStep_other": "拣选停在 {{count}} 个冲突上（第 {{current}} 个，共 {{total}} 个）",
     "cherryPickContinued": "已完成拣选",
     "cherryPickAborted": "已放弃拣选，工作区已恢复",
     "reverted": "已还原 {{oid}}",
+    "revertedMany": "已还原 {{count}} 个提交",
     "revertConflict_other": "还原停在 {{count}} 个冲突上",
+    "revertConflictStep_other": "还原停在 {{count}} 个冲突上（第 {{current}} 个，共 {{total}} 个）",
     "revertContinued": "已完成还原",
     "revertAborted": "已放弃还原，工作区已恢复",
     "stashedAndSwitched": "已储藏更改并切换到 {{branch}}",

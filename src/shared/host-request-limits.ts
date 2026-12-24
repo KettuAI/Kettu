@@ -591,6 +591,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'git.continueOperation': NONE,
   'git.abortOperation': AGENT_MS,
   'git.compareWorkingTree': AGENT_MS,
+  'git.compareCommits': AGENT_MS,
   'git.pullRequest': AGENT_MS,
   'git.issue': AGENT_MS,
   'git.stack': AGENT_MS,

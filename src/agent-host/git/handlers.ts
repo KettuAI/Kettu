@@ -246,8 +246,8 @@ export function gitHandlers(deps: GitHandlerDeps): Pick<Handlers, GitMethod> {
         return outcome
       }),
     'git.stashes': ({ projectPath }) => gitProjectCall(projectPath, (g, p) => g.stashes(p)),
-    'git.stashPush': ({ projectPath, message, includeUntracked }) =>
-      gitProjectCall(projectPath, (g, p) => g.stashPush(p, { message, includeUntracked })),
+    'git.stashPush': ({ projectPath, message, includeUntracked, paths }) =>
+      gitProjectCall(projectPath, (g, p) => g.stashPush(p, { message, includeUntracked, paths })),
     'git.stashApply': ({ projectPath, ref, oid }) =>
       gitProjectCall(projectPath, (g, p) => g.stashApply(p, ref, oid)),
     'git.stashPop': ({ projectPath, ref, oid }) =>
@@ -258,15 +258,18 @@ export function gitHandlers(deps: GitHandlerDeps): Pick<Handlers, GitMethod> {
       gitProjectCall(projectPath, (g, p) => g.createBranch(p, branch, from, checkout)),
     'git.createTag': ({ projectPath, name, oid, message }) =>
       gitProjectCall(projectPath, (g, p) => g.createTag(p, name, oid, message)),
-    'git.cherryPick': ({ projectPath, oid }) =>
-      gitProjectCall(projectPath, (g, p) => g.cherryPick(p, oid)),
-    'git.revert': ({ projectPath, oid }) => gitProjectCall(projectPath, (g, p) => g.revert(p, oid)),
+    'git.cherryPick': ({ projectPath, oid, oids }) =>
+      gitProjectCall(projectPath, (g, p) => g.cherryPick(p, oids ?? oid!)),
+    'git.revert': ({ projectPath, oid, oids }) =>
+      gitProjectCall(projectPath, (g, p) => g.revert(p, oids ?? oid!)),
     'git.continueOperation': ({ projectPath, kind }) =>
       gitProjectCall(projectPath, (g, p) => g.continueOperation(p, kind)),
     'git.abortOperation': ({ projectPath, kind }) =>
       gitProjectCall(projectPath, (g, p) => g.abortOperation(p, kind)),
     'git.compareWorkingTree': ({ projectPath, oid }) =>
       gitProjectCall(projectPath, (g, p) => g.compareWorkingTree(p, oid)),
+    'git.compareCommits': ({ projectPath, base, head }) =>
+      gitProjectCall(projectPath, (g, p) => g.compareCommits(p, base, head)),
     'git.pullRequest': ({ url, fresh }) => gitCall((g) => g.pullRequest(url, fresh)),
     'git.issue': ({ url, fresh }) => gitCall((g) => g.issue(url, fresh)),
     'git.stack': ({ url, fresh }) => gitCall((g) => g.stack(url, fresh)),

@@ -7,6 +7,7 @@ import {
   GIT_CHANGES_LIMIT,
   isValidBranchName,
   isValidTagName,
+  MAX_COMMIT_ACTION_OIDS,
   MAX_TAG_MESSAGE_LENGTH,
   type ChangedFile,
   type GitCommitActionFailure,
@@ -267,6 +268,95 @@ async function hasOperationHead(gitDir: string, kind: GitResumableOperation): Pr
   }
 }
 
+async function hasSequencer(gitDir: string): Promise<boolean> {
+  try {
+    await stat(join(gitDir, 'sequencer', 'todo'))
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Resolves one or more raw commit OIDs, deduplicates them, and orders them topologically
+ * (breaking ties by commit timestamp via `git rev-list --date-order`) so cherry-pick always runs
+ * oldest-to-newest and revert always runs newest-to-oldest regardless of selection click order.
+ */
+export async function orderCommitOids(
+  exec: Exec,
+  root: string,
+  raw: string | readonly string[],
+  order: 'oldest-first' | 'newest-first',
+): Promise<string[]> {
+  const input = typeof raw === 'string' ? [raw] : [...raw]
+  if (input.length === 0 || input.length > MAX_COMMIT_ACTION_OIDS) {
+    throw new HostError(
+      'invalid_params',
+      `oids must contain 1 to ${MAX_COMMIT_ACTION_OIDS} commit ids`,
+    )
+  }
+  // Resolve sequentially so the first invalid or missing commit is reported deterministically.
+  const unique: string[] = []
+  const seen = new Set<string>()
+  for (const rawOid of input) {
+    const resolved = await resolveCommitOid(exec, root, rawOid)
+    if (!seen.has(resolved)) {
+      seen.add(resolved)
+      unique.push(resolved)
+    }
+  }
+  if (unique.length <= 1) return unique
+
+  const filterOrdered = (stdout: string): string[] => {
+    const out: string[] = []
+    const added = new Set<string>()
+    for (const rawLine of stdout.split(/\r?\n/)) {
+      const oid = rawLine.trim().toLowerCase()
+      if (oid === '' || !seen.has(oid) || added.has(oid)) continue
+      added.add(oid)
+      out.push(oid)
+    }
+    return out
+  }
+
+  let newestFirst: string[] | null = null
+  const mergeBase = await exec('git', ['merge-base', '--octopus', ...unique], {
+    cwd: root,
+    timeoutMs: GIT_TIMEOUT_MS,
+  })
+  if (mergeBase.failure === null && mergeBase.code === 0) {
+    const baseOid = mergeBase.stdout.trim().toLowerCase()
+    if (FULL_OID_RE.test(baseOid)) {
+      const baseParents = await readCommitParents(exec, root, baseOid)
+      const stopArgs = baseParents.map((parent) => `^${parent}`)
+      const bounded = await exec('git', ['rev-list', '--date-order', ...unique, ...stopArgs], {
+        cwd: root,
+        timeoutMs: GIT_TIMEOUT_MS,
+      })
+      if (bounded.failure === null && bounded.code === 0) {
+        const ordered = filterOrdered(bounded.stdout)
+        if (ordered.length === unique.length) newestFirst = ordered
+      }
+    }
+  }
+
+  if (newestFirst === null) {
+    const unbounded = await exec('git', ['rev-list', '--date-order', ...unique], {
+      cwd: root,
+      timeoutMs: GIT_TIMEOUT_MS,
+    })
+    if (unbounded.failure !== null || unbounded.code !== 0) {
+      throw new Error(commandFailureText('git rev-list', unbounded))
+    }
+    newestFirst = filterOrdered(unbounded.stdout)
+    for (const oid of unique) {
+      if (!newestFirst.includes(oid)) newestFirst.push(oid)
+    }
+  }
+
+  return order === 'newest-first' ? newestFirst : [...newestFirst].reverse()
+}
+
 function timeoutOrError(command: string, timeoutMs: number, result: ExecResult): Error {
   const log = logOf(result)
   if (result.failure === 'timeout') {
@@ -368,12 +458,12 @@ async function runCommitOperation(
   root: string,
   gitDir: string,
   kind: GitResumableOperation,
-  resolvedOid: string,
+  resolvedOids: readonly string[],
 ): Promise<CommitActionOutcome> {
   const args =
     kind === 'cherry-pick'
-      ? ['-c', 'core.quotepath=false', 'cherry-pick', resolvedOid]
-      : ['-c', 'core.quotepath=false', 'revert', '--no-edit', resolvedOid]
+      ? ['-c', 'core.quotepath=false', 'cherry-pick', ...resolvedOids]
+      : ['-c', 'core.quotepath=false', 'revert', '--no-edit', ...resolvedOids]
   const result = await exec('git', args, {
     cwd: root,
     timeoutMs: COMMIT_TIMEOUT_MS,
@@ -400,7 +490,7 @@ async function runCommitOperation(
       throw fail(
         'conflict',
         t(kind === 'cherry-pick' ? 'git.emptyCherryPick' : 'git.emptyRevert'),
-        { reason: 'empty', oid: resolvedOid, log },
+        { reason: 'empty', oid: resolvedOids[0], log },
       )
     }
   }
@@ -409,6 +499,14 @@ async function runCommitOperation(
   if (overwritten.length === 0 && isStagedChangesBlockedMessage(result.stderr)) {
     overwritten = await readStagedFiles(exec, root)
   }
+  // Multi-commit cherry-pick/revert leaves `.git/sequencer/` (and any earlier commits in the batch)
+  // when a later commit fails with would-overwrite; abort cleanly back to the pre-batch state.
+  if (await hasSequencer(gitDir)) {
+    await exec('git', ['-c', 'core.quotepath=false', kind, '--abort'], {
+      cwd: root,
+      timeoutMs: SWITCH_TIMEOUT_MS,
+    })
+  }
   if (overwritten.length > 0) {
     throw overwrittenError(overwritten, log)
   }
@@ -416,51 +514,56 @@ async function runCommitOperation(
 }
 
 /**
- * Cherry-picks `oid` onto `HEAD` as a new commit. Refuses merge commits, commits already on the
- * current branch, and uncommitted changes that would be overwritten; stops cleanly on conflicts.
+ * Cherry-picks one or more commits onto `HEAD` from oldest to newest, each as its own commit.
+ * Refuses merge commits, commits already on the current branch, and uncommitted changes that would
+ * be overwritten; stops cleanly on conflicts with sequencer state persisted for continue or abort.
  */
 export async function cherryPickCommit(
   exec: Exec,
   root: string,
   gitDir: string,
-  rawOid: string,
+  rawOids: string | readonly string[],
 ): Promise<CommitActionOutcome> {
-  const resolvedOid = await resolveCommitOid(exec, root, rawOid)
-  const parents = await readCommitParents(exec, root, resolvedOid)
-  if (parents.length > 1) {
-    throw fail('conflict', t('git.mergeCommitNoCherryPick'), {
-      reason: 'merge-commit',
-      oid: resolvedOid,
-    })
+  const ordered = await orderCommitOids(exec, root, rawOids, 'oldest-first')
+  for (const resolvedOid of ordered) {
+    const parents = await readCommitParents(exec, root, resolvedOid)
+    if (parents.length > 1) {
+      throw fail('conflict', t('git.mergeCommitNoCherryPick'), {
+        reason: 'merge-commit',
+        oid: resolvedOid,
+      })
+    }
+    if (await isCommitAncestorOfHead(exec, root, resolvedOid)) {
+      throw fail('conflict', t('git.commitAlreadyOnBranch'), {
+        reason: 'already-on-branch',
+        oid: resolvedOid,
+      })
+    }
   }
-  if (await isCommitAncestorOfHead(exec, root, resolvedOid)) {
-    throw fail('conflict', t('git.commitAlreadyOnBranch'), {
-      reason: 'already-on-branch',
-      oid: resolvedOid,
-    })
-  }
-  return runCommitOperation(exec, root, gitDir, 'cherry-pick', resolvedOid)
+  return runCommitOperation(exec, root, gitDir, 'cherry-pick', ordered)
 }
 
 /**
- * Reverts `oid` by creating a new commit. Refuses merge commits and uncommitted changes that would
- * be overwritten; stops cleanly on conflicts.
+ * Reverts one or more commits from newest to oldest, each as its own commit. Refuses merge commits
+ * and uncommitted changes that would be overwritten; stops cleanly on conflicts.
  */
 export async function revertCommit(
   exec: Exec,
   root: string,
   gitDir: string,
-  rawOid: string,
+  rawOids: string | readonly string[],
 ): Promise<CommitActionOutcome> {
-  const resolvedOid = await resolveCommitOid(exec, root, rawOid)
-  const parents = await readCommitParents(exec, root, resolvedOid)
-  if (parents.length > 1) {
-    throw fail('conflict', t('git.mergeCommitNoRevert'), {
-      reason: 'merge-commit',
-      oid: resolvedOid,
-    })
+  const ordered = await orderCommitOids(exec, root, rawOids, 'newest-first')
+  for (const resolvedOid of ordered) {
+    const parents = await readCommitParents(exec, root, resolvedOid)
+    if (parents.length > 1) {
+      throw fail('conflict', t('git.mergeCommitNoRevert'), {
+        reason: 'merge-commit',
+        oid: resolvedOid,
+      })
+    }
   }
-  return runCommitOperation(exec, root, gitDir, 'revert', resolvedOid)
+  return runCommitOperation(exec, root, gitDir, 'revert', ordered)
 }
 
 /**
@@ -502,6 +605,13 @@ export async function continueCommitOperation(
     if (isEmptyOperationMessage(log)) {
       throw fail('conflict', t('git.operationEmptyContinue'), { reason: 'empty', log })
     }
+  }
+  let overwritten = parseOverwrittenFiles(result.stderr)
+  if (overwritten.length === 0 && isStagedChangesBlockedMessage(result.stderr)) {
+    overwritten = await readStagedFiles(exec, root)
+  }
+  if (overwritten.length > 0) {
+    throw overwrittenError(overwritten, log)
   }
   throw new Error(log || failureText(result))
 }
@@ -579,6 +689,32 @@ export async function readCommitToWorkingTreeFiles(
   return files
 }
 
+/**
+ * Lists files differing between commit `rawBase` and commit `rawHead`, capped at
+ * `GIT_CHANGES_LIMIT`.
+ */
+export async function readCommitsDiffFiles(
+  exec: Exec,
+  root: string,
+  rawBase: string,
+  rawHead: string,
+): Promise<ChangedFile[]> {
+  const [resolvedBase, resolvedHead] = await Promise.all([
+    resolveCommitOid(exec, root, rawBase),
+    resolveCommitOid(exec, root, rawHead),
+  ])
+  const git = (args: readonly string[]): Promise<ExecResult> =>
+    exec('git', args, { cwd: root, timeoutMs: GIT_TIMEOUT_MS })
+  const [names, numbers] = await Promise.all([
+    git(['diff', '--no-ext-diff', '-z', '-M', '--name-status', resolvedBase, resolvedHead, '--']),
+    git(['diff', '--no-ext-diff', '-z', '-M', '--numstat', resolvedBase, resolvedHead, '--']),
+  ])
+  return withLineCounts(
+    parseNameStatus(expectOk('git diff', names).stdout),
+    parseNumstat(expectOk('git diff', numbers).stdout),
+  ).slice(0, GIT_CHANGES_LIMIT)
+}
+
 export interface CommitActionsDeps {
   exec: Exec
   locked<T>(
@@ -599,6 +735,7 @@ export type CommitActionsApi = Pick<
   | 'continueOperation'
   | 'abortOperation'
   | 'compareWorkingTree'
+  | 'compareCommits'
 >
 
 /** Binds commit-level write actions to the git service's per-repository lock and status checks. */
@@ -664,6 +801,11 @@ export function createCommitActions({
     async compareWorkingTree(projectPath, oid) {
       const root = await readRepo(projectPath)
       return readCommitToWorkingTreeFiles(exec, root, oid)
+    },
+
+    async compareCommits(projectPath, base, head) {
+      const root = await readRepo(projectPath)
+      return readCommitsDiffFiles(exec, root, base, head)
     },
   }
 }

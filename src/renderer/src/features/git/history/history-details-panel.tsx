@@ -10,6 +10,10 @@ import { prepareInlineDiff } from '../pane/inline-diff-model'
 import { ErrorRow } from '../rows'
 import { useCommit, useCommitFileDiff } from '../use-git-data'
 import { HistoryCommitDetails } from './history-commit-details'
+import {
+  HistoryMultiCommitDetails,
+  type AggregatedCommitFile,
+} from './history-multi-commit-details'
 
 const KEPT = { fromPanel: true }
 
@@ -18,6 +22,8 @@ export interface HistoryDetailsPanelProps {
   panelProjectPath?: string
   status: GitStatus
   commit: BranchGraphCommit | null
+  /** All selected commits in topological order (newest first); > 1 switches to multi-commit details. */
+  selectedCommits?: readonly BranchGraphCommit[]
   /** `'side'` stacks details above preview; `'bottom'` places them side-by-side when wide enough. */
   layout: 'side' | 'bottom'
   /** Available width in logical px when `layout === 'bottom'`. */
@@ -26,50 +32,106 @@ export interface HistoryDetailsPanelProps {
 }
 
 /**
- * Right (or bottom when narrow) details column for maximized History: reuses `HistoryCommitDetails`
- * in `'panel'` variant above an embedded read-only unified diff preview of the selected file.
+ * Right (or bottom when narrow) details column for maximized History: shows single-commit
+ * `HistoryCommitDetails` or multi-commit `HistoryMultiCommitDetails` above an embedded read-only
+ * unified diff preview of the selected file.
  */
 export const HistoryDetailsPanel = memo(function HistoryDetailsPanel({
   projectPath,
   panelProjectPath,
   status,
   commit,
+  selectedCommits,
   layout,
   containerWidth = 0,
   className,
 }: HistoryDetailsPanelProps) {
   const { t } = useTranslation('git')
-  const details = useCommit(projectPath, commit?.oid ?? '', commit !== null)
-  const [picked, setPicked] = useState<{ oid: string; path: string } | null>(null)
+  const isMulti = (selectedCommits?.length ?? 0) > 1
+  const multiKey = useMemo(
+    () => (isMulti ? selectedCommits!.map((item) => item.oid).join(',') : ''),
+    [isMulti, selectedCommits],
+  )
+  const details = useCommit(projectPath, commit?.oid ?? '', !isMulti && commit !== null)
+  const [picked, setPicked] = useState<{ scopeKey: string; path: string } | null>(null)
+  const [multiFilesState, setMultiFilesState] = useState<{
+    scopeKey: string
+    files: readonly AggregatedCommitFile[] | null
+  }>({ scopeKey: '', files: null })
 
-  const files = details.data?.files ?? null
-  const selectedFile = useMemo<ChangedFile | null>(() => {
-    if (!commit || !files || files.length === 0) return null
-    if (picked?.oid === commit.oid) {
-      const match = files.find((file) => file.path === picked.path)
+  const activeScopeKey = isMulti ? `multi:${multiKey}` : `single:${commit?.oid ?? ''}`
+  const singleFiles = details.data?.files ?? null
+  const multiFiles = multiFilesState.scopeKey === activeScopeKey ? multiFilesState.files : null
+
+  const selectedSingleFile = useMemo<ChangedFile | null>(() => {
+    if (isMulti || !commit || !singleFiles || singleFiles.length === 0) return null
+    if (picked?.scopeKey === activeScopeKey) {
+      const match = singleFiles.find((file) => file.path === picked.path)
       if (match) return match
     }
-    return files[0] ?? null
-  }, [commit, files, picked])
+    return singleFiles[0] ?? null
+  }, [activeScopeKey, commit, isMulti, picked, singleFiles])
 
-  const handleSelectFile = useCallback(
+  const selectedMultiFile = useMemo<AggregatedCommitFile | null>(() => {
+    if (!isMulti || !multiFiles || multiFiles.length === 0) return null
+    if (picked?.scopeKey === activeScopeKey) {
+      const match = multiFiles.find((file) => file.path === picked.path)
+      if (match) return match
+    }
+    return multiFiles[0] ?? null
+  }, [activeScopeKey, isMulti, multiFiles, picked])
+
+  const handleSelectSingleFile = useCallback(
     (file: ChangedFile) => {
-      if (!commit) return
-      setPicked({ oid: commit.oid, path: file.path })
+      setPicked({ scopeKey: activeScopeKey, path: file.path })
     },
-    [commit],
+    [activeScopeKey],
   )
 
+  const handleSelectMultiFile = useCallback(
+    (file: AggregatedCommitFile) => {
+      setPicked({ scopeKey: activeScopeKey, path: file.path })
+    },
+    [activeScopeKey],
+  )
+
+  const handleMultiFilesLoaded = useCallback(
+    (files: readonly AggregatedCommitFile[] | null) => {
+      setMultiFilesState({ scopeKey: activeScopeKey, files })
+    },
+    [activeScopeKey],
+  )
+
+  const previewTarget = useMemo(() => {
+    if (isMulti) {
+      return selectedMultiFile
+        ? {
+            file: selectedMultiFile,
+            oid: selectedMultiFile.refOid,
+            baseRef: selectedMultiFile.baseRef,
+          }
+        : null
+    }
+    return commit && selectedSingleFile
+      ? {
+          file: selectedSingleFile,
+          oid: commit.oid,
+          baseRef: null as string | null,
+        }
+      : null
+  }, [commit, isMulti, selectedMultiFile, selectedSingleFile])
+
   const handleOpenFullDiff = useCallback(() => {
-    if (!commit || !selectedFile || !status.repo) return
-    openChangeDiff(status, selectedFile, commit.oid, {
+    if (!previewTarget || !status.repo) return
+    openChangeDiff(status, previewTarget.file, previewTarget.oid, {
       ...KEPT,
       preview: false,
+      ...(previewTarget.baseRef ? { baseRef: previewTarget.baseRef } : {}),
       ...(panelProjectPath ? { panelProjectPath } : {}),
     })
-  }, [commit, panelProjectPath, selectedFile, status])
+  }, [panelProjectPath, previewTarget, status])
 
-  if (!commit) {
+  if (!isMulti && !commit) {
     return (
       <div
         data-git-col="details"
@@ -85,6 +147,9 @@ export const HistoryDetailsPanel = memo(function HistoryDetailsPanel({
   }
 
   const horizontalBottom = layout === 'bottom' && containerWidth >= 540
+  const hasLoadedEmpty = isMulti
+    ? multiFiles !== null && multiFiles.length === 0
+    : details.data !== null && details.data.files.length === 0
 
   return (
     <div
@@ -104,32 +169,49 @@ export const HistoryDetailsPanel = memo(function HistoryDetailsPanel({
             : 'max-h-[48%] shrink-0 border-b border-(--git-line)',
         )}
       >
-        <HistoryCommitDetails
-          key={commit.oid}
-          projectPath={projectPath}
-          panelProjectPath={panelProjectPath}
-          status={status}
-          commit={commit}
-          variant="panel"
-          selectedFilePath={selectedFile?.path ?? null}
-          onSelectFile={handleSelectFile}
-        />
+        {isMulti ? (
+          <HistoryMultiCommitDetails
+            key={multiKey}
+            projectPath={projectPath}
+            panelProjectPath={panelProjectPath}
+            status={status}
+            commits={selectedCommits!}
+            variant="panel"
+            selectedFilePath={selectedMultiFile?.path ?? null}
+            onSelectFile={handleSelectMultiFile}
+            onFilesLoaded={handleMultiFilesLoaded}
+          />
+        ) : (
+          <HistoryCommitDetails
+            key={commit!.oid}
+            projectPath={projectPath}
+            panelProjectPath={panelProjectPath}
+            status={status}
+            commit={commit!}
+            variant="panel"
+            selectedFilePath={selectedSingleFile?.path ?? null}
+            onSelectFile={handleSelectSingleFile}
+          />
+        )}
       </div>
 
       <div className="kg-det__preview flex min-h-0 min-w-0 flex-1 flex-col">
-        {selectedFile ? (
+        {previewTarget ? (
           <CommitFilePreview
-            key={`${commit.oid}\0${selectedFile.path}`}
+            key={`${previewTarget.baseRef ?? ''}\0${previewTarget.oid}\0${previewTarget.file.path}`}
             projectPath={projectPath}
-            oid={commit.oid}
-            file={selectedFile}
+            oid={previewTarget.oid}
+            baseRef={previewTarget.baseRef}
+            file={previewTarget.file}
             onOpenTab={handleOpenFullDiff}
           />
-        ) : details.data ? (
+        ) : hasLoadedEmpty ? (
           <div className="grid flex-1 place-items-center px-4 py-6 text-center">
-            <span className="text-small text-tertiary">{t('pane.history.noChangedFiles')}</span>
+            <span className="text-small text-tertiary">
+              {t(isMulti ? 'pane.history.multi.noChangedFiles' : 'pane.history.noChangedFiles')}
+            </span>
           </div>
-        ) : details.error ? null : (
+        ) : !isMulti && details.error ? null : (
           <div className="flex flex-col gap-1.5 px-3.5 py-3" aria-busy="true">
             <Skeleton className="h-3 w-3/4" />
             <Skeleton className="h-3 w-1/2" />
@@ -144,16 +226,18 @@ export const HistoryDetailsPanel = memo(function HistoryDetailsPanel({
 function CommitFilePreview({
   projectPath,
   oid,
+  baseRef,
   file,
   onOpenTab,
 }: {
   projectPath: string
   oid: string
+  baseRef: string | null
   file: ChangedFile
   onOpenTab: () => void
 }) {
   const { t } = useTranslation('git')
-  const { data, error, retry } = useCommitFileDiff(projectPath, oid, file, true)
+  const { data, error, retry } = useCommitFileDiff(projectPath, oid, file, true, baseRef)
   const view = useMemo(() => prepareInlineDiff(file, data, error), [file, data, error])
 
   if (view.kind === 'loading') {

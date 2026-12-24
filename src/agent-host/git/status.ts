@@ -225,7 +225,7 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
   const statusStartedAt = ctx.now()
   const [statusResult, operation, lastFetchedAt, config, repoGlabHosts] = await Promise.all([
     git(ctx, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=normal']),
-    readOperation(info.gitDir),
+    readOperation(ctx, info),
     readLastFetchedAt(info),
     readConfig(ctx, info),
     readGlabConfigFileHosts(join(info.commonDir, 'glab-cli', 'config.yml')),
@@ -803,22 +803,112 @@ async function readCommits(
   }))
 }
 
-async function readOperation(gitDir: string): Promise<GitStatus['operation']> {
-  const has = (name: string): Promise<boolean> => exists(join(gitDir, name))
-  const [rebaseMerge, rebaseApply, applying, merge, cherryPick, revert] = await Promise.all([
-    has('rebase-merge'),
-    has('rebase-apply'),
-    has(join('rebase-apply', 'applying')),
-    has('MERGE_HEAD'),
-    has('CHERRY_PICK_HEAD'),
-    has('REVERT_HEAD'),
+const SEQUENCER_OID_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i
+const SEQUENCER_TODO_LINE_RE = /^(pick|revert)\s+[0-9a-f]{4,64}\b/i
+
+function parseSequencerTodo(content: string): {
+  kind: 'cherry-pick' | 'revert' | null
+  count: number
+} {
+  let kind: 'cherry-pick' | 'revert' | null = null
+  let count = 0
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (line === '' || line.startsWith('#')) continue
+    const match = SEQUENCER_TODO_LINE_RE.exec(line)
+    if (!match) continue
+    if (kind === null) {
+      kind = match[1]!.toLowerCase() === 'revert' ? 'revert' : 'cherry-pick'
+    }
+    count += 1
+  }
+  return { kind, count }
+}
+
+async function readSequencerDone(ctx: StatusContext, seqHead: string): Promise<number> {
+  if (!SEQUENCER_OID_RE.test(seqHead)) return 0
+  try {
+    const result = await git(ctx, ['rev-list', '--count', `${seqHead}..HEAD`, '--'])
+    if (result.failure !== null || result.code !== 0) return 0
+    const parsed = Number.parseInt(result.stdout.trim(), 10)
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0
+  } catch {
+    return 0
+  }
+}
+
+async function readSequencerStep(
+  ctx: StatusContext,
+  gitDir: string,
+  expectedKind: 'cherry-pick' | 'revert',
+): Promise<[number, number] | undefined> {
+  const [todoRaw, headRaw] = await Promise.all([
+    readFile(join(gitDir, 'sequencer', 'todo'), 'utf8').catch(() => ''),
+    readFile(join(gitDir, 'sequencer', 'head'), 'utf8').catch(() => ''),
   ])
+  const { kind, count } = parseSequencerTodo(todoRaw)
+  if (count <= 0 || (kind !== null && kind !== expectedKind)) return undefined
+  const done = await readSequencerDone(ctx, headRaw.trim())
+  const total = done + count
+  return total > 1 ? [done + 1, total] : undefined
+}
+
+async function readPendingSequencer(
+  ctx: StatusContext,
+  gitDir: string,
+): Promise<GitStatus['operation']> {
+  const [todoRaw, headRaw, safetyRaw, currentHead] = await Promise.all([
+    readFile(join(gitDir, 'sequencer', 'todo'), 'utf8').catch(() => ''),
+    readFile(join(gitDir, 'sequencer', 'head'), 'utf8').catch(() => ''),
+    readFile(join(gitDir, 'sequencer', 'abort-safety'), 'utf8').catch(() => ''),
+    git(ctx, ['rev-parse', '--verify', '--quiet', 'HEAD']).catch(() => null),
+  ])
+  const { kind, count } = parseSequencerTodo(todoRaw)
+  if (kind === null || count <= 0) return null
+  const safety = safetyRaw.trim().toLowerCase()
+  const headOid =
+    currentHead && currentHead.failure === null && currentHead.code === 0
+      ? currentHead.stdout.trim().toLowerCase()
+      : ''
+  // After a manual `git commit` of a resolved conflict, git keeps that commit at the top of
+  // `sequencer/todo` until `--continue` advances past it, while HEAD moves past `abort-safety`.
+  const remaining =
+    SEQUENCER_OID_RE.test(safety) && SEQUENCER_OID_RE.test(headOid) && headOid !== safety
+      ? count - 1
+      : count
+  if (remaining <= 0) return null
+  const done = await readSequencerDone(ctx, headRaw.trim())
+  const total = done + remaining
+  const step: [number, number] | undefined = total > 1 ? [done + 1, total] : undefined
+  return { kind, ...(step ? { step } : {}) }
+}
+
+async function readOperation(ctx: StatusContext, info: RepoInfo): Promise<GitStatus['operation']> {
+  const { gitDir } = info
+  const has = (name: string): Promise<boolean> => exists(join(gitDir, name))
+  const [rebaseMerge, rebaseApply, applying, merge, cherryPick, revert, sequencerTodo] =
+    await Promise.all([
+      has('rebase-merge'),
+      has('rebase-apply'),
+      has(join('rebase-apply', 'applying')),
+      has('MERGE_HEAD'),
+      has('CHERRY_PICK_HEAD'),
+      has('REVERT_HEAD'),
+      has(join('sequencer', 'todo')),
+    ])
   if (rebaseMerge) return readRebase(gitDir, 'rebase-merge', 'msgnum', 'end')
   // rebase-apply is also where `git am` keeps its state, which is not an operation we show.
   if (rebaseApply && !applying) return readRebase(gitDir, 'rebase-apply', 'next', 'last')
   if (merge) return { kind: 'merge' }
-  if (cherryPick) return { kind: 'cherry-pick' }
-  if (revert) return { kind: 'revert' }
+  if (cherryPick) {
+    const step = sequencerTodo ? await readSequencerStep(ctx, gitDir, 'cherry-pick') : undefined
+    return { kind: 'cherry-pick', ...(step ? { step } : {}) }
+  }
+  if (revert) {
+    const step = sequencerTodo ? await readSequencerStep(ctx, gitDir, 'revert') : undefined
+    return { kind: 'revert', ...(step ? { step } : {}) }
+  }
+  if (sequencerTodo) return readPendingSequencer(ctx, gitDir)
   return null
 }
 

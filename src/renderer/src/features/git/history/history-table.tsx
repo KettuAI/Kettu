@@ -34,6 +34,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { fullTime, mediumAgo } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
+import { isMod } from '@renderer/lib/platform'
 import { useUiScale } from '@renderer/lib/ui-scale'
 import { useClock } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
@@ -61,6 +62,14 @@ import {
 } from '../parts/context-menu-anchor'
 import { LineCounts } from '../parts/counts'
 import { GIT_ROW_HEIGHT, gitVirtualRowsGlide } from '../parts/list-rows'
+import {
+  extendListSelection,
+  orderedSelection,
+  selectForContextMenu,
+  singleListSelection,
+  toggleListSelection,
+  type ListSelectionState,
+} from '../parts/list-selection'
 import { BranchSwitcherPopover, type BranchFromCommit } from '../switcher'
 import { loadCommit } from '../use-git-data'
 import { CommitAuthors } from './commit-authors'
@@ -158,8 +167,8 @@ export interface HistoryTableProps {
   prefs: MaximizedGitPrefs
   sort: HistoryTableSort
   onSortChange: (next: HistoryTableSort) => void
-  selectedOid: string | null
-  onSelectOid: (oid: string) => void
+  selection: ListSelectionState
+  onSelectionChange: (next: ListSelectionState) => void
   getInitialScrollTop: () => number
   onScrollTopChange: (scrollTop: number) => void
   onOpenChanges: () => void
@@ -172,7 +181,8 @@ export interface HistoryTableProps {
 /**
  * Full-bleed virtualized commit table for maximized History: 24 px sortable/resizable/reorderable
  * headers with right-click column picker, 26 px zebra-striped rows, unbounded SVG branch graph
- * (hidden while sorted by anything other than default time order), and 5,000+ commit smoothness.
+ * (hidden while sorted by anything other than default time order), multi-commit selection, and
+ * 5,000+ commit smoothness.
  */
 export function HistoryTable({
   status,
@@ -183,8 +193,8 @@ export function HistoryTable({
   prefs,
   sort,
   onSortChange,
-  selectedOid,
-  onSelectOid,
+  selection,
+  onSelectionChange,
   getInitialScrollTop,
   onScrollTopChange,
   onOpenChanges,
@@ -214,7 +224,7 @@ export function HistoryTable({
   const [headerMenuAnchor, setHeaderMenuAnchor] = useState<VirtualAnchor | null>(null)
   const [commitMenuOpen, setCommitMenuOpen] = useState(false)
   const [commitMenuState, setCommitMenuState] = useState<{
-    commit: BranchGraphCommit
+    commits: BranchGraphCommit[]
     anchor: GitContextMenuAnchor
   } | null>(null)
   const [branchFromState, setBranchFromState] = useState<{
@@ -280,6 +290,17 @@ export function HistoryTable({
   }, [graph.layout.rows, isDefaultTimeSort, sortedCommits])
 
   const totalRows = displayRows.length
+
+  const selectableOids = useMemo(
+    () =>
+      displayRows.filter((row) => !row.isWip && row.oid !== HISTORY_WIP_OID).map((row) => row.oid),
+    [displayRows],
+  )
+
+  const selectedCommits = useMemo(
+    () => orderedSelection(graph.commits, (commit) => commit.oid, selection.selected),
+    [graph.commits, selection.selected],
+  )
 
   const rowIndexByOid = useMemo(() => {
     const map = new Map<string, number>()
@@ -458,71 +479,12 @@ export function HistoryTable({
   }, [])
 
   const focusableOid = useMemo(() => {
-    if (selectedOid && rowIndexByOid.has(selectedOid)) return selectedOid
+    if (selection.focus && rowIndexByOid.has(selection.focus)) return selection.focus
+    for (const oid of selection.selected) {
+      if (rowIndexByOid.has(oid)) return oid
+    }
     return displayRows[0]?.oid ?? null
-  }, [displayRows, rowIndexByOid, selectedOid])
-
-  const handleKeyDown = useCallback(
-    (event: KeyboardEvent<HTMLDivElement>) => {
-      if (event.nativeEvent.isComposing || event.keyCode === 229) return
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
-        event.preventDefault()
-        onFocusSearch()
-        return
-      }
-      if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return
-      if (
-        event.key !== 'ArrowDown' &&
-        event.key !== 'ArrowUp' &&
-        event.key !== 'Home' &&
-        event.key !== 'End' &&
-        event.key !== 'PageDown' &&
-        event.key !== 'PageUp'
-      ) {
-        return
-      }
-      const targetRow =
-        event.target instanceof Element ? event.target.closest('[data-history-row]') : null
-      const currentOid = targetRow?.getAttribute('data-history-row') ?? focusableOid
-      const currentIndex = currentOid ? (rowIndexByOid.get(currentOid) ?? 0) : 0
-      const pageStep = Math.max(
-        1,
-        Math.floor((scrollRef.current?.clientHeight || DEFAULT_VIEWPORT_HEIGHT) / rowHeight) - 1,
-      )
-      let nextIndex = currentIndex
-      if (event.key === 'ArrowDown') nextIndex = Math.min(totalRows - 1, currentIndex + 1)
-      else if (event.key === 'ArrowUp') nextIndex = Math.max(0, currentIndex - 1)
-      else if (event.key === 'Home') nextIndex = 0
-      else if (event.key === 'End') nextIndex = totalRows - 1
-      else if (event.key === 'PageDown')
-        nextIndex = Math.min(totalRows - 1, currentIndex + pageStep)
-      else if (event.key === 'PageUp') nextIndex = Math.max(0, currentIndex - pageStep)
-
-      if (nextIndex < 0 || nextIndex >= totalRows || nextIndex === currentIndex) return
-      event.preventDefault()
-      const nextOid = displayRows[nextIndex]!.oid
-      if (nextOid !== HISTORY_WIP_OID) onSelectOid(nextOid)
-      scrollRowIntoView(nextIndex)
-      requestAnimationFrame(() => {
-        rowRefs.current.get(nextOid)?.focus({ preventScroll: true })
-      })
-    },
-    [
-      displayRows,
-      focusableOid,
-      onFocusSearch,
-      onSelectOid,
-      rowHeight,
-      rowIndexByOid,
-      scrollRowIntoView,
-      totalRows,
-    ],
-  )
-
-  const isOnRemote = useCallback(
-    (oid: string) => graph.commitsByOid.get(oid)?.onRemote !== false,
-    [graph.commitsByOid],
-  )
+  }, [displayRows, rowIndexByOid, selection.focus, selection.selected])
 
   const openCommitDiff = useCallback(
     (commit: BranchGraphCommit) => {
@@ -545,6 +507,194 @@ export function HistoryTable({
       )
     },
     [panelProjectPath, status, t],
+  )
+
+  const compareFirstAndLast = useCallback(
+    (commits: readonly BranchGraphCommit[]) => {
+      if (commits.length < 2) return
+      const newest = commits[0]!
+      const oldest = commits[commits.length - 1]!
+      void host('git.compareCommits', {
+        projectPath: status.projectPath,
+        base: oldest.oid,
+        head: newest.oid,
+      }).then(
+        (files) => {
+          const first = files[0]
+          if (!first) {
+            toast(t('pane.history.noCommitsDiff'), undefined, { tone: 'info' })
+            return
+          }
+          openChangeDiff(status, first, newest.oid, {
+            preview: true,
+            fromPanel: true,
+            baseRef: oldest.oid,
+            ...(panelProjectPath ? { panelProjectPath } : {}),
+          })
+        },
+        (error: unknown) => {
+          toast(errorMessage(error), undefined, { tone: 'warning' })
+        },
+      )
+    },
+    [panelProjectPath, status, t],
+  )
+
+  const handleCopyCommitIds = useCallback((commits: readonly BranchGraphCommit[]) => {
+    if (commits.length === 0) return
+    void copyOrTell(commits.map((commit) => commit.oid).join('\n'))
+  }, [])
+
+  const handleSelectRow = useCallback(
+    (oid: string, event?: MouseEvent<HTMLButtonElement>) => {
+      if (event?.shiftKey) {
+        onSelectionChange(
+          extendListSelection(selection, selectableOids, oid, {
+            additive: isMod(event),
+            fallbackAnchor: focusableOid,
+          }),
+        )
+        rowRefs.current.get(oid)?.focus({ preventScroll: true })
+        return
+      }
+      if (event && isMod(event)) {
+        onSelectionChange(toggleListSelection(selection, oid))
+        rowRefs.current.get(oid)?.focus({ preventScroll: true })
+        return
+      }
+      onSelectionChange(singleListSelection(oid))
+    },
+    [focusableOid, onSelectionChange, selectableOids, selection],
+  )
+
+  const handleKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLDivElement>) => {
+      if (event.nativeEvent.isComposing || event.keyCode === 229) return
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
+        event.preventDefault()
+        onFocusSearch()
+        return
+      }
+      if (event.key === 'Escape' && selectedCommits.length > 1) {
+        event.preventDefault()
+        onSelectionChange(singleListSelection(selection.focus ?? selectedCommits[0]!.oid))
+        return
+      }
+
+      const targetRow =
+        event.target instanceof Element ? event.target.closest('[data-history-row]') : null
+      const currentOid = targetRow?.getAttribute('data-history-row') ?? focusableOid
+      const focusedCommit =
+        currentOid && currentOid !== HISTORY_WIP_OID
+          ? (graph.commitsByOid.get(currentOid) ?? null)
+          : null
+
+      if (
+        event.key === 'Enter' &&
+        !event.altKey &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.shiftKey
+      ) {
+        if (selectedCommits.length > 1) {
+          event.preventDefault()
+          compareFirstAndLast(selectedCommits)
+          return
+        }
+        if (focusedCommit) {
+          event.preventDefault()
+          openCommitDiff(focusedCommit)
+          return
+        }
+      }
+      if (
+        isMod(event) &&
+        !event.shiftKey &&
+        !event.altKey &&
+        event.key.toLowerCase() === 'c' &&
+        !window.getSelection()?.toString()
+      ) {
+        if (selectedCommits.length > 1) {
+          event.preventDefault()
+          handleCopyCommitIds(selectedCommits)
+          return
+        }
+        if (focusedCommit) {
+          event.preventDefault()
+          void copyOrTell(focusedCommit.oid)
+          return
+        }
+      }
+
+      if (event.altKey || event.metaKey || event.ctrlKey) return
+      if (
+        event.key !== 'ArrowDown' &&
+        event.key !== 'ArrowUp' &&
+        event.key !== 'Home' &&
+        event.key !== 'End' &&
+        event.key !== 'PageDown' &&
+        event.key !== 'PageUp'
+      ) {
+        return
+      }
+
+      const currentIndex = currentOid ? (rowIndexByOid.get(currentOid) ?? 0) : 0
+      const pageStep = Math.max(
+        1,
+        Math.floor((scrollRef.current?.clientHeight || DEFAULT_VIEWPORT_HEIGHT) / rowHeight) - 1,
+      )
+      const firstCommitIndex =
+        displayRows[0]?.isWip || displayRows[0]?.oid === HISTORY_WIP_OID ? 1 : 0
+      const minIndex = event.shiftKey ? firstCommitIndex : 0
+      let nextIndex = currentIndex
+      if (event.key === 'ArrowDown') nextIndex = Math.min(totalRows - 1, currentIndex + 1)
+      else if (event.key === 'ArrowUp') nextIndex = Math.max(minIndex, currentIndex - 1)
+      else if (event.key === 'Home') nextIndex = minIndex
+      else if (event.key === 'End') nextIndex = totalRows - 1
+      else if (event.key === 'PageDown')
+        nextIndex = Math.min(totalRows - 1, currentIndex + pageStep)
+      else if (event.key === 'PageUp') nextIndex = Math.max(minIndex, currentIndex - pageStep)
+
+      if (nextIndex < 0 || nextIndex >= totalRows || nextIndex === currentIndex) return
+      event.preventDefault()
+      const nextOid = displayRows[nextIndex]!.oid
+      if (nextOid !== HISTORY_WIP_OID) {
+        if (event.shiftKey) {
+          const fallbackAnchor = currentOid && currentOid !== HISTORY_WIP_OID ? currentOid : nextOid
+          onSelectionChange(
+            extendListSelection(selection, selectableOids, nextOid, { fallbackAnchor }),
+          )
+        } else {
+          onSelectionChange(singleListSelection(nextOid))
+        }
+      }
+      scrollRowIntoView(nextIndex)
+      requestAnimationFrame(() => {
+        rowRefs.current.get(nextOid)?.focus({ preventScroll: true })
+      })
+    },
+    [
+      compareFirstAndLast,
+      displayRows,
+      focusableOid,
+      graph.commitsByOid,
+      handleCopyCommitIds,
+      onFocusSearch,
+      onSelectionChange,
+      openCommitDiff,
+      rowHeight,
+      rowIndexByOid,
+      scrollRowIntoView,
+      selectableOids,
+      selectedCommits,
+      selection,
+      totalRows,
+    ],
+  )
+
+  const isOnRemote = useCallback(
+    (oid: string) => graph.commitsByOid.get(oid)?.onRemote !== false,
+    [graph.commitsByOid],
   )
 
   const compareCommitWithWorkingTree = useCallback(
@@ -582,10 +732,16 @@ export function HistoryTable({
       }
       event.preventDefault()
       event.stopPropagation()
-      setCommitMenuState({ commit, anchor: menuPointAnchor(event.clientX, event.clientY) })
+      const next = selectForContextMenu(selection, commit.oid)
+      if (next !== selection) onSelectionChange(next)
+      const list = orderedSelection(graph.commits, (item) => item.oid, next.selected)
+      setCommitMenuState({
+        commits: list.length > 0 ? list : [commit],
+        anchor: menuPointAnchor(event.clientX, event.clientY),
+      })
       setCommitMenuOpen(true)
     },
-    [onCommitContextMenu],
+    [graph.commits, onCommitContextMenu, onSelectionChange, selection],
   )
 
   const handleCreateBranchFromCommit = useCallback(
@@ -612,22 +768,18 @@ export function HistoryTable({
   )
 
   const handleCherryPick = useCallback(
-    (commit: BranchGraphCommit) => {
-      void executeCherryPick(status, commit, { onConflict: onOpenChanges })
+    (commits: readonly BranchGraphCommit[]) => {
+      void executeCherryPick(status, commits, { onConflict: onOpenChanges })
     },
     [onOpenChanges, status],
   )
 
   const handleRevert = useCallback(
-    (commit: BranchGraphCommit) => {
-      void executeRevert(status, commit, { onConflict: onOpenChanges })
+    (commits: readonly BranchGraphCommit[]) => {
+      void executeRevert(status, commits, { onConflict: onOpenChanges })
     },
     [onOpenChanges, status],
   )
-
-  const handleCopyCommitId = useCallback((commit: BranchGraphCommit) => {
-    void copyOrTell(commit.oid)
-  }, [])
 
   const handleHeaderClick = useCallback(
     (col: HistoryTableColumnId) => {
@@ -970,6 +1122,7 @@ export function HistoryTable({
         <div
           ref={listRef}
           role="listbox"
+          aria-multiselectable="true"
           aria-label={t('pane.history.listLabel')}
           style={{ height: totalHeight }}
           className="kg-list kg-table__list w-full"
@@ -1021,7 +1174,21 @@ export function HistoryTable({
             if (!commit) return null
             const isMatched = matchedOidSet === null || matchedOidSet.has(commit.oid)
             const isActiveMatch = searchActive && search.activeCommitOid === commit.oid
-            const isSelected = selectedOid === commit.oid
+            const isSelected = selection.selected.has(commit.oid)
+            const prevRow = index > 0 ? displayRows[index - 1] : null
+            const nextRow = index + 1 < totalRows ? displayRows[index + 1] : null
+            const selectedPrev =
+              isSelected &&
+              prevRow !== null &&
+              !prevRow.isWip &&
+              prevRow.oid !== HISTORY_WIP_OID &&
+              selection.selected.has(prevRow.oid)
+            const selectedNext =
+              isSelected &&
+              nextRow !== null &&
+              !nextRow.isWip &&
+              nextRow.oid !== HISTORY_WIP_OID &&
+              selection.selected.has(nextRow.oid)
             const offBranch = graph.headAncestors !== null && !graph.headAncestors.has(commit.oid)
             const inView = index >= range.visibleStart && index < range.visibleEnd
 
@@ -1086,6 +1253,8 @@ export function HistoryTable({
                 scope={scope}
                 remotes={graph.remotes}
                 selected={isSelected}
+                selectedPrev={selectedPrev}
+                selectedNext={selectedNext}
                 offBranch={offBranch}
                 dimmed={searchActive && !isMatched}
                 activeMatch={isActiveMatch}
@@ -1098,7 +1267,7 @@ export function HistoryTable({
                 trailingSlot={trailingSlot}
                 style={rowStyle}
                 registerRowRef={registerRowRef}
-                onSelect={onSelectOid}
+                onSelect={handleSelectRow}
                 onContextMenu={handleRowContextMenu}
               />
             )
@@ -1131,23 +1300,26 @@ export function HistoryTable({
           anchor={commitMenuState.anchor}
           fromPoint
           align="start"
-          className="w-60"
+          className="w-64"
           onOpenChange={setCommitMenuOpen}
           onClosed={() => setCommitMenuState(null)}
         >
           <CommitContextMenuItems
-            commit={graph.commitsByOid.get(commitMenuState.commit.oid) ?? commitMenuState.commit}
+            commits={commitMenuState.commits.map(
+              (commit) => graph.commitsByOid.get(commit.oid) ?? commit,
+            )}
             status={status}
             scope={scope}
             headAncestors={graph.headAncestors}
             running={running}
             onOpenDiff={openCommitDiff}
+            onCompareFirstAndLast={compareFirstAndLast}
             onCompareWorkingTree={compareCommitWithWorkingTree}
             onCreateBranch={handleCreateBranchFromCommit}
             onCreateTag={handleCreateTagOnCommit}
             onCherryPick={handleCherryPick}
             onRevert={handleRevert}
-            onCopyId={handleCopyCommitId}
+            onCopyIds={handleCopyCommitIds}
           />
         </GitContextMenu>
       )}

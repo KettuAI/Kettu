@@ -198,6 +198,8 @@ function GitDialogs({ status, returnFocus }: { status: GitStatus; returnFocus: R
               status={status}
               files={dialog.files}
               changesError={dialog.changesError}
+              paths={dialog.paths}
+              selectedFiles={dialog.selectedFiles}
               onClose={close}
             />
           )}
@@ -435,15 +437,34 @@ function DiscardDialog({
   )
 }
 
+function stashPathsFor(
+  selectedFiles: readonly ChangedFile[],
+  includeUntracked: boolean,
+): { paths: string[]; fileCount: number } {
+  const included = selectedFiles.filter(
+    (file) => file.status !== 'conflicted' && (includeUntracked || file.status !== 'untracked'),
+  )
+  const pathSet = new Set<string>()
+  for (const file of included) {
+    pathSet.add(file.path)
+    if (file.oldPath) pathSet.add(file.oldPath)
+  }
+  return { paths: [...pathSet], fileCount: included.length }
+}
+
 function SaveStashForm({
   status,
   files,
   changesError,
+  paths,
+  selectedFiles,
   onClose,
 }: {
   status: GitStatus
   files?: readonly ChangedFile[] | null
   changesError?: string | null
+  paths?: string[]
+  selectedFiles?: readonly ChangedFile[]
   onClose: () => void
 }) {
   const { t } = useTranslation(['git', 'common'])
@@ -452,11 +473,27 @@ function SaveStashForm({
   const messageId = useId()
   const blocked = !!operation || changes.conflicted > 0
   const unborn = head.oid === null
-  const trackedCount = changes.staged + changes.unstaged
-  const untracked = resolveStashUntracked(changes, files, changesError)
+  const isPartial = (selectedFiles?.length ?? 0) > 0 || (paths?.length ?? 0) > 0
+  const selectedCount = selectedFiles?.length ?? paths?.length ?? 0
+  const selectedUntrackedCount = selectedFiles
+    ? selectedFiles.filter((file) => file.status === 'untracked').length
+    : 0
+  const selectedTrackedCount = selectedFiles
+    ? selectedFiles.filter((file) => file.status !== 'untracked' && file.status !== 'conflicted')
+        .length
+    : (paths?.length ?? 0)
+  const trackedCount = isPartial ? selectedTrackedCount : changes.staged + changes.unstaged
+  const untracked = isPartial
+    ? {
+        hasUntracked: selectedUntrackedCount > 0,
+        exactCount: selectedUntrackedCount,
+      }
+    : resolveStashUntracked(changes, files, changesError)
   const hasUntracked = untracked.hasUntracked
   const [message, setMessage] = useState('')
-  const [includeUntracked, setIncludeUntracked] = useState(() => trackedCount === 0 && hasUntracked)
+  const [includeUntracked, setIncludeUntracked] = useState(() =>
+    isPartial ? hasUntracked : trackedCount === 0 && hasUntracked,
+  )
   const [error, setError] = useState<string | null>(null)
   const isStashing = running?.kind === 'stashPush'
   const hasEligibleChanges = trackedCount > 0 || (includeUntracked && hasUntracked)
@@ -467,12 +504,20 @@ function SaveStashForm({
     if (!canSave) return
     setError(null)
     const trimmed = message.trim()
+    const scoped =
+      isPartial && selectedFiles
+        ? stashPathsFor(selectedFiles, includeUntracked)
+        : isPartial && paths
+          ? { paths, fileCount: paths.length }
+          : null
+    if (scoped && scoped.paths.length === 0) return
     const done = await runStep(
       projectPath,
       {
         kind: 'stashPush',
         ...(trimmed !== '' ? { message: trimmed } : {}),
         ...(includeUntracked ? { includeUntracked: true } : {}),
+        ...(scoped ? { paths: scoped.paths, fileCount: scoped.fileCount } : {}),
       },
       { quietFailure: true },
     )
@@ -486,8 +531,16 @@ function SaveStashForm({
   return (
     <form className="contents" onSubmit={(event) => void submit(event)}>
       <DialogHeader>
-        <DialogTitle>{t('dialog.saveStash.title')}</DialogTitle>
-        <DialogDescription>{t('dialog.saveStash.description')}</DialogDescription>
+        <DialogTitle>
+          {isPartial
+            ? t('dialog.saveStash.titleMany', { count: selectedCount })
+            : t('dialog.saveStash.title')}
+        </DialogTitle>
+        <DialogDescription>
+          {isPartial
+            ? t('dialog.saveStash.descriptionMany', { count: selectedCount })
+            : t('dialog.saveStash.description')}
+        </DialogDescription>
       </DialogHeader>
       <div>
         <Label htmlFor={messageId}>{t('pane.stash.messageLabel')}</Label>
