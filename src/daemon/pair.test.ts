@@ -22,6 +22,7 @@ import { changePort, directReport } from './direct'
 import { browserText, forwardHost, pairDevice, terminalQr } from './pair'
 import { terminalQuestions } from './questions'
 import { runRequestCommand } from './requests'
+import { terminalCommand } from './terminal'
 
 const PIPED = { error: () => {}, stdinIsTTY: false, stdoutIsTTY: false }
 const AT_TERMINAL = { error: () => {}, stdinIsTTY: true, stdoutIsTTY: true }
@@ -861,5 +862,62 @@ describe('where direct connections listen, on the command line', () => {
     expect(text).toContain('do not listen')
     expect(text).toContain('Listens only on: tailscale0.')
     expect(text).toContain('tailscale0: not there now')
+  })
+
+  it('says it listens on every address, and what the list leaves out, only when none was picked', () => {
+    const report = (
+      listen: { interface: string }[] | null,
+      addresses = [{ host: 'fd8b::2', port: 1 }],
+    ) =>
+      directReport({
+        port: 4567,
+        own: [],
+        listen,
+        status: { state: 'listening', port: 4567, addresses },
+      })
+    for (const text of [report(null), report(null, [])]) {
+      expect(text).toContain('Listens on every address of this computer.')
+      expect(text).toContain('Not listed: loopback, link-local, public')
+    }
+    const picked = report([{ interface: 'eth0' }])
+    expect(picked).toContain('Listens only on: eth0.')
+    expect(picked).not.toContain('every address')
+    expect(picked).not.toContain('Not listed')
+  })
+})
+
+describe('kettu terminal', () => {
+  it('refuses off without calling the daemon, and says how to remove a device', async () => {
+    // As a daemon from before the refusal answers.
+    const set = vi.fn(async () => ({ allowed: true }))
+    const socket = await startControl({ 'terminal.set': set })
+    const command = parseCommand(['terminal', 'off'])
+    if (command.kind !== 'terminal-set') throw new Error(`read as ${command.kind}`)
+    await expect(terminalCommand(socket, command)).rejects.toThrow('kettu devices remove <id>')
+    expect(set).not.toHaveBeenCalled()
+  })
+
+  it('has the daemon refuse to stop allowing the terminal', async () => {
+    const set = vi.fn(async () => ({ allowed: true }))
+    const client = await connectControl(await startControl({ 'terminal.set': set }))
+    try {
+      await expect(client.call('terminal.set', { allowed: false })).rejects.toThrow(
+        'nothing was changed',
+      )
+      expect(set).not.toHaveBeenCalled()
+      await expect(client.call('terminal.set', { allowed: true })).resolves.toEqual({
+        allowed: true,
+      })
+    } finally {
+      client.close()
+    }
+  })
+
+  it('says devices may use it and offers no off', async () => {
+    const socket = await startControl({ 'terminal.get': async () => ({ allowed: true }) })
+    const text = await terminalCommand(socket, { kind: 'terminal' })
+    expect(text).toContain('Paired devices may use the terminal')
+    expect(text).toContain('kettu devices remove <id>')
+    expect(text + HELP).not.toContain('terminal off')
   })
 })

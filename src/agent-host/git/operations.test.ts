@@ -593,6 +593,100 @@ describe('rename operations with oldPath occupancy (#7528)', () => {
   })
 })
 
+// On a case-sensitive disk these are ordinary renames, which have to end the same.
+describe('committing a rename that only changes the case (#10632)', { timeout: 30_000 }, () => {
+  const cleanups: (() => Promise<void> | void)[] = []
+  afterEach(async () => {
+    for (const cleanup of cleanups.splice(0)) await cleanup()
+  })
+
+  async function recased() {
+    const fixture = await createRepoFixture({
+      'readme.md': 'sample\n',
+      'docs/other': 'other\n',
+      'docs/staged': 'staged\n',
+      gone: 'gone\n',
+    })
+    cleanups.push(() => fixture.cleanup())
+    const { repo } = fixture
+    gitSync(repo, 'mv', 'readme.md', 'README.md')
+    const service = createGitService({ env: ENV, log: () => {} }, { exec: fixture.exec })
+    cleanups.push(() => service.dispose())
+    return { repo, service }
+  }
+  const tree = (repo: string): string[] =>
+    gitSync(repo, 'ls-tree', '-r', '--name-only', 'HEAD').split('\n')
+
+  it('leaves only the new name in the commit', async () => {
+    const { repo, service } = await recased()
+    await service.commitChanges(repo, 'Rename', ['README.md'])
+    expect(tree(repo)).toEqual(['README.md', 'docs/other', 'docs/staged', 'gone'])
+    expect(gitShow(repo, 'HEAD:README.md')).toBe('sample')
+    expect(gitShortStatus(repo)).toBe('')
+  })
+
+  it('takes the other selected files along and leaves the rest as it was', async () => {
+    const { repo, service } = await recased()
+    await writeFile(path.join(repo, 'README.md'), 'sample\nmore\n')
+    gitSync(repo, 'update-index', '--chmod=+x', 'README.md')
+    await chmod(path.join(repo, 'README.md'), 0o755)
+    await writeFile(path.join(repo, 'docs/staged'), 'staged\nindex\n')
+    gitSync(repo, 'add', 'docs/staged')
+    await writeFile(path.join(repo, 'docs/staged'), 'staged\nindex\ndisk\n')
+    await writeFile(path.join(repo, 'docs/other'), 'other\nmore\n')
+    await writeFile(path.join(repo, 'new'), 'new\n')
+    await writeFile(path.join(repo, 'left'), 'left\n')
+    gitSync(repo, 'add', 'left')
+    await rm(path.join(repo, 'gone'))
+
+    await service.commitChanges(repo, 'Rename', ['README.md', 'new', 'gone', 'docs/other'])
+    expect(tree(repo)).toEqual(['README.md', 'docs/other', 'docs/staged', 'new'])
+    expect(gitShow(repo, 'HEAD:README.md')).toBe('sample\nmore')
+    expect(gitSync(repo, 'ls-tree', 'HEAD', 'README.md')).toMatch(/^100755 /)
+    expect(gitShow(repo, 'HEAD:docs/other')).toBe('other\nmore')
+    expect(gitShow(repo, 'HEAD:docs/staged')).toBe('staged')
+    expect(gitShow(repo, ':docs/staged')).toBe('staged\nindex')
+    expect(gitShortStatus(repo)).toBe('MM docs/staged\nA  left')
+  })
+
+  it('changes nothing when a hook refuses the commit', async () => {
+    const { repo, service } = await recased()
+    await writeFile(path.join(repo, 'new'), 'new\n')
+    await writeFile(path.join(repo, 'left'), 'left\n')
+    gitSync(repo, 'add', 'left')
+    const hook = path.join(repo, '.git', 'hooks', 'pre-commit')
+    await mkdir(path.dirname(hook), { recursive: true })
+    await writeFile(hook, '#!/bin/sh\necho refused >&2\nexit 1\n')
+    await chmod(hook, 0o755)
+    const before = gitShortStatus(repo)
+
+    await expect(service.commitChanges(repo, 'Rename', ['README.md', 'new'])).rejects.toThrow(
+      /refused/,
+    )
+    expect(gitShortStatus(repo)).toBe(before)
+    expect(tree(repo)).toContain('readme.md')
+  })
+
+  it('commits it when git lists it as a deleted and an added file', async () => {
+    const { repo, service } = await recased()
+    await writeFile(path.join(repo, 'README.md'), 'nothing like it was before\n'.repeat(20))
+    gitSync(repo, 'add', 'README.md')
+    await service.commitChanges(repo, 'Rename', ['readme.md', 'README.md'])
+    expect(tree(repo)).toEqual(['README.md', 'docs/other', 'docs/staged', 'gone'])
+    expect(gitShortStatus(repo)).toBe('')
+  })
+
+  it('leaves the refusal of a partial commit during a merge to git', async () => {
+    const { repo, service } = await recased()
+    await writeFile(
+      path.join(repo, '.git', 'MERGE_HEAD'),
+      `${gitSync(repo, 'rev-parse', 'HEAD')}\n`,
+    )
+    await expect(service.commitChanges(repo, 'Rename', ['README.md'])).rejects.toThrow(/merge/)
+    expect(gitShortStatus(repo)).toBe('R  readme.md -> README.md')
+  })
+})
+
 describe('discarding deleted files with path occupancy conflicts (#7529)', () => {
   const cleanups: (() => Promise<void>)[] = []
 

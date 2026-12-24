@@ -98,7 +98,9 @@ Direct connections listen on every address by default. To listen only on Tailsca
 kettu direct listen tailscale0   # or 100.x.y.z, eth0/ipv4; `all` goes back to every address
 ```
 
-`kettu pair` shows a QR code and a link; what follows `#` in the link is never sent to the website. `kettu pair --code` also makes an 8-character code, which hands the link to the Kettu account service for a while.
+`kettu direct` lists the addresses devices try: those of private networks and VPNs. It leaves out loopback, link-local and public addresses, `198.18.0.0/15`, and the bridges of containers and virtual machines, though the port is open on them too while Kettu listens on every address.
+
+`kettu pair` shows a QR code and a link; what follows `#` in the link is never sent to the website. `kettu pair --code` also makes an 8-character code, which hands the link to the Kettu account service for a while. Paired devices may always use this computer's terminal; to take access away from one, find its id with `kettu devices` and run `kettu devices remove <id>`.
 
 _(On a headless NAS or Docker host, pass `-e KETTU_WEB_REMOTE_ADMIN=1` or run `kettu web-admin on` to let paired web clients manage relays, discovery, and adding devices from **Settings › Remote access**.)_
 

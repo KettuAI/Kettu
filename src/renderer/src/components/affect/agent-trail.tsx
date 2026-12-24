@@ -3,6 +3,7 @@
 
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useUiScale } from "@renderer/lib/ui-scale";
+import { clearBeat, setBeatInterval } from "@renderer/lib/beat";
 
 /*
  * Agent Trail (Clean) – the way an agent works through a task, in a single self-contained file.
@@ -151,8 +152,8 @@ function useNow(active: boolean) {
   useEffect(() => {
     if (!active) return;
     setNow(Date.now());
-    const id = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(id);
+    const id = setBeatInterval(() => setNow(Date.now()), 1000);
+    return () => clearBeat(id);
   }, [active]);
   return now;
 }

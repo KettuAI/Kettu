@@ -441,7 +441,9 @@
   min-width: 0;
   height: calc(28px * var(--ui-scale));
 }
-.kp-head__main > * {
+/* In the title row the tabs take a press, and what is between and after them drags the window. */
+.kp-head:not(.app-region-drag) .kp-head__main > *,
+.kp-head__main :is(.kp-stab, .kp-stab-place) {
   -webkit-app-region: no-drag;
 }
 .kp-head__tools {

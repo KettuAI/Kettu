@@ -334,12 +334,20 @@ export async function inlineHtml({
     end: number
     attributes: SourceAttribute[]
   }> = []
-  eachStartTag(html, (tag) => {
-    tags.push(tag)
-  })
-
-  // Track </head> so local `<script defer>` tags in <head> can be moved right before </body>.
-  const headClose = html.search(/<\/head\s*>/i)
+  // Local `<script defer>` tags before </head> are moved right before the last </body>. Both are
+  // looked for as tags: a script or a comment may hold their text.
+  let headClose = -1
+  let bodyClose = -1
+  eachStartTag(
+    html,
+    (tag) => {
+      tags.push(tag)
+    },
+    (name, start) => {
+      if (name === 'head' && headClose < 0) headClose = start
+      if (name === 'body') bodyClose = start
+    },
+  )
 
   for (const tag of tags) {
     // Inline local `<link rel="stylesheet">` tags and local icon links.
@@ -481,6 +489,12 @@ export async function inlineHtml({
     }
   }
 
+  // Re-insert deferred local head scripts right before </body> in original declaration order.
+  if (deferredScripts.length > 0) {
+    const at = bodyClose >= 0 ? bodyClose : html.length
+    edits.push({ start: at, end: at, replacement: deferredScripts.join('\n') })
+  }
+
   // Apply non-overlapping replacements in source order.
   edits.sort((a, b) => a.start - b.start)
   let assembled = ''
@@ -490,17 +504,5 @@ export async function inlineHtml({
     assembled += html.slice(cursor, start) + replacement
     cursor = end
   }
-  assembled += html.slice(cursor)
-
-  // Re-insert deferred local head scripts right before </body> in original declaration order.
-  if (deferredScripts.length > 0) {
-    const block = deferredScripts.join('\n')
-    const bodyClose = assembled.search(/<\/body\s*>/i)
-    assembled =
-      bodyClose >= 0
-        ? assembled.slice(0, bodyClose) + block + assembled.slice(bodyClose)
-        : assembled + block
-  }
-
-  return assembled
+  return assembled + html.slice(cursor)
 }

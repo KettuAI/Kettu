@@ -2049,6 +2049,14 @@
     "copy": "复制",
     "wrap": "自动换行",
     "showMore_other": "再显示 {{count}} 行",
+    "lineCut_other": "这一行还有 {{chars}} 个字符 · 显示",
+    "find": {
+      "label": "在这个代码块中查找",
+      "placeholder": "查找…",
+      "previous": "上一处（Shift+Enter）",
+      "next": "下一处（Enter）",
+      "close": "关闭（Esc）"
+    },
     "showLess": "收起",
     "view": "查看方式",
     "preview": "预览",

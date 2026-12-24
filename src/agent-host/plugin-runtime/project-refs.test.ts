@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { buildPortableProjectIdentities } from '../portable-project-key'
+import { buildPortableProjectIdentities, resolvePortableProjectKey } from '../portable-project-key'
 import { PluginProjectRefs } from './project-refs'
 
 function refs(repo: (folder: string) => Promise<string | null> = async () => null) {
@@ -46,6 +46,22 @@ describe('the project a plugin is told of', () => {
       'App',
       'old-one',
     ])
+  })
+
+  it('reads each repository once however many folders are no project any more', async () => {
+    const repo = async (folder: string) =>
+      folder.includes('site') || folder === '/old/2/app' ? `github.com/me${folder}` : null
+    const { made, projects, readRepoId } = refs(repo)
+    const gone = ['/old/1/app', '/old/2/app', '/old/site', '/old/none', '/work/App']
+    const given = [...(await made.of(gone)), ...(await made.of(gone))]
+    expect(readRepoId).toHaveBeenCalledTimes(projects.length + gone.length)
+    const alone = await Promise.all(
+      gone.map((at) => {
+        const target = { path: at, name: at.split('/').at(-1)! }
+        return resolvePortableProjectKey(target, projects, repo, 'linux')
+      }),
+    )
+    expect(given.map((item) => item.projectKey)).toEqual([...alone, ...alone])
   })
 
   it('reads the folders once, and again in the background once that is old', async () => {

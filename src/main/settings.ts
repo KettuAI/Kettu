@@ -1,6 +1,11 @@
 import { randomInt } from 'node:crypto'
 import { join } from 'node:path'
-import { FIGMA_LOCAL_MCP_URL, FIGMA_MCP_ID, FIGMA_REMOTE_MCP_URL } from '@shared/marketplace'
+import {
+  FIGMA_LOCAL_MCP_URL,
+  FIGMA_MCP_ID,
+  FIGMA_REMOTE_MCP_URL,
+  type MarketServer,
+} from '@shared/marketplace'
 import type {
   AddedAgent,
   OwnRelayConfig,
@@ -23,6 +28,7 @@ import {
   type JsonFileFlushOptions,
 } from './json-file'
 import { createLogger } from './log'
+import { noteUnread } from './unread-files'
 import {
   directListenFile,
   directListenPath,
@@ -146,11 +152,13 @@ async function migrateAgentRegistration(
 /** Owns settings.json: read once at startup, validated on every change, written atomically. */
 export class SettingsStore {
   private readonly listeners = new Set<SettingsListener>()
-  private readonly listenWriter: JsonFileWriter | null
+  private listenWriter: JsonFileWriter | null
+  private retrying: Promise<boolean> | null = null
 
   private constructor(
     private current: SettingsFile,
-    private readonly writer: JsonFileWriter | null,
+    /** Null while nothing is saved: a newer version wrote the file, or it could not be read. */
+    private writer: JsonFileWriter | null,
     readonly dataPath: string,
     /** What direct-listen.json holds; undefined while there is no such file. */
     private savedListen: DirectListen | undefined,
@@ -172,6 +180,7 @@ export class SettingsStore {
       read.kind === 'ok'
         ? parseSettingsFile(read.value)
         : { ...parseSettingsFile(null), problems: [read.reason], readOnly: false }
+    if (read.kind === 'failed') loaded.settings.unread = true
     if (savedListen !== undefined && !(read.kind === 'ok' && saysWhereToListen(read.value))) {
       loaded.settings.remote.direct.listen = savedListen
       if (savedListen) log.warn('Kept where direct connections may listen from its own copy')
@@ -296,6 +305,15 @@ export class SettingsStore {
         rawAppearance.textSize !== settings.appearance.textSize) ||
         (rawAppearance.codeSize !== undefined &&
           rawAppearance.codeSize !== settings.appearance.codeSize))
+    if (read.kind === 'failed') {
+      log.error(
+        `Could not read ${path}: ${read.reason}; it stays as it is, and Kettu runs with the ` +
+          'default settings and saves no change of them until it reads',
+      )
+      const store = new SettingsStore(settings, null, userDataPath, savedListen)
+      noteUnread(path, () => store.retry())
+      return store
+    }
     const store = new SettingsStore(settings, writer(), userDataPath, savedListen)
     if (loaded.problems.length > 0) {
       log.warn(`settings.json is invalid: ${loaded.problems.join('; ')}`)
@@ -336,6 +354,47 @@ export class SettingsStore {
 
   get(): SettingsFile {
     return this.current
+  }
+
+  /** Whether these are stand-ins, as settings.json is there but could not be read. */
+  get unread(): boolean {
+    return this.current.unread === true
+  }
+
+  /**
+   * The installed MCP servers, or null while the settings are stand-ins: what is kept for a server
+   * must not go because they do not name it.
+   */
+  marketServers(): readonly MarketServer[] | null {
+    return this.unread ? null : this.current.marketplace.mcp
+  }
+
+  /**
+   * Reads settings.json again after it could not be read. Once it does, its settings replace the
+   * stand-ins, with what was changed of them, and changes are saved again.
+   */
+  retry(): Promise<boolean> {
+    if (!this.unread) return Promise.resolve(true)
+    this.retrying ??= SettingsStore.load(this.dataPath)
+      .then((read) => {
+        if (read.unread) return false
+        const before = this.current
+        this.current = read.current
+        this.writer = read.writer
+        this.listenWriter = read.listenWriter
+        this.savedListen = read.savedListen
+        log.info('Read settings.json again; its settings are used from now on')
+        // The host is told even when they equal the stand-ins, as it holds back clean-ups for them.
+        this.tell(
+          this.current,
+          new Set([...changedSections(before, this.current), 'general', 'marketplace'] as const),
+        )
+        return true
+      })
+      .finally(() => {
+        this.retrying = null
+      })
+    return this.retrying
   }
 
   /**
@@ -482,14 +541,18 @@ export class SettingsStore {
     if (changed.size === 0) return this.current
     this.current = next
     this.save()
+    this.tell(next, changed)
+    return next
+  }
+
+  private tell(settings: SettingsFile, changed: Set<SettingsSection>): void {
     for (const listener of this.listeners) {
       try {
-        listener(next, changed)
+        listener(settings, changed)
       } catch (error) {
         log.error('A settings listener failed', error)
       }
     }
-    return next
   }
 
   private save(): void {

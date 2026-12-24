@@ -156,6 +156,7 @@ import { requestQuitByShortcut } from './menu'
 import type { IslandBridge } from './island/bridge'
 import { registerNativePluginIpc, type NativePluginIpcHost } from './native-plugins/ipc'
 import { registerConfigSyncIpc, type ConfigSyncIpcHost } from './sync/ipc'
+import { registerUnreadFilesIpc } from './unread-files-ipc'
 import { notifyTest, previewNotificationSound } from './notifications'
 import { locateOutsideItem, openLocalFile, showLocalItem } from './open-file'
 import type { QuitFlow } from './quit'
@@ -1591,6 +1592,7 @@ export function registerIpcHandlers({
   handle('island:status', 0, () => island.state())
   handle('island:retry', 0, () => island.retry())
   registerNativePluginIpc(handle, nativePlugins)
+  registerUnreadFilesIpc(handle)
 
   handle('update:get-status', 0, () => updater.getStatus())
   handle('update:check', 0, () => updater.check())

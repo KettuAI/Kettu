@@ -48,7 +48,7 @@ import { Switch } from '@renderer/components/ui/switch'
 import { toast } from '@renderer/components/ui/toast'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { SHEET } from '@renderer/features/shell/sheet'
-import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
+import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
 import { cn } from '@renderer/lib/utils'
 
 export type InspectorTab = 'step' | 'workflow'
@@ -391,7 +391,7 @@ export function StepInspector({
     <aside className={cn(SHEET, 'flex h-full min-h-0 flex-col')}>
       {/* 与左侧 TopBar 同在标题行：内嵌「步骤属性 | 流程设置」双 Tab 与关闭按钮 */}
       <TopBar cornered={overlay} className="justify-between gap-2 px-3">
-        <NoDrag className="min-w-0">
+        <BarGroup className="min-w-0">
           <SegmentedControl<InspectorTab>
             aria-label={t('editor.inspectorTabsLabel')}
             variant="tray"
@@ -403,9 +403,10 @@ export function StepInspector({
               { value: 'workflow', label: t('editor.tabWorkflowSettings') },
             ]}
           />
-        </NoDrag>
+        </BarGroup>
+        <BarRoom fixed />
         {onClose && (
-          <NoDrag className="shrink-0">
+          <BarGroup className="shrink-0">
             <Button
               size="icon-sm"
               variant="quiet"
@@ -415,7 +416,7 @@ export function StepInspector({
             >
               <Glyph icon={Cancel01Icon} size={14} />
             </Button>
-          </NoDrag>
+          </BarGroup>
         )}
       </TopBar>
 

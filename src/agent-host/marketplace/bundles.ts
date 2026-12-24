@@ -209,6 +209,8 @@ async function writeFiles(dir: string, files: readonly BundleFile[], program: st
 }
 
 export interface BundlesDeps {
+  /** The settings could not be read, so what they do not name is not gone. */
+  settingsUnread?(): boolean
   userDataPath: string
   file: JsonFile<BundleRecords>
   log: LogFn
@@ -480,6 +482,7 @@ export class MarketBundlesService {
   }
 
   private async sweepNow(): Promise<void> {
+    if (this.deps.settingsUnread?.()) return
     try {
       const records = await this.load()
       const servers = this.deps.servers()

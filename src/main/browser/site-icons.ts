@@ -13,6 +13,7 @@ import type { SiteIconEvent, SiteIconMap } from '@shared/ipc'
 import { classifyHost, isPublicIpAddress, normalizeHostName } from '@shared/network-host'
 import { JsonFileWriter, readJsonFile, type JsonFileFlushOptions } from '../json-file'
 import { createLogger, describeError } from '../log'
+import { holdUnread } from '../unread-files'
 import { readBody } from '../read-body'
 import { originOf } from './origins'
 
@@ -98,7 +99,6 @@ export interface NetIconRequest {
   on(event: 'response', listener: (response: NetIconResponse) => void): unknown
   on(event: 'error', listener: (error: Error) => void): unknown
   on(event: 'abort', listener: () => void): unknown
-  on(event: 'close', listener: () => void): unknown
   followRedirect(): void
   abort(): void
   end(): unknown
@@ -715,20 +715,8 @@ function requestViaElectronNet(
       }
     })
 
-    activeReq.on('close', () => {
-      if (!settled) {
-        finishReject(
-          blocked
-            ? new RedirectBlockedError()
-            : signal?.aborted
-              ? abortError(signal)
-              : new Error('Request closed before receiving response'),
-        )
-      } else if (!streamClosed) {
-        closeStreamWithError(abortError(signal))
-      }
-    })
-
+    // No 'close' listener: Electron's ClientRequest is a Writable, and a GET ends its write side at
+    // once, so 'close' comes before the response and says nothing about the connection.
     try {
       activeReq.end()
     } catch (error) {
@@ -1082,6 +1070,14 @@ export class SiteIcons {
       if (read.kind === 'ok') this.sites = parseSiteIcons(read.value)
       else if (read.kind === 'unreadable')
         log.warn(`Could not read site-icons.json: ${read.reason}`)
+      else if (read.kind === 'failed')
+        holdUnread(path, read.reason, {
+          writer: this.writer,
+          log,
+          take: (value) => {
+            this.sites = parseSiteIcons(value)
+          },
+        })
     } finally {
       this.fileRead = true
       for (const run of this.queued.splice(0)) run()

@@ -62,16 +62,22 @@ async function endTerminals(folder: string): Promise<void> {
   await Promise.all(open.map((terminal) => killTerminal(terminal.id)))
 }
 
-/** Removes one as the user was shown it; throws when any of it stays. */
-export async function removeLeft(entry: RemovableWorktree): Promise<WorktreeSavedCommits[]> {
+/**
+ * Removes one as the user was shown it; throws when any of it stays. `saved` gets where the commits
+ * of what did go are kept, either way.
+ */
+export async function removeLeft(
+  entry: RemovableWorktree,
+  saved: WorktreeSavedCommits[],
+): Promise<void> {
   const hostId = taskHost(entry.task.id)
   if (allowsTerminal(hostId)) await endTerminals(onHost(hostId, entry.path))
-  const { task, kept, saved } = await host('tasks.removeWorktree', {
+  const { task, kept, ...removed } = await host('tasks.removeWorktree', {
     taskId: entry.task.id,
     lane: entry.lane,
     expected: shownState(entry.state),
   })
   useTasksStore.getState().receive(task, hostId)
+  saved.push(...(removed.saved ?? []))
   if (kept) throw new Error(i18n.t('tasks:kept.partlyRemoved', { branch: entry.branch }))
-  return saved ?? []
 }

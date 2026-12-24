@@ -1,8 +1,10 @@
 // @ts-check
+/* global window */
 // Opens a built Kettu in a throwaway profile and clicks through the first run, every page of the
 // sidebar, the composer's menus and every Settings section. Any crash fails the run: the
 // error boundary showing, the renderer or the app exiting, an uncaught exception in the page, or
-// React reporting an update loop. A release is only made from builds that pass it.
+// React reporting an update loop. It also counts the frames of a running session (beat.mjs).
+// A release is only made from builds that pass it.
 //
 //   node tools/gui-smoke/run.mjs --app <executable> [--arg <app argument>]... [--locale en|zh-CN]
 //     [--sidebar classic|activity] [--out <folder>] [--no-sandbox]
@@ -23,6 +25,8 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { chromium } from 'playwright-core'
+import { checkBeat } from './beat.mjs'
+import { checkTitleBars } from './title-bar.mjs'
 
 const { values } = parseArgs({
   options: {
@@ -178,6 +182,8 @@ try {
   await walkSessionImport()
   await walkComposerMenus()
   await walkSettings()
+  await step('frames of a running session', () => checkBeat(browser, page, join(root, 'project')))
+  await walkTitleBars()
 } catch (error) {
   steps.push({ name: 'walk', ok: false, error: describe(error), ms: 0 })
   await shoot('walk-error').catch(() => {})
@@ -335,6 +341,39 @@ async function walkSettings() {
   }
   await walkSshAddDialog(ids)
   await step('settings: close', () => page.keyboard.press('Escape'))
+}
+
+/** Every title bar keeps room to drag the window by, and no control in it drags the window. */
+async function walkTitleBars() {
+  await step('title bar: drag regions', async () => {
+    const sessionId = await fakeSession()
+    if (sessionId) await page.locator(`[data-session-id="${sessionId}"]`).first().click()
+    await sleep(settleMs)
+    const problems = await checkTitleBars(page, { sessionId })
+    if (problems.length > 0) throw new Error(problems.join('; '))
+  })
+}
+
+/**
+ * A session with the fake agent, which only an unpackaged build has: a packaged one is measured with
+ * the page it shows, whose title is short.
+ * @returns {Promise<string | undefined>}
+ */
+async function fakeSession() {
+  const project = join(root, 'project')
+  mkdirSync(project, { recursive: true })
+  return page.evaluate(async (path) => {
+    const { agents } = /** @type {any} */ (window).kettu
+    await agents.request('projects.add', { path })
+    const made = await agents
+      .request('sessions.create', {
+        agentId: 'fake-agent',
+        projectPath: path,
+        prompt: [{ type: 'text', text: 'hello' }],
+      })
+      .catch(() => null)
+    return made?.id
+  }, project)
 }
 
 /**

@@ -700,6 +700,8 @@ export interface SessionRecord {
   stepPathBase?: PathBase[]
   /** Who set off the session's last turn, which the turns that carry it on keep. */
   turnOrigin?: TurnOrigin
+  /** When the user last wrote in it, which starts a turn or joins the running one. */
+  userTurnAt?: number
   /** The level its last turn ran at, once someone outside wrote in it; `own` for the owner's. */
   turnLevel?: BotGrantLevel | 'own'
   /** The role of whom that turn answered, by which what carries it on is measured again. */
@@ -2166,6 +2168,7 @@ export function parseSessionsFile(
         : {}),
       ...(isPathBases(item.stepPathBase) ? { stepPathBase: item.stepPathBase } : {}),
       ...(isTurnOrigin(item.turnOrigin) ? { turnOrigin: item.turnOrigin } : {}),
+      ...(isTime(item.userTurnAt) ? { userTurnAt: item.userTurnAt } : {}),
       ...(item.turnLevel === 'own' || isBotGrantLevel(item.turnLevel)
         ? { turnLevel: item.turnLevel }
         : {}),

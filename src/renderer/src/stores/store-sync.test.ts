@@ -105,6 +105,7 @@ vi.mock('@renderer/lib/host', () => ({
   learnArtifactHost: () => {},
   sessionHost: (id: string) => sessionHosts.get(id) ?? null,
   learnSessionHosts: () => {},
+  forgetSessionHost: (id: string) => sessionHosts.delete(id),
   routineHost: (id: string) => mockHostOfBotKey(id),
   learnAgentInboxHost: () => {},
   botHost: (id: string) => mockBotHost(id),
@@ -16769,6 +16770,104 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
     })
 
+    describe('a session its host no longer has (#10565)', () => {
+      const notFound = (data?: unknown) =>
+        Object.assign(new Error('Session not found.'), { code: 'not_found', data })
+      const REMOTE = 'b'.repeat(32)
+
+      async function setup(...sessions: SessionSummary[]) {
+        const actions = await import('../app/actions')
+        const { useSessionsStore } = await import('./sessions')
+        const { isGoneSession } = await import('../app/gone-sessions')
+        const drafts = await import('../features/session/composer/drafts')
+        useSessionsStore.getState().setAll(sessions.filter((s) => s.projectPath === '/project'))
+        useSessionsStore.getState().upsertMany(sessions)
+        await flushMicrotasks()
+        for (const { id } of sessions) drafts.writeDraft(id, `draft of ${id}`)
+        const listed = () => Object.keys(useSessionsStore.getState().byId).sort()
+        const byId = () => useSessionsStore.getState().byId
+        return { actions, drafts, listed, byId, isGoneSession }
+      }
+
+      it.each(['archiveSession', 'deleteSession'] as const)(
+        'leaves the list with its draft on %s, without an error',
+        async (how) => {
+          const app = await setup(makeSession('dead'), makeSession('child', { parentId: 'dead' }))
+          hostMock.mockRejectedValue(notFound())
+          await app.actions[how]('dead')
+          // Nothing was said of its sub-session, which stays with its draft.
+          expect(app.listed()).toEqual(['child'])
+          expect(app.byId()['child']?.archivedAt).toBeNull()
+          expect(app.drafts.readDraft('dead')).toBe('')
+          expect(app.drafts.readDraft('child')).toBe('draft of child')
+          expect(app.isGoneSession('dead')).toBe(true)
+        },
+      )
+
+      it('leaves the list on archiveMany, beside one that archives and one that fails', async () => {
+        const app = await setup(makeSession('dead'), makeSession('fine'), makeSession('fails'))
+        hostMock.mockImplementation((_method: string, params?: { sessionId?: string }) => {
+          if (params?.sessionId === 'dead') return Promise.reject(notFound())
+          if (params?.sessionId === 'fails') return Promise.reject(new Error('failed'))
+          return Promise.resolve(undefined)
+        })
+        const results = await app.actions.archiveMany(['dead', 'fine', 'fails'])
+        expect(results.map((r) => r.status)).toEqual(['fulfilled', 'fulfilled', 'rejected'])
+        expect(app.byId()['dead']).toBeUndefined()
+        expect(app.byId()['fails']?.archivedAt).toBeNull()
+        expect(app.drafts.readDraft('dead')).toBe('')
+        expect(app.isGoneSession('fine')).toBe(false)
+      })
+
+      it.each([
+        ['an offline host', Object.assign(new Error('Offline'), { code: 'host_offline' })],
+        ['a timeout', Object.assign(new Error('Timed out'), { code: 'timeout' })],
+        ['something of the session not found', notFound({ reason: 'already_answered' })],
+      ])('comes back after %s', async (_name, error) => {
+        const app = await setup(makeSession('kept'))
+        hostMock.mockRejectedValue(error)
+        await expect(app.actions.archiveSession('kept')).rejects.toBe(error)
+        await expect(app.actions.deleteSession('kept')).rejects.toBe(error)
+        const [result] = await app.actions.archiveMany(['kept'])
+        expect(result?.status).toBe('rejected')
+        expect(app.byId()['kept']?.archivedAt).toBeNull()
+        expect(app.drafts.readDraft('kept')).toBe('draft of kept')
+      })
+
+      it("counts only the answer of a paired computer's own session", async () => {
+        const { onHost } = await import('../lib/host-paths')
+        const projectPath = onHost(REMOTE, '/project')
+        const app = await setup(makeSession('remote', { projectPath }))
+        hostMock.mockRejectedValue(notFound())
+        // Asked of this computer, which never had it.
+        await expect(app.actions.deleteSession('remote')).rejects.toThrow()
+        expect(app.listed()).toEqual(['remote'])
+        sessionHosts.set('remote', REMOTE)
+        await app.actions.deleteSession('remote')
+        expect(app.listed()).toEqual([])
+        expect(sessionHosts.has('remote')).toBe(false)
+      })
+
+      it('leaves the list when opening it fails and the host confirms it has none', async () => {
+        const app = await setup(makeSession('dead'), makeSession('kept'))
+        const { openFailed } = await import('../app/open-failed')
+        const threads = await import('./threads')
+        const heard: Promise<void>[] = []
+        threads.registerOpenFailed((id, error) => heard.push(openFailed(id, error)))
+        hostMock.mockImplementation((method: string) =>
+          method === 'sessions.open' ? Promise.reject(notFound()) : Promise.resolve(undefined),
+        )
+        hostAtMock.mockImplementation((_host: unknown, _m: string, p: { sessionId: string }) =>
+          Promise.resolve({ summary: p.sessionId === 'kept' ? makeSession('kept') : null }),
+        )
+        await threads.focusSession('dead')
+        await threads.focusSession('kept')
+        await Promise.all(heard)
+        expect(heard).toHaveLength(2)
+        expect(app.listed()).toEqual(['kept'])
+      })
+    })
+
     it('discards late thought translations, usage context reads, and in-flight side-chat image preparations after session cleanup', async () => {
       const prepareCalls = new Map<
         string,
@@ -17832,6 +17931,103 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       await expect(h.edit()).resolves.toEqual({ edited: false, over: 1 })
       await expect(queued).resolves.toBe(0)
       expect(h.calls).not.toContain('sessions.rewind')
+    })
+  })
+
+  describe('model chips of a message that comes back (#10629)', () => {
+    type Ref = import('@shared/model-mentions').ModelMentionRef
+    const ref = (id: string, modelId: string): Ref => ({
+      kind: 'model',
+      id,
+      agentId: 'claude-code',
+      agentName: 'Claude Code',
+      harnessId: 'claude-code',
+      modelId,
+      modelName: modelId.toUpperCase(),
+      effort: 'high',
+      effortLabel: 'High',
+      mode: 'default',
+      modeLabel: 'Ask',
+    })
+
+    const setUp = async (sessionId: string) => {
+      const actions = await import('@renderer/app/actions')
+      const drafts = await import('@renderer/features/session/composer/drafts')
+      const chips = await import('@renderer/features/session/composer/model-mentions')
+      const shared = await import('@shared/model-mentions')
+      const message = (modelId: string): UserContent[] => [
+        {
+          type: 'text',
+          text: shared.serializeModelMentionsPrompt(`请让 [[model:x]] 检查 ${modelId}`, [
+            ref('x', modelId),
+          ]),
+        },
+      ]
+      /** The draft with each chip as the model it stands for. */
+      const read = (draft = sessionId) =>
+        drafts
+          .readDraft(draft)
+          .replace(
+            /\[\[model:([^\]]+)\]\]/g,
+            (_, id) =>
+              `<${chips.draftModelMentions(draft).find((item) => item.id === id)?.modelId}>`,
+          )
+      return { actions, drafts, chips, message, read }
+    }
+
+    it('come back from the queue, each with its own model', async () => {
+      const h = await setUp('chips-queue')
+      hostMock.mockResolvedValue(undefined)
+      for (const model of ['one', 'two']) {
+        const content = h.message(model)
+        await h.actions.editQueuedMessage('chips-queue', { id: model, content }, null)
+      }
+      expect(h.read()).toBe('请让 <one> 检查 one\n\n请让 <two> 检查 two')
+      expect(h.chips.draftModelMentions('chips-queue')).toHaveLength(2)
+      expect(h.chips.draftModelMentions('chips-queue')).toContainEqual(
+        expect.objectContaining({ ...ref('x', 'two'), id: expect.any(String) }),
+      )
+      expect(h.drafts.readDraftModelMentions('chips-queue')).toHaveLength(2)
+    })
+
+    it('come back when a sent message is edited, beside those of the draft', async () => {
+      const h = await setUp('chips-edit')
+      h.chips.setDraftModelMentions('chips-edit', [ref('m1', 'own')])
+      h.drafts.writeDraft('chips-edit', 'and [[model:m1]]')
+      hostMock.mockResolvedValue({ content: h.message('sent') })
+      await h.actions.editFromMessage('chips-edit', 'u1')
+      expect(h.read()).toBe('请让 <sent> 检查 sent\n\nand <own>')
+    })
+
+    it('come back when the host returns a message, which a retry still clears', async () => {
+      const h = await setUp('chips-returned')
+      const content = h.message('back')
+      hostMock.mockImplementation((method: string) =>
+        Promise.resolve(
+          method === 'sessions.takeReturned'
+            ? [{ sessionId: 'chips-returned', content }]
+            : undefined,
+        ),
+      )
+      await h.actions.takeReturnedMessages('chips-returned')
+      expect(h.read()).toBe('请让 <back> 检查 back')
+
+      const [part] = content
+      h.actions.clearReturnedDraft('chips-returned', part?.type === 'text' ? part.text : '', [])
+      expect(h.drafts.readDraft('chips-returned')).toBe('')
+      expect(h.chips.draftModelMentions('chips-returned')).toEqual([])
+    })
+
+    it('come back when a new session does not start', async () => {
+      const h = await setUp('unused')
+      hostMock.mockImplementation((method: string) =>
+        method === 'sessions.create'
+          ? Promise.reject(new Error('start failed'))
+          : Promise.resolve(undefined),
+      )
+      await h.actions.createSession('claude-code', '/code/chips', null, h.message('new'))
+      const draft = h.drafts.newSessionDraftId({ projectPath: '/code/chips' })
+      expect(h.read(draft)).toBe('请让 <new> 检查 new')
     })
   })
 

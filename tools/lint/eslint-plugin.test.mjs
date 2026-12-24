@@ -3,8 +3,9 @@
 // React reports at runtime (error #185, and hooks called as initializers or updaters), and the
 // window contents rule against one that ends the app. The error text rule guards against a failed
 // host request shown as "[object Object]", the replacement text rule against content that breaks an
-// exported file, the one way out rule against a request that misses the proxy, and the bare watch
-// rule against a watch that never stops firing.
+// exported file, the one way out rule against a request that misses the proxy, the bare watch
+// rule against a watch that never stops firing, and the one beat rule against a loop that has the
+// window drawn on frames of its own.
 import { RuleTester } from 'eslint'
 import tseslint from 'typescript-eslint'
 import { describe, it } from 'vitest'
@@ -381,6 +382,7 @@ tester.run('one-way-out', rules['one-way-out'], {
     "import { hostFetch } from './network'; await hostFetch(url)",
     'function read(fetch) { return fetch(url) }',
     'interface Deps { fetch?: typeof globalThis.fetch; other: typeof fetch }',
+    'interface Relay { openSocket(url: string): WebSocket }',
     'const { fetch } = this.deps; await fetch(url)',
     'await this.deps.fetch(url)',
     "import http from 'node:http'; http.createServer(answer)",
@@ -429,5 +431,28 @@ tester.run('no-bare-watch', rules['no-bare-watch'], {
     bare("import fs from 'node:fs'; const { watch } = fs"),
     bare("const { watch } = await import('node:fs')"),
     bare("require('fs').watch(dir, changed)"),
+  ],
+})
+
+/** @param {string} code @param {string} messageId */
+const loose = (code, messageId) => ({ code, errors: [{ messageId }] })
+
+tester.run('one-beat', rules['one-beat'], {
+  valid: [
+    'const id = setBeatInterval(() => setNow(Date.now()), 1000)',
+    'const poll = setInterval(() => void load(), 5000)',
+    'const step = () => { cancel = nextLoopFrame(step) }',
+    'const step = () => { place(); if (moving) requestAnimationFrame(step) }',
+    'const step = () => { if (done) return; requestAnimationFrame(step) }',
+    'requestAnimationFrame(() => setOpen(true))',
+    'const once = { repeat: 2, iterations: 1 }',
+  ],
+  invalid: [
+    loose('const id = setInterval(() => setNow(Date.now()), 1000)', 'timer'),
+    loose('const tick = () => { setNow(Date.now()) }; window.setInterval(tick, 1000)', 'timer'),
+    loose('const step = () => { requestAnimationFrame(step); draw() }', 'frames'),
+    loose('function step() { draw(); frame = window.requestAnimationFrame(step) }', 'frames'),
+    loose('element.animate(frames, { duration: 900, iterations: Infinity })', 'endless'),
+    loose("const spin = { repeat: Infinity, ease: 'linear' }", 'endless'),
   ],
 })

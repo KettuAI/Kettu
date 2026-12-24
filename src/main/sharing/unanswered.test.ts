@@ -37,6 +37,8 @@ class Service {
   /** What each publish carried, and what was taken down. */
   readonly sent: (string | null)[] = []
   readonly stopped: string[] = []
+  /** How often its pages were asked for, answered or not. */
+  listings = 0
   /** Runs as a publish arrives. */
   arrived = async (): Promise<void> => {}
   private made = 0
@@ -53,6 +55,7 @@ class Service {
     const id = pathname.split('/')[4] ?? null
     const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
     if (init.method === 'GET') {
+      this.listings++
       if (!this.listing) throw new Error('net::ERR_TIMED_OUT')
       const pages = [...this.pages].map(([ref, page]) => this.shape(ref, page))
       return answer({ pages, usage: { bytes: 1, limit: 10 } })
@@ -138,16 +141,24 @@ async function start(service: Service): Promise<Sharing> {
   return sharing
 }
 
+/**
+ * Lets time pass until `met`. Time does not wait for the disk while a timer is pending, so what
+ * happens on its own is waited for by its outcome, never by a length of time.
+ */
+async function until(met: () => boolean): Promise<void> {
+  while (!met()) {
+    // Only what waits lets time pass: reading and writing files takes none.
+    if (vi.getTimerCount() > 0) await vi.advanceTimersByTimeAsync(100)
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+}
+
 /** Runs `work` while time passes, as it waits for a page that may still turn up. */
 async function pass<T>(work: Promise<T>): Promise<T> {
   let done = false
   const ended = work.finally(() => (done = true))
   ended.catch(() => {})
-  while (!done) {
-    // Only what waits lets time pass: reading and writing files takes none.
-    if (vi.getTimerCount() > 0) await vi.advanceTimersByTimeAsync(100)
-    await new Promise((resolve) => setImmediate(resolve))
-  }
+  await until(() => done)
   return ended
 }
 
@@ -269,9 +280,12 @@ describe('a first publish without an answer', () => {
     await pass(sharing.refresh())
     service.publish = 'dropped'
     await publish(sharing)
+    const before = service.listings
     const checking = sharing.refresh()
-    setTimeout(() => service.add({ access: 'public', bytes: SIZE }), 3_000)
+    await until(() => service.listings > before)
+    service.add({ access: 'public', bytes: SIZE })
     await pass(checking)
+    expect(service.listings).toBe(before + 2)
     expect(page(sharing)).toMatchObject({ access: 'public' })
   })
 
@@ -339,12 +353,16 @@ describe('a first publish without an answer', () => {
     service.publish = 'lost'
     service.listing = false
     sharing.artifactsChanged()
-    await pass(new Promise((resolve) => setTimeout(resolve, 300_000)))
+    await until(() => service.sent.length > 0)
+    // Once as the answer is lost, and then each time it would have published again.
+    const before = service.listings
+    await until(() => service.listings >= before + 5)
     expect(service.sent).toHaveLength(1)
     expect(sharing.status().unanswered).toMatchObject([{ id: ONE, access: 'private' }])
     service.listing = true
-    await pass(new Promise((resolve) => setTimeout(resolve, 120_000)))
+    await until(() => page(sharing) !== undefined)
     expect(page(sharing)).toMatchObject({ access: 'private' })
+    await pass(new Promise((resolve) => setTimeout(resolve, 120_000)))
     expect(service.sent).toHaveLength(1)
   })
 

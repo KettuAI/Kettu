@@ -445,6 +445,8 @@ class FakeNetResponse extends EventEmitter implements NetIconResponse {
  * Models Electron `net.request(..., { redirect: 'manual' })` behavior faithfully:
  * if `followRedirect()` is NOT invoked synchronously inside the `'redirect'` event handler,
  * Chromium's SimpleURLLoaderWrapper cancels the redirect and emits `Error('Redirect was cancelled')`.
+ * `'close'` is that of the request's write side: a GET has no body, so it comes right after `end()`,
+ * before any redirect or response, and never again.
  */
 class FakeNetRequest extends EventEmitter implements NetIconRequest {
   aborted = false
@@ -475,11 +477,13 @@ class FakeNetRequest extends EventEmitter implements NetIconRequest {
       this.activeResponse.emit('aborted')
     }
     this.emit('abort')
-    this.emit('close')
   }
 
   end(): this {
-    queueMicrotask(() => this.advance())
+    queueMicrotask(() => {
+      this.emit('close')
+      this.advance()
+    })
     return this
   }
 
@@ -490,7 +494,6 @@ class FakeNetRequest extends EventEmitter implements NetIconRequest {
     if (step.kind === 'error') {
       this.closed = true
       this.emit('error', step.error)
-      this.emit('close')
       return
     }
     if (step.kind === 'redirect') {
@@ -500,7 +503,6 @@ class FakeNetRequest extends EventEmitter implements NetIconRequest {
       if (!this.followedThisHop) {
         this.closed = true
         this.emit('error', new Error('Redirect was cancelled'))
-        this.emit('close')
         return
       }
       queueMicrotask(() => this.advance())
@@ -517,7 +519,6 @@ class FakeNetRequest extends EventEmitter implements NetIconRequest {
     if (!step.holdOpen && !this.aborted && !this.closed) {
       res.emit('end')
       this.closed = true
-      this.emit('close')
     }
   }
 }

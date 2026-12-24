@@ -923,7 +923,7 @@ export function RemoteDesktopViewer({
         {...fullscreen.bar}
       >
         {!fullscreen.active && barStart}
-        <div className="k-rd-header__left app-region-no-drag">
+        <div className="k-rd-header__left">
           <span className="k-rd-host-name">{displayName}</span>
           <div ref={hudWrapRef} className="k-rd-stats-wrap">
             <button
@@ -943,7 +943,11 @@ export function RemoteDesktopViewer({
               <span>{statsLabel}</span>
             </button>
             {hudOpen && (
-              <div className="k-rd-hud-popover" role="dialog" aria-label={t('viewer.hud.title')}>
+              <div
+                className="k-rd-hud-popover app-region-no-drag"
+                role="dialog"
+                aria-label={t('viewer.hud.title')}
+              >
                 <p className="k-rd-hud-popover__title">{t('viewer.hud.title')}</p>
                 <dl className="k-rd-hud-grid">
                   <dt>{t('viewer.hud.transport')}</dt>
@@ -992,7 +996,7 @@ export function RemoteDesktopViewer({
           </div>
         </div>
 
-        <div className="k-rd-header__right app-region-no-drag">
+        <div className="k-rd-header__right">
           {displays.length > 1 && (
             <Segmented<string>
               size="sm"

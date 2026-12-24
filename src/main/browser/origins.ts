@@ -15,6 +15,7 @@ import { newMoves, type ProjectFolderMove } from '@shared/project-move'
 import { movePath } from '../../agent-host/project-move/rule'
 import { JsonFileWriter, readJsonFile, type JsonFileFlushOptions } from '../json-file'
 import { createLogger } from '../log'
+import { holdUnread } from '../unread-files'
 import { isLocalAddress } from './policy'
 
 const log = createLogger('browser-origins')
@@ -82,15 +83,20 @@ export class BrowserOriginStore {
   static async load(userDataPath: string): Promise<BrowserOriginStore> {
     const path = join(userDataPath, 'state', 'browser-origins.json')
     const read = await readJsonFile(path)
-    let projects: Record<string, string[]> = {}
-    let moves: string[] = []
-    if (read.kind === 'ok') {
-      projects = parseOrigins(read.value)
-      const stored = (read.value as { moves?: unknown } | null)?.moves
-      if (Array.isArray(stored)) moves = stored.filter((id) => typeof id === 'string')
-    } else if (read.kind === 'unreadable')
+    const writer = new JsonFileWriter(path, log)
+    const store = new BrowserOriginStore({}, [], writer)
+    if (read.kind === 'ok') store.take(read.value)
+    else if (read.kind === 'unreadable')
       log.warn(`Could not read browser-origins.json: ${read.reason}`)
-    return new BrowserOriginStore(projects, moves, new JsonFileWriter(path, log))
+    else if (read.kind === 'failed')
+      holdUnread(path, read.reason, { writer, log, take: (value) => store.take(value) })
+    return store
+  }
+
+  private take(raw: unknown): void {
+    this.projects = parseOrigins(raw)
+    const stored = (raw as { moves?: unknown } | null)?.moves
+    this.moves = Array.isArray(stored) ? stored.filter((id) => typeof id === 'string') : []
   }
 
   origins(projectPath: string): string[] {

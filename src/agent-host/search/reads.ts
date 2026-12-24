@@ -52,13 +52,20 @@ export class IndexReads {
     }
   }
 
-  findIn(sessionId: string, words: readonly string[], limit: number): FindAnswer {
+  findIn(
+    sessionId: string,
+    words: readonly string[],
+    limit: number,
+    messagesOnly = false,
+  ): FindAnswer {
     const index = this.index()
     if (!index) return { matches: [], capped: false, indexing: this.unbuilt() }
     try {
-      const found = index.findIn(sessionId, words, limit)
+      // The index holds tool calls, thoughts and cards as the agent's too; the thread tells them apart.
+      const among = messagesOnly ? this.db.writtenAt(sessionId) : undefined
+      const found = index.findIn(sessionId, words, limit, among)
       if (found.matches.length === 0 && words.length > 0 && index.mark(sessionId) === null) {
-        return { ...this.findInThreadDb(sessionId, words, limit), indexing: index.build() }
+        return { ...this.findInThreadDb(sessionId, words, limit, among), indexing: index.build() }
       }
       return { ...found, indexing: index.build() }
     } catch (error) {
@@ -75,6 +82,7 @@ export class IndexReads {
     sessionId: string,
     words: readonly string[],
     limit: number,
+    among?: ReadonlySet<number>,
   ): { matches: SessionMatch[]; capped: boolean } {
     if (words.length === 0 || limit <= 0) return { matches: [], capped: false }
     const state = this.db.threadState(sessionId)
@@ -87,6 +95,7 @@ export class IndexReads {
       const batch = this.db.messagesIn(sessionId, from, to)
       for (let i = batch.length - 1; i >= 0; i--) {
         const item = batch[i]!
+        if (among && !among.has(item.pos)) continue
         const folded = foldBulk(item.text)
         let allMatched = true
         for (const word of words) {

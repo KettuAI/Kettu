@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import {
   subscribeTopBarOuterMetrics,
   TOP_BAR_CHROME_GAP,
+  TOP_BAR_DRAG_ROOM,
   type TopBarOuterMetrics,
 } from '@renderer/features/shell/top-bar-layout'
 
@@ -130,7 +131,15 @@ export function computeTopBarContentWidth(metrics: TopBarOuterMetrics): number {
     (cornerSpace > 0 ? TOP_BAR_CHROME_GAP : 0) + (toolsWidth > 0 ? TOP_BAR_CHROME_GAP : 0)
   return Math.max(
     0,
-    Math.floor(metrics.outerWidth - padLeft - padRight - cornerSpace - toolsWidth - chromeGap),
+    Math.floor(
+      metrics.outerWidth -
+        padLeft -
+        padRight -
+        cornerSpace -
+        toolsWidth -
+        chromeGap -
+        TOP_BAR_DRAG_ROOM,
+    ),
   )
 }
 

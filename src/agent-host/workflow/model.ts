@@ -124,6 +124,11 @@ export interface RoundRecord {
   awaitingUser?: boolean
   /** What its agent asked the user; the round waits for the answer, also over a restart. */
   question?: string
+  /**
+   * When the turn that asked it ended, by the clock of the paired computer it ran on; absent for a
+   * step here and from a round stored before 0.1.104.
+   */
+  askedAt?: number
   /** True while this round is gracefully paused because the task's global circuit breaker tripped. */
   pausedByCircuitBreaker?: boolean
   /** Lanes still to merge into its folder at a join, the files in conflict, or why it failed. */
@@ -457,6 +462,7 @@ function isRound(value: unknown): value is RoundRecord {
     typeof value.asking === 'boolean' &&
     (value.awaitingUser === undefined || typeof value.awaitingUser === 'boolean') &&
     (value.question === undefined || isString(value.question)) &&
+    (value.askedAt === undefined || isTime(value.askedAt)) &&
     (value.pausedByCircuitBreaker === undefined ||
       typeof value.pausedByCircuitBreaker === 'boolean') &&
     (merge === null ||
