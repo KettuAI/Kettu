@@ -31,6 +31,7 @@ import { errorMessage, hostAt } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { usePersistentStyles } from '@renderer/lib/persistent-styles'
 import { useBotsStore } from '@renderer/stores/bots'
+import { scopeOfHost } from '@renderer/stores/host-scope'
 import { useResolveHostLabel } from '@renderer/stores/hosts'
 import {
   closeImportBotDialog,
@@ -307,7 +308,7 @@ export function ImportBotDialog({
       setImportError(null)
       try {
         const mode = kind === 'zip' ? 'file' : 'folder'
-        const targetPath = await window.kettu.dialogs.chooseMigrationPackage(mode)
+        const targetPath = await scopeOfHost(hostId).api.dialogs.chooseMigrationPackage(mode)
         if (!targetPath) return
         const preview = await hostAt(hostId, 'migration.inspectOffline', {
           scanId: newScanId(kind),
