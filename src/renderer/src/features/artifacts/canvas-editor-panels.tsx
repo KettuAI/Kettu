@@ -12,7 +12,7 @@ import { ColorInput } from './edit-panel'
 import type { EditorFrame } from './editor'
 import { CardHead, KeptNote, Notice, SaveChip, UndoButton } from './tool-parts'
 import { useUnsaved } from './unsaved'
-import { trackEdits, useViewerEdits } from './viewer-edits'
+import { CLIENT, trackEdits, useViewerEdits } from './viewer-edits'
 import { useEditRun } from './use-edit-run'
 
 const tweakCoordinator = createArtifactTweakCoordinator()
@@ -131,7 +131,7 @@ function TweakBody({
       keptValues: kept?.values ?? null,
       keptBaseVersion: kept?.version ?? null,
       delayMs: TWEAK_PARAMS_SAVE_MS,
-      save: (input) => host('artifacts.setParams', input),
+      save: (input) => host('artifacts.setParams', { ...input, client: CLIENT }),
       isConflict: (reason) => errorCode(reason) === 'conflict',
       onPending: run.pending,
       onWrote: run.wrote,

@@ -31,9 +31,10 @@ export type UnsavedChange =
       version: number
       error: string
     }
-  | { kind: 'document'; kept: DocKept }
+  /** `from` is the frame that still shows the change, which needs it back from nobody. */
+  | { kind: 'document'; kept: DocKept; from?: string }
   | { kind: 'slides'; kept: readonly DeckKept[] }
-  | { kind: 'sheet'; kept: BookKept }
+  | { kind: 'sheet'; kept: BookKept; from?: string }
 
 /** Where a change lies in its artifact; one change is kept for each. */
 export function unsavedSlot(
@@ -53,7 +54,7 @@ export function unsavedSlot(
 }
 
 interface ArtifactUnsavedStore {
-  /** By artifact, then by slot. Kept in memory only: it is gone when the window closes. */
+  /** By artifact, then by slot; the desktop app keeps them on disk too, in `artifact-drafts.ts`. */
   byId: Record<string, Record<string, UnsavedChange>>
   /**
    * Unmount-flushed diffs held as a safety net while a background flush may still be in flight;

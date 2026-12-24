@@ -13,6 +13,7 @@ import {
   type PageParam,
 } from '../artifact-params'
 import { capabilityNamespace, type CapabilityTransport } from './capabilities'
+import { isContentWrite } from './content'
 import { DECK_REPORT_EVENT } from './deck-sheet'
 import { BOOK_REPORT_EVENT } from './workbook-sheet'
 import { DOC_REPORT_EVENT } from './document-sheet'
@@ -125,9 +126,7 @@ export function start(config: RuntimeConfig): void {
     }
     const body = stringify(message)
     const keepalive =
-      (forceKeepalive ||
-        (message.kind === 'call' && message.cap === 'content' && message.op === 'write')) &&
-      utf8Length(body) <= KEEPALIVE_MAX_BYTES
+      (forceKeepalive || isContentWrite(message)) && utf8Length(body) <= KEEPALIVE_MAX_BYTES
     const send = (useKeepalive: boolean): Promise<Answer> =>
       fetch(RUNTIME_PATH, {
         method: 'POST',

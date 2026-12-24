@@ -222,9 +222,7 @@ import type {
 import type { CommentAnchor, CommentThread, SentThreadScope } from './artifact-comments'
 import type { CanvasEvent } from './artifact-canvas'
 import type { ArtifactEditsContract } from './artifact-edits'
-import type { ParamValue } from './artifact-params'
 import type { ArtifactPosition } from './artifact-positions'
-import type { PreviewStyle } from './artifact-runtime/page-messages'
 import type { ArtifactExportFormat, ArtifactOf, ArtifactTypeInfo } from './artifact-types'
 import type { SheetResults } from './artifact-sheet'
 import type { BotDeliveryAction } from './bot-delivery'
@@ -4769,26 +4767,6 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   'artifacts.position': { params: { id: string }; result: ArtifactPosition | null }
   // Where the asking device leaves the artifact now, kept across restarts.
   'artifacts.keepPosition': { params: { id: string; position: ArtifactPosition }; result: void }
-  // New values for the parameters a page declares, written into its file as the user's version;
-  // `conflict` when the file changed since `baseVersion`.
-  'artifacts.setParams': {
-    params: { id: string; baseVersion: number; path: string; values: Record<string, ParamValue> }
-    result: { version: number }
-  }
-  // The user's direct edit of one element as a new version; `conflict` when the file changed since
-  // `baseVersion`. `style` sets properties of its start tag's style; `text` replaces the text of an
-  // element that holds text alone.
-  'artifacts.editElement': {
-    params: {
-      id: string
-      baseVersion: number
-      path: string
-      offset: number
-      style: PreviewStyle | null
-      text: string | null
-    }
-    result: { version: number }
-  }
   // A page's message to the runtime from a frame a paired device's remote host serves, which names
   // the artifact by the frame; a window is refused. A stream's events come as `artifacts.runtime`
   // under `stream`, the port's own name for it, and the answer is its end.

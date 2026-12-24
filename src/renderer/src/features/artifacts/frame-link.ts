@@ -133,7 +133,7 @@ export class FrameLink {
   private readonly sticky = new Map<Sticky, DriveMessage>()
   private second = 0
   /** The messages the frame sent over its port in `second`, by kind. */
-  private sent: Record<SelectRate, number> = { pick: 0, anchor: 0, save: 0 }
+  private sent: Record<SelectRate, number> = { pick: 0, anchor: 0, save: 0, kept: 0 }
   private onKey: KeyListener | null = null
   private onMode: ModeListener | null = null
   private onScroll: ScrollListener | null = null
@@ -471,7 +471,7 @@ export class FrameLink {
     const second = Math.floor(Date.now() / 1000)
     if (second !== this.second) {
       this.second = second
-      this.sent = { pick: 0, anchor: 0, save: 0 }
+      this.sent = { pick: 0, anchor: 0, save: 0, kept: 0 }
     }
     return ++this.sent[kind] <= SELECT_RATES[kind]
   }

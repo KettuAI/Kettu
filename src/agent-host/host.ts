@@ -12932,8 +12932,8 @@ export class AgentHost {
       'artifacts.repin': ({ id, threadId, anchor }) => artifacts.repin(id, threadId, anchor),
       'artifacts.markSent': ({ id, threadIds, sessionId, sentComments }) =>
         artifacts.markSent(id, threadIds, sessionId, sentComments),
-      'artifacts.editElement': ({ id, baseVersion, path, offset, style, text }) =>
-        artifacts.editElement({ id, baseVersion, path, offset, change: { style, text } }),
+      'artifacts.editElement': ({ style, text, ...edit }) =>
+        artifacts.editElement({ ...edit, change: { style, text } }),
       'artifacts.view': ({ id, page }, { portId }) => artifacts.view(id, portId, page),
       'artifacts.seen': async ({ id, version }) => ({ seen: await artifacts.see(id, version) }),
       'artifacts.position': async ({ id }, { portId }) => {
@@ -12948,8 +12948,7 @@ export class AgentHost {
           position,
         )
       },
-      'artifacts.setParams': ({ id, baseVersion, path, values }) =>
-        artifacts.setParams({ id, baseVersion, path, values }),
+      'artifacts.setParams': (params) => artifacts.setParams(params),
       ...unsavedHandlers(artifacts),
       'artifacts.runtime': ({ artifactId, message, stream }, { portId, device }) => {
         // A window's frames reach the runtime through main; only a device's remote host relays.
