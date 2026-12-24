@@ -97,6 +97,8 @@ export type ApnsEnvironment = 'production' | 'sandbox'
 export const LIVE_ACTIVITY_V1 = 1
 /** Multi-state Live Activity payload version (`waiting`, `error`, `running`, `limit`, `turn-ended`). */
 export const LIVE_ACTIVITY_V2 = 2
+/** Adds `waitsOnBackground` and `backgroundTasks` to `turn-ended`, which v2 would show as done. */
+export const LIVE_ACTIVITY_V3 = 3
 
 const MAX_ACTIVITY_VERSION = 100
 
@@ -106,7 +108,8 @@ export interface PushTarget {
   /**
    * The Live Activity tokens: `start` starts one by push, `update` reaches the one running now,
    * which the device sends once the activity has it. `version` declares the highest Live Activity
-   * payload version the device supports (omitted or 1 = legacy waiting-only; 2 = multi-state v2).
+   * payload version the device supports (omitted or 1 = legacy waiting-only; 2 = multi-state v2;
+   * 3 = v2 that tells a reply whose background tasks still run from one that is done).
    * `key` is an optional dedicated X25519 public key (32 bytes, base64url) used solely for sealing
    * Live Activity envelopes so widget extensions can decrypt without hitting iOS Keychain/securityd.
    */
@@ -221,6 +224,12 @@ export function supportsRichLiveActivity(push: DevicePush): boolean {
   const version = push.target?.activity?.version ?? LIVE_ACTIVITY_V1
   if (version < LIVE_ACTIVITY_V2) return false
   return push.choices.liveActivityProgress !== false
+}
+
+/** Whether a device's Live Activity can say that a reply's background tasks still run. */
+export function supportsBackgroundActivity(push: DevicePush): boolean {
+  const version = push.target?.activity?.version ?? LIVE_ACTIVITY_V1
+  return version >= LIVE_ACTIVITY_V3 && supportsRichLiveActivity(push)
 }
 
 /** Decodes a canonical base64url 32-byte X25519 Live Activity public key, or null if invalid. */
@@ -386,6 +395,12 @@ export type PushEvent =
       changedFiles?: number
       project?: string
       parts?: AttentionParts
+      /** A Live Activity's, from v3: the reply is in, but what it left in the background runs on. */
+      waitsOnBackground?: true
+      /** How many such tasks run, without scheduled wake-ups; absent when they cannot be counted. */
+      backgroundTasks?: number
+      /** With `waitsOnBackground`: the user keeps details off the Lock Screen. */
+      redacted?: true
     }
   | {
       kind: 'error'

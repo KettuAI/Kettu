@@ -17,6 +17,7 @@ import {
   pushRequestHeaders,
   pushTag,
   sealPush,
+  supportsBackgroundActivity,
   supportsRichLiveActivity,
   type ApnsEnvironment,
   type GatewayPush,
@@ -97,7 +98,7 @@ export function activityStaleSeconds(
   if (!payload) return action === 'start' ? START_ACTIVITY_STALE_S : ACTIVE_ACTIVITY_STALE_S
   switch (payload.kind) {
     case 'turn-ended':
-      return ENDED_ACTIVITY_STALE_S
+      return payload.waitsOnBackground ? ACTIVE_ACTIVITY_STALE_S : ENDED_ACTIVITY_STALE_S
     case 'error':
       return ERROR_ACTIVITY_STALE_S
     case 'limit': {
@@ -175,6 +176,9 @@ function isUnsupportedRichActivity(job: PushJob, push: DevicePush): boolean {
   // v2 devices in needs-you-only mode (`liveActivityProgress === false`) still receive `error`
   // alongside `waiting`, while suppressing `running`, `turn-ended`, and `limit`.
   if (job.payload.kind === 'error') return false
+  if (job.payload.kind === 'turn-ended' && job.payload.waitsOnBackground) {
+    return !supportsBackgroundActivity(push)
+  }
   return !supportsRichLiveActivity(push)
 }
 
@@ -670,6 +674,9 @@ export class PushSender {
                 ...(details && p.changedFiles !== undefined
                   ? { changedFiles: p.changedFiles }
                   : {}),
+                ...(p.waitsOnBackground ? { waitsOnBackground: true as const } : {}),
+                ...(p.backgroundTasks ? { backgroundTasks: p.backgroundTasks } : {}),
+                ...(p.waitsOnBackground && !details ? { redacted: true as const } : {}),
                 ...(details && tier <= 1 && p.project ? { project: clip(p.project, 80) } : {}),
               }
             case 'limit':
