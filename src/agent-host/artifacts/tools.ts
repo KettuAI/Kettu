@@ -1709,10 +1709,6 @@ export class ArtifactTools {
       await this.deps.store.canvases.beforeRead(artifactId, () =>
         this.deps.store.get(artifactId, this.projectReach(caller)),
       )
-      if (this.deps.store.edits.has(artifactId)) {
-        await this.deps.store.get(artifactId, this.projectReach(caller))
-        await this.deps.store.edits.settle(artifactId)
-      }
     }
     const found = await this.deps.store.read(artifactId, {
       ...this.projectReach(caller),
@@ -1933,10 +1929,14 @@ export class ArtifactTools {
     const { store } = this.deps
     const { baseVersion, declared, versionNote, specs, list, canvas } = input
     {
-      if (store.edits.has(artifactId)) await store.edits.settle(artifactId)
       // The latest version: a write lands on it when no file it writes changed since its base,
       // which the store checks.
-      const head = await store.get(artifactId, this.projectReach(caller))
+      let head = await store.get(artifactId, this.projectReach(caller))
+      // A diagram's write is merged with the user's edits, so those a viewer holds land first.
+      if (head.type?.name === 'diagram' && store.edits.has(artifactId)) {
+        await store.edits.settle(artifactId)
+        head = await store.get(artifactId, this.projectReach(caller))
+      }
       // A typed version keeps its format; Kettu moves it to a new one when it is opened.
       if (head.type && input.html) {
         throw invalid(
