@@ -328,8 +328,7 @@ export function buildExternalOverlayScript(state: ExternalOverlayState): string 
               0 0 0 var(--k-hairline) var(--k-border-strong),
               0 10px 26px -8px rgb(0 0 0 / 18%),
               0 2px 6px -1px rgb(0 0 0 / 6%);
-            font-family: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
-            font-feature-settings: "cv11";
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
             -webkit-font-smoothing: antialiased;
           }
           @media (min-resolution: 2dppx) {
@@ -480,7 +479,6 @@ export function buildExternalOverlayScript(state: ExternalOverlayState): string 
             background: var(--k-surface); color: var(--k-text-secondary);
             box-shadow: var(--k-bubble-shadow);
             pointer-events: auto; user-select: none; max-width: min(320px, calc(100vw - 24px));
-            letter-spacing: -0.003em;
           }
           .k-bubble[data-visible="true"] {
             display: inline-flex;
@@ -534,7 +532,7 @@ export function buildExternalOverlayScript(state: ExternalOverlayState): string 
             height: 36px; max-width: 100%; padding: 0 5px 0 7px; border-radius: 12px;
             background: var(--k-surface); color: var(--k-text-secondary);
             box-shadow: var(--k-pill-shadow);
-            font-size: 12px; line-height: 18px; letter-spacing: -0.003em;
+            font-size: 12px; line-height: 18px;
             white-space: nowrap; user-select: none;
             animation: k-pill-in 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
           }

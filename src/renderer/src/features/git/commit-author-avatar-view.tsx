@@ -64,7 +64,7 @@ export const CommitAuthorAvatar = memo(function CommitAuthorAvatar({
           className="size-full object-cover"
         />
       ) : (
-        <span className="leading-none font-semibold tracking-tight">{initials}</span>
+        <span className="leading-none font-semibold">{initials}</span>
       )}
     </span>
   )
