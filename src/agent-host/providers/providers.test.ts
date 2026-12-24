@@ -789,6 +789,34 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
     expect(library.get(local.id)?.status.state).toBe('unreachable')
   })
 
+  it('no longer calls a local gateway unreachable once it answers, even without models (#10582)', async () => {
+    let status = 0
+    const library = new ProviderLibrary({
+      userDataPath: await makeTempDir(),
+      saveSecretKey: async () => {},
+      fetch: async () => {
+        if (status === 0) throw new Error('connect ECONNREFUSED 127.0.0.1:4000')
+        return new Response('{}', { status })
+      },
+    })
+    await library.load()
+    const { id } = await library.create({
+      name: 'Local Gateway',
+      endpoints: { chat: 'http://127.0.0.1:4000/v1' },
+    })
+    const check = () => library.refreshModels({ providerIds: [id], force: true })
+
+    for (const answered of [401, 404, 500]) {
+      status = 0
+      await check()
+      expect(library.get(id)?.status.state).toBe('unreachable')
+      expect(await check()).toEqual({ updatedIds: [], failedIds: [id] })
+      status = answered
+      expect((await check()).updatedIds).toEqual([id])
+      expect(library.get(id)?.status).toMatchObject({ state: 'unknown', error: null })
+    }
+  })
+
   it('preserves API key and authKind on loopback proxies (e.g. Magpie / CLIProxy)', async () => {
     const dir = await makeTempDir()
     const seenHeaders: Record<string, string>[] = []
