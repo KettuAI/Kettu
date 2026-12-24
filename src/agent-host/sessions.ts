@@ -1479,7 +1479,7 @@ export class SessionManager {
   private readonly outsideTurns: OutsideTurns
   /** What plugins do with sessions. */
   readonly steering: PluginSteering
-  private readonly followedBrowser: FollowedBrowser
+  readonly followedBrowser: FollowedBrowser
   private readonly pluginRequests: PluginRequests
   readonly pluginRouting: PluginRouting
   private toolPlugins = false
@@ -2006,7 +2006,7 @@ export class SessionManager {
         return page === null ? null : this.recordOf(page)
       },
       cameThroughChannel: (id) => this.cameThroughChannel(id),
-      browserInUse: (id) => this.deps.browserInUse?.(id) ?? null,
+      deps: this.deps,
     })
     this.steering = new PluginSteering({
       deps: this.deps,
@@ -2379,7 +2379,7 @@ export class SessionManager {
   /** Who sent the session's latest interactive turn, which its browser calls go to; null for none in memory. */
   browserSender(sessionId: string): TurnSender | null {
     const live = this.live.get(sessionId)
-    return live?.sender ?? live?.lastBrowserSender ?? live?.followedBrowser ?? null
+    return live ? (live.sender ?? live.lastBrowserSender ?? this.followedBrowser.by(live)) : null
   }
 
   /** The project of the session whose page a browser call drives, or null when it has none. */

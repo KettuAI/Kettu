@@ -181,6 +181,8 @@ export interface BotSessionBridge {
     worktree?: boolean
     baseBranch?: string | null
   }>
+  /** Work was asked for in `sessionId`, whose desktop app its session opens pages in. */
+  workAsked?(requestId: string, sessionId: string): void
   /** Sends user or Kettu system content to a local session. */
   sendMessage(
     sessionId: string,
