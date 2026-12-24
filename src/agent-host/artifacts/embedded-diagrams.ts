@@ -22,6 +22,7 @@ import {
 import { DIAGRAM_FILE, parseDiagram, type Diagram } from '@shared/diagram/format'
 import { DARK_PALETTE, LIGHT_PALETTE } from '@shared/diagram/palette'
 import { diagramSvg } from '@shared/diagram/svg'
+import { invalidParams } from '../errors'
 import { ArtifactError, type ArtifactStore, type FoundVersion } from './store'
 
 type TargetResult =
@@ -273,6 +274,9 @@ export async function createDiagramArtifact(
 ): Promise<CreatedDiagram> {
   const from = await store.get(fromId)
   store.refuseDeleted(from)
+  if (from.type?.name !== 'document' && from.type?.name !== 'slides') {
+    throw invalidParams('fromId must be a document or slide deck')
+  }
   const cleanTitle = title.trim()
   const safeStarter = (DIAGRAM_STARTERS as readonly string[]).includes(starter) ? starter : 'flow'
   const diagram = starterDiagram(safeStarter, cleanTitle)

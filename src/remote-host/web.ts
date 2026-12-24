@@ -336,16 +336,27 @@ export class WebServer {
     const wanted = parseServed(rest, params)
     if (!wanted) return plain(response, 404, notFound(request), frameCors(request))
     if (wanted.path === EMBEDDED_DIAGRAMS_PATH) {
-      const snapshots = await this.options.server.frameEmbeddedDiagrams?.(token, wanted.version)
-      if (!snapshots) return plain(response, 404, notFound(request), frameCors(request))
+      const resolved = await this.options.server.frameEmbeddedDiagrams?.(token, wanted.version)
+      if (!resolved) return plain(response, 404, notFound(request), frameCors(request))
       const headers = frameHeaders(request, host, `${FRAME_PATH}${token}/`, false)
-      const body = Buffer.from(JSON.stringify(snapshots), 'utf8')
+      if (resolved.kind === 'unsupported') {
+        const body = Buffer.from(JSON.stringify({ error: 'unsupported' }), 'utf8')
+        response.writeHead(501, {
+          ...headers,
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Length': body.length,
+        })
+        return void response.end(request.method === 'HEAD' ? undefined : body)
+      }
+      if (resolved.kind === 'too_large') {
+        return plain(response, 413, 'Payload too large.', frameCors(request))
+      }
       response.writeHead(200, {
         ...headers,
         'Content-Type': 'application/json; charset=utf-8',
-        'Content-Length': body.length,
+        'Content-Length': resolved.body.length,
       })
-      return void response.end(request.method === 'HEAD' ? undefined : body)
+      return void response.end(request.method === 'HEAD' ? undefined : resolved.body)
     }
     if (wanted.path === ARTIFACT_ENTRY || wanted.path.startsWith(VIEWER_PREFIX)) {
       const typed = await this.options.server.frameType?.(token, wanted.version)

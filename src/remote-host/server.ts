@@ -16,6 +16,7 @@ import type { HostMethod, HostResult } from '@shared/agent-host'
 import { errorAnswer, messageHeader } from '@shared/artifact-capabilities'
 import { isHtmlPath } from '@shared/artifact-files'
 import { ARTIFACT_ID } from '@shared/artifacts'
+import { MAX_EMBEDDED_DIAGRAMS_BYTES } from '@shared/diagram-embed'
 import type { AdminAnswer } from '@shared/host-control'
 import { loggedPortError, t } from '@shared/hosts-text'
 import type { PortChannel } from '@shared/port-channel'
@@ -922,13 +923,19 @@ export class RemoteServer {
   async frameEmbeddedDiagrams(
     token: string,
     version: number | null,
-  ): Promise<HostResult<'artifacts.embeddedDiagrams'>['snapshots'] | null> {
+  ): Promise<
+    { kind: 'ready'; body: Buffer } | { kind: 'unsupported' } | { kind: 'too_large' } | null
+  > {
     const frame = this.frames.find(token)
     if (!frame) return null
     const content = await frame.session.artifactContent(frame.artifactId, version)
     if (content?.type?.name !== 'document' && content?.type?.name !== 'slides') return null
     const resolved = await frame.session.artifactEmbeddedDiagrams(frame.artifactId, content.version)
-    return resolved?.snapshots ?? null
+    if (resolved === null) return null
+    if ('unsupported' in resolved) return { kind: 'unsupported' }
+    const body = Buffer.from(JSON.stringify(resolved.snapshots), 'utf8')
+    if (body.length > MAX_EMBEDDED_DIAGRAMS_BYTES) return { kind: 'too_large' }
+    return { kind: 'ready', body }
   }
 
   sessionEnded(session: DeviceSession): void {
@@ -3000,7 +3007,7 @@ class DeviceSession {
   async artifactEmbeddedDiagrams(
     artifactId: string,
     version: number | null,
-  ): Promise<HostResult<'artifacts.embeddedDiagrams'> | null> {
+  ): Promise<HostResult<'artifacts.embeddedDiagrams'> | { unsupported: true } | null> {
     if (!this.live) return null
     try {
       return await this.ask('artifacts.embeddedDiagrams', {
@@ -3009,6 +3016,9 @@ class DeviceSession {
       })
     } catch (error) {
       if (isPortError(error) && error.code === 'not_found') return null
+      if (isPortError(error) && (error.code === 'unknown_method' || error.code === 'unsupported')) {
+        return { unsupported: true }
+      }
       throw error
     }
   }

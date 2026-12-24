@@ -422,10 +422,11 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
     sourceRef.current = source
   })
   const loaded = source.loaded
-  const hasEmbeddedDiagrams = useMemo(
-    () => (loaded ? uniqueMarkdownDiagramRefs(loaded.text).length > 0 : false),
+  const docDiagramRefs = useMemo(
+    () => (loaded ? uniqueMarkdownDiagramRefs(loaded.text) : []),
     [loaded],
   )
+  const hasEmbeddedDiagrams = docDiagramRefs.length > 0
   const [servedDiagrams, setServedDiagrams] = useState<{
     version: number
     snapshots: EmbeddedDiagramSnapshots
@@ -439,7 +440,25 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
         ? EMBEDDED_DIAGRAMS_PATH
         : `../${loaded.version}/${EMBEDDED_DIAGRAMS_PATH}`
     void fetch(url)
-      .then((res) => (res.ok ? (res.json() as Promise<EmbeddedDiagramSnapshots>) : {}))
+      .then(async (res): Promise<EmbeddedDiagramSnapshots> => {
+        if (res.status === 501) {
+          return Object.fromEntries(
+            docDiagramRefs.map((ref) => {
+              const key = diagramRefKey(ref)
+              return [
+                key,
+                {
+                  key,
+                  id: ref.id,
+                  ...(ref.page ? { pageId: ref.page } : {}),
+                  status: 'host_outdated',
+                },
+              ]
+            }),
+          )
+        }
+        return res.ok ? ((await res.json()) as EmbeddedDiagramSnapshots) : {}
+      })
       .then((snapshots) => {
         if (active) setServedDiagrams({ version: loaded.version, snapshots })
       })
@@ -449,7 +468,7 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
     return () => {
       active = false
     }
-  }, [needsServedDiagrams, loaded, config.version])
+  }, [needsServedDiagrams, loaded, config.version, docDiagramRefs])
   const servedReady =
     !needsServedDiagrams || (loaded !== null && servedDiagrams?.version === loaded.version)
   const diagramSnapshots = state ? drivenDiagrams : (servedDiagrams?.snapshots ?? {})

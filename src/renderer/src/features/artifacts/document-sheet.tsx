@@ -53,6 +53,9 @@ import {
   type DocState,
   type DocWriting,
 } from '@shared/artifact-runtime/document-sheet'
+import { diagramRefKey, type DiagramRef } from '@shared/diagram-embed'
+import { DARK_PALETTE, LIGHT_PALETTE } from '@shared/diagram/palette'
+import { diagramSvg } from '@shared/diagram/svg'
 import { MIN_TOC_HEADINGS, findActiveHeadingId } from '@shared/markdown-toc'
 import { RUNTIME_VERSION, snippet } from '@shared/artifact-runtime/page-messages'
 import {
@@ -91,6 +94,8 @@ import { useSheetUnsaved } from './unsaved'
 import { CLIENT } from './viewer-edits'
 import { useFrameKept } from './use-frame-kept'
 import { useDocParagraphs } from './use-doc-paragraphs'
+import { useEmbeddedDiagrams } from './use-embedded-diagrams'
+import { DiagramPicker } from './diagram-picker'
 import { SaveChip } from './tool-parts'
 import { framePageUrl, type ShownVersion } from './use-artifact'
 import {
@@ -170,6 +175,8 @@ export interface DocOutline {
 
 type Selection = Extract<DocReport, { t: 'select' }> & { at: number }
 
+const EMPTY_DIAGRAM_REFS: readonly DiagramRef[] = []
+
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = ''
   for (let i = 0; i < bytes.length; i += 0x8000) {
@@ -212,6 +219,8 @@ export function DocumentSheet({
   onTyped,
   onHere,
   skipInitialRestore = false,
+  project = null,
+  onOpenDiagram,
 }: {
   id: string
   /** Session or panel identifier used to isolate saved scroll positions. */
@@ -253,6 +262,10 @@ export function DocumentSheet({
   onHere?: (place: ArtifactPlace | null) => void
   /** True when an explicit open or anchor request takes precedence over saved scroll restoration. */
   skipInitialRestore?: boolean
+  /** The document's project folder (or scratch folder), used to scope embedded diagrams. */
+  project?: string | null
+  /** Opens a referenced diagram artifact, optionally landing on a specific page. */
+  onOpenDiagram?: (diagramId: string, page?: string) => void
 }) {
   const { t } = useTranslation('artifacts')
   const { tier, leftCard, insets } = useShell()
@@ -287,6 +300,8 @@ export function DocumentSheet({
   const marking = walked && walk.marking
   const docParagraphs = useDocParagraphs(id, version)
   const paragraphs = docParagraphs?.paragraphs ?? null
+  const embedded = useEmbeddedDiagrams(id, project, docParagraphs?.diagrams ?? EMPTY_DIAGRAM_REFS)
+  const [diagramPickerOpen, setDiagramPickerOpen] = useState(false)
   const {
     frame: width,
     left: textLeft,
@@ -350,9 +365,18 @@ export function DocumentSheet({
     setLoaded(false)
   }
   const ask = useCallback(
-    (what: DocAsk) => link.post({ v: RUNTIME_VERSION, kind: 'select-doc-do', do: what }),
+    (what: DocAsk) => {
+      if (what === 'diagram') {
+        setDiagramPickerOpen(true)
+        return
+      }
+      link.post({ v: RUNTIME_VERSION, kind: 'select-doc-do', do: what })
+    },
     [link],
   )
+  useEffect(() => {
+    link.post({ v: RUNTIME_VERSION, kind: 'select-diagrams', diagrams: embedded.snapshots })
+  }, [link, embedded.snapshots])
   const { reportSaveState, resetUnsaved } = useSheetUnsaved({
     id,
     slot: 'document',
@@ -701,7 +725,36 @@ export function DocumentSheet({
           const answer = (ok: boolean) =>
             link.post({ v: RUNTIME_VERSION, kind: 'select-doc-copied', id: doc.id, ok })
           void copyOrTell(doc.text).then(answer)
+          return
         }
+        case 'pick-diagram':
+          if (editing) setDiagramPickerOpen(true)
+          return
+        case 'open-diagram':
+          onOpenDiagram?.(doc.id, doc.page)
+          return
+        case 'expand-diagram': {
+          const key = diagramRefKey({ id: doc.id, ...(doc.page ? { page: doc.page } : {}) })
+          const snap = embedded.snapshots[key]
+          if (snap?.status !== 'ready' || !snap.page) return
+          const req = ++pictureReq.current
+          const { svg } = diagramSvg(snap.page, dark ? DARK_PALETTE : LIGHT_PALETTE)
+          const label = snap.title || t('doc.blocks.diagram')
+          openPicture({
+            key: `doc-embed-diagram:${id}:${doc.id}:${doc.page ?? ''}:${snap.version ?? 0}:${req}`,
+            xml: svg,
+            name: label,
+            alt: label,
+            from: null,
+          })
+          return
+        }
+        case 'restore-diagram':
+          void embedded.restore(doc.id)
+          return
+        case 'retry-diagram':
+          embedded.retry(doc.id)
+          return
       }
     }
   })
@@ -1394,6 +1447,20 @@ export function DocumentSheet({
           onSelect: () => setDocSize(id, n),
         }))}
       />
+      <DiagramPicker
+        open={diagramPickerOpen}
+        hostArtifactId={id}
+        project={project}
+        onOpenChange={setDiagramPickerOpen}
+        onPick={(picked) =>
+          ask({
+            op: 'insert-diagram',
+            id: picked.id,
+            ...(picked.page ? { page: picked.page } : {}),
+            alt: picked.title,
+          })
+        }
+      />
     </div>
   )
 }
@@ -1589,6 +1656,7 @@ function DocTools({
                 more: [{ label: t('doc.lists'), icon: LeftToRightListBulletIcon, submenu: lists }],
               },
               does('table', 'blocks', label('table'), TableIcon, { pressed: format?.table }),
+              does('diagram', 'blocks', label('diagram'), FlowchartIcon),
               {
                 id: 'insert',
                 group: 'blocks',

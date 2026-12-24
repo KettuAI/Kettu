@@ -226,6 +226,16 @@ export async function respond(request: Request, source: ArtifactSource): Promise
         'resolved no embedded diagrams',
       )
       if (resolved.kind === 'not_found') return answer(404)
+      if (resolved.kind === 'unsupported') {
+        return new Response(JSON.stringify({ error: 'unsupported' }), {
+          status: 501,
+          headers: {
+            ...artifactHeaders(found.strict),
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'no-store',
+          },
+        })
+      }
       if (resolved.kind === 'failed') return answer(503)
       return new Response(JSON.stringify(resolved.resolved.snapshots), {
         headers: {

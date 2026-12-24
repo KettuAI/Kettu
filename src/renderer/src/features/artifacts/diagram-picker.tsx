@@ -30,7 +30,13 @@ import {
 import { Field, FieldError, FieldLabel } from '@renderer/components/ui/field'
 import { Input } from '@renderer/components/ui/input'
 import { attachGlideFill, supportsFineHover } from '@renderer/lib/glide-fill'
-import { artifactHost, errorMessage, hostAt, learnArtifactHost } from '@renderer/lib/host'
+import {
+  artifactHost,
+  errorCode,
+  errorMessage,
+  hostAt,
+  learnArtifactHost,
+} from '@renderer/lib/host'
 import { artifactListShown, useArtifactsStore } from '@renderer/stores/artifacts'
 import './diagram-picker.css'
 
@@ -170,7 +176,12 @@ function DiagramPickerBody({
       if (hostId !== null) learnArtifactHost(created.id, hostId)
       onPick({ id: created.id, title: created.title })
     } catch (err) {
-      setError(errorMessage(err))
+      const code = errorCode(err)
+      setError(
+        code === 'unknown_method' || code === 'unsupported'
+          ? t('diagramPicker.hostOutdated')
+          : errorMessage(err),
+      )
       setBusy(false)
     }
   }

@@ -193,6 +193,7 @@ export function SlidesCard({
               held={!!writing?.slides.includes(place)}
               mark={writing?.mark}
               editing={editing}
+              diagramKey={diagramKey}
               onPick={() => onPick(place)}
             />
           )
@@ -227,6 +228,7 @@ function RailItem({
   held,
   mark,
   editing,
+  diagramKey,
   onPick,
 }: {
   artifactId: string
@@ -243,6 +245,7 @@ function RailItem({
   held: boolean
   mark: ReactNode
   editing: RailEditing | null
+  diagramKey: string
   onPick: () => void
 }) {
   const { t } = useTranslation('artifacts')
@@ -272,7 +275,7 @@ function RailItem({
       <span className="adk-rail__n">{place}</span>
       <span className="adk-rail__pic">
         <span className="adk-rail__th">
-          <SlideThumb artifactId={artifactId} deck={deck} slide={slide} />
+          <SlideThumb artifactId={artifactId} deck={deck} slide={slide} diagramKey={diagramKey} />
         </span>
         <RowMarks writer={held ? mark : null} comments={comments} changed={changed} />
       </span>

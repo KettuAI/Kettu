@@ -540,6 +540,7 @@ export type ArtifactExportResult =
 /** The host's answer to `host:artifact-embedded-diagrams-request`. */
 export type ArtifactEmbeddedDiagramsResult =
   | { kind: 'resolved'; resolved: ResolvedEmbeddedDiagrams }
+  | { kind: 'unsupported' }
   | { kind: 'not_found' }
   | { kind: 'failed'; message: string }
 

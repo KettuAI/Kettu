@@ -152,6 +152,11 @@ export function EmbeddedDiagramFigure({
           title: t('embeddedDiagram.notFoundTitle'),
           desc: t('embeddedDiagram.notFoundDesc'),
         }
+      case 'host_outdated':
+        return {
+          title: t('embeddedDiagram.hostOutdatedTitle'),
+          desc: t('embeddedDiagram.hostOutdatedDesc'),
+        }
       default:
         return {
           title: t('embeddedDiagram.unavailableTitle'),

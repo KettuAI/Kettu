@@ -21,7 +21,12 @@ import {
   isArtifactTypeName,
 } from '@shared/artifact-types'
 import { artifactRef } from '@shared/artifacts'
-import type { DiagramExportPictures, ResolvedEmbeddedDiagrams } from '@shared/diagram-embed'
+import {
+  MAX_EMBEDDED_DIAGRAMS,
+  MAX_EMBEDDED_DIAGRAMS_BYTES,
+  type DiagramExportPictures,
+  type ResolvedEmbeddedDiagrams,
+} from '@shared/diagram-embed'
 import type {
   ArtifactContentFile,
   ArtifactContentResult,
@@ -344,14 +349,45 @@ export class RemoteArtifacts {
         typeof raw !== 'object' ||
         typeof raw.snapshots !== 'object' ||
         raw.snapshots === null ||
+        Array.isArray(raw.snapshots) ||
         !Array.isArray(raw.svgs) ||
         typeof raw.digest !== 'string'
       ) {
         return { kind: 'failed', message: t('artifacts.hostExportFailed') }
       }
+      if (
+        Object.keys(raw.snapshots).length > MAX_EMBEDDED_DIAGRAMS ||
+        raw.svgs.length > MAX_EMBEDDED_DIAGRAMS
+      ) {
+        return { kind: 'failed', message: t('artifacts.hostExportFailed') }
+      }
+      for (const entry of raw.svgs) {
+        if (
+          typeof entry !== 'object' ||
+          entry === null ||
+          typeof entry.key !== 'string' ||
+          typeof entry.svg !== 'string' ||
+          typeof entry.title !== 'string' ||
+          typeof entry.width !== 'number' ||
+          !Number.isFinite(entry.width) ||
+          entry.width <= 0 ||
+          entry.width > 8192 ||
+          typeof entry.height !== 'number' ||
+          !Number.isFinite(entry.height) ||
+          entry.height <= 0 ||
+          entry.height > 8192
+        ) {
+          return { kind: 'failed', message: t('artifacts.hostExportFailed') }
+        }
+      }
+      if (Buffer.byteLength(JSON.stringify(raw), 'utf8') > MAX_EMBEDDED_DIAGRAMS_BYTES) {
+        return { kind: 'failed', message: t('artifacts.hostExportFailed') }
+      }
       return { kind: 'resolved', resolved: raw as ResolvedEmbeddedDiagrams }
     } catch (error) {
-      if (codeOf(error) === 'not_found') return { kind: 'not_found' }
+      const code = codeOf(error)
+      if (code === 'not_found') return { kind: 'not_found' }
+      if (code === 'unknown_method' || code === 'unsupported') return { kind: 'unsupported' }
       const message = (error as { message?: unknown } | null)?.message
       return {
         kind: 'failed',

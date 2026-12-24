@@ -1184,6 +1184,7 @@
       "remove": "删除幻灯片",
       "text": "文本框",
       "picture": "图片",
+      "diagram": "图",
       "shape": "形状",
       "table": "表格",
       "shapes": {
@@ -1410,5 +1411,40 @@
     "noComments": "没有带评论的节点",
     "empty": "没有节点",
     "nodes_other": "{{count}} 个节点"
+  },
+  "diagramPicker": {
+    "title": "插入图",
+    "description": "放入这个项目里一张图的实时引用；原图改动后这里会自动更新。",
+    "existing": "已有的图",
+    "new": "新建图",
+    "search": "搜索图…",
+    "pagesCount_other": "{{count}} 页",
+    "emptyProject": "这个项目里还没有图。",
+    "emptySearch": "没有匹配的图。",
+    "createFirst": "新建一张图",
+    "nameLabel": "名称",
+    "namePlaceholder": "系统流程",
+    "starterLabel": "起步模板",
+    "creating": "正在创建…",
+    "createAndPlace": "新建并插入",
+    "hostOutdated": "这台电脑上的 Kettu 版本较旧，暂不支持在这里新建图。",
+    "starters": {
+      "flow": {
+        "name": "流程图",
+        "desc": "带判断分支的流程步骤"
+      },
+      "lane": {
+        "name": "泳道图",
+        "desc": "跨角色或团队的协作流转"
+      },
+      "arch": {
+        "name": "架构图",
+        "desc": "客户端、接口与数据存储"
+      },
+      "blank": {
+        "name": "空白",
+        "desc": "从空白画布开始"
+      }
+    }
   }
 }

@@ -73,6 +73,7 @@ function editsClient(o: Fields): { client?: string } {
 
 const MAX_DIAGRAM_PNG_BASE64 = 8_000_000
 const MAX_DIAGRAM_SVG_CHARS = 2_000_000
+const MAX_DIAGRAMS_TOTAL_CHARS = 32_000_000
 
 function checkedDiagramPictures(value: unknown): DiagramExportPictures {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -83,6 +84,7 @@ function checkedDiagramPictures(value: unknown): DiagramExportPictures {
     throw invalidParams(`diagrams may hold at most ${MAX_EMBEDDED_DIAGRAMS} entries`)
   }
   const out: DiagramExportPictures = {}
+  let totalChars = 0
   for (const [key, raw] of entries) {
     if (key.length === 0 || key.length > 160) throw invalidParams('invalid diagram reference key')
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
@@ -111,6 +113,7 @@ function checkedDiagramPictures(value: unknown): DiagramExportPictures {
     if (
       pngBase64 !== undefined &&
       (typeof pngBase64 !== 'string' ||
+        pngBase64.length === 0 ||
         pngBase64.length > MAX_DIAGRAM_PNG_BASE64 ||
         !/^[A-Za-z0-9+/=]+$/.test(pngBase64))
     ) {
@@ -119,6 +122,10 @@ function checkedDiagramPictures(value: unknown): DiagramExportPictures {
     const svg = item.svg
     if (svg !== undefined && (typeof svg !== 'string' || svg.length > MAX_DIAGRAM_SVG_CHARS)) {
       throw invalidParams(`diagrams.${key}.svg must be SVG text`)
+    }
+    totalChars += (pngBase64?.length ?? 0) + (svg?.length ?? 0)
+    if (totalChars > MAX_DIAGRAMS_TOTAL_CHARS) {
+      throw invalidParams('diagrams payload exceeds maximum allowed size')
     }
     out[key] = {
       width,

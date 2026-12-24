@@ -41,6 +41,7 @@ import {
   errorMessage,
   hintArtifactHost,
   host,
+  learnArtifactHost,
 } from '@renderer/lib/host'
 import { backTo, canShow } from '@renderer/app/history'
 import { useDark } from '@renderer/hooks/use-dark'
@@ -88,6 +89,7 @@ import {
   newSessionPanelHost,
   newSessionPanelPath,
   openArtifact,
+  openArtifactTab,
   openArtifacts,
   MAIN_ARTIFACT_PANEL,
   openSessionWithArtifact,
@@ -1511,6 +1513,20 @@ export default function ArtifactViewer(place: ViewerPlace) {
     writer: file === writingFile ? writerMark : null,
   }))
 
+  const openEmbeddedDiagram = useCallback(
+    (diagramId: string, page?: string) => {
+      const hostId = artifactHost(id)
+      if (hostId !== null) learnArtifactHost(diagramId, hostId)
+      if (besidePanel) {
+        openArtifactTab(besidePanel, diagramId, { fromPanel: true })
+        if (page) setViewerState(diagramId, { page })
+      } else {
+        openArtifact(diagramId, page ? { page } : undefined)
+      }
+    },
+    [id, besidePanel],
+  )
+
   let body: React.ReactNode
   // A canvas document and a diagram draw their own dots.
   const dotted =
@@ -1696,6 +1712,8 @@ export default function ArtifactViewer(place: ViewerPlace) {
                 : null
             }
             follow={agentFollow}
+            project={summary?.project ?? null}
+            onOpenDiagram={openEmbeddedDiagram}
             compare={
               pageCompare && compareView.showCompareSwitch
                 ? {
@@ -1803,6 +1821,8 @@ export default function ArtifactViewer(place: ViewerPlace) {
             }}
             onHere={onDocHere}
             skipInitialRestore={skipInitialScrollRestore}
+            project={summary?.project ?? null}
+            onOpenDiagram={openEmbeddedDiagram}
           />
         ) : typed ? (
           <div className="avs-paper avs-paper--typed">

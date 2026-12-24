@@ -3,7 +3,11 @@ import { ArrowLeft01Icon, ArrowRight01Icon, Presentation01Icon } from '@hugeicon
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { deckDiagramRefs, parseDeck, slideSize, type Deck } from '@shared/artifact-slides'
-import { EMBEDDED_DIAGRAMS_PATH, type EmbeddedDiagramSnapshots } from '@shared/diagram-embed'
+import {
+  EMBEDDED_DIAGRAMS_PATH,
+  diagramRefKey,
+  type EmbeddedDiagramSnapshots,
+} from '@shared/diagram-embed'
 import type { ViewerConfig, ViewerView } from '@shared/artifact-types'
 import { Button } from '@renderer/components/ui/button'
 import { Empty, EmptyDescription, EmptyHeader } from '@renderer/components/ui/empty'
@@ -63,13 +67,32 @@ function PlayerDeck({ config, view }: { config: ViewerConfig; view: ViewerView }
   const [index, setIndex] = useState(() => Number(remembered.get(REMEMBERED)) || 0)
   const [presenting, setPresenting] = useState(false)
   const deck = draft ?? (parsed && 'deck' in parsed ? parsed.deck : null)
-  const hasDiagrams = useMemo(() => (deck ? deckDiagramRefs(deck).length > 0 : false), [deck])
+  const slideDiagramRefs = useMemo(() => (deck ? deckDiagramRefs(deck) : []), [deck])
+  const hasDiagrams = slideDiagramRefs.length > 0
   const [servedDiagrams, setServedDiagrams] = useState<EmbeddedDiagramSnapshots | null>(null)
   useEffect(() => {
     if (!hasDiagrams) return
     let active = true
     void fetch(EMBEDDED_DIAGRAMS_PATH)
-      .then((res) => (res.ok ? (res.json() as Promise<EmbeddedDiagramSnapshots>) : {}))
+      .then(async (res): Promise<EmbeddedDiagramSnapshots> => {
+        if (res.status === 501) {
+          return Object.fromEntries(
+            slideDiagramRefs.map((ref) => {
+              const key = diagramRefKey(ref)
+              return [
+                key,
+                {
+                  key,
+                  id: ref.id,
+                  ...(ref.page ? { pageId: ref.page } : {}),
+                  status: 'host_outdated',
+                },
+              ]
+            }),
+          )
+        }
+        return res.ok ? ((await res.json()) as EmbeddedDiagramSnapshots) : {}
+      })
       .then((snapshots) => {
         if (active) setServedDiagrams(snapshots)
       })
@@ -79,7 +102,7 @@ function PlayerDeck({ config, view }: { config: ViewerConfig; view: ViewerView }
     return () => {
       active = false
     }
-  }, [hasDiagrams])
+  }, [hasDiagrams, slideDiagramRefs])
   const diagramsReady = !hasDiagrams || servedDiagrams !== null
   const diagramCtx = useMemo(
     () => ({ snapshots: servedDiagrams ?? {}, mode: 'view' as const, driven: false }),

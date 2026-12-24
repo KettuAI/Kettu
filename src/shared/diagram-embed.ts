@@ -13,6 +13,9 @@ const markdown = parser.configure(GFM)
 /** The most distinct diagram references one document or deck may resolve at once. */
 export const MAX_EMBEDDED_DIAGRAMS = 40
 
+/** Maximum serialized JSON byte size accepted for resolved embedded-diagram payloads. */
+export const MAX_EMBEDDED_DIAGRAMS_BYTES = 16 * 1024 * 1024
+
 /** Virtual path served on a typed document or slides origin for print and thumbnail snapshots. */
 export const EMBEDDED_DIAGRAMS_PATH = '_kettu/embedded-diagrams.json'
 
@@ -32,6 +35,7 @@ export type DiagramEmbedStatus =
   | 'not_found'
   | 'missing_page'
   | 'not_diagram'
+  | 'host_outdated'
   | 'unavailable'
 
 /** Minimal summary of one page of a diagram, for switching pages from an embedded figure. */

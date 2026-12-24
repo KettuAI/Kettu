@@ -1244,6 +1244,7 @@
       "remove": "Delete slide",
       "text": "Text box",
       "picture": "Image",
+      "diagram": "Diagram",
       "shape": "Shape",
       "table": "Table",
       "shapes": {
@@ -1508,5 +1509,41 @@
     "empty": "No nodes",
     "nodes_one": "{{count}} node",
     "nodes_other": "{{count}} nodes"
+  },
+  "diagramPicker": {
+    "title": "Insert diagram",
+    "description": "Place a live reference to a diagram in this project. Changes to the diagram update here automatically.",
+    "existing": "Existing diagram",
+    "new": "New diagram",
+    "search": "Search diagrams…",
+    "pagesCount_one": "{{count}} page",
+    "pagesCount_other": "{{count}} pages",
+    "emptyProject": "No diagrams in this project yet.",
+    "emptySearch": "No diagrams match your search.",
+    "createFirst": "Create a diagram",
+    "nameLabel": "Name",
+    "namePlaceholder": "System flow",
+    "starterLabel": "Start with",
+    "creating": "Creating…",
+    "createAndPlace": "Create and insert",
+    "hostOutdated": "Update Kettu on this computer to create a new diagram from here.",
+    "starters": {
+      "flow": {
+        "name": "Flowchart",
+        "desc": "Steps and a decision branch"
+      },
+      "lane": {
+        "name": "Swimlanes",
+        "desc": "Handoffs across teams or roles"
+      },
+      "arch": {
+        "name": "Architecture",
+        "desc": "Client, API and data store"
+      },
+      "blank": {
+        "name": "Blank",
+        "desc": "Start from an empty canvas"
+      }
+    }
   }
 }
