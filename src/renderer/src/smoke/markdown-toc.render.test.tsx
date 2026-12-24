@@ -99,7 +99,8 @@ describe.each([
 
   it('keeps its place between the source and the page', async () => {
     const { scroller, anchor } = await open(text, { line: lastLine, ratio: 0.5 })
-    expect(scroller.scrollTop).toBe(5 * ROW)
+    // The first try comes before the blocks can be measured, the right one a frame later.
+    await waitFor(() => expect(scroller.scrollTop).toBe(5 * ROW))
     expect(anchor()?.line).toBe(lastLine)
     scroller.scrollTop = ROW
     expect(anchor()?.line).toBe(3)
