@@ -10,6 +10,7 @@ import type { ChangedPassage } from '../artifact-changes'
 import { imagePathOf, isImagePath } from '../artifact-document'
 import { artifactPathProblem } from '../artifact-files'
 import { isKeptLength, KEPT_WHOLE_CHARS } from '../artifact-kept'
+import { isValidDiagramId, isValidDiagramPageId } from '../diagram-embed'
 
 /**
  * The most headings a layout report carries, and the most tracked blocks; the viewer drops the
@@ -144,7 +145,15 @@ export type DocReport =
   /** A block clicked in comment mode: where it starts, its element and the start of its words. */
   | { t: 'pick'; at: number; tag: string; text: string; box: DocBox }
   /** Words selected in one block, or the selection gone when `at` is null. */
-  | { t: 'select'; at: number; tag: string; text: string; quote: string; box: DocBox }
+  | {
+      t: 'select'
+      at: number
+      tag: string
+      text: string
+      quote: string
+      box: DocBox
+      final?: boolean
+    }
   | { t: 'select'; at: null }
   /**
    * Where the caret is while the document is typed in: its block's kind, the marks on its words,
@@ -179,6 +188,18 @@ export type DocReport =
   | { t: 'diagram'; code: string }
   /** An embedded document image under `images/` the user asked to open larger. */
   | { t: 'image'; src: string; alt: string }
+  /** The user chose Diagram from `/` or an inline prompt; open the diagram picker in the window. */
+  | { t: 'pick-diagram' }
+  /** The user clicked an embedded diagram artifact to open it in the viewer. */
+  | { t: 'open-diagram'; id: string; page?: string }
+  /** The user asked to view an embedded diagram artifact larger in the media viewer. */
+  | { t: 'expand-diagram'; id: string; page?: string }
+  /** The user clicked Restore on a deleted diagram placeholder. */
+  | { t: 'restore-diagram'; id: string }
+  /** The user clicked Retry on an unavailable diagram placeholder. */
+  | { t: 'retry-diagram'; id: string }
+  /** Asks the host scroller to reveal a newly inserted block (e.g. a diagram) in view. */
+  | { t: 'reveal'; box: DocBox }
 
 /**
  * An agent writing the document: the section it holds, by its slug, or null for all of it, the
@@ -248,7 +269,12 @@ export interface DocState {
 }
 
 /** What the window asks of the viewer once: undo or redo typing, save again, or a command. */
-export type DocAsk = 'undo' | 'redo' | 'retry' | DocCommand
+export type DocAsk =
+  | 'undo'
+  | 'redo'
+  | 'retry'
+  | DocCommand
+  | { op: 'insert-diagram'; id: string; page?: string; alt: string }
 
 export type DocDrive =
   | { v: typeof RUNTIME_VERSION; kind: 'select-doc'; channel: string; state: DocState }
@@ -260,11 +286,20 @@ export type DocDrive =
 
 /** Whether the window's ask is one this viewer knows. */
 export function isDocAsk(value: unknown): value is DocAsk {
-  return (
+  if (
     value === 'undo' ||
     value === 'redo' ||
     value === 'retry' ||
     (DOC_COMMANDS as readonly unknown[]).includes(value)
+  ) {
+    return true
+  }
+  if (!isRecord(value) || value.op !== 'insert-diagram') return false
+  return (
+    isValidDiagramId(value.id) &&
+    (value.page === undefined || isValidDiagramPageId(value.page)) &&
+    typeof value.alt === 'string' &&
+    value.alt.length <= DOC_TEXT_CHARS
   )
 }
 
@@ -510,7 +545,15 @@ export function parseDocReport(value: unknown): DocReport | null {
       const where = box(value.box)
       if (at === null || words === null || !quote || !where) return null
       if (typeof value.tag !== 'string' || !TAG.test(value.tag)) return null
-      return { t: 'select', at, tag: value.tag, text: words, quote, box: where }
+      return {
+        t: 'select',
+        at,
+        tag: value.tag,
+        text: words,
+        quote,
+        box: where,
+        ...(value.final === true ? { final: true } : {}),
+      }
     }
     case 'format': {
       const block = value.block === null ? null : DOC_BLOCKS.find((b) => b === value.block)
@@ -588,6 +631,25 @@ export function parseDocReport(value: unknown): DocReport | null {
       const alt = value.alt === undefined ? '' : text(value.alt, DOC_TEXT_CHARS)
       if (alt === null) return null
       return { t: 'image', src: normalized, alt }
+    }
+    case 'pick-diagram':
+      return { t: 'pick-diagram' }
+    case 'open-diagram':
+    case 'expand-diagram': {
+      if (!isValidDiagramId(value.id)) return null
+      if (value.page !== undefined && !isValidDiagramPageId(value.page)) return null
+      return {
+        t: value.t,
+        id: value.id,
+        ...(value.page !== undefined ? { page: value.page } : {}),
+      }
+    }
+    case 'restore-diagram':
+    case 'retry-diagram':
+      return isValidDiagramId(value.id) ? { t: value.t, id: value.id } : null
+    case 'reveal': {
+      const where = box(value.box)
+      return where ? { t: 'reveal', box: where } : null
     }
     default:
       return null

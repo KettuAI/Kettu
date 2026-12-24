@@ -181,7 +181,12 @@ import {
   type ArchiveTargetSource,
 } from './zip-stream'
 import { HostForwards } from './forwards'
-import { ArtifactFrames, FRAME_PATH } from './frames'
+import {
+  ArtifactFrames,
+  FRAME_PATH,
+  resolveFrameEmbeddedDiagrams,
+  type FrameEmbeddedDiagramsResult,
+} from './frames'
 import type { DeviceNotifications } from './notifications'
 import { isReadMethod, logDeviceDelivery, logDeviceLiveUpdate } from '@shared/log/requests'
 import { wholeJson } from '@shared/whole-text'
@@ -916,6 +921,16 @@ export class RemoteServer {
     if (!frame) return null
     const content = await frame.session.artifactContent(frame.artifactId, version)
     return content?.type ? { type: content.type, version: content.version } : null
+  }
+
+  frameEmbeddedDiagrams(
+    token: string,
+    version: number | null,
+  ): Promise<FrameEmbeddedDiagramsResult> {
+    const frame = this.frames.find(token)
+    return frame
+      ? frame.session.artifactEmbeddedDiagrams(frame.artifactId, version)
+      : Promise.resolve(null)
   }
 
   sessionEnded(session: DeviceSession): void {
@@ -2981,6 +2996,16 @@ class DeviceSession {
       if (isPortError(error) && error.code === 'not_found') return null
       throw error
     }
+  }
+
+  async artifactEmbeddedDiagrams(
+    id: string,
+    version: number | null,
+  ): Promise<FrameEmbeddedDiagramsResult> {
+    if (!this.live) return null
+    return resolveFrameEmbeddedDiagrams(await this.artifactContent(id, version), (v) =>
+      this.ask('artifacts.embeddedDiagrams', { id, version: v }),
+    )
   }
 
   /** Asks the agent host on the device's port, under an id no request of the device's has. */

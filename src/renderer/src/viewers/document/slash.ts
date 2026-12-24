@@ -53,12 +53,12 @@ const ITEMS: readonly Item[] = [
   },
   { command: 'taskList', group: 'basic', icon: CheckListIcon, hint: '[ ]', also: 'todo check' },
   { command: 'quote', group: 'basic', icon: QuoteDownIcon, hint: '>', also: 'blockquote' },
+  { command: 'diagram', group: 'insert', icon: FlowchartIcon, also: 'mermaid chart flow' },
   { command: 'table', group: 'insert', icon: TableIcon, also: 'grid' },
   { command: 'codeBlock', group: 'insert', icon: SourceCodeIcon, hint: '```', also: 'pre' },
   { command: 'callout', group: 'insert', icon: InformationCircleIcon, also: 'note tip warning' },
   { command: 'rule', group: 'insert', icon: MinusSignIcon, hint: '---', also: 'divider hr' },
   { command: 'math', group: 'insert', icon: FunctionIcon, hint: '$$', also: 'latex katex' },
-  { command: 'diagram', group: 'insert', icon: FlowchartIcon, also: 'mermaid chart flow' },
 ]
 
 export interface Open {

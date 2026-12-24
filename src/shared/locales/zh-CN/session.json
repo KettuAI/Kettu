@@ -125,7 +125,7 @@
     "create_artifact_from_type": "按类型创建产物",
     "read_comments": "读取评论",
     "reply_comment": "回复评论",
-    "resolve_comment": "解决评论",
+    "resolve_comment": "标为已修改",
     "read_artifact_data": "读取产物数据",
     "write_artifact_data": "写入产物数据",
     "list_targets": "列出可用电脑和项目",
@@ -802,15 +802,14 @@
     "listLabel": "同组会话列表",
     "triggerChild": "{{title}}（同组共 {{count}} 个会话）",
     "triggerParent_other": "同组含 {{count}} 个子会话",
-    "triggerParentActive_other": "{{status}}（同组共 {{count}} 个子会话）",
     "subSessionCount_other": "{{count}} 个子会话",
     "subagentCount_other": "{{count}} 个子智能体",
-    "memberCount_other": "共 {{count}} 个",
     "parentBadge": "父会话",
     "currentBadge": "当前",
     "activity": {
       "waiting": "{{count}} 个待确认",
       "running": "{{count}} 个运行中",
+      "subagentsRunning_other": "{{count}} 个子智能体运行中",
       "active": "{{count}} 个活跃",
       "background": "{{count}} 个后台运行",
       "error": "{{count}} 个出错"
@@ -855,6 +854,8 @@
       "unavailableShort": "无数据",
       "noTokensShort": "无 Token",
       "noCostShort": "无费用",
+      "contextShort": "上下文 {{percent}}%",
+      "rowContext": "上下文 {{used}} / {{size}} tokens",
       "tokensUnavailable": "缺失 Token 数据",
       "costUnavailable": "缺失费用数据",
       "rowCostEstimated": "{{cost}}（按内置价目表估算）",
@@ -1263,7 +1264,11 @@
     "removedWithAttachments_other": "含 {{count}} 个附件 · {{seconds}} 秒内撤销可原位恢复",
     "undo": "撤销",
     "comments_other": "{{count}} 条评论 · {{text}}",
+    "artifactComments_other": "{{count}} 条评论 · {{title}}",
     "count_other": "{{count}} 条排队"
+  },
+  "commentBatch": {
+    "count_other": "{{count}} 条评论"
   },
   "interSessionQueue": {
     "label": "等待执行的任务：{{count}} 项",
@@ -2356,7 +2361,7 @@
     "inWorktreeBadge": "工作树中",
     "checkedOutIn": "{{branch}} 已在 {{folder}} 中检出",
     "switching": "切换中…",
-    "switchWorktreeHint": "请先提交或暂存更改，或改用新工作树。",
+    "switchWorktreeHint": "请先提交或储藏更改，或改用新工作树。",
     "useNewWorktree": "改用新工作树",
     "showLog": "查看日志",
     "localRunningWarning_other": "此文件夹有 {{count}} 个会话正在运行，切换分支会改动它们的文件。",

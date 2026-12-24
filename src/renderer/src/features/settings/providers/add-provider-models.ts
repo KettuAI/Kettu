@@ -24,6 +24,7 @@ function foundModel(found: FoundModel): ProviderModel {
     ...(found.reasoningLevels ? { reasoningLevels: found.reasoningLevels } : {}),
     ...(found.protocols ? { protocols: found.protocols } : {}),
     price: found.price ?? null,
+    ...(found.makerFacts ? { makerFacts: found.makerFacts } : {}),
     enabled: false,
     source: 'synced',
   }
@@ -68,6 +69,7 @@ export function modelsAfterConnect(
     ? presetModels(preset).map((model) => ({
         ...model,
         price: model.price ?? foundById.get(model.id)?.price ?? null,
+        makerFacts: foundById.get(model.id)?.makerFacts,
       }))
     : named
   const ids = new Set(known.map((model) => model.id))

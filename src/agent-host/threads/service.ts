@@ -378,6 +378,15 @@ function artifact(db: ThreadDb, call: ArtifactCall): unknown {
       return db.deleteThread(call.params)
     case 'deleteComment':
       return db.deleteComment(call.params)
+    case 'editComment':
+    case 'markThreadChanged':
+    case 'commentBatches':
+    case 'activeCommentBatches':
+    case 'startCommentBatch':
+    case 'settleCommentBatch':
+    case 'promoteCommentBatch':
+    case 'dismissCommentBatch':
+      return db.commentBatchCall(call)
     case 'see':
       return db.seeArtifact(call.params)
     case 'markSent':

@@ -154,7 +154,7 @@ export function collectNewSessionBotTargets(
  * 2. Remaining pinned projects follow by `pinnedAt` ascending (earliest pin first).
  * 3. Deterministic tie-breaker by project path (`localeCompare`), matching `pinnedFolders`.
  */
-export function sortPinnedProjects<T extends Pick<Project, 'path' | 'pinnedAt'>>(
+export function sortPinnedProjects<T extends Pick<Project, 'path' | 'pinnedAt' | 'pinScope'>>(
   projects: readonly T[],
   pinnedOrder?: readonly string[] | null,
 ): T[] {
@@ -170,6 +170,9 @@ export function sortPinnedProjects<T extends Pick<Project, 'path' | 'pinnedAt'>>
       const rankB = rank.get(b.path) ?? Number.POSITIVE_INFINITY
       if (rankA !== rankB) return rankA - rankB
     }
+    const scopeA = a.pinScope === 'sidebar' ? 0 : 1
+    const scopeB = b.pinScope === 'sidebar' ? 0 : 1
+    if (scopeA !== scopeB) return scopeA - scopeB
     const pinnedA = a.pinnedAt ?? Number.POSITIVE_INFINITY
     const pinnedB = b.pinnedAt ?? Number.POSITIVE_INFINITY
     return pinnedA - pinnedB || a.path.localeCompare(b.path)

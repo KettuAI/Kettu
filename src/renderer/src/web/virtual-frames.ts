@@ -6,12 +6,13 @@ import { artifactFileType } from '@shared/artifact-files'
 import { parseServed } from '@shared/artifact-page'
 import { SANDBOX_FRAME_PATHS, type SandboxFrameMode } from '@shared/artifact-policy'
 import { CONTENT_ENTRIES } from '@shared/artifact-types'
-import type { ArtifactContent } from '@shared/artifacts'
+import { parseArtifactRef, type ArtifactContent } from '@shared/artifacts'
 import { toDataUrl } from '@shared/inline-html'
 import type { ArtifactOpenResult } from '@shared/ipc'
 import type { Locale } from '@shared/locale'
 import { portErrorCode } from '@shared/port-rpc'
 import type { HostLink } from '@shared/remote/link'
+import { artifactAt, type OtherLink } from './links'
 import { waitForFrameRuntimeWrites } from './runtime-relay'
 import { assembleHtml, assembleViewerHtml, MAX_INLINE_ASSET_BYTES } from './sandbox-html'
 
@@ -23,6 +24,7 @@ const MAX_CACHE_ENTRIES = 512
 const MAX_VERSION_READS = 64
 
 interface OpenFrameEntry {
+  /** How the window names the artifact: its id, or another host's with the host before it. */
   artifactId: string
   framePath: string
 }
@@ -77,12 +79,25 @@ function currentLocale(): Locale {
   return document.documentElement.lang.startsWith('zh') ? 'zh-CN' : 'en'
 }
 
-/** Creates a virtual artifact frame manager backed by the encrypted `HostLink`. */
-export function createVirtualFrames(link: HostLink): {
+/**
+ * Creates a virtual artifact frame manager backed by the encrypted `HostLink`s: `home` for the
+ * artifacts named by their id alone, and `others` for those of the host their reference names.
+ */
+export function createVirtualFrames(
+  home: HostLink,
+  others?: OtherLink,
+): {
   open: (id: string) => Promise<ArtifactOpenResult>
   close: (url: string) => Promise<void>
+  /** The link to the host whose artifact the frame at `url` shows. */
+  linkOf: (url: string) => HostLink
   host: VirtualFrameHost
 } {
+  // Artifacts go by their reference here, so two hosts' never meet in the caches.
+  const request = (ref: string, method: string, params?: object): Promise<unknown> => {
+    const { link, id } = artifactAt(home, others, ref)
+    return link.request(method, { id, ...params })
+  }
   const openFrames = new Map<string, OpenFrameEntry>()
   /** Immutable version metadata cache (includes strict flag and file manifest). */
   const reads = new Map<string, Promise<ArtifactContent>>()
@@ -137,7 +152,7 @@ export function createVirtualFrames(link: HostLink): {
         return existing
       }
       const promise = (
-        link.request('artifacts.read', { id: artifactId, version }) as Promise<ArtifactContent>
+        request(artifactId, 'artifacts.read', { version }) as Promise<ArtifactContent>
       ).catch((error: unknown) => {
         reads.delete(key)
         throw error
@@ -145,12 +160,10 @@ export function createVirtualFrames(link: HostLink): {
       rememberVersion(key, promise)
       return promise
     }
-    return (link.request('artifacts.read', { id: artifactId }) as Promise<ArtifactContent>).then(
-      (result) => {
-        rememberVersion(`${artifactId}@${result.version}`, Promise.resolve(result))
-        return result
-      },
-    )
+    return (request(artifactId, 'artifacts.read') as Promise<ArtifactContent>).then((result) => {
+      rememberVersion(`${artifactId}@${result.version}`, Promise.resolve(result))
+      return result
+    })
   }
 
   function readFileBytes(
@@ -160,8 +173,9 @@ export function createVirtualFrames(link: HostLink): {
   ): Promise<CachedBytes | null> {
     const info = meta.files.find((f) => f.path === filePath)
     if (!info) return Promise.resolve(null)
+    // A host's hashes are its own word, so they never stand for another host's file.
     const cacheKey = info.hash
-      ? `hash:${info.hash}`
+      ? `hash:${parseArtifactRef(artifactId)?.hostId ?? ''}:${info.hash}`
       : `file:${artifactId}@${meta.version}:${filePath}`
     const cached = fileCache.get(cacheKey)
     if (cached) {
@@ -173,8 +187,7 @@ export function createVirtualFrames(link: HostLink): {
     const pending = inflightFiles.get(cacheKey)
     if (pending) return pending
     const promise = (
-      link.request('artifacts.file', {
-        id: artifactId,
+      request(artifactId, 'artifacts.file', {
         version: meta.version,
         path: filePath,
       }) as Promise<{ type?: unknown; bytes?: unknown }>
@@ -200,8 +213,7 @@ export function createVirtualFrames(link: HostLink): {
   async function open(id: string): Promise<ArtifactOpenResult> {
     let path: unknown
     try {
-      path = ((await link.request('artifacts.openFrame', { id })) as { path?: unknown } | null)
-        ?.path
+      path = ((await request(id, 'artifacts.openFrame')) as { path?: unknown } | null)?.path
     } catch (error) {
       if (portErrorCode(error) === 'not_found') return { failed: 'not_found' }
       throw error
@@ -221,10 +233,18 @@ export function createVirtualFrames(link: HostLink): {
     }
     await waitForFrameRuntimeWrites(url)
     const token = parsed.pathname.slice(FRAME_PATH.length, -1)
+    const entry = openFrames.get(token)
     openFrames.delete(token)
     frameSecurity.delete(url)
     strictListeners.delete(url)
+    const link = entry ? artifactAt(home, others, entry.artifactId).link : home
     await link.request('artifacts.closeFrame', { path: parsed.pathname })
+  }
+
+  function linkOf(url: string): HostLink {
+    const token = tokenFromUrl(url)?.token
+    const entry = token === undefined ? undefined : openFrames.get(token)
+    return entry ? artifactAt(home, others, entry.artifactId).link : home
   }
 
   async function prepare(src: string): Promise<PreparedSandboxFrame> {
@@ -362,6 +382,7 @@ export function createVirtualFrames(link: HostLink): {
   return {
     open,
     close,
+    linkOf,
     host: { prepare, onStrictUpgrade, allowCapability },
   }
 }

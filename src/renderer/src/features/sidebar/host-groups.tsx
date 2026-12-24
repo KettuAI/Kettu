@@ -31,10 +31,16 @@ import { opens } from '@renderer/features/theme-components/active'
 import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { MenuPress, ThemedControl } from '@renderer/features/theme-components/themed-control'
 import { ThemedRowMenu } from './themed-row-menu'
-import { hostPlatform } from '@renderer/lib/platform'
+import { hostPlatform, isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
-import { isAway, useHostsStore, useOtherHost, type OtherHost } from '@renderer/stores/hosts'
+import {
+  isAway,
+  useHomeHost,
+  useHostsStore,
+  useOtherHost,
+  type OtherHost,
+} from '@renderer/stores/hosts'
 import { hostGroup } from '@renderer/stores/sessions'
 import { openTopology } from '@renderer/stores/topology'
 import { useHostLabel } from './host-label'
@@ -71,7 +77,9 @@ export const HostHeading = memo(function HostHeading({
   addMenu?: () => ReactNode
 }) {
   const { t } = useTranslation('sidebar')
-  const host = useOtherHost(hostId)
+  const other = useOtherHost(hostId)
+  const home = useHomeHost()
+  const host = hostId === null ? home : other
   const name = useHostLabel(hostId)
   const groupKey = hostGroup(hostId)
   const groupStop = useIsGroupTabStop(groupKey)
@@ -97,7 +105,7 @@ export const HostHeading = memo(function HostHeading({
         // The connection's state opens Network topology at this computer, not the group.
         event.preventDefault()
         event.stopPropagation()
-        openTopology({ select: computerNodeId(host.id) })
+        openTopology({ select: computerNodeId(hostId) })
       }}
     >
       <HostStateText host={host} compact />
@@ -176,7 +184,7 @@ export const HostHeading = memo(function HostHeading({
               <MenuPress trigger={trigger} open={addOpen} onPress={setAddOpen} ref={addRef} />
             ))
           : null,
-        network: host ? () => openTopology({ select: computerNodeId(host.id) }) : null,
+        network: host ? () => openTopology({ select: computerNodeId(hostId) }) : null,
       }}
       parts={{
         icon: <HostIcon platform={platform} className="size-[13.5px]" />,
@@ -347,6 +355,10 @@ export function HostStateText({ host, compact = false }: { host: OtherHost; comp
 export function HostEmpty({ hostId }: { hostId: string | null }) {
   const { t } = useTranslation('sidebar')
   const unread = useListReads((s) => s.failed[hostId ?? '']?.includes('lists') === true)
+  const home = useHomeHost()
+  const other = useOtherHost(hostId)
+  // A browser keeps no lists, so what a host it does not reach has is not known.
+  const away = isWeb && (hostId === null ? home : other)?.connection.state !== 'online'
   if (unread) return null
-  return <span className="ui-as-side__empty">{t('hosts.empty')}</span>
+  return <span className="ui-as-side__empty">{t(away ? 'hosts.away' : 'hosts.empty')}</span>
 }

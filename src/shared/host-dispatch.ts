@@ -11,6 +11,7 @@ import type {
 } from './agent-host'
 import { supportsModelProviders } from './agent-providers'
 import { harnessOf, type AgentId, type HarnessId } from './agents'
+import type { BotToolSet } from './bot-tools'
 import type { BotGrantLevel, BotWorkVisibility } from './bots'
 import type { PermissionScope } from './routines'
 import type {
@@ -32,6 +33,8 @@ export interface RemoteStarterRef {
   hostId: string
   hostName?: string
   sessionId: string
+  /** The skills and servers of the Bot whose session it is; older computers ignore them. */
+  tools?: BotToolSet
 }
 
 /**
@@ -439,7 +442,7 @@ export interface HostBridgeTarget extends HostReach {
 /** Which computer a call goes to, without what runs there, so none has to be asked to name one. */
 export type HostBridgeRef = Pick<
   HostBridgeTarget,
-  'hostId' | 'name' | 'platform' | 'online' | 'stale' | 'self'
+  'hostId' | 'name' | 'platform' | 'online' | 'stale' | 'paused' | 'self'
 >
 
 /** A remote host's agent with its cached options, for cross-host list_agents and start_session. */
@@ -887,6 +890,8 @@ export type HostBridgeAnswer =
       ok: false
       code: 'offline' | 'not_found' | 'conflict' | 'invalid' | 'failed'
       message: string
+      /** No answer came because macOS paused the app that holds the connections. */
+      paused?: true
       /** Original remote RPC / PortError code when the failure came from a peer host. */
       remoteCode?: PortErrorCode
       /** Optional structured error metadata forwarded from the remote RPC error. */

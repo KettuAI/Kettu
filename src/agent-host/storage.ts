@@ -2,15 +2,19 @@
 
 import { copyFile, link, open, readFile, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
+import { parseBotToolSet, type BotToolSet } from '@shared/bot-tools'
 import {
+  isPinnedProjectSortMode,
   isPinnedSessionSortMode,
   isSessionSortMode,
+  MAX_PINNED_BOT_ORDER,
   MAX_PINNED_PROJECT_ORDER,
   MAX_SESSION_ORDER,
   sanitizeContinuePaused,
   type AgentAccount,
   type AgentUpdate,
   type LastTurn,
+  type PinnedProjectSortMode,
   type PinnedSessionSortMode,
   type PlanLimit,
   type ProviderBalance,
@@ -63,6 +67,7 @@ import { parseProjectIcon, type ProjectIcon } from '@shared/project-icon'
 import { parseProjectScripts, type ProjectScript } from '@shared/project-scripts'
 import { isSessionFailureReason, sanitizeRetryAt } from '@shared/session-failure'
 import { isStepMode, parseStepAllowedPaths, type SessionTaskRef } from '@shared/workflow'
+import { parseCommentBatchMessage } from '@shared/artifact-comments'
 import {
   isAgentId,
   isQueuedComments,
@@ -570,6 +575,7 @@ export interface ProjectRecord {
   addedAt: number
   lastOpenedAt: number
   pinnedAt?: number
+  pinScope?: 'sidebar'
   archivedAt?: number // when the user archived it; hidden from the sidebar while set
   order?: number // its place once the user moved a project on this host; earlier ones come first
   /** Optional sidebar project group ID on this host (omitted when ungrouped). */
@@ -610,11 +616,14 @@ export interface ProjectsFile {
   projects: ProjectRecord[]
   projectGroups?: ProjectGroup[]
   noProjectPinnedAt?: number // when the user pinned the No project group
+  noProjectPinScope?: 'sidebar'
   noProjectSessionSort?: SessionSortMode
   noProjectSessionOrder?: string[]
   pinnedSessionSort?: PinnedSessionSortMode
   pinnedSessionOrder?: string[]
+  pinnedProjectSort?: PinnedProjectSortMode
   pinnedProjectOrder?: string[]
+  pinnedBotOrder?: string[]
   /** The moves on other hosts that `pinnedProjectOrder` has followed, by id. */
   followedMoves?: string[]
   /** The Bots' own folders that were listed by mistake have been taken out. */
@@ -708,6 +717,10 @@ export interface SessionRecord {
   botWorkPermission?: BotWorkPermissionRecord
   /** A Bot work session from another computer: what its home told it about delivering. */
   botContext?: string
+  /** The skills and servers of the Bot on another computer that sent the work. */
+  botTools?: BotToolSet
+  /** The titles of those this computer does not have. */
+  missingBotTools?: string[]
   /** That session's change as last reported, with the user's answers its home sent back. */
   botDelivery?: BotDelivery
   /** When the user last sent that session on, which its home counts as the work starting again. */
@@ -1367,6 +1380,9 @@ export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile |
       addedAt: item.addedAt,
       lastOpenedAt: item.lastOpenedAt,
       ...(isTime(item.pinnedAt) ? { pinnedAt: item.pinnedAt } : {}),
+      ...(isTime(item.pinnedAt) && item.pinScope === 'sidebar'
+        ? { pinScope: 'sidebar' as const }
+        : {}),
       ...(isTime(item.archivedAt) ? { archivedAt: item.archivedAt } : {}),
       ...(Number.isSafeInteger(item.order) && (item.order as number) >= 0
         ? { order: item.order as number }
@@ -1382,12 +1398,16 @@ export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile |
   const noProjectSessionOrder = parseSessionOrder(data.noProjectSessionOrder)
   const pinnedSessionOrder = parseSessionOrder(data.pinnedSessionOrder)
   const pinnedProjectOrder = parsePinnedProjectOrder(data.pinnedProjectOrder)
+  const pinnedBotOrder = parsePinnedBotOrder(data.pinnedBotOrder)
   const followedMoves = Array.isArray(data.followedMoves) ? data.followedMoves.filter(isString) : []
   return {
     version: 1,
     projects,
     ...(projectGroups.length > 0 ? { projectGroups } : {}),
     ...(isTime(data.noProjectPinnedAt) ? { noProjectPinnedAt: data.noProjectPinnedAt } : {}),
+    ...(isTime(data.noProjectPinnedAt) && data.noProjectPinScope === 'sidebar'
+      ? { noProjectPinScope: 'sidebar' as const }
+      : {}),
     ...(isSessionSortMode(data.noProjectSessionSort) && data.noProjectSessionSort !== 'activity'
       ? { noProjectSessionSort: data.noProjectSessionSort }
       : {}),
@@ -1396,10 +1416,35 @@ export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile |
       ? { pinnedSessionSort: data.pinnedSessionSort }
       : {}),
     ...(pinnedSessionOrder.length > 0 ? { pinnedSessionOrder } : {}),
+    ...(isPinnedProjectSortMode(data.pinnedProjectSort) && data.pinnedProjectSort !== 'custom'
+      ? { pinnedProjectSort: data.pinnedProjectSort }
+      : {}),
     ...(pinnedProjectOrder.length > 0 ? { pinnedProjectOrder } : {}),
+    ...(pinnedBotOrder.length > 0 ? { pinnedBotOrder } : {}),
     ...(followedMoves.length > 0 ? { followedMoves } : {}),
     ...(data.botWorkspacesSorted === true ? { botWorkspacesSorted: true } : {}),
   }
+}
+
+function parsePinnedBotOrder(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const entry of value) {
+    if (
+      !isString(entry) ||
+      entry === '' ||
+      entry.length > 256 ||
+      entry.includes('\0') ||
+      seen.has(entry)
+    ) {
+      continue
+    }
+    seen.add(entry)
+    out.push(entry)
+    if (out.length >= MAX_PINNED_BOT_ORDER) break
+  }
+  return out
 }
 
 function parsePinnedProjectOrder(value: unknown): string[] {
@@ -1478,18 +1523,22 @@ function pendingInterSessionOf(value: unknown): { pendingInterSession?: QueuedPr
  * from comments keeps their summary, for its row.
  */
 function withFrom(item: QueuedPrompt): QueuedPrompt[] {
-  const { from, comments, channel, interSessionKind, ...kept } = item as QueuedPrompt & {
-    from?: unknown
-    comments?: unknown
-    channel?: unknown
-    interSessionKind?: unknown
-  }
+  const { from, comments, commentBatch, channel, interSessionKind, ...kept } =
+    item as QueuedPrompt & {
+      from?: unknown
+      comments?: unknown
+      commentBatch?: unknown
+      channel?: unknown
+      interSessionKind?: unknown
+    }
   const withComments = isQueuedComments(comments) ? { ...kept, comments } : kept
+  const parsedBatch = parseCommentBatchMessage(commentBatch)
+  const withBatch = parsedBatch ? { ...withComments, commentBatch: parsedBatch } : withComments
   const parsedChannel = parseFromChannel(channel)
   // One kept by an older version may still hold what a command of the owner's expanded to.
   const withChannel = parsedChannel
-    ? { ...withComments, content: withoutCommands(kept.content), channel: parsedChannel }
-    : withComments
+    ? { ...withBatch, content: withoutCommands(kept.content), channel: parsedChannel }
+    : withBatch
   const rest: QueuedPrompt =
     interSessionKind === 'notification' || interSessionKind === 'directive'
       ? { ...withChannel, interSessionKind: interSessionKind as InterSessionKind }
@@ -2072,6 +2121,7 @@ function parseRemoteStarter(value: unknown): RemoteStarterRef | null {
     hostId: value.hostId,
     sessionId: value.sessionId,
     ...(hostName !== undefined ? { hostName } : {}),
+    ...(parseBotToolSet(value.tools) ? { tools: parseBotToolSet(value.tools)! } : {}),
   }
 }
 
@@ -2173,6 +2223,10 @@ export function parseSessionsFile(
       ...botRefOf(item.bot),
       ...botWorkPermissionOf(item.botWorkPermission),
       ...(isString(item.botContext) ? { botContext: item.botContext } : {}),
+      ...(parseBotToolSet(item.botTools) ? { botTools: parseBotToolSet(item.botTools)! } : {}),
+      ...(Array.isArray(item.missingBotTools)
+        ? { missingBotTools: item.missingBotTools.filter(isString) }
+        : {}),
       ...(parseBotDelivery(item.botDelivery)
         ? { botDelivery: parseBotDelivery(item.botDelivery)! }
         : {}),
@@ -2196,12 +2250,11 @@ export function parseSessionsFile(
         : {}),
       ...configValuesOf(item.config),
       ...(isTime(item.pinnedAt) ? { pinnedAt: item.pinnedAt } : {}),
-      ...(isTime(item.pinnedAt) &&
-      item.pinScope === 'project' &&
-      item.scratch !== true &&
-      origin === 'user'
+      ...(isTime(item.pinnedAt) && item.pinScope === 'project' && origin === 'user'
         ? { pinScope: 'project' as const }
-        : {}),
+        : isTime(item.pinnedAt) && item.pinScope === 'sidebar'
+          ? { pinScope: 'sidebar' as const }
+          : {}),
       ...(isTime(item.archivedAt) ? { archivedAt: item.archivedAt } : {}),
       ...(origin === 'bot_main' ? movedChatFields(item.movedChat, item.archivedAt) : {}),
       ...(isTime(item.unarchivedAt) ? { unarchivedAt: item.unarchivedAt } : {}),

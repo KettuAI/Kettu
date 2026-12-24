@@ -44,6 +44,7 @@ const EDITING: EditorState = {
   picked: null,
   pickedGroup: null,
   pin: null,
+  hoverPin: null,
   typing: false,
 }
 

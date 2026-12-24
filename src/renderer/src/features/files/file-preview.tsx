@@ -1936,7 +1936,7 @@ export function Notice({
   children,
 }: {
   title: string
-  description: string
+  description?: string
   /** Its next step, a button. */
   children?: ReactNode
 }) {

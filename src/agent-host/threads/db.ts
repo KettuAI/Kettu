@@ -113,7 +113,15 @@ import {
   type RuntimeStatements,
 } from './runtime-db'
 
-export const SCHEMA_VERSION = 17
+import {
+  ARTIFACT_COMMENT_BATCHES_MIGRATION,
+  deleteCommentInDb,
+  markThreadsSentInDb,
+  prepareCommentBatches,
+  runCommentBatchCall,
+  type CommentBatchStatements,
+} from './artifact-comment-batches-db'
+export const SCHEMA_VERSION = 18
 
 /**
  * Minimum JSON character length (SQLite's 4 KB page size) before settled tool, thought, and agent
@@ -597,6 +605,7 @@ CREATE TABLE autofix_watches (
 CREATE INDEX idx_autofix_project ON autofix_watches(project_path);
 CREATE INDEX idx_autofix_phase ON autofix_watches(phase);`,
   17: MAINTENANCE_STATE,
+  18: ARTIFACT_COMMENT_BATCHES_MIGRATION,
 }
 
 /** The tables of a database at schema `version`, as a new one made then had them. */
@@ -812,6 +821,7 @@ function artifactRecord(row: Row): ArtifactRecord {
 }
 
 function versionRecord(row: Row): VersionRecord {
+  const batchId = optionalText(row.batch_id)
   return {
     version: Number(row.n),
     size: Number(row.size),
@@ -819,6 +829,7 @@ function versionRecord(row: Row): VersionRecord {
     author: optionalText(row.author),
     note: optionalText(row.note),
     createdAt: Number(row.created_at),
+    ...(batchId !== null ? { batchId } : {}),
   }
 }
 
@@ -1115,10 +1126,10 @@ function prepareAll(db: DatabaseSync) {
     ),
     artifactOwner: sql('SELECT owner_account_id FROM artifacts WHERE id = ?'),
     version: sql(
-      'SELECT n, size, pages, author, note, created_at FROM artifact_versions WHERE artifact_id = ? AND n = ?',
+      'SELECT n, size, pages, author, note, created_at, batch_id FROM artifact_versions WHERE artifact_id = ? AND n = ?',
     ),
     versions: sql(
-      'SELECT n, size, pages, author, note, created_at FROM artifact_versions WHERE artifact_id = ? ORDER BY n DESC',
+      'SELECT n, size, pages, author, note, created_at, batch_id FROM artifact_versions WHERE artifact_id = ? ORDER BY n DESC',
     ),
     files: sql(
       'SELECT path, hash, size FROM artifact_files WHERE artifact_id = ? AND n = ? ORDER BY path',
@@ -1146,8 +1157,8 @@ function prepareAll(db: DatabaseSync) {
     ),
     setSeen: sql('UPDATE artifacts SET seen = ? WHERE id = ?'),
     insertVersion: sql(`
-      INSERT INTO artifact_versions (artifact_id, n, size, pages, author, note, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)`),
+      INSERT INTO artifact_versions (artifact_id, n, size, pages, author, note, created_at, batch_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`),
     insertFile: sql(
       'INSERT INTO artifact_files (artifact_id, n, path, hash, size) VALUES (?, ?, ?, ?, ?)',
     ),
@@ -1163,10 +1174,10 @@ function prepareAll(db: DatabaseSync) {
     named: sql('SELECT 1 AS named FROM artifact_files WHERE hash = ? LIMIT 1'),
     allHashes: sql('SELECT DISTINCT hash FROM artifact_files'),
     threadsOf: sql(
-      'SELECT id, anchor, resolved_at, sent_at, sent_to FROM artifact_threads WHERE artifact_id = ? ORDER BY created_at, id',
+      'SELECT id, anchor, resolved_at, sent_at, sent_to, changed_at, changed_by, batch_id, before_version, after_version FROM artifact_threads WHERE artifact_id = ? ORDER BY created_at, id',
     ),
     threadOf: sql(
-      'SELECT id, anchor, resolved_at, sent_at, sent_to FROM artifact_threads WHERE artifact_id = ? AND id = ?',
+      'SELECT id, anchor, resolved_at, sent_at, sent_to, changed_at, changed_by, batch_id, before_version, after_version FROM artifact_threads WHERE artifact_id = ? AND id = ?',
     ),
     threadCount: sql('SELECT COUNT(*) AS n FROM artifact_threads WHERE artifact_id = ?'),
     commentsOf: sql(
@@ -1206,10 +1217,10 @@ function prepareAll(db: DatabaseSync) {
       'SELECT created_at, session_id FROM artifact_comments WHERE artifact_id = ? AND thread_id = ? AND session_id IS NOT NULL ORDER BY n DESC LIMIT 1',
     ),
     setResolved: sql(
-      'UPDATE artifact_threads SET resolved_at = ? WHERE artifact_id = ? AND id = ?',
+      'UPDATE artifact_threads SET resolved_at = ?, changed_at = NULL, changed_by = NULL WHERE artifact_id = ? AND id = ?',
     ),
     reopenThread: sql(
-      'UPDATE artifact_threads SET resolved_at = NULL, sent_at = NULL, sent_to = NULL WHERE artifact_id = ? AND id = ?',
+      'UPDATE artifact_threads SET resolved_at = NULL, sent_at = NULL, sent_to = NULL, changed_at = NULL, changed_by = NULL, batch_id = NULL WHERE artifact_id = ? AND id = ?',
     ),
     setSent: sql(
       'UPDATE artifact_threads SET sent_at = ?, sent_to = ? WHERE artifact_id = ? AND id = ?',
@@ -1358,6 +1369,7 @@ export class ThreadDb {
   private db: DatabaseSync | null = null
   private sql: Statements | null = null
   private runtimeSql: { db: DatabaseSync; sql: RuntimeStatements } | null = null
+  private batchSql: { db: DatabaseSync; sql: CommentBatchStatements } | null = null
   /** 按会话缓存 `linkingReplies` 提取结果，仅当 `threads.updated_at` 未变化时命中。 */
   private readonly outputsRefCache = new Map<string, { updatedAt: number; references: string[] }>()
   status: ThreadDbStatus = 'ok'
@@ -2893,6 +2905,7 @@ export class ThreadDb {
       note: string | null
       at: number
       type?: ArtifactTypeInfo | null
+      batchId?: string | null
     },
   ): void {
     if (
@@ -2902,7 +2915,7 @@ export class ThreadDb {
       throw new Error(`Version ${n} of ${id} has no ${ARTIFACT_ENTRY} or ${CANVAS_FILE}`)
     }
     const size = files.reduce((sum, file) => sum + file.size, 0)
-    sql.insertVersion.run(id, n, size, row.pages, row.author, row.note, row.at)
+    sql.insertVersion.run(id, n, size, row.pages, row.author, row.note, row.at, row.batchId ?? null)
     for (const file of files) sql.insertFile.run(id, n, file.path, file.hash, file.size)
     if (row.type) sql.insertType.run(id, n, row.type.name, row.type.format)
   }
@@ -3047,6 +3060,7 @@ export class ThreadDb {
           note,
           at,
           type,
+          batchId: params.batchId ?? null,
         })
         const runtime = this.runtimeStatements(db)
         putDeclaration(
@@ -3097,7 +3111,7 @@ export class ThreadDb {
         const restored = versionRecord(row)
         const n = artifact.head + 1
         const { author, note, at } = params
-        sql.insertVersion.run(artifact.id, n, restored.size, restored.pages, author, note, at)
+        sql.insertVersion.run(artifact.id, n, restored.size, restored.pages, author, note, at, null)
         sql.copyFiles.run(n, artifact.id, restored.version)
         sql.copyType.run(n, artifact.id, restored.version)
         // The page and what it declares come back together.
@@ -3219,6 +3233,18 @@ export class ThreadDb {
   }
 
   private thread(row: Row, comments: Row[]): CommentThread {
+    const changedAt =
+      row.changed_at === null || row.changed_at === undefined ? null : Number(row.changed_at)
+    const changedBy = optionalText(row.changed_by)
+    const batchId = optionalText(row.batch_id)
+    const beforeVersion =
+      row.before_version === null || row.before_version === undefined
+        ? null
+        : Number(row.before_version)
+    const afterVersion =
+      row.after_version === null || row.after_version === undefined
+        ? null
+        : Number(row.after_version)
     return {
       id: String(row.id),
       anchor: JSON.parse(String(row.anchor)) as CommentAnchor,
@@ -3232,6 +3258,11 @@ export class ThreadDb {
       resolvedAt: row.resolved_at === null ? null : Number(row.resolved_at),
       sentAt: row.sent_at === null ? null : Number(row.sent_at),
       sentTo: optionalText(row.sent_to),
+      ...(changedAt !== null ? { changedAt } : {}),
+      ...(changedBy !== null ? { changedBy } : {}),
+      ...(batchId !== null ? { batchId } : {}),
+      ...(beforeVersion !== null ? { beforeVersion } : {}),
+      ...(afterVersion !== null ? { afterVersion } : {}),
     }
   }
 
@@ -3296,7 +3327,13 @@ export class ThreadDb {
           )
         }
         sql.insertComment.run(id, threadId, id, threadId, author.person, author.session, body, at)
-        if (author.session === null) sql.setSent.run(null, null, id, threadId)
+        const bSql = this.batchStatements(db)
+        if (author.session === null) {
+          sql.setSent.run(null, null, id, threadId)
+          bSql.clearThreadChanged.run(id, threadId)
+        } else if (thread.batchId) {
+          bSql.markItemAsked.run(at, id, thread.batchId, threadId)
+        }
         return this.threadNow(sql, id, threadId)
       }),
     )
@@ -3331,105 +3368,47 @@ export class ThreadDb {
     )
   }
 
-  /**
-   * Permanently deletes one unsent user comment in a thread. Rejects agent replies and already-sent
-   * user comments. Deletes the thread automatically if no comments remain, or restores thread-level
-   * sent state if no unsent user comments remain alongside earlier sent/agent history.
-   */
-  deleteComment({
-    id,
-    project,
-    threadId,
-    commentN,
-    accountId,
-  }: ArtifactCalls['deleteComment']['params']): CommentThread | null {
+  deleteComment(p: ArtifactCalls['deleteComment']['params']): CommentThread | null {
     return this.must((sql, db) =>
       this.transaction(db, () => {
-        this.artifactIn(sql, id, project, true, accountId ?? null)
-        this.threadRow(sql, id, threadId)
-        const comment = sql.commentAt.get(id, threadId, commentN)
-        if (!comment) {
-          throw new ThreadDbError(
-            `${threadId} has no comment ${commentN}`,
-            'not_found',
-            undefined,
-            { key: 'artifacts.noComment', params: { thread: threadId, comment: commentN } },
-          )
-        }
-        if (comment.session_id !== null || comment.sent_at !== null) {
-          throw new ThreadDbError(
-            `Comment ${commentN} in ${threadId} cannot be deleted individually`,
-            'conflict',
-            undefined,
-            { key: 'artifacts.commentCannotDelete' },
-          )
-        }
-        sql.deleteCommentAt.run(id, threadId, commentN)
-        const remaining = sql.commentsIn.all(id, threadId)
-        if (remaining.length === 0) {
-          sql.deleteArtifactThread.run(id, threadId)
-          return null
-        }
-        const hasUnsent = remaining.some((c) => c.session_id === null && c.sent_at === null)
-        if (!hasUnsent) {
-          const lastSent = sql.lastSentComment.get(id, threadId)
-          if (lastSent && lastSent.sent_at !== null) {
-            sql.setSent.run(Number(lastSent.sent_at), optionalText(lastSent.sent_to), id, threadId)
-          } else {
-            const lastAgent = sql.lastAgentComment.get(id, threadId)
-            if (lastAgent) {
-              sql.setSent.run(
-                Number(lastAgent.created_at),
-                optionalText(lastAgent.session_id),
-                id,
-                threadId,
-              )
-            }
-          }
-        }
-        return this.threadNow(sql, id, threadId)
+        this.artifactIn(sql, p.id, p.project, true, p.accountId ?? null)
+        this.threadRow(sql, p.id, p.threadId)
+        return deleteCommentInDb(
+          {
+            commentAt: (a, t, n) => sql.commentAt.get(a, t, n),
+            deleteCommentAt: (a, t, n) => void sql.deleteCommentAt.run(a, t, n),
+            commentsIn: (a, t) => sql.commentsIn.all(a, t),
+            deleteArtifactThread: (a, t) => void sql.deleteArtifactThread.run(a, t),
+            lastSentComment: (a, t) => sql.lastSentComment.get(a, t),
+            lastAgentComment: (a, t) => sql.lastAgentComment.get(a, t),
+            setSent: (at, to, a, t) => void sql.setSent.run(at, to, a, t),
+            threadNow: (a, t) => this.threadNow(sql, a, t),
+            fail: (m, c, i) => new ThreadDbError(m, c, undefined, i),
+          },
+          p.id,
+          p.threadId,
+          p.commentN,
+        )
       }),
     )
   }
 
-  markThreadsSent({
-    id,
-    threadIds,
-    sessionId,
-    at,
-    sentComments,
-    accountId,
-  }: ArtifactCalls['markSent']['params']): null {
+  markThreadsSent(p: ArtifactCalls['markSent']['params']): null {
     return this.must((sql, db) =>
       this.transaction(db, () => {
-        this.artifactIn(sql, id, null, true, accountId ?? null)
-        const scopeByThread =
-          sentComments !== undefined
-            ? new Map(sentComments.map((scope) => [scope.threadId, scope]))
-            : null
-        for (const threadId of threadIds) {
-          this.threadRow(sql, id, threadId)
-          const scope = scopeByThread?.get(threadId)
-          if (scope !== undefined) {
-            for (const ref of scope.comments) {
-              if (ref.createdAt !== undefined) {
-                sql.markCommentSentAt.run(at, sessionId, id, threadId, ref.n, ref.createdAt)
-              } else {
-                sql.markCommentSent.run(at, sessionId, id, threadId, ref.n)
-              }
-            }
-            const hasUnsent = sql.hasUnsentComment.get(id, threadId) !== undefined
-            if (hasUnsent) {
-              sql.setSent.run(null, null, id, threadId)
-            } else {
-              sql.setSent.run(at, sessionId, id, threadId)
-            }
-          } else {
-            sql.setSent.run(at, sessionId, id, threadId)
-            sql.markCommentsSent.run(at, sessionId, id, threadId)
-          }
-        }
-        return null
+        this.artifactIn(sql, p.id, null, true, p.accountId ?? null)
+        return markThreadsSentInDb(
+          {
+            assertThread: (t) => void this.threadRow(sql, p.id, t),
+            markCommentSentAt: (at, s, a, t, n, ca) =>
+              void sql.markCommentSentAt.run(at, s, a, t, n, ca),
+            markCommentSent: (at, s, a, t, n) => void sql.markCommentSent.run(at, s, a, t, n),
+            markCommentsSent: (at, s, a, t) => void sql.markCommentsSent.run(at, s, a, t),
+            hasUnsentComment: (a, t) => sql.hasUnsentComment.get(a, t) !== undefined,
+            setSent: (at, to, a, t) => void sql.setSent.run(at, to, a, t),
+          },
+          p,
+        )
       }),
     )
   }
@@ -3492,6 +3471,35 @@ export class ThreadDb {
   // The page runtime's declarations, data and consents.
 
   /** The runtime's statements for `db`, prepared again after a recovery opened a new one. */
+  private batchStatements(db: DatabaseSync): CommentBatchStatements {
+    if (this.batchSql?.db !== db) this.batchSql = { db, sql: prepareCommentBatches(db) }
+    return this.batchSql.sql
+  }
+
+  commentBatchCall(call: { name: string; params: Record<string, unknown> }): unknown {
+    return this.must((sql, db) =>
+      runCommentBatchCall(
+        this.batchStatements(db),
+        {
+          artifactIn: (id, project, live, accountId) =>
+            this.artifactIn(sql, id, project, live, accountId),
+          threadRow: (aid, tid) => this.threadRow(sql, aid, tid),
+          threadNow: (aid, tid) => this.threadNow(sql, aid, tid),
+          commentAt: (aid, tid, n) => sql.commentAt.get(aid, tid, n),
+          markCommentSentAt: (at, sid, aid, tid, n, cat) =>
+            void sql.markCommentSentAt.run(at, sid, aid, tid, n, cat),
+          markCommentSent: (at, sid, aid, tid, n) =>
+            void sql.markCommentSent.run(at, sid, aid, tid, n),
+          markCommentsSent: (at, sid, aid, tid) => void sql.markCommentsSent.run(at, sid, aid, tid),
+          hasUnsentComment: (aid, tid) => sql.hasUnsentComment.get(aid, tid) !== undefined,
+          transaction: (run) => this.transaction(db, run),
+          fail: (msg, code) => new ThreadDbError(msg, code),
+        },
+        call,
+      ),
+    )
+  }
+
   private runtimeStatements(db: DatabaseSync): RuntimeStatements {
     if (this.runtimeSql?.db !== db) this.runtimeSql = { db, sql: prepareRuntime(db) }
     return this.runtimeSql.sql

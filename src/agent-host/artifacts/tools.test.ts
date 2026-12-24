@@ -916,6 +916,15 @@ describe('reopening a resolved thread', () => {
     ).toBeNull()
     expect((await call('resolve_comment', { id, thread: thread.id })).error).toBeNull()
 
+    // Agent resolve_comment marks the thread as changed (awaiting user review), not resolved.
+    const [changed] = await store.threads(id)
+    expect(changed?.resolvedAt).toBeNull()
+    expect(changed?.changedAt).not.toBeNull()
+    expect(changed?.changedBy).toBe(caller.sessionId)
+
+    // Only the user resolves the thread.
+    await store.resolve(id, thread.id, true)
+
     // An HTML edit removes the original paragraph so the anchor becomes missing.
     await call('update_artifact', { id, base_version: 1, html: '<h1>Title</h1>' })
     const [resolvedGone] = await store.threads(id)
@@ -942,6 +951,63 @@ describe('reopening a resolved thread', () => {
     const [stored] = await store.threads(id)
     expect(stored).toMatchObject({ resolvedAt: null, sentAt: null, sentTo: null })
     expect(isPending(stored!)).toBe(true)
+  })
+})
+
+describe('resolve_comment marks changed without resolving', () => {
+  it('marks open thread changed for user review and leaves already-resolved threads resolved', async () => {
+    const id = await create({ html: '<h1>Title</h1><p>Body</p>' })
+    const open = await store.addThread(id, {
+      anchor: {
+        version: 1,
+        path: 'index.html',
+        page: null,
+        offset: 14,
+        tag: 'p',
+        text: 'Body',
+        missing: false,
+      },
+      author: { person: 'owner', session: null },
+      body: 'Polish wording',
+    })
+    const batch = await store.startCommentBatch({
+      id,
+      threadIds: [open.id],
+      sessionId: caller.sessionId,
+      note: 'Quick pass',
+    })
+    await call('update_artifact', { id, base_version: 1, html: '<h1>Title</h1><p>Crisp body</p>' })
+    const res = await call('resolve_comment', { id, thread: open.id })
+    expect(res.error).toBeNull()
+    expect(res.value).toMatchObject({ id, thread: open.id })
+
+    const read = await call('read_comments', { id })
+    expect(read.error).toBeNull()
+    expect(
+      (read.value as { threads: { changed: boolean; resolved: boolean }[] }).threads[0],
+    ).toMatchObject({
+      changed: true,
+      resolved: false,
+    })
+
+    const [afterChange] = await store.threads(id)
+    expect(afterChange).toMatchObject({
+      id: open.id,
+      resolvedAt: null,
+      changedBy: caller.sessionId,
+      batchId: batch.id,
+      beforeVersion: 1,
+      afterVersion: 2,
+    })
+    expect(afterChange?.changedAt).not.toBeNull()
+
+    // Once user resolves it, calling resolve_comment again keeps it resolved.
+    await store.resolve(id, open.id, true)
+    const afterResolve = await call('resolve_comment', { id, thread: open.id })
+    expect(afterResolve.error).toBeNull()
+    const [stillResolved] = await store.threads(id)
+    expect(stillResolved?.resolvedAt).not.toBeNull()
+    expect(stillResolved?.changedAt ?? null).toBeNull()
   })
 })
 

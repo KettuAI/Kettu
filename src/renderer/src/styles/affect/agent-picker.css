@@ -951,7 +951,12 @@
     width 230ms var(--ui-mdpc-glide);
   pointer-events: none;
 }
-.k-ef-morph__capsule[data-dragging='true'] .k-ef-morph__thumb,
+/* Dragged, it keeps up with the pointer, short enough not to trail and enough to catch up softly
+   from where it was pressed. */
+.k-ef-morph__capsule[data-dragging='true'] .k-ef-morph__thumb {
+  transition-duration: 90ms;
+  transition-timing-function: ease-out;
+}
 .k-ef-morph__thumb[data-snap] {
   transition: none;
 }
@@ -1057,9 +1062,9 @@
   transition: width 220ms var(--ui-mdpc-ease);
   pointer-events: none;
 }
-.k-ef-vernier__well[data-dragging='true'] .k-ef-vernier__prog,
-.k-ef-vernier__well[data-dragging='true'] .k-ef-vernier__thumb {
-  transition: none;
+.k-ef-vernier__well[data-dragging='true'] :is(.k-ef-vernier__prog, .k-ef-vernier__thumb) {
+  transition-duration: 90ms;
+  transition-timing-function: ease-out;
 }
 .k-ef-vernier__thumb {
   position: absolute;

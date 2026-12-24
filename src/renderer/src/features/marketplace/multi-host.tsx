@@ -79,9 +79,7 @@ export function useResolvedMarketplaceScope(
   const localPlatform = hostPlatform()
 
   return useMemo(() => {
-    const visibleHostIds: (string | null)[] = isWeb
-      ? [null]
-      : [null, ...others.map((host) => host.id)]
+    const visibleHostIds = [null, ...others.map((host) => host.id)]
     const allHosts = resolveMarketplaceTargetHosts({
       visibleHostIds,
       localHost: { name: localName, platform: localPlatform },
@@ -90,7 +88,7 @@ export function useResolvedMarketplaceScope(
     return {
       chosenHostId,
       allHosts,
-      hasMultipleComputers: !isWeb && allHosts.length > 1,
+      hasMultipleComputers: allHosts.length > 1,
       selectHost: selectMarketplaceComputer,
     }
   }, [chosenHostId, others, localName, localPlatform])

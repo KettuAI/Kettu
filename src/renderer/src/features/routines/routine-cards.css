@@ -196,7 +196,6 @@
   font-size: calc(19px * var(--ui-scale));
   line-height: calc(26px * var(--ui-scale));
   font-weight: var(--weight-medium);
-  letter-spacing: -0.3px;
   color: var(--strong);
   font-variant-numeric: tabular-nums;
 }

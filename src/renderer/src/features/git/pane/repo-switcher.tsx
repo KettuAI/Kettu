@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import {
   Add01Icon,
-  ArrowDown01Icon,
-  Book02Icon,
   Cancel01Icon,
   FolderAddIcon,
   RefreshIcon,
   Search01Icon,
+  UnfoldMoreIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ProjectDeepScanResult } from '@shared/agent-host'
@@ -178,10 +177,10 @@ export function RepoSwitcher({
     return (
       <span
         data-repo-static=""
+        data-part="repo"
         title={locationText ? `${current.name} (${locationText})` : current.name}
-        className="inline-flex h-full max-w-38 shrink-0 cursor-default items-center gap-1.25 rounded-l-lg pr-2 pl-2.25 text-control font-medium text-primary select-none"
+        className="kg-head__pick"
       >
-        <Glyph icon={Book02Icon} size={13} className="shrink-0 text-tertiary" />
         <span className="min-w-0 truncate">{current.name}</span>
       </span>
     )
@@ -397,12 +396,9 @@ export function RepoSwitcher({
           aria-label={t('repos.switchRepository')}
           aria-expanded={open}
           aria-haspopup="listbox"
-          className={cn(
-            'inline-flex h-full max-w-38 shrink-0 items-center gap-1.25 rounded-l-lg pr-2 pl-2.25 text-control font-medium text-primary outline-none transition-colors duration-(--duration-fast) hover:bg-selected focus-ring',
-            open && 'bg-selected',
-          )}
+          data-part="repo"
+          className="kg-head__pick"
         >
-          <Glyph icon={Book02Icon} size={13} className="shrink-0 text-tertiary" />
           <span className="min-w-0 truncate">{current.name}</span>
           {summary.hasOtherChanges && (
             <span
@@ -411,7 +407,7 @@ export function RepoSwitcher({
               className="size-1.25 shrink-0 rounded-full bg-limit-warn"
             />
           )}
-          <Glyph icon={ArrowDown01Icon} size={12} className="shrink-0 text-placeholder" />
+          <Glyph icon={UnfoldMoreIcon} size={12} className="shrink-0 text-tertiary" />
         </PopoverTrigger>
         <PopoverContent
           side="bottom"

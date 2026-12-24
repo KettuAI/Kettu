@@ -1,6 +1,12 @@
 import { useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import { botGroupKey, botGroupRowIds, botGroupRows, type BotGroupRow } from '@shared/bot-groups'
+import {
+  botGroupKey,
+  botGroupRowIds,
+  botGroupRows,
+  type BotGroupRow,
+  type BotGroupsState,
+} from '@shared/bot-groups'
 import { visibleBotsForHost } from '@shared/bot-sidebar-dedupe'
 import { botChats, type BotRequest, type BotView } from '@shared/bots'
 import {
@@ -53,6 +59,7 @@ export function useBotSectionEntries(
   const homes = useBotsStore((s) => s.homes)
   const remoteBotBackups = useConfigSyncStore((s) => s.state?.remoteBotBackups)
   const botOrder = useViewStore((s) => s.botOrder)
+  const botGroupsByHost = useBotGroupsStore((s) => s.byHost)
   const perHost = useMemo(() => {
     if (merged) return []
     return hosts.flatMap((hostId) => {
@@ -65,7 +72,14 @@ export function useBotSectionEntries(
       }))
     })
   }, [merged, hosts, away, byId, homes, remoteBotBackups, botOrder])
-  return useInGroupOrder(merged ? global : perHost, hosts, merged)
+  const unpinned = useMemo(
+    () =>
+      (merged ? global : perHost).filter(
+        (entry) => !isBotInTopPinned(botGroupsByHost, entry.hostId, entry.bot.id, false),
+      ),
+    [merged, global, perHost, botGroupsByHost],
+  )
+  return useInGroupOrder(unpinned, hosts, merged)
 }
 
 /** The groups the sidebar lists for these computers, one row for each name with `merged`. */
@@ -169,13 +183,42 @@ export function useGlobalBots(
   )
 }
 
+/** Whether a Bot is currently shown in the top Pinned section (individually or via a pinned group). */
+export function isBotInTopPinned(
+  byHost: Readonly<Record<string, BotGroupsState>>,
+  hostId: string | null,
+  botId: string,
+  hasHostLayer: boolean,
+): boolean {
+  const state = byHost[hostId ?? '']
+  if (!state) return false
+  const rawId = rawBotId(botId)
+  const pin = state.pins?.[rawId]
+  if (pin) return hasHostLayer ? pin.pinScope === 'sidebar' : true
+  const groupId = state.members[rawId]
+  if (!groupId) return false
+  return state.groups.some((group) => group.id === groupId && group.pinnedAt != null)
+}
+
+/** Whether a Bot is individually pinned under its own computer (By computer only). */
+export function isBotHostPinned(
+  byHost: Readonly<Record<string, BotGroupsState>>,
+  hostId: string | null,
+  botId: string,
+): boolean {
+  const pin = byHost[hostId ?? '']?.pins?.[rawBotId(botId)]
+  return Boolean(pin && pin.pinScope !== 'sidebar')
+}
+
 /**
- * Aggregates visible Bot count, waiting state, and running state across one or more shown hosts
- * for the Activity bar explorer's collapsible Bot view header.
+ * Aggregates visible Bot count (excluding Bots in Pinned, including members of pinned Bot groups),
+ * waiting state, and running state across one or more shown hosts for the Activity bar explorer's
+ * collapsible Bot view header.
  */
 export function useBotsSectionSummary(
   hosts: readonly (string | null)[],
   away: readonly string[],
+  hasHostLayer = false,
 ): { loaded: boolean; totalCount: number; hasWaiting: boolean; hasRunning: boolean } {
   const loaded = useBotsStore((s) => s.loaded)
   const byId = useBotsStore((s) => s.byId)
@@ -184,18 +227,20 @@ export function useBotsSectionSummary(
   const pendingMain = useBotsStore((s) => s.pendingMain)
   const pendingChat = useBotsStore((s) => s.pendingChat)
   const remoteBotBackups = useConfigSyncStore((s) => s.state?.remoteBotBackups)
+  const botGroupsByHost = useBotGroupsStore((s) => s.byHost)
 
   const botsByHost = useMemo(() => {
     const awaySet = new Set(away)
     return hosts.map((hostId) => {
       const hostAway = hostId !== null && awaySet.has(hostId)
+      const all = visibleBotsForHost({ byId, homes, hostId, remoteBotBackups, away: hostAway })
       return {
         hostId,
         away: hostAway,
-        bots: visibleBotsForHost({ byId, homes, hostId, remoteBotBackups, away: hostAway }),
+        bots: all.filter((bot) => !isBotInTopPinned(botGroupsByHost, hostId, bot.id, hasHostLayer)),
       }
     })
-  }, [hosts, away, byId, homes, remoteBotBackups])
+  }, [hosts, away, byId, homes, remoteBotBackups, botGroupsByHost, hasHostLayer])
 
   const totalCount = botsByHost.reduce((sum, entry) => sum + entry.bots.length, 0)
   const hasWaiting = botsByHost.some(

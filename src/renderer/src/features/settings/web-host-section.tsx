@@ -15,20 +15,23 @@ import {
 import { Icon } from '@renderer/components/affect/app-shell'
 import { errorMessage } from '@renderer/lib/host'
 import { isRelayPage } from '@renderer/lib/platform'
+import { cn } from '@renderer/lib/utils'
 import { useLiveLoad, useLoadWatch } from '@renderer/stores/host-load'
+import { useOtherHosts } from '@renderer/stores/hosts'
 import { useWebHostStore, type WebHost } from '@renderer/stores/web-host'
 import { RemoteDesktopHostRow } from '@renderer/features/remote-desktop/remote-desktop-row'
 import { DialogLedger } from '@renderer/components/ui/dialog-parts'
 import { ControlError, DangerButton, LoadingDots, SetButton, SetInput } from './controls'
 import { LoadColumns } from './host-load'
+import { OnBattery } from './host-menu-load'
 import { webHostLine } from './host-text'
-import { HostState, OtherAccountHosts } from './hosts-section'
+import { HostLine, HostState, HostVersion } from './hosts-section'
 import { DeviceTile, HostIcon } from './remote-parts'
 import { ItemLine, Thing } from './rows'
 import { useBlurCommitDraft } from './use-blur-commit-draft'
 
-// The parts of Settings > Hosts in the web client: the host it connects to, this browser's name on
-// it, forgetting it here, and in the hosted client the account's other hosts.
+// The parts of Settings > Hosts in the web client: the host it opened with, this browser's name on
+// it, forgetting it here, and in a client that shows several hosts, adding another.
 
 /** How long a rename waits for the host's answer before the field shows the old name again. */
 const RENAME_MS = 5000
@@ -39,17 +42,29 @@ export function WebHostRow({ host }: { host: WebHost }) {
   const online = host.connection.state === 'online'
   useLoadWatch(null, online)
   const live = useLiveLoad(null)
+  // Among others, it reads as their rows do.
+  const several = useOtherHosts().length > 0
   return (
     <>
-      <div className="ui-sg-row">
+      <div className="ui-sg-row k-host-row">
         <Thing
           mark={<DeviceTile icon={<HostIcon platform={host.platform ?? ''} />} />}
-          name={<span className="k-name">{host.name}</span>}
+          name={
+            <>
+              <span className="k-name">{host.name}</span>
+              {online && live && <OnBattery load={live.load} />}
+            </>
+          }
         >
-          <ItemLine>{webHostLine(t, host)}</ItemLine>
+          {several ? <HostLine host={host} /> : <ItemLine>{webHostLine(t, host)}</ItemLine>}
         </Thing>
-        <span className="ui-sg-control">
-          {online && live ? <LoadColumns load={live.load} /> : <HostState host={host} />}
+        <span className={cn('ui-sg-control k-host-end', several && 'k-load-self')}>
+          {online && live && <LoadColumns load={live.load} />}
+          {several ? (
+            <HostVersion hostId={null} version={host.version} />
+          ) : (
+            !(online && live) && <HostState host={host} />
+          )}
         </span>
       </div>
       <RemoteDesktopHostRow hostId={null} hostName={host.name} online={online} />
@@ -57,46 +72,28 @@ export function WebHostRow({ host }: { host: WebHost }) {
   )
 }
 
-/** The hosted client's other hosts of the account, each to open here, and adding one. */
-export function OtherWebHosts() {
+/** Pairing with another computer, which has a page of its own in a browser. */
+export function AddWebHost() {
   const { t } = useTranslation('settings')
-  const others = useWebHostStore((s) => s.others)
-  const folded = useWebHostStore((s) => s.otherAccount)
   const actions = useWebHostStore((s) => s.actions)
   return (
-    <>
-      {folded > 0 && <OtherAccountHosts count={folded} />}
-      {others.map((other) => (
-        <div key={other.id} className="ui-sg-row">
-          <Thing
-            mark={<DeviceTile icon={<HostIcon platform="" />} />}
-            name={<span className="k-name">{other.name}</span>}
-          />
-          <span className="ui-sg-control">
-            <SetButton onClick={() => actions?.open?.(other.id)}>
-              {t('hosts.web.others.open')}
-            </SetButton>
-          </span>
-        </div>
-      ))}
-      <div className="ui-sg-row">
-        <Thing
-          mark={<DeviceTile icon={<Icon icon={Add01Icon} size={16} />} />}
-          name={t('hosts.web.others.add')}
-        >
-          <ItemLine>
-            {t(
-              isRelayPage
-                ? 'hosts.web.others.addDescriptionRelay'
-                : 'hosts.web.others.addDescription',
-            )}
-          </ItemLine>
-        </Thing>
-        <span className="ui-sg-control">
-          <SetButton onClick={() => actions?.add?.()}>{t('hosts.web.others.add')}</SetButton>
-        </span>
-      </div>
-    </>
+    <div className="ui-sg-row">
+      <Thing
+        mark={<DeviceTile icon={<Icon icon={Add01Icon} size={16} />} />}
+        name={t('hosts.web.others.add')}
+      >
+        <ItemLine>
+          {t(
+            isRelayPage
+              ? 'hosts.web.others.addDescriptionRelay'
+              : 'hosts.web.others.addDescription',
+          )}
+        </ItemLine>
+      </Thing>
+      <span className="ui-sg-control">
+        <SetButton onClick={() => actions?.add?.()}>{t('hosts.web.others.add')}</SetButton>
+      </span>
+    </div>
   )
 }
 
@@ -146,11 +143,12 @@ export function BrowserNameField() {
   )
 }
 
-/** Forget..., after a confirm saying the page goes back to pairing. */
+/** Forget..., after a confirm saying where the page goes next. */
 export function ForgetHost() {
   const { t } = useTranslation(['settings', 'common'])
   const name = useWebHostStore((s) => s.host?.name ?? '')
   const forget = useWebHostStore((s) => s.actions?.forget)
+  const several = useOtherHosts().length > 0
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -176,7 +174,9 @@ export function ForgetHost() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('hosts.web.forget.title', { name })}</AlertDialogTitle>
-            <AlertDialogDescription>{t('hosts.web.forget.body', { name })}</AlertDialogDescription>
+            <AlertDialogDescription>
+              {t(several ? 'hosts.web.forget.bodySeveral' : 'hosts.web.forget.body', { name })}
+            </AlertDialogDescription>
           </AlertDialogHeader>
           <DialogLedger
             rows={[

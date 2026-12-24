@@ -11,11 +11,11 @@ import {
 } from 'react'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import { lazyPart } from '@renderer/components/lazy-part'
-import { ArrowDown01Icon } from '@hugeicons/core-free-icons'
+import { ArrowDown01Icon, MoreHorizontalIcon } from '@hugeicons/core-free-icons'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import type { Project, ProjectGroup } from '@shared/agent-host'
+import type { Project, ProjectGroup as ProjectGroupModel } from '@shared/agent-host'
 import { getProjectOwnershipIndex, normalizeProjectPathKey } from '@shared/project-ownership'
 import { projectGroupCollapseKey } from '@shared/project-groups'
 import { collectSidebarCollapsibleScope, hasAnyOpenSidebarGroup } from '@shared/sidebar-collapsed'
@@ -37,6 +37,11 @@ import {
   ContextMenuContent,
   ContextMenuTrigger,
 } from '@renderer/components/ui/context-menu'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from '@renderer/components/ui/dropdown-menu'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { HostSwitchBar } from '@renderer/features/account/host-switch'
 import { HostFootBar } from '@renderer/features/account/host-foot-bar'
@@ -88,11 +93,13 @@ import {
   AutoFollowActiveSession,
   FlatHostProjects,
   HostSection,
-  PinnedGroup,
+  ProjectGroup,
   ProjectList,
   SidebarNotices,
   SidebarTabStopSync,
 } from './app-sidebar'
+import { PinnedDropSlot, PinnedSectionBody, PinnedSectionMenuItems } from './pinned-section'
+import { usePinnedSectionModel } from './use-pinned-section-model'
 import { CompletedSelectionBar } from './completed-pick'
 import { useFlatCollapsibleScope } from './flat-scope'
 import { useHasPinnedRows, useHeadingSortScope } from './heading-sort-scope'
@@ -125,7 +132,7 @@ const EditProjectDialog = lazyPart(() =>
   import('./edit-project').then((m) => ({ default: m.EditProjectDialog })),
 )
 
-const EMPTY_PROJECT_GROUPS: readonly ProjectGroup[] = []
+const EMPTY_PROJECT_GROUPS: readonly ProjectGroupModel[] = []
 
 /** Folded section header signal: orange waiting dot and/or TurnDots, matching folded project rows. */
 function FoldedViewSignals({
@@ -374,7 +381,7 @@ function useProjectsFoldedSignals({
       let waiting = false
       let running = false
       for (const task of Object.values(s.summaries)) {
-        if (task.pinnedAt || task.archivedAt) continue
+        if (isGloballyPinned(task) || task.archivedAt) continue
         const owner = ownership.ownerForPath(task.projectPath)
         if (!owner || !scopedProjectKeys.has(normalizeProjectPathKey(owner.path))) continue
         if (task.status !== 'running') continue
@@ -498,10 +505,22 @@ export function ActivityPanel() {
     shownBotIds,
   })
   const awaySet = useMemo(() => new Set(away), [away])
-  const botsSummary = useBotsSectionSummary(shownHostList, away)
-  const showBots = botsSummary.loaded && !byHost
+  const botsSummary = useBotsSectionSummary(shownHostList, away, byHost)
+  const showBots = botsSummary.loaded && botsSummary.totalCount > 0 && !byHost
   const botsOpen = flat ? globalBotsOpen : singleBotsOpen
   const projectsOpen = byHost || !activityCollapsed.projects
+  const pinnedOpen = !activityCollapsed.pinned
+  const [pinnedMenuOpen, setPinnedMenuOpen] = useState(false)
+  const [pinnedMenuMounted, setPinnedMenuMounted] = useState(false)
+  const pinnedModel = usePinnedSectionModel({
+    hosts: shownHostList,
+    away,
+    projects: visibleProjects,
+    allProjects: projects,
+    statusMatches,
+    hasHostLayer: byHost,
+  })
+  const showPinnedView = pinnedModel.count > 0 || pinnedModel.showDropSlot
 
   // Projects header count, collapse-all scope, and folded signals.
   const projectSort = useViewStore((s) => s.projectSort)
@@ -528,12 +547,21 @@ export function ActivityPanel() {
 
   const shownProjects = useMemo(() => {
     const hostSet = new Set(shownHostList)
+    const pinnedGroupKeys = new Set<string>()
+    for (const h of shownHostList) {
+      for (const g of hostProjectGroups(projectGroupsMap, h)) {
+        if (g.pinnedAt != null) pinnedGroupKeys.add(`${h ?? ''}:${g.id}`)
+      }
+    }
     return visibleProjects.filter((project) => {
-      if (!hostSet.has(hostOfPath(project.path))) return false
+      const h = hostOfPath(project.path)
+      if (!hostSet.has(h)) return false
+      if (project.pinnedAt != null && (!byHost || project.pinScope === 'sidebar')) return false
+      if (project.groupId && pinnedGroupKeys.has(`${h ?? ''}:${project.groupId}`)) return false
       if (statusMatches && !statusMatches.projectPaths.has(project.path)) return false
       return true
     })
-  }, [visibleProjects, shownHostList, statusMatches])
+  }, [visibleProjects, shownHostList, projectGroupsMap, byHost, statusMatches])
 
   const projectsCollapseScope = useMemo(() => {
     const projectKeys: string[] = []
@@ -593,7 +621,7 @@ export function ActivityPanel() {
     away,
     projects: visibleProjects,
     allProjects: projects,
-    includePins: true,
+    includePins: false,
   })
 
   // Shared project dialogs (same single-instance pattern as SidebarList).
@@ -647,15 +675,19 @@ export function ActivityPanel() {
   const hasPinnedRows = useHasPinnedRows(shownHostList, projects)
   const showPinnedSortControl = canSortPinned && hasPinnedRows
 
-  // Ordered visible views for flex distribution & sash dragging. By computer has one view, the
-  // computers themselves; otherwise Bot over Projects.
+  // Ordered visible views for flex distribution & sash dragging. Pinned always comes first when
+  // present; By computer has the computers below it, otherwise Bot over Projects.
   const orderedViews = useMemo((): { id: ActivityViewId; open: boolean }[] => {
-    if (byHost) return [{ id: 'projects', open: true }]
+    const pinnedEntry = showPinnedView
+      ? [{ id: 'pinned' as const, open: pinnedModel.count > 0 ? pinnedOpen : true }]
+      : []
+    if (byHost) return [...pinnedEntry, { id: 'projects', open: true }]
     return [
+      ...pinnedEntry,
       ...(showBots ? [{ id: 'bots' as const, open: botsOpen }] : []),
       { id: 'projects', open: projectsOpen },
     ]
-  }, [byHost, showBots, botsOpen, projectsOpen])
+  }, [showPinnedView, pinnedModel.count, pinnedOpen, byHost, showBots, botsOpen, projectsOpen])
 
   const listed = useViewFold(viewsRef, orderedViews, loaded && sidebarView !== 'activity')
 
@@ -794,8 +826,40 @@ export function ActivityPanel() {
     hosts: shownHostList,
     projects: visibleProjects,
     statusMatches,
-    pinned: showPinnedSortControl,
+    pinned: byHost && showPinnedSortControl,
   })
+  const renderPinnedProject = useCallback(
+    (
+      project: Project | null,
+      folderHost: string | null,
+      folderAway: boolean,
+      handleRef?: (element: Element | null) => void,
+    ) => (
+      <ProjectGroup
+        project={project}
+        hint={project ? nameHints.get(project.path) : undefined}
+        shownBotIds={shownBotIds}
+        onEdit={editProject}
+        onImport={importSessions}
+        onArchive={archiveProject}
+        onRemove={removeProject}
+        onCreateGroup={createGroup}
+        hostId={folderHost}
+        away={folderAway}
+        inPins
+        handleRef={handleRef}
+      />
+    ),
+    [
+      nameHints,
+      shownBotIds,
+      editProject,
+      importSessions,
+      archiveProject,
+      removeProject,
+      createGroup,
+    ],
+  )
   const projectsHeadingMenu = () => (
     <ProjectsHeadingMenuItems
       sort={sortScope}
@@ -863,10 +927,92 @@ export function ActivityPanel() {
           role="group"
           aria-label={t('nav.sessions')}
         >
-          <HostHover flat={flat} hosts={flatHosts}>
+          <HostHover flat={flat} hosts={shownHostList}>
             {viewLayouts.map((layout, viewIndex) => {
               const sashDraggable = canDragSash(viewIndex)
               const sashActive = activeSashIndex === viewIndex
+
+              if (layout.id === 'pinned') {
+                const togglePinned = () => setActivityViewCollapsed('pinned', pinnedOpen)
+                const pinnedMenu = (
+                  <PinnedSectionMenuItems open={pinnedOpen} onToggle={togglePinned} />
+                )
+                return (
+                  <ExplorerViewSection
+                    key="pinned"
+                    id="pinned"
+                    name={t('pinned.label')}
+                    headless={pinnedModel.count === 0}
+                    count={pinnedModel.count > 0 ? pinnedModel.count : null}
+                    open={pinnedModel.count > 0 ? pinnedOpen : true}
+                    closing={pinnedModel.count > 0 && !pinnedOpen && listed.has('pinned')}
+                    sizing={layout.mode}
+                    height={layout.height}
+                    sashDraggable={sashDraggable}
+                    sashActive={sashActive}
+                    menuOpen={pinnedMenuOpen}
+                    foldedSummary={
+                      <FoldedViewSignals
+                        hasWaiting={pinnedModel.foldedState === 'waiting'}
+                        hasRunning={pinnedModel.foldedState === 'running'}
+                      />
+                    }
+                    headerContextMenu={pinnedMenu}
+                    tools={
+                      <DropdownMenu
+                        open={pinnedMenuOpen}
+                        onOpenChange={(next) => {
+                          setPinnedMenuOpen(next)
+                          if (next) setPinnedMenuMounted(true)
+                        }}
+                        onOpenChangeComplete={(next) => {
+                          if (!next) setPinnedMenuMounted(false)
+                        }}
+                      >
+                        <DropdownMenuTrigger
+                          render={
+                            <button
+                              type="button"
+                              tabIndex={-1}
+                              aria-label={t('rowMenu.more')}
+                              title={t('rowMenu.more')}
+                              className="ui-as-chat-row__tool kettu-ab-tool"
+                            />
+                          }
+                        >
+                          <Glyph icon={MoreHorizontalIcon} size={15} />
+                        </DropdownMenuTrigger>
+                        {pinnedMenuMounted && (
+                          <DropdownMenuContent align="start">{pinnedMenu}</DropdownMenuContent>
+                        )}
+                      </DropdownMenu>
+                    }
+                    sectionRef={(el) => {
+                      viewElsRef.current.pinned = el
+                    }}
+                    onToggle={togglePinned}
+                    onSashPointerDown={(e) => startSashDrag(viewIndex, e)}
+                    onSashDoubleClick={resetSashHeights}
+                    onSashKeyDown={(e) => handleSashKeyDown(viewIndex, e)}
+                  >
+                    <div
+                      className="ui-as-side__group kettu-pins-section"
+                      data-pins=""
+                      data-drop-hot={pinnedModel.count > 0 && pinnedModel.dropHot ? '' : undefined}
+                    >
+                      {pinnedModel.showDropSlot && <PinnedDropSlot hot={pinnedModel.dropHot} />}
+                      {pinnedModel.count > 0 && (
+                        <PinnedSectionBody
+                          model={pinnedModel}
+                          allProjects={projects}
+                          away={away}
+                          renderProject={renderPinnedProject}
+                        />
+                      )}
+                    </div>
+                  </ExplorerViewSection>
+                )
+              }
 
               if (layout.id === 'bots') {
                 return (
@@ -985,20 +1131,6 @@ export function ActivityPanel() {
                     </div>
                   ) : (
                     <div className="ui-as-side__group" role="group" aria-label={t('nav.projects')}>
-                      <PinnedGroup
-                        projects={visibleProjects}
-                        allProjects={projects}
-                        nameHints={nameHints}
-                        shownBotIds={shownBotIds}
-                        hosts={shownHostList}
-                        away={away}
-                        statusMatches={statusMatches}
-                        onEdit={editProject}
-                        onImport={importSessions}
-                        onArchive={archiveProject}
-                        onRemove={removeProject}
-                        onCreateGroup={createGroup}
-                      />
                       {flatHosts ? (
                         <>
                           {!hasProjectsViewMatches && (

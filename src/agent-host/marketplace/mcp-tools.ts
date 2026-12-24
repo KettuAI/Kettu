@@ -26,6 +26,7 @@ import {
   type McpOAuth,
   type McpSpec,
 } from '@shared/marketplace'
+import { botToolOf } from '@shared/bot-tools'
 import type { McpCheck } from '@shared/mcp-discovery'
 import { pluginSecretKeys } from '@shared/plugin-secret-refs'
 import { mcpFingerprint } from '@shared/mcp-fingerprint'
@@ -48,6 +49,7 @@ import type {
   McpSwitchItem,
 } from '@shared/thread'
 import type { Caller } from '../artifacts/tools'
+import { EVERYONE_ARG, givenText, type BotAdds, type BotAddTarget } from './bot-adds'
 import { importedServer } from './mcp-config'
 import { parseMcpPaste } from './mcp-paste'
 
@@ -184,6 +186,7 @@ export const MCP_TOOLS: Tool[] = [
           maxItems: 50,
           description: 'The agents that get it, ids list_agents gives; without it, every agent.',
         },
+        everyone: EVERYONE_ARG,
       },
       additionalProperties: false,
     },
@@ -248,7 +251,7 @@ export function isMcpToolName(name: string): boolean {
 }
 
 /** What a card asks, as the host adds it to the thread. */
-export type McpAsk = Pick<McpChangeEntry, 'action' | 'server' | 'items'>
+export type McpAsk = Pick<McpChangeEntry, 'action' | 'server' | 'items' | 'bot'>
 
 /** The user's answer to a card, or how it ended without one. */
 export type McpAnswer = { decision: 'confirm' } | { decision: 'decline' | 'expired' | 'ended' }
@@ -284,6 +287,8 @@ export interface McpToolsDeps {
   catalogServer(id: string): Promise<CatalogServer | null>
   /** Puts the servers into the library, through the same checks as the Marketplace. */
   put(servers: MarketServer[]): Promise<void>
+  /** Additions in a Bot's session, which are for that Bot alone. */
+  bots?: BotAdds
   /** Whether this session may apply switches to existing library servers directly with Undo. */
   directSwitch?(sessionId: string): boolean
   /**
@@ -497,7 +502,9 @@ export class McpTools {
       const waiting = this.jobs.get(caller.sessionId)?.find((job) => job.key === key)
       if (waiting) return await this.follow(caller.sessionId, waiting, deadline)
       const plan =
-        name === ADD_MCP_SERVER ? await this.planAdd(input) : await this.planSwitch(input)
+        name === ADD_MCP_SERVER
+          ? await this.planAdd(caller.sessionId, input)
+          : await this.planSwitch(input)
       if ('result' in plan) return plan.result
       const gate =
         this.deps.gate?.(caller.sessionId, name === ADD_MCP_SERVER ? 'mcp.add' : 'mcp.switch') ??
@@ -585,7 +592,7 @@ export class McpTools {
     return agents === 'all'
       ? 'every agent'
       : agents.length === 0
-        ? 'no agent'
+        ? 'only the Bots that have it on their list'
         : agents.map((id) => this.agentName(id)).join(', ')
   }
 
@@ -779,23 +786,65 @@ export class McpTools {
     return all ? 'all' : ids
   }
 
-  private async planAdd(input: unknown): Promise<Plan> {
-    const o = fields(input, ['catalog', 'config', 'name', 'agents'])
+  /** A server that is here already: a Bot's session puts it on the Bot's list, any other refuses. */
+  private planKept(bot: BotAddTarget | null, server: MarketServer, refusal: string): Plan {
+    if (!bot) throw new Refusal(`Nothing was done: ${refusal}`)
+    const item = botToolOf('mcp', server, 'computer')
+    if (this.deps.bots!.has(bot, item)) {
+      throw new Refusal(`Nothing was done: ${bot.name} already has ${server.title}.`)
+    }
+    return {
+      ask: {
+        action: 'add',
+        server: { ...this.cardOf(server), agents: [] },
+        items: [],
+        bot: { ...bot, had: true },
+      },
+      what: `give the MCP server ${server.name} to ${bot.name}`,
+      apply: async () => {
+        await this.deps.bots!.give(bot, item)
+        return { text: givenText(bot, item, true), data: { server: server.id, name: server.name } }
+      },
+    }
+  }
+
+  private cardOf(server: MarketServer): McpAddServer {
+    const http = server.spec.type === 'http' ? server.spec : null
+    return {
+      serverId: server.id,
+      name: server.name,
+      title: server.title,
+      type: server.spec.type,
+      transport: http ? http.transport : null,
+      target: looksSecret(targetOf(server.spec)),
+      oauth: http ? http.oauth !== undefined : false,
+      values: valuesOf(server.spec),
+      agents: server.agents,
+    }
+  }
+
+  private async planAdd(sessionId: string, input: unknown): Promise<Plan> {
+    const o = fields(input, ['catalog', 'config', 'name', 'agents', 'everyone'])
+    let bot: BotAddTarget | null
+    try {
+      bot = this.deps.bots?.targetOf(sessionId, o.everyone === true) ?? null
+    } catch (error) {
+      throw new Refusal(`Nothing was done: ${(error as Error).message}.`)
+    }
     const hasCatalog = o.catalog !== undefined && o.catalog !== null
     const hasConfig = o.config !== undefined && o.config !== null
     if (hasCatalog === hasConfig) {
       throw new Refusal('Give either catalog or config, not both.')
     }
     const kept = this.deps.servers()
-    const agents = this.agentsArg(o.agents)
+    const agents = bot ? [] : this.agentsArg(o.agents)
     let server: MarketServer
     if (hasCatalog) {
       const id = text(o, 'catalog', SERVER_CHARS)
       const existing = kept.find((s) => s.id === id)
       if (existing) {
-        throw new Refusal(
-          `Nothing was done: ${existing.title} is already in the library as ${existing.name}.`,
-        )
+        const refusal = `${existing.title} is already in the library as ${existing.name}.`
+        return this.planKept(bot, existing, refusal)
       }
       const found = await this.deps.catalogServer(id)
       if (!found) {
@@ -855,9 +904,11 @@ export class McpTools {
           fingerprint,
       )
       if (same) {
-        throw new Refusal(
-          `Nothing was done: the library already has this server as ${same.name}. Use ` +
-            `${SWITCH_MCP_SERVERS} to turn it on for the agents that need it.`,
+        return this.planKept(
+          bot,
+          same,
+          `the library already has this server as ${same.name}. Use ${SWITCH_MCP_SERVERS} to turn ` +
+            'it on for the agents that need it.',
         )
       }
       const base = MARKET_NAME.test(draft.name) ? draft.name : serverName(draft.name, kept)
@@ -893,21 +944,11 @@ export class McpTools {
     const oauth: boolean | null = needsSignInDetection
       ? null
       : server.spec.type === 'http' && server.spec.oauth !== undefined
-    const card: McpAddServer = {
-      serverId: server.id,
-      name: server.name,
-      title: server.title,
-      type: server.spec.type,
-      transport: server.spec.type === 'http' ? server.spec.transport : null,
-      target: looksSecret(targetOf(server.spec)),
-      oauth,
-      values: valuesOf(server.spec),
-      agents: server.agents,
-    }
+    const card: McpAddServer = { ...this.cardOf(server), oauth }
     const unset = card.values.filter((value) => value.state === 'unset').map((v) => v.name)
     let added = server
     return {
-      ask: { action: 'add', server: card, items: [] },
+      ask: { action: 'add', server: card, items: [], ...(bot ? { bot } : {}) },
       what: `add the MCP server ${server.name}`,
       apply: async (asked) => {
         if (this.deps.servers().some((s) => s.id === added.id || s.name === added.name)) {
@@ -925,15 +966,21 @@ export class McpTools {
           }
         }
         await this.deps.put([added])
+        const own = bot && botToolOf('mcp', added)
+        if (bot && own) await this.deps.bots!.give(bot, own)
         const keys = unset.length
           ? ` The user still has to fill in ${unset.join(', ')} on its page in the Marketplace; ` +
             'do not ask for them in this conversation.'
           : ''
         return {
           text:
-            `${asked ? 'The user pressed Add. ' : ''}${added.name} is in Kettu's library for ` +
-            `${this.agentsText(added.agents)}, and Kettu checks it now; ${CHECK_MCP_SERVER} gives ` +
-            `the outcome. Agents get it in their next session.${keys}`,
+            `${asked ? 'The user pressed Add. ' : ''}` +
+            (own
+              ? `${givenText(bot!, own, false)} Kettu checks it now; `
+              : `${added.name} is in Kettu's library for ${this.agentsText(added.agents)}, and ` +
+                'Kettu checks it now; ') +
+            `${CHECK_MCP_SERVER} gives the outcome.` +
+            `${own ? '' : ' Agents get it in their next session.'}${keys}`,
           data: { server: added.id, name: added.name },
         }
       },

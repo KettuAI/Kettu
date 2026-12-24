@@ -4,13 +4,16 @@ import type {
   HarnessReason,
   UnusedProgramReason,
 } from './installed-program'
+import type { BotToolSet } from './bot-tools'
 import type {
   AvatarPackProblem,
   InstalledAvatarPack,
   MarketAvatarPackAsset,
   PackAvatarBundle,
 } from './avatar-packs'
+import type { GitSwitchContract } from './git-switch'
 import type { IdleArchiveDays } from './idle-archive'
+import type { CommentBatchMessage } from './artifact-comments'
 import type { KettuBuiltinGroup } from './kettu-builtin'
 import type { McpCheck, McpDiscovery, McpDiscoveryRow, McpImportChoice } from './mcp-discovery'
 import type {
@@ -82,6 +85,7 @@ export type {
   SkippedItem,
   SkippedItemCategory,
 }
+import type { DiagramEmbedContract, DiagramExportPictures } from './diagram-embed'
 import type { SessionChangeOutcome } from './session-change'
 import type { SessionFailureReason } from './session-failure'
 import type {
@@ -220,7 +224,11 @@ import type {
   ArtifactWritingPlace,
   VersionSummary,
 } from './artifacts'
-import type { CommentAnchor, CommentThread, SentThreadScope } from './artifact-comments'
+import {
+  ARTIFACT_COMMENT_BATCH_METHODS,
+  type ArtifactCommentsContract,
+  type CommentBatch,
+} from './artifact-comments'
 import type { CanvasEvent } from './artifact-canvas'
 import type { ArtifactEditsContract } from './artifact-edits'
 import type { ArtifactPosition } from './artifact-positions'
@@ -468,7 +476,7 @@ import type {
   ChangedFile,
   ChangeSelection,
   CommitDetails,
-  FileDiff,
+  GitDiffContract,
   GitOperation,
   GitStatus,
   GitTools,
@@ -1582,40 +1590,14 @@ export interface EnvironmentInfo {
   npmPath: string | null
 }
 
-/** How a project or No project group orders its top-level sessions and tasks. */
-export const SESSION_SORT_MODES = ['activity', 'created', 'name', 'custom'] as const
-export type SessionSortMode = (typeof SESSION_SORT_MODES)[number]
-
-/** How the sidebar's Pinned group orders its pinned sessions and tasks. */
-export const PINNED_SESSION_SORT_MODES = ['pin', ...SESSION_SORT_MODES] as const
-export type PinnedSessionSortMode = (typeof PINNED_SESSION_SORT_MODES)[number]
-
-/** Where a pinned top-level session stays in the sidebar. */
-export const SESSION_PIN_SCOPES = ['global', 'project'] as const
-export type SessionPinScope = (typeof SESSION_PIN_SCOPES)[number]
-
-export function isSessionPinScope(value: unknown): value is SessionPinScope {
-  return value === 'global' || value === 'project'
-}
-
-/** Maximum number of row IDs kept in a single custom session order list. */
-export const MAX_SESSION_ORDER = 5000
-
-/** Maximum number of pinned folder keys kept in the custom pinned project order list. */
-export const MAX_PINNED_PROJECT_ORDER = 500
-
-/** Key representing the local host's No project group in `pinnedProjectOrder`. */
-export const PINNED_NO_PROJECT_KEY = 'no-project'
-
-export function isSessionSortMode(value: unknown): value is SessionSortMode {
-  return typeof value === 'string' && (SESSION_SORT_MODES as readonly string[]).includes(value)
-}
-
-export function isPinnedSessionSortMode(value: unknown): value is PinnedSessionSortMode {
-  return (
-    typeof value === 'string' && (PINNED_SESSION_SORT_MODES as readonly string[]).includes(value)
-  )
-}
+import type {
+  HostPinScope,
+  PinnedProjectSortMode,
+  PinnedSessionSortMode,
+  SessionPinScope,
+  SessionSortMode,
+} from './pin-types'
+export * from './pin-types'
 
 export interface Project {
   path: string
@@ -1636,6 +1618,8 @@ export interface Project {
   /** Most recent conversation or workflow task activity timestamp (ms), including archived items. */
   lastActivityAt?: number
   pinnedAt?: number | null // absent on hosts that do not support project pins
+  /** `'sidebar'` when pinned globally in Pinned; absent when unpinned or pinned on its computer. */
+  pinScope?: 'sidebar'
   archivedAt?: number | null // absent on hosts that do not support project archiving
   // Its place in the host's order: null until the user moves a project there, absent on hosts
   // that cannot reorder projects. `projects.list` already gives them in this order.
@@ -1791,6 +1775,7 @@ export interface SessionSummary {
   routine: RoutineRef | null // a routine's run, listed under its routine rather than its project
   task?: SessionTaskRef | null // a workflow step's session, listed under its task; absent from older hosts
   bot?: BotSessionRef | null // Owning Bot metadata for bot_main and bot_work sessions
+  missingBotTools?: string[] // The sending Bot's skills and servers this computer does not have
   /** A chat kept here, archived and read-only, whose Bot lives on another computer now. */
   botMoved?: true
   /** A webhook's work session whose permissions the owner never changed, so its calls may go on in it. */
@@ -1812,7 +1797,7 @@ export interface SessionSummary {
   /** 会话选用的第三方模型服务商；为 null 或缺省表示走默认透传或官方登录。 */
   provider?: SessionProviderView | null
   pinnedAt: number | null // when the user pinned it; a top-level session only
-  pinScope?: SessionPinScope // 'project' keeps it at top of its project; omitted or 'global' means Pinned group
+  pinScope?: SessionPinScope // 'project' top of project/No project; omitted/'global' on its computer; 'sidebar' global Pinned
   archivedAt: number | null // when the user archived it; off the sidebar while set
   acpSessionId: string | null // the harness's own id for it, which its CLI resumes; null until known
   /** Set on untouched bot_main sessions that have no conversation content yet. */
@@ -2413,7 +2398,14 @@ export interface RetrySwitchAgentParams {
 export type SessionCreateWorktree =
   { base: string; branch?: string; repositories?: string[] } | { path: string }
 
-export interface HostContract extends PluginContract, ArtifactEditsContract {
+export interface HostContract
+  extends
+    PluginContract,
+    ArtifactEditsContract,
+    ArtifactCommentsContract,
+    DiagramEmbedContract,
+    GitDiffContract,
+    GitSwitchContract {
   'agents.list': { params: void; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
   'agents.reloadEnvironment': { params: void; result: AgentStatus[] }
@@ -2936,8 +2928,13 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   'projects.archive': { params: { path: string }; result: Project }
   'projects.unarchive': { params: { path: string }; result: Project }
   'projects.touch': { params: { path: string }; result: void }
-  // A null path pins the No project group.
-  'projects.pin': { params: { path: string | null; pinned: boolean }; result: void }
+  // A null path pins the No project group. `scope` defaults to `'global'` (on its computer).
+  'projects.pin': {
+    params: { path: string | null; pinned: boolean; scope?: HostPinScope }
+    result: void
+  }
+  // Pins or unpins a sidebar project group globally in the top Pinned section.
+  'projects.pinGroup': { params: { id: string; pinned: boolean }; result: ProjectGroup }
   // Puts a project just before another of the same host, or last with a null `before`,
   // optionally assigning or clearing its sidebar project group atomically.
   'projects.move': {
@@ -2953,6 +2950,13 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   'projects.reorderGroups': { params: { ids: string[] }; result: ProjectGroup[] }
   // Saves the custom order of pinned projects and No project groups in the sidebar's Pinned group.
   'projects.setPinnedOrder': { params: { order: string[] }; result: void }
+  // Updates how the sidebar's Pinned section sorts its pinned projects, optionally saving order.
+  'projects.setPinnedProjectSort': {
+    params: { sort: PinnedProjectSortMode; order?: string[] }
+    result: void
+  }
+  // Saves the custom order of pinned Bots and Bot groups on the local host.
+  'projects.setPinnedBotOrder': { params: { order: string[] }; result: void }
   /**
    * Moves made on another host, with their folders as this computer names them, for the order of
    * pinned projects it keeps. Each is made once, whichever window or device tells of it.
@@ -3073,6 +3077,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
       from?: FromSession
       // 跨主机派生来源标识，用于在目标机限制最大跳数为 1，避免跨机环路套娃。
       remoteStartedBy?: RemoteStarterRef
+      botTools?: BotToolSet
       // Optional client-generated id of the start; a retry with the same one gets the session an
       // earlier request made or is making, as when its answer was lost, instead of a second one.
       requestId?: string
@@ -3282,6 +3287,8 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   'bots.deleteGroup': { params: { id: string }; result: void }
   'bots.reorderGroups': { params: { ids: string[] }; result: BotGroup[] }
   'bots.setGroup': { params: { botId: string; groupId: string | null }; result: void }
+  'bots.pin': { params: { botId: string; pinned: boolean; scope?: HostPinScope }; result: void }
+  'bots.pinGroup': { params: { id: string; pinned: boolean }; result: BotGroup }
   'bots.uploadAvatar': {
     params: {
       botId: string
@@ -3705,6 +3712,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
       taskId: string
       title?: string
       pinned?: boolean
+      pinScope?: SessionPinScope
       archived?: boolean
       unread?: boolean
       permissionMode?: WorkflowPermissionMode
@@ -4177,6 +4185,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
       sessionId: string
       content: UserContent[]
       comments?: QueuedComments
+      commentBatch?: CommentBatchMessage
       language?: string
       /**
        * The client's id of this message, as on every other method that sends one: a retry with it
@@ -4380,21 +4389,11 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
     params: { projectPath: string; from: 'upstream' | 'base' }
     result: LogCommit[]
   }
-  // ref null: the working tree against HEAD; otherwise the commit against its first parent.
-  'git.fileDiff': {
-    params: { projectPath: string; path: string; oldPath: string | null; ref: string | null }
-    result: FileDiff
-  }
   'git.branches': { params: { projectPath: string }; result: BranchList }
-  // Read-only paginated commit graph across branches, tags, and HEAD, in topological order.
+  // Read-only paginated commit graph across branches, tags, and HEAD (or HEAD first-parent when `head` is true).
   'git.graph': {
-    params: { projectPath: string; limit?: number; skip?: number }
+    params: { projectPath: string; limit?: number; skip?: number; head?: boolean }
     result: BranchGraphPage
-  }
-  // Switches to a local branch, or creates it from HEAD and switches to it.
-  'git.switchBranch': {
-    params: { projectPath: string; branch: string; create: boolean }
-    result: GitOperation
   }
   // Pushes the branch, which has no upstream yet, to one of the repository's remotes and tracks it.
   'git.publishBranch': {
@@ -4406,10 +4405,9 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
     params: { projectPath: string; message: string; paths: string[] }
     result: GitOperation
   }
+  'git.init': { params: { projectPath: string }; result: GitOperation }
   // Puts the files back as HEAD has them; an untracked or added file is removed.
-  // `entries` identifies exact `(path, status)` records so same-path entries such as a staged
-  // deletion paired with an untracked file are never confused; `paths` alone is refused when
-  // ambiguous.
+  // `entries` names exact `(path, status)` records; `paths` alone is refused when ambiguous.
   'git.discardChanges': {
     params: { projectPath: string; paths?: string[]; entries?: ChangeSelection[] }
     result: GitOperation
@@ -4732,47 +4730,6 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   // Each watch counts as a viewer, and brings `artifacts.version`.
   'artifacts.watch': { params: { id: string }; result: void }
   'artifacts.unwatch': { params: { id: string }; result: void }
-  // The artifact's comment threads, oldest first, anchored in its latest version.
-  'artifacts.comments': { params: { id: string }; result: CommentThread[] }
-  // The user's new thread; its anchor's text is what the page reported.
-  'artifacts.comment': {
-    params: { id: string; anchor: CommentAnchor; body: string }
-    result: CommentThread
-  }
-  'artifacts.reply': {
-    params: { id: string; threadId: string; body: string }
-    result: CommentThread
-  }
-  'artifacts.resolve': {
-    params: { id: string; threadId: string; resolved: boolean }
-    result: CommentThread
-  }
-  // Permanently deletes one comment thread and all comments in it.
-  'artifacts.deleteComment': {
-    params: { id: string; threadId: string }
-    result: void
-  }
-  // Permanently deletes one unsent user comment in a thread; deletes the thread if it becomes empty.
-  'artifacts.deleteCommentMessage': {
-    params: { id: string; threadId: string; commentN: number }
-    result: CommentThread | null
-  }
-  // Pins the user's thread, whose element is gone, to another place of the latest version.
-  'artifacts.repin': {
-    params: { id: string; threadId: string; anchor: CommentAnchor }
-    result: CommentThread
-  }
-  // The user sent the threads to a session.
-  'artifacts.markSent': {
-    params: {
-      id: string
-      threadIds: string[]
-      sessionId: string
-      /** Exact unsent user comments included in the sent prompt, so concurrent newer replies stay unsent. */
-      sentComments?: SentThreadScope[]
-    }
-    result: void
-  }
   // The canvas page this client shows the artifact at, for the others' faces and agents' reads.
   'artifacts.view': { params: { id: string; page: string | null }; result: void }
   // A viewer of the owner's, in the main area or a side panel, has `version` open; a card in a
@@ -4797,17 +4754,15 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   'artifacts.consents': { params: void; result: ArtifactConsentRow[] }
   // Takes back everything the user allowed the artifact.
   'artifacts.revokeConsent': { params: { id: string }; result: void }
-  // A typed version converted on the host to one of its type's formats: one file, or Markdown with
-  // its pictures under their paths. A deck's PDF is printed by a desktop app instead.
+  // Converts a typed version to an export format (sheet: CSV index; results: formula values; diagrams: PNGs).
   'artifacts.export': {
-    // `sheet`: for CSV, the workbook's sheet to write, from 0; the first when left out. `results`:
-    // a workbook's formula cells' results as a viewer worked them out, checked against the version.
     params: {
       id: string
       version: number
       format: ArtifactExportFormat
       sheet?: number
       results?: SheetResults
+      diagrams?: DiagramExportPictures
     }
     result: { title: string; files: { path: string; bytes: ArrayBuffer }[] }
   }
@@ -5533,6 +5488,7 @@ export const HOST_METHODS = [
   'projects.unarchive',
   'projects.touch',
   'projects.pin',
+  'projects.pinGroup',
   'projects.move',
   'projects.groups',
   'projects.createGroup',
@@ -5540,6 +5496,8 @@ export const HOST_METHODS = [
   'projects.deleteGroup',
   'projects.reorderGroups',
   'projects.setPinnedOrder',
+  'projects.setPinnedProjectSort',
+  'projects.setPinnedBotOrder',
   'projects.followMoves',
   'projects.setSessionSort',
   'projects.noProject',
@@ -5737,6 +5695,8 @@ export const HOST_METHODS = [
   'bots.deleteGroup',
   'bots.reorderGroups',
   'bots.setGroup',
+  'bots.pin',
+  'bots.pinGroup',
   'bots.uploadAvatar',
   'bots.applyPackAvatar',
   'bots.readAvatar',
@@ -5848,11 +5808,14 @@ export const HOST_METHODS = [
   'git.pullRequestDraft',
   'git.incoming',
   'git.fileDiff',
+  'git.diffImages',
   'git.branches',
   'git.graph',
   'git.switchBranch',
+  'git.createBranchWorktree',
   'git.publishBranch',
   'git.commitChanges',
+  'git.init',
   'git.discardChanges',
   'git.stashes',
   'git.stashPush',
@@ -5943,6 +5906,7 @@ export const HOST_METHODS = [
   'artifacts.deleteCommentMessage',
   'artifacts.markSent',
   'artifacts.repin',
+  ...ARTIFACT_COMMENT_BATCH_METHODS,
   'artifacts.editElement',
   'artifacts.writeDiagram',
   'artifacts.view',
@@ -5961,6 +5925,8 @@ export const HOST_METHODS = [
   'artifacts.consents',
   'artifacts.revokeConsent',
   'artifacts.export',
+  'artifacts.embeddedDiagrams',
+  'artifacts.createDiagram',
   'browser.answer',
   'browser.waiting',
   'browser.origin',
@@ -6206,6 +6172,8 @@ export type HostEvent =
     }
   // To the ports watching the artifact: its comments changed, so they read them again.
   | { type: 'artifacts.comments'; id: string }
+  // To every port: a comment batch finished or stopped, so off-screen viewers can notify the user.
+  | { type: 'artifacts.commentBatch'; id: string; batch: CommentBatch }
   // To the ports watching a canvas: operations in the order they applied, or its document again.
   | ({ type: 'artifacts.canvas' } & CanvasEvent)
   // To a port one of whose windows, `client`, holds edits: it saves them now and answers.

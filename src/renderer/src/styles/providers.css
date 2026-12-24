@@ -32,7 +32,6 @@
   color: var(--bg-surface);
   font-size: calc(var(--kmp-s, 24px) * 0.38);
   font-weight: var(--weight-semibold);
-  letter-spacing: -0.02em;
   line-height: 1;
 }
 

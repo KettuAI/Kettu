@@ -555,6 +555,14 @@ describe('new-session-targets', () => {
     ])
   })
 
+  it('lists globally pinned (sidebar) projects before computer-pinned projects in New session picker', () => {
+    const ordered = sortPinnedProjects([
+      makeProject('/local/host-pin', 'Host Pin', { pinnedAt: 100 }),
+      makeProject('/local/global-pin', 'Global Pin', { pinnedAt: 200, pinScope: 'sidebar' }),
+    ])
+    expect(ordered.map((p) => p.path)).toEqual(['/local/global-pin', '/local/host-pin'])
+  })
+
   it('defines matching en and zh-CN locale labels for the Pinned project group', () => {
     expect(enSession.newSession.pinned).toBe('Pinned')
     expect(zhSession.newSession.pinned).toBe('已置顶')

@@ -164,9 +164,10 @@ export function useShare(
   }
 
   // How the service has the pages and the storage now, each time the panel opens.
+  const hasPage = page !== null
   useEffect(() => {
-    if (open && signedIn && !cloudOff) void sharing.refresh().then(settle)
-  }, [open, signedIn, cloudOff, sharing])
+    if (open && (hasPage || (signedIn && !cloudOff))) void sharing.refresh().then(settle)
+  }, [open, hasPage, signedIn, cloudOff, sharing])
 
   const fail = (next: ShareFailure): void => {
     setFailure(next)
@@ -282,6 +283,9 @@ export function useShare(
 
   const autoOn = status?.auto.enabled === true
 
+  const versionBehind = page !== null && head > page.version
+  const diagramsBehind = page !== null && page.diagramsChanged === true
+
   return {
     loaded: status !== null,
     page,
@@ -320,7 +324,9 @@ export function useShare(
     /** Why the artifact is not published on its own. */
     skipped: page ? null : (status?.auto.blocked.find((entry) => entry.id === id)?.reason ?? null),
     follows: autoOn && page?.target === 'kettu',
-    behind: page !== null && head > page.version,
+    versionBehind,
+    diagramsBehind,
+    behind: versionBehind || diagramsBehind,
     head,
     showsNote: !noteSeen,
     doing,

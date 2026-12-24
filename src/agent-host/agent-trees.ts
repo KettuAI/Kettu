@@ -9,6 +9,7 @@ import {
   treeOf,
   type ProcessControl,
   type ProcessId,
+  type ProcessRow,
   type StopFailure,
   type ToolOptions,
   type TreeRoot,
@@ -52,6 +53,8 @@ export class AgentTrees {
   /** Processes asked to stop, kept until the grace ends; the last run's until they are asked. */
   private readonly stopping = new Set<TreeRoot[]>()
   private leftovers: TreeRoot[] = []
+  /** What `load` read, kept to tell the last run's processes from others. */
+  private lastRun: readonly TreeRoot[] = []
   private readonly reaping = new Map<string, Promise<void>>()
   private leftoverStop: Promise<void> = Promise.resolve()
   private listingFailure: string | null = null
@@ -67,7 +70,20 @@ export class AgentTrees {
   /** Reads what the last host left; `stopLeftovers` stops it. */
   async load(): Promise<void> {
     this.leftovers = (await this.options.file.load()).processes
+    this.lastRun = this.leftovers
     if (this.leftovers.length > 0) this.stopping.add(this.leftovers)
+  }
+
+  /** Whether this run started the process, or noted it in the tree of an agent that runs. */
+  startedNow(row: ProcessRow): boolean {
+    return [...this.running.values()].some(
+      ({ root, members }) => isProcess(row, root) || members.some((id) => isProcess(row, id)),
+    )
+  }
+
+  /** Whether the last run had recorded the process. */
+  leftByLastRun(row: ProcessRow): boolean {
+    return this.lastRun.some((id) => isProcess(row, id))
   }
 
   launched(root: ProcessId): void {

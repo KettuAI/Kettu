@@ -136,6 +136,8 @@ export type ReadStore<S> = (<T>(selector: (state: S) => T) => T) & { getState():
 export interface HostScope {
   /** Another host the sections show, or null for this computer's own. */
   hostId: string | null
+  /** The Bot whose settings the Marketplace's installs run in: they are for it alone. */
+  forBot?: { id: string; name: string }
   request: HostRequest
   api: ScopeApi
   useSettingsStore: UseBoundStore<StoreApi<SettingsStore>>

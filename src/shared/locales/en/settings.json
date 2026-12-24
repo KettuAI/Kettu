@@ -2866,6 +2866,7 @@
     "memory_web": "What agents learn about you and about each project, kept on {{host}} and handed to every agent there.",
     "hosts": "Other computers running Kettu that this one connects to. Their sessions show up in your sidebar.",
     "hostsWeb": "The computer this page connects to. Its sessions, projects and agents stay on it; here is only how this browser reaches it.",
+    "hostsWebSeveral": "The computers this page connects to, shown together in the sidebar. Their sessions, projects and agents stay on them; here is only how this browser reaches them.",
     "devices": "Simulators and phones agents may use without asking.",
     "ssh-servers": "Servers your agents can sign in to and run commands on.",
     "computer-use": "Lets agents read and drive the desktop apps of this computer, one app and one session at a time.",
@@ -3162,7 +3163,6 @@
     },
     "hostname": "Hostname: {{hostname}}",
     "version": "Kettu {{version}}",
-    "versionOlder": "Kettu {{version}} (older)",
     "via": {
       "direct": "Direct",
       "directAt": "Direct · {{address}}",
@@ -3189,7 +3189,6 @@
       "communityAt": "Sponsor Relay Pool · {{region}}",
       "communityShort": "Sponsor Pool · {{region}}",
       "ownRelayShort": "Self-hosted · {{name}}",
-      "multiRelayBadge": "{{count}} relays",
       "multiRelayCount": "{{count}} relays configured"
     },
     "relayNodes": {
@@ -3296,7 +3295,7 @@
         "stopped_externally": "Stopped externally"
       }
     },
-    "note": "To reach this computer from a phone or another computer, click “Connect phone…” above or open <link>Remote control</link>. “Add computer…” is for pairing links and SSH.",
+    "note": "To reach this computer from a phone or another computer, open <link>Remote control</link>. “Add computer…” is for pairing links and SSH.",
     "plainTextKey": "The key this computer connects to other hosts with is kept in a file only you can read, because the system has no keyring.",
     "otherAccount": {
       "title_one": "{{count}} computer of another account",
@@ -3476,7 +3475,6 @@
         "name": "Relay preference",
         "description": "This computer has both the Kettu relay and its own relay. Choose how to route connections.",
         "auto": "Auto",
-        "own": "Prefer own",
         "official": "Kettu relay only",
         "noteAuto": "Direct LAN is always tried first. Otherwise Kettu picks the fastest path between Kettu relay and own relays with automatic failover.",
         "noteOwn": "Prefer {{name}}’s own relay; automatically falls back to the Kettu relay if unreachable (direct LAN always comes first).",
@@ -3485,7 +3483,6 @@
         "follow": "Follow host",
         "prefer": "Prefer",
         "preferList": "Preferred relay for this computer",
-        "preferTarget": "Prefer {{target}}",
         "noteFollow": "Follows {{name}}’s configured relay priority and failover order (Direct LAN always comes first).",
         "notePrefer": "Prioritizes {{target}} when relaying to {{name}}, automatically failing over to other configured relays if unavailable (Direct LAN always comes first)."
       },
@@ -3664,24 +3661,31 @@
       "self": "This browser on {{name}}",
       "nameDescription": "{{name}} lists this browser under this name.",
       "nameOffline": "{{name}} lists this browser under this name, which can be changed while this page is connected.",
+      "relayAway": "Offline · cannot reach the relay",
+      "outdated": {
+        "state": "Reload this page",
+        "title": "Reload this page",
+        "body": "Kettu on {{name}} no longer takes this page’s version. Reload the page for the newest one.",
+        "action": "Reload"
+      },
       "forget": {
         "name": "Remove {{name}} from this browser",
         "description": "Clears what this browser keeps to connect to {{name}} and goes back to pairing; the sessions and projects on {{name}} stay as they are.",
+        "descriptionSeveral": "Clears what this browser keeps to connect to {{name}} and goes on with the other computers; the sessions and projects on {{name}} stay as they are.",
         "keywords": "forget remove disconnect pair again",
         "button": "Remove…",
         "title": "Remove {{name}} from this browser?",
         "body": "Clears this browser’s connection data for {{name}} and returns to the pairing page.",
+        "bodySeveral": "Clears this browser’s connection data for {{name}}. The page goes on with the other computers.",
         "confirm": "Remove",
         "keepsList": "This browser in {{name}}’s device list, until removed there"
       },
       "others": {
         "name": "Other computers",
-        "description": "The other computers this browser is paired with for this account. Open one to use it here in place of {{name}}.",
+        "description": "The other computers this browser is paired with, shown beside {{name}} in the sidebar.",
         "keywords": "computers hosts switch open other add pair",
-        "open": "Open",
         "add": "Add a computer…",
         "addDescription": "Pair this browser with another computer signed in to this account.",
-        "descriptionRelay": "The other computers this browser is paired with through this relay. Open one to use it here in place of {{name}}.",
         "addDescriptionRelay": "Pair this browser with another computer that uses this relay."
       }
     },
@@ -5798,12 +5802,23 @@
       "gone": "No longer offered",
       "show": "Show",
       "showPrice": "Price",
-      "showPriceHint": "Input / output, per million tokens",
+      "showPriceHint": "Input / output, per million tokens; ≈ is the maker’s list price",
       "showContext": "Context length",
-      "perMillion": "{{amount}} / 1M tokens",
       "context": "Context",
       "inputPrice": "Input",
       "outputPrice": "Output",
+      "maxOutput": "Max output",
+      "reasoning": "Reasoning",
+      "levelSeparator": ", ",
+      "images": "Image input",
+      "supported": "Yes",
+      "notSupported": "No",
+      "price": "Price",
+      "listPrice": "Maker’s list price",
+      "perMillionTokens": "per 1M tokens",
+      "listPriceHint": "This provider may charge a different price.",
+      "cacheReadPrice": "Cache read",
+      "cacheWritePrice": "Cache write",
       "editNamed": "Edit {{model}}",
       "otherMakers": "Other",
       "matches_one": "{{count}} match",

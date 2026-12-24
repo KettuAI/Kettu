@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef } from 'react'
+import { createContext, useContext, useEffect, useRef, type ReactNode } from 'react'
 import type { SideCards, SideRoom } from '@shared/artifact-fit'
 import { createBarSaveTracker, resolveBarSave } from '@shared/bar-save'
 import type { MenuItem } from '@renderer/components/affect/app-shell'
@@ -69,6 +69,8 @@ export interface ShellValue {
   open: SideCards
   /** Active side-card containers (left or right); null when closed or docked at the bottom. */
   cards: { left: HTMLElement | null; right: HTMLElement | null }
+  /** The viewer body container (`.avs-body`), for portaling viewer-scoped popovers. */
+  body: HTMLElement | null
   targets: Record<Slot, HTMLElement | null>
   /** The left card, for controls that show and hide it; null for a kind without one. */
   leftCard: { shown: boolean; popped: boolean; setShown: (shown: boolean) => void } | null
@@ -93,6 +95,7 @@ export const NO_SHELL: ShellValue = {
   insets: { left: 0, right: 0 },
   open: { left: false, right: false },
   cards: { left: null, right: null },
+  body: null,
   targets: { left: null, leftHead: null, right: null, dock: null, zoom: null, pill: null },
   leftCard: null,
   foldedZoom: null,
@@ -101,6 +104,16 @@ export const NO_SHELL: ShellValue = {
   barSave: null,
   setBarSave: () => {},
 }
+
+export interface DockCommentState {
+  mode: 'view' | 'comment' | 'edit'
+  kind: 'canvas' | 'diagram' | 'document' | 'slides' | 'sheet' | 'web' | null
+  hasDrafts: boolean
+  control: ReactNode
+}
+
+/** Ambient comment-mode & batch-send state injected into every viewer's bottom dock. */
+export const DockAfterContext = createContext<DockCommentState | null>(null)
 
 /** The shell around the content: its width tier, the room its cards take and its slots. */
 export function useShell(): ShellValue {

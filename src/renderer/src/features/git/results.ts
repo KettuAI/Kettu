@@ -18,6 +18,7 @@ export type OperationName =
   | 'publish'
   | 'switch'
   | 'commit'
+  | 'init'
   | 'discard'
   | 'stash'
   | 'stashApply'
@@ -40,6 +41,7 @@ export type ResultKey =
   | 'result.switched'
   | 'result.committed'
   | 'result.committedDetached'
+  | 'result.initialized'
   | 'result.discardedOne'
   | 'result.discarded'
   | 'result.stashed'
@@ -155,6 +157,8 @@ export function successNote(
         ? note('result.committedDetached', { count }, 'success', null)
         : note('result.committed', { count, branch }, 'success', next)
     }
+    case 'init':
+      return note('result.initialized', { name: fileName(after.projectPath) }, 'success')
     case 'discard': {
       const paths = [...new Set(request.entries?.map((entry) => entry.path) ?? request.paths ?? [])]
       return paths.length === 1
@@ -181,6 +185,7 @@ export const OPERATION: Record<GitOperationRequest['kind'], OperationName> = {
   publishRepo: 'publish',
   switch: 'switch',
   commit: 'commit',
+  init: 'init',
   discard: 'discard',
   stashPush: 'stash',
   stashApply: 'stashApply',

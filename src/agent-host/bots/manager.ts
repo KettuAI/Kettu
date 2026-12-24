@@ -163,6 +163,15 @@ import {
   botQueueKey,
   compareBotQueue,
 } from '@shared/bots'
+import { BotOwnTools } from './own-tools'
+import { parseRemoteRequestMatch } from './remote-request-match'
+import {
+  botToolSet,
+  changeBotTools,
+  storedBotTools,
+  syncBotTools,
+  type BotToolFields,
+} from '@shared/bot-tools'
 import { isEmptyTurn } from '@shared/empty-reply'
 import {
   addBotMcpToolGrant,
@@ -561,6 +570,7 @@ export class BotManager {
   private readonly shownChats = new Map<string, string>()
   /** Serializes per-Bot atomic writes to `bot.json` to prevent concurrent `.tmp` races. */
   private readonly botWrites = new Map<string, Promise<void>>()
+  readonly ownTools: BotOwnTools
   /** 按 Bot ID 缓存记忆条数及并发单飞请求，避免每次 `toView()` / `bots.list` 同步扫盘读取 `.md` 文件。 */
   private readonly memoryCountCache = new Map<string, number>()
   private readonly memoryCountInFlight = new Map<string, Promise<number>>()
@@ -759,6 +769,7 @@ export class BotManager {
   private readonly moves: BotMoves
 
   constructor(private readonly deps: BotManagerDeps) {
+    this.ownTools = new BotOwnTools(deps, this.bots)
     this.workStall = new WorkStall({
       deps: this.deps,
       bots: this.bots,
@@ -961,6 +972,7 @@ export class BotManager {
     this.groups = new BotGroups({
       userDataPath: this.deps.userDataPath,
       log: this.deps.log,
+      now: () => this.now(),
       load: () => this.load(),
       hasBot: (botId) => this.bots.has(botId),
       changed: (state) => this.deps.emit({ type: 'bot.groupsChanged', state }),
@@ -4181,6 +4193,8 @@ export class BotManager {
     for (const { sessionId } of [...channelReplies, ...grantAsks]) neededChats.add(sessionId)
     return {
       ...currentBot,
+      // Always there, so a client can tell a Kettu that knows it from an older one.
+      ownTools: currentBot.ownTools ?? [],
       ...this.chatViews.chatsOf(currentBot, neededChats),
       channelReplies,
       grantAsks,
@@ -4261,6 +4275,7 @@ export class BotManager {
     for (const sessionId of this.openChatSessions(bot)) {
       this.deps.sessions.refreshRelease?.(sessionId)
     }
+    this.ownTools.changed(bot)
     const view = await this.toView(bot, options)
     this.deps.emit({ type: 'bot.changed', bot: view })
     return view
@@ -4704,6 +4719,7 @@ export class BotManager {
         ? { chatLevel: draft.chatLevel }
         : {}),
       ...(draft.showWorkInProjects === true ? { showWorkInProjects: true } : {}),
+      ...storedBotTools(draft),
       ...(draft.syncMode === 'replica' ? { syncMode: 'replica' } : {}),
       ...(roleMarkdown ? { roleChangedAt: now } : {}),
       createdBy,
@@ -4865,6 +4881,7 @@ export class BotManager {
         if (changes.showWorkInProjects === true) next.showWorkInProjects = true
         else delete next.showWorkInProjects
       }
+      changeBotTools(next, changes)
       if (changes.syncMode !== undefined) {
         if (changes.syncMode === 'replica') {
           next.syncMode = 'replica'
@@ -4934,6 +4951,7 @@ export class BotManager {
       throw roleConflictError(writeOutcome.conflict.message)
     }
     const { before: current, saved: next, grantsChanged } = writeOutcome
+    if (changes.toolsEdit) await this.ownTools.edited(current, changes.toolsEdit)
     if (next.name !== current.name || next.handle !== current.handle) {
       this.deps.sessions.syncBotIdentity?.(botId, {
         botName: next.name,
@@ -5020,6 +5038,11 @@ export class BotManager {
    */
   async delete(botId: string, keepSessions = true): Promise<void> {
     await this.removeBotRecord(botId, { kind: 'delete', keepSessions })
+  }
+
+  /** What a Bot brings to its sessions, read as they start; undefined for one not of this host. */
+  toolFields(botId: string): (BotToolFields & Pick<Bot, 'id' | 'name'>) | undefined {
+    return this.bots.get(botId)
   }
 
   /** Whether `botId` is an active (non-relocated) Bot owned by this host for config sync. */
@@ -5207,6 +5230,7 @@ export class BotManager {
         } else {
           delete next.showWorkInProjects
         }
+        syncBotTools(next, item)
         const cached = this.roles.get(latest.id)
         const disk = await this.storage.readRole(latest.id)
         const sameAsDisk =
@@ -5316,6 +5340,7 @@ export class BotManager {
       ...(notify && Object.values(notify).includes(false) ? { notify } : {}),
       ...(collab && !isDefaultBotCollab(collab) ? { collab } : {}),
       ...(item.showWorkInProjects === true ? { showWorkInProjects: true } : {}),
+      ...storedBotTools(item),
       ...(item.syncMode === 'replica' ? { syncMode: 'replica' } : {}),
       ...(typeof item.homeClaimedAt === 'number' && Number.isFinite(item.homeClaimedAt)
         ? { homeClaimedAt: item.homeClaimedAt }
@@ -5550,6 +5575,7 @@ export class BotManager {
       this.persistHandoffs(),
     ])
     this.deps.emit({ type: 'bot.removed', botId })
+    await this.ownTools.removed(bot, mode.kind === 'delete')
     await this.groups.forget(botId).catch((error: unknown) => {
       this.deps.log('warn', `Could not take Bot ${botId} out of its group: ${String(error)}`)
     })
@@ -11117,47 +11143,6 @@ export class BotManager {
     )
   }
 
-  private parseRemoteRequestMatch(
-    raw: unknown,
-    excluded?: ReadonlySet<string>,
-  ): BotRemoteRequestSessionMatch | null {
-    if (!raw || typeof raw !== 'object') return null
-    const record = raw as Partial<BotRemoteRequestSessionMatch>
-    if (typeof record.sessionId !== 'string' || record.sessionId.trim().length === 0) return null
-    if (excluded?.has(record.sessionId) || excluded?.has(record.sessionId.trim())) return null
-    const rawState =
-      record.state && typeof record.state === 'object'
-        ? (record.state as Partial<BotWorkSessionState>)
-        : null
-    const state: BotWorkSessionState = {
-      status: typeof rawState?.status === 'string' ? rawState.status : 'running',
-      permissionCount: typeof rawState?.permissionCount === 'number' ? rawState.permissionCount : 0,
-      error: typeof rawState?.error === 'string' ? rawState.error : null,
-      lastTurnEndedAt:
-        typeof rawState?.lastTurnEndedAt === 'number' ? rawState.lastTurnEndedAt : null,
-      ...(rawState?.lastTurnReason !== undefined
-        ? { lastTurnReason: rawState.lastTurnReason }
-        : {}),
-      workPending: rawState?.workPending === true,
-      ...(rawState?.archivedAt !== undefined ? { archivedAt: rawState.archivedAt } : {}),
-      ...(rawState?.pinnedAt !== undefined ? { pinnedAt: rawState.pinnedAt } : {}),
-      ...(rawState?.interrupted !== undefined ? { interrupted: rawState.interrupted } : {}),
-    }
-    return {
-      sessionId: record.sessionId,
-      branch: typeof record.branch === 'string' ? record.branch : null,
-      ...(typeof record.worktree === 'boolean' ? { worktree: record.worktree } : {}),
-      ...(typeof record.baseBranch === 'string' || record.baseBranch === null
-        ? { baseBranch: record.baseBranch }
-        : {}),
-      createdAt: typeof record.createdAt === 'number' ? record.createdAt : 0,
-      state,
-      ...(typeof record.deliveryAt === 'number' || record.deliveryAt === null
-        ? { deliveryAt: record.deliveryAt }
-        : {}),
-    }
-  }
-
   private async findExistingRemoteSession(
     request: BotRequest,
   ): Promise<
@@ -11199,7 +11184,7 @@ export class BotManager {
     if (excluded?.has(rawSessionId) || excluded?.has(rawSessionId.trim())) {
       return { kind: 'not_found' }
     }
-    const match = this.parseRemoteRequestMatch(res.data, excluded)
+    const match = parseRemoteRequestMatch(res.data, excluded)
     return match
       ? { kind: 'found', match }
       : {
@@ -11549,6 +11534,7 @@ export class BotManager {
               ? { authorizedRoots: request.authorizedRoots }
               : {}),
             bot: botRef,
+            tools: botToolSet(bot),
             from: remoteFrom,
             ...(dispatchContext !== undefined ? { context: dispatchContext } : {}),
           })
@@ -11606,8 +11592,11 @@ export class BotManager {
             branch?: string | null
             worktree?: boolean
             baseBranch?: string | null
+            missingTools?: string[]
           }
           request.sessionId = typeof data?.sessionId === 'string' ? data.sessionId : null
+          if (data?.missingTools?.length) request.missingTools = data.missingTools
+          else delete request.missingTools
           request.branch = typeof data?.branch === 'string' ? data.branch : null
           request.worktree =
             useWorktree &&

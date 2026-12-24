@@ -1,21 +1,34 @@
-/* Settings › Computers: CPU and memory at a row's end, lined up as the agents' plan usage. */
+/* Settings › Computers: every row stands on the same two lines. CPU is over memory, the version over
+   the link to Updates, beside the name and how the computer is reached. */
 :is(.kettu-settings, .kettu-sd) .k-load-cols {
-  display: inline-flex;
+  display: grid;
+  flex: none;
+  grid-template-rows: calc(20px * var(--ui-scale)) calc(16px * var(--ui-scale));
   align-items: center;
-  gap: var(--space-4);
 }
 :is(.kettu-settings, .kettu-sd) .k-load-col.k-list-meter {
-  grid-template-columns: calc(30px * var(--ui-scale)) auto;
+  grid-template-columns: calc(34px * var(--ui-scale)) auto;
+  gap: 0;
+  line-height: calc(16px * var(--ui-scale));
+}
+:is(.kettu-settings, .kettu-sd) .k-load-col .k-list-meter__label {
+  text-align: left;
+}
+:is(.kettu-settings, .kettu-sd) .k-load-col .k-meter {
+  gap: 0;
 }
 :is(.kettu-settings, .kettu-sd) .k-load-col .k-meter__bar {
   --bar-fill: var(--usage-blue);
-  width: 36px;
+  width: calc(56px * var(--ui-scale));
 }
 :is(.kettu-settings, .kettu-sd) .k-load-col[data-kind='memory'] .k-meter__bar {
   --bar-fill: var(--agent-violet);
 }
 :is(.kettu-settings, .kettu-sd) .k-load-col .k-meter__value {
-  min-width: 34px;
+  min-width: calc(40px * var(--ui-scale));
+  text-align: right;
+}
+:is(.kettu-settings, .kettu-sd) .k-load-col .k-meter__value:not([class*='text-']) {
   color: var(--strong);
 }
 /* A host's name and its badge, which goes to a line of its own before the name is cut. */
@@ -55,28 +68,115 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* The end of a computer's row takes a line of its own once the name would keep too little room.
-   Narrower containers stack every row already. */
-@container ui-as-main (width > 600px) {
-  :is(.kettu-settings, .kettu-sd) .k-host-row {
-    flex-wrap: wrap;
-    row-gap: var(--space-2);
-  }
-  :is(.kettu-settings, .kettu-sd) .k-host-row > .k-thing {
-    flex: 1 1 180px;
-  }
-  :is(.kettu-settings, .kettu-sd) .k-host-row > :is(.k-end, .k-host-end) {
-    margin-left: auto;
-  }
+/* In a computer's row the name is cut before anything after it, and the end keeps its place. */
+:is(.kettu-settings, .kettu-sd) .k-host-row .k-host-title,
+:is(.kettu-settings, .kettu-sd) .k-host-row .k-host-title__tail {
+  flex-wrap: nowrap;
+}
+:is(.kettu-settings, .kettu-sd) .k-host-row .k-host-title__tail {
+  flex: none;
 }
 :is(.kettu-settings, .kettu-sd) .k-host-end {
-  flex: 0 1 auto;
-  flex-wrap: wrap;
-  min-width: 0;
+  gap: calc(22px * var(--spacing-scale));
 }
-:is(.kettu-settings, .kettu-sd) .k-host-end > .k-load-cols {
-  flex-wrap: wrap;
-  row-gap: var(--space-1);
+/* The hidden copy of the link keeps the column's width when there is nothing to update. */
+:is(.kettu-settings, .kettu-sd) .k-host-version {
+  display: grid;
+  flex: none;
+  align-content: center;
+  justify-items: end;
+  font-size: var(--text-small);
+  line-height: calc(16px * var(--ui-scale));
+  white-space: nowrap;
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-host-version::after {
+  content: attr(data-widest);
+  height: 0;
+  overflow: hidden;
+  font-weight: var(--weight-medium);
+  visibility: hidden;
+}
+:is(.kettu-settings, .kettu-sd) .k-host-version:has(> .k-host-update-link) {
+  grid-template-rows: calc(20px * var(--ui-scale)) calc(16px * var(--ui-scale));
+  align-items: center;
+}
+:is(.kettu-settings, .kettu-sd) .k-host-version > .k-host-update-link {
+  margin: -3px -8px;
+  font-size: inherit;
+  font-weight: var(--weight-medium);
+  line-height: inherit;
+}
+:is(.kettu-settings, .kettu-sd) .k-host-line__route {
+  color: var(--text);
+}
+:is(.kettu-settings, .kettu-sd) .k-host-line::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: calc(6px * var(--spacing-scale));
+  border-radius: 50%;
+  background: var(--success);
+  vertical-align: 0.1em;
+}
+:is(.kettu-settings, .kettu-sd)
+  .k-host-line:is([data-state='offline'], [data-state='connecting'])
+  .k-host-line__route {
+  color: inherit;
+}
+:is(.kettu-settings, .kettu-sd) .k-host-line[data-state='offline']::before {
+  background: none;
+  box-shadow: inset 0 0 0 1.25px var(--faint);
+}
+:is(.kettu-settings, .kettu-sd) .k-host-line[data-state='connecting']::before {
+  background: var(--faint);
+  animation: k-load-wait calc(1100ms * var(--motion-scale)) ease-in-out infinite;
+}
+:is(.kettu-settings, .kettu-sd) .k-host-line[data-state='stopped']::before {
+  background: var(--limit-warn);
+}
+:is(.kettu-settings, .kettu-sd) .k-host-line[data-state='stopped'] .k-host-line__route {
+  color: var(--settings-warn-ink);
+}
+:is(.kettu-settings, .kettu-sd) .k-host-row--away :is(.k-mark, .k-name) {
+  opacity: 0.55;
+}
+/* Narrow rows stay rows, and in the narrowest the load goes under the name, on one line. */
+@container ui-as-main (max-width: 600px) {
+  :is(.kettu-settings, .kettu-sd) .ui-sg-row.k-host-row {
+    flex-direction: row;
+    align-items: center;
+  }
+}
+@container ui-as-main (max-width: 560px) {
+  :is(.kettu-settings, .kettu-sd) .ui-sg-row.k-host-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: calc(8px * var(--spacing-scale)) calc(8px * var(--spacing-scale));
+  }
+  :is(.kettu-settings, .kettu-sd) .ui-sg-row.k-host-row > .k-end,
+  :is(.kettu-settings, .kettu-sd) .ui-sg-row.k-host-row .k-host-end {
+    display: contents;
+  }
+  :is(.kettu-settings, .kettu-sd) .ui-sg-row.k-host-row .k-load-cols {
+    display: flex;
+    grid-area: 2 / 1 / auto / -1;
+    gap: calc(20px * var(--spacing-scale));
+    margin-left: calc(24px * var(--ui-scale) + var(--space-3));
+  }
+  :is(.kettu-settings, .kettu-sd) .ui-sg-row.k-host-row .k-load-col .k-list-meter__label {
+    margin-right: calc(6px * var(--spacing-scale));
+  }
+  :is(.kettu-settings, .kettu-sd) .ui-sg-row.k-host-row .k-load-col.k-list-meter {
+    grid-template-columns: auto auto;
+  }
+  :is(.kettu-settings, .kettu-sd) .ui-sg-row.k-host-row .k-host-version::after {
+    content: none;
+  }
+  :is(.kettu-settings, .kettu-sd) .k-load-self .k-host-version {
+    margin-right: 14px;
+  }
 }
 :is(.kettu-settings, .kettu-sd) .k-host-title__tail:empty {
   display: none;
@@ -336,7 +436,7 @@
   font-size: calc(18px * var(--type-scale-heading) * var(--ui-scale));
 }
 
-/* The battery while a computer runs on it, after CPU and memory in Settings › Computers and New
+/* The battery while a computer runs on it, after its name in Settings › Computers and New
    session's host menu, and beside Live on a computer's page; yellow at 20% or less, red at 10%. */
 .k-load-battery {
   display: inline-flex;
@@ -349,12 +449,6 @@
 }
 :is(.kettu-settings, .kettu-sd) .k-load-battery {
   color: var(--muted);
-}
-:is(.kettu-settings, .kettu-sd) .k-load-battery-slot {
-  display: inline-flex;
-  justify-content: flex-end;
-  width: calc(44px * var(--ui-scale));
-  margin-left: -6px;
 }
 .k-load-battery--head {
   gap: calc(5px * var(--spacing-scale));

@@ -15,7 +15,7 @@ import {
   type Topology,
 } from '@shared/remote/topology'
 import { Dialog, DialogContent, DialogTitle } from '@renderer/components/ui/dialog'
-import { isWeb } from '@renderer/lib/platform'
+import { multiHost } from '@renderer/lib/platform'
 import { scopeOfHost } from '@renderer/stores/host-scope'
 import { connectTo, useOtherHosts } from '@renderer/stores/hosts'
 import { closeTopology, useTopologyStore, type TopologyScope } from '@renderer/stores/topology'
@@ -86,7 +86,7 @@ function Sheet() {
     void scopeOfHost(fleet ? null : hostId)
       .api.remote.measureRelays()
       .catch(() => {})
-    if (!isWeb && (fleet || hostId === null))
+    if (multiHost && (fleet || hostId === null))
       void window.kettu.hosts.measureRelays().catch(() => {})
   }
   const openEnd = (end: TopoEnd): void => {
@@ -138,7 +138,7 @@ function Sheet() {
           ))}
         </div>
         <span className="topo-head__spacer" />
-        {!isWeb && others.length > 0 && (
+        {others.length > 0 && (
           <Segmented
             size="md"
             label={t('remote.topology.scope.label')}

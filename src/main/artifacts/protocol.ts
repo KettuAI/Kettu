@@ -19,7 +19,8 @@ import {
 import { VIEWER_PREFIX, viewerBase, viewerPage } from '@shared/artifact-types'
 import { parseArtifactRef } from '@shared/artifacts'
 import { fileAnswer } from '@shared/byte-range'
-import type { ArtifactContentResult } from '@shared/host-control'
+import { EMBEDDED_DIAGRAMS_PATH } from '@shared/diagram-embed'
+import type { ArtifactContentResult, ArtifactEmbeddedDiagramsResult } from '@shared/host-control'
 import type { Locale } from '@shared/locale'
 import { createLogger } from '../log'
 import { ARTIFACT_SCHEME, artifactHost } from './origins'
@@ -75,6 +76,8 @@ export interface ArtifactSource {
   viewers?: ViewerFiles
   /** The interface language, which a type's viewer speaks. */
   locale?: () => Locale
+  /** Resolved embedded diagrams for document/slides print and thumbnail views. */
+  embeddedDiagrams?: (id: string, version: number | null) => Promise<ArtifactEmbeddedDiagramsResult>
 }
 
 export interface ArtifactRequest extends ServedFile {
@@ -210,6 +213,37 @@ export async function respond(request: Request, source: ArtifactSource): Promise
       const file = await source.viewers?.find(wanted.path.slice(VIEWER_PREFIX.length))
       if (!file) return answer(404)
       return streamed(file, artifactFileType(wanted.path))
+    }
+    if (
+      wanted.path === EMBEDDED_DIAGRAMS_PATH &&
+      (found.type.name === 'document' || found.type.name === 'slides') &&
+      source.embeddedDiagrams
+    ) {
+      const resolved = await withinWait<ArtifactEmbeddedDiagramsResult>(
+        source.embeddedDiagrams(wanted.id, found.version),
+        wait,
+        { kind: 'failed', message: 'timeout' },
+        'resolved no embedded diagrams',
+      )
+      if (resolved.kind === 'not_found') return answer(404)
+      if (resolved.kind === 'unsupported') {
+        return new Response(JSON.stringify({ error: 'unsupported' }), {
+          status: 501,
+          headers: {
+            ...artifactHeaders(found.strict),
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'no-store',
+          },
+        })
+      }
+      if (resolved.kind === 'failed') return answer(503)
+      return new Response(JSON.stringify(resolved.resolved.snapshots), {
+        headers: {
+          ...artifactHeaders(found.strict),
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+        },
+      })
     }
   }
   const file = found.files.find((f) => f.path === wanted.path)

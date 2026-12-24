@@ -2,7 +2,15 @@
 // middle, how large it looks at the right. Neither moves for a card. A kind says which tools it
 // has; what does not fit goes into one menu at their end, and asking an agent is always the last.
 
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  Fragment,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import type { IconSvgElement } from '@hugeicons/react'
 import {
   MinusSignIcon,
@@ -14,7 +22,7 @@ import { useTranslation } from 'react-i18next'
 import { fitTools } from '@shared/artifact-dock-fit'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { ViewerSlot } from './viewer-shell'
-import { EDGE, useShell } from './viewer-shell-context'
+import { DockAfterContext, EDGE, useShell } from './viewer-shell-context'
 
 /** The gap kept between the tools and the zoom beside them. */
 const ZOOM_GAP = 8
@@ -56,8 +64,37 @@ export function ViewerDock({
   after?: ReactNode
 }) {
   const { t } = useTranslation('artifacts')
+  const commentDock = useContext(DockAfterContext)
+  const inCommentMode = commentDock?.mode === 'comment'
+  const commentHasDrafts = inCommentMode && commentDock.hasDrafts
+  const trailing = after ?? commentDock?.control ?? null
   const { tier, width, targets } = useShell()
-  const all = tools.filter((tool): tool is DockTool => !!tool)
+  const rawTools = tools.filter((tool): tool is DockTool => !!tool)
+  const commentHintText =
+    commentDock?.kind === 'document'
+      ? t('comments.dockHint.document')
+      : commentDock?.kind === 'sheet'
+        ? t('comments.dockHint.sheet')
+        : commentDock?.kind === 'diagram'
+          ? t('comments.dockHint.diagram')
+          : t('comments.dockHint.default')
+  // In Comment mode, keep only the slide pager on Slides plus the one-line hint; all other kinds
+  // show only the hint and the right-hand Ask / Hand-over button so nothing shifts horizontally.
+  const all: DockTool[] = inCommentMode
+    ? [
+        ...(commentDock.kind === 'slides' ? rawTools.filter((tool) => tool.id === 'pager') : []),
+        ...(!(commentHasDrafts && tier === 'narrow')
+          ? [
+              {
+                id: 'comment-hint',
+                group: 'comment-hint',
+                node: <span className="avs-dock__hint">{commentHintText}</span>,
+              },
+            ]
+          : []),
+      ]
+    : rawTools
+  const showAsk = ask && !commentHasDrafts
   const row = useRef<HTMLDivElement>(null)
   const widths = useRef(new Map<string, number>())
   const [folded, setFolded] = useState<readonly string[]>([])
@@ -124,7 +161,7 @@ export function ViewerDock({
       at === 0 && i > 0 && less[i - 1]!.group !== tool.group ? { ...item, divider: true } : item,
     ),
   )
-  if (all.length === 0 && !ask && !after) return null
+  if (all.length === 0 && !showAsk && !trailing) return null
   const askLabel = ask?.agent ? t('sheet.ask', { agent: ask.agent }) : t('ask.whole')
   return (
     <ViewerSlot slot="dock">
@@ -164,7 +201,7 @@ export function ViewerDock({
             align="end"
           />
         )}
-        {ask && (
+        {showAsk && (
           <>
             {all.length > 0 && <DockRule />}
             <span data-fixed="" className="avs-dock__tool">
@@ -184,10 +221,13 @@ export function ViewerDock({
             </span>
           </>
         )}
-        {after && (
-          <span data-fixed="" className="avs-dock__tool">
-            {after}
-          </span>
+        {trailing && (
+          <>
+            {!showAsk && all.length > 0 && <DockRule />}
+            <span data-fixed="" className="avs-dock__tool">
+              {trailing}
+            </span>
+          </>
         )}
       </div>
     </ViewerSlot>

@@ -6,12 +6,19 @@
 import { markdownBlocks, type MarkdownBlock } from './artifact-document'
 import { CONTENT_ENTRIES } from './artifact-types'
 import { snippet } from './artifact-runtime/page-messages'
+import { matchStandaloneDiagramLine } from './diagram-embed'
 
 /** The file a document's anchors point into. */
 export const DOCUMENT_ENTRY = CONTENT_ENTRIES.document
 
-/** The element a block shows as, by the parser's name for it. */
-export function blockTag(kind: string): string {
+/** The element a block shows as, by the parser's name for it and optional source text. */
+export function blockTag(kind: string, source?: string): string {
+  if (
+    kind === 'DiagramEmbed' ||
+    (source !== undefined && matchStandaloneDiagramLine(source.trim()) !== null)
+  ) {
+    return 'figure'
+  }
   const heading = /^(?:ATX|Setext)Heading(\d)$/.exec(kind)
   if (heading) return `h${heading[1]}`
   switch (kind) {
@@ -104,7 +111,9 @@ export function findDocumentAnchor(
   markdown: string,
   anchor: { offset: number; tag: string; text: string },
 ): number | null {
-  const blocks = anchorBlocks(markdown).filter((block) => blockTag(block.kind) === anchor.tag)
+  const blocks = anchorBlocks(markdown).filter(
+    (block) => blockTag(block.kind, markdown.slice(block.from, block.to)) === anchor.tag,
+  )
   if (anchor.text === '') return blocks.find((block) => block.from === anchor.offset)?.from ?? null
   const words = blocks.map((block) => blockWords(markdown.slice(block.from, block.to)))
   const nearest = (lead: string): number | null => {
@@ -129,5 +138,25 @@ export function findDocumentAnchor(
     if (!best || share > best.share || (share === best.share && distance < best.distance))
       best = { from: block.from, share, distance }
   })
-  return (best as { from: number } | null)?.from ?? null
+  if (best) return (best as { from: number }).from
+  // Compatibility fallback for older selected-text anchors where `anchor.text` held a substring
+  // inside the paragraph rather than the start of the block: match the nearest same-tag block
+  // containing those words.
+  const needle = anchor.text.trim()
+  if (needle.length >= 2) {
+    const lowerNeedle = needle.toLocaleLowerCase()
+    const fullWords = blocks.map((block) => plainWords(markdown.slice(block.from, block.to)))
+    const pickContained = (ci: boolean): number | null => {
+      let hit: { from: number; distance: number } | null = null
+      blocks.forEach((block, i) => {
+        const hay = ci ? fullWords[i]!.toLocaleLowerCase() : fullWords[i]!
+        if (!hay.includes(ci ? lowerNeedle : needle)) return
+        const distance = Math.abs(block.from - anchor.offset)
+        if (!hit || distance < hit.distance) hit = { from: block.from, distance }
+      })
+      return (hit as { from: number } | null)?.from ?? null
+    }
+    return pickContained(false) ?? pickContained(true)
+  }
+  return null
 }

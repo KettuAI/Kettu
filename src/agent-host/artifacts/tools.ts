@@ -69,6 +69,7 @@ import { ArtifactError, type ArtifactStore, type FoundVersion, type SessionTurn 
 import type { PluginTemplate, PluginTemplates } from './plugin-templates'
 import { ArtifactTypes, ContentError } from './types/registry'
 import { prepareDiagramFromStore } from './diagram-files'
+import { checkNewDiagramRefs } from './embedded-diagrams'
 import { readSheetFile, readSlidesFile } from './import'
 import { changedPlaces, type Place, placeFields, placesOf, placesText } from './places'
 
@@ -753,9 +754,11 @@ TOOLS.push(
   },
   {
     name: 'resolve_comment',
-    title: 'Resolve artifact comment',
+    title: 'Mark artifact comment changed',
     description:
-      'Marks a comment thread on an artifact of this project as resolved, once what it asks is done.',
+      'Marks a comment thread on an artifact of this project as changed and ready for the user ' +
+      'to look over, once you have made the requested change. Only the user resolves a thread; ' +
+      'if you need an answer from the user instead, reply with reply_comment and do not call this.',
     inputSchema: object({ id: ID, thread: THREAD }, ['id', 'thread']),
     outputSchema: output({ id: ID, thread: THREAD }),
     annotations: { ...ON_ARTIFACTS, destructiveHint: false, idempotentHint: true },
@@ -1528,7 +1531,7 @@ export class ArtifactTools {
     if (type?.name === 'slides') await slidesFromFile(sizes, changed)
     const notes =
       type?.name === 'diagram' ? await this.diagram(base, sizes, changed, mergeHead) : []
-    if (type) await this.checkType(type, base, sizes, changed)
+    if (type) await this.checkType(caller, type, base, sizes, changed)
     const entry = changed.get(ARTIFACT_ENTRY)
     return {
       changes: [...changed].map(([path, data]) => ({ path, data })),
@@ -1605,6 +1608,7 @@ export class ArtifactTools {
 
   /** Refuses a typed version whose content does not fit its format, saying what to fix. */
   private async checkType(
+    caller: Caller,
     type: ArtifactTypeInfo,
     base: FoundVersion | null,
     sizes: ReadonlyMap<string, number>,
@@ -1612,22 +1616,32 @@ export class ArtifactTools {
   ): Promise<void> {
     const entryPath = CONTENT_ENTRIES[type.name]
     const stored = base?.files.find((file) => file.path === entryPath)
-    const bytes = changed.has(entryPath)
-      ? changed.get(entryPath)
-      : stored && base
-        ? await this.deps.store.bytes(base, stored)
-        : null
+    const prevBytes = stored && base ? await this.deps.store.bytes(base, stored) : null
+    const bytes = changed.has(entryPath) ? changed.get(entryPath) : prevBytes
+    const nextText = bytes ? utf8(bytes) : null
     const written = new Map<string, Uint8Array>()
     for (const [path, data] of changed) if (data) written.set(path, data)
     try {
       this.types.check(type, {
         paths: new Set(sizes.keys()),
-        entry: bytes ? utf8(bytes) : null,
+        entry: nextText,
         changed: written,
       })
     } catch (error) {
       if (error instanceof ContentError) throw contentRefusal(error)
       throw error
+    }
+    if ((type.name === 'document' || type.name === 'slides') && nextText !== null) {
+      const project = base ? base.artifact.project : this.requireProject(caller)
+      const prevText = prevBytes ? utf8(prevBytes) : null
+      const refProblems = await checkNewDiagramRefs(
+        this.deps.store,
+        project,
+        type.name,
+        nextText,
+        prevText,
+      )
+      if (refProblems.length > 0) throw invalid(refProblems.join(' '))
     }
   }
 
@@ -2105,10 +2119,11 @@ export class ArtifactTools {
     const threads = shown.map((t: CommentThread) => ({
       thread: t.id,
       resolved: t.resolvedAt !== null,
+      changed: t.resolvedAt === null && t.changedAt != null,
       path: t.anchor.path,
       page: t.anchor.page ? (t.anchor.page.name ?? `Page ${t.anchor.page.number}`) : null,
       element:
-        t.anchor.offset === null && t.anchor.tag === null
+        t.anchor.offset === null && t.anchor.tag === null && !t.anchor.area
           ? null
           : {
               tag: t.anchor.tag,
@@ -2116,6 +2131,7 @@ export class ArtifactTools {
               text: t.anchor.text,
               gone: t.anchor.missing,
               ...(t.anchor.nodes && { nodes: t.anchor.nodes.ids }),
+              ...(t.anchor.area && { area: t.anchor.area }),
             },
       comments: t.comments.map((c) => ({
         author: this.author(c.author),
@@ -2135,7 +2151,8 @@ export class ArtifactTools {
           `${t.element.gone ? ' (gone)' : ''}` +
           `${t.element.text ? ` "${t.element.text.slice(0, 80)}"` : ''}`
         : ''
-      const head = `- ${t.thread} (${t.resolved ? 'resolved' : 'open'}, ${t.path}${t.page ? `, ${t.page}` : ''}${anchor})`
+      const label = t.resolved ? 'resolved' : t.changed ? 'changed, waiting for user' : 'open'
+      const head = `- ${t.thread} (${label}, ${t.path}${t.page ? `, ${t.page}` : ''}${anchor})`
       const notes = t.comments.map((c) => `  [${c.author} at ${c.at}] ${c.text}`)
       return [head, ...notes].join('\n')
     })
@@ -2173,10 +2190,18 @@ export class ArtifactTools {
     const thread = this.threadOf(o)
     await this.limited(caller, () =>
       this.deps.store
-        .resolve(artifactId, thread, true, this.projectReach(caller))
+        .markThreadChanged(
+          artifactId,
+          thread,
+          caller.external?.starterId ?? caller.sessionId,
+          this.projectReach(caller),
+        )
         .catch((error: unknown) => this.noThread(error, artifactId, thread)),
     )
-    return result(`Resolved ${thread}.`, { id: artifactId, thread })
+    return result(`Marked ${thread} as changed and waiting for the user to review.`, {
+      id: artifactId,
+      thread,
+    })
   }
 
   /** A thread the artifact does not have reads as such, not as a missing artifact. */

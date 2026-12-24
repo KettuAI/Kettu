@@ -22,6 +22,8 @@ export interface UnansweredPublish {
   before: string[] | null
   /** The pages were read, and which of them it is, if any, cannot be told. */
   unmatched?: true
+  /** Fingerprint of the embedded diagrams baked into this publish, when present. */
+  diagramsDigest?: string
 }
 
 /**

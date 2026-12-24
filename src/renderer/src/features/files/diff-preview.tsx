@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -13,11 +14,14 @@ import {
   ArrowUp01Icon,
   AtIcon,
   File01Icon,
+  Layout2ColumnIcon,
+  Layout2RowIcon,
   MoreHorizontalIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { prepareDiffTabView, type DiffTabView } from '@shared/inline-diff-model'
-import { TEXT_ENCODING_NAMES, type ShownDiffEncoding } from '@shared/text-encoding'
+import { prepareDiffTabView } from '@shared/inline-diff-model'
+import { mediaKindOfName } from '@shared/media'
+import type { ShownDiffEncoding } from '@shared/text-encoding'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Button } from '@renderer/components/ui/button'
 import {
@@ -27,9 +31,10 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { LineCounts } from '@renderer/features/git/rows'
+import { LineCounts } from '@renderer/features/git/parts/counts'
+import { useWideEnough } from '@renderer/features/session/markdown/use-wide-enough'
 import { PaneContext, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
-import { isMod } from '@renderer/lib/platform'
+import { isMac, isMod } from '@renderer/lib/platform'
 import { setDiffStyle, useDiffStyle, type DiffStyle } from '@renderer/stores/diff-style'
 import {
   diffId,
@@ -44,22 +49,39 @@ import { addPreviewChatContext, usePreviewFloatingChat } from '@renderer/stores/
 import type { EncodingTarget } from '@renderer/stores/text-encodings'
 import type { DocTab } from '@renderer/stores/view'
 import { EncodingPassedOver, EncodingSubmenu } from './encoding-menu'
+import { FileTypeIcon } from './file-type-icon'
 import { PathCopy } from './file-header'
 import type { AnchorRect } from './file-note-model'
-import { Lines, Notice } from './file-preview'
-import { stepChange, useParsedDiffTab } from './diff-nav'
+import { diffChanges } from './diff-changes'
+import { DiffImagesView, type ImageLayout } from './diff-images'
+import { onlyWhitespaceDiffers, useParsedDiffTab } from './diff-nav'
+import { DiffNotice, type DiffNoticeView } from './diff-notice'
+import { DiffOverview } from './diff-overview'
 import {
   extractDiffSelectionContext,
   measureSelectedDiffLinesRect,
   readDiffDomSelection,
   type DiffDomSelection,
 } from './diff-selection'
+import {
+  dropLanding,
+  useChangeStepper,
+  useDiffFiles,
+  useStepKeys,
+  type ChangeStepper,
+  type DiffFiles,
+  type StepDirection,
+} from './diff-stepper'
 import { FilesDiff } from './files-diff'
+import { useDiffImages } from './use-diff-images'
 import { mentionLines, selectedLines, type MentionMiss } from './mention-lines'
 import { PreviewSelectionToolbar } from './preview-selection-toolbar'
 
 const UNREAD: DiffView = { result: null, error: null }
 const FROM_PANEL = { fromPanel: true }
+// Two columns of code need this much room; a narrower view has one, whatever was chosen.
+const SPLIT_MIN_WIDTH = 720
+const PREVIOUS_KEYS = isMac ? '\u21e7F7' : 'Shift+F7'
 
 /**
  * A diff tab's content: its context bar, then a file's change, uncommitted against `HEAD` or at a
@@ -74,6 +96,7 @@ export function DiffPreview({
   panel?: string
   tab: Extract<DocTab, { kind: 'diff' }>
 }) {
+  const { t } = useTranslation('files')
   const { path, oldPath, ref, projectFile, repoPath } = tab
   const view = useFilesStore((s) => s.diffs[diffKey(projectPath, diffId(tab))] ?? UNREAD)
   // Read as the tab shows: again after it was left, and after a restart brought it back.
@@ -83,38 +106,114 @@ export function DiffPreview({
   const { result, error } = view
   const tabView = useMemo(() => prepareDiffTabView(result, error), [result, error])
   const parsed = useParsedDiffTab(result?.path ?? path, oldPath, tabView)
+  const blank = useMemo(
+    () =>
+      tabView.kind === 'full' &&
+      tabView.oldText !== null &&
+      tabView.newText !== null &&
+      onlyWhitespaceDiffers(tabView.oldText, tabView.newText),
+    [tabView],
+  )
+  const [showBlank, setShowBlank] = useState(false)
   // A change too large to show has no text to read in another encoding.
   const encoding = result && (result.binary || !result.tooLarge) ? result.encoding : undefined
-  const fallbackView: DiffTabView =
-    tabView.kind === 'patch' && !parsed
-      ? { kind: 'too-large', reason: result?.tooLargeReason ?? 'file-too-large' }
-      : tabView
+  const notice: DiffNoticeView | null =
+    tabView.kind === 'patch'
+      ? parsed
+        ? null
+        : { kind: 'too-large', reason: result?.tooLargeReason ?? 'file-too-large' }
+      : tabView.kind === 'full'
+        ? parsed
+          ? blank && !showBlank
+            ? { kind: 'whitespace' }
+            : null
+          : { kind: tabView.newText === null ? 'empty-deleted' : 'empty-added' }
+        : tabView
+
+  const picture =
+    (notice?.kind === 'binary' || notice?.kind === 'too-large') && mediaKindOfName(path) === 'image'
+  const images = useDiffImages(projectPath, tab, result, picture)
+  const [imageLayout, setImageLayout] = useState<ImageLayout>('beside')
+
+  const root = useRef<HTMLDivElement>(null)
+  const stepper = useRef<ChangeStepper | null>(null)
+  const files = useDiffFiles(projectPath, tab, panel !== undefined)
+  const step = useCallback(
+    (direction: StepDirection) => {
+      if (stepper.current?.step(direction)) return
+      if (direction === 1) files.next?.()
+      else files.previous?.()
+    },
+    [files],
+  )
+  useStepKeys(root, step)
+  const settled = notice !== null && notice.kind !== 'loading'
+  useEffect(() => {
+    if (settled) dropLanding(projectPath, { path, oldPath, ref, projectFile, repoPath })
+  }, [settled, projectPath, path, oldPath, ref, projectFile, repoPath])
+
   return (
-    <div data-kettu-slot="diff-view" className="kp-doc">
-      {parsed ? (
+    <div ref={root} data-kettu-slot="diff-view" data-diff-tab="" className="kp-doc">
+      {parsed && !notice ? (
         <Changes
           key={`${result?.path ?? path}\0${ref ?? ''}`}
           projectPath={projectPath}
           panel={panel}
           diff={tab}
+          files={files}
+          stepperRef={stepper}
+          onStep={step}
           fileDiff={parsed.fileDiff}
           partialPatch={parsed.partialPatch}
           encoding={result?.encoding}
         />
       ) : (
         <>
-          <Bar projectPath={projectPath} diff={tab} encoding={encoding} />
+          <Bar
+            projectPath={projectPath}
+            diff={tab}
+            files={files}
+            onStep={step}
+            encoding={encoding}
+            layout={
+              images !== null &&
+              images !== 'loading' &&
+              images.before &&
+              images.after && (
+                <SegmentedControl<ImageLayout>
+                  aria-label={t('diff.imageLayout')}
+                  variant="tray"
+                  size="md"
+                  value={imageLayout}
+                  onChange={setImageLayout}
+                  options={[
+                    { value: 'beside', label: t('diff.imageBeside') },
+                    { value: 'over', label: t('diff.imageOver') },
+                  ]}
+                />
+              )
+            }
+          />
           <PassedOver projectPath={projectPath} diff={tab} encoding={encoding} />
           <div className="kp-doc__body">
-            <Body
-              view={fallbackView}
-              encoding={encoding}
-              onOpenFile={
-                projectFile !== null
-                  ? () => openFile(projectPath, projectFile, null, FROM_PANEL)
-                  : undefined
-              }
-            />
+            {images !== null && images !== 'loading' ? (
+              <DiffImagesView images={images} layout={imageLayout} />
+            ) : (
+              <DiffNotice
+                view={images === 'loading' || !notice ? { kind: 'loading' } : notice}
+                path={path}
+                oldPath={oldPath}
+                listed={files.listed}
+                textless={result?.oldText === null && result.newText === null}
+                encoding={encoding}
+                onOpenFile={
+                  projectFile !== null
+                    ? () => openFile(projectPath, projectFile, null, FROM_PANEL)
+                    : undefined
+                }
+                onShowWhitespace={() => setShowBlank(true)}
+              />
+            )}
           </div>
         </>
       )}
@@ -122,45 +221,84 @@ export function DiffPreview({
   )
 }
 
+const splitPath = (path: string): [folder: string, name: string] => {
+  const slash = path.lastIndexOf('/')
+  return [path.slice(0, Math.max(slash, 0)), path.slice(slash + 1)]
+}
+
+/** The file's icon, name and folder, with what a renamed one had for them before. */
+function DiffFileName({ path, oldPath }: { path: string; oldPath: string | null }) {
+  const [folder, name] = splitPath(path)
+  const [oldFolder, oldName] = oldPath ? splitPath(oldPath) : [folder, name]
+  return (
+    <span className="kp-diff-name">
+      <FileTypeIcon path={path} className="size-4 shrink-0" />
+      <b>{oldName === name ? name : `${oldName} → ${name}`}</b>
+      <span>{oldFolder === folder ? folder : `${oldFolder || '/'} → ${folder || '/'}`}</span>
+    </span>
+  )
+}
+
 /**
- * The diff's context bar: its path, the commit and line counts, and once a change is drawn the
- * unified or side by side switch and the change steps, then Open file.
+ * The diff's context bar: its path, a commit's two versions and the line counts, then how the change
+ * is laid out, the steps through the changes and files, and Open file.
  */
 function Bar({
   projectPath,
   diff,
+  files,
   encoding,
   counts,
-  hunks = 0,
-  scroller,
+  layout,
+  changes = 0,
+  current = null,
+  onStep,
 }: {
   projectPath: string
   diff: DiffTarget
+  files: DiffFiles
   encoding?: ShownDiffEncoding
   counts?: ReactNode
-  hunks?: number
-  scroller?: RefObject<HTMLDivElement | null>
+  /** The control for how both sides lie, where there is a choice. */
+  layout?: ReactNode
+  changes?: number
+  /** The change gone to last, from 0. */
+  current?: number | null
+  onStep: (direction: StepDirection) => void
 }) {
   const { t } = useTranslation('files')
-  // Where the last step went, among the runs of changed lines the diff draws.
-  const [at, setAt] = useState<{ current: number; total: number } | null>(null)
-  const step = (direction: 1 | -1): void => {
-    if (scroller) setAt(stepChange(scroller, direction, at?.current ?? null))
-  }
+  const inFile = (end: number) => changes > 0 && current !== end
+  const back = inFile(0) || files.previous !== null
+  const on = inFile(changes - 1) || files.next !== null
   return (
     <PaneContext
       tools={
         <>
-          {scroller && <DiffStyleToggle />}
-          {scroller && hunks > 0 && (
+          {layout}
+          {(changes > 0 || back || on) && (
             <span className="kp-doc__hunks">
-              <span className="px-1.5 tabular">
-                {at ? t('diff.position', at) : t('diff.hunks', { count: hunks })}
-              </span>
-              <PanelButton label={t('diff.previous')} onClick={() => step(-1)}>
+              {changes > 0 && (
+                <span className="px-1.5 whitespace-nowrap tabular">
+                  {current === null
+                    ? t('diff.hunks', { count: changes })
+                    : t('diff.position', { current: current + 1, total: changes })}
+                </span>
+              )}
+              {/* Kept focusable at either end, so the keyboard's focus stays where it was. */}
+              <PanelButton
+                label={t('diff.previous')}
+                shortcut={PREVIOUS_KEYS}
+                unavailable={!back}
+                onClick={() => onStep(-1)}
+              >
                 <PaneIcon icon={ArrowUp01Icon} />
               </PanelButton>
-              <PanelButton label={t('diff.next')} onClick={() => step(1)}>
+              <PanelButton
+                label={t('diff.next')}
+                shortcut="F7"
+                unavailable={!on}
+                onClick={() => onStep(1)}
+              >
                 <PaneIcon icon={ArrowDown01Icon} />
               </PanelButton>
             </span>
@@ -181,8 +319,15 @@ function Bar({
       <PathCopy
         path={diff.path}
         shown={diff.oldPath ? `${diff.oldPath} → ${diff.path}` : diff.path}
-      />
-      {diff.ref && <span className="kp-doc__ref">{diff.ref.slice(0, 7)}</span>}
+      >
+        <DiffFileName path={diff.path} oldPath={diff.oldPath} />
+      </PathCopy>
+      {diff.ref && (
+        <span className="kp-doc__ref">
+          {files.parent && <span>{files.parent.slice(0, 7)} → </span>}
+          {diff.ref.slice(0, 7)}
+        </span>
+      )}
       {counts}
     </PaneContext>
   )
@@ -267,66 +412,28 @@ function DiffStyleToggle() {
       value={style}
       onChange={setDiffStyle}
       options={[
-        { value: 'unified', label: t('diff.unified') },
-        { value: 'split', label: t('diff.split') },
+        {
+          value: 'split',
+          icon: <PaneIcon icon={Layout2ColumnIcon} />,
+          ariaLabel: t('diff.split'),
+        },
+        {
+          value: 'unified',
+          icon: <PaneIcon icon={Layout2RowIcon} />,
+          ariaLabel: t('diff.unified'),
+        },
       ]}
     />
   )
-}
-
-function Body({
-  view,
-  encoding,
-  onOpenFile,
-}: {
-  view: DiffTabView
-  encoding?: ShownDiffEncoding
-  onOpenFile?: () => void
-}) {
-  const { t } = useTranslation('files')
-  if (view.kind === 'error') return <Notice title={t('diff.failed')} description={view.error} />
-  if (view.kind === 'loading') return <Lines />
-  if (view.kind === 'binary') {
-    return <Notice title={t('preview.binaryTitle')} description={t('diff.binaryDescription')} />
-  }
-  if (view.kind === 'too-large') {
-    const title =
-      view.reason === 'diff-too-large'
-        ? t('diff.tooLargeDiffTitle')
-        : view.reason === 'long-lines'
-          ? t('diff.tooLargeLongLinesTitle')
-          : t('diff.tooLargeTitle')
-    const description =
-      view.reason === 'diff-too-large'
-        ? t('diff.tooLargeDiffDescription')
-        : view.reason === 'long-lines'
-          ? t('diff.tooLargeLongLinesDescription')
-          : t('diff.tooLargeDescription')
-    return (
-      <Notice title={title} description={description}>
-        {onOpenFile && (
-          <Button variant="outline" size="sm" onClick={onOpenFile}>
-            {t('diff.openFile')}
-          </Button>
-        )}
-      </Notice>
-    )
-  }
-  const { before, after } = encoding ?? {}
-  const description =
-    before && after && before !== after
-      ? t('diff.sameEncoding', {
-          before: TEXT_ENCODING_NAMES[before],
-          after: TEXT_ENCODING_NAMES[after],
-        })
-      : t('diff.sameDescription')
-  return <Notice title={t('diff.sameTitle')} description={description} />
 }
 
 function Changes({
   projectPath,
   panel,
   diff,
+  files,
+  stepperRef,
+  onStep,
   fileDiff,
   partialPatch,
   encoding,
@@ -334,6 +441,10 @@ function Changes({
   projectPath: string
   panel?: string
   diff: DiffTarget
+  files: DiffFiles
+  /** Where the tab finds the way through this file's changes. */
+  stepperRef: RefObject<ChangeStepper | null>
+  onStep: (direction: StepDirection) => void
   fileDiff: FileDiffMetadata
   partialPatch: boolean
   encoding?: ShownDiffEncoding
@@ -348,6 +459,20 @@ function Changes({
   const [miss, setMiss] = useState<MentionMiss | null>(null)
 
   const displayPath = diff.projectFile ?? diff.path
+
+  const changes = useMemo(() => diffChanges(fileDiff), [fileDiff])
+  const stepper = useChangeStepper(projectPath, diff, scroller, changes)
+  useLayoutEffect(() => {
+    stepperRef.current = stepper
+    return () => {
+      stepperRef.current = null
+    }
+  }, [stepper, stepperRef])
+  const [box, setBox] = useState<HTMLDivElement | null>(null)
+  const wide = useWideEnough(box, SPLIT_MIN_WIDTH)
+  const chosen = useDiffStyle((s) => s.style)
+  // A file with one side has nothing to lay beside it.
+  const oneSided = fileDiff.type === 'new' || fileDiff.type === 'deleted'
 
   const onSelect = useCallback((range: SelectedLineRange | null) => {
     setSelected(range)
@@ -496,9 +621,12 @@ function Changes({
       <Bar
         projectPath={projectPath}
         diff={diff}
+        files={files}
         encoding={encoding}
-        hunks={fileDiff.hunks.length}
-        scroller={scroller}
+        layout={wide && !oneSided && <DiffStyleToggle />}
+        changes={changes.list.length}
+        current={stepper.current}
+        onStep={onStep}
         counts={
           <LineCounts
             insertions={fileDiff.hunks.reduce((sum, hunk) => sum + hunk.additionLines, 0)}
@@ -520,17 +648,28 @@ function Changes({
           }
         }}
       >
-        <div className="relative flex min-h-0 flex-1 flex-col">
+        <div ref={setBox} className="relative flex min-h-0 flex-1">
           {/* Focusable, so a click on a line focuses it and Esc reaches the handler above. */}
           <div
             ref={scroller}
             tabIndex={-1}
             data-selectable=""
             data-diff-scroller=""
-            className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain pb-9 outline-none"
+            className="relative min-w-0 flex-1 overflow-y-auto overscroll-contain pb-9 outline-none"
           >
-            <FilesDiff fileDiff={fileDiff} selected={selected} onSelect={onSelect} />
+            <FilesDiff
+              fileDiff={fileDiff}
+              diffStyle={wide && !oneSided ? chosen : 'unified'}
+              selected={selected}
+              onSelect={onSelect}
+              onDrawn={stepper.drawn}
+            />
           </div>
+          <DiffOverview
+            changes={changes}
+            gone={fileDiff.type === 'deleted'}
+            onGoTo={stepper.goTo}
+          />
           {!floatingChat.active &&
             (miss ? (
               <span className="kp-doc__hint" data-tone="error">
@@ -544,9 +683,7 @@ function Changes({
                   : t('diff.mentionLines', { start: lines[0], end: lines[1] })}
               </button>
             ) : (
-              <span className="kp-doc__hint">
-                {mentionable ? t('diff.selectHint') : t('diff.atCommit')}
-              </span>
+              mentionable && <span className="kp-doc__hint">{t('diff.selectHint')}</span>
             ))}
         </div>
         {activeToolbar && (

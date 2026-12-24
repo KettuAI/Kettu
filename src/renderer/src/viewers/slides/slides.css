@@ -1,5 +1,6 @@
 /* One stylesheet per viewer, which its page links: the app's theme and the slides' look. */
 @import '../common/viewer.css';
+@import '../common/embedded-diagram.css';
 
 /* A slide at its own size in CSS pixels, a 1280 px wide one being the PowerPoint export's ten
    inches; its sizes follow the export's, so both look alike. Colors are the deck's palette. */
@@ -29,7 +30,6 @@
   font-size: 50px;
   font-weight: 700;
   line-height: 1.15;
-  letter-spacing: -0.01em;
 }
 
 .slide-body {
@@ -98,6 +98,18 @@
   min-height: 0;
   margin: 0;
 }
+.slide-figure > .slide-diagram {
+  flex: 1;
+  min-height: 0;
+}
+.slide-box > .slide-diagram {
+  width: 100%;
+  height: 100%;
+}
+.slide-el-diagram {
+  display: flex;
+  overflow: hidden;
+}
 .slide-caption {
   color: var(--slide-muted);
   font-size: 21px;
@@ -121,7 +133,6 @@
   font-size: 71px;
   font-weight: 700;
   line-height: 1.08;
-  letter-spacing: -0.015em;
   white-space: pre-wrap;
 }
 .slide-section .slide-display {
@@ -299,14 +310,16 @@ body:has(.deck-driven) {
   overflow: hidden;
 }
 .deck-driven[data-mode='comment'] .slide [data-text],
-.deck-driven[data-mode='comment'] .slide img {
+.deck-driven[data-mode='comment'] .slide img,
+.deck-driven[data-mode='comment'] .slide [data-diagram-ref] {
   border-radius: 4px;
   outline: 2px dashed transparent;
   outline-offset: 4px;
   cursor: crosshair;
 }
 .deck-driven[data-mode='comment'] .slide [data-text]:hover,
-.deck-driven[data-mode='comment'] .slide img:hover {
+.deck-driven[data-mode='comment'] .slide img:hover,
+.deck-driven[data-mode='comment'] .slide [data-diagram-ref]:hover {
   outline: 2px dashed var(--control-on);
   outline-offset: 4px;
 }
@@ -486,9 +499,41 @@ body:has(.deck-driven) {
   opacity: 0.4;
 }
 .slide-fmt__btn:focus-visible,
-.slide-fmt__swatch:focus-visible {
+.slide-fmt__swatch:focus-visible,
+.slide-fmt__action:focus-visible,
+.slide-fmt__select:focus-visible {
   outline: 2px solid var(--focus-ring-color);
   outline-offset: -2px;
+}
+.slide-fmt__action {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+.slide-fmt__action:hover {
+  background: var(--bg-hover);
+}
+.slide-fmt__select {
+  height: 28px;
+  max-width: 180px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  font-family: var(--ui-face);
+  font-size: 12.5px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+.slide-fmt__select:hover {
+  background: var(--bg-hover);
 }
 .slide-fmt__size {
   min-width: 24px;
