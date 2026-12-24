@@ -97,7 +97,7 @@ export function CommitContextMenuItems({
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="truncate">{t('pane.history.menu.newBranchFromHere')}</span>
           {branchReason && (
-            <span className="truncate text-caption text-tertiary">{branchReason}</span>
+            <span className="truncate text-caption text-secondary">{branchReason}</span>
           )}
         </span>
       </DropdownMenuItem>
@@ -123,7 +123,7 @@ export function CommitContextMenuItems({
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="truncate">{cherryPickLabel}</span>
           {cherryPickReason && (
-            <span className="truncate text-caption text-tertiary">{cherryPickReason}</span>
+            <span className="truncate text-caption text-secondary">{cherryPickReason}</span>
           )}
         </span>
       </DropdownMenuItem>
@@ -141,7 +141,7 @@ export function CommitContextMenuItems({
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="truncate">{t('pane.history.menu.revertCommit')}</span>
           {revertReason && (
-            <span className="truncate text-caption text-tertiary">{revertReason}</span>
+            <span className="truncate text-caption text-secondary">{revertReason}</span>
           )}
         </span>
       </DropdownMenuItem>

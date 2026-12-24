@@ -361,10 +361,7 @@ function Bar({
       {diff.ref && !hideRef && (
         <span className="kp-doc__ref">
           {diff.toWorkingTree ? (
-            <>
-              <span>{diff.ref.slice(0, 7)} → </span>
-              {t('diff.workingTree')}
-            </>
+            `${diff.ref.slice(0, 7)} → ${t('diff.workingTree')}`
           ) : (
             <>
               {files.parent && <span>{files.parent.slice(0, 7)} → </span>}
