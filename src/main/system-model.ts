@@ -10,7 +10,8 @@ import type { Platform } from '@shared/platform'
 const TIMEOUT_MS = 5_000
 const MAX_MODEL = 64
 
-function output(command: string, args: string[]): Promise<string> {
+/** What a program printed; empty when it failed. */
+export function output(command: string, args: string[]): Promise<string> {
   return new Promise((resolve) => {
     try {
       execFile(command, args, { timeout: TIMEOUT_MS, windowsHide: true }, (error, stdout) =>

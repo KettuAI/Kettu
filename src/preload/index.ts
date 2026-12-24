@@ -791,6 +791,7 @@ const api: KettuApi = {
     askBack: (hostId) => send('screen-window:ask-back', hostId),
     close: (hostId) => send('screen-window:close', hostId),
   },
+  caret: { usualBlink: () => invoke('caret:usual-blink') },
   unreadFiles: {
     list: () => invoke('unread-files:list'),
     retry: () => invoke('unread-files:retry'),
