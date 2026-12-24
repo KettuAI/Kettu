@@ -1860,6 +1860,17 @@ const ENTRIES = {
     kind: 'action',
     on: (ctx) => ctx.desktop,
   },
+  'sync.paused-items': {
+    section: 'sync',
+    row: 'paused-items',
+    group: 'sync.pending.group',
+    name: 'sync.pending.pausedCatalogName',
+    description: 'sync.pending.pausedDesc',
+    keywords: 'sync.keywords',
+    part: 'desktop',
+    kind: 'action',
+    on: (ctx) => ctx.desktop,
+  },
   'sync.domain-settings': {
     section: 'sync',
     row: 'domain-settings',
