@@ -1,4 +1,5 @@
 import { MAX_PINNED_MODELS } from '@shared/agent-host'
+import { modelIdNamespace } from '@shared/provider-model-display'
 import type { ConfigOption } from '@shared/thread'
 import { splitName } from './levels'
 
@@ -489,4 +490,18 @@ export function resolveProviderModelName(
     if (match) return match.name
   }
   return modelId
+}
+
+/**
+ * A model's name and what qualifies it, without the upstream a gateway writes after the name:
+ * "GLM-5.4 · opencode" of `opencode/glm-5.4` is GLM-5.4.
+ */
+export function nameParts(read: ModelRead): { name: string; short: string; qualifier: string } {
+  if (read.isDefault) return { name: read.name, short: read.name, qualifier: '' }
+  const [short, qualifier] = splitQualifier(read.name)
+  const upstream = modelIdNamespace(rawChoiceModelId(read.choice))?.toLowerCase()
+  const [first = '', ...rest] = qualifier.split(/\s+(?=\()/)
+  if (!upstream || first.toLowerCase() !== upstream) return { name: read.name, short, qualifier }
+  const left = rest.join(' ').replace(/^\((.*)\)$/, '$1')
+  return { name: left ? `${short} (${left})` : short, short, qualifier: left }
 }

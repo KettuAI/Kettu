@@ -1,13 +1,14 @@
 import type { TFunction } from 'i18next'
-import { resolveModelSources } from '@shared/provider-model-display'
+import type { AgentAccount } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
 import type { PickerModel } from '@renderer/components/affect/model-picker'
+import { VIA_GATEWAY, gatewayName, type RowFacts } from '@renderer/features/agents/model-origins'
 import {
   MAIN_MODELS,
   defaultUses,
   moreInOrder,
+  nameParts,
   rawChoiceModelId,
-  splitQualifier,
   visibleMainModels,
   type ModelLists,
   type ModelRead,
@@ -15,78 +16,81 @@ import {
 import { ModelMark } from './model-mark'
 import { modelRating } from './model-ratings'
 
+/** The agent's description of a model, without the prices some of them end with. */
+const withoutPrices = (description: string | undefined): string =>
+  (description ?? '')
+    .split(' · ')
+    .filter((part) => !/[$€£¥]\s?\d/.test(part))
+    .join(' · ')
+
 /**
  * The Model Picker's rows for an agent's lists: keeps all pinned favorites in order and appends an
- * unpinned active model as a temporary trailing row, or caps auto mode at `limit`, with the rest
- * in More models grouped by provider when the models come from several.
+ * unpinned active model as a temporary trailing row, or caps auto mode, with the rest in More
+ * models. `facts` tells where each comes from: a provider of the agent's own when the models come
+ * from several, else the account or the gateway in the agent's settings.
  */
 export function pickerModels(
   lists: ModelLists,
   agentId: AgentId,
   t: TFunction<'composer'>,
-  limit: number = MAIN_MODELS,
-): { models: PickerModel[]; more: PickerModel[]; byValue: Map<string, ModelRead> } {
-  const cap = Math.max(1, limit)
-  const sources = resolveModelSources(
-    lists.all.map((read) => ({
-      key: read.value,
-      displayName: read.name,
-      modelId: rawChoiceModelId(read.choice),
-      sourceId: read.provider,
-      sourceName: read.provider,
-    })),
-  )
+  account: AgentAccount | null | undefined,
+): {
+  models: PickerModel[]
+  more: PickerModel[]
+  byValue: Map<string, ModelRead>
+  facts: Map<string, RowFacts>
+} {
+  const viaGateway = account?.kind === 'gateway'
+  const ownName =
+    (viaGateway && gatewayName(lists.all)) ||
+    (account && account.kind !== 'none' && account.label) ||
+    t('providers.officialGroup')
+  const usesOf = (read: ModelRead) => (read.isDefault ? defaultUses(read, lists.all) : null)
+  const factsOf = (read: ModelRead): RowFacts => {
+    const modelId = rawChoiceModelId(read.choice)
+    const uses = usesOf(read)
+    const ownProvider = lists.several && !viaGateway ? read.provider : ''
+    const size = viaGateway ? /\[(\d+[km])\]$/i.exec(modelId)?.[1]?.toUpperCase() : undefined
+    return {
+      modelId,
+      sourceId: ownProvider && `native:${ownProvider}`,
+      sourceName: ownProvider || ownName,
+      ends: [nameParts(read).qualifier, size].filter(Boolean).join(' · '),
+      ...(uses ? { line: t('controls.defaultUses', { model: uses }) } : {}),
+    }
+  }
   const row = (read: ModelRead): PickerModel => {
-    const uses = read.isDefault ? defaultUses(read, lists.all) : null
-    // A row's name keeps the model alone, so a long one is not cut; its qualifier leads the line under it.
-    const [short, qualifier] = read.isDefault ? [read.name, ''] : splitQualifier(read.name)
-    const description =
-      [
-        qualifier,
-        !uses && lists.several ? read.provider : '',
-        uses ? t('controls.defaultUses', { model: uses }) : read.choice.description,
-      ]
-        .filter(Boolean)
-        .join(' · ') || undefined
-    const rawId = rawChoiceModelId(read.choice)
-    const flyCaption =
-      rawId && !read.isDefault
-        ? description && description.toLowerCase().includes(rawId.toLowerCase())
-          ? description
-          : [rawId, description].filter(Boolean).join(' · ')
-        : undefined
+    const { name, short } = nameParts(read)
+    const about = withoutPrices(read.choice.description)
+    const modelId = read.isDefault ? '' : rawChoiceModelId(read.choice)
+    const caption = viaGateway
+      ? [modelId, about.replace(VIA_GATEWAY, '')].filter(Boolean).join(' · ')
+      : about || modelId
     // The agent's Default takes the bars of the model it runs, when the agent says which.
     const runs = read.choice.modelId
     const rating = read.isDefault
       ? runs
-        ? modelRating({ value: runs, name: uses ?? runs })
+        ? modelRating({ value: runs, name: usesOf(read) ?? runs })
         : null
       : modelRating(read.choice, read.older)
     return {
       id: read.value,
-      name: read.name,
-      ...(short !== read.name ? { short } : {}),
-      ...(description ? { description } : {}),
-      ...(flyCaption ? { flyCaption } : {}),
+      name,
+      // A row's name keeps the model alone, so a long one is not cut; its qualifier is on the line under it.
+      ...(short !== name ? { short } : {}),
+      ...(caption ? { caption } : {}),
       icon: <ModelMark read={read} agentId={agentId} />,
       ...(rating ?? {}),
     }
   }
-  const { models: shown, extra } = visibleMainModels(lists, cap)
+  const { models: shown, extra } = visibleMainModels(lists, MAIN_MODELS)
   const left = lists.all.filter((read) => !shown.includes(read))
   return {
     models: shown.map((read) =>
       read === extra ? { ...row(read), tag: t('controls.currentTag'), separated: true } : row(read),
     ),
-    more: moreInOrder(left).map((read): PickerModel => {
-      const group = lists.several && read.provider ? read.provider : undefined
-      const detail = sources.get(read.value)
-      return {
-        ...row(read),
-        ...(group ? { group } : {}),
-        ...(detail && detail !== group ? { flyDetail: detail } : {}),
-      }
-    }),
+    more: moreInOrder(left).map(row),
     byValue: new Map(lists.all.map((read) => [read.value, read])),
+    facts: new Map(lists.all.map((read) => [read.value, factsOf(read)])),
   }
 }

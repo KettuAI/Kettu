@@ -20,7 +20,6 @@ import {
   type GitStatus,
   type GitTools,
   type LogCommit,
-  type MergeFailure,
   type PullRequest,
   type PullRequestTarget,
   type PushTarget,
@@ -39,8 +38,10 @@ import { t } from '../i18n'
 import { logText } from '../localized-error'
 import { readBranches, readRemoteBranches, readRemotes, remotesFromConfigEntries } from './branches'
 import { createCoalescer, type Coalescer } from './coalesce'
+import { createCommitAuthorAvatarResolver } from './commit-avatars'
 import { readCommitContext } from './commit-context'
 import { readPullRequestContext, resolvePullRequestBaseRef } from './pull-request-context'
+import { createPullRequestActions } from './pull-request-actions'
 import { NO_CHOICE } from '../text-encoding/decode'
 import {
   readChanges,
@@ -91,13 +92,7 @@ import {
 } from './pull-request-target'
 import { isProjectOf, type GlabFailureReason } from './gitlab'
 import type { GithubRepo } from './parse'
-import {
-  MERGE_RECHECK_MS,
-  mergePullRequest,
-  readMergeSnapshot,
-  type MergeRequest,
-  type MergeTarget,
-} from './merge'
+import { MERGE_RECHECK_MS } from './merge'
 import {
   assertRenameOldPathsSafe,
   commitFiles,
@@ -456,6 +451,12 @@ export function createGitService(
   /** 按 GitHub owner/repo 聚合的分支 PR 列表短期缓存与单飞请求，避免多 worktree 重复调用 gh pr list。 */
   const branchListCache = new Map<string, { at: number; value: PullRequestHead[] }>()
   const branchListLoads = new Map<string, ReturnType<typeof listPullRequestHeads>>()
+  const commitAvatars = createCommitAuthorAvatarResolver({
+    exec,
+    ghReady: async () => (await getTools()).gh.state === 'ready',
+    now,
+    log: deps.log,
+  })
   let disposed = false
   let backgroundFetch: ReturnType<typeof setInterval> | null = null
   let backgroundFetching = false
@@ -2018,36 +2019,6 @@ export function createGitService(
     if (tools.gh.state === 'signed-out') throw new Error(t('git.ghSignedOut'))
   }
 
-  const merges = new Map<string, { request: MergeRequest; result: Promise<PullRequest> }>()
-
-  function sameMerge(a: MergeRequest, b: MergeRequest): boolean {
-    return a.headOid === b.headOid && a.base === b.base && a.method === b.method
-  }
-
-  /** The checked out branch's pull request, which must be the one at `url`. */
-  async function mergeTarget(
-    projectPath: string,
-    url: string,
-  ): Promise<{ branch: string; cwd: string; target: MergeTarget }> {
-    const pr = await api.currentPullRequest(projectPath)
-    const found = lookup(projectPath)
-    const status = found ? resolveState(found).status : null
-    const branch = status?.head.branch ?? null
-    const gitlab = pr?.provider === 'gitlab' ? (status?.remote?.gitlab ?? null) : null
-    if (
-      !pr ||
-      pr.url !== url ||
-      !status?.repo ||
-      branch === null ||
-      (pr.provider === 'gitlab' && !gitlab)
-    ) {
-      const data: MergeFailure = { reason: 'stale' }
-      throw new HostError('conflict', t('git.merge.stale'), data)
-    }
-    if (!gitlab) await requireGh()
-    return { branch, cwd: status.repo.root, target: { pr, gitlab, env: env ?? {} } }
-  }
-
   /** Shows `pr` as `branch`'s, unless another branch or pull request took its place meanwhile. */
   function showMergeState(projectPath: string, branch: string, pr: PullRequest): void {
     const found = lookup(projectPath)
@@ -2086,20 +2057,31 @@ export function createGitService(
     await invalidateRefresh(state)
   }
 
-  async function runMerge(projectPath: string, request: MergeRequest): Promise<PullRequest> {
-    const { branch, cwd, target } = await mergeTarget(projectPath, request.url)
-    const outcome = await mergePullRequest(exec, cwd, target, request, recheckMs)
-    if (outcome.pr) showMergeState(projectPath, branch, outcome.pr)
-    if (!outcome.ok) throw outcome.error
-    const found = lookup(projectPath)
-    if (found) {
+  const prActions = createPullRequestActions({
+    exec,
+    env,
+    recheckMs,
+    currentPullRequest: (projectPath) => api.currentPullRequest(projectPath),
+    statusOf: (projectPath) => {
+      const found = lookup(projectPath)
+      return found ? resolveState(found).status : null
+    },
+    knownStatusOf: async (projectPath) => {
+      const found = lookup(projectPath)
+      return found ? knownStatus(found) : null
+    },
+    requireGh,
+    showMergeState,
+    onMerged: (projectPath, pr) => {
+      const found = lookup(projectPath)
+      if (!found) return
       const state = resolveState(found)
       invalidateBranchListFor(state)
-      background(fetchMergedBase(state, outcome.pr))
+      background(fetchMergedBase(state, pr))
       if (isLive(state)) background(requestPoll(state, true))
-    }
-    return outcome.pr
-  }
+    },
+    track,
+  })
 
   async function knownStatus(state: ProjectState): Promise<GitStatus> {
     const active = resolveState(state)
@@ -2629,26 +2611,10 @@ export function createGitService(
       }
     },
 
-    async mergeOptions(projectPath, url) {
-      const { branch, cwd, target } = await mergeTarget(projectPath, url)
-      const { pr, options } = await readMergeSnapshot(exec, cwd, target, recheckMs)
-      showMergeState(projectPath, branch, pr)
-      return options
-    },
-
-    mergePullRequest(projectPath, request) {
-      const running = merges.get(request.url)
-      if (running) {
-        return sameMerge(running.request, request)
-          ? running.result
-          : Promise.reject(new HostError('busy', t('git.merge.running')))
-      }
-      const result = track(runMerge(projectPath, request)).finally(() => {
-        merges.delete(request.url)
-      })
-      merges.set(request.url, { request, result })
-      return result
-    },
+    mergeOptions: (projectPath, url) => prActions.mergeOptions(projectPath, url),
+    mergePullRequest: (projectPath, request) => prActions.mergePullRequest(projectPath, request),
+    checkFailures: (projectPath, url) => prActions.checkFailures(projectPath, url),
+    pullRequestFiles: (projectPath, url) => prActions.pullRequestFiles(projectPath, url),
 
     async commit(projectPath, oid) {
       const state = await resolveProject(projectPath)
@@ -2774,7 +2740,15 @@ export function createGitService(
       return (await knownStatus(await resolveProject(projectPath))).repo?.root ?? null
     },
 
-    async fileDiff(projectPath, path, oldPath, ref, choiceOf, toWorkingTree = false) {
+    async fileDiff(
+      projectPath,
+      path,
+      oldPath,
+      ref,
+      choiceOf,
+      baseRef = null,
+      toWorkingTree = false,
+    ) {
       const state = await resolveProject(projectPath)
       const status = await knownStatus(state)
       const active = resolveState(state)
@@ -2786,10 +2760,11 @@ export function createGitService(
         )) ?? NO_CHOICE
       const chosen = `${choice.file ?? ''}\0${choice.project ?? ''}`
       if (ref !== null && !toWorkingTree) {
-        const immutable = HEX_40_RE.test(ref)
+        const immutable = HEX_40_RE.test(ref) && (baseRef === null || HEX_40_RE.test(baseRef))
+        const baseKey = baseRef ? baseRef.toLowerCase() : ''
         const cacheKey = immutable
-          ? `${ref.toLowerCase()}\0${path}\0${oldPath ?? ''}\0${chosen}`
-          : `ref:${active.refsEpoch}\0${ref}\0${path}\0${oldPath ?? ''}\0${chosen}`
+          ? `${baseKey}\0${ref.toLowerCase()}\0${path}\0${oldPath ?? ''}\0${chosen}`
+          : `ref:${active.refsEpoch}\0${baseKey}\0${ref}\0${path}\0${oldPath ?? ''}\0${chosen}`
         if (immutable || active.watcher?.alive === true) {
           const cached = lruGet(active.fileDiffCache, cacheKey)
           if (cached) return cached
@@ -2803,6 +2778,7 @@ export function createGitService(
             ref,
             unborn,
             choice,
+            baseRef,
           )
           if (immutable || active.watcher?.alive === true) {
             lruSet(active.fileDiffCache, cacheKey, diff, FILE_DIFF_CACHE_SIZE)
@@ -2812,11 +2788,21 @@ export function createGitService(
       }
       const loadKey = `wt:${active.seq}\0${active.worktreeEpoch}\0${ref ?? ''}\0${path}\0${oldPath ?? ''}\0${chosen}`
       return dedupeInFlight(active.fileDiffLoads, loadKey, () =>
-        readFileDiff(exec, status.repo!.root, path, oldPath, ref, unborn, choice, toWorkingTree),
+        readFileDiff(
+          exec,
+          status.repo!.root,
+          path,
+          oldPath,
+          ref,
+          unborn,
+          choice,
+          null,
+          toWorkingTree,
+        ),
       )
     },
 
-    async diffImages(projectPath, path, oldPath, ref, toWorkingTree = false) {
+    async diffImages(projectPath, path, oldPath, ref, baseRef = null, toWorkingTree = false) {
       const status = await knownStatus(await resolveProject(projectPath))
       if (!status.repo) throw new Error(t('git.notRepository'))
       return readDiffImages(
@@ -2826,6 +2812,7 @@ export function createGitService(
         oldPath,
         ref,
         status.head.oid === null,
+        baseRef,
         toWorkingTree,
       )
     },
@@ -2940,6 +2927,16 @@ export function createGitService(
     knownPullRequest: references.knownPullRequest,
     avatarUrl: references.avatarUrl,
 
+    async commitAuthorAvatars(projectPath, commits) {
+      if (disposed || commits.length === 0) return {}
+      const state = await resolveProject(projectPath)
+      const status = await knownStatus(state)
+      const github =
+        status.remote?.github ?? (status.push?.kind === 'remote' ? status.push.github : null)
+      if (!status.repo || !github) return {}
+      return track(commitAvatars.lookup(github, status.repo.root, commits))
+    },
+
     async currentPullRequest(projectPath) {
       let state = await resolveProject(projectPath)
       if (!state.status) await joinRefresh(state)
@@ -2977,6 +2974,7 @@ export function createGitService(
     async reloadTools() {
       toolsGeneration += 1
       knownGitlabHosts.invalidate()
+      commitAvatars.resetAuth()
       const generation = toolsGeneration
       const tools = await runToolsProbe(true, { resetGlabHosts: true })
       if (!disposed && generation === toolsGeneration) {

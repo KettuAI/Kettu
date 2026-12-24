@@ -1,12 +1,18 @@
 import { memo, useCallback, useMemo, useState, type MouseEvent, type ReactNode } from 'react'
 import { MoreHorizontalIcon } from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
 import type { BranchGraphCommit } from '@shared/git'
-import { HISTORY_WIP_OID, type HistoryScope } from '@shared/git-history-graph'
+import {
+  HISTORY_WIP_OID,
+  selectVisibleHistoryRefs,
+  type HistoryScope,
+} from '@shared/git-history-graph'
 import { fullTime, mediumAgo } from '@renderer/lib/format'
 import { useClock } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { GitIconButton } from '../parts/button'
 import { GitRowEnd, GitRowMain } from '../parts/list'
+import { commitPeople, formatCommitAuthorsList } from './commit-authors-model'
 import { HistoryRefBadges } from './history-ref-badges'
 
 export interface HistoryCommitRowProps {
@@ -49,9 +55,11 @@ export interface HistoryCommitRowProps {
 const HistoryCommitTime = memo(function HistoryCommitTime({
   authoredAt,
   language,
+  className,
 }: {
   authoredAt: number
   language: string
+  className?: string
 }) {
   const relative = useClock((now) => {
     void language
@@ -64,7 +72,10 @@ const HistoryCommitTime = memo(function HistoryCommitTime({
 
   return (
     <span
-      className="shrink-0 text-right text-caption whitespace-nowrap text-tertiary tabular"
+      className={cn(
+        'shrink-0 text-right text-caption whitespace-nowrap text-tertiary tabular',
+        className,
+      )}
       title={exact}
     >
       {relative}
@@ -102,6 +113,7 @@ export const HistoryCommitRow = memo(function HistoryCommitRow({
   onContextMenu,
   onOpenMenu,
 }: HistoryCommitRowProps) {
+  const { t } = useTranslation('git')
   const [actionsMounted, setActionsMounted] = useState(selected || actionsOpen)
   if ((selected || actionsOpen) && !actionsMounted) setActionsMounted(true)
 
@@ -127,6 +139,33 @@ export const HistoryCommitRow = memo(function HistoryCommitRow({
     [commit, onOpenMenu],
   )
 
+  const separator = t('pane.history.authors.separator')
+  const authorNames = useMemo(
+    () => formatCommitAuthorsList(commitPeople(commit), separator),
+    [commit, separator],
+  )
+  const visibleRefNames = useMemo(() => {
+    if (commit.refs.length === 0) return ''
+    const { visible } = selectVisibleHistoryRefs(commit.refs, {
+      scope,
+      shortOid: commit.shortOid,
+      remotes,
+      maxVisible: variant === 'table' ? 3 : 2,
+    })
+    return visible.map((ref) => ref.label).join(', ')
+  }, [commit.refs, commit.shortOid, remotes, scope, variant])
+  const relativeTime = useClock((now) => {
+    void language
+    return mediumAgo(commit.authoredAt, now)
+  })
+  const rowAriaLabel = useMemo(() => {
+    const parts = [commit.subject]
+    if (visibleRefNames) parts.push(visibleRefNames)
+    if (authorNames) parts.push(authorNames)
+    if (relativeTime) parts.push(relativeTime)
+    return parts.join(', ')
+  }, [authorNames, commit.subject, relativeTime, visibleRefNames])
+
   const badges =
     commit.refs.length > 0 ? (
       <HistoryRefBadges
@@ -140,7 +179,11 @@ export const HistoryCommitRow = memo(function HistoryCommitRow({
 
   const showRowMenu = onOpenMenu !== undefined && variant === 'list'
   const trailing = trailingSlot ?? (
-    <HistoryCommitTime authoredAt={commit.authoredAt} language={language} />
+    <HistoryCommitTime
+      authoredAt={commit.authoredAt}
+      language={language}
+      className={authorSlot ? 'w-[calc(64px*var(--ui-scale))]' : undefined}
+    />
   )
 
   return (
@@ -164,6 +207,7 @@ export const HistoryCommitRow = memo(function HistoryCommitRow({
       <GitRowMain
         ref={setRef}
         role="option"
+        aria-label={rowAriaLabel}
         aria-selected={selected}
         aria-expanded={expanded}
         aria-setsize={totalCount}

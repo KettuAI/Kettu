@@ -405,6 +405,10 @@ export type DocTarget =
       ref: string | null
       /** When true with a non-null `ref`, compares `ref` against the working tree. */
       toWorkingTree?: boolean
+      /** Optional base commit when comparing two refs (e.g. a PR merge-base to head). */
+      baseRef?: string | null
+      /** Pull/merge request URL when this diff belongs to a PR's changed files list. */
+      prUrl?: string
       /** The same file as the project names it, or null when it lies outside the project. */
       projectFile: string | null
       /** Repository root when viewing a diff from a sub-repository or added repository folder. */

@@ -34,6 +34,8 @@ import { pointAnchor, type GitContextMenuAnchor } from '../parts/context-menu-an
 import { GIT_ROW_HEIGHT, gitVirtualRowsGlide } from '../parts/list-rows'
 import { BranchSwitcherPopover, type BranchFromCommit } from '../switcher'
 import { loadCommit } from '../use-git-data'
+import { CommitAuthors } from './commit-authors'
+import { commitPeople } from './commit-authors-model'
 import { CommitContextMenuItems } from './commit-menu'
 import { HistoryCommitDetails } from './history-commit-details'
 import { HistoryCommitRow, HistoryWipRow } from './history-commit-row'
@@ -46,13 +48,16 @@ const OVERSCAN_ROWS = 18
 const WINDOW_HYSTERESIS_ROWS = 5
 const LOAD_MORE_THRESHOLD_PX = 240
 const DEFAULT_EXPANDED_HEIGHT = 120
+const WIDE_ROW_AUTHOR_MIN_WIDTH = 560
 
 interface VirtualRange {
   start: number
   end: number
+  visibleStart: number
+  visibleEnd: number
 }
 
-const EMPTY_RANGE: VirtualRange = { start: 0, end: 0 }
+const EMPTY_RANGE: VirtualRange = { start: 0, end: 0, visibleStart: 0, visibleEnd: 0 }
 
 function rowTopAt(
   index: number,
@@ -108,6 +113,8 @@ function computeVirtualRange(
   return {
     start: Math.max(0, visibleStart - OVERSCAN_ROWS),
     end: Math.min(totalRows, visibleEnd + OVERSCAN_ROWS),
+    visibleStart,
+    visibleEnd: Math.min(totalRows, visibleEnd),
   }
 }
 
@@ -153,6 +160,8 @@ export function HistoryPage({
     oid: null,
   })
   const [expandedHeight, setExpandedHeight] = useState(DEFAULT_EXPANDED_HEIGHT)
+  const [viewportWidth, setViewportWidth] = useState(0)
+  const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null)
   const expandedOid = expandedState.key === viewKey ? expandedState.oid : null
 
   const [menuState, setMenuState] = useState<{
@@ -166,7 +175,11 @@ export function HistoryPage({
     anchor: GitContextMenuAnchor
   } | null>(null)
 
-  const scrollRef = useRef<HTMLDivElement>(null)
+  const scrollRef = useRef<HTMLDivElement | null>(null)
+  const bindScrollRef = useCallback((el: HTMLDivElement | null) => {
+    scrollRef.current = el
+    setScrollEl(el)
+  }, [])
   const listRef = useRef<HTMLDivElement>(null)
   const rowRefs = useRef(new Map<string, HTMLButtonElement>())
   const viewportHeightRef = useRef(DEFAULT_VIEWPORT_HEIGHT)
@@ -249,6 +262,9 @@ export function HistoryPage({
         force ||
         existing.end > cur.totalRows ||
         existing.start >= existing.end ||
+        Math.abs(existing.visibleStart - visibleStart) >= WINDOW_HYSTERESIS_ROWS ||
+        Math.abs(existing.visibleEnd - Math.min(cur.totalRows, visibleEnd)) >=
+          WINDOW_HYSTERESIS_ROWS ||
         (existing.start > 0 && visibleStart < existing.start + WINDOW_HYSTERESIS_ROWS) ||
         (existing.end < cur.totalRows && visibleEnd > existing.end - WINDOW_HYSTERESIS_ROWS)
       if (!needUpdate) return existing
@@ -260,7 +276,12 @@ export function HistoryPage({
         cur.expandedRowIndex,
         cur.effectiveExpandedHeight,
       )
-      return next.start === existing.start && next.end === existing.end ? existing : next
+      return next.start === existing.start &&
+        next.end === existing.end &&
+        next.visibleStart === existing.visibleStart &&
+        next.visibleEnd === existing.visibleEnd
+        ? existing
+        : next
     })
   }, [])
 
@@ -283,20 +304,21 @@ export function HistoryPage({
   }, [effectiveExpandedHeight, expandedRowIndex, rowHeight, syncRange, totalRows])
 
   useEffect(() => {
-    const scroller = scrollRef.current
-    if (!scroller) return
+    if (!scrollEl) return
     const measure = () => {
-      const nextHeight = scroller.clientHeight
+      const nextWidth = scrollEl.clientWidth
+      if (nextWidth > 0) setViewportWidth((prev) => (prev === nextWidth ? prev : nextWidth))
+      const nextHeight = scrollEl.clientHeight
       if (nextHeight <= 0) return
       viewportHeightRef.current = nextHeight
-      syncRange(scroller.scrollTop, nextHeight)
+      syncRange(scrollEl.scrollTop, nextHeight)
     }
     measure()
     if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(measure)
-    observer.observe(scroller)
+    observer.observe(scrollEl)
     return () => observer.disconnect()
-  }, [syncRange])
+  }, [scrollEl, syncRange])
 
   useEffect(
     () => () => {
@@ -638,10 +660,15 @@ export function HistoryPage({
   const clampedEnd = Math.min(range.end, totalRows)
   const expandedCommit =
     activeExpandedOid !== null ? (graph.commitsByOid.get(activeExpandedOid) ?? null) : null
+  const showDefaultRowAuthors =
+    !renderRowAuthor && viewportWidth >= WIDE_ROW_AUTHOR_MIN_WIDTH * scale
+  const isGitHubRepo = Boolean(
+    status.remote?.github || (status.push?.kind === 'remote' && status.push.github),
+  )
 
   return (
     <div
-      ref={scrollRef}
+      ref={bindScrollRef}
       onScroll={handleScroll}
       onKeyDown={handleKeyDown}
       data-history-pane={status.projectPath}
@@ -700,6 +727,22 @@ export function HistoryPage({
           const isActiveMatch = searchActive && search.activeCommitOid === commit.oid
           const isSelected = activeExpandedOid === commit.oid || isActiveMatch
           const offBranch = graph.headAncestors !== null && !graph.headAncestors.has(commit.oid)
+          const inView = index >= range.visibleStart && index < range.visibleEnd
+          const rowAuthorSlot = renderRowAuthor ? (
+            renderRowAuthor(commit)
+          ) : showDefaultRowAuthors ? (
+            <CommitAuthors
+              people={commitPeople(commit)}
+              size={18}
+              mode="list"
+              projectPath={status.projectPath}
+              commitOid={commit.oid}
+              onRemote={commit.onRemote}
+              isGitHubRepo={isGitHubRepo}
+              lookupActive={inView}
+              className="w-[calc(124px*var(--ui-scale))] shrink-0 text-small text-tertiary"
+            />
+          ) : undefined
 
           return (
             <HistoryCommitRow
@@ -716,7 +759,7 @@ export function HistoryPage({
               dimmed={searchActive && !isMatched}
               activeMatch={isActiveMatch}
               language={i18n.language}
-              authorSlot={renderRowAuthor?.(commit)}
+              authorSlot={rowAuthorSlot}
               actionsOpen={menuOpen && menuState?.commit.oid === commit.oid}
               moreLabel={t('pane.history.commitActions')}
               style={rowStyle}

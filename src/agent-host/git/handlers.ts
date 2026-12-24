@@ -134,18 +134,32 @@ export function gitHandlers(deps: GitHandlerDeps): Pick<Handlers, GitMethod> {
       }
       return gitProjectCall(projectPath, (g, p) => g.mergePullRequest(p, request))
     },
+    'git.checkFailures': ({ projectPath, url }) =>
+      gitProjectCall(projectPath, (g, p) => g.checkFailures(p, url)),
+    'git.pullRequestFiles': ({ projectPath, url }) =>
+      gitProjectCall(projectPath, (g, p) => g.pullRequestFiles(p, url)),
     'git.commit': ({ projectPath, oid }) => gitProjectCall(projectPath, (g, p) => g.commit(p, oid)),
     'git.changes': ({ projectPath }) => gitProjectCall(projectPath, (g, p) => g.changes(p)),
     'git.commitMessage': ({ projectPath, paths }) => commitMessage(projectPath, paths),
     'git.pullRequestDraft': ({ projectPath, base }) => pullRequestDraft(projectPath, base),
     'git.incoming': ({ projectPath, from }) =>
       gitProjectCall(projectPath, (g, p) => g.incoming(p, from)),
-    'git.fileDiff': ({ projectPath, path, oldPath, ref, toWorkingTree }) =>
+    'git.fileDiff': ({ projectPath, path, oldPath, ref, baseRef, toWorkingTree }) =>
       gitProjectCall(projectPath, (g, p) =>
-        g.fileDiff(p, path, oldPath, ref, (file) => encodingChoice(p, file), toWorkingTree),
+        g.fileDiff(
+          p,
+          path,
+          oldPath,
+          ref,
+          (file) => encodingChoice(p, file),
+          baseRef,
+          toWorkingTree,
+        ),
       ),
-    'git.diffImages': ({ projectPath, path, oldPath, ref, toWorkingTree }) =>
-      gitProjectCall(projectPath, (g, p) => g.diffImages(p, path, oldPath, ref, toWorkingTree)),
+    'git.diffImages': ({ projectPath, path, oldPath, ref, baseRef, toWorkingTree }) =>
+      gitProjectCall(projectPath, (g, p) =>
+        g.diffImages(p, path, oldPath, ref, baseRef, toWorkingTree),
+      ),
     'git.branches': ({ projectPath }) => gitProjectCall(projectPath, (g, p) => g.branches(p)),
     'git.graph': ({ projectPath, limit, skip, head }) =>
       gitProjectCall(projectPath, (g, p) => g.graph(p, { limit, skip, head })),
@@ -212,6 +226,8 @@ export function gitHandlers(deps: GitHandlerDeps): Pick<Handlers, GitMethod> {
         }
       }),
     'git.avatarUrl': ({ login }) => gitCall((g) => g.avatarUrl(login)),
+    'git.commitAuthorAvatars': ({ projectPath, commits }) =>
+      gitProjectCall(projectPath, (g, p) => g.commitAuthorAvatars(p, commits)),
     'git.currentPullRequest': ({ projectPath }) =>
       gitProjectCall(projectPath, (g, p) => g.currentPullRequest(p)),
     'git.tools': () => gitCall((g) => g.tools()),

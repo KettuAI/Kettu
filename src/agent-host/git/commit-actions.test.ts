@@ -889,7 +889,7 @@ describe('commit actions on a git repository', () => {
     ])
     expect(files.find((file) => file.path === 'untracked.txt')?.insertions).toBe(2)
 
-    const diff = await service.fileDiff(fixture.repo, 'a.txt', null, baseOid, undefined, true)
+    const diff = await service.fileDiff(fixture.repo, 'a.txt', null, baseOid, undefined, null, true)
     expect(diff.oldText).toBe('init-a\n')
     expect(diff.newText).toBe('v2\nline2\nline3\n')
 
@@ -899,6 +899,7 @@ describe('commit actions on a git repository', () => {
       null,
       baseOid,
       undefined,
+      null,
       true,
     )
     expect(untrackedDiff.oldText).toBeNull()

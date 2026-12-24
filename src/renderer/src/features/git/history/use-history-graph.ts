@@ -43,10 +43,11 @@ function layoutOptionsFor(
   scope: HistoryScope,
   maxColumns: number | undefined,
   wipParentOid: string | null,
+  headOid: string | null = null,
 ) {
   return scope === 'branch'
-    ? { linear: true, wipParentOid }
-    : { linear: false, maxColumns, wipParentOid }
+    ? { linear: true, wipParentOid, headOid }
+    : { linear: false, maxColumns, wipParentOid, headOid }
 }
 
 function emptyState(
@@ -96,7 +97,7 @@ function buildStateFromPage(
   const wipParentOid = hasChanges && commits.length > 0 ? page.headOid : null
   const layout = computeHistoryGraphLayout(
     commits,
-    layoutOptionsFor(scope, maxColumns, wipParentOid),
+    layoutOptionsFor(scope, maxColumns, wipParentOid, page.headOid),
   )
   return {
     key,
@@ -295,10 +296,15 @@ export function useHistoryGraph({
   const layout = useMemo(() => {
     if (!active.loaded || active.commits.length === 0) return active.layout
     const desiredWipParent = hasChanges ? active.headOid : null
-    if (active.layout.wipParentOid === desiredWipParent) return active.layout
+    if (
+      active.layout.wipParentOid === desiredWipParent &&
+      active.layout.headOid === active.headOid
+    ) {
+      return active.layout
+    }
     return computeHistoryGraphLayout(
       active.commits,
-      layoutOptionsFor(scope, maxColumns, desiredWipParent),
+      layoutOptionsFor(scope, maxColumns, desiredWipParent, active.headOid),
     )
   }, [active.commits, active.headOid, active.layout, active.loaded, hasChanges, maxColumns, scope])
 

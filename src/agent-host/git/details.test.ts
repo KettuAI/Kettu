@@ -980,4 +980,43 @@ describe('readDiffImages', () => {
       await fixture.cleanup()
     }
   })
+
+  it('extracts Co-authored-by trailers and strips them from commit details body', async () => {
+    const fixture = await createRepoFixture({ 'a.txt': 'one\n' })
+    try {
+      await writeRepoFiles(fixture.repo, { 'a.txt': 'two\n' })
+      gitSync(fixture.repo, 'add', 'a.txt')
+      gitSync(
+        fixture.repo,
+        'commit',
+        '-q',
+        '-m',
+        [
+          'feat(refund): lock order',
+          '',
+          'Lock the order before writing the refund.',
+          '',
+          'Reviewed-by: Alex <alex@example.com>',
+          'Co-authored-by: Mia Zhou <mia@example.com>',
+          'Co-authored-by: Test Author <TEST@EXAMPLE.COM>',
+          'Co-authored-by: Sam Park <sam@example.com>',
+        ].join('\n'),
+      )
+      const oid = gitSync(fixture.repo, 'rev-parse', 'HEAD')
+      const details = await readCommitDetails(fixture.exec, fixture.repo, oid)
+      expect(details.coAuthors).toEqual([
+        { name: 'Mia Zhou', email: 'mia@example.com' },
+        { name: 'Sam Park', email: 'sam@example.com' },
+      ])
+      expect(details.body).toBe(
+        [
+          'Lock the order before writing the refund.',
+          '',
+          'Reviewed-by: Alex <alex@example.com>',
+        ].join('\n'),
+      )
+    } finally {
+      await fixture.cleanup()
+    }
+  })
 })

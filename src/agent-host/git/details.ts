@@ -86,6 +86,7 @@ export async function readCommitDetails(
     body: parsed.body,
     authorName: parsed.authorName,
     authorEmail: parsed.authorEmail,
+    coAuthors: parsed.coAuthors,
     authoredAt: parsed.time * 1000,
     files,
   }
@@ -401,9 +402,11 @@ async function readBoundedPatch(
   oldPath: string | null,
   ref: string | null,
   choice: EncodingChoice,
+  baseRef: string | null = null,
   toWorkingTree = false,
 ): Promise<BoundedPatchResult> {
   const renamed = oldPath !== null && oldPath !== path
+  const oldRev = ref === null ? 'HEAD' : toWorkingTree ? ref : (baseRef ?? `${ref}^`)
   const args = [
     '-c',
     'core.quotepath=false',
@@ -416,7 +419,7 @@ async function readBoundedPatch(
     '--dst-prefix=b/',
     ...(renamed ? ['-C'] : []),
     '-U3',
-    ...(ref === null ? ['HEAD'] : toWorkingTree ? [ref] : [`${ref}^`, ref]),
+    ...(ref === null ? ['HEAD'] : toWorkingTree ? [ref] : [oldRev, ref]),
     '--',
     ...(renamed ? [oldPath, path] : [path]),
   ]
@@ -439,12 +442,7 @@ async function readBoundedPatch(
   const bytes = bytesOf(result)
   const { patch, ...encoding } = await decodePatch(bytes, choice, (side) =>
     side === 'before'
-      ? startOf(
-          exec,
-          root,
-          ref === null ? 'HEAD' : toWorkingTree ? ref : `${ref}^`,
-          oldPath ?? path,
-        )
+      ? startOf(exec, root, oldRev, oldPath ?? path)
       : startOf(exec, root, toWorkingTree ? null : ref, path),
   )
   if (bytes.length > DIFF_PATCH_MAX_BYTES) {
@@ -461,8 +459,9 @@ async function readBoundedPatch(
 
 /**
  * The two sides of a file's change: `HEAD` against the working tree when `ref` is null, else
- * the commit against its first parent. `oldPath` names the file before a rename. The text is only
- * for showing: each side is decoded from its own encoding, or from the one of `choice`.
+ * `ref` against `baseRef` (or its first parent when `baseRef` is null). `oldPath` names the file
+ * before a rename. The text is only for showing: each side is decoded from its own encoding, or
+ * from the one of `choice`.
  */
 export async function readFileDiff(
   exec: Exec,
@@ -472,18 +471,20 @@ export async function readFileDiff(
   ref: string | null,
   unborn: boolean,
   choice: EncodingChoice = NO_CHOICE,
+  baseRef: string | null = null,
   toWorkingTree = false,
 ): Promise<FileDiff> {
   insideRoot(root, path)
   if (oldPath !== null) insideRoot(root, oldPath)
   const oldName = oldPath ?? path
   const workingTree = ref === null || toWorkingTree
+  const oldRev = ref === null ? 'HEAD' : toWorkingTree ? ref : (baseRef ?? `${ref}^`)
   const [oldSide, newSide] = await Promise.all([
     ref === null
       ? unborn
         ? MISSING
         : blobSide(exec, root, 'HEAD', oldName, true)
-      : blobSide(exec, root, toWorkingTree ? ref : `${ref}^`, oldName, toWorkingTree),
+      : blobSide(exec, root, oldRev, oldName, toWorkingTree),
     workingTree ? diskSide(root, path) : blobSide(exec, root, ref, path),
   ])
   const decoded = decodeSides(oldSide.bytes ?? NOTHING, newSide.bytes ?? NOTHING, choice)
@@ -491,7 +492,16 @@ export async function readFileDiff(
     oldSide.binary || newSide.binary || decoded.before === null || decoded.after === null
   const tooLarge = !binary && (oldSide.tooLarge || newSide.tooLarge)
   if (tooLarge && oldSide.present && newSide.present) {
-    const fallback = await readBoundedPatch(exec, root, path, oldPath, ref, choice, toWorkingTree)
+    const fallback = await readBoundedPatch(
+      exec,
+      root,
+      path,
+      oldPath,
+      ref,
+      choice,
+      baseRef,
+      toWorkingTree,
+    )
     if (fallback.kind === 'binary') {
       return {
         path,
@@ -561,6 +571,7 @@ export async function readDiffImages(
   oldPath: string | null,
   ref: string | null,
   unborn: boolean,
+  baseRef: string | null = null,
   toWorkingTree = false,
 ): Promise<DiffImages | null> {
   insideRoot(root, path)
@@ -573,7 +584,7 @@ export async function readDiffImages(
       : blobSide(
           exec,
           root,
-          ref === null ? 'HEAD' : toWorkingTree ? ref : `${ref}^`,
+          ref === null ? 'HEAD' : toWorkingTree ? ref : (baseRef ?? `${ref}^`),
           oldName,
           workingTree,
           DIFF_IMAGE_LIMIT,

@@ -176,6 +176,10 @@ export interface DiffTarget {
   ref: string | null
   /** When true with a non-null `ref`, compares that commit against the working tree. */
   toWorkingTree?: boolean
+  /** Optional base commit when comparing two refs, such as a pull request's merge-base to head. */
+  baseRef?: string | null
+  /** Pull/merge request URL when this diff belongs to a PR's changed files list. */
+  prUrl?: string
   /** The same file as the Files pane names it, or null when it lies outside the project. */
   projectFile: string | null
   /** Repository root when viewing a diff from a sub-repository or added repository folder. */
@@ -1374,12 +1378,17 @@ function setFiles(projectPath: string, files: OpenFile[]): void {
 
 export const diffKey = (projectPath: string, id: string): string => `${projectPath}\0${id}`
 
-/** A diff tab's id within its panel: optional repo root, the commit, then the file. */
+/** A diff tab's id within its panel: optional repo root, the commit or span, then the file. */
 export const diffId = (
-  target: Pick<DiffTarget, 'path' | 'ref' | 'repoPath' | 'toWorkingTree'>,
+  target: Pick<DiffTarget, 'path' | 'ref' | 'baseRef' | 'repoPath' | 'toWorkingTree'>,
 ): string => {
-  const scope = target.toWorkingTree && target.ref ? `${target.ref}..wt` : (target.ref ?? '')
-  return target.repoPath ? `${target.repoPath}\0${scope}:${target.path}` : `${scope}:${target.path}`
+  const span =
+    target.toWorkingTree && target.ref
+      ? `${target.ref}..wt`
+      : target.baseRef
+        ? `${target.baseRef}..${target.ref ?? ''}`
+        : (target.ref ?? '')
+  return target.repoPath ? `${target.repoPath}\0${span}:${target.path}` : `${span}:${target.path}`
 }
 
 /** Forgets what a closed tab read, unless another panel of the project still has the tab. */
@@ -2773,13 +2782,14 @@ async function readDiff(projectPath: string, target: DiffTarget): Promise<void> 
     )
   }
   try {
-    const { path, oldPath, ref, repoPath, toWorkingTree } = target
+    const { path, oldPath, ref, baseRef, repoPath, toWorkingTree } = target
     settle({
       result: await host('git.fileDiff', {
         projectPath: repoPath ?? projectPath,
         path,
         oldPath,
         ref,
+        ...(baseRef ? { baseRef } : {}),
         ...(toWorkingTree ? { toWorkingTree: true } : {}),
       }),
       error: null,
@@ -2803,7 +2813,7 @@ export function showOpenDiff(projectPath: string, target: DiffTarget): void {
  * `preview` open the preview tab's place, else a new tab.
  */
 export function openDiff(projectPath: string, target: DiffTarget, options?: OpenDocOptions): void {
-  const { path, oldPath, ref, projectFile, repoPath, toWorkingTree } = target
+  const { path, oldPath, ref, baseRef, prUrl, projectFile, repoPath, toWorkingTree } = target
   const tab: Extract<DocTab, { kind: 'diff' }> = {
     kind: 'diff',
     id: diffId(target),
@@ -2811,6 +2821,8 @@ export function openDiff(projectPath: string, target: DiffTarget, options?: Open
     oldPath,
     ref,
     ...(toWorkingTree ? { toWorkingTree: true } : {}),
+    ...(baseRef && { baseRef }),
+    ...(prUrl && { prUrl }),
     projectFile,
     ...(repoPath && { repoPath }),
     preview: options?.preview ?? false,
