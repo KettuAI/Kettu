@@ -821,6 +821,7 @@
     "online": "{{platform}} · Online",
     "offline": "Offline · usable once online",
     "unanswered": "Can't check right now",
+    "paused": "Can't check: macOS paused Kettu, out of memory",
     "added": "Added",
     "noProjects": "No projects on this computer yet",
     "noMatch": "Nothing matches",

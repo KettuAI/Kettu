@@ -197,6 +197,23 @@
   color: var(--text-primary);
 }
 
+/* A compact field sitting on the window gray, such as History's search bar. */
+.kg-field {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  height: var(--control-height);
+  padding-inline: calc(8px * var(--spacing-scale));
+  border: var(--git-line-width) solid var(--git-button-line);
+  border-radius: var(--git-button-radius);
+  background: var(--git-well);
+  color: var(--text-primary);
+}
+.kg-field:focus-within {
+  border-color: var(--control-on);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--control-on) 22%, transparent);
+}
+
 /* The branch popover: 360 px wide, 38 px header, 36 px section titles, 26 px rows. */
 .kg-pop__head {
   display: flex;

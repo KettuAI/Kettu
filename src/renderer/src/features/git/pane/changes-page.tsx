@@ -43,6 +43,7 @@ import {
 } from '@renderer/stores/git'
 import { diffId, openFile } from '@renderer/stores/files'
 import { useViewStore } from '@renderer/stores/view'
+import { conflictsFirst } from '../change-order'
 import { openChangeDiff, repoFileInProject } from '../open-change-diff'
 import { handOffText } from '../hand-off'
 import { GitSection } from '../parts/bar'
@@ -84,7 +85,7 @@ function pointAnchor(x: number, y: number): VirtualAnchor {
   }
 }
 
-// Opening a full diff or file from a row keeps a dedicated tab right after the Git tab.
+// What a row opens goes right after the Git tab; a file keeps a tab of its own.
 const KEPT = { fromPanel: true }
 
 /** The working tree's changed files, ticked for the next commit; each row expands its diff inline. */
@@ -136,11 +137,7 @@ export function ChangesPage({
     requestAnimationFrame(() => textarea.current?.focus())
   }, [data, error, ask, projectPath, textarea])
 
-  const files = useMemo(
-    () =>
-      (data ?? []).toSorted((a, b) => +(b.status === 'conflicted') - +(a.status === 'conflicted')),
-    [data],
-  )
+  const files = useMemo(() => conflictsFirst(data ?? []), [data])
   const filesRef = useRef(files)
   useLayoutEffect(() => {
     filesRef.current = files
@@ -525,8 +522,13 @@ const FileEntry = memo(function FileEntry({
       : panelProjectPath
         ? repoFileInProject(root, panelProjectPath, file.path)
         : projectRelative(root, status.projectPath, file.path)
+  // In the preview tab, which stepping on to the next file keeps to.
   const openDiffTab = (): void =>
-    openChangeDiff(status, file, null, panelProjectPath ? { ...KEPT, panelProjectPath } : KEPT)
+    openChangeDiff(status, file, null, {
+      ...KEPT,
+      preview: true,
+      ...(panelProjectPath && { panelProjectPath }),
+    })
   const openProjectFile = (): void => {
     if (inProject !== null) openFile(targetFolder, inProject, null, KEPT)
   }

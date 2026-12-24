@@ -557,6 +557,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'git.pullRequestDraft': AGENT_MS,
   'git.incoming': AGENT_MS,
   'git.fileDiff': AGENT_MS,
+  'git.diffImages': AGENT_MS,
   'git.branches': AGENT_MS,
   'git.graph': AGENT_MS,
   'git.switchBranch': NONE,

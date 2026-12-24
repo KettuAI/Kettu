@@ -171,18 +171,18 @@ async function shapeRecords(file: string): Promise<unknown[]> {
   return records
 }
 
-export function claudeModelRequests(deps: {
+export interface ClaudeRecordDeps {
   platform: Platform
   home: string
   env(): Promise<Record<string, string | undefined>>
-}): ModelRequestsReader {
-  const found = new Map<string, string>()
-  const summaries = new Map<
-    string,
-    { size: number; mtimeMs: number; summary: ModelRequestsOverview }
-  >()
+}
 
-  const fileOf = async (target: RequestsTarget): Promise<string | null> => {
+/** Finds the file Claude Code keeps of a session or a sub-agent; null when it has none. */
+export function claudeRecordFile(
+  deps: ClaudeRecordDeps,
+): (target: RequestsTarget) => Promise<string | null> {
+  const found = new Map<string, string>()
+  return async (target) => {
     if (harnessOf(target.agentId) !== 'claude-code') return null
     const key = `${target.parentAcpSessionId ?? ''}/${target.acpSessionId}`
     const known = found.get(key)
@@ -210,6 +210,14 @@ export function claudeModelRequests(deps: {
     if (found.size > REMEMBERED) found.delete(found.keys().next().value!)
     return file
   }
+}
+
+export function claudeModelRequests(deps: ClaudeRecordDeps): ModelRequestsReader {
+  const summaries = new Map<
+    string,
+    { size: number; mtimeMs: number; summary: ModelRequestsOverview }
+  >()
+  const fileOf = claudeRecordFile(deps)
 
   return {
     async page(target, before) {

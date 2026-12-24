@@ -4211,6 +4211,9 @@ describe('side questions', () => {
   })
 })
 
+/** What the threads of `threadResponse` run on. */
+const RAN = { model: 'gpt-6.1-sol', effort: 'medium' }
+
 describe('limits and subagents', () => {
   it('reports a subagent thread to its parent, with its turns, and stops it on its own', async () => {
     const { server, connection } = await connect()
@@ -4261,7 +4264,7 @@ describe('limits and subagents', () => {
         title: 'Look around',
         description: 'Look around',
       },
-      { kind: 'subagent', sessionId: 'child-1', canCancel: true, title: 'Scout' },
+      { kind: 'subagent', sessionId: 'child-1', canCancel: true, title: 'Scout', ...RAN },
       { kind: 'subagent', sessionId: 'child-1', state: { kind: 'running' } },
       {
         kind: 'subagent',
@@ -4341,6 +4344,7 @@ describe('limits and subagents', () => {
         ...threadResponse('child-explicit').thread,
         parentThreadId: 'thread-parent',
         model: 'gpt-6.3-astra',
+        reasoningEffort: 'high',
         agentNickname: 'AstraWorker',
       },
     })
@@ -4387,6 +4391,10 @@ describe('limits and subagents', () => {
       () =>
         parent.effects.filter((e) => e.kind === 'subagent' && e.state?.kind === 'idle').length >= 2,
     )
+    // Its session shows them from its start on.
+    expect(
+      parent.effects.find((e) => e.kind === 'subagent' && e.sessionId === 'child-explicit'),
+    ).toMatchObject({ model: 'gpt-6.3-astra', effort: 'high' })
     const idleEffects = parent.effects.filter(
       (e) => e.kind === 'subagent' && e.state?.kind === 'idle',
     )
@@ -4420,7 +4428,7 @@ describe('limits and subagents', () => {
     const parent = threadTarget()
     connection.register('thread-1', parent.target)
     expect(parent.effects.filter((e) => e.kind === 'subagent')).toEqual([
-      { kind: 'subagent', sessionId: 'child-early', canCancel: true, title: 'EarlyScout' },
+      { kind: 'subagent', sessionId: 'child-early', canCancel: true, title: 'EarlyScout', ...RAN },
       { kind: 'subagent', sessionId: 'child-early', state: { kind: 'running' } },
     ])
 
@@ -4437,7 +4445,13 @@ describe('limits and subagents', () => {
     const reloaded = threadTarget()
     connection.register('thread-1', reloaded.target)
     expect(reloaded.effects.filter((e) => e.kind === 'subagent')).toEqual([
-      { kind: 'subagent', sessionId: 'child-after-unload', canCancel: true, title: 'reviewer' },
+      {
+        kind: 'subagent',
+        sessionId: 'child-after-unload',
+        canCancel: true,
+        title: 'reviewer',
+        ...RAN,
+      },
     ])
 
     // Explicitly closed parent drops subsequent child effects instead of leaking pending entries.
@@ -4485,7 +4499,7 @@ describe('limits and subagents', () => {
       const freshParent = threadTarget()
       connection.register('parent-later', freshParent.target)
       expect(freshParent.effects.filter((e) => e.kind === 'subagent')).toEqual([
-        { kind: 'subagent', sessionId: 'child-fresh', canCancel: true, title: 'Fresh' },
+        { kind: 'subagent', sessionId: 'child-fresh', canCancel: true, title: 'Fresh', ...RAN },
       ])
     } finally {
       spy.mockRestore()
@@ -4611,18 +4625,25 @@ describe('limits and subagents', () => {
 
     await until(() => parent.effects.filter((e) => e.kind === 'subagent').length >= 9)
     expect(parent.effects.filter((e) => e.kind === 'subagent')).toEqual([
-      { kind: 'subagent', sessionId: 'sub-name', canCancel: true, title: 'Audit OAuth' },
-      { kind: 'subagent', sessionId: 'sub-title', canCancel: true, title: 'Title field' },
-      { kind: 'subagent', sessionId: 'sub-spawn-nick', canCancel: true, title: 'Vega' },
-      { kind: 'subagent', sessionId: 'sub-spawn-role', canCancel: true, title: 'researcher' },
-      { kind: 'subagent', sessionId: 'sub-spawn-path', canCancel: true, title: 'checker' },
+      { kind: 'subagent', sessionId: 'sub-name', canCancel: true, title: 'Audit OAuth', ...RAN },
+      { kind: 'subagent', sessionId: 'sub-title', canCancel: true, title: 'Title field', ...RAN },
+      { kind: 'subagent', sessionId: 'sub-spawn-nick', canCancel: true, title: 'Vega', ...RAN },
+      {
+        kind: 'subagent',
+        sessionId: 'sub-spawn-role',
+        canCancel: true,
+        title: 'researcher',
+        ...RAN,
+      },
+      { kind: 'subagent', sessionId: 'sub-spawn-path', canCancel: true, title: 'checker', ...RAN },
       {
         kind: 'subagent',
         sessionId: 'sub-preview',
         canCancel: true,
         title: 'Check subagent title fallback',
+        ...RAN,
       },
-      { kind: 'subagent', sessionId: 'sub-kind', canCancel: true, title: 'review' },
+      { kind: 'subagent', sessionId: 'sub-kind', canCancel: true, title: 'review', ...RAN },
       {
         kind: 'subagent',
         sessionId: 'sub-name',
@@ -4768,12 +4789,14 @@ describe('limits and subagents', () => {
         sessionId: 'child-meta',
         canCancel: true,
         title: 'Scout',
+        ...RAN,
       },
       {
         kind: 'subagent',
         sessionId: 'child-user-msg',
         canCancel: true,
         title: 'Verify error boundaries',
+        ...RAN,
       },
     ])
 
@@ -4782,7 +4805,13 @@ describe('limits and subagents', () => {
       .effects.filter((e) => e.kind === 'subagent')
     expect(childMetaEffects).toEqual([
       { kind: 'subagent', sessionId: 'grandchild-1', canCancel: true, title: 'leaf' },
-      { kind: 'subagent', sessionId: 'grandchild-1', canCancel: true, title: 'Leaf Verifier' },
+      {
+        kind: 'subagent',
+        sessionId: 'grandchild-1',
+        canCancel: true,
+        title: 'Leaf Verifier',
+        ...RAN,
+      },
     ])
   })
 
@@ -4906,7 +4935,7 @@ describe('limits and subagents', () => {
 
     expect(parent.effects.filter((e) => e.kind === 'subagent')).toEqual([
       { kind: 'subagent', sessionId: 'child-legacy', canCancel: true },
-      { kind: 'subagent', sessionId: 'child-legacy', canCancel: true, title: 'debugger' },
+      { kind: 'subagent', sessionId: 'child-legacy', canCancel: true, title: 'debugger', ...RAN },
     ])
     // Only one thread/read (with includeTurns: true) was needed for child-legacy.
     expect(server.sent('thread/read').filter((r) => r.threadId === 'child-legacy')).toEqual([
@@ -4931,6 +4960,7 @@ describe('limits and subagents', () => {
         sessionId: 'child-direct',
         canCancel: true,
         title: 'Direct Resumed Child',
+        ...RAN,
       },
     ])
   })

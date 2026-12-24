@@ -180,7 +180,7 @@ export function BranchPopover({
                 primary={step.kind === 'pull' || step.kind === 'diverged'}
                 incoming={incoming}
                 onRebase={() => sendHandOff('handOffRebase')}
-                onOpenCommits={() => openPaneTab('commits')}
+                onOpenCommits={() => openPaneTab('history')}
               />
             )}
             {showPush && (
@@ -750,7 +750,7 @@ function NotPushedSection({
             commits={local}
             totalCount={Math.max(unpushedCount, local.length)}
             kind="local"
-            onOpenCommits={() => onOpenPane('commits')}
+            onOpenCommits={() => onOpenPane('history')}
           />
         </div>
       )}

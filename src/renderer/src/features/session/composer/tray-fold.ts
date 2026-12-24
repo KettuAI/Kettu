@@ -59,7 +59,10 @@ function setFoldLevel(tray: HTMLElement, from: number, to: number): void {
 function stepHasEffect(tray: HTMLElement, step: number): boolean {
   switch (step) {
     case 1:
-      return tray.querySelector('.kettu-tray-hit, .k-slot-line__text') !== null
+      return (
+        tray.querySelector('.kettu-tray-hit, .kettu-tray-context__used, .k-slot-line__text') !==
+        null
+      )
     case 2:
       return tray.querySelector('.kettu-tray-speed__unit') !== null
     case 3:
@@ -75,7 +78,7 @@ function stepHasEffect(tray: HTMLElement, step: number): boolean {
     case 8:
       return (
         tray.querySelector(
-          ".kettu-tray-quota:not([data-alert]), .kettu-tray-context:not([data-level='high'], [data-level='full']) > .kettu-tray-meter__percent",
+          ".kettu-tray-link--ran .ks-ran__effort, .kettu-tray-quota:not([data-alert]), .kettu-tray-context:not([data-level='high'], [data-level='full']) > .kettu-tray-meter__percent",
         ) !== null
       )
     default:
