@@ -30,7 +30,10 @@ import { copyOrTell } from '@renderer/lib/clipboard'
 import { hostPath } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { openGitDialog, useGitStore } from '@renderer/stores/git'
-import { executeAbortOperation, executeContinueOperation } from '@renderer/stores/git-commit-actions'
+import {
+  executeAbortOperation,
+  executeContinueOperation,
+} from '@renderer/stores/git-commit-actions'
 import type { MergedRepositoryItem } from '@renderer/stores/project-repos'
 import { BranchSwitcherPopover } from '../switcher'
 import { continueCommand } from '../next-step'

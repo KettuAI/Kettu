@@ -1,19 +1,6 @@
 import type { ComponentProps, ReactNode } from 'react'
 import { DropdownMenu, DropdownMenuContent } from '@renderer/components/ui/dropdown-menu'
-
-/** Virtual anchor at a viewport pointer coordinate for right-click context menus. */
-export interface PointAnchor {
-  getBoundingClientRect: () => DOMRect
-}
-
-export type GitContextMenuAnchor = PointAnchor | HTMLElement | null
-
-/** Creates a zero-size virtual anchor at a pointer coordinate for `GitContextMenu`. */
-export function pointAnchor(x: number, y: number): PointAnchor {
-  return {
-    getBoundingClientRect: () => DOMRect.fromRect({ x, y, width: 0, height: 0 }),
-  }
-}
+import type { GitContextMenuAnchor } from './context-menu-anchor'
 
 /**
  * Shared controlled context / row-action menu for Git lists (commits, files, branches, stashes).

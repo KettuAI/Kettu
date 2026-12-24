@@ -55,7 +55,10 @@ import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { openFile } from '@renderer/stores/files'
 import { ghStateOf, openGitDialog, useGitStore } from '@renderer/stores/git'
-import { executeAbortOperation, executeContinueOperation } from '@renderer/stores/git-commit-actions'
+import {
+  executeAbortOperation,
+  executeContinueOperation,
+} from '@renderer/stores/git-commit-actions'
 import { handOffText } from './hand-off'
 import { mergeMethodNote, mergeMethodText, savedMergeMethod, saveMergeMethod } from './merge-method'
 import {
@@ -68,7 +71,8 @@ import {
 import { openChangeDiff } from './open-change-diff'
 import type { OpenGitPane } from './pane/open-pane'
 import { GitButton, GitIconButton } from './parts/button'
-import { GitContextMenu, pointAnchor, type PointAnchor } from './parts/context-menu'
+import { GitContextMenu } from './parts/context-menu'
+import { pointAnchor, type PointAnchor } from './parts/context-menu-anchor'
 import { LineCounts } from './parts/counts'
 import { GitFileLabel, GitRowMain } from './parts/list'
 import { gitRowsGlide } from './parts/list-rows'

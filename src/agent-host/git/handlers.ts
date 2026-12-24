@@ -192,8 +192,7 @@ export function gitHandlers(deps: GitHandlerDeps): Pick<Handlers, GitMethod> {
       gitProjectCall(projectPath, (g, p) => g.createTag(p, name, oid, message)),
     'git.cherryPick': ({ projectPath, oid }) =>
       gitProjectCall(projectPath, (g, p) => g.cherryPick(p, oid)),
-    'git.revert': ({ projectPath, oid }) =>
-      gitProjectCall(projectPath, (g, p) => g.revert(p, oid)),
+    'git.revert': ({ projectPath, oid }) => gitProjectCall(projectPath, (g, p) => g.revert(p, oid)),
     'git.continueOperation': ({ projectPath, kind }) =>
       gitProjectCall(projectPath, (g, p) => g.continueOperation(p, kind)),
     'git.abortOperation': ({ projectPath, kind }) =>

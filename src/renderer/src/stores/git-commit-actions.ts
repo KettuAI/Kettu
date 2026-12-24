@@ -11,13 +11,16 @@ import type {
 import { toast } from '@renderer/components/ui/toast'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
-import {
-  bumpGraphRevision,
-  openGitDialog,
-  receiveGitStatus,
-  useGitStore,
-  type GitOperationKind,
-} from './git'
+import { openGitDialog, receiveGitStatus, useGitStore, type GitOperationKind } from './git'
+
+function bumpGraphRevision(projectPath: string): void {
+  useGitStore.setState((s) => ({
+    graphRevision: {
+      ...s.graphRevision,
+      [projectPath]: (s.graphRevision[projectPath] ?? 0) + 1,
+    },
+  }))
+}
 
 function dropKey<T>(record: Record<string, T>, key: string): Record<string, T> {
   const next = { ...record }
@@ -201,9 +204,13 @@ export async function executeCherryPick(
   if (res.ok) {
     if (res.result.conflicted) {
       options?.onConflict?.()
-      toast(i18n.t('git:result.cherryPickConflict', { count: res.result.conflicts.length }), undefined, {
-        tone: 'warning',
-      })
+      toast(
+        i18n.t('git:result.cherryPickConflict', { count: res.result.conflicts.length }),
+        undefined,
+        {
+          tone: 'warning',
+        },
+      )
       return false
     }
     const branch = res.result.status.head.branch ?? status.head.branch ?? commit.shortOid
@@ -212,7 +219,11 @@ export async function executeCherryPick(
     })
     return true
   }
-  if (res.failure?.reason === 'would-overwrite' && res.failure.files && res.failure.files.length > 0) {
+  if (
+    res.failure?.reason === 'would-overwrite' &&
+    res.failure.files &&
+    res.failure.files.length > 0
+  ) {
     openGitDialog(status.projectPath, {
       kind: 'commitOverwrite',
       operation: 'cherryPick',
@@ -236,9 +247,13 @@ export async function executeRevert(
   if (res.ok) {
     if (res.result.conflicted) {
       options?.onConflict?.()
-      toast(i18n.t('git:result.revertConflict', { count: res.result.conflicts.length }), undefined, {
-        tone: 'warning',
-      })
+      toast(
+        i18n.t('git:result.revertConflict', { count: res.result.conflicts.length }),
+        undefined,
+        {
+          tone: 'warning',
+        },
+      )
       return false
     }
     toast(i18n.t('git:result.reverted', { oid: commit.shortOid }), undefined, {
@@ -246,7 +261,11 @@ export async function executeRevert(
     })
     return true
   }
-  if (res.failure?.reason === 'would-overwrite' && res.failure.files && res.failure.files.length > 0) {
+  if (
+    res.failure?.reason === 'would-overwrite' &&
+    res.failure.files &&
+    res.failure.files.length > 0
+  ) {
     openGitDialog(status.projectPath, {
       kind: 'commitOverwrite',
       operation: 'revert',
@@ -305,7 +324,11 @@ export async function executeAbortOperation(
     )
     return true
   }
-  if (res.failure?.reason === 'would-overwrite' && res.failure.files && res.failure.files.length > 0) {
+  if (
+    res.failure?.reason === 'would-overwrite' &&
+    res.failure.files &&
+    res.failure.files.length > 0
+  ) {
     openGitDialog(status.projectPath, {
       kind: 'commitOverwrite',
       operation: 'abortOperation',

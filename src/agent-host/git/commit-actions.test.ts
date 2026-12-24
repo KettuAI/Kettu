@@ -282,11 +282,12 @@ describe('commit action validation and stderr parsing', () => {
       request(13, 'git.revert', { projectPath: '/repo', oid }),
       request(14, 'git.continueOperation', { projectPath: '/repo', kind: 'cherry-pick' }),
       request(15, 'git.abortOperation', { projectPath: '/repo', kind: 'revert' }),
+      request(16, 'git.compareWorkingTree', { projectPath: '/repo', oid }),
     ])
     expect(dispatched.map((call) => call.method).sort()).toEqual(
       [...GIT_COMMIT_ACTION_METHODS].sort(),
     )
-    for (const id of [10, 11, 12, 13, 14, 15]) {
+    for (const id of [10, 11, 12, 13, 14, 15, 16]) {
       expect(sent.find((msg) => msg.id === id)).toMatchObject({ type: 'response' })
     }
   })
@@ -889,7 +890,7 @@ describe('commit actions on a git repository', () => {
     expect(files.find((file) => file.path === 'untracked.txt')?.insertions).toBe(2)
 
     const diff = await service.fileDiff(fixture.repo, 'a.txt', null, baseOid, undefined, true)
-    expect(diff.oldText).toBe('base\n')
+    expect(diff.oldText).toBe('init-a\n')
     expect(diff.newText).toBe('v2\nline2\nline3\n')
 
     const untrackedDiff = await service.fileDiff(

@@ -439,7 +439,12 @@ async function readBoundedPatch(
   const bytes = bytesOf(result)
   const { patch, ...encoding } = await decodePatch(bytes, choice, (side) =>
     side === 'before'
-      ? startOf(exec, root, ref === null ? 'HEAD' : toWorkingTree ? ref : `${ref}^`, oldPath ?? path)
+      ? startOf(
+          exec,
+          root,
+          ref === null ? 'HEAD' : toWorkingTree ? ref : `${ref}^`,
+          oldPath ?? path,
+        )
       : startOf(exec, root, toWorkingTree ? null : ref, path),
   )
   if (bytes.length > DIFF_PATCH_MAX_BYTES) {
@@ -486,15 +491,7 @@ export async function readFileDiff(
     oldSide.binary || newSide.binary || decoded.before === null || decoded.after === null
   const tooLarge = !binary && (oldSide.tooLarge || newSide.tooLarge)
   if (tooLarge && oldSide.present && newSide.present) {
-    const fallback = await readBoundedPatch(
-      exec,
-      root,
-      path,
-      oldPath,
-      ref,
-      choice,
-      toWorkingTree,
-    )
+    const fallback = await readBoundedPatch(exec, root, path, oldPath, ref, choice, toWorkingTree)
     if (fallback.kind === 'binary') {
       return {
         path,

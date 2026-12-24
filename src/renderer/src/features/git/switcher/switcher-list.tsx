@@ -46,7 +46,8 @@ import { formatShortcut, isMod } from '@renderer/lib/platform'
 import { useUiScale } from '@renderer/lib/ui-scale'
 import { cn } from '@renderer/lib/utils'
 import { GitSection } from '../parts/bar'
-import { GitContextMenu, pointAnchor, type PointAnchor } from '../parts/context-menu'
+import { GitContextMenu } from '../parts/context-menu'
+import { pointAnchor, type PointAnchor } from '../parts/context-menu-anchor'
 import { GIT_ROW_HEIGHT, gitRowsGlide, gitVirtualRowsGlide } from '../parts/list-rows'
 
 const MAX_VISIBLE_ROWS = 11
@@ -521,10 +522,7 @@ export function SwitcherListView({
             <>
               {!branchMenu.item.current && (
                 <>
-                  <DropdownMenuItem
-                    disabled={busy}
-                    onClick={() => onSelectItem(branchMenu.item)}
-                  >
+                  <DropdownMenuItem disabled={busy} onClick={() => onSelectItem(branchMenu.item)}>
                     <Glyph
                       icon={branchMenu.item.worktree ? FolderLinksIcon : GitBranchIcon}
                       size={14}
@@ -551,7 +549,9 @@ export function SwitcherListView({
               {branchMenu.item.worktree && (
                 <DropdownMenuItem
                   onClick={() =>
-                    void copyOrTell(hostPath((branchMenu.item as SwitcherLocalBranchItem).worktree!))
+                    void copyOrTell(
+                      hostPath((branchMenu.item as SwitcherLocalBranchItem).worktree!),
+                    )
                   }
                 >
                   <Glyph icon={FolderLinksIcon} size={14} />

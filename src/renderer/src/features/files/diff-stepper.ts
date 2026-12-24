@@ -73,7 +73,11 @@ export function useDiffFiles(projectPath: string, diff: DiffTarget, steps: boole
     let live = true
     host('git.compareWorkingTree', { projectPath: repository, oid: ref }).then(
       (list) => live && setCompareState({ key: compareKey, files: list }),
-      () => live && setCompareState((prev) => (prev.key === compareKey ? prev : { key: compareKey, files: [] })),
+      () =>
+        live &&
+        setCompareState((prev) =>
+          prev.key === compareKey ? prev : { key: compareKey, files: [] },
+        ),
     )
     return () => {
       live = false

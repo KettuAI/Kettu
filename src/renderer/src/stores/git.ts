@@ -1737,15 +1737,6 @@ export function bumpStashRevision(projectPath: string): void {
   }))
 }
 
-export function bumpGraphRevision(projectPath: string): void {
-  useGitStore.setState((s) => ({
-    graphRevision: {
-      ...s.graphRevision,
-      [projectPath]: (s.graphRevision[projectPath] ?? 0) + 1,
-    },
-  }))
-}
-
 function send(projectPath: string, request: GitOperationRequest): Promise<GitOperation> {
   switch (request.kind) {
     case 'fetch':

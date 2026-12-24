@@ -83,10 +83,7 @@ export function CreateTagForm({
       </DialogHeader>
       <div className="flex flex-col gap-3">
         <div>
-          <label
-            htmlFor={nameId}
-            className="mb-1.5 block text-control font-medium text-primary"
-          >
+          <label htmlFor={nameId} className="mb-1.5 block text-control font-medium text-primary">
             {t('dialog.createTag.name')}
           </label>
           <Input
@@ -120,10 +117,7 @@ export function CreateTagForm({
           )}
         </div>
         <div>
-          <label
-            htmlFor={messageId}
-            className="mb-1.5 block text-control font-medium text-primary"
-          >
+          <label htmlFor={messageId} className="mb-1.5 block text-control font-medium text-primary">
             {t('dialog.createTag.message')}
           </label>
           <Textarea

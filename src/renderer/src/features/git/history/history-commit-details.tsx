@@ -39,7 +39,8 @@ import { openFile } from '@renderer/stores/files'
 import { CommitAuthorAvatar } from '../commit-author-avatar-view'
 import { openChangeDiff, repoFileInProject } from '../open-change-diff'
 import { GitButton } from '../parts/button'
-import { GitContextMenu, pointAnchor, type PointAnchor } from '../parts/context-menu'
+import { GitContextMenu } from '../parts/context-menu'
+import { pointAnchor, type PointAnchor } from '../parts/context-menu-anchor'
 import { LineCounts } from '../parts/counts'
 import { GitFileLabel, GitRowMain } from '../parts/list'
 import { gitRowsGlide, moveInGitList } from '../parts/list-rows'
@@ -167,15 +168,12 @@ export const HistoryCommitDetails = memo(function HistoryCommitDetails({
     [panelProjectPath, projectPath, repoRoot],
   )
 
-  const handleFileContextMenu = useCallback(
-    (event: MouseEvent<HTMLElement>, file: ChangedFile) => {
-      event.preventDefault()
-      event.stopPropagation()
-      setFileMenu({ file, anchor: pointAnchor(event.clientX, event.clientY) })
-      setFileMenuOpen(true)
-    },
-    [],
-  )
+  const handleFileContextMenu = useCallback((event: MouseEvent<HTMLElement>, file: ChangedFile) => {
+    event.preventDefault()
+    event.stopPropagation()
+    setFileMenu({ file, anchor: pointAnchor(event.clientX, event.clientY) })
+    setFileMenuOpen(true)
+  }, [])
 
   const subject = details.data?.subject ?? commit.subject
   const body = details.data?.body ?? ''
@@ -309,9 +307,7 @@ export const HistoryCommitDetails = memo(function HistoryCommitDetails({
           </DropdownMenuItem>
           {status?.repo && (
             <DropdownMenuItem
-              onClick={() =>
-                handleOpenFile(fileMenu.file, { preview: false, toWorkingTree: true })
-              }
+              onClick={() => handleOpenFile(fileMenu.file, { preview: false, toWorkingTree: true })}
             >
               <Glyph icon={ArrowLeftRightIcon} size={14} />
               <span className="min-w-0 flex-1 truncate">

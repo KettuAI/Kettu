@@ -29,7 +29,8 @@ import { openGitDialog, useGitStore } from '@renderer/stores/git'
 import { executeCherryPick, executeRevert } from '@renderer/stores/git-commit-actions'
 import { openChangeDiff } from '../open-change-diff'
 import { GitButton } from '../parts/button'
-import { GitContextMenu, pointAnchor, type GitContextMenuAnchor } from '../parts/context-menu'
+import { GitContextMenu } from '../parts/context-menu'
+import { pointAnchor, type GitContextMenuAnchor } from '../parts/context-menu-anchor'
 import { GIT_ROW_HEIGHT, gitVirtualRowsGlide } from '../parts/list-rows'
 import { BranchSwitcherPopover, type BranchFromCommit } from '../switcher'
 import { loadCommit } from '../use-git-data'
@@ -445,13 +446,16 @@ export function HistoryPage({
     setMenuOpen(true)
   }, [])
 
-  const handleCreateBranchFromCommit = useCallback((commit: BranchGraphCommit) => {
-    const anchor = rowRefs.current.get(commit.oid) ?? menuState?.anchor ?? null
-    setBranchFromState({
-      commit: { oid: commit.oid, shortOid: commit.shortOid, subject: commit.subject },
-      anchor,
-    })
-  }, [menuState?.anchor])
+  const handleCreateBranchFromCommit = useCallback(
+    (commit: BranchGraphCommit) => {
+      const anchor = rowRefs.current.get(commit.oid) ?? menuState?.anchor ?? null
+      setBranchFromState({
+        commit: { oid: commit.oid, shortOid: commit.shortOid, subject: commit.subject },
+        anchor,
+      })
+    },
+    [menuState?.anchor],
+  )
 
   const handleCreateTagOnCommit = useCallback(
     (commit: BranchGraphCommit) => {

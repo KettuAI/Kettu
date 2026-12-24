@@ -1,8 +1,4 @@
-import {
-  ArchiveArrowUpIcon,
-  ArrowTurnBackwardIcon,
-  Delete02Icon,
-} from '@hugeicons/core-free-icons'
+import { ArchiveArrowUpIcon, ArrowTurnBackwardIcon, Delete02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { StashEntry } from '@shared/git'
 import {

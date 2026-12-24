@@ -6,12 +6,7 @@ import {
   LinkSquare02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import {
-  remoteCommitUrl,
-  remoteHostOf,
-  type CommitSummary,
-  type GitStatus,
-} from '@shared/git'
+import { remoteCommitUrl, remoteHostOf, type CommitSummary, type GitStatus } from '@shared/git'
 import { Button } from '@renderer/components/ui/button'
 import {
   DropdownMenu,
@@ -28,7 +23,8 @@ import { formatShortcut } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { GitButton } from './parts/button'
 import { gitButtonClass } from './parts/button-class'
-import { GitContextMenu, pointAnchor, type PointAnchor } from './parts/context-menu'
+import { GitContextMenu } from './parts/context-menu'
+import { pointAnchor, type PointAnchor } from './parts/context-menu-anchor'
 import { GitRowMain } from './parts/list'
 import { gitRowsGlide } from './parts/list-rows'
 import { POPOVER_COMMITS_SHOWN } from './popover-model'
