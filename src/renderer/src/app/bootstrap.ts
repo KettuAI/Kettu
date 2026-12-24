@@ -382,10 +382,13 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       forgetSessionMedia(event.sessionId)
       invalidateFilePreviewCache({ sessionId: event.sessionId })
       const wasPrepared = preparedRemoved(event.sessionId) || botPreparedRemoved(event.sessionId)
-      if (wasPrepared) noteRemovedPrepared(event.sessionId)
+      const unlisted = wasPrepared || event.prepared === true
+      if (unlisted) noteRemovedPrepared(event.sessionId)
       // A host before 0.1.104 could list a prepared session just before it removed it.
-      if (!wasPrepared || prevSummary) sessionRemoved(event.sessionId)
+      if (!unlisted || prevSummary) sessionRemoved(event.sessionId)
       if (hostId !== null) forgetSessionHost(event.sessionId)
+      // Every window hears of these, most of a session it never knew.
+      if (event.prepared && !prevSummary) return
       if (!prevSummary || prevSummary.archivedAt !== null) {
         scheduleArchivedStatsRefresh(hostId)
       }

@@ -6100,7 +6100,8 @@ export type SessionViewer = { kind: 'host' } | { kind: 'device'; id: string; nam
 export type HostEvent =
   | { type: 'session.patches'; batch: PatchBatch }
   | { type: 'session.summary'; summary: SessionSummary; rev?: number }
-  | { type: 'session.removed'; sessionId: string; rev?: number }
+  // prepared: discarded before its first message, so nothing that still comes for it lists it.
+  | { type: 'session.removed'; sessionId: string; rev?: number; prepared?: true }
   | { type: 'session.returned'; sessionId: string | null }
   | {
       type: 'session.returnedCleared'

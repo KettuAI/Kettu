@@ -1,3 +1,5 @@
+import { lazySoon } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import {
   memo,
   useCallback,
@@ -164,7 +166,6 @@ import {
 } from './cancel-restore'
 import { mentionResolver, NO_SURFACES, pluginRefs, surfaceRefs } from './chips'
 import { composerRunState } from './composer-state'
-import { CrossHostDelegateDialog } from './cross-host-delegate-dialog'
 import {
   buildOriginContextPreview,
   crossHostMenuState,
@@ -239,6 +240,12 @@ import { useAgentNewestLimits, useComposerProviderLimits } from './use-agent-pla
 import { useStableCallback } from './use-stable-callback'
 import type { InputHistoryPosition } from './use-input-history'
 import { useLevelName } from './level-name'
+
+const CrossHostDelegateDialog = lazySoon(() =>
+  import('./cross-host-delegate-dialog').then((module) => ({
+    default: module.CrossHostDelegateDialog,
+  })),
+)
 
 const ATTACH_AGAIN_MS = 60_000
 const attachAsked = new Map<string, number>()
@@ -898,20 +905,22 @@ function CrossHostDelegateModal({
     [originThread, originSessionTitle, originProjectName],
   )
   return (
-    <CrossHostDelegateDialog
-      open
-      onOpenChange={onOpenChange}
-      originSessionId={sessionId}
-      originHostId={hostId}
-      originHostName={originHostName}
-      originSessionTitle={originSessionTitle}
-      originAgentId={agentId}
-      originFullAccess={originFullAccess}
-      initialTask={initialTask}
-      originContextPreview={originContextPreview}
-      targets={crossHostTargets}
-      onDelegated={onDelegated}
-    />
+    <PartBoundary>
+      <CrossHostDelegateDialog
+        open
+        onOpenChange={onOpenChange}
+        originSessionId={sessionId}
+        originHostId={hostId}
+        originHostName={originHostName}
+        originSessionTitle={originSessionTitle}
+        originAgentId={agentId}
+        originFullAccess={originFullAccess}
+        initialTask={initialTask}
+        originContextPreview={originContextPreview}
+        targets={crossHostTargets}
+        onDelegated={onDelegated}
+      />
+    </PartBoundary>
   )
 }
 
