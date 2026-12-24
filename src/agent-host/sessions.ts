@@ -15876,17 +15876,19 @@ export class SessionManager {
     const own = setup.config
     const cacheConfig = attach.fullAccess ? this.defaultConfigForCache(agentId, own, cached) : own
     const poisonedAgyNew = isPoisonedAgySetup(runtime, setup)
-    const replaced =
-      poisonedAgyNew || live.record.provider !== undefined
-        ? []
-        : (this.deps.options?.started(
-            agentId,
-            cacheConfig,
-            pathKey(live.record.projectPath, this.deps.platform),
-            setup.modelLevels,
-            setup.modelSpeeds,
-            live.prepared?.externalConfigChanged ? { externalConfigChanged: true } : undefined,
-          ) ?? [])
+    const replaced = poisonedAgyNew
+      ? []
+      : (this.deps.options?.started(
+          agentId,
+          cacheConfig,
+          pathKey(live.record.projectPath, this.deps.platform),
+          setup.modelLevels,
+          setup.modelSpeeds,
+          {
+            externalConfigChanged: live.prepared?.externalConfigChanged === true,
+            onProvider: live.record.provider !== undefined,
+          },
+        ) ?? [])
     if (own.length > 0 && !poisonedAgyNew && live.record.provider === undefined) {
       void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
     }
@@ -16422,17 +16424,19 @@ export class SessionManager {
           })
         : own
     const poisonedAgyNew = isPoisonedAgySetup(runtime, setup)
-    const replaced =
-      poisonedAgyNew || live.record.provider !== undefined
-        ? []
-        : (this.deps.options?.started(
-            agentId,
-            cacheConfig,
-            pathKey(live.record.projectPath, this.deps.platform),
-            setup.modelLevels,
-            setup.modelSpeeds,
-            live.prepared?.externalConfigChanged ? { externalConfigChanged: true } : undefined,
-          ) ?? [])
+    const replaced = poisonedAgyNew
+      ? []
+      : (this.deps.options?.started(
+          agentId,
+          cacheConfig,
+          pathKey(live.record.projectPath, this.deps.platform),
+          setup.modelLevels,
+          setup.modelSpeeds,
+          {
+            externalConfigChanged: live.prepared?.externalConfigChanged === true,
+            onProvider: live.record.provider !== undefined,
+          },
+        ) ?? [])
     if (own.length > 0 && !poisonedAgyNew && live.record.provider === undefined)
       void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
     this.update(live, {
@@ -17287,17 +17291,19 @@ export class SessionManager {
           })
         : own
     const poisonedAgyNew = isPoisonedAgySetup(runtime, setup)
-    const replaced =
-      poisonedAgyNew || live.record.provider !== undefined
-        ? []
-        : (this.deps.options?.started(
-            agentId,
-            cacheConfig,
-            pathKey(live.record.projectPath, this.deps.platform),
-            setup.modelLevels,
-            setup.modelSpeeds,
-            live.externalConfigChanged ? { externalConfigChanged: true } : undefined,
-          ) ?? [])
+    const replaced = poisonedAgyNew
+      ? []
+      : (this.deps.options?.started(
+          agentId,
+          cacheConfig,
+          pathKey(live.record.projectPath, this.deps.platform),
+          setup.modelLevels,
+          setup.modelSpeeds,
+          {
+            externalConfigChanged: live.externalConfigChanged === true,
+            onProvider: live.record.provider !== undefined,
+          },
+        ) ?? [])
     if (own.length > 0 && !poisonedAgyNew && live.record.provider === undefined)
       void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
     // A remembered value that a later change outside Kettu replaced is not set again.
@@ -21725,24 +21731,23 @@ export class SessionManager {
           this.attach(live, runtime.connection)
           this.attachedOn(live, setup.harnessVersion, false)
           live.sessionDirty = true
-          if (live.record.provider === undefined) {
-            const cachedForRebuild = this.deps.options?.get(agentId)?.config ?? []
-            const rebuildCacheConfig =
-              attach.fullAccess || attach.initialMode !== undefined
-                ? this.defaultConfigForCache(agentId, setup.config, cachedForRebuild, {
-                    explicitMode: attach.initialMode !== undefined,
-                  })
-                : setup.config
-            this.deps.options?.started(
-              agentId,
-              rebuildCacheConfig,
-              pathKey(live.record.projectPath, this.deps.platform),
-              setup.modelLevels,
-              setup.modelSpeeds,
-            )
-            if (setup.config.length > 0) {
-              void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
-            }
+          const cachedForRebuild = this.deps.options?.get(agentId)?.config ?? []
+          const rebuildCacheConfig =
+            attach.fullAccess || attach.initialMode !== undefined
+              ? this.defaultConfigForCache(agentId, setup.config, cachedForRebuild, {
+                  explicitMode: attach.initialMode !== undefined,
+                })
+              : setup.config
+          this.deps.options?.started(
+            agentId,
+            rebuildCacheConfig,
+            pathKey(live.record.projectPath, this.deps.platform),
+            setup.modelLevels,
+            setup.modelSpeeds,
+            { onProvider: live.record.provider !== undefined },
+          )
+          if (setup.config.length > 0 && live.record.provider === undefined) {
+            void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
           }
           this.update(live, {
             acpSessionId: setup.sessionId,
@@ -23329,7 +23334,7 @@ export class SessionManager {
         connection,
         acpSessionId: record.acpSessionId,
       })
-      if (!poisonedAgyRenew && record.provider === undefined) {
+      if (!poisonedAgyRenew) {
         const cachedForRenew = this.deps.options?.get(record.agentId)?.config ?? []
         const renewCacheConfig =
           attach.fullAccess || attach.initialMode !== undefined || attach.initialModel !== undefined
@@ -23344,8 +23349,9 @@ export class SessionManager {
           pathKey(record.projectPath, this.deps.platform),
           modelLevels,
           modelSpeeds,
+          { onProvider: record.provider !== undefined },
         )
-        if (config.length > 0) {
+        if (config.length > 0 && record.provider === undefined) {
           void this.deps.agents.noteOptionsObserved?.(record.agentId, record.projectPath)
         }
       }
@@ -23450,7 +23456,6 @@ export class SessionManager {
           }
           if (
             takeover &&
-            record.provider === undefined &&
             !this.isDegradedAgyConfig(record.agentId, config, {
               provider: record.provider,
               connection,
@@ -23470,8 +23475,9 @@ export class SessionManager {
               pathKey(record.projectPath, this.deps.platform),
               modelLevels,
               modelSpeeds,
+              { onProvider: record.provider !== undefined },
             )
-            if (config.length > 0) {
+            if (config.length > 0 && record.provider === undefined) {
               void this.deps.agents.noteOptionsObserved?.(record.agentId, record.projectPath)
             }
           }
