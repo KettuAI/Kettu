@@ -1,5 +1,6 @@
 // The git service: repository status, pull requests and git events for the agent host.
 
+import { lstat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, posix, win32 } from 'node:path'
 import type { AutoFixContext } from '@shared/autofix'
@@ -113,6 +114,7 @@ import {
   createdPullRequest,
   createPullRequest,
   discardFiles,
+  initRepository,
   logOf,
   publishRepository,
   pullRequestUrlIn,
@@ -2767,6 +2769,19 @@ export function createGitService(
         const root = checkWorkingTree(status)
         const { files } = await selectChanges(status, paths)
         return commitFiles(exec, root, message, files)
+      })
+    },
+
+    init(projectPath) {
+      return exclusive(projectPath, async (status) => {
+        if (status.repo) throw new Error(t('git.alreadyRepository'))
+        try {
+          await lstat(join(status.projectPath, '.git'))
+          throw new Error(t('git.alreadyRepository'))
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error
+        }
+        return initRepository(exec, status.projectPath)
       })
     },
 

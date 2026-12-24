@@ -175,8 +175,9 @@ export function CommitBox({
     if (then !== 'commit') void pushNow(projectPath)
     if (then === 'pullRequest') setGitPaneTab(panel, 'pr')
   }
-  // Mod+Enter does what the box was opened for: a commit, or Commit and push.
-  const primary: Then = box.andPush && pushable ? 'push' : 'commit'
+  // Mod+Enter does what the box was opened for: a commit, Commit and push, or Commit, push and PR.
+  const primary: Then =
+    box.andPr && prOffer ? 'pullRequest' : box.andPush && pushable ? 'push' : 'commit'
 
   return (
     <GitBar dock="bottom" className="@container p-2.5">

@@ -654,6 +654,7 @@ export function projectsValidators(
         paths: gitPaths(o, 'paths'),
       }
     },
+    'git.init': project,
     'git.discardChanges': (params) => {
       const o = fields(params)
       const projectPath = absolutePath(o, 'projectPath', platform)

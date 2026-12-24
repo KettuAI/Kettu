@@ -54,6 +54,7 @@ export type GitOperationKind =
   | 'publishRepo'
   | 'switch'
   | 'commit'
+  | 'init'
   | 'discard'
   | 'stashPush'
   | 'stashApply'
@@ -83,6 +84,7 @@ export type GitOperationRequest =
   | { kind: 'publishRepo'; name: string; visibility: RepositoryVisibility }
   | { kind: 'switch'; branch: string; create: boolean }
   | { kind: 'commit'; message: string; paths: string[] }
+  | { kind: 'init' }
   | { kind: 'discard'; paths?: string[]; entries?: ChangeSelection[] }
   | { kind: 'stashPush'; message?: string; includeUntracked?: boolean }
   | { kind: 'stashApply'; ref: string; oid?: string }
@@ -128,6 +130,7 @@ export type GitDialog =
       log: string
     }
   | { kind: 'newBranch' }
+  | { kind: 'init' }
   | { kind: 'log' }
 
 /** The Git pane's pages. */
@@ -142,6 +145,8 @@ export interface CommitBox {
   drafted: boolean
   /** Mod+Enter commits and pushes, as the box was opened by Commit and push. */
   andPush: boolean
+  /** Mod+Enter also opens the pull request page after pushing. */
+  andPr: boolean
   /** A message is being written, which the box shows whichever page the pane is on. */
   writing: boolean
   /** Why the last draft or commit failed. */
@@ -153,6 +158,7 @@ export const EMPTY_BOX: CommitBox = {
   edited: false,
   drafted: false,
   andPush: false,
+  andPr: false,
   writing: false,
   problem: null,
 }
@@ -161,6 +167,7 @@ export const EMPTY_BOX: CommitBox = {
 export interface CommitAsk {
   only: string[] | null
   andPush: boolean
+  andPr?: boolean
 }
 
 /** A branch's new pull request, which keeps what is typed while the pane shows another page. */
@@ -1761,6 +1768,8 @@ function send(projectPath: string, request: GitOperationRequest): Promise<GitOpe
         message: request.message,
         paths: request.paths,
       })
+    case 'init':
+      return host('git.init', { projectPath })
     case 'discard':
       return host('git.discardChanges', {
         projectPath,

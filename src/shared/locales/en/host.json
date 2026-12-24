@@ -878,6 +878,7 @@
     "ghSignedOut": "The GitHub CLI is not signed in; run \"gh auth login\" in a terminal",
     "busy": "Another git operation is running in this project; try again when it ends",
     "notRepository": "This folder is not a git repository",
+    "alreadyRepository": "This folder is already a git repository",
     "operationInProgress": "Finish the merge or rebase in progress first",
     "conflicts": "Resolve the conflicts first",
     "notAChange": "{{path}} has no uncommitted changes",

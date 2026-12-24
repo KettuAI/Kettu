@@ -26,6 +26,7 @@ export const SWITCH_TIMEOUT_MS = 60_000
 /** Hooks run, so a commit may take a while. */
 export const COMMIT_TIMEOUT_MS = 120_000
 export const DISCARD_TIMEOUT_MS = 60_000
+export const INIT_TIMEOUT_MS = 30_000
 /** The end of a command's output that is kept for the log. */
 export const LOG_LIMIT = 64 * 1024
 
@@ -91,6 +92,11 @@ function checkBranchName(branch: string): string {
 function checkTagName(tag: string): string {
   if (!isValidTagName(tag)) throw new Error(t('git.unusableTag', { tag }))
   return tag
+}
+
+/** Runs `git init` in `cwd` to create a new repository. */
+export function initRepository(exec: Exec, cwd: string): Promise<string> {
+  return run(exec, cwd, 'git', ['init'], INIT_TIMEOUT_MS)
 }
 
 /** Switches to a local branch, never one made from a remote's, or creates one from HEAD. */

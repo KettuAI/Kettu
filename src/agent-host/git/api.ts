@@ -103,6 +103,8 @@ export interface GitServiceApi {
    * root, with a rename's old path, and leaves every other change, staged or not, as it was.
    */
   commitChanges(projectPath: string, message: string, paths: string[]): Promise<GitOperation>
+  /** Runs `git init` in `projectPath` when it is not already inside a repository. */
+  init(projectPath: string): Promise<GitOperation>
   /**
    * Puts the changed files named by `targets` back as HEAD has them; new files are deleted.
    * Each target may be a repository-relative path (refused if multiple change records share it)

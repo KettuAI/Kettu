@@ -5,6 +5,8 @@ import { onThemeStyleChange } from '@renderer/lib/theme-style'
 /** Fold steps, least needed first; step N sets `data-fold-N` on the tray, which its styles read. */
 const FOLDS = 8
 const SQUEEZE = FOLDS + 1
+const BARE_BRANCH = SQUEEZE + 1
+const MIN_BRANCH_NAME_PX = 32
 const MAX_CACHE_ENTRIES = 64
 
 interface TrayProfile {
@@ -42,9 +44,11 @@ function setFoldLevel(tray: HTMLElement, from: number, to: number): void {
     for (let step = from + 1; step <= maxStep; step++) {
       tray.setAttribute(`data-fold-${step}`, '')
     }
-    if (to === SQUEEZE) tray.setAttribute('data-squeeze', '')
+    if (to >= SQUEEZE && from < SQUEEZE) tray.setAttribute('data-squeeze', '')
+    if (to >= BARE_BRANCH && from < BARE_BRANCH) tray.setAttribute('data-branch-bare', '')
   } else {
-    if (from === SQUEEZE) tray.removeAttribute('data-squeeze')
+    if (from >= BARE_BRANCH && to < BARE_BRANCH) tray.removeAttribute('data-branch-bare')
+    if (from >= SQUEEZE && to < SQUEEZE) tray.removeAttribute('data-squeeze')
     const maxStep = Math.min(from, FOLDS)
     for (let step = maxStep; step > to; step--) {
       tray.removeAttribute(`data-fold-${step}`)
@@ -61,7 +65,7 @@ function stepHasEffect(tray: HTMLElement, step: number): boolean {
     case 3:
       return tray.querySelector('.kettu-tray-link--host[data-remote], .k-slot-line') !== null
     case 4:
-      return tray.querySelector('.kettu-branch__dim') !== null
+      return tray.querySelector('.kettu-branch__lines, .kettu-branch__pr') !== null
     case 5:
       return tray.querySelector('.kettu-tray-link--speed') !== null
     case 6:
@@ -83,6 +87,8 @@ function pickLevel(width: number, thresholds: readonly number[]): number {
   for (let level = 0; level <= FOLDS; level++) {
     if (thresholds[level]! <= width + 1) return level
   }
+  const bareThreshold = thresholds[SQUEEZE]
+  if (bareThreshold !== undefined && bareThreshold > width + 1) return BARE_BRANCH
   return SQUEEZE
 }
 
@@ -150,7 +156,7 @@ function measureProfile(
   const customTheme =
     typeof document !== 'undefined' && document.documentElement.hasAttribute('data-installed-theme')
 
-  const thresholds = new Array<number>(FOLDS + 1)
+  const thresholds = new Array<number>(FOLDS + 2)
   const step0 = measureCurrentThreshold(tray, path, padLeft, padRight, gap)
   thresholds[0] = step0.threshold
   const hasVisible = step0.visibleCount > 0
@@ -166,6 +172,20 @@ function measureProfile(
     const next = measureCurrentThreshold(tray, path, padLeft, padRight, gap)
     thresholds[step] = next.threshold
     if (next.visibleCount === 0) cacheable = false
+  }
+
+  const branchNameEl = tray.querySelector<HTMLElement>('.kettu-branch__name')
+  if (branchNameEl) {
+    if (appliedLevel < FOLDS) {
+      setFoldLevel(tray, appliedLevel, FOLDS)
+      appliedLevel = FOLDS
+    }
+    const prevMaxWidth = branchNameEl.style.maxWidth
+    branchNameEl.style.maxWidth = `${MIN_BRANCH_NAME_PX}px`
+    thresholds[SQUEEZE] = measureCurrentThreshold(tray, path, padLeft, padRight, gap).threshold
+    branchNameEl.style.maxWidth = prevMaxWidth
+  } else {
+    thresholds[SQUEEZE] = 0
   }
 
   if (path) path.style.flexShrink = prevPathShrink

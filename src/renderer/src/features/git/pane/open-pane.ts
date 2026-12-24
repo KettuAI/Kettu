@@ -34,7 +34,7 @@ export interface OpenGitPane {
    * Opens the commit box too: its focus, the files it is for, or all of them with null, and
    * whether Mod+Enter commits and pushes.
    */
-  commit?: { only: string[] | null; andPush: boolean }
+  commit?: { only: string[] | null; andPush: boolean; andPr?: boolean }
   /** The side panel to open it in; the one in focus when it works in the project, by default. */
   panel?: string
   /** Repository root to select in the Git pane for multi-repository projects. */

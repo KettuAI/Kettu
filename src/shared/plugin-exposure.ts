@@ -378,6 +378,7 @@ export const HOST_METHODS_OPEN = {
     'git.switchBranch',
     'git.publishBranch',
     'git.commitChanges',
+    'git.init',
     'git.discardChanges',
     'git.stashPush',
     'git.stashApply',

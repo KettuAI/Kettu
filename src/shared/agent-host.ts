@@ -4409,10 +4409,9 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
     params: { projectPath: string; message: string; paths: string[] }
     result: GitOperation
   }
+  'git.init': { params: { projectPath: string }; result: GitOperation }
   // Puts the files back as HEAD has them; an untracked or added file is removed.
-  // `entries` identifies exact `(path, status)` records so same-path entries such as a staged
-  // deletion paired with an untracked file are never confused; `paths` alone is refused when
-  // ambiguous.
+  // `entries` names exact `(path, status)` records; `paths` alone is refused when ambiguous.
   'git.discardChanges': {
     params: { projectPath: string; paths?: string[]; entries?: ChangeSelection[] }
     result: GitOperation
@@ -5856,6 +5855,7 @@ export const HOST_METHODS = [
   'git.switchBranch',
   'git.publishBranch',
   'git.commitChanges',
+  'git.init',
   'git.discardChanges',
   'git.stashes',
   'git.stashPush',
