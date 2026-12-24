@@ -52,7 +52,6 @@ import type { RelayRegionStatus, RelayStatus } from '@shared/remote/relay-host'
 import { DEVICE_ID } from '@shared/remote/device'
 import { RelayStats, parseRelayStats, type RelayStatsState } from '@shared/remote/relay-report'
 import { JsonFile, type LogFn } from '../agent-host/storage'
-import type { RemoteNetwork } from './network'
 import { jsonOf, relayRequest } from './relay-net'
 
 /** How long reading the main relay's features, the list or a report may take. */
@@ -133,8 +132,6 @@ export interface RemoteRegionsOptions {
   measureHostLegs?(): Promise<void>
   /** Measured RTTs or available regions changed, so the host's status report should refresh. */
   statusChanged?(): void
-  /** How relays are reached; directly when absent. */
-  request?: RemoteNetwork['request']
   log: LogFn
   now?: () => number
 }
@@ -170,7 +167,6 @@ export class RemoteRegions {
   /** Every region's id by its origin, for counting the day by region. */
   private readonly ids = new Map<string, string>()
   private readonly now: () => number
-  private readonly request: RemoteNetwork['request']
 
   private constructor(
     readonly options: RemoteRegionsOptions,
@@ -183,7 +179,6 @@ export class RemoteRegions {
     stats: RelayStatsState | null,
   ) {
     this.now = options.now ?? Date.now
-    this.request = options.request ?? relayRequest
     this.selectedRegions = normalizeSelectedRegions(options.selectedRegions)
     const log = (level: 'info' | 'warn' | 'error', message: string): void =>
       options.log(level, message)
@@ -192,7 +187,7 @@ export class RemoteRegions {
       keys: options.keys,
       saved,
       fetchList: async (url, etag, pin) => {
-        const response = await this.request(url, {
+        const response = await relayRequest(url, {
           headers: etag ? { 'if-none-match': etag } : {},
           ...(pin ? { pin } : {}),
           timeoutMs: REQUEST_TIMEOUT_MS,
@@ -227,9 +222,8 @@ export class RemoteRegions {
     })
     this.times = new RegionTimes({
       ping: async (region, url) => {
-        const response = await this.request(url, {
+        const response = await relayRequest(url, {
           ...(region.pin ? { pin: region.pin } : {}),
-          own: region.id === 'own',
           timeoutMs: PING_TIMEOUT_MS,
         })
         if (response.status < 200 || response.status >= 300) {
@@ -378,7 +372,7 @@ export class RemoteRegions {
     if (this.now() - this.featuresAt < FEATURES_MS) return
     this.readingFeatures ??= (async () => {
       try {
-        const response = await this.request(`${this.options.main}${relayInfoPath()}`, {
+        const response = await relayRequest(`${this.options.main}${relayInfoPath()}`, {
           timeoutMs: REQUEST_TIMEOUT_MS,
         })
         const info = response.status === 200 ? parseRelayInfo(jsonOf(response.text)) : null
@@ -1131,7 +1125,7 @@ export class RemoteRegions {
     const body = this.stats.due(this.options.app)
     if (!body) return
     try {
-      const response = await this.request(`${this.options.main}${reportsPath()}`, {
+      const response = await relayRequest(`${this.options.main}${reportsPath()}`, {
         method: 'POST',
         headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
         body: JSON.stringify(body),

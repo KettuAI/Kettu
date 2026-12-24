@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { editedCellText, shownCellText, typedNumber } from './cell-edit'
+import { SHEET_LIMITS } from './artifact-sheet'
+import { editedCellText, overCell, shownCellText, typedNumber } from './cell-edit'
 
 describe('editedCellText', () => {
   it('keeps line breaks and outer spaces the edit did not touch', () => {
@@ -16,6 +17,16 @@ describe('editedCellText', () => {
     for (const held of ['', ' x ', 'A\r\nB', 'A\rB\n', '=SUM(A1,\r\nB1)']) {
       expect(editedCellText(held, shownCellText(held))).toBe(held)
     }
+  })
+})
+
+describe('overCell', () => {
+  it('tells text and formulas longer than a cell holds', () => {
+    const { text, formula } = SHEET_LIMITS
+    expect(overCell('x'.repeat(text))).toBeNull()
+    expect(overCell('x'.repeat(text + 1))).toEqual({ length: text + 1, max: text })
+    expect(overCell('='.padEnd(formula, 'A'))).toBeNull()
+    expect(overCell('='.padEnd(formula + 1, 'A'))).toEqual({ length: formula + 1, max: formula })
   })
 })
 

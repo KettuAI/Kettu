@@ -8,7 +8,7 @@ import {
 } from 'react'
 import { findScrollContainer } from '@renderer/lib/collapsible-sticky'
 import { drewContents } from '../scroll-steady'
-import { canWatch, isNear, staysDrawn, watchNear, watchSelected } from './step-window'
+import { canWatch, isNear, staysDrawn, watchNear, watchReader } from './step-window'
 
 /**
  * Some steps of a long opened run, drawn while they are near the view. Away from it they leave a
@@ -50,7 +50,7 @@ export function StepBlock({
   useEffect(() => {
     const block = ref.current
     if (!block || !open || drawn) return
-    return watchSelected(block, () => setNear(true))
+    return watchReader(block, () => setNear(true))
   }, [open, drawn])
   return (
     <div

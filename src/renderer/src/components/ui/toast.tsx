@@ -756,6 +756,8 @@ export function Toaster() {
           [{ transform: `translate(${deltaX}px, ${deltaY}px)` }, { transform: 'translate(0, 0)' }],
           { duration: 220, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
         )
+        // A canceled glide rejects this promise, which nothing waits for.
+        floorAnimRef.current.finished?.catch(() => {})
       } else if (
         prevLayout !== null &&
         (prevLayout.placement !== resolved.placement ||

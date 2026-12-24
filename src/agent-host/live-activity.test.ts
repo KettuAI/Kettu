@@ -8,6 +8,7 @@ import {
   buildHostActivitySnapshot,
   HOST_ACTIVITY_ENDED_WINDOW_MS,
   HOST_ACTIVITY_ERROR_WINDOW_MS,
+  LiveActivityReport,
 } from './live-activity'
 
 const BASE_NOW = 1_760_000_000_000
@@ -575,6 +576,98 @@ describe('buildHostActivitySnapshot 工作流实时活动聚合', () => {
     expect(endedOf({ ...replied, stillRunning: null })).toHaveLength(1)
   })
 
+  describe('background tasks after a reply (#10487)', () => {
+    const REPLIED_AT = BASE_NOW - 60 * 60_000
+    const replied = (overrides: Partial<SessionSummary> = {}) =>
+      makeSession({
+        attention: 'unread',
+        lastTurn: { endedAt: REPLIED_AT, reason: 'end_turn', summary: 'Started the build' },
+        stillRunning: { commands: 1, subagents: 1, monitors: 1, scheduled: 2, reportsBack: true },
+        ...overrides,
+      })
+    const at = (report: LiveActivityReport, now: number, session: SessionSummary) =>
+      report.next({ now, sessions: [session], tasks: [] })
+
+    it('lists the reply with its tasks, without the scheduled ones, and not as running', () => {
+      const snap = at(new LiveActivityReport(), BASE_NOW, replied())!
+      expect(snap.running).toEqual([])
+      expect(snap.ended).toEqual([])
+      expect(snap.background).toEqual([
+        {
+          sessionId: 'session-1',
+          agentId: 'claude-code',
+          title: 'Origin chat',
+          endedAt: REPLIED_AT,
+          body: 'Started the build',
+          project: 'Kettu',
+          backgroundTasks: 3,
+        },
+      ])
+      expect(parseHostActivity(JSON.parse(JSON.stringify(snap)))).toEqual(snap)
+    })
+
+    it('leaves out scheduled wake-ups alone, replies already read and failed turns', () => {
+      const listed = (session: SessionSummary) =>
+        buildHostActivitySnapshot({ now: BASE_NOW, sessions: [session], tasks: [] }).background
+      const scheduled = { commands: 0, subagents: 0, scheduled: 1, reportsBack: true }
+      expect(listed(replied({ stillRunning: scheduled }))).toEqual([])
+      expect(listed(replied({ attention: 'none' }))).toEqual([])
+      expect(
+        listed(
+          replied({ attention: 'error', lastTurn: { endedAt: REPLIED_AT, reason: 'failed' } }),
+        ),
+      ).toEqual([])
+      expect(listed(replied({ origin: 'bot_work' }))).toEqual([])
+    })
+
+    it('is done from when the last task ends, however long ago the reply was', () => {
+      const report = new LiveActivityReport()
+      at(report, BASE_NOW, replied())
+      const done = replied({ stillRunning: null })
+      const snap = at(report, BASE_NOW + 5_000, done)!
+      expect(snap.background).toEqual([])
+      expect(snap.ended).toMatchObject([{ sessionId: 'session-1', endedAt: BASE_NOW + 5_000 }])
+      // The same state later is no news, and the moment does not move.
+      expect(at(report, BASE_NOW + 60_000, done)).toBeNull()
+      expect(at(report, BASE_NOW + 5_000 + HOST_ACTIVITY_ENDED_WINDOW_MS + 1, done)!.ended).toEqual(
+        [],
+      )
+    })
+
+    it('goes back to running when a task wakes the agent, whose next reply ends by itself', () => {
+      const report = new LiveActivityReport()
+      at(report, BASE_NOW, replied())
+      const woken = at(
+        report,
+        BASE_NOW + 1_000,
+        replied({ status: 'running', phase: 'thinking', attention: 'none', lastTurn: null }),
+      )!
+      expect(woken.running).toHaveLength(1)
+      expect(woken.running[0]).not.toHaveProperty('waitsOnBackground')
+      expect(woken.background).toEqual([])
+      const next = replied({
+        stillRunning: null,
+        lastTurn: { endedAt: BASE_NOW + 2_000, reason: 'end_turn' },
+      })
+      expect(at(report, BASE_NOW + 9_000, next)!.ended).toMatchObject([
+        { endedAt: BASE_NOW + 2_000 },
+      ])
+    })
+
+    it('marks a turn held open for its tasks, which only a newer phone app tells apart', () => {
+      const held = replied({
+        status: 'running',
+        phase: 'waiting_background',
+        attention: 'none',
+        lastTurn: null,
+      })
+      const snap = at(new LiveActivityReport(), BASE_NOW, held)!
+      expect(snap.running).toMatchObject([{ sessionId: 'session-1', waitsOnBackground: true }])
+      expect(snap.background).toMatchObject([{ backgroundTasks: 3, turnOpen: true }])
+      expect(parseHostActivity(JSON.parse(JSON.stringify(snap)))).toEqual(snap)
+    })
+  })
+
   it('任务完成进入 ended 2 分钟窗口，超时或已读后自然清空', () => {
     const doneTask = makeTask({
       status: 'done',
@@ -806,6 +899,7 @@ describe('buildHostActivitySnapshot 工作流实时活动聚合', () => {
       running: [],
       error: [],
       ended: [],
+      background: [],
       limit: null,
       waitingMeta: {},
     })

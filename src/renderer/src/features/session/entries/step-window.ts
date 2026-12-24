@@ -76,17 +76,18 @@ export function holdsReader(steps: Element): boolean {
   return selection !== null && !selection.isCollapsed && selection.containsNode(steps, true)
 }
 
-/**
- * Whether a block that leaves the view stays drawn: it holds something of the reader's, or stands
- * beside what has the focus, where the next Tab goes.
- */
-export function staysDrawn(block: Element): boolean {
+/** Whether the focus stands beside `block`, which the next Tab then goes into. */
+function besideFocus(block: Element): boolean {
   const focused = document.activeElement
   return (
-    holdsReader(block) ||
     block.previousElementSibling?.contains(focused) === true ||
     block.nextElementSibling?.contains(focused) === true
   )
+}
+
+/** Whether a block that leaves the view stays drawn, for what the reader has in or beside it. */
+export function staysDrawn(block: Element): boolean {
+  return holdsReader(block) || besideFocus(block)
 }
 
 const awaySteps = new Map<Element, () => void>()
@@ -94,17 +95,32 @@ const awaySteps = new Map<Element, () => void>()
 function onSelectionChange(): void {
   const selection = document.getSelection()
   if (!selection || selection.isCollapsed) return
-  for (const [block, onSelected] of awaySteps) {
-    if (selection.containsNode(block, true)) onSelected()
+  for (const [block, onReached] of awaySteps) {
+    if (selection.containsNode(block, true)) onReached()
   }
 }
 
-/** Calls `onSelected` when a selection runs over `block`, whose steps a copy then takes along. */
-export function watchSelected(block: Element, onSelected: () => void): () => void {
-  if (awaySteps.size === 0) document.addEventListener('selectionchange', onSelectionChange)
-  awaySteps.set(block, onSelected)
+// At once, not with the next frame's intersections, which keys pressed faster would outrun.
+function onFocusIn(): void {
+  for (const [block, onReached] of awaySteps) {
+    if (besideFocus(block)) onReached()
+  }
+}
+
+/**
+ * Calls `onReached` when the reader gets to `block` other than by scrolling: a selection runs over
+ * it, whose copy then takes its steps along, or the focus comes to stand beside it.
+ */
+export function watchReader(block: Element, onReached: () => void): () => void {
+  if (awaySteps.size === 0) {
+    document.addEventListener('selectionchange', onSelectionChange)
+    document.addEventListener('focusin', onFocusIn)
+  }
+  awaySteps.set(block, onReached)
   return () => {
     awaySteps.delete(block)
-    if (awaySteps.size === 0) document.removeEventListener('selectionchange', onSelectionChange)
+    if (awaySteps.size > 0) return
+    document.removeEventListener('selectionchange', onSelectionChange)
+    document.removeEventListener('focusin', onFocusIn)
   }
 }
