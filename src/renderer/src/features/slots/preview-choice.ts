@@ -2,6 +2,8 @@
 // one it cannot, for its kind or its size, opens in a plugin's.
 
 import { create } from 'zustand'
+import type { FileContent } from '@shared/files'
+import { isTooLargeToShow } from '@shared/media'
 import { fileFacts } from '@shared/plugin-slots'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { readJson, writeJson } from '@renderer/lib/storage'
@@ -56,6 +58,12 @@ function save(kind: string, chosen: Chosen): void {
   )
 }
 
+/** Whether Kettu can show the file itself; one still being read counts as shown. */
+function canShow(content: FileContent | null | undefined): boolean {
+  if (content?.kind === 'media') return !isTooLargeToShow(content.grant)
+  return content?.kind !== 'binary' && content?.kind !== 'too-large'
+}
+
 export interface PreviewChoice {
   entries: readonly PluginEntry[]
   /** The plugin's entry that shows the file; null while Kettu does. */
@@ -76,7 +84,7 @@ export function usePreviewChoice(
     ({ plugin }) => plugin.surface.missing.length === 0,
   )
   const chosen = useChoices((s) => s.choices.get(kind)) ?? NOTHING
-  const showable = content?.kind !== 'binary' && content?.kind !== 'too-large'
+  const showable = canShow(content)
   const last = entries.find(({ key }) => key === chosen.plugin)
   const shown = showable
     ? chosen.own === null && last

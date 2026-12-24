@@ -96,6 +96,7 @@ import {
   restoreSkippedUpdate,
   setPluginOn,
 } from './plugin-actions'
+import { AllowanceSection } from './plugin-allowances'
 import { PluginBackgroundSection } from './plugin-background'
 import { useInstalledPlugins, usePluginPublisher } from './plugin-hooks'
 import { Line, PermissionLine, PluginUpdateDialog } from './plugin-install'
@@ -924,6 +925,7 @@ function PluginBody({
           rows={added.filter((row) => row.kind !== 'command')}
           resolveOpen={resolveOpenItem}
         />
+        <AllowanceSection allows={contents.allows} />
         {contents.script && (
           <section className="k-plug-sec">
             <h3>

@@ -525,6 +525,7 @@ import { optionsOfPick, pickOfOptions, workflowAgents } from './workflow/host-ag
 import { approveForAgent, saveForAgent } from './workflow/agent-approval'
 import { WorkflowLibrary, workflowsFile } from './workflow/library'
 import { WorkflowSuggestions, suggestionsFile } from './workflow/suggestions'
+import { needsYouBody } from './workflow/ask-user'
 import { publishWorkflowPrompt } from './workflow/prompts'
 import {
   finalStepDisplayName,
@@ -5531,7 +5532,9 @@ export class AgentHost {
    */
   private taskAttention(task: TaskSummary, kind: 'needs-you' | 'ended'): void {
     const steps = [...task.steps].reverse()
-    const step = steps.find((s) => s.state === 'needs_you' || s.state === 'error')
+    const step =
+      steps.find((s) => s.question) ??
+      steps.find((s) => s.state === 'needs_you' || s.state === 'error')
     const sessionId = step?.sessionId ?? steps.find((s) => s.sessionId !== null)?.sessionId
     const title =
       kind === 'needs-you'
@@ -5543,7 +5546,7 @@ export class AgentHost {
             : t('tasks.dropped', { title: task.title })
     const body =
       kind === 'needs-you'
-        ? t('tasks.needsYouBody', { step: step?.name ?? '', workflow: task.workflowName })
+        ? needsYouBody(task, step)
         : t('tasks.endedBody', { workflow: task.workflowName, steps: task.steps.length })
     this.attend({
       type: 'host:attention',

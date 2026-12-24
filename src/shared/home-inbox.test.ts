@@ -368,6 +368,8 @@ describe('blocking-only sidebar badge counter', () => {
         needsYou: true,
         needKinds: ['person'],
       }),
+      // A step's own question counts, though its session has no request (#9780).
+      tQuestion: makeTask({ id: 'tQuestion', needsYou: true, needKinds: ['question'] }),
       tCoveredByStep: makeTask({
         id: 'tCoveredByStep',
         needsYou: true,
@@ -393,9 +395,9 @@ describe('blocking-only sidebar badge counter', () => {
       }),
     }
 
-    // 2 (sWaitLocal) + 1 (sWaitRemote) + 1 (sStepWaiting) + 1 (tOwnNeed) = 5
+    // 2 (sWaitLocal) + 1 (sWaitRemote) + 1 (sStepWaiting) + 1 (tOwnNeed) + 1 (tQuestion) = 6
     // sReadyUnread, sArchived, sArchivedBotChat, tCoveredByStep, tFinishedUnread do NOT count.
-    expect(countBlockingHomeBadge(tasks, sessions, bots)).toBe(5)
+    expect(countBlockingHomeBadge(tasks, sessions, bots)).toBe(6)
     expect(formatHomeBadgeCount(5)).toBe('5')
     expect(formatHomeBadgeCount(99)).toBe('99')
     expect(formatHomeBadgeCount(100)).toBe('99+')

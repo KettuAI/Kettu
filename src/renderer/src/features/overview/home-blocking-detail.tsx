@@ -862,6 +862,7 @@ export function HomeBlockingTaskBody({
 }) {
   const { t } = useTranslation('overview')
   const facts = useRowFacts(item.row)
+  const question = item.task.steps.find((step) => step.question)?.question
   const shortcut = formatShortcut('Mod+Enter')
 
   return (
@@ -872,6 +873,7 @@ export function HomeBlockingTaskBody({
           <p className="k-ov-detail-lead" dir="auto">
             {facts.now}
           </p>
+          {question && <Markdown markdown={question} className="markdown-compact" />}
           {contextChips}
         </div>
       </div>
