@@ -406,6 +406,35 @@ tester.run('one-way-out', rules['one-way-out'], {
   ],
 })
 
+/** @param {string} code @param {string} [messageId] */
+const unproxied = (code, messageId = 'bare') => ({ code, errors: [{ messageId }] })
+const SPAWN = "import { spawn, execFile } from 'node:child_process'; "
+
+tester.run('child-env', rules['child-env'], {
+  valid: [
+    `${SPAWN}spawn(file, args, { cwd, env: this.env.agentEnv() })`,
+    `${SPAWN}execFile(file, args, { env, timeout }, done)`,
+    `${SPAWN}spawn(file, args, { env: { ...base, ROOT: process.env.SystemRoot } })`,
+    `${SPAWN}spawn(file, args, { ...options, detached: true })`,
+    `${SPAWN}spawn(file, args, options)`,
+    'this.context.spawn({ command, args })',
+    "import type { spawn } from 'node:child_process'; let start: typeof spawn",
+    "import { spawn } from './agent-process'; spawn(file, args)",
+  ],
+  invalid: [
+    unproxied(`${SPAWN}spawn(file, args)`),
+    unproxied(`${SPAWN}spawn(file, args, { cwd })`),
+    unproxied(`${SPAWN}execFile(file, args, { timeout }, () => {})`),
+    unproxied(`${SPAWN}spawn(file, args, { env: process.env })`),
+    unproxied(`${SPAWN}spawn(file, args, { env: { ...process.env, LANG } })`),
+    unproxied(`${SPAWN}spawn(file, args, { env: options.env ?? process.env })`),
+    unproxied(`${SPAWN}const run = promisify(execFile)`),
+    unproxied("import { spawn as start } from 'child_process'; start(file, [])"),
+    unproxied("import * as child from 'node:child_process'; child.fork(file)"),
+    unproxied('const env = this.env.ownEnv(agentId)', 'own'),
+  ],
+})
+
 /** @param {string} code */
 const bare = (code) => ({ code, errors: [{ messageId: 'bare' }] })
 

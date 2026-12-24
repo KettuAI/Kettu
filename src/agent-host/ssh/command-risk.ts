@@ -84,6 +84,10 @@ const everything = (name: string): boolean => {
   return /[*?]/.test(bare) && /^[*?.{},]+$/.test(bare)
 }
 
+/** Tests and options of `find` that leave what it prints the plain paths it found. */
+const FIND_PLAIN =
+  /^-(?:i?name|i?path|i?regex|type|size|empty|[acm](?:time|min)|newer|user|group|perm|(?:min|max)depth|depth|xdev|mount|prune|not|a|o|and|or|print0)$/
+
 const MAX_DEPTH = 8
 const MAX_FOLDERS = 8
 const MAX_NAMES = 64
@@ -220,7 +224,7 @@ class Reading {
         this.found.add('remote_pipe_shell')
       }
       fetched ||= fetches(named, clause.words)
-      this.clause(clause, at, named, certainty)
+      this.clause(clause, at, named, certainty, clauses[i - 1])
       this.nested(plain, clause, named, shells, depth)
     })
     for (const inner of substitutions) this.read(inner, certainty, depth + 1)
@@ -229,14 +233,20 @@ class Reading {
     }
   }
 
-  private clause(clause: ParsedClause, at: number[], names: string[], certainty: Certainty): void {
+  private clause(
+    clause: ParsedClause,
+    at: number[],
+    names: string[],
+    certainty: Certainty,
+    previous: ParsedClause | undefined,
+  ): void {
     const { words } = clause
     this.settleFolders(clause, names[0])
     // What the first command is, or the one a wrapper runs, must be readable.
     const lead = names.findIndex((name) => !WRAPPERS.has(name))
     if (certainty === 'sure' && lead >= 0 && expands(names[lead]!)) this.unclear = true
 
-    this.deletion(words, at, names)
+    this.deletion(words, at, names, clause.pipedFromPrev ? previous?.words : undefined)
     if (certainty === 'text') return
     names.forEach((name, i) => {
       const risk = commandRisk(name, words.slice(at[i]! + 1))
@@ -275,7 +285,12 @@ class Reading {
   }
 
   /** Whether the clause deletes, recursively or by force, something it must not without asking. */
-  private deletion(words: readonly string[], at: number[], names: string[]): void {
+  private deletion(
+    words: readonly string[],
+    at: number[],
+    names: string[],
+    feeding: readonly string[] | undefined,
+  ): void {
     const bases = words.map(baseName)
     let index = bases.findIndex((name) => DELETES.has(name))
     const known = index >= 0
@@ -297,20 +312,54 @@ class Reading {
     // A variable may hold the options, which matters for a folder that the text does name.
     const maybe = own && args.some((arg) => /^(?:\$\w+|\$\{\w+\}|\$\(.*|`.*|\{.+)$/s.test(arg))
     if (!forced && !maybe) return
-    let targets = args.filter((arg) => !arg.startsWith('-') && arg !== '+' && arg !== ';')
+    const targets = args.filter((arg) => !arg.startsWith('-') && arg !== '+' && arg !== ';')
     if (found >= 0 && targets.includes('{}')) {
       const rest = words.slice(found + 1)
-      const end = rest.findIndex((word) => /^[-(!]/.test(word))
-      targets = [...targets.filter((arg) => arg !== '{}'), ...rest.slice(0, Math.max(end, 0))]
-      // What it finds lies in these folders, and is seldom the folder itself.
-      if (targets.some((path) => /^[$`]/.test(path) || this.protects(path, false))) {
+      const others = targets.filter((arg) => arg !== '{}')
+      if (others.some((path) => this.protects(path, true)) || this.protectsSearch(rest)) {
         this.found.add('destructive_rm')
       }
       return
     }
     const fed = own && forced && names.some((name) => name === 'xargs' || name === 'parallel')
+    if (fed && targets.length === 0 && feeding && this.feedsPlainly(feeding, words)) return
     if (fed || targets.some((path) => this.protects(path, own && forced)))
       this.found.add('destructive_rm')
+  }
+
+  /** Whether `xargs` is given, whole, the paths `find` found in folders that need no asking. */
+  private feedsPlainly(from: readonly string[], to: readonly string[]): boolean {
+    return (
+      from[0] === 'find' &&
+      from.includes('-print0') &&
+      to[0] === 'xargs' &&
+      to[1] === '-0' &&
+      to[2] === 'rm' &&
+      from.every((word) => !word.startsWith('-') || FIND_PLAIN.test(word)) &&
+      !this.protectsSearch(from.slice(1))
+    )
+  }
+
+  /** Whether what `find` finds, given the words after its name, must not be deleted unasked. */
+  private protectsSearch(args: readonly string[]): boolean {
+    // Without a name to look for, it finds all there is, the folder itself included.
+    const all = !findsByName(args)
+    return searched(args).some(
+      (path) => this.protectsFound(path) || (all && this.protects(path, true)),
+    )
+  }
+
+  /** Whether what lies in a folder that is searched must not be deleted without asking. */
+  private protectsFound(path: string): boolean {
+    const named = resolveNamed(path)
+    if (named) return protectedPlace(named)
+    if (/^[$`{]/.test(path)) return true
+    return this.folders.some((folder) => {
+      const { from, names, left } = walk(folder, path)
+      if (from !== '/') return from === '?' || left === true
+      if (names.length === 0 || EXPANDS.test(names[0]!) || inside(names, SYSTEM)) return true
+      return inside(names, SHARED) && (names.length === 1 || names[0]!.toLowerCase() === 'root')
+    })
   }
 
   private protects(path: string, own: boolean): boolean {
@@ -350,6 +399,33 @@ class Reading {
     }
     this.fallback = []
   }
+}
+
+/** The folders `find` searches, given the words after its name. */
+function searched(args: readonly string[]): readonly string[] {
+  const start = args.findIndex((word) => !/^-[HLP]$/.test(word))
+  const rest = start < 0 ? [] : args.slice(start)
+  const end = rest.findIndex((word) => /^[-(!]/.test(word))
+  const folders = end < 0 ? rest : rest.slice(0, end)
+  return folders.length > 0 ? folders : ['.']
+}
+
+/** Whether `find` acts only on what has a name it is given. */
+function findsByName(args: readonly string[]): boolean {
+  const act = args.findIndex((word) => /^-(?:exec|ok|print0)/.test(word))
+  const tests = act < 0 ? args : args.slice(0, act)
+  if (tests.includes('!') || tests.includes('-not')) return false
+  let named = false
+  for (const [i, word] of tests.entries()) {
+    if (word === '-o' || word === '-or' || word === ',') {
+      if (!named) return false
+      named = false
+    } else if (/^-i?(?:name|path)$/.test(word)) {
+      const name = tests[i + 1] ?? ''
+      named ||= !/[$`]/.test(name) && /[\p{L}\d]/u.test(name.replace(/\[[^\]]*\]/g, ''))
+    }
+  }
+  return named
 }
 
 const fetches = (names: readonly string[], words: readonly string[]): boolean =>
