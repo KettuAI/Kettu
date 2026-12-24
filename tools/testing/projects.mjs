@@ -92,6 +92,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/agent-host/migration/migration.test.ts',
   'src/agent-host/omp/model-requests.test.ts',
   'src/agent-host/pi/extension.test.ts',
+  'src/agent-host/plugin-runtime/reused-numbers.test.ts',
   'src/agent-host/process-tree.test.ts',
   'src/agent-host/replace-folder.test.ts',
   'src/agent-host/providers/provider-extension.test.ts',
