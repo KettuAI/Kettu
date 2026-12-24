@@ -1678,6 +1678,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             title={title}
             canvas={shownCanvas}
             files={shown.paths}
+            sums={shown.sums}
             readOnly={!latest || reviewBeforeVersion !== null}
             mode={mode}
             controls={controls}
@@ -2385,6 +2386,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
           <ArtifactShell
             where={place.where}
             bar={bar}
+            version={barProps.version?.number ?? null}
             frameYields={kind === 'web' || kind === 'sheet'}
             ground={ground}
             left={leftCard}

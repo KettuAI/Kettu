@@ -93,7 +93,6 @@ import { useSheetUnsaved } from './unsaved'
 import { CLIENT } from './viewer-edits'
 import { useFrameKept } from './use-frame-kept'
 import { useDocParagraphs } from './use-doc-paragraphs'
-import { SaveChip } from './tool-parts'
 import { framePageUrl, type ShownVersion } from './use-artifact'
 import {
   DockButton,
@@ -104,7 +103,7 @@ import {
   type DockAsk,
   type DockTool,
 } from './viewer-dock'
-import { useShell } from './viewer-shell-context'
+import { useBarSave, useShell } from './viewer-shell-context'
 import { columnPlace, useCardGlide } from './card-room'
 import './document-sheet.css'
 
@@ -1623,7 +1622,7 @@ function DocTools({
   onComment: (() => void) | null
 }) {
   const { t } = useTranslation('artifacts')
-  const { tier } = useShell()
+  useBarSave(save ? sheetSave(save, t) : null, () => onCommand('retry'))
   const block = format?.block ?? 'paragraph'
   const marks = format?.marks ?? []
   const label = (key: BlockKey) => t(`doc.blocks.${key}`)
@@ -1706,17 +1705,6 @@ function DocTools({
               }),
             ]
           : []),
-        save && {
-          id: 'saved',
-          group: 'save',
-          node: (
-            <SaveChip
-              save={sheetSave(save, t)}
-              compact={tier !== 'wide' && save.state !== 'failed'}
-              onRetry={() => onCommand('retry')}
-            />
-          ),
-        },
         ...(editing
           ? [
               {

@@ -2,11 +2,10 @@
 // at low zoom, area outlines, drag-to-repin across frames, and area-drag commenting on frames.
 // Kept outside `canvas-editor.tsx` to preserve its size budget and minimize merge overlap.
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { gatherPins, type PlacedPin } from '@shared/artifact-comment-work'
 import type { CommentAnchor, CommentThread } from '@shared/artifact-comments'
 import type { Box, CanvasPage } from '@shared/canvas-doc'
-import { TurnDots } from '@renderer/features/session/turn-dots'
 import { clampZoom, type Camera } from './camera'
 import { useCanvasState, type CanvasControls } from './canvas-controls'
 import { contains } from './canvas-model'
@@ -679,27 +678,5 @@ export function CanvasCommentPins({
         )
       })}
     </>
-  )
-}
-
-/**
- * The name flag of the agent writing a frame, on the frame's top right edge after its label's
- * marks: the turn's dots while its call writes the frame, its mark and name.
- */
-export function FrameFlag({
-  writer,
-  live,
-}: {
-  writer: { name: string; mark: ReactNode }
-  live: boolean
-}) {
-  return (
-    <span className="k-agf-flag k-ce-label__flag" data-idle={live ? undefined : ''}>
-      {live && <TurnDots phase="working" className="text-(--on-fill)" />}
-      <span aria-hidden className="k-agf-mark">
-        {writer.mark}
-      </span>
-      {writer.name}
-    </span>
   )
 }

@@ -2398,7 +2398,12 @@ export type SessionCreateWorktree =
   { base: string; branch?: string; repositories?: string[] } | { path: string }
 
 export interface HostContract
-  extends PluginContract, ArtifactEditsContract, ArtifactCommentsContract, GitDiffContract, GitSwitchContract {
+  extends
+    PluginContract,
+    ArtifactEditsContract,
+    ArtifactCommentsContract,
+    GitDiffContract,
+    GitSwitchContract {
   'agents.list': { params: void; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
   'agents.reloadEnvironment': { params: void; result: AgentStatus[] }

@@ -414,7 +414,7 @@
         "canvas": {
           "view": "Look around the pages and open a frame to read it.",
           "comment": "Click anywhere on a frame to pin a comment.",
-          "edit": "Select, move and change elements. Every pause saves a version."
+          "edit": "Drag frames to arrange, add or tidy them. Open a frame to edit inside it."
         },
         "web": {
           "view": "Use the page as a visitor would: links, buttons and forms work.",
@@ -588,6 +588,33 @@
     "focusPage": "Focus",
     "pngFailed": "The image could not be saved. {{error}}",
     "fitWidth": "Fit width",
+    "presets": {
+      "desktop": "Desktop",
+      "phone": "Phone",
+      "tablet": "Tablet",
+      "wide": "16:9"
+    },
+    "arrange": {
+      "addFrame": "Frame",
+      "tidy": "Tidy",
+      "delete": "Delete",
+      "deletedOne": "Removed “{{name}}”",
+      "deletedMany": "Removed {{count}} frames",
+      "cannotDeleteWriting": "{{agent}} is writing “{{name}}”",
+      "cannotDeleteWritingMany": "{{agent}} is writing {{count}} of the selected frames",
+      "cannotDeleteWritingHint": "You can move it now, and delete it once the turn finishes.",
+      "cannotDeleteWritingGeneric": "An agent is writing this frame — you can move it now, and delete it once the turn finishes."
+    },
+    "props": {
+      "title": "Properties",
+      "name": "Name",
+      "width": "Width",
+      "height": "Height",
+      "widthShort": "W",
+      "heightShort": "H",
+      "none": "Select a frame to inspect or edit its size and position.",
+      "multi": "{{count}} frames selected. Drag to move them together or tidy them into rows."
+    },
     "tooLarge": "This canvas reached its size limit. Remove some strokes or notes to keep editing.",
     "unsaved": {
       "lead": "Not saved yet",
