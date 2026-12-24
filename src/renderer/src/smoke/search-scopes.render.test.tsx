@@ -32,8 +32,8 @@ beforeEach(() => {
   resized = []
   vi.spyOn(globalThis, 'ResizeObserver').mockImplementation(
     class {
-      constructor(callback: () => void) {
-        resized.push(callback)
+      constructor(callback: ResizeObserverCallback) {
+        resized.push(() => callback([], this))
       }
       observe() {}
       unobserve() {}
