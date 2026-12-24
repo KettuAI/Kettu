@@ -51,8 +51,8 @@ const CommitAuthorFace = memo(function CommitAuthorFace({
 }: CommitAuthorFaceProps) {
   const { url, imageSrc } = useCommitAuthorAvatar(person.email, {
     projectPath,
-    commitOid,
-    onRemote,
+    commitOid: person.commitOid ?? commitOid,
+    onRemote: person.onRemote ?? onRemote,
     isGitHubRepo,
     active: lookupActive,
   })

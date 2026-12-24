@@ -72,23 +72,31 @@ export function useDiffFiles(
   const status = useGitStore((s) => s.status[repository])
   const updatedAt = status?.updatedAt ?? 0
   const comparingWorkingTree = ref !== null && toWorkingTree === true
+  const comparingCommits = ref !== null && !!baseRef && !isPrDiff && !comparingWorkingTree
   const changes = useChanges(repository, ref === null)
   const commit = useCommit(
     repository,
     ref ?? '',
-    ref !== null && !isPrDiff && !comparingWorkingTree,
+    ref !== null && !isPrDiff && !comparingWorkingTree && !comparingCommits,
   )
   const prFiles = usePullRequestFilesByUrl(repository, prUrl ?? null, ref, isPrDiff)
-  const compareKey = comparingWorkingTree ? `${repository}\0${ref}` : ''
+  const compareKey = comparingWorkingTree
+    ? `wt\0${repository}\0${ref}`
+    : comparingCommits
+      ? `range\0${repository}\0${baseRef}\0${ref}`
+      : ''
   const [compareState, setCompareState] = useState<{
     key: string
     files: ChangedFile[] | null
   }>({ key: '', files: null })
 
   useEffect(() => {
-    if (!comparingWorkingTree || !ref) return
+    if (!ref || (!comparingWorkingTree && !comparingCommits)) return
     let live = true
-    host('git.compareWorkingTree', { projectPath: repository, oid: ref }).then(
+    const load = comparingWorkingTree
+      ? host('git.compareWorkingTree', { projectPath: repository, oid: ref })
+      : host('git.compareCommits', { projectPath: repository, base: baseRef!, head: ref })
+    load.then(
       (list) => live && setCompareState({ key: compareKey, files: list }),
       () =>
         live &&
@@ -99,13 +107,13 @@ export function useDiffFiles(
     return () => {
       live = false
     }
-  }, [comparingWorkingTree, compareKey, ref, repository, updatedAt])
+  }, [comparingWorkingTree, comparingCommits, compareKey, baseRef, ref, repository, updatedAt])
 
   const listed = isPrDiff
     ? (prFiles.data?.files ?? null)
     : ref === null
       ? changes.data
-      : comparingWorkingTree
+      : comparingWorkingTree || comparingCommits
         ? compareState.key === compareKey
           ? compareState.files
           : null
@@ -159,10 +167,13 @@ export function useDiffFiles(
       listed: files && at >= 0,
       parent: comparingWorkingTree
         ? null
-        : isPrDiff
+        : isPrDiff || comparingCommits
           ? (baseRef ?? null)
           : (commit.data?.parents?.[0] ?? null),
-      subject: comparingWorkingTree || isPrDiff ? null : (commit.data?.subject ?? null),
+      subject:
+        comparingWorkingTree || isPrDiff || comparingCommits
+          ? null
+          : (commit.data?.subject ?? null),
       previous: to(at - 1, 'last'),
       next: to(at + 1, 'first'),
     }
@@ -180,6 +191,7 @@ export function useDiffFiles(
     commit.data,
     onNavigateFile,
     comparingWorkingTree,
+    comparingCommits,
   ])
 }
 

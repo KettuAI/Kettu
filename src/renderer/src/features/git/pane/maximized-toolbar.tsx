@@ -11,7 +11,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { Glyph } from '@renderer/features/shell/glyph'
 import { hostPath } from '@renderer/lib/host-paths'
 import { GitBar } from '../parts/bar'
-import { branchName, isLinkedWorktree } from '../popover-keys'
+import { branchName, isLinkedWorktree, operationStatusText } from '../popover-keys'
 import { BranchSwitcherPopover } from '../switcher'
 import { FetchFailed, MoreMenu, type PaneRepoContext } from './pane-header'
 import { MaximizedSyncGroup } from './pane-sync'
@@ -93,9 +93,11 @@ export function MaximizedToolbar({
         </Tooltip>
       </div>
       {operation && (
-        <span className="shrink-0 text-control whitespace-nowrap text-secondary tabular">
-          {t(`next.operation.${operation.kind}`)}
-          {operation.step && ` ${operation.step[0]} / ${operation.step[1]}`}
+        <span
+          data-git-operation-status=""
+          className="shrink-0 text-control whitespace-nowrap text-secondary tabular"
+        >
+          {operationStatusText(operation, t)}
         </span>
       )}
       <div className="kg-max-bar__tabs flex shrink-0 items-center">{tabs}</div>

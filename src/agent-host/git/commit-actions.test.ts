@@ -65,6 +65,9 @@ async function createRepoFixture(options: { initialCommit?: boolean } = {}): Pro
   const repo = path.join(root, 'repo')
 
   gitSync(root, 'init', '-q', '-b', 'main', repo)
+  gitSync(repo, 'config', 'user.name', 'Test Author')
+  gitSync(repo, 'config', 'user.email', 'test@example.com')
+  gitSync(repo, 'config', 'commit.gpgsign', 'false')
 
   if (initialCommit) {
     await writeFile(path.join(repo, 'a.txt'), 'init-a\n')
@@ -213,7 +216,9 @@ describe('commit action validation and stderr parsing', () => {
       expect(isOtherHostMethod(method)).toBe(true)
       expect(isDirectRemoteMethod(method)).toBe(true)
       expect(
-        method === 'git.compareWorkingTree' ? gitReadOpen.has(method) : gitWriteOpen.has(method),
+        method === 'git.compareWorkingTree' || method === 'git.compareCommits'
+          ? gitReadOpen.has(method)
+          : gitWriteOpen.has(method),
       ).toBe(true)
       expect(method in HOST_REQUEST_LIMITS).toBe(true)
     }
@@ -283,11 +288,12 @@ describe('commit action validation and stderr parsing', () => {
       request(14, 'git.continueOperation', { projectPath: '/repo', kind: 'cherry-pick' }),
       request(15, 'git.abortOperation', { projectPath: '/repo', kind: 'revert' }),
       request(16, 'git.compareWorkingTree', { projectPath: '/repo', oid }),
+      request(17, 'git.compareCommits', { projectPath: '/repo', base: oid, head: oid }),
     ])
     expect(dispatched.map((call) => call.method).sort()).toEqual(
       [...GIT_COMMIT_ACTION_METHODS].sort(),
     )
-    for (const id of [10, 11, 12, 13, 14, 15, 16]) {
+    for (const id of [10, 11, 12, 13, 14, 15, 16, 17]) {
       expect(sent.find((msg) => msg.id === id)).toMatchObject({ type: 'response' })
     }
   })
@@ -907,5 +913,257 @@ describe('commit actions on a git repository', () => {
 
     // Invalid commit id is rejected before reaching git.
     await expectHostError(service.compareWorkingTree(fixture.repo, '--all'), 'invalid_params')
+  })
+
+  it('cherry-picks multiple commits oldest-to-newest and reverts newest-to-oldest regardless of click order', async () => {
+    const { fixture, service } = await setup()
+
+    // Create three commits on `feat` that depend on one another in order (same-second timestamps).
+    gitSync(fixture.repo, 'checkout', '-q', '-b', 'feat')
+    await writeFile(path.join(fixture.repo, 'seq.txt'), 'line1\n')
+    gitSync(fixture.repo, 'add', 'seq.txt')
+    gitSync(fixture.repo, 'commit', '-q', '-m', 'First feat change')
+    const c1 = gitSync(fixture.repo, 'rev-parse', 'HEAD')
+
+    await writeFile(path.join(fixture.repo, 'seq.txt'), 'line1\nline2\n')
+    gitSync(fixture.repo, 'add', 'seq.txt')
+    gitSync(fixture.repo, 'commit', '-q', '-m', 'Second feat change')
+    const c2 = gitSync(fixture.repo, 'rev-parse', 'HEAD')
+
+    await writeFile(path.join(fixture.repo, 'seq.txt'), 'line1\nline2\nline3\n')
+    gitSync(fixture.repo, 'add', 'seq.txt')
+    gitSync(fixture.repo, 'commit', '-q', '-m', 'Third feat change')
+    const c3 = gitSync(fixture.repo, 'rev-parse', 'HEAD')
+
+    gitSync(fixture.repo, 'checkout', '-q', 'main')
+    const mainBefore = gitSync(fixture.repo, 'rev-parse', 'HEAD')
+
+    // Pass commits out of order with a duplicate abbreviated OID: cherry-pick runs oldest -> newest.
+    const picked = await service.cherryPick(fixture.repo, [c3, c1.slice(0, 7), c2, c1])
+    expect(picked.conflicted).toBe(false)
+    expect(picked.status.operation).toBeNull()
+    expect(await readFile(path.join(fixture.repo, 'seq.txt'), 'utf8')).toBe('line1\nline2\nline3\n')
+
+    const pickedSubjects = gitSync(fixture.repo, 'log', '--format=%s', `${mainBefore}..HEAD`).split(
+      '\n',
+    )
+    expect(pickedSubjects).toEqual(['Third feat change', 'Second feat change', 'First feat change'])
+
+    const [p3, p2, p1] = gitSync(fixture.repo, 'rev-list', `${mainBefore}..HEAD`).split('\n')
+    const headBeforeRevert = p3!
+
+    // Pass commits out of order: revert runs newest -> oldest, creating 3 individual revert commits.
+    const reverted = await service.revert(fixture.repo, [p1!, p3!, p2!])
+    expect(reverted.conflicted).toBe(false)
+    expect(reverted.status.operation).toBeNull()
+    expect(await exists(path.join(fixture.repo, 'seq.txt'))).toBe(false)
+
+    const revertSubjects = gitSync(
+      fixture.repo,
+      'log',
+      '--format=%s',
+      `${headBeforeRevert}..HEAD`,
+    ).split('\n')
+    expect(revertSubjects).toEqual([
+      'Revert "First feat change"',
+      'Revert "Second feat change"',
+      'Revert "Third feat change"',
+    ])
+  })
+
+  it('tracks step progress (2 of 3) across service restart, continues the rest, and aborts back before the first with dirty changes preserved', async () => {
+    const { fixture, service } = await setup()
+    await writeFile(path.join(fixture.repo, 'c.txt'), 'init-c\n')
+    gitSync(fixture.repo, 'add', 'c.txt')
+    gitSync(fixture.repo, 'commit', '-q', '-m', 'Add c')
+
+    gitSync(fixture.repo, 'checkout', '-q', '-b', 'feat')
+    await writeFile(path.join(fixture.repo, 'f1.txt'), 'from-c1\n')
+    gitSync(fixture.repo, 'add', 'f1.txt')
+    gitSync(fixture.repo, 'commit', '-q', '-m', 'Feat 1')
+    const c1 = gitSync(fixture.repo, 'rev-parse', 'HEAD')
+
+    await writeFile(path.join(fixture.repo, 'a.txt'), 'feat-a\n')
+    gitSync(fixture.repo, 'add', 'a.txt')
+    gitSync(fixture.repo, 'commit', '-q', '-m', 'Feat 2 conflict')
+    const c2 = gitSync(fixture.repo, 'rev-parse', 'HEAD')
+
+    await writeFile(path.join(fixture.repo, 'f3.txt'), 'from-c3\n')
+    gitSync(fixture.repo, 'add', 'f3.txt')
+    gitSync(fixture.repo, 'commit', '-q', '-m', 'Feat 3')
+    const c3 = gitSync(fixture.repo, 'rev-parse', 'HEAD')
+
+    gitSync(fixture.repo, 'checkout', '-q', 'main')
+    await writeFile(path.join(fixture.repo, 'a.txt'), 'main-a\n')
+    gitSync(fixture.repo, 'add', 'a.txt')
+    gitSync(fixture.repo, 'commit', '-q', '-m', 'Main touches a')
+    const headBefore = gitSync(fixture.repo, 'rev-parse', 'HEAD')
+
+    // Uncommitted working-tree changes prior to starting the 3-commit cherry-pick.
+    await writeFile(path.join(fixture.repo, 'b.txt'), 'dirty-b\n')
+    await rm(path.join(fixture.repo, 'c.txt'))
+    await writeFile(path.join(fixture.repo, 'untracked.txt'), 'keep-me\n')
+
+    // 1. Start 3-commit cherry-pick (passed out of order); stops on 2 of 3.
+    const stopped = await service.cherryPick(fixture.repo, [c3, c2, c1])
+    expect(stopped.conflicted).toBe(true)
+    expect(stopped.conflicts).toEqual(['a.txt'])
+    expect(stopped.status.operation).toEqual({ kind: 'cherry-pick', step: [2, 3] })
+    expect(gitSync(fixture.repo, 'rev-parse', 'HEAD^')).toBe(headBefore)
+
+    // 2. Simulate an app restart: a brand-new GitService reads the exact step from `.git/sequencer/`.
+    const restartedForAbort = createGitService({ env: ENV, log: () => {} }, { exec: fixture.exec })
+    cleanups.push(() => restartedForAbort.dispose())
+    const statusAfterRestart = await restartedForAbort.status(fixture.repo)
+    expect(statusAfterRestart.operation).toEqual({ kind: 'cherry-pick', step: [2, 3] })
+
+    // 3. Abort from the restarted service rolls back commit 1 as well and keeps dirty changes intact.
+    const aborted = await restartedForAbort.abortOperation(fixture.repo, 'cherry-pick')
+    expect(aborted.status.operation).toBeNull()
+    expect(aborted.status.head.oid).toBe(headBefore)
+    expect(await exists(path.join(fixture.repo, 'f1.txt'))).toBe(false)
+    expect(await exists(path.join(fixture.repo, 'f3.txt'))).toBe(false)
+    expect(await readFile(path.join(fixture.repo, 'a.txt'), 'utf8')).toBe('main-a\n')
+    expect(await readFile(path.join(fixture.repo, 'b.txt'), 'utf8')).toBe('dirty-b\n')
+    expect(await exists(path.join(fixture.repo, 'c.txt'))).toBe(false)
+    expect(await readFile(path.join(fixture.repo, 'untracked.txt'), 'utf8')).toBe('keep-me\n')
+
+    // 4. Re-run 3-commit cherry-pick, restart service, resolve commit 2, and continue through commit 3.
+    const stoppedAgain = await restartedForAbort.cherryPick(fixture.repo, [c3, c1, c2])
+    expect(stoppedAgain.conflicted).toBe(true)
+    expect(stoppedAgain.status.operation).toEqual({ kind: 'cherry-pick', step: [2, 3] })
+
+    const restartedForContinue = createGitService(
+      { env: ENV, log: () => {} },
+      { exec: fixture.exec },
+    )
+    cleanups.push(() => restartedForContinue.dispose())
+    await writeFile(path.join(fixture.repo, 'a.txt'), 'resolved-a\n')
+    gitSync(fixture.repo, 'add', 'a.txt')
+
+    const continued = await restartedForContinue.continueOperation(fixture.repo, 'cherry-pick')
+    expect(continued.conflicted).toBe(false)
+    expect(continued.conflicts).toEqual([])
+    expect(continued.status.operation).toBeNull()
+    const appliedSubjects = gitSync(
+      fixture.repo,
+      'log',
+      '--format=%s',
+      `${headBefore}..HEAD`,
+    ).split('\n')
+    expect(appliedSubjects).toEqual(['Feat 3', 'Feat 2 conflict', 'Feat 1'])
+    expect(await readFile(path.join(fixture.repo, 'f1.txt'), 'utf8')).toBe('from-c1\n')
+    expect(await readFile(path.join(fixture.repo, 'a.txt'), 'utf8')).toBe('resolved-a\n')
+    expect(await readFile(path.join(fixture.repo, 'f3.txt'), 'utf8')).toBe('from-c3\n')
+    expect(await readFile(path.join(fixture.repo, 'b.txt'), 'utf8')).toBe('dirty-b\n')
+    expect(await exists(path.join(fixture.repo, 'c.txt'))).toBe(false)
+    expect(await readFile(path.join(fixture.repo, 'untracked.txt'), 'utf8')).toBe('keep-me\n')
+  })
+
+  it('tracks multi-commit revert conflicts (2 of 3) across restart, supports continue and abort, and rolls back mid-batch overwrites', async () => {
+    const { fixture, service } = await setup()
+
+    await writeFile(path.join(fixture.repo, 'r1.txt'), 'r1\n')
+    gitSync(fixture.repo, 'add', 'r1.txt')
+    gitSync(fixture.repo, 'commit', '-q', '-m', 'R1')
+    const r1 = gitSync(fixture.repo, 'rev-parse', 'HEAD')
+
+    await writeFile(path.join(fixture.repo, 'a.txt'), 'v1-a\n')
+    gitSync(fixture.repo, 'add', 'a.txt')
+    gitSync(fixture.repo, 'commit', '-q', '-m', 'R2 modifies a')
+    const r2 = gitSync(fixture.repo, 'rev-parse', 'HEAD')
+
+    await writeFile(path.join(fixture.repo, 'r3.txt'), 'r3\n')
+    gitSync(fixture.repo, 'add', 'r3.txt')
+    gitSync(fixture.repo, 'commit', '-q', '-m', 'R3')
+    const r3 = gitSync(fixture.repo, 'rev-parse', 'HEAD')
+
+    // Later commit on `a.txt` makes reverting R2 conflict, while reverting R3 (step 1) succeeds.
+    await writeFile(path.join(fixture.repo, 'a.txt'), 'v2-a\n')
+    gitSync(fixture.repo, 'add', 'a.txt')
+    gitSync(fixture.repo, 'commit', '-q', '-m', 'Later a change')
+    const headBefore = gitSync(fixture.repo, 'rev-parse', 'HEAD')
+
+    await writeFile(path.join(fixture.repo, 'b.txt'), 'dirty-b\n')
+
+    const stopped = await service.revert(fixture.repo, [r1, r2, r3])
+    expect(stopped.conflicted).toBe(true)
+    expect(stopped.conflicts).toEqual(['a.txt'])
+    expect(stopped.status.operation).toEqual({ kind: 'revert', step: [2, 3] })
+
+    // Fresh service sees the exact revert step after restart and aborts back to headBefore.
+    const fresh = createGitService({ env: ENV, log: () => {} }, { exec: fixture.exec })
+    cleanups.push(() => fresh.dispose())
+    expect((await fresh.status(fixture.repo)).operation).toEqual({ kind: 'revert', step: [2, 3] })
+
+    const aborted = await fresh.abortOperation(fixture.repo, 'revert')
+    expect(aborted.status.operation).toBeNull()
+    expect(aborted.status.head.oid).toBe(headBefore)
+    expect(await readFile(path.join(fixture.repo, 'r3.txt'), 'utf8')).toBe('r3\n')
+    expect(await readFile(path.join(fixture.repo, 'b.txt'), 'utf8')).toBe('dirty-b\n')
+
+    // Re-run and continue through R2 -> R1.
+    await fresh.revert(fixture.repo, [r1, r3, r2])
+    await writeFile(path.join(fixture.repo, 'a.txt'), 'resolved-revert-a\n')
+    gitSync(fixture.repo, 'add', 'a.txt')
+    const done = await fresh.continueOperation(fixture.repo, 'revert')
+    expect(done.conflicted).toBe(false)
+    expect(done.status.operation).toBeNull()
+    expect(await exists(path.join(fixture.repo, 'r3.txt'))).toBe(false)
+    expect(await exists(path.join(fixture.repo, 'r1.txt'))).toBe(false)
+    expect(await readFile(path.join(fixture.repo, 'b.txt'), 'utf8')).toBe('dirty-b\n')
+
+    // Mid-batch would-overwrite rolls back commit 1 and leaves no stray sequencer.
+    gitSync(fixture.repo, 'checkout', '-q', '-b', 'ov-src', headBefore)
+    await writeFile(path.join(fixture.repo, 'ok.txt'), 'ok\n')
+    gitSync(fixture.repo, 'add', 'ok.txt')
+    gitSync(fixture.repo, 'commit', '-q', '-m', 'Clean first')
+    const ov1 = gitSync(fixture.repo, 'rev-parse', 'HEAD')
+
+    await writeFile(path.join(fixture.repo, 'b.txt'), 'ov-b\n')
+    gitSync(fixture.repo, 'add', 'b.txt')
+    gitSync(fixture.repo, 'commit', '-q', '-m', 'Touches dirty b')
+    const ov2 = gitSync(fixture.repo, 'rev-parse', 'HEAD')
+
+    gitSync(fixture.repo, 'checkout', '-q', 'main')
+    const mainHead = gitSync(fixture.repo, 'rev-parse', 'HEAD')
+    await writeFile(path.join(fixture.repo, 'b.txt'), 'dirty-b\n')
+    await expectHostError(fresh.cherryPick(fixture.repo, [ov1, ov2]), 'conflict', {
+      reason: 'would-overwrite',
+      files: ['b.txt'],
+    })
+    expect(gitSync(fixture.repo, 'rev-parse', 'HEAD')).toBe(mainHead)
+    expect(await exists(path.join(fixture.repo, 'ok.txt'))).toBe(false)
+    expect(await exists(path.join(fixture.repo, '.git', 'sequencer'))).toBe(false)
+    expect(await readFile(path.join(fixture.repo, 'b.txt'), 'utf8')).toBe('dirty-b\n')
+  })
+
+  it('compares two commits and rejects invalid OIDs', async () => {
+    const { fixture, service } = await setup()
+    const first = gitSync(fixture.repo, 'rev-parse', 'HEAD')
+
+    await writeFile(path.join(fixture.repo, 'a.txt'), 'changed-a\nline2\n')
+    await writeFile(path.join(fixture.repo, 'added.txt'), 'hello\n')
+    gitSync(fixture.repo, 'add', '.')
+    gitSync(fixture.repo, 'commit', '-q', '-m', 'Second')
+
+    await rm(path.join(fixture.repo, 'b.txt'))
+    gitSync(fixture.repo, 'add', '-A')
+    gitSync(fixture.repo, 'commit', '-q', '-m', 'Third')
+    const third = gitSync(fixture.repo, 'rev-parse', 'HEAD')
+
+    const files = await service.compareCommits(fixture.repo, first.slice(0, 7), third.slice(0, 7))
+    expect(files.map((file) => ({ path: file.path, status: file.status }))).toEqual([
+      { path: 'a.txt', status: 'modified' },
+      { path: 'added.txt', status: 'added' },
+      { path: 'b.txt', status: 'deleted' },
+    ])
+    expect(files.find((file) => file.path === 'a.txt')).toMatchObject({
+      insertions: 2,
+      deletions: 1,
+    })
+
+    await expectHostError(service.compareCommits(fixture.repo, '--all', third), 'invalid_params')
+    await expectHostError(service.compareCommits(fixture.repo, first, 'HEAD'), 'invalid_params')
   })
 })

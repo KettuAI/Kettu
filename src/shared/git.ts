@@ -679,6 +679,9 @@ export function isValidTagName(name: string): boolean {
 
 export const MAX_TAG_MESSAGE_LENGTH = 65_536
 
+/** Maximum number of commits accepted in a single multi-commit cherry-pick or revert request. */
+export const MAX_COMMIT_ACTION_OIDS = 100
+
 /** Operations in progress that can be continued or aborted from Kettu. */
 export const GIT_RESUMABLE_OPERATIONS = ['cherry-pick', 'revert'] as const
 export type GitResumableOperation = (typeof GIT_RESUMABLE_OPERATIONS)[number]
@@ -721,14 +724,20 @@ export const GIT_COMMIT_ACTION_METHODS = [
   'git.continueOperation',
   'git.abortOperation',
   'git.compareWorkingTree',
+  'git.compareCommits',
 ] as const
 
 export interface GitStashContract {
   // Lists stash entries, newest first (`stash@{0}` first).
   'git.stashes': { params: { projectPath: string }; result: StashEntry[] }
-  // Saves working tree changes onto the stash stack.
+  // Saves working tree changes (optionally restricted to `paths`) onto the stash stack.
   'git.stashPush': {
-    params: { projectPath: string; message?: string; includeUntracked?: boolean }
+    params: {
+      projectPath: string
+      message?: string
+      includeUntracked?: boolean
+      paths?: string[]
+    }
     result: GitOperation
   }
   // Applies a stash entry onto the working tree while keeping it on the stack.
@@ -759,14 +768,14 @@ export interface GitCommitActionContract {
     params: { projectPath: string; name: string; oid: string; message?: string }
     result: GitOperation
   }
-  // Cherry-picks commit `oid` onto HEAD as a new commit, or stops on conflicts.
+  // Cherry-picks one or more commits (oldest to newest) onto HEAD, or stops on conflicts.
   'git.cherryPick': {
-    params: { projectPath: string; oid: string }
+    params: { projectPath: string; oid?: string; oids?: string[] }
     result: GitCommitActionResult
   }
-  // Reverts commit `oid` as a new commit, or stops on conflicts.
+  // Reverts one or more commits (newest to oldest) as new commits, or stops on conflicts.
   'git.revert': {
-    params: { projectPath: string; oid: string }
+    params: { projectPath: string; oid?: string; oids?: string[] }
     result: GitCommitActionResult
   }
   // Continues an in-progress cherry-pick or revert once conflicts are resolved.
@@ -782,6 +791,11 @@ export interface GitCommitActionContract {
   // Lists files differing between commit `oid` and the working tree (including untracked files).
   'git.compareWorkingTree': {
     params: { projectPath: string; oid: string }
+    result: ChangedFile[]
+  }
+  // Lists files differing between commit `base` and commit `head`.
+  'git.compareCommits': {
+    params: { projectPath: string; base: string; head: string }
     result: ChangedFile[]
   }
 }

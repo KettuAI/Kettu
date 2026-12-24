@@ -14,12 +14,13 @@ import {
 } from 'react'
 import { ArrowDown01Icon, ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { ChangedFile } from '@shared/git'
+import { changeEntryKey, type ChangedFile } from '@shared/git'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import { DropdownMenu, DropdownMenuContent } from '@renderer/components/ui/dropdown-menu'
 import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
 import { VirtualRows } from '@renderer/features/files/virtual-rows'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { isMod } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { GitSection } from './bar'
 import { LineCounts } from './counts'
@@ -33,6 +34,15 @@ import {
 } from './file-tree-model'
 import { GitFileLabel, GitRowEnd, GitRowMain } from './list'
 import { GIT_ROW_HEIGHT, gitRowsGlide, gitVirtualRowsGlide } from './list-rows'
+import {
+  EMPTY_LIST_SELECTION,
+  extendListSelection,
+  pruneListSelection,
+  selectForContextMenu,
+  singleListSelection,
+  toggleListSelection,
+  type ListSelectionState,
+} from './list-selection'
 
 export type { CheckState, GitFileTreeSection } from './file-tree-model'
 
@@ -74,6 +84,30 @@ function findNextFocusable(
   return null
 }
 
+function resolveSelectedFiles(
+  rows: readonly GitVisibleRow[],
+  selectedKeys: ReadonlySet<string>,
+): ChangedFile[] {
+  if (selectedKeys.size === 0) return []
+  const out: ChangedFile[] = []
+  const seen = new Set<string>()
+  const push = (file: ChangedFile): void => {
+    const key = changeEntryKey(file)
+    if (seen.has(key)) return
+    seen.add(key)
+    out.push(file)
+  }
+  for (const row of rows) {
+    if (row.kind === 'section' || !selectedKeys.has(row.key)) continue
+    if (row.kind === 'file') {
+      push(row.file)
+    } else {
+      for (const file of row.files) push(file)
+    }
+  }
+  return out
+}
+
 /**
  * Reusable Git file tree / flat list shared across the Changes page, PR changed files, and
  * maximized views. Checkboxes are optional and always controlled externally via `selection`.
@@ -84,6 +118,9 @@ export function GitFileTree({
   sections: sectionsProp,
   mode = 'tree',
   selection,
+  multiSelect = false,
+  selectionState,
+  onSelectionStateChange,
   selectedKey = null,
   selectedFilePath = null,
   onSelectKey,
@@ -94,6 +131,7 @@ export function GitFileTree({
   renderFileActions,
   fileActionSlots = 0,
   renderFileContextMenu,
+  renderMultiContextMenu,
   showLineCounts = true,
   resetKey = '',
   className,
@@ -107,6 +145,12 @@ export function GitFileTree({
   mode?: 'tree' | 'flat'
   /** Optional external checkbox controller; omit to render the tree without checkboxes. */
   selection?: GitFileTreeSelection
+  /** Enables Shift range, Cmd/Ctrl toggle, and Shift+Arrow multi-row selection. */
+  multiSelect?: boolean
+  /** Controlled multi-selection state when `multiSelect` is true. */
+  selectionState?: ListSelectionState
+  /** Called when multi-selection changes, along with the newly focused file (if any). */
+  onSelectionStateChange?: (next: ListSelectionState, activeFile: ChangedFile | null) => void
   /** Explicit row key (`folder:...` or `file:...` / entry key) currently selected. */
   selectedKey?: string | null
   /** Fallback file path highlighted when `selectedKey` is null (e.g. active diff tab). */
@@ -120,6 +164,8 @@ export function GitFileTree({
   renderFileActions?: (file: ChangedFile) => ReactNode
   fileActionSlots?: 0 | 1 | 2 | 3
   renderFileContextMenu?: (file: ChangedFile, close: () => void) => ReactNode
+  /** Context menu rendered when right-clicking a multi-file selection (or multi-file folder). */
+  renderMultiContextMenu?: (files: readonly ChangedFile[], close: () => void) => ReactNode
   showLineCounts?: boolean
   /** Resets folder collapse overrides and scroll position when the underlying repo/list changes. */
   resetKey?: string
@@ -142,6 +188,35 @@ export function GitFileTree({
     () => buildVisibleRows(sections, collapsedOverrides, showLineCounts),
     [sections, collapsedOverrides, showLineCounts],
   )
+
+  const selectableRowKeys = useMemo(
+    () => rows.filter((row) => row.kind !== 'section').map((row) => row.key),
+    [rows],
+  )
+  const validRowKeys = useMemo<ReadonlySet<string>>(
+    () => new Set(selectableRowKeys),
+    [selectableRowKeys],
+  )
+  const prunedSelection = useMemo(
+    () =>
+      multiSelect && selectionState
+        ? pruneListSelection(selectionState, validRowKeys)
+        : EMPTY_LIST_SELECTION,
+    [multiSelect, selectionState, validRowKeys],
+  )
+  const fallbackAnchorKey = useMemo<string | null>(() => {
+    if (!multiSelect || selectedFilePath === null) return null
+    const match = rows.find((row) => row.kind === 'file' && row.file.path === selectedFilePath)
+    return match?.key ?? null
+  }, [multiSelect, rows, selectedFilePath])
+
+  const [menuState, setMenuState] = useState<{
+    rowKey: string
+    anchor: VirtualAnchor
+    file: ChangedFile | null
+    multiFiles: readonly ChangedFile[] | null
+  } | null>(null)
+  const [menuOpen, setMenuOpen] = useState(false)
 
   const hasExpandedInline = useMemo(() => {
     if (!expandedInlineKeys || expandedInlineKeys.size === 0 || !renderInlineDiff) return false
@@ -234,11 +309,69 @@ export function GitFileTree({
     [selection, canTick],
   )
 
+  const latestRef = useRef({
+    rows,
+    selectableRowKeys,
+    prunedSelection,
+    fallbackAnchorKey,
+    multiSelect,
+    selection,
+    canTick,
+    onSelectionStateChange,
+    onSelectKey,
+    onOpenFile,
+    onToggleInline,
+    renderFileContextMenu,
+    renderMultiContextMenu,
+  })
+  useLayoutEffect(() => {
+    latestRef.current = {
+      rows,
+      selectableRowKeys,
+      prunedSelection,
+      fallbackAnchorKey,
+      multiSelect,
+      selection,
+      canTick,
+      onSelectionStateChange,
+      onSelectKey,
+      onOpenFile,
+      onToggleInline,
+      renderFileContextMenu,
+      renderMultiContextMenu,
+    }
+  }, [
+    rows,
+    selectableRowKeys,
+    prunedSelection,
+    fallbackAnchorKey,
+    multiSelect,
+    selection,
+    canTick,
+    onSelectionStateChange,
+    onSelectKey,
+    onOpenFile,
+    onToggleInline,
+    renderFileContextMenu,
+    renderMultiContextMenu,
+  ])
+
   const moveFocusToIndex = useCallback(
-    (index: number) => {
-      const target = rows[index]
+    (index: number, options?: { extend?: boolean }) => {
+      const cur = latestRef.current
+      const target = cur.rows[index]
       if (!target || target.kind === 'section') return
-      onSelectKey?.(target.key, target.kind === 'file' ? target.file : null)
+      const targetFile = target.kind === 'file' ? target.file : null
+      if (cur.multiSelect && cur.onSelectionStateChange) {
+        const next = options?.extend
+          ? extendListSelection(cur.prunedSelection, cur.selectableRowKeys, target.key, {
+              fallbackAnchor: cur.fallbackAnchorKey,
+            })
+          : singleListSelection(target.key)
+        cur.onSelectionStateChange(next, targetFile)
+      } else {
+        cur.onSelectKey?.(target.key, targetFile)
+      }
       if (useVirtual) {
         revealSeqRef.current += 1
         setReveal({ index, seq: revealSeqRef.current })
@@ -249,13 +382,171 @@ export function GitFileTree({
         pendingFocusIndexRef.current = index
       }
     },
-    [rows, onSelectKey, useVirtual, focusRowByIndex],
+    [useVirtual, focusRowByIndex],
+  )
+
+  const handleFolderClick = useCallback(
+    (
+      event: MouseEvent<HTMLDivElement>,
+      row: Extract<GitVisibleRow, { kind: 'folder' }>,
+      rowIndex: number,
+    ) => {
+      if (event.target instanceof Element && event.target.closest('[data-slot="checkbox"]')) {
+        return
+      }
+      const cur = latestRef.current
+      if (cur.multiSelect && cur.onSelectionStateChange) {
+        if (event.shiftKey) {
+          const next = extendListSelection(cur.prunedSelection, cur.selectableRowKeys, row.key, {
+            additive: isMod(event),
+            fallbackAnchor: cur.fallbackAnchorKey,
+          })
+          cur.onSelectionStateChange(next, null)
+          focusRowByIndex(rowIndex)
+          return
+        }
+        if (isMod(event)) {
+          const next = toggleListSelection(cur.prunedSelection, row.key)
+          cur.onSelectionStateChange(next, null)
+          focusRowByIndex(rowIndex)
+          return
+        }
+        cur.onSelectionStateChange(singleListSelection(row.key), null)
+      } else {
+        cur.onSelectKey?.(row.key, null)
+      }
+      toggleFolder(row.key, !row.collapsed)
+    },
+    [focusRowByIndex, toggleFolder],
+  )
+
+  const handleFileClick = useCallback(
+    (
+      event: MouseEvent<HTMLButtonElement>,
+      row: Extract<GitVisibleRow, { kind: 'file' }>,
+      rowIndex: number,
+    ) => {
+      const cur = latestRef.current
+      if (cur.multiSelect && cur.onSelectionStateChange) {
+        if (event.shiftKey) {
+          const next = extendListSelection(cur.prunedSelection, cur.selectableRowKeys, row.key, {
+            additive: isMod(event),
+            fallbackAnchor: cur.fallbackAnchorKey,
+          })
+          cur.onSelectionStateChange(next, row.file)
+          focusRowByIndex(rowIndex)
+          return
+        }
+        if (isMod(event)) {
+          const next = toggleListSelection(cur.prunedSelection, row.key)
+          cur.onSelectionStateChange(next, next.selected.has(row.key) ? row.file : null)
+          focusRowByIndex(rowIndex)
+          return
+        }
+        cur.onSelectionStateChange(singleListSelection(row.key), row.file)
+      } else {
+        cur.onSelectKey?.(row.key, row.file)
+      }
+      if (event.altKey && cur.onToggleInline) {
+        cur.onToggleInline(row.file)
+        return
+      }
+      cur.onOpenFile?.(row.file, { preview: true })
+    },
+    [focusRowByIndex],
+  )
+
+  const handleFileDoubleClick = useCallback(
+    (event: MouseEvent<HTMLButtonElement>, row: Extract<GitVisibleRow, { kind: 'file' }>) => {
+      const cur = latestRef.current
+      if (cur.multiSelect && (event.shiftKey || isMod(event))) return
+      if (cur.multiSelect && cur.onSelectionStateChange) {
+        cur.onSelectionStateChange(singleListSelection(row.key), row.file)
+      } else {
+        cur.onSelectKey?.(row.key, row.file)
+      }
+      cur.onOpenFile?.(row.file, { preview: false })
+    },
+    [],
+  )
+
+  const handleToggleFileTick = useCallback(
+    (row: Extract<GitVisibleRow, { kind: 'file' }>, checked: boolean) => {
+      const cur = latestRef.current
+      if (!cur.selection) return
+      if (cur.multiSelect && cur.prunedSelection.selected.has(row.key)) {
+        const selectedTickable = resolveSelectedFiles(
+          cur.rows,
+          cur.prunedSelection.selected,
+        ).filter((file) => cur.canTick(file))
+        if (selectedTickable.length > 1) {
+          cur.selection.onToggleFolder(selectedTickable, checked)
+          return
+        }
+      }
+      cur.selection.onToggleFile(row.file, checked)
+    },
+    [],
+  )
+
+  const handleToggleFolderRowTick = useCallback(
+    (row: Extract<GitVisibleRow, { kind: 'folder' }>, checked: boolean) => {
+      const cur = latestRef.current
+      if (!cur.selection) return
+      if (cur.multiSelect && cur.prunedSelection.selected.has(row.key)) {
+        const selectedTickable = resolveSelectedFiles(
+          cur.rows,
+          cur.prunedSelection.selected,
+        ).filter((file) => cur.canTick(file))
+        if (selectedTickable.length > 1) {
+          cur.selection.onToggleFolder(selectedTickable, checked)
+          return
+        }
+      }
+      toggleFolderTick(row.files)
+    },
+    [toggleFolderTick],
+  )
+
+  const handleRowContextMenu = useCallback(
+    (event: MouseEvent<HTMLDivElement>, row: Exclude<GitVisibleRow, { kind: 'section' }>) => {
+      const cur = latestRef.current
+      if (!cur.renderFileContextMenu && !cur.renderMultiContextMenu) return
+      if (!cur.multiSelect && row.kind !== 'file') return
+      event.preventDefault()
+      event.stopPropagation()
+      const anchor = pointAnchor(event.clientX, event.clientY)
+      if (cur.multiSelect && cur.onSelectionStateChange) {
+        const nextSel = selectForContextMenu(cur.prunedSelection, row.key)
+        if (nextSel !== cur.prunedSelection) {
+          cur.onSelectionStateChange(nextSel, row.kind === 'file' ? row.file : null)
+        }
+        const selectedFiles = resolveSelectedFiles(cur.rows, nextSel.selected)
+        if (selectedFiles.length > 1 && cur.renderMultiContextMenu) {
+          setMenuState({ rowKey: row.key, anchor, file: null, multiFiles: selectedFiles })
+          setMenuOpen(true)
+          return
+        }
+        const singleFile = row.kind === 'file' ? row.file : (selectedFiles[0] ?? null)
+        if (singleFile && cur.renderFileContextMenu) {
+          setMenuState({ rowKey: row.key, anchor, file: singleFile, multiFiles: null })
+          setMenuOpen(true)
+        }
+        return
+      }
+      if (row.kind === 'file' && cur.renderFileContextMenu) {
+        cur.onSelectKey?.(row.key, row.file)
+        setMenuState({ rowKey: row.key, anchor, file: row.file, multiFiles: null })
+        setMenuOpen(true)
+      }
+    },
+    [],
   )
 
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
       if (event.defaultPrevented || event.nativeEvent.isComposing) return
-      if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return
+      if (event.altKey || event.metaKey || event.ctrlKey) return
       const target = event.target instanceof Element ? event.target : null
       if (!target) return
       // Let checkboxes handle their own Space/Enter natively.
@@ -268,28 +559,31 @@ export function GitFileTree({
       const row = rows[index]
       if (!row || row.kind === 'section') return
 
+      const extend = multiSelect && event.shiftKey
+      if (event.shiftKey && !multiSelect) return
+
       if (event.key === 'ArrowDown') {
         const next = findNextFocusable(rows, index + 1, 1)
         event.preventDefault()
-        if (next !== null) moveFocusToIndex(next)
+        if (next !== null) moveFocusToIndex(next, { extend })
         return
       }
       if (event.key === 'ArrowUp') {
         const prev = findNextFocusable(rows, index - 1, -1)
         event.preventDefault()
-        if (prev !== null) moveFocusToIndex(prev)
+        if (prev !== null) moveFocusToIndex(prev, { extend })
         return
       }
       if (event.key === 'Home') {
         const first = findNextFocusable(rows, 0, 1)
         event.preventDefault()
-        if (first !== null) moveFocusToIndex(first)
+        if (first !== null) moveFocusToIndex(first, { extend })
         return
       }
       if (event.key === 'End') {
         const last = findNextFocusable(rows, rows.length - 1, -1)
         event.preventDefault()
-        if (last !== null) moveFocusToIndex(last)
+        if (last !== null) moveFocusToIndex(last, { extend })
         return
       }
       if (event.key === 'PageDown' || event.key === 'PageUp') {
@@ -301,7 +595,16 @@ export function GitFileTree({
           findNextFocusable(rows, approx, dir) ??
           findNextFocusable(rows, approx, (dir * -1) as 1 | -1)
         event.preventDefault()
-        if (landed !== null) moveFocusToIndex(landed)
+        if (landed !== null) moveFocusToIndex(landed, { extend })
+        return
+      }
+      if (event.shiftKey) return
+      if (event.key === 'Escape' && multiSelect && prunedSelection.selected.size > 1) {
+        event.preventDefault()
+        onSelectionStateChange?.(
+          singleListSelection(row.key),
+          row.kind === 'file' ? row.file : null,
+        )
         return
       }
       if (event.key === 'ArrowRight') {
@@ -342,6 +645,15 @@ export function GitFileTree({
       if (event.key === ' ' || event.key === 'Spacebar') {
         if (!target.closest('.kg-row__main')) return
         event.preventDefault()
+        if (multiSelect && selection && prunedSelection.selected.has(row.key)) {
+          const selectedTickable = resolveSelectedFiles(rows, prunedSelection.selected).filter(
+            (file) => canTick(file),
+          )
+          if (selectedTickable.length > 1) {
+            toggleFolderTick(selectedTickable)
+            return
+          }
+        }
         if (row.kind === 'folder') {
           if (selection && row.selectable) {
             toggleFolderTick(row.files)
@@ -357,6 +669,9 @@ export function GitFileTree({
     [
       keyToIndex,
       rows,
+      multiSelect,
+      prunedSelection,
+      onSelectionStateChange,
       moveFocusToIndex,
       toggleFolder,
       expandedInlineKeys,
@@ -367,11 +682,20 @@ export function GitFileTree({
     ],
   )
 
-  const isRowSelected = (row: GitVisibleRow): boolean => {
-    if (row.kind === 'section') return false
+  const isRowSelected = (row: GitVisibleRow | undefined): boolean => {
+    if (!row || row.kind === 'section') return false
+    if (multiSelect && selectionState) {
+      if (prunedSelection.selected.size > 0) return prunedSelection.selected.has(row.key)
+      return row.kind === 'file' && selectedFilePath !== null && selectedFilePath === row.file.path
+    }
     if (selectedKey !== null) return selectedKey === row.key
     return row.kind === 'file' && selectedFilePath !== null && selectedFilePath === row.file.path
   }
+
+  const isInlineExpanded = (row: GitVisibleRow | undefined): boolean =>
+    !!row && row.kind === 'file' && !!expandedInlineKeys?.has(row.entryKey) && !!renderInlineDiff
+
+  const hasContextMenu = !!renderFileContextMenu || (multiSelect && !!renderMultiContextMenu)
 
   const renderRow = (row: GitVisibleRow, rowIndex: number, virtualized: boolean): ReactNode => {
     if (row.kind === 'section') {
@@ -390,6 +714,13 @@ export function GitFileTree({
       )
     }
 
+    const selected = isRowSelected(row)
+    const prevRow = rowIndex > 0 ? rows[rowIndex - 1] : undefined
+    const nextRow = rowIndex + 1 < rows.length ? rows[rowIndex + 1] : undefined
+    const expanded = isInlineExpanded(row)
+    const selectedPrev = selected && isRowSelected(prevRow) && !isInlineExpanded(prevRow)
+    const selectedNext = selected && !expanded && isRowSelected(nextRow)
+
     if (row.kind === 'folder') {
       const showCheckbox = !!selection && row.selectable
       const checkState = showCheckbox
@@ -400,35 +731,43 @@ export function GitFileTree({
           key={row.key}
           row={row}
           rowIndex={rowIndex}
-          selected={isRowSelected(row)}
+          selected={selected}
+          selectedPrev={selectedPrev}
+          selectedNext={selectedNext}
+          multiSelect={multiSelect}
+          menuOpen={menuOpen && menuState?.rowKey === row.key}
           checkState={checkState}
-          onPick={onSelectKey}
-          onToggleCollapse={toggleFolder}
-          onToggleTick={toggleFolderTick}
+          onPick={multiSelect ? undefined : onSelectKey}
+          onClickRow={handleFolderClick}
+          onContextMenuRow={multiSelect && hasContextMenu ? handleRowContextMenu : undefined}
+          onToggleTick={handleToggleFolderRowTick}
         />
       )
     }
 
     const showCheckbox = !!selection && row.selectable && canTick(row.file)
     const checkState = showCheckbox ? selection.stateOf(row.file) : null
-    const expanded = !!expandedInlineKeys?.has(row.entryKey) && !!renderInlineDiff
 
     return (
       <FileRow
         key={row.key}
         row={row}
         rowIndex={rowIndex}
-        selected={isRowSelected(row)}
+        selected={selected}
+        selectedPrev={selectedPrev}
+        selectedNext={selectedNext}
+        multiSelect={multiSelect}
+        menuOpen={menuOpen && menuState?.rowKey === row.key}
         checkState={checkState}
         expanded={expanded}
-        onPick={onSelectKey}
-        onOpenFile={onOpenFile}
-        onToggleInline={onToggleInline}
-        onToggleTick={selection?.onToggleFile}
+        onPick={multiSelect ? undefined : onSelectKey}
+        onClickFile={handleFileClick}
+        onDoubleClickFile={handleFileDoubleClick}
+        onContextMenuRow={hasContextMenu ? handleRowContextMenu : undefined}
+        onToggleTick={handleToggleFileTick}
         renderInlineDiff={renderInlineDiff}
         renderActions={renderFileActions}
         actionSlots={fileActionSlots}
-        renderContextMenu={renderFileContextMenu}
         deferPaint={!virtualized}
       />
     )
@@ -439,6 +778,7 @@ export function GitFileTree({
       ref={rootRef}
       role="tree"
       aria-label={ariaLabel}
+      aria-multiselectable={multiSelect || undefined}
       onKeyDown={handleKeyDown}
       className={cn('kg-list kg-tree flex min-h-0 flex-1 flex-col', className)}
     >
@@ -466,6 +806,29 @@ export function GitFileTree({
           {rows.map((row, index) => renderRow(row, index, false))}
         </div>
       )}
+      {menuState && (
+        <DropdownMenu
+          open={menuOpen}
+          onOpenChange={setMenuOpen}
+          onOpenChangeComplete={(open) => {
+            if (!open) setMenuState(null)
+          }}
+        >
+          <DropdownMenuContent
+            anchor={menuState.anchor}
+            side="right"
+            sideOffset={0}
+            align="start"
+            alignOffset={4}
+          >
+            {menuState.multiFiles && renderMultiContextMenu
+              ? renderMultiContextMenu(menuState.multiFiles, () => setMenuOpen(false))
+              : menuState.file && renderFileContextMenu
+                ? renderFileContextMenu(menuState.file, () => setMenuOpen(false))
+                : null}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
     </div>
   )
 }
@@ -474,18 +837,35 @@ const FolderRow = memo(function FolderRow({
   row,
   rowIndex,
   selected,
+  selectedPrev,
+  selectedNext,
+  multiSelect,
+  menuOpen,
   checkState,
   onPick,
-  onToggleCollapse,
+  onClickRow,
+  onContextMenuRow,
   onToggleTick,
 }: {
   row: Extract<GitVisibleRow, { kind: 'folder' }>
   rowIndex: number
   selected: boolean
+  selectedPrev: boolean
+  selectedNext: boolean
+  multiSelect: boolean
+  menuOpen: boolean
   checkState: CheckState | null
   onPick?: (key: string, file: ChangedFile | null) => void
-  onToggleCollapse: (key: string, collapsed: boolean) => void
-  onToggleTick: (files: readonly ChangedFile[]) => void
+  onClickRow: (
+    event: MouseEvent<HTMLDivElement>,
+    row: Extract<GitVisibleRow, { kind: 'folder' }>,
+    rowIndex: number,
+  ) => void
+  onContextMenuRow?: (
+    event: MouseEvent<HTMLDivElement>,
+    row: Extract<GitVisibleRow, { kind: 'folder' }>,
+  ) => void
+  onToggleTick: (row: Extract<GitVisibleRow, { kind: 'folder' }>, checked: boolean) => void
 }) {
   const { t } = useTranslation('git')
   const depthStyle = { '--kg-depth': row.depth } as CSSProperties
@@ -502,14 +882,19 @@ const FolderRow = memo(function FolderRow({
         aria-expanded={!row.collapsed}
         aria-selected={selected}
         data-selected={selected || undefined}
+        data-selected-prev={selectedPrev || undefined}
+        data-selected-next={selectedNext || undefined}
+        data-actions={menuOpen || undefined}
         style={depthStyle}
-        onClick={(event) => {
-          if (event.target instanceof Element && event.target.closest('[data-slot="checkbox"]')) {
-            return
-          }
-          onPick?.(row.key, null)
-          onToggleCollapse(row.key, !row.collapsed)
-        }}
+        onMouseDown={
+          multiSelect
+            ? (event) => {
+                if (event.shiftKey) event.preventDefault()
+              }
+            : undefined
+        }
+        onClick={(event) => onClickRow(event, row, rowIndex)}
+        onContextMenu={onContextMenuRow ? (event) => onContextMenuRow(event, row) : undefined}
         className="kg-row kg-tree__row kg-tree__folder"
       >
         <span className="kg-tree__car" aria-hidden>
@@ -521,11 +906,11 @@ const FolderRow = memo(function FolderRow({
             indeterminate={checkState === 'mixed'}
             aria-label={t('pane.changes.tickFolder', { name: row.label })}
             onClick={(event) => event.stopPropagation()}
-            onCheckedChange={() => onToggleTick(row.files)}
+            onCheckedChange={(on) => onToggleTick(row, on)}
             className="kg-ck"
           />
         )}
-        <GitRowMain title={row.path} onFocus={() => onPick?.(row.key, null)}>
+        <GitRowMain title={row.path} onFocus={onPick ? () => onPick(row.key, null) : undefined}>
           <FileTypeIcon path={row.path} folder open={!row.collapsed} className="size-4 shrink-0" />
           <span className="min-w-0 flex-1 truncate text-ui text-secondary">{row.label}</span>
           {row.collapsed && (
@@ -541,41 +926,55 @@ const FileRow = memo(function FileRow({
   row,
   rowIndex,
   selected,
+  selectedPrev,
+  selectedNext,
+  multiSelect,
+  menuOpen,
   checkState,
   expanded,
   onPick,
-  onOpenFile,
-  onToggleInline,
+  onClickFile,
+  onDoubleClickFile,
+  onContextMenuRow,
   onToggleTick,
   renderInlineDiff,
   renderActions,
   actionSlots,
-  renderContextMenu,
   deferPaint,
 }: {
   row: Extract<GitVisibleRow, { kind: 'file' }>
   rowIndex: number
   selected: boolean
+  selectedPrev: boolean
+  selectedNext: boolean
+  multiSelect: boolean
+  menuOpen: boolean
   checkState: CheckState | null
   expanded: boolean
   onPick?: (key: string, file: ChangedFile | null) => void
-  onOpenFile?: (file: ChangedFile, options: { preview: boolean }) => void
-  onToggleInline?: (file: ChangedFile) => void
-  onToggleTick?: (file: ChangedFile, checked: boolean) => void
+  onClickFile: (
+    event: MouseEvent<HTMLButtonElement>,
+    row: Extract<GitVisibleRow, { kind: 'file' }>,
+    rowIndex: number,
+  ) => void
+  onDoubleClickFile: (
+    event: MouseEvent<HTMLButtonElement>,
+    row: Extract<GitVisibleRow, { kind: 'file' }>,
+  ) => void
+  onContextMenuRow?: (
+    event: MouseEvent<HTMLDivElement>,
+    row: Extract<GitVisibleRow, { kind: 'file' }>,
+  ) => void
+  onToggleTick: (row: Extract<GitVisibleRow, { kind: 'file' }>, checked: boolean) => void
   renderInlineDiff?: (file: ChangedFile, panelId: string) => ReactNode
   renderActions?: (file: ChangedFile) => ReactNode
   actionSlots: 0 | 1 | 2 | 3
-  renderContextMenu?: (file: ChangedFile, close: () => void) => ReactNode
   deferPaint: boolean
 }) {
   const { t } = useTranslation('git')
   const panelId = useId()
   const [actionsMounted, setActionsMounted] = useState(expanded)
   if (expanded && !actionsMounted) setActionsMounted(true)
-  const [menuOpen, setMenuOpen] = useState(false)
-  const [menuMounted, setMenuMounted] = useState(false)
-  const [contextAnchor, setContextAnchor] = useState<VirtualAnchor | null>(null)
-  if (menuOpen && !menuMounted) setMenuMounted(true)
 
   const { file } = row
   const name = file.path.slice(file.path.lastIndexOf('/') + 1)
@@ -583,20 +982,6 @@ const FileRow = memo(function FileRow({
     if (!actionsMounted) setActionsMounted(true)
   }
   const depthStyle = row.inTree ? ({ '--kg-depth': row.depth } as CSSProperties) : undefined
-
-  const handleClick = (event: MouseEvent<HTMLButtonElement>): void => {
-    onPick?.(row.key, file)
-    if (event.altKey && onToggleInline) {
-      onToggleInline(file)
-      return
-    }
-    onOpenFile?.(file, { preview: true })
-  }
-
-  const handleDoubleClick = (): void => {
-    onPick?.(row.key, file)
-    onOpenFile?.(file, { preview: false })
-  }
 
   return (
     <div
@@ -610,7 +995,6 @@ const FileRow = memo(function FileRow({
         deferPaint &&
           !expanded &&
           !menuOpen &&
-          !menuMounted &&
           '[contain-intrinsic-size:auto_var(--git-row-height)] [content-visibility:auto] focus-within:[content-visibility:visible] hover:[content-visibility:visible]',
       )}
     >
@@ -619,22 +1003,21 @@ const FileRow = memo(function FileRow({
         aria-selected={selected}
         aria-current={selected || undefined}
         data-selected={selected || undefined}
+        data-selected-prev={selectedPrev || undefined}
+        data-selected-next={selectedNext || undefined}
         data-actions={menuOpen || undefined}
         style={depthStyle}
         onPointerEnter={armActions}
         onPointerDown={armActions}
-        onFocus={armActions}
-        onContextMenu={
-          renderContextMenu
+        onMouseDown={
+          multiSelect
             ? (event) => {
-                event.preventDefault()
-                event.stopPropagation()
-                onPick?.(row.key, file)
-                setContextAnchor(pointAnchor(event.clientX, event.clientY))
-                setMenuOpen(true)
+                if (event.shiftKey) event.preventDefault()
               }
             : undefined
         }
+        onFocus={armActions}
+        onContextMenu={onContextMenuRow ? (event) => onContextMenuRow(event, row) : undefined}
         className={cn('kg-row', row.inTree && 'kg-tree__row')}
       >
         {row.inTree && <span className="kg-tree__car" aria-hidden />}
@@ -644,7 +1027,7 @@ const FileRow = memo(function FileRow({
             indeterminate={checkState === 'mixed'}
             aria-label={t('pane.changes.tick', { name })}
             onClick={(event) => event.stopPropagation()}
-            onCheckedChange={(on) => onToggleTick?.(file, on)}
+            onCheckedChange={(on) => onToggleTick(row, on)}
             className="kg-ck"
           />
         )}
@@ -652,9 +1035,9 @@ const FileRow = memo(function FileRow({
           aria-expanded={renderInlineDiff ? expanded : undefined}
           aria-controls={expanded ? panelId : undefined}
           title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
-          onFocus={() => onPick?.(row.key, file)}
-          onClick={handleClick}
-          onDoubleClick={handleDoubleClick}
+          onFocus={onPick ? () => onPick(row.key, file) : undefined}
+          onClick={(event) => onClickFile(event, row, rowIndex)}
+          onDoubleClick={(event) => onDoubleClickFile(event, row)}
         >
           <GitFileLabel path={file.path} status={file.status} showFolder={row.showFolder} />
         </GitRowMain>
@@ -670,28 +1053,6 @@ const FileRow = memo(function FileRow({
           />
         )}
       </div>
-      {menuMounted && contextAnchor && renderContextMenu && (
-        <DropdownMenu
-          open={menuOpen}
-          onOpenChange={setMenuOpen}
-          onOpenChangeComplete={(open) => {
-            if (!open) {
-              setMenuMounted(false)
-              setContextAnchor(null)
-            }
-          }}
-        >
-          <DropdownMenuContent
-            anchor={contextAnchor}
-            side="right"
-            sideOffset={0}
-            align="start"
-            alignOffset={4}
-          >
-            {renderContextMenu(file, () => setMenuOpen(false))}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      )}
       {expanded && renderInlineDiff && renderInlineDiff(file, panelId)}
     </div>
   )

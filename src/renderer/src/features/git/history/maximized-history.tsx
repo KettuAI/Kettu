@@ -20,6 +20,13 @@ import {
   type HistoryTableSort,
   type MaximizedGitPrefs,
 } from '../pane/maximized-prefs'
+import {
+  EMPTY_LIST_SELECTION,
+  orderedSelection,
+  pruneListSelection,
+  singleListSelection,
+  type ListSelectionState,
+} from '../parts/list-selection'
 import { GitSplitDivider } from '../parts/split-divider'
 import { HistoryDetailsPanel } from './history-details-panel'
 import { HistorySourcesList } from './history-sources'
@@ -68,8 +75,8 @@ export interface MaximizedHistoryProps {
   onStashChanged: () => void
   sort: HistoryTableSort
   onSortChange: (next: HistoryTableSort) => void
-  selectedOid: string | null
-  onSelectOid: (oid: string) => void
+  selection: ListSelectionState
+  onSelectionChange: (next: ListSelectionState) => void
   getInitialScrollTop: () => number
   onScrollTopChange: (scrollTop: number) => void
   onOpenChanges: () => void
@@ -99,8 +106,8 @@ export function MaximizedHistory({
   onStashChanged,
   sort,
   onSortChange,
-  selectedOid,
-  onSelectOid,
+  selection,
+  onSelectionChange,
   getInitialScrollTop,
   onScrollTopChange,
   onOpenChanges,
@@ -199,6 +206,26 @@ export function MaximizedHistory({
   )
   const commitBottom = useCallback((next: number) => setMaximizedSplit('historyBottom', next), [])
 
+  const validCommitOids = useMemo<ReadonlySet<string>>(
+    () => new Set(graph.commitsByOid.keys()),
+    [graph.commitsByOid],
+  )
+  const prunedSelection = useMemo(
+    () => pruneListSelection(selection, validCommitOids),
+    [selection, validCommitOids],
+  )
+  const effectiveSelection = useMemo<ListSelectionState>(() => {
+    if (source.kind === 'stash') return EMPTY_LIST_SELECTION
+    if (prunedSelection.selected.size > 0) return prunedSelection
+    const newest = graph.commits[0]?.oid
+    return newest ? singleListSelection(newest) : EMPTY_LIST_SELECTION
+  }, [graph.commits, prunedSelection, source.kind])
+
+  const selectedCommits = useMemo<BranchGraphCommit[]>(() => {
+    if (source.kind === 'stash') return []
+    return orderedSelection(graph.commits, (commit) => commit.oid, effectiveSelection.selected)
+  }, [effectiveSelection.selected, graph.commits, source.kind])
+
   // Resolve the commit displayed in Details: selected stash, selected commit, or the newest commit.
   const activeCommit = useMemo<BranchGraphCommit | null>(() => {
     if (source.kind === 'stash') {
@@ -215,19 +242,13 @@ export function MaximizedHistory({
         onRemote: false,
       }
     }
-    if (selectedOid) {
-      const found = graph.commitsByOid.get(selectedOid)
-      if (found) return found
+    if (selectedCommits.length === 1) return selectedCommits[0]!
+    if (effectiveSelection.focus) {
+      const focused = graph.commitsByOid.get(effectiveSelection.focus)
+      if (focused) return focused
     }
-    return graph.commits[0] ?? null
-  }, [graph.commits, graph.commitsByOid, selectedOid, source])
-
-  const effectiveSelectedOid =
-    source.kind === 'stash'
-      ? null
-      : selectedOid && graph.commitsByOid.has(selectedOid)
-        ? selectedOid
-        : (graph.commits[0]?.oid ?? null)
+    return selectedCommits[0] ?? graph.commits[0] ?? null
+  }, [effectiveSelection.focus, graph.commits, graph.commitsByOid, selectedCommits, source])
 
   // Tab and Shift+Tab jump cleanly between the visible columns so focus and the blue selection
   // follow the user without stepping through thousands of rows one by one.
@@ -312,10 +333,10 @@ export function MaximizedHistory({
         prefs={prefs}
         sort={sort}
         onSortChange={onSortChange}
-        selectedOid={effectiveSelectedOid}
-        onSelectOid={(oid) => {
+        selection={effectiveSelection}
+        onSelectionChange={(next) => {
           if (source.kind === 'stash') onSelectSource({ kind: 'all' })
-          onSelectOid(oid)
+          onSelectionChange(next)
         }}
         getInitialScrollTop={getInitialScrollTop}
         onScrollTopChange={onScrollTopChange}
@@ -347,6 +368,7 @@ export function MaximizedHistory({
         panelProjectPath={panelProjectPath}
         status={status}
         commit={activeCommit}
+        selectedCommits={selectedCommits}
         layout={stackDetails ? 'bottom' : 'side'}
         containerWidth={logicalWidth}
         className={stackDetails ? 'kg-det--bottom shrink-0' : 'kg-det--side shrink-0'}

@@ -55,6 +55,7 @@ import {
   optionalTagNames,
   refName,
   objectId,
+  commitActionTargets,
   fullObjectId,
   mergeMethod,
   mergeUrl,
@@ -1153,10 +1154,12 @@ export function projectsValidators(
         if (trimmed !== '') message = trimmed
       }
       const includeUntracked = optionalFlag(o, 'includeUntracked')
+      const paths = o.paths === undefined ? undefined : gitPaths(o, 'paths')
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
         ...(message === undefined ? {} : { message }),
         ...(includeUntracked === undefined ? {} : { includeUntracked }),
+        ...(paths === undefined ? {} : { paths }),
       }
     },
     'git.stashApply': (params) => {
@@ -1210,14 +1213,14 @@ export function projectsValidators(
       const o = fields(params)
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
-        oid: objectId(o, 'oid'),
+        ...commitActionTargets(o),
       }
     },
     'git.revert': (params) => {
       const o = fields(params)
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
-        oid: objectId(o, 'oid'),
+        ...commitActionTargets(o),
       }
     },
     'git.continueOperation': (params) => {
@@ -1241,6 +1244,14 @@ export function projectsValidators(
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
         oid: objectId(o, 'oid'),
+      }
+    },
+    'git.compareCommits': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        base: objectId(o, 'base'),
+        head: objectId(o, 'head'),
       }
     },
     'git.pullRequest': (params) => {

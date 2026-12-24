@@ -38,7 +38,7 @@ import type { MergedRepositoryItem } from '@renderer/stores/project-repos'
 import { BranchSwitcherPopover } from '../switcher'
 import { continueCommand } from '../next-step'
 import { GitBar } from '../parts/bar'
-import { branchName, fetchedText, isLinkedWorktree } from '../popover-keys'
+import { branchName, fetchedText, isLinkedWorktree, operationStatusText } from '../popover-keys'
 import { runStep } from '../steps'
 import { lastLine } from '../sync'
 import { RepoSwitcher, type AddableWorktreeRepo } from './repo-switcher'
@@ -137,9 +137,11 @@ export function PaneHeader({
           </Tooltip>
         </div>
         {operation && (
-          <span className="shrink-0 text-control whitespace-nowrap text-secondary tabular">
-            {t(`next.operation.${operation.kind}`)}
-            {operation.step && ` ${operation.step[0]} / ${operation.step[1]}`}
+          <span
+            data-git-operation-status=""
+            className="shrink-0 text-control whitespace-nowrap text-secondary tabular"
+          >
+            {operationStatusText(operation, t)}
           </span>
         )}
         <span className="flex-1" />

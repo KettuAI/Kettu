@@ -103,7 +103,13 @@ export type GitOperationRequest =
     }
   | { kind: 'init' }
   | { kind: 'discard'; paths?: string[]; entries?: ChangeSelection[] }
-  | { kind: 'stashPush'; message?: string; includeUntracked?: boolean }
+  | {
+      kind: 'stashPush'
+      message?: string
+      includeUntracked?: boolean
+      paths?: string[]
+      fileCount?: number
+    }
   | { kind: 'stashApply'; ref: string; oid?: string }
   | { kind: 'stashPop'; ref: string; oid?: string }
   | { kind: 'stashDrop'; ref: string; oid?: string }
@@ -140,7 +146,13 @@ export type GitDialog =
       tags: PushTag[]
     }
   | { kind: 'discard'; paths?: string[]; entries?: ChangeSelection[] }
-  | { kind: 'saveStash'; files?: readonly ChangedFile[] | null; changesError?: string | null }
+  | {
+      kind: 'saveStash'
+      files?: readonly ChangedFile[] | null
+      changesError?: string | null
+      paths?: string[]
+      selectedFiles?: readonly ChangedFile[]
+    }
   | { kind: 'dropStash'; entry: StashEntry }
   | { kind: 'merge'; pr: PullRequest; request: MergeRequest }
   | {
@@ -1814,6 +1826,9 @@ function send(projectPath: string, request: GitOperationRequest): Promise<GitOpe
         ...(request.message !== undefined ? { message: request.message } : {}),
         ...(request.includeUntracked !== undefined
           ? { includeUntracked: request.includeUntracked }
+          : {}),
+        ...(request.paths !== undefined && request.paths.length > 0
+          ? { paths: request.paths }
           : {}),
       })
     case 'stashApply':

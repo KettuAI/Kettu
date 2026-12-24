@@ -3966,6 +3966,22 @@ describe('computer use requests', () => {
     expect(posix['git.stashPush']({ projectPath: '/p', message: '' })).toEqual({
       projectPath: '/p',
     })
+    expect(
+      posix['git.stashPush']({
+        projectPath: '/p',
+        message: 'partial',
+        includeUntracked: true,
+        paths: ['a.ts', 'src/b.ts'],
+      }),
+    ).toEqual({
+      projectPath: '/p',
+      message: 'partial',
+      includeUntracked: true,
+      paths: ['a.ts', 'src/b.ts'],
+    })
+    rejects(() => posix['git.stashPush']({ projectPath: '/p', paths: [] }))
+    rejects(() => posix['git.stashPush']({ projectPath: '/p', paths: ['../escape'] }))
+    rejects(() => posix['git.stashPush']({ projectPath: '/p', paths: ['/abs'] }))
     rejects(() => posix['git.stashPush']({ projectPath: '/p', message: 'a\nb' }))
     rejects(() => posix['git.stashPush']({ projectPath: '/p', message: 'a\rb' }))
     rejects(() => posix['git.stashPush']({ projectPath: '/p', message: 'a\0b' }))
@@ -4088,11 +4104,19 @@ describe('computer use requests', () => {
         projectPath: '/p',
         oid: oid.slice(0, 7),
       })
+      expect(posix[method]({ projectPath: '/p', oids: [oid.slice(0, 7), oid] })).toEqual({
+        projectPath: '/p',
+        oids: [oid.slice(0, 7), oid],
+      })
       rejects(() => posix[method]({ projectPath: 'relative', oid }))
       rejects(() => posix[method]({ projectPath: '/p', oid: '' }))
       rejects(() => posix[method]({ projectPath: '/p', oid: '--abort' }))
       rejects(() => posix[method]({ projectPath: '/p', oid: 'HEAD' }))
       rejects(() => posix[method]({ projectPath: '/p', oid: `${oid}..${oid}` }))
+      rejects(() => posix[method]({ projectPath: '/p', oid, oids: [oid] }))
+      rejects(() => posix[method]({ projectPath: '/p', oids: [] }))
+      rejects(() => posix[method]({ projectPath: '/p', oids: ['HEAD'] }))
+      rejects(() => posix[method]({ projectPath: '/p', oids: Array(101).fill(oid) }))
     }
 
     for (const method of ['git.continueOperation', 'git.abortOperation'] as const) {
@@ -4119,6 +4143,17 @@ describe('computer use requests', () => {
     rejects(() => posix['git.compareWorkingTree']({ projectPath: 'relative', oid }))
     rejects(() => posix['git.compareWorkingTree']({ projectPath: '/p', oid: 'HEAD' }))
     rejects(() => posix['git.compareWorkingTree']({ projectPath: '/p', oid: '--stat' }))
+
+    expect(
+      posix['git.compareCommits']({ projectPath: '/p', base: oid.slice(0, 7), head: oid }),
+    ).toEqual({
+      projectPath: '/p',
+      base: oid.slice(0, 7),
+      head: oid,
+    })
+    rejects(() => posix['git.compareCommits']({ projectPath: 'relative', base: oid, head: oid }))
+    rejects(() => posix['git.compareCommits']({ projectPath: '/p', base: 'HEAD', head: oid }))
+    rejects(() => posix['git.compareCommits']({ projectPath: '/p', base: oid, head: '--all' }))
 
     for (const method of ['git.fileDiff', 'git.diffImages'] as const) {
       expect(
