@@ -1923,6 +1923,20 @@ describe('BotManager & BotTools', () => {
       expect(remoteCalls.some((c) => c.kind === 'work_delivery' && c.op === 'clean')).toBe(true),
     )
 
+    // That computer knows better whether the session works; its refusal leaves the card as it was.
+    const answering = remoteHook
+    remoteHook = (call) =>
+      call.kind === 'work_delivery' && call.op === 'clean'
+        ? { ok: true, data: { result: 'kept', refused: 'running' } }
+        : undefined
+    await expect(manager.deliveryAction(work.id, 'discard')).rejects.toMatchObject({
+      why: 'running',
+    })
+    const refused = (await manager.workOf(bot.id)).find((w) => w.id === work.id)!
+    expect(refused.delivery?.choice).toBeUndefined()
+    remoteHook = answering
+    remoteCalls.pop()
+
     const done = await manager.deliveryAction(work.id, 'discard')
     expect(done.delivery).toMatchObject({ choice: 'discard' })
     expect(done.delivery?.cleanedAt).toBeDefined()
@@ -2074,7 +2088,8 @@ describe('BotManager & BotTools', () => {
     expect(syncCalls()).toHaveLength(2)
     failRollbackSync = false
 
-    // 6. A concurrent terminal action (`discard`) must not be clobbered when an earlier send fails.
+    // 6. While an answer is on its way to the session, a `discard` is refused here, without asking
+    //    that computer, which may be too old to check; the failed send leaves the card as it was.
     sendGate = new Promise<void>((resolve) => {
       releaseSendGate = resolve
     })
@@ -2082,15 +2097,16 @@ describe('BotManager & BotTools', () => {
     syncCount = 0
     const pendingContinue = manager.deliveryAction(work.id, 'continue')
     await vi.waitFor(() => expect(remoteCalls.some((c) => c.kind === 'send_session')).toBe(true))
-    const discarded = await manager.deliveryAction(work.id, 'discard')
-    expect(discarded.delivery?.choice).toBe('discard')
-    expect(discarded.delivery?.cleanedAt).toBeDefined()
+    await expect(manager.deliveryAction(work.id, 'discard')).rejects.toMatchObject({
+      why: 'running',
+    })
+    expect(remoteCalls.some((c) => c.kind === 'work_delivery' && c.op === 'clean')).toBe(false)
     releaseSendGate!()
     await expect(pendingContinue).rejects.toThrow(/Remote session send timeout/)
     const finalWork = (await manager.workOf(bot.id)).find((w) => w.id === work.id)!
-    expect(finalWork.delivery?.choice).toBe('discard')
-    expect(finalWork.delivery?.cleanedAt).toBeDefined()
-    expect(syncCalls().map((c) => c.delivery.choice)).toEqual([undefined, 'discard'])
+    expect(finalWork.delivery?.choice).toBeUndefined()
+    expect(finalWork.delivery?.held).toBe(true)
+    expect(syncCalls().map((c) => c.delivery.choice)).toEqual([undefined, undefined])
   })
 
   it('settles direct-reply handoffs on first main turn and cleans up persisted tracking (#3214)', async () => {

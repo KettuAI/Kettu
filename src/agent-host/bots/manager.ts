@@ -278,6 +278,8 @@ import {
   deliveryFromReport,
   deliveryNextText,
   deliveryPassed,
+  DeliveryGoesOnError,
+  refusalOf,
   deliveryStopped,
   isMissingWorktreeOrRepoError,
   type BotDeliveryReport,
@@ -17670,6 +17672,8 @@ export class BotManager {
       if (answer.code !== 'not_found' && answer.code !== 'outdated') options.onUnread?.()
       return 'kept'
     }
+    const refused = refusalOf(answer.data)
+    if (why === 'discarded' && refused) throw new DeliveryGoesOnError(refused)
     const data = answer.data as { result?: unknown; merged?: unknown } | null
     const result = data?.result
     if (result === 'removed' || result === 'gone') return result

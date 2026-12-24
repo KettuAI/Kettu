@@ -692,7 +692,8 @@ export class SessionWorktrees {
    * Removes the session's worktree, and its branch when asked and safe, once its sessions' agents
    * have stopped. `expected` is what the user was shown: anything changed since stops it. With
    * `settled`, for a cleanup nobody was asked about, it goes only while that holds and git finds
-   * nothing in it that would be lost, both asked again as the last thing before deleting.
+   * nothing in it that would be lost, both asked again as the last thing before deleting. With
+   * `idle`, for one the user asked for, it goes only while that holds, asked before anything stops.
    */
   async removeWorktree(
     sessionId: string,
@@ -700,7 +701,9 @@ export class SessionWorktrees {
     expected: WorktreeInspection,
     reason = 'manual',
     settled?: () => boolean,
+    idle?: () => boolean,
   ): Promise<SessionSummary> {
+    const goesOn = () => settled?.() === false || idle?.() === false
     const record = this.host.recordOf(sessionId)
     if (isExternalWorktreeRecord(record)) {
       throw new HostError('restricted', t('session.externalWorktreeProtected'))
@@ -724,7 +727,7 @@ export class SessionWorktrees {
       else liveUsers.push(user)
     }
     await Promise.all(preparedUsers.map((live) => this.host.dropPrepared(live)))
-    if (settled && !settled()) throw new WorktreeWentOnError()
+    if (goesOn()) throw new WorktreeWentOnError()
     await this.host.closeAll(liveUsers, true)
     // 先前已关闭的会话（或此前 closeSession 失败的会话）仍可能在共享后台进程持有工作树目录句柄；
     // 定向补发 closeSession 释放资源，绝不停止共享后台进程或影响其他项目会话。
@@ -741,7 +744,7 @@ export class SessionWorktrees {
     // check that follows, with nothing awaited between the two.
     this.host.worktreeRemovals.set(key, removal)
     try {
-      if (settled && !settled()) throw new WorktreeWentOnError()
+      if (goesOn()) throw new WorktreeWentOnError()
       manager.stop(worktree.path)
       this.dropBranchName(worktree.path)
       const finishLeftover = this.host.partlyRemovedWorktrees.has(key)
