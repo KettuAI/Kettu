@@ -459,11 +459,13 @@ function PullRequestView({
                   onClick={(event) => openExternal(run.url ?? pr.url, event)}
                   title={run.name}
                 >
-                  <Glyph
-                    icon={RefreshIcon}
-                    size={15}
-                    className="shrink-0 animate-spin text-warning motion-reduce:animate-none"
-                  />
+                  <span className="inline-flex size-4 shrink-0 items-center justify-center">
+                    <Glyph
+                      icon={RefreshIcon}
+                      size={15}
+                      className="shrink-0 animate-spin text-warning motion-reduce:animate-none"
+                    />
+                  </span>
                   <span className="min-w-0 flex-1 truncate text-ui text-primary">{run.name}</span>
                 </GitRowMain>
               </div>

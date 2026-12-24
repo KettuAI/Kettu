@@ -531,7 +531,7 @@ function CreatePullRequestForm({
                 spellCheck={false}
                 placeholder={t('dialog.createPr.guide.branchPlaceholder')}
                 aria-invalid={(newBranch.trim() !== '' && branchValidation !== 'ok') || undefined}
-                className="kg-pr-input h-8.5 font-mono text-command"
+                className="kg-pr-input h-8.5 font-mono text-command focus-visible:ring-0"
                 onChange={(event) => setBranchDraft(event.target.value)}
               />
               {newBranch.trim() !== '' && branchValidationText && (
@@ -554,7 +554,7 @@ function CreatePullRequestForm({
                       ? t('dialog.commit.writing')
                       : t('dialog.createPr.guide.commitPlaceholder')
                   }
-                  className="kg-pr-input max-h-40 min-h-18 resize-none pr-9 text-control leading-[1.5]"
+                  className="kg-pr-input max-h-40 min-h-18 resize-none pr-9 text-control leading-[1.5] focus-visible:ring-0"
                   onChange={(event) => setCommitMsg(event.target.value)}
                   onKeyDown={(event) => {
                     if (event.nativeEvent.isComposing || event.keyCode === 229) return
@@ -673,7 +673,7 @@ function CreatePullRequestForm({
                 ? t('pane.pr.drafting')
                 : t('dialog.createPr.titleField')
           }
-          className="kg-pr-input h-8.5 px-2.5 text-control text-primary"
+          className="kg-pr-input h-8.5 px-2.5 text-control text-primary focus-visible:ring-0"
           onChange={(event) =>
             updatePullRequestForm(projectPath, branchScope, {
               title: event.target.value,
@@ -699,7 +699,7 @@ function CreatePullRequestForm({
                 ? t('pane.pr.drafting')
                 : t('pane.pr.descriptionPlaceholder')
           }
-          className="kg-pr-input min-h-0 flex-1 resize-none px-2.5 py-2 text-control leading-[1.55]"
+          className="kg-pr-input min-h-0 flex-1 resize-none px-2.5 py-2 text-control leading-[1.55] focus-visible:ring-0"
           onChange={(event) =>
             updatePullRequestForm(projectPath, branchScope, {
               body: event.target.value,

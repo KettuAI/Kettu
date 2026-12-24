@@ -31,8 +31,10 @@ export function ReviewerRow({
   return (
     <div className="kg-row">
       <GitRowMain onClick={(event) => onOpen(url, event)} title={display}>
-        <ReviewerAvatar reviewer={reviewer} hostId={hostId} />
-        <span className="min-w-0 flex-1 truncate text-ui text-primary">{display}</span>
+        <span className="flex min-w-0 flex-1 items-center gap-1.5">
+          <ReviewerAvatar reviewer={reviewer} hostId={hostId} />
+          <span className="min-w-0 flex-1 truncate text-ui text-primary">{display}</span>
+        </span>
         <span className={cn('shrink-0 text-small', VERDICT_TONE[reviewer.verdict])}>
           {t(`pane.pr.verdict.${reviewer.verdict}`)}
         </span>
