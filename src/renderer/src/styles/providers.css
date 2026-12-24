@@ -29,7 +29,7 @@
   height: var(--kmp-s, 24px);
   border-radius: calc(var(--kmp-s, 24px) * 0.28);
   background: var(--kmp-bg, var(--shell-ink));
-  color: var(--shell-on-ink);
+  color: var(--bg-surface);
   font-size: calc(var(--kmp-s, 24px) * 0.38);
   font-weight: var(--weight-semibold);
   letter-spacing: -0.02em;
