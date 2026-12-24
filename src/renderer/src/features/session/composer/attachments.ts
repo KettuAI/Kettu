@@ -371,8 +371,7 @@ export async function pickAttachments(
   folder: string | null,
   hostId: string | null,
 ): Promise<number> {
-  if (onWeb()) return attachFiles(draft, await chooseFiles(), null)
-  if (hostId !== null) return attachFiles(draft, await chooseFiles(), hostId)
+  if (onWeb() || hostId !== null) return attachFiles(draft, await chooseFiles(), hostId)
   return addAllGranted(draft, await window.kettu.attachments.pick(kind, folder))
 }
 

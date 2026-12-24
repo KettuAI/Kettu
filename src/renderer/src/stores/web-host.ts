@@ -5,7 +5,8 @@ import type { ClientRelayNodes, HostConnection } from '@shared/remote/hosts'
 import type { LinkState } from '@shared/remote/link'
 import type { DirectAddress } from '@shared/remote/protocol'
 
-// The host the web client connects to, the one that served its page, as Settings shows it. The web
+// The web client's own host: the one that served its page, or the one a page of several opened with,
+// beside which `useHostsStore` lists the others. The web
 // client's entry keeps it up to date; the desktop app has none. Loaded before `window.kettu` is
 // set, so it reads nothing from it as it loads.
 
@@ -33,16 +34,8 @@ export interface WebHostActions {
   rename(name: string): void
   /** Clears what this browser keeps for the host and goes back to pairing. */
   forget(): Promise<void>
-  /** The hosted client's: shows another host of the account in place of this one. */
-  open?(id: string): void
-  /** The hosted client's: goes to pairing for another host, and back unless one is added. */
+  /** The hosted client's and a relay page's: goes to pairing for another host, and back. */
   add?(): void
-}
-
-/** Another host the hosted client paired with for the signed-in account. */
-export interface OtherWebHost {
-  id: string
-  name: string
 }
 
 interface WebHostStore {
@@ -50,8 +43,6 @@ interface WebHostStore {
   /** The host's facts and what it offers beyond its sessions, read at each connection. */
   info: HostInfo | null
   actions: WebHostActions | null
-  /** The hosted client's other hosts of the account; empty in the served page. */
-  others: OtherWebHost[]
   /** How many of the hosted client's hosts belong to another account, folded away. */
   otherAccount: number
   /** Client-side relay nodes and preference in hosted web sessions; null outside hosted mode. */
@@ -66,19 +57,33 @@ export const useWebHostStore = create<WebHostStore>()(() => ({
   host: null,
   info: null,
   actions: null,
-  others: [],
   otherAccount: 0,
   relayNodes: null,
   setRelayPreference: null,
   measureRelays: null,
 }))
 
+/** The relay the host is reached through, and whether it is one the owner runs. */
+export interface WebHostRelay {
+  relay: string
+  own?: true
+}
+
+/** The connection to the host moved to another relay. */
+export function webHostMoved(relay: WebHostRelay): void {
+  const { host } = useWebHostStore.getState()
+  if (host?.connection.state !== 'online' || !('relay' in host.connection)) return
+  const connection = { ...host.connection, ...relay }
+  if (!relay.own) delete connection.own
+  useWebHostStore.setState({ host: { ...host, connection } })
+}
+
 /** 根据远端连接状态更新 WebHost 快照（纯函数，含握手 `welcome.account` 登录态同步）。 */
 export function reduceWebHost(
   previous: WebHost,
   state: LinkState,
   now: number,
-  relay: string,
+  relay: WebHostRelay,
 ): WebHost {
   switch (state.kind) {
     case 'connecting':
@@ -93,7 +98,7 @@ export function reduceWebHost(
         version: host.version,
         connection: previous.address
           ? { state: 'online', address: previous.address, ...onlineFeatures }
-          : { state: 'online', relay, ...onlineFeatures },
+          : { state: 'online', ...relay, ...onlineFeatures },
         lastOnlineAt: now,
         device: { id: device.id, name: device.name },
         account: account ?? null,

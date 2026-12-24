@@ -527,7 +527,7 @@ export function AddGrantRow({
                     hostName: host.name,
                   }
                   const status =
-                    host.self && home === null
+                    host.self && home === null && !isWeb
                       ? t('grants.thisComputer')
                       : hostReachable(host)
                         ? platformName(host.platform)
@@ -889,7 +889,7 @@ function FolderPicker({
                   label: host.name,
                   logo: <HostIcon platform={host.platform} className="size-4" />,
                   description: hostReachable(host)
-                    ? host.self && home === null
+                    ? host.self && home === null && !isWeb
                       ? t('grants.thisComputer')
                       : platformName(host.platform)
                     : t(host.stale ? 'grants.unanswered' : 'grants.offline'),

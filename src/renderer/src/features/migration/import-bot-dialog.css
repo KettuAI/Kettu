@@ -31,7 +31,6 @@
   font-size: calc(16px * var(--type-scale-heading) * var(--ui-scale));
   line-height: calc(22px * var(--ui-scale));
   font-weight: var(--weight-medium);
-  letter-spacing: -0.1px;
   color: var(--strong);
 }
 
