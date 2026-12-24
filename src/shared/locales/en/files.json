@@ -337,7 +337,14 @@
       "starting": "Wait for the session to finish starting.",
       "heldOutside": "This session is open in an external terminal.",
       "unavailable": "This session can't receive messages right now."
-    }
+    },
+    "revertChange": "Revert this change",
+    "reverted": "Change reverted",
+    "undoRevert": "Undo",
+    "revertUnsaved": "Unsaved edits in the editor — save before reverting",
+    "revertStale": "File changed since you viewed it. Nothing was reverted and the diff was reloaded.",
+    "undoRevertStale": "File changed since the revert. Couldn't undo and the diff was reloaded.",
+    "dismissNotice": "Dismiss"
   },
   "floatingChat": {
     "label": "Fullscreen preview chat",

@@ -113,6 +113,11 @@ import { readUnpushedTags } from './push-tags'
 import { readStashes, stashApply, stashDrop, stashPop, stashPush } from './stash'
 import { createCommitActions, resolveCommitOid } from './commit-actions'
 import { createReferenceStore, isLivePullRequest } from './reference-store'
+import {
+  RevertUndoStore,
+  revertDiffChange as revertWorkingTreeChange,
+  undoRevertDiffChange as undoWorkingTreeChangeRevert,
+} from './revert-change'
 import { checkStarred, starRepository } from './star'
 import { createRepositorySummaries } from './repositories'
 import {
@@ -348,6 +353,7 @@ export function createGitService(
     log('error', `A git service listener threw: ${messageOf(error)}`)
 
   const projects = new Map<string, ProjectState>()
+  const revertUndoStore = new RevertUndoStore(now)
   /** Canonical state by normalized repository root (`--show-toplevel`), shared across subfolders. */
   const repoStates = new Map<string, ProjectState>()
   const rootVerifications = new Map<string, Promise<ProjectState>>()
@@ -2455,6 +2461,50 @@ export function createGitService(
       })
     },
 
+    revertDiffChange(projectPath, request, options) {
+      return locked(projectPath, async (status) => {
+        const root = checkWorkingTree(status)
+        const choice =
+          (await options?.choiceOf?.(
+            (process.platform === 'win32' ? win32 : posix).join(root, request.path),
+          )) ?? NO_CHOICE
+        return revertWorkingTreeChange(
+          exec,
+          root,
+          status.head.oid === null,
+          request,
+          revertUndoStore,
+          {
+            choice,
+            ...(options?.writer ? { writer: options.writer } : {}),
+            ...(options?.beforeCommit ? { beforeCommit: options.beforeCommit } : {}),
+          },
+        )
+      }).then(({ status, value }) => ({ status, ...value }))
+    },
+
+    undoRevertDiffChange(projectPath, request, options) {
+      return locked(projectPath, async (status) => {
+        const root = checkWorkingTree(status)
+        const choice =
+          (await options?.choiceOf?.(
+            (process.platform === 'win32' ? win32 : posix).join(root, request.path),
+          )) ?? NO_CHOICE
+        return undoWorkingTreeChangeRevert(
+          exec,
+          root,
+          status.head.oid === null,
+          request,
+          revertUndoStore,
+          {
+            choice,
+            ...(options?.writer ? { writer: options.writer } : {}),
+            ...(options?.beforeCommit ? { beforeCommit: options.beforeCommit } : {}),
+          },
+        )
+      }).then(({ status, value }) => ({ status, ...value }))
+    },
+
     async stashes(projectPath) {
       const state = await resolveProject(projectPath)
       const status = await knownStatus(state)
@@ -3048,6 +3098,7 @@ export function createGitService(
 
     async dispose() {
       disposed = true
+      revertUndoStore.clear()
       references.stop()
       for (const entry of autoFixWatches.values()) clearAutoFixTimer(entry)
       autoFixWatches.clear()

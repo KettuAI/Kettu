@@ -6,7 +6,9 @@ import {
   computeScrollOffsets,
   DEFAULT_SPLIT_METRICS,
   findNextChangeFromScroll,
+  lineDisplayWidth,
   mapUnifiedToSide,
+  maxDiffLineDisplayWidth,
   scrollTopForChange,
   scrollTopForSegmentLine,
   scrollTopForUnifiedY,
@@ -478,5 +480,46 @@ describe('multi-line word diff accuracy', () => {
       'assertRefundable',
       "'./guard'",
     ])
+  })
+})
+
+describe('display width calculation for horizontal scrolling', () => {
+  it('counts pure Chinese and fullwidth punctuation as 2 cells each', () => {
+    const comment = '// ' + '中'.repeat(200)
+    expect(lineDisplayWidth(comment + '\n')).toBe(3 + 400)
+    expect(lineDisplayWidth('你好，世界！（测试）\r\n')).toBe(20)
+  })
+
+  it('handles mixed CJK, ASCII, and combining marks', () => {
+    // e + combining acute accent = 1 cell; CJK chars = 2 cells each; ASCII = 1 cell each.
+    expect(lineDisplayWidth('cafe\u0301 中文 abc')).toBe(4 + 1 + 4 + 1 + 3)
+    expect(lineDisplayWidth('a\u0300\u0301\u0302b')).toBe(2)
+  })
+
+  it('advances tabs to tab stops rather than counting a fixed 1 character', () => {
+    expect(lineDisplayWidth('\t')).toBe(8)
+    expect(lineDisplayWidth('ab\tc')).toBe(8 + 1)
+    expect(lineDisplayWidth('中\tx')).toBe(8 + 1)
+    expect(lineDisplayWidth('12345678\tx')).toBe(16 + 1)
+    expect(lineDisplayWidth('\t\t', 4)).toBe(8)
+  })
+
+  it('counts standalone, ZWJ, flag, skin-tone, and variation-selector emoji as 2 cells', () => {
+    expect(lineDisplayWidth('😀')).toBe(2)
+    expect(lineDisplayWidth('🚀 ok')).toBe(5)
+    expect(lineDisplayWidth('👩‍💻')).toBe(2)
+    expect(lineDisplayWidth('👨‍👩‍👧‍👦')).toBe(2)
+    expect(lineDisplayWidth('🇨🇳')).toBe(2)
+    expect(lineDisplayWidth('👍🏽')).toBe(2)
+    expect(lineDisplayWidth('❤️')).toBe(2)
+  })
+
+  it('picks the candidate widest line by display width rather than UTF-16 length', () => {
+    const ascii = 'a'.repeat(120) // length 120, display width 120
+    const chinese = '汉'.repeat(80) // length 80, display width 160
+    const widest = maxDiffLineDisplayWidth([ascii + '\n'], [chinese + '\n'])
+    expect(widest.width).toBe(160)
+    expect(widest.line).toBe(chinese)
+    expect(widest.longestCharLine).toBe(ascii)
   })
 })
