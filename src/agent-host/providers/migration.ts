@@ -24,6 +24,7 @@ import {
   matchExistingProvider,
   parseAnthropicCustomHeaders,
 } from './backup'
+import { importedClaudeWindow } from './model-facts'
 import type { ProviderLibraryPort, ProviderPresetHint } from './port'
 
 const OFFICIAL_ANTHROPIC_URL = 'https://api.anthropic.com'
@@ -233,9 +234,7 @@ export async function migrateLegacyAgentApiKeys(params: {
         const fastModel =
           nonEmpty(env.ANTHROPIC_SMALL_FAST_MODEL) ?? nonEmpty(env.ANTHROPIC_DEFAULT_HAIKU_MODEL)
         const subagentModel = nonEmpty(env.CLAUDE_CODE_SUBAGENT_MODEL)
-        const contextWindow =
-          positiveInt(env.CLAUDE_CODE_MAX_CONTEXT_TOKENS) ??
-          positiveInt(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW)
+        const contextWindow = importedClaudeWindow(env, model)
 
         const endpoints: ProviderEndpoints = { anthropic: baseUrl }
         const existing = await matchExistingProvider(baseUrl, rawKey, knownProviders, readKey)
@@ -267,7 +266,6 @@ export async function migrateLegacyAgentApiKeys(params: {
             mainModel: model,
             ...(fastModel && fastModel !== model ? { fastModel } : {}),
             ...(subagentModel && subagentModel !== model ? { subagentModel } : {}),
-            ...(contextWindow ? { contextWindow } : {}),
           }
           migrated.push({
             agentId: agent.agentId,
@@ -331,7 +329,6 @@ export async function migrateLegacyAgentApiKeys(params: {
           const binding: AgentProviderBinding = {
             providerId: provider.id,
             mainModel: model,
-            ...(tomlInfo.contextWindow ? { contextWindow: tomlInfo.contextWindow } : {}),
           }
           migrated.push({
             agentId: agent.agentId,

@@ -62,3 +62,19 @@ export function knownModels(models: readonly ProviderModel[]): ProviderModel[] {
   const kept = models.filter((model) => model.source !== 'synced' || isAgentModel(model.id))
   return (kept.length > 0 ? kept : models).map((model) => withPublicContext(model))
 }
+
+/**
+ * The window Claude Code's settings give `model`, unless public data knows it. They hold one size
+ * for every model Claude Code does not know, so a gateway writes the largest of all it offers.
+ */
+export function importedClaudeWindow(
+  env: Readonly<Record<string, unknown>>,
+  model: string | null,
+): number | null {
+  if (!model || publicContextWindow(model) !== null) return null
+  for (const name of ['CLAUDE_CODE_MAX_CONTEXT_TOKENS', 'CLAUDE_CODE_AUTO_COMPACT_WINDOW']) {
+    const size = Number(env[name] ?? Number.NaN)
+    if (Number.isSafeInteger(size) && size > 0) return size
+  }
+  return null
+}
