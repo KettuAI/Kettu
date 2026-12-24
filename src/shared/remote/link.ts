@@ -9,6 +9,7 @@
 // the winner alone, and later moves the session to a route clearly faster than the one it is on.
 
 import type { PortError, PortErrorCode } from '../port-rpc'
+import { BEFORE_FIRST_CONNECTION, HeldInput, terminalInput } from '../terminal-input'
 import { Acknowledger } from './acks'
 import { BYTES_PER_FRAME, type ChannelMessage } from './channel'
 import { HandshakeDropped, startDeviceChannel, type DeviceChannel } from './device-channel'
@@ -183,6 +184,8 @@ interface Outgoing {
   method: string
   params: unknown
   pending: Pending
+  /** When it was made. */
+  at: number
   id: number | null
   /** Its caller gave it up: what its answer brings is cancelled, not read. */
   aborted: boolean
@@ -392,6 +395,10 @@ export class HostLink {
   private nextUpload = 1
   /** Every request not answered yet, in the order it was made. */
   private readonly outgoing = new Set<Outgoing>()
+  /** The typing in terminals that waits for a session. */
+  private readonly held = new HeldInput<Outgoing>((outgoing) => {
+    this.settle(outgoing).reject(linkError('unavailable', 'The host was not connected'))
+  })
   private readonly inFlight = new Map<number, Outgoing>()
   private readonly downloads = new Map<number, Download>()
   /** The token of the last welcome, while the host keeps the session for the link to resume. */
@@ -730,6 +737,7 @@ export class HostLink {
         method,
         params,
         pending: { resolve, reject },
+        at: this.current.kind === 'connecting' ? BEFORE_FIRST_CONNECTION : Date.now(),
         id: null,
         aborted: false,
         streams: [],
@@ -737,8 +745,15 @@ export class HostLink {
       this.outgoing.add(outgoing)
       this.syncKeepaliveWaiting()
       if (this.session) void this.post(this.session, outgoing)
+      else this.hold(outgoing)
       signal?.addEventListener('abort', () => this.abort(outgoing), { once: true })
     })
+  }
+
+  /** Typing in a terminal waits only for a moment; anything else until there is a session. */
+  private hold(outgoing: Outgoing): void {
+    const input = terminalInput(outgoing.method, outgoing.params)
+    if (input) this.held.hold(outgoing, input, outgoing.at)
   }
 
   private syncKeepaliveWaiting(session: Session | null = this.session): void {
@@ -972,6 +987,11 @@ export class HostLink {
     this.setState({ kind: 'connected', welcome })
     // The host read the requests up to the one it names; the rest go again, as new ones.
     const read = resumed ? welcome.resumed!.request : 0
+    // What went and was not read is as old as what never went.
+    for (const outgoing of [...this.outgoing]) {
+      if (outgoing.id !== null && outgoing.id > read) this.hold(outgoing)
+    }
+    this.held.release()
     for (const outgoing of [...this.outgoing]) {
       // Given up while the host was away: its answer is not wanted.
       if (outgoing.aborted) {
