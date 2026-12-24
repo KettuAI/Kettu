@@ -284,7 +284,8 @@
   border-radius: var(--radius-lg);
   background: var(--terminal-background);
 }
-/* While its program waits for a password: float over the terminal foot so xterm never resizes. */
+/* While its program waits for a password: over the terminal's foot, so xterm never resizes; its
+   screen is lifted above (terminal-room.ts). */
 .kp-tpassword {
   position: absolute;
   right: 0;
@@ -317,12 +318,14 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-/* While a turn uses the terminal: who has it, at its foot. */
+/* While a turn uses the terminal: who has it, at its foot, or at its top while the cursor is at the
+   foot (terminal-room.ts). */
 .kp-tbox__pill {
+  --ctl-dock-top: -6px;
   z-index: 4;
 }
 .kp-tbox[data-password] .kp-tbox__pill {
-  --ctl-dock-rest: 36px;
+  --ctl-dock-rest: calc(32px * var(--ui-scale) + 2px);
 }
 .kp-ask {
   position: absolute;
