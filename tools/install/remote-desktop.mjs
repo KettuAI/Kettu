@@ -13,13 +13,13 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { download } from './download.mjs'
 
-const VERSION = '1.1.2'
+const VERSION = '1.1.3'
 const RELEASE = `https://github.com/KettuAI/plugins/releases/download/remote-desktop-v${VERSION}`
 
 // One universal program for both Mac architectures.
 const MAC = {
   asset: 'kettu-remote-desktop-darwin-universal',
-  sha256: 'b2beae9d157da037c5b1455ac2653fa967b75e744b1d01e0bcba2e1142e24538',
+  sha256: 'da9baac836b1080f127ed9ac131302003fc80b53c7ef7aa3f7e66beeeb25d805',
 }
 /** @type {Record<string, { asset: string, sha256: string }>} */
 const PROGRAMS = {
@@ -27,7 +27,7 @@ const PROGRAMS = {
   'darwin-x64': MAC,
   'win32-x64': {
     asset: 'kettu-remote-desktop-win32-x64.exe',
-    sha256: '3e801b172b145a7d003d23c2633bf36ff4470fb5b5aaac2ee190c8b03627808b',
+    sha256: '8391ca9415ac405e50dcb29aff945f5b4d620199449624cd9f9b0fd72fabe066',
   },
 }
 
