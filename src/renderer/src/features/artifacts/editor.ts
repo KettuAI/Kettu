@@ -62,6 +62,18 @@ export interface PinClick {
   box: ViewportBox | null
 }
 
+export interface HoverPin {
+  n: number
+  page: number | null
+  box: ViewportBox | null
+}
+
+export interface PinRepinEvent {
+  n: number
+  page: number | null
+  selection: PageSelection | null
+}
+
 export interface EditorState {
   mode: EditorMode
   picked: Picked | null
@@ -69,6 +81,8 @@ export interface EditorState {
   pickedGroup: PickedGroup | null
   /** The pin last clicked, whose thread opens beside it, until something else is picked. */
   pin: PinClick | null
+  /** The pin currently under the pointer in comment mode, for hover peek and drag-to-repin. */
+  hoverPin: HoverPin | null
   /** The picked element's text is being typed in place. */
   typing: boolean
 }
@@ -82,6 +96,8 @@ export interface EditorFrame {
   leave(): void
   /** Picks the element at a spot of the page; `at` is the pointer's place in the window. */
   pick(x: number, y: number, at: { x: number; y: number }): void
+  /** Drops a dragged comment pin at `(x, y)` inside the page to repin it to the element there. */
+  repinAt(n: number, x: number, y: number): void
   /** Updates the live marquee selection rectangle in page pixels; null cancels it. */
   marquee(rect: PageBox | null): void
   /** Commits the marquee selection rectangle in page pixels. */
@@ -119,10 +135,13 @@ export function accent(): string {
 /** Pins take the same look as the comments card's numbers. */
 function pinColors(): PinColors {
   return {
-    ink: themeColor('--text-primary'),
+    ink: themeColor('--fill-ink') || themeColor('--text-primary'),
     text: themeColor('--bg-surface'),
     ground: themeColor('--bg-surface'),
     done: themeColor('--success'),
+    attention: themeColor('--attention-dot'),
+    muted: themeColor('--text-secondary'),
+    border: themeColor('--border-strong'),
   }
 }
 
@@ -136,9 +155,11 @@ export class ArtifactEditor {
     picked: null,
     pickedGroup: null,
     pin: null,
+    hoverPin: null,
     typing: false,
   }
   private readonly typedListeners = new Set<(text: string, done: boolean) => void>()
+  private readonly pinRepinListeners = new Set<(event: PinRepinEvent) => void>()
   private readonly listeners = new Set<() => void>()
   private readonly anchorListeners = new Set<() => void>()
   private readonly frames = new Set<EditorFrame>()
@@ -178,7 +199,7 @@ export class ArtifactEditor {
     const frame: EditorFrame = {
       link: new FrameLink(
         this.origin,
-        (selection, { selections, located, pin, pinBox, typed, anchor }) => {
+        (selection, { selections, located, pin, pinBox, typed, anchor, hoverPin, repinned }) => {
           if (located) {
             locating.get(located.src)?.(located.box)
             locating.delete(located.src)
@@ -186,6 +207,22 @@ export class ArtifactEditor {
           }
           if (anchor) {
             if (this.anchorFrame === frame) this.updateAnchor(frame, anchor.box)
+            return
+          }
+          if (hoverPin !== undefined) {
+            this.set({
+              hoverPin: hoverPin
+                ? { n: hoverPin.n, page: frame.page, box: frame.link.viewportBox(hoverPin.box) }
+                : this.state.hoverPin?.page === frame.page
+                  ? null
+                  : this.state.hoverPin,
+            })
+            return
+          }
+          if (repinned !== undefined) {
+            for (const listener of this.pinRepinListeners) {
+              listener({ n: repinned.n, page: frame.page, selection: repinned.selection })
+            }
             return
           }
           if (pin !== undefined) {
@@ -289,6 +326,9 @@ export class ArtifactEditor {
       pick: (x, y, at) => {
         lastPick = at
         frame.link.post({ v: RUNTIME_VERSION, kind: 'select-pick', x, y })
+      },
+      repinAt: (n, x, y) => {
+        frame.link.post({ v: RUNTIME_VERSION, kind: 'select-repin', n, x, y })
       },
       marquee: (rect) => {
         if (rect === null) {
@@ -394,7 +434,7 @@ export class ArtifactEditor {
       this.clearPick()
       this.wanted = wanted
     }
-    this.set({ mode, pin: null })
+    this.set({ mode, pin: null, hoverPin: null })
     for (const frame of this.frames) this.drive(frame)
   }
 
@@ -596,6 +636,11 @@ export class ArtifactEditor {
     return () => this.typedListeners.delete(listener)
   }
 
+  onPinRepin(listener: (event: PinRepinEvent) => void): () => void {
+    this.pinRepinListeners.add(listener)
+    return () => this.pinRepinListeners.delete(listener)
+  }
+
   /** The pins each page shows, from the threads; called again whenever they change. */
   setPins(pins: (page: number | null) => Pin[]): void {
     this.pins = pins
@@ -745,6 +790,7 @@ const IDLE: EditorState = {
   picked: null,
   pickedGroup: null,
   pin: null,
+  hoverPin: null,
   typing: false,
 }
 const idle = (): EditorState => IDLE

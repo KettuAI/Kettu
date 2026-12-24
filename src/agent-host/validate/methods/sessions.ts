@@ -22,6 +22,7 @@ import {
   count,
   flag,
 } from '../fields'
+import { parseBotToolSet } from '@shared/bot-tools'
 import {
   type HostParams,
   MAX_ARCHIVED_LIST_LIMIT,
@@ -59,6 +60,7 @@ import {
   isBotHostProjectMode,
   BOT_MAX_TARGETS,
 } from '@shared/bots'
+import { parseCommentBatchMessage, type CommentBatchMessage } from '@shared/artifact-comments'
 import {
   type FromSession,
   parseFromSession,
@@ -259,6 +261,7 @@ export function sessionsValidators(
           hostId: refHostId,
           sessionId: refSessionId,
           ...(refHostName !== undefined ? { hostName: refHostName } : {}),
+          ...(parseBotToolSet(ref.tools) ? { tools: parseBotToolSet(ref.tools)! } : {}),
         }
       }
       const registerProject = optionalFlag(o, 'registerProject')
@@ -324,6 +327,7 @@ export function sessionsValidators(
         ...(authorizedRoots !== undefined ? { authorizedRoots } : {}),
         ...(from !== undefined ? { from } : {}),
         ...(remoteStartedBy !== undefined ? { remoteStartedBy } : {}),
+        ...(bot && parseBotToolSet(o.botTools) ? { botTools: parseBotToolSet(o.botTools)! } : {}),
         ...(o.worktree !== undefined ? { worktree: worktreeRequest(o.worktree, platform) } : {}),
         ...(routable ? { routable: true as const } : {}),
         ...optionalRequestId(o),
@@ -1232,6 +1236,12 @@ export function sessionsValidators(
           `comments must be a count from 1 and a text of 1 to ${QUEUED_COMMENTS_TEXT} characters`,
         )
       }
+      let commentBatch: CommentBatchMessage | undefined
+      if (o.commentBatch !== undefined) {
+        const parsed = parseCommentBatchMessage(o.commentBatch)
+        if (!parsed) throw invalidParams('commentBatch must be a valid artifact comment batch')
+        commentBatch = parsed
+      }
       const language = optionalLanguageTag(o)
       return {
         sessionId: sessionId(o),
@@ -1239,6 +1249,7 @@ export function sessionsValidators(
         ...(o.comments === undefined
           ? {}
           : { comments: { count: o.comments.count, text: o.comments.text } }),
+        ...(commentBatch !== undefined ? { commentBatch } : {}),
         ...(language !== undefined ? { language } : {}),
         ...optionalRequestId(o),
       }
@@ -1356,7 +1367,7 @@ export function sessionsValidators(
       let scope: SessionPinScope | undefined
       if (o.scope !== undefined) {
         if (!isSessionPinScope(o.scope)) {
-          throw invalidParams('scope must be global or project')
+          throw invalidParams('scope must be global, project or sidebar')
         }
         scope = o.scope
       }

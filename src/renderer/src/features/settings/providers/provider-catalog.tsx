@@ -14,6 +14,7 @@ import {
   presetDisplayName,
   type CatalogSearchResult,
 } from './helpers'
+import { PartnerStrip } from './partner-strip'
 
 interface CatalogProps {
   /** How many of each preset were added. */
@@ -94,9 +95,14 @@ function Partners({
   addedCounts,
   onPick,
 }: CatalogProps & { presets: readonly ProviderPreset[] }) {
-  return (
+  const { t } = useTranslation('settings')
+  // There is room for one strip; another partner that has one shows its card.
+  const wide = presets.find((preset) => preset.banner)
+  const wideCount = wide && addedCounts?.get(wide.id)
+  const cards = presets.filter((preset) => preset !== wide)
+  const grid = (
     <div className="kmp-cat-ads">
-      {presets.map((preset) => {
+      {cards.map((preset) => {
         const badge = presetBadge(preset)
         const description = presetDescription(preset)
         return (
@@ -125,6 +131,18 @@ function Partners({
         )
       })}
     </div>
+  )
+  if (!wide?.banner) return grid
+  return (
+    <>
+      <PartnerStrip
+        preset={wide}
+        banner={wide.banner}
+        added={wideCount ? t('providers.catalog.addedCount', { count: wideCount }) : undefined}
+        onPick={onPick}
+      />
+      {cards.length > 0 && grid}
+    </>
   )
 }
 

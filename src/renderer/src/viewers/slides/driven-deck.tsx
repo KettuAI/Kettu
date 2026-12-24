@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
   type MouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from 'react'
 import { ArrowUpRight01Icon, Delete02Icon } from '@hugeicons/core-free-icons'
@@ -779,6 +780,22 @@ export function DrivenDeck({
     return () => observer.disconnect()
   }, [selected, size.width])
 
+  const [commentDrag, setCommentDrag] = useState<{
+    x: number
+    y: number
+    width: number
+    height: number
+  } | null>(null)
+  const dragStartRef = useRef<{
+    pointerId: number
+    x: number
+    y: number
+    dragging: boolean
+    rect: DOMRect
+    scale: number
+  } | null>(null)
+  const suppressClickRef = useRef(false)
+
   // The page is served under the version it was opened at; a picture of a later one is read from
   // that version's folder beside it.
   const imageOf = useCallback(
@@ -812,18 +829,109 @@ export function DrivenDeck({
   }
   if (!deck || count === 0) return null
 
+  const onCommentPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    if (mode !== 'comment' || event.button !== 0) return
+    const slide = slideRef.current?.querySelector<HTMLElement>('.slide')
+    if (!slide) return
+    const rect = slide.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return
+    const scale = rect.width / size.width || 1
+    dragStartRef.current = {
+      pointerId: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      dragging: false,
+      rect,
+      scale,
+    }
+  }
+  const onCommentPointerMove = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    const active = dragStartRef.current
+    if (!active || event.pointerId !== active.pointerId) return
+    const dist = Math.hypot(event.clientX - active.x, event.clientY - active.y)
+    if (!active.dragging && dist < 10) return
+    active.dragging = true
+    const x1 = Math.max(0, Math.min(active.rect.width, active.x - active.rect.left))
+    const y1 = Math.max(0, Math.min(active.rect.height, active.y - active.rect.top))
+    const x2 = Math.max(0, Math.min(active.rect.width, event.clientX - active.rect.left))
+    const y2 = Math.max(0, Math.min(active.rect.height, event.clientY - active.rect.top))
+    setCommentDrag({
+      x: Math.min(x1, x2),
+      y: Math.min(y1, y2),
+      width: Math.abs(x2 - x1),
+      height: Math.abs(y2 - y1),
+    })
+  }
+  const onCommentPointerUp = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    const active = dragStartRef.current
+    if (!active || event.pointerId !== active.pointerId) return
+    dragStartRef.current = null
+    setCommentDrag(null)
+    if (!active.dragging) return
+    suppressClickRef.current = true
+    const x1 = Math.max(0, Math.min(active.rect.width, active.x - active.rect.left))
+    const y1 = Math.max(0, Math.min(active.rect.height, active.y - active.rect.top))
+    const x2 = Math.max(0, Math.min(active.rect.width, event.clientX - active.rect.left))
+    const y2 = Math.max(0, Math.min(active.rect.height, event.clientY - active.rect.top))
+    const width = Math.abs(x2 - x1)
+    const height = Math.abs(y2 - y1)
+    if (width < 6 || height < 6) return
+    report({
+      t: 'pick',
+      slide: index + 1,
+      tag: '',
+      text: '',
+      box: {
+        x: Math.min(x1, x2) / active.scale,
+        y: Math.min(y1, y2) / active.scale,
+        width: width / active.scale,
+        height: height / active.scale,
+      },
+    })
+  }
+
   const onClick = (event: MouseEvent): void => {
     if (mode !== 'comment') return
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false
+      return
+    }
     const slide = slideRef.current?.querySelector<HTMLElement>('.slide')
+    if (!slide) return
     const picked = (event.target as Element).closest(PICKABLE)
-    if (!slide || !picked || !slide.contains(picked)) return
+    if (picked && slide.contains(picked)) {
+      event.preventDefault()
+      report({
+        t: 'pick',
+        slide: index + 1,
+        tag: picked.tagName.toLowerCase(),
+        text: wordsOf(picked),
+        box: boxOn(slide, picked, size.width),
+      })
+      return
+    }
+    const rect = slide.getBoundingClientRect()
+    if (
+      event.clientX < rect.left ||
+      event.clientX > rect.right ||
+      event.clientY < rect.top ||
+      event.clientY > rect.bottom
+    ) {
+      return
+    }
+    const scale = rect.width / size.width || 1
     event.preventDefault()
     report({
       t: 'pick',
       slide: index + 1,
-      tag: picked.tagName.toLowerCase(),
-      text: wordsOf(picked),
-      box: boxOn(slide, picked, size.width),
+      tag: '',
+      text: '',
+      box: {
+        x: (event.clientX - rect.left) / scale,
+        y: (event.clientY - rect.top) / scale,
+        width: 0,
+        height: 0,
+      },
     })
   }
 
@@ -839,10 +947,26 @@ export function DrivenDeck({
         <div
           ref={placeRef}
           className="deck-place"
-          onPointerDown={placing.onPointerDown}
-          onPointerMove={placing.onPointerMove}
-          onPointerUp={placing.onPointerUp}
-          onPointerCancel={placing.onPointerUp}
+          onPointerDown={(e) => {
+            if (mode === 'comment') onCommentPointerDown(e)
+            else placing.onPointerDown(e)
+          }}
+          onPointerMove={(e) => {
+            if (mode === 'comment') onCommentPointerMove(e)
+            else placing.onPointerMove(e)
+          }}
+          onPointerUp={(e) => {
+            if (mode === 'comment') onCommentPointerUp(e)
+            else placing.onPointerUp(e)
+          }}
+          onPointerCancel={(e) => {
+            if (mode === 'comment') {
+              dragStartRef.current = null
+              setCommentDrag(null)
+            } else {
+              placing.onPointerUp(e)
+            }
+          }}
         >
           <SlideDiagrams.Provider value={diagramCtx}>
             <SlideImages.Provider value={imageOf}>
@@ -857,6 +981,23 @@ export function DrivenDeck({
             </SlideImages.Provider>
           </SlideDiagrams.Provider>
           {placing.overlay}
+          {commentDrag && (
+            <div
+              aria-hidden
+              style={{
+                position: 'absolute',
+                left: commentDrag.x,
+                top: commentDrag.y,
+                width: commentDrag.width,
+                height: commentDrag.height,
+                border: '1.5px dashed var(--control-on)',
+                borderRadius: 4,
+                background: 'color-mix(in srgb, var(--control-on) 10%, transparent)',
+                pointerEvents: 'none',
+                zIndex: 20,
+              }}
+            />
+          )}
         </div>
       </Stage>
       {(() => {

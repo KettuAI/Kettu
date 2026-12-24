@@ -330,7 +330,19 @@ export function QueueStack({
         if (overflow > 0) onError(t('attachments.limit', { ns: 'composer' }))
       }),
     )
-  const remove = (item: QueuedPrompt) => act(removeQueuedWithUndo(sessionId, item, hostId))
+  const remove = (item: QueuedPrompt) => {
+    if (item.commentBatch) {
+      act(
+        settleQueuedRequest(
+          sessionId,
+          item.id,
+          host('sessions.unqueue', { sessionId, itemId: item.id, holdForUndo: false }),
+        ),
+      )
+      return
+    }
+    act(removeQueuedWithUndo(sessionId, item, hostId))
+  }
   const resume = () => act(host('sessions.resumeQueue', { sessionId }))
 
   // Continuous geometry in card position so fanning and wheeling never jump.
@@ -443,12 +455,17 @@ export function QueueStack({
           const text = report
             ? ''
             : (decisionText ??
-              (item.comments
-                ? t('queue.comments', { count: item.comments.count, text: item.comments.text })
-                : promptText(item)))
+              (item.commentBatch
+                ? t('queue.artifactComments', {
+                    count: item.commentBatch.items.length,
+                    title: item.commentBatch.title,
+                  })
+                : item.comments
+                  ? t('queue.comments', { count: item.comments.count, text: item.comments.text })
+                  : promptText(item)))
           const attachments = queuedAttachments(item).length
           const canSend = running && canInterruptOrSteer && canSendQueuedPromptNow(item)
-          const canEdit = !report && !item.kettu && !item.approval
+          const canEdit = !report && !item.kettu && !item.approval && !item.commentBatch
           const sendTip = t(steering ? 'queue.steer' : 'queue.stopAndSend')
           const sendKeys =
             canHintShortcut && firstSendable?.id === item.id ? 'Mod+Enter' : undefined

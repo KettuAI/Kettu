@@ -24,7 +24,6 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { Bar } from '@renderer/components/ui/bar'
 import type { LimitLevel } from '@renderer/lib/plan-limit'
 import {
-  useHostLoadStore,
   useLiveLoad,
   useLoadUnsupported,
   useLoadWatch,
@@ -43,22 +42,11 @@ import {
   wattsText,
   wholePercent,
 } from './host-load-text'
-import { OnBattery } from './host-menu-load'
 import { GroupLabel, GroupNote, Notice } from './rows'
 
-/**
- * Whether rows keep the battery's room: while any host shown runs on one, so the figures of the
- * others line up with its row.
- */
-const useBatterySlot = (): boolean =>
-  useHostLoadStore((s) =>
-    Object.values(s.live).some((live) => live.load.battery?.onBattery === true),
-  )
-
-/** CPU and memory at the end of a host's row, in fixed columns so the rows line up. */
+/** CPU over memory in a host's row, on the row's two lines and in fixed columns so the rows line up. */
 export function LoadColumns({ load }: { load: HostLoad }) {
   const { t } = useTranslation('settings')
-  const slot = useBatterySlot()
   const memory = memoryShare(load)
   return (
     <span className="k-load-cols">
@@ -79,11 +67,6 @@ export function LoadColumns({ load }: { load: HostLoad }) {
           label={t('hosts.load.memoryLabel')}
         />
       </span>
-      {slot && (
-        <span className="k-load-battery-slot">
-          <OnBattery load={load} />
-        </span>
-      )}
     </span>
   )
 }

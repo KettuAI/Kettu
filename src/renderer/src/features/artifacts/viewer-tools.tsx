@@ -4,34 +4,30 @@
 // for every kind.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import {
   hasThreadHistory,
   isPending,
+  waitsForUser,
   type CommentAnchor,
+  type CommentBatch,
   type CommentThread,
 } from '@shared/artifact-comments'
 import { returnToLatestVersion } from '@shared/artifact-compare'
 import { ARTIFACT_ENTRY } from '@shared/artifact-files'
 import type { ArtifactSummary, VersionSummary } from '@shared/artifacts'
 import type { CanvasDoc } from '@shared/canvas-doc'
-import { emitAppEvent } from '@renderer/app/events'
+import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { toast } from '@renderer/components/ui/toast'
 import { flushDraft, readDraft, writeDraft } from '@renderer/features/session/composer/drafts'
 import { errorMessage, host } from '@renderer/lib/host'
-import { timedOut } from '@shared/pending-send'
-import { sendErrorMessage } from '@renderer/lib/send-once'
 import { agentName } from '@renderer/stores/agents'
-import {
-  openCanvasFrame,
-  setViewerState,
-  viewerStateOf,
-  type ViewerMode,
-} from '@renderer/stores/artifact-viewer'
+import { setViewerState, viewerStateOf, type ViewerMode } from '@renderer/stores/artifact-viewer'
 import { setPaneSelection } from '@renderer/stores/artifacts'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
-import { openSessionWithArtifact, showArtifactPage, useViewStore } from '@renderer/stores/view'
-import { anchorOf, anchorsOfGroup } from './anchors'
+import { openSessionWithArtifact, useViewStore } from '@renderer/stores/view'
+import { anchorLabel, anchorOf, anchorsOfGroup } from './anchors'
 import { AskPop } from './ask-pop'
 import {
   anchorChip,
@@ -46,23 +42,28 @@ import {
   useArtifactRecord,
   whenArtifactHostConnected,
 } from './artifact-host'
+import type { CanvasControls } from './canvas-controls'
 import { docLayout } from './canvas-model'
 import { composerInSight } from './composers'
+import { consumePendingThreadFocus, registerCanvasRevealHandler } from './comment-stash'
 import { CommentDraft, DeleteCommentDialog, ThreadPop } from './comment-pop'
+import { CommentSendControl } from './comment-send-popover'
 import {
   matchingOpenThread,
+  openOrder,
   pinsFor,
   runBatchThreadOp,
   threadNumbers,
-  type BatchThreadOpResult,
 } from './comment-threads'
 import { CommentsCard } from './comments-card'
-import { CommentSendError, sendThreads, type CommentsArtifact } from './comment-send'
+import type { CommentSurfaceValue } from './comment-surface-context'
+import type { CommentsArtifact } from './comment-send'
+import type { ArtifactAgentWork } from './use-agent-work'
 import { EditPanel, type HeldBy } from './edit-panel'
 import type { AnchorTrackSpec, ArtifactEditor, EditorState, Picked } from './editor'
 import { frameHandOff } from './handoff'
 import { pointBox, unionRects, type LiveAnchor } from './pop-place'
-import { NEW_SESSION, useSendTargets, useTargetName } from './send-targets'
+import { NEW_SESSION, useSendTargets } from './send-targets'
 import type { Presence, ShownVersion } from './use-artifact'
 import type { ChangeWalk } from './use-change-walk'
 import { HistoryCard } from './version-history'
@@ -127,16 +128,25 @@ export interface ToolsInput {
   editor: ArtifactEditor | null
   editing: EditorState
   threads: CommentThread[] | null
+  batches?: readonly CommentBatch[]
+  agentWork?: ArtifactAgentWork
   commentsError: string | null
   versions: VersionSummary[] | null
   versionsError: string | null
+  reviewBeforeVersion?: number | null
+  onPreviewBefore?: (version: number | null) => void
+  onEnterCommentMode?: () => void
+  onHoverThread?: (threadId: string | null) => void
   /** What changed, which the history goes through. */
   walk: ChangeWalk | null
   onStep: (direction: 1 | -1) => void
   presence: Presence | null
-  /** The canvas document shown, and its page on screen. */
+  /** The canvas document shown, its active page, and any opened frame id. */
   doc: CanvasDoc | null
   page: string | null
+  opened?: string | null
+  /** Canvas camera controls so thread popovers over canvas pins follow camera motion live. */
+  controls?: CanvasControls | null
   /** The session beside the artifact, in a side panel; null in the main area. */
   beside: { panel: string; projectPath: string } | null
   content: ToolContent
@@ -145,10 +155,36 @@ export interface ToolsInput {
   root: React.RefObject<HTMLDivElement | null>
 }
 
+const emptyBatches: readonly CommentBatch[] = []
+const emptyAgentWork: ArtifactAgentWork = {
+  sessions: [],
+  activeThreadIds: new Set(),
+  runningBatch: null,
+  pausedQueue: null,
+  reviewBatch: null,
+}
+const noopPreview = (): void => {}
+
 /** The viewer's tools: the right card they fill, the popovers over the content, and their acts. */
 export function useViewerTools(input: ToolsInput) {
   const { t } = useTranslation('artifacts')
-  const { id, title, summary, shown, head, latest, editor, editing, threads, versions } = input
+  const {
+    id,
+    title,
+    summary,
+    shown,
+    head,
+    latest,
+    editor,
+    editing,
+    threads,
+    batches = emptyBatches,
+    agentWork = emptyAgentWork,
+    versions,
+    reviewBeforeVersion = null,
+    onPreviewBefore = noopPreview,
+    onHoverThread: onExternalHoverThread,
+  } = input
   const beside = input.beside
   const offline = !useArtifactHostConnected(id)
   const hostName = useArtifactHostName(id)
@@ -174,27 +210,56 @@ export function useViewerTools(input: ToolsInput) {
     picked && (picked === NEW_SESSION || targets.sessions.some((s) => s.id === picked))
       ? picked
       : (targets.sessions[0]?.id ?? NEW_SESSION)
-  const targetName = useTargetName()
-  // An older host cannot move a thread's anchor or delete comment threads/messages, so hide unsupported acts.
+  // An older host cannot move a thread's anchor, delete, or edit comments, so hide unsupported acts.
   const canEditComments = input.editable !== 'deleted'
   const canRepin = useArtifactRecord(id, 'repin') && input.editable === 'yes'
   const canDeleteComment = useArtifactRecord(id, 'deleteComment') && canEditComments
   const canDeleteMessage = useArtifactRecord(id, 'deleteCommentMessage') && canEditComments
+  const canEditMessage = useArtifactRecord(id, 'commentBatches') && canEditComments
 
   const [tab, setTab] = useState<'open' | 'resolved'>('open')
   const [selected, setSelected] = useState<string | null>(null)
-  const [selectingCommentsState, setSelectingCommentsState] = useState<{
-    artifactId: string
-    on: boolean
-  }>({ artifactId: id, on: false })
-  const selectingComments =
-    selectingCommentsState.artifactId === id &&
-    selectingCommentsState.on &&
-    input.right === 'comments'
-  const setSelectingComments = useCallback(
-    (on: boolean) => setSelectingCommentsState({ artifactId: id, on }),
+  const [hoveredThreadId, setHoveredThreadId] = useState<string | null>(null)
+  const [heldIds, setHeldIds] = useState<ReadonlySet<string>>(() => new Set())
+  const [sendOpen, setSendOpen] = useState(false)
+  const [reviewRound, setReviewRound] = useState<readonly string[] | null>(null)
+  const walkHomeHandlerRef = useRef<{
+    capture: () => unknown
+    restore: (snapshot: unknown) => void
+  } | null>(null)
+  const walkHomeSnapshotRef = useRef<{ captured: boolean; snapshot: unknown }>({
+    captured: false,
+    snapshot: null,
+  })
+  const captureWalkHome = useCallback(() => {
+    if (walkHomeSnapshotRef.current.captured) return
+    const handler = walkHomeHandlerRef.current
+    if (!handler) return
+    walkHomeSnapshotRef.current = { captured: true, snapshot: handler.capture() }
+  }, [])
+  const cancelWalkHome = useCallback(() => {
+    walkHomeSnapshotRef.current = { captured: false, snapshot: null }
+  }, [])
+  const restoreWalkHome = useCallback(() => {
+    const saved = walkHomeSnapshotRef.current
+    walkHomeSnapshotRef.current = { captured: false, snapshot: null }
+    if (!saved.captured) return
+    walkHomeHandlerRef.current?.restore(saved.snapshot)
+  }, [])
+  const registerCanvasReveal = useCallback(
+    (fn: ((thread: CommentThread) => Promise<Box | null>) | null) => {
+      registerCanvasRevealHandler(id, fn)
+    },
     [id],
   )
+  const registerWalkHome = useCallback(
+    (handler: { capture: () => unknown; restore: (snapshot: unknown) => void } | null) => {
+      walkHomeHandlerRef.current = handler
+    },
+    [],
+  )
+  const activeThreadIds = agentWork.activeThreadIds
+  const batchPinsVisible = !!agentWork.runningBatch || !!agentWork.reviewBatch
   /** A thread opened from the Comments card (e.g. missing anchor, View mode, or resolved thread). */
   const [cardThread, setCardThread] = useState<{ id: string; at: Box | null } | null>(null)
   /** An explicit new-thread draft opened from an existing thread on the same element. */
@@ -229,7 +294,7 @@ export function useViewerTools(input: ToolsInput) {
   const popSeq = useRef(0)
   const [repinning, setRepinning] = useState<string | null>(null)
   const [ask, setAsk] = useState<{ id: number; at: Box | null; subject: AskSubject } | null>(null)
-  const commentsOpen = input.right === 'comments' || input.mode === 'comment'
+  const commentsOpen = input.right === 'comments' || input.mode === 'comment' || batchPinsVisible
   const numbers = useMemo(() => threadNumbers(threads ?? []), [threads])
   const closeCardThread = useCallback(() => {
     focusSeq.current += 1
@@ -289,17 +354,35 @@ export function useViewerTools(input: ToolsInput) {
         : null
 
   // Pins show while the comments do: the open ones, or the resolved ones in their tab.
+  // On a zoomed-out canvas document (no frame opened), CanvasCommentPins draws crisp screen-space
+  // + clustered pins over the frames, so suppress duplicate scaled pins inside the background iframes.
+  const canvasOverview = !!input.doc && !input.opened
+  const showResolved = input.right === 'comments' && tab === 'resolved'
   useEffect(() => {
     if (!editor || !shown) return
     editor.setPins(
-      latest && commentsOpen
+      latest && commentsOpen && !canvasOverview
         ? pinsFor(threads, shown, {
-            resolved: tab === 'resolved',
+            resolved: showResolved,
             active: openThread?.id ?? selected,
+            activeThreadIds,
+            heldIds,
           })
         : () => [],
     )
-  }, [editor, shown, threads, latest, commentsOpen, tab, selected, openThread?.id])
+  }, [
+    editor,
+    shown,
+    threads,
+    latest,
+    commentsOpen,
+    canvasOverview,
+    showResolved,
+    selected,
+    openThread?.id,
+    activeThreadIds,
+    heldIds,
+  ])
 
   const summaryProject = summary?.project ?? null
   const summaryVersion = summary?.version ?? null
@@ -362,20 +445,95 @@ export function useViewerTools(input: ToolsInput) {
     return () => editor.trackAnchor(null)
   }, [editor, anchorPage, anchorTarget, input.area])
 
-  const liveAnchor = useMemo<LiveAnchor | null>(
-    () =>
-      editor && anchorTarget !== null
-        ? {
-            get: () => editor.getAnchor(),
-            subscribe: (listener) => editor.subscribeAnchor(listener),
-            onHostLayout: () => editor.recomputeAnchor(),
-          }
-        : null,
-    [editor, anchorTarget],
-  )
+  const canvasControls = input.controls ?? null
+  const canvasPinThreadId =
+    canvasOverview && openThread && !ask && !marqueeGroup && !activeForcedDraft
+      ? openThread.id
+      : null
+  const pinCorner = !!openThread && !ask && !marqueeGroup && !activeForcedDraft
+  const areaRef = input.area
+  const liveAnchor = useMemo<LiveAnchor | null>(() => {
+    if (canvasPinThreadId && canvasControls) {
+      return createCanvasPinAnchor(areaRef, canvasPinThreadId, canvasControls)
+    }
+    if (editor && anchorTarget !== null) {
+      return createEditorLiveAnchor(editor, pinCorner)
+    }
+    return null
+  }, [canvasPinThreadId, canvasControls, areaRef, editor, anchorTarget, pinCorner])
   const returnToAnchor = useCallback(() => {
     editor?.scrollToAnchor()
   }, [editor])
+
+  const repinThread = useCallback(
+    async (threadId: string, anchor: CommentAnchor): Promise<boolean> => {
+      if (!canRepin) return false
+      try {
+        await host('artifacts.repin', { id, threadId, anchor })
+        return true
+      } catch (reason: unknown) {
+        toast(t('comments.repinFailed', { error: errorMessage(reason) }), undefined, {
+          tone: 'warning',
+        })
+        return false
+      }
+    },
+    [canRepin, id, t],
+  )
+
+  const warnNowhereToPin = useCallback(() => {
+    toast(t('comments.nowhereToPin'), undefined, { tone: 'info' })
+  }, [t])
+
+  const openDraft = useCallback(
+    (anchor: CommentAnchor, at: Box | null) => {
+      if (!latest || input.editable !== 'yes') return
+      editor?.clearPin()
+      editor?.clearPick()
+      closeCardThread()
+      setForcedDraft({ id: ++popSeq.current, artifactId: id, anchor, page: null, at })
+    },
+    [latest, input.editable, editor, closeCardThread, id],
+  )
+
+  // Dragging a pin inside a web page or opened canvas frame reports the dropped HTML element here.
+  useEffect(() => {
+    if (!editor || !shown || !canRepin) return
+    return editor.onPinRepin(({ n, page, selection }) => {
+      const targetThread = (threads ?? []).find((th) => numbers.get(th.id) === n)
+      if (!targetThread) return
+      if (!selection) {
+        warnNowhereToPin()
+        return
+      }
+      const nextAnchor = anchorOf({ page, selection, point: null, box: null }, shown)
+      void repinThread(targetThread.id, nextAnchor)
+    })
+  }, [editor, shown, canRepin, threads, numbers, repinThread, warnNowhereToPin])
+
+  // Hover peek card for iframe-rendered pins (Web pages & opened Canvas frames) after 140ms delay.
+  const [iframePeek, setIframePeek] = useState<{
+    thread: CommentThread
+    left: number
+    top: number
+  } | null>(null)
+  useEffect(() => {
+    const hovered = editing.hoverPin
+    if (!hovered || !hovered.box || openThread || draftPick || activeForcedDraft || sendOpen) {
+      return
+    }
+    const thread = (threads ?? []).find((th) => numbers.get(th.id) === hovered.n)
+    if (!thread) return
+    const timer = setTimeout(() => {
+      const left = Math.min(window.innerWidth - 260, Math.max(8, hovered.box!.right + 8))
+      const top = Math.min(window.innerHeight - 108, Math.max(8, hovered.box!.top - 6))
+      setIframePeek({ thread, left, top })
+    }, 140)
+    return () => {
+      clearTimeout(timer)
+      setIframePeek(null)
+    }
+  }, [editing.hoverPin, openThread, draftPick, activeForcedDraft, sendOpen, threads, numbers])
 
   useEffect(() => {
     if (!repinning || !shown || !editor) return
@@ -409,55 +567,269 @@ export function useViewerTools(input: ToolsInput) {
     })
   }, [repinning, shown, editor, id, t, threads, numbers])
 
-  const sendPending = useCallback(() => {
-    const pending = (threads ?? []).filter(isPending)
-    if (!artifactInfo || pending.length === 0) return
-    sendThreads(artifactInfo, pending, target).catch((reason: unknown) => {
-      const cause = reason instanceof CommentSendError ? reason.cause : reason
-      const error = sendErrorMessage(cause)
-      toast(timedOut(cause) ? error : t('comments.sendFailed', { error }), undefined, {
-        tone: 'warning',
-      })
-    })
-  }, [threads, artifactInfo, target, t])
-
-  /** Leaving Comment with comments not sent says so, with Send. */
+  /** Leaving Comment clears transient comment popovers quietly (no unsent toast reminder). */
   const leftComment = useCallback(
     (next: ViewerMode) => {
       if (input.mode !== 'comment' || next === 'comment') return
       setRepinning(null)
       setForcedDraft(null)
       closeCardThread()
-      const count = (threads ?? []).filter(isPending).length
-      if (count === 0) return
-      toast(
-        t('comments.leftUnsent', { count, session: targetName(targets, target) }),
-        { label: t('comments.send'), onClick: sendPending },
-        { tone: 'info' },
-      )
+      onPreviewBefore(null)
     },
-    [input.mode, threads, t, targetName, targets, target, sendPending, closeCardThread],
+    [input.mode, closeCardThread, onPreviewBefore],
   )
 
-  const focusThread = (thread: CommentThread) => {
-    const seq = ++focusSeq.current
-    setSelected(thread.id)
-    setAsk(null)
-    setRepinning(null)
-    setForcedDraft(null)
-    editor?.clearPick()
-    editor?.clearPin()
-    const outcome = input.content.reveal(thread)
-    const apply = (result: RevealOutcome) => {
-      if (focusSeq.current !== seq) return
-      setCardThread(result === 'inline' ? null : { id: thread.id, at: result })
-    }
-    if (outcome && typeof outcome === 'object' && 'then' in outcome) {
-      void outcome.then(apply, () => apply(null))
-    } else {
-      apply(outcome)
-    }
-  }
+  const focusThread = useCallback(
+    (thread: CommentThread) => {
+      const seq = ++focusSeq.current
+      onPreviewBefore(null)
+      setSelected(thread.id)
+      setAsk(null)
+      setRepinning(null)
+      setForcedDraft(null)
+      editor?.clearPick()
+      editor?.clearPin()
+      const outcome = input.content.reveal(thread)
+      const apply = (result: RevealOutcome) => {
+        if (focusSeq.current !== seq) return
+        setCardThread(result === 'inline' ? null : { id: thread.id, at: result })
+      }
+      if (outcome && typeof outcome === 'object' && 'then' in outcome) {
+        void outcome.then(apply, () => apply(null))
+      } else {
+        apply(outcome)
+      }
+    },
+    [editor, input.content, onPreviewBefore],
+  )
+
+  // Jump directly to a specific thread when clicked from a chat comment-batch card.
+  const focusThreadRef = useRef(focusThread)
+  useEffect(() => {
+    focusThreadRef.current = focusThread
+  })
+  const jumpToThreadId = useCallback(
+    (threadId: string) => {
+      const targetThread = (threads ?? []).find((th) => th.id === threadId)
+      if (!targetThread) return false
+      setTab(targetThread.resolvedAt !== null ? 'resolved' : 'open')
+      setViewerState(id, { right: 'comments' })
+      focusThreadRef.current(targetThread)
+      return true
+    },
+    [threads, id],
+  )
+  useEffect(() => {
+    if (!threads || threads.length === 0) return
+    const pendingId = consumePendingThreadFocus(id)
+    if (!pendingId) return
+    const frameId = requestAnimationFrame(() => jumpToThreadId(pendingId))
+    return () => cancelAnimationFrame(frameId)
+  }, [id, threads, jumpToThreadId])
+  useEffect(
+    () =>
+      onAppEvent((event) => {
+        if (event.kind !== 'focus-artifact-thread' || event.artifactId !== id) return
+        if (jumpToThreadId(event.threadId)) consumePendingThreadFocus(id)
+      }),
+    [id, jumpToThreadId],
+  )
+
+  const trailFor = useCallback(
+    (currentId: string | null): CommentThread[] => {
+      const all = threads ?? []
+      if (reviewRound && reviewRound.length > 0) {
+        const byId = new Map(all.map((th) => [th.id, th]))
+        const roundList = reviewRound
+          .map((tid) => byId.get(tid))
+          .filter((th): th is CommentThread => !!th && (waitsForUser(th) || th.id === currentId))
+        if (roundList.length > 0) return roundList
+      }
+      return openOrder(all, activeThreadIds)
+    },
+    [threads, reviewRound, activeThreadIds],
+  )
+
+  const stepThread = useCallback(
+    (direction: 1 | -1) => {
+      const currentId = openThread?.id ?? selected
+      const trail = trailFor(currentId)
+      if (trail.length === 0) return
+      const idx = currentId ? trail.findIndex((th) => th.id === currentId) : -1
+      const next =
+        idx < 0
+          ? direction > 0
+            ? trail[0]!
+            : trail.at(-1)!
+          : trail[(idx + direction + trail.length) % trail.length]!
+      focusThread(next)
+    },
+    [openThread?.id, selected, trailFor, focusThread],
+  )
+
+  const startReviewWalk = useCallback(() => {
+    const waiting = agentWork.reviewBatch?.threads ?? []
+    if (waiting.length === 0) return
+    setTab('open')
+    captureWalkHome()
+    setReviewRound(waiting.map((th) => th.id))
+    focusThread(waiting[0]!)
+  }, [agentWork.reviewBatch, captureWalkHome, focusThread])
+
+  const finishReviewStep = useCallback(
+    (settledThread: CommentThread, outcome: 'resolved' | 'replied') => {
+      onPreviewBefore(null)
+      editor?.clearPin()
+      editor?.clearPick()
+      closeCardThread()
+      const roundIds =
+        reviewRound ??
+        (agentWork.reviewBatch?.threads.some((th) => th.id === settledThread.id)
+          ? agentWork.reviewBatch.threads.map((th) => th.id)
+          : null)
+      if (!roundIds || !roundIds.includes(settledThread.id)) return
+      const byId = new Map((threads ?? []).map((th) => [th.id, th]))
+      const remaining = roundIds
+        .filter((tid) => tid !== settledThread.id)
+        .map((tid) => byId.get(tid))
+        .filter((th): th is CommentThread => !!th && waitsForUser(th))
+      if (remaining.length > 0) {
+        const at = roundIds.indexOf(settledThread.id)
+        const next = remaining.find((th) => roundIds.indexOf(th.id) > at) ?? remaining[0]!
+        focusThread(next)
+        return
+      }
+      setReviewRound(null)
+      restoreWalkHome()
+      if (agentWork.reviewBatch) {
+        void host('artifacts.dismissCommentBatch', {
+          id,
+          batchId: agentWork.reviewBatch.batch.id,
+        }).catch(() => {})
+      }
+      // Never show a completion toast if another top notice (running/paused batch or remaining waits)
+      // still occupies the same top-center slot.
+      const stillNoticed =
+        !!agentWork.runningBatch ||
+        !!agentWork.pausedQueue ||
+        (threads ?? []).some((th) => th.id !== settledThread.id && waitsForUser(th))
+      if (stillNoticed) return
+      const nextDrafts =
+        (threads ?? []).filter((th) => th.id !== settledThread.id && isPending(th)).length +
+        (outcome === 'replied' ? 1 : 0)
+      const targetSession =
+        targets.sessions.find((s) => s.id === target) ?? targets.sessions[0] ?? null
+      const agentLabel = targetSession
+        ? agentName(targetSession.agentId, hostOfSession(targetSession))
+        : t('ask.agent')
+      toast(
+        nextDrafts > 0
+          ? t('comments.reviewDoneWithDrafts', { count: nextDrafts })
+          : t('comments.reviewAllDone'),
+        nextDrafts > 0
+          ? {
+              label: t('comments.handOverTo', { agent: agentLabel }),
+              onClick: () => setSendOpen(true),
+            }
+          : undefined,
+        { tone: nextDrafts > 0 ? 'info' : 'success' },
+      )
+    },
+    [
+      onPreviewBefore,
+      editor,
+      closeCardThread,
+      reviewRound,
+      agentWork.reviewBatch,
+      agentWork.runningBatch,
+      agentWork.pausedQueue,
+      threads,
+      focusThread,
+      restoreWalkHome,
+      id,
+      targets.sessions,
+      target,
+      t,
+    ],
+  )
+
+  const allLooksGood = useCallback(
+    (changedList: readonly CommentThread[]) => {
+      if (!canEditComments || changedList.length === 0) return
+      onPreviewBefore(null)
+      const snapshot = [...changedList]
+      void runBatchThreadOp(
+        snapshot,
+        (thread) =>
+          host('artifacts.resolve', { id, threadId: thread.id, resolved: true }).then(
+            () => undefined,
+          ),
+        errorMessage,
+      ).then((result) => {
+        if (result.succeededIds.length > 0) {
+          if (openThread && result.succeededIds.includes(openThread.id)) {
+            editor?.clearPin()
+            editor?.clearPick()
+            closeCardThread()
+          }
+          setReviewRound(null)
+          restoreWalkHome()
+          const stillAsks = (agentWork.reviewBatch?.asksThreads.length ?? 0) > 0
+          if (agentWork.reviewBatch) {
+            const batchChangedIds = new Set(result.succeededIds)
+            if (
+              !stillAsks ||
+              agentWork.reviewBatch.changedThreads.every((th) => batchChangedIds.has(th.id))
+            ) {
+              if (!stillAsks) {
+                void host('artifacts.dismissCommentBatch', {
+                  id,
+                  batchId: agentWork.reviewBatch.batch.id,
+                }).catch(() => {})
+              }
+            }
+          }
+          // Skip the toast if a top notice (remaining questions, running or paused batch) stays visible.
+          const stillNoticed = stillAsks || !!agentWork.runningBatch || !!agentWork.pausedQueue
+          if (!stillNoticed) {
+            const undoneIds = [...result.succeededIds]
+            toast(
+              t('comments.resolvedCount', { count: undoneIds.length }),
+              {
+                label: t('menu.undo'),
+                onClick: () => {
+                  void Promise.all(
+                    undoneIds.map((tid) =>
+                      host('artifacts.resolve', { id, threadId: tid, resolved: false }),
+                    ),
+                  ).catch(() => {})
+                },
+              },
+              { tone: 'success' },
+            )
+          }
+        }
+        if (result.firstError !== null) {
+          toast(t('comments.resolveFailed', { error: result.firstError }), undefined, {
+            tone: 'warning',
+          })
+        }
+      })
+    },
+    [
+      canEditComments,
+      onPreviewBefore,
+      id,
+      openThread,
+      editor,
+      closeCardThread,
+      restoreWalkHome,
+      agentWork.reviewBatch,
+      agentWork.runningBatch,
+      agentWork.pausedQueue,
+      t,
+    ],
+  )
 
   const afterThreadsRemoved = (threadIds: readonly string[], onDeleted?: () => void) => {
     if (threadIds.length === 0) return
@@ -482,9 +854,25 @@ export function useViewerTools(input: ToolsInput) {
     if (!hasThreadHistory(thread)) {
       if (deleting) return
       setDeleting(true)
+      const body = thread.comments[0]?.body ?? ''
+      const anchor = thread.anchor
       host('artifacts.deleteComment', { id, threadId: thread.id })
         .then(
-          () => afterThreadsRemoved([thread.id], onDeleted),
+          () => {
+            afterThreadsRemoved([thread.id], onDeleted)
+            if (body) {
+              toast(
+                t('comments.deletedOne'),
+                {
+                  label: t('menu.undo'),
+                  onClick: () => {
+                    void host('artifacts.comment', { id, anchor, body }).catch(() => {})
+                  },
+                },
+                { tone: 'info' },
+              )
+            }
+          },
           (reason: unknown) =>
             toast(t('comments.deleteFailed', { error: errorMessage(reason) }), undefined, {
               tone: 'warning',
@@ -496,12 +884,50 @@ export function useViewerTools(input: ToolsInput) {
     setDeleteTarget({ kind: 'single', artifactId: id, thread, onDeleted })
   }
 
-  const requestBatchDelete = (
-    batch: readonly CommentThread[],
-    onDeleted?: (removedIds: readonly string[]) => void,
-  ) => {
-    if (!canDeleteComment || batch.length === 0) return
-    setDeleteTarget({ kind: 'batch', artifactId: id, threads: [...batch], onDeleted })
+  const deleteUnsentDrafts = (drafts: readonly CommentThread[]) => {
+    if (!canDeleteComment || drafts.length === 0 || deleting) return
+    const pureDrafts = drafts.filter((th) => !hasThreadHistory(th))
+    if (pureDrafts.length !== drafts.length) {
+      setDeleteTarget({ kind: 'batch', artifactId: id, threads: [...drafts] })
+      return
+    }
+    setDeleting(true)
+    const saved = pureDrafts.map((th) => ({ anchor: th.anchor, body: th.comments[0]?.body ?? '' }))
+    void runBatchThreadOp(
+      pureDrafts,
+      (thread) => host('artifacts.deleteComment', { id, threadId: thread.id }),
+      errorMessage,
+    )
+      .then((result) => {
+        if (result.succeededIds.length > 0) {
+          afterThreadsRemoved(result.succeededIds)
+          const restore = saved.filter((_, idx) =>
+            result.succeededIds.includes(pureDrafts[idx]!.id),
+          )
+          toast(
+            t('comments.deletedMany', { count: result.succeededIds.length }),
+            {
+              label: t('menu.undo'),
+              onClick: () => {
+                void Promise.all(
+                  restore.map((item) =>
+                    item.body
+                      ? host('artifacts.comment', { id, anchor: item.anchor, body: item.body })
+                      : Promise.resolve(),
+                  ),
+                ).catch(() => {})
+              },
+            },
+            { tone: 'info' },
+          )
+        }
+        if (result.firstError !== null) {
+          toast(t('comments.deleteFailed', { error: result.firstError }), undefined, {
+            tone: 'warning',
+          })
+        }
+      })
+      .finally(() => setDeleting(false))
   }
 
   const confirmDelete = () => {
@@ -581,44 +1007,6 @@ export function useViewerTools(input: ToolsInput) {
           tone: 'warning',
         }),
       )
-  }
-
-  const resolveBatchFromCard = async (
-    batch: readonly CommentThread[],
-    nextResolved: boolean,
-  ): Promise<BatchThreadOpResult> => {
-    if (!canEditComments || batch.length === 0) {
-      return { succeededIds: [], failedIds: [], firstError: null }
-    }
-    const result = await runBatchThreadOp(
-      batch,
-      (thread) =>
-        host('artifacts.resolve', { id, threadId: thread.id, resolved: nextResolved }).then(
-          () => undefined,
-        ),
-      errorMessage,
-    )
-    if (nextResolved && openThread && result.succeededIds.includes(openThread.id)) {
-      editor?.clearPin()
-      editor?.clearPick()
-      closeCardThread()
-    } else if (!nextResolved && result.succeededIds.length > 0 && result.failedIds.length === 0) {
-      setTab('open')
-    }
-    if (result.firstError !== null) {
-      toast(
-        result.succeededIds.length > 0
-          ? t('comments.resolveBatchPartial', {
-              done: result.succeededIds.length,
-              total: batch.length,
-              error: result.firstError,
-            })
-          : t('comments.resolveFailed', { error: result.firstError }),
-        undefined,
-        { tone: 'warning' },
-      )
-    }
-    return result
   }
 
   // Beside a session whose composer shows there is no popover: what is selected rides above it.
@@ -704,9 +1092,10 @@ export function useViewerTools(input: ToolsInput) {
     setTab('open')
   }
 
-  /** What a document, which lays out its own pins, opens under a block: a draft or a thread. */
+  /** What a document, deck, sheet or diagram opens beside a pin: a draft or a thread. */
   const docDraft = (anchor: CommentAnchor, close: () => void) => (
     <CommentDraft
+      artifactId={id}
       anchor={anchor}
       at={null}
       waiting={waiting}
@@ -728,10 +1117,26 @@ export function useViewerTools(input: ToolsInput) {
       thread={thread}
       n={n}
       versions={versions}
+      activeThreadIds={activeThreadIds}
       at={null}
       inline
       canResolve={canEditComments}
-      onClose={close}
+      canEditMessage={canEditMessage}
+      canStep={trailFor(thread.id).length > 1}
+      onStep={stepThread}
+      previewingBefore={reviewBeforeVersion !== null}
+      onPreviewBefore={onPreviewBefore}
+      onAfterReview={(outcome) => {
+        close()
+        finishReviewStep(thread, outcome)
+      }}
+      onClose={() => {
+        close()
+        if (reviewRound) {
+          setReviewRound(null)
+          restoreWalkHome()
+        }
+      }}
       onRepin={null}
       onReopened={() => setTab('open')}
       onDelete={canDeleteComment ? () => requestDelete(thread, close) : null}
@@ -874,9 +1279,9 @@ export function useViewerTools(input: ToolsInput) {
   // The right card for the tools that have one.
   let right: RightContent | null = null
   const close = () => {
-    setSelectingComments(false)
     closeCardThread()
     setForcedDraft(null)
+    onPreviewBefore(null)
     editor?.clearPin()
     editor?.clearPick()
     setViewerState(id, (s) =>
@@ -917,6 +1322,7 @@ export function useViewerTools(input: ToolsInput) {
         <HistoryCard
           id={id}
           versions={versions}
+          batches={batches}
           error={input.versionsError}
           shown={input.picked}
           head={head}
@@ -937,7 +1343,9 @@ export function useViewerTools(input: ToolsInput) {
           versions={versions}
           targets={targets}
           target={target}
-          onTarget={setPicked}
+          activeThreadIds={activeThreadIds}
+          workingAgentName={agentWork.runningBatch?.agentName ?? null}
+          heldIds={heldIds}
           selected={openThread?.id ?? selected}
           tab={tab}
           onTab={setTab}
@@ -951,13 +1359,18 @@ export function useViewerTools(input: ToolsInput) {
               : null
           }
           onFocus={focusThread}
+          onHoverThread={(tid) => {
+            setHoveredThreadId(tid)
+            input.onHoverThread?.(tid)
+          }}
           canResolve={canEditComments}
           onResolve={resolveFromCard}
-          onResolveBatch={resolveBatchFromCard}
+          onAllLooksGood={canEditComments ? allLooksGood : null}
           onDelete={canDeleteComment ? (thread) => requestDelete(thread) : null}
-          onDeleteBatch={canDeleteComment ? requestBatchDelete : null}
-          selecting={selectingComments}
-          onSelectingChange={setSelectingComments}
+          onDeleteUnsent={canDeleteComment ? deleteUnsentDrafts : null}
+          onEnterCommentMode={
+            input.mode !== 'comment' && input.editable === 'yes' ? input.onEnterCommentMode : null
+          }
           emptyText={
             input.mode === 'comment'
               ? t(input.doc ? 'comments.emptyTextOn' : 'comments.emptyTextPageOn')
@@ -1034,6 +1447,7 @@ export function useViewerTools(input: ToolsInput) {
     popover = (
       <CommentDraft
         key={`new:${activeForcedDraft.id}`}
+        artifactId={id}
         anchor={activeForcedDraft.anchor}
         at={activeForcedDraft.at}
         liveAnchor={liveAnchor}
@@ -1057,14 +1471,26 @@ export function useViewerTools(input: ToolsInput) {
         thread={openThread}
         n={openThreadNumber}
         versions={versions}
+        activeThreadIds={activeThreadIds}
         at={openThreadAt}
         liveAnchor={liveAnchor}
         onReturnToAnchor={liveAnchor ? returnToAnchor : null}
         canResolve={canEditComments}
+        canEditMessage={canEditMessage}
+        canStep={trailFor(openThread.id).length > 1}
+        onStep={stepThread}
+        previewingBefore={reviewBeforeVersion !== null}
+        onPreviewBefore={onPreviewBefore}
+        onAfterReview={(outcome) => finishReviewStep(openThread, outcome)}
         onClose={() => {
+          onPreviewBefore(null)
           editor?.clearPin()
           editor?.clearPick()
           closeCardThread()
+          if (reviewRound) {
+            setReviewRound(null)
+            restoreWalkHome()
+          }
         }}
         onReopened={() => setTab('open')}
         onDelete={canDeleteComment ? () => requestDelete(openThread) : null}
@@ -1108,6 +1534,7 @@ export function useViewerTools(input: ToolsInput) {
     popover = (
       <CommentDraft
         key={`${draftPick.page}:${draftPick.selection.src}:${draftPick.point?.x},${draftPick.point?.y}`}
+        artifactId={id}
         anchor={draftAnchor}
         at={draftPick.box ?? (draftPick.point ? pointBox(draftPick.point) : null)}
         liveAnchor={liveAnchor}
@@ -1123,16 +1550,108 @@ export function useViewerTools(input: ToolsInput) {
         }}
         onSaved={() => {
           setHoldDraftPick(null)
-          editor.clearPick()
+          if (editor.get().picked === draftPick) editor.clearPick()
         }}
       />
     )
   }
 
+  const sendControl = (
+    <CommentSendControl
+      artifact={artifactInfo}
+      threads={threads}
+      mode={input.mode}
+      targets={targets}
+      target={target}
+      onTarget={setPicked}
+      heldIds={heldIds}
+      onToggleHold={(tid) =>
+        setHeldIds((prev) => {
+          const next = new Set(prev)
+          if (next.has(tid)) next.delete(tid)
+          else next.add(tid)
+          return next
+        })
+      }
+      onSetHoldAll={(hold, ids) => setHeldIds(hold ? new Set(ids) : new Set())}
+      open={sendOpen}
+      onOpenChange={setSendOpen}
+      onHoverThread={(tid) => {
+        setHoveredThreadId(tid)
+        input.onHoverThread?.(tid)
+      }}
+      onOpenSession={openSession}
+    />
+  )
+
+  const commentSurface = useMemo<CommentSurfaceValue>(
+    () => ({
+      activeThreadIds,
+      heldIds,
+      showResolved,
+      sendOpen,
+      canRepin,
+      repin: repinThread,
+      warnNowhereToPin,
+      hoveredThreadId,
+      onHoverThread: (tid) => {
+        setHoveredThreadId(tid)
+        onExternalHoverThread?.(tid)
+      },
+      threads,
+      activeThreadId: openThread?.id ?? selected,
+      draftAnchor: activeForcedDraft?.anchor ?? draftAnchor,
+      pinsVisible: latest && commentsOpen,
+      focusThread,
+      openDraft,
+      registerCanvasReveal,
+      registerWalkHome,
+      cancelWalkHome,
+    }),
+    [
+      activeThreadIds,
+      heldIds,
+      showResolved,
+      sendOpen,
+      canRepin,
+      repinThread,
+      warnNowhereToPin,
+      hoveredThreadId,
+      onExternalHoverThread,
+      threads,
+      openThread?.id,
+      selected,
+      activeForcedDraft?.anchor,
+      draftAnchor,
+      latest,
+      commentsOpen,
+      focusThread,
+      openDraft,
+      registerCanvasReveal,
+      registerWalkHome,
+      cancelWalkHome,
+    ],
+  )
+
   const overlay: React.ReactNode =
-    popover || activeDeleteTarget ? (
+    popover || activeDeleteTarget || (iframePeek && !sendOpen) ? (
       <>
         {popover}
+        {iframePeek &&
+          !popover &&
+          !sendOpen &&
+          createPortal(
+            <div className="k-cpeek" style={{ left: iframePeek.left, top: iframePeek.top }}>
+              <span className="k-cpeek__where">{anchorLabel(iframePeek.thread.anchor)}</span>
+              {iframePeek.thread.comments[0] && (
+                <span className="k-cpeek__text">{iframePeek.thread.comments[0].body}</span>
+              )}
+              {iframePeek.thread.comments.length > 1 && (
+                <span className="k-cpeek__reply">{iframePeek.thread.comments.at(-1)?.body}</span>
+              )}
+            </div>,
+            document.body,
+          )}
         <DeleteCommentDialog
           thread={activeDeleteTarget?.kind === 'single' ? activeDeleteTarget.thread : null}
           threads={activeDeleteTarget?.kind === 'batch' ? activeDeleteTarget.threads : null}
@@ -1142,9 +1661,13 @@ export function useViewerTools(input: ToolsInput) {
       </>
     ) : null
 
-  /** Esc closes a popover first, then exits comment multi-select mode before closing the card. */
+  /** Esc closes a popover first before closing the card. */
   const escape = (): boolean => {
     if (activeDeleteTarget) return true
+    if (sendOpen) {
+      setSendOpen(false)
+      return true
+    }
     if (ask) {
       setAsk(null)
       return true
@@ -1159,18 +1682,35 @@ export function useViewerTools(input: ToolsInput) {
     }
     if (activeCardThread) {
       closeCardThread()
+      setSelected(null)
+      onPreviewBefore(null)
+      if (reviewRound) {
+        setReviewRound(null)
+        restoreWalkHome()
+      }
       return true
     }
-    if (selectingComments) {
-      setSelectingComments(false)
+    if (reviewBeforeVersion !== null) {
+      onPreviewBefore(null)
       return true
     }
+    if (selected !== null) setSelected(null)
     return false
   }
 
   return {
     right,
     overlay,
+    sendControl,
+    commentSurface,
+    commentTab: tab,
+    heldIds,
+    openSendPopover: () => setSendOpen(true),
+    startReviewWalk,
+    allLooksGood,
+    stepThread,
+    focusThread,
+    hasOpenPopover: !!popover || sendOpen,
     askFrames,
     askWhole,
     askAnchor,
@@ -1178,6 +1718,68 @@ export function useViewerTools(input: ToolsInput) {
     docThread,
     leftComment,
     escape,
+  }
+}
+
+/** Builds a LiveAnchor tracking a canvas overview droplet pin as the camera moves. */
+function createCanvasPinAnchor(
+  areaRef: React.RefObject<HTMLDivElement | null>,
+  threadId: string,
+  controls: CanvasControls,
+): LiveAnchor {
+  return {
+    get: () => {
+      const rootEl = areaRef.current
+      const pinEl = rootEl?.querySelector<HTMLElement>(`[data-pin="${CSS.escape(threadId)}"]`)
+      if (!pinEl) return null
+      const r = pinEl.getBoundingClientRect()
+      if (r.width <= 0 || r.height <= 0) return null
+      const areaRect = rootEl?.getBoundingClientRect()
+      return {
+        box: { left: r.left, top: r.top, right: r.right, bottom: r.bottom },
+        clip: areaRect
+          ? {
+              left: areaRect.left,
+              top: areaRect.top,
+              right: areaRect.right,
+              bottom: areaRect.bottom,
+            }
+          : null,
+      }
+    },
+    // The camera tells its listeners before React has moved the pin, so the pin is measured on the
+    // next frame. Measured at once, the popover would stay where the pin was one step earlier.
+    subscribe: (listener) => {
+      let raf = 0
+      const stop = controls.subscribe(() => {
+        cancelAnimationFrame(raf)
+        raf = requestAnimationFrame(listener)
+      })
+      return () => {
+        cancelAnimationFrame(raf)
+        stop()
+      }
+    },
+  }
+}
+
+/** Builds a LiveAnchor backed by an iframe element, anchoring thread popovers to its pin corner. */
+function createEditorLiveAnchor(editor: ArtifactEditor, pinCorner: boolean): LiveAnchor {
+  return {
+    get: () => {
+      const raw = editor.getAnchor()
+      if (!raw?.box || !pinCorner) return raw
+      const { box, clip } = raw
+      const maxRight = clip ? clip.right - 22 : box.right
+      const pinLeft = Math.min(maxRight, Math.max(clip ? clip.left + 2 : 0, box.right - 3))
+      const pinTop = Math.max(clip ? clip.top + 2 : 0, box.top - 20)
+      return {
+        box: { left: pinLeft, top: pinTop, right: pinLeft + 22, bottom: pinTop + 22 },
+        clip,
+      }
+    },
+    subscribe: (listener) => editor.subscribeAnchor(listener),
+    onHostLayout: () => editor.recomputeAnchor(),
   }
 }
 
@@ -1231,6 +1833,7 @@ export function canvasContent(input: {
   panel: string
   editor: ArtifactEditor | null
   focusLegacy: (index: number) => void
+  revealCanvasThread?: (thread: CommentThread) => Promise<Box | null>
 }): ToolContent {
   return {
     reveal: (thread) => {
@@ -1239,18 +1842,19 @@ export function canvasContent(input: {
       if (doc && shown) {
         const page = doc.pages.find((p) => p.file === anchor.path)
         if (!page) return null
-        if (anchor.offset !== null && !anchor.missing) {
-          const index = shown.canvas?.pages.findIndex((p) => p.id === page.id) ?? -1
-          const alreadyOpen = viewerStateOf(input.id).opened === page.id
-          openCanvasFrame(input.id, page.canvas, page.id)
-          if (index >= 0) {
-            if (alreadyOpen && input.editor) return input.editor.revealPin(index, anchor.offset)
-            const src = anchor.offset
-            setTimeout(() => input.editor?.reveal(index, src), 400)
+        // Keep the canvas in overview mode (never open a frame during review walk or list click);
+        // switch page if needed and let CanvasCommentPins pan/zoom cleanly when not already legible.
+        const current = viewerStateOf(input.id)
+        if (current.page !== page.canvas || current.opened !== null) {
+          setViewerState(input.id, { page: page.canvas, opened: null })
+        }
+        if (input.revealCanvasThread) return input.revealCanvasThread(thread)
+        const pinEl = document.querySelector<HTMLElement>(`[data-pin="${CSS.escape(thread.id)}"]`)
+        if (pinEl) {
+          const r = pinEl.getBoundingClientRect()
+          if (r.width > 0 && r.height > 0) {
+            return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
           }
-        } else {
-          setViewerState(input.id, { page: page.canvas, opened: null, selection: [page.id] })
-          showArtifactPage(input.panel, input.id, page.id)
         }
         return null
       }

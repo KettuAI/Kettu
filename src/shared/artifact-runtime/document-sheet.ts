@@ -145,7 +145,15 @@ export type DocReport =
   /** A block clicked in comment mode: where it starts, its element and the start of its words. */
   | { t: 'pick'; at: number; tag: string; text: string; box: DocBox }
   /** Words selected in one block, or the selection gone when `at` is null. */
-  | { t: 'select'; at: number; tag: string; text: string; quote: string; box: DocBox }
+  | {
+      t: 'select'
+      at: number
+      tag: string
+      text: string
+      quote: string
+      box: DocBox
+      final?: boolean
+    }
   | { t: 'select'; at: null }
   /**
    * Where the caret is while the document is typed in: its block's kind, the marks on its words,
@@ -537,7 +545,15 @@ export function parseDocReport(value: unknown): DocReport | null {
       const where = box(value.box)
       if (at === null || words === null || !quote || !where) return null
       if (typeof value.tag !== 'string' || !TAG.test(value.tag)) return null
-      return { t: 'select', at, tag: value.tag, text: words, quote, box: where }
+      return {
+        t: 'select',
+        at,
+        tag: value.tag,
+        text: words,
+        quote,
+        box: where,
+        ...(value.final === true ? { final: true } : {}),
+      }
     }
     case 'format': {
       const block = value.block === null ? null : DOC_BLOCKS.find((b) => b === value.block)

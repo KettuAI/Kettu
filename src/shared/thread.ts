@@ -1,12 +1,13 @@
 // Kettu's own session and thread model, shared by the agent host and the renderer.
 // It never imports ACP types; only the mapper in src/agent-host/acp/ does.
 
+import { isBotToolReceipt, type BotToolReceipt } from './bot-tools'
 import { isAgentId, type AgentId } from './agents'
+import type { CommentBatchMessage } from './artifact-comments'
 import type { PublishThemeCheckSummary } from './market-inspect'
 import { AGENT_INBOX_LIMITS, isAgentInboxKind, type AgentInboxKind } from './agent-inbox'
 import {
   normalizeBotAvatar,
-  isBotCardFields,
   isBotGrantLevel,
   isBotChangeFailReason,
   isBotProposerInfo,
@@ -24,6 +25,7 @@ import {
   type BotSshGrantLevel,
   type BotTargetAccessOutcome,
 } from './bots'
+import { isBotCardFields } from './bot-card-fields'
 import { parseBotDelivery, type BotDelivery } from './bot-delivery'
 import { isBotHandoffAsk, type BotHandoffAsk } from './bot-handoff-ask'
 import {
@@ -666,6 +668,8 @@ export interface QueuedPrompt {
   kettu?: true
   /** Set for a message built from comments on passages, for its row in the queue. */
   comments?: QueuedComments
+  /** Set for a message built from an artifact comment batch, binding it to the batch & card UI. */
+  commentBatch?: CommentBatchMessage
   /** Set for a message the owner sent from a Bot's chat channel. */
   channel?: FromChannel
   /**
@@ -1207,8 +1211,8 @@ export interface SubagentInfo {
   canCancel: boolean // the child's `capabilities.cancel`
   stateKnown: boolean // false after an `unknown` state, until a known one arrives
   stopReason: string | null // from the last `idle` state
-  /** The model id of the child's latest request, which can differ from its parent's model. */
-  model?: string
+  model?: string // the model id of the child's latest request, which can differ from its parent's
+  effort?: string // that request's effort, by the agent's own name for the level, when it tells
   /** 当该子代理隶属于某个 Swarm 协同组时的成员元数据。 */
   swarmMember?: SwarmMemberInfo | null
 }
@@ -1415,6 +1419,8 @@ export type ThreadEntry =
       attached?: PluginAttached[]
       /** Plugins changed the text before it went to the agent; `content` is what they made of it. */
       rewritten?: PluginRewritten
+      /** Structured metadata for a message that handed over an artifact comment batch. */
+      commentBatch?: CommentBatchMessage
       /**
        * Set for a message only shown to the user, which never went to the agent, such as a Bot's
        * report while reports are paused: the agent's replay never sends it, so the host keeps it.
@@ -2395,6 +2401,8 @@ export interface McpChangeEntry {
   items: McpSwitchItem[]
   /** What the switches did, set once they are made, for Undo; else null. */
   restore: McpRestore[] | null
+  /** Set when the server is for this Bot alone. */
+  bot?: BotToolReceipt
   /** When an unanswered card counts as declined, in the host's milliseconds. */
   expiresAt: number
   outcome: McpChangeOutcome | null
@@ -2490,6 +2498,8 @@ export interface ExtensionChangeEntry {
   items: ExtensionSwitchItem[]
   /** Undo snapshot recorded once applied; else null. */
   restore: ExtensionRestore[] | null
+  /** Set when the skill is for this Bot alone. */
+  bot?: BotToolReceipt
   /** When an unanswered card counts as declined, in the host's milliseconds. */
   expiresAt: number
   outcome: ExtensionChangeOutcome | null
@@ -4752,6 +4762,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.server === null || isMcpAddServer(value.server)) &&
         isListOf(value.items, isMcpSwitchItem) &&
         (value.restore === null || isListOf(value.restore, isMcpRestore)) &&
+        (value.bot === undefined || isBotToolReceipt(value.bot)) &&
         typeof value.expiresAt === 'number' &&
         (value.outcome === null || isMcpChangeOutcome(value.outcome)) &&
         (value.after === null || typeof value.after === 'string')
@@ -4762,6 +4773,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.install === null || isExtensionInstallPreview(value.install)) &&
         isListOf(value.items, isExtensionSwitchItem) &&
         (value.restore === null || isListOf(value.restore, isExtensionRestore)) &&
+        (value.bot === undefined || isBotToolReceipt(value.bot)) &&
         typeof value.expiresAt === 'number' &&
         (value.outcome === null || isExtensionChangeOutcome(value.outcome)) &&
         (value.after === null || typeof value.after === 'string')

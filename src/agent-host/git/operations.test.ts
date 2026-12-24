@@ -1243,8 +1243,8 @@ describe('staged deletion with coexisting same-name untracked file (#7530)', () 
       expect.objectContaining({
         path: 'a',
         status: 'untracked',
-        insertions: null,
-        deletions: null,
+        insertions: 1,
+        deletions: 0,
       }),
     ])
 

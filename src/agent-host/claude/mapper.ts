@@ -7,6 +7,7 @@ import {
   cutToolOutput,
   type BackgroundTaskView,
   type PlanItem,
+  type PromptCache,
   type SlashCommand,
   type ToolEntry,
   type UserContent,
@@ -21,6 +22,7 @@ import { addSpeedSample, latestTime, timeRequest } from '@shared/output-speed'
 import { agentEntryBefore } from '../artifacts/entries'
 import { t } from '../i18n'
 import { isSleepToolName } from '../interruptible-wait'
+import { cacheTtlOfUsage } from '../prompt-cache'
 import {
   appendContent,
   attachmentCount,
@@ -786,9 +788,18 @@ export class ClaudeMapper {
           : null
       if (!isMain && model) this.subagentModels.set(sessionId, model)
       const window = model ? this.windowOf(model, isMain) : null
-      deliveries.push({ sessionId, map: (ctx) => this.contextUsed(ctx, usage, window) })
       if (isMain) {
+        deliveries.push({ sessionId, map: (ctx) => this.contextUsed(ctx, usage, window) })
         deliveries.push({ sessionId, map: (ctx) => this.lastRequestInput(ctx, usage) })
+      } else {
+        deliveries.push({
+          sessionId,
+          map: (ctx) => {
+            const ttl = cacheTtlOfUsage(usage) ?? ctx.thread.session.usage?.cache?.ttl ?? null
+            const out = this.contextUsed(ctx, usage, window, { lastRequestAt: ctx.now, ttl })
+            return { ...out, effects: [...out.effects, { kind: 'subagentRequest' }] }
+          },
+        })
       }
     }
     return deliveries
@@ -917,6 +928,7 @@ export class ClaudeMapper {
     ctx: MapperContext,
     usage: NonNullable<AssistantMessage['message']['usage']>,
     window: ResolvedContextWindow | null = null,
+    cache: PromptCache | undefined = ctx.thread.session.usage?.cache,
   ): MapperOutput {
     const out = output()
     const previous = ctx.thread.session.usage
@@ -929,7 +941,8 @@ export class ClaudeMapper {
     if (
       previous?.used === used &&
       previous.size === size &&
-      previous.autoCompactWindow === autoCompactWindow
+      previous.autoCompactWindow === autoCompactWindow &&
+      previous.cache === cache
     ) {
       return out
     }
@@ -942,7 +955,7 @@ export class ClaudeMapper {
           ...(autoCompactWindow !== undefined ? { autoCompactWindow } : {}),
           cost: previous?.cost ?? null,
           tokens: previous?.tokens ?? null,
-          ...(previous?.cache ? { cache: previous.cache } : {}),
+          ...(cache ? { cache } : {}),
         },
       },
     })

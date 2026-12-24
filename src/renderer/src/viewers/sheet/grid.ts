@@ -99,10 +99,16 @@ export interface ShownChart {
 
 type Api = FUniver
 
-/** The font the grid gives cells that name none: the interface face. */
+/**
+ * The font the grid gives cells that name none: the interface face, as every name before the
+ * Chinese ones, since the platform's font goes by another name on each system.
+ */
 function interfaceFace(): string {
-  const family = getComputedStyle(document.body).fontFamily.split(',')[0] ?? ''
-  return family.replace(/["']/g, '').trim() || 'Inter'
+  const names = getComputedStyle(document.body)
+    .fontFamily.split(',')
+    .map((name) => name.replace(/["']/g, '').trim())
+  const chinese = names.indexOf('Platform Chinese')
+  return names.slice(0, chinese > 0 ? chinese : 1).join(', ') || 'system-ui'
 }
 
 export class Grid {
@@ -400,6 +406,47 @@ export class Grid {
         },
       ]
     })
+  }
+
+  /** The A1 address of the visible cell containing iframe point `(x, y)`, or null if none. */
+  cellAt(x: number, y: number): string | null {
+    const sheet = this.sheet()
+    if (!sheet) return null
+    const scroll = this.scrollOf(sheet)
+    const frozenRows = Math.max(0, sheet.getFrozenRows())
+    const frozenCols = Math.max(0, sheet.getFrozenColumns())
+    const maxRows = Math.min(SHEET_LIMITS.rows, Math.max(80, sheet.getMaxRows()))
+    const maxCols = Math.min(SHEET_LIMITS.columns, Math.max(30, sheet.getMaxColumns()))
+    const startRow = scroll?.sheetViewStartRow ?? 0
+    const startCol = scroll?.sheetViewStartColumn ?? 0
+    const rows: number[] = []
+    for (let r = 0; r < Math.min(frozenRows, maxRows); r++) rows.push(r)
+    for (let r = Math.max(frozenRows, startRow); r < Math.min(maxRows, startRow + 60); r++) {
+      rows.push(r)
+    }
+    const cols: number[] = []
+    for (let c = 0; c < Math.min(frozenCols, maxCols); c++) cols.push(c)
+    for (let c = Math.max(frozenCols, startCol); c < Math.min(maxCols, startCol + 30); c++) {
+      cols.push(c)
+    }
+    let hitRow = -1
+    for (const r of rows) {
+      const rect = this.cellRect(sheet, r, cols[0] ?? 0)
+      if (!rect) continue
+      if (y >= rect.top && y <= rect.bottom) {
+        hitRow = r
+        break
+      }
+      if (r >= frozenRows && rect.top > y) break
+    }
+    if (hitRow < 0) return null
+    for (const c of cols) {
+      const rect = this.cellRect(sheet, hitRow, c)
+      if (!rect) continue
+      if (x >= rect.left && x <= rect.right) return cellName({ row: hitRow, col: c })
+      if (c >= frozenCols && rect.left > x) break
+    }
+    return null
   }
 
   /**

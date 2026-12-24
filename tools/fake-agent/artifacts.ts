@@ -5,6 +5,7 @@ import { readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { McpServer } from '@agentclientprotocol/sdk/unstable'
 import { DIAGRAM_FILES, DIAGRAM_TITLE, diagramEdit } from './diagram.ts'
+import { parseCommentBatchPrompt, runCommentBatch } from './comment-batch.ts'
 import type { Scenario, Turn } from './turn.ts'
 
 export const CANVAS_TITLE = 'Fake canvas'
@@ -508,7 +509,15 @@ export const artifacts: Scenario = async (turn) => {
   }
   try {
     const { read, site, type, from, write } = turn.options
-    if (write) {
+    const batchPrompt =
+      !write && !read && from.length === 0 && !type && !site
+        ? parseCommentBatchPrompt(turn.text)
+        : null
+    if (batchPrompt) {
+      const outcome = await runCommentBatch(turn, call, batchPrompt)
+      if (outcome.cancelled) return 'cancelled'
+      reply = outcome.reply
+    } else if (write) {
       const found = await streamedEdit(call, write)
       const result = found
         ? await streamWrite({

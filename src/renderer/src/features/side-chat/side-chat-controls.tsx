@@ -460,15 +460,17 @@ export const SideChatControls = memo(function SideChatControls({
                 {showFollowSession && (
                   <DropdownMenuGroup>
                     <DropdownMenuItem onClick={pickFollowSession}>
-                      <span className="kc-menu-check">
-                        {!modelOverridden && <PaneIcon icon={Tick02Icon} size={13} />}
-                      </span>
                       <span className="kc-menu-text">
                         <span>{t('sideChat.controls.followSession')}</span>
                         {ownActiveShortName && (
                           <span className="kc-menu-sub">{ownActiveShortName}</span>
                         )}
                       </span>
+                      {!modelOverridden && (
+                        <span className="kc-menu-check">
+                          <PaneIcon icon={Tick02Icon} size={13} />
+                        </span>
+                      )}
                     </DropdownMenuItem>
                   </DropdownMenuGroup>
                 )}
@@ -487,9 +489,6 @@ export const SideChatControls = memo(function SideChatControls({
                           <Fragment key={read.value}>
                             {isExtra && index > 0 && <DropdownMenuSeparator />}
                             <DropdownMenuItem onClick={() => pickOwnModel(read.value)}>
-                              <span className="kc-menu-check">
-                                {selected && <PaneIcon icon={Tick02Icon} size={13} />}
-                              </span>
                               <ModelMark read={read} agentId={sessionAgentId} size={14} />
                               <span className="kc-menu-text">
                                 <span className="flex min-w-0 items-center gap-1.5">
@@ -508,6 +507,11 @@ export const SideChatControls = memo(function SideChatControls({
                                   </span>
                                 )}
                               </span>
+                              {selected && (
+                                <span className="kc-menu-check">
+                                  <PaneIcon icon={Tick02Icon} size={13} />
+                                </span>
+                              )}
                             </DropdownMenuItem>
                           </Fragment>
                         )
@@ -515,7 +519,6 @@ export const SideChatControls = memo(function SideChatControls({
                       {ownMoreModels.length > 0 && (
                         <DropdownMenuSub>
                           <DropdownMenuSubTrigger>
-                            <span className="kc-menu-check" />
                             <span>{t('sideChat.controls.moreModels')}</span>
                           </DropdownMenuSubTrigger>
                           <DropdownMenuSubContent className="max-h-72 w-60 overflow-y-auto">
@@ -532,11 +535,13 @@ export const SideChatControls = memo(function SideChatControls({
                                       key={read.value}
                                       onClick={() => pickOwnModel(read.value)}
                                     >
-                                      <span className="kc-menu-check">
-                                        {selected && <PaneIcon icon={Tick02Icon} size={13} />}
-                                      </span>
                                       <ModelMark read={read} agentId={sessionAgentId} size={14} />
-                                      <span className="truncate">{read.name}</span>
+                                      <span className="min-w-0 flex-1 truncate">{read.name}</span>
+                                      {selected && (
+                                        <span className="kc-menu-check">
+                                          <PaneIcon icon={Tick02Icon} size={13} />
+                                        </span>
+                                      )}
                                     </DropdownMenuItem>
                                   )
                                 })}
@@ -564,9 +569,6 @@ export const SideChatControls = memo(function SideChatControls({
                             key={read.value}
                             onClick={() => pickOwnModel(read.value)}
                           >
-                            <span className="kc-menu-check">
-                              {selected && <PaneIcon icon={Tick02Icon} size={13} />}
-                            </span>
                             {decoded ? (
                               <ProviderModelMark
                                 modelId={decoded.modelId}
@@ -580,7 +582,12 @@ export const SideChatControls = memo(function SideChatControls({
                             ) : (
                               <ModelMark read={read} agentId={sessionAgentId} size={14} />
                             )}
-                            <span className="truncate">{read.name}</span>
+                            <span className="min-w-0 flex-1 truncate">{read.name}</span>
+                            {selected && (
+                              <span className="kc-menu-check">
+                                <PaneIcon icon={Tick02Icon} size={13} />
+                              </span>
+                            )}
                           </DropdownMenuItem>
                         )
                       })}
@@ -645,21 +652,25 @@ export const SideChatControls = memo(function SideChatControls({
                       return (
                         <DropdownMenuSub key={other.agentId}>
                           <DropdownMenuSubTrigger>
-                            <span className="kc-menu-check">
-                              {activeOther && <PaneIcon icon={Tick02Icon} size={13} />}
-                            </span>
                             <AgentMark agent={other.agentId} hostId={hostId} size={14} />
-                            <span className="truncate">{other.name}</span>
+                            <span className="min-w-0 flex-1 truncate">{other.name}</span>
+                            {activeOther && (
+                              <span className="kc-menu-check">
+                                <PaneIcon icon={Tick02Icon} size={13} />
+                              </span>
+                            )}
                           </DropdownMenuSubTrigger>
                           <DropdownMenuSubContent className="max-h-72 w-60 overflow-y-auto">
                             <DropdownMenuGroup>
                               <DropdownMenuItem onClick={() => pickOtherAgent(other.agentId, null)}>
-                                <span className="kc-menu-check">
-                                  {activeOther && override.model === null && (
-                                    <PaneIcon icon={Tick02Icon} size={13} />
-                                  )}
+                                <span className="min-w-0 flex-1 truncate">
+                                  {t('sideChat.controls.agentDefault')}
                                 </span>
-                                <span>{t('sideChat.controls.agentDefault')}</span>
+                                {activeOther && override.model === null && (
+                                  <span className="kc-menu-check">
+                                    <PaneIcon icon={Tick02Icon} size={13} />
+                                  </span>
+                                )}
                               </DropdownMenuItem>
                             </DropdownMenuGroup>
                             {officialGroups.length > 0 && <DropdownMenuSeparator />}
@@ -676,11 +687,13 @@ export const SideChatControls = memo(function SideChatControls({
                                       key={read.value}
                                       onClick={() => pickOtherAgent(other.agentId, read.value)}
                                     >
-                                      <span className="kc-menu-check">
-                                        {selected && <PaneIcon icon={Tick02Icon} size={13} />}
-                                      </span>
                                       <ModelMark read={read} agentId={other.agentId} size={14} />
-                                      <span className="truncate">{read.name}</span>
+                                      <span className="min-w-0 flex-1 truncate">{read.name}</span>
+                                      {selected && (
+                                        <span className="kc-menu-check">
+                                          <PaneIcon icon={Tick02Icon} size={13} />
+                                        </span>
+                                      )}
                                     </DropdownMenuItem>
                                   )
                                 })}
@@ -703,9 +716,6 @@ export const SideChatControls = memo(function SideChatControls({
                                       key={read.value}
                                       onClick={() => pickOtherAgent(other.agentId, read.value)}
                                     >
-                                      <span className="kc-menu-check">
-                                        {selected && <PaneIcon icon={Tick02Icon} size={13} />}
-                                      </span>
                                       {decoded ? (
                                         <ProviderModelMark
                                           modelId={decoded.modelId}
@@ -719,7 +729,12 @@ export const SideChatControls = memo(function SideChatControls({
                                       ) : (
                                         <ModelMark read={read} agentId={other.agentId} size={14} />
                                       )}
-                                      <span className="truncate">{read.name}</span>
+                                      <span className="min-w-0 flex-1 truncate">{read.name}</span>
+                                      {selected && (
+                                        <span className="kc-menu-check">
+                                          <PaneIcon icon={Tick02Icon} size={13} />
+                                        </span>
+                                      )}
                                     </DropdownMenuItem>
                                   )
                                 })}
@@ -743,11 +758,13 @@ export const SideChatControls = memo(function SideChatControls({
                         key={other.agentId}
                         onClick={() => pickOtherAgent(other.agentId, null)}
                       >
-                        <span className="kc-menu-check">
-                          {activeOther && <PaneIcon icon={Tick02Icon} size={13} />}
-                        </span>
                         <AgentMark agent={other.agentId} hostId={hostId} size={14} />
-                        <span className="truncate">{other.name}</span>
+                        <span className="min-w-0 flex-1 truncate">{other.name}</span>
+                        {activeOther && (
+                          <span className="kc-menu-check">
+                            <PaneIcon icon={Tick02Icon} size={13} />
+                          </span>
+                        )}
                       </DropdownMenuItem>
                     )
                   })}
@@ -780,16 +797,18 @@ export const SideChatControls = memo(function SideChatControls({
             <DropdownMenuGroup>
               <DropdownMenuLabel>{t('sideChat.controls.effort')}</DropdownMenuLabel>
               <DropdownMenuItem onClick={() => setSideOverride(sessionId, { effort: null })}>
-                <span className="kc-menu-check">
-                  {effectiveEffortOverride === null && <PaneIcon icon={Tick02Icon} size={13} />}
-                </span>
-                <span className="truncate">
+                <span className="min-w-0 flex-1 truncate">
                   {effortFollowsSession
                     ? inheritedEffortLabel
                       ? t('sideChat.controls.followSessionValue', { value: inheritedEffortLabel })
                       : t('sideChat.controls.followSession')
                     : t('sideChat.controls.agentDefault')}
                 </span>
+                {effectiveEffortOverride === null && (
+                  <span className="kc-menu-check">
+                    <PaneIcon icon={Tick02Icon} size={13} />
+                  </span>
+                )}
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               {effortStops?.map((stop) => {
@@ -799,10 +818,14 @@ export const SideChatControls = memo(function SideChatControls({
                     key={stop.value}
                     onClick={() => setSideOverride(sessionId, { effort: stop.value })}
                   >
-                    <span className="kc-menu-check">
-                      {selected && <PaneIcon icon={Tick02Icon} size={13} />}
+                    <span className="min-w-0 flex-1 truncate">
+                      {levelName(stop.value, stop.name)}
                     </span>
-                    <span className="truncate">{levelName(stop.value, stop.name)}</span>
+                    {selected && (
+                      <span className="kc-menu-check">
+                        <PaneIcon icon={Tick02Icon} size={13} />
+                      </span>
+                    )}
                   </DropdownMenuItem>
                 )
               })}

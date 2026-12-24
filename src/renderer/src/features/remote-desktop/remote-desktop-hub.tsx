@@ -115,7 +115,7 @@ export function RemoteDesktopHub() {
   const onlineHostKey = onlineHostIds.join(',')
 
   useEffect(() => {
-    if (isWeb || !onlineHostKey) return
+    if (!onlineHostKey) return
     const unsubs: (() => void)[] = []
     for (const hostId of onlineHostKey.split(',')) {
       if (!hostId) continue
@@ -179,12 +179,8 @@ export function RemoteDesktopHub() {
     const tasks: Promise<unknown>[] = []
     if (isWeb) {
       if (webHost?.connection.state === 'online') tasks.push(refreshRemoteDesktopHostStatus(null))
-    } else {
-      if (canShowLocalHost) tasks.push(refreshRemoteDesktopHostStatus(null))
-      for (const hostId of onlineHostIds) {
-        tasks.push(refreshRemoteDesktopHostStatus(hostId))
-      }
-    }
+    } else if (canShowLocalHost) tasks.push(refreshRemoteDesktopHostStatus(null))
+    for (const hostId of onlineHostIds) tasks.push(refreshRemoteDesktopHostStatus(hostId))
     const minSpin = new Promise((resolve) => {
       spinTimerRef.current = setTimeout(resolve, 520)
     })
@@ -272,10 +268,10 @@ export function RemoteDesktopHub() {
               <h2 className="k-rd-hub__sec-title">
                 <span>{t('hub.hosts.title')}</span>
                 <span className="k-rd-hub__sec-count">
-                  {isWeb ? (webHost ? 1 : 0) : desktopHosts.length}
+                  {desktopHosts.length + (webHost ? 1 : 0)}
                 </span>
               </h2>
-              {!isWeb && headlessCount > 0 && (
+              {headlessCount > 0 && (
                 <span className="k-rd-hub__sec-hint">
                   {t('hub.hosts.headlessOmitted', { count: headlessCount })}
                 </span>
@@ -283,25 +279,16 @@ export function RemoteDesktopHub() {
             </div>
 
             <div ref={glideRows} className="k-rd-hub__card">
-              {isWeb ? (
-                webHost ? (
-                  <WebHostRow
-                    name={webHost.name}
-                    online={webHost.connection.state === 'online'}
-                    status={localStatus}
-                    unknown={localUnknown}
-                    session={sessionsByKey[remoteDesktopSessionKey(null)] ?? null}
-                  />
-                ) : (
-                  <div className="k-rd-hub__empty">
-                    <span className="k-rd-hub__empty-icon" aria-hidden>
-                      <Icon icon={ComputerIcon} size={18} />
-                    </span>
-                    <h3>{t('hub.hosts.emptyTitle')}</h3>
-                    <p>{t('hub.hosts.emptyDesc')}</p>
-                  </div>
-                )
-              ) : desktopHosts.length === 0 ? (
+              {webHost && (
+                <WebHostRow
+                  name={webHost.name}
+                  online={webHost.connection.state === 'online'}
+                  status={localStatus}
+                  unknown={localUnknown}
+                  session={sessionsByKey[remoteDesktopSessionKey(null)] ?? null}
+                />
+              )}
+              {desktopHosts.length === 0 && !webHost ? (
                 <div className="k-rd-hub__empty">
                   <span className="k-rd-hub__empty-icon" aria-hidden>
                     <Icon icon={ComputerIcon} size={18} />

@@ -3,27 +3,40 @@
 
 import { useEffect, useState } from 'react'
 import { documentParagraphs, type DocumentParagraph } from '@shared/artifact-changes'
+import { anchorBlocks, blockTag, blockWords } from '@shared/artifact-document-anchors'
 import { CONTENT_ENTRIES } from '@shared/artifact-types'
 import { uniqueMarkdownDiagramRefs, type DiagramRef } from '@shared/diagram-embed'
 import { host } from '@renderer/lib/host'
 
-const KEPT = 20
-interface ReadDocMeta {
+export interface DocumentAnchorBlock {
+  from: number
+  tag: string
+  text: string
+}
+
+interface ParsedDocument {
   paragraphs: DocumentParagraph[]
+  blocks: DocumentAnchorBlock[]
   diagrams: DiagramRef[]
 }
-const read = new Map<string, Promise<ReadDocMeta | null>>()
 
-function readMeta(id: string, version: number): Promise<ReadDocMeta | null> {
+const KEPT = 20
+const read = new Map<string, Promise<ParsedDocument | null>>()
+
+function readParagraphs(id: string, version: number): Promise<ParsedDocument | null> {
   const key = `${id}:${version}`
   let found = read.get(key)
   if (!found) {
     found = host('artifacts.file', { id, version, path: CONTENT_ENTRIES.document }).then(
       ({ bytes }) => {
-        const text = new TextDecoder().decode(bytes)
+        const markdown = new TextDecoder().decode(bytes)
         return {
-          paragraphs: documentParagraphs(text),
-          diagrams: uniqueMarkdownDiagramRefs(text),
+          paragraphs: documentParagraphs(markdown),
+          blocks: anchorBlocks(markdown).map((block) => {
+            const source = markdown.slice(block.from, block.to)
+            return { from: block.from, tag: blockTag(block.kind, source), text: blockWords(source) }
+          }),
+          diagrams: uniqueMarkdownDiagramRefs(markdown),
         }
       },
       () => {
@@ -38,18 +51,26 @@ function readMeta(id: string, version: number): Promise<ReadDocMeta | null> {
 }
 
 /**
- * The paragraphs and embedded diagram references of `version`, with the version they are of:
- * undefined while they are read, null when they cannot be.
+ * The paragraphs, real anchor blocks and embedded diagram references of `version`, with the version
+ * they are of: undefined while they are read, null (no diagrams) when they cannot be.
  */
 export function useDocParagraphs(
   id: string,
   version: number,
-): { version: number; paragraphs: DocumentParagraph[] | null; diagrams: DiagramRef[] } | undefined {
+):
+  | {
+      version: number
+      paragraphs: DocumentParagraph[] | null
+      blocks: DocumentAnchorBlock[] | null
+      diagrams: DiagramRef[]
+    }
+  | undefined {
   const [state, setState] = useState<
     | {
         key: string
         version: number
         paragraphs: DocumentParagraph[] | null
+        blocks: DocumentAnchorBlock[] | null
         diagrams: DiagramRef[]
       }
     | undefined
@@ -57,13 +78,14 @@ export function useDocParagraphs(
   const key = `${id}:${version}`
   useEffect(() => {
     let live = true
-    void readMeta(id, version).then((meta) => {
+    void readParagraphs(id, version).then((parsed) => {
       if (live) {
         setState({
           key,
           version,
-          paragraphs: meta?.paragraphs ?? null,
-          diagrams: meta?.diagrams ?? [],
+          paragraphs: parsed?.paragraphs ?? null,
+          blocks: parsed?.blocks ?? null,
+          diagrams: parsed?.diagrams ?? [],
         })
       }
     })

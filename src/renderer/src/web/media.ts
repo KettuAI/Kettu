@@ -141,6 +141,16 @@ interface CachedBlob {
 
 const blobsByFile = new Map<string, CachedBlob>()
 
+const linkKeys = new WeakMap<HostLink, number>()
+let nextLinkKey = 1
+
+/** Tells the files of one host from another's, which may lie at the same path. */
+function linkKey(link: HostLink): number {
+  let key = linkKeys.get(link)
+  if (key === undefined) linkKeys.set(link, (key = nextLinkKey++))
+  return key
+}
+
 type ReadResult =
   | (Omit<Extract<MediaReadResult, { kind: 'granted' }>, 'bytes'> & { bytes: ArrayBuffer })
   | Exclude<MediaReadResult, { kind: 'granted' }>
@@ -178,6 +188,8 @@ interface WebDownloadTransfer {
 
 /** A file a media URL of the page names: where it is on the host, and what it was when granted. */
 interface Known {
+  /** The connection to the host that has the file. */
+  link: HostLink
   kind?: 'media' | 'file'
   params: MediaReadParams
   fileParams?: FileReadParams
@@ -239,12 +251,12 @@ function knownOf(url: string): Known | null {
 
 /** A part of a file the page knows, read from the host; `signal` cancels it there. */
 async function readPart(
-  link: HostLink,
   known: Known,
   offset: number,
   length: number,
   signal?: AbortSignal,
 ): Promise<Part> {
+  const { link } = known
   if (signal?.aborted) return { kind: 'cancelled' }
   if (length === 0) {
     const { name, mimeType, size, mtimeMs, version, etag } = known
@@ -342,7 +354,7 @@ async function readPart(
  * Starts the media worker where the browser has service workers, and answers its parts. Media
  * waits for it at most a moment, then is read whole as where there is none.
  */
-export function startMediaWorker(link: HostLink, script: string): void {
+export function startMediaWorker(script: string): void {
   const container = window.isSecureContext ? navigator.serviceWorker : undefined
   if (!container) return
   container.addEventListener('message', (event: MessageEvent) => {
@@ -390,7 +402,7 @@ export function startMediaWorker(link: HostLink, script: string): void {
     const untrack = transfer?.trackRead(() => cancel.abort())
     const prevSize = known.size
     const reportsTransfer = ask.reportsTransfer === true
-    void readPart(link, known, offset, length, cancel.signal).then((part) => {
+    void readPart(known, offset, length, cancel.signal).then((part) => {
       untrack?.()
       if (part.kind === 'cancelled') {
         if (!cancelledByWorker) {
@@ -448,6 +460,7 @@ async function grant(link: HostLink, params: MediaReadParams): Promise<MediaOpen
   const version = optionalString(mediaMeta.version)
   const etag = optionalString(mediaMeta.etag)
   const token = remember({
+    link,
     params,
     name: media.name,
     mimeType: media.mimeType,
@@ -474,7 +487,7 @@ async function grant(link: HostLink, params: MediaReadParams): Promise<MediaOpen
   if (streamed) return { kind: 'granted', grant: shown }
   // Without a service worker, reuse a still-held Blob URL when the file's version is unchanged
   // so revalidation avoids re-downloading the whole file.
-  const blobKey = `${params.sessionId ?? ''}\0${params.grantSessionId ?? ''}\0${params.projectPath}\0${params.path}`
+  const blobKey = `${linkKey(link)}\0${params.sessionId ?? ''}\0${params.grantSessionId ?? ''}\0${params.projectPath}\0${params.path}`
   const cachedBlob = blobsByFile.get(blobKey)
   if (
     cachedBlob &&
@@ -589,7 +602,6 @@ export interface SaveProgress {
  * save is cancelled, which `progress` is given the means to do; null for any other URL.
  */
 export async function saveMedia(
-  link: HostLink,
   url: string,
   progress: (name: string, cancel: () => void) => Promise<SaveProgress>,
 ): Promise<boolean | null> {
@@ -614,7 +626,7 @@ export async function saveMedia(
     let baseline: FileVersion | null = null
     shown.update(0, size)
     while (offset < size) {
-      const part = await readPart(link, known, offset, PART_BYTES, cancel.signal)
+      const part = await readPart(known, offset, PART_BYTES, cancel.signal)
       if (part.kind === 'cancelled') return false
       if (part.kind !== 'granted') {
         throw new Error(part.error ?? 'The file is no longer available on its host')
@@ -911,6 +923,7 @@ export async function downloadRemoteFileWeb(
       },
     })
     token = remember({
+      link,
       kind: 'file',
       params: { projectPath: params.projectPath ?? '', path: params.path },
       fileParams,
@@ -946,6 +959,7 @@ export async function downloadRemoteFileWeb(
   const cancel = new AbortController()
   activeWebTransfers.set(transferId, () => cancel.abort())
   const known: Known = {
+    link,
     kind: 'file',
     params: { projectPath: params.projectPath ?? '', path: params.path },
     fileParams,
@@ -975,7 +989,7 @@ export async function downloadRemoteFileWeb(
     const parts: Blob[] = []
     try {
       while (offset < total) {
-        const part = await readPart(link, known, offset, PART_BYTES, cancel.signal)
+        const part = await readPart(known, offset, PART_BYTES, cancel.signal)
         if (part.kind === 'cancelled') {
           parts.length = 0
           onEvent({

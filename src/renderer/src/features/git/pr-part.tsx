@@ -270,7 +270,7 @@ function PullRequestCard({
           tabIndex={-1}
           data-git-row=""
           title={pr.title}
-          className="mt-1.75 block rounded-sm text-control leading-snug font-medium tracking-[-0.004em] outline-none hover:underline focus:underline"
+          className="mt-1.75 block rounded-sm text-control leading-snug font-medium outline-none hover:underline focus:underline"
         >
           <span className="line-clamp-2">{pr.title}</span>
         </a>

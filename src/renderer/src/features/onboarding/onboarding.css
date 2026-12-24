@@ -540,7 +540,6 @@
   gap: calc(7px * var(--spacing-scale));
   font-size: calc(14px * var(--ui-scale));
   font-weight: var(--weight-semibold);
-  letter-spacing: -0.01em;
 }
 .kob-opt__text small {
   display: block;
@@ -916,7 +915,6 @@
   display: block;
   font-size: calc(13.5px * var(--ui-scale));
   font-weight: var(--weight-semibold);
-  letter-spacing: -0.01em;
   white-space: nowrap;
 }
 .kob-node small {

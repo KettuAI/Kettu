@@ -643,7 +643,7 @@ export function BoardContent({
                 aria-label={t('git.historyHint')}
                 onClick={() =>
                   openGitPane(gitStatus.projectPath, {
-                    tab: 'commits',
+                    tab: 'history',
                     panel: sessionId,
                     repoRoot: gitStatus.repo?.root,
                   })

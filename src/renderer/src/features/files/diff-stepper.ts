@@ -1,0 +1,235 @@
+// Going through a diff change by change, and on to the next file of the list it belongs to.
+
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from 'react'
+import { DIFFS_TAG_NAME } from '@pierre/diffs'
+import type { ChangedFile } from '@shared/git'
+import { conflictsFirst } from '@renderer/features/git/change-order'
+import { openChangeDiff } from '@renderer/features/git/open-change-diff'
+import { useChanges, useCommit } from '@renderer/features/git/use-git-data'
+import { dialogOpen } from '@renderer/lib/overlay-layers'
+import { diffId, diffKey, type DiffTarget } from '@renderer/stores/files'
+import { useGitStore } from '@renderer/stores/git'
+import { frameChange, rowsOfChange, type DiffChanges } from './diff-changes'
+
+export type StepDirection = 1 | -1
+
+/** Room kept above the change gone to, so the lines before it show. */
+const LEAD = 64
+
+// The file just gone to and the end of it to start from; its diff takes it once it is drawn.
+let landing: { key: string; from: 'first' | 'last' } | null = null
+
+const keyOf = (projectPath: string, target: Pick<DiffTarget, 'path' | 'ref' | 'repoPath'>) =>
+  diffKey(projectPath, diffId(target))
+
+/** Forgets a landing its file has no change for, such as a renamed or a binary one. */
+export function dropLanding(projectPath: string, diff: DiffTarget): void {
+  if (landing?.key === keyOf(projectPath, diff)) landing = null
+}
+
+export interface DiffFiles {
+  /** Whether the file is in its list still; null until that is known. */
+  listed: boolean | null
+  /** The commit's first parent, null for a root commit or while unknown. */
+  parent: string | null
+  previous: (() => void) | null
+  next: (() => void) | null
+}
+
+/**
+ * The files around a diff's own: of the working tree, or of the commit it shows. Without `steps`,
+ * as in a dialog, which has no tab to show another file in, it names none to go to.
+ */
+export function useDiffFiles(projectPath: string, diff: DiffTarget, steps: boolean): DiffFiles {
+  const { path, ref, repoPath } = diff
+  const repository = repoPath ?? projectPath
+  const status = useGitStore((s) => s.status[repository])
+  const changes = useChanges(repository, ref === null)
+  const commit = useCommit(repository, ref ?? '', ref !== null)
+  const listed = ref === null ? changes.data : (commit.data?.files ?? null)
+  const files = useMemo(() => {
+    if (!listed) return null
+    const byPath = new Map<string, ChangedFile>()
+    // One path can be listed twice, taken out of the index and there untracked; its diff is one.
+    for (const file of ref === null ? conflictsFirst(listed) : listed) {
+      if (!byPath.has(file.path)) byPath.set(file.path, file)
+    }
+    return [...byPath.values()]
+  }, [listed, ref])
+
+  return useMemo(() => {
+    const at = files?.findIndex((file) => file.path === path) ?? -1
+    const to = (index: number, from: 'first' | 'last') => {
+      const file = at < 0 ? undefined : files?.[index]
+      if (!steps || !file || !status) return null
+      return () => {
+        landing = { key: keyOf(projectPath, { path: file.path, ref, repoPath }), from }
+        openChangeDiff(status, file, ref, {
+          preview: true,
+          fromPanel: true,
+          ...(repoPath && { panelProjectPath: projectPath }),
+        })
+      }
+    }
+    return {
+      listed: files && at >= 0,
+      parent: commit.data?.parents?.[0] ?? null,
+      previous: to(at - 1, 'last'),
+      next: to(at + 1, 'first'),
+    }
+  }, [files, status, steps, path, ref, repoPath, projectPath, commit.data])
+}
+
+export interface ChangeStepper {
+  /** The change gone to last, from 0; null once the reader scrolled away from it. */
+  current: number | null
+  goTo: (index: number) => void
+  /** Goes to the change after or before; false where there is none left in this file. */
+  step: (direction: StepDirection) => boolean
+  /** For the diff's `onPostRender`: its rows may be new. */
+  drawn: () => void
+}
+
+export function useChangeStepper(
+  projectPath: string,
+  diff: DiffTarget,
+  scrollerRef: RefObject<HTMLDivElement | null>,
+  changes: DiffChanges,
+): ChangeStepper {
+  const key = keyOf(projectPath, diff)
+  const [current, setCurrent] = useState<number | null>(null)
+  // What was gone to and where the view came to rest, ahead of the render that shows it.
+  const at = useRef<{ index: number; top: number } | null>(null)
+  const { list } = changes
+
+  const rootOf = useCallback(
+    () => scrollerRef.current?.querySelector(DIFFS_TAG_NAME)?.shadowRoot ?? null,
+    [scrollerRef],
+  )
+  /** How far below the top of the view the change starts. */
+  const offsetOf = useCallback(
+    (index: number): number | null => {
+      const root = rootOf()
+      const box = scrollerRef.current
+      const change = list[index]
+      if (!root || !box || !change) return null
+      const tops = rowsOfChange(root, change).map(({ first }) => first.getBoundingClientRect().top)
+      return tops.length > 0 ? Math.min(...tops) - box.getBoundingClientRect().top : null
+    },
+    [list, rootOf, scrollerRef],
+  )
+
+  const goTo = useCallback(
+    (index: number) => {
+      const box = scrollerRef.current
+      const root = rootOf()
+      const offset = offsetOf(index)
+      if (!box || !root || offset === null) return
+      box.scrollTop += offset - LEAD
+      at.current = { index, top: box.scrollTop }
+      setCurrent(index)
+      frameChange(root, list[index]!)
+    },
+    [list, offsetOf, rootOf, scrollerRef],
+  )
+
+  // A reader who scrolls on goes from what they see, not from the change gone to before.
+  useEffect(() => {
+    const box = scrollerRef.current
+    if (!box) return
+    const onScroll = () => {
+      if (!at.current || Math.abs(box.scrollTop - at.current.top) <= LEAD) return
+      at.current = null
+      setCurrent(null)
+      const root = rootOf()
+      if (root) frameChange(root, null)
+    }
+    box.addEventListener('scroll', onScroll, { passive: true })
+    return () => box.removeEventListener('scroll', onScroll)
+  }, [rootOf, scrollerRef])
+
+  const step = useCallback(
+    (direction: StepDirection): boolean => {
+      let index: number
+      if (at.current) index = at.current.index + direction
+      else {
+        const box = scrollerRef.current
+        if (!box) return false
+        // Nothing is above the top of the file, however close to it the first change is.
+        const line = box.scrollTop <= 1 ? 0 : LEAD
+        // The changes are in the order of the file, so the one at the view's top is searched for.
+        let low = 0
+        let high = list.length
+        while (low < high) {
+          const middle = (low + high) >> 1
+          const offset = offsetOf(middle) ?? 0
+          if (direction === 1 ? offset > line + 2 : offset >= line - 2) high = middle
+          else low = middle + 1
+        }
+        index = direction === 1 ? (box.scrollTop <= 1 ? 0 : low) : low - 1
+      }
+      if (index < 0 || index >= list.length) return false
+      goTo(index)
+      return true
+    },
+    [goTo, list, offsetOf, scrollerRef],
+  )
+
+  const drawn = useCallback(() => {
+    if (landing?.key === key && list.length > 0) {
+      const index = landing.from === 'first' ? 0 : list.length - 1
+      if (offsetOf(index) === null) return
+      landing = null
+      goTo(index)
+      // The view the keyboard was in went with the last file.
+      if (document.activeElement === document.body) {
+        scrollerRef.current?.focus({ preventScroll: true })
+      }
+      return
+    }
+    const root = rootOf()
+    if (root && at.current) frameChange(root, list[at.current.index] ?? null)
+  }, [goTo, key, list, offsetOf, rootOf, scrollerRef])
+
+  // The first rows are drawn before the scroller's ref is set; the next draw waits for the highlighter.
+  useLayoutEffect(drawn, [drawn])
+
+  return useMemo(() => ({ current, goTo, step, drawn }), [current, goTo, step, drawn])
+}
+
+const VIEW = '[data-diff-tab]'
+
+/** F7 and Shift+F7 go through the changes of the diff in view, or of the one that has the focus. */
+export function useStepKeys(
+  view: RefObject<HTMLElement | null>,
+  step: (direction: StepDirection) => void,
+): void {
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'F7' || event.ctrlKey || event.metaKey || event.altKey) return
+      const own = view.current
+      if (event.defaultPrevented || !own?.checkVisibility()) return
+      // A program in a terminal has an F7 of its own.
+      if (event.target instanceof Element && event.target.closest('.xterm')) return
+      const dialog = own.closest('[role=dialog]')
+      if (!dialog && dialogOpen()) return
+      const shown = [...document.querySelectorAll<HTMLElement>(VIEW)].filter(
+        (one) => one.checkVisibility() && one.closest('[role=dialog]') === dialog,
+      )
+      const chosen = shown.find((one) => one.contains(document.activeElement)) ?? shown[0]
+      if (chosen !== own) return
+      event.preventDefault()
+      step(event.shiftKey ? -1 : 1)
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [view, step])
+}

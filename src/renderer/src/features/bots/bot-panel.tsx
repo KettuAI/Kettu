@@ -171,6 +171,7 @@ import {
   needsCleanupConfirm,
   type BotDeliveryOutcome,
 } from './bot-tasks'
+import { useNotCarried } from './bot-not-carried'
 import { TaskUnlisted } from './task-unlisted'
 import { CopyWorkSessionDialog } from './copy-work-session-dialog'
 import { DeliveryMergeButton } from './delivery-merge-button'
@@ -2613,6 +2614,8 @@ function TaskDetail({
       detail: [request.branch, targetHostName].filter(Boolean).join(' · '),
     })
   }
+  const notCarried = useNotCarried(request, targetHostName)
+  if (notCarried) steps.push({ state: 'done', title: notCarried, detail: '' })
   const workingState: TimelineStep['state'] = !started
     ? 'todo'
     : live

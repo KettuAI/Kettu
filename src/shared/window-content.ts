@@ -26,7 +26,6 @@ const SIDE_KINDS = [
   'terminal',
   'files',
   'git',
-  'gitGraph',
   'browser',
   'devices',
   'surfaces',

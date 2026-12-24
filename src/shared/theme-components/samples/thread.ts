@@ -51,9 +51,10 @@ export const THREAD_SAMPLES: {
     name: 'Find the slow test',
     about: 'Look for the test that takes longest',
     model: 'Haiku',
+    effort: 'High',
     tools: 7,
     seconds: 72,
-    meta: 'Haiku · 7 tools · 1m 12s',
+    meta: 'Haiku High · 7 tools · 1m 12s',
   },
   'thread.changes': {
     files: 3,

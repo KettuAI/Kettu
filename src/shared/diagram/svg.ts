@@ -8,7 +8,7 @@ import { type DiagramPalette, LIGHT_PALETTE } from './palette'
 
 const MARGIN = 32
 const FONTS =
-  "Inter, system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Hiragino Sans', " +
+  "-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, 'PingFang SC', 'Hiragino Sans', " +
   "'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif"
 
 function escaped(text: string): string {

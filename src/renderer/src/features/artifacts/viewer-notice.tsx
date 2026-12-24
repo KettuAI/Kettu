@@ -48,6 +48,8 @@ export function Notice({
     busy?: boolean
     restores?: boolean
     quiet?: boolean
+    /** Uses the viewer's light-blue primary action styling. */
+    primary?: boolean
     run: () => void
   }>
   /** Puts away a notice that was only said once. */
@@ -74,7 +76,7 @@ export function Notice({
       className="avs-pill__in"
       data-actions={actions.length > 0 || !!onClose || undefined}
     >
-      {mark ?? <span className="avs-pill__dot" aria-hidden />}
+      {mark === undefined ? <span className="avs-pill__dot" aria-hidden /> : mark}
       <span className="avs-pill__text">
         <b>{lead}</b>
         <span className="avs-pill__rest" data-keep={keepRest || undefined}>
@@ -89,7 +91,11 @@ export function Notice({
           icon={action.restores ? <Icon icon={RotateLeft01Icon} size={16} /> : undefined}
           loading={action.busy}
           aria-label={action.short ? action.label : undefined}
-          className={i > 0 ? 'avs-pill__second' : undefined}
+          className={
+            [i > 0 ? 'avs-pill__second' : '', action.primary ? 'avs-pill__pri' : '']
+              .filter(Boolean)
+              .join(' ') || undefined
+          }
           onClick={action.run}
         >
           {action.short ? (

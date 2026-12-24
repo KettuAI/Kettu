@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import type { BranchList, ChangedFile, CommitDetails, FileDiff, StashEntry } from '@shared/git'
+import type {
+  BranchList,
+  ChangedFile,
+  CommitDetails,
+  FileDiff,
+  LogCommit,
+  StashEntry,
+} from '@shared/git'
 import { BoundedMap } from '@renderer/lib/bounded-map'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath, onHost } from '@renderer/lib/host-paths'
@@ -248,6 +255,18 @@ export function useChanges(projectPath: string, enabled: boolean): Loaded<Change
   const repoRoot = useGitStore((s) => s.status[projectPath]?.repo?.root ?? null)
   const key = changesRepoKey(projectPath, repoRoot)
   return useLive(projectPath, enabled, (updatedAt) => loadChanges(projectPath, key, updatedAt), key)
+}
+
+/** Loads commits on the upstream that HEAD does not have yet while `enabled`. */
+export function useIncoming(projectPath: string, enabled: boolean): Loaded<LogCommit[]> {
+  const repoRoot = useGitStore((s) => s.status[projectPath]?.repo?.root ?? null)
+  const key = changesRepoKey(projectPath, repoRoot)
+  return useLive(
+    projectPath,
+    enabled,
+    () => host('git.incoming', { projectPath, from: 'upstream' }),
+    key,
+  )
 }
 
 export interface StashListState extends Loaded<StashEntry[]> {

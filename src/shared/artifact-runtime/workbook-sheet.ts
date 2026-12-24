@@ -160,6 +160,8 @@ export type BookReport =
    * table, `html` null when both are too long together and `text` null when it is by itself.
    */
   | { t: 'copy'; text: string | null; html: string | null }
+  /** Result of hit-testing a viewport point inside the grid when dropping a dragged comment pin. */
+  | { t: 'hit'; seq: number; sheet: number; cell: string | null }
 
 /** How the window wants the workbook shown. */
 export interface BookState {
@@ -202,6 +204,8 @@ export type BookDrive =
     }
   /** A format the tools apply to the selection; `color` for a fill. */
   | { v: typeof RUNTIME_VERSION; kind: 'select-book-format'; format: BookFormat; color?: string }
+  /** Hit-tests `(x, y)` inside the grid iframe to resolve the cell under a dropped comment pin. */
+  | { v: typeof RUNTIME_VERSION; kind: 'select-book-hit'; seq: number; x: number; y: number }
 
 /** The event the sheet viewer dispatches on its window for the page script to report. */
 export const BOOK_REPORT_EVENT = 'kettu:book-report'
@@ -441,6 +445,16 @@ export function parseBookReport(value: unknown): BookReport | null {
       if (text !== null && typeof text !== 'string') return null
       if (html !== null && (typeof html !== 'string' || text === null)) return null
       return { t: 'copy', text, html }
+    }
+    case 'hit': {
+      const shown = sheetIndex(value.sheet)
+      const seq = value.seq
+      if (shown === null || !Number.isSafeInteger(seq) || (seq as number) < 1) return null
+      if (value.cell === null) return { t: 'hit', seq: seq as number, sheet: shown, cell: null }
+      const cell = bookRange(value.cell)
+      return cell && !cell.includes(':')
+        ? { t: 'hit', seq: seq as number, sheet: shown, cell }
+        : null
     }
     default:
       return null

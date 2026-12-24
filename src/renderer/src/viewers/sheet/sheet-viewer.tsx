@@ -599,6 +599,14 @@ function DrivenBook({
           if (stateRef.current.mode !== 'edit' && ask.format !== 'filter') return
           grid.format(ask.format, ask.color)
           layout()
+          return
+        case 'hit':
+          report({
+            t: 'hit',
+            seq: ask.seq,
+            sheet: grid.sheetIndex(),
+            cell: grid.cellAt(ask.x, ask.y),
+          })
       }
     }
   })
