@@ -1,4 +1,4 @@
-// 设置 › 浏览器 › 网络 › 代理：内置浏览器三态独立代理（跟随全局 / 不使用代理 / 自定义）。
+// 设置 › 高级 › 网络 › 内置浏览器代理：内置浏览器三态独立代理（跟随全局 / 不使用代理 / 自定义）。
 
 import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
