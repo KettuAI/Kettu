@@ -238,13 +238,11 @@ function parsePage(raw: unknown, version: 1 | 2 | 3): PublishedPage | null {
     }
     ownerAccountId = raw.ownerAccountId
   }
-  let diagramsDigest: string | undefined
-  if (raw.diagramsDigest !== undefined) {
-    if (typeof raw.diagramsDigest !== 'string' || !DIAGRAMS_DIGEST.test(raw.diagramsDigest)) {
-      return null
-    }
-    diagramsDigest = raw.diagramsDigest
-  }
+  // Only a hint for "a diagram changed": a bad one is dropped, never the page's record with it.
+  const diagramsDigest =
+    typeof raw.diagramsDigest === 'string' && DIAGRAMS_DIGEST.test(raw.diagramsDigest)
+      ? raw.diagramsDigest
+      : undefined
   return {
     id,
     target,

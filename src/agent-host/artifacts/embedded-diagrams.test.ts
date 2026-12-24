@@ -213,25 +213,23 @@ describe('resolveEmbeddedDiagrams', () => {
     expect(resolved.svgs).toHaveLength(1)
     expect(resolved.digest).toHaveLength(64)
 
-    // Digest updates when the referenced diagram is edited.
+    const rewrite = (baseVersion: number, diagram: Diagram) =>
+      store.write({
+        id: owned.id,
+        baseVersion,
+        changes: [{ path: DIAGRAM_FILE, data: Buffer.from(JSON.stringify(diagram), 'utf8') }],
+        pages: 2,
+        note: null,
+        author: null,
+        type: { name: 'diagram', format: 1 },
+      })
+    // The digest is of what is shown: a page nothing refers to leaves it as it is.
     const updatedDiagram = twoPageDiagram('Refund diagram', 'Still hidden')
+    await rewrite(1, updatedDiagram)
+    expect((await resolveEmbeddedDiagrams(store, found)).digest).toBe(resolved.digest)
     updatedDiagram.pages[0]!.nodes[0]!.text = 'Edited request'
-    await store.write({
-      id: owned.id,
-      baseVersion: 1,
-      changes: [
-        {
-          path: DIAGRAM_FILE,
-          data: Buffer.from(JSON.stringify(updatedDiagram), 'utf8'),
-        },
-      ],
-      pages: 2,
-      note: null,
-      author: null,
-      type: { name: 'diagram', format: 1 },
-    })
-    const afterEdit = await resolveEmbeddedDiagrams(store, found)
-    expect(afterEdit.digest).not.toBe(resolved.digest)
+    await rewrite(2, updatedDiagram)
+    expect((await resolveEmbeddedDiagrams(store, found)).digest).not.toBe(resolved.digest)
   })
 })
 

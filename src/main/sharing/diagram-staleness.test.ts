@@ -73,6 +73,7 @@ async function settle(): Promise<void> {
 async function setupSharing(options?: {
   initialDigest?: string
   legacyPublished?: boolean
+  storedDigest?: unknown
   autoEnabled?: boolean
 }) {
   const contentDir = join(dir, 'content')
@@ -103,6 +104,7 @@ async function setupSharing(options?: {
                 accountEmail: ACCOUNT.email,
                 access: 'private',
                 code: null,
+                ...('storedDigest' in options ? { diagramsDigest: options.storedDigest } : {}),
               },
             ]
           : [],
@@ -283,6 +285,13 @@ describe('Published page embedded diagram staleness', () => {
     vi.advanceTimersByTime(AUTO_QUIET_MS + 10_000)
     await settle()
     expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(0)
+    expect(sharing.status().published[0]?.diagramsChanged).toBeUndefined()
+  })
+
+  it('keeps a stored page whose digest cannot be read', async () => {
+    const { sharing } = await setupSharing({ legacyPublished: true, storedDigest: 'not a digest' })
+
+    expect(sharing.status().published).toHaveLength(1)
     expect(sharing.status().published[0]?.diagramsChanged).toBeUndefined()
   })
 })

@@ -122,6 +122,8 @@ const HERE_TRACKED = 80
 /** What the caret keeps clear of: a notice at the top and the tools at the foot. */
 const CARET_TOP = 64
 const CARET_BOTTOM = 96
+/** Room under a revealed block, so the line the caret is on after it stays clear of the tools. */
+const REVEAL_BOTTOM = 148
 /** The foot of the sheet the dock and the Follow chip cover. */
 const DOCK_ROOM = 96
 /** The room between two pins on one block. */
@@ -765,7 +767,7 @@ export function DocumentSheet({
           if (!sc) return
           suppressCaretUntilRef.current = Date.now() + 900
           const topPad = CARET_TOP
-          const bottomPad = Math.max(CARET_BOTTOM, 92)
+          const bottomPad = REVEAL_BOTTOM
           const avail = sc.clientHeight - topPad - bottomPad
           let nextTop: number | null = null
           if (doc.box.height > avail) {

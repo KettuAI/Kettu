@@ -97,7 +97,7 @@ export interface EmbeddedDiagramSvg {
 /**
  * Resolved embedded diagrams of a document or slide version: live page snapshots for print and
  * thumbnails, static SVGs for rasterizing exports and published copies, and a fingerprint that
- * changes whenever any referenced diagram changes.
+ * changes whenever what is shown of a referenced diagram changes.
  */
 export interface ResolvedEmbeddedDiagrams {
   snapshots: EmbeddedDiagramSnapshots

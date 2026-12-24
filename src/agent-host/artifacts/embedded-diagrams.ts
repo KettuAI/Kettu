@@ -171,9 +171,9 @@ export async function resolveEmbeddedDiagrams(
       }
     }
     snapshots[key] = snapshot
-    digestParts.push(
-      `${key}\0${snapshot.status}\0${snapshot.version ?? 0}\0${snapshot.title ?? ''}\0${snapshot.page?.id ?? ''}`,
-    )
+    // The page as drawn, not the diagram's version: an edit to another page changes nothing here.
+    const drawn = snapshot.page ? JSON.stringify(snapshot.page) : ''
+    digestParts.push(`${key}\0${snapshot.status}\0${snapshot.title ?? ''}\0${drawn}`)
   }
 
   for (const ref of overflowRefs) {
@@ -184,7 +184,7 @@ export async function resolveEmbeddedDiagrams(
       ...(ref.page ? { pageId: ref.page } : {}),
       status: 'too_many',
     }
-    digestParts.push(`${key}\0too_many\x000\0\0`)
+    digestParts.push(`${key}\0too_many\0\0`)
   }
 
   digestParts.sort()
