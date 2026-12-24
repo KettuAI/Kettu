@@ -6,6 +6,7 @@ import {
   clipboardParts,
   mayCopy,
   REMOTE_DESKTOP_CLIPBOARD_CHARS,
+  writesNewest,
   type ClipboardText,
   type RemoteDesktopClipboardPart,
   type RemoteDesktopOwnClipboard,
@@ -36,10 +37,10 @@ export function ownClipboard(
         ? { kind: 'long' }
         : { kind: 'text', text }
     },
-    async write(text) {
+    async write(text, signal) {
       const plain = text.replaceAll('\r\n', '\n')
       const own = platform === 'win32' ? plain.replaceAll('\n', '\r\n') : plain
-      await writeOpenText(platform, clipboard, own)
+      await writeOpenText(platform, clipboard, own, signal)
     },
   }
 }
@@ -47,12 +48,13 @@ export function ownClipboard(
 /** Lets the app's own pages use the same, which have to pass a text that fits. */
 export function registerPageClipboardIpc(handle: SafeIpcHandle, clipboard: TextClipboard): void {
   const own = ownClipboard(clipboard)
+  const write = writesNewest(own.write)
   handle('remote-desktop:read-clipboard', 0, () => own.read())
   handle('remote-desktop:write-clipboard', 1, async (_, text) => {
     if (typeof text !== 'string' || text.length > REMOTE_DESKTOP_CLIPBOARD_CHARS) {
       throw new Error('Not a text for the clipboard')
     }
-    await own.write(text)
+    await write(text)
   })
 }
 
@@ -60,6 +62,14 @@ export function registerPageClipboardIpc(handle: SafeIpcHandle, clipboard: TextC
 export interface ClipboardPeer {
   readonly viewerId: string
   send(message: RemoteDesktopClipboardPart | { type: 'clipboard.long' }): void
+}
+
+/** A text that came from it whole. */
+export interface CameText {
+  text: string
+  paste: boolean
+  /** Aborted once a newer one came. One to be pasted has none: that is not to be left out. */
+  signal?: AbortSignal
 }
 
 /** Shares the clipboard with one device at a time, and only looks at it after that one's input. */
@@ -71,6 +81,11 @@ export class ClipboardShare {
   private looks: NodeJS.Timeout[] = []
   private nextId = 0
   private writes = 0
+  /** Ends the writing of the text that came last, unless it is to be pasted. */
+  private newest: AbortController | null = null
+  private reads = 0
+  /** The latest look that has an answer. */
+  private answered = 0
   private writing: Promise<void> | null = null
   private pasteUntil = 0
 
@@ -100,32 +115,37 @@ export class ClipboardShare {
   }
 
   /**
-   * Takes a part that came. Gives the text once it is complete, and whether the clipboard holds it
-   * now, which it is not to unless it is shared (`keep`).
+   * Takes a part as it comes, and gives the text once it is complete. What came before it and still
+   * waits, or is being written, makes way.
    */
-  async receive(
-    part: RemoteDesktopClipboardPart,
-    keep: boolean,
-  ): Promise<{ text: string; kept: boolean } | null> {
+  receive(part: RemoteDesktopClipboardPart): CameText | null {
     const text = this.assembler.push(part)
     if (text === null) return null
-    if (!keep) return { text, kept: false }
+    this.newest?.abort()
+    this.newest = part.paste ? null : new AbortController()
+    return { text, paste: part.paste === true, signal: this.newest?.signal }
+  }
+
+  /** Puts a text that came on the clipboard, one at a time, and says whether it is there now. */
+  async keep({ text, signal }: CameText): Promise<boolean> {
+    if (signal?.aborted) return false
     let kept = true
     this.writes += 1
-    const writing = this.clipboard.write(text).then(
+    const writing = this.clipboard.write(text, signal).then(
       () => {
         this.known = { kind: 'text', text }
         this.leaveForPaste()
       },
       (error: unknown) => {
         kept = false
+        if (signal?.aborted) return
         this.warn(`Could not write the clipboard: ${(error as Error).message}`)
       },
     )
     this.writing = writing
     await writing
     if (this.writing === writing) this.writing = null
-    return { text, kept }
+    return kept
   }
 
   private leaveForPaste(): void {
@@ -150,9 +170,11 @@ export class ClipboardShare {
   private async look(peer: ClipboardPeer, send: boolean): Promise<void> {
     let now: ClipboardText
     let writes: number
+    let turn: number
     try {
       await this.free()
       writes = this.writes
+      turn = ++this.reads
       now = await this.clipboard.read()
     } catch (error) {
       this.warn(`Could not read the clipboard: ${(error as Error).message}`)
@@ -160,6 +182,9 @@ export class ClipboardShare {
     }
     // What was read may be from before a text that came meanwhile.
     if (this.peer !== peer || this.writes !== writes) return
+    // Nor is it sent after what a later look found.
+    if (turn < this.answered) return
+    this.answered = turn
     const before = this.known
     this.known = now
     if (!send || (now.kind === before.kind && textOf(now) === textOf(before))) return

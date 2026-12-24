@@ -223,6 +223,43 @@ describe('the lines an entry shows', () => {
     expect(ask).toHaveBeenCalledTimes(3)
   })
 
+  it('are what is set everywhere later, in place of every answer before it', async () => {
+    const answers = [null, { text: 'one' }, { text: 'eins' }, { text: 'other' }]
+    const { host, board, ask } = slots({ answers })
+    const shows = (text: string) => ({ ok: true, items: [{ text }] })
+    const read = (session?: string, locale?: 'zh-CN') =>
+      host.items('on', 'line', session, false, locale)
+    expect(await read('s1')).toEqual({ ok: true, items: [] })
+    expect(await read('s2')).toEqual(shows('one'))
+    expect(await read('s2', 'zh-CN')).toEqual(shows('eins'))
+    expect(await host.items('on', 'rows', 's2')).toEqual(shows('other'))
+    board.set('on', 'line', null, { items: [{ text: 'later' }] })
+    for (const session of [undefined, 's1', 's2', 's3']) {
+      expect(await read(session), session).toEqual(shows('later'))
+      expect(await read(session, 'zh-CN'), session).toEqual(shows('later'))
+    }
+    // Another entry keeps its answer.
+    expect(await host.items('on', 'rows', 's2')).toEqual(shows('other'))
+    expect(ask).toHaveBeenCalledTimes(4)
+  })
+
+  it('stay what was set for one session when another or all are set later', async () => {
+    const { host, board, ask } = slots({ answers: [{ text: 'asked' }, { text: 'two' }] })
+    const shows = (text: string) => ({ ok: true, items: [{ text }] })
+    board.set('on', 'line', 's1', { items: [{ text: 'own' }] })
+    // An answer covers what was set before it, and goes when something is set after it.
+    expect(await host.items('on', 'line', 's1', true)).toEqual(shows('asked'))
+    expect(await host.items('on', 'line', 's2')).toEqual(shows('two'))
+    board.set('on', 'line', 's3', { items: [{ text: 'three' }] })
+    expect(await host.items('on', 'line', 's1')).toEqual(shows('asked'))
+    expect(await host.items('on', 'line', 's2')).toEqual(shows('two'))
+    board.set('on', 'line', null, { items: [{ text: 'all' }] })
+    expect(await host.items('on', 'line', 's1')).toEqual(shows('own'))
+    expect(await host.items('on', 'line', 's2')).toEqual(shows('all'))
+    expect(await host.items('on', 'line', 's3')).toEqual(shows('three'))
+    expect(ask).toHaveBeenCalledTimes(2)
+  })
+
   it('are answered in each language by itself, and set for all of them', async () => {
     const { host, board, ask, sent } = slots({ answers: [{ text: 'open' }] })
     const read = (locale?: 'en' | 'zh-CN') => host.items('on', 'line', 's1', false, locale)

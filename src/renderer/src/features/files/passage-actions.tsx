@@ -8,6 +8,7 @@ import '@renderer/features/artifacts/page-sheet.css'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Comment01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { emitAppEvent } from '@renderer/app/events'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { CommentDraft } from '@renderer/features/artifacts/comment-pop'
 import { lineRef, type FilePassage } from './file-quote'
@@ -66,6 +67,9 @@ export function PassageActions({
   const { t } = useTranslation(['artifacts', 'files'])
   const [writing, setWriting] = useState(false)
   const bar = useRef<HTMLDivElement>(null)
+  const card = useRef<HTMLDivElement>(null)
+  // What had the focus when the card took it.
+  const opener = useRef<Element | null>(null)
   const [half, setHalf] = useState(0)
   useLayoutEffect(() => setHalf((bar.current?.offsetWidth ?? 0) / 2 + 8), [agent, canComment])
 
@@ -76,11 +80,25 @@ export function PassageActions({
     return () => void CSS.highlights.delete(HIGHLIGHT)
   }, [writing, at.range])
 
+  // As a comment on a reply does: the control that had the focus gets it back, and the composer
+  // takes it from the page the words were selected in.
+  const close = () => {
+    const back = opener.current
+    const focused = document.activeElement
+    const page = !back?.isConnected || back.contains(card.current) || holds(back, at.range)
+    if (!focused || focused === document.body || card.current?.contains(focused)) {
+      if (page) emitAppEvent({ kind: 'focus-composer' })
+      else if (back instanceof HTMLElement) back.focus()
+    }
+    onClose()
+  }
+
   if (writing) {
     const cardWidth = Math.min(CARD_WIDTH, Math.max(0, width - 2 * EDGE))
     const left = Math.max(EDGE, Math.min(width - cardWidth - EDGE, at.x))
     return (
       <div
+        ref={card}
         className="ads-pop"
         style={{ top: at.y + at.height + 10, left, width: cardWidth }}
         data-file-comment-pop=""
@@ -98,11 +116,11 @@ export function PassageActions({
           at={null}
           inline
           waiting={queued ? t('files:note.queuedHint') : null}
-          onCancel={onClose}
+          onCancel={close}
           onSave={(body) => onComment(passage, body)}
           onSaved={() => {
             window.getSelection()?.removeAllRanges()
-            onClose()
+            close()
           }}
         />
       </div>
@@ -129,6 +147,7 @@ export function PassageActions({
           className="avs-dock__btn"
           data-text=""
           onClick={() => {
+            opener.current = document.activeElement
             onWriting()
             setWriting(true)
           }}
@@ -153,4 +172,11 @@ export function PassageActions({
       )}
     </div>
   )
+}
+
+/** Whether the words of `range` lie in `el`, also in a shadow root in it, as Word's pages do. */
+function holds(el: Element, range: Range | null): boolean {
+  const node = range?.commonAncestorContainer
+  const root = node?.getRootNode()
+  return !!node && el.contains(root instanceof ShadowRoot ? root.host : node)
 }

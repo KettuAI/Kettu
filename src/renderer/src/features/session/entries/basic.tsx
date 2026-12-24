@@ -365,6 +365,7 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
                 streaming={entry.streaming}
                 textLineage={entryTextLineage(entry)}
                 bareJson
+                windowed
               />
             </ReplyContext>
           </EntryIdContext>

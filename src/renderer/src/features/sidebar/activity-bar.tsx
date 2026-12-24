@@ -86,6 +86,7 @@ import {
   setSidebarPanelOpen,
   useViewStore,
 } from '@renderer/stores/view'
+import { barItems, useBarTabStop } from './bar-tab-stop'
 import { InsecureMark } from './insecure-card'
 import { HiddenPagesMenu } from './nav-menu'
 import { useSidebarNavModel, type SidebarNavModel } from './sidebar-nav'
@@ -789,7 +790,8 @@ export function ActivityBar() {
   const nav = useSidebarNavModel()
   const usageDetail = useUsageTooltipText()
   const barRef = useRef<HTMLElement>(null)
-  const [focusedItem, setFocusedItem] = useState<string>('newSession')
+  // One roving Tab stop across all buttons in the bar.
+  const tabStop = useBarTabStop(barRef, 'newSession')
   const [dragPreview, setDragPreview] = useState<{ from: number; to: number } | null>(null)
 
   const signalsInput = useMemo<ActivityPageSignalsInput>(
@@ -838,7 +840,7 @@ export function ActivityBar() {
     ) {
       return
     }
-    const items = Array.from(barRef.current?.querySelectorAll<HTMLElement>('[data-ab-item]') ?? [])
+    const items = barRef.current ? barItems(barRef.current) : []
     if (items.length === 0) return
     const at = items.indexOf(document.activeElement as HTMLElement)
     let next = at
@@ -849,29 +851,8 @@ export function ActivityBar() {
     const target = items[next]
     if (!target) return
     event.preventDefault()
-    const key = target.dataset.abItem
-    if (key) setFocusedItem(key)
     target.focus()
   }
-
-  // Keep a single roving Tab stop across all buttons in the bar.
-  const tabStop = useMemo(() => {
-    const valid = new Set<string>([
-      'newSession',
-      'sessions',
-      ...visibleKeys,
-      ...(nav.hiddenPages.length > 0 ? ['more'] : []),
-      'insecure',
-      'lockWeb',
-      'planRing',
-      'remoteAccess',
-      'account',
-      'settings',
-    ])
-    if (valid.has(focusedItem)) return focusedItem
-    if (nav.active && valid.has(nav.active)) return nav.active
-    return 'newSession'
-  }, [focusedItem, nav.active, nav.hiddenPages.length, visibleKeys])
 
   const tabIndexOf = (id: string) => (tabStop === id ? 0 : -1)
   const isDragging = dragPreview !== null
@@ -883,11 +864,6 @@ export function ActivityBar() {
       className="kettu-ab-bar"
       aria-label={t('activityBar.navLabel')}
       onKeyDown={handleKeyDown}
-      onFocus={(event) => {
-        const key = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-ab-item]')
-          ?.dataset.abItem
-        if (key) setFocusedItem(key)
-      }}
     >
       <div className="kettu-ab-bar__top">
         <ActivityNewSessionButton nav={nav} tabIndex={tabIndexOf('newSession')} />
