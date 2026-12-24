@@ -14,6 +14,7 @@ import { plainLine } from '@shared/plain-line'
 import { isPluginStarter } from '@shared/plugins'
 import { splitRecommended } from '@shared/recommended'
 import type { LiveQuickOptions } from '@shared/remote/push'
+import type { HostSettings } from '@shared/settings'
 import { textWidth } from '@shared/text-width'
 import { cutText } from '@shared/whole-text'
 import {
@@ -29,6 +30,7 @@ import {
   type ToolEntry,
 } from '@shared/thread'
 import { t } from './i18n'
+import type { SessionManager } from './sessions'
 
 /** A path inside the project as relative to it; one elsewhere as it is. */
 function shown(file: string, projectPath: string): string {
@@ -488,5 +490,24 @@ export function shouldSuppressSubSessionAttention(
     startedBy !== null &&
     !isPluginStarter(startedBy) &&
     !isExternalStarter(startedBy)
+  )
+}
+
+/** Whether the user's settings keep the end of this Bot work or sub-session from notifying. */
+export function endStaysQuiet(
+  kind: 'permission' | 'turn-ended' | 'error',
+  sessions: Pick<SessionManager, 'isBotWork' | 'botRefOf' | 'sessionOrigin' | 'sessionInfo'>,
+  sessionId: string,
+  settings: Pick<HostSettings, 'botWorkNotifications' | 'subSessionNotifications'>,
+): boolean {
+  const isBotWork = sessions.isBotWork(sessionId) || sessions.botRefOf(sessionId)?.role === 'work'
+  return (
+    shouldSuppressBotWorkAttention(kind, isBotWork, settings.botWorkNotifications === true) ||
+    shouldSuppressSubSessionAttention(
+      kind,
+      sessions.sessionOrigin(sessionId),
+      sessions.sessionInfo(sessionId)?.startedBy ?? null,
+      settings.subSessionNotifications === true,
+    )
   )
 }
