@@ -9672,15 +9672,8 @@ export class SessionManager {
         next = { ...next, suggestionSkippedReason: null }
       }
     }
-    let worksWithChanged = false
-    if (
-      Array.isArray(next.config) &&
-      !live.record.provider &&
-      !isSyntheticOnlyConfig(next.config)
-    ) {
-      const nextModel = modelOf(next.config)
-      worksWithChanged = nextModel !== null && nextModel !== live.record.model
-    }
+    const nextModel = next.config && !live.record.provider ? modelOf(next.config) : null
+    let worksWithChanged = nextModel !== null && nextModel !== live.record.model
     if (
       'config' in next &&
       Array.isArray(next.config) &&
