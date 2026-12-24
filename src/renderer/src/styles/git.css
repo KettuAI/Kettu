@@ -178,6 +178,7 @@
 }
 .kg-head .kg-tabs[data-slot] {
   height: calc(28px * var(--ui-scale));
+  background: var(--git-select-idle);
 }
 
 /* What stopped, in one line under the header, with the one button that gets past it. */
