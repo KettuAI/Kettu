@@ -671,7 +671,7 @@ import {
   browserApp,
   BY_USER,
 } from './host/helpers'
-import { withMissingUpstream } from './sessions/missing-upstream'
+import { sessionChangeRequests } from './host/session-changes'
 import { McpProblems } from './host/mcp-problems'
 import { sessionOwnMcp } from './host/session-own-mcp'
 import { type HostOptions, harnessesFolder, moveHarnessInstalls } from './host/options'
@@ -11974,17 +11974,18 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return sessions.pin(sessionId, pinned, scope)
       },
-      'sessions.archive': ({ sessionId, subSessions }) => {
-        sessions.assertUserArchivable(sessionId)
-        return withMissingUpstream(() => sessions.archive(sessionId, subSessions ?? true))
-      },
+      ...sessionChangeRequests({
+        sessions,
+        deleted: async (sessionId) => {
+          await this.bots.removeEndedRequestsForSession(null, sessionId)
+          this.options.send({ type: 'host:media-revoke', sessionId })
+        },
+      }),
       'sessions.archiveCompletedSubsessions': ({ sessionId, includeFailed, excludeIds }) =>
         sessions.archiveCompletedSubsessions(sessionId, {
           ...(includeFailed === undefined ? {} : { includeFailed }),
           ...(excludeIds === undefined ? {} : { excludeIds }),
         }),
-      'sessions.unarchive': ({ sessionId }) =>
-        withMissingUpstream(() => sessions.unarchive(sessionId)),
       'sessions.markUnread': ({ sessionId, unread }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.markUnread(sessionId, unread, true)
@@ -11992,13 +11993,6 @@ export class AgentHost {
       'sessions.dismissReference': ({ sessionId, url }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.dismissReference(sessionId, url)
-      },
-      'sessions.delete': async ({ sessionId }) => {
-        sessions.assertUserDeletable(sessionId)
-        const outcome = await withMissingUpstream(() => sessions.delete(sessionId))
-        await this.bots.removeEndedRequestsForSession(null, sessionId)
-        this.options.send({ type: 'host:media-revoke', sessionId })
-        return outcome
       },
       'sessions.reportDrafts': ({ sessionIds }, { device }) =>
         sessions.noteDrafts(sessionIds, device?.id ?? null),
