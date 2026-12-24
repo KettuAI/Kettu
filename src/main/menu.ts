@@ -10,6 +10,7 @@ import {
 } from '@shared/shortcuts'
 import { isDebugRun } from './debug-mode'
 import { sendCommand, sendEvent } from './events'
+import { buildGitMenuItem, takeGitMenuStateForInstall } from './git-menu'
 import { t } from './i18n'
 import { liveContents } from './live-contents'
 import { currentWindow, isDevToolsWindow, isHiddenOnClose, isScreenWindow } from './window'
@@ -291,6 +292,11 @@ export function installMenu(deps: MenuDeps): void {
         },
       ],
     },
+    buildGitMenuItem(
+      takeGitMenuStateForInstall(() => installMenu(deps)),
+      shortcutOverrides,
+      (action) => toCurrentWindow({ kind: 'git', action }),
+    ),
     {
       // The items of Electron's windowMenu role on macOS; the role keeps the window list.
       role: 'windowMenu',

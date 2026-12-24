@@ -43,7 +43,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { LineCounts } from '@renderer/features/git/parts/counts'
 import { useWideEnough } from '@renderer/features/session/markdown/use-wide-enough'
 import { PaneContext, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
-import { isMac } from '@renderer/lib/platform'
+import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { setFileDiffStyle, useFileDiffStyle, type DiffStyle } from '@renderer/stores/diff-style'
 import {
   diffId,
@@ -78,6 +78,7 @@ import {
   dropLanding,
   useChangeStepper,
   useDiffFiles,
+  useRegisterDiffStepper,
   useStepKeys,
   type ChangeStepper,
   type DiffFiles,
@@ -100,7 +101,6 @@ const FROM_PANEL = { fromPanel: true }
 const NO_EXPANDED_FOLDS: ReadonlySet<string> = new Set()
 // Two columns of code need this much room; a narrower view has one, whatever was chosen.
 const SPLIT_MIN_WIDTH = 720
-const PREVIOUS_KEYS = isMac ? '\u21e7F7' : 'Shift+F7'
 
 /**
  * A diff tab's content: its context bar, then a file's change, uncommitted against `HEAD` or at a
@@ -205,6 +205,7 @@ export function DiffPreview({
           projectPath={projectPath}
           panel={panel}
           diff={tab}
+          viewRef={root}
           findTarget={findTarget}
           files={files}
           stepperRef={stepper}
@@ -218,6 +219,7 @@ export function DiffPreview({
           <Bar
             projectPath={projectPath}
             diff={tab}
+            viewRef={root}
             files={files}
             onStep={step}
             encoding={encoding}
@@ -292,6 +294,7 @@ function DiffFileName({ path, oldPath }: { path: string; oldPath: string | null 
 function Bar({
   projectPath,
   diff,
+  viewRef,
   files,
   encoding,
   counts,
@@ -306,6 +309,7 @@ function Bar({
 }: {
   projectPath: string
   diff: DiffTarget
+  viewRef: RefObject<HTMLDivElement | null>
   files: DiffFiles
   encoding?: ShownDiffEncoding
   counts?: ReactNode
@@ -322,9 +326,12 @@ function Bar({
   onToggleAsk?: () => void
 }) {
   const { t } = useTranslation('files')
+  const previousShortcut = useFormattedShortcut('gitPreviousChange')
+  const nextShortcut = useFormattedShortcut('gitNextChange')
   const inFile = (end: number) => changes > 0 && current !== end
   const back = inFile(0) || files.previous !== null
   const on = inFile(changes - 1) || files.next !== null
+  useRegisterDiffStepper(viewRef, back, on, onStep)
   const hasStepper = changes > 0 || back || on
   return (
     <PaneContext
@@ -342,7 +349,7 @@ function Bar({
               {/* Kept focusable at either end, so the keyboard's focus stays where it was. */}
               <PanelButton
                 label={t('diff.previous')}
-                shortcut={PREVIOUS_KEYS}
+                shortcut={previousShortcut}
                 unavailable={!back}
                 onClick={() => onStep(-1)}
               >
@@ -350,7 +357,7 @@ function Bar({
               </PanelButton>
               <PanelButton
                 label={t('diff.next')}
-                shortcut="F7"
+                shortcut={nextShortcut}
                 unavailable={!on}
                 onClick={() => onStep(1)}
               >
@@ -510,6 +517,7 @@ function Changes({
   projectPath,
   panel,
   diff,
+  viewRef,
   findTarget,
   files,
   stepperRef,
@@ -521,6 +529,7 @@ function Changes({
   projectPath: string
   panel?: string
   diff: DiffTarget
+  viewRef: RefObject<HTMLDivElement | null>
   findTarget: string
   files: DiffFiles
   /** Where the tab finds the way through this file's changes. */
@@ -953,6 +962,7 @@ function Changes({
       <Bar
         projectPath={projectPath}
         diff={diff}
+        viewRef={viewRef}
         files={files}
         encoding={encoding}
         layout={wide && !oneSided && <DiffStyleToggle />}

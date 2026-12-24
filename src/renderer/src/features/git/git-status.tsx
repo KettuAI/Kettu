@@ -169,6 +169,7 @@ export function BranchTrayLink({
               <PopoverTrigger
                 ref={trigger}
                 className="ui-as-tray-link kettu-branch"
+                data-git-branch-chip={status.projectPath}
                 aria-label={branchLabel(status, t)}
                 aria-keyshortcuts="Alt+Enter"
                 data-switching={open === 'switch' || open === 'create' || undefined}

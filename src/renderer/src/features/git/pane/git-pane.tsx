@@ -9,6 +9,8 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { changedFileCount, GIT_CHANGES_LIMIT, type ChangedFile } from '@shared/git'
+import { planCommitActions } from '@shared/git-commit'
+import { matchesShortcutEvent, resolveShortcut } from '@shared/shortcuts'
 import { emitAppEvent } from '@renderer/app/events'
 import { Button } from '@renderer/components/ui/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
@@ -21,7 +23,10 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { PaneBody, PaneEmpty, PaneIcon } from '@renderer/features/shell/panel-button'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
-import { isMod } from '@renderer/lib/platform'
+import { platform } from '@renderer/lib/platform'
+import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
+import { getCommitAction } from '@renderer/stores/git-commit-action'
+import { useSettingsStore } from '@renderer/stores/settings'
 import {
   addProjectRepository,
   cancelProjectDeepScan,
@@ -76,6 +81,7 @@ import { ChangesPage } from './changes-page'
 import { useChangesViewPrefs } from './changes-view-prefs'
 import { CommitBox, type CommitBoxHandle } from './commit-box'
 import { committable, followChanges } from './commit-selection'
+import { openGitPane } from './open-pane'
 import { PaneHeader, type PaneRepoContext } from './pane-header'
 import { RefusedPush, SyncButton } from './pane-sync'
 import { prPageHasPrimaryAction } from './pr-data'
@@ -378,12 +384,59 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
       ...(isSubRepo ? { panelProjectPath: projectPath } : {}),
     })
   }
-  const handleChangesKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-    if (tab !== 'changes' || hasConflicts || tickable === 0) return
-    if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return
-    if (event.key === 'Enter' && isMod(event)) {
+  const handlePaneKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (!status?.repo) return
+    if (
+      event.defaultPrevented ||
+      event.nativeEvent.isComposing ||
+      event.keyCode === 229 ||
+      isShortcutRecordingActive()
+    ) {
+      return
+    }
+    const target = event.target as HTMLElement | null
+    if (
+      target &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.isContentEditable)
+    ) {
+      return
+    }
+    const overrides = useSettingsStore.getState().settings.shortcuts?.overrides
+    const action: 'commit' | 'push' | null = matchesShortcutEvent(
+      event.nativeEvent,
+      resolveShortcut('gitCommitAndPush', overrides),
+      platform,
+    )
+      ? 'push'
+      : matchesShortcutEvent(event.nativeEvent, resolveShortcut('gitCommit', overrides), platform)
+        ? 'commit'
+        : null
+    if (!action) return
+    if (tab === 'changes' && !hasConflicts && tickable > 0) {
       event.preventDefault()
-      commitBoxRef.current?.submit(event.shiftKey ? 'push' : 'active')
+      commitBoxRef.current?.submit(action)
+      return
+    }
+    if (!hasConflicts && count > 0 && !useGitStore.getState().running[status.projectPath]) {
+      const plan = planCommitActions({
+        status,
+        pr,
+        gh,
+        glab,
+        remembered: getCommitAction(status.projectPath),
+      })
+      if (plan.items[action].enabled) {
+        event.preventDefault()
+        openGitPane(projectPath, {
+          tab: 'changes',
+          commit: { only: null, action },
+          panel,
+          repoRoot: status.projectPath,
+        })
+      }
     }
   }
 
@@ -556,7 +609,7 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
 
   return (
     <LinkSessionContext value={sessionId}>
-      <PaneBody data-git-pane={activeRepoRoot ?? projectPath}>
+      <PaneBody data-git-pane={activeRepoRoot ?? projectPath} onKeyDown={handlePaneKeyDown}>
         {body || !status ? (
           <div className="kp-body">{body}</div>
         ) : (
@@ -651,7 +704,7 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
             />
             {refused && <RefusedPush status={status} onRebase={askToRebase} />}
             {status.stale && <GitNotice tone="warn">{t('pane.stale')}</GitNotice>}
-            <div className="flex min-h-0 flex-1 flex-col" onKeyDown={handleChangesKeyDown}>
+            <div className="flex min-h-0 flex-1 flex-col">
               <TabsContent value="changes" className={CHANGES_PAGE}>
                 <ChangesPage
                   key={status.projectPath}
