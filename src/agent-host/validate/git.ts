@@ -16,6 +16,7 @@ import {
   isValidStashRef,
   isValidTagName,
   MAX_BRANCH_NAME_LENGTH,
+  MAX_COMMIT_ACTION_OIDS,
   MAX_PUSH_TAGS,
   MAX_TAG_MESSAGE_LENGTH,
   MAX_TAG_NAME_LENGTH,
@@ -59,6 +60,25 @@ export function objectId(o: Fields, key: string): string {
   const value = string(o, key, 64)
   if (!/^[0-9a-f]{4,64}$/i.test(value)) throw invalidParams(`${key} must be a commit id`)
   return value
+}
+
+/** One commit id (`oid`) or a bounded list (`oids`) for cherry-pick / revert. */
+export function commitActionTargets(o: Fields): { oid: string } | { oids: string[] } {
+  const hasOid = o.oid !== undefined
+  const hasOids = o.oids !== undefined
+  if (hasOid && hasOids) throw invalidParams('pass either oid or oids, not both')
+  if (hasOids) {
+    const raw = o.oids
+    if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_COMMIT_ACTION_OIDS) {
+      throw invalidParams(`oids must be an array of 1 to ${MAX_COMMIT_ACTION_OIDS} commit ids`)
+    }
+    const oids = raw.map((item: unknown, index) => {
+      const at = `oids[${index}]`
+      return objectId({ [at]: item }, at)
+    })
+    return { oids }
+  }
+  return { oid: objectId(o, 'oid') }
 }
 
 /** A commit id in full, as the commit a merge is held to. */

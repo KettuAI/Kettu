@@ -389,8 +389,9 @@ function commitFileDiffKey(
   projectPath: string,
   oid: string,
   file: Pick<ChangedFile, 'path' | 'oldPath'>,
+  baseRef: string | null = null,
 ): string {
-  return `${projectPath}\0${oid}\0${file.path}\0${file.oldPath ?? ''}`
+  return `${projectPath}\0${baseRef ?? ''}\0${oid}\0${file.path}\0${file.oldPath ?? ''}`
 }
 
 function rememberCommitFileDiff(key: string, entry: CachedCommitFileDiff): void {
@@ -403,14 +404,15 @@ function rememberCommitFileDiff(key: string, entry: CachedCommitFileDiff): void 
   }
 }
 
-/** Loads one file's diff in an immutable commit against its first parent, cached per session. */
+/** Loads one file's diff in an immutable commit (against `baseRef` or its first parent), cached per session. */
 export function loadCommitFileDiff(
   projectPath: string,
   oid: string,
   file: Pick<ChangedFile, 'path' | 'oldPath'>,
   force = false,
+  baseRef: string | null = null,
 ): Promise<FileDiff> {
-  const key = commitFileDiffKey(projectPath, oid, file)
+  const key = commitFileDiffKey(projectPath, oid, file, baseRef)
   const cached = commitFileDiffCache.get(key)
   const choices = useEncodingChoices.getState().count
   if (!force && cached?.choices === choices) {
@@ -422,6 +424,7 @@ export function loadCommitFileDiff(
     path: file.path,
     oldPath: file.oldPath,
     ref: oid,
+    ...(baseRef ? { baseRef } : {}),
   })
   const entry: CachedCommitFileDiff = { choices, load }
   rememberCommitFileDiff(key, entry)
@@ -442,14 +445,15 @@ export function clearCommitCaches(): void {
   commitFileDiffCache.clear()
 }
 
-/** Loads one file's read-only diff for a specific commit while `enabled`. */
+/** Loads one file's read-only diff for a specific commit (or `baseRef..oid`) while `enabled`. */
 export function useCommitFileDiff(
   projectPath: string,
   oid: string,
   file: Pick<ChangedFile, 'path' | 'oldPath'>,
   enabled: boolean,
+  baseRef: string | null = null,
 ): FileDiffState {
-  const key = commitFileDiffKey(projectPath, oid, file)
+  const key = commitFileDiffKey(projectPath, oid, file, baseRef)
   const choices = useEncodingChoices((s) => s.count)
   const [attempt, setAttempt] = useState(0)
   const forceNext = useRef(false)
@@ -464,7 +468,7 @@ export function useCommitFileDiff(
     let live = true
     const force = forceNext.current
     forceNext.current = false
-    loadCommitFileDiff(projectPath, oid, file, force).then(
+    loadCommitFileDiff(projectPath, oid, file, force, baseRef).then(
       (data) => live && setState({ data, error: null, key }),
       (error: unknown) =>
         live &&

@@ -77,7 +77,13 @@ import { pointAnchor, type PointAnchor } from './parts/context-menu-anchor'
 import { LineCounts } from './parts/counts'
 import { GitFileLabel, GitRowMain } from './parts/list'
 import { gitRowsGlide } from './parts/list-rows'
-import { branchName, fetchedText, isLinkedWorktree, popoverKeys } from './popover-keys'
+import {
+  branchName,
+  fetchedText,
+  isLinkedWorktree,
+  operationStatusText,
+  popoverKeys,
+} from './popover-keys'
 import {
   groupByTopFolder,
   POPOVER_COMMITS_SHOWN,
@@ -305,9 +311,11 @@ function Header({
       </Tooltip>
       <span className="flex-1" />
       {operation && (
-        <span className="mr-1 shrink-0 text-small whitespace-nowrap text-tertiary tabular">
-          {t(`next.operation.${operation.kind}`)}
-          {operation.step && ` ${operation.step[0]} / ${operation.step[1]}`}
+        <span
+          data-git-operation-status=""
+          className="mr-1 shrink-0 text-small whitespace-nowrap text-tertiary tabular"
+        >
+          {operationStatusText(operation, t)}
         </span>
       )}
       {fetchFailed && (

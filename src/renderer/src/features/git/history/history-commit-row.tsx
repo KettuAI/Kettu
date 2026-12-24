@@ -24,6 +24,10 @@ export interface HistoryCommitRowProps {
   scope: HistoryScope
   remotes?: readonly string[]
   selected: boolean
+  /** True when the immediately preceding visible row is also selected (joins into one blue band). */
+  selectedPrev?: boolean
+  /** True when the immediately following visible row is also selected (joins into one blue band). */
+  selectedNext?: boolean
   expanded?: boolean
   /** True in All Branches scope when this commit is outside HEAD's ancestry. */
   offBranch?: boolean
@@ -53,7 +57,7 @@ export interface HistoryCommitRowProps {
   /** Inline style (typically virtualized vertical transform). */
   style?: React.CSSProperties
   registerRowRef?: (oid: string, el: HTMLButtonElement | null) => void
-  onSelect: (oid: string) => void
+  onSelect: (oid: string, event?: MouseEvent<HTMLButtonElement>) => void
   onContextMenu?: (event: MouseEvent<HTMLElement>, commit: BranchGraphCommit) => void
   onOpenMenu?: (anchor: HTMLElement, commit: BranchGraphCommit) => void
 }
@@ -102,6 +106,8 @@ export const HistoryCommitRow = memo(function HistoryCommitRow({
   scope,
   remotes,
   selected,
+  selectedPrev = false,
+  selectedNext = false,
   expanded = false,
   offBranch = false,
   dimmed = false,
@@ -133,7 +139,13 @@ export const HistoryCommitRow = memo(function HistoryCommitRow({
     (el: HTMLButtonElement | null) => registerRowRef?.(commit.oid, el),
     [commit.oid, registerRowRef],
   )
-  const handleClick = useCallback(() => onSelect(commit.oid), [commit.oid, onSelect])
+  const handleClick = useCallback(
+    (event: MouseEvent<HTMLButtonElement>) => onSelect(commit.oid, event),
+    [commit.oid, onSelect],
+  )
+  const handleMouseDown = useCallback((event: MouseEvent<HTMLButtonElement>) => {
+    if (event.shiftKey) event.preventDefault()
+  }, [])
   const handleContextMenu = useCallback(
     (event: MouseEvent<HTMLElement>) => {
       onContextMenu?.(event, commit)
@@ -215,6 +227,8 @@ export const HistoryCommitRow = memo(function HistoryCommitRow({
     <div
       data-history-row={commit.oid}
       data-selected={selected || undefined}
+      data-selected-prev={(selected && selectedPrev) || undefined}
+      data-selected-next={(selected && selectedNext) || undefined}
       data-striped={striped || undefined}
       data-actions={actionsOpen || undefined}
       data-search-dim={dimmed || undefined}
@@ -239,6 +253,7 @@ export const HistoryCommitRow = memo(function HistoryCommitRow({
         aria-expanded={variant === 'list' ? expanded : undefined}
         aria-setsize={totalCount}
         aria-posinset={rowIndex + 1}
+        onMouseDown={handleMouseDown}
         onClick={handleClick}
         className={variant === 'table' ? 'gap-0' : undefined}
       >

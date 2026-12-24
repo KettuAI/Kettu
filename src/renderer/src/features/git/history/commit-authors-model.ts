@@ -4,10 +4,16 @@ import type { CommitCoAuthor } from '@shared/git'
 export interface CommitAuthorPerson {
   name: string
   email: string
+  /** Optional source commit OID for multi-commit avatar stacks so each author resolves via their commit. */
+  commitOid?: string
+  /** Optional remote-reachability hint for the source commit. */
+  onRemote?: boolean
 }
 
 /** Returns `[primaryAuthor, ...coAuthors]` for a commit, deduplicating e-mails case-insensitively. */
 export function commitPeople(commit: {
+  oid?: string
+  onRemote?: boolean
   authorName: string
   authorEmail: string
   coAuthors?: readonly CommitCoAuthor[]
@@ -15,6 +21,8 @@ export function commitPeople(commit: {
   const primary: CommitAuthorPerson = {
     name: commit.authorName,
     email: commit.authorEmail,
+    ...(commit.oid !== undefined ? { commitOid: commit.oid } : {}),
+    ...(commit.onRemote !== undefined ? { onRemote: commit.onRemote } : {}),
   }
   const coAuthors = commit.coAuthors
   if (!coAuthors || coAuthors.length === 0) return [primary]
@@ -28,7 +36,35 @@ export function commitPeople(commit: {
     const key = coAuthor.email.trim().toLowerCase()
     if (key && seen.has(key)) continue
     if (key) seen.add(key)
-    people.push({ name: coAuthor.name, email: coAuthor.email })
+    people.push({
+      name: coAuthor.name,
+      email: coAuthor.email,
+      ...(commit.oid !== undefined ? { commitOid: commit.oid } : {}),
+      ...(commit.onRemote !== undefined ? { onRemote: commit.onRemote } : {}),
+    })
+  }
+  return people
+}
+
+/** Collects deduplicated authors and co-authors across a list of selected commits in order. */
+export function commitsPeople(
+  commits: ReadonlyArray<{
+    oid?: string
+    onRemote?: boolean
+    authorName: string
+    authorEmail: string
+    coAuthors?: readonly CommitCoAuthor[]
+  }>,
+): CommitAuthorPerson[] {
+  const seen = new Set<string>()
+  const people: CommitAuthorPerson[] = []
+  for (const commit of commits) {
+    for (const person of commitPeople(commit)) {
+      const key = person.email.trim().toLowerCase() || `name:${person.name.trim().toLowerCase()}`
+      if (!key || seen.has(key)) continue
+      seen.add(key)
+      people.push(person)
+    }
   }
   return people
 }

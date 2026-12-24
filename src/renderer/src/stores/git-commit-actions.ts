@@ -128,20 +128,29 @@ export function runCreateTag(
   )
 }
 
-/** Cherry-picks `oid` onto HEAD as a new commit, or stops cleanly on merge conflicts. */
+/** Cherry-picks one or more commits onto HEAD (oldest to newest), or stops cleanly on conflicts. */
 export function runCherryPick(
   projectPath: string,
-  oid: string,
+  target: string | readonly string[],
 ): Promise<CommitActionCallResult<GitCommitActionResult>> {
-  return runTracked(projectPath, 'cherryPick', () => host('git.cherryPick', { projectPath, oid }))
+  const oids = typeof target === 'string' ? [target] : [...target]
+  return runTracked(projectPath, 'cherryPick', () =>
+    host(
+      'git.cherryPick',
+      oids.length === 1 ? { projectPath, oid: oids[0]! } : { projectPath, oids },
+    ),
+  )
 }
 
-/** Reverts `oid` as a new commit, or stops cleanly on merge conflicts. */
+/** Reverts one or more commits (newest to oldest) as new commits, or stops cleanly on conflicts. */
 export function runRevert(
   projectPath: string,
-  oid: string,
+  target: string | readonly string[],
 ): Promise<CommitActionCallResult<GitCommitActionResult>> {
-  return runTracked(projectPath, 'revert', () => host('git.revert', { projectPath, oid }))
+  const oids = typeof target === 'string' ? [target] : [...target]
+  return runTracked(projectPath, 'revert', () =>
+    host('git.revert', oids.length === 1 ? { projectPath, oid: oids[0]! } : { projectPath, oids }),
+  )
 }
 
 /** Continues a stopped cherry-pick or revert once conflicts have been resolved. */
@@ -194,29 +203,56 @@ function showFailureToast(
   )
 }
 
-/** Runs cherry-pick from the UI, switching to Changes on conflicts or listing overwritten files. */
+function conflictToastMessage(kind: GitResumableOperation, result: GitCommitActionResult): string {
+  const count = result.conflicts.length
+  const step = result.status.operation?.step
+  if (step) {
+    return i18n.t(
+      kind === 'cherry-pick'
+        ? 'git:result.cherryPickConflictStep'
+        : 'git:result.revertConflictStep',
+      { count, current: step[0], total: step[1] },
+    )
+  }
+  return i18n.t(
+    kind === 'cherry-pick' ? 'git:result.cherryPickConflict' : 'git:result.revertConflict',
+    { count },
+  )
+}
+
+export interface CommitActionTarget {
+  oid: string
+  shortOid: string
+}
+
+/** Runs cherry-pick for one or more commits from the UI, switching to Changes on conflicts. */
 export async function executeCherryPick(
   status: GitStatus,
-  commit: { oid: string; shortOid: string },
+  target: CommitActionTarget | readonly CommitActionTarget[],
   options?: { onConflict?: () => void },
 ): Promise<boolean> {
-  const res = await runCherryPick(status.projectPath, commit.oid)
+  const commits = Array.isArray(target) ? target : [target]
+  if (commits.length === 0) return false
+  const res = await runCherryPick(
+    status.projectPath,
+    commits.map((commit) => commit.oid),
+  )
   if (res.ok) {
     if (res.result.conflicted) {
       options?.onConflict?.()
-      toast(
-        i18n.t('git:result.cherryPickConflict', { count: res.result.conflicts.length }),
-        undefined,
-        {
-          tone: 'warning',
-        },
-      )
+      toast(conflictToastMessage('cherry-pick', res.result), undefined, {
+        tone: 'warning',
+      })
       return false
     }
-    const branch = res.result.status.head.branch ?? status.head.branch ?? commit.shortOid
-    toast(i18n.t('git:result.cherryPicked', { oid: commit.shortOid, branch }), undefined, {
-      tone: 'success',
-    })
+    const branch = res.result.status.head.branch ?? status.head.branch ?? commits[0]!.shortOid
+    toast(
+      commits.length === 1
+        ? i18n.t('git:result.cherryPicked', { oid: commits[0]!.shortOid, branch })
+        : i18n.t('git:result.cherryPickedMany', { count: commits.length, branch }),
+      undefined,
+      { tone: 'success' },
+    )
     return true
   }
   if (
@@ -227,7 +263,7 @@ export async function executeCherryPick(
     openGitDialog(status.projectPath, {
       kind: 'commitOverwrite',
       operation: 'cherryPick',
-      shortOid: commit.shortOid,
+      shortOid: commits.length === 1 ? commits[0]!.shortOid : undefined,
       files: res.failure.files,
       log: res.failure.log ?? errorMessage(res.error),
     })
@@ -237,28 +273,33 @@ export async function executeCherryPick(
   return false
 }
 
-/** Runs revert from the UI, switching to Changes on conflicts or listing overwritten files. */
+/** Runs revert for one or more commits from the UI, switching to Changes on conflicts. */
 export async function executeRevert(
   status: GitStatus,
-  commit: { oid: string; shortOid: string },
+  target: CommitActionTarget | readonly CommitActionTarget[],
   options?: { onConflict?: () => void },
 ): Promise<boolean> {
-  const res = await runRevert(status.projectPath, commit.oid)
+  const commits = Array.isArray(target) ? target : [target]
+  if (commits.length === 0) return false
+  const res = await runRevert(
+    status.projectPath,
+    commits.map((commit) => commit.oid),
+  )
   if (res.ok) {
     if (res.result.conflicted) {
       options?.onConflict?.()
-      toast(
-        i18n.t('git:result.revertConflict', { count: res.result.conflicts.length }),
-        undefined,
-        {
-          tone: 'warning',
-        },
-      )
+      toast(conflictToastMessage('revert', res.result), undefined, {
+        tone: 'warning',
+      })
       return false
     }
-    toast(i18n.t('git:result.reverted', { oid: commit.shortOid }), undefined, {
-      tone: 'success',
-    })
+    toast(
+      commits.length === 1
+        ? i18n.t('git:result.reverted', { oid: commits[0]!.shortOid })
+        : i18n.t('git:result.revertedMany', { count: commits.length }),
+      undefined,
+      { tone: 'success' },
+    )
     return true
   }
   if (
@@ -269,7 +310,7 @@ export async function executeRevert(
     openGitDialog(status.projectPath, {
       kind: 'commitOverwrite',
       operation: 'revert',
-      shortOid: commit.shortOid,
+      shortOid: commits.length === 1 ? commits[0]!.shortOid : undefined,
       files: res.failure.files,
       log: res.failure.log ?? errorMessage(res.error),
     })
@@ -287,14 +328,7 @@ export async function executeContinueOperation(
   const res = await runContinueOperation(status.projectPath, kind)
   if (res.ok) {
     if (res.result.conflicted) {
-      toast(
-        i18n.t(
-          kind === 'cherry-pick' ? 'git:result.cherryPickConflict' : 'git:result.revertConflict',
-          { count: res.result.conflicts.length },
-        ),
-        undefined,
-        { tone: 'warning' },
-      )
+      toast(conflictToastMessage(kind, res.result), undefined, { tone: 'warning' })
       return false
     }
     toast(
@@ -305,6 +339,19 @@ export async function executeContinueOperation(
       { tone: 'success' },
     )
     return true
+  }
+  if (
+    res.failure?.reason === 'would-overwrite' &&
+    res.failure.files &&
+    res.failure.files.length > 0
+  ) {
+    openGitDialog(status.projectPath, {
+      kind: 'commitOverwrite',
+      operation: kind === 'cherry-pick' ? 'cherryPick' : 'revert',
+      files: res.failure.files,
+      log: res.failure.log ?? errorMessage(res.error),
+    })
+    return false
   }
   showFailureToast(status.projectPath, res.error, res.busy, res.failure)
   return false
