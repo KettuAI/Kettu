@@ -66,6 +66,10 @@ export function rowsOfChange(
   })
 }
 
+/** The line number beside a changed row, which the diff draws in a column of its own. */
+const numberOf = (root: ShadowRoot, { dataset: { line, lineType } }: HTMLElement) =>
+  root.querySelector(`[data-column-number="${line}"][data-line-type="${lineType}"]`)
+
 /** Frames the change the reader is on, and takes the frame off the one before. */
 export function frameChange(root: ShadowRoot, change: DiffChange | null): void {
   for (const row of root.querySelectorAll('[data-current-top],[data-current-bottom]')) {
@@ -81,7 +85,7 @@ export function frameChange(root: ShadowRoot, change: DiffChange | null): void {
   for (const { first, last } of together
     ? [{ first: sides[0]!.first, last: sides[1]!.last }]
     : sides) {
-    first.setAttribute('data-current-top', '')
-    last.setAttribute('data-current-bottom', '')
+    for (const part of [first, numberOf(root, first)]) part?.setAttribute('data-current-top', '')
+    for (const part of [last, numberOf(root, last)]) part?.setAttribute('data-current-bottom', '')
   }
 }

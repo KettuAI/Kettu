@@ -33,6 +33,27 @@ const CURRENT_CHANGE = [
   '[data-current-top][data-current-bottom]{box-shadow:inset 0 1px 0 var(--focus),inset 0 -1px 0 var(--focus)}',
 ].join('')
 
+// One column has the library's one number per line. The old file's goes before it: beside the new one
+// for a line that stayed, alone for one taken out.
+const TWO_NUMBERS = [
+  '[data-column-number]{padding-left:1ch}',
+  '[data-column-number]::before{content:attr(data-old-number);display:inline-block;min-width:var(--diffs-min-number-column-width,var(--diffs-min-number-column-width-default,3ch));margin-right:2ch}',
+  '[data-column-number][data-line-type=change-deletion] [data-line-number-content]{visibility:hidden}',
+].join('')
+
+function numberOldLines(root: ShadowRoot): void {
+  const old = new Map<string, string>()
+  for (const { dataset } of root.querySelectorAll<HTMLElement>('[data-line]')) {
+    const { lineIndex, lineType, line, altLine } = dataset
+    const number = lineType === 'change-deletion' ? line : altLine
+    if (lineIndex && number) old.set(lineIndex, number)
+  }
+  for (const cell of root.querySelectorAll<HTMLElement>('[data-column-number]')) {
+    const number = old.get(cell.dataset.lineIndex ?? '')
+    if (number) cell.dataset.oldNumber = number
+  }
+}
+
 /**
  * The Files pane's diff of a parsed change, a bar along each changed line, unchanged runs folded,
  * lines selectable by their numbers to mention them.
@@ -54,13 +75,21 @@ function FilesDiffImpl({
   const dark = useDark()
   const theme = useCodeThemes()
   const translate = useDiffLabels()
+  const oneSided = fileDiff.type === 'new' || fileDiff.type === 'deleted'
+  const twoNumbers = !oneSided && diffStyle === 'unified'
+  // A file with one side is one color all over, which needs no bar along it.
+  const indicators = oneSided
+    ? ('none' as const)
+    : twoNumbers
+      ? ('classic' as const)
+      : ('bars' as const)
   const options = useMemo(
     () => ({
       theme,
       themeType: dark ? ('dark' as const) : ('light' as const),
       diffStyle,
       overflow: 'scroll' as const,
-      diffIndicators: 'bars' as const,
+      diffIndicators: indicators,
       hunkSeparators: 'line-info' as const,
       // One click unfolds all the lines of a strip.
       expansionLineCount: Number.MAX_SAFE_INTEGER,
@@ -72,11 +101,17 @@ function FilesDiffImpl({
       onPostRender: (container: HTMLElement, _: unknown, phase: PostRenderPhase) => {
         if (phase === 'unmount') return
         translate(container)
+        if (twoNumbers && container.shadowRoot) numberOldLines(container.shadowRoot)
         onDrawn()
       },
-      unsafeCSS: TINTS_AS_GIVEN + FLAT_SEPARATOR + CODE_SPACING + CURRENT_CHANGE,
+      unsafeCSS:
+        TINTS_AS_GIVEN +
+        FLAT_SEPARATOR +
+        CODE_SPACING +
+        CURRENT_CHANGE +
+        (twoNumbers ? TWO_NUMBERS : ''),
     }),
-    [dark, theme, diffStyle, onSelect, translate, onDrawn],
+    [dark, theme, diffStyle, indicators, twoNumbers, onSelect, translate, onDrawn],
   )
   const { pool, generation } = useDiffsPool()
   return (

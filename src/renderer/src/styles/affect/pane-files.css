@@ -471,6 +471,28 @@
   --diffs-light-bg: var(--bg-surface);
   --diffs-dark-bg: var(--bg-surface);
 }
+.kp-doc__path > .kp-diff-name {
+  display: flex;
+  gap: calc(7px * var(--spacing-scale));
+  align-items: center;
+  font-family: inherit;
+  font-size: var(--text-small);
+  direction: ltr;
+}
+.kp-diff-name > :is(b, span) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kp-diff-name > b {
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+}
+/* The folder gives way before the name does. */
+.kp-diff-name > span {
+  flex-shrink: 1000;
+  min-width: 0;
+}
 .kp-diff-overview {
   position: relative;
   flex: none;
@@ -480,16 +502,22 @@
 .kp-diff-overview > i {
   position: absolute;
   right: 2px;
-  left: 2px;
+  left: 3px;
   min-height: 3px;
-  border-radius: 1px;
+  border-radius: 2px;
   background: var(--code-success);
 }
 .kp-diff-overview > i[data-tone='removed'] {
   background: var(--code-danger);
 }
 .kp-diff-overview > i[data-tone='gone'] {
-  background: var(--syntax-comment);
+  background: var(--diff-gone);
+}
+.kp-empty.kp-diff-notice {
+  gap: var(--space-3);
+}
+.kp-empty.kp-diff-notice b {
+  color: var(--text-secondary);
 }
 .kp-diff-images {
   container-type: size;

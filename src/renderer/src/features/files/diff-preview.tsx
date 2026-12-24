@@ -14,6 +14,8 @@ import {
   ArrowUp01Icon,
   AtIcon,
   File01Icon,
+  Layout2ColumnIcon,
+  Layout2RowIcon,
   MoreHorizontalIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -47,6 +49,7 @@ import { addPreviewChatContext, usePreviewFloatingChat } from '@renderer/stores/
 import type { EncodingTarget } from '@renderer/stores/text-encodings'
 import type { DocTab } from '@renderer/stores/view'
 import { EncodingPassedOver, EncodingSubmenu } from './encoding-menu'
+import { FileTypeIcon } from './file-type-icon'
 import { PathCopy } from './file-header'
 import type { AnchorRect } from './file-note-model'
 import { diffChanges } from './diff-changes'
@@ -218,6 +221,24 @@ export function DiffPreview({
   )
 }
 
+const splitPath = (path: string): [folder: string, name: string] => {
+  const slash = path.lastIndexOf('/')
+  return [path.slice(0, Math.max(slash, 0)), path.slice(slash + 1)]
+}
+
+/** The file's icon, name and folder, with what a renamed one had for them before. */
+function DiffFileName({ path, oldPath }: { path: string; oldPath: string | null }) {
+  const [folder, name] = splitPath(path)
+  const [oldFolder, oldName] = oldPath ? splitPath(oldPath) : [folder, name]
+  return (
+    <span className="kp-diff-name">
+      <FileTypeIcon path={path} className="size-4 shrink-0" />
+      <b>{oldName === name ? name : `${oldName} → ${name}`}</b>
+      <span>{oldFolder === folder ? folder : `${oldFolder || '/'} → ${folder || '/'}`}</span>
+    </span>
+  )
+}
+
 /**
  * The diff's context bar: its path, a commit's two versions and the line counts, then how the change
  * is laid out, the steps through the changes and files, and Open file.
@@ -298,7 +319,9 @@ function Bar({
       <PathCopy
         path={diff.path}
         shown={diff.oldPath ? `${diff.oldPath} → ${diff.path}` : diff.path}
-      />
+      >
+        <DiffFileName path={diff.path} oldPath={diff.oldPath} />
+      </PathCopy>
       {diff.ref && (
         <span className="kp-doc__ref">
           {files.parent && `${files.parent.slice(0, 7)} → `}
@@ -389,8 +412,16 @@ function DiffStyleToggle() {
       value={style}
       onChange={setDiffStyle}
       options={[
-        { value: 'unified', label: t('diff.unified') },
-        { value: 'split', label: t('diff.split') },
+        {
+          value: 'split',
+          icon: <PaneIcon icon={Layout2ColumnIcon} />,
+          ariaLabel: t('diff.split'),
+        },
+        {
+          value: 'unified',
+          icon: <PaneIcon icon={Layout2RowIcon} />,
+          ariaLabel: t('diff.unified'),
+        },
       ]}
     />
   )
