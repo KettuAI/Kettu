@@ -57,6 +57,7 @@ import {
   useUnknownRemoteDesktopHosts,
 } from './remote-desktop-client'
 import './remote-desktop-hub.css'
+import { clearBeat, setBeatInterval } from '@renderer/lib/beat'
 
 const glideRows = pageGlide('.k-rd-hub__row--clickable')
 
@@ -145,8 +146,8 @@ export function RemoteDesktopHub() {
   const [pausedTickNow, setPausedTickNow] = useState(() => Date.now())
   useEffect(() => {
     if (!hasPausedSession) return
-    const timer = setInterval(() => setPausedTickNow(Date.now()), 1_000)
-    return () => clearInterval(timer)
+    const timer = setBeatInterval(() => setPausedTickNow(Date.now()), 1_000)
+    return () => clearBeat(timer)
   }, [hasPausedSession])
   const now = hasPausedSession ? Math.max(pausedTickNow, baseNow) : baseNow
 

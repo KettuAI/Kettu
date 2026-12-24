@@ -3,7 +3,8 @@
 // Opens a built Kettu in a throwaway profile and clicks through the first run, every page of the
 // sidebar, the composer's menus and every Settings section. Any crash fails the run: the
 // error boundary showing, the renderer or the app exiting, an uncaught exception in the page, or
-// React reporting an update loop. A release is only made from builds that pass it.
+// React reporting an update loop. It also counts the frames of a running session (beat.mjs).
+// A release is only made from builds that pass it.
 //
 //   node tools/gui-smoke/run.mjs --app <executable> [--arg <app argument>]... [--locale en|zh-CN]
 //     [--sidebar classic|activity] [--out <folder>] [--no-sandbox]
@@ -24,6 +25,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { chromium } from 'playwright-core'
+import { checkBeat } from './beat.mjs'
 import { checkTitleBars } from './title-bar.mjs'
 
 const { values } = parseArgs({
@@ -180,6 +182,7 @@ try {
   await walkSessionImport()
   await walkComposerMenus()
   await walkSettings()
+  await step('frames of a running session', () => checkBeat(browser, page, join(root, 'project')))
   await walkTitleBars()
 } catch (error) {
   steps.push({ name: 'walk', ok: false, error: describe(error), ms: 0 })
