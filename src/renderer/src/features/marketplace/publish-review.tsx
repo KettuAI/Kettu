@@ -55,7 +55,6 @@ import {
   reviewVersions,
   savesListingText,
   type ListingChange,
-  type MarketIconType,
   type MarketProblem,
   type MineListing,
   type PublishDraftEdits,
@@ -106,13 +105,7 @@ import {
   type PublishFlow,
   type PublishFlowCloseReason,
 } from './publish-flow'
-import {
-  CategoryPicker,
-  ExamplesBlock,
-  LinksBlock,
-  RefusedHere,
-  ScreenshotsBlock,
-} from './publish-extras'
+import { CategoryPicker, ExamplesBlock, LinksBlock, RefusedHere } from './publish-extras'
 import { PublishLiveDialog } from './publish-live'
 import {
   Editable,
@@ -128,6 +121,8 @@ import {
   type PublishMode,
   type SourceKind,
 } from './publish-page'
+import { ScreenshotsBlock } from './publish-screenshots'
+import { usePublishShots } from './publish-shots'
 import { languageName } from './publish-language'
 import { PublishPanel } from './publish-panel'
 import { FlowError, PickCard, ProblemList } from './publish-parts'
@@ -374,7 +369,6 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
     ...(flow.edits?.homepage !== undefined ? { homepage: flow.edits.homepage } : {}),
     ...(flow.edits?.license !== undefined ? { license: flow.edits.license } : {}),
   }))
-  const [uploading, setUploading] = useState(false)
   const [notes, setNotes] = useState(flow.edits?.notes ?? stored?.notes ?? first?.notes ?? '')
   const [visibility, setVisibility] = useState<PublishVisibility>(
     flow.edits?.visibility ??
@@ -541,8 +535,8 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
   const rows = ask ? checkRows(ask, problems, t) : []
   const failedRows = failedCount(rows)
 
-  // A service that keeps a listing's text with the listing gives each listing its categories;
-  // only then does the page offer the blocks and the visibility that came with it.
+  // The page leaves out the blocks and the visibility that came with this only for a service that
+  // says it does not keep a listing's text; one that says nothing gives its reason when it refuses.
   const textApi = savesListingText(published?.mine)
   // An existing listing's text is written to it as each block is done, where the service can.
   const writesLive = textApi && listing !== null
@@ -941,25 +935,15 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
     changing({ [key]: next })
     writeBack({ [key]: next })
   }
-  const uploadScreenshot = (type: MarketIconType, data: string) => {
-    if (!listing || uploading) return
-    setUploading(true)
-    scope
-      .request('market.uploadScreenshot', { id: listing.id, type, data })
-      .then(
-        () => void store.getState().load(),
-        (error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }),
-      )
-      .finally(() => {
-        if (alive.current) setUploading(false)
-      })
-  }
-  const removeScreenshot = (sha256: string) => {
-    if (!listing?.screenshots) return
-    writeBack({
-      screenshots: listing.screenshots.map((shot) => shot.sha256).filter((each) => each !== sha256),
-    })
-  }
+  const shots = usePublishShots({
+    flowId: id,
+    listing: writesLive ? listing : null,
+    // Hosts before 0.1.105 publish the folder's own whatever the page says.
+    own: fresh && plan?.takesScreenshots ? flow.edits?.screenshots : undefined,
+    folder: planText?.screenshots ?? [],
+    onSaved: () => void store.getState().load(),
+  })
+  const shotsChange = writesLive || (fresh && plan?.takesScreenshots === true)
 
   /** Has the lightweight model pick the category from the files; the publisher can change it. */
   const pickCategory = async () => {
@@ -1186,6 +1170,7 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
       ...(textApi && examples.length > 0 ? { examples } : {}),
       ...(textApi && homepage ? { homepage } : {}),
       ...(textApi && license ? { license } : {}),
+      ...(textApi && shots.picked ? { screenshots: shots.picked } : {}),
     }
   }
 
@@ -1312,6 +1297,10 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
       if (sent.textError) {
         const said = { name: sent.name, reason: sent.textError }
         toast(t('marketplace:publishPage.toast.textKept', said), undefined, { tone: 'warning' })
+      }
+      if (sent.screenshotsError) {
+        const said = { name: sent.name, reason: sent.screenshotsError }
+        toast(t('marketplace:publishPage.toast.shotsKept', said), undefined, { tone: 'warning' })
       }
       void store.getState().load()
       setPanel(false)
@@ -2320,15 +2309,18 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
         {textApi && (
           <Section
             title={t('marketplace:publishPage.block.screenshots')}
-            end={tagOf(listing ? undefined : textOrigins.screenshots, 'screenshots')}
+            end={tagOf(
+              listing || shots.picked ? undefined : textOrigins.screenshots,
+              'screenshots',
+            )}
           >
             <ScreenshotsBlock
               mode={mode}
-              shots={listing ? (listing.screenshots ?? []) : null}
-              folderShots={planText?.screenshots ?? []}
-              uploading={uploading}
-              onUpload={writesLive ? uploadScreenshot : null}
-              onRemove={writesLive ? removeScreenshot : null}
+              shots={shots.shown}
+              busy={shots.busy}
+              undone={shots.undone}
+              onAdd={shotsChange ? shots.add : null}
+              onArrange={shotsChange ? shots.arrange : null}
             />
             {whyAt('screenshots')}
           </Section>
