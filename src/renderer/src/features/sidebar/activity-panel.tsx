@@ -370,8 +370,10 @@ function useProjectsFoldedSignals({
         if (task.pinnedAt || task.archivedAt) continue
         const owner = ownership.ownerForPath(task.projectPath)
         if (!owner || !scopedProjectKeys.has(normalizeProjectPathKey(owner.path))) continue
-        if (task.status === 'running' && task.needsYou && !task.error) waiting = true
-        if (task.status === 'running') running = true
+        if (task.status !== 'running') continue
+        // One that only waits for the user, as after a merge that failed, does not run.
+        if (task.needsYou) waiting = true
+        if (task.running || !task.needsYou) running = true
         if (waiting && running) break
       }
       return [waiting, running]
