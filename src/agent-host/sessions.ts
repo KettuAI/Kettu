@@ -1726,7 +1726,7 @@ export class SessionManager {
       summary: (sessionId) => this.summary(sessionId),
       isArchived: (record) => this.isArchived(record),
       botWorkVisibilityOf: (record) => this.botWorkVisibilityOf(record),
-      find: (sessionId, query) => this.find(sessionId, query),
+      findMessages: (sessionId, query) => this.threadPages.find(sessionId, query, true),
       historyEntries: (sessionId) => this.historyEntries(sessionId),
     })
     this.threadPages = new ThreadPages({

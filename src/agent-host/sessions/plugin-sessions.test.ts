@@ -80,7 +80,7 @@ function setup(entries: ThreadEntry[] = []) {
     summary,
     isArchived: (item) => item.id === 'mine-old',
     botWorkVisibilityOf: (item) => item.bot?.visibility ?? 'bot_private',
-    find: async () => ({ matches: [], capped: false }),
+    findMessages: async () => ({ matches: [], capped: false }),
     historyEntries: async (id) => ({ record: records.get(id)!, entries }),
   }
   return { sessions: new PluginSessions(host), host, records, run, watch, summary }
@@ -196,7 +196,7 @@ describe('what is read of a conversation', () => {
 
   it('finds words with the turn they are in, the latest first', async () => {
     const { sessions, host } = setup(entries)
-    host.find = async () => ({
+    host.findMessages = async () => ({
       matches: [
         { pos: 0, entryId: 'u1', role: 'user' },
         { pos: 2, entryId: 'a1', role: 'agent', occurrences: 2 },
@@ -210,6 +210,31 @@ describe('what is read of a conversation', () => {
       { turn: 2, role: 'user', count: 1, excerpt: expect.stringContaining('other key') as string },
       { turn: 1, role: 'assistant', count: 2, excerpt: expect.stringContaining('mat') as string },
     ])
+  })
+
+  it('leaves out what is no message before it keeps the latest', async () => {
+    const { sessions, host } = setup(entries)
+    host.findMessages = async () => ({
+      matches: [
+        { pos: 0, entryId: 'u1', role: 'user' },
+        { pos: 1, entryId: 't1', role: 'agent' },
+        { pos: 4, entryId: 't2', role: 'agent' },
+      ],
+      capped: false,
+    })
+    const found = await sessions.search('mine', 'key', 1)
+    expect(found).toMatchObject({ matches: [{ turn: 1, role: 'user' }], more: false })
+  })
+
+  it('finds the sessions of a project whatever started them, the latest changed first', () => {
+    const { sessions, host } = setup()
+    const records = host.records as Map<string, SessionRecord>
+    records.set('step', record('step', { origin: 'task', updatedAt: 8 }))
+    records.set('run', record('run', { origin: 'routine', updatedAt: 7 }))
+    const ids = sessions.within('/repo').map(({ id }) => id)
+    expect(ids.slice(0, 3)).toEqual(['mine', 'step', 'run'])
+    expect(ids).not.toContain('elsewhere')
+    expect(sessions.knows('step') && sessions.knows('run')).toBe(true)
   })
 
   it('gives each turn its own tool calls, a message sent within a turn starting none', () => {
