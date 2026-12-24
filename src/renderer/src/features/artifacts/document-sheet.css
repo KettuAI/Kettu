@@ -78,7 +78,7 @@
 /* A thread or a draft opens under its block, in the room the text leaves for it. */
 .ads-pop {
   position: absolute;
-  z-index: 3;
+  z-index: 24;
   animation: ads-in var(--duration-fast) ease both;
 }
 

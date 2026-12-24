@@ -930,6 +930,7 @@
     "reviewChangedCount_other": "{{count}} changed",
     "reviewAsksCount_one": "{{count}} waiting for reply",
     "reviewAsksCount_other": "{{count}} waiting for reply",
+    "reviewSep": ", ",
     "reviewAllDone": "All comments looked over",
     "reviewDoneWithDrafts_one": "All looked over · {{count}} to send again",
     "reviewDoneWithDrafts_other": "All looked over · {{count}} to send again",

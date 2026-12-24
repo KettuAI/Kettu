@@ -345,7 +345,7 @@ export function start(config: RuntimeConfig): void {
         '.pin.changing::before{content:"";position:absolute;inset:-4px;border-radius:50%;' +
         'border:2px solid transparent;border-top-color:var(--pin-attention);border-right-color:var(--pin-attention);' +
         'animation:kettu-pin-spin 900ms linear infinite}' +
-        '.pin.asks{background:var(--pin-ground);color:var(--pin);border-color:var(--pin-border)}' +
+        '.pin.asks{background:var(--pin);color:var(--pin-text);border-color:var(--pin-ground)}' +
         '.pin.asks::after{content:"";position:absolute;top:-2px;right:-2px;width:7px;height:7px;' +
         'border-radius:50%;background:var(--pin-attention);box-shadow:0 0 0 1.5px var(--pin-ground)}' +
         '.pin.changed{background:var(--pin-ground);color:var(--accent);border-color:var(--accent)}' +

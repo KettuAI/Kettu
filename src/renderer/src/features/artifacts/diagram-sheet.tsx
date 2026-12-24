@@ -565,10 +565,18 @@ export function DiagramSheet({
                       count={item.pins.length}
                       style={{ left: item.x - PIN / 2, top: item.y - PIN / 2 }}
                       onClick={() => {
-                        const clusterBox = boundsOf(item.pins.map((p) => p.data.box))
-                        if (camera.z < 1.25) {
-                          view.zoomTo(Math.min(2, camera.z * 1.8))
+                        const xs = item.pins.map((p) => p.data.worldX)
+                        const ys = item.pins.map((p) => p.data.worldY)
+                        const bw = Math.max(...xs) - Math.min(...xs)
+                        const bh = Math.max(...ys) - Math.min(...ys)
+                        const targetZ = Math.min(1.5, Math.max(camera.z * 1.8, 0.9))
+                        if (Math.max(bw, bh) * targetZ < 24 && camera.z >= 1.25) {
+                          setDraft(null)
+                          setOpenThread(item.pins[0]!.data.thread.id)
+                          return
                         }
+                        const clusterBox = boundsOf(item.pins.map((p) => p.data.box))
+                        if (camera.z < 1.5) view.zoomTo(targetZ)
                         show(clusterBox)
                       }}
                     />

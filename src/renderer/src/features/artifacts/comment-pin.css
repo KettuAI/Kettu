@@ -3,7 +3,7 @@
 
 .k-cpin {
   position: absolute;
-  z-index: 12;
+  z-index: 6;
   display: inline-grid;
   place-items: center;
   min-width: calc(22px * var(--ui-scale));
@@ -31,7 +31,7 @@
 
 .k-cpin:hover {
   transform: scale(1.08);
-  z-index: 15;
+  z-index: 8;
 }
 
 .k-cpin:focus-visible {
@@ -72,11 +72,11 @@
   pointer-events: none;
 }
 
-/* 4. Agent asks something — orange corner dot */
+/* 4. Agent asks something — solid ink pin with orange corner dot */
 .k-cpin[data-state='asks'] {
-  background: var(--bg-surface);
-  color: var(--text-primary);
-  border-color: var(--border-strong);
+  background: var(--fill-ink);
+  color: var(--bg-surface);
+  border-color: var(--bg-surface);
 }
 .k-cpin[data-state='asks']::after {
   content: '';
@@ -129,7 +129,7 @@
 
 /* Open / active pin */
 .k-cpin[data-active] {
-  z-index: 16;
+  z-index: 9;
   background: var(--control-on);
   color: var(--on-fill);
   border-color: var(--bg-surface);
@@ -139,7 +139,7 @@
 
 /* Highlighted when hovered in the Comments card or send popover */
 .k-cpin[data-hovered] {
-  z-index: 15;
+  z-index: 8;
   transform: scale(1.12);
   box-shadow:
     0 0 0 2px color-mix(in srgb, var(--control-on) 45%, transparent),
@@ -149,7 +149,7 @@
 /* Comment area outline (shown for an open/hovered area thread or while dragging a new area) */
 .k-carea {
   position: absolute;
-  z-index: 10;
+  z-index: 5;
   pointer-events: none;
   border: 1.5px solid var(--control-on);
   border-radius: var(--radius-xs);

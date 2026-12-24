@@ -7,12 +7,14 @@ import { gatherPins, type PlacedPin } from '@shared/artifact-comment-work'
 import type { CommentAnchor, CommentThread } from '@shared/artifact-comments'
 import type { Box, CanvasPage } from '@shared/canvas-doc'
 import { TurnDots } from '@renderer/features/session/turn-dots'
+import { clampZoom, type Camera } from './camera'
 import { useCanvasState, type CanvasControls } from './canvas-controls'
 import { contains } from './canvas-model'
 import { ClusterPin, CommentPin } from './comment-pin'
 import { useCommentSurface } from './comment-surface-context'
 import { commentPinState, threadNumbers } from './comment-threads'
 import type { EditorFrame } from './editor'
+import { useShell } from './viewer-shell-context'
 
 const PIN = 22
 const AREA_DRAG_MIN_PX = 10
@@ -41,7 +43,7 @@ export function CanvasCommentPins({
   version,
   commentMode,
   editorFrames,
-  onReveal,
+  onMove,
 }: {
   pages: readonly CanvasPage[]
   controls: CanvasControls
@@ -49,9 +51,10 @@ export function CanvasCommentPins({
   version: number
   commentMode: boolean
   editorFrames: React.RefObject<Map<string, EditorFrame>>
-  onReveal: (box: Box) => void
+  onMove: (target: Camera, fitted?: boolean) => void
 }) {
   const surface = useCommentSurface()
+  const { insets } = useShell()
   const canvasState = useCanvasState(controls)
   const camX = canvasState.x ?? 0
   const camY = canvasState.y ?? 0
@@ -344,13 +347,21 @@ export function CanvasCommentPins({
                 const minY = Math.min(...ys)
                 const maxX = Math.max(...xs)
                 const maxY = Math.max(...ys)
-                const pad = 120
-                onReveal({
-                  x: minX - pad,
-                  y: minY - pad,
-                  width: Math.max(240, maxX - minX + pad * 2),
-                  height: Math.max(200, maxY - minY + pad * 2),
-                })
+                const bw = maxX - minX
+                const bh = maxY - minY
+                const rect = stage.current?.getBoundingClientRect()
+                const vw = Math.max(240, (rect?.width ?? 800) - insets.left - insets.right - 88)
+                const vh = Math.max(200, (rect?.height ?? 600) - 160)
+                const z = clampZoom(Math.min(1.5, vw / (bw + 260), vh / (bh + 200)))
+                if (Math.max(bw, bh) * z < 24) {
+                  surface.focusThread(item.pins[0]!.data.thread)
+                  return
+                }
+                const cx = (minX + maxX) / 2
+                const cy = (minY + maxY) / 2
+                const midX = insets.left + 44 + vw / 2
+                const midY = 80 + vh / 2
+                onMove({ z, x: midX - cx * z, y: midY - cy * z }, false)
               }}
             />
           )

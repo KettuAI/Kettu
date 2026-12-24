@@ -13,22 +13,21 @@ export interface BatchCallResult {
 export type BatchCall = (name: string, args: Record<string, unknown>) => Promise<BatchCallResult>
 
 interface CommentRow {
-  n: number
-  author: 'user' | 'agent'
-  body: string
+  author: string
+  text: string
 }
 
 interface ThreadRow {
-  id: string
-  anchor: {
-    path?: string
+  thread: string
+  path?: string
+  page?: string | null
+  element?: {
     tag?: string | null
+    offset?: number | null
     text?: string
-    page?: { number: number; name?: string | null } | null
-    nodes?: { page: string; ids: string[] } | null
-  }
+    nodes?: string[]
+  } | null
   comments: CommentRow[]
-  resolvedAt?: number | null
 }
 
 /** Extracts an artifact id and ordered unique thread ids from a comment-batch user prompt. */
@@ -51,9 +50,9 @@ export function parseCommentBatchPrompt(prompt: string): {
 function shouldAskQuestion(thread: ThreadRow): boolean {
   const last = thread.comments.at(-1)
   if (!last || last.author !== 'user') return false
-  const hasAgentReply = thread.comments.some((c) => c.author === 'agent')
+  const hasAgentReply = thread.comments.some((c) => c.author !== 'user')
   if (hasAgentReply) return false
-  return /\bASK\s*:/i.test(last.body) || last.body.includes('问一下')
+  return /\bASK\s*:/i.test(last.text) || last.text.includes('问一下')
 }
 
 function requestedReplacement(body: string): string | null {
@@ -77,14 +76,14 @@ async function applyKindEdit(
   const text = String(read.value.text ?? '')
   const currentHead = Number(read.value.head ?? head) || head
   const files = (read.value.files as { path: string }[] | undefined) ?? []
-  const lastBody = thread.comments.at(-1)?.body ?? ''
+  const lastBody = thread.comments.at(-1)?.text ?? ''
   const wanted = requestedReplacement(lastBody)
   const note = `Applied comment ${stepIndex + 1}`
 
   if (type === 'document') {
     const marker = wanted
       ? `${wanted}`
-      : `Revised for comment ${stepIndex + 1} (${thread.id.slice(-4)})`
+      : `Revised for comment ${stepIndex + 1} (${thread.thread.slice(-4)})`
     const nextText = text.endsWith('\n') ? `${text}\n> ${marker}\n` : `${text}\n\n> ${marker}\n`
     const res = await call('update_artifact', {
       id: artifactId,
@@ -99,7 +98,8 @@ async function applyKindEdit(
     try {
       const deck = JSON.parse(text) as { slides?: Record<string, unknown>[] }
       const slides = Array.isArray(deck.slides) ? deck.slides : []
-      const idx = Math.max(0, Math.min(slides.length - 1, (thread.anchor.page?.number ?? 1) - 1))
+      const pageNum = Number(/\d+/.exec(thread.page ?? '')?.[0] ?? 1)
+      const idx = Math.max(0, Math.min(slides.length - 1, pageNum - 1))
       const slide = slides[idx]
       if (slide) {
         const suffix = wanted ?? `Updated #${stepIndex + 1}`
@@ -128,13 +128,15 @@ async function applyKindEdit(
         sheets?: { name?: string; cells?: Record<string, unknown> }[]
       }
       const sheets = Array.isArray(book.sheets) ? book.sheets : []
-      const idx = Math.max(0, Math.min(sheets.length - 1, (thread.anchor.page?.number ?? 1) - 1))
-      const targetSheet = sheets[idx]
+      const targetSheet =
+        sheets.find(
+          (s) => s.name && thread.page && s.name.toLowerCase() === thread.page.toLowerCase(),
+        ) ?? sheets[0]
       if (targetSheet) {
         targetSheet.cells ??= {}
         const cellRef =
-          thread.anchor.tag === 'cells' && thread.anchor.text
-            ? thread.anchor.text.split(':')[0]!.toUpperCase()
+          thread.element?.tag === 'cells' && thread.element.text
+            ? thread.element.text.split(':')[0]!.toUpperCase()
             : 'C2'
         const prev = targetSheet.cells[cellRef]
         if (wanted) {
@@ -171,11 +173,16 @@ async function applyKindEdit(
       const dgm = JSON.parse(text) as {
         pages?: { id: string; nodes?: { id: string; label?: string; text?: string }[] }[]
       }
-      const targetPage =
-        dgm.pages?.find((p) => p.id === thread.anchor.nodes?.page) ?? dgm.pages?.[0]
-      const targetNode =
-        targetPage?.nodes?.find((n) => thread.anchor.nodes?.ids.includes(n.id)) ??
-        targetPage?.nodes?.[0]
+      const wantedIds = thread.element?.nodes ?? []
+      let targetNode: { id: string; label?: string; text?: string } | undefined
+      for (const p of dgm.pages ?? []) {
+        const hit = p.nodes?.find((n) => wantedIds.includes(n.id))
+        if (hit) {
+          targetNode = hit
+          break
+        }
+      }
+      targetNode ??= dgm.pages?.[0]?.nodes?.[0]
       if (targetNode) {
         const nextLabel =
           wanted ??
@@ -199,8 +206,8 @@ async function applyKindEdit(
   // Canvas or Web HTML file.
   const hasCanvas = files.some((f) => f.path === 'canvas.json')
   const targetPath =
-    thread.anchor.path && files.some((f) => f.path === thread.anchor.path)
-      ? thread.anchor.path
+    thread.path && files.some((f) => f.path === thread.path)
+      ? thread.path
       : hasCanvas
         ? (files.find((f) => f.path.endsWith('.html'))?.path ?? 'index.html')
         : 'index.html'
@@ -239,7 +246,7 @@ export async function runCommentBatch(
   const { artifactId, threadIds, paceMs } = parsed
   const commentsRes = await call('read_comments', { id: artifactId })
   const rawThreads = (commentsRes.value.threads as ThreadRow[] | undefined) ?? []
-  const byId = new Map(rawThreads.map((t) => [t.id, t]))
+  const byId = new Map(rawThreads.map((t) => [t.thread, t]))
   let head = 1
   const initRead = await call('read_artifact', { id: artifactId })
   if (!initRead.isError && typeof initRead.value.head === 'number') {
@@ -252,7 +259,7 @@ export async function runCommentBatch(
   for (let i = 0; i < threadIds.length; i++) {
     if (turn.signal.aborted) return { reply: 'Stopped.', cancelled: true }
     const tid = threadIds[i]!
-    const thread = byId.get(tid) ?? { id: tid, anchor: {}, comments: [] }
+    const thread = byId.get(tid) ?? { thread: tid, comments: [] }
 
     if (paceMs > 0) {
       await turn.sleep(paceMs)
@@ -260,27 +267,36 @@ export async function runCommentBatch(
     }
 
     if (shouldAskQuestion(thread)) {
-      await call('reply_comment', {
+      const rep = await call('reply_comment', {
         id: artifactId,
-        threadId: tid,
-        body: 'Before I change this part, should I keep the current width or make it tighter?',
+        thread: tid,
+        text: 'Before I change this part, should I keep the current unit or drop it?',
       })
-      asked += 1
+      if (!rep.isError) asked += 1
       continue
     }
 
-    head = await applyKindEdit(call, artifactId, head, thread, i)
-    if (turn.signal.aborted) return { reply: 'Stopped.', cancelled: true }
+    // Limit artifact version writes to at most 2–3 per batch so large multi-artifact runs stay
+    // well inside the 60-writes/min MCP rate limit while still exercising multi-version batch folding.
+    const shouldWriteVersion =
+      threadIds.length <= 3 ||
+      i === 0 ||
+      i === Math.floor(threadIds.length / 2) ||
+      requestedReplacement(thread.comments.at(-1)?.text ?? '') !== null
+    if (shouldWriteVersion) {
+      head = await applyKindEdit(call, artifactId, head, thread, i)
+      if (turn.signal.aborted) return { reply: 'Stopped.', cancelled: true }
+    }
 
-    const lastBody = thread.comments.at(-1)?.body ?? ''
+    const lastBody = thread.comments.at(-1)?.text ?? ''
     const wanted = requestedReplacement(lastBody)
-    await call('reply_comment', {
+    const rep = await call('reply_comment', {
       id: artifactId,
-      threadId: tid,
-      body: wanted ? `Updated to "${wanted}".` : `Updated as requested (v${head}).`,
+      thread: tid,
+      text: wanted ? `Updated to "${wanted}".` : `Updated as requested (v${head}).`,
     })
-    await call('resolve_comment', { id: artifactId, threadId: tid })
-    fixed += 1
+    const res = await call('resolve_comment', { id: artifactId, thread: tid })
+    if (!rep.isError && !res.isError) fixed += 1
   }
 
   const parts: string[] = []

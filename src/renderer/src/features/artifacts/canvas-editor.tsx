@@ -1689,7 +1689,7 @@ export const CanvasEditor = memo(function CanvasEditor({
             version={version}
             commentMode={viewerMode === 'comment' && !readOnly}
             editorFrames={editorFrames}
-            onReveal={revealFrame}
+            onMove={moveTo}
           />
         )}
         {opened && openedPage && focused === opened.id && faultOf(openedPage) === null && (

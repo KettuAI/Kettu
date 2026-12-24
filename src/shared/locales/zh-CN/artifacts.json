@@ -877,6 +877,7 @@
     "reviewDone": "这一批改完了",
     "reviewChangedCount_other": "{{count}} 条改好",
     "reviewAsksCount_other": "{{count}} 条等你回答",
+    "reviewSep": "，",
     "reviewAllDone": "这一轮都看完了",
     "reviewDoneWithDrafts_other": "看完了，{{count}} 条要再改一次",
     "resolvedCount_other": "{{count}} 条已解决",

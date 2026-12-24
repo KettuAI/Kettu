@@ -322,12 +322,13 @@ export function useViewerTools(input: ToolsInput) {
   // On a zoomed-out canvas document (no frame opened), CanvasCommentPins draws crisp screen-space
   // + clustered pins over the frames, so suppress duplicate scaled pins inside the background iframes.
   const canvasOverview = !!input.doc && !input.opened
+  const showResolved = input.right === 'comments' && tab === 'resolved'
   useEffect(() => {
     if (!editor || !shown) return
     editor.setPins(
       latest && commentsOpen && !canvasOverview
         ? pinsFor(threads, shown, {
-            resolved: tab === 'resolved',
+            resolved: showResolved,
             active: openThread?.id ?? selected,
             activeThreadIds,
             heldIds,
@@ -341,7 +342,7 @@ export function useViewerTools(input: ToolsInput) {
     latest,
     commentsOpen,
     canvasOverview,
-    tab,
+    showResolved,
     selected,
     openThread?.id,
     activeThreadIds,
@@ -1485,7 +1486,7 @@ export function useViewerTools(input: ToolsInput) {
     () => ({
       activeThreadIds,
       heldIds,
-      showResolved: tab === 'resolved',
+      showResolved,
       canRepin,
       repin: repinThread,
       warnNowhereToPin,
@@ -1503,7 +1504,7 @@ export function useViewerTools(input: ToolsInput) {
     [
       activeThreadIds,
       heldIds,
-      tab,
+      showResolved,
       canRepin,
       repinThread,
       warnNowhereToPin,

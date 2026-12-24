@@ -255,17 +255,29 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const diagramPageId = diagram?.diagram.pages[diagramPage]?.id ?? null
   // An agent's newest version, which what it changed compares with the version before: a frame,
   // the web page, a slide.
+  const commentBatches = useCommentBatches(id)
   const lastWrite = versions?.[0] ?? null
   const agentWrite =
     lastWrite && lastWrite.author !== null && lastWrite.version > 1 && lastWrite.version === head
       ? { before: lastWrite.version - 1, after: lastWrite.version }
       : null
-  // While a range is new to the user, before and after compares the same versions.
+  const latestBatch = commentBatches?.[0] ?? null
+  const batchCompare =
+    latestBatch &&
+    (latestBatch.status === 'completed' || latestBatch.status === 'stopped') &&
+    latestBatch.afterVersion !== null &&
+    latestBatch.afterVersion === head &&
+    latestBatch.beforeVersion < latestBatch.afterVersion
+      ? { before: latestBatch.beforeVersion, after: latestBatch.afterVersion }
+      : null
+  // While a range is new to the user, before and after compares the same versions; a finished
+  // comment batch compares its two ends so multi-version batches diff as one change.
   const walkRange = useArtifactWalk((s) => s.ranges[id] ?? null)
   const compareRange =
-    walkRange && walkRange.to === head
+    batchCompare ??
+    (walkRange && walkRange.to === head
       ? { before: walkRange.from, after: walkRange.to }
-      : agentWrite
+      : agentWrite)
   const pageChanges = useChanges(
     id,
     compareRange?.before ?? null,
@@ -334,7 +346,6 @@ export default function ArtifactViewer(place: ViewerPlace) {
   useEffect(() => editor?.restyle(), [editor, dark])
   const editing = useEditorState(editor)
   const { threads, error: commentsError } = useComments(id)
-  const commentBatches = useCommentBatches(id)
   const agentWork = useArtifactAgentWork(
     artifact.presence,
     threads,

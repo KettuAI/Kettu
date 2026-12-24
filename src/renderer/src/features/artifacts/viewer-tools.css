@@ -344,7 +344,7 @@
 .k-vt-row__meta {
   display: flex;
   align-items: center;
-  gap: calc(6px * var(--spacing-scale));
+  gap: calc(8px * var(--spacing-scale));
   min-width: 0;
   height: calc(24px * var(--ui-scale));
 }

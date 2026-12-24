@@ -90,16 +90,19 @@ export function RunningBatchNotice({
   const rest = (
     <>
       {activeSnippet && (
-        <button
-          type="button"
-          className="k-cnotice__jump"
-          onClick={() => running.activeThread && onRevealThread(running.activeThread)}
-        >
-          {` · ${activeSnippet}`}
-        </button>
+        <>
+          <span>{'\u00A0· '}</span>
+          <button
+            type="button"
+            className="k-cnotice__jump"
+            onClick={() => running.activeThread && onRevealThread(running.activeThread)}
+          >
+            {activeSnippet}
+          </button>
+        </>
       )}
       {running.queuedCount > 0 && (
-        <span>{` · ${t('comments.batchQueuedMore', { count: running.queuedCount })}`}</span>
+        <span>{`\u00A0· ${t('comments.batchQueuedMore', { count: running.queuedCount })}`}</span>
       )}
     </>
   )
@@ -199,7 +202,9 @@ export function ReviewBatchNotice({
   return (
     <Notice
       lead={lead}
-      rest={parts.length > 0 ? <span>{` · ${parts.join(', ')}`}</span> : null}
+      rest={
+        parts.length > 0 ? <span>{`\u00A0· ${parts.join(t('comments.reviewSep'))}`}</span> : null
+      }
       keepRest
       actions={[
         {

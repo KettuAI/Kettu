@@ -125,21 +125,21 @@ export function CommentSendControl({
       const targetEl = event.target as HTMLElement | null
       if (!targetEl) return
       if (popRef.current?.contains(targetEl) || btnRef.current?.contains(targetEl)) return
-      if (targetEl.closest('.ui-as-popover, [role="menu"]')) return
+      if (targetEl.closest('.ui-as-popover, .ui-as-menu, [role="menu"]')) return
       onOpenChange(false)
     }
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        event.stopPropagation()
-        onOpenChange(false)
-      }
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (document.querySelector('.ui-as-menu, [role="menu"]')) return
+      event.preventDefault()
+      event.stopPropagation()
+      onOpenChange(false)
     }
     window.addEventListener('pointerdown', onDown, true)
-    window.addEventListener('keydown', onKey, true)
+    window.addEventListener('keydown', onKey)
     return () => {
       window.removeEventListener('pointerdown', onDown, true)
-      window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('keydown', onKey)
     }
   }, [open, onOpenChange])
 
@@ -160,6 +160,7 @@ export function CommentSendControl({
         (outcome) => {
           setNote('')
           setFailed(null)
+          onSetHoldAll(false, [])
           onOpenChange(false)
           if (outcome === 'sent') {
             const label = targetName(targets, target)
@@ -191,6 +192,7 @@ export function CommentSendControl({
     failed,
     target,
     note,
+    onSetHoldAll,
     onOpenChange,
     targetName,
     targets,
