@@ -23,12 +23,12 @@ import {
   PREVIEW_SLICE_BYTES,
   readBoundedHeadTail,
   readJsonBounded,
-  readTextBounded,
   sanitizePreviewText,
   sanitizeSnippet,
   tailLines,
   toIsoTimestamp,
 } from './bounded-io'
+import { readNewestTurns } from './newest-lines'
 import type {
   DiskListResult,
   DiskPreviewData,
@@ -238,22 +238,8 @@ async function previewGenericJsonlFile(
   })
 }
 
-async function extractGenericJsonlTurns(file: string): Promise<DiskReplicaTurn[]> {
-  const content = await readTextBounded(file)
-  if (!content) return []
-  const turns: DiskReplicaTurn[] = []
-  for (const line of content.split(/\r?\n/)) {
-    if (!line.trim()) continue
-    const parsed = parseGenericJsonlLine(line)
-    if (parsed?.role && parsed.text) {
-      turns.push({
-        role: parsed.role,
-        text: parsed.text,
-        ...(parsed.at !== undefined ? { at: parsed.at } : {}),
-      })
-    }
-  }
-  return turns
+function extractGenericJsonlTurns(file: string): Promise<DiskReplicaTurn[]> {
+  return readNewestTurns(file, parseGenericJsonlLine)
 }
 
 // ============================================================================
@@ -574,21 +560,7 @@ export const copilotDiskReader: DiskSessionReader = {
   async extractTurns(ctx, nativeSessionId, hintFile): Promise<DiskReplicaTurn[]> {
     const file = await copilotEventsFile(ctx, nativeSessionId, hintFile)
     if (!file) return []
-    const content = await readTextBounded(file)
-    if (!content) return []
-    const turns: DiskReplicaTurn[] = []
-    for (const line of content.split(/\r?\n/)) {
-      if (!line.trim()) continue
-      const parsed = parseCopilotEventLine(line)
-      if (parsed?.role && parsed.text) {
-        turns.push({
-          role: parsed.role,
-          text: parsed.text,
-          ...(parsed.at !== undefined ? { at: parsed.at } : {}),
-        })
-      }
-    }
-    return turns
+    return readNewestTurns(file, parseCopilotEventLine)
   },
 }
 

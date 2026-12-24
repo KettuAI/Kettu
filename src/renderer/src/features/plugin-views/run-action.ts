@@ -5,6 +5,7 @@ import { answerClick, type ClickedAction } from '@renderer/features/slots/answer
 import { focusedPane } from '@renderer/features/split/layout'
 import { hostAt } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { currentLocale } from '@renderer/lib/i18n'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { paneProjectPath, sessionsShown, useViewStore } from '@renderer/stores/view'
 
@@ -26,6 +27,11 @@ export function placeInFront(host: string | null): PluginViewPlace {
 export function runPluginAction(target: PluginActionTarget): Promise<void> {
   const { hostId, pluginId, actionId } = target
   return answerClick(target, () =>
-    hostAt(hostId, 'plugins.actionRun', { pluginId, actionId, ...placeInFront(hostId) }),
+    hostAt(hostId, 'plugins.actionRun', {
+      pluginId,
+      actionId,
+      ...placeInFront(hostId),
+      locale: currentLocale(),
+    }),
   )
 }

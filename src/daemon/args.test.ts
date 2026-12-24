@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { parseCommand } from './args'
+import { LOG_PROCESSES, noRecordsText } from './logs'
 
 const ssh = (target: string) => parseCommand(['hosts', 'ssh', target])
 
@@ -47,5 +48,37 @@ describe('kettu hosts ssh', () => {
       kind: 'hosts-ssh',
       address: { target: 'user@host', sshPort: 2222 },
     })
+  })
+})
+
+describe('kettu logs --process', () => {
+  const logs = (...options: string[]) => parseCommand(['logs', ...options])
+
+  it('refuses an unknown name and lists the known ones, as --level does', () => {
+    for (const name of ['nosuchproc', '', 'Daemon']) {
+      expect(logs('--process', name), name).toEqual({
+        kind: 'usage',
+        message:
+          'The process is daemon, agent-host, remote-host, terminal-host, plugin-host or ' +
+          `device-host, not '${name}'`,
+      })
+    }
+    expect(logs('--level', 'bogus')).toMatchObject({ kind: 'usage' })
+  })
+
+  it('takes every process that logs into the folder', () => {
+    for (const name of LOG_PROCESSES) {
+      expect(logs('--process', name)).toMatchObject({ kind: 'logs', process: name })
+    }
+    expect(logs()).toMatchObject({ kind: 'logs', process: null })
+  })
+
+  it('says so when a known process has no records', () => {
+    const all = { process: null, level: null, op: null, since: null, until: null }
+    expect(noRecordsText(all)).toBeNull()
+    expect(noRecordsText({ ...all, process: 'daemon' })).toBe('No records from daemon.')
+    expect(noRecordsText({ ...all, process: 'daemon', since: 1 })).toBe(
+      'No records from daemon match the other options.',
+    )
   })
 })

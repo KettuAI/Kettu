@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto'
-import { access, constants, rm, stat } from 'node:fs/promises'
+import { access, constants, stat } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { app, autoUpdater as squirrel, BrowserWindow, dialog, shell } from 'electron'
 import type { AppUpdater, CancellationToken, ProgressInfo, UpdateFileInfo } from 'electron-updater'
@@ -67,6 +67,13 @@ import {
 import type { SettingsSection } from './settings-schema'
 import { readBody } from './read-body'
 import { cleanupStaleUpdateCache, updaterCacheDir } from './update-cache'
+import {
+  ChannelChecks,
+  removeOwnPackage,
+  settles,
+  type ChannelCheck,
+  type OwnPackage,
+} from './update-channel'
 import {
   clearUpdateHandoff,
   isSafeWindowsExecutableName,
@@ -293,7 +300,6 @@ interface NsisUpdaterInternals {
     file?: string | null
     packageFile?: string | null
     downloadedFileInfo?: { isAdminRightsRequired?: boolean } | null
-    clear?: () => Promise<void>
   } | null
 }
 
@@ -305,6 +311,8 @@ interface AppImageUpdaterInternals {
 /** Subset of electron-updater's AppUpdater internals cleared only if a cancelled download hangs. */
 interface AppUpdaterInternals {
   downloadPromise?: Promise<unknown> | null
+  /** The release the last check found, which a download takes. */
+  updateInfoAndProvider?: unknown
   closeServerIfExists?: () => void
 }
 
@@ -586,9 +594,15 @@ export class Updater {
   private stagedChannel: UpdateChannel | null = null
   /** Monotonic generation incremented on every release channel switch to drop stale events. */
   private channelGeneration = 0
-  /** Channel generation and channel captured by the active `runCheck`, when one is running. */
-  private activeCheckGeneration: number | null = null
-  private activeCheckChannel: UpdateChannel | null = null
+  /** The check `runCheck` works on, which may still wait for the one before it. */
+  private activeCheck: ChannelCheck | null = null
+  private readonly channelChecks = new ChannelChecks(log)
+  /** What electron-updater kept of the check whose update is offered. */
+  private foundRelease: unknown = null
+  /** The release a download was started for, until its package is discarded. */
+  private ownPackage: OwnPackage | null = null
+  /** Ends once the packages of earlier channels are deleted. */
+  private discarding: Promise<void> = Promise.resolve()
   /** Channel generation and id captured by the active `startDownload`, when one is running. */
   private activeDownloadGeneration: number | null = null
   private activeDownloadId = 0
@@ -2583,78 +2597,59 @@ export class Updater {
   }
 
   settingsChanged(settings: SettingsFile, changed: Set<SettingsSection>): void {
-    let resetBetaToStable = false
-    let betaResetGen = this.channelGeneration
-    let pendingDownload: Promise<void> | null = null
-    let pendingCheck: Promise<void> | null = null
+    let discarded = false
     if (changed.has('updates')) {
-      const nextChannel: UpdateChannel = settings.updates.channel === 'beta' ? 'beta' : 'stable'
-      const prevChannel = this.lastChannel
-      if (nextChannel !== prevChannel) {
-        this.lastChannel = nextChannel
-        this.channelGeneration++
-        if (prevChannel === 'stable' && nextChannel === 'beta') {
-          this.publish()
-          // Opting into beta checks immediately; returning to stable never downgrades.
-          void this.check()
-        } else if (prevChannel === 'beta' && nextChannel === 'stable') {
-          if (this.hasDiscardableBetaState()) {
-            resetBetaToStable = true
-            betaResetGen = this.channelGeneration
-            pendingDownload = this.activeDownloadPromise
-            pendingCheck = this.checking
-            this.resetPendingBetaUpdate()
-          } else {
-            this.publish()
-          }
-        } else {
-          this.publish()
-        }
+      const next: UpdateChannel = settings.updates.channel === 'beta' ? 'beta' : 'stable'
+      const previous = this.lastChannel
+      if (next !== previous) {
+        this.lastChannel = next
+        discarded = this.switchChannel(previous, next)
       }
     }
     if (!this.updater) return
-    void this.updater.then(async (updater) => {
+    void this.updater.then((updater) => {
       if (changed.has('proxy')) void this.applyProxy(updater, settings)
       if (changed.has('updates') || changed.has('cloud')) this.sourceChanged()
-      if (!changed.has('updates')) return
-      if (resetBetaToStable) {
-        updater.autoInstallOnAppQuit = false
-        await Promise.allSettled([
-          pendingDownload ?? Promise.resolve(),
-          pendingCheck ?? Promise.resolve(),
-        ])
-        if (this.channelGeneration !== betaResetGen) return
-        await this.clearStagedPackage(updater)
-        if (this.channelGeneration !== betaResetGen) return
-        this.applyInstallOnQuit(updater, this.deps.settings())
-        if (this.status.state.kind !== 'off') {
-          void this.runCheck(false)
-        }
-        return
-      }
-      this.applyUpdateChoice(settings)
+      if (changed.has('updates') && !discarded) this.applyUpdateChoice(settings)
     })
   }
 
-  /** Whether switching `beta -> stable` has an uninstalled beta update or in-flight beta check to discard. */
-  private hasDiscardableBetaState(): boolean {
+  /**
+   * Voids the check in progress, discards what the previous channel left uninstalled and checks
+   * the new one. Returns whether there was an update to discard.
+   */
+  private switchChannel(previous: UpdateChannel, next: UpdateChannel): boolean {
+    const unfinished = this.checking !== null || this.channelChecks.busy
+    const discard = this.hasDiscardableUpdate(previous)
+    this.channelGeneration++
+    if (discard) {
+      const download = this.activeDownloadPromise
+      const updater = this.loadedUpdater
+      this.resetPendingUpdate()
+      if (updater) this.discardPackage(updater, download)
+    } else {
+      this.publish()
+    }
+    // Opting into beta checks immediately; returning to stable never downgrades.
+    if (next === 'beta') void this.check()
+    else if ((discard || unfinished) && this.status.state.kind !== 'off') void this.runCheck(false)
+    return discard
+  }
+
+  /** Whether a switch away from `previous` leaves an uninstalled update or a check of it behind. */
+  private hasDiscardableUpdate(previous: UpdateChannel): boolean {
     const { kind } = this.status.state
     if (kind === 'off' || kind === 'idle') return false
     if (kind === 'checking') {
-      return this.activeCheckChannel === 'beta' || this.stagedChannel === 'beta'
+      return this.activeCheck?.channel === previous || this.stagedChannel === previous
     }
-    if (this.stagedChannel === 'stable') return false
-    return (
-      kind === 'available' ||
-      kind === 'downloading' ||
-      kind === 'ready' ||
-      kind === 'moving' ||
-      kind === 'error'
-    )
+    if (this.stagedChannel !== null && this.stagedChannel !== previous) return false
+    // A stable update that is ready suits beta too: it stays until beta has a newer one.
+    return previous === 'beta' || (kind !== 'ready' && kind !== 'moving')
   }
 
-  /** Synchronously cancels and clears any pre-install beta state when switching back to stable. */
-  private resetPendingBetaUpdate(): void {
+  /** Synchronously cancels and clears any pre-install state of the channel switched away from. */
+  private resetPendingUpdate(): void {
     const token = this.cancellation
     this.cancellation = null
     this.downloadActive = false
@@ -2681,6 +2676,7 @@ export class Updater {
     this.lastAvailable = null
     this.lastFiles = []
     this.run = null
+    this.foundRelease = null
     this.stagedChannel = null
     this.squirrelPreparing = null
     this.alreadyLaunchedInstaller = false
@@ -2690,8 +2686,15 @@ export class Updater {
     this.dispatch({ type: 'channel-reset', checkedAt: null })
   }
 
-  /** Clears staged installer artifacts, quit-install hooks, and handoff state for a discarded update. */
-  private async clearStagedPackage(updater: AppUpdater): Promise<void> {
+  /**
+   * Deletes the package downloaded for a discarded update once its download ended, and clears the
+   * quit-install hooks and handoff state with it. Checks wait for this.
+   */
+  private discardPackage(
+    updater: AppUpdater,
+    download: Promise<unknown> | null = null,
+    file: string | null = null,
+  ): void {
     updater.autoInstallOnAppQuit = false
     const internals = updater as unknown as NsisUpdaterInternals & AppUpdaterInternals
     try {
@@ -2699,18 +2702,24 @@ export class Updater {
     } catch {
       // Ignore already-closed macOS proxy server.
     }
-    try {
-      await internals.downloadedUpdateHelper?.clear?.()
-    } catch (error) {
-      log.debug(`Could not clear electron-updater staged cache: ${errorMessage(error)}`)
-    }
+    const helper = internals.downloadedUpdateHelper
+    const downloaded = [file, helper?.file, helper?.packageFile].filter((path) => path != null)
+    // The updater makes a new one, as clearing this one would empty its whole folder.
+    if (helper) internals.downloadedUpdateHelper = null
+    const own = this.ownPackage
+    this.ownPackage = null
     const cacheDir =
       this.deps.cacheDir ?? (process.env.VITEST ? null : updaterCacheDir(this.platform))
-    if (cacheDir) {
-      await rm(join(cacheDir, 'pending'), { recursive: true, force: true }).catch(() => undefined)
-    }
-    await clearUpdateHandoff(this.userDataDir()).catch(() => undefined)
-    await this.deps.clearUpdateResume?.().catch(() => undefined)
+    this.discarding = this.discarding
+      .then(async () => {
+        if (download) await settles(download)
+        if (cacheDir) await removeOwnPackage(cacheDir, own, downloaded, log)
+        await clearUpdateHandoff(this.userDataDir()).catch(() => undefined)
+        await this.deps.clearUpdateResume?.()
+      })
+      .catch((error: unknown) => {
+        log.debug(`Could not clear a discarded update: ${errorMessage(error)}`)
+      })
   }
 
   /** Machine-local release channel (`'stable'` or `'beta'`). */
@@ -2742,7 +2751,7 @@ export class Updater {
   }
 
   private recordCheck(latest: string): void {
-    if ((this.activeCheckChannel ?? this.updateChannel()) !== 'stable') return
+    if ((this.activeCheck?.channel ?? this.updateChannel()) !== 'stable') return
     this.deps.appState.update({ stableCheck: { at: this.now(), latest } })
   }
 
@@ -2898,7 +2907,7 @@ export class Updater {
             userAgent: updaterUserAgent(current, process.platform, process.arch),
             log,
             choice: () => this.sourceChoice(),
-            channel: () => this.updateChannel(),
+            channel: () => this.channelChecks.running?.channel ?? this.updateChannel(),
             rolloutSeed: () => this.rolloutSeed(),
             manual: () => this.manual,
             readyVersion: () =>
@@ -2913,7 +2922,7 @@ export class Updater {
             cachedList: () => this.deps.appState.get().updateSources,
             saveList: (list) => this.deps.appState.update({ updateSources: list }),
             checked: (run) => {
-              this.run = run
+              if (!this.staleCheck()) this.run = run
             },
             downloadSource: () => this.run?.current ?? null,
             downloader: (download) => {
@@ -2931,28 +2940,19 @@ export class Updater {
         // Releases carry no NSIS blockmap, so the Windows installer always downloads whole.
         autoUpdater.disableDifferentialDownload = this.platform === 'win32'
         autoUpdater.on('checking-for-update', () => {
-          if (
-            this.activeCheckGeneration !== null &&
-            this.activeCheckGeneration !== this.channelGeneration
-          ) {
-            return
-          }
+          if (this.staleCheck()) return
           this.dispatch({ type: 'checking', manual: this.manual })
         })
         autoUpdater.on('update-available', (info) => {
-          if (
-            this.activeCheckGeneration !== null &&
-            this.activeCheckGeneration !== this.channelGeneration
-          ) {
-            return
-          }
+          if (this.staleCheck()) return
+          this.foundRelease = (autoUpdater as unknown as AppUpdaterInternals).updateInfoAndProvider
           this.recordCheck(info.version)
           this.cacheUpdaterReleaseNotes(info.version, info.releaseNotes, info.releaseDate)
           if (!this.newerThanReady(info.version)) {
             log.info(`${info.version} is downloaded already and waits for a restart`)
             return
           }
-          this.stagedChannel = this.activeCheckChannel ?? this.updateChannel()
+          this.stagedChannel = this.activeCheck?.channel ?? this.updateChannel()
           this.lastAvailable = info.version
           this.lastFiles = info.files
           // An automatic download, which the check starts as it ends, is the updater's own.
@@ -2961,23 +2961,17 @@ export class Updater {
           this.applyInstallOnQuit(autoUpdater, this.deps.settings())
         })
         autoUpdater.on('update-not-available', (info) => {
-          if (
-            this.activeCheckGeneration !== null &&
-            this.activeCheckGeneration !== this.channelGeneration
-          ) {
-            return
-          }
+          if (this.staleCheck()) return
           if (info?.version) {
             this.cacheUpdaterReleaseNotes(info.version, info.releaseNotes, info.releaseDate)
           }
           const clearReady =
             this.status.state.kind === 'ready' &&
-            this.stagedChannel !== null &&
-            this.stagedChannel !== this.updateChannel()
+            this.stagedChannel === 'beta' &&
+            this.updateChannel() === 'stable'
           if (clearReady) {
             this.stagedChannel = null
-            autoUpdater.autoInstallOnAppQuit = false
-            void this.clearStagedPackage(autoUpdater)
+            this.discardPackage(autoUpdater)
           }
           this.recordCheck(app.getVersion())
           this.lastAvailable = null
@@ -3009,8 +3003,7 @@ export class Updater {
             log.info(
               `Discarded completed update ${info.version} because release channel changed mid-download`,
             )
-            autoUpdater.autoInstallOnAppQuit = false
-            void this.clearStagedPackage(autoUpdater)
+            this.discardPackage(autoUpdater, null, info.downloadedFile)
             return
           }
           if (this.downloadActive) {
@@ -3076,12 +3069,7 @@ export class Updater {
         })
         autoUpdater.on('error', (error) => {
           if (this.downloadActive) return
-          if (
-            this.activeCheckGeneration !== null &&
-            this.activeCheckGeneration !== this.channelGeneration
-          ) {
-            return
-          }
+          if (this.staleCheck()) return
           if (isCancellationError(error, this.CancellationError)) {
             log.debug(`Ignored updater cancellation error: ${errorMessage(error)}`)
             return
@@ -3144,23 +3132,35 @@ export class Updater {
     await this.runCheck(false)
   }
 
+  /** Whether the current check, or the one an event comes from, is of a channel switched away from. */
+  private staleCheck(): boolean {
+    const check = this.channelChecks.running ?? this.activeCheck
+    return check !== null && check.generation !== this.channelGeneration
+  }
+
   private runCheck(manual: boolean): Promise<void> {
-    if (this.checking && this.activeCheckGeneration === this.channelGeneration) {
+    if (this.checking && this.activeCheck?.generation === this.channelGeneration) {
       // A manual check during an automatic one takes over its error reporting.
       if (manual) this.manual = true
       return this.checking
     }
     this.manual = manual
     const checkGen = this.channelGeneration
-    this.activeCheckGeneration = checkGen
-    this.activeCheckChannel = this.updateChannel()
+    const check: ChannelCheck = { channel: this.updateChannel(), generation: checkGen }
+    this.activeCheck = check
     const errorsBefore = this.errorEvents
     let loaded = false
     const checkPromise = this.load()
-      .then((updater) => {
+      .then(async (updater) => {
         loaded = true
+        await this.discarding
         if (checkGen !== this.channelGeneration) return null
-        return updater.checkForUpdates()
+        if (this.channelChecks.busy) {
+          this.dispatch({ type: 'checking', manual: this.manual })
+          await this.channelChecks.previousEnded(updater)
+        }
+        if (checkGen !== this.channelGeneration) return null
+        return this.channelChecks.run(updater, check)
       })
       .then(
         (result) => {
@@ -3210,8 +3210,7 @@ export class Updater {
       .finally(() => {
         if (this.checking === checkPromise) {
           this.checking = null
-          this.activeCheckGeneration = null
-          this.activeCheckChannel = null
+          this.activeCheck = null
         }
       })
     this.checking = checkPromise
@@ -3226,6 +3225,7 @@ export class Updater {
     const downloadGen = this.channelGeneration
     const downloadId = ++this.activeDownloadId
     this.activeDownloadGeneration = downloadGen
+    this.ownPackage = { version, files: this.lastFiles }
     if (this.stagedChannel === null) {
       this.stagedChannel = this.updateChannel()
     }
@@ -3515,6 +3515,10 @@ export class Updater {
           return
         }
         let download: Promise<string[]>
+        // A check left behind on a switch of channels may have ended since and put its own here.
+        if (this.foundRelease) {
+          ;(updater as unknown as AppUpdaterInternals).updateInfoAndProvider = this.foundRelease
+        }
         try {
           download = updater.downloadUpdate(attempt ?? undefined)
         } catch (error) {

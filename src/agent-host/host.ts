@@ -4166,6 +4166,7 @@ export class AgentHost {
               ...(meta?.changedFiles ? { changedFiles: meta.changedFiles } : {}),
               ...(meta?.backgroundTasks ? { backgroundTasks: meta.backgroundTasks } : {}),
               ...(meta?.soundScenario ? { soundScenario: meta.soundScenario } : {}),
+              ...(meta?.parts ? { parts: meta.parts } : {}),
               title,
               body,
               ...(request?.allow
@@ -12270,9 +12271,10 @@ export class AgentHost {
       },
       ...this.pluginInterface.handlers,
       'plugins.refs': () => ({ plugins: this.plugins.refSources() }),
-      'plugins.mentionSearch': ({ pluginId, source, query }) =>
-        this.pluginRefs.search(pluginId, source, query),
-      'plugins.linkCard': ({ pluginId, link, url }) => this.pluginRefs.card(pluginId, link, url),
+      'plugins.mentionSearch': ({ pluginId, source, query, locale }) =>
+        this.pluginRefs.search(pluginId, source, query, locale),
+      'plugins.linkCard': ({ pluginId, link, url, locale }) =>
+        this.pluginRefs.card(pluginId, link, url, locale),
       'links.preview': ({ url }) => this.webPreviews.preview(url),
       'plugins.resources': async ({ kind }) => ({ items: await this.plugins.resources(kind) }),
       'plugins.templates': async () => ({

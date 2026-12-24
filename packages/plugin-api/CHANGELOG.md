@@ -4,6 +4,12 @@ What a plugin's author may notice, by the version of Kettu that brings it.
 
 ## Kettu 0.1.105
 
+- **`locale` is the language of the app that asks.** One computer can be open in several apps at
+  once, such as its own window and a browser in another language. `view.data`, `view.action`,
+  `ui.message`, `action.run` and the `slot`, `mention` and `link` calls now carry the language of
+  the one that asks, for that call only. They carried the computer's, which is still what a
+  schedule, an event, an older app and `app.locale` give. Answer in the `locale` of the call, and
+  do not keep an answer for another language.
 - **A `cursor` of `null` is the first page**, in every call that pages: `files.list`,
   `files.search`, `git.changes`, `git.log`, `workspace.tasks`, `workspace.artifacts` and
   `usage.buckets.list`. A loop can start with `let cursor = null` and hand each `nextCursor` on.
