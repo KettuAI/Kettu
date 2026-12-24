@@ -230,10 +230,39 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
     expect(codexWindow(provider, binding, 'own')).toEqual({ tokens: 500_000, guessed: false })
     expect(codexWindow(provider, binding, 'filled')).toEqual({ tokens: 1_000_000, guessed: true })
     expect(codexWindow(provider, binding, 'none')).toBeNull()
-    expect(codexWindow(provider, { ...binding, contextWindow: 300_000 }, 'filled')).toEqual({
-      tokens: 300_000,
+    expect(codexWindow(provider, { ...binding, contextWindow: 400_000 }, 'filled')).toEqual({
+      tokens: 400_000,
       guessed: false,
     })
+  })
+
+  it('gives Claude Code no window written for another model (#10939)', () => {
+    const provider = makeProvider({
+      models: [
+        { id: 'known', contextWindow: 1_000_000, price: null, enabled: true, source: 'synced' },
+        { id: 'unknown', contextWindow: null, price: null, enabled: true, source: 'synced' },
+      ],
+    })
+    const envFor = (model: string, contextWindow?: number) =>
+      buildSessionProviderLaunch({
+        harnessId: 'claude-code',
+        provider,
+        // As an import of a gateway's settings.json left it: its largest window beside one model.
+        binding: { providerId: provider.id, mainModel: 'first-used', contextWindow },
+        protocol: 'anthropic',
+        model,
+        baseUrl: 'http://127.0.0.1:3425',
+        apiKey: 'local',
+      }).claudeFlagEnv ?? {}
+    expect(envFor('known', 4_194_304).CLAUDE_CODE_MAX_CONTEXT_TOKENS).toBe('1000000')
+    const unknown = envFor('unknown', 4_194_304)
+    expect(unknown.CLAUDE_CODE_MAX_CONTEXT_TOKENS).toBe('')
+    // The empty value covers the one the user's settings.json holds.
+    const settings = { env: { CLAUDE_CODE_MAX_CONTEXT_TOKENS: '4194304', ...unknown } }
+    expect(contextWindow(compactWindows(settings, {}), 'unknown', null)).toBeNull()
+    expect(contextWindow(compactWindows(settings, {}), 'unknown', 200_000)).toBe(200_000)
+    // A size picked in Settings is for every model of the provider.
+    expect(envFor('unknown', 400_000).CLAUDE_CODE_MAX_CONTEXT_TOKENS).toBe('400000')
   })
 
   it('Codex 正确生成 bearer / x-api-key 与 http_headers 线程配置', () => {

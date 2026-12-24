@@ -6,7 +6,6 @@ import { encodeProviderModelChoice } from '@shared/agent-providers'
 import { applyProviderModelToggle } from '@shared/provider-mutation-queue'
 import { seriesSuccessor } from '@shared/provider-new-models'
 import type { ModelProvider, ProviderModel, ProviderProtocol } from '@shared/providers'
-import type { AgentId } from '@shared/thread'
 import type { PickerModel } from '@renderer/components/affect/model-picker'
 import { ProviderModelMark } from '@renderer/features/session/composer/model-mark'
 import { makerRank } from '@renderer/features/settings/providers/model-makers'
@@ -87,7 +86,6 @@ export function offMenuRows(
   t: TFunction<'composer'>,
   tSettings: TFunction<'settings'>,
   providers: readonly ModelProvider[],
-  agentId: AgentId,
 ): PickerModel[] {
   return providers
     .filter((provider) => !provider.disabled && !providerTrouble(tSettings, provider)?.blocks)
@@ -110,7 +108,6 @@ export function offMenuRows(
               providerIcon={provider.icon}
               presetId={provider.presetId}
               isLocal={provider.isLocal}
-              agentId={agentId}
             />
           ),
         })),

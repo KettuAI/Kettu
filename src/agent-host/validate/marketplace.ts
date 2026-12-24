@@ -14,6 +14,7 @@ import {
   LISTING_CATEGORIES_MAX,
   LISTING_EXAMPLES_MAX,
   LISTING_SCREENSHOTS,
+  MARKET_ICON_TYPES,
   LISTING_LOCALES_MAX,
   LOCALE_CODE,
   LISTING_LINE_CHARS,
@@ -24,7 +25,9 @@ import {
   type ListingLocales,
   type ListingTextWrite,
   type ListingVisibility,
+  type MarketIconType,
   type PublishListingText,
+  type PublishScreenshot,
 } from '@shared/market-publish'
 import { isLocale } from '@shared/locale'
 import type { Platform } from '@shared/platform'
@@ -97,6 +100,7 @@ import {
   relativePath,
   URL_CHARS,
   absolutePath,
+  PATH_CHARS,
 } from './fields'
 
 /** Params that hold at most a `refresh` flag, which skips a cache. */
@@ -844,7 +848,32 @@ export function publishListingText(value: unknown): PublishListingText {
     ...(category !== undefined ? { category } : {}),
     ...(locales !== undefined ? { locales } : {}),
     ...withoutNull(listingExtras(o)),
+    ...(o.screenshots !== undefined ? { screenshots: publishScreenshots(o.screenshots) } : {}),
   }
+}
+
+/** A first publish's screenshots: files of its folder by path, and images by their bytes. */
+function publishScreenshots(value: unknown): PublishScreenshot[] {
+  if (!Array.isArray(value) || value.length > LISTING_SCREENSHOTS.max) {
+    throw invalidParams(`listing.screenshots must be at most ${LISTING_SCREENSHOTS.max} images`)
+  }
+  return value.map((item) => {
+    const o = fields(item)
+    if (o.path === undefined) return screenshotUpload(o)
+    const path = string(o, 'path', PATH_CHARS)
+    if (path === '') throw invalidParams('path must name a file')
+    return { path }
+  })
+}
+
+/** An image as it goes up: its type, and its bytes in base64. */
+export function screenshotUpload(o: Fields): { type: MarketIconType; data: string } {
+  if (!MARKET_ICON_TYPES.includes(o.type as MarketIconType)) {
+    throw invalidParams('type must be image/png, image/jpeg or image/webp')
+  }
+  const data = string(o, 'data', Math.ceil((LISTING_SCREENSHOTS.bytes * 4) / 3) + 4)
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(data)) throw invalidParams('data must be base64')
+  return { type: o.type as MarketIconType, data }
 }
 
 /** A first publish's extras, which leave a part out rather than clear it. */

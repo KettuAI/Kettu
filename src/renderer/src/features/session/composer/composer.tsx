@@ -185,7 +185,7 @@ import { hasMessage } from './drafts'
 import { HistoryHeader } from './history-header'
 import { RewoundHeader } from './rewound-header'
 import { dialStops, type SelectOption } from './levels'
-import { shownChoice } from './model-list'
+import { nameOfModel, shownChoice } from './model-list'
 import {
   buildRunningPendingProviderNotice,
   decideProviderSelection,
@@ -2980,9 +2980,9 @@ function ComposerInner({
       ? (session.suggestion ?? null)
       : null
 
-  const modelName = model
-    ? (shownChoice(model.choices, String(model.value))?.name ?? String(model.value))
-    : null
+  const modelName = activeEffortProvider
+    ? providerModelNameOf(activeEffortProvider.providerId, activeEffortProvider.model)
+    : nameOfModel(model)
   // While a delegation recipient is selected, Send always spawns the delegated child session.
   // Otherwise, while a turn actively runs, Stop shows with nothing written and Queue/Steer once a
   // message is; while idle-waiting on background work, the composer matches the idle Send button.

@@ -513,6 +513,12 @@ export function RemoteDesktopViewer({
     imeRef.current?.focus({ preventScroll: true })
   }, [])
 
+  /** An input method shows its candidates by the input, so that goes where the user clicked. */
+  const placeInputSink = useCallback((x: number, y: number) => {
+    imeRef.current?.style.setProperty('--sink-x', `${x * 100}%`)
+    imeRef.current?.style.setProperty('--sink-y', `${y * 100}%`)
+  }, [])
+
   // Any key wakes the display, so keys go to the computer unless something else here has the focus.
   useEffect(() => {
     if (wakesOnInput && document.activeElement === document.body) focusInputSink()
@@ -558,12 +564,13 @@ export function RemoteDesktopViewer({
     (event: PointerEvent<HTMLCanvasElement>) => {
       const canvas = canvasRef.current
       if (!canvas) return
+      const coords = normalizedCoords(canvas, event.clientX, event.clientY)
+      placeInputSink(coords.x, coords.y)
       focusInputSink()
       if (modeRef.current !== 'control') return
       event.preventDefault()
       flushPendingPointerMove()
       reconcileRemoteDesktopModifiers(hostId, event)
-      const coords = normalizedCoords(canvas, event.clientX, event.clientY)
       if (!cursorIncluded) updateLocalCursorPos(coords.x, coords.y)
       sendRemoteDesktopInput(hostId, {
         kind: 'mouseButton',
@@ -574,7 +581,14 @@ export function RemoteDesktopViewer({
         modifiers: modifiersOf(event),
       })
     },
-    [cursorIncluded, flushPendingPointerMove, focusInputSink, hostId, updateLocalCursorPos],
+    [
+      cursorIncluded,
+      flushPendingPointerMove,
+      focusInputSink,
+      hostId,
+      placeInputSink,
+      updateLocalCursorPos,
+    ],
   )
 
   const handlePointerUp = useCallback(
@@ -1226,23 +1240,6 @@ export function RemoteDesktopViewer({
         onFocus={handleStageFocus}
         onBlur={handleStageBlur}
       >
-        <textarea
-          ref={imeRef}
-          className="k-rd-ime-sink"
-          aria-hidden
-          tabIndex={-1}
-          autoComplete="off"
-          autoCorrect="off"
-          autoCapitalize="off"
-          spellCheck={false}
-          onCompositionStart={handleCompositionStart}
-          onCompositionEnd={handleCompositionEnd}
-          onPaste={handlePaste}
-          onChange={(e) => {
-            if (!composingRef.current) e.target.value = ''
-          }}
-        />
-
         <div className="k-rd-viewport" style={viewportStyle}>
           <canvas
             ref={canvasRef}
@@ -1256,6 +1253,22 @@ export function RemoteDesktopViewer({
             onDoubleClick={handleDoubleClick}
             onWheel={handleWheel}
             onContextMenu={(e) => e.preventDefault()}
+          />
+          <textarea
+            ref={imeRef}
+            className="k-rd-ime-sink"
+            aria-hidden
+            tabIndex={-1}
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="off"
+            spellCheck={false}
+            onCompositionStart={handleCompositionStart}
+            onCompositionEnd={handleCompositionEnd}
+            onPaste={handlePaste}
+            onChange={(e) => {
+              if (!composingRef.current) e.target.value = ''
+            }}
           />
           {showLocalCursor && (
             <span

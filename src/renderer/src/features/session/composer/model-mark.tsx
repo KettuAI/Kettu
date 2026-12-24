@@ -1,5 +1,4 @@
-import { harnessOf } from '@shared/agents'
-import { matchModelVendor, resolveModelMark } from '@shared/model-vendor'
+import { matchModelVendor, resolveModelMark, type ModelVendorMark } from '@shared/model-vendor'
 import type { AgentColor } from '@shared/settings'
 import type { AgentId } from '@shared/thread'
 import { AgentDotWrap, AgentMark } from '@renderer/components/agents/agent-mark'
@@ -42,10 +41,54 @@ function renderStandaloneMark({
   )
 }
 
+/** The brand the model's own id names, which tells Sora or Nano Banana from their makers. */
+function familyBrand(...ids: (string | undefined)[]): string | null {
+  for (const id of ids) {
+    const brand = id ? brandKeyForModelFamily(id) : null
+    if (brand) return brand
+  }
+  return null
+}
+
+function BrandMark({
+  brand,
+  size,
+  dot,
+  className,
+}: {
+  brand: string
+  size: number
+  dot: AgentColor | null
+  className?: string
+}) {
+  return (
+    <AgentDotWrap color={dot} size={size} className={className}>
+      <ProviderMark id={brand} size={size} boxSize={size} />
+    </AgentDotWrap>
+  )
+}
+
+function VendorMark({
+  mark,
+  family,
+  mono,
+  ...rest
+}: {
+  mark: ModelVendorMark
+  family: string | null
+  size: number
+  mono: boolean
+  dot: AgentColor | null
+  className?: string
+}) {
+  if (mark.kind === 'brand') return <BrandMark brand={family ?? mark.brand} {...rest} />
+  return renderStandaloneMark({ mark: MODEL_VENDOR_MARKS[mark.vendor], mono, ...rest })
+}
+
 /**
- * A model's mark: its vendor's mark (from harness marks or the standalone vendor registry), a
+ * A model's mark: its vendor's own icon, as Settings > Model providers shows it, a
  * restrained neutral model icon for unknown/stealth models under multi-vendor aggregators, or the
- * agent's own mark on single-vendor harnesses. Rows draw it without a dot; the model button passes
+ * agent's own mark for its default entry and for unknown models of single-vendor agents. Rows draw it without a dot; the model button passes
  * the agent's dot, which tells the accounts of one harness apart.
  */
 export function ModelMark({
@@ -88,28 +131,27 @@ export function ModelMark({
       />
     )
   }
-  if (resolution.kind === 'neutral' && read) {
-    const fallbackBrand =
-      (read.choice.canonicalId ? brandKeyForModelFamily(read.choice.canonicalId) : null) ??
-      (read.choice.modelId ? brandKeyForModelFamily(read.choice.modelId) : null) ??
-      brandKeyForModelFamily(read.value)
-    if (fallbackBrand) {
-      return (
-        <AgentDotWrap color={dot} size={size} className={className}>
-          <ProviderMark id={fallbackBrand} size={size} boxSize={size} />
-        </AgentDotWrap>
-      )
-    }
+  const family = read ? familyBrand(read.choice.canonicalId, read.choice.modelId, read.value) : null
+  if (resolution.kind === 'neutral') {
+    if (family) return <BrandMark brand={family} size={size} dot={dot} className={className} />
+    return renderStandaloneMark({ mark: NEUTRAL_MODEL_MARK, size, mono, dot, className })
   }
-  const mark =
-    resolution.kind === 'vendor' ? MODEL_VENDOR_MARKS[resolution.vendor] : NEUTRAL_MODEL_MARK
-  return renderStandaloneMark({ mark, size, mono, dot, className })
+  return (
+    <VendorMark
+      mark={resolution}
+      family={family}
+      size={size}
+      mono={mono}
+      dot={dot}
+      className={className}
+    />
+  )
 }
 
 /**
  * Unified mark for a model provided by a third-party Model API provider: matches the model's
- * upstream vendor to the exact same harness/vendor mark as official models (e.g. OpenAI / GPT
- * models use the Codex mark), falling back to the provider mark only for unrecognized custom models.
+ * upstream vendor to the same mark as official models, falling back to the provider mark only for
+ * unrecognized custom models.
  */
 export function ProviderModelMark({
   modelId,
@@ -118,7 +160,6 @@ export function ProviderModelMark({
   providerIcon,
   presetId,
   isLocal,
-  agentId,
   size = 16,
   mono = false,
   dot = null,
@@ -130,50 +171,31 @@ export function ProviderModelMark({
   providerIcon?: string | null
   presetId?: string | null
   isLocal?: boolean
-  agentId: AgentId
   size?: number
   mono?: boolean
   dot?: AgentColor | null
   className?: string
 }) {
-  const matched = matchModelVendor(
-    {
-      value: modelId,
-      name: modelName ?? modelId,
-      provider: presetId ?? providerName,
-      modelId,
-    },
-    harnessOf(agentId),
-  )
+  const matched = matchModelVendor({
+    value: modelId,
+    name: modelName ?? modelId,
+    provider: presetId ?? providerName,
+    modelId,
+  })
+  const family = familyBrand(modelId, modelName)
   if (matched) {
-    if (matched.kind === 'harness') {
-      return (
-        <AgentMark
-          agent={matched.harness}
-          size={size}
-          mono={mono}
-          dot={dot}
-          className={className}
-        />
-      )
-    }
-    return renderStandaloneMark({
-      mark: MODEL_VENDOR_MARKS[matched.vendor],
-      size,
-      mono,
-      dot,
-      className,
-    })
-  }
-  const modelBrand =
-    brandKeyForModelFamily(modelId) ?? (modelName ? brandKeyForModelFamily(modelName) : null)
-  if (modelBrand) {
     return (
-      <AgentDotWrap color={dot} size={size} className={className}>
-        <ProviderMark id={modelBrand} size={size} boxSize={size} />
-      </AgentDotWrap>
+      <VendorMark
+        mark={matched}
+        family={family}
+        size={size}
+        mono={mono}
+        dot={dot}
+        className={className}
+      />
     )
   }
+  if (family) return <BrandMark brand={family} size={size} dot={dot} className={className} />
   return (
     <AgentDotWrap color={dot} size={size} className={className}>
       <ProviderMark
@@ -186,4 +208,24 @@ export function ProviderModelMark({
       />
     </AgentDotWrap>
   )
+}
+
+/** The mark beside a model known only by the name shown for it. */
+export function NamedModelMark({
+  name,
+  agentId,
+  size,
+}: {
+  name: string
+  agentId: AgentId
+  size: number
+}) {
+  const mark = resolveModelMark({ value: name, name }, agentId)
+  if (mark.kind === 'harness') return <AgentMark agent={mark.harness} size={size} />
+  const family = familyBrand(name)
+  if (mark.kind !== 'neutral') {
+    return <VendorMark mark={mark} family={family} size={size} mono={false} dot={null} />
+  }
+  if (family) return <BrandMark brand={family} size={size} dot={null} />
+  return renderStandaloneMark({ mark: NEUTRAL_MODEL_MARK, size, mono: false, dot: null })
 }

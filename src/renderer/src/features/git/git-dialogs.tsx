@@ -20,6 +20,7 @@ import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import { useShallow } from 'zustand/react/shallow'
 import {
+  gitlabFullPath,
   isRepositoryName,
   MAX_STASH_MESSAGE_LENGTH,
   pullRequestNumberPrefix,
@@ -640,7 +641,7 @@ function useRemotes(projectPath: string): { remotes: GitRemote[] | null; error: 
 /** Compact host/path for a GitHub or GitLab remote, else its URL. */
 function remoteWhere(remote: GitRemote): string {
   if (remote.github) return `github.com/${remote.github.owner}/${remote.github.repo}`
-  if (remote.gitlab) return `${remote.gitlab.host}/${remote.gitlab.projectPath}`
+  if (remote.gitlab) return `${remote.gitlab.host}/${gitlabFullPath(remote.gitlab)}`
   return remote.url
 }
 

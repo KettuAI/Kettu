@@ -246,7 +246,7 @@ describe('evaluateBoardPrAction', () => {
               glabHost: 'gitlab.com',
               namespace: 'org',
               repo: 'repo',
-              projectPath: 'org/repo',
+              fullPath: 'org/repo',
             },
           },
           push: {

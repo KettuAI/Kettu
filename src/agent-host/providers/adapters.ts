@@ -21,6 +21,7 @@ import type {
 } from '@shared/agent-providers'
 import {
   checkHarnessProviderCompatibility,
+  CONTEXT_WINDOW_PRESETS,
   providerModelEffortLevels,
   resolveProviderRoute,
 } from '@shared/agent-providers'
@@ -65,6 +66,7 @@ import {
 } from './backup'
 import { buildAcpProviderLaunch, type ProviderUserContext } from './acp-launch'
 import type { ProviderDaemon } from './hermes-gateway'
+import { importedClaudeWindow } from './model-facts'
 import { PRIVATE_DIR_TOKEN, type PrivateRunCheck, type PrivateRunMirror } from './private-run'
 import type { ClineApiProvider, ClineModelApi } from '../cline/protocol'
 import { zcodeApiType, type ZCodeProviderPayload } from '../zcode/provider-file'
@@ -319,15 +321,28 @@ export function terminalConfigPath(ctx: TerminalConfigContext): string | null {
   }
 }
 
+/**
+ * The window set for this provider in Settings. Settings offers only the presets, so any other
+ * size came with an imported configuration, where it was written for the model beside it.
+ */
+function bindingWindow(binding: AgentProviderBinding, modelId: string): number | null {
+  const size = binding.contextWindow
+  if (typeof size !== 'number' || size <= 0) return null
+  return CONTEXT_WINDOW_PRESETS.includes(size) ||
+    !binding.mainModel ||
+    binding.mainModel === modelId
+    ? size
+    : null
+}
+
 /** 解析生效的上下文窗口（绑定显式覆盖优先，其次取模型元数据）。 */
 export function resolveBindingContextWindow(
   provider: ModelProvider,
   binding: AgentProviderBinding,
   modelId: string,
 ): number | null {
-  if (typeof binding.contextWindow === 'number' && binding.contextWindow > 0) {
-    return binding.contextWindow
-  }
+  const set = bindingWindow(binding, modelId)
+  if (set !== null) return set
   const found = provider.models.find((m) => m.id === modelId)
   if (typeof found?.contextWindow === 'number' && found.contextWindow > 0) {
     return found.contextWindow
@@ -343,7 +358,7 @@ export function codexWindow(
 ): CodexWindow | null {
   const tokens = resolveBindingContextWindow(provider, binding, modelId)
   if (tokens === null) return null
-  const chosen = typeof binding.contextWindow === 'number' && binding.contextWindow > 0
+  const chosen = bindingWindow(binding, modelId) !== null
   const filled = provider.models.find((model) => model.id === modelId)?.contextFilled === true
   return { tokens, guessed: !chosen && filled }
 }
@@ -854,7 +869,8 @@ export function buildSessionProviderLaunch(
               CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(contextWindow),
               CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(contextWindow),
             }
-          : {}),
+          : // One in the user's own settings was written for another model.
+            { CLAUDE_CODE_MAX_CONTEXT_TOKENS: '' }),
       }
       return {
         env: claudeEnv,
@@ -1907,9 +1923,7 @@ export async function scanDiscoveredProvidersWithSecrets(
           nonEmpty(settings.env.ANTHROPIC_SMALL_FAST_MODEL) ??
           nonEmpty(settings.env.ANTHROPIC_DEFAULT_HAIKU_MODEL)
         const subagentModel = nonEmpty(settings.env.CLAUDE_CODE_SUBAGENT_MODEL)
-        const contextWindow =
-          positiveInt(settings.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS) ??
-          positiveInt(settings.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW)
+        const contextWindow = importedClaudeWindow(settings.env, model)
         results.push({
           discovered: {
             id: `claude:${name}`,

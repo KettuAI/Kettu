@@ -21,6 +21,8 @@ export interface MarkdownProps {
   bareJson?: boolean
   /** Mounts long settled multi-chunk content progressively across frames (`'paused'` holds while hidden). */
   progressive?: boolean | 'paused'
+  /** Draws only the parts of a long text near the view, as for an agent's reply. */
+  windowed?: boolean
 }
 
 /** Streamdown, loaded the first time a session shows prose; until then the plain text. */
