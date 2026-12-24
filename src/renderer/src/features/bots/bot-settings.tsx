@@ -1,4 +1,4 @@
-// Bot settings: fifteen pages under a left list, one page at a time, like App Settings.
+// Bot settings: fourteen pages under a left list, one page at a time, like App Settings.
 
 import {
   useCallback,

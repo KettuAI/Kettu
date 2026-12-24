@@ -594,13 +594,6 @@ export function McpInstalledPage({
 
       <ItemFactsStrip facts={linkFacts(links, t)} />
 
-      {showProminentOAuth && (
-        <section className="mx-group">
-          <h3>{t('marketplace:redesign.mcpPage.account')}</h3>
-          <McpConnectionStage server={server} />
-        </section>
-      )}
-
       <section className="mx-group">
         <h3>{t('marketplace:redesign.mcpPage.whoCanUse')}</h3>
         <div ref={glideListRows} className="mx-list">
@@ -673,6 +666,13 @@ export function McpInstalledPage({
           </div>
         </div>
       </section>
+
+      {showProminentOAuth && (
+        <section className="mx-group">
+          <h3>{t('marketplace:redesign.mcpPage.account')}</h3>
+          <McpConnectionStage server={server} />
+        </section>
+      )}
 
       <section className="mx-group">
         <h3>

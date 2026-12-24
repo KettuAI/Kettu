@@ -1794,9 +1794,9 @@ export class ClaudeConnection implements AgentConnection {
     const configDir = this.env[CONFIG_DIR] || path.join(home, '.claude')
     const strict = bare || options.leaveOwnOut === true
     if (strict && !bare) {
-      const plugins = (await this.settings(cwd, ['user'])).values.enabledPlugins
+      const read = (from: SettingSource[]) => this.settings(cwd, from)
       const skillNames = readSkillNamesFromDir
-      Object.assign(flags, await ownItemsOff({ cwd, home, configDir, plugins, skillNames }))
+      Object.assign(flags, await ownItemsOff({ cwd, home, configDir, read, skillNames }))
     }
     // A page's question, a limits read, and hidden title/translation sessions take none of the
     // user's settings except how they sign in and which models they offer: without sign-in a

@@ -44,7 +44,7 @@ import {
 } from './actions'
 import { AgentPicker, InputLabel, MoreOptions } from './install'
 import { setPluginToolAgents } from './plugin-actions'
-import { useBotRows } from './bots-here'
+import { useBotRow } from './bots-here'
 import { RemovesList, type RemovedRow } from './uninstall-parts'
 
 /** New values for a server's inputs: one typed replaces its value, Clear removes it. */
@@ -359,7 +359,7 @@ export function UninstallDialog({
 }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
-  const botRows = useBotRows('mcp', server)
+  const botRow = useBotRow('mcp', server)
   const rows: RemovedRow[] = [
     ...(oauth
       ? [
@@ -381,7 +381,7 @@ export function UninstallDialog({
           },
         ]
       : []),
-    ...botRows,
+    ...botRow,
   ]
   return (
     <ConfirmDialog

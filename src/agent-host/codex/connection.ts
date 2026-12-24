@@ -1003,7 +1003,7 @@ export class CodexConnection implements AgentConnection {
   private readonly recentConfigWarnings = new Map<string, ConfigWarningNotification>()
   /** Startup parse/load `configWarning` notifications with file locations not repeated per thread. */
   private readonly startupConfigWarnings = new Map<string, ConfigWarningNotification>()
-  /** The skill folders last set on app-server, as JSON. */
+  /** The skill folders of each thread, set on app-server as its turn starts. */
   private readonly skillLists = new SkillLists({
     setRoots: (extraRoots) => this.call('skills/extraRoots/set', { extraRoots }),
     list: (cwd) => this.skills(cwd),

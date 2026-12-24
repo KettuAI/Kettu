@@ -98,10 +98,10 @@ export interface RequestCardsHost {
   stopWaiting(live: Live): void
 }
 
-/** Cards that ask the user before an agent uses a site, a device or an app, or changes Kettu. */
 /** A line that put an item on a Bot's list; null for any other line. */
 export type BotToolLine = { bot: BotToolReceipt; tool: BotToolRef } | null
 
+/** Cards that ask the user before an agent uses a site, a device or an app, or changes Kettu. */
 export class RequestCards {
   constructor(private readonly host: RequestCardsHost) {}
 

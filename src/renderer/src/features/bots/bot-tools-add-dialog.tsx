@@ -55,6 +55,7 @@ import { useFoundTools, type FoundTool } from './bot-tools-found'
 import {
   allTools,
   isForEveryone,
+  keptTool,
   toolKey,
   useKeptToolText,
   useToolLibrary,
@@ -148,7 +149,12 @@ function useOffers(bot: BotView, query: string) {
     [buckets, src],
   )
 
-  const own = new Set((bot.ownTools ?? []).map((item) => toolKey(item.kind, item.id)))
+  // One the computer no longer has can be installed again.
+  const own = new Set(
+    (bot.ownTools ?? [])
+      .filter((item) => keptTool(item, library) !== null)
+      .map((item) => toolKey(item.kind, item.id)),
+  )
   const leaves = bot.installedTools === false
   const keptOffers: Offer[] = allTools(library)
     .filter((tool) => before.has(toolKey(tool.kind, tool.kept.id)))
@@ -169,24 +175,26 @@ function useOffers(bot: BotView, query: string) {
     .filter((offer) => !query || matchesText([offer.title, offer.line], query))
   // What the Bot does not have although the computer does: all of it, or what other Bots have.
   const apart = (offer: Offer) => leaves || (isChosenOnly(offer) && !had.has(offer.key))
+  const carried = keptOffers.filter((offer) => !apart(offer))
+  // Without a search, what the Bot has stays where the Marketplace lists it.
+  const inPlace = new Map(
+    query ? [] : carried.filter((offer) => had.has(offer.key)).map((offer) => [offer.key, offer]),
+  )
   const seen = new Set<string>()
   const market: Offer[] = []
   for (const entry of entries) {
     const offer = offerOf(entry, i18n.language, (text) => t('tools.mcpLine', { text }))
-    if (!offer || seen.has(offer.key) || before.has(offer.key)) continue
+    if (!offer || seen.has(offer.key)) continue
+    const kept = inPlace.get(offer.key)
+    if (before.has(offer.key) && !kept) continue
     seen.add(offer.key)
-    market.push(offer)
+    market.push(kept ?? offer)
     if (market.length === SHOWN) break
   }
   return {
     installed: [...(leaves ? foundOffers : []), ...keptOffers.filter(apart)],
     // With what is installed coming along, a search also finds that, and says so.
-    market: [
-      ...keptOffers.filter(
-        (offer) => !apart(offer) && (query || (had.has(offer.key) && isListed(offer))),
-      ),
-      ...market,
-    ],
+    market: query ? [...carried, ...market] : market,
     pending: buckets ? buckets.pending : src.skillsPending || src.catalogPending,
     failed: buckets
       ? buckets.registry === 'failed' || buckets.communityError !== null
@@ -197,9 +205,6 @@ function useOffers(bot: BotView, query: string) {
 
 const isChosenOnly = (offer: Offer): boolean =>
   'kept' in offer.from && isForChosenBots(offer.from.kept.kept)
-
-const isListed = (offer: Offer): boolean =>
-  'kept' in offer.from && !['local', 'manual'].includes(offer.from.kept.kept.source)
 
 function offerOf(
   entry: DiscoverEntry,

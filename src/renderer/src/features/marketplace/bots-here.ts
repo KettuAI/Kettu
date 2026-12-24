@@ -34,13 +34,20 @@ export function useWhoCanUse(kind: BotToolKind, item: MarketServer | MarketSkill
     : t('tools.who.many', { count: having.length })
 }
 
-/** The Bots that lose the item, one row each. */
-export function useBotRows(kind: BotToolKind, item: MarketServer | MarketSkill): RemovedRow[] {
-  const { t } = useTranslation('marketplace')
-  return useBotsOf(kind, item).map((bot) => ({
-    key: `bot:${bot.id}`,
-    icon: Robot01Icon,
-    title: t('get.uninstall.botLoses', { name: bot.name }),
-    note: t('get.uninstall.botLosesNote'),
-  }))
+/** The Bots that lose the item, on one row; none without one. */
+export function useBotRow(kind: BotToolKind, item: MarketServer | MarketSkill): RemovedRow[] {
+  const { t } = useTranslation(['marketplace', 'bots'])
+  const names = useBotsOf(kind, item).map((bot) => bot.name)
+  if (names.length === 0) return []
+  const row = { key: 'bots', icon: Robot01Icon }
+  if (names.length > 2) {
+    const title = t('marketplace:get.uninstall.botsLose', { count: names.length })
+    return [{ ...row, title, note: names.join(t('bots:delete.sep')) }]
+  }
+  const [name, other] = names
+  const title =
+    other === undefined
+      ? t('marketplace:get.uninstall.botLoses', { name })
+      : t('marketplace:get.uninstall.twoBotsLose', { name, other })
+  return [{ ...row, title }]
 }

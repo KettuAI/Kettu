@@ -128,7 +128,9 @@ function Tools({ bot, home, items }: { bot: BotView; home: string | null; items:
           ))
         )}
       </RowGroup>
-      <InstalledCard bot={bot} home={home} own={items.length} />
+      <div className="kbt-installed">
+        <InstalledCard bot={bot} home={home} own={items.length} />
+      </div>
       {find !== null && (
         <AddDialog bot={bot} home={home} initialQuery={find} onClose={() => setFind(null)} />
       )}
@@ -173,7 +175,11 @@ function ToolRow({
       problem = t('tools.missing')
       if (fromMarket(item)) {
         fix = (
-          <SetButton size="sm" onClick={() => install(text.title)}>
+          // The Marketplace finds a skill by the name in its file, not the title shown.
+          <SetButton
+            size="sm"
+            onClick={() => install(item.kind === 'skill' ? item.name : text.title)}
+          >
             {t('tools.install')}
           </SetButton>
         )
@@ -233,7 +239,9 @@ function ToolRow({
       </span>
       <span className="ui-sg-control">
         {fix}
-        <span className="kbt-row__origin">{t(`tools.origin.${toolOrigin(item)}`)}</span>
+        {(tool || !loaded) && (
+          <span className="kbt-row__origin">{t(`tools.origin.${toolOrigin(item)}`)}</span>
+        )}
         <IconAction
           label={t('tools.remove', { name: text.title })}
           icon={Cancel01Icon}

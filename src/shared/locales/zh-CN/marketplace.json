@@ -5046,7 +5046,7 @@
       "serverToken": "登录",
       "serverTokenNote": "10 分钟内撤销，不用重新连接。",
       "skillFiles": "它的文件",
-      "skillFilesNote": "Kettu 保管的那一份，10 分钟内撤销会原样回来。",
+      "skillFilesNote": "Kettu 保管的那一份。",
       "undoNote": "卸载后 10 分钟内能撤销，全部原样恢复。",
       "confirm": "卸载",
       "done": "已卸载 {{name}}",
@@ -5056,7 +5056,8 @@
       "restored": "已恢复 {{name}}",
       "restoreFailed": "没能恢复 {{name}}：{{error}}",
       "botLoses": "「{{name}}」会用不了它",
-      "botLosesNote": "撤销后会放回它的列表。"
+      "twoBotsLose": "「{{name}}」「{{other}}」会用不了它",
+      "botsLose_other": "{{count}} 个 Bot 会用不了它"
     },
     "signOut": {
       "title": "退出 {{name}} 的登录？",

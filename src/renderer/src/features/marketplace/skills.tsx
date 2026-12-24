@@ -65,7 +65,7 @@ import {
 } from './actions'
 import { ConfirmDialog, SkillAgentsDialog } from './dialogs'
 import { WhoCanUseMenu } from './bot-access'
-import { useBotRows, useWhoCanUse } from './bots-here'
+import { useBotRow, useWhoCanUse } from './bots-here'
 import { RemovesList } from './uninstall-parts'
 import { checkInstalledSkillUpdate } from './detail-update-check'
 import { ComputerRail } from './computer-rail'
@@ -435,7 +435,7 @@ function SkillInstructionsSection({ id }: { id: string }) {
   )
 }
 
-/** Right-rail per-agent switch list for an installed skill. */
+/** Who can use an installed skill: every session or chosen Bots, then a switch per agent. */
 function SkillAgentsRailCard({ skill }: { skill: MarketSkill }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
@@ -728,6 +728,8 @@ function ManagedSkillListing({
       <ItemFactsStrip facts={facts} />
 
       <div className="mx-cols">
+        {kept && <SkillAgentsRailCard skill={kept} />}
+
         <WhatHappensSection items={needs} />
 
         <TryAskingSection prompts={prompts} installed={Boolean(kept)} />
@@ -740,8 +742,6 @@ function ManagedSkillListing({
             foot={<span>{t('skill.howItWorks')}</span>}
           />
         )}
-
-        {kept && <SkillAgentsRailCard skill={kept} />}
 
         {kept?.source === 'local' && (
           <section className="mx-side-group">
@@ -836,7 +836,7 @@ export function KeptSkillControls({
   const agentName = useAgentName()
   const cloudOff = useCloudOffHere()
   const catalogOff = useMarketplaceCatalogOffHere()
-  const botRows = useBotRows('skill', skill)
+  const botRow = useBotRow('skill', skill)
   const [dialog, setDialog] = useState<'agents' | 'remove' | null>(null)
   const [checkingUpdates, setCheckingUpdates] = useState(false)
   const fromPlugin = isPluginItem(skill.id)
@@ -952,7 +952,7 @@ export function KeptSkillControls({
                 title: t('get.uninstall.skillFiles'),
                 note: t('get.uninstall.skillFilesNote'),
               },
-              ...botRows,
+              ...botRow,
             ]}
             undoNote={t('get.uninstall.undoNote')}
           />

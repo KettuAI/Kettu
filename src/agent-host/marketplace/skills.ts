@@ -178,7 +178,6 @@ const FOLDER_CHECK_MS = 60 * 60_000
 const SYNC_CUSTOM_SKILL_MAX_FILE_BYTES = 128 * 1024
 /** 自建纯文本 Skill 云同步单目录总体积上限（与主进程 provider.ts 对齐：512 KB）。 */
 const SYNC_CUSTOM_SKILL_MAX_TOTAL_BYTES = 512 * 1024
-/** 自建 Skill 同步拒绝的二进制文件扩展名集合。 */
 /** Saves a changed skill in the settings; a rejection puts its folders back. */
 export type SaveSkill = (skill: MarketSkill) => Promise<unknown>
 

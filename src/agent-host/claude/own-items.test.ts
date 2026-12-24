@@ -19,11 +19,21 @@ it("turns off the user's own skills and plugins by name, and leaves the project'
     cwd,
     home,
     configDir,
-    plugins: { 'tools@market': true },
+    read: async (from) => ({
+      values: {
+        enabledPlugins: from.includes('user')
+          ? { 'tools@market': true, 'team@market': true, 'dropped@market': true }
+          : { 'team@market': true, 'dropped@market': false },
+      },
+    }),
     skillNames: async (dir) => skills[dir] ?? [],
   })
   expect(off).toEqual({
     skillOverrides: { mine: 'off', shared: 'off', 'anthropic-skills:slides': 'off' },
-    enabledPlugins: { 'tools@market': false, 'design@synced': false },
+    enabledPlugins: {
+      'tools@market': false,
+      'dropped@market': false,
+      'design@synced': false,
+    },
   })
 })

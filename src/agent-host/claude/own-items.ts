@@ -4,6 +4,7 @@
 
 import { readdir } from 'node:fs/promises'
 import path from 'node:path'
+import { isObject } from '../settings-file'
 
 /** The name Claude Code gives the skills it syncs from the user's account. */
 const ACCOUNT_SKILLS = 'anthropic-skills'
@@ -38,8 +39,8 @@ export async function ownItemsOff(options: {
   cwd: string
   home: string
   configDir: string
-  /** The plugins the user's settings name, as Claude Code read them. */
-  plugins: unknown
+  /** The settings of these sources together, as Claude Code reads them. */
+  read(from: ('user' | 'project' | 'local')[]): Promise<{ values: Record<string, unknown> }>
   /** The skill names under a folder of skills. */
   skillNames(dir: string): Promise<Iterable<string>>
 }): Promise<OwnItemsOff> {
@@ -57,13 +58,15 @@ export async function ownItemsOff(options: {
   const skills = [...user, ...shared]
     .filter((name) => !kept.has(name))
     .concat(accountSkills.map((name) => `${ACCOUNT_SKILLS}:${name}`))
-  const named =
-    typeof options.plugins === 'object' &&
-    options.plugins !== null &&
-    !Array.isArray(options.plugins)
-      ? Object.keys(options.plugins)
-      : []
-  const plugins = [...named, ...accountPlugins.map((name) => `${name}@synced`)]
+  // A session's setting is over the project's, so a plugin the project turns on is not named.
+  const enabled = async (from: Parameters<typeof options.read>[0]) => {
+    const { enabledPlugins } = (await options.read(from)).values
+    return isObject(enabledPlugins) ? enabledPlugins : {}
+  }
+  const [named, own] = await Promise.all([enabled(['user']), enabled(['project', 'local'])])
+  const plugins = Object.keys(named)
+    .concat(accountPlugins.map((name) => `${name}@synced`))
+    .filter((id) => !own[id])
   return {
     ...(skills.length > 0
       ? { skillOverrides: Object.fromEntries(skills.map((name) => [name, 'off' as const])) }

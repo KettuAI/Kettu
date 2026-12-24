@@ -2041,7 +2041,7 @@
     "missing": "Not on this computer",
     "install": "Install",
     "signIn": "Sign in",
-    "off": "Its main switch is off",
+    "off": "Turned off in the Marketplace",
     "turnOn": "Turn on",
     "remove": "Remove {{name}}",
     "removed": "Removed {{name}}",
