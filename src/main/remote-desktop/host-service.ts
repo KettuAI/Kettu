@@ -139,8 +139,8 @@ export interface RemoteDesktopHostServiceDeps {
   clipboard?: RemoteDesktopOwnClipboard
   /** Injectable OS screen lock callback used when `autoLockOnDisconnect` is enabled. */
   lockScreen?: ScreenLocker
-  /** Whether the OS session is locked now. */
-  isScreenLocked?: () => Promise<boolean>
+  /** Whether the OS session is locked now; null when that cannot be told. */
+  isScreenLocked?: () => Promise<boolean | null>
   /** Injectable macOS display wake callback used when 0 active displays are reported. */
   wakeDisplay?: DisplayWaker
   /** Injectable macOS display power-state inspector distinguishing asleep vs headless hosts. */
@@ -1246,6 +1246,7 @@ export class RemoteDesktopHostService {
     )
     this.activeControllerId = null
     this.viewers.clear()
+    this.screenLock.left()
 
     const isUserStop = reason === 'kicked_by_owner' || reason === 'host_disconnected'
 
@@ -2780,6 +2781,7 @@ export class RemoteDesktopHostService {
       viewer.caller.kind !== 'agent'
 
     this.viewers.delete(viewer.viewerId)
+    this.screenLock.left()
     const agentSession = this.agentByViewerId.get(viewer.viewerId)
     if (agentSession) {
       this.cleanupAgentSession(agentSession, `Remote Desktop viewer closed: ${reason}`)
