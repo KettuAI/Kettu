@@ -42,6 +42,7 @@ import {
   findQuoteTokens,
   serializeComposerQuotes,
 } from './draft-quotes'
+import { outsideFormulas } from './formulas'
 import {
   fencedCodeLinesOfIterable,
   hashRefAt,
@@ -676,7 +677,8 @@ function draw(
   const marks = []
   const widgets = []
   const chips: Chip[] = []
-  for (const chip of found) {
+  const shown = found.length > 0 ? outsideFormulas(found, view.state.doc.toString()) : found
+  for (const chip of shown) {
     // One being typed stays text in the command's color until the caret leaves it.
     const typed = !!typing && typing.from < chip.to && typing.to > chip.from
     if (chip.kind === 'command' && (!chip.stackable || typed)) {

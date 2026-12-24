@@ -335,6 +335,42 @@ describe('detectAgent Windows shim diagnostics and bilingual guidance', () => {
     }
   })
 
+  it('names the npm update only for the claude.cmd npm wrote in its global folder (#10734)', async () => {
+    const command =
+      "`npm install -g --prefix C:\\Users\\alice\\AppData\\Roaming\\npm '@anthropic-ai/claude-code@latest'`"
+    const detail = async (entries: Record<string, string>, override: string | null = null) => {
+      const found = await detectAgent(
+        CLAUDE_CODE,
+        winDetectContext(entries, { binaryOverride: override }),
+      )
+      return found.state === 'available' ? null : found.detail
+    }
+    const npm = { [NPM_CLAUDE_CMD]: NPM_CLAUDE_SHIM, [NPM_CLAUDE_JS]: '// cli.js' }
+    for (const locale of ['en', 'zh-CN'] as const) {
+      expect(await withLocale(locale, () => detail(npm))).toContain(command)
+      expect(await withLocale(locale, () => detail(npm, NPM_CLAUDE_CMD))).toContain(command)
+    }
+
+    // A script of the user's own that starts npm's copy, and a copy in a project.
+    const own = 'C:\\tools\\claude.cmd'
+    const project = 'C:\\work\\app\\node_modules\\.bin\\claude.cmd'
+    const script = 'C:\\work\\app\\node_modules\\@anthropic-ai\\claude-code\\cli.js'
+    for (const [shim, entries] of [
+      [own, { [own]: `@node "${NPM_CLAUDE_JS}" %*`, [NPM_CLAUDE_JS]: '// cli.js' }],
+      [
+        project,
+        {
+          [project]: '"node.exe"  "%~dp0\\..\\@anthropic-ai\\claude-code\\cli.js" %*',
+          [script]: '// cli.js',
+        },
+      ],
+    ] as const) {
+      const said = await withLocale('en', () => detail(entries, shim))
+      expect(said).toContain('Windows script shim')
+      expect(said).not.toContain('npm install')
+    }
+  })
+
   it('falls back to generic native-exe guidance when a native CLI defines neither winget nor scriptWin', async () => {
     const agyCmd = 'C:\\Users\\alice\\AppData\\Roaming\\npm\\agy.cmd'
     const entries = {

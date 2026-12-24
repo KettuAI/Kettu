@@ -55,8 +55,10 @@ describe('runSliced', () => {
     runSliced(jsonText([1]), (text) => got.push(text))
     expect(got).toEqual(['[\n  1\n]'])
 
+    // Only the test lets the work end, so no slice can finish it early, however slow the machine.
+    let released = false
     function* slow(): Sliced<string> {
-      for (const until = Date.now() + 30; Date.now() < until;) yield
+      while (!released) yield
       return 'slow'
     }
     expect(runSlice(slow(), 1)).toBeNull()
@@ -67,9 +69,10 @@ describe('runSliced', () => {
         resolve()
       })
       expect(got).toHaveLength(1)
+      released = true
     })
-    expect(got.at(-1)).toBe('slow')
-    expect(got).toHaveLength(2)
+    // Work that was not stopped would have come first: its timer was set earlier.
+    expect(got).toEqual(['[\n  1\n]', 'slow'])
   })
 })
 

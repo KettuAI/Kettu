@@ -318,6 +318,52 @@ describe("the direct port's compressed web client", () => {
     expect(plain.headers['content-length']).toBe(String(SCRIPT.length))
   })
 
+  it.each([
+    '/favicon.ico',
+    '/robots.txt',
+    '/deep/app.js.map?v=1',
+    '/api/status',
+    '/api/',
+    '/api%2Fstatus',
+    '/pair/%2e%2e/api/status',
+    '/pair/..%2f..%2fsecret.txt',
+    '/media/token/clip.mp4?v=1',
+  ])('answers 404 for %s, which is no page', async (pathname) => {
+    const get = await ask(pathname, GZIP)
+    expect(get.status).toBe(404)
+    expect(get.headers['content-type']).toBe('text/plain; charset=utf-8')
+    const head = await ask(pathname, GZIP, 'HEAD')
+    expect(head.status).toBe(404)
+    expect(head.body).toHaveLength(0)
+  })
+
+  it.each([
+    '/pair',
+    '/pair/',
+    '/pair?_refresh=1.5',
+    '/pair?file=notes.txt',
+    '/session/1',
+    '/v1.2/session',
+    '/apis',
+    '/api',
+    '/channel',
+  ])('answers %s with the page', async (pathname) => {
+    const page = await ask('/')
+    const get = await ask(pathname)
+    expect(get.status).toBe(200)
+    expect(get.body.equals(page.body)).toBe(true)
+    const head = await ask(pathname, {}, 'HEAD')
+    expect(head.status).toBe(200)
+    expect(head.headers['content-type']).toBe('text/html; charset=utf-8')
+  })
+
+  it('serves the files beside the page', async () => {
+    writeFileSync(path.join(root, 'manifest.webmanifest'), '{}')
+    const { status, headers } = await ask('/manifest.webmanifest')
+    expect(status).toBe(200)
+    expect(headers['content-type']).toBe('application/manifest+json')
+  })
+
   it('leaves images, fonts and what would grow as they are', async () => {
     for (const name of ['photo-1.png', 'font-1.woff2', 'tiny-1.js']) {
       const { headers, body } = await ask(`/assets/${name}`, GZIP)

@@ -77,6 +77,7 @@ import { hostPath } from '@renderer/lib/host-paths'
 import { isMac, isMod, isWeb } from '@renderer/lib/platform'
 import { selectionPrompt } from '@renderer/features/artifacts/anchors'
 import { SelectionChip } from '@renderer/features/artifacts/selection-chip'
+import { noteComposer } from '@renderer/features/artifacts/composers'
 import { usePane } from '@renderer/features/split/pane-context'
 import { useAccountStore } from '@renderer/stores/account'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
@@ -1160,12 +1161,13 @@ function ComposerInner({
   const asked = useThreadsStore((s) => awaitsAnswer(s.replicas[sessionId]?.state))
   // An element picked in the artifact beside this thread goes with the next message.
   const picked = useArtifactsStore((s) =>
-    s.paneSelection?.projectPath === session.projectPath ? s.paneSelection : null,
+    s.paneSelection?.sessionId === sessionId ? s.paneSelection : null,
   )
   const beside = useViewStore(
     (s) => picked !== null && artifactShown(s, sessionId, picked.artifactId),
   )
   const selection = beside ? picked : null
+  useEffect(() => noteComposer(sessionId, () => root.current), [sessionId])
 
   const status = session.status
   // A terminal that has the session open writes to it, so nothing is sent until it lets go.
