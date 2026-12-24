@@ -24,6 +24,7 @@ import {
   isRepositoryName,
   MAX_STASH_MESSAGE_LENGTH,
   pullRequestNumberPrefix,
+  type ChangedFile,
   type GitRemote,
   type GitStatus,
   type PushTag,
@@ -129,6 +130,18 @@ function GitDialogs({ status, returnFocus }: { status: GitStatus; returnFocus: R
         onClose={close}
       />
       <DiscardDialog status={status} dialog={dialog} returnFocus={returnFocus} onClose={close} />
+      <Dialog open={shown('saveStash')} onOpenChange={onOpenChange}>
+        <DialogContent finalFocus={returnFocus} showCloseButton={false}>
+          {dialog?.kind === 'saveStash' && (
+            <SaveStashForm
+              status={status}
+              files={dialog.files}
+              changesError={dialog.changesError}
+              onClose={close}
+            />
+          )}
+        </DialogContent>
+      </Dialog>
       <DropStashDialog status={status} dialog={dialog} returnFocus={returnFocus} onClose={close} />
       <MergeDialog status={status} dialog={dialog} returnFocus={returnFocus} onClose={close} />
       <Dialog open={shown('dirtyConflict')} onOpenChange={onOpenChange}>
@@ -332,6 +345,111 @@ function DiscardDialog({
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
+  )
+}
+
+function SaveStashForm({
+  status,
+  files,
+  changesError,
+  onClose,
+}: {
+  status: GitStatus
+  files?: readonly ChangedFile[] | null
+  changesError?: string | null
+  onClose: () => void
+}) {
+  const { t } = useTranslation(['git', 'common'])
+  const { projectPath, changes, head, operation } = status
+  const running = useGitStore((s) => s.running[projectPath] ?? null)
+  const messageId = useId()
+  const blocked = !!operation || changes.conflicted > 0
+  const unborn = head.oid === null
+  const trackedCount = changes.staged + changes.unstaged
+  const untracked = resolveStashUntracked(changes, files, changesError)
+  const hasUntracked = untracked.hasUntracked
+  const [message, setMessage] = useState('')
+  const [includeUntracked, setIncludeUntracked] = useState(() => trackedCount === 0 && hasUntracked)
+  const [error, setError] = useState<string | null>(null)
+  const isStashing = running?.kind === 'stashPush'
+  const hasEligibleChanges = trackedCount > 0 || (includeUntracked && hasUntracked)
+  const canSave = !blocked && !unborn && hasEligibleChanges && running === null
+
+  const submit = async (event: FormEvent): Promise<void> => {
+    event.preventDefault()
+    if (!canSave) return
+    setError(null)
+    const trimmed = message.trim()
+    const done = await runStep(
+      projectPath,
+      {
+        kind: 'stashPush',
+        ...(trimmed !== '' ? { message: trimmed } : {}),
+        ...(includeUntracked ? { includeUntracked: true } : {}),
+      },
+      { quietFailure: true },
+    )
+    if (done) {
+      onClose()
+    } else {
+      setError(useGitStore.getState().failed[projectPath]?.log ?? '')
+    }
+  }
+
+  return (
+    <form className="contents" onSubmit={(event) => void submit(event)}>
+      <DialogHeader>
+        <DialogTitle>{t('dialog.saveStash.title')}</DialogTitle>
+        <DialogDescription>{t('dialog.saveStash.description')}</DialogDescription>
+      </DialogHeader>
+      <div>
+        <Label htmlFor={messageId}>{t('pane.stash.messageLabel')}</Label>
+        <Input
+          id={messageId}
+          value={message}
+          autoFocus
+          maxLength={MAX_STASH_MESSAGE_LENGTH}
+          placeholder={t('pane.stash.messagePlaceholder')}
+          disabled={isStashing}
+          className="h-8.5 text-control"
+          onChange={(event) => {
+            setMessage(event.target.value)
+            if (error !== null) setError(null)
+          }}
+          onKeyDown={(event) => {
+            if ((event.nativeEvent.isComposing || event.keyCode === 229) && event.key === 'Enter') {
+              event.preventDefault()
+            }
+          }}
+        />
+      </div>
+      {hasUntracked && (
+        <DialogOption
+          checked={includeUntracked}
+          disabled={isStashing}
+          onCheckedChange={setIncludeUntracked}
+          label={
+            untracked.exactCount !== null && untracked.exactCount > 0
+              ? t('pane.stash.includeUntrackedCount', { count: untracked.exactCount })
+              : t('pane.stash.includeUntracked')
+          }
+        />
+      )}
+      {error !== null && <FailureText log={error} />}
+      <DialogFooter>
+        <DialogClose render={<Button variant="outline" size="md" disabled={isStashing} />}>
+          {t('common:actions.cancel')}
+        </DialogClose>
+        <Button type="submit" size="md" disabled={!canSave}>
+          {isStashing ? (
+            <Spinner data-icon="inline-start" />
+          ) : (
+            <Glyph icon={ArchiveArrowDownIcon} data-icon="inline-start" />
+          )}
+          {t('pane.stash.saveAction')}
+        </Button>
+      </DialogFooter>
+    </form>
   )
 }
 

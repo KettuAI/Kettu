@@ -208,3 +208,115 @@
   border-color: var(--control-on);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--control-on) 22%, transparent);
 }
+
+/* Folder tree rows: 18 px indent per depth, 14 px chevron slot so root files align with folders. */
+.kg-tree {
+  --kg-depth: 0;
+}
+.kg-tree__row {
+  padding-inline-start: calc(
+    8px * var(--spacing-scale) + var(--kg-depth, 0) * 18px * var(--spacing-scale)
+  );
+}
+.kg-tree__car {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: calc(14px * var(--ui-scale));
+  height: calc(14px * var(--ui-scale));
+  margin-inline: calc(-1px * var(--spacing-scale)) calc(-3px * var(--spacing-scale));
+  color: var(--text-placeholder);
+}
+.kg-tree__folder {
+  color: var(--text-secondary);
+}
+
+/* Compact 14 px checkbox for Git rows and the commit dock footer. */
+.kg-ck[data-slot='checkbox'] {
+  width: calc(14px * var(--ui-scale));
+  height: calc(14px * var(--ui-scale));
+  border-radius: calc(var(--radius) * 2 / 3);
+}
+/* Keep the hit area generous vertically without overlapping the folder chevron or file icon. */
+.kg-ck[data-slot='checkbox']::after {
+  inset: calc(-4px * var(--spacing-scale)) calc(-3px * var(--spacing-scale));
+}
+.kg-ck[data-slot='checkbox']:not([data-checked], [data-indeterminate]) {
+  background: var(--git-well);
+  box-shadow: inset 0 0 0 var(--git-line-width) var(--border-strong);
+}
+
+/* Edge-to-edge bottom commit dock: well input with subject + body, draft button, select-all and split button. */
+.kg-commit {
+  padding: calc(10px * var(--spacing-scale));
+}
+.kg-commit__well {
+  position: relative;
+  min-height: calc(56px * var(--ui-scale));
+  padding: calc(7px * var(--spacing-scale)) calc(32px * var(--spacing-scale))
+    calc(7px * var(--spacing-scale)) calc(10px * var(--spacing-scale));
+  border: var(--git-line-width) solid var(--git-button-line);
+  border-radius: var(--git-button-radius);
+  background: var(--git-well);
+}
+.kg-commit__well:focus-within {
+  border-color: var(--control-on);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--control-on) 22%, transparent);
+}
+.kg-commit__subject {
+  display: block;
+  width: 100%;
+  background: transparent;
+  font-size: var(--text-ui);
+  line-height: calc(18px * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+  outline: none;
+}
+.kg-commit__subject::placeholder {
+  font-weight: var(--weight-normal);
+  color: var(--text-tertiary);
+}
+.kg-commit__body {
+  display: block;
+  width: 100%;
+  min-height: calc(18px * var(--ui-scale));
+  max-height: calc(120px * var(--ui-scale));
+  margin-top: calc(2px * var(--spacing-scale));
+  resize: none;
+  background: transparent;
+  font-size: var(--text-small);
+  line-height: calc(17px * var(--ui-scale));
+  color: var(--text-secondary);
+  outline: none;
+}
+.kg-commit__body::placeholder {
+  color: var(--text-placeholder);
+}
+.kg-commit__draft {
+  position: absolute;
+  top: calc(3px * var(--spacing-scale));
+  inset-inline-end: calc(3px * var(--spacing-scale));
+}
+.kg-commit__foot {
+  display: flex;
+  align-items: center;
+  gap: calc(7px * var(--spacing-scale));
+  padding: calc(9px * var(--spacing-scale)) 0 0 calc(4px * var(--spacing-scale));
+}
+.kg-split {
+  display: inline-flex;
+  flex: none;
+}
+.kg-split__caret {
+  position: relative;
+}
+.kg-split__caret::before {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: var(--git-line-width);
+  background: color-mix(in srgb, currentColor 22%, transparent);
+  pointer-events: none;
+}

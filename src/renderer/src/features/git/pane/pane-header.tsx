@@ -63,6 +63,7 @@ export function PaneHeader({
   sync,
   tabs,
   tools,
+  more,
 }: {
   status: GitStatus
   /** Retained for callers during the concurrent header rollout. */
@@ -73,6 +74,8 @@ export function PaneHeader({
   sync: ReactNode
   tabs: ReactNode
   tools?: ReactNode
+  /** Page-specific items placed at the top of the More menu. */
+  more?: ReactNode
 }) {
   const { t } = useTranslation('git')
   const [switching, setSwitching] = useState(false)
@@ -135,7 +138,7 @@ export function PaneHeader({
         <span className="flex-1" />
         <FetchFailed status={status} />
         {sync}
-        <MoreMenu status={status} />
+        <MoreMenu status={status} more={more} />
       </div>
       <div className="kg-head__views">
         {tabs}
@@ -186,8 +189,8 @@ function FetchFailed({ status }: { status: GitStatus }) {
   )
 }
 
-/** What is needed now and then: fetching, copying and opening elsewhere. */
-function MoreMenu({ status }: { status: GitStatus }) {
+/** What is needed now and then: page actions, fetching, copying and opening elsewhere. */
+function MoreMenu({ status, more }: { status: GitStatus; more?: ReactNode }) {
   const { t } = useTranslation('git')
   const now = useNow()
   const sessionId = useLinkSessionId()
@@ -224,6 +227,12 @@ function MoreMenu({ status }: { status: GitStatus }) {
         <TooltipContent>{fetching ? t('status.running.fetch') : t('pane.more')}</TooltipContent>
       </Tooltip>
       <DropdownMenuContent align="end" className="w-60">
+        {more && (
+          <>
+            {more}
+            <DropdownMenuSeparator />
+          </>
+        )}
         <Tooltip>
           <TooltipTrigger render={<div />}>
             <DropdownMenuItem
