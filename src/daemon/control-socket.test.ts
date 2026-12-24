@@ -16,6 +16,7 @@ import {
 import { createServer } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   callControl,
@@ -35,7 +36,7 @@ import {
   type ClaimedControlSocket,
 } from './control-socket'
 
-const disk = vi.hoisted(() => ({ hardLinks: true }))
+const disk = vi.hoisted(() => ({ hardLinks: true, slowMs: 0 }))
 
 vi.mock('node:fs/promises', async (original) => {
   const real = await original<typeof import('node:fs/promises')>()
@@ -44,6 +45,11 @@ vi.mock('node:fs/promises', async (original) => {
     link: async (from: string, to: string) => {
       if (!disk.hardLinks) throw Object.assign(new Error('EPERM: link'), { code: 'EPERM' })
       await real.link(from, to)
+      if (disk.slowMs) await sleep(disk.slowMs)
+    },
+    rename: async (from: string, to: string) => {
+      await real.rename(from, to)
+      if (disk.slowMs) await sleep(disk.slowMs)
     },
   }
 })
@@ -52,6 +58,7 @@ const cleanup: { claimed?: ClaimedControlSocket; server?: ControlServer; dir?: s
 
 afterEach(async () => {
   disk.hardLinks = true
+  disk.slowMs = 0
   vi.restoreAllMocks()
   while (cleanup.length > 0) {
     const entry = cleanup.pop()!
@@ -633,6 +640,31 @@ describe('claimControlSocket (POSIX)', () => {
     await won[0]!.value.release()
     expect(await lstat(lockPath).catch(() => null)).toBeNull()
   })
+
+  it.each([true, false])(
+    'keeps a lock that another start sees before its own knows of it (hard links: %s)',
+    async (hardLinks) => {
+      const dir = await makeTempDir()
+      const socketPath = path.join(dir, 'control.sock')
+      disk.hardLinks = hardLinks
+      disk.slowMs = 60
+
+      const results = await Promise.allSettled(
+        ['one', 'two'].map((owner) =>
+          claimControlSocket(socketPath, serveReal(process.pid, dir), {
+            owner,
+            contentionWaitMs: 1000,
+            retryIntervalMs: 5,
+          }),
+        ),
+      )
+      const won = results.filter((result) => result.status === 'fulfilled')
+      for (const result of won) cleanup.push({ claimed: result.value })
+      expect(won).toHaveLength(1)
+      const { owner } = JSON.parse(await readFile(controlLockPath(socketPath), 'utf8'))
+      expect(owner).toBe(results[0]!.status === 'fulfilled' ? 'one' : 'two')
+    },
+  )
 
   it('starts over a leftover socket that still drops a connection or two', async () => {
     const dir = await makeTempDir()

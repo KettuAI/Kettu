@@ -30,6 +30,7 @@ export interface SkillGet {
 
 export interface Waiting extends SkillGet {
   hostId: string | null
+  forBot?: HostScope['forBot']
 }
 
 /** A skill of the catalog, as getSkill takes it. */
@@ -65,7 +66,8 @@ export function listingSkillGet(item: {
 
 export const useSkillAsks = create<{ queue: GetQueue<Waiting> }>(() => ({ queue: emptyGetQueue() }))
 
-export const keyOf = (item: Waiting) => `${item.hostId ?? 'local'}|${JSON.stringify(item.source)}`
+export const keyOf = (item: Waiting) =>
+  `${item.hostId ?? 'local'}|${item.forBot?.id ?? ''}|${JSON.stringify(item.source)}`
 
 /**
  * Gets a skill: one from a trusted source without `allowed-tools` installs for every agent at
@@ -79,7 +81,7 @@ export async function getSkill(scope: HostScope, skill: SkillGet): Promise<boole
     allowedTools: skill.tools.length,
   })
   if (!asks) return installSkill(scope, skill.source, 'all', skill.busyId)
-  const waiting: Waiting = { ...skill, hostId: scope.hostId }
+  const waiting: Waiting = { ...skill, hostId: scope.hostId, forBot: scope.forBot }
   useSkillAsks.setState((s) => ({ queue: enqueueGets(s.queue, [waiting], keyOf) }))
   return false
 }

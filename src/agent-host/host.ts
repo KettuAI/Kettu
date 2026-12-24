@@ -44,6 +44,7 @@ import {
   type McpStatus,
 } from '@shared/agent-host'
 import { OWNER } from '@shared/artifact-comments'
+import { carriesTool } from '@shared/bot-tools'
 import { flushLog, logFolder, logSecrets, redactLogText, writeLog } from '@shared/log/process-log'
 import {
   carryOf,
@@ -357,6 +358,8 @@ import { GithubPublish } from './marketplace/github-publish'
 import { PublishStaging } from './marketplace/publish-staging'
 import { MarketCallError, MarketTools } from './marketplace/publish-tools'
 import { ROUTINE_WAIT_MS, RoutineTools } from './routines/tools'
+import { BotLibrary } from './host/bot-library'
+import { BotAdds } from './marketplace/bot-adds'
 import { MCP_WAIT_MS, McpStaleUndo, McpTools } from './marketplace/mcp-tools'
 import {
   EXTENSION_WAIT_MS,
@@ -414,7 +417,7 @@ import { GitRetains } from './git/retains'
 import type { SkillsListResponse } from './codex/protocol'
 import { completePath, createDirectory, listDrives } from './path-completion'
 import { listPlaces } from './host-places'
-import { folderName, pathKey, samePath } from './paths'
+import { folderName, isInside, pathKey, samePath } from './paths'
 import { NO_CHOICE, type EncodingChoice } from './text-encoding/decode'
 import { isInsisted, readRemembered } from './text-encoding/remembered'
 import { FileEncodingStore } from './text-encoding/store'
@@ -551,6 +554,7 @@ import { ComputerDriver, probePermissions } from './computer/driver'
 import { ComputerToolsRouter } from './computer/remote-router'
 import { ComputerUse } from './computer/service'
 import { SessionFiles } from './session-files'
+import { SessionToolSets } from './sessions/session-tool-sets'
 import { SessionManager } from './sessions'
 import type { SessionMcp } from './sessions/deps'
 import {
@@ -672,6 +676,7 @@ import {
   BY_USER,
 } from './host/helpers'
 import { sessionChangeRequests } from './host/session-changes'
+import { BridgeCalls } from './host/bridge-calls'
 import { McpProblems } from './host/mcp-problems'
 import { sessionOwnMcp } from './host/session-own-mcp'
 import { type HostOptions, harnessesFolder, moveHarnessInstalls } from './host/options'
@@ -679,10 +684,6 @@ import {
   LIMIT_MERGE_MS,
   LIMIT_FAILED_WITHIN_MS,
   FAILURE_CHECK_MS,
-  HOST_BRIDGE_DISCOVERY_TIMEOUT_MS,
-  HOST_BRIDGE_DISPATCH_TIMEOUT_MS,
-  HOST_BRIDGE_CALL_TIMEOUT_MS,
-  LATE_REMOTE_DISPATCH_TTL_MS,
   PLUGIN_REMOTE_INBOX_SEND_TIMEOUT_MS,
   PLUGIN_REMOTE_TIMEOUT_MS,
   LAST_EDITS_MS,
@@ -726,6 +727,7 @@ export class AgentHost {
   /** The agent processes and what they leave behind, until seen gone. */
   private readonly trees: AgentTrees
   readonly sessions: SessionManager
+  private readonly toolSets: SessionToolSets
   private readonly importDiscovery: SessionImportDiscoveryService
   readonly migration: MigrationService
   /** When idle Claude Code sessions let their agent go, by the setting and the system's memory. */
@@ -813,17 +815,16 @@ export class AgentHost {
   private readonly deviceCalls = new Map<number, (answer: DeviceCallAnswer) => void>()
   private sessionsLoaded = false
   private readonly terminalCalls = new Map<number, (answer: TerminalCallAnswer) => void>()
-  private readonly botRemoteCalls = new Map<number, (answer: BotRemoteAnswer) => void>()
-  /** Timed-out `dispatch_session` calls retained briefly so late remote replies can still adopt their session. */
-  private readonly lateRemoteDispatches = new Map<
-    number,
-    { hostId: string; botId: string; requestId: string; expiresAt: number }
-  >()
-  private nextBotRemoteCall = 1
+  /** Calls to paired computers through the parent, with what it answers after their limit. */
+  private readonly bridgeCalls = new BridgeCalls({
+    send: (message) => this.options.send(message),
+    log: (level, message) => this.diagnostics.log(level, message),
+    lateDispatch: (late) => this.bots.onLateRemoteDispatchResult(late),
+    lateBotTargets: (data) => this.bots.lateTargets(data),
+    lateTargets: (data, hostsOnly) => this.dispatcher.lateTargets(data, hostsOnly),
+  })
   /** What cloud sync covers and changed here; a quit has it told at once. */
   readonly syncedChanges: SyncedChanges
-  private readonly hostBridgeCalls = new Map<number, (answer: HostBridgeAnswer) => void>()
-  private nextHostBridgeCall = 1
   /** 插件远程数据原语调用挂起表（`host:plugin-remote-call` ↔ `plugin-remote-result`）。 */
   private readonly pluginRemoteCalls = new Map<number, (answer: PluginRemoteAnswer) => void>()
   private nextPluginRemoteCall = 1
@@ -1044,6 +1045,7 @@ export class AgentHost {
   private readonly settingsTools: SettingsTools
   private readonly routineTools: RoutineTools
   /** The MCP library tools of Kettu's MCP service. */
+  private readonly botAdds: BotAdds
   private readonly mcpTools: McpTools
   /** Built-in Marketplace extension tools (Plugins, Skills, Themes). */
   private readonly extensionTools: ExtensionTools
@@ -1767,7 +1769,20 @@ export class AgentHost {
       recordApplied: (sessionId, ask, outcome) =>
         this.sessions.routineApplied(sessionId, ask, outcome),
     })
+    const botLibrary = new BotLibrary({
+      library: () => this.settings.marketplace,
+      change: (marketplace) => this.settingsCall({ kind: 'change', patch: { marketplace } }),
+    })
+    this.botAdds = new BotAdds({
+      record: (sessionId) => this.sessions.toolRecord(sessionId),
+      botAbove: (record) => this.sessions.botAbove(record),
+      fromOutside: (sessionId) => this.sessions.turnOrigin(sessionId) === 'outside',
+      bot: (botId) => this.bots.toolFields(botId),
+      change: (botId, toolsEdit) => this.bots.update(botId, { toolsEdit }),
+      uninstall: (item) => botLibrary.released([item], this.bots.ownTools.all(), true),
+    })
     this.mcpTools = new McpTools({
+      bots: this.botAdds,
       servers: () => this.settings.marketplace.mcp,
       insight: (serverId) => this.mcpInsight(serverId)[0] ?? null,
       lastCheck: (serverId) => this.mcpCheckStates.get(serverId) ?? null,
@@ -1811,6 +1826,11 @@ export class AgentHost {
         this.sessions.mcpSettled(sessionId, entryId, outcome, restore),
     })
     this.extensionTools = new ExtensionTools({
+      bots: this.botAdds,
+      wroteIn: (sessionId, folder) => {
+        const own = this.sessions.sessionFolder(sessionId)
+        return own !== null && isInside(folder, own, this.options.platform ?? process.platform)
+      },
       searchCommunity: (query) => this.marketCommunity.directory(query),
       getListing: (id) => this.marketCommunity.listing(id),
       skillCatalog: async () => {
@@ -1930,6 +1950,8 @@ export class AgentHost {
         this.sessions.extensionSettled(sessionId, entryId, outcome, restore, install),
     })
     this.botTools = new BotTools({
+      library: () => this.settings.marketplace,
+      fromOutside: (sessionId) => this.sessions.turnOrigin(sessionId) === 'outside',
       list: () => this.bots.list(),
       get: (botId) => this.bots.get(botId),
       findByHandle: async (handle) => {
@@ -2603,6 +2625,7 @@ export class AgentHost {
       platform,
       hostId: () => os.hostname(),
       hostName: () => this.localHostName(),
+      toolsOf: (sessionId) => this.toolSets.setOf(this.sessions.toolRecord(sessionId)),
       projects: () => this.projects.list(),
       projectsScanned: () => this.projects.listScanned(),
       agents: () => this.agents.statuses(),
@@ -2892,7 +2915,8 @@ export class AgentHost {
           const task = this.sessions.sessionTask(sessionId)
           const step = task ? (this.tasks.toolsOf(task)?.skills ?? []) : []
           const added = this.sessions.sessionCommandTools(sessionId)?.skills ?? []
-          return this.marketSkills.sessionSkills(agentId, [...step, ...added])
+          const carry = this.toolSets.carryOf(this.sessions.toolRecord(sessionId))
+          return this.marketSkills.sessionSkills(agentId, [...step, ...added], carry)
         },
         onRead: (skillName) => {
           void this.skillUsage.recordUsedByName([skillName], this.settings.marketplace.skills)
@@ -3384,6 +3408,19 @@ export class AgentHost {
       findImported: (lookup) => this.sessions.findImportedSession(lookup),
     })
 
+    this.toolSets = new SessionToolSets({
+      library: () => this.settings.marketplace,
+      bot: (botId) => this.bots.toolFields(botId),
+      botAbove: (record) => this.sessions.botAbove(record),
+      ready: (serverId) => {
+        const server = this.settings.marketplace.mcp.find((item) => item.id === serverId)
+        const keys = this.marketKeys.get(serverId)
+        return [
+          this.marketConnections.view()[serverId]?.state ?? '',
+          server ? missingSecrets(server, keys).length : '',
+        ].join(':')
+      },
+    })
     this.sessions = new SessionManager({
       runsHeld: () => this.runsHeld(),
       platform,
@@ -3629,10 +3666,8 @@ export class AgentHost {
             record.worktree && record.worktree.removed !== 'branch'
               ? (record.worktree.cwd ?? record.worktree.path)
               : record.projectPath
-          const library = [
-            ...this.settings.marketplace.mcp,
-            ...project.map((server) => this.projectServer(server, folder)),
-          ]
+          const declared = project.map((server) => this.projectServer(server, folder))
+          const library = [...this.settings.marketplace.mcp, ...declared]
           if (library.length === 0) return []
           const realFolder = folder ? await realpath(folder).catch(() => null) : null
           const projects = [...new Set([folder, realFolder].filter((p): p is string => Boolean(p)))]
@@ -3662,7 +3697,10 @@ export class AgentHost {
             copies: (server, names) => !aside && this.mcpProblems.copy(sessionId, server, names),
             env: this.env.agentEnv(),
             node: options.nodeRuntime,
+            carry: this.toolSets.carryOf(record),
             also: [
+              // The project's own, which no Bot leaves out.
+              ...declared.map((server) => server.id),
               ...(record.task ? (this.tasks.toolsOf(record.task)?.mcp ?? []) : []),
               ...(record.commandTools?.mcp ?? []),
             ],
@@ -3691,13 +3729,10 @@ export class AgentHost {
             ...(record.task ? (this.tasks.toolsOf(record.task)?.mcp ?? []) : []),
             ...(record.commandTools?.mcp ?? []),
           ]
+          const carry = this.toolSets.carryOf(record)
           const handed = this.settings.marketplace.mcp.filter((server) => {
             const named = server.on && (also.includes(server.name) || also.includes(server.id))
-            return (
-              named ||
-              (serverFor(server, record.agentId) &&
-                servedInProject(server.projects, record.projectPath))
-            )
+            return named || carriesTool('mcp', server, carry, record.agentId, record.projectPath)
           })
           return Object.fromEntries(
             handed.map((server) => [
@@ -3771,18 +3806,28 @@ export class AgentHost {
           }
         },
       },
+      botTools: this.toolSets,
       skills: (record, kettu) =>
-        this.marketSkills.sessionOptions(record.agentId, kettu, [
-          ...(record.task ? (this.tasks.toolsOf(record.task)?.skills ?? []) : []),
-          ...(record.commandTools?.skills ?? []),
-        ]),
+        this.marketSkills.sessionOptions(
+          record.agentId,
+          kettu,
+          [
+            ...(record.task ? (this.tasks.toolsOf(record.task)?.skills ?? []) : []),
+            ...(record.commandTools?.skills ?? []),
+          ],
+          this.toolSets.carryOf(record),
+        ),
       toolSkills: (record) =>
         this.settings.mcp.kettu.off.includes(record.agentId)
           ? null
-          : this.marketSkills.sessionSkills(record.agentId, [
-              ...(record.task ? (this.tasks.toolsOf(record.task)?.skills ?? []) : []),
-              ...(record.commandTools?.skills ?? []),
-            ]),
+          : this.marketSkills.sessionSkills(
+              record.agentId,
+              [
+                ...(record.task ? (this.tasks.toolsOf(record.task)?.skills ?? []) : []),
+                ...(record.commandTools?.skills ?? []),
+              ],
+              this.toolSets.carryOf(record),
+            ),
       roles: {
         resolve: (ref) => this.roles.resolve(ref),
         find: (ref) => this.roles.find(ref),
@@ -3790,18 +3835,19 @@ export class AgentHost {
       plugins: this.pluginHooks,
       commands: {
         expand: (text, own) => this.commands.expand(text, own),
-        extra: (agentId, needs) => {
+        extra: (agentId, needs, of) => {
           const { skills, mcp } = this.settings.marketplace
+          const carry = this.toolSets.carryOf(of)
           const kept = <T extends { id: string; name: string }>(list: readonly T[], name: string) =>
             list.find((item) => item.name === name || item.id === name)
           return {
             skills: needs.skills.filter((name) => {
               const skill = kept(skills, name)
-              return !!skill && !skillFor(skill, agentId)
+              return !!skill && !carriesTool('skill', skill, carry, agentId)
             }),
             mcp: needs.mcp.filter((name) => {
               const server = kept(mcp, name)
-              return !!server && !serverFor(server, agentId)
+              return !!server && !carriesTool('mcp', server, carry, agentId)
             }),
           }
         },
@@ -4313,6 +4359,7 @@ export class AgentHost {
         sessionTitle: (sessionId) =>
           this.sessions.has(sessionId) ? this.sessions.summary(sessionId).title : null,
         renameSession: (sessionId, title) => this.sessions.rename(sessionId, title),
+        botToolsChanged: () => this.sessions.botToolsChanged(),
         createWorkSession: async (params) => {
           if (params.worktree || params.level !== 'read') await this.env.ready()
           return this.sessions.createBotWorkSession(params)
@@ -4541,6 +4588,8 @@ export class AgentHost {
       emit: (event) => this.broadcast(event),
       memoryDir: (botId) => this.memory.botFolder(botId),
       disableRoutines: (botId) => this.routines.disableForBot(botId),
+      toolsGiven: (items) => botLibrary.given(items),
+      releaseTools: (items, others) => botLibrary.released(items, others),
       routineReportPolicy: (routineId) => this.routines.reportPolicyOf(routineId),
       notify: ({ mainSessionId, title, body }) =>
         this.attend({
@@ -5348,6 +5397,7 @@ export class AgentHost {
       host.agents.scheduleUpdateChecks()
       host.agents.scheduleRegistryReads()
       host.providerLibrary.scheduleManifestRefresh()
+      host.providerLibrary.modelFacts.start()
       host.providerModelWatch.start()
       host.agents.startOpenCodeConfigWatch()
       host.firstStart()
@@ -7023,8 +7073,27 @@ export class AgentHost {
     this.sessions.settingsSettled(sessionId, entryId, { kind: 'changed', undone: true })
   }
 
+  /** Undo on the line of an install for one Bot; false for any other line. */
+  private async undoBotTool(sessionId: string, entryId: string): Promise<boolean> {
+    const given = await this.sessions.botToolOn(sessionId, entryId)
+    if (!given) return false
+    const settle = (outcome: { kind: 'done'; undone: true } | { kind: 'done'; stale: true }) =>
+      given.tool.kind === 'mcp'
+        ? this.sessions.mcpSettled(sessionId, entryId, outcome)
+        : this.sessions.extensionSettled(sessionId, entryId, outcome)
+    try {
+      await this.botAdds.undo(given.bot, given.tool)
+    } catch (error) {
+      settle({ kind: 'done', stale: true })
+      throw new HostError('conflict', (error as Error).message)
+    }
+    settle({ kind: 'done', undone: true })
+    return true
+  }
+
   /** Undo on the line of an agent's MCP switches: they go back, unless one changed again since. */
   private async undoMcp(sessionId: string, entryId: string): Promise<void> {
+    if (await this.undoBotTool(sessionId, entryId)) return
     const restore = this.sessions.mcpChange(sessionId, entryId)
     try {
       await this.mcpTools.undo(restore)
@@ -7040,6 +7109,7 @@ export class AgentHost {
 
   /** Undo on an extension install or switch line: reverts unless modified externally since. */
   private async undoExtension(sessionId: string, entryId: string): Promise<void> {
+    if (await this.undoBotTool(sessionId, entryId)) return
     const restore = this.sessions.extensionChange(sessionId, entryId)
     try {
       await this.extensionTools.undo(restore)
@@ -7931,23 +8001,22 @@ export class AgentHost {
   private extensionPrint(record: Parameters<SessionMcp['library']>[1]): string {
     const { mcp, skills, disabledBuiltinSkills } = this.settings.marketplace
     const { agentId, projectPath } = record
+    const carry = this.toolSets.carryOf(record)
     return createHash('sha256')
       .update(
         JSON.stringify([
           mcp
-            .filter(
-              (server) =>
-                serverFor(server, agentId) && servedInProject(server.projects, projectPath),
-            )
+            .filter((server) => carriesTool('mcp', server, carry, agentId, projectPath))
             .map((server) => [server.id, server.name, server.spec, runOf(server).mode === 'agent']),
           this.marketSkills.loadsSkills(agentId)
             ? [
                 skills
-                  .filter((skill) => skillFor(skill, agentId))
+                  .filter((skill) => carriesTool('skill', skill, carry, agentId))
                   .map((skill) => [skill.id, skill.name, skill.version]),
                 disabledBuiltinSkills ?? [],
               ]
             : [],
+          ...this.toolSets.printOf(carry),
         ]),
       )
       .digest('hex')
@@ -10040,74 +10109,12 @@ export class AgentHost {
 
   /** Forwards a cross-computer Bot bridge call to main with a bounded timeout. */
   botRemoteCall(call: BotRemoteCall): Promise<BotRemoteAnswer> {
-    const callId = this.nextBotRemoteCall++
-    const timeoutMs =
-      call.kind === 'list_targets' || call.kind === 'account_context'
-        ? HOST_BRIDGE_DISCOVERY_TIMEOUT_MS
-        : call.kind === 'dispatch_session' || call.kind === 'move_bot'
-          ? HOST_BRIDGE_DISPATCH_TIMEOUT_MS
-          : HOST_BRIDGE_CALL_TIMEOUT_MS
-    return new Promise<BotRemoteAnswer>((resolve) => {
-      const timer = setTimeout(() => {
-        if (!this.botRemoteCalls.delete(callId)) return
-        if (call.kind === 'dispatch_session' && call.bot.requestId) {
-          const now = Date.now()
-          for (const [id, entry] of this.lateRemoteDispatches) {
-            if (entry.expiresAt <= now) this.lateRemoteDispatches.delete(id)
-          }
-          this.lateRemoteDispatches.set(callId, {
-            hostId: call.hostId,
-            botId: call.bot.botId,
-            requestId: call.bot.requestId,
-            expiresAt: now + LATE_REMOTE_DISPATCH_TTL_MS,
-          })
-        }
-        resolve({
-          ok: false,
-          code: 'timeout',
-          message: `Remote Bot bridge timed out after ${timeoutMs} ms (${call.kind}).`,
-        })
-      }, timeoutMs)
-      timer.unref?.()
-      this.botRemoteCalls.set(callId, (answer) => {
-        clearTimeout(timer)
-        resolve(answer)
-      })
-      this.options.send({ type: 'host:bot-remote-call', callId, call })
-    })
+    return this.bridgeCalls.callBots(call)
   }
 
   /** `bot-remote-result`: delivers main's answer to a pending Bot bridge call. */
   botRemoteResult(callId: number, answer: BotRemoteAnswer): void {
-    const resolve = this.botRemoteCalls.get(callId)
-    if (!resolve) {
-      const late = this.lateRemoteDispatches.get(callId)
-      if (!late) return
-      this.lateRemoteDispatches.delete(callId)
-      if (answer.ok && answer.data && typeof answer.data === 'object') {
-        void this.bots
-          .onLateRemoteDispatchResult({
-            hostId: late.hostId,
-            botId: late.botId,
-            requestId: late.requestId,
-            data: answer.data as {
-              sessionId?: unknown
-              branch?: unknown
-              worktree?: unknown
-              baseBranch?: unknown
-            },
-          })
-          .catch((error: unknown) => {
-            this.diagnostics.log(
-              'warn',
-              `Could not adopt late remote Bot dispatch ${late.requestId}: ${String(error)}`,
-            )
-          })
-      }
-      return
-    }
-    this.botRemoteCalls.delete(callId)
-    resolve(answer)
+    this.bridgeCalls.botResult(callId, answer)
   }
 
   /** `host:bot-remote-event`: delivers remote host online/offline and session state updates. */
@@ -10117,41 +10124,12 @@ export class AgentHost {
 
   /** Forwards a cross-host bridge call to main with a bounded timeout. */
   hostBridgeCall(call: HostBridgeCall): Promise<HostBridgeAnswer> {
-    if (this.options.hostBridge) {
-      return this.options.hostBridge(call)
-    }
-    const callId = this.nextHostBridgeCall++
-    const timeoutMs =
-      call.kind === 'list_targets'
-        ? HOST_BRIDGE_DISCOVERY_TIMEOUT_MS
-        : call.kind === 'computer_call' || call.kind === 'remote_desktop_agent_call'
-          ? 95_000
-          : HOST_BRIDGE_CALL_TIMEOUT_MS
-    return new Promise<HostBridgeAnswer>((resolve) => {
-      const timer = setTimeout(() => {
-        if (!this.hostBridgeCalls.delete(callId)) return
-        resolve({
-          ok: false,
-          code: 'offline',
-          message: `Remote host bridge timed out after ${timeoutMs} ms (${call.kind}).`,
-          remoteCode: 'timeout',
-        })
-      }, timeoutMs)
-      timer.unref?.()
-      this.hostBridgeCalls.set(callId, (answer) => {
-        clearTimeout(timer)
-        resolve(answer)
-      })
-      this.options.send({ type: 'host:bridge-call', callId, call })
-    })
+    return this.options.hostBridge ? this.options.hostBridge(call) : this.bridgeCalls.callHost(call)
   }
 
   /** `host-bridge-result`: 接收主进程返回的通用跨机调用结果。 */
   hostBridgeResult(callId: number, answer: HostBridgeAnswer): void {
-    const resolve = this.hostBridgeCalls.get(callId)
-    if (!resolve) return
-    this.hostBridgeCalls.delete(callId)
-    resolve(answer)
+    this.bridgeCalls.hostResult(callId, answer)
   }
 
   /** 合并 SessionDispatcher 与 TaskEngine 的跨机事件监听需求，避免彼此关闭事件流。 */
@@ -10270,23 +10248,7 @@ export class AgentHost {
       })
     }
     this.terminalCalls.clear()
-    for (const resolve of this.botRemoteCalls.values()) {
-      resolve({
-        ok: false,
-        code: 'offline',
-        message: 'Kettu stopped before the remote host answered.',
-      })
-    }
-    this.botRemoteCalls.clear()
-    this.lateRemoteDispatches.clear()
-    for (const resolve of this.hostBridgeCalls.values()) {
-      resolve({
-        ok: false,
-        code: 'offline',
-        message: 'Kettu stopped before the remote host answered.',
-      })
-    }
-    this.hostBridgeCalls.clear()
+    this.bridgeCalls.stop()
     for (const resolve of this.pluginRemoteCalls.values()) {
       resolve({
         ok: false,
@@ -12009,9 +11971,7 @@ export class AgentHost {
       'routines.create': (draft) => routines.create(draft),
       'routines.update': ({ routineId, changes }) => routines.update(routineId, changes),
       'routines.delete': ({ routineId }) => routines.delete(routineId),
-      'routines.deliveryTargets': async ({ botId }) => ({
-        targets: await this.bots.routineResults.choices(botId),
-      }),
+      'routines.deliveryTargets': ({ botId }) => this.bots.routineResults.choices(botId),
       'routines.setDelivery': async ({ routineId, to }) =>
         routines.setDelivery(routineId, to && (await this.bots.routineResults.pick(to))),
       'routines.runNow': async ({ routineId }, { portId }) => {

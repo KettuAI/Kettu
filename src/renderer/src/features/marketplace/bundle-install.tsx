@@ -3,7 +3,7 @@
 // written until the user confirms. Values for its environment go to the key store, values for
 // its arguments to the host, which writes them into the server's command line.
 
-import { useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import {
   CommandLineIcon,
   Delete02Icon,
@@ -197,7 +197,7 @@ function BundleForm({
 }) {
   const { t } = useTranslation('marketplace')
   const fieldLabels = useTextFieldLabels()
-  const { hostId, api } = useHostScope()
+  const { hostId, api, forBot } = useHostScope()
   const [agents, setAgents] = useState<AgentChoice>('all')
   const [values, setValues] = useState<Record<string, string>>(() =>
     Object.fromEntries(
@@ -235,7 +235,7 @@ function BundleForm({
           </code>
         </span>
       </div>
-      {!update && (
+      {!update && !forBot && (
         <div className="k-mkt-install__field">
           <small>{t('install.useIn')}</small>
           <AgentPicker value={agents} onChange={setAgents} label={t('install.useIn')} />
@@ -338,6 +338,70 @@ function Blocked({ plan }: { plan: BundlePlan }) {
       <b>{t('bundle.blockedTitle', { name: plan.name })}</b>
       <span data-selectable="">{plan.blocked}</span>
     </div>
+  )
+}
+
+/** The install of a bundle listing chosen elsewhere: staged at once, then reviewed. */
+export function BundleInstallFlow({
+  id,
+  name,
+  onDone,
+}: {
+  id: string
+  name: string
+  onDone: () => void
+}) {
+  const { t } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const [plan, setPlan] = useState<BundlePlan | null>(null)
+  const done = useRef(onDone)
+  useEffect(() => {
+    done.current = onDone
+  })
+  useEffect(() => {
+    let live = true
+    scope.request('market.bundlePrepare', { id }).then(
+      (staged) => {
+        if (live) setPlan(staged)
+        else cancel(scope, staged)
+      },
+      (e: unknown) => {
+        if (!live) return
+        warn(t('toast.installFailed', { name, error: errorMessage(e) }))
+        done.current()
+      },
+    )
+    return () => {
+      live = false
+    }
+  }, [scope, id, name, t])
+  if (!plan) return null
+  return (
+    <McpConfirmation
+      open
+      onOpenChange={(open) => {
+        if (open) return
+        cancel(scope, plan)
+        onDone()
+      }}
+      title={t('install.title', { name })}
+    >
+      <div className="kettu-sd__body">
+        {plan.blocked ? (
+          <Blocked plan={plan} />
+        ) : (
+          <BundleForm
+            plan={plan}
+            onDone={(agents, values) => {
+              onDone()
+              void commit(scope, plan, values).then(
+                (made) => made && installServer(scope, made.server, agents, made.env),
+              )
+            }}
+          />
+        )}
+      </div>
+    </McpConfirmation>
   )
 }
 

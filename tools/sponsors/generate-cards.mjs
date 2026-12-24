@@ -3,7 +3,9 @@
 // Each drawn card is 260x84 inside a 270x94 canvas (5px transparent outer margin on all sides)
 // so adjacent cards always keep clean horizontal and vertical breathing room and 3 cards fit
 // cleanly per row inside GitHub's ~830px README column (3x3 9-slot max without shrinking cards).
-import { mkdirSync, writeFileSync } from 'node:fs'
+// A sponsor with a strip gets one across the whole row instead: a wide one and one for phones, the
+// same in both themes.
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -231,10 +233,7 @@ function renderCardSvg(sponsor, locale, theme) {
   const pillInk = dark ? '#79b3ff' : '#1b5ec2'
   const arrowInk = dark ? '#6e7681' : '#8c959f'
 
-  const font =
-    locale === 'zh'
-      ? "-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Noto Sans CJK SC',Helvetica,Arial,sans-serif"
-      : "-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif"
+  const font = fontOf(locale)
 
   const name = sponsor.name[locale]
   const tag = sponsor.tag[locale]
@@ -267,6 +266,107 @@ function renderCardSvg(sponsor, locale, theme) {
   ].join('\n')
 }
 
+/**
+ * @typedef {{
+ *   slug: string
+ *   name: string
+ *   lockup: string
+ *   text: Record<Locale, string>
+ *   note: Record<Locale, string>
+ *   facts: readonly { value: string, label: Record<Locale, string> }[]
+ *   offer: Record<Locale, [string, string]>
+ * }} SponsorStripSpec
+ */
+
+const PROVIDER_ASSETS = join(ROOT, 'src', 'renderer', 'src', 'assets', 'providers')
+/** The strips' night sky, 1404x118. */
+const SKY = readFileSync(join(PROVIDER_ASSETS, 'aurora.webp')).toString('base64')
+
+/** @type {readonly SponsorStripSpec[]} */
+const STRIPS = [
+  {
+    slug: 'packycode',
+    name: 'PackyCode',
+    lockup: 'packycode-lockup.svg',
+    text: {
+      zh: '一站接入主流大模型，智能容灾切换',
+      en: 'Leading models in one place, with automatic failover',
+    },
+    note: {
+      zh: 'Codex、Claude Code 专属高速通道 · 新用户送 $1 体验额度',
+      en: 'Fast Codex and Claude Code routes · $1 in free credits',
+    },
+    facts: [
+      { value: '97%', label: { zh: '可用性', en: 'Uptime' } },
+      { value: '1:1', label: { zh: '人民币充值', en: 'RMB top-up' } },
+    ],
+    offer: { zh: ['最高省', '80%'], en: ['Save up to', '80%'] },
+  },
+]
+
+/** @param {Locale} locale */
+const fontOf = (locale) =>
+  locale === 'zh'
+    ? "-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Noto Sans CJK SC',Helvetica,Arial,sans-serif"
+    : "-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif"
+
+/**
+ * @param {SponsorStripSpec} sponsor
+ * @param {Locale} locale
+ * @param {boolean} narrow
+ */
+function renderStripSvg(sponsor, locale, narrow) {
+  const font = fontOf(locale)
+  const w = narrow ? 360 : 808
+  const h = narrow ? 92 : 68
+  const skyW = Math.round((h * 1404) / 118)
+  const lockup = readFileSync(join(PROVIDER_ASSETS, sponsor.lockup), 'utf8').trim()
+  const lockupH = narrow ? 22 : 24
+  const lockupW = Math.round((lockupH * 501) / 116.29)
+  const lockupX = narrow ? 16 : 24
+  const lockupY = narrow ? 14 : (h - lockupH) / 2
+  const ticketW = locale === 'zh' ? 104 : 124
+  const ticketX = w - ticketW - (narrow ? 14 : 20)
+  const ticketY = narrow ? 12 : (h - 26) / 2
+  const textX = narrow ? 16 : lockupX + lockupW + 41
+  const lines = narrow ? [57, 76] : [25, 45]
+  /** @param {number} x @param {number} y @param {number} size @param {string} body @param {string} [more] */
+  const text = (x, y, size, body, more = '') =>
+    `    <text x="${x}" y="${y}" fill="#ffffff" font-family="${font}" font-size="${size}" dominant-baseline="central"${more}>${body}</text>`
+  const [before, figure] = sponsor.offer[locale]
+
+  return [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${w + PAD * 2}" height="${h + PAD * 2}" viewBox="0 0 ${w + PAD * 2} ${h + PAD * 2}" role="img" aria-label="${escapeXml(`${sponsor.name} — ${sponsor.text[locale]}`)}">`,
+    `  <defs><clipPath id="c"><rect width="${w}" height="${h}" rx="10"/></clipPath></defs>`,
+    `  <g transform="translate(${PAD} ${PAD})">`,
+    '    <g clip-path="url(#c)">',
+    `      <rect width="${w}" height="${h}" fill="#04161d"/>`,
+    `      <image x="${w - skyW}" width="${skyW}" height="${h}" href="data:image/webp;base64,${SKY}"/>`,
+    '    </g>',
+    `    ${lockup.replace('<svg ', `<svg x="${lockupX}" y="${lockupY}" width="${lockupW}" height="${lockupH}" `)}`,
+    ...(narrow
+      ? []
+      : [`    <rect x="${textX - 21}" y="16" width="1" height="36" fill="#ffffff" opacity=".2"/>`]),
+    text(textX, lines[0], narrow ? 13 : 13.5, escapeXml(sponsor.text[locale])),
+    text(textX, lines[1], narrow ? 11.5 : 12, escapeXml(sponsor.note[locale]), ' opacity=".76"'),
+    ...(narrow
+      ? []
+      : sponsor.facts.flatMap((fact, index) => {
+          const x = ticketX - 46 - (sponsor.facts.length - 1 - index) * 72
+          return [
+            text(x, 25, 15, escapeXml(fact.value), ' font-weight="700" text-anchor="middle"'),
+            text(x, 45, 11, escapeXml(fact.label[locale]), ' opacity=".9" text-anchor="middle"'),
+          ]
+        })),
+    // A ticket: the notches are cut out of its two sides.
+    `    <path transform="translate(${ticketX} ${ticketY})" d="M5 0H${ticketW - 5}a5 5 0 0 1 5 5V9a4 4 0 0 0 0 8v4a5 5 0 0 1-5 5H5a5 5 0 0 1-5-5V17a4 4 0 0 0 0-8V5a5 5 0 0 1 5-5Z" fill="#00cc77"/>`,
+    `    <text x="${ticketX + ticketW / 2}" y="${ticketY + 13.5}" text-anchor="middle" fill="#04150d" font-family="${font}" font-size="12.5" font-weight="700" dominant-baseline="central">${escapeXml(before)} <tspan font-size="14.5" font-weight="800">${escapeXml(figure)}</tspan></text>`,
+    '  </g>',
+    '</svg>',
+    '',
+  ].join('\n')
+}
+
 mkdirSync(OUT_DIR, { recursive: true })
 
 /** @type {readonly Locale[]} */
@@ -284,5 +384,14 @@ for (const sponsor of SPONSORS) {
     }
   }
 }
+for (const sponsor of STRIPS) {
+  for (const locale of LOCALES) {
+    for (const narrow of [false, true]) {
+      const filename = `${sponsor.slug}-strip-${locale}${narrow ? '-narrow' : ''}.svg`
+      writeFileSync(join(OUT_DIR, filename), renderStripSvg(sponsor, locale, narrow), 'utf8')
+      count += 1
+    }
+  }
+}
 
-console.log(`Generated ${count} sponsor cards in ${OUT_DIR}`)
+console.log(`Generated ${count} sponsor cards and strips in ${OUT_DIR}`)

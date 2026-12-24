@@ -39,6 +39,7 @@ function relayRows(relay: RelayReport | undefined): [string, string][] {
   if (!relay) return []
   if (relay.state === 'off') return [['Kettu relay', 'off, devices connect directly']]
   if (relay.state === 'signed_out') {
+    if (relay.accountProblem) return [['Kettu relay', 'off, it needs an account']]
     return [['Kettu relay', 'not signed in; kettu login reaches this computer from anywhere']]
   }
   if (relay.relays.length === 0) return [['Kettu relay', 'starting']]
@@ -109,7 +110,12 @@ ${rows([
         ['Web remote admin', status.webRemoteAdmin ? 'on (relays, discovery, pairing)' : 'off'],
       ] as [string, string][])
     : []),
-  ['Account', account],
+  [
+    'Account',
+    status.relay?.state === 'signed_out' && status.relay.accountProblem
+      ? `cannot be used: ${status.relay.accountProblem}`
+      : account,
+  ],
 ])}
 ${status.debug ? debugReport(status.debug) : ''}`
 }

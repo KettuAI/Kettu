@@ -98,7 +98,15 @@ function useTargetWords(hostId: string | null) {
   }
 }
 
-function AddRows({ server, hostId }: { server: McpAddServer; hostId: string | null }) {
+function AddRows({
+  server,
+  bot,
+  hostId,
+}: {
+  server: McpAddServer
+  bot: Entry['bot']
+  hostId: string | null
+}) {
   const { t } = useTranslation('session')
   const remote = server.type === 'http'
   const rows: { label: string; value: string; mono?: boolean }[] = [
@@ -141,8 +149,9 @@ function AddRows({ server, hostId }: { server: McpAddServer; hostId: string | nu
   }
   rows.push({
     label: t('mcpChange.agents'),
-    value:
-      server.agents === 'all'
+    value: bot
+      ? bot.name
+      : server.agents === 'all'
         ? t('mcpChange.everyAgent')
         : server.agents.map((id) => agentName(id, hostId)).join(', '),
   })
@@ -292,7 +301,7 @@ function McpCard({
           }}
         >
           {entry.server ? (
-            <AddRows server={entry.server} hostId={hostId} />
+            <AddRows server={entry.server} bot={entry.bot} hostId={hostId} />
           ) : (
             <SwitchRows items={entry.items} hostId={hostId} />
           )}
@@ -349,32 +358,53 @@ function AddLine({
   entry: Entry
   className?: string
 }) {
-  const { t } = useTranslation('session')
+  const { t } = useTranslation(['session', 'bots'])
   const { hostId, name } = useSessionHost(sessionId)
   const server = entry.server!
   const outcome = entry.outcome!
-  const done = outcome.kind === 'done'
+  const made = outcome.kind === 'done'
+  const undone = made && outcome.undone === true
+  const done = made && !undone
+  const { bot } = entry
+  const canUndo = done && !!bot && outcome.stale !== true
+  const [undoing, setUndoing] = useState(false)
   const notes = useNotes(entry, name)
+  if (bot && done) notes.unshift(t('bots:tools.onlyFor', { name: bot.name }))
   const checkWords = useCheckWords()
   const check = done ? outcome.check : undefined
   const checkNote = done ? checkWords(check) : null
+
+  const undo = async (): Promise<void> => {
+    setUndoing(true)
+    try {
+      await host('market.undoMcpChange', { sessionId, entryId: entry.id })
+    } catch (error) {
+      toast(errorMessage(error))
+    } finally {
+      setUndoing(false)
+    }
+  }
 
   return (
     <div data-entry-id={entry.id} className={cn('min-w-0', className)}>
       <div className="ks-settings-line">
         <HugeiconsIcon
-          icon={done ? CheckmarkCircle02Icon : CancelCircleIcon}
+          icon={undone ? Undo02Icon : done ? CheckmarkCircle02Icon : CancelCircleIcon}
           strokeWidth={1.9}
           aria-hidden
           className={cn('size-3.5 shrink-0', done && 'ks-settings-line__done')}
         />
         <span className="min-w-0 truncate">
-          <Trans
-            t={t}
-            i18nKey={done ? 'mcpChange.added' : 'mcpChange.notAdded'}
-            values={{ name: server.title }}
-            components={{ b: <b /> }}
-          />
+          {undone ? (
+            t('bots:tools.removed', { name: server.title })
+          ) : (
+            <Trans
+              t={t}
+              i18nKey={done ? 'mcpChange.added' : 'mcpChange.notAdded'}
+              values={{ name: server.title }}
+              components={{ b: <b /> }}
+            />
+          )}
         </span>
         {checkNote && <span className="ks-settings-line__note">· {checkNote}</span>}
         {notes.map((note) => (
@@ -382,6 +412,19 @@ function AddLine({
             · {note}
           </span>
         ))}
+        {canUndo && (
+          <Button
+            variant="quiet"
+            size="xs"
+            disabled={undoing}
+            className="ks-settings-line__undo"
+            aria-label={t('mcpChange.undoLabel', { name: server.title })}
+            onClick={() => void undo()}
+          >
+            <Icon icon={Undo02Icon} size={12} />
+            {t('mcpChange.undo')}
+          </Button>
+        )}
         {done && check?.state === 'needs-sign-in' && (
           <Button
             variant="quiet"

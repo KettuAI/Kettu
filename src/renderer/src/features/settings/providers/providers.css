@@ -600,6 +600,123 @@
   inset-block: calc(var(--space-1) / -2);
 }
 
+/* A partner's strip above the cards. Its sky is dark in both themes, so its text is always light. */
+.kmp-strip-fit {
+  container-type: inline-size;
+  margin: 0 -8px var(--space-1);
+}
+.kmp-strip {
+  display: flex;
+  align-items: center;
+  gap: calc(16px * var(--spacing-scale));
+  width: 100%;
+  min-width: 0;
+  height: calc(52px * var(--ui-scale));
+  padding: 0 14px 0 16px;
+  border: 0;
+  border-radius: calc(var(--radius) * 2);
+  background: var(--brand-aurora) url('../../../assets/providers/aurora.webp') center / cover;
+  color: var(--brand-aurora-ink);
+  text-align: left;
+  cursor: pointer;
+}
+.kmp-strip > svg {
+  flex: none;
+  opacity: 0.72;
+}
+.kmp-strip:hover > svg {
+  opacity: 1;
+}
+.kmp-strip__lockup {
+  flex: none;
+  width: auto;
+  height: calc(19px * var(--ui-scale));
+}
+.kmp-strip__who {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--ui-size);
+}
+.kmp-strip__t {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: calc(1px * var(--spacing-scale));
+  min-width: 0;
+  padding-left: calc(16px * var(--spacing-scale));
+  border-left: 1px solid color-mix(in srgb, var(--brand-aurora-ink) 20%, transparent);
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  line-height: 1.42;
+}
+.kmp-strip__t > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kmp-strip__t small {
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  color: color-mix(in srgb, var(--brand-aurora-ink) 74%, transparent);
+}
+.kmp-strip__fact {
+  display: grid;
+  flex: none;
+  justify-items: center;
+  font-size: calc(11px * var(--type-scale-caption) * var(--ui-scale));
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.kmp-strip__fact b {
+  font-size: calc(15px * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  line-height: 1.2;
+}
+.kmp-strip__added {
+  flex: none;
+  font-size: var(--text-small);
+  color: color-mix(in srgb, var(--brand-aurora-ink) 74%, transparent);
+}
+/* A ticket: the notches are cut out of its two sides. */
+.kmp-strip__offer {
+  --notch: calc(4px * var(--ui-scale));
+  flex: none;
+  height: calc(26px * var(--ui-scale));
+  padding: 0 calc(14px * var(--spacing-scale));
+  border-radius: calc(var(--radius) * 5 / 6);
+  background: var(--brand-aurora-ticket);
+  font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
+  font-weight: 700;
+  line-height: calc(26px * var(--ui-scale));
+  color: var(--brand-aurora-ticket-ink);
+  white-space: nowrap;
+  mask:
+    radial-gradient(circle var(--notch) at 0 50%, transparent 96%, var(--brand-aurora-ink)) 0 0 /
+      51% 100% no-repeat,
+    radial-gradient(circle var(--notch) at 100% 50%, transparent 96%, var(--brand-aurora-ink)) 100%
+      0 / 51% 100% no-repeat;
+}
+.kmp-strip__offer b {
+  font-size: 1.16em;
+  font-weight: 800;
+}
+@container (max-width: 640px) {
+  .kmp-strip__fact {
+    display: none;
+  }
+}
+@container (max-width: 460px) {
+  .kmp-strip {
+    gap: calc(12px * var(--spacing-scale));
+  }
+  .kmp-strip__t {
+    display: none;
+  }
+  .kmp-strip__offer {
+    margin-left: auto;
+  }
+}
+
 /* Same columns as .kmp-cat-grid so partner cards line up with the common tiles below (up to 3x3). */
 .kmp-cat-ads {
   display: grid;
@@ -1349,10 +1466,12 @@
 /* Hovering a model: its ID, context and price */
 .kmp-mcard {
   position: fixed;
+  /* `model-hover-card.tsx` puts it beside the chip with `translate`, so moving it lays out nothing. */
+  top: 0;
+  left: 0;
   z-index: var(--layer-menu);
-  min-width: calc(216px * var(--ui-scale));
-  max-width: calc(340px * var(--ui-scale));
-  padding: 10px 12px 11px;
+  width: calc(292px * var(--ui-scale));
+  padding: 11px 13px 12px;
   border-radius: calc(var(--radius) * 2);
   background: var(--popover);
   box-shadow:
@@ -1361,24 +1480,72 @@
   font-family: var(--ui-face);
   font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
   color: var(--shell-ink);
+  opacity: 0;
+  transform: translateY(-5px) scale(0.98);
+  transform-origin: 24px 0;
+  pointer-events: none;
+  transition:
+    opacity var(--duration-fast) var(--ease-standard),
+    transform var(--duration-fast) var(--ease-standard);
+}
+.kmp-mcard[data-side='top'] {
+  transform: translateY(5px) scale(0.98);
+  transform-origin: 24px 100%;
+}
+.kmp-mcard[data-open] {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+  transition:
+    opacity var(--duration-fast) var(--ease-standard),
+    transform var(--duration-frame-rise) var(--ease-out-quint);
+}
+/* Where it opens from also when its layer is shown anew, which ends a transition under way. */
+@starting-style {
+  .kmp-mcard[data-open] {
+    opacity: 0;
+    transform: translateY(-5px) scale(0.98);
+  }
+  .kmp-mcard[data-open][data-side='top'] {
+    transform: translateY(5px) scale(0.98);
+  }
+}
+/* On its way from one chip to the next. */
+.kmp-mcard[data-open][data-glides] {
+  transition:
+    opacity var(--duration-fast) var(--ease-standard),
+    transform var(--duration-frame-rise) var(--ease-out-quint),
+    translate var(--duration-slow) var(--ease-out-quint);
+}
+.kmp-mcard[data-glides] .kmp-mcard__body {
+  animation: kmp-mcard-swap var(--duration-base) var(--ease-standard);
+}
+@keyframes kmp-mcard-swap {
+  from {
+    opacity: 0.25;
+  }
 }
 .kmp-mcard__h {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: calc(6px * var(--spacing-scale));
-  min-height: calc(22px * var(--ui-scale));
 }
 .kmp-mcard__h b {
-  overflow: hidden;
+  min-width: 0;
   font-size: var(--ui-size);
   font-weight: var(--weight-medium);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: calc(22px * var(--ui-scale));
+  overflow-wrap: anywhere;
+}
+.kmp-mcard__h :is(.kmp-new, .kmp-gone) {
+  flex: none;
+  margin-top: calc(3px * var(--ui-scale));
 }
 .kmp-mcard__h .ui-buttonc {
+  flex: none;
   width: calc(24px * var(--ui-scale));
   height: calc(24px * var(--ui-scale));
-  margin: 0 -5px 0 auto;
+  margin: -1px -5px 0 auto;
 }
 .kmp-mcard code {
   display: block;
@@ -1390,17 +1557,49 @@
 }
 .kmp-mcard dl {
   display: grid;
-  grid-template-columns: auto 1fr;
-  gap: calc(3px * var(--spacing-scale)) calc(14px * var(--spacing-scale));
-  margin: 8px 0 0;
+  gap: calc(4px * var(--spacing-scale));
+  margin: calc(9px * var(--spacing-scale)) 0 0;
+}
+.kmp-mcard dl > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: calc(14px * var(--spacing-scale));
 }
 .kmp-mcard dt {
+  flex: none;
   color: var(--text-tertiary);
 }
 .kmp-mcard dd {
   margin: 0;
   text-align: right;
   font-variant-numeric: tabular-nums;
+}
+.kmp-mcard__price {
+  margin-top: calc(10px * var(--spacing-scale));
+  padding-top: calc(9px * var(--spacing-scale));
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+.kmp-mcard__price p {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: calc(12px * var(--spacing-scale));
+  margin: 0;
+}
+.kmp-mcard__price p span + span,
+.kmp-mcard__price small {
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+.kmp-mcard__price dl {
+  grid-template-columns: 1fr 1fr;
+  column-gap: calc(18px * var(--spacing-scale));
+  margin-top: calc(5px * var(--spacing-scale));
+}
+.kmp-mcard__price small {
+  display: block;
+  margin-top: calc(7px * var(--spacing-scale));
 }
 
 /* What a list of models shows */

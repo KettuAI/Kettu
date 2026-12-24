@@ -283,7 +283,8 @@ function ReadySheetView({
   targetHostId: string | null
   onClose: () => void
 }) {
-  const { t } = useTranslation(['marketplace', 'common'])
+  const { t } = useTranslation(['marketplace', 'common', 'bots'])
+  const { forBot } = useHostScope()
   const prompts = mcpExamplePrompts(server.id, server.title, t)
   const samplePrompt = prompts[0] ?? null
   const agentsText =
@@ -292,13 +293,15 @@ function ReadySheetView({
       : new Intl.ListFormat(currentLocale(), { type: 'conjunction' }).format(
           agents.map((id) => agentName(id, targetHostId)),
         )
-  const bodyText = account
-    ? agentsText
-      ? t('installSheet.readySignedInSome', { account, agents: agentsText })
-      : t('installSheet.readySignedInAll', { account })
-    : agentsText
-      ? t('installSheet.readyInstalledSome', { agents: agentsText })
-      : t('installSheet.readyInstalledAll')
+  const bodyText = forBot
+    ? t('bots:tools.onlyFor', { name: forBot.name })
+    : account
+      ? agentsText
+        ? t('installSheet.readySignedInSome', { account, agents: agentsText })
+        : t('installSheet.readySignedInAll', { account })
+      : agentsText
+        ? t('installSheet.readyInstalledSome', { agents: agentsText })
+        : t('installSheet.readyInstalledAll')
 
   return (
     <>
@@ -321,8 +324,8 @@ function ReadySheetView({
         <h2>{t('redesign.ready.title', { name: server.title })}</h2>
         <p>{bodyText}</p>
       </div>
-      <WhenItWorks serverName={server.title} hostId={targetHostId} />
-      {samplePrompt && (
+      {!forBot && <WhenItWorks serverName={server.title} hostId={targetHostId} />}
+      {samplePrompt && !forBot && (
         <div className="mx-install-done__try">
           <div className="mx-sheet-lbl">
             <span>{t('itemPage.tryIt')}</span>
@@ -336,16 +339,18 @@ function ReadySheetView({
           <Button size="md" variant="ghost" onClick={onClose}>
             {t('common:actions.done')}
           </Button>
-          <Button
-            size="md"
-            variant="primary"
-            onClick={() => {
-              onClose()
-              openNewSession(null, null, false, targetHostId)
-            }}
-          >
-            {t('redesign.ready.tryInSession')}
-          </Button>
+          {!forBot && (
+            <Button
+              size="md"
+              variant="primary"
+              onClick={() => {
+                onClose()
+                openNewSession(null, null, false, targetHostId)
+              }}
+            >
+              {t('redesign.ready.tryInSession')}
+            </Button>
+          )}
         </div>
       </div>
     </>
@@ -402,7 +407,11 @@ function McpInstallBody({
   const inputRefs = useRef<Record<string, HTMLInputElement | null>>({})
 
   const targetHostId = initialHostIds?.length ? (initialHostIds[0] ?? null) : currentScope.hostId
-  const targetScope: HostScope = targetHostId === null ? LOCAL_SCOPE : hostScope(targetHostId)
+  const targetScope: HostScope = currentScope.forBot
+    ? currentScope
+    : targetHostId === null
+      ? LOCAL_SCOPE
+      : hostScope(targetHostId)
 
   const [agents, setAgents] = useState<AgentChoice>('all')
   const [values, setValues] = useState<Record<string, string>>({})
@@ -787,14 +796,16 @@ function McpInstallBody({
         {main.map((input, idx) => field(input, idx === 0))}
         {more.length > 0 && <MoreOptions>{more.map((input) => field(input, false))}</MoreOptions>}
 
-        <HostScopeContext.Provider value={targetScope}>
-          <AgentPicker
-            value={agents}
-            onChange={setAgents}
-            label={t('redesign.install.whoCanUse')}
-            showHeader
-          />
-        </HostScopeContext.Provider>
+        {!targetScope.forBot && (
+          <HostScopeContext.Provider value={targetScope}>
+            <AgentPicker
+              value={agents}
+              onChange={setAgents}
+              label={t('redesign.install.whoCanUse')}
+              showHeader
+            />
+          </HostScopeContext.Provider>
+        )}
       </div>
 
       <div className="mx-sheet-foot">

@@ -163,6 +163,15 @@ import {
   botQueueKey,
   compareBotQueue,
 } from '@shared/bots'
+import { BotOwnTools } from './own-tools'
+import { parseRemoteRequestMatch } from './remote-request-match'
+import {
+  botToolSet,
+  changeBotTools,
+  storedBotTools,
+  syncBotTools,
+  type BotToolFields,
+} from '@shared/bot-tools'
 import { isEmptyTurn } from '@shared/empty-reply'
 import {
   addBotMcpToolGrant,
@@ -227,6 +236,7 @@ import { decodeProviderModelChoice, moveProviderRefs } from '@shared/agent-provi
 import type { PortErrorCode } from '@shared/port-rpc'
 import type { ComputerApp, ComputerSetupStep } from '@shared/computer-use'
 import type { WorktreeInspection } from '@shared/git'
+import { hostReachable, hostStateText, seenHost, unreachableText } from '@shared/host-reach'
 import type { Platform } from '@shared/platform'
 import {
   DEFAULT_ROUTINE_REPORT_POLICY,
@@ -440,7 +450,7 @@ import {
   webhookRefusal,
   headerToken,
 } from './webhook-fields'
-import { BotTargets } from './bot-targets'
+import { BotTargets, stillAway } from './bot-targets'
 import { handoffCard } from './handoff-card'
 import type { RemoteStops } from '../sessions/remote-cascade'
 import { ChannelInbound } from './channel-inbound'
@@ -560,6 +570,7 @@ export class BotManager {
   private readonly shownChats = new Map<string, string>()
   /** Serializes per-Bot atomic writes to `bot.json` to prevent concurrent `.tmp` races. */
   private readonly botWrites = new Map<string, Promise<void>>()
+  readonly ownTools: BotOwnTools
   /** 按 Bot ID 缓存记忆条数及并发单飞请求，避免每次 `toView()` / `bots.list` 同步扫盘读取 `.md` 文件。 */
   private readonly memoryCountCache = new Map<string, number>()
   private readonly memoryCountInFlight = new Map<string, Promise<number>>()
@@ -758,6 +769,7 @@ export class BotManager {
   private readonly moves: BotMoves
 
   constructor(private readonly deps: BotManagerDeps) {
+    this.ownTools = new BotOwnTools(deps, this.bots)
     this.workStall = new WorkStall({
       deps: this.deps,
       bots: this.bots,
@@ -874,6 +886,7 @@ export class BotManager {
       getTemporaryGrants: (botId, sessionId) => this.getTemporaryGrants(botId, sessionId),
       callRemote: (call) => this.callRemote(call),
       startWaitingFor: (hostId) => this.startWaitingFor(hostId),
+      targetsChanged: () => this.hostNameChanged(),
     })
     this.avatarPacks = new AvatarPackStore(deps.userDataPath)
     this.channels = new BotChannelManager({
@@ -4179,6 +4192,8 @@ export class BotManager {
     for (const { sessionId } of [...channelReplies, ...grantAsks]) neededChats.add(sessionId)
     return {
       ...currentBot,
+      // Always there, so a client can tell a Kettu that knows it from an older one.
+      ownTools: currentBot.ownTools ?? [],
       ...this.chatViews.chatsOf(currentBot, neededChats),
       channelReplies,
       grantAsks,
@@ -4259,6 +4274,7 @@ export class BotManager {
     for (const sessionId of this.openChatSessions(bot)) {
       this.deps.sessions.refreshRelease?.(sessionId)
     }
+    this.ownTools.changed(bot)
     const view = await this.toView(bot, options)
     this.deps.emit({ type: 'bot.changed', bot: view })
     return view
@@ -4702,6 +4718,7 @@ export class BotManager {
         ? { chatLevel: draft.chatLevel }
         : {}),
       ...(draft.showWorkInProjects === true ? { showWorkInProjects: true } : {}),
+      ...storedBotTools(draft),
       ...(draft.syncMode === 'replica' ? { syncMode: 'replica' } : {}),
       ...(roleMarkdown ? { roleChangedAt: now } : {}),
       createdBy,
@@ -4863,6 +4880,7 @@ export class BotManager {
         if (changes.showWorkInProjects === true) next.showWorkInProjects = true
         else delete next.showWorkInProjects
       }
+      changeBotTools(next, changes)
       if (changes.syncMode !== undefined) {
         if (changes.syncMode === 'replica') {
           next.syncMode = 'replica'
@@ -4932,6 +4950,7 @@ export class BotManager {
       throw roleConflictError(writeOutcome.conflict.message)
     }
     const { before: current, saved: next, grantsChanged } = writeOutcome
+    if (changes.toolsEdit) await this.ownTools.edited(current, changes.toolsEdit)
     if (next.name !== current.name || next.handle !== current.handle) {
       this.deps.sessions.syncBotIdentity?.(botId, {
         botName: next.name,
@@ -5018,6 +5037,11 @@ export class BotManager {
    */
   async delete(botId: string, keepSessions = true): Promise<void> {
     await this.removeBotRecord(botId, { kind: 'delete', keepSessions })
+  }
+
+  /** What a Bot brings to its sessions, read as they start; undefined for one not of this host. */
+  toolFields(botId: string): (BotToolFields & Pick<Bot, 'id' | 'name'>) | undefined {
+    return this.bots.get(botId)
   }
 
   /** Whether `botId` is an active (non-relocated) Bot owned by this host for config sync. */
@@ -5205,6 +5229,7 @@ export class BotManager {
         } else {
           delete next.showWorkInProjects
         }
+        syncBotTools(next, item)
         const cached = this.roles.get(latest.id)
         const disk = await this.storage.readRole(latest.id)
         const sameAsDisk =
@@ -5314,6 +5339,7 @@ export class BotManager {
       ...(notify && Object.values(notify).includes(false) ? { notify } : {}),
       ...(collab && !isDefaultBotCollab(collab) ? { collab } : {}),
       ...(item.showWorkInProjects === true ? { showWorkInProjects: true } : {}),
+      ...storedBotTools(item),
       ...(item.syncMode === 'replica' ? { syncMode: 'replica' } : {}),
       ...(typeof item.homeClaimedAt === 'number' && Number.isFinite(item.homeClaimedAt)
         ? { homeClaimedAt: item.homeClaimedAt }
@@ -5548,6 +5574,7 @@ export class BotManager {
       this.persistHandoffs(),
     ])
     this.deps.emit({ type: 'bot.removed', botId })
+    await this.ownTools.removed(bot, mode.kind === 'delete')
     await this.groups.forget(botId).catch((error: unknown) => {
       this.deps.log('warn', `Could not take Bot ${botId} out of its group: ${String(error)}`)
     })
@@ -7368,6 +7395,11 @@ export class BotManager {
     }
   }
 
+  /** The bridge's answer to a list of computers that had timed out. */
+  lateTargets(data: unknown): void {
+    this.targets.lateTargets(data)
+  }
+
   /**
    * Lists the local Home Host and paired remote computers with registered projects, agents and load.
    * When `botId` is supplied, restricts the returned hosts and projects to those authorized for that Bot.
@@ -8759,7 +8791,7 @@ export class BotManager {
 
     const modeByHost = new Map(info.authorizedHosts.map((h) => [h.hostId, h.projectMode]))
     const targetLines = info.authorized.map((t) => {
-      const state = t.online ? 'online' : 'offline'
+      const state = hostStateText(t)
       const tag = t.self ? 'Home Host (local)' : `Remote (${t.hostId})`
       const scopeTag =
         modeByHost.get(t.hostId) === 'all_projects' ? 'all projects' : 'selected projects'
@@ -10056,7 +10088,7 @@ export class BotManager {
     if (retried) this.assertRetryable(retried)
 
     // Work that would wait in line is not taken once the line is full.
-    const offline = targetHostId !== null && (!hostInfo || !hostInfo.online)
+    const offline = targetHostId !== null && (!hostInfo || !hostReachable(hostInfo))
     const writesInPlace = currentBranch || (isExtraFolder && level !== 'read')
     const writerAhead = offline
       ? null
@@ -11110,47 +11142,6 @@ export class BotManager {
     )
   }
 
-  private parseRemoteRequestMatch(
-    raw: unknown,
-    excluded?: ReadonlySet<string>,
-  ): BotRemoteRequestSessionMatch | null {
-    if (!raw || typeof raw !== 'object') return null
-    const record = raw as Partial<BotRemoteRequestSessionMatch>
-    if (typeof record.sessionId !== 'string' || record.sessionId.trim().length === 0) return null
-    if (excluded?.has(record.sessionId) || excluded?.has(record.sessionId.trim())) return null
-    const rawState =
-      record.state && typeof record.state === 'object'
-        ? (record.state as Partial<BotWorkSessionState>)
-        : null
-    const state: BotWorkSessionState = {
-      status: typeof rawState?.status === 'string' ? rawState.status : 'running',
-      permissionCount: typeof rawState?.permissionCount === 'number' ? rawState.permissionCount : 0,
-      error: typeof rawState?.error === 'string' ? rawState.error : null,
-      lastTurnEndedAt:
-        typeof rawState?.lastTurnEndedAt === 'number' ? rawState.lastTurnEndedAt : null,
-      ...(rawState?.lastTurnReason !== undefined
-        ? { lastTurnReason: rawState.lastTurnReason }
-        : {}),
-      workPending: rawState?.workPending === true,
-      ...(rawState?.archivedAt !== undefined ? { archivedAt: rawState.archivedAt } : {}),
-      ...(rawState?.pinnedAt !== undefined ? { pinnedAt: rawState.pinnedAt } : {}),
-      ...(rawState?.interrupted !== undefined ? { interrupted: rawState.interrupted } : {}),
-    }
-    return {
-      sessionId: record.sessionId,
-      branch: typeof record.branch === 'string' ? record.branch : null,
-      ...(typeof record.worktree === 'boolean' ? { worktree: record.worktree } : {}),
-      ...(typeof record.baseBranch === 'string' || record.baseBranch === null
-        ? { baseBranch: record.baseBranch }
-        : {}),
-      createdAt: typeof record.createdAt === 'number' ? record.createdAt : 0,
-      state,
-      ...(typeof record.deliveryAt === 'number' || record.deliveryAt === null
-        ? { deliveryAt: record.deliveryAt }
-        : {}),
-    }
-  }
-
   private async findExistingRemoteSession(
     request: BotRequest,
   ): Promise<
@@ -11192,7 +11183,7 @@ export class BotManager {
     if (excluded?.has(rawSessionId) || excluded?.has(rawSessionId.trim())) {
       return { kind: 'not_found' }
     }
-    const match = this.parseRemoteRequestMatch(res.data, excluded)
+    const match = parseRemoteRequestMatch(res.data, excluded)
     return match
       ? { kind: 'found', match }
       : {
@@ -11542,6 +11533,7 @@ export class BotManager {
               ? { authorizedRoots: request.authorizedRoots }
               : {}),
             bot: botRef,
+            tools: botToolSet(bot),
             from: remoteFrom,
             ...(dispatchContext !== undefined ? { context: dispatchContext } : {}),
           })
@@ -11599,8 +11591,11 @@ export class BotManager {
             branch?: string | null
             worktree?: boolean
             baseBranch?: string | null
+            missingTools?: string[]
           }
           request.sessionId = typeof data?.sessionId === 'string' ? data.sessionId : null
+          if (data?.missingTools?.length) request.missingTools = data.missingTools
+          else delete request.missingTools
           request.branch = typeof data?.branch === 'string' ? data.branch : null
           request.worktree =
             useWorktree &&
@@ -11750,7 +11745,7 @@ export class BotManager {
         }
         if (existing.kind === 'offline') {
           this.lastWaitingProbeFailure.delete(request.id)
-          throw new HostError('conflict', `${request.targetHostName} is still offline.`)
+          throw stillAway(request.targetHostName, existing.message)
         }
         if (existing.kind === 'failed') {
           const detail = existing.message.trim()
@@ -11791,7 +11786,7 @@ export class BotManager {
       return this.restartPending(bot, request, { keepWaiting: false })
     }
     if (probe.kind === 'offline') {
-      throw new HostError('conflict', `${request.targetHostName} is still offline.`)
+      throw stillAway(request.targetHostName, probe.message)
     }
     if (probe.kind === 'failed') {
       const detail = probe.message.trim()
@@ -11958,9 +11953,10 @@ export class BotManager {
       throw new HostError('forbidden', verdict.reason)
     }
     const authorized = verdict
-    if (request.targetHostId !== null && !authorized.host.online) {
+    if (request.targetHostId !== null && !hostReachable(authorized.host)) {
       if (!options.keepWaiting) {
-        throw new HostError('conflict', `${request.targetHostName} is still offline.`)
+        const offline = `${request.targetHostName} is still offline.`
+        throw new HostError('conflict', unreachableText(authorized.host, offline))
       }
       if (request.status !== 'waiting_host') {
         this.holdForHost(request)
@@ -15019,7 +15015,7 @@ export class BotManager {
     if (event.kind === 'host_online') {
       this.targets.remoteTargetsCache = this.targets.remoteTargetsCache.map((t) =>
         t.hostId === event.hostId
-          ? { ...t, online: true, name: event.hostName.trim() || t.name }
+          ? { ...seenHost(t, true), name: event.hostName.trim() || t.name }
           : t,
       )
       this.targets.remoteTargetsEpoch += 1
@@ -15032,7 +15028,7 @@ export class BotManager {
     }
     if (event.kind === 'host_offline') {
       this.targets.remoteTargetsCache = this.targets.remoteTargetsCache.map((t) =>
-        t.hostId === event.hostId ? { ...t, online: false } : t,
+        t.hostId === event.hostId ? seenHost(t, false) : t,
       )
       this.targets.remoteTargetsEpoch += 1
       this.targets.remoteTargetsInFlight = null
@@ -16616,7 +16612,9 @@ export class BotManager {
     })
     if (this.disposed || !remoteOk) return
     const onlineIds = new Set(
-      targets.filter((target) => target.hostId !== null && target.online).map((t) => t.hostId!),
+      targets
+        .filter((target) => target.hostId !== null && hostReachable(target))
+        .map((t) => t.hostId!),
     )
     for (const hostId of hostIds) {
       if (this.disposed) return
@@ -16787,7 +16785,9 @@ export class BotManager {
       const targets = await this.targets.discoverAllTargets({ skipWaitingTrigger: true })
       const host = targets.find((target) => target.hostId === hostId)
       if (!host) throw notFound(`Computer ${hostId ?? 'this computer'} not found`)
-      if (!host.online) throw new HostError('conflict', `${host.name} is offline.`)
+      if (!hostReachable(host)) {
+        throw new HostError('conflict', unreachableText(host, `${host.name} is offline.`))
+      }
       // The grant check when it starts decides whether the Bot may work there.
       const project =
         host.projects.find((p) => p.path === request.projectPath) ??

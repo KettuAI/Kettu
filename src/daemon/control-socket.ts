@@ -601,10 +601,18 @@ async function acquireControlLock(
   let reclaimCount = 0
 
   for (;;) {
-    const attempt = await tryCreateLockFile(lockPath, myRecord)
-    if (attempt.kind === 'acquired') {
-      activeLockOwners.add(deps.owner)
-      return { identity: { dev: attempt.dev, ino: attempt.ino }, owner: deps.owner }
+    // Listed before the lock can be seen: another start in this process, which reads its own pid in
+    // it, would take it for one left behind.
+    activeLockOwners.add(deps.owner)
+    let acquired = false
+    try {
+      const attempt = await tryCreateLockFile(lockPath, myRecord)
+      if (attempt.kind === 'acquired') {
+        acquired = true
+        return { identity: { dev: attempt.dev, ino: attempt.ino }, owner: deps.owner }
+      }
+    } finally {
+      if (!acquired) activeLockOwners.delete(deps.owner)
     }
 
     const inspected = await inspectLockFile(lockPath)

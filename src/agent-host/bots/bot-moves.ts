@@ -15,6 +15,7 @@ import {
   type BotRequest,
   type BotView,
 } from '@shared/bots'
+import { hostReachable, unreachableText } from '@shared/host-reach'
 import { HostError, invalidParams, notFound } from '../errors'
 import type { AwayBotWork } from '../sessions/moved-bot-chats'
 import { t } from '../i18n'
@@ -153,7 +154,9 @@ export class BotMoves {
     const targets = await this.host.targets.discoverAllTargets()
     const target = targets.find((t) => t.hostId === hostId)
     if (!target) throw notFound(`Computer ${hostId} not found`)
-    if (!target.online) throw new HostError('conflict', `${target.name} is offline.`)
+    if (!hostReachable(target)) {
+      throw new HostError('conflict', unreachableText(target, `${target.name} is offline.`))
+    }
 
     const budget = { left: BOT_MOVE_MAX_BYTES }
     let avatar: BotMoveBundle['avatar'] = null

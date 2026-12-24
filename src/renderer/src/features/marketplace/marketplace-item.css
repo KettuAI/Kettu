@@ -454,6 +454,9 @@
   color: var(--fill-ink);
 }
 
+.mx-who-select + .mx-cardlist {
+  margin-top: 8px;
+}
 .mx-cardlist {
   border-radius: 12px;
   background: var(--card);

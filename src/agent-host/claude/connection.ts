@@ -115,6 +115,7 @@ import {
   QUESTIONS_SKIPPED,
   REJECTED,
 } from './permissions'
+import { ownItemsOff } from './own-items'
 import { mcpPreToolUseMatcher, writeOptionHook } from './pre-tool-use'
 import { leaveNote, noteHook } from './quiet-notes'
 import { followSteer, loseSteers, steersRead, turnSettled, withdrawSteers } from './unread-steers'
@@ -1789,6 +1790,14 @@ export class ClaudeConnection implements AgentConnection {
         cliPlatform,
       )
     }
+    const home = this.env.HOME || this.env.USERPROFILE || os.homedir()
+    const configDir = this.env[CONFIG_DIR] || path.join(home, '.claude')
+    const strict = bare || options.leaveOwnOut === true
+    if (strict && !bare) {
+      const read = (from: SettingSource[]) => this.settings(cwd, from)
+      const skillNames = readSkillNamesFromDir
+      Object.assign(flags, await ownItemsOff({ cwd, home, configDir, read, skillNames }))
+    }
     // A page's question, a limits read, and hidden title/translation sessions take none of the
     // user's settings except how they sign in and which models they offer: without sign-in a
     // gateway's token goes unseen, limits read as a plan's, and titles or translations fail to
@@ -2050,7 +2059,7 @@ export class ClaudeConnection implements AgentConnection {
             },
       // Hidden utility sessions (`sample`, `titles`) get no tools or user MCP servers at all.
       tools: bare ? [] : { type: 'preset', preset: 'claude_code' },
-      ...(bare ? { strictMcpConfig: true } : {}),
+      ...(strict ? { strictMcpConfig: true } : {}),
       // Do not pass bare mcp__* entries in allowedTools: the SDK emits
       // CLAUDE_SDK_CAN_USE_TOOL_SHADOWED and bypasses canUseTool and permission plugins.
       // Auto-allowed MCP tools are approved via PreToolUse (with canUseTool fallback).
@@ -2122,8 +2131,6 @@ export class ClaudeConnection implements AgentConnection {
     session.query = query
     this.context.hooks.traffic('out', { method: 'query', sessionId, resume: how.resume })
     const reading = this.read(session, query)
-    const home = this.env.HOME || this.env.USERPROFILE || os.homedir()
-    const configDir = this.env[CONFIG_DIR] || path.join(home, '.claude')
     const diskSkills = bare
       ? Promise.resolve(new Set<string>())
       : scanClaudeSkillsOnDisk(cwd, home, configDir, options.localPlugins).catch(

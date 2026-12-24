@@ -317,6 +317,8 @@ export interface HostsOptions {
   pushUrl: string
   /** Whether the daemon is signed in to a Kettu account now. */
   signedIn(): boolean
+  /** Why no Kettu account can be used here, null when one can. */
+  accountProblem?: string | null
   /** The id of the Kettu account the daemon is signed in to now, null for none. */
   accountId?(): string | null
   /** The system's name for this computer, which devices show unless the owner names it. */
@@ -959,6 +961,7 @@ export class Hosts {
       // The daemon has no switch for Kettu's services.
       cloud: true,
       signedIn: this.options.signedIn(),
+      accountProblem: this.options.accountProblem ?? null,
       relays: this.remoteStatus?.relays ?? [],
       ...(this.remoteStatus?.officialRelays
         ? { officialRelays: this.remoteStatus.officialRelays }

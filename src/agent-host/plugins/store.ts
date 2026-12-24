@@ -64,6 +64,7 @@ import { addedOf, type AddedExtensions } from './added'
 import { parsePrograms, type ProgramArchive } from './native-manifest'
 import { parseSlots, type SlotContext } from './slots'
 import { safePackagePath } from './package'
+import { storedUpdateSends } from './update-channels'
 import { parseRequires } from './manifest-background'
 import { parseProvides } from './manifest-tools'
 import { acceptedRecallsOf, heldRecallOf, type HeldRecall } from './recall-match'
@@ -790,6 +791,7 @@ function heldOf(value: unknown): PluginHeldUpdate | null {
     ...(native ? { native: true } : {}),
     ...(native && nativeDigest ? { nativeDigest } : {}),
     ...(allows && allows.length > 0 ? { allows } : {}),
+    ...storedUpdateSends(value.sends),
     foundAt: value.foundAt,
   }
 }
@@ -813,6 +815,7 @@ function availableUpdateOf(value: unknown): PluginAvailableUpdate | null {
   return {
     version: nullableText(value.version),
     revision: value.revision,
+    ...storedUpdateSends(value.sends),
     foundAt: value.foundAt,
   }
 }

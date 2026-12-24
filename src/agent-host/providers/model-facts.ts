@@ -1,39 +1,79 @@
 // What public model data says about a model whose provider lists only its name: how much context it
-// takes, and whether an agent can use it at all.
+// takes, whether an agent can use it at all, and what its maker says about it.
 
-import type { ProviderDiscoveredModel, ProviderModel } from '@shared/providers'
-import facts from './model-facts.json'
+import type { ModelMakerFacts, ProviderDiscoveredModel, ProviderModel } from '@shared/providers'
+import snapshot from './model-facts.json'
 import { NON_CHAT_MODEL_RE } from './probe'
+import { modelFactKey, type PublicModelData } from './public-model-data'
 
-const CONTEXT = new Map(Object.entries(facts.context as Record<string, number>))
-const NOT_CHAT = new Set<string>(facts.notChat)
+/** What this version was released with. */
+export const BUNDLED_MODEL_DATA = snapshot as PublicModelData
 
-/** The name the snapshot lists a model under; `tools/usage/update-model-facts.mjs` has a copy. */
-export function modelFactKey(id: string): string {
-  const name = id.trim().toLowerCase().split('/').filter(Boolean).pop() ?? ''
-  return name
-    .replace(/:(?:free|beta|thinking|online|nitro|extended|exacto)$/, '')
-    .replace(/-\d{8}$/, '')
-    .replace(/-\d{4}-\d{2}-\d{2}$/, '')
+const indexed = (data: PublicModelData) => ({
+  context: new Map(Object.entries(data.context)),
+  makers: new Map(Object.entries(data.models)),
+  notChat: new Set(data.notChat),
+})
+let known = indexed(BUNDLED_MODEL_DATA)
+
+/** Goes by `data` from here on; `model-facts-feed.ts` reads it. */
+export function adoptModelData(data: PublicModelData): void {
+  known = indexed(data)
+}
+
+function lookUp<T>(data: ReadonlyMap<string, T>, id: string): T | null {
+  const key = modelFactKey(id)
+  // Services write a version as `4-5` or `4.5`.
+  return (
+    data.get(key) ??
+    data.get(key.replace(/(\d)-(?=\d(?:-|$))/g, '$1.')) ??
+    data.get(key.replace(/(\d)\.(?=\d)/g, '$1-')) ??
+    null
+  )
 }
 
 /** The context length public data gives for a model, or null when it does not know the name. */
 export function publicContextWindow(id: string): number | null {
-  const key = modelFactKey(id)
-  // Services write a version as `4-5` or `4.5`.
-  return (
-    CONTEXT.get(key) ??
-    CONTEXT.get(key.replace(/(\d)-(?=\d(?:-|$))/g, '$1.')) ??
-    CONTEXT.get(key.replace(/(\d)\.(?=\d)/g, '$1-')) ??
-    null
-  )
+  return lookUp(known.context, id)
+}
+
+/** What a model's maker says about it, or null when public data does not know the name. */
+export function makerFacts(id: string): ModelMakerFacts | null {
+  const entry = lookUp(known.makers, id)
+  if (!entry) return null
+  // A service's free variant of a model does not cost what the maker asks for it.
+  const price = /:free$/i.test(id.trim()) ? undefined : entry.price
+  return {
+    ...(price ? { price: { currency: 'USD', ...price } } : {}),
+    ...(entry.maxOutput !== undefined ? { maxOutputTokens: entry.maxOutput } : {}),
+    ...(entry.reasoning !== undefined ? { reasoning: entry.reasoning } : {}),
+    ...(entry.levels ? { reasoningLevels: entry.levels } : {}),
+    ...(entry.images !== undefined ? { images: entry.images } : {}),
+  }
+}
+
+/** The model as clients get it: with what its maker says, which is never stored. */
+export function withMakerFacts<T extends { id: string; makerFacts?: ModelMakerFacts }>(
+  model: T,
+): T {
+  const said = makerFacts(model.id)
+  return said ? { ...model, makerFacts: said } : model
 }
 
 /** Whether an agent can run on the model: not one for images, video, speech, embeddings or ranking. */
 export function isAgentModel(id: string): boolean {
   const key = modelFactKey(id)
-  if (NOT_CHAT.has(key)) return false
-  return CONTEXT.has(key) || !NON_CHAT_MODEL_RE.test(id)
+  if (known.notChat.has(key)) return false
+  return known.context.has(key) || !NON_CHAT_MODEL_RE.test(id)
+}
+
+/** Whether public data has the name at all. */
+export function isKnownModel(id: string): boolean {
+  return (
+    publicContextWindow(id) !== null ||
+    lookUp(known.makers, id) !== null ||
+    known.notChat.has(modelFactKey(id))
+  )
 }
 
 /** The listed models an agent can run on, or all of them when that would leave none. */
@@ -55,6 +95,13 @@ export function withPublicContext<
   if (contextWindow === null) delete next.contextFilled
   else next.contextFilled = true
   return next
+}
+
+/** A model a client or a plugin sent back, as it is stored. */
+export function storedModel(model: ProviderModel): ProviderModel {
+  const kept = { ...model }
+  delete kept.makerFacts
+  return withPublicContext(kept)
 }
 
 /** Stored models as this version shows them: without the ones no agent can run on. */

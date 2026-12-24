@@ -26,10 +26,21 @@ const TO: RoutineDelivery = {
 }
 const LONG = Array.from({ length: 300 }, (_, n) => `${n} ${'x'.repeat(40)}`).join('\n')
 
-function setup(answers: ChannelSendResult[], allowed: () => boolean = () => true) {
+function setup(
+  answers: ChannelSendResult[],
+  allowed: () => boolean = () => true,
+  over: Partial<ChannelPairedTarget> = {},
+) {
   const sent: { chatId: string; body: string }[] = []
   const waits: number[] = []
-  const target = { ...TO, isDirect: false, connectionId: null, proactiveSend: true, sendAs: null }
+  const target = {
+    ...TO,
+    isDirect: false,
+    connectionId: null,
+    proactiveSend: true,
+    sendAs: null,
+    ...over,
+  }
   const host = {
     bots: new Map([['bot-1', { id: 'bot-1' } as Bot]]),
     channels: {
@@ -50,7 +61,8 @@ function setup(answers: ChannelSendResult[], allowed: () => boolean = () => true
     deliverTo: RoutineDelivery
   }
   const run = { id: 'run-1', status: 'succeeded', sessionId: 's-1' } as RoutineRun
-  return { sent, waits, send: (text: string) => new RoutineResults(host).send(routine, run, text) }
+  const results = new RoutineResults(host)
+  return { sent, waits, results, send: (text: string) => results.send(routine, run, text) }
 }
 const refused = (over: object) => ({ ok: false, ...over }) as unknown as ChannelSendResult
 
@@ -84,6 +96,28 @@ describe('a result in messages', () => {
     const down = setup([refused({ code: 'not_connected', error: 'Offline' })])
     expect(await down.send(LONG)).toMatchObject({ state: 'failed', error: 'Offline' })
     expect(down.sent).toEqual([])
+  })
+})
+
+describe('a chat that takes no result (#10928)', () => {
+  const blocked = { proactiveSend: false, cannotSend: 'reply_only', updatePluginId: 'p1' } as const
+
+  it('is listed apart with the reason, and cannot be picked', async () => {
+    const { results } = setup([], undefined, blocked)
+    expect(await results.choices('bot-1')).toEqual({
+      targets: [],
+      blocked: [{ ...TO, why: 'reply_only', updatePluginId: 'p1' }],
+    })
+    await expect(results.pick(TO)).rejects.toThrow('cannot send a result')
+    const open = setup([]).results
+    expect(await open.choices('bot-1')).toEqual({ targets: [TO], blocked: [] })
+    expect(await open.pick(TO)).toEqual(TO)
+  })
+
+  it('says why when a Routine already reports there', async () => {
+    const error = 'Channel does not support proactive send.'
+    const h = setup([refused({ code: 'unsupported', error })], undefined, blocked)
+    expect(await h.send('Done')).toMatchObject({ state: 'failed', error })
   })
 })
 

@@ -524,6 +524,8 @@ export interface PluginHeldUpdate {
   nativeDigest?: string
   /** What its skills and commands newly let an agent do without asking; absent without any. */
   allows?: PluginAllowance[]
+  /** Its Bot channels that send messages of the Bot's own; absent without any and from older hosts. */
+  sends?: string[]
   foundAt: number
 }
 
@@ -532,6 +534,8 @@ export interface PluginAvailableUpdate {
   version: string | null
   /** The commit or listing version that names it. */
   revision: string
+  /** Its Bot channels that send messages of the Bot's own; absent without any and from older hosts. */
+  sends?: string[]
   foundAt: number
 }
 
