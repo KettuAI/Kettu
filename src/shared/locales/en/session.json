@@ -1090,6 +1090,7 @@
     "label": "Plan: step {{step}} of {{total}}, {{content}}",
     "labelDone": "Plan: all {{total}} steps done",
     "title": "Plan",
+    "updated": "Updated {{ago}}",
     "count": "{{step}}/{{total}}",
     "openSubagent": "Open sub-session {{title}}",
     "subagentStatus": {

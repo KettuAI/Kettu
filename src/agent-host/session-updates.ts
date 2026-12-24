@@ -278,10 +278,10 @@ export function repeatsFirstMessage(title: string, message: string | null): bool
 
 /**
  * One Kettu internal preamble block sent ahead of a prompt (guide, memory index, role, workspace,
- * Bot main context, or mid-message Bot mention guidance) and any blank lines the host added after it.
+ * Bot main context, a plan note, or mid-message Bot mention guidance) and any blank lines the host added after it.
  */
 const AHEAD_BLOCK =
-  /^\s*<(?:kettu-guide>[\s\S]*?<\/kettu-guide>|diagram-note>[\s\S]*?<\/diagram-note>|kettu-memory>[\s\S]*?<\/kettu-memory>|kettu-bot-memory(?:\s+[^<>]*)?>[\s\S]*?<\/kettu-bot-memory>|kettu-role(?:\s+[^<>]*)?>[\s\S]*?<\/kettu-role>|kettu-workspace>[\s\S]*?<\/kettu-workspace>|kettu-bot-context>[\s\S]*?<\/kettu-bot-context>|kettu-bot-mention>[\s\S]*?<\/kettu-bot-mention>)(?:[ \t]*\r?\n)*/
+  /^\s*<(?:kettu-guide>[\s\S]*?<\/kettu-guide>|diagram-note>[\s\S]*?<\/diagram-note>|kettu-memory>[\s\S]*?<\/kettu-memory>|kettu-bot-memory(?:\s+[^<>]*)?>[\s\S]*?<\/kettu-bot-memory>|kettu-role(?:\s+[^<>]*)?>[\s\S]*?<\/kettu-role>|kettu-workspace>[\s\S]*?<\/kettu-workspace>|kettu-bot-context>[\s\S]*?<\/kettu-bot-context>|kettu-bot-mention>[\s\S]*?<\/kettu-bot-mention>|kettu-plan>[\s\S]*?<\/kettu-plan>)(?:[ \t]*\r?\n)*/
 
 /** A replayed user message's text without any internal Kettu preamble blocks sent ahead of it. */
 export function withoutAhead(text: string): string {
@@ -296,8 +296,13 @@ export function withoutAhead(text: string): string {
   return rest
 }
 
+/** Whether a message holds only what Kettu told the agent, so it is none of the user's. */
+export function isAheadOnly(text: string): boolean {
+  return text !== '' && withoutAhead(text) === ''
+}
+
 const AHEAD_TAG =
-  /^\s*(?:<diagram-note>|<kettu-(?:guide|memory|workspace|bot-context|bot-mention)>|<kettu-(?:bot-memory|role)(?:[\s>]|$))/
+  /^\s*(?:<diagram-note>|<kettu-(?:guide|memory|workspace|bot-context|bot-mention|plan)>|<kettu-(?:bot-memory|role)(?:[\s>]|$))/
 
 /**
  * A title an agent made from the first prompt, without what Kettu sent ahead of it. Empty when

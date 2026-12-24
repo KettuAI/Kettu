@@ -9,10 +9,11 @@ import type { PlanLimit } from '@shared/agent-host'
 import { t } from '../i18n'
 import { balance, number, object, time, type VendorUsage } from './common'
 import {
-  askVendor,
+  askWithLiveToken,
   parseSignIn,
   readSignInFile,
   SignInMissingError,
+  tokenExpired,
   UsageReadError,
   variable,
   type SignInPlace,
@@ -89,7 +90,7 @@ async function storedToken(place: SignInPlace): Promise<string> {
   }
   const expiresAt = number(auth?.expiresAt)
   if (expiresAt !== null && expiresAt > 0 && expiresAt <= place.now) {
-    throw new UsageReadError(t('usageRead.signInExpired', { vendor: VENDOR }))
+    throw tokenExpired(VENDOR, auth?.refreshToken)
   }
   return token.toLowerCase().startsWith('workos:') ? token : `workos:${token}`
 }
@@ -97,7 +98,7 @@ async function storedToken(place: SignInPlace): Promise<string> {
 export async function readClineUsage(place: SignInPlace): Promise<VendorUsage> {
   const token = await storedToken(place)
   const ask = (route: string) =>
-    askVendor(
+    askWithLiveToken(
       {
         vendor: VENDOR,
         origins: CLINE_ORIGINS,
