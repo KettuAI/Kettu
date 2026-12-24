@@ -148,7 +148,7 @@ import {
   type FileAccessReopenFile,
 } from '@shared/file-access'
 import type { FileAccessAskInfo, FileAccessSettleInfo } from './file-access/service'
-import type { ContextEstimates } from '@shared/context'
+import { contextKey, type ContextEstimates } from '@shared/context'
 import {
   hasAgentOutput,
   isEditablePrompt,
@@ -25251,7 +25251,8 @@ export class SessionManager {
     if (
       live &&
       !force &&
-      report?.breakdown &&
+      report &&
+      (report.breakdown || report.key === contextKey(live.thread.session.usage)) &&
       !report.error &&
       !live.contextDirty &&
       this.now() - live.contextReadAt < this.timings.contextRefreshMs
@@ -25379,15 +25380,9 @@ export class SessionManager {
     if (breakdown) {
       this.applyContextUsage(live, breakdown, revision, usageVersionAtStart)
     } else if (live && this.contextCurrent(live)) {
-      const previous = live.thread.session.context
-      this.update(live, {
-        context: {
-          key: previous?.key ?? '',
-          breakdown: previous?.breakdown ?? null,
-          loading: false,
-          error: null,
-        },
-      })
+      const { context: previous, usage } = live.thread.session
+      const kept = previous?.breakdown ? previous : { key: contextKey(usage), breakdown: null }
+      this.update(live, { context: { ...kept, loading: false, error: null } })
     }
     return breakdown
   }
@@ -25431,7 +25426,7 @@ export class SessionManager {
     live.lastBreakdown = breakdown
     const changes: Partial<SessionView> = {
       context: {
-        key: `${breakdown.used}/${breakdown.size}`,
+        key: contextKey(breakdown),
         breakdown,
         loading: false,
         error: null,
