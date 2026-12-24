@@ -574,6 +574,8 @@
   --traffic-lights: calc(60px / var(--zoom));
   /* 交通灯与左上角控件之间的间距；没有交通灯时为 0。 */
   --corner-gap: 0px;
+  /* What a title bar keeps free to drag the window by, however long its title is. */
+  --bar-room: 48px;
   /* Where the corner's lights and controls start, from the window's left edge. */
   --corner-start: 20px;
   /* A top bar in the window's top left corner starts where the corner's controls do, from the

@@ -196,7 +196,7 @@ import { PaneBody, PaneEmpty, PaneIcon, PaneSpinner, PanelButton } from './panel
 import { TabMark } from './tab-mark'
 import { useTabRowFit } from './tab-row-fit'
 import { SHEET_HEAD } from './sheet'
-import { CaptionSpace, CornerControlsSpace } from './top-bar'
+import { BarRoom, CaptionSpace, CornerControlsSpace } from './top-bar'
 
 // The row of tabs at the top of a session's side panel: every terminal, page, device and pane the
 // session has open there.
@@ -1208,8 +1208,10 @@ export function SurfaceTabs({
           onTerminal={newTerminal}
           onTerminalFolder={newTerminalInFolder}
         />
+        {/* The tools' own padding after it is the rest of the room. */}
+        <BarRoom fixed className="-mr-2.5" />
       </div>
-      <div className="kp-head__tools app-region-no-drag">
+      <div className="kp-head__tools">
         {tight && <CountMenu items={items} onSelect={(item) => selectSurface(panel, item)} />}
         {!phone && !terminalInBottom && shown === 'terminal' && (
           <PanelButton

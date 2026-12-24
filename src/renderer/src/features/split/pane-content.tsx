@@ -4,7 +4,7 @@ import { PendingSessionView } from '@renderer/features/session/pending-session'
 import { ColumnScroller, HostAway, ThreadSkeleton } from '@renderer/features/session/session-states'
 import { SessionView } from '@renderer/features/session/session-view'
 import { ClosePaneButton } from '@renderer/features/shell/header-tools'
-import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
+import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { pendingForPane, usePendingSession } from '@renderer/stores/pending-sessions'
@@ -55,10 +55,10 @@ function WaitingForHost({ hostId }: { hostId: string }) {
   return (
     <div className="ks-session flex h-full min-h-0 flex-col">
       <TopBar cornered={usePane()?.cornered}>
-        <span className="flex-1" />
-        <NoDrag className="kp-bar-tools">
+        <BarRoom />
+        <BarGroup className="kp-bar-tools">
           <ClosePaneButton />
-        </NoDrag>
+        </BarGroup>
       </TopBar>
       {host && isAway(host.connection) ? (
         <ColumnScroller className="flex items-center justify-center px-6 pb-16">

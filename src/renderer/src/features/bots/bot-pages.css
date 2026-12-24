@@ -924,7 +924,6 @@
 
 /* 负左边距置于外层包裹器而非按钮自身，避免与 .kbw-ident 的 max-width: 100% 冲突导致宽屏恒定截断 6px */
 .kbw-ident-wrap {
-  min-width: 0;
   margin-left: -6px;
 }
 .kbw-ident {

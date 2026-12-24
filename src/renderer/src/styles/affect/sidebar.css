@@ -867,8 +867,6 @@ li[data-row-exit='dust'] > * {
   background: var(--glide-fill-bg, var(--sidebar-item-hover-bg));
   opacity: 0;
   pointer-events: none;
-  /* Appended after rows in DOM order, so inheriting drag would erase a hovered row's no-drag cutout. */
-  -webkit-app-region: no-drag;
   transition:
     transform var(--duration-base) var(--ease-out-expo),
     width var(--duration-base) var(--ease-out-expo),

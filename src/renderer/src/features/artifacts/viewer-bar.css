@@ -81,6 +81,10 @@
   gap: 2px;
   min-width: 0;
 }
+/* In the title row the names leave room that drags the window, however long they are. */
+.app-region-drag .avs-bar__left {
+  padding-right: var(--bar-room);
+}
 .avs-bar__right {
   justify-content: flex-end;
 }
