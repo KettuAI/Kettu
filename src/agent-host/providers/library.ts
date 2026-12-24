@@ -77,7 +77,14 @@ import {
   verifyProviderManifest,
   type SignedProviderManifest,
 } from './manifest'
-import { agentModelsOf, knownModels, withPublicContext } from './model-facts'
+import {
+  agentModelsOf,
+  knownModels,
+  storedModel,
+  withMakerFacts,
+  withPublicContext,
+} from './model-facts'
+import { ModelFactsFeed } from './model-facts-feed'
 import { fetchProviderModels, testProviderConnection } from './probe'
 import { refuseTakenModelIds } from './model-additions'
 import { markEdits, syncedModels } from './model-edits'
@@ -412,6 +419,7 @@ export class ProviderLibrary implements ProviderLibraryService {
   private readonly manifestKeys: readonly string[]
   private readonly manifestUrl: string
   private readonly fetchFn: Fetch
+  readonly modelFacts: ModelFactsFeed
   private readonly now: () => number
   private readonly log: (level: 'info' | 'warn' | 'error', message: string) => void
 
@@ -491,11 +499,30 @@ export class ProviderLibrary implements ProviderLibraryService {
     this.fetchFn = deps.fetch ?? hostFetch
     this.now = deps.now ?? (() => Date.now())
     this.log = deps.log ?? (() => {})
+    this.modelFacts = new ModelFactsFeed({
+      file: path.join(deps.userDataPath, 'state', 'model-facts.json'),
+      fetch: this.fetchFn,
+      userAgent: deps.userAgent,
+      now: this.now,
+      log: this.log,
+      wanted: () => this.entries.size > 0,
+      save: (file, kept) => writeAtomicJson(file, kept),
+      changed: () => this.takeUpModelFacts(),
+    })
   }
 
   async load(): Promise<void> {
-    await Promise.all([this.loadManifestCache(), this.loadProvidersFile()])
+    await Promise.all([this.loadManifestCache(), this.loadProvidersFile(), this.modelFacts.load()])
     await this.reconcileLoadedProviders()
+  }
+
+  /** Fills in what newer public data says, and tells the clients. */
+  private async takeUpModelFacts(): Promise<void> {
+    for (const stored of this.entries.values()) {
+      stored.models = stored.models.map((model) => withPublicContext(model))
+    }
+    await this.persist()
+    this.notify()
   }
 
   /**
@@ -523,6 +550,7 @@ export class ProviderLibrary implements ProviderLibraryService {
 
   stop(): void {
     this.stopped = true
+    this.modelFacts.stop()
     if (this.refreshTimer) {
       clearTimeout(this.refreshTimer)
       this.refreshTimer = null
@@ -858,7 +886,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       quotaSpec: cloneQuotaSpec(stored.quotaSpec),
       budget: stored.budget ? { ...stored.budget } : null,
       status: structuredClone(stored.status),
-      models: structuredClone(stored.models),
+      models: structuredClone(stored.models).map((model) => withMakerFacts(model)),
       ...(stored.modelsPicked ? { modelsPicked: true } : {}),
       ...(stored.disabled ? { disabled: true } : {}),
       ...(stored.newModels ? { newModels: stored.newModels } : {}),
@@ -1054,7 +1082,8 @@ export class ProviderLibrary implements ProviderLibraryService {
       if (!stored.followPresetUpdates || !stored.presetId) continue
       const preset = byId.get(stored.presetId)
       if (!preset) continue
-      const view = this.toPublicView(stored)
+      // The merged models are stored, so they start from the stored ones.
+      const view = { ...this.toPublicView(stored), models: structuredClone(stored.models) }
       const merged = mergePresetIntoProvider(view, preset, {
         endpointsModified: stored.endpointsModified === true,
         now: this.now(),
@@ -1178,7 +1207,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       quotaSpec: input.quotaSpec !== undefined ? cloneQuotaSpec(input.quotaSpec) : null,
       budget: input.budget ?? null,
       status: defaultStatus(),
-      models: models.map((model) => withPublicContext(model)),
+      models: models.map(storedModel),
       ...(input.modelsPicked === true ? { modelsPicked: true } : {}),
       ...(input.newModels ? { newModels: input.newModels } : {}),
       createdAt: now,
@@ -1305,7 +1334,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         updatedAt: this.now(),
       }
       if (patch.models !== undefined) {
-        nextEntry.models = nextEntry.models.map((model) => withPublicContext(model))
+        nextEntry.models = nextEntry.models.map(storedModel)
       }
       if (patch.disabled !== undefined) nextEntry.disabled = patch.disabled
       if (patch.newModels !== undefined) nextEntry.newModels = patch.newModels ?? undefined
@@ -1860,7 +1889,8 @@ export class ProviderLibrary implements ProviderLibraryService {
       fetch: this.fetchFn,
     })
     const listed = result.models
-    result.models = agentModelsOf(listed).map((model) => withPublicContext(model))
+    result.models = agentModelsOf(listed).map((model) => withMakerFacts(withPublicContext(model)))
+    this.modelFacts.offered(listed, existing?.models)
 
     // Optionally read balance on a passing non-local connection test so Add dialog / Detail view show it immediately.
     const preset = input.presetId
@@ -2255,7 +2285,7 @@ export class ProviderLibrary implements ProviderLibraryService {
 
       for (const model of input.add ?? []) {
         if (!existingIds.has(model.id)) {
-          nextModels.push(structuredClone(model))
+          nextModels.push(storedModel(structuredClone(model)))
           existingIds.add(model.id)
         }
       }
@@ -2366,6 +2396,7 @@ export class ProviderLibrary implements ProviderLibraryService {
 
     if (probe.outcome === 'ok') {
       this.modelsCheckedAt.set(providerId, checkedAt)
+      this.modelFacts.offered(probe.models, current.models)
       const merged = mergeUpstreamModels(current.models, probe.models, {
         ...this.mergeOptions(current, checkedAt),
         complete: probe.modelsComplete !== false,

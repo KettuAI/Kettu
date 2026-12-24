@@ -143,6 +143,8 @@ function ModelForm({
       price: model?.price ?? null,
       userModified: true,
     }
+    // Left off where nobody said whether it reasons, it still is not known.
+    if (!reasoning && model && model.reasoning === undefined) delete next.reasoning
     if (name.trim()) next.name = name.trim()
     else delete next.name
     // Automatic before and after: what is known by now stays.

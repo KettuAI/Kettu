@@ -1,5 +1,5 @@
-// The card a model chip shows while pointed at: its id, context length and prices, and the way to
-// edit them. One card for the whole list, placed against the chip.
+// The card a model chip shows while pointed at: its id, limits, abilities and prices, and the way
+// to edit them. One card for the whole list: it opens beside the first chip and glides to the next.
 
 import {
   useCallback,
@@ -10,48 +10,44 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { PencilEdit02Icon } from '@hugeicons/core-free-icons'
 import { createPortal } from 'react-dom'
-import { useTranslation } from 'react-i18next'
-import {
-  formatContextWindowCompact,
-  formatModelPriceAmount,
-  resolveFloatingTooltipPosition,
-} from '@shared/provider-model-display'
+import { resolveFloatingTooltipPosition } from '@shared/provider-model-display'
 import type { ProviderModel } from '@shared/providers'
-import { Icon } from '@renderer/components/affect/app-shell'
 import { useProtectedContainer } from '@renderer/components/ui/protected-surface'
 import { HostPopoverTopLayer } from '@renderer/components/ui/top-layer'
 import { hasCaptionButtons, TITLE_ROW } from '@renderer/lib/platform'
 import { useOverlayPresence } from '@renderer/stores/overlays'
-import { SetButton } from '../controls'
+import { ModelCardBody } from './model-card-body'
 
+/** A pointer that only passes over the list opens nothing. */
+const OPEN_MS = 160
+/** With the card open, chips crossed on the way to another one do not flash by in it. */
+const MOVE_MS = 80
 /** The card stays this long after the pointer left, so it can be reached across the gap. */
 const LEAVE_MS = 140
+/** As long as the card takes to fade out (`.kmp-mcard`). */
+const EXIT_MS = 150
 
 interface Hovered {
   modelId: string
   anchor: HTMLElement
 }
 
-function placeCard(card: HTMLElement, anchor: HTMLElement): void {
-  if (!anchor.isConnected) {
-    card.style.visibility = 'hidden'
-    return
-  }
-  const { width, height } = card.getBoundingClientRect()
-  const { top, left } = resolveFloatingTooltipPosition(
+/** Puts the card against the chip; it glides there when it was at another one. */
+function placeCard(card: HTMLElement, anchor: HTMLElement, glides: boolean): void {
+  const { top, left, placement } = resolveFloatingTooltipPosition(
     anchor.getBoundingClientRect(),
-    { width, height },
+    // The size it has in the layout: while it opens it is drawn a little smaller.
+    { width: card.offsetWidth, height: card.offsetHeight },
     {
       width: window.innerWidth,
       height: window.innerHeight,
       topPadding: hasCaptionButtons ? TITLE_ROW : 8,
     },
   )
-  card.style.top = `${top}px`
-  card.style.left = `${left}px`
-  card.style.visibility = 'visible'
+  card.toggleAttribute('data-glides', glides)
+  card.dataset.side = placement
+  card.style.translate = `${Math.round(left)}px ${Math.round(top)}px`
 }
 
 /** Closes the card when what holds its chip scrolls, or the window changes. */
@@ -91,21 +87,24 @@ export function useModelHoverCard(
   models: readonly ProviderModel[],
   onEdit?: (model: ProviderModel) => void,
 ): ModelHoverCard {
-  const { t } = useTranslation('settings')
+  // The chip whose model the card tells about, kept while it fades out.
   const [hovered, setHovered] = useState<Hovered | null>(null)
+  const [open, setOpen] = useState(false)
   const cardRef = useRef<HTMLDivElement>(null)
+  const placedAt = useRef<HTMLElement | null>(null)
   const timer = useRef<number | undefined>(undefined)
   const container = useProtectedContainer()
 
   const keep = useCallback(() => window.clearTimeout(timer.current), [])
+  const later = useCallback((ms: number, run: () => void) => {
+    window.clearTimeout(timer.current)
+    timer.current = window.setTimeout(run, ms)
+  }, [])
   const close = useCallback(() => {
-    window.clearTimeout(timer.current)
-    setHovered(null)
-  }, [])
-  const leave = useCallback(() => {
-    window.clearTimeout(timer.current)
-    timer.current = window.setTimeout(() => setHovered(null), LEAVE_MS)
-  }, [])
+    setOpen(false)
+    later(EXIT_MS, () => setHovered(null))
+  }, [later])
+  const leave = useCallback(() => later(LEAVE_MS, close), [later, close])
   useEffect(() => keep, [keep])
 
   const model = useMemo(
@@ -116,8 +115,19 @@ export function useModelHoverCard(
   useOverlayPresence(anchor !== null, { passive: true })
   useDismiss(anchor, close)
   useLayoutEffect(() => {
-    if (cardRef.current && anchor) placeCard(cardRef.current, anchor)
-  }, [anchor, model])
+    const card = cardRef.current
+    if (!card || !anchor) {
+      placedAt.current = null
+      return
+    }
+    if (!open || !anchor.isConnected) {
+      delete card.dataset.open
+      return
+    }
+    placeCard(card, anchor, placedAt.current !== null && placedAt.current !== anchor)
+    placedAt.current = anchor
+    card.dataset.open = ''
+  }, [anchor, model, open])
 
   const edit = (target: ProviderModel) => {
     close()
@@ -127,8 +137,11 @@ export function useModelHoverCard(
   const chipProps: ModelHoverCard['chipProps'] = (target) => ({
     onPointerEnter: (event) => {
       if (event.pointerType === 'touch') return
-      keep()
-      setHovered({ modelId: target.id, anchor: event.currentTarget })
+      const chip = event.currentTarget
+      later(hovered ? MOVE_MS : OPEN_MS, () => {
+        setHovered({ modelId: target.id, anchor: chip })
+        setOpen(true)
+      })
     },
     onPointerLeave: leave,
     ...(onEdit
@@ -144,54 +157,20 @@ export function useModelHoverCard(
   const host = container ?? (typeof document === 'undefined' ? null : document.body)
   if (!model || !host) return { card: null, chipProps, close }
 
-  const context = formatContextWindowCompact(model.contextWindow)
-  const { price } = model
-  const perMillion = (amount: number) =>
-    t('providers.models.perMillion', { amount: formatModelPriceAmount(amount, price?.currency) })
-  const name = model.name || model.id
   const card = createPortal(
     <HostPopoverTopLayer>
       <div
         ref={cardRef}
         className="kmp-mcard"
         data-overlay-layer=""
-        style={{ visibility: 'hidden' }}
         onPointerEnter={keep}
         onPointerLeave={leave}
       >
-        <div className="kmp-mcard__h">
-          <b>{name}</b>
-          {model.isNew && <span className="kmp-new">{t('providers.models.new')}</span>}
-          {model.missingUpstream && <span className="kmp-gone">{t('providers.models.gone')}</span>}
-          {onEdit && (
-            <SetButton
-              variant="ghost"
-              size="sm"
-              aria-label={t('providers.models.editNamed', { model: name })}
-              icon={<Icon icon={PencilEdit02Icon} size={13} />}
-              onClick={() => edit(model)}
-            />
-          )}
-        </div>
-        {name !== model.id && <code>{model.id}</code>}
-        {(context || price) && (
-          <dl>
-            {context && (
-              <>
-                <dt>{t('providers.models.context')}</dt>
-                <dd>{context}</dd>
-              </>
-            )}
-            {price && (
-              <>
-                <dt>{t('providers.models.inputPrice')}</dt>
-                <dd>{perMillion(price.input)}</dd>
-                <dt>{t('providers.models.outputPrice')}</dt>
-                <dd>{perMillion(price.output)}</dd>
-              </>
-            )}
-          </dl>
-        )}
+        <ModelCardBody
+          key={model.id}
+          model={model}
+          onEdit={onEdit ? () => edit(model) : undefined}
+        />
       </div>
     </HostPopoverTopLayer>,
     host,

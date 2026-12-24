@@ -51,6 +51,20 @@ export interface ModelPrice {
   cacheWrite?: number
 }
 
+/**
+ * What the company that makes a model says about it. The provider's own prices and limits may
+ * differ, so it is only shown, as a reference: nothing is counted or launched with it.
+ */
+export interface ModelMakerFacts {
+  /** The maker's list price. */
+  price?: ModelPrice
+  maxOutputTokens?: number
+  reasoning?: boolean
+  reasoningLevels?: readonly ModelReasoningLevel[]
+  /** Whether the model reads images. */
+  images?: boolean
+}
+
 export type ProviderModelSource = 'preset' | 'synced' | 'custom'
 
 /** What the user can edit of a model, apart from its tick. */
@@ -103,6 +117,8 @@ export interface ProviderModel {
   onlyTicked?: boolean
   /** The fields the user edited, kept by the host. Read it through `modelEdits`. */
   edits?: ModelEdits
+  /** Sent by the host from public model data and never stored; absent for a model it does not know. */
+  makerFacts?: ModelMakerFacts
   /** What the provider last said about the edited fields, kept by the host. */
   reported?: Partial<
     Pick<ProviderModel, 'name' | 'contextWindow' | 'price' | 'reasoning' | 'reasoningLevels'>
@@ -509,6 +525,7 @@ export interface ProviderDiscoveredModel {
   protocols?: readonly ProviderProtocol[]
   /** What the provider charges, when its listing says so. */
   price?: ModelPrice
+  makerFacts?: ModelMakerFacts
 }
 
 export type ProviderTestOutcome =

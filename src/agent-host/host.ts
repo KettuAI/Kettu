@@ -5397,6 +5397,7 @@ export class AgentHost {
       host.agents.scheduleUpdateChecks()
       host.agents.scheduleRegistryReads()
       host.providerLibrary.scheduleManifestRefresh()
+      host.providerLibrary.modelFacts.start()
       host.providerModelWatch.start()
       host.agents.startOpenCodeConfigWatch()
       host.firstStart()
