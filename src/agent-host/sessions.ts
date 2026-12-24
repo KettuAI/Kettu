@@ -2,6 +2,7 @@
 // session lifecycle, sub-sessions, and the session index.
 
 import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
+import { evaluateExistingWorktreeAccess } from './sessions/external-worktree-policy'
 import { isExistingWorktreeRequest } from '@shared/existing-worktree'
 import {
   classifyProviderSwitch,
@@ -14482,20 +14483,17 @@ export class SessionManager {
       (params.parentId !== undefined && this.isScratchRecord(this.recordOf(params.parentId))) ||
       scratch.contains(projectPath)
     if (existingWorktree === undefined && requestedExistingWorktree !== null) {
-      if (params.bot !== undefined) {
-        throw invalidParams(
-          'Bot work sessions cannot attach to an existing worktree via worktree.path',
-        )
-      }
-      if (params.parentId !== undefined) {
-        throw invalidParams(t('session.worktreeSubSession'))
-      }
-      if (isScratch) {
-        throw invalidParams(t('session.worktreeNeedsRepo'))
-      }
+      const registeredProject = this.findProjectByPath(projectPath)
+      const access = evaluateExistingWorktreeAccess({
+        ...params,
+        isScratch,
+        stepAllowedPaths,
+        projectRegistered: Boolean(registeredProject && !registeredProject.archivedAt),
+      })
       existingWorktree = await this.worktrees.resolveRequestedExistingWorktree(
         projectPath,
         requestedExistingWorktree.path,
+        access,
       )
     }
     const staysOut =

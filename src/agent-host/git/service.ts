@@ -125,8 +125,8 @@ import {
   pull,
   push,
   resolveChangeTargets,
-  switchBranch,
 } from './operations'
+import { createBranchInWorktree, executeSwitchBranch } from './switch'
 import { readUnpushedTags } from './push-tags'
 import { readStashes, stashApply, stashDrop, stashPop, stashPush } from './stash'
 import { createReferenceWatcher, REFERENCE_REFRESH_MS } from './references'
@@ -2743,11 +2743,44 @@ export function createGitService(
       })
     },
 
-    switchBranch(projectPath, branch, create) {
-      return exclusive(projectPath, (status) => {
-        checkWorkingTree(status)
-        return switchBranch(exec, status.projectPath, branch, create)
+    switchBranch(projectPath, branch, create, options) {
+      return exclusive(projectPath, async (status) => {
+        const root = checkWorkingTree(status)
+        const unborn = status.head.oid === null
+        const hasUntracked = status.changes.untracked > 0
+        const hasChanges =
+          status.changes.staged + status.changes.unstaged + status.changes.untracked > 0
+        const outcome = await executeSwitchBranch(exec, root, {
+          branch,
+          create,
+          ...(options ?? {}),
+          hasChanges,
+          hasUntracked,
+          unborn,
+          readChanges: () => readChanges(exec, root, unborn).then((res) => res.files),
+        })
+        return outcome.log
       })
+    },
+
+    createBranchWorktree(projectPath, params) {
+      return locked(projectPath, async (status) => {
+        const root = checkWorkingTree(status)
+        const unborn = status.head.oid === null
+        const hasUntracked = status.changes.untracked > 0
+        const hasChanges =
+          status.changes.staged + status.changes.unstaged + status.changes.untracked > 0
+        const base = !status.head.detached && status.head.branch ? status.head.branch : 'HEAD'
+        return createBranchInWorktree(exec, root, {
+          branch: params.branch,
+          bringChanges: params.bringChanges ?? false,
+          hasChanges,
+          hasUntracked,
+          unborn,
+          ...(params.stashMessage !== undefined ? { stashMessage: params.stashMessage } : {}),
+          createWorktree: (branch) => params.createWorktree(root, branch, base),
+        })
+      }).then(({ status, value }) => ({ status, ...value }))
     },
 
     publishBranch(projectPath, remote, tags) {
@@ -3103,8 +3136,15 @@ export function createGitService(
           const remotes = await readRemotes(exec, status.repo!.root, gitlabOptions)
           return { remotes, configSignature: active.cache.config?.signature ?? '' }
         }
+        const defaultBaseRef =
+          status.remote && status.defaultBranch
+            ? `refs/remotes/${status.remote.name}/${status.defaultBranch}`
+            : null
         const [branches, remoteBranches, remotesRead] = await Promise.all([
-          readBranches(exec, status.repo!.root),
+          readBranches(exec, status.repo!.root, {
+            defaultBranch: status.defaultBranch,
+            defaultBaseRef,
+          }),
           readRemoteBranches(exec, status.repo!.root),
           readRemotesFromCache(),
         ])

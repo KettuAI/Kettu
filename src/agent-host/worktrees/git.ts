@@ -75,6 +75,7 @@ import {
 } from './task-folder'
 import { worktreeTurns } from './turns'
 import { upstreamRef } from './upstream'
+import { matchRegisteredLinkedWorktree } from './mutual-links'
 
 /** Checking out a large repository takes a while. */
 export const WORKTREE_ADD_TIMEOUT_MS = 300_000
@@ -693,30 +694,16 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         reason: error instanceof Error ? error.message : String(error),
       }
     }
-    if (listed.length === 0) {
-      return {
-        kind: 'invalid',
-        reason: 'Git did not report any registered worktrees for this repository.',
-      }
-    }
-    const mainEntry = listed[0]!
-    const matched = listed.slice(1).find((entry) => samePath(entry.path, toplevel, platform))
-    if (!matched) {
-      if (samePath(mainEntry.path, toplevel, platform)) {
-        return { kind: 'not_linked_worktree' }
-      }
-      return {
-        kind: 'invalid',
-        reason:
-          'This folder is not registered as an active linked worktree in its main repository.',
-      }
-    }
-    if (matched.prunable) {
-      return {
-        kind: 'invalid',
-        reason: 'This linked worktree is marked prunable in Git metadata.',
-      }
-    }
+    const check = await matchRegisteredLinkedWorktree(
+      listed,
+      toplevel,
+      gitDir,
+      commonDir,
+      deps.readDotGitPointer === undefined,
+      { platform, canonical, parseDotGitPointer, resolveGitPath, listWorktrees },
+    )
+    if (check.kind !== 'ok') return check
+    const { mainEntry, matched } = check
 
     const branch = matched.detached ? null : matched.branch
     const headOid = matched.head ?? (await resolveCommit(toplevel, 'HEAD').catch(() => null))

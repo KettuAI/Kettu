@@ -67,6 +67,8 @@ import {
   validateFolderName,
   folderNameErrorMessage,
 } from '@shared/folder-name'
+import { MAX_BRANCH_LENGTH } from '@shared/branch-name'
+import { switchBranchNameProblem } from '@shared/git-switch'
 import {
   isRepositoryName,
   GIT_GRAPH_MAX_LIMIT,
@@ -645,10 +647,60 @@ export function projectsValidators(
     },
     'git.switchBranch': (params) => {
       const o = fields(params)
+      const create = flag(o, 'create')
+      const remote = o.remote === undefined ? undefined : refName(o, 'remote')
+      const remoteBranch = o.remoteBranch === undefined ? undefined : refName(o, 'remoteBranch')
+      if (create && (remote !== undefined || remoteBranch !== undefined)) {
+        throw invalidParams('create cannot be combined with remote or remoteBranch')
+      }
+      if (remoteBranch !== undefined && remote === undefined) {
+        throw invalidParams('remoteBranch requires remote')
+      }
+      const stash = optionalFlag(o, 'stash')
+      const includeUntracked = optionalFlag(o, 'includeUntracked')
+      const bringChanges = optionalFlag(o, 'bringChanges')
+      let stashMessage: string | undefined
+      if (o.stashMessage !== undefined) {
+        const raw = o.stashMessage === '' ? '' : string(o, 'stashMessage', MAX_STASH_MESSAGE_LENGTH)
+        if (raw.includes('\0') || raw.includes('\r') || raw.includes('\n')) {
+          throw invalidParams('stashMessage must not contain NUL or newline characters')
+        }
+        const trimmed = raw.trim()
+        if (trimmed !== '') stashMessage = trimmed
+      }
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
         branch: refName(o, 'branch'),
-        create: flag(o, 'create'),
+        create,
+        ...(remote !== undefined ? { remote } : {}),
+        ...(remoteBranch !== undefined ? { remoteBranch } : {}),
+        ...(stash !== undefined ? { stash } : {}),
+        ...(includeUntracked !== undefined ? { includeUntracked } : {}),
+        ...(stashMessage !== undefined ? { stashMessage } : {}),
+        ...(bringChanges !== undefined ? { bringChanges } : {}),
+      }
+    },
+    'git.createBranchWorktree': (params) => {
+      const o = fields(params)
+      const branch = string(o, 'branch', MAX_BRANCH_LENGTH)
+      if (switchBranchNameProblem(branch, MAX_BRANCH_LENGTH) !== null) {
+        throw invalidParams('branch is not a valid worktree branch name')
+      }
+      const bringChanges = optionalFlag(o, 'bringChanges')
+      let stashMessage: string | undefined
+      if (o.stashMessage !== undefined) {
+        const raw = o.stashMessage === '' ? '' : string(o, 'stashMessage', MAX_STASH_MESSAGE_LENGTH)
+        if (raw.includes('\0') || raw.includes('\r') || raw.includes('\n')) {
+          throw invalidParams('stashMessage must not contain NUL or newline characters')
+        }
+        const trimmed = raw.trim()
+        if (trimmed !== '') stashMessage = trimmed
+      }
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        branch,
+        ...(bringChanges !== undefined ? { bringChanges } : {}),
+        ...(stashMessage !== undefined ? { stashMessage } : {}),
       }
     },
     'git.publishBranch': (params) => {
