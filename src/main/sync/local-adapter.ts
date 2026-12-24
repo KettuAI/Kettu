@@ -43,6 +43,7 @@ import { THEME_ID } from '@shared/themes'
 import { USER_COMMANDS_DIR } from '../../agent-host/commands/service'
 import { USER_ROLES_DIR } from '../../agent-host/roles/service'
 import { writeFileAtomic } from '../json-file'
+import { unreadFiles } from '../unread-files'
 import type { MarketKeys } from '../market-keys'
 import type { SettingsStore } from '../settings'
 import type { SshSecretsStore } from '../ssh-secrets'
@@ -576,6 +577,14 @@ function isSyncItemScopeUnavailable(
   return false
 }
 
+/** The files whose contents sync takes from the stores that hold them, which cannot tell. */
+const SYNCED_FILES = new Set([
+  'settings.json',
+  'ssh-servers.json',
+  'published-artifacts.json',
+  'theme-sources.json',
+])
+
 export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
   private readonly commandsDir: string
   private readonly rolesDir: string
@@ -666,6 +675,9 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
   }
 
   async readLocalInput(): Promise<LocalSyncInput> {
+    // What stands in for a file that could not be read would go to the other computers as changes.
+    const unread = unreadFiles().filter((name) => SYNCED_FILES.has(name))
+    if (unread.length > 0) throw new Error(`Could not read ${unread.join(', ')}`)
     const file = this.deps.settings.get()
     const themes: LocalThemeInput[] = this.deps.themes ? await this.deps.themes.syncInputs() : []
     const themeTweaks: LocalThemeTweakInput[] = this.deps.themes

@@ -18,6 +18,7 @@ import {
   type JsonFileFlushOptions,
 } from '../json-file'
 import { createLogger } from '../log'
+import { holdUnread } from '../unread-files'
 import type { UnansweredPublish } from './unanswered'
 
 const log = createLogger('sharing')
@@ -393,7 +394,18 @@ export class SharingStore {
         log.error('Could not move the invalid published-artifacts.json aside', error)
       }
     }
-    return new SharingStore(state, cipher, new JsonFileWriter(path, log))
+    const writer = new JsonFileWriter(path, log)
+    const store = new SharingStore(state, cipher, writer)
+    if (read.kind === 'failed') {
+      holdUnread(path, read.reason, {
+        writer,
+        log,
+        take: (value) => {
+          store.state = parseSharingFile(value) ?? store.state
+        },
+      })
+    }
+    return store
   }
 
   account(): StoredAccount | null {

@@ -502,6 +502,8 @@ export function opencodeEnv(env: Env, roots: readonly string[], log?: LogFn): En
 }
 
 export interface SkillsDeps {
+  /** The settings could not be read, so what they do not name is not gone. */
+  settingsUnread?(): boolean
   userDataPath: string
   file: JsonFile<SkillsCatalogFile>
   log: LogFn
@@ -1961,6 +1963,7 @@ export class MarketSkillsService {
   }
 
   private recovered(): Promise<void> {
+    if (this.deps.settingsUnread?.()) return Promise.resolve()
     const settle = async (): Promise<void> => {
       const kept = this.deps.settings().map((skill) => ({ ...skill, dir: keptFolder(skill) }))
       const { entries } = await this.loadRollbacks()
@@ -2062,6 +2065,12 @@ export class MarketSkillsService {
             modifiedAt: (await stat(path.join(this.store, entry.name))).mtimeMs,
           })),
       )
+      if (this.deps.settingsUnread?.()) {
+        for (const agentId of this.deps.agents()) {
+          if (harnessOf(agentId) === 'claude-code') await this.writeClaudePlugins(agentId)
+        }
+        return
+      }
       const settings = this.deps.settings()
       const now = this.now()
       this.noteRemoved(settings, now)

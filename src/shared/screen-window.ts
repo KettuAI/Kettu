@@ -32,6 +32,11 @@ export interface ScreenWindowState {
   taken: boolean
 }
 
+export interface ScreenWindowsPart {
+  /** Computers' screens in windows of their own, which only the desktop app has. */
+  screenWindows?: ScreenWindowsApi
+}
+
 /** What the main window does with these windows, as `window.kettu.screenWindows`. */
 export interface ScreenWindowsApi {
   list(): Promise<ScreenWindowState[]>

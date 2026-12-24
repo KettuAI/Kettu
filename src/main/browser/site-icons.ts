@@ -13,6 +13,7 @@ import type { SiteIconEvent, SiteIconMap } from '@shared/ipc'
 import { classifyHost, isPublicIpAddress, normalizeHostName } from '@shared/network-host'
 import { JsonFileWriter, readJsonFile, type JsonFileFlushOptions } from '../json-file'
 import { createLogger, describeError } from '../log'
+import { holdUnread } from '../unread-files'
 import { readBody } from '../read-body'
 import { originOf } from './origins'
 
@@ -1082,6 +1083,14 @@ export class SiteIcons {
       if (read.kind === 'ok') this.sites = parseSiteIcons(read.value)
       else if (read.kind === 'unreadable')
         log.warn(`Could not read site-icons.json: ${read.reason}`)
+      else if (read.kind === 'failed')
+        holdUnread(path, read.reason, {
+          writer: this.writer,
+          log,
+          take: (value) => {
+            this.sites = parseSiteIcons(value)
+          },
+        })
     } finally {
       this.fileRead = true
       for (const run of this.queued.splice(0)) run()

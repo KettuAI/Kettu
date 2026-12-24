@@ -791,6 +791,11 @@ const api: KettuApi = {
     askBack: (hostId) => send('screen-window:ask-back', hostId),
     close: (hostId) => send('screen-window:close', hostId),
   },
+  unreadFiles: {
+    list: () => invoke('unread-files:list'),
+    retry: () => invoke('unread-files:retry'),
+    onChanged: subscribe('unread-files:changed'),
+  },
 }
 
 contextBridge.exposeInMainWorld('kettu', api)

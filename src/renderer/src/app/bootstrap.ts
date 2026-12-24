@@ -305,6 +305,7 @@ import { goneHosts, hostListed, initHostSessions } from './host-sessions'
 import { isAutomaticNavigation, withAutomaticNavigation } from './navigation-context'
 import { openFailed } from './open-failed'
 import { showUnreadableNotices } from './unreadable-notices'
+import { watchUnreadFiles } from './unread-files'
 import { reportPageLoad } from './page-load'
 import { reportWindowContent } from './window-content'
 import { followWindowTitle } from './window-title'
@@ -1291,6 +1292,7 @@ export function bootstrap(): Promise<unknown> {
     hydrateSavedLaunchSessions().finally(() => {
       finishLaunch()
       void showUnreadableNotices(null)
+      void watchUnreadFiles()
       scheduleMarketplaceWarmup()
       loadRestWhenIdle()
     }),

@@ -34,7 +34,7 @@ import {
   type SyncStorageBackend,
 } from '@shared/config-sync'
 import { MAX_SESSION_TITLE_CONSTRAINTS_CHARS } from '@shared/settings'
-import { readJsonFile, writeFileAtomic } from '../json-file'
+import { readJsonFile, UnreadFileError, writeFileAtomic } from '../json-file'
 import { SyncBackendError } from './cloud-backend'
 import { buildConflictBothCopy, canKeepBoth, takenCopyIds } from './conflict-copy'
 import {
@@ -937,6 +937,7 @@ export class ConfigSyncManager {
     let needsScrubSave = false
     let needsHydrate = false
     const read = await readJsonFile(this.statePath)
+    if (read.kind === 'failed') throw new UnreadFileError(this.statePath, read.reason)
     if (read.kind === 'ok') {
       const parsed = read.value as Partial<PersistedSyncState> | null
       if (parsed && parsed.version === STATE_FILE_VERSION) {
