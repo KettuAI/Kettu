@@ -223,6 +223,23 @@ describe('the lines an entry shows', () => {
     expect(ask).toHaveBeenCalledTimes(3)
   })
 
+  it('are answered in each language by itself, and set for all of them', async () => {
+    const { host, board, ask, sent } = slots({ answers: [{ text: 'open' }] })
+    const read = (locale?: 'en' | 'zh-CN') => host.items('on', 'line', 's1', false, locale)
+    await read('zh-CN')
+    expect(sent()).toMatchObject({ locale: 'zh-CN' })
+    // One that says none is told the host's.
+    await read()
+    expect(sent()).toMatchObject({ locale: 'en' })
+    await read('en')
+    await read('zh-CN')
+    expect(ask).toHaveBeenCalledTimes(2)
+    board.set('on', 'line', 's1', { items: [{ text: 'set' }] })
+    const set = { ok: true, items: [{ text: 'set' }] }
+    expect([await read('en'), await read('zh-CN')]).toEqual([set, set])
+    expect(ask).toHaveBeenCalledTimes(2)
+  })
+
   it('are none for a script that gives none, and an error for one that answers badly', async () => {
     expect(await slots({ answers: null }).host.items('on', 'line')).toEqual({ ok: true, items: [] })
     const wrong: unknown[] = [

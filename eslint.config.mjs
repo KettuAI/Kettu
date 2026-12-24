@@ -201,6 +201,27 @@ export default defineConfig([
     rules: { 'kettu/one-way-out': 'error' },
   },
   {
+    files: ['src/agent-host/**/*.ts'],
+    // Beside the network itself, the files left out start only tools of this computer that reach no
+    // network, `ssh`, which goes by its own configuration, and the session router's children, which
+    // get the environment the router was started with.
+    ignores: [
+      '**/*.test.ts',
+      'src/agent-host/testing/**',
+      'src/agent-host/network.ts',
+      'src/agent-host/{desktop-app-binary,host-places,idle-release,proxy-resolve}.ts',
+      'src/agent-host/{stderr-decode,windows-nvm-proxy}.ts',
+      'src/agent-host/file-access/probe.ts',
+      'src/agent-host/load/system.ts',
+      'src/agent-host/providers/hermes-gateway.ts',
+      'src/agent-host/session-router/router.ts',
+      'src/agent-host/ssh/system-transport.ts',
+      'src/agent-host/vendor-usage/cursor.ts',
+    ],
+    plugins: { kettu },
+    rules: { 'kettu/child-env': 'error' },
+  },
+  {
     files: ['src/**/*.ts'],
     ignores: ['src/renderer/**', 'src/agent-host/watch-until-gone.ts', '**/*.test.ts'],
     plugins: { kettu },

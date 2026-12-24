@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import { useTranslation } from 'react-i18next'
 import { create } from 'zustand'
 import {
   matchLink,
@@ -8,6 +9,7 @@ import {
 } from '@shared/plugin-refs'
 import type { PluginViewError } from '@shared/plugin-views'
 import { errorMessage, hostAt } from '@renderer/lib/host'
+import { currentLocale } from '@renderer/lib/i18n'
 
 /** What a link's lookup has come to: on its way, a card, or why there is none. */
 export type LinkCardState =
@@ -18,7 +20,10 @@ export type LinkCardState =
 interface PluginRefsStore {
   /** What each host's plugins declare for `@` and links, by host id, '' for this computer. */
   byHost: Record<string, readonly PluginRefSource[]>
-  /** The cards looked up, by host, plugin, kind of link and address; kept while the window is. */
+  /**
+   * The cards looked up, by host, plugin, kind of link, address and the language they were asked
+   * for in; kept while the window is.
+   */
   cards: Record<string, LinkCardState>
 }
 
@@ -27,7 +32,7 @@ export const usePluginRefsStore = create<PluginRefsStore>()(() => ({ byHost: {},
 const NONE: readonly PluginRefSource[] = []
 const keyOf = (hostId: string | null): string => hostId ?? ''
 const cardKey = (hostId: string | null, pluginId: string, link: string, url: string): string =>
-  `${keyOf(hostId)}\n${pluginId}\n${link}\n${url}`
+  `${keyOf(hostId)}\n${pluginId}\n${link}\n${url}\n${currentLocale()}`
 
 const reading = new Map<string, Promise<void>>()
 const queued = new Map<string, { retryFailed: boolean }>()
@@ -173,6 +178,7 @@ function lookUp(hostId: string | null, found: LinkMatch, url: string, retry: boo
     pluginId: found.source.pluginId,
     link: found.link.id,
     url,
+    locale: currentLocale(),
   })
     .then(
       (result) =>
@@ -196,12 +202,14 @@ export function useLinkCard(
   url: string,
   wanted: boolean,
 ): LinkCardState | null {
+  // Read again once the window shows another language.
+  const { language } = useTranslation().i18n
   const key = found ? cardKey(hostId, found.source.pluginId, found.link.id, url) : ''
   const state = usePluginRefsStore((s) => s.cards[key])
   const missing = state === undefined
   useEffect(() => {
     if (wanted && found && missing) lookUp(hostId, found, url, false)
-  }, [wanted, found, missing, hostId, url])
+  }, [wanted, found, missing, hostId, url, language])
   return found ? (state ?? null) : null
 }
 
