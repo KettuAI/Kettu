@@ -313,6 +313,32 @@ describe('a file in a plugin’s format', () => {
   })
 })
 
+describe('the base64 of a file', () => {
+  const given = { of: 'conversation', title: 'Plan', text: 'one' } as const
+
+  it('is taken exactly when the window can decode it', async () => {
+    const decodes = (text: string) => {
+      try {
+        return atob(text) !== undefined
+      } catch {
+        return false
+      }
+    }
+    const texts = ['', 'a', 'ab', 'abc', 'abcd', 'abcde', 'abcdef'].flatMap((text) =>
+      ['', '=', '==', '==='].map((end) => text + end),
+    )
+    expect(texts.filter(decodes)).toEqual(expect.arrayContaining(['ab', 'abc', 'ab==', 'abc=']))
+    for (const base64 of texts) {
+      const made = await slots({ answer: { base64 } }).host.export('on', 'file', given)
+      expect(made, base64).toMatchObject(
+        decodes(base64)
+          ? { ok: true, content: [{ base64 }] }
+          : { ok: false, error: { code: 'invalid' } },
+      )
+    }
+  })
+})
+
 describe('an entry that is only offered', () => {
   it('is one of a slot nothing takes on its own, and every further way to the same view', () => {
     const entry = (slot: PluginSlotDecl['slot'], id: string, more = {}): PluginSlotDecl => ({

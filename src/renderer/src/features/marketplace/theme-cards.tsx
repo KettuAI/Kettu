@@ -11,13 +11,13 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { ThemePreview } from '@renderer/features/settings/theme-preview'
-import { useHostScope } from '@renderer/stores/host-scope'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { formatPublisherLabel } from './discover-model'
 import { MarketCardPart } from './item-parts'
 import { PublisherField } from './market-card'
 import { itemKey } from './model'
 import { themePartsOf, useMarketplaceThemeAction } from './theme-hooks'
+import { UseHerePill } from './theme-use-here'
 
 const CARD_PARTS_SHOWN = 4
 
@@ -91,11 +91,14 @@ export function ThemeDiscoverCard({
   const publisher = formatPublisherLabel(item.handle, item.official)
   const open = () => openMarketplace({ item: itemKey({ kind: 'community', id: item.id }), tab })
 
-  const scope = useHostScope()
   // A theme follows the account to every computer, so it has no picker of computers.
   const action = useMarketplaceThemeAction(item.id, name)
   const summary = item.theme
   const installed = action.installed
+  const installedOn =
+    action.hostName !== null && installed
+      ? t('themes.installedOnHost', { host: action.hostName })
+      : null
 
   const lightPreview =
     summary?.preview.light ??
@@ -150,23 +153,25 @@ export function ThemeDiscoverCard({
   ) : (
     <ThemePreview light={lightPreview} dark={darkPreview} className="mx-theme-card__swatch" />
   )
-  const button = action.inUse ? (
-    <span className="mx-done">
-      <Icon icon={Tick02Icon} size={14} />
-      {t('themes.inUse')}
-    </span>
-  ) : action.updateVersion ? (
-    <Button
-      size="sm"
-      variant="secondary"
-      loading={action.busy === 'update'}
-      aria-label={t('row.action', { action: t('themes.update'), name })}
-      onClick={() => void action.install({ update: true })}
-    >
-      {t('themes.update')}
-    </Button>
-  ) : action.installed ? (
-    scope.hostId === null ? (
+  const button =
+    action.hostName !== null ? (
+      <UseHerePill action={action} name={name} onOpen={open} />
+    ) : action.inUse ? (
+      <span className="mx-done">
+        <Icon icon={Tick02Icon} size={14} />
+        {t('themes.inUse')}
+      </span>
+    ) : action.updateVersion ? (
+      <Button
+        size="sm"
+        variant="secondary"
+        loading={action.busy === 'update'}
+        aria-label={t('row.action', { action: t('themes.update'), name })}
+        onClick={() => void action.install({ update: true })}
+      >
+        {t('themes.update')}
+      </Button>
+    ) : action.installed ? (
       <Button
         size="sm"
         variant="secondary"
@@ -177,23 +182,17 @@ export function ThemeDiscoverCard({
         {t('themes.use')}
       </Button>
     ) : (
-      <span className="mx-done">
-        <Icon icon={Tick02Icon} size={14} />
-        {t('listing.installed')}
-      </span>
+      <Button
+        size="sm"
+        variant="secondary"
+        disabled={action.cloudOff}
+        loading={action.busy === 'install'}
+        aria-label={t('row.action', { action: t('get.verb.use'), name })}
+        onClick={() => void action.install()}
+      >
+        {t('get.verb.use')}
+      </Button>
     )
-  ) : (
-    <Button
-      size="sm"
-      variant="secondary"
-      disabled={action.cloudOff}
-      loading={action.busy === 'install'}
-      aria-label={t('row.action', { action: t('get.verb.use'), name })}
-      onClick={() => void action.install()}
-    >
-      {t('get.verb.use')}
-    </Button>
-  )
 
   return (
     <>
@@ -235,7 +234,12 @@ export function ThemeDiscoverCard({
               </span>
               <span className="mx-id__by">
                 <PublisherField name={publisher} verified={item.official} size={12} />
-                {!hideKind && <span>{t('kind.theme')}</span>}
+                {!hideKind && !installedOn && <span>{t('kind.theme')}</span>}
+                {installedOn && (
+                  <span className="mx-id__host" title={installedOn}>
+                    {installedOn}
+                  </span>
+                )}
               </span>
             </div>
             <div
@@ -267,12 +271,22 @@ export function ThemeDiscoverCard({
 }
 
 /** Compact row action for CommunityRow when rendering a theme listing. */
-export function ThemeRowAction({ item, name }: { item: CommunityItem; name: string }) {
+export function ThemeRowAction({
+  item,
+  name,
+  onOpen,
+}: {
+  item: CommunityItem
+  name: string
+  onOpen: () => void
+}) {
   const { t } = useTranslation('marketplace')
   const action = useMarketplaceThemeAction(item.id, name)
   return (
     <>
-      {action.inUse ? (
+      {action.hostName !== null ? (
+        <UseHerePill action={action} name={name} onOpen={onOpen} />
+      ) : action.inUse ? (
         <span className="mx-done">
           <Icon icon={Tick02Icon} size={14} />
           {t('themes.inUse')}

@@ -27,7 +27,6 @@ import {
   type NativePluginRecord,
 } from '@shared/native-plugins'
 import { missingSettings, pluginState, type InstalledKettuPlugin } from '@shared/plugins'
-import type { InstalledTheme } from '@shared/themes'
 import type { AgentId } from '@shared/thread'
 import type { WireWorkflowEntry } from '@shared/workflow'
 import { settledVersion } from '@shared/marketplace-updates'
@@ -49,7 +48,7 @@ import {
   EMPTY_AVATAR_PACKS,
   useAvatarPacksStore,
 } from '@renderer/stores/avatar-packs'
-import { installMarketplaceThemeOnHost, useHostScope } from '@renderer/stores/host-scope'
+import { useHostScope } from '@renderer/stores/host-scope'
 import { useThemesStore } from '@renderer/stores/themes'
 import {
   openMarketplace,
@@ -75,21 +74,14 @@ import { InstalledRow, InstalledTable, NoSwitch, RowStatus, WhoCanUse } from './
 import { InstalledSkillsTab } from './installed-skills'
 import { useEnrichedInstalledSkills } from './installed-skills-model'
 import { InstalledTabs, type InstalledTabItem } from './installed-tabs'
-import { InstalledThemesSection, ThemeCard } from './installed-themes'
+import { InstalledThemesSection } from './installed-themes'
+import { RemoteInstalledThemesSection } from './installed-themes-remote'
 import { collectUpdateCandidates, runUpdates, type UpdateCandidate } from './installed-updates'
 import { MarketPageHead } from './market-rail'
 import { McpSignIn } from './mcp-sign-in'
 import { DriftDialog } from './mcp-terminal'
 import { McpToolChangesDialog } from './mcp-tool-changes'
-import {
-  asksFirst,
-  itemKey,
-  keptItemKey,
-  matchesText,
-  oauthFlow,
-  updateFor,
-  type Listing,
-} from './model'
+import { asksFirst, itemKey, keptItemKey, oauthFlow, updateFor, type Listing } from './model'
 import { useChosenComputerFacts, useMarketplaceScopeInfo } from './multi-host'
 import { nativePluginItemKey, useNativePlugins } from './native-plugin-hooks'
 import { NativePluginIcon } from './native-plugin-icon'
@@ -1340,132 +1332,6 @@ function HostInstalledView({
       )}
       {driftRow && <DriftDialog row={driftRow} close={() => setDriftRow(null)} />}
     </div>
-  )
-}
-
-/** Remote computer's installed themes rendered with the same 3-up gallery cards. */
-function RemoteInstalledThemesSection({
-  themes,
-  query,
-}: {
-  themes: readonly InstalledTheme[]
-  query: string
-}) {
-  const { t } = useTranslation(['marketplace', 'settings'])
-  const scope = useHostScope()
-  const texts = useInstalledText()
-  const [busyId, setBusyId] = useState<string | null>(null)
-  const communityInstalled = scope.useMarketplaceStore((s) => s.communityInstalled)
-  const themeReason = useReason()
-  const standings = communityInstalled?.standings
-
-  const catalogOff = useMarketplaceCatalogOffHere()
-  const filtered = useMemo(() => {
-    const q = query.trim()
-    return themes.filter((item) => {
-      if (!q) return true
-      return matchesText(
-        [
-          texts.theme(item).name,
-          item.theme.name,
-          item.theme.author,
-          item.theme.description,
-          item.plugin?.title,
-          item.marketplace?.handle,
-        ],
-        q,
-      )
-    })
-  }, [themes, query, texts])
-
-  if (filtered.length === 0) {
-    if (query.trim()) return null
-    return (
-      <section className="mx-igroup">
-        <div className="mx-igroup__head">
-          <h2>{t('marketplace:appearance.subThemes')}</h2>
-          <span className="mx-igroup__n">0</span>
-        </div>
-        <div className="mx-host-group__empty">{t('marketplace:multiHost.remoteThemes.empty')}</div>
-      </section>
-    )
-  }
-
-  return (
-    <section className="mx-igroup">
-      <div className="mx-igroup__head">
-        <h2>{t('marketplace:appearance.subThemes')}</h2>
-        <span className="mx-igroup__n">{filtered.length}</span>
-      </div>
-      <div className="mk4-themes mk4-themes--installed">
-        {filtered.map((item) => {
-          const listingId = item.marketplace?.listingId
-          const updateVer =
-            !catalogOff && listingId
-              ? updateFor(standings?.[listingId], item.marketplace?.version ?? null)
-              : null
-          const publisherVerified = item.marketplace?.official === true
-          const publisherName = item.plugin
-            ? item.plugin.title
-            : item.marketplace?.handle
-              ? formatPublisherLabel(item.marketplace.handle, publisherVerified)
-              : item.github
-                ? 'GitHub'
-                : t('settings:appearance.theme.file')
-          const open = () => {
-            if (listingId) {
-              openMarketplace({
-                item: itemKey({ kind: 'community', id: listingId }),
-                tab: 'installed',
-                subtab: 'themes',
-                hostId: scope.hostId,
-              })
-            }
-          }
-          const handleUpdate = () => {
-            if (!listingId || busyId) return
-            setBusyId(item.id)
-            void installMarketplaceThemeOnHost(scope.hostId, listingId, { update: true })
-              .then((result) => {
-                if (result.status === 'installed') {
-                  void scope.useMarketplaceStore.getState().loadCommunityInstalled(true)
-                  toast(
-                    t('marketplace:themes.toast.updated', { name: texts.theme(item).name }),
-                    undefined,
-                    { tone: 'success' },
-                  )
-                } else if (result.status === 'failed') {
-                  toast(
-                    t('marketplace:toast.updateFailed', {
-                      name: texts.theme(item).name,
-                      error: themeReason(result.error),
-                    }),
-                    undefined,
-                    { tone: 'warning' },
-                  )
-                }
-              })
-              .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
-              .finally(() => setBusyId(null))
-          }
-          return (
-            <ThemeCard
-              key={item.id}
-              listingId={listingId}
-              name={texts.theme(item).name}
-              theme={item.theme}
-              publisherName={publisherName}
-              publisherVerified={publisherVerified}
-              active={false}
-              updateVersion={updateVer}
-              updating={busyId === item.id}
-              onOpen={open}
-              onUpdate={listingId ? handleUpdate : undefined}
-            />
-          )
-        })}
-      </div>
-    </section>
   )
 }
 

@@ -560,6 +560,19 @@ const longTurn: Scenario = async (turn) => {
   return 'end_turn'
 }
 
+const quietTurn: Scenario = async (turn) => {
+  await turn.send({
+    sessionUpdate: 'tool_call',
+    toolCallId: `quiet-${turn.id}`,
+    title: 'Run sleep 600',
+    kind: 'execute',
+    status: 'in_progress',
+    rawInput: { command: 'sleep 600' },
+  })
+  await turn.sleep(10 * 60_000)
+  return turn.signal.aborted ? 'cancelled' : 'end_turn'
+}
+
 // Never resolves: the process is gone before the turn could end.
 const crash: Scenario = async (turn) => {
   if (!turn.options.silent) {
@@ -1730,6 +1743,7 @@ export const SCENARIO_RUNNERS: Record<ScenarioName, Scenario> = {
   'parallel-permissions': parallelPermissions,
   cancel,
   'long-turn': longTurn,
+  'quiet-turn': quietTurn,
   crash,
   error,
   'auth-required': authRequired,

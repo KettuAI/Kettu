@@ -3272,6 +3272,13 @@
   },
   "themes": {
     "inUse": "使用中",
+    "useHere": "在这台设备上使用",
+    "inUseHere": "这台设备正在使用",
+    "installOnHost": "安装到 {{host}}",
+    "installedOnHost": "已安装在 {{host}}",
+    "listOnHost": "这些主题安装在 {{host}} 上。主题只改变你眼前这台设备的外观，在这里使用时会同时安装到这台设备。",
+    "listHere": "这里是这台设备（{{host}}）上的主题，选用后只改变这台设备的外观。",
+    "listServed": "这里是 {{host}} 上的主题，选用后只改变你眼前这台设备的外观。",
     "gallery": {
       "modeFilterLabel": "按明暗模式筛选主题",
       "filterBoth": "浅色与深色",

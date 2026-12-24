@@ -5,13 +5,7 @@ import {
   type SessionPinScope,
   type SessionSummary,
 } from '@shared/agent-host'
-import {
-  appendSessionMentionTokens,
-  splitSessionMentionsPrompt,
-  type SessionMentionRef,
-} from '@shared/bot-session-mentions'
 import { hostOfScopedBotId } from '@shared/bot-sidebar-dedupe'
-import type { BrowserElementAnnotation } from '@shared/browser'
 import { referencedModelMentions } from '@shared/model-mentions'
 import { PLUGIN_REF_ID, PLUGIN_REF_LIMITS } from '@shared/plugin-refs'
 import { PLUGIN_ID } from '@shared/plugins'
@@ -48,8 +42,6 @@ import {
   hydrateDraftArtifactAttachments,
   restoreDraftArtifactAttachments,
   setDraftArtifactAttachments,
-  splitAttachedArtifactsPrompt,
-  type AttachedArtifact,
 } from '@renderer/features/session/composer/artifact-attachments'
 import {
   draftBrowserAnnotations,
@@ -57,7 +49,6 @@ import {
   hydrateDraftBrowserAnnotations,
   restoreDraftBrowserAnnotations,
   setDraftBrowserAnnotations,
-  splitBrowserAnnotationsPrompt,
 } from '@renderer/features/session/composer/browser-annotations'
 import {
   draftDelegateTarget,
@@ -77,12 +68,12 @@ import { mentionResolver, NO_SURFACES, pluginRefs } from '@renderer/features/ses
 import {
   draftQuotes,
   hydrateDraftQuotes,
-  serializeComposerQuotes,
   setDraftQuotes,
 } from '@renderer/features/session/composer/draft-quotes'
 import {
   draftModelMentions,
   hydrateDraftModelMentions,
+  restoreDraftModelMentions,
   setDraftModelMentions,
 } from '@renderer/features/session/composer/model-mentions'
 import {
@@ -95,7 +86,6 @@ import {
   hydrateDraftSessionMentions,
   noteSessionMentionDeleted,
   restoreDraftSessionMentions,
-  restoreEditableSessionMentions,
   setDraftSessionMentions,
 } from '@renderer/features/session/composer/session-mentions'
 import {
@@ -116,6 +106,7 @@ import {
   savedAttachmentsOf,
 } from '@renderer/features/session/composer/attachments'
 import { noteGoneSession, saysGone } from './gone-sessions'
+import { splitRestorablePrompt } from './restorable-prompt'
 import { composeNewSessionDraftText } from '@renderer/features/session/new-session/first-prompt'
 import { loadMarkdown, preloadRenderers } from '@renderer/features/session/markdown/preload'
 import { refreshQueue, settleQueuedRequest } from '@renderer/features/session/queue-request'
@@ -431,42 +422,6 @@ function newSessionStart(
 const promptText = (content: readonly UserContent[]): string =>
   content.flatMap((c) => (c.type === 'text' ? [c.text] : [])).join('\n\n')
 
-/**
- * Strips legacy bot context and trailing serialized artifact / browser annotation reference blocks
- * back into plain user text plus structured chip metadata for composer restoration.
- */
-function splitRestorablePrompt(
-  raw: string,
-  hostId: string | null = null,
-): {
-  text: string
-  artifacts: AttachedArtifact[]
-  browserAnnotations: BrowserElementAnnotation[]
-  sessionMentions: SessionMentionRef[]
-} {
-  const cleaned = stripLegacyBotContext(raw)
-  const parsedArtifacts = splitAttachedArtifactsPrompt(cleaned)
-  const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : cleaned
-  const parsedBrowser = splitBrowserAnnotationsPrompt(afterArtifacts)
-  const afterBrowser = parsedBrowser ? parsedBrowser.text : afterArtifacts
-  const parsedSessions = splitSessionMentionsPrompt(afterBrowser)
-  const restoredSessions = parsedSessions
-    ? restoreEditableSessionMentions(parsedSessions.text, parsedSessions.sessions, hostId)
-    : null
-  const text = restoredSessions
-    ? appendSessionMentionTokens(restoredSessions.text, restoredSessions.unplaced)
-    : afterBrowser
-  const artifacts = (parsedArtifacts?.artifacts ?? []).map((artifact) =>
-    hostId && !artifact.hostId ? { ...artifact, hostId } : artifact,
-  )
-  return {
-    text,
-    artifacts,
-    browserAnnotations: parsedBrowser?.annotations ?? [],
-    sessionMentions: restoredSessions?.refs ?? [],
-  }
-}
-
 /** Resolves the draft key for the currently shown or remembered New session target. */
 export function resolveCurrentNewSessionDraft(
   state: {
@@ -772,6 +727,7 @@ export async function createSession(
         restoreDraftBrowserAnnotations(draftKey, parsed.browserAnnotations)
       }
       restoreDraftSessionMentions(draftKey, parsed.sessionMentions)
+      restoreDraftModelMentions(draftKey, parsed.modelMentions)
       restoreAttachments(draftKey, prompt, hostId)
       flushDraft(draftKey)
       noteDraftReturned(draftKey, messageId)
@@ -888,6 +844,7 @@ export async function editFromMessage(
   if (parsed.sessionMentions.length > 0) {
     restoreDraftSessionMentions(sessionId, parsed.sessionMentions)
   }
+  restoreDraftModelMentions(sessionId, parsed.modelMentions)
   const items = draftAttachments(sessionId)
   const left = restoreAttachments(sessionId, content, hostId)
   // The message's attachments go in front of those the composer held.
@@ -986,6 +943,10 @@ export async function editQueuedMessage(
       hydrateDraftSessionMentions(sessionId)
       restoreDraftSessionMentions(sessionId, parsed.sessionMentions)
     }
+    if (parsed.modelMentions.length > 0) {
+      hydrateDraftModelMentions(sessionId)
+      restoreDraftModelMentions(sessionId, parsed.modelMentions)
+    }
     const body = parsed.text.trim() ? parsed.text.trimEnd() : ''
     const links = item.content.flatMap((c) =>
       c.type === 'ref' && c.ref.kind === 'link' && c.ref.uri.trim() ? [c.ref.uri.trim()] : [],
@@ -1031,10 +992,10 @@ export async function putBackRewound(sessionId: string): Promise<void> {
     hydrateDraftSessionMentions(sessionId)
   }
   const quotes = referencedDraftQuotes(parsed.text, meta ? meta.quotes : draftQuotes(sessionId))
-  const modelMentions = referencedModelMentions(
-    parsed.text,
-    meta ? meta.modelMentions : draftModelMentions(sessionId),
-  )
+  const modelMentions = referencedModelMentions(parsed.text, [
+    ...parsed.modelMentions,
+    ...(meta ? meta.modelMentions : draftModelMentions(sessionId)),
+  ])
   const sessionMentions = referencedDraftSessionMentions(
     parsed.text,
     meta ? meta.sessionMentions : draftSessionMentions(sessionId),
@@ -1114,19 +1075,24 @@ export function clearReturnedDraft(
   if (expectedText === undefined) return
   const ids = new Set(expectedAttachmentIds ?? [])
   const items = draftAttachments(sessionId)
-  const composed = formatAttachedArtifactsPrompt(
-    formatBrowserAnnotationsPrompt(
-      serializeComposerQuotes(readDraft(sessionId), draftQuotes(sessionId)),
-      draftBrowserAnnotations(sessionId),
-    ),
-    draftArtifactAttachments(sessionId),
-  )
+  hydrateDraftModelMentions(sessionId)
+  hydrateDraftSessionMentions(sessionId)
+  const composed = composeNewSessionDraftText({
+    text: readDraft(sessionId),
+    quotes: draftQuotes(sessionId),
+    sessionMentions: draftSessionMentions(sessionId),
+    modelMentions: draftModelMentions(sessionId),
+    browserAnnotations: draftBrowserAnnotations(sessionId),
+    artifacts: draftArtifactAttachments(sessionId),
+  })
   const normalizedExpected = stripLegacyBotContext(expectedText).trim()
   if (draftIsEmpty(sessionId) || composed.trim() !== normalizedExpected) return
   if (!items.every((item) => item.attachment && ids.has(item.attachment.id))) return
   setDraftArtifactAttachments(sessionId, [])
   setDraftBrowserAnnotations(sessionId, [])
   setDraftQuotes(sessionId, [])
+  setDraftModelMentions(sessionId, [])
+  setDraftSessionMentions(sessionId, [])
   clearDraft(sessionId)
   if (retryContent) releaseResent(sessionId, retryContent)
   else releaseResentDraft(sessionId)
@@ -1180,6 +1146,10 @@ export async function takeReturnedMessages(
     if (parsed.sessionMentions.length > 0) {
       hydrateDraftSessionMentions(draft)
       restoreDraftSessionMentions(draft, parsed.sessionMentions)
+    }
+    if (parsed.modelMentions.length > 0) {
+      hydrateDraftModelMentions(draft)
+      restoreDraftModelMentions(draft, parsed.modelMentions)
     }
     over = Math.max(over, restoreAttachments(draft, content, messageHostId))
     setSendAside(draft, true)

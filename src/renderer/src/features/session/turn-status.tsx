@@ -19,6 +19,7 @@ import { useThreadsStore } from '@renderer/stores/threads'
 import { isRunningPhase } from './turn-dot-patterns'
 import { StatusGlint, TurnDots } from './turn-dots'
 import { askedStep, replicaTurnPhase, replicaWritingId, turnTokens } from './turn-phase'
+import { clearBeat, setBeatTimeout } from '@renderer/lib/beat'
 
 /** Phases in which the agent thinks or writes rather than works in the app it uses. */
 const QUIET_PHASES = new Set([
@@ -36,10 +37,10 @@ export function TurnClock({ since }: { since: number }) {
   useTranslation()
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | null = null
+    let timer: number | null = null
     const stop = () => {
       if (timer !== null) {
-        clearTimeout(timer)
+        clearBeat(timer)
         timer = null
       }
     }
@@ -47,7 +48,7 @@ export function TurnClock({ since }: { since: number }) {
     const schedule = () => {
       if (isPageHidden()) return
       const delay = 1000 - (Math.max(0, Date.now() - since) % 1000) + 5
-      timer = setTimeout(() => {
+      timer = setBeatTimeout(() => {
         timer = null
         setNow(Date.now())
         schedule()

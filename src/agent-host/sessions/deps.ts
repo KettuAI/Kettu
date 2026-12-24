@@ -531,6 +531,8 @@ export interface SessionManagerDeps {
   portDevice?(portId: string): PortDevice | null
   /** The paired desktop app whose browser a session uses now; null when it uses none. */
   browserInUse?(sessionId: string): LiveTurnSender | null
+  /** The host has a browser of its own, which work the user sets off keeps using. */
+  hasOwnBrowser?: boolean
   /** Whether at least one full local desktop window port is connected to this host. */
   hasLocalPort?(): boolean
   /** Where threads are stored; without it every session opens through its agent. */
