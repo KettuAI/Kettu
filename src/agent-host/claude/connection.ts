@@ -11,7 +11,6 @@ import os from 'node:os'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { AgentAccount, ContextBreakdown, PlanLimit } from '@shared/agent-host'
-import { canonicalClaudeModel } from '@shared/agents'
 import { carriedEffort, carriedLevel } from '@shared/effort'
 import { mcpCallOf } from '@shared/mcp-call'
 import type { Platform } from '@shared/platform'
@@ -73,6 +72,7 @@ import { versionAtLeast } from '../versions'
 import {
   autoCompactWindow,
   compactWindows,
+  contextModelKey,
   hasOneMillionContextSuffix,
   resolveContextWindow,
   type CompactWindows,
@@ -4861,7 +4861,7 @@ function mainModelWithSuffix(session: Session, observed: string | null): string 
     !hasOneMillionContextSuffix(observed) &&
     choice &&
     hasOneMillionContextSuffix(choice) &&
-    canonicalClaudeModel(choice) === canonicalClaudeModel(observed)
+    contextModelKey(choice) === contextModelKey(observed)
   ) {
     return choice
   }
@@ -4888,7 +4888,7 @@ function ownWindow(totals: Record<string, ModelUsage> | undefined, model: string
   const exact = positiveContextWindow(totals[model]?.contextWindow)
   if (exact !== null) return exact
   const lower = model.toLowerCase()
-  const canonical = canonicalClaudeModel(model)
+  const canonical = contextModelKey(model)
   const wanted1m = hasOneMillionContextSuffix(model)
   let suffixMatch: number | null = null
   let canonicalFallback: number | null = null
@@ -4896,7 +4896,7 @@ function ownWindow(totals: Record<string, ModelUsage> | undefined, model: string
     const size = positiveContextWindow(usage.contextWindow)
     if (size === null) continue
     if (key.toLowerCase() === lower) return size
-    if (canonicalClaudeModel(key) !== canonical) continue
+    if (contextModelKey(key) !== canonical) continue
     if (hasOneMillionContextSuffix(key) === wanted1m && suffixMatch === null) suffixMatch = size
     else if (canonicalFallback === null) canonicalFallback = size
   }

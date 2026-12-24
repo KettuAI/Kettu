@@ -9,7 +9,7 @@ import path from 'node:path'
 import { hostFetch } from '../network'
 import { LocalizedError } from '../localized-error'
 import { mapLimit } from '../map-limit'
-import { entryPath } from './tarball'
+import { entryPath, unreachable } from './tarball'
 
 export interface GithubRepository {
   owner: string
@@ -82,8 +82,10 @@ async function receive(
   const late = new AbortController()
   const timer = setTimeout(() => late.abort(), TIMEOUT_MS)
   const signal = stop ? AbortSignal.any([late.signal, stop]) : late.signal
+  let answer: Response | undefined
   try {
     const response = await fetcher(url, { signal, headers: { 'user-agent': 'Kettu', ...headers } })
+    answer = response
     if (!response.ok) {
       void response.body?.cancel()
       const until = limitedUntil(response)
@@ -113,13 +115,9 @@ async function receive(
   } catch (error) {
     if (error instanceof LocalizedError || error instanceof WriteError) throw error
     stop?.throwIfAborted()
+    if (!late.signal.aborted) throw unreachable(error, url, answer)
     throw new LocalizedError(
-      late.signal.aborted
-        ? { key: 'marketSkills.github.timeout', params: { seconds: TIMEOUT_MS / 1000 } }
-        : {
-            key: 'marketSkills.github.unreachable',
-            params: { reason: (error as Error).message },
-          },
+      { key: 'marketSkills.github.timeout', params: { seconds: TIMEOUT_MS / 1000 } },
       { cause: error },
     )
   } finally {
