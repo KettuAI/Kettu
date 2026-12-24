@@ -1,5 +1,5 @@
 import { defaultAgentPatch, startingAgent } from '@shared/agent-availability'
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -6364,9 +6364,8 @@ describe('SettingsStore.flush() persistence error reporting (#7525)', () => {
     await store.flush()
     expect(store.hasPendingWrite).toBe(false)
 
-    // Blocking settings.json.tmp makes atomic open() fail across platforms and user IDs.
-    const blocker = join(dir, 'settings.json.tmp')
-    await mkdir(blocker)
+    // A folder that takes no new files makes every write fail.
+    await chmod(dir, 0o555)
 
     store.update({ appearance: { theme: 'dark' } })
     expect(store.hasPendingWrite).toBe(true)
@@ -6377,7 +6376,7 @@ describe('SettingsStore.flush() persistence error reporting (#7525)', () => {
     const onDisk = await SettingsStore.load(dir)
     expect(onDisk.get().appearance.theme).toBe('light')
 
-    await rm(blocker, { recursive: true, force: true })
+    await chmod(dir, 0o755)
     await store.flush()
     expect(store.hasPendingWrite).toBe(false)
 
@@ -6387,14 +6386,13 @@ describe('SettingsStore.flush() persistence error reporting (#7525)', () => {
 
   it('does not abort SettingsStore.load() if the one-time registration migration flush fails', async () => {
     await save({ version: 1, general: { language: 'en' } })
-    const blocker = join(dir, 'settings.json.tmp')
-    await mkdir(blocker)
+    await chmod(dir, 0o555)
 
     const store = await SettingsStore.load(dir)
     expect(store.get().agentRegistrationVersion).toBe(1)
     expect(store.hasPendingWrite).toBe(true)
 
-    await rm(blocker, { recursive: true, force: true })
+    await chmod(dir, 0o755)
     await store.flush()
     expect(store.hasPendingWrite).toBe(false)
   })

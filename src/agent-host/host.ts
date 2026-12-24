@@ -477,6 +477,7 @@ import {
 import { ProjectMcpAnswers } from './project-mcp'
 import { beginFolderChange, HostFolderChange } from './host/folder-change'
 import { TerminalRuns } from './host/terminal-runs'
+import { sweepLeftoverWritesLater } from './host/leftover-writes'
 import { stopForPairedHost } from './host/tool-stop'
 import { stopSessionTree } from './sessions/remote-cascade'
 import { Projects } from './projects'
@@ -5146,6 +5147,7 @@ export class AgentHost {
         `Could not clear the files of sessions on model providers: ${String(error)}`,
       ),
     )
+    sweepLeftoverWritesLater(options.userDataPath, (message) => writeLog('info', 'host', message))
     const host = new AgentHost(options, moves, last)
     options.onCreated?.(host)
     const [

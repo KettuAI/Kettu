@@ -111,6 +111,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/artifacts/files.test.ts',
   'src/main/artifacts/index.test.ts',
   'src/main/artifacts/print.test.ts',
+  'src/main/atomic-write.test.ts',
   'src/main/browser/draft-transfer.test.ts',
   'src/main/browser/extension-updates.test.ts',
   'src/main/browser/extension.test.ts',
