@@ -161,5 +161,5 @@ it('names the task branch only while a repository has no usable summary (#9013)'
     repositories: { [TREE]: [repository(API, {}), repository(WEB, { failed: true })] },
   })
   // The repository git could not read comes first.
-  expect(rowBranches()).toEqual(['topic', 'Detached HEAD'])
+  expect(rowBranches()).toEqual(['topic', 'HEAD'])
 })

@@ -453,7 +453,7 @@ export function BoardGitMultiRepoList({
         const branchText = repo.branch
           ? repo.branch
           : repo.detached
-            ? tg('popover.detached')
+            ? 'HEAD'
             : repo.unborn
               ? tg('popover.unborn')
               : '…'

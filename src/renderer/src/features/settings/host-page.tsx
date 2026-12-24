@@ -37,6 +37,8 @@ import {
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { monthDay } from '@renderer/lib/format'
 import { isWeb } from '@renderer/lib/platform'
+import { useWebHostStore } from '@renderer/stores/web-host'
+import { refreshWebCache } from '@renderer/web/cache-refresh'
 import {
   cachedHostScopeOf,
   HostScopeContext,
@@ -113,7 +115,10 @@ export function HostPage({ id }: { id: string }) {
       {host ? (
         <HostPageBody
           host={host}
-          onAddAgain={() => setAgain({ ssh: host.ssh, wsl: host.wsl !== undefined })}
+          onAddAgain={() => {
+            if (isWeb) useWebHostStore.getState().actions?.add?.()
+            else setAgain({ ssh: host.ssh, wsl: host.wsl !== undefined })
+          }}
         />
       ) : (
         <>
@@ -145,6 +150,8 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
   const name = hostDisplayName(host)
   const original = hostOriginalName(host)
   const online = host.connection.state === 'online'
+  const self = t(isWeb ? 'hosts.web.self' : 'hosts.page.self', { name })
+  const removal = t(isWeb ? 'hosts.web.forget.name' : 'hosts.page.remove.name', { name })
   const version = useHostsStore((s) => s.status?.self.version ?? null)
   const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
   const mainRelayUrl = mainRelayOrigin(relayNodes)
@@ -175,7 +182,7 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
         subtitle={[
           platformName(host.platform),
           hostVersionText(t, host.version),
-          t('hosts.page.added', { date: monthDay(host.addedAt) }),
+          host.addedAt > 0 ? t('hosts.page.added', { date: monthDay(host.addedAt) }) : null,
           hostOriginalNameText(t, original),
         ]
           .filter((part): part is string => !!part)
@@ -300,39 +307,41 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
                     <Pill>{t('hosts.page.notConnected')}</Pill>
                   )}
                 </RowFrame>
-                <RowFrame
-                  text={
-                    <RowText
-                      name={t('hosts.page.rdPath.name')}
-                      description={
+                {!isWeb && (
+                  <RowFrame
+                    text={
+                      <RowText
+                        name={t('hosts.page.rdPath.name')}
+                        description={
+                          rdPath.directOrP2pOnly
+                            ? t(
+                                rdPath.skipsCommunity
+                                  ? 'hosts.page.rdPath.directOnlySkipCommunity'
+                                  : 'hosts.page.rdPath.directOnly',
+                              )
+                            : t(
+                                rdPath.skipsCommunity
+                                  ? 'hosts.page.rdPath.withFallbackSkipCommunity'
+                                  : 'hosts.page.rdPath.withFallback',
+                                {
+                                  relays: rdPath.relayFallbacks
+                                    .map((item) => hostChainItemLabel(t, item))
+                                    .join(' → '),
+                                },
+                              )
+                        }
+                      />
+                    }
+                  >
+                    <Pill tone={rdPath.directOrP2pOnly ? 'neutral' : 'success'}>
+                      {t(
                         rdPath.directOrP2pOnly
-                          ? t(
-                              rdPath.skipsCommunity
-                                ? 'hosts.page.rdPath.directOnlySkipCommunity'
-                                : 'hosts.page.rdPath.directOnly',
-                            )
-                          : t(
-                              rdPath.skipsCommunity
-                                ? 'hosts.page.rdPath.withFallbackSkipCommunity'
-                                : 'hosts.page.rdPath.withFallback',
-                              {
-                                relays: rdPath.relayFallbacks
-                                  .map((item) => hostChainItemLabel(t, item))
-                                  .join(' → '),
-                              },
-                            )
-                      }
-                    />
-                  }
-                >
-                  <Pill tone={rdPath.directOrP2pOnly ? 'neutral' : 'success'}>
-                    {t(
-                      rdPath.directOrP2pOnly
-                        ? 'hosts.page.rdPath.badgeDirectP2p'
-                        : 'hosts.page.rdPath.badgeRelayReady',
-                    )}
-                  </Pill>
-                </RowFrame>
+                          ? 'hosts.page.rdPath.badgeDirectP2p'
+                          : 'hosts.page.rdPath.badgeRelayReady',
+                      )}
+                    </Pill>
+                  </RowFrame>
+                )}
                 <RowFrame
                   text={
                     <RowText
@@ -341,42 +350,47 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
                     />
                   }
                 >
-                  <UpdateHostRelay host={host} />
+                  {!isWeb && <UpdateHostRelay host={host} />}
                 </RowFrame>
-                <RowFrame
-                  text={
-                    <RowText
-                      name={t('hosts.page.addresses')}
-                      description={
-                        host.addresses.length > 0 ? (
-                          <span data-selectable="" className="k-mono">
-                            {host.addresses.map(addressText).join('　')}
-                          </span>
-                        ) : (
-                          t('hosts.page.noAddresses')
-                        )
-                      }
-                    />
-                  }
-                >
-                  <EditAddresses host={host} />
-                </RowFrame>
+                {/* A browser reaches its hosts through their relay alone. */}
+                {!isWeb && (
+                  <RowFrame
+                    text={
+                      <RowText
+                        name={t('hosts.page.addresses')}
+                        description={
+                          host.addresses.length > 0 ? (
+                            <span data-selectable="" className="k-mono">
+                              {host.addresses.map(addressText).join('　')}
+                            </span>
+                          ) : (
+                            t('hosts.page.noAddresses')
+                          )
+                        }
+                      />
+                    }
+                  >
+                    <EditAddresses host={host} />
+                  </RowFrame>
+                )}
                 {!isWeb && <PairedHostKettuRow host={host} />}
               </>
             )}
           </RowGroup>
           {sshHost && <KettuUpdateFailure host={sshHost} />}
           {wslHost && <WslKettuUpdateFailure host={wslHost} />}
-          <GroupNote>
-            {host.ssh
-              ? t('hosts.page.sshNote', { name, target: host.ssh.target })
-              : host.wsl
-                ? t('hosts.page.wsl.note', { distro: host.wsl.distro })
-                : t('hosts.page.addressesNote', { name })}
-          </GroupNote>
+          {!isWeb && (
+            <GroupNote>
+              {host.ssh
+                ? t('hosts.page.sshNote', { name, target: host.ssh.target })
+                : host.wsl
+                  ? t('hosts.page.wsl.note', { distro: host.wsl.distro })
+                  : t('hosts.page.addressesNote', { name })}
+            </GroupNote>
+          )}
         </section>
-        <section aria-label={t('hosts.page.self', { name })} className="k-group">
-          <GroupLabel group={{ id: 'self', label: t('hosts.page.self', { name }) }} />
+        <section aria-label={self} className="k-group">
+          <GroupLabel group={{ id: 'self', label: self }} />
           <RowGroup>
             <RowFrame
               text={
@@ -384,8 +398,10 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
                   name={t('hosts.page.name')}
                   description={
                     host.connection.state === 'online'
-                      ? t('hosts.page.nameDescription', { name })
-                      : t('hosts.page.nameOffline', { name })
+                      ? t(isWeb ? 'hosts.web.nameDescription' : 'hosts.page.nameDescription', {
+                          name,
+                        })
+                      : t(isWeb ? 'hosts.web.nameOffline' : 'hosts.page.nameOffline', { name })
                   }
                 />
               }
@@ -456,13 +472,16 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
             hostName={name}
           />
         </section>
-        <section aria-label={t('hosts.page.remove.name')} className="k-group">
+        <section aria-label={removal} className="k-group">
           <RowGroup>
             <RowFrame
               text={
                 <RowText
-                  name={t('hosts.page.remove.name')}
-                  description={t('hosts.page.remove.description', { name })}
+                  name={removal}
+                  description={t(
+                    isWeb ? 'hosts.web.forget.descriptionSeveral' : 'hosts.page.remove.description',
+                    { name },
+                  )}
                 />
               }
             >
@@ -535,6 +554,21 @@ function StoppedNotice({ host, onAddAgain }: { host: HostStatus; onAddAgain: () 
   if (host.connection.state !== 'stopped') return null
   const { reason } = host.connection
   const name = hostDisplayName(host)
+  if (isWeb && reason === 'update_client') {
+    return (
+      <Notice
+        variant="warning"
+        title={t('hosts.web.outdated.title')}
+        action={
+          <SetButton onClick={() => void refreshWebCache()}>
+            {t('hosts.web.outdated.action')}
+          </SetButton>
+        }
+      >
+        {t('hosts.web.outdated.body', { name })}
+      </Notice>
+    )
+  }
   return (
     <Notice
       variant="warning"
@@ -961,8 +995,12 @@ function RemoveHost({ host }: { host: HostStatus }) {
       <AlertDialog protected surface="confirm" open={open} onOpenChange={setOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{t('hosts.page.remove.title', { name })}</AlertDialogTitle>
-            <AlertDialogDescription>{t('hosts.page.remove.body', { name })}</AlertDialogDescription>
+            <AlertDialogTitle>
+              {t(isWeb ? 'hosts.web.forget.title' : 'hosts.page.remove.title', { name })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t(isWeb ? 'hosts.web.forget.bodySeveral' : 'hosts.page.remove.body', { name })}
+            </AlertDialogDescription>
           </AlertDialogHeader>
           <DialogLedger
             rows={[
@@ -970,7 +1008,7 @@ function RemoveHost({ host }: { host: HostStatus }) {
                 label: t('common:dialog.stays'),
                 items: [
                   t('hosts.page.remove.keepsHost', { name }),
-                  t('hosts.page.remove.keepsList', { name }),
+                  t(isWeb ? 'hosts.web.forget.keepsList' : 'hosts.page.remove.keepsList', { name }),
                 ],
               },
             ]}

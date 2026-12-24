@@ -8,6 +8,7 @@ import { connectionText, routeName } from '@renderer/features/settings/host-text
 import { mediumAgo } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useNow } from '@renderer/lib/use-now'
+import { isWeb } from '@renderer/lib/platform'
 import { useHostsStore, useOtherHosts } from '@renderer/stores/hosts'
 
 /** Turns a computer's reasons into one short line, in the language shown. */
@@ -66,7 +67,7 @@ export function useRouteText(): (facts: ComputerFacts) => string {
   const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
   return useCallback(
     (facts) => {
-      if (facts.thisComputer) return t('computers.sub.thisComputer')
+      if (facts.thisComputer && !isWeb) return t('computers.sub.thisComputer')
       const host = others.find((other) => other.id === facts.id)
       return host && 'relay' in host.connection
         ? routeName(ts, host, relayNodes)
@@ -88,7 +89,7 @@ export function useComputerStateLine(): (facts: ComputerFacts) => string {
   const now = useNow()
   return useCallback(
     (facts) => {
-      if (facts.thisComputer) return ts('hostPicker.selfUnnamed')
+      if (facts.thisComputer && !isWeb) return ts('hostPicker.selfUnnamed')
       const host = others.find((other) => other.id === facts.id)
       if (!host) {
         return facts.online
@@ -111,7 +112,7 @@ export function useComputerModelLine(): (facts: ComputerFacts) => string {
   const selfModel = useHostsStore((s) => s.status?.self?.model ?? '')
   return useCallback(
     (facts) => {
-      if (facts.thisComputer) return selfModel.trim() || platformName(facts.platform)
+      if (facts.thisComputer && !isWeb) return selfModel.trim() || platformName(facts.platform)
       const system = platformName(facts.platform)
       return facts.desktop === false ? t('computers.sub.server', { system }) : system
     },

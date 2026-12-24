@@ -3,7 +3,6 @@
     "repository": "Repository",
     "pullRequestState": "Pull request #{{number}} · {{state}}",
     "mergeRequestState": "Merge request !{{number}} · {{state}}",
-    "detachedAt": "Detached at {{ref}}",
     "branch": "Branch {{name}}",
     "noCommits": "no commits",
     "notPublished": "Not published",
@@ -129,10 +128,9 @@
   },
   "popover": {
     "notPublished": "not published",
-    "detached": "Detached HEAD",
     "unborn": "No commits yet",
     "switchBranch": "Switch branch",
-    "fromBase": "from {{base}} · {{fetched}}",
+    "fromBase": "from {{base}}",
     "changes": "Changes",
     "commit": "Commit…",
     "onBranch": "On this branch",
@@ -147,6 +145,11 @@
     "branchGraph": "Branch graph",
     "more": "More",
     "copyBranch": "Copy branch name",
+    "copyPath": "Copy path",
+    "newFile": "New",
+    "fetchFailed": "Fetch failed",
+    "copyContinue": "Copy command",
+    "continueHint": "The conflicts are resolved. Run {{command}} in the terminal to carry on.",
     "openRepository": "Open repository on GitHub",
     "openRepositoryGitLab": "Open repository on GitLab",
     "notRepoTitle": "Not a Git repository",
@@ -155,25 +158,28 @@
     "tab": {
       "changes": "Changes",
       "commits": "Commits",
-      "pr": "Pull request",
-      "mr": "Merge request"
+      "pr": "PR",
+      "mr": "MR"
     },
     "sync": {
       "notPublished": "This branch isn’t on {{remote}} yet.",
       "diverged": "Diverged: {{ahead}} to push and {{behind}} to pull",
+      "push": "Push {{count}}",
       "toPush_one": "{{count}} commit to push to {{upstream}}",
       "toPush_other": "{{count}} commits to push to {{upstream}}",
       "toPull_one": "{{count}} commit to pull from {{upstream}}",
       "toPull_other": "{{count}} commits to pull from {{upstream}}",
-      "inSync": "In sync with {{upstream}} · {{fetched}}"
+      "refused_one": "Push refused: the remote has {{count}} new commit",
+      "refused_other": "Push refused: the remote has {{count}} new commits",
+      "refusedUnknown": "Push refused: the remote has new commits"
     },
     "changes": {
       "emptyTitle": "No changes",
       "emptyText": "Files you or the agent change show up here, ready to commit.",
       "conflicts": "Conflicts",
       "tickAll": "Select all files",
+      "selectAll": "Select all",
       "tick": "Include {{name}} in the commit",
-      "discard": "Discard…",
       "discardBlocked": "Finish the operation in progress first",
       "discardTicked": "Discard the changes of the ticked files",
       "openInFiles": "Open file",
@@ -299,13 +305,13 @@
     "label": "Merge request"
   },
   "sync": {
-    "fetched": "fetched {{when}}",
-    "neverFetched": "never fetched",
+    "fetched": "Fetched {{when}}",
+    "neverFetched": "Never fetched",
     "noRemote": "No remote",
     "fetch": "Fetch",
     "pull": "Pull",
     "push": "Push",
-    "publishRepo": "Publish…",
+    "publishRepo": "Publish repository…",
     "waiting": "Waits for the running operation",
     "step": {
       "merge": "Finish the merge first.",
@@ -313,8 +319,7 @@
       "cherryPick": "Finish the cherry-pick first.",
       "revert": "Finish the revert first.",
       "conflicts": "Resolve the conflicts first."
-    },
-    "fetching": "fetching…"
+    }
   },
   "reason": {
     "noBranch": "Not on a branch",
@@ -499,8 +504,8 @@
       "placeholderForRepo": "Commit message for {{name}}",
       "write": "Write the message with AI",
       "writing": "Writing the message…",
-      "filesChosen_one": "{{chosen}} of {{count}} file",
-      "filesChosen_other": "{{chosen}} of {{count}} files",
+      "filesChosen_one": "{{chosen}} selected",
+      "filesChosen_other": "{{chosen}} selected",
       "commit": "Commit",
       "commitAndPush": "Commit and push"
     },
@@ -751,7 +756,7 @@
     "action": {
       "commitAndPublish": "Commit and publish branch",
       "handOffConflicts": "Ask the agent to resolve",
-      "handOffRebase": "Ask the agent to rebase",
+      "handOffRebase": "Let the agent rebase",
       "handOffFix": "Ask the agent to fix",
       "copyCommand": "Copy {{command}}",
       "pullCount": "Pull {{count}}",

@@ -184,6 +184,7 @@ async function readRepositorySummaryDetailed(
       github: remote ? parseGithubRemote(remote.url) : null,
       gitlab: remote ? parseGitlabRemote(remote.url, gitlabOptions) : null,
       ...(unborn ? { unborn: true as const } : {}),
+      ...(parsed.detached && parsed.oid !== null ? { detachedAt: parsed.oid } : {}),
     },
     statusDurationMs,
     statusTimedOut,

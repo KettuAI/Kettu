@@ -5,9 +5,9 @@ import { ComputerIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { hostDisplayName } from '@shared/remote/hosts'
 import { useCloudOff } from '@renderer/lib/cloud'
-import { isHosted, isRelayPage, isWeb } from '@renderer/lib/platform'
+import { isRelayPage, isWeb, multiHost } from '@renderer/lib/platform'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { loadHosts, useHostsStore } from '@renderer/stores/hosts'
+import { loadHosts, useHostsStore, useOtherHosts } from '@renderer/stores/hosts'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { openSettingsItem, useViewStore } from '@renderer/stores/view'
 import { GroupNote } from './rows'
@@ -32,28 +32,35 @@ import {
 } from './hosts-section'
 import { AddWorkspaceButton, HostWorkspacesCard } from './host-workspaces'
 import type { RowDef, SectionDef } from './model'
-import { BrowserNameField, ForgetHost, OtherWebHosts, WebHostRow } from './web-host-section'
+import { AddWebHost, BrowserNameField, ForgetHost, WebHostRow } from './web-host-section'
 import { group } from './section-group'
 
 /**
- * Settings > Hosts in the web client, which reaches only the host that served its page: that host,
- * this browser's name on it, and forgetting it here.
+ * Settings > Hosts in the web client: the host it opened with, this browser's name on it and
+ * forgetting it here. A client that reaches its hosts through a relay lists the others with it,
+ * each with a page of its own, and adds another; the page a host serves itself reaches that one.
  */
 function useWebHostsSection(): SectionDef {
   const { t } = useTranslation('settings')
   const host = useWebHostStore((s) => s.host)
+  const folded = useWebHostStore((s) => s.otherAccount)
+  const others = useOtherHosts()
   const name = host?.name ?? ''
   const online = host?.connection.state === 'online'
+  const description = t(others.length > 0 ? 'pages.hostsWebSeveral' : 'pages.hostsWeb')
+  const list = multiHost
+    ? group('host', t('hosts.connectedGroup'), { count: 1 + others.length })
+    : group('host', t('sections.hosts'), { unlabeled: true })
   return {
     id: 'hosts',
     title: t('sections.hosts'),
-    description: t('pages.hostsWeb'),
+    description,
     icon: ComputerIcon,
     rows: [
       {
         id: 'hosts',
         setting: 'hosts.hosts',
-        description: t('pages.hostsWeb'),
+        description,
         searchOnly: true,
         render: () => null,
       },
@@ -64,10 +71,46 @@ function useWebHostsSection(): SectionDef {
           name: name || t('sections.hosts'),
           ...(host ? { description: webHostLine(t, host) } : {}),
         },
-        group: group('host', t('sections.hosts'), { unlabeled: true }),
+        group: list,
         layout: 'custom',
         render: () => (host ? <WebHostRow host={host} /> : <HostsLoading />),
       },
+      ...others.map((other): RowDef => ({
+        id: other.id,
+        setting: 'hosts.hosts',
+        item: { name: other.name, description: platformName(other.platform) },
+        group: list,
+        layout: 'custom',
+        render: () => <HostRowById hostId={other.id} />,
+        open: () => openSettingsItem('hosts', other.id),
+      })),
+      ...(folded > 0
+        ? [
+            {
+              id: 'hosts-other-account',
+              setting: 'hosts.hosts',
+              group: list,
+              layout: 'custom',
+              render: () => <OtherAccountHosts count={folded} />,
+            } satisfies RowDef,
+          ]
+        : []),
+      ...(multiHost
+        ? [
+            {
+              id: 'others',
+              setting: 'hosts.others',
+              description: t(
+                isRelayPage
+                  ? 'hosts.web.others.addDescriptionRelay'
+                  : 'hosts.web.others.addDescription',
+              ),
+              group: list,
+              layout: 'custom',
+              render: () => <AddWebHost />,
+            } satisfies RowDef,
+          ]
+        : []),
       {
         id: 'device-name',
         setting: 'hosts.device-name',
@@ -81,29 +124,18 @@ function useWebHostsSection(): SectionDef {
         id: 'forget',
         setting: 'hosts.forget',
         params: { name },
+        ...(others.length > 0
+          ? { description: t('hosts.web.forget.descriptionSeveral', { name }) }
+          : {}),
         group: group('forget', t('hosts.web.forget.name', { name }), { unlabeled: true }),
         render: () => <ForgetHost />,
       },
-      ...(isHosted || isRelayPage
-        ? ([
-            {
-              id: 'others',
-              setting: 'hosts.others',
-              description: t(
-                isRelayPage ? 'hosts.web.others.descriptionRelay' : 'hosts.web.others.description',
-                { name },
-              ),
-              group: group('others', t('hosts.web.others.name')),
-              layout: 'custom' as const,
-              render: () => <OtherWebHosts />,
-            },
-          ] satisfies RowDef[])
-        : []),
     ],
+    ...(multiHost ? { itemPage: (id: string) => <HostPage id={id} /> } : {}),
   }
 }
 
-/** Settings > Hosts: the hosts this computer connects to, or in a browser the one it does. */
+/** Settings > Hosts: the hosts this computer connects to, or in a browser those it does. */
 export function useHostsSection(): SectionDef {
   const desktop = useDesktopHostsSection()
   const web = useWebHostsSection()

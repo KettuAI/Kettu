@@ -986,6 +986,7 @@
     "thisComputer": "本机",
     "unknown": "另一台电脑",
     "empty": "这台电脑上还没有会话。",
+    "away": "连接上后会在这里显示它的会话。",
     "unread": "没能加载{{name, cjkSpaced}}的会话和项目。",
     "unreadAgents": "没能加载{{name, cjkSpaced}}的智能体。",
     "new": "新建",

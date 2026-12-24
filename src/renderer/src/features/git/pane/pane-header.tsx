@@ -1,0 +1,288 @@
+import { useRef, useState, type ReactNode } from 'react'
+import {
+  Alert02Icon,
+  Copy01Icon,
+  FolderLinksIcon,
+  GitBranchIcon,
+  GitCommitIcon,
+  GitForkIcon,
+  LinkSquare02Icon,
+  MoreHorizontalIcon,
+  RefreshIcon,
+  UnfoldMoreIcon,
+} from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
+import { remoteHostOf, type GitStatus } from '@shared/git'
+import { Button } from '@renderer/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@renderer/components/ui/dropdown-menu'
+import { Spinner } from '@renderer/components/ui/spinner'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { sessionLinkProps, useLinkSessionId } from '@renderer/features/session/open-link'
+import { Glyph } from '@renderer/features/shell/glyph'
+import { copyOrTell } from '@renderer/lib/clipboard'
+import { hostPath } from '@renderer/lib/host-paths'
+import { useNow } from '@renderer/lib/use-now'
+import { openGitDialog, useGitStore } from '@renderer/stores/git'
+import type { MergedRepositoryItem } from '@renderer/stores/project-repos'
+import { BranchSwitcher } from '../branch-switcher'
+import { continueCommand } from '../next-step'
+import { GitBar } from '../parts/bar'
+import { branchName, fetchedText, isLinkedWorktree } from '../popover-keys'
+import { runStep } from '../steps'
+import { lastLine } from '../sync'
+import { openBranchGraph } from './open-pane'
+import { RepoSwitcher, type AddableWorktreeRepo } from './repo-switcher'
+
+export interface PaneRepoContext {
+  projectPath: string
+  activeRepoRoot: string
+  items: readonly MergedRepositoryItem[]
+  /** True for dropdown switcher; false for a static non-clickable label. */
+  interactive: boolean
+  /** Enables on-demand deep search and manual folder selection inside the switcher. */
+  canDiscover?: boolean
+  /** Project repositories not yet checked out into a running task-folder worktree. */
+  addableRepos?: readonly AddableWorktreeRepo[]
+  /** Adds a repository from `addableRepos` to the current session's task-folder worktree. */
+  onAddRepo?: (repositoryPath: string) => Promise<void>
+  /** Overrides default project rescan (used for task-folder worktree repository lists). */
+  onRescan?: () => Promise<void>
+}
+
+/**
+ * The pane's header, 80 px whatever state the branch is in: the repository, the branch and how it
+ * stands to its remote over the views, with the controls of the view that shows at their end.
+ */
+export function PaneHeader({
+  status,
+  panel,
+  repo,
+  sync,
+  tabs,
+  tools,
+}: {
+  status: GitStatus
+  panel: string
+  /** Present for multi-repository projects or non-repo roots with a discovered sub-repository. */
+  repo: PaneRepoContext | null
+  /** The one button that moves the branch, or nothing when it is in sync. */
+  sync: ReactNode
+  tabs: ReactNode
+  tools?: ReactNode
+}) {
+  const { t } = useTranslation('git')
+  const [switching, setSwitching] = useState(false)
+  const anchor = useRef<HTMLButtonElement>(null)
+  const { head, operation } = status
+  const linked = isLinkedWorktree(status)
+  const icon =
+    head.detached && !operation?.branch ? GitCommitIcon : linked ? FolderLinksIcon : GitBranchIcon
+
+  return (
+    <GitBar dock="top" className="kg-head">
+      <div className="kg-head__top">
+        <div className="kg-head__place" data-repo-crumb={repo ? '' : undefined}>
+          {repo && (
+            <RepoSwitcher
+              projectPath={repo.projectPath}
+              activeRepoRoot={repo.activeRepoRoot}
+              items={repo.items}
+              interactive={repo.interactive}
+              canDiscover={repo.canDiscover}
+              addableRepos={repo.addableRepos}
+              onAddRepo={repo.onAddRepo}
+              onRescan={repo.onRescan}
+            />
+          )}
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  ref={anchor}
+                  type="button"
+                  aria-haspopup="dialog"
+                  aria-expanded={switching}
+                  onClick={() => setSwitching(true)}
+                  className="kg-head__pick"
+                />
+              }
+            >
+              <Glyph icon={icon} size={14} className="shrink-0" />
+              <span className="min-w-0 truncate">{branchName(status)}</span>
+              <Glyph icon={UnfoldMoreIcon} size={12} className="shrink-0 text-tertiary" />
+            </TooltipTrigger>
+            <TooltipContent>
+              {t('popover.switchBranch')}
+              {linked && status.repo && (
+                <>
+                  <br />
+                  <span className="font-mono text-code-sm">{hostPath(status.repo.root)}</span>
+                </>
+              )}
+            </TooltipContent>
+          </Tooltip>
+        </div>
+        {operation && (
+          <span className="shrink-0 text-control whitespace-nowrap text-secondary tabular">
+            {t(`next.operation.${operation.kind}`)}
+            {operation.step && ` ${operation.step[0]} / ${operation.step[1]}`}
+          </span>
+        )}
+        <span className="flex-1" />
+        <FetchFailed status={status} />
+        {sync}
+        <MoreMenu status={status} panel={panel} />
+      </div>
+      <div className="kg-head__views">
+        {tabs}
+        <span className="flex-1" />
+        {tools}
+      </div>
+      <BranchSwitcher
+        status={status}
+        open={switching}
+        anchor={anchor}
+        onOpenChange={setSwitching}
+      />
+    </GitBar>
+  )
+}
+
+const fetchNow = (projectPath: string): void => {
+  // The header says that it failed.
+  void runStep(projectPath, { kind: 'fetch' }, { quietFailure: true })
+}
+
+/** Says that the last fetch failed, with git's reason in the tooltip; a click tries again. */
+function FetchFailed({ status }: { status: GitStatus }) {
+  const { t } = useTranslation('git')
+  const failed = useGitStore((s) => s.failed[status.projectPath] ?? null)
+  if (failed?.kind !== 'fetch' || failed.busy) return null
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <button
+            type="button"
+            onClick={() => fetchNow(status.projectPath)}
+            className="shrink-0 rounded-sm text-control whitespace-nowrap text-danger outline-none hover:underline focus-ring"
+          />
+        }
+      >
+        {t('pane.fetchFailed')}
+      </TooltipTrigger>
+      <TooltipContent>
+        {lastLine(failed.log) || t('pane.fetchFailed')}
+        <br />
+        {t('pane.changes.retry')}
+      </TooltipContent>
+    </Tooltip>
+  )
+}
+
+/** What is needed now and then: fetching, the branch graph, copying and opening elsewhere. */
+function MoreMenu({ status, panel }: { status: GitStatus; panel: string }) {
+  const { t } = useTranslation('git')
+  const now = useNow()
+  const sessionId = useLinkSessionId()
+  const { projectPath, remote, repo } = status
+  const running = useGitStore((s) => s.running[projectPath]?.kind ?? null)
+  const hasLog = useGitStore((s) => !!s.failed[projectPath])
+  const remoteHost = remoteHostOf(remote)
+  const fetching = running === 'fetch'
+  const command = status.changes.conflicted === 0 ? continueCommand(status) : null
+  return (
+    <DropdownMenu>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  variant="quiet"
+                  size="icon-sm"
+                  aria-label={t('pane.more')}
+                  aria-busy={fetching || undefined}
+                  className="-ml-1 rounded-(--git-button-radius) text-tertiary"
+                />
+              }
+            />
+          }
+        >
+          {fetching ? (
+            <Spinner className="size-3.75" />
+          ) : (
+            <Glyph icon={MoreHorizontalIcon} size={15} />
+          )}
+        </TooltipTrigger>
+        <TooltipContent>{fetching ? t('status.running.fetch') : t('pane.more')}</TooltipContent>
+      </Tooltip>
+      <DropdownMenuContent align="end" className="w-60">
+        <Tooltip>
+          <TooltipTrigger render={<div />}>
+            <DropdownMenuItem
+              disabled={!remote || running !== null}
+              onClick={() => fetchNow(projectPath)}
+            >
+              <Glyph icon={RefreshIcon} />
+              {t('sync.fetch')}
+            </DropdownMenuItem>
+          </TooltipTrigger>
+          <TooltipContent side="left">
+            {!remote
+              ? t('reason.noRemote')
+              : running
+                ? t('sync.waiting')
+                : fetchedText(status, now, t)}
+          </TooltipContent>
+        </Tooltip>
+        <DropdownMenuItem
+          data-git-branch-graph=""
+          onClick={() => openBranchGraph(panel, projectPath)}
+        >
+          <Glyph icon={GitForkIcon} />
+          {t('pane.branchGraph')}
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        {command && (
+          <DropdownMenuItem onClick={() => void copyOrTell(command)}>
+            <Glyph icon={Copy01Icon} />
+            {t('next.action.copyCommand', { command })}
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuItem onClick={() => void copyOrTell(branchName(status))}>
+          <Glyph icon={Copy01Icon} />
+          {t('pane.copyBranch')}
+        </DropdownMenuItem>
+        {repo && isLinkedWorktree(status) && (
+          <DropdownMenuItem onClick={() => void copyOrTell(hostPath(repo.root))}>
+            <Glyph icon={FolderLinksIcon} />
+            {t('pane.copyPath')}
+          </DropdownMenuItem>
+        )}
+        {remoteHost && (
+          <DropdownMenuItem render={<a {...sessionLinkProps(remoteHost.webUrl, sessionId)} />}>
+            <Glyph icon={LinkSquare02Icon} />
+            {t(
+              remoteHost.provider === 'gitlab'
+                ? 'pane.openRepositoryGitLab'
+                : 'pane.openRepository',
+            )}
+          </DropdownMenuItem>
+        )}
+        {hasLog && (
+          <DropdownMenuItem onClick={() => openGitDialog(projectPath, { kind: 'log' })}>
+            <Glyph icon={Alert02Icon} />
+            {t('failure.showLog')}
+          </DropdownMenuItem>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}

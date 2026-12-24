@@ -4,15 +4,17 @@ import { useRefresh } from '@renderer/components/refresh'
 import { RefreshIcon } from '@renderer/components/refresh-icon'
 import { Button } from '@renderer/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { useNow } from '@renderer/lib/use-now'
 import { useGitStore } from '@renderer/stores/git'
+import { fetchedText } from './popover-keys'
 import { runStep } from './steps'
-import { commandOf } from './sync'
 
 /** Fetches the project's remote; it turns while the fetch runs, and says why when it cannot. */
 export function FetchButton({ status }: { status: GitStatus }) {
   const { t } = useTranslation('git')
   const running = useGitStore((s) => s.running[status.projectPath] ?? null)
   const refresh = useRefresh({ busy: running?.kind === 'fetch' })
+  const now = useNow()
   const { remote } = status
 
   const fetchNow = (): void => {
@@ -46,7 +48,7 @@ export function FetchButton({ status }: { status: GitStatus }) {
           ? t('reason.noRemote')
           : running && running.kind !== 'fetch'
             ? t('sync.waiting')
-            : commandOf(status, 'fetch')}
+            : fetchedText(status, now, t)}
       </TooltipContent>
     </Tooltip>
   )
