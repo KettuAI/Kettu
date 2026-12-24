@@ -1127,4 +1127,66 @@ describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）',
     ])
     expect(Object.keys(optionsStore.get('hermes')?.levels ?? {})).toEqual([])
   })
+
+  it.each(['claude-code', 'deepseek', 'hermes'] as const)(
+    'remembers the mode of %s used on a model provider alone, and none of its models (#10794)',
+    async (agentId) => {
+      const mode: ConfigOption = {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Ask' },
+          { value: 'plan', name: 'Plan' },
+        ],
+      }
+      const model: ConfigOption = {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'deepseek-chat',
+        choices: [{ value: 'deepseek-chat', name: 'DeepSeek Chat' }],
+      }
+      const level: ConfigOption = {
+        id: 'effort',
+        name: 'Effort',
+        category: 'thought_level',
+        type: 'select',
+        value: 'high',
+        choices: [{ value: 'high', name: 'High' }],
+      }
+      const provider = { providerId: 'deepseek', model: 'deepseek-chat' }
+      const { sessions, optionsStore, repoDir } = await createHarness({
+        agentId,
+        newSessionConfig: [mode, model, level],
+        providerOverrides: {
+          endpoints: {
+            anthropic: 'https://api.deepseek.com/anthropic',
+            chat: 'https://api.deepseek.com/v1',
+          },
+        },
+        agentProvidersConfig: {
+          [agentId]: { bindings: [{ providerId: 'deepseek', mainModel: 'deepseek-chat' }] },
+        },
+      })
+      const expectModeAlone = () => {
+        const kept = optionsStore.get(agentId)
+        expect(kept?.config).toEqual([mode])
+        expect(optionsStore.known(agentId)).toBe(false)
+      }
+
+      await sessions.prepare({ agentId, projectPath: repoDir, provider }, 'win-1')
+      expectModeAlone()
+      const created = await sessions.create({ agentId, projectPath: repoDir, provider })
+      expect(created.provider?.providerId).toBe('deepseek')
+      expectModeAlone()
+
+      await sessions.setConfigOption(created.id, 'mode', 'plan')
+      expect(optionsStore.rememberedOf(agentId)).toEqual({ mode: 'plan' })
+      expectModeAlone()
+    },
+  )
 })

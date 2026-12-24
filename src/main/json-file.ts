@@ -1,5 +1,6 @@
-import { mkdir, open, readFile, rename } from 'node:fs/promises'
+import { readFile, rename } from 'node:fs/promises'
 import { basename, dirname, extname, join } from 'node:path'
+import { replaceFile } from './atomic-write'
 import type { Logger } from './log'
 
 export type JsonReadResult =
@@ -56,24 +57,18 @@ export async function quarantineFile(path: string, now = Date.now()): Promise<st
 const RENAME_RETRIES = 5
 
 /**
- * Writes through `<file>.tmp`, fsync and rename, so a crash mid-write keeps the previous file.
- * With `mode`, as 0o600 for a file only the user may read, the file has it before any data does.
+ * Writes through a temporary file of its own, fsync and rename, so a crash mid-write keeps the
+ * previous file. Writes of one file take turns. With `mode`, as 0o600 for a file only the user may
+ * read, the file has it before any data does.
  */
-export async function writeFileAtomic(path: string, data: string, mode?: number): Promise<void> {
-  await mkdir(dirname(path), { recursive: true })
-  const temporary = `${path}.tmp`
-  const handle = await open(temporary, 'w', mode)
-  try {
-    // A temporary file left by a crash keeps its own mode, which open does not change.
-    if (mode !== undefined) await handle.chmod(mode)
-    await handle.writeFile(data, 'utf8')
-    await handle.sync()
-  } finally {
-    await handle.close()
-  }
+export function writeFileAtomic(path: string, data: string, mode?: number): Promise<void> {
+  return replaceFile(path, data, renameWithRetry, mode)
+}
+
+async function renameWithRetry(from: string, to: string): Promise<void> {
   for (let attempt = 0; ; attempt++) {
     try {
-      await rename(temporary, path)
+      await rename(from, to)
       return
     } catch (error) {
       // Windows refuses the rename while a scanner or indexer briefly holds the target open.

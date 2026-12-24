@@ -12,6 +12,7 @@ import {
 } from '@shared/settings-catalog'
 import type { SettingChangeItem } from '@shared/thread'
 import { mergeSettings } from '../../main/settings-schema'
+import enSettings from '@shared/locales/en/settings.json'
 import zhSettings from '@shared/locales/zh-CN/settings.json'
 import {
   CHANGE_SETTINGS,
@@ -57,7 +58,10 @@ function assertStrictJsonSchema(node: unknown, context: string): void {
   }
 }
 
-function makeTools(initial: Partial<SettingsFile> = {}) {
+function makeTools(
+  initial: Partial<SettingsFile> = {},
+  over: Partial<Pick<SettingsToolsDeps, 'platform' | 'words' | 'english'>> = {},
+) {
   let file: SettingsFile = structuredClone({
     ...DEFAULT_SETTINGS,
     ...initial,
@@ -99,6 +103,7 @@ function makeTools(initial: Partial<SettingsFile> = {}) {
     open: () => true,
     words: (key) => key,
     english: (key) => key,
+    ...over,
   }
   return { tools: new SettingsTools(deps), applied, readFile: () => file }
 }
@@ -206,6 +211,52 @@ describe('standalone Harnesses settings section', () => {
     expect(row?.place).toContain('sections.roles')
     expect(row?.place).not.toContain('sections.agents')
   })
+
+  it.each([
+    ['darwin', { sync: true, badge: true, background: true, closeWindow: false }],
+    ['win32', { sync: false, badge: true, background: false, closeWindow: true }],
+    ['linux', { sync: false, badge: false, background: false, closeWindow: true }],
+  ] as const)(
+    'finds only the settings %s has, in either language (#10831)',
+    async (platform, has) => {
+      const from = (catalog: object) => (key: string) => {
+        const value = key
+          .split('.')
+          .reduce<unknown>(
+            (at, part) => (at as Record<string, unknown> | undefined)?.[part],
+            catalog,
+          )
+        return typeof value === 'string' ? value : key
+      }
+      const { tools } = makeTools(
+        {},
+        { platform, words: from(zhSettings), english: from(enSettings) },
+      )
+      const ids = async (query: string) => {
+        const res = await tools.call(caller, FIND_SETTINGS, { query })
+        return (res.structuredContent as { rows: { id: string }[] }).rows.map((row) => row.id)
+      }
+      for (const word of ['Finder', '访达', 'Spotlight', '聚焦搜索']) {
+        const found = await ids(word)
+        expect(found.includes('appearance.mac-sync-app-bundle-icon'), word).toBe(has.sync)
+        if (!has.sync) expect(found, word).toEqual([])
+      }
+      for (const word of ['tray', '托盘']) {
+        const found = await ids(word)
+        expect(found, word).toContain('general.tray-icon')
+        expect(found.includes('general.background'), word).toBe(has.background)
+        expect(found.includes('general.close-window'), word).toBe(has.closeWindow)
+      }
+      for (const word of platform === 'darwin' ? ['Dock', '程序坞'] : ['taskbar', '任务栏']) {
+        expect((await ids(word)).includes('notifications.badge'), word).toBe(has.badge)
+      }
+      for (const word of ['open at login', '登录时启动']) {
+        expect(await ids(word), word).toEqual(['general.open-at-login'])
+      }
+      expect(await ids('注册表')).toEqual([])
+      expect(await ids(zhSettings.appearance.toolbar.items.pin)).toContain('appearance.toolbar-pin')
+    },
+  )
 
   it('reports open_settings as opened when a desktop window shows the Bot main session and reports missing window otherwise (#7064)', async () => {
     let windowShown = true

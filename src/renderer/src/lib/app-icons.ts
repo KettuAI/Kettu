@@ -39,3 +39,8 @@ export function appIconUrl(icon: AppIcon | string | null | undefined): string {
   const normalized = normalizeAppIcon(icon) ?? DEFAULT_SETTINGS.appearance.appIcon
   return APP_ICON_URLS[normalized]
 }
+
+/** Whether the app bundle's icon can follow the choice: only another icon than its own is written. */
+export function syncsBundleIcon(icon: AppIcon | string | null | undefined): boolean {
+  return (normalizeAppIcon(icon) ?? DEFAULT_SETTINGS.appearance.appIcon) !== 'kettu'
+}

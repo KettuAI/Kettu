@@ -13,6 +13,7 @@ import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
 import { configLocations } from '../../agent-details'
 import { getEnv } from '../../find-command'
+import { FailedReads } from '../failed-reads'
 import { eachLine, openLog, resumeOffset, tailHash, unchanged } from '../lines'
 import {
   normalizeModel,
@@ -372,6 +373,7 @@ async function readLog(
 }
 
 export function createKimiReader(agentId: AgentId = AGENT_ID): LogReader {
+  const failed = new FailedReads()
   return {
     agentId,
 
@@ -420,6 +422,7 @@ export function createKimiReader(agentId: AgentId = AGENT_ID): LogReader {
           const rawCursor = context.cursor(item.file)
           const cursor = rawCursor && rawCursor.agentId === agentId ? rawCursor : null
           if (unchanged(cursor, size, info.mtimeNs)) return
+          if (failed.waits(item.file, info)) return
           const bytes = cursor && cursor.offset <= size ? size - cursor.offset : size
           pending.push({ ...item, cursor, bytes })
         }),
@@ -437,6 +440,7 @@ export function createKimiReader(agentId: AgentId = AGENT_ID): LogReader {
           context.commit(read.rows, read.cursor)
         } catch (error) {
           if (context.signal.aborted) throw error
+          await failed.add(item.file, error)
           context.log('warn', `Could not read ${item.file}: ${(error as Error).message}`)
         }
         context.done(item.bytes)
