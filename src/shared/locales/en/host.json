@@ -501,6 +501,12 @@
       "refusal": "The agent refused"
     },
     "wantsToRun": "Wants to run {{command}}",
+    "wantsToRunUnsaid": "Wants to run a command. The agent says: {{title}}",
+    "wantsToRunUnknown": "Wants to run a command",
+    "moreLines_one": "{{line}} … and {{count}} more line",
+    "moreLines_other": "{{line}} … and {{count}} more lines",
+    "moreFiles_one": "{{file}} and {{count}} more file",
+    "moreFiles_other": "{{file}} and {{count}} more files",
     "wantsToEdit": "Wants to edit {{target}}",
     "wantsToDelete": "Wants to delete {{target}}",
     "wantsToMove": "Wants to move {{target}}",

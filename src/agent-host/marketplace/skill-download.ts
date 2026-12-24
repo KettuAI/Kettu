@@ -15,16 +15,16 @@ import {
   readFile,
   rm,
   statfs,
-  writeFile,
 } from 'node:fs/promises'
 import path from 'node:path'
 import { HostError } from '../errors'
 import { t, translate } from '../i18n'
 import { logText } from '../localized-error'
-import { renameWithRetry, type LogFn } from '../storage'
+import { renameWithRetry, writeFileAtomic, type LogFn } from '../storage'
 import { isIgnoredSkillEntry } from './ignored-entries'
 import { each, saveFilesAt, type GithubRepository, type TreeFile } from './github-tree'
 import { isShownFile } from './skill-catalog'
+import { isRecord } from './skill-catalog-file'
 import { limitMessage, overLimit, type FolderLimits } from './tarball'
 
 /** How often a download says how far it is. */
@@ -70,14 +70,28 @@ function inside(dir: string, file: string): string {
   return target
 }
 
-/** The files of a catalog skill's folder that is not all there yet; null when it is. */
-export async function readPending(dir: string): Promise<TreeFile[] | null> {
-  const text = await readFile(`${dir}${PENDING}`, 'utf8').catch(() => null)
-  return text === null ? null : (JSON.parse(text) as TreeFile[])
+const isTreeFile = (value: unknown): value is TreeFile =>
+  isRecord(value) &&
+  typeof value.path === 'string' &&
+  typeof value.sha === 'string' &&
+  Number.isSafeInteger(value.size) &&
+  Number.isSafeInteger(value.mode)
+
+/**
+ * The files of a catalog skill's folder that is not all there yet; null when it is, and `damaged`
+ * when the list is there but does not say, so the folder must not be taken for a whole one.
+ */
+export async function readPending(dir: string): Promise<TreeFile[] | 'damaged' | null> {
+  try {
+    const files: unknown = JSON.parse(await readFile(`${dir}${PENDING}`, 'utf8'))
+    return Array.isArray(files) && files.length > 0 && files.every(isTreeFile) ? files : 'damaged'
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? null : 'damaged'
+  }
 }
 
 export const writePending = (dir: string, files: readonly TreeFile[]): Promise<void> =>
-  writeFile(`${dir}${PENDING}`, JSON.stringify(files))
+  writeFileAtomic(`${dir}${PENDING}`, JSON.stringify(files))
 
 /** Whether the file has the content the tree names, read in pieces. */
 async function holds(file: string, { sha, size }: TreeFile): Promise<boolean> {

@@ -79,7 +79,7 @@ export type Failure = (
 export interface TurnSender {
   portId: string
   device: PortDevice | null
-  /** It sent its starter's turn, not one of this session's: only its browser is used. */
+  /** It set the session's work off, but sent none of its turns: only its browser is used. */
   followed?: true
 }
 

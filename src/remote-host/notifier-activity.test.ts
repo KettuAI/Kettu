@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { HostActivitySnapshot } from '@shared/host-control'
-import { DEFAULT_CHOICES, LIVE_ACTIVITY_V2, type DevicePush } from '@shared/remote/push'
+import {
+  DEFAULT_CHOICES,
+  LIVE_ACTIVITY_V2,
+  LIVE_ACTIVITY_V3,
+  type DevicePush,
+} from '@shared/remote/push'
 import { Notifier, type PushJob } from './notifier'
 
 const TOKEN = 'a1'.repeat(32)
@@ -1179,5 +1184,132 @@ describe('Notifier Live Activity 全状态调度', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  describe('background tasks after a reply (#10487)', () => {
+    const empty: HostActivitySnapshot = {
+      running: [],
+      error: [],
+      ended: [],
+      limit: null,
+      waitingMeta: {},
+    }
+    const reply = { sessionId: 's-1', agentId: 'claude-code', title: 'Build it' }
+
+    function follow(version: number, choices: Partial<DevicePush['choices']> = {}) {
+      const device = makeDevice({
+        target: {
+          apns: { token: TOKEN, environment: 'sandbox' },
+          activity: { start: START_TOKEN, update: UPDATE_TOKEN, version },
+        },
+        choices: { ...DEFAULT_CHOICES, onlyAway: false, ...choices },
+      })
+      const jobs: PushJob[] = []
+      const notifier = new Notifier({
+        devices: () => [device],
+        showing: () => false,
+        send: (job) => jobs.push(job),
+        mergeMs: 10,
+      })
+      const show = (activity: HostActivitySnapshot): PushJob | undefined => {
+        notifier.setActivity(activity)
+        vi.advanceTimersByTime(20)
+        return jobs.at(-1)
+      }
+      return { jobs, notifier, show }
+    }
+
+    const withFakeTimers = (run: () => void) => () => {
+      vi.useFakeTimers()
+      try {
+        run()
+      } finally {
+        vi.useRealTimers()
+      }
+    }
+
+    it(
+      'keeps the card while the tasks run, then says done, or running once woken',
+      withFakeTimers(() => {
+        const { jobs, notifier, show } = follow(LIVE_ACTIVITY_V3)
+        const replied = { ...empty, background: [{ ...reply, endedAt: 0, backgroundTasks: 2 }] }
+        const waits = { kind: 'turn-ended', waitsOnBackground: true, backgroundTasks: 2 }
+        expect(show(replied)).toMatchObject({ action: 'update', payload: waits })
+        // Hours later it is still up: sent again before the phone would call it out of date.
+        vi.advanceTimersByTime(3 * 60 * 60_000)
+        expect(jobs.length).toBeGreaterThan(6)
+        expect(jobs.every((job) => job.type === 'activity' && job.action === 'update')).toBe(true)
+        expect(jobs.at(-1)).toMatchObject({ payload: waits })
+
+        const running = { ...empty, running: [{ ...reply, turnStartedAt: Date.now() }] }
+        expect(show(running)).toMatchObject({ payload: { kind: 'running', runningCount: 1 } })
+        const done = show({ ...empty, ended: [{ ...reply, endedAt: Date.now() }] })
+        expect(done).toMatchObject({ payload: { kind: 'turn-ended' } })
+        expect(done).not.toHaveProperty('payload.waitsOnBackground')
+        vi.advanceTimersByTime(2 * 60_000 + 20)
+        expect(jobs.at(-1)).toMatchObject({ action: 'end' })
+        expect(jobs.some((job) => job.type === 'alert')).toBe(false)
+        notifier.stop()
+        expect(vi.getTimerCount()).toBe(0)
+      }),
+    )
+
+    it(
+      'does not count a turn held open for its tasks as running',
+      withFakeTimers(() => {
+        const held: HostActivitySnapshot = {
+          ...empty,
+          running: [{ ...reply, turnStartedAt: 0, waitsOnBackground: true }],
+          background: [{ ...reply, endedAt: 0, backgroundTasks: 1, turnOpen: true }],
+        }
+        const other = { sessionId: 's-2', agentId: 'codex', title: 'Other', turnStartedAt: 0 }
+        const newer = follow(LIVE_ACTIVITY_V3, { turnEnded: false })
+        expect(newer.show(held)).toMatchObject({
+          payload: { kind: 'turn-ended', waitsOnBackground: true, backgroundTasks: 1 },
+        })
+        expect(newer.show({ ...held, running: [...held.running, other] })).toMatchObject({
+          payload: { kind: 'running', sessionId: 's-2', runningCount: 1 },
+        })
+        newer.notifier.stop()
+        const older = follow(LIVE_ACTIVITY_V2)
+        expect(older.show(held)).toMatchObject({
+          payload: { kind: 'running', sessionId: 's-1', runningCount: 1 },
+        })
+        older.notifier.stop()
+      }),
+    )
+
+    it(
+      'keeps what a phone app that does not know the state shows',
+      withFakeTimers(() => {
+        const { notifier, show } = follow(LIVE_ACTIVITY_V2)
+        expect(
+          show({
+            ...empty,
+            background: [{ ...reply, endedAt: Date.now(), backgroundTasks: 2 }],
+          }),
+        ).toMatchObject({ action: 'end' })
+        notifier.stop()
+      }),
+    )
+
+    it(
+      'puts a plan limit before tasks whose reply is older than two minutes',
+      withFakeTimers(() => {
+        const { jobs, notifier, show } = follow(LIVE_ACTIVITY_V3)
+        const now = Date.now()
+        show({
+          ...empty,
+          background: [{ ...reply, endedAt: now, backgroundTasks: 2 }],
+          limit: { agentId: 'codex', label: '5-hour', pausedSessions: 1, pausedAt: now },
+        })
+        expect(jobs.at(-1)).toMatchObject({ payload: { waitsOnBackground: true } })
+        vi.advanceTimersByTime(2 * 60_000 + 20)
+        expect(jobs.at(-1)).toMatchObject({ payload: { kind: 'limit' } })
+        vi.advanceTimersByTime(30 * 60_000)
+        expect(jobs.at(-1)).toMatchObject({ payload: { waitsOnBackground: true } })
+        notifier.stop()
+      }),
+    )
   })
 })

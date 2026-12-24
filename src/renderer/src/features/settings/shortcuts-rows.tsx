@@ -25,7 +25,7 @@ import {
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Kbd, KbdGroup } from '@renderer/components/ui/kbd'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { keyCaps, shortcutList } from '@renderer/features/shell/shortcuts'
+import { keyCaps, shortcutList, shortcutMatches } from '@renderer/features/shell/shortcuts'
 import { errorMessage } from '@renderer/lib/host'
 import { isMac, isWeb, platform } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
@@ -410,8 +410,6 @@ export function ShortcutsCheatSheet({
     const all = shortcutList(sendKey, runningSend, !isWeb, overrides).filter(
       (row) => row.action !== 'toggleWindow',
     )
-    const needle = filter.trim().toLowerCase()
-    if (!needle) return all
     return all.filter((row) => {
       const name = isCustomizableShortcutId(row.action)
         ? t(`shortcuts.items.${row.action}.name`)
@@ -419,10 +417,7 @@ export function ShortcutsCheatSheet({
       const desc = isCustomizableShortcutId(row.action)
         ? t(`shortcuts.items.${row.action}.description`)
         : ''
-      const capsText = keyCaps(row.keys).join(isMac ? '' : '+')
-      const capsSpaced = keyCaps(row.keys).join(' ')
-      const haystack = `${name} ${desc} ${capsText} ${capsSpaced} ${row.keys}`.toLowerCase()
-      return haystack.includes(needle)
+      return shortcutMatches(filter, row.keys, name, desc)
     })
   }, [filter, overrides, runningSend, sendKey, t, tShell])
 
