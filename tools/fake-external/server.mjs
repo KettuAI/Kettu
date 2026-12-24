@@ -133,6 +133,7 @@ function replyTo(text) {
 /** Answers a message the way its words ask for. */
 function answer(place, text, service) {
   place.working = true
+  place.ask = null
   changed(service)
   const steps = /slow/i.test(text) ? 4 : 1
   later(700, () => add(place, 'thought', 'Looking at what you wrote'))

@@ -8028,7 +8028,7 @@ export class BotManager {
     if (isBotDefaultChat(bot, chat) && chat.sessionId === bot.mainSessionId) {
       return this.sendMainInternal(params, {
         trackAsOther: true,
-        start: params.start,
+        ...(params.start ? { start: params.start } : {}),
         ...(params.preparedId !== undefined ? { preparedId: params.preparedId } : {}),
         ...(sender ? { sender } : {}),
       })
@@ -8039,7 +8039,7 @@ export class BotManager {
       bot.id,
       chat.id,
       openingText,
-      params.start,
+      bot.external ? undefined : params.start,
       sender?.portId !== undefined || params.preparedId !== undefined
         ? {
             ...(sender?.portId !== undefined ? { portId: sender.portId } : {}),
@@ -8880,7 +8880,7 @@ export class BotManager {
       ? await this.ensureChatSessionForSend(bot.id, into, openingText, undefined)
       : await this.ensureMainSessionForSend(bot.id, openingText, {
           emit: false,
-          ...(options.start ? { start: options.start } : {}),
+          ...(options.start && !bot.external ? { start: options.start } : {}),
           ...(options.sender?.portId !== undefined ? { portId: options.sender.portId } : {}),
           ...(options.preparedId !== undefined ? { preparedId: options.preparedId } : {}),
         })

@@ -3,6 +3,8 @@
 
 import { isExternalAgent } from '@shared/agents'
 import type { ThreadState } from '@shared/thread'
+import { HostError } from '../errors'
+import { t } from '../i18n'
 import type { SessionRecord } from '../storage'
 import type { Live, Turn } from './live'
 
@@ -11,6 +13,12 @@ export function sendsKettuWords(live: Live, turn: Turn): boolean {
   if (!isExternalAgent(live.record.agentId)) return false
   const opening = turn.entryId ? live.thread.byId[turn.entryId] : undefined
   return opening?.kind === 'user' && opening.kettu === true
+}
+
+/** Keeps the conversation with its account: another agent would read it and run on this computer. */
+export function assertKeepsAgent(record: Pick<SessionRecord, 'agentId'>): void {
+  if (!isExternalAgent(record.agentId)) return
+  throw new HostError('restricted', t('session.external.keepsAgent'))
 }
 
 /** Whether the Bot of the session hears of what the session asks the user. */

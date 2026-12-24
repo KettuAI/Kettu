@@ -33,6 +33,7 @@
   margin: 0 0 26px;
 }
 .kbg-row__lead:has(> .kxb-tile) {
+  place-items: center start;
   width: auto;
   height: auto;
 }

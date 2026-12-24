@@ -359,7 +359,7 @@ export function botsValidators(
       const o = fields(params)
       return {
         botId: string(o, 'botId', ID_CHARS),
-        ...(o.agentId === undefined ? {} : { agentId: agentId(o) }),
+        ...(o.agentId === undefined ? {} : botChatStart({ agentId: o.agentId })),
         ...(o.model === undefined
           ? {}
           : { model: o.model === null ? null : string(o, 'model', 200) }),

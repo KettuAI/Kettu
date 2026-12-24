@@ -23,7 +23,7 @@ function start() {
     platform: 'darwin',
     arch: 'arm64',
     agents: {
-      addExternalAgent: (agentId) => void listed.push(agentId),
+      addExternalAgent: (agentId: AgentId) => void listed.push(agentId),
       removePluginAgent: async () => {},
       ensureReady: async () => {},
       sessionsChanged: () => {},
@@ -32,8 +32,9 @@ function start() {
     bots: { receives: () => false },
     secrets: {
       loaded: () => true,
-      get: (id) => secrets.get(id) ?? null,
-      set: async (id, values) => void (values ? secrets.set(id, values) : secrets.delete(id)),
+      get: (id: string) => secrets.get(id) ?? null,
+      set: async (id: string, values: Record<string, string> | null) =>
+        void (values ? secrets.set(id, values) : secrets.delete(id)),
     },
     log: () => {},
   } as unknown as ExternalAccountsDeps)

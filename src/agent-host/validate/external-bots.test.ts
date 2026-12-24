@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { botChatStart } from './bots'
 import { externalBotValidators as validate } from './external-bots'
 import { agentIdField } from './fields'
 
@@ -30,6 +31,17 @@ describe('the methods about external Bots', () => {
       color: null,
     })
     expect(() => update({ receive: true })).toThrow()
+  })
+})
+
+describe('botChatStart', () => {
+  it('passes over the account a client names back as the agent', () => {
+    expect(botChatStart({ agentId: 'codex', mode: 'agent' })).toEqual({
+      agentId: 'codex',
+      mode: 'agent',
+    })
+    const agentId = 'external~muse-0123456789ab'
+    expect(botChatStart({ agentId, model: null, mode: 'full-access' })).toEqual({})
   })
 })
 

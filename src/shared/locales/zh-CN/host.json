@@ -255,6 +255,9 @@
       "unsupported": "{{agent}} 不能关闭并恢复会话，因此无法重启",
       "subagent": "子代理会随启动它的会话一起重启",
       "stillExiting": "{{agent}} 的旧进程还没有退出，请稍后再试。"
+    },
+    "external": {
+      "keepsAgent": "这段对话是外部账号里的，不能换给别的智能体。"
     }
   },
   "notice": {
@@ -926,7 +929,7 @@
     },
     "unusableRemote": "远程名 {{remote}} 不能使用",
     "unusableBranch": "分支名 {{branch}} 不能使用",
-    "branchAlreadyExists": "本地已有同名分支 {{branch}}",
+    "branchAlreadyExists": "分支 {{branch}} 已存在",
     "remoteBranchNotFound": "找不到远端分支 {{remote}}/{{branch}}",
     "createWithRemote": "不能同时新建分支并检出远端分支",
     "switchStashedThenFailed": "未提交的更改已保存在储藏里（{{stash}}），但切换到 {{branch}} 失败：{{detail}}",
@@ -966,7 +969,6 @@
     "unusableCommitId": "提交哈希 {{oid}} 不能使用",
     "unusableTagMessage": "标签说明过长或包含非法字符",
     "commitNotFound": "此仓库中找不到提交 {{oid}}",
-    "branchAlreadyExists": "分支 {{branch}} 已存在",
     "tagAlreadyExists": "标签 {{tag}} 已存在",
     "noCommits": "此分支还没有提交",
     "mergeCommitNoCherryPick": "合并提交不能拣选",

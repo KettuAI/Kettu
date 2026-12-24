@@ -255,6 +255,9 @@
       "unsupported": "{{agent}} cannot close a session and resume it, so it cannot be restarted",
       "subagent": "A subagent restarts with the session that started it",
       "stillExiting": "{{agent}}'s old process has not exited yet. Try again in a moment."
+    },
+    "external": {
+      "keepsAgent": "This conversation belongs to an external account, so it can’t move to another agent."
     }
   },
   "notice": {
@@ -941,7 +944,7 @@
     },
     "unusableRemote": "Unusable remote name: {{remote}}",
     "unusableBranch": "Unusable branch name: {{branch}}",
-    "branchAlreadyExists": "A local branch named {{branch}} already exists",
+    "branchAlreadyExists": "A branch named {{branch}} already exists",
     "remoteBranchNotFound": "Remote branch {{remote}}/{{branch}} was not found",
     "createWithRemote": "Cannot combine creating a branch with checking out a remote branch",
     "switchStashedThenFailed": "Your uncommitted changes were saved in the stash ({{stash}}), but switching to {{branch}} failed: {{detail}}",
@@ -981,7 +984,6 @@
     "unusableCommitId": "Unusable commit id: {{oid}}",
     "unusableTagMessage": "Tag message is too long or contains invalid characters",
     "commitNotFound": "Commit {{oid}} was not found in this repository",
-    "branchAlreadyExists": "A branch named {{branch}} already exists",
     "tagAlreadyExists": "A tag named {{tag}} already exists",
     "noCommits": "This branch has no commits yet",
     "mergeCommitNoCherryPick": "Merge commits cannot be cherry-picked",

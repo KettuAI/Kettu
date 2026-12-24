@@ -679,7 +679,12 @@ import {
   type WorktreeRecord,
 } from './storage'
 import type { HeldItem, RunningSessionSnapshot, RunningSessionsFile } from './sessions/running-file'
-import { openThread, sendsKettuWords, tellsBotOfAsks } from './sessions/external-sessions'
+import {
+  assertKeepsAgent,
+  openThread,
+  sendsKettuWords,
+  tellsBotOfAsks,
+} from './sessions/external-sessions'
 import { turnIsLater } from './sessions/last-turn-reasons'
 import { RunningTurns } from './sessions/running-turns'
 import { SUMMARY_RETRY_MS } from './outline-titles'
@@ -10805,8 +10810,9 @@ export class SessionManager {
             }
           : null,
       queue: record.queue ?? [],
-      // A queue from before a close or a restart waits until the user resumes it.
-      queuePaused: (record.queue?.length ?? 0) > 0,
+      // A queue from before a close or a restart waits until the user resumes it, unless it holds
+      // only jobs handed to an external Bot, which someone still waits for.
+      queuePaused: record.queue?.some((one) => !one.from?.job) ?? false,
       ...(pendingInterSession.length > 0 ? { pendingInterSession } : {}),
       ...(record.rewound ? { rewound: { turns: record.rewound.turns } } : {}),
       ...(record.noRewind ? { noRewind: true } : {}),
@@ -21375,6 +21381,7 @@ export class SessionManager {
     recoverGoneWorktree?: boolean,
   ): Promise<boolean> {
     this.refuseIfCannotSend(sessionId, { allowRecoverGoneWorktree: true })
+    assertKeepsAgent(this.recordOf(sessionId))
     if (!this.deps.agents.has(switchAgent.agentId)) {
       throw invalidParams(t('agent.unknown', { agent: switchAgent.agentId }))
     }
@@ -25856,6 +25863,8 @@ export class SessionManager {
     } catch (error) {
       throw agentError(error)
     }
+    // Jobs that waited when Kettu closed.
+    this.drainQueue(live)
   }
 
   /** Whether a session's agent may be attached before anything is sent to it. */
@@ -26595,6 +26604,7 @@ export class SessionManager {
       throw new HostError('restricted', t('session.subagent.noPrompt'))
     }
     this.refuseIfCannotSend(sessionId, { allowRecoverGoneWorktree: true })
+    assertKeepsAgent(this.recordOf(sessionId))
     if (!this.deps.agents.has(agentId)) throw invalidParams(t('agent.unknown', { agent: agentId }))
     this.deps.agents.assertEnabled(agentId)
     this.reportsSent.delete(sessionId)
@@ -32874,6 +32884,7 @@ export class SessionManager {
     if (this.stopped || this.deps.settings().autoSwitchAccountOnLimit !== true) return []
     if (record.origin === 'subagent' || record.origin === 'bot_work') return []
     if (this.isArchived(record) || record.provider || heldOutside) return []
+    if (isExternalAgent(record.agentId)) return []
     if (record.worktree && isWorktreeUnreadable(record.worktree)) return []
     if (this.autoSwitchingLimit.has(record.id)) return []
     if (typeof this.deps.agents.statuses !== 'function') return []

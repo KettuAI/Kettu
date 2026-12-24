@@ -10,7 +10,6 @@ import {
   threadEntries,
   threadFromSnapshot,
   type ThreadEntry,
-  type ThreadSession,
   type ThreadState,
 } from '@shared/thread'
 import type { ConnectionHooks, PermissionRequest, SessionTarget } from '../connection'
@@ -108,7 +107,7 @@ const hooks: ConnectionHooks = {
 }
 
 function newThread(): ThreadState {
-  const session = { status: 'idle', queue: [] } as unknown as ThreadSession
+  const session = { status: 'idle', queue: [] } as unknown as ThreadState['session']
   return threadFromSnapshot({ session, entries: [], seq: 0 })
 }
 

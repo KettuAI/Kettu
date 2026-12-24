@@ -9,7 +9,6 @@ import {
   threadFromSnapshot,
   type FromSession,
   type ThreadEntry,
-  type ThreadSession,
   type ThreadState,
   type UserContent,
 } from '@shared/thread'
@@ -29,13 +28,13 @@ const source = (more: Partial<ExternalJobSource> = {}): ExternalJobSource => ({
   fromBotId: 'researcher',
   fromChat: true,
   chain: [],
-  origin: 'user',
+  origin: 'owner',
   outside: false,
   ...more,
 })
 
-function threadWith(status: ThreadSession['status'], entries: ThreadEntry[]): ThreadState {
-  const session = { status, queue: [] } as unknown as ThreadSession
+function threadWith(status: ThreadState['session']['status'], entries: ThreadEntry[]): ThreadState {
+  const session = { status, queue: [] } as unknown as ThreadState['session']
   return threadFromSnapshot({ session, entries, seq: 0 })
 }
 
@@ -92,7 +91,7 @@ function setup(provider: 'muse' | 'cue' = 'muse') {
   const handoffs = new Map<string, BotHandoffRecord>()
   const seen = {
     state: 'ready' as ExternalState,
-    thread: threadWith('idle', []),
+    thread: threadWith('ready', []),
     sent: [] as { sessionId: string; content: readonly UserContent[]; from: FromSession }[],
     settled: [] as { status: string; summary: string | null; report: boolean }[],
     later: [] as { sessionId: string; text: string }[],
@@ -106,13 +105,17 @@ function setup(provider: 'muse' | 'cue' = 'muse') {
       log: () => {},
       sessions: {
         addHandoffEntry: () => 'entry',
-        sendMessage: async (sessionId, content, options) => {
-          seen.sent.push({ sessionId, content, from: options!.from! })
+        sendMessage: async (
+          sessionId: string,
+          content: readonly UserContent[],
+          options: { from: FromSession },
+        ) => {
+          seen.sent.push({ sessionId, content, from: options.from })
         },
         openThread: () => seen.thread,
         sessionTitle: () => 'A private title',
         sessionAgent: () => 'claude-code',
-        deliverReport: async (sessionId, text) => {
+        deliverReport: async (sessionId: string, text: string) => {
           seen.later.push({ sessionId, text })
           return true
         },
@@ -122,7 +125,12 @@ function setup(provider: 'muse' | 'cue' = 'muse') {
     now: () => 1_000,
     saveHandoffs: async () => {},
     handoffChanged: async () => {},
-    settle: async (record, status, summary, report) => {
+    settle: async (
+      record: BotHandoffRecord,
+      status: string,
+      summary: string | null,
+      report: boolean,
+    ) => {
       handoffs.delete(record.id)
       seen.settled.push({ status, summary, report })
     },
@@ -240,17 +248,17 @@ describe('jobTurnOf', () => {
   it('tells a turn under way from an answer that is whole', () => {
     const one = job('ho')
     expect(jobTurnOf(threadWith('running', [one]), 'ho', true)?.state).toBe('running')
-    expect(jobTurnOf(threadWith('idle', [one]), 'ho', true)?.state).toBe('waiting')
-    const growing = threadWith('idle', [one, said('a', 'So', true)])
+    expect(jobTurnOf(threadWith('ready', [one]), 'ho', true)?.state).toBe('waiting')
+    const growing = threadWith('ready', [one, said('a', 'So', true)])
     expect(jobTurnOf(growing, 'ho', true)?.state).toBe('writing')
-    const whole = threadWith('idle', [one, said('a', 'Booked'), ended('t')])
+    const whole = threadWith('ready', [one, said('a', 'Booked'), ended('t')])
     expect(jobTurnOf(whole, 'ho', true)).toMatchObject({ state: 'over', reply: 'Booked' })
     expect(jobTurnOf(whole, 'other', true)).toBeNull()
   })
 
   it('leaves out what was said once someone else went on', () => {
     const entries = [job('ho'), said('a', 'Booked'), inApp('x'), said('b', 'Private words')]
-    expect(jobTurnOf(threadWith('idle', entries), 'ho', true)).toMatchObject({
+    expect(jobTurnOf(threadWith('ready', entries), 'ho', true)).toMatchObject({
       reply: 'Booked',
       followed: true,
     })
@@ -265,7 +273,7 @@ describe('what goes back', () => {
     seen.thread = threadWith('running', [job(id())])
     await jobs.check(CHAT)
     expect(seen.settled).toEqual([])
-    seen.thread = threadWith('idle', [job(id()), said('a', 'Booked'), ended('t')])
+    seen.thread = threadWith('ready', [job(id()), said('a', 'Booked'), ended('t')])
     await jobs.check(CHAT, 'end_turn')
     await jobs.check(CHAT, 'end_turn')
     expect(seen.settled).toEqual([{ status: 'completed', summary: 'Booked', report: true }])
@@ -282,7 +290,7 @@ describe('what goes back', () => {
     await hand({ allowedByOwner: true })
     const again = make()
     for (const record of handoffs.values()) await again.loaded(record)
-    seen.thread = threadWith('idle', [job(id())])
+    seen.thread = threadWith('ready', [job(id())])
     await again.check(CHAT)
     await again.heard(CHAT, { words: ['Still at it'], user: false, working: true })
     expect(seen.settled).toEqual([])
@@ -300,7 +308,7 @@ describe('what goes back', () => {
     expect(back.seen.settled).toMatchObject([{ status: 'failed', report: true }])
     const stopped = setup()
     await stopped.hand({ allowedByOwner: true })
-    stopped.seen.thread = threadWith('idle', [job(stopped.id()), ended('t')])
+    stopped.seen.thread = threadWith('ready', [job(stopped.id()), ended('t')])
     await stopped.jobs.check(CHAT, 'cancelled')
     expect(stopped.seen.settled).toMatchObject([{ status: 'failed', report: true }])
   })
