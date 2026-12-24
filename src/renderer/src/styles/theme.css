@@ -795,8 +795,8 @@
   --weight-medium: 500;
   --weight-semibold: 600;
   --weight-bold: 700;
-  /* Diffs: code at the code step, separators in the interface face. @pierre/diffs reads these in its shadow
-     root, where its own fallbacks are the platform's faces. */
+  /* Diffs: code at the code step, separators in the interface face. @pierre/diffs reads these in its
+     shadow root, where its own fallbacks are the platform's faces. */
   --diffs-font-family: var(--font-mono);
   --diffs-font-size: var(--code-size);
   --diffs-line-height: var(--code-line-height);
