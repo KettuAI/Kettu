@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HostResetEvent } from '@shared/ipc'
 import type { PortConnectionState } from '@shared/port-rpc'
 import { PortClient, resetOf, type ClientPort, type PortTransport } from './port-client'
@@ -18,7 +18,7 @@ function makeHarness() {
   }
   const client = new PortClient({
     label: 'agent host',
-    methods: ['sessions.list'],
+    methods: ['sessions.list', 'terminals.input', 'terminals.ack', 'terminals.detach'],
     transport,
     lazy: false,
   })
@@ -135,5 +135,70 @@ describe('resetOf', () => {
     expect(resetOf({ failed: true, revoked: true })).toEqual({ failed: true, revoked: true })
     expect(resetOf({ failed: false, reason: 7 })).toEqual({ failed: false })
     expect(resetOf(undefined)).toEqual({ failed: false })
+  })
+})
+
+describe('PortClient while its port is away', () => {
+  beforeEach(() => void vi.useFakeTimers())
+  afterEach(() => void vi.useRealTimers())
+
+  const input = (data: string, id = 't1') => ['terminals.input', { id, data }] as const
+  const sent = (port: ClientPort) =>
+    vi.mocked(port.postMessage).mock.calls.map(([message]) => {
+      const { method, params } = message as { method: string; params: unknown }
+      return [method, params]
+    })
+
+  it('sends what was typed before the first port, however long that took', () => {
+    const { client, attachPort } = makeHarness()
+    client.notify(...input('ls'))
+    vi.advanceTimersByTime(60_000)
+    client.notify(...input('\r'))
+    expect(sent(attachPort())).toEqual([input('ls'), input('\r')])
+  })
+
+  it('sends what was typed during a short drop, in order', () => {
+    const { client, attachPort, emitReset } = makeHarness()
+    attachPort()
+    emitReset({ failed: false })
+    client.notify(...input('ls'))
+    vi.advanceTimersByTime(1_000)
+    client.notify(...input('\r'))
+    expect(sent(attachPort())).toEqual([input('ls'), input('\r')])
+  })
+
+  it('never sends old typing, nor the rest of its line', async () => {
+    const { client, attachPort, emitReset } = makeHarness()
+    attachPort()
+    emitReset({ failed: false })
+    client.notify(...input('echo '))
+    const interrupt = client.request(...input('\x03'))
+    vi.advanceTimersByTime(3_000)
+    client.notify(...input('rm notes\r'))
+    client.notify(...input('pwd\r', 't2'))
+    const port = attachPort()
+    expect(sent(port)).toEqual([input('pwd\r', 't2')])
+    await expect(interrupt).rejects.toMatchObject({ code: 'unavailable' })
+    client.notify(...input('ls\r'))
+    expect(sent(port).at(-1)).toEqual(input('ls\r'))
+  })
+
+  it('keeps the newest acknowledgement of each terminal, and every other message', () => {
+    const { client, attachPort, emitReset } = makeHarness()
+    attachPort()
+    emitReset({ failed: false })
+    const ack = (id: string, chars: number) => ['terminals.ack', { id, chars }] as const
+    client.notify(...ack('t1', 1))
+    client.notify(...ack('t2', 2))
+    client.notify('terminals.detach', { id: 't2' })
+    client.notify(...ack('t1', 3))
+    client.notify('terminals.detach', { id: 't1' })
+    vi.advanceTimersByTime(60_000)
+    expect(sent(attachPort())).toEqual([
+      ack('t2', 2),
+      ['terminals.detach', { id: 't2' }],
+      ack('t1', 3),
+      ['terminals.detach', { id: 't1' }],
+    ])
   })
 })

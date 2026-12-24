@@ -4,7 +4,7 @@
 
 import { chmod, mkdir, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { AgentOptionsStore, type AgentOptionsFile } from '../agent-options'
 import { AgentManager } from '../agents'
@@ -870,15 +870,16 @@ describe('Codex model_catalog_json 指纹检测与 app-server 重启刷新 (#405
       // 回合结束，变为 busyCount = 0，触发延迟重启并刷新模型列表。
       busyCount = 0
       agents.sessionActivityChanged('codex')
-      await new Promise((resolve) => setTimeout(resolve, 60))
+      await vi.waitFor(() =>
+        expect(optionsStore.get('codex')?.config[0]?.choices?.map((c) => c.value)).toEqual([
+          'gpt-5',
+          'gpt-5-mini',
+          'group/kettu-sync-probe',
+          'group/after-busy',
+        ]),
+      )
       expect(starts).toBe(3)
       expect(stops).toBe(2)
-      expect(optionsStore.get('codex')?.config[0]?.choices?.map((c) => c.value)).toEqual([
-        'gpt-5',
-        'gpt-5-mini',
-        'group/kettu-sync-probe',
-        'group/after-busy',
-      ])
     } finally {
       await agents.stopAll()
     }

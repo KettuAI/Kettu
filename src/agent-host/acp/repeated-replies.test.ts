@@ -1,5 +1,6 @@
-// CodeBuddy passes on the whole reply that some gateways send again at the end of a stream (#10707).
-// The updates have the shape CodeBuddy 2.184 to 2.191 sent over such a gateway.
+// Agents pass on the whole reply that some gateways send again at the end of a stream (#10707,
+// #10861). The updates have the shapes CodeBuddy 2.184 to 2.191, whose chunks name their message,
+// and Qwen Code 0.28.0, whose chunks do not, sent over such a gateway.
 
 import { agent, methods, type SessionUpdate } from '@agentclientprotocol/sdk/unstable'
 import { describe, expect, it } from 'vitest'
@@ -20,6 +21,15 @@ function say(text: string, messageId = 'm1', parent?: string): SessionUpdate {
     content: { type: 'text', text },
     ...(parent ? { _meta: { 'codebuddy.ai/parentToolCallId': parent } } : {}),
   }
+}
+
+/** A chunk that names no message, as Qwen Code's do. */
+function part(text: string): SessionUpdate {
+  return { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } }
+}
+
+function thought(text: string): SessionUpdate {
+  return { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text } }
 }
 
 function tool(toolCallId: string, title = 'Read'): SessionUpdate {
@@ -55,6 +65,7 @@ function view(agentId: AgentId): SessionView {
 async function replies(
   updates: readonly SessionUpdate[],
   agentId: AgentId = 'codebuddy',
+  replaying = false,
 ): Promise<string[]> {
   const app = agent()
     .onRequest(methods.agent.initialize, () => ({ protocolVersion: 1, agentCapabilities: {} }))
@@ -82,7 +93,7 @@ async function replies(
     connection.register('s1', {
       context: () => ({
         thread,
-        replaying: false,
+        replaying,
         cancelling: false,
         scope,
         now: 1,
@@ -113,6 +124,12 @@ describe('a CodeBuddy reply sent whole again', () => {
   it('is shown once when it came in one long chunk', async () => {
     const text = 'I will read the file and then change it.'
     expect(await replies([say(text), say(text)])).toEqual([text])
+  })
+
+  it('is shown once when the whole comes twice more, as from Muse Code', async () => {
+    const text = 'Hello from the gateway today.'
+    const updates = [say('Hello from '), say('the gateway today.'), say(text), say(text)]
+    expect(await replies(updates, 'muse')).toEqual([text])
   })
 
   it('is shown once when the repeat comes after a tool call', async () => {
@@ -148,6 +165,13 @@ describe('a CodeBuddy reply sent whole again', () => {
   })
 })
 
+describe('a CodeBuddy reply that starts with blank text', () => {
+  it('is shown once when the repeat has that text too', async () => {
+    expect(await replies([say('\n'), say('OK'), say('\nOK')])).toEqual(['OK'])
+    expect(await replies([say('\n'), say('OK'), say('OK')])).toEqual(['OKOK'])
+  })
+})
+
 describe('text a CodeBuddy reply repeats itself', () => {
   it('keeps short sentences said twice', async () => {
     expect(await replies([say('好的'), say('好的')])).toEqual(['好的好的'])
@@ -172,9 +196,64 @@ describe('text a CodeBuddy reply repeats itself', () => {
     ).toEqual(['Nothing to change here.', 'Nothing to change here.'])
   })
 
-  it('leaves the chunks of other agents alone', async () => {
-    expect(await replies([say('Hello '), say('there.'), say('Hello there.')], 'gemini')).toEqual([
-      'Hello there.Hello there.',
+  it('keeps what a loaded session holds', async () => {
+    const updates = [say('Hello '), say('there.'), say('Hello there.')]
+    expect(await replies(updates, 'codebuddy', true)).toEqual(['Hello there.Hello there.'])
+  })
+})
+
+describe('a reply of any other agent', () => {
+  it('is shown once when its chunks name their message', async () => {
+    for (const agentId of ['gemini', 'goose', 'copilot'] as const) {
+      expect(await replies([say('Hello '), say('there.'), say('Hello there.')], agentId)).toEqual([
+        'Hello there.',
+      ])
+    }
+  })
+
+  it('is shown once when its chunks name none', async () => {
+    const usage = { ...part(''), _meta: { usage: { totalTokens: 15 } } } as SessionUpdate
+    expect(
+      await replies(
+        [part(''), part('Hello '), part('there.'), part('Hello there.'), usage, part('\n')],
+        'qwen',
+      ),
+    ).toEqual(['Hello there.'])
+    const text = 'I will read the file and then change it.'
+    expect(await replies([part(text), part(text)], 'qwen')).toEqual([text])
+  })
+
+  it('is shown once on each side of a tool call', async () => {
+    expect(
+      await replies(
+        [
+          thought('Hm.'),
+          part('Let me '),
+          part('look first.'),
+          part('Let me look first.'),
+          tool('c1'),
+          part('Found '),
+          part('it.'),
+          part('Found it.'),
+        ],
+        'qwen',
+      ),
+    ).toEqual(['Let me look first.', 'Found it.'])
+  })
+
+  it('keeps an equal reply after a tool call', async () => {
+    const text = 'Nothing to change here.'
+    expect(await replies([part(text), tool('c1'), part(text)], 'qwen')).toEqual([text, text])
+  })
+
+  it('keeps what the reply really repeats', async () => {
+    const line = 'All work and no play.\n'
+    expect(await replies([part(line), part(line), part('The end.')], 'qwen')).toEqual([
+      `${line}${line}The end.`,
+    ])
+    expect(await replies([part('好的'), part('好的')], 'qwen')).toEqual(['好的好的'])
+    expect(await replies([part('Well, '), part('yes. '), part('yes. ')], 'qwen')).toEqual([
+      'Well, yes. yes. ',
     ])
   })
 })

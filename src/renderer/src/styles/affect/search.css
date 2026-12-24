@@ -70,6 +70,7 @@
 }
 /* Scopes bar with an optional trailing filter toggle pinned outside the horizontal tab scroll. */
 .kettu-search .ui-cmc__scopes-bar {
+  --kettu-scopes-fade: 24px;
   display: flex;
   align-items: center;
   box-shadow: inset 0 -0.5px 0 var(--ui-cmc-line);
@@ -80,6 +81,31 @@
   min-width: 0;
   margin-bottom: 0;
   box-shadow: none;
+  /* The selected tab stops clear of the fade. */
+  scroll-padding-inline: var(--kettu-scopes-fade);
+}
+/* Tabs that do not fit sit closer together first (lib/use-tab-row.ts), then fade where they are cut. */
+.kettu-search .ui-cmc__scopes[data-tight] {
+  gap: 0;
+}
+.kettu-search .ui-cmc__scopes[data-tight] > .ui-cmc__scope {
+  gap: calc(4px * var(--spacing-scale));
+  padding: 0 calc(6px * var(--spacing-scale));
+}
+.kettu-search .ui-cmc__scopes[data-fade-right] {
+  mask-image: linear-gradient(to right, black calc(100% - var(--kettu-scopes-fade)), transparent);
+}
+.kettu-search .ui-cmc__scopes[data-fade-left] {
+  mask-image: linear-gradient(to left, black calc(100% - var(--kettu-scopes-fade)), transparent);
+}
+.kettu-search .ui-cmc__scopes[data-fade-left][data-fade-right] {
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    black var(--kettu-scopes-fade),
+    black calc(100% - var(--kettu-scopes-fade)),
+    transparent
+  );
 }
 .kettu-search .ui-cmc__scopes-end {
   display: flex;
