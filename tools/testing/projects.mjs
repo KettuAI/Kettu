@@ -15,6 +15,7 @@ export const INTEGRATION_TESTS = [
   'src/agent-host/git/operations.test.ts',
   'src/agent-host/git/push-tags.test.ts',
   'src/agent-host/git/stash.test.ts',
+  'src/agent-host/git/watch-folders.test.ts',
   'src/agent-host/session-router/router.test.ts',
   'src/agent-host/acp/antigravity.test.ts',
   'src/agent-host/claude/connection.test.ts',
