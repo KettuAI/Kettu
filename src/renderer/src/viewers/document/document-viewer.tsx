@@ -471,7 +471,10 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
   }, [needsServedDiagrams, loaded, config.version, docDiagramRefs])
   const servedReady =
     !needsServedDiagrams || (loaded !== null && servedDiagrams?.version === loaded.version)
-  const diagramSnapshots = state ? drivenDiagrams : (servedDiagrams?.snapshots ?? {})
+  const diagramSnapshots = useMemo(
+    () => (state ? drivenDiagrams : (servedDiagrams?.snapshots ?? {})),
+    [state, drivenDiagrams, servedDiagrams],
+  )
   const mode = state?.mode ?? 'view'
   const embed = state?.embed ?? false
   const latest = !!loaded && source.head !== null && loaded.version === source.head
@@ -813,15 +816,17 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
       if (ask === 'retry') return void save({ urgent: true, retry: true })
       if (!editor) return
       if (!live.typable) return
-      if (typeof ask === 'object' && ask.op === 'insert-diagram') {
-        editor
-          .chain()
-          .focus()
-          .insertContent({
-            type: 'diagramEmbed',
-            attrs: { id: ask.id, page: ask.page ?? '', alt: ask.alt },
-          })
-          .run()
+      if (typeof ask === 'object') {
+        if (ask.op === 'insert-diagram') {
+          editor
+            .chain()
+            .focus()
+            .insertContent({
+              type: 'diagramEmbed',
+              attrs: { id: ask.id, page: ask.page ?? '', alt: ask.alt },
+            })
+            .run()
+        }
         return
       }
       if (ask === 'undo') editor.chain().focus().undo().run()
@@ -1023,7 +1028,7 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
     return () => {
       live = false
     }
-  }, [thumbSection, loaded, editor, now, sections])
+  }, [thumbSection, loaded, servedReady, editor, now, sections])
 
   // What the shown version changed, and its earlier words while Changes is on.
   const version = loaded?.version ?? config.version
@@ -1305,6 +1310,11 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
     }
   }, [editor])
 
+  const diagramCtx = useMemo<DocDiagramCtx>(
+    () => ({ snapshots: diagramSnapshots, mode: state ? mode : 'view', driven }),
+    [diagramSnapshots, state, mode, driven],
+  )
+
   if (source.failed) {
     return (
       <Empty className="h-full">
@@ -1335,11 +1345,6 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
     if (!block || !(dom instanceof HTMLElement)) return
     report({ t: 'pick', ...block, box: docBox(dom.getBoundingClientRect()) })
   }
-
-  const diagramCtx = useMemo<DocDiagramCtx>(
-    () => ({ snapshots: diagramSnapshots, mode: state ? mode : 'view', driven }),
-    [diagramSnapshots, state, mode, driven],
-  )
 
   return (
     <DocDiagramsContext.Provider value={diagramCtx}>

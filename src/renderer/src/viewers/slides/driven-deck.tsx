@@ -763,6 +763,19 @@ export function DrivenDeck({
         : `../${version}/${path.split('/').map(encodeURIComponent).join('/')}`,
     [version, config.version],
   )
+  const diagramCtx = useMemo(
+    () => ({
+      snapshots: diagrams,
+      mode,
+      driven: true,
+      onOpen: (id: string, page?: string) =>
+        report({ t: 'open-diagram', id, ...(page ? { page } : {}) }),
+      onRestore: (id: string) => report({ t: 'restore-diagram', id }),
+      onRetry: (id: string) => report({ t: 'retry-diagram', id }),
+    }),
+    [diagrams, mode],
+  )
+
   if (source.failed || (source.loaded && !deck)) {
     return (
       <Empty className="h-full">
@@ -788,19 +801,6 @@ export function DrivenDeck({
       box: boxOn(slide, picked, size.width),
     })
   }
-
-  const diagramCtx = useMemo(
-    () => ({
-      snapshots: diagrams,
-      mode,
-      driven: true,
-      onOpen: (id: string, page?: string) =>
-        report({ t: 'open-diagram', id, ...(page ? { page } : {}) }),
-      onRestore: (id: string) => report({ t: 'restore-diagram', id }),
-      onRetry: (id: string) => report({ t: 'retry-diagram', id }),
-    }),
-    [diagrams, mode],
-  )
 
   return (
     <main

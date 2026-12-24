@@ -93,7 +93,10 @@ function DiagramPickerBody({
   const hostId = artifactHost(hostArtifactId)
   const list = useArtifactsStore((s) => s.list)
 
-  useEffect(() => artifactListShown(), [])
+  useEffect(() => {
+    artifactListShown(true)
+    return () => artifactListShown(false)
+  }, [])
 
   const diagrams = useMemo(() => {
     if (!list || project === null) return []
@@ -305,7 +308,7 @@ function DiagramPickerBody({
           )}
           <DialogFooter>
             <DialogClose render={<Button variant="outline" onClick={onClose} />}>
-              {t('common:cancel')}
+              {t('common:actions.cancel')}
             </DialogClose>
           </DialogFooter>
         </div>
@@ -353,7 +356,7 @@ function DiagramPickerBody({
 
           <DialogFooter>
             <DialogClose render={<Button type="button" variant="outline" onClick={onClose} />}>
-              {t('common:cancel')}
+              {t('common:actions.cancel')}
             </DialogClose>
             <Button type="submit" disabled={!canCreate}>
               {busy ? t('diagramPicker.creating') : t('diagramPicker.createAndPlace')}

@@ -82,12 +82,7 @@ export type {
   SkippedItem,
   SkippedItemCategory,
 }
-import type {
-  CreatedDiagram,
-  DiagramExportPictures,
-  DiagramStarter,
-  ResolvedEmbeddedDiagrams,
-} from './diagram-embed'
+import type { DiagramEmbedContract, DiagramExportPictures } from './diagram-embed'
 import type { SessionChangeOutcome } from './session-change'
 import type { SessionFailureReason } from './session-failure'
 import type {
@@ -2419,7 +2414,7 @@ export interface RetrySwitchAgentParams {
 export type SessionCreateWorktree =
   { base: string; branch?: string; repositories?: string[] } | { path: string }
 
-export interface HostContract extends PluginContract, ArtifactEditsContract {
+export interface HostContract extends PluginContract, ArtifactEditsContract, DiagramEmbedContract {
   'agents.list': { params: void; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
   'agents.reloadEnvironment': { params: void; result: AgentStatus[] }
@@ -4803,12 +4798,8 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   'artifacts.consents': { params: void; result: ArtifactConsentRow[] }
   // Takes back everything the user allowed the artifact.
   'artifacts.revokeConsent': { params: { id: string }; result: void }
-  // A typed version converted on the host to one of its type's formats: one file, or Markdown with
-  // its pictures under their paths. A deck's PDF is printed by a desktop app instead.
+  // Converts a typed version to an export format (sheet: CSV index; results: formula values; diagrams: PNGs).
   'artifacts.export': {
-    // `sheet`: for CSV, the workbook's sheet to write, from 0; the first when left out. `results`:
-    // a workbook's formula cells' results as a viewer worked them out, checked against the version.
-    // `diagrams`: rendered pictures of embedded diagrams for documents and slide decks.
     params: {
       id: string
       version: number
@@ -4818,16 +4809,6 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
       diagrams?: DiagramExportPictures
     }
     result: { title: string; files: { path: string; bytes: ArrayBuffer }[] }
-  }
-  // Resolved embedded diagrams of a document or slide version: snapshots, SVGs and cache digest.
-  'artifacts.embeddedDiagrams': {
-    params: { id: string; version?: number }
-    result: ResolvedEmbeddedDiagrams
-  }
-  // Creates a new version-1 diagram artifact in the same project as `fromId`.
-  'artifacts.createDiagram': {
-    params: { fromId: string; title: string; starter: DiagramStarter }
-    result: CreatedDiagram
   }
   // A desktop app's side of the browser calls the host sent its port, as main's is for the host's
   // own windows: the answer, the call's wait on a new site, and the site's question and its end,

@@ -362,6 +362,15 @@ export class Artifacts {
     })
   }
 
+  /** Rasterizes an embedded diagram SVG to 2x PNG bytes in the isolated offscreen renderer. */
+  rasterizeDiagram(svg: string, width: number, height: number): Promise<Uint8Array | null> {
+    const scale = Math.min(PNG_SCALE, PNG_EDGE / Math.max(1, width, height))
+    return rasterizeImageToPng(Buffer.from(svg, 'utf8'), 'image/svg+xml', {
+      width: Math.max(1, Math.round(width * scale)),
+      height: Math.max(1, Math.round(height * scale)),
+    })
+  }
+
   /** Rasterizes ready embedded diagrams of a document or slide version to 2x PNGs for export. */
   private async exportDiagrams(
     id: string,
@@ -372,14 +381,10 @@ export class Artifacts {
     if (resolved?.kind !== 'resolved' || resolved.resolved.svgs.length === 0) return undefined
     const pictures: DiagramExportPictures = {}
     for (const entry of resolved.resolved.svgs) {
-      const scale = Math.min(PNG_SCALE, PNG_EDGE / Math.max(1, entry.width, entry.height))
-      const png = await rasterizeImageToPng(Buffer.from(entry.svg, 'utf8'), 'image/svg+xml', {
-        width: Math.max(1, Math.round(entry.width * scale)),
-        height: Math.max(1, Math.round(entry.height * scale)),
-      })
+      const png = await this.rasterizeDiagram(entry.svg, entry.width, entry.height)
       if (png) {
         pictures[entry.key] = {
-          pngBase64: png.toString('base64'),
+          pngBase64: Buffer.from(png).toString('base64'),
           width: entry.width,
           height: entry.height,
           title: entry.title,

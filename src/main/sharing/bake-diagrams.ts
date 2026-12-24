@@ -2,18 +2,23 @@
 // into static PNG pictures before publishing. Published bundles never contain `kettu://artifact/`
 // links, diagram artifact IDs, or unreferenced diagram pages.
 
+import { readFile } from 'node:fs/promises'
 import {
+  deckDiagramRefs,
   parseDeck,
   slideSize,
   type Deck,
   type Slide,
   type SlideElement,
 } from '@shared/artifact-slides'
+import { CONTENT_ENTRIES, type ArtifactTypeInfo } from '@shared/artifact-types'
 import {
   diagramRefKey,
   rewriteMarkdownDiagramRefs,
+  uniqueMarkdownDiagramRefs,
   type ResolvedEmbeddedDiagrams,
 } from '@shared/diagram-embed'
+import type { ArtifactContentFile, ArtifactEmbeddedDiagramsResult } from '@shared/host-control'
 import { SharingError, type PageFile } from './provider'
 
 export type DiagramRasterizer = (
@@ -76,10 +81,12 @@ function bakeSlide(
   if (slide.layout === 'diagram') {
     const path = bakedPath(slide.diagram, slide.page)
     if (path) {
-      const { diagram: _d, page: _p, ...rest } = slide
-      const boxes = remapBoxes(rest.boxes, 'diagram', 'image')
+      const rest = { ...slide } as Record<string, unknown>
+      delete rest.diagram
+      delete rest.page
+      const boxes = remapBoxes(slide.boxes, 'diagram', 'image')
       return {
-        ...rest,
+        ...(rest as Omit<typeof slide, 'layout' | 'diagram' | 'page'>),
         layout: 'image',
         image: path,
         alt: slide.alt || slide.title || 'Diagram',
@@ -123,21 +130,24 @@ function bakeSlide(
 
   if (slide.layout === 'bullets' && slide.diagram) {
     const path = bakedPath(slide.diagram, slide.page)
-    const { diagram: _d, page: _p, ...rest } = slide
+    const rest = { ...slide } as Record<string, unknown>
+    delete rest.diagram
+    delete rest.page
+    const base = rest as Omit<typeof slide, 'diagram' | 'page'>
     if (path) {
-      const boxes = remapBoxes(rest.boxes, 'diagram', 'image')
+      const boxes = remapBoxes(slide.boxes, 'diagram', 'image')
       return {
-        ...rest,
+        ...base,
         image: path,
         ...(slide.alt ? { alt: slide.alt } : {}),
         ...(boxes ? { boxes } : {}),
         ...(elements ? { elements } : {}),
       }
     }
-    const nextBoxes = rest.boxes ? { ...rest.boxes } : undefined
+    const nextBoxes = slide.boxes ? { ...slide.boxes } : undefined
     if (nextBoxes) delete nextBoxes.diagram
     return {
-      ...rest,
+      ...base,
       ...(nextBoxes && Object.keys(nextBoxes).length > 0 ? { boxes: nextBoxes } : {}),
       ...(elements ? { elements } : {}),
     }
@@ -213,4 +223,66 @@ export async function bakePublishedDiagrams(input: {
     slides: parsed.deck.slides.map((slide) => bakeSlide(slide, parsed.deck.aspect, bakedPath)),
   }
   return { entryText: JSON.stringify(nextDeck, null, 2), extraFiles }
+}
+
+export interface PreparedPublishedDiagrams {
+  entryPath: string
+  entryBytes: Buffer
+  extraFiles: PageFile[]
+}
+
+/** Resolves and bakes embedded diagrams for a document or slide artifact before publishing. */
+export async function preparePublishedDiagrams(input: {
+  id: string
+  version: number
+  type: ArtifactTypeInfo | null | undefined
+  files: ArtifactContentFile[]
+  embeddedDiagrams?: (id: string, version: number | null) => Promise<ArtifactEmbeddedDiagramsResult>
+  rasterize?: DiagramRasterizer
+}): Promise<PreparedPublishedDiagrams | null> {
+  if (
+    (input.type?.name !== 'document' && input.type?.name !== 'slides') ||
+    !input.embeddedDiagrams ||
+    !input.rasterize
+  ) {
+    return null
+  }
+  const embedded = await input.embeddedDiagrams(input.id, input.version)
+  if (embedded.kind === 'failed') {
+    throw new SharingError('unavailable', 'Could not prepare embedded diagrams for publishing.')
+  }
+  const entryPath = CONTENT_ENTRIES[input.type.name]
+  const entryFile = input.files.find((f) => f.path === entryPath)
+  if (!entryFile) return null
+  if (embedded.kind === 'unsupported') {
+    const entryText = await readFile(entryFile.file, 'utf8')
+    const hasRefs =
+      input.type.name === 'document'
+        ? uniqueMarkdownDiagramRefs(entryText).length > 0
+        : (() => {
+            const parsed = parseDeck(entryText)
+            return 'deck' in parsed && deckDiagramRefs(parsed.deck).length > 0
+          })()
+    if (hasRefs) {
+      throw new SharingError('unavailable', 'Could not prepare embedded diagrams for publishing.')
+    }
+    return null
+  }
+  if (embedded.kind !== 'resolved' || Object.keys(embedded.resolved.snapshots).length === 0) {
+    return null
+  }
+  const entryText = await readFile(entryFile.file, 'utf8')
+  const baked = await bakePublishedDiagrams({
+    type: input.type.name,
+    entryText,
+    existingPaths: new Set(input.files.map((f) => f.path)),
+    embedded: embedded.resolved,
+    rasterize: input.rasterize,
+  })
+  if (!baked) return null
+  return {
+    entryPath,
+    entryBytes: Buffer.from(baked.entryText, 'utf8'),
+    extraFiles: baked.extraFiles,
+  }
 }

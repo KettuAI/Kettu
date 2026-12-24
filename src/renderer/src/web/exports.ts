@@ -80,7 +80,7 @@ async function embeddedExportPictures(
   id: string,
   version: number,
 ): Promise<DiagramExportPictures | undefined> {
-  let resolved: ResolvedEmbeddedDiagrams | null = null
+  let resolved: ResolvedEmbeddedDiagrams | null
   try {
     resolved = (await link.request('artifacts.embeddedDiagrams', {
       id,

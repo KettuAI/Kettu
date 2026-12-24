@@ -7,7 +7,6 @@ import {
   MAX_EMBEDDED_DIAGRAMS,
   diagramRefKey,
   type DiagramRef,
-  type EmbeddedDiagramSnapshot,
   type EmbeddedDiagramSnapshots,
 } from '@shared/diagram-embed'
 import { DIAGRAM_FILE, parseDiagram, type Diagram } from '@shared/diagram/format'
@@ -88,7 +87,8 @@ export function useEmbeddedDiagrams(
   // Keep artifact lists fresh while a document or slide holds embedded diagrams.
   useEffect(() => {
     if (uniqueIds.length === 0) return
-    return artifactListShown()
+    artifactListShown(true)
+    return () => artifactListShown(false)
   }, [uniqueIds.length])
 
   // Record the host of referenced diagrams so opening one routes to the document/slide's own host.

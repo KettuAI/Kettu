@@ -472,6 +472,8 @@ export const HOST_METHODS_OPEN = {
     'artifacts.canvasConvert',
     'artifacts.saveFirst',
     'artifacts.export',
+    'artifacts.embeddedDiagrams',
+    'artifacts.createDiagram',
   ],
   'browser.control': ['browser.tabs'],
   memory: [

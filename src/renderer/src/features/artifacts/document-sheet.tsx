@@ -300,7 +300,11 @@ export function DocumentSheet({
   const marking = walked && walk.marking
   const docParagraphs = useDocParagraphs(id, version)
   const paragraphs = docParagraphs?.paragraphs ?? null
-  const embedded = useEmbeddedDiagrams(id, project, docParagraphs?.diagrams ?? EMPTY_DIAGRAM_REFS)
+  const embeddedDiagrams = useEmbeddedDiagrams(
+    id,
+    project,
+    docParagraphs?.diagrams ?? EMPTY_DIAGRAM_REFS,
+  )
   const [diagramPickerOpen, setDiagramPickerOpen] = useState(false)
   const {
     frame: width,
@@ -375,8 +379,8 @@ export function DocumentSheet({
     [link],
   )
   useEffect(() => {
-    link.post({ v: RUNTIME_VERSION, kind: 'select-diagrams', diagrams: embedded.snapshots })
-  }, [link, embedded.snapshots])
+    link.post({ v: RUNTIME_VERSION, kind: 'select-diagrams', diagrams: embeddedDiagrams.snapshots })
+  }, [link, embeddedDiagrams.snapshots])
   const { reportSaveState, resetUnsaved } = useSheetUnsaved({
     id,
     slot: 'document',
@@ -735,7 +739,7 @@ export function DocumentSheet({
           return
         case 'expand-diagram': {
           const key = diagramRefKey({ id: doc.id, ...(doc.page ? { page: doc.page } : {}) })
-          const snap = embedded.snapshots[key]
+          const snap = embeddedDiagrams.snapshots[key]
           if (snap?.status !== 'ready' || !snap.page) return
           const req = ++pictureReq.current
           const { svg } = diagramSvg(snap.page, dark ? DARK_PALETTE : LIGHT_PALETTE)
@@ -750,10 +754,10 @@ export function DocumentSheet({
           return
         }
         case 'restore-diagram':
-          void embedded.restore(doc.id)
+          void embeddedDiagrams.restore(doc.id)
           return
         case 'retry-diagram':
-          embedded.retry(doc.id)
+          embeddedDiagrams.retry(doc.id)
           return
       }
     }

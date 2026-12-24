@@ -390,3 +390,15 @@ export function starterDiagram(starter: DiagramStarter, title: string): Diagram 
   }
   return placeDiagram(raw, null)
 }
+
+/** Host RPC contract for resolving and creating diagrams embedded in documents and slides. */
+export interface DiagramEmbedContract {
+  'artifacts.embeddedDiagrams': {
+    params: { id: string; version?: number }
+    result: ResolvedEmbeddedDiagrams
+  }
+  'artifacts.createDiagram': {
+    params: { fromId: string; title: string; starter: DiagramStarter }
+    result: CreatedDiagram
+  }
+}

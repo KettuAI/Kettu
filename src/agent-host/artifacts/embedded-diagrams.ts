@@ -55,7 +55,7 @@ export async function resolveEmbeddedDiagrams(
   if (!entryFile) return emptyResolved()
   const text = (await store.bytes(found, entryFile)).toString('utf8')
 
-  let refs: DiagramRef[] = []
+  let refs: DiagramRef[]
   let palette = LIGHT_PALETTE
   if (typeName === 'document') {
     refs = uniqueMarkdownDiagramRefs(text).slice(0, MAX_EMBEDDED_DIAGRAMS)

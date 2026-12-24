@@ -22,7 +22,6 @@ import {
 import { ATTENTION_SETTING } from '@shared/attention'
 import { electronApp } from '@electron-toolkit/utils'
 import { ARTIFACT_ID, parseArtifactRef } from '@shared/artifacts'
-import { PNG_EDGE, PNG_SCALE } from '@shared/diagram/svg'
 import { BROWSER_PARTITION, isDraftBrowserSession, sessionBrowserTabsOf } from '@shared/browser'
 import { inferExtensionDownloadTarget } from '@shared/browser-extension-updates'
 import { browserHostFile } from '@shared/browser-host'
@@ -93,6 +92,7 @@ import { accountFile, loadAccountDeviceId } from './account/store'
 import { AgentFolders } from './agent-folders'
 import { AgentHost, followProjectMoves } from './agent-host'
 import { Artifacts, disableDnsPrefetching } from './artifacts'
+import { artifactsHostBridge } from './artifacts/host-bridge'
 import { artifactScheme } from './artifacts/protocol'
 import { RemoteArtifacts } from './artifacts/remote'
 import {
@@ -2856,42 +2856,15 @@ async function start(): Promise<void> {
     })
   const genUiFrames = new GenUiFrames()
   const artifacts = new Artifacts({
-    content: (ref, version) => {
-      const { hostId, id } = artifactOn(ref)
-      return hostId === null
-        ? agentHost.artifactContent(id, version)
-        : remoteArtifacts.content(hostId, id, version)
-    },
-    ready: (ref, version, paths) => {
-      const { hostId, id } = artifactOn(ref)
-      return hostId === null ? Promise.resolve() : remoteArtifacts.fetch(hostId, id, version, paths)
-    },
+    ...artifactsHostBridge(agentHost, remoteArtifacts, artifactOn),
     contentDir: join(userDataPath, 'artifacts', 'content'),
     remoteDir: remoteArtifactsDir,
     thumbnailDir: join(userDataPath, 'artifacts', 'thumbnails'),
     importFile: (path, project) => agentHost.artifactImport(path, project),
-    runtime: (ref, message, answer) => {
-      const { hostId, id } = artifactOn(ref)
-      return hostId === null
-        ? agentHost.artifactRuntime(id, message, answer)
-        : remoteArtifacts.runtime(hostId, id, message, answer)
-    },
     viewersDir: join(__dirname, '../viewers'),
     shortcuts: () => settings.get().shortcuts.overrides,
     captureArea: () => settings.get().shortcuts.captureArea,
     passesKeys: (frame) => genUiFrames.passesKeys(frame),
-    exportVersion: (ref, version, format, sheet, results, diagrams) => {
-      const { hostId, id } = artifactOn(ref)
-      return hostId === null
-        ? agentHost.artifactExport(id, version, format, sheet, results, diagrams)
-        : remoteArtifacts.exportVersion(hostId, id, version, format, sheet, results, diagrams)
-    },
-    embeddedDiagrams: (ref, version) => {
-      const { hostId, id } = artifactOn(ref)
-      return hostId === null
-        ? agentHost.artifactEmbeddedDiagrams(id, version)
-        : remoteArtifacts.embeddedDiagrams(hostId, id, version)
-    },
   })
   await artifacts.install(session.defaultSession)
   renderArtifactFrame = (id, version, frame) => artifacts.renderFramePng(id, version, frame)
@@ -2921,14 +2894,7 @@ async function start(): Promise<void> {
       claimOwner: (id, accountId) => agentHost.claimArtifactOwner(id, accountId),
       embeddedDiagrams: (id, version) => agentHost.artifactEmbeddedDiagrams(id, version),
     },
-    rasterizeDiagram: async (svg, width, height) => {
-      const { rasterizeImageToPng } = await import('./media-rasterize')
-      const scale = Math.min(PNG_SCALE, PNG_EDGE / Math.max(1, width, height))
-      return rasterizeImageToPng(Buffer.from(svg, 'utf8'), 'image/svg+xml', {
-        width: Math.max(1, Math.round(width * scale)),
-        height: Math.max(1, Math.round(height * scale)),
-      })
-    },
+    rasterizeDiagram: (svg, width, height) => artifacts.rasterizeDiagram(svg, width, height),
     kettu: {
       base: accountBase,
       account: () => (cloudOn() ? account.signedIn() : null),

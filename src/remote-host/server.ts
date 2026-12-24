@@ -16,7 +16,6 @@ import type { HostMethod, HostResult } from '@shared/agent-host'
 import { errorAnswer, messageHeader } from '@shared/artifact-capabilities'
 import { isHtmlPath } from '@shared/artifact-files'
 import { ARTIFACT_ID } from '@shared/artifacts'
-import { MAX_EMBEDDED_DIAGRAMS_BYTES } from '@shared/diagram-embed'
 import type { AdminAnswer } from '@shared/host-control'
 import { loggedPortError, t } from '@shared/hosts-text'
 import type { PortChannel } from '@shared/port-channel'
@@ -182,7 +181,12 @@ import {
   type ArchiveTargetSource,
 } from './zip-stream'
 import { HostForwards } from './forwards'
-import { ArtifactFrames, FRAME_PATH } from './frames'
+import {
+  ArtifactFrames,
+  FRAME_PATH,
+  resolveFrameEmbeddedDiagrams,
+  type FrameEmbeddedDiagramsResult,
+} from './frames'
 import type { DeviceNotifications } from './notifications'
 import { isReadMethod, logDeviceDelivery, logDeviceLiveUpdate } from '@shared/log/requests'
 import { wholeJson } from '@shared/whole-text'
@@ -919,23 +923,14 @@ export class RemoteServer {
     return content?.type ? { type: content.type, version: content.version } : null
   }
 
-  /** Embedded diagram snapshots for a document or slide frame's virtual endpoint. */
-  async frameEmbeddedDiagrams(
+  frameEmbeddedDiagrams(
     token: string,
     version: number | null,
-  ): Promise<
-    { kind: 'ready'; body: Buffer } | { kind: 'unsupported' } | { kind: 'too_large' } | null
-  > {
+  ): Promise<FrameEmbeddedDiagramsResult> {
     const frame = this.frames.find(token)
-    if (!frame) return null
-    const content = await frame.session.artifactContent(frame.artifactId, version)
-    if (content?.type?.name !== 'document' && content?.type?.name !== 'slides') return null
-    const resolved = await frame.session.artifactEmbeddedDiagrams(frame.artifactId, content.version)
-    if (resolved === null) return null
-    if ('unsupported' in resolved) return { kind: 'unsupported' }
-    const body = Buffer.from(JSON.stringify(resolved.snapshots), 'utf8')
-    if (body.length > MAX_EMBEDDED_DIAGRAMS_BYTES) return { kind: 'too_large' }
-    return { kind: 'ready', body }
+    return frame
+      ? frame.session.artifactEmbeddedDiagrams(frame.artifactId, version)
+      : Promise.resolve(null)
   }
 
   sessionEnded(session: DeviceSession): void {
@@ -3003,24 +2998,14 @@ class DeviceSession {
     }
   }
 
-  /** Resolved embedded diagrams for a document or slide version. */
   async artifactEmbeddedDiagrams(
-    artifactId: string,
+    id: string,
     version: number | null,
-  ): Promise<HostResult<'artifacts.embeddedDiagrams'> | { unsupported: true } | null> {
+  ): Promise<FrameEmbeddedDiagramsResult> {
     if (!this.live) return null
-    try {
-      return await this.ask('artifacts.embeddedDiagrams', {
-        id: artifactId,
-        ...(version === null ? {} : { version }),
-      })
-    } catch (error) {
-      if (isPortError(error) && error.code === 'not_found') return null
-      if (isPortError(error) && (error.code === 'unknown_method' || error.code === 'unsupported')) {
-        return { unsupported: true }
-      }
-      throw error
-    }
+    return resolveFrameEmbeddedDiagrams(await this.artifactContent(id, version), (v) =>
+      this.ask('artifacts.embeddedDiagrams', { id, version: v }),
+    )
   }
 
   /** Asks the agent host on the device's port, under an id no request of the device's has. */
