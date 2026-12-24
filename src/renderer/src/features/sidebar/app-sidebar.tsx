@@ -247,6 +247,7 @@ import { useStableActiveRows } from './use-stable-active-rows'
 import { SortableGroup, SortableList } from './sortable-list'
 import { TaskRow } from './task-row'
 import { RowHostName } from './row-host-name'
+import { UnreadHosts } from './unread-hosts'
 
 const EMPTY_DRAFTED_IDS: ReadonlySet<string> = new Set()
 const EMPTY_PROJECT_GROUPS: readonly ProjectGroup[] = []
@@ -503,6 +504,7 @@ export function SidebarList() {
         />
       )}
       <HostSwitchBar />
+      {loaded && <UnreadHosts hosts={statusHostScope} />}
       <div
         role="group"
         aria-label={t('nav.sessions')}
@@ -1303,7 +1305,7 @@ const SingleHostProjects = memo(function SingleHostProjects({
               (hostId === null ? (
                 <span className="ui-as-side__empty">{t('nav.empty')}</span>
               ) : (
-                <HostEmpty />
+                <HostEmpty hostId={hostId} />
               ))}
           <div data-row-host={hostGroup(hostId)}>
             <ProjectList
@@ -1562,7 +1564,9 @@ export const HostSection = memo(function HostSection({
                     />
                   </div>
                 )}
-                {!statusMatches && botCount === 0 && !hasPins && !hasProjects && <HostEmpty />}
+                {!statusMatches && botCount === 0 && !hasPins && !hasProjects && (
+                  <HostEmpty hostId={hostId} />
+                )}
               </div>
             )}
           </SidebarFold>
