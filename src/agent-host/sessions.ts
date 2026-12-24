@@ -2260,7 +2260,7 @@ export class SessionManager {
   }
 
   /** Whether the list is known in part only, so what no session refers to may still be needed. */
-  private get listIncomplete(): boolean {
+  get listIncomplete(): boolean {
     return this.deps.file.readOnly || this.deps.file.unreadable?.any === true
   }
 
