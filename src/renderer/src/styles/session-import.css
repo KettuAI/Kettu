@@ -789,12 +789,13 @@
   background: transparent;
   font-size: calc(12px * var(--ui-scale));
   font-weight: var(--weight-medium);
-  color: var(--primary-foreground);
+  color: var(--link);
   white-space: nowrap;
   cursor: pointer;
 }
 
 .kettu-imp__continue-link:hover:not(:disabled) {
+  color: var(--primary-foreground);
   background: var(--primary-from);
 }
 

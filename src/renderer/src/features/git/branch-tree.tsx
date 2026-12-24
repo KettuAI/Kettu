@@ -47,7 +47,7 @@ export const TREE_GRID = 'grid grid-cols-[18px_minmax(0,1fr)_auto] items-center 
 type DotKind = 'local' | 'pushed' | 'pull' | 'gap' | 'base'
 
 const DOT: Record<DotKind, string> = {
-  local: 'bg-(--composer-card) shadow-[0_0_0_1.5px_var(--primary-foreground)]',
+  local: 'bg-(--composer-card) shadow-[0_0_0_1.5px_var(--control-on)]',
   pushed: 'bg-(--text-tertiary) shadow-[0_0_0_1.5px_var(--text-tertiary)]',
   pull: 'bg-(--composer-card) shadow-[0_0_0_1.5px_var(--warning)]',
   gap: 'top-[calc(50%-1.5px)] left-1.5 size-1 bg-(--text-placeholder)',
@@ -274,7 +274,7 @@ export function PushLine({
           className={cn(
             'relative z-1 inline-flex h-5.5 min-w-0 items-center gap-1.5 rounded-full bg-surface px-2.25 text-caption whitespace-nowrap text-secondary shadow-outline',
             attention &&
-              'bg-[color-mix(in_srgb,var(--primary-foreground)_9%,var(--bg-surface))] text-(--primary-foreground) shadow-[0_0_0_1px_color-mix(in_srgb,var(--primary-foreground)_22%,transparent)]',
+              'bg-[color-mix(in_srgb,var(--control-on)_9%,var(--bg-surface))] text-link shadow-[0_0_0_1px_color-mix(in_srgb,var(--control-on)_22%,transparent)]',
           )}
         >
           {!hasRemote ? (
@@ -317,7 +317,7 @@ export function PushLine({
               disabled={busy}
               aria-busy={busy || undefined}
               onClick={onPush}
-              className="px-2 text-(--primary-foreground) hover:text-(--primary-foreground) disabled:opacity-100"
+              className="px-2 text-link hover:text-link-hover disabled:opacity-100"
             >
               {busy ? <Spinner className="size-3" /> : <Glyph icon={CloudUploadIcon} size={12} />}
               {label}
