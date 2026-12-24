@@ -23,6 +23,7 @@ import {
   type BotGrantLevel,
   type BotHostTarget,
 } from '@shared/bots'
+import { hostReachable } from '@shared/host-reach'
 import type { Platform } from '@shared/platform'
 import type { ManagedSshServer } from '@shared/ssh-vault'
 import { Dropdown, Icon, Popover } from '@renderer/components/affect/app-shell'
@@ -528,9 +529,9 @@ export function AddGrantRow({
                   const status =
                     host.self && home === null
                       ? t('grants.thisComputer')
-                      : host.online
+                      : hostReachable(host)
                         ? platformName(host.platform)
-                        : t('grants.offline')
+                        : t(host.stale ? 'grants.unanswered' : 'grants.offline')
                   return (
                     <ComboboxGroup key={host.hostId ?? ''} className="flex flex-col">
                       {index > 0 && <ComboboxSeparator />}
@@ -549,7 +550,7 @@ export function AddGrantRow({
                             { kind: 'computer', hostId: host.hostId, level: 'read' },
                             host.platform,
                           )}
-                          disabled={!host.online}
+                          disabled={!hostReachable(host)}
                         />
                       )}
                       {projects.map((project) => {
@@ -804,6 +805,7 @@ function FolderPicker({
     hosts.find((h) => h.hostId === selectedHostId) ??
     hosts.find((h) => h.hostId === null) ??
     hosts[0]
+  const away = selectedHost !== undefined && !hostReachable(selectedHost)
   const targetHostId = selectedHost?.hostId ?? null
   const targetName = selectedHost?.name ?? ''
   const platform = selectedHost?.platform ?? 'linux'
@@ -812,7 +814,8 @@ function FolderPicker({
   const canRemoteBrowse =
     home === null &&
     targetHostId !== null &&
-    Boolean(selectedHost?.online) &&
+    selectedHost !== undefined &&
+    hostReachable(selectedHost) &&
     pairedPeers.some((peer) => peer.id === targetHostId && peer.connection.state === 'online')
   const canBrowse = canNativeBrowse || canRemoteBrowse
 
@@ -885,13 +888,13 @@ function FolderPicker({
                 items={hosts.map((host) => ({
                   label: host.name,
                   logo: <HostIcon platform={host.platform} className="size-4" />,
-                  description: host.online
+                  description: hostReachable(host)
                     ? host.self && home === null
                       ? t('grants.thisComputer')
                       : platformName(host.platform)
-                    : t('grants.offline'),
+                    : t(host.stale ? 'grants.unanswered' : 'grants.offline'),
                   checked: host.hostId === targetHostId,
-                  disabled: !host.online,
+                  disabled: !hostReachable(host),
                   onSelect: () => {
                     setSelectedHostId(host.hostId)
                     setError(null)
@@ -935,7 +938,7 @@ function FolderPicker({
               autoFocus
               value={path}
               spellCheck={false}
-              disabled={selectedHost?.online === false}
+              disabled={away}
               placeholder={t('grants.folderPath', { host: targetName })}
               aria-label={t('grants.folderPath', { host: targetName })}
               onChange={(e) => setPath(e.target.value)}
@@ -945,7 +948,7 @@ function FolderPicker({
               variant="secondary"
               type="submit"
               loading={busy}
-              disabled={!path.trim() || selectedHost?.online === false}
+              disabled={!path.trim() || away}
             >
               {t('grants.folderAdd')}
             </SetButton>

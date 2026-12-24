@@ -12937,7 +12937,7 @@ describe('Bot read-only mode worktree bypass and handoff full-access preservatio
     }
   })
 
-  it('preserves cached paired hosts as offline on bridge discovery timeout and recovers without losing writer-queue work (#5862)', async () => {
+  it('keeps cached paired hosts as stale on bridge discovery timeout and recovers without losing writer-queue work (#5862)', async () => {
     const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-bots-5862-'))
     const localSessions = makeFakeSessionBridge()
     let nowMs = 50_000
@@ -13016,14 +13016,15 @@ describe('Bot read-only mode worktree bypass and handoff full-access preservatio
         load: { workingSessions: 2 },
       })
 
-      // 2. When bridge list_targets times out (ok: false), preserve cached paired hosts as offline
-      //    with preserved projects and cleared load, and do NOT mark the cache fresh.
+      // 2. When bridge list_targets times out (ok: false), keep cached paired hosts as stale
+      //    with their projects and cleared load, and do NOT mark the cache fresh.
       listTargetsMode = 'timeout'
       const degraded = await mgr.listTargets()
       expect(degraded.find((t) => t.hostId === 'remote-linux')).toMatchObject({
         hostId: 'remote-linux',
         name: 'Office Linux',
-        online: false,
+        online: true,
+        stale: true,
         projects: [{ path: '/srv/api', name: 'api' }],
         load: null,
       })
@@ -13032,7 +13033,8 @@ describe('Bot read-only mode worktree bypass and handoff full-access preservatio
       const degradedForBot = await mgr.listTargetsForBot(bot.id)
       expect(degradedForBot.authorized.find((t) => t.hostId === 'remote-linux')).toMatchObject({
         hostId: 'remote-linux',
-        online: false,
+        online: true,
+        stale: true,
         projects: [{ path: '/srv/api', name: 'api' }],
       })
 

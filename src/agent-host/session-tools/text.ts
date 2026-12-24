@@ -4,10 +4,12 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { RunningWork, TurnWaitState } from '@shared/agent-host'
 import type {
   AgentLimitWindow,
+  HostBridgeTarget,
   HostTargetProject,
   RemoteSessionSummary,
 } from '@shared/host-dispatch'
 import { WORKTREE_DEFAULT_REPO_LIMIT } from '@shared/git'
+import { hostStateText } from '@shared/host-reach'
 import { isReadOnlyModeValue } from '@shared/permission-modes'
 import type { SessionUsage } from '@shared/thread'
 import type { OfferedModel } from '../started-options'
@@ -483,4 +485,19 @@ export function summaryToToolSession(
     ...(summary.bot?.visibility ? { botVisibility: summary.bot.visibility } : {}),
     origin: summary.origin,
   }
+}
+
+/** A computer as `list_targets` lists it, with its projects and agents. */
+export function targetLine(target: HostBridgeTarget): string {
+  const tag = target.self ? 'this computer' : 'paired remote'
+  const load = target.load ? `, working: ${target.load.workingSessions}` : ''
+  const projects = target.projects.map(formatTargetProjectText).join(', ') || '(none)'
+  const agents =
+    target.agents.map((a) => `${a.id}${a.status === 'ready' ? '' : ` [${a.status}]`}`).join(', ') ||
+    '(none)'
+  return (
+    `- ${target.name} [host: ${target.hostId ?? 'local'}, ${tag}, ${target.platform}, ${hostStateText(target)}${load}]\n` +
+    `  projects: ${projects}\n` +
+    `  agents: ${agents}`
+  )
 }
