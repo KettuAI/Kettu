@@ -67,6 +67,28 @@ describe('transcriptCommands', () => {
     }
   })
 
+  it('reads a very long line of output at once', () => {
+    const n = 100_000
+    for (const line of [
+      '/'.repeat(n),
+      '/folder'.repeat(n),
+      '~'.repeat(n),
+      'a@b'.repeat(n),
+      'a@b '.repeat(n),
+      '(x)'.repeat(n),
+      '[x] '.repeat(n),
+      `/${'('.repeat(n)}`,
+      `/${'(['.repeat(n)})${' '.repeat(n)}`,
+      ' '.repeat(n) + '.',
+    ]) {
+      const started = performance.now()
+      expect(run('$ ls', line, 'done')).toBe('ls')
+      expect(performance.now() - started, line.slice(0, 12)).toBeLessThan(1_000)
+      // One that ends in a prompt's sign is told apart all the same.
+      if (line[0] !== ' ') expect(transcriptCommands(lines('$ ls', `/${line}$ pwd`))).toBeNull()
+    }
+  })
+
   it('does not let a command run that is cut off', () => {
     for (const block of [
       ['$ git log \\'],

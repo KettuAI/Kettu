@@ -33,6 +33,7 @@ import {
   shouldSuppressElevatedPlaceholder,
   SUPPRESSION_OBSERVED_ATTRS,
   resolveToastTier,
+  toastAreaUnder,
   TOP_LAYER_TIER_RANK,
 } from './protected-surface-core'
 import {
@@ -944,6 +945,21 @@ describe('resolveToastAnchorLayout', () => {
       ceilingRects: [clear],
     })
     expect(kept.anchorTop).toBe(88)
+  })
+})
+
+describe('toastAreaUnder', () => {
+  const area = { left: 260, top: 48, right: 900, bottom: 800, width: 640, height: 752 }
+
+  it('centers toasts in the window over any dialog, at the height they had, and back after it', () => {
+    const over = { ...area, left: 0, right: 1440, width: 1440 }
+    expect(toastAreaUnder(area, 'modal-toast', 'center', 1440)).toEqual(over)
+    expect(toastAreaUnder(area, 'protected-toast', 'center', 1440)).toEqual(over)
+    expect(toastAreaUnder(area, 'toast', 'center', 1440)).toEqual(area)
+  })
+
+  it('leaves toasts a theme puts at a side of the area where they are', () => {
+    expect(toastAreaUnder(area, 'modal-toast', 'right', 1440)).toEqual(area)
   })
 })
 

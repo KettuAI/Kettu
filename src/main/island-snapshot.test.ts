@@ -6,6 +6,7 @@ import type { HostEvent, SessionSummary } from '@shared/agent-host'
 import type { PendingRequest } from '@shared/pending-requests'
 import type { LimitView } from '@shared/plan-limits'
 import { AgentHost } from '../agent-host/host'
+import { LiveActivityReport } from '../agent-host/live-activity'
 import { IslandBridge, type HelperProcess } from './island/bridge'
 import { ISLAND_HOST_EVENTS } from './island/host-feed'
 import { ISLAND_PROTOCOL } from './island/protocol'
@@ -1225,10 +1226,13 @@ describe('IslandBridge snapshot integration across platforms', () => {
   it('clears timers/dedup state on AgentHost.setLiveActivityEnabled(false) and reports immediately on re-enable', () => {
     const sent: unknown[] = []
     let runningCount = 1
+    // What it reports once enabled again was its last report, so only a reset makes it news.
+    const activityReport = new LiveActivityReport()
+    expect(activityReport.next({ now: NOW, sessions: [], tasks: [] })).not.toBeNull()
     const hostStub = {
       liveActivityEnabled: true,
       activityTimer: setTimeout(() => {}, 10_000),
-      lastActivityJson: '{"stale":true}',
+      activityReport,
       stopping: null,
       sessions: {
         activitySummaries: () =>
@@ -1258,7 +1262,6 @@ describe('IslandBridge snapshot integration across platforms', () => {
     AgentHost.prototype.setLiveActivityEnabled.call(hostStub as unknown as AgentHost, false)
     expect(hostStub.liveActivityEnabled).toBe(false)
     expect(hostStub.activityTimer).toBeNull()
-    expect(hostStub.lastActivityJson).toBe('')
     expect(sent).toEqual([])
 
     // Session finishes while remote access is off; re-enabling reports fresh empty activity immediately.

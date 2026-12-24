@@ -84,10 +84,8 @@ import type {
 import type { RelayGroup, RelayRoutingMode } from '@shared/remote/relay'
 import { parseRelayRegionStatuses, parseRelayStatuses } from '@shared/remote/relay-host'
 import { sortOfficialRelayNodes } from '@shared/remote/relay-regions'
-import { electronNodeRuntime } from '@shared/node-runtime'
-import type { DirectSettings, ProxySettings, RemoteInboxSettings } from '@shared/settings'
+import type { DirectSettings, RemoteInboxSettings } from '@shared/settings'
 import remoteHostPath from '../remote-host/index?modulePath'
-import { answerProxyCall } from '../remote-host/proxy-call'
 import { locale as currentLocale, t } from './i18n'
 import { createLogger } from './log'
 import { onPageGone } from './page-cleanup'
@@ -132,11 +130,6 @@ export interface RemoteHostDeps {
   relayUrl: string
   /** The push gateway's origin. */
   pushUrl: string
-  /** The proxy setting now, and the system's proxy for an address as Chromium answers it. */
-  network?: {
-    proxy(): ProxySettings
-    resolveSystemProxy(url: string): Promise<string | null>
-  }
   /**
    * The relays to sign in to, as the settings and per-ID access keys are now.
    */
@@ -558,12 +551,6 @@ export class RemoteHost {
   /** Tells the process the interface language changed, for the text it writes; each start reads it. */
   localeChanged(): void {
     this.host?.post({ type: 'remote-host:locale', locale: currentLocale() })
-  }
-
-  /** Passes the proxy setting on; each start reads it. */
-  proxyChanged(): void {
-    const { network } = this.deps
-    if (network) this.host?.post({ type: 'remote-host:proxy', proxy: network.proxy() })
   }
 
   /** Tells the process when devices may use the terminal or no longer may; each start reads it. */
@@ -1788,11 +1775,6 @@ export class RemoteHost {
         ? { blockedForwardPorts: this.deps.blockedForwardPorts() }
         : {}),
       relay: this.initRelay(identity !== null),
-      ...(this.deps.network
-        ? {
-            network: { proxy: this.deps.network.proxy(), nodeRuntime: electronNodeRuntime() },
-          }
-        : {}),
       push: this.deps.pushUrl,
       waiting: this.waiting,
       ...(this.liveActivity ? { liveActivity: this.liveActivity } : {}),
@@ -2132,11 +2114,6 @@ export class RemoteHost {
     message: RemoteHostToMain,
   ): void {
     switch (message.type) {
-      case 'remote-host:resolve-proxy':
-        void answerProxyCall(message, this.deps.network?.resolveSystemProxy, (answer) =>
-          host.post(answer),
-        )
-        break
       case 'remote-host:open-port': {
         const device = parsePortDevice(message.device)
         if (!Number.isSafeInteger(message.requestId) || !device) {
