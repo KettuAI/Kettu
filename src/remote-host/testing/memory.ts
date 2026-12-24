@@ -93,7 +93,7 @@ export interface HangingTransports {
   host: Transport
   /** The host's end reads, sends and closes nothing; the device's close waits for it, as TCP's. */
   hang(): void
-  /** The host's end goes on: what waited goes both ways, then a close the device asked for. */
+  /** The host's end goes on: what waited goes both ways, then a close either end asked for. */
   wake(): void
 }
 
@@ -117,6 +117,10 @@ export function hangingTransports(): HangingTransports {
       send: (message) => {
         if (hung) held.push(message)
         else host.send(message)
+      },
+      close: () => {
+        if (hung) closeAsked = true
+        else host.close()
       },
       pause: () => {
         paused = true

@@ -25,7 +25,7 @@ import { DiscoveryRequests } from './discovery'
 import { HostStore } from './hosts'
 import { PairingCodes } from './pairing'
 import { RemoteServer } from './server'
-import { memoryPorts, memoryTransports } from './testing/memory'
+import { hangingTransports, memoryPorts, memoryTransports } from './testing/memory'
 
 const MAIN = 'https://relay.test'
 const HK = 'https://hk-1.relay.test'
@@ -156,7 +156,15 @@ async function setup({ regions = false, sendsLate = 0 } = {}) {
 
   // The host's address on the network this computer may join, and its connections there.
   // With `cut`, the direct path goes as soon as the session is on it, before the standby notice.
-  const lan = { up: false, cut: false, cuts: 0, ends: [] as Transport[] }
+  // With `stops`, the host stops there once the handshake is done and answers no hello, until `wake`.
+  const lan = {
+    up: false,
+    cut: false,
+    cuts: 0,
+    ends: [] as Transport[],
+    stops: false,
+    wake: null as (() => void) | null,
+  }
   const hosts = await HostStore.load(tempDir(), log)
   const host = (await hosts.add({
     publicKey: Buffer.from(hostKey.publicKey).toString('base64'),
@@ -193,6 +201,22 @@ async function setup({ regions = false, sendsLate = 0 } = {}) {
     log,
     connect: async (address) => {
       if (!lan.up || address.host !== LAN.host) throw new Error('No route to the host')
+      if (lan.stops) {
+        const { device, host: hostEnd, hang, wake } = hangingTransports()
+        let sent = 0
+        server.accept(hostEnd)
+        return {
+          ...device,
+          send: (message) => {
+            // The handshake is the first message, the hello the second.
+            if (++sent === 2) {
+              hang()
+              lan.wake = wake
+            }
+            device.send(message)
+          },
+        }
+      }
       const [deviceEnd, hostEnd] = memoryTransports()
       lan.ends.push(hostEnd)
       server.accept(hostEnd)
@@ -208,6 +232,7 @@ async function setup({ regions = false, sendsLate = 0 } = {}) {
     timeoutMs: 5000,
     networkCheckMs: null,
     compareAfterMs: 50,
+    welcomeTimeoutMs: 1000,
   })
   cleanups.push(() => client.stop())
   await expect.poll(() => relays.relay(MAIN).hosts.has(relayId), { timeout: 15_000 }).toBe(true)
@@ -316,6 +341,45 @@ describe('a device moving its session between paths', () => {
       await expect.poll(() => t.events().at(-1), { timeout: 15_000 }).toBe(last)
       expect(t.events()).toEqual(Array.from({ length: last }, (_, i) => i + 1))
       expect(t.states).toEqual(['online'])
+    },
+  )
+
+  it(
+    'takes the session back on the relay when the host stops before its welcome on the direct path',
+    { timeout: 60_000 },
+    async () => {
+      const t = await setup()
+      t.client.start()
+      await expect.poll(t.via, { timeout: 15_000 }).toBe('relay')
+
+      let sent = 0
+      const sending = setInterval(() => {
+        t.server.adminEvent({ type: 'test', n: ++sent } as unknown as HostAdminEvent, null)
+      }, 3)
+      cleanups.push(() => clearInterval(sending))
+      await expect.poll(() => t.events().length, { timeout: 15_000 }).toBeGreaterThan(5)
+
+      t.lan.stops = true
+      t.lan.up = true
+      t.server.setAddresses([LAN])
+      t.client.resume()
+      await expect.poll(() => t.lan.wake, { timeout: 15_000 }).not.toBeNull()
+      t.lan.up = false
+      // Its end of the connection does not close either, which the device must not wait for.
+      const stopped = sent
+      await expect.poll(() => t.events().length, { timeout: 15_000 }).toBeGreaterThan(stopped + 5)
+      expect(t.via()).toBe('relay')
+
+      // It goes on and reads the hello of the connection the device gave up.
+      t.lan.wake!()
+      const woken = sent
+      await expect.poll(() => sent, { timeout: 15_000 }).toBeGreaterThan(woken + 300)
+
+      clearInterval(sending)
+      const last = sent
+      await expect.poll(() => t.events().at(-1), { timeout: 15_000 }).toBe(last)
+      expect(t.events()).toEqual(Array.from({ length: last }, (_, i) => i + 1))
+      expect(t.via()).toBe('relay')
     },
   )
 
