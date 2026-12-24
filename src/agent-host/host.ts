@@ -476,8 +476,10 @@ import {
   type FolderServer,
 } from './project-settings'
 import { ProjectMcpAnswers } from './project-mcp'
+import { shownOptions } from './host/shown-options'
 import { beginFolderChange, HostFolderChange } from './host/folder-change'
 import { TerminalRuns } from './host/terminal-runs'
+import { sweepLeftoverWritesLater } from './host/leftover-writes'
 import { stopForPairedHost } from './host/tool-stop'
 import { stopSessionTree } from './sessions/remote-cascade'
 import { Projects } from './projects'
@@ -669,6 +671,8 @@ import {
   browserApp,
   BY_USER,
 } from './host/helpers'
+import { McpProblems } from './host/mcp-problems'
+import { sessionOwnMcp } from './host/session-own-mcp'
 import { type HostOptions, harnessesFolder, moveHarnessInstalls } from './host/options'
 import {
   LIMIT_MERGE_MS,
@@ -947,6 +951,14 @@ export class AgentHost {
   private readonly mcpCalls: McpCalls
   /** The library servers each session's agent was handed at its last attach, by server id. */
   private readonly sessionMcp = new Map<string, Map<string, McpHanded>>()
+  private readonly mcpProblems = new McpProblems({
+    handed: (sessionId) => this.sessionMcp.get(sessionId),
+    server: (id) => this.routedServers().find((server) => server.id === id),
+    state: (server) => this.mcpState(server),
+    changes: (server) => this.mcpToolChanges.changes(server.id, toolGuard(server)),
+    off: (sessionId) => this.mcpRouter.offIn(sessionId),
+    mask: (id) => this.mcpMask(id),
+  })
   /** The tools those servers gave it as last known, by server id. */
   private readonly sessionToolNames = new Map<string, Map<string, SessionToolNames>>()
   /** The bridge program, once it is found where main said; null without one. */
@@ -2066,8 +2078,7 @@ export class AgentHost {
     })
     this.agentOptions = new AgentOptionsStore({
       file: agentOptionsFile(options.userDataPath, log),
-      changed: (changed) =>
-        this.hub.broadcast({ type: 'agent.options', options: this.withStartMode(changed) }),
+      changed: (changed) => this.sendOptions(changed.agentId, changed),
     })
     this.preparedRecords = new PreparedRecords(preparedFile(options.userDataPath, log))
     this.marketCatalog = new MarketCatalogService({
@@ -3609,6 +3620,7 @@ export class AgentHost {
         library: async (sessionId, record, connection, transports, taken, project, aside) => {
           const handed = new Map<string, McpHanded>()
           if (!aside) {
+            this.mcpProblems.start(sessionId)
             this.sessionMcp.set(sessionId, handed)
             this.sessionToolNames.delete(sessionId)
           }
@@ -3623,48 +3635,30 @@ export class AgentHost {
           if (library.length === 0) return []
           const realFolder = folder ? await realpath(folder).catch(() => null) : null
           const projects = [...new Set([folder, realFolder].filter((p): p is string => Boolean(p)))]
-          const harness = harnessOf(record.agentId)
-          const discoveryAgents = this.agents
-            .mcpDiscoveryAgents()
-            .filter(({ id }) => id === record.agentId)
-            .map((agent) => (record.configDir ? { ...agent, folder: record.configDir } : agent))
-          const ownFiles = mcpConfigPaths(
+          const own = await sessionOwnMcp({
             platform,
             home,
-            discoveryAgents,
+            agents: this.agents
+              .mcpDiscoveryAgents()
+              .filter(({ id }) => id === record.agentId)
+              .map((agent) => (record.configDir ? { ...agent, folder: record.configDir } : agent)),
+            agentId: record.agentId,
+            folder,
             projects,
-            (name, agent) => this.env.get(name, agent),
-            true,
-          )
-          const projectOwnFiles = folder
-            ? harness === 'codex'
-              ? codexProjectMcpPaths(await projectRoots(folder, platform), platform)
-              : harnessProjectMcpPaths(harness, folder, platform)
-            : []
-          const systemFiles: McpConfigFile[] =
-            harness === 'codex' && platform !== 'win32'
-              ? [{ path: '/etc/codex/config.toml', layout: 'codex' }]
-              : []
-          const [own, projectOwn, reservedNames] = await Promise.all([
-            readOwnMcpServers(ownFiles),
-            projectOwnFiles.length > 0 ? readOwnMcpServers(projectOwnFiles) : Promise.resolve([]),
-            transports.mcpMergesSameName
-              ? readConfiguredMcpNames([...ownFiles, ...projectOwnFiles, ...systemFiles])
-              : Promise.resolve([]),
-          ])
+            getEnv: (name, agent) => this.env.get(name, agent),
+          })
           return libraryServers(library, this.routedKeys(), record.agentId, transports, {
             platform,
             taken,
             project: record.projectPath,
-            handed: (server, name, how) => handed.set(server.id, { name, how }),
-            own,
-            ...(projectOwn.length > 0 ? { projectOwn } : {}),
-            ...(reservedNames.length > 0 ? { reservedNames } : {}),
-            conflict: (server, name) =>
-              this.diagnostics.log(
-                'warn',
-                `MCP server ${server.name} replaces the configured ${name} in ${record.agentId}`,
-              ),
+            handed: (server, name, how) => {
+              handed.set(server.id, { name, how })
+              if (how === 'own' && !aside) this.mcpProblems.ownRun(sessionId, server)
+            },
+            skipped: (server, why) => !aside && this.mcpProblems.skip(sessionId, server, why),
+            ...own,
+            holds: (server) => this.mcpProblems.holdsBack(sessionId, server),
+            copies: (server, names) => !aside && this.mcpProblems.copy(sessionId, server, names),
             env: this.env.agentEnv(),
             node: options.nodeRuntime,
             also: [
@@ -3690,6 +3684,7 @@ export class AgentHost {
         },
         extensionPrint: (record) => this.extensionPrint(record),
         toolNames: (sessionId) => this.toolNamesOf(sessionId),
+        problems: (sessionId) => this.mcpProblems.of(sessionId),
         libraryPrint: (record) => {
           const also = [
             ...(record.task ? (this.tasks.toolsOf(record.task)?.mcp ?? []) : []),
@@ -3707,13 +3702,20 @@ export class AgentHost {
             handed.map((server) => [
               server.name,
               createHash('sha256')
-                .update(JSON.stringify([server.spec, runOf(server).mode === 'agent']))
+                .update(
+                  JSON.stringify([
+                    server.spec,
+                    runOf(server).mode === 'agent',
+                    this.mcpProblems.outdated(record.id, server),
+                  ]),
+                )
                 .digest('hex')
                 .slice(0, 16),
             ]),
           )
         },
         detached: (sessionId) => {
+          this.mcpProblems.detached(sessionId)
           this.artifactService.revoke(sessionId)
           this.artifacts.stopUsing(sessionId)
           this.computer?.forget(sessionId)
@@ -5143,6 +5145,7 @@ export class AgentHost {
         `Could not clear the files of sessions on model providers: ${String(error)}`,
       ),
     )
+    sweepLeftoverWritesLater(options.userDataPath, (message) => writeLog('info', 'host', message))
     const host = new AgentHost(options, moves, last)
     options.onCreated?.(host)
     const [
@@ -5960,6 +5963,8 @@ export class AgentHost {
         [...refreshIds],
       )
     }
+    const had = new Set(previous.addedAgents.map((agent) => agent.id))
+    for (const { id } of next.addedAgents) if (!had.has(id)) this.sendOptions(id)
     this.startModesChanged(previous, next)
     if (piPermissionModesEnabled(previous) !== piPermissionModesEnabled(next)) {
       this.piPermissionModesChanged(piPermissionModesEnabled(next))
@@ -6923,9 +6928,9 @@ export class AgentHost {
         takesStartMode(status.id) &&
         (!takesOptionalPermissionModes(status.id) || piPermissionModesEnabled(this.settings))
       ) {
-        const option = this.agentOptions
-          .get(status.id)
-          ?.config.find((o) => o.category === 'mode' && o.type === 'select' && !!o.choices?.length)
+        const option = this.optionsShown(status.id)?.config.find(
+          (o) => o.category === 'mode' && o.type === 'select' && !!o.choices?.length,
+        )
         if (option?.choices) {
           modes[status.id] = option.choices.map((choice) => ({
             value: choice.value,
@@ -7904,7 +7909,9 @@ export class AgentHost {
   /** A server's tools differ from what was accepted in another way: clients and agents hear. */
   private mcpToolsChanged(serverId: string): void {
     const server = this.tellMcpToolChanges(serverId)
-    if (server && toolGuard(server) === 'hold') this.mcpRouter.heldChanged(serverId)
+    if (!server || toolGuard(server) !== 'hold') return
+    this.mcpRouter.heldChanged(serverId)
+    this.sessions.libraryChanged((agentId) => serverFor(server, agentId))
   }
 
   /** Clients hear how a server's tools differ from what was accepted. */
@@ -7993,11 +8000,11 @@ export class AgentHost {
         name: server.name,
         title: server.title,
         site: server.spec.type === 'http' ? server.spec.url : null,
-        state: how === 'agent' ? { state: 'by-agent' } : this.mcpState(server),
+        state: how === 'agent' || how === 'own' ? { state: 'by-agent' } : this.mcpState(server),
         tools: tools ? tools.filter((tool) => !tool.off && !tool.held).length : null,
         tokens: tools ? turnTokens(tools, carry, name) : null,
         off: off.has(id),
-        routed: how !== 'agent',
+        routed: how !== 'agent' && how !== 'own',
       })
     }
     return out
@@ -8010,7 +8017,7 @@ export class AgentHost {
   ): Promise<void> {
     const handed = this.sessionMcp.get(sessionId)?.get(serverId)
     if (!handed) throw new HostError('not_found', 'The session was not handed this server')
-    if (handed.how === 'agent') {
+    if (handed.how === 'agent' || handed.how === 'own') {
       throw new HostError(
         'conflict',
         'The agent runs this server itself, so Kettu cannot change it',
@@ -8095,7 +8102,9 @@ export class AgentHost {
     // Projects do not change what an agent is handed in general, only which sessions get it.
     const projects = (list: typeof servers, agentId: AgentId): string =>
       JSON.stringify(
-        list.filter((server) => serverFor(server, agentId)).map((server) => server.projects),
+        list
+          .filter((server) => serverFor(server, agentId))
+          .map((server) => [server.projects, (server.toolsOff?.length ?? 0) > 0]),
       )
     this.sessions.libraryChanged(
       (agentId) =>
@@ -8167,9 +8176,18 @@ export class AgentHost {
   }
 
   /** The options as New session takes them, with the start mode the settings name for the agent. */
-  private withStartMode(options: AgentOptions): AgentOptions {
-    const startMode = startModeIn(this.settings, options.agentId)
-    return startMode === undefined ? options : { ...options, startMode }
+  private optionsShown(
+    agentId: AgentId,
+    kept: AgentOptions | null = this.agentOptions.get(agentId),
+  ): AgentOptions | null {
+    const options = shownOptions(agentId, kept)
+    const startMode = startModeIn(this.settings, agentId)
+    return !options || startMode === undefined ? options : { ...options, startMode }
+  }
+
+  private sendOptions(agentId: AgentId, kept?: AgentOptions): void {
+    const options = this.optionsShown(agentId, kept)
+    if (options) this.hub.broadcast({ type: 'agent.options', options })
   }
 
   /**
@@ -8182,10 +8200,7 @@ export class AgentHost {
       if (startModeIn(previous, agentId) === startModeIn(next, agentId)) continue
       this.sessions.startModeChanged(agentId)
       const forgot = this.agentOptions.forgetMode(agentId)
-      const entry = this.agentOptions.get(agentId)
-      if (entry && !forgot) {
-        this.hub.broadcast({ type: 'agent.options', options: this.withStartMode(entry) })
-      }
+      if (!forgot) this.sendOptions(agentId)
     }
   }
 
@@ -8197,17 +8212,11 @@ export class AgentHost {
     this.sessions.piPermissionModesChanged(enabled)
     if (!enabled) {
       const dropped = this.agentOptions.dropModeOption('pi')
-      const entry = this.agentOptions.get('pi')
-      if (entry && !dropped) {
-        this.hub.broadcast({ type: 'agent.options', options: this.withStartMode(entry) })
-      }
+      if (!dropped) this.sendOptions('pi')
       return
     }
     const forgot = this.agentOptions.forgetMode('pi')
-    const entry = this.agentOptions.get('pi')
-    if (entry && !forgot) {
-      this.hub.broadcast({ type: 'agent.options', options: this.withStartMode(entry) })
-    }
+    if (!forgot) this.sendOptions('pi')
     if (this.agents.has('pi') && !this.agents.isDisabled('pi')) {
       const status = this.agents.status('pi')
       if (
@@ -10868,7 +10877,9 @@ export class AgentHost {
         agents.refreshAccount(agentId, { force, afterSignIn }),
       'agents.options': () => {
         void agents.refreshStaleConfigOptions()
-        return this.agentOptions.list().map((o) => this.withStartMode(o))
+        const kept = this.agentOptions.list().map((entry) => entry.agentId)
+        const ids = new Set([...kept, ...this.agents.statuses().map((status) => status.id)])
+        return [...ids].flatMap((agentId) => this.optionsShown(agentId) ?? [])
       },
       'agents.pinModel': ({ agentId, model, pinned }) =>
         this.agentOptions.pin(agentId, model, pinned),

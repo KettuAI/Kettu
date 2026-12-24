@@ -70,6 +70,47 @@ describe('the risks of an SSH command', () => {
     runs(all(['rm'], FORCE, ['"/tmp/$NAME"']))
   })
 
+  it('judges a folder in a variable by the values the command gives it', () => {
+    const list = ['packages/a packages/b', 'packages/*', './a']
+    const each = (values: readonly string[], target: readonly string[]): string[] =>
+      all(['for d in '], values, ['; do rm -rf '], target, ['; done'])
+    runs(each(list, ['"$d"', '$d/lib', '"${d}/dist"']), '/srv/app')
+    runs(all(['D='], ['lib', 'packages/a', '/tmp/a'], ['; ', ' && ', '\n'], ['rm -rf "$D"']))
+    runs(['for p in a b; do D=packages/$p; rm -rf "$D/lib"; done'])
+    asks('destructive_rm', each(SYSTEM, ['$d', '"$d/dist"', '"${d}"/lib']))
+    asks('destructive_rm', each(['a /etc', '../..', '*'], ['"$d"']), '/srv/app')
+    asks('destructive_rm', each(['*'], ['"$d"']), '/etc')
+    const system = all(['D='], SYSTEM, ['; ', ' && '])
+    asks('destructive_rm', all(system, ['rm -rf '], ['$D', '"$D"/lib', '"$D/dist"']))
+    asks('destructive_rm', all(system, ['cd $D && rm -rf '], ['lib', '*']))
+    // Set again, emptied, set for something else or perhaps not at all.
+    const change = ['D=/etc; ', 'D=; ', 'read D; ', 'unset D; ', 'eval x; ', 'D+=/../../etc; ']
+    asks('destructive_rm', all(['D=lib; '], change, ['rm -rf $D']))
+    asks('destructive_rm', all(change.slice(0, 2), ['D=lib; '], ['rm -rf '], ['$D', '$D/dist']))
+    const perhaps = [
+      'D=lib rm -rf $D',
+      'D=lib & rm -rf $D',
+      'D=lib | rm -rf $D',
+      'D=; rm -rf $D/dist',
+    ]
+    asks('destructive_rm', [...perhaps, 'if a; then ls; D=lib; fi; rm -rf $D', 'rm -rf $D; D=lib'])
+    asks('destructive_rm', [
+      'a && D=lib; rm -rf $D',
+      'a || D=lib; rm -rf $D',
+      'D="a /etc"; rm -rf $D',
+    ])
+    asks('destructive_rm', ['for d in a; do rm -rf $d; d=/etc; done', 'O=-rf; D=/etc; rm $O $D'])
+  })
+
+  it('runs the deletion of what a build makes again, in whatever folder', () => {
+    const made = ['dist', 'build', 'node_modules', 'target', '.next', '__pycache__/']
+    runs(all(['rm -rf '], ['$DIR/', '"${DIR}"/', '$ROOT/packages/$NAME/'], made))
+    runs(all(['while read -r d; do rm -rf "$d/'], made, ['"; done < list']))
+    runs(all(['rm -rf $(pwd)/'], made))
+    runs(all(['for d in $(ls packages); do rm -rf "$d/'], made, ['"; done']))
+    asks('destructive_rm', all(['rm -rf $DIR/'], ['', '*', 'etc', 'dist/*', '../dist', 'dist/..']))
+  })
+
   it('judges the deletion of what a search finds by the folders it looks in', () => {
     const match = [' -name x', ' -type f -name "*.log" -mtime +7']
     const remove = [' -exec rm -rf {} +', ' -print0 | xargs -0 rm -rf']

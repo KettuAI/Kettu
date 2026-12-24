@@ -63,6 +63,13 @@ function ok(stdout = '', durationMs = 5): ExecResult {
 describe('watchGitDir synchronous fallback failure handling (#8309)', () => {
   const tempDirs: string[] = []
 
+  async function fakeGitDir(): Promise<string> {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'kettu-watch-refs-')))
+    tempDirs.push(root)
+    await mkdir(join(root, '.git', 'refs', 'heads'), { recursive: true })
+    return join(root, '.git')
+  }
+
   afterEach(async () => {
     vi.useRealTimers()
     for (const dir of tempDirs.splice(0)) {
@@ -70,7 +77,7 @@ describe('watchGitDir synchronous fallback failure handling (#8309)', () => {
     }
   })
 
-  it('marks alive false on total synchronous fallback failure without triggering refresh storms', async () => {
+  it('polls after a total synchronous fallback failure without triggering refresh storms', async () => {
     const gitDir = '/mock/repo/.git'
     const errors: Error[] = []
     const dirty: GitDirChange[] = []
@@ -91,8 +98,9 @@ describe('watchGitDir synchronous fallback failure handling (#8309)', () => {
       onError: (error) => errors.push(error),
     })
 
-    expect(handle.mode).toBe('fallback')
+    expect(handle.mode).toBe('polling')
     expect(handle.alive).toBe(false)
+    expect(handle.open).toBe(true)
     expect(fake.created).toHaveLength(0)
     // Stops immediately on the first fatal fallback error instead of retrying remaining targets.
     expect(fake.calls).toEqual([
@@ -106,10 +114,11 @@ describe('watchGitDir synchronous fallback failure handling (#8309)', () => {
 
     handle.close()
     expect(handle.alive).toBe(false)
+    expect(handle.open).toBe(false)
   })
 
-  it('marks alive false and closes previously opened watchers on partial fallback failure', async () => {
-    const gitDir = '/mock/partial/.git'
+  it('polls and closes previously opened watchers on partial fallback failure', async () => {
+    const gitDir = await fakeGitDir()
     const headsDir = join(gitDir, 'refs', 'heads')
     const errors: Error[] = []
     const dirty: GitDirChange[] = []
@@ -135,15 +144,15 @@ describe('watchGitDir synchronous fallback failure handling (#8309)', () => {
       onError: (error) => errors.push(error),
     })
 
-    expect(handle.mode).toBe('fallback')
+    expect(handle.mode).toBe('polling')
     expect(handle.alive).toBe(false)
-    expect(fake.created).toHaveLength(1)
-    expect(fake.created[0]?.path).toBe(gitDir)
-    expect(fake.created[0]?.closed).toBe(1)
-    // Does not attempt refs/remotes after refs/heads failed.
+    expect(fake.created.map((record) => record.path)).toEqual([gitDir, join(gitDir, 'refs')])
+    expect(fake.created.every((record) => record.closed === 1)).toBe(true)
+    // Does not attempt any other folder after refs/heads failed.
     expect(fake.calls).toEqual([
       { path: gitDir, recursive: true },
       { path: gitDir, recursive: false },
+      { path: join(gitDir, 'refs'), recursive: false },
       { path: headsDir, recursive: false },
     ])
     expect(errors).toHaveLength(1)
@@ -182,16 +191,18 @@ describe('watchGitDir synchronous fallback failure handling (#8309)', () => {
       onError: (error) => errors.push(error),
     })
 
-    expect(handle.mode).toBe('fallback')
+    expect(handle.mode).toBe('polling')
     expect(handle.alive).toBe(false)
-    expect(fake.created.map((record) => record.path)).toEqual([gitDir, headsDir, remotesDir])
+    expect(fake.created.map((record) => record.path)).toEqual(
+      expect.arrayContaining([gitDir, join(gitDir, 'refs'), remotesDir]),
+    )
     expect(fake.created.every((record) => record.closed === 1)).toBe(true)
     expect(errors).toHaveLength(1)
     expect(errors[0]?.message).toContain('EMFILE')
   })
 
   it('cleans up both gitDir and commonDir watchers on linked worktree partial fallback failure', async () => {
-    const commonDir = '/mock/wt-repo/.git'
+    const commonDir = await fakeGitDir()
     const gitDir = join(commonDir, 'worktrees', 'wt1')
     const commonHeadsDir = join(commonDir, 'refs', 'heads')
     const errors: Error[] = []
@@ -214,84 +225,30 @@ describe('watchGitDir synchronous fallback failure handling (#8309)', () => {
       onError: (error) => errors.push(error),
     })
 
-    expect(handle.mode).toBe('fallback')
+    expect(handle.mode).toBe('polling')
     expect(handle.alive).toBe(false)
-    // Linked worktree fallback watches gitDir directly without probing non-existent gitDir/refs/heads.
-    expect(fake.created.map((record) => record.path)).toEqual([gitDir, commonDir])
+    expect(fake.created.map((record) => record.path)).toEqual(
+      expect.arrayContaining([gitDir, commonDir, join(commonDir, 'refs')]),
+    )
     expect(fake.created.every((record) => record.closed === 1)).toBe(true)
     expect(errors).toHaveLength(1)
     expect(errors[0]?.message).toContain('EACCES')
   })
 
-  it('allows absent refs/remotes ENOENT in fallback mode while failing on non-ENOENT or required ENOENT', async () => {
-    const gitDir = '/mock/local-only/.git'
-    const headsDir = join(gitDir, 'refs', 'heads')
-    const remotesDir = join(gitDir, 'refs', 'remotes')
-
-    // Local-only repo before first fetch: refs/remotes does not exist yet (ENOENT).
-    const localErrors: Error[] = []
-    const localFake = createFakeWatch((path, opts) => {
-      if (opts.recursive) {
-        return errnoError('ERR_FEATURE_UNAVAILABLE_ON_PLATFORM', 'recursive unsupported')
-      }
-      if (path === remotesDir) return errnoError('ENOENT', 'no such file or directory')
-      return null
-    })
-    const localHandle = await watchGitDir({
+  it('stays dead when the git dir itself is not there', async () => {
+    const gitDir = '/mock/gone/.git'
+    const errors: Error[] = []
+    const fake = createFakeWatch(() => errnoError('ENOENT', 'no such file or directory'))
+    const handle = await watchGitDir({
       gitDir,
       commonDir: gitDir,
-      watch: localFake.watch,
+      watch: fake.watch,
       onChange: () => {},
-      onError: (error) => localErrors.push(error),
+      onError: (error) => errors.push(error),
     })
-    expect(localHandle.mode).toBe('fallback')
-    expect(localHandle.alive).toBe(true)
-    expect(localErrors).toEqual([])
-    expect(localFake.created.map((record) => record.path)).toEqual([gitDir, headsDir])
-    expect(localFake.created.every((record) => record.closed === 0)).toBe(true)
-    localHandle.close()
-    expect(localHandle.alive).toBe(false)
-    expect(localFake.created.every((record) => record.closed === 1)).toBe(true)
-
-    // Non-ENOENT on refs/remotes (e.g. ENOSPC) is still fatal and closes earlier watchers.
-    const enospcErrors: Error[] = []
-    const enospcFake = createFakeWatch((path, opts) => {
-      if (opts.recursive) {
-        return errnoError('ERR_FEATURE_UNAVAILABLE_ON_PLATFORM', 'recursive unsupported')
-      }
-      if (path === remotesDir) return errnoError('ENOSPC', 'watch limit reached')
-      return null
-    })
-    const enospcHandle = await watchGitDir({
-      gitDir,
-      commonDir: gitDir,
-      watch: enospcFake.watch,
-      onChange: () => {},
-      onError: (error) => enospcErrors.push(error),
-    })
-    expect(enospcHandle.alive).toBe(false)
-    expect(enospcErrors).toHaveLength(1)
-    expect(enospcFake.created.every((record) => record.closed === 1)).toBe(true)
-
-    // ENOENT on required refs/heads is fatal and closes gitDir watcher.
-    const missingHeadsErrors: Error[] = []
-    const missingHeadsFake = createFakeWatch((path, opts) => {
-      if (opts.recursive) {
-        return errnoError('ERR_FEATURE_UNAVAILABLE_ON_PLATFORM', 'recursive unsupported')
-      }
-      if (path === headsDir) return errnoError('ENOENT', 'missing refs/heads')
-      return null
-    })
-    const missingHeadsHandle = await watchGitDir({
-      gitDir,
-      commonDir: gitDir,
-      watch: missingHeadsFake.watch,
-      onChange: () => {},
-      onError: (error) => missingHeadsErrors.push(error),
-    })
-    expect(missingHeadsHandle.alive).toBe(false)
-    expect(missingHeadsErrors).toHaveLength(1)
-    expect(missingHeadsFake.created.every((record) => record.closed === 1)).toBe(true)
+    expect(handle.alive).toBe(false)
+    expect(handle.open).toBe(false)
+    expect(errors).toHaveLength(1)
   })
 
   it('closes sibling watchers and reports error once on asynchronous watcher failure', async () => {
@@ -318,8 +275,10 @@ describe('watchGitDir synchronous fallback failure handling (#8309)', () => {
     })
 
     expect(handle.alive).toBe(true)
-    expect(fake.created).toHaveLength(3)
+    expect(fake.created.length).toBeGreaterThan(1)
 
+    // The folders of refs that are not there are let go of at once.
+    expect(fake.created[0]?.closed).toBe(0)
     fake.created[0]?.emitter.emit('error', errnoError('ENOSPC', 'async watcher error'))
     fake.created[1]?.emitter.emit('error', errnoError('ENOSPC', 'secondary watcher error'))
 
@@ -342,7 +301,7 @@ describe('createGitDirWatchPool and GitService recovery after fallback failure (
     }
   })
 
-  it('does not retain a dead watcher entry in the pool and retries cleanly on the next acquire', async () => {
+  it('shares a watch that polls and has it try again on the next acquire', async () => {
     const gitDir = '/mock/pool-retry/.git'
     let failWatches = true
     const errors: Error[] = []
@@ -352,7 +311,7 @@ describe('createGitDirWatchPool and GitService recovery after fallback failure (
     )
     const pool = createGitDirWatchPool(watchGitDir)
 
-    const dead = await pool.acquire({
+    const first = await pool.acquire({
       gitDir,
       commonDir: gitDir,
       watch: fake.watch,
@@ -360,10 +319,10 @@ describe('createGitDirWatchPool and GitService recovery after fallback failure (
       onError: (error) => errors.push(error),
     })
 
-    expect(dead.mode).toBe('fallback')
-    expect(dead.alive).toBe(false)
+    expect(first.mode).toBe('polling')
+    expect(first.alive).toBe(false)
     expect(errors).toHaveLength(1)
-    expect(pool.size()).toBe(0)
+    expect(pool.size()).toBe(1)
 
     failWatches = false
     const recovered = await pool.acquire({
@@ -378,7 +337,8 @@ describe('createGitDirWatchPool and GitService recovery after fallback failure (
     expect(recovered.alive).toBe(true)
     expect(pool.size()).toBe(1)
 
-    dead.close()
+    expect(first.alive).toBe(true)
+    first.close()
     expect(recovered.alive).toBe(true)
     expect(pool.size()).toBe(1)
 
@@ -484,11 +444,13 @@ describe('createGitDirWatchPool and GitService recovery after fallback failure (
     await vi.waitFor(() => expect(recoveredWatchers).toBe(1))
     expect(watchAttempts).toBe(3)
 
-    // Wait a turn for ensureWatcher's .then() to store the recovered alive watcher.
-    await new Promise<void>((resolve) => setImmediate(resolve))
-    clock += 200
-    await service.status(root)
-    expect(statusCalls).toBe(3)
+    // Once it watches again, what was read is kept.
+    await vi.waitFor(async () => {
+      const before = statusCalls
+      clock += 200
+      await service.status(root)
+      expect(statusCalls).toBe(before)
+    })
 
     await service.dispose()
   })

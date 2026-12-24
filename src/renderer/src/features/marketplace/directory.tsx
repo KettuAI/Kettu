@@ -36,6 +36,7 @@ import {
   buildDiscoverAllSections,
   buildSearchBuckets,
   buildThemesGalleryModel,
+  searchFailedEmpty,
   type CatalogSort,
   type DiscoverKind,
   type DiscoverSectionModel,
@@ -492,6 +493,9 @@ function DiscoverBody({
         registry={registry}
         query={query}
         communityScope={searchBuckets?.communityScope ?? undefined}
+        searchFailed={
+          searchBuckets !== null && searchFailedEmpty(searchBuckets, installedMatches.total)
+        }
         src={src}
       />
 
@@ -654,12 +658,15 @@ function DiscoverNotes({
   registry,
   query,
   communityScope,
+  searchFailed,
   src,
 }: {
   kind: DiscoverKind
   registry: string | null
   query: string
   communityScope?: CommunityScope
+  /** The page itself says that the search failed, and why. */
+  searchFailed: boolean
   src: DiscoverSources
 }) {
   const { t } = useTranslation('marketplace')
@@ -732,7 +739,7 @@ function DiscoverNotes({
   }
   const community = communityScope ?? communityScopeFor(kind, query)
   const communityFailure = src.communityPages[communityScopeKey(community)]?.error ?? null
-  if (communityFailure) {
+  if (communityFailure && !searchFailed) {
     notes.push(
       <QuietNote
         key="community"
@@ -744,7 +751,7 @@ function DiscoverNotes({
   }
   const search = registry !== null && src.search?.query === registry ? src.search : null
   const searchError = search?.error ?? search?.result?.error ?? null
-  if (showMcp && searchError) {
+  if (showMcp && searchError && !searchFailed) {
     notes.push(
       <QuietNote key="search" action={<Retry onRetry={() => store().find(registry!)} />}>
         {t('notes.search', { error: searchError })}

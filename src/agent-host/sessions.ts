@@ -915,6 +915,7 @@ import {
   sessionGoneNotice,
   RESUMES_AT_PROMPT,
 } from './sessions/notices'
+import { mcpNote, mcpNotices } from './sessions/mcp-notices'
 import { retryWaitState } from './sessions/model-retry'
 import {
   isTakeoverCarry,
@@ -995,6 +996,7 @@ import {
   turnCacheSample,
   suggestCacheHitRatio,
 } from './sessions/usage-values'
+import { isPastRequest } from './sessions/past-requests'
 import { patchFlushPolicy } from './sessions/patch-flush'
 import { endThinking, thinkingChange, thinks } from './sessions/thinking-estimate'
 import {
@@ -10870,6 +10872,7 @@ export class SessionManager {
       wholeUntil: 0,
       lateLoads: new Map(),
       nextPos: 0,
+      historyTo: 0,
       dirty: new Set(),
       sessionDirty: false,
       rewrite: false,
@@ -10953,6 +10956,8 @@ export class SessionManager {
       releaseAfterIdle: null,
       agyPoisonedProcess: false,
       agyMcpNoticeAgentId: null,
+      mcpNoticed: new Set(),
+      mcpTold: new Map(),
       harnessVersion: null,
       resumeRead: null,
       lastCacheSample: null,
@@ -15876,17 +15881,19 @@ export class SessionManager {
     const own = setup.config
     const cacheConfig = attach.fullAccess ? this.defaultConfigForCache(agentId, own, cached) : own
     const poisonedAgyNew = isPoisonedAgySetup(runtime, setup)
-    const replaced =
-      poisonedAgyNew || live.record.provider !== undefined
-        ? []
-        : (this.deps.options?.started(
-            agentId,
-            cacheConfig,
-            pathKey(live.record.projectPath, this.deps.platform),
-            setup.modelLevels,
-            setup.modelSpeeds,
-            live.prepared?.externalConfigChanged ? { externalConfigChanged: true } : undefined,
-          ) ?? [])
+    const replaced = poisonedAgyNew
+      ? []
+      : (this.deps.options?.started(
+          agentId,
+          cacheConfig,
+          pathKey(live.record.projectPath, this.deps.platform),
+          setup.modelLevels,
+          setup.modelSpeeds,
+          {
+            externalConfigChanged: live.prepared?.externalConfigChanged === true,
+            onProvider: live.record.provider !== undefined,
+          },
+        ) ?? [])
     if (own.length > 0 && !poisonedAgyNew && live.record.provider === undefined) {
       void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
     }
@@ -16422,17 +16429,19 @@ export class SessionManager {
           })
         : own
     const poisonedAgyNew = isPoisonedAgySetup(runtime, setup)
-    const replaced =
-      poisonedAgyNew || live.record.provider !== undefined
-        ? []
-        : (this.deps.options?.started(
-            agentId,
-            cacheConfig,
-            pathKey(live.record.projectPath, this.deps.platform),
-            setup.modelLevels,
-            setup.modelSpeeds,
-            live.prepared?.externalConfigChanged ? { externalConfigChanged: true } : undefined,
-          ) ?? [])
+    const replaced = poisonedAgyNew
+      ? []
+      : (this.deps.options?.started(
+          agentId,
+          cacheConfig,
+          pathKey(live.record.projectPath, this.deps.platform),
+          setup.modelLevels,
+          setup.modelSpeeds,
+          {
+            externalConfigChanged: live.prepared?.externalConfigChanged === true,
+            onProvider: live.record.provider !== undefined,
+          },
+        ) ?? [])
     if (own.length > 0 && !poisonedAgyNew && live.record.provider === undefined)
       void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
     this.update(live, {
@@ -17287,17 +17296,19 @@ export class SessionManager {
           })
         : own
     const poisonedAgyNew = isPoisonedAgySetup(runtime, setup)
-    const replaced =
-      poisonedAgyNew || live.record.provider !== undefined
-        ? []
-        : (this.deps.options?.started(
-            agentId,
-            cacheConfig,
-            pathKey(live.record.projectPath, this.deps.platform),
-            setup.modelLevels,
-            setup.modelSpeeds,
-            live.externalConfigChanged ? { externalConfigChanged: true } : undefined,
-          ) ?? [])
+    const replaced = poisonedAgyNew
+      ? []
+      : (this.deps.options?.started(
+          agentId,
+          cacheConfig,
+          pathKey(live.record.projectPath, this.deps.platform),
+          setup.modelLevels,
+          setup.modelSpeeds,
+          {
+            externalConfigChanged: live.externalConfigChanged === true,
+            onProvider: live.record.provider !== undefined,
+          },
+        ) ?? [])
     if (own.length > 0 && !poisonedAgyNew && live.record.provider === undefined)
       void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
     // A remembered value that a later change outside Kettu replaced is not set again.
@@ -21725,24 +21736,23 @@ export class SessionManager {
           this.attach(live, runtime.connection)
           this.attachedOn(live, setup.harnessVersion, false)
           live.sessionDirty = true
-          if (live.record.provider === undefined) {
-            const cachedForRebuild = this.deps.options?.get(agentId)?.config ?? []
-            const rebuildCacheConfig =
-              attach.fullAccess || attach.initialMode !== undefined
-                ? this.defaultConfigForCache(agentId, setup.config, cachedForRebuild, {
-                    explicitMode: attach.initialMode !== undefined,
-                  })
-                : setup.config
-            this.deps.options?.started(
-              agentId,
-              rebuildCacheConfig,
-              pathKey(live.record.projectPath, this.deps.platform),
-              setup.modelLevels,
-              setup.modelSpeeds,
-            )
-            if (setup.config.length > 0) {
-              void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
-            }
+          const cachedForRebuild = this.deps.options?.get(agentId)?.config ?? []
+          const rebuildCacheConfig =
+            attach.fullAccess || attach.initialMode !== undefined
+              ? this.defaultConfigForCache(agentId, setup.config, cachedForRebuild, {
+                  explicitMode: attach.initialMode !== undefined,
+                })
+              : setup.config
+          this.deps.options?.started(
+            agentId,
+            rebuildCacheConfig,
+            pathKey(live.record.projectPath, this.deps.platform),
+            setup.modelLevels,
+            setup.modelSpeeds,
+            { onProvider: live.record.provider !== undefined },
+          )
+          if (setup.config.length > 0 && live.record.provider === undefined) {
+            void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
           }
           this.update(live, {
             acpSessionId: setup.sessionId,
@@ -23012,6 +23022,7 @@ export class SessionManager {
       live.nextPos = Math.max(live.nextPos, pos + 1)
       live.counter = Math.max(live.counter, idNumber(id))
     }
+    live.historyTo = live.nextPos
     live.windowFrom = left.length > 0 ? (stored as StoredWindow).from : 0
     if (left.length === 0) this.linkless.add(live.id)
     const {
@@ -23329,7 +23340,7 @@ export class SessionManager {
         connection,
         acpSessionId: record.acpSessionId,
       })
-      if (!poisonedAgyRenew && record.provider === undefined) {
+      if (!poisonedAgyRenew) {
         const cachedForRenew = this.deps.options?.get(record.agentId)?.config ?? []
         const renewCacheConfig =
           attach.fullAccess || attach.initialMode !== undefined || attach.initialModel !== undefined
@@ -23344,8 +23355,9 @@ export class SessionManager {
           pathKey(record.projectPath, this.deps.platform),
           modelLevels,
           modelSpeeds,
+          { onProvider: record.provider !== undefined },
         )
-        if (config.length > 0) {
+        if (config.length > 0 && record.provider === undefined) {
           void this.deps.agents.noteOptionsObserved?.(record.agentId, record.projectPath)
         }
       }
@@ -23450,7 +23462,6 @@ export class SessionManager {
           }
           if (
             takeover &&
-            record.provider === undefined &&
             !this.isDegradedAgyConfig(record.agentId, config, {
               provider: record.provider,
               connection,
@@ -23470,8 +23481,9 @@ export class SessionManager {
               pathKey(record.projectPath, this.deps.platform),
               modelLevels,
               modelSpeeds,
+              { onProvider: record.provider !== undefined },
             )
-            if (config.length > 0) {
+            if (config.length > 0 && record.provider === undefined) {
               void this.deps.agents.noteOptionsObserved?.(record.agentId, record.projectPath)
             }
           }
@@ -29095,6 +29107,7 @@ export class SessionManager {
       retryNoticeId,
     )
     this.pluginRouting.turnStarted(live.id)
+    this.noticeMcp(live, null)
     this.deps.agentInbox?.resolveOpenForSessions?.([live.id], {
       kinds: ['report', 'failed'],
       excludeTurnId: turn.turnId,
@@ -30920,7 +30933,13 @@ export class SessionManager {
           : null
         if (cancelledBeforePrompt()) return
         const plan = slash ? null : unfinishedPlan(live.thread, turn.entryId)
-        let wire = plan ? [{ type: 'text' as const, text: `${plan}\n\n` }, ...carried] : carried
+        const lacks =
+          slash || live.record.origin === 'subagent' ? null : mcpNote(live, turn.turnId, this.deps)
+        const notes = [lacks, plan].filter((note) => note !== null)
+        let wire = [
+          ...notes.map((note) => ({ type: 'text' as const, text: `${note}\n\n` })),
+          ...carried,
+        ]
         if (ahead) {
           live.record.memorySentTo = live.record.acpSessionId
           if (
@@ -32636,43 +32655,18 @@ export class SessionManager {
       },
     ])
     this.maybeAppendFileAccessFallback(live, stopReason)
-    this.maybeNoticeAgyMcpBlocked(live, stopReason)
+    this.noticeMcp(live, stopReason)
     return id
   }
 
-  /**
-   * Surfaces a one-time warning when Google Antigravity completes a turn without ever connecting
-   * to the local Kettu HTTP MCP server it was handed (e.g. when Google Workspace Admin Controls
-   * silently disable MCP servers for the signed-in account).
-   */
-  private maybeNoticeAgyMcpBlocked(live: Live, stopReason: StopReason | null): void {
-    if (stopReason !== 'end_turn' && stopReason !== 'max_tokens') return
-    if (live.closing || this.stopped) return
-    if (live.record.origin === 'subagent') return
-    const { agentId } = live.record
-    if (harnessOf(agentId) !== 'antigravity') return
-    if (live.agyMcpNoticeAgentId === agentId) return
-    if (this.deps.mcp?.hasConnected?.(live.id) !== false) return
-
-    live.agyMcpNoticeAgentId = agentId
-    const agent = this.deps.agents.name(agentId)
-    this.deps.diagnostics.log(
-      'warn',
-      `Session ${live.id} (${agentId}): Antigravity completed a turn without connecting to Kettu HTTP MCP`,
-    )
-    this.emit(live, [
-      {
-        op: 'entry.add',
-        entry: {
-          kind: 'notice',
-          id: this.nextId(live),
-          severity: 'warning',
-          title: t('antigravity.mcpBlocked.title', { agent }),
-          description: t('antigravity.mcpBlocked.description', { agent }),
-          after: agentEntryBefore(live.thread),
-        },
-      },
-    ])
+  private noticeMcp(live: Live, stopReason: StopReason | null): void {
+    if (live.closing || this.stopped || live.record.origin === 'subagent') return
+    for (const notice of mcpNotices(live, stopReason, this.deps)) {
+      const entry = { kind: 'notice' as const, id: this.nextId(live), ...notice }
+      this.emit(live, [
+        { op: 'entry.add', entry: { ...entry, after: agentEntryBefore(live.thread) } },
+      ])
+    }
   }
 
   /** 取会话当前有效的模型配置选项；若配置中的模型值为空串，则回退到持久化记录的 model。 */
@@ -37762,6 +37756,7 @@ export class SessionManager {
     request: PermissionRequest,
     signal: AbortSignal,
   ): Promise<PermissionAnswer> {
+    if (isPastRequest(live, request, this.live, this.records)) return Promise.resolve('cancelled')
     this.applyOutput(live, request.output)
     if (live.turn && !live.turn.ended) this.noteTurnStreamActivity(live.turn)
     // The user already stopped this turn or closed the session: the request is moot.

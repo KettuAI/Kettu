@@ -1229,29 +1229,34 @@ describe('channel chats of a Bot', () => {
   })
 
   it("stops work a group's chat handed out at the time limit, as other outside work", async () => {
-    await manager.dispose()
-    manager = makeManager({ minuteMs: 2 })
-    await manager.load()
     const { botId, chat } = await joinedGroup()
-    // 显式开启可选超时护栏（60 × 2ms = 120ms）后，外部群聊派出的工作会话到点应被中止，避免 15ms 在高负载下抢在 dispatch 返回前触发竞态。
     await manager.update(botId, { limits: { timeLimitMinutes: 60 } })
-    const work = await manager.dispatch({
-      botId,
-      targetHostId: null,
-      projectPath: '',
-      workspace: true,
-      title: 'Check staging',
-      prompt: 'Check staging',
-      source: { kind: 'main', sessionId: chat.sessionId!, hostId: null },
-    })
-    expect(work.status).toBe('running')
-    await vi.waitFor(async () => {
-      const ended = (await manager.workOf(botId)).find((r) => r.id === work.id)
-      expect(ended).toMatchObject({
-        status: 'failed',
-        error: expect.stringContaining('time limit'),
+    // The limit runs from when the work starts, so its clock stands still until that was checked.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const work = await manager.dispatch({
+        botId,
+        targetHostId: null,
+        projectPath: '',
+        workspace: true,
+        title: 'Check staging',
+        prompt: 'Check staging',
+        source: { kind: 'main', sessionId: chat.sessionId!, hostId: null },
       })
-    })
+      const found = async () => (await manager.workOf(botId)).find((r) => r.id === work.id)
+      expect(work.status).toBe('running')
+      vi.advanceTimersByTime(59 * 60_000)
+      expect((await found())?.status).toBe('running')
+      vi.advanceTimersByTime(60_000)
+      await vi.waitFor(async () =>
+        expect(await found()).toMatchObject({
+          status: 'failed',
+          error: expect.stringContaining('time limit'),
+        }),
+      )
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it("marks the Bot unread when a chat's turn ends while it is not shown", async () => {
