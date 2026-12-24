@@ -4771,7 +4771,14 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   // New values for the parameters a page declares, written into its file as the user's version;
   // `conflict` when the file changed since `baseVersion`.
   'artifacts.setParams': {
-    params: { id: string; baseVersion: number; path: string; values: Record<string, ParamValue> }
+    params: {
+      id: string
+      baseVersion: number
+      path: string
+      values: Record<string, ParamValue>
+      /** The window that saves, as `artifacts.edits` names it. */
+      client?: string
+    }
     result: { version: number }
   }
   // The user's direct edit of one element as a new version; `conflict` when the file changed since
@@ -4785,6 +4792,8 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
       offset: number
       style: PreviewStyle | null
       text: string | null
+      /** The window that saves, as `artifacts.edits` names it. */
+      client?: string
     }
     result: { version: number }
   }

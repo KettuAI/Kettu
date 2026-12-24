@@ -60,6 +60,7 @@ import {
 } from '@renderer/stores/artifact-viewer'
 import { isHostReturning, useSaysHostAway } from '@renderer/features/shell/host-notice'
 import { setDeckSlide, useDeckSlide } from '@renderer/stores/artifact-deck'
+import { claimDrafts } from '@renderer/stores/artifact-drafts'
 import { unsavedOf } from '@renderer/stores/artifact-unsaved'
 import {
   restoreArtifact,
@@ -298,14 +299,23 @@ export default function ArtifactViewer(place: ViewerPlace) {
   useEffect(() => () => editor?.dispose(), [editor])
   // A change that did not save before the viewer was left shows again where it was made.
   useEffect(() => {
-    const kept = unsavedOf(id)
-    if (kept.length === 0) return
-    const params = kept.find((change) => change.kind === 'params')
-    if (params?.kind === 'params')
-      setViewerState(id, { right: 'tweaks', selection: [params.frame] })
-    if (kept.some((change) => change.kind !== 'params')) setViewerState(id, { mode: 'edit' })
-    const element = kept.find((change) => change.kind === 'element')
-    if (editor && element?.kind === 'element') editor.repick(element.page, element.src)
+    let live = true
+    const show = (): void => {
+      const kept = unsavedOf(id)
+      if (!live || kept.length === 0) return
+      const params = kept.find((change) => change.kind === 'params')
+      if (params?.kind === 'params')
+        setViewerState(id, { right: 'tweaks', selection: [params.frame] })
+      if (kept.some((change) => change.kind !== 'params')) setViewerState(id, { mode: 'edit' })
+      const element = kept.find((change) => change.kind === 'element')
+      if (editor && element?.kind === 'element') editor.repick(element.page, element.src)
+    }
+    show()
+    // One a window before this one left, as when Kettu quit.
+    void claimDrafts(id).then((claimed) => claimed && show())
+    return () => {
+      live = false
+    }
   }, [id, editor])
   // Pins and the picked outline take the theme's colors, again when the color mode changes.
   const dark = useDark()

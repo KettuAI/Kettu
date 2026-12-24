@@ -13,6 +13,11 @@ import type { CanvasOp } from './canvas-doc'
 export const EDITS_STATES = ['pending', 'saved', 'left'] as const
 export type EditsState = (typeof EDITS_STATES)[number]
 
+/** Whether `value` can be the id a window gives itself, as it tells of its edits and saves them. */
+export function isEditsClient(value: string): boolean {
+  return /^[A-Za-z0-9_-]{1,64}$/.test(value)
+}
+
 /** How long the host waits for the windows it asked to save. */
 export const EDITS_WAIT_MS = 5_000
 /** How long a window gives its own editors, so its answer reaches a waiting host in time. */
