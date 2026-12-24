@@ -427,9 +427,6 @@ function SkillInstructionsSection({ id }: { id: string }) {
     <ListingReadme
       heading="SKILL.md"
       original={{ lang: guessLanguage(body), text: body }}
-      render={(text) => (
-        <Markdown markdown={text} className="markdown-compact" hardBreaks={false} />
-      )}
       foot={foot}
     />
   )
@@ -731,7 +728,6 @@ function ManagedSkillListing({
         ) : (
           <ListingReadme
             original={{ lang: guessLanguage(description ?? ''), text: description ?? '' }}
-            render={(text) => <p className="mx-prose">{text}</p>}
             foot={<span>{t('skill.howItWorks')}</span>}
           />
         )}
