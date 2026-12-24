@@ -130,7 +130,7 @@ export function PrDiscussionsView({
         )}
         <GitIconButton
           icon={RefreshIcon}
-          label={t('common:actions.refresh')}
+          label={t('pane.pr.discussions.refresh')}
           inRow
           busy={discussions.loading}
           onClick={handleRefresh}

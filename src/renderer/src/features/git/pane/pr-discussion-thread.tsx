@@ -192,7 +192,7 @@ export function PrDiscussionThread({
               onClick={() => onOpenLocation?.(thread)}
               title={lineLabel ? `${thread.path}:${lineLabel}` : thread.path}
             >
-              <FileTypeIcon path={thread.path} size={16} />
+              <FileTypeIcon path={thread.path} className="size-4 shrink-0" />
               <span className="truncate font-medium text-primary">{fileParts.name}</span>
               {fileParts.dir && (
                 <span className="min-w-0 flex-1 truncate text-small text-tertiary">

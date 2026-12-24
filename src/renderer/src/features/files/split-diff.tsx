@@ -28,6 +28,7 @@ import {
   findNextChangeFromScroll,
   scrollTopForChange,
   scrollTopForSegmentLine,
+  scrollTopForSideLine,
   searchSplitDiff,
   stripLineEol,
   visibleRibbonBounds,
@@ -41,6 +42,7 @@ import {
   type SplitDiffLayout,
   type SplitFindLineSpan,
   type SplitFindMatch,
+  type SplitLineAnnotation,
 } from '@shared/split-diff'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
 import { isMod } from '@renderer/lib/platform'
@@ -58,8 +60,17 @@ export interface SplitDiffCommitHeader {
   subject: string | null
 }
 
+export interface SplitDiffNoteSpec {
+  key: string
+  side: 'left' | 'right'
+  lineNumber: number
+  /** Initial height estimate before ResizeObserver measures the rendered block. */
+  initialHeight: number
+}
+
 export interface SplitDiffHandle {
   scrollToChange: (index: number) => void
+  scrollToLine: (side: 'left' | 'right', lineNumber: number) => void
   nextChangeFromScroll: (direction: 1 | -1) => number
   scrollToMatchIndex: (index: number) => void
   expandFold: (key: string) => void
@@ -86,7 +97,7 @@ const DEFAULT_MEASURED: MeasuredMetrics = {
 }
 
 interface VirtualRowItem {
-  kind: 'line' | 'fold'
+  kind: 'line' | 'fold' | 'note'
   key: string
   y: number
   /** 0-based index into oldLines or newLines (only when kind === 'line'). */
@@ -100,6 +111,8 @@ interface VirtualRowItem {
   foldKey: string
   foldCount: number
   expandable: boolean
+  /** Only when kind === 'note'. */
+  noteKey: string
 }
 
 function measureMetrics(root: HTMLElement): MeasuredMetrics {
@@ -173,6 +186,26 @@ function collectVisibleRows(
     const seg = layout.segments[segIdx]!
     const segY = side === 'left' ? seg.yl : seg.yr
 
+    if (seg.kind === 'note') {
+      if (seg.side === side) {
+        items.push({
+          kind: 'note',
+          key: `${side}:note:${seg.key}`,
+          y: segY,
+          lineIndex: -1,
+          lineNumber: seg.lineNumber,
+          text: '',
+          changeKind: null,
+          changeIndex: null,
+          foldKey: '',
+          foldCount: 0,
+          expandable: false,
+          noteKey: seg.key,
+        })
+      }
+      continue
+    }
+
     if (seg.kind === 'fold') {
       items.push({
         kind: 'fold',
@@ -186,6 +219,7 @@ function collectVisibleRows(
         foldKey: seg.key,
         foldCount: seg.count,
         expandable: seg.expandable,
+        noteKey: '',
       })
       continue
     }
@@ -211,6 +245,7 @@ function collectVisibleRows(
           foldKey: '',
           foldCount: 0,
           expandable: false,
+          noteKey: '',
         })
       }
       continue
@@ -226,10 +261,59 @@ function collectVisibleRows(
       })
       continue
     }
-    const startK = Math.max(0, Math.floor((minY - segY) / layout.rowHeight))
-    const endK = Math.min(count - 1, Math.ceil((maxY - segY) / layout.rowHeight))
     const baseIndex = side === 'left' ? seg.oldIndex : seg.newIndex
     const baseLine = side === 'left' ? seg.oldLine : seg.newLine
+    const sideNotes = seg.notes?.filter((note) => note.side === side)
+    if (sideNotes && sideNotes.length > 0) {
+      let extra = 0
+      let noteIdx = 0
+      for (let k = 0; k < count; k++) {
+        const y = segY + k * layout.rowHeight + extra
+        if (y + layout.rowHeight >= minY && y <= maxY) {
+          const lineIndex = baseIndex + k
+          if (lineIndex < firstLine) firstLine = lineIndex
+          if (lineIndex > lastLine) lastLine = lineIndex
+          items.push({
+            kind: 'line',
+            key: `${side}:L${baseLine + k}`,
+            y,
+            lineIndex,
+            lineNumber: baseLine + k,
+            text: stripLineEol(lines[lineIndex] ?? ''),
+            changeKind: seg.changeKind,
+            changeIndex: seg.changeIndex,
+            foldKey: '',
+            foldCount: 0,
+            expandable: false,
+            noteKey: '',
+          })
+        }
+        while (noteIdx < sideNotes.length && sideNotes[noteIdx]!.afterOffset === k) {
+          const note = sideNotes[noteIdx]!
+          if (note.y + note.height >= minY && note.y <= maxY) {
+            items.push({
+              kind: 'note',
+              key: `${side}:note:${note.key}`,
+              y: note.y,
+              lineIndex: -1,
+              lineNumber: note.lineNumber,
+              text: '',
+              changeKind: null,
+              changeIndex: null,
+              foldKey: '',
+              foldCount: 0,
+              expandable: false,
+              noteKey: note.key,
+            })
+          }
+          extra += note.height
+          noteIdx++
+        }
+      }
+      continue
+    }
+    const startK = Math.max(0, Math.floor((minY - segY) / layout.rowHeight))
+    const endK = Math.min(count - 1, Math.ceil((maxY - segY) / layout.rowHeight))
     for (let k = startK; k <= endK; k++) {
       const lineIndex = baseIndex + k
       if (lineIndex < firstLine) firstLine = lineIndex
@@ -246,6 +330,7 @@ function collectVisibleRows(
         foldKey: '',
         foldCount: 0,
         expandable: false,
+        noteKey: '',
       })
     }
   }
@@ -300,7 +385,7 @@ function paintSvgRibbons(
     let activeGeom: { kind: SplitChangeKind; top: string; bottom: string } | null = null
     for (let i = bounds[0]; i <= bounds[1]; i++) {
       const seg = layout.segments[i]!
-      if (seg.kind === 'same') continue
+      if (seg.kind === 'same' || seg.kind === 'note') continue
       const geom = buildRibbonGeometry(seg, offsetLeft, offsetRight, gutterWidth, numberWidth)
       if (seg.kind === 'fold') {
         emit('ksd__ribbon', 'fold', geom.fillPath)
@@ -426,6 +511,42 @@ function getCachedWordHighlights(
   return result
 }
 
+function SplitNoteHost({
+  noteKey,
+  y,
+  onMeasure,
+  children,
+}: {
+  noteKey: string
+  y: number
+  onMeasure: (key: string, height: number) => void
+  children: ReactNode
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const report = () => {
+      const height = Math.ceil(el.getBoundingClientRect().height)
+      if (height > 0) onMeasure(noteKey, height)
+    }
+    report()
+    const observer = new ResizeObserver(report)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [noteKey, onMeasure])
+  return (
+    <div
+      ref={ref}
+      className="ksd__note"
+      style={{ top: y }}
+      onPointerDown={(event) => event.stopPropagation()}
+    >
+      {children}
+    </div>
+  )
+}
+
 function SplitDiffImpl({
   fileDiff,
   path,
@@ -441,6 +562,8 @@ function SplitDiffImpl({
   controllerRef,
   scrollerRef,
   overview,
+  notes,
+  renderNote,
   bottomPadding = 36,
 }: {
   fileDiff: FileDiffMetadata
@@ -458,6 +581,9 @@ function SplitDiffImpl({
   scrollerRef: RefObject<HTMLDivElement | null>
   /** Overview distribution strip rendered beside the scroller. */
   overview: ReactNode
+  /** Inline review discussions anchored beneath lines of either side. */
+  notes?: readonly SplitDiffNoteSpec[]
+  renderNote?: (key: string) => ReactNode
   /** Extra space below the last line so floating bars never cover it. */
   bottomPadding?: number
 }) {
@@ -478,6 +604,26 @@ function SplitDiffImpl({
   const [viewportSize, setViewportSize] = useState({ height: 600, paneWidth: 400 })
   const [expandedFolds, setExpandedFolds] = useState<ReadonlySet<string>>(() => new Set())
   const [windowOffsets, setWindowOffsets] = useState({ left: 0, right: 0 })
+  const [noteHeights, setNoteHeights] = useState<Record<string, number>>({})
+
+  const handleMeasureNote = useCallback((key: string, height: number) => {
+    setNoteHeights((prev) =>
+      Math.abs((prev[key] ?? 0) - height) < 1 ? prev : { ...prev, [key]: height },
+    )
+  }, [])
+
+  const splitAnnotations = useMemo<SplitLineAnnotation[]>(
+    () =>
+      notes && notes.length > 0
+        ? notes.map((note) => ({
+            key: note.key,
+            side: note.side,
+            lineNumber: note.lineNumber,
+            height: noteHeights[note.key] ?? note.initialHeight,
+          }))
+        : [],
+    [notes, noteHeights],
+  )
 
   const scrollXRef = useRef(0)
   const currentChangeRef = useRef(currentChange)
@@ -502,8 +648,18 @@ function SplitDiffImpl({
           padTop: metrics.padTop,
           padBottom: metrics.padBottom + bottomPadding,
         },
+        splitAnnotations,
       ),
-    [oldLines, newLines, fileDiff.hunks, fileDiff.isPartial, expandedFolds, metrics, bottomPadding],
+    [
+      oldLines,
+      newLines,
+      fileDiff.hunks,
+      fileDiff.isPartial,
+      expandedFolds,
+      metrics,
+      bottomPadding,
+      splitAnnotations,
+    ],
   )
   const layoutRef = useRef(layout)
   const metricsRef = useRef(metrics)
@@ -764,6 +920,18 @@ function SplitDiffImpl({
         viewport.scrollTop = target
         paintScroll(target, true)
       },
+      scrollToLine: (side: 'left' | 'right', lineNumber: number) => {
+        const viewport = scrollerRef.current
+        if (!viewport) return
+        const target = scrollTopForSideLine(
+          layoutRef.current,
+          side,
+          lineNumber,
+          viewportHeightRef.current,
+        )
+        viewport.scrollTop = target
+        paintScroll(target, true)
+      },
       nextChangeFromScroll: (direction: 1 | -1) => {
         const viewport = scrollerRef.current
         if (!viewport) return -1
@@ -841,6 +1009,7 @@ function SplitDiffImpl({
     if (!selection || selection.isCollapsed) return
     const anchor = selection.anchorNode
     const anchorEl = anchor instanceof Element ? anchor : anchor?.parentElement
+    if (anchorEl?.closest('.ksd__note')) return
     const pane =
       anchorEl?.closest<HTMLElement>('.ksd__pane') ??
       (activeSideRef.current === 'left' ? leftPaneRef.current : rightPaneRef.current)
@@ -853,6 +1022,9 @@ function SplitDiffImpl({
 
   const onKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return
+    if (event.target instanceof Element && event.target.closest('textarea, input, .ksd__note')) {
+      return
+    }
     if (isMod(event) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'a') {
       const layer = activeSideRef.current === 'left' ? leftLayerRef.current : rightLayerRef.current
       if (!layer) return
@@ -919,6 +1091,19 @@ function SplitDiffImpl({
   const renderSideRows = (side: 'left' | 'right', visible: typeof leftVisible) => {
     const findMap = side === 'left' ? findResult?.leftByLine : findResult?.rightByLine
     return visible.items.map((item) => {
+      if (item.kind === 'note') {
+        if (!renderNote) return null
+        return (
+          <SplitNoteHost
+            key={item.key}
+            noteKey={item.noteKey}
+            y={item.y}
+            onMeasure={handleMeasureNote}
+          >
+            {renderNote(item.noteKey)}
+          </SplitNoteHost>
+        )
+      }
       if (item.kind === 'fold') {
         const label =
           item.foldCount > 0
@@ -999,6 +1184,7 @@ function SplitDiffImpl({
   const renderSideNumbers = (side: 'left' | 'right', visible: typeof leftVisible) => {
     const wide = side === 'left' ? wideLeftNums : wideRightNums
     return visible.items.map((item) => {
+      if (item.kind === 'note') return null
       if (item.kind === 'fold') {
         return <div key={item.key} className="ksd__num ksd__num--fold" style={{ top: item.y }} />
       }

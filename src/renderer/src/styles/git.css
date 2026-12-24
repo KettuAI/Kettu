@@ -809,9 +809,14 @@
   margin-bottom: 0;
 }
 .kg-pr-md__link {
-  color: var(--text-accent);
+  color: var(--link);
   text-decoration: underline;
+  text-decoration-color: var(--border-strong);
   text-underline-offset: 2px;
+}
+.kg-pr-md__link:hover {
+  color: var(--link-hover);
+  text-decoration-color: currentcolor;
 }
 .kg-disc__actions {
   display: flex;
@@ -849,7 +854,7 @@
   margin: 0;
   padding-inline-start: calc(24px * var(--spacing-scale));
   font-size: var(--text-small);
-  color: var(--text-danger);
+  color: var(--danger);
   overflow-wrap: anywhere;
 }
 .kg-disc__reply .kg-disc__err {

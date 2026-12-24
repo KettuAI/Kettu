@@ -327,6 +327,7 @@
       "changedFiles": "改动的文件",
       "unresolvedDiscussions": "未解决的讨论",
       "discussions": {
+        "refresh": "刷新讨论",
         "empty": "还没有讨论",
         "allResolved": "所有讨论都已解决",
         "loadFailed": "无法读取讨论",

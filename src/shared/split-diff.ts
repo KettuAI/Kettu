@@ -92,6 +92,39 @@ export interface SplitFoldSegment {
   hu: number
 }
 
+export interface SplitLineAnnotation {
+  key: string
+  side: 'left' | 'right'
+  /** 1-based line number after which the annotation appears. */
+  lineNumber: number
+  /** Measured height in px. */
+  height: number
+}
+
+export interface SplitNoteSegment {
+  kind: 'note'
+  key: string
+  side: 'left' | 'right'
+  lineNumber: number
+  yl: number
+  hl: number
+  yr: number
+  hr: number
+  u: number
+  hu: number
+}
+
+export interface SplitChangeNote {
+  key: string
+  side: 'left' | 'right'
+  lineNumber: number
+  /** 0-based line offset within the change segment after which this note renders. */
+  afterOffset: number
+  /** Top pixel Y on `side` in full-pane coordinates. */
+  y: number
+  height: number
+}
+
 export interface SplitChangeSegment {
   kind: 'change'
   /** 0-based index matching diffChanges(fileDiff).list[changeIndex]. */
@@ -109,9 +142,11 @@ export interface SplitChangeSegment {
   hr: number
   u: number
   hu: number
+  notes?: readonly SplitChangeNote[]
 }
 
-export type SplitSegment = SplitSameSegment | SplitFoldSegment | SplitChangeSegment
+export type SplitSegment =
+  SplitSameSegment | SplitFoldSegment | SplitChangeSegment | SplitNoteSegment
 
 export interface SplitDiffLayout {
   segments: readonly SplitSegment[]
@@ -202,10 +237,22 @@ export function buildSplitLayout(
   input: SplitDiffInput,
   expandedFolds: ReadonlySet<string>,
   metrics: SplitDiffMetrics = DEFAULT_SPLIT_METRICS,
+  annotations: readonly SplitLineAnnotation[] = [],
 ): SplitDiffLayout {
   const { rowHeight, foldHeight, padTop, padBottom } = metrics
   const contextLines = metrics.contextLines ?? DEFAULT_SPLIT_METRICS.contextLines
   const minFoldLines = metrics.minFoldLines ?? DEFAULT_SPLIT_METRICS.minFoldLines
+
+  const leftNotes = new Map<number, SplitLineAnnotation[]>()
+  const rightNotes = new Map<number, SplitLineAnnotation[]>()
+  for (const ann of annotations) {
+    if (ann.height <= 0 || ann.lineNumber < 1) continue
+    const map = ann.side === 'left' ? leftNotes : rightNotes
+    const list = map.get(ann.lineNumber)
+    if (list) list.push(ann)
+    else map.set(ann.lineNumber, [ann])
+  }
+  const hasNotes = leftNotes.size > 0 || rightNotes.size > 0
 
   const segments: SplitSegment[] = []
   const changes: SplitChangeSegment[] = []
@@ -213,7 +260,26 @@ export function buildSplitLayout(
   let yr = padTop
   let u = padTop
 
-  const pushSame = (
+  const pushNote = (ann: SplitLineAnnotation) => {
+    const h = ann.height
+    segments.push({
+      kind: 'note',
+      key: ann.key,
+      side: ann.side,
+      lineNumber: ann.lineNumber,
+      yl,
+      hl: h,
+      yr,
+      hr: h,
+      u,
+      hu: h,
+    })
+    yl += h
+    yr += h
+    u += h
+  }
+
+  const pushSamePlain = (
     oldIndex: number,
     newIndex: number,
     oldLine: number,
@@ -239,6 +305,45 @@ export function buildSplitLayout(
     yl += h
     yr += h
     u += h
+  }
+
+  const pushSame = (
+    oldIndex: number,
+    newIndex: number,
+    oldLine: number,
+    newLine: number,
+    count: number,
+  ) => {
+    if (count <= 0) return
+    if (!hasNotes) {
+      pushSamePlain(oldIndex, newIndex, oldLine, newLine, count)
+      return
+    }
+    let runStart = 0
+    for (let k = 0; k < count; k++) {
+      const lAnns = leftNotes.get(oldLine + k)
+      const rAnns = rightNotes.get(newLine + k)
+      if (!lAnns && !rAnns) continue
+      pushSamePlain(
+        oldIndex + runStart,
+        newIndex + runStart,
+        oldLine + runStart,
+        newLine + runStart,
+        k - runStart + 1,
+      )
+      if (lAnns) for (const ann of lAnns) pushNote(ann)
+      if (rAnns) for (const ann of rAnns) pushNote(ann)
+      runStart = k + 1
+    }
+    if (runStart < count) {
+      pushSamePlain(
+        oldIndex + runStart,
+        newIndex + runStart,
+        oldLine + runStart,
+        newLine + runStart,
+        count - runStart,
+      )
+    }
   }
 
   const pushFold = (
@@ -281,8 +386,43 @@ export function buildSplitLayout(
     newCount: number,
   ) => {
     const changeKind: SplitChangeKind = oldCount === 0 ? 'add' : newCount === 0 ? 'gone' : 'mod'
-    const hl = oldCount * rowHeight
-    const hr = newCount * rowHeight
+    let extraLeft = 0
+    let extraRight = 0
+    const notes: SplitChangeNote[] = []
+    if (hasNotes) {
+      for (let k = 0; k < oldCount; k++) {
+        const lAnns = leftNotes.get(oldLine + k)
+        if (!lAnns) continue
+        for (const ann of lAnns) {
+          notes.push({
+            key: ann.key,
+            side: 'left',
+            lineNumber: oldLine + k,
+            afterOffset: k,
+            y: yl + (k + 1) * rowHeight + extraLeft,
+            height: ann.height,
+          })
+          extraLeft += ann.height
+        }
+      }
+      for (let k = 0; k < newCount; k++) {
+        const rAnns = rightNotes.get(newLine + k)
+        if (!rAnns) continue
+        for (const ann of rAnns) {
+          notes.push({
+            key: ann.key,
+            side: 'right',
+            lineNumber: newLine + k,
+            afterOffset: k,
+            y: yr + (k + 1) * rowHeight + extraRight,
+            height: ann.height,
+          })
+          extraRight += ann.height
+        }
+      }
+    }
+    const hl = oldCount * rowHeight + extraLeft
+    const hr = newCount * rowHeight + extraRight
     const hu = Math.max(hl, hr)
     const seg: SplitChangeSegment = {
       kind: 'change',
@@ -300,6 +440,7 @@ export function buildSplitLayout(
       hr,
       u,
       hu,
+      ...(notes.length > 0 ? { notes } : {}),
     }
     segments.push(seg)
     changes.push(seg)
@@ -371,6 +512,14 @@ export function buildSplitLayout(
       }
     }
 
+    const foldHasNotes = (oldStart: number, newStart: number, len: number): boolean => {
+      if (!hasNotes) return false
+      for (let k = 0; k < len; k++) {
+        if (leftNotes.has(oldStart + k) || rightNotes.has(newStart + k)) return true
+      }
+      return false
+    }
+
     const emitUnchanged = (
       oldIndex: number,
       newIndex: number,
@@ -383,7 +532,11 @@ export function buildSplitLayout(
       const keepAfter = isLast ? 0 : contextLines
       const hidden = count - keepBefore - keepAfter
       const key = `fold:${oldIndex + keepBefore + 1}:${newIndex + keepBefore + 1}`
-      if (hidden >= minFoldLines && !expandedFolds.has(key)) {
+      if (
+        hidden >= minFoldLines &&
+        !expandedFolds.has(key) &&
+        !foldHasNotes(oldIndex + keepBefore + 1, newIndex + keepBefore + 1, hidden)
+      ) {
         pushSame(oldIndex, newIndex, oldIndex + 1, newIndex + 1, keepBefore)
         pushFold(
           key,
@@ -598,10 +751,57 @@ export function scrollTopForSegmentLine(
   const seg = layout.segments[segIndex]
   if (!seg) return 0
   const localY =
-    seg.kind === 'fold'
+    seg.kind === 'fold' || seg.kind === 'note'
       ? seg.hu / 2
       : Math.min(seg.hu, lineOffset * layout.rowHeight + layout.rowHeight / 2)
   return scrollTopForUnifiedY(layout, seg.u + localY, viewportHeight)
+}
+
+/** Computes a `scrollTop` that scrolls `(side, lineNumber)` (and any note under it) into view. */
+export function scrollTopForSideLine(
+  layout: SplitDiffLayout,
+  side: 'left' | 'right',
+  lineNumber: number,
+  viewportHeight: number,
+): number {
+  for (let i = 0; i < layout.segments.length; i++) {
+    const seg = layout.segments[i]!
+    if (seg.kind === 'note') {
+      if (seg.side === side && seg.lineNumber === lineNumber) {
+        return scrollTopForUnifiedY(layout, seg.u, viewportHeight)
+      }
+      continue
+    }
+    if (seg.kind === 'same') {
+      const start = side === 'left' ? seg.oldLine : seg.newLine
+      if (lineNumber >= start && lineNumber < start + seg.count) {
+        return scrollTopForSegmentLine(layout, i, lineNumber - start, viewportHeight)
+      }
+      continue
+    }
+    if (seg.kind === 'change') {
+      const start = side === 'left' ? seg.oldLine : seg.newLine
+      const count = side === 'left' ? seg.oldCount : seg.newCount
+      if (count > 0 && lineNumber >= start && lineNumber < start + count) {
+        const offset = lineNumber - start
+        let localY = offset * layout.rowHeight + layout.rowHeight / 2
+        if (seg.notes) {
+          for (const note of seg.notes) {
+            if (note.side === side && note.afterOffset < offset) localY += note.height
+          }
+        }
+        return scrollTopForUnifiedY(layout, seg.u + Math.min(seg.hu, localY), viewportHeight)
+      }
+      continue
+    }
+    if (seg.kind === 'fold') {
+      const start = side === 'left' ? seg.oldLine : seg.newLine
+      if (seg.count > 0 && lineNumber >= start && lineNumber < start + seg.count) {
+        return scrollTopForUnifiedY(layout, seg.u + seg.hu / 2, viewportHeight)
+      }
+    }
+  }
+  return 0
 }
 
 /**
@@ -1045,6 +1245,8 @@ export function searchSplitDiff(
           break outer
         }
       }
+    } else if (seg.kind === 'note') {
+      continue
     } else if (seg.kind === 'fold') {
       if (!seg.expandable || seg.oldIndex < 0 || seg.newIndex < 0) continue
       for (let k = 0; k < seg.count; k++) {

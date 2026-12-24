@@ -338,6 +338,7 @@
       "changedFiles": "Changed files",
       "unresolvedDiscussions": "Unresolved discussions",
       "discussions": {
+        "refresh": "Refresh discussions",
         "empty": "No discussions yet",
         "allResolved": "All discussions are resolved",
         "loadFailed": "Couldn’t load discussions",

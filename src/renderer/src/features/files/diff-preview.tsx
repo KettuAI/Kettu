@@ -8,7 +8,12 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react'
-import { DIFFS_TAG_NAME, type FileDiffMetadata, type SelectedLineRange } from '@pierre/diffs'
+import {
+  DIFFS_TAG_NAME,
+  type DiffLineAnnotation,
+  type FileDiffMetadata,
+  type SelectedLineRange,
+} from '@pierre/diffs'
 import {
   ArrowDown01Icon,
   ArrowUp01Icon,
@@ -21,7 +26,10 @@ import {
 import { useTranslation } from 'react-i18next'
 import { prepareDiffTabView } from '@shared/inline-diff-model'
 import { mediaKindOfName } from '@shared/media'
+import type { PullRequest } from '@shared/git'
+import type { PullRequestDiscussionThread } from '@shared/git-discussions'
 import type { ShownDiffEncoding } from '@shared/text-encoding'
+import { emitAppEvent } from '@renderer/app/events'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Button } from '@renderer/components/ui/button'
 import {
@@ -31,11 +39,19 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { handOffDiscussionText } from '@renderer/features/git/hand-off'
+import { PrDiscussionThread } from '@renderer/features/git/pane/pr-discussion-thread'
+import {
+  discussionsForFile,
+  usePullRequestDiscussionsByUrl,
+} from '@renderer/features/git/pane/pr-discussions-data'
 import { LineCounts } from '@renderer/features/git/parts/counts'
+import { LinkSessionContext } from '@renderer/features/session/open-link'
 import { useWideEnough } from '@renderer/features/session/markdown/use-wide-enough'
 import { PaneContext, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
 import { isMac, isMod } from '@renderer/lib/platform'
 import { setFileDiffStyle, useFileDiffStyle, type DiffStyle } from '@renderer/stores/diff-style'
+import { useGitStore } from '@renderer/stores/git'
 import {
   diffId,
   diffKey,
@@ -47,12 +63,19 @@ import {
 } from '@renderer/stores/files'
 import { addPreviewChatContext, usePreviewFloatingChat } from '@renderer/stores/preview-chat'
 import type { EncodingTarget } from '@renderer/stores/text-encodings'
-import type { DocTab } from '@renderer/stores/view'
+import { panelSession, type DocTab } from '@renderer/stores/view'
 import { EncodingPassedOver, EncodingSubmenu } from './encoding-menu'
 import { FileTypeIcon } from './file-type-icon'
 import { PathCopy } from './file-header'
 import type { AnchorRect } from './file-note-model'
 import { diffChanges } from './diff-changes'
+import {
+  anchorFileDiscussions,
+  discussionOverviewMarks,
+  hasDiscussionOutsideHunks,
+  toUnifiedLineAnnotations,
+  type DiffDiscussionMark,
+} from './diff-discussions'
 import { DiffFindBar } from './diff-find-bar'
 import { DiffImagesView, type ImageLayout } from './diff-images'
 import { onlyWhitespaceDiffers, useParsedDiffTab } from './diff-nav'
@@ -80,7 +103,7 @@ import {
   clearFileFindMarks,
   setFileFindMarks,
 } from './markdown-find-marks'
-import { SplitDiff, type SplitDiffHandle } from './split-diff'
+import { SplitDiff, type SplitDiffHandle, type SplitDiffNoteSpec } from './split-diff'
 import { useDiffImages } from './use-diff-images'
 import { mentionLines, selectedLines, type MentionMiss } from './mention-lines'
 import { PreviewSelectionToolbar } from './preview-selection-toolbar'
@@ -474,10 +497,21 @@ function Changes({
   encoding?: ShownDiffEncoding
 }) {
   const { t } = useTranslation(['files', 'composer'])
+  const { t: tGit } = useTranslation('git')
   const bodyRef = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const splitRef = useRef<SplitDiffHandle | null>(null)
   const floatingChat = usePreviewFloatingChat()
+  const sessionId = panel ? panelSession(panel) : null
+  const repoPath = diff.repoPath ?? projectPath
+  const prUrl = diff.prUrl ?? null
+  const currentPr = useGitStore((s) => (prUrl ? (s.currentPr[repoPath] ?? null) : null))
+  const discussionsState = usePullRequestDiscussionsByUrl(
+    repoPath,
+    prUrl,
+    currentPr?.headOid ?? diff.ref ?? null,
+    prUrl !== null,
+  )
   const [selected, setSelected] = useState<SelectedLineRange | null>(null)
   const [lineAnchor, setLineAnchor] = useState<AnchorRect | null>(null)
   const [domSelection, setDomSelection] = useState<DiffDomSelection | null>(null)
@@ -497,6 +531,146 @@ function Changes({
   // A file with one side has nothing to lay beside it.
   const oneSided = fileDiff.type === 'new' || fileDiff.type === 'deleted'
   const isSplit = wide && !oneSided && chosen === 'split'
+  const fileDiscussions = useMemo(() => {
+    const threads = discussionsState.data?.threads
+    if (!prUrl || !threads || threads.length === 0) return []
+    return discussionsForFile(threads, diff.path, diff.oldPath)
+  }, [discussionsState.data?.threads, prUrl, diff.path, diff.oldPath])
+  const anchoredDiscussions = useMemo(
+    () => anchorFileDiscussions(fileDiscussions, fileDiff),
+    [fileDiscussions, fileDiff],
+  )
+  const discussionById = useMemo(
+    () => new Map(anchoredDiscussions.map((item) => [item.thread.id, item.thread])),
+    [anchoredDiscussions],
+  )
+  const discussionMarks = useMemo(
+    () => discussionOverviewMarks(anchoredDiscussions, fileDiff, changes, isSplit),
+    [anchoredDiscussions, fileDiff, changes, isSplit],
+  )
+  const splitNotes = useMemo<SplitDiffNoteSpec[]>(
+    () =>
+      anchoredDiscussions.map((item) => ({
+        key: item.thread.id,
+        side: item.side,
+        lineNumber: item.lineNumber,
+        initialHeight: item.thread.resolved ? 27 : 136,
+      })),
+    [anchoredDiscussions],
+  )
+  const unifiedAnnotations = useMemo(
+    () => (isSplit ? undefined : toUnifiedLineAnnotations(anchoredDiscussions)),
+    [isSplit, anchoredDiscussions],
+  )
+  const expandUnchangedForDiscussions = useMemo(
+    () => !isSplit && hasDiscussionOutsideHunks(anchoredDiscussions, fileDiff),
+    [isSplit, anchoredDiscussions, fileDiff],
+  )
+
+  const prForHandOff = useMemo<PullRequest | null>(() => {
+    if (!prUrl) return null
+    if (currentPr && currentPr.url === prUrl) return currentPr
+    const numMatch = /\/(?:pull|merge_requests)\/(\d+)\/?$/.exec(prUrl)
+    if (!numMatch) return null
+    const provider =
+      discussionsState.data?.provider ?? (prUrl.includes('/merge_requests/') ? 'gitlab' : 'github')
+    return {
+      provider,
+      url: prUrl,
+      owner: '',
+      repo: '',
+      number: Number(numMatch[1]),
+      title: '',
+      state: 'open',
+      head: '',
+      base: '',
+      checks: { state: 'none', passed: 0, failed: 0, pending: 0, runs: [] },
+      review: null,
+      mergeable: 'unknown',
+      updatedAt: 0,
+      author: null,
+      createdAt: 0,
+      mergedAt: null,
+      closedAt: null,
+      additions: 0,
+      deletions: 0,
+      changedFiles: 0,
+    }
+  }, [prUrl, currentPr, discussionsState.data?.provider])
+
+  const handleDiscussionHandOff = useCallback(
+    (thread: PullRequestDiscussionThread) => {
+      if (!prForHandOff) return
+      const text = handOffDiscussionText(prForHandOff, thread, tGit)
+      if (text) emitAppEvent({ kind: 'insert-into-composer', sessionId, text })
+    },
+    [prForHandOff, sessionId, tGit],
+  )
+
+  const renderSplitNote = useCallback(
+    (key: string) => {
+      const thread = discussionById.get(key)
+      if (!thread || !prUrl) return null
+      return (
+        <LinkSessionContext value={sessionId}>
+          <PrDiscussionThread
+            projectPath={repoPath}
+            prUrl={prUrl}
+            thread={thread}
+            foldWhenResolved
+            onHandOff={prForHandOff ? handleDiscussionHandOff : undefined}
+          />
+        </LinkSessionContext>
+      )
+    },
+    [discussionById, prUrl, sessionId, repoPath, prForHandOff, handleDiscussionHandOff],
+  )
+
+  const renderUnifiedAnnotation = useCallback(
+    (annotation: DiffLineAnnotation<PullRequestDiscussionThread>) => {
+      const thread = annotation.metadata
+      if (!thread || !prUrl) return null
+      return (
+        <div className="ksd__note-unified">
+          <LinkSessionContext value={sessionId}>
+            <PrDiscussionThread
+              projectPath={repoPath}
+              prUrl={prUrl}
+              thread={thread}
+              foldWhenResolved
+              onHandOff={prForHandOff ? handleDiscussionHandOff : undefined}
+            />
+          </LinkSessionContext>
+        </div>
+      )
+    },
+    [prUrl, sessionId, repoPath, prForHandOff, handleDiscussionHandOff],
+  )
+
+  const handleGoToDiscussion = useCallback(
+    (mark: DiffDiscussionMark) => {
+      if (isSplit) {
+        splitRef.current?.scrollToLine(mark.side, mark.lineNumber)
+        return
+      }
+      const viewport = scroller.current
+      if (!viewport) return
+      const el = viewport.querySelector<HTMLElement>(`[data-thread-id="${CSS.escape(mark.id)}"]`)
+      if (el) {
+        const rect = el.getBoundingClientRect()
+        const bounds = viewport.getBoundingClientRect()
+        viewport.scrollTop = Math.max(
+          0,
+          viewport.scrollTop + rect.top - bounds.top - bounds.height / 3,
+        )
+        return
+      }
+      const ratio = mark.top / 100
+      viewport.scrollTop = Math.max(0, ratio * viewport.scrollHeight - viewport.clientHeight / 3)
+    },
+    [isSplit],
+  )
+
   const stepper = useChangeStepper(projectPath, diff, scroller, changes, splitRef, isSplit)
   useLayoutEffect(() => {
     stepperRef.current = stepper
@@ -760,7 +934,18 @@ function Changes({
               onFindSummary={handleFindSummary}
               controllerRef={splitRef}
               scrollerRef={scroller}
-              overview={<DiffOverview changes={changes} split gone={false} onGoTo={stepper.goTo} />}
+              notes={splitNotes.length > 0 ? splitNotes : undefined}
+              renderNote={splitNotes.length > 0 ? renderSplitNote : undefined}
+              overview={
+                <DiffOverview
+                  changes={changes}
+                  split
+                  gone={false}
+                  onGoTo={stepper.goTo}
+                  discussions={discussionMarks.length > 0 ? discussionMarks : undefined}
+                  onGoToDiscussion={handleGoToDiscussion}
+                />
+              }
             />
           ) : (
             <>
@@ -778,6 +963,17 @@ function Changes({
                   selected={selected}
                   onSelect={onSelect}
                   onDrawn={stepper.drawn}
+                  lineAnnotations={
+                    unifiedAnnotations && unifiedAnnotations.length > 0
+                      ? unifiedAnnotations
+                      : undefined
+                  }
+                  renderAnnotation={
+                    unifiedAnnotations && unifiedAnnotations.length > 0
+                      ? renderUnifiedAnnotation
+                      : undefined
+                  }
+                  expandUnchanged={expandUnchangedForDiscussions}
                 />
               </div>
               <DiffOverview
@@ -785,6 +981,8 @@ function Changes({
                 split={false}
                 gone={fileDiff.type === 'deleted'}
                 onGoTo={stepper.goTo}
+                discussions={discussionMarks.length > 0 ? discussionMarks : undefined}
+                onGoToDiscussion={handleGoToDiscussion}
               />
             </>
           )}
