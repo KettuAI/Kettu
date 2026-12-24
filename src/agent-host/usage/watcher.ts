@@ -2,10 +2,11 @@
 // Notices external CLI writes promptly without waiting for the 10-minute fallback poll, and
 // degrades silently on OS watcher limits or unsupported filesystems.
 
-import { readdirSync, statSync, watch, type FSWatcher } from 'node:fs'
+import { readdirSync, statSync, type FSWatcher } from 'node:fs'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
+import { watchUntilGone } from '../watch-until-gone'
 
 /** Upper bound on concurrent OS directory watchers so Linux inotify limits are never exhausted. */
 const MAX_WATCHERS = 48
@@ -164,7 +165,7 @@ export class UsageLogWatcher {
         agents: entry.agents,
       }
       try {
-        const watcher = watch(
+        const watcher = watchUntilGone(
           entry.dir,
           { persistent: false, ...(entry.recursive ? { recursive: true } : {}) },
           () => {

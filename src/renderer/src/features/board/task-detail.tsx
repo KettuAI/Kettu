@@ -62,7 +62,9 @@ export function TaskDetail({
   const [cmdExpanded, setCmdExpanded] = useState(false)
   const text = output?.text ?? null
   const commandText = task.command ?? task.title
-  const copySource = output && text ? text : commandText
+  // A workflow has a name rather than a command to copy.
+  const named = task.kind === 'workflow' && !task.command
+  const copySource = output && text ? text : named ? '' : commandText
   const showCommand = command || !output || Boolean(task.command)
   const isLongCommand = commandText.length > LONG_COMMAND_CHARS || commandText.includes('\n')
   const shouldClampCommand = Boolean(output) && isLongCommand && !cmdExpanded
@@ -84,7 +86,9 @@ export function TaskDetail({
         ? 'detail.schedule'
         : task.kind === 'monitor'
           ? 'detail.watching'
-          : 'detail.command'
+          : named
+            ? 'detail.workflow'
+            : 'detail.command'
 
   const capabilityNote =
     !output && live
@@ -233,17 +237,21 @@ export function TaskDetail({
                   : t('actions.stop')}
             </Button>
           )}
-          <Button
-            variant="outline"
-            size="xs"
-            disabled={!copySource}
-            onClick={() => {
-              void copyOrTell(copySource ?? '', () => setCopied(true))
-            }}
-          >
-            <PaneIcon icon={copied ? Tick02Icon : Copy01Icon} size={12} />
-            {t(copied ? 'actions.copied' : output && text ? 'actions.copy' : 'actions.copyCommand')}
-          </Button>
+          {!named && (
+            <Button
+              variant="outline"
+              size="xs"
+              disabled={!copySource}
+              onClick={() => {
+                void copyOrTell(copySource ?? '', () => setCopied(true))
+              }}
+            >
+              <PaneIcon icon={copied ? Tick02Icon : Copy01Icon} size={12} />
+              {t(
+                copied ? 'actions.copied' : output && text ? 'actions.copy' : 'actions.copyCommand',
+              )}
+            </Button>
+          )}
         </div>
       )}
     </div>

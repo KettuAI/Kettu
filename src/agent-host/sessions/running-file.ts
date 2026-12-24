@@ -38,14 +38,19 @@ export interface RunningSessionSnapshot {
   starting?: SessionRecord
 }
 
-export interface HeldMessage {
+export interface HeldItem {
   item: QueuedPrompt
   /** Its entry in the thread. */
   entryId: string
+}
+
+export interface HeldMessage extends HeldItem {
   /** Set right before it goes to the agent: from then on nothing tells whether it got there. */
   giving?: true
   /** A Bot's message in a session of the user's, which only runs held to the Bot's level. */
   botTurn?: true
+  /** What waited between sessions and goes as this one message, each as it was; up to 0.1.102 none. */
+  batch?: HeldItem[]
 }
 
 /**
@@ -73,6 +78,16 @@ const isString = (value: unknown): value is string => typeof value === 'string'
 const isTime = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0
 
+function batchOf(value: unknown): { batch?: HeldItem[] } {
+  if (!Array.isArray(value)) return {}
+  const batch = value.flatMap((held: unknown) => {
+    if (!isRecord(held) || !isString(held.entryId)) return []
+    const { entryId } = held
+    return queuedItemsOf([held.item]).map((item) => ({ item, entryId }))
+  })
+  return batch.length > 0 ? { batch } : {}
+}
+
 function heldOf(
   value: Record<string, unknown>,
 ): Pick<RunningSessionSnapshot, 'message' | 'took' | 'channelMessage' | 'starting'> {
@@ -88,6 +103,7 @@ function heldOf(
             entryId: message.entryId,
             ...(message.giving === true ? { giving: true as const } : {}),
             ...(message.botTurn === true ? { botTurn: true as const } : {}),
+            ...batchOf(message.batch),
           },
         }
       : {}),

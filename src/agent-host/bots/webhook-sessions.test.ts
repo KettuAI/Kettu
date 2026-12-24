@@ -1090,6 +1090,140 @@ describe('webhook calls with a key', () => {
     })
   })
 
+  describe('when handing a call to its session goes wrong', () => {
+    const FIRST = { 'x-kettu-delivery': 'd-1' }
+    const SECOND = { 'x-kettu-delivery': 'd-2' }
+    let botId: string
+    let hookId: string
+    let sessionId: string
+    let work: BotRequest
+
+    beforeEach(async () => {
+      ;({ botId, hookId } = await botWith())
+      await send(hookId, { sessionKey: 'c1', n: 1 }, FIRST)
+      sessionId = created[0]!.sessionId
+      await finish(sessionId)
+      work = (await manager.workOf(botId))[0]!
+      clock += MINUTE
+    })
+    afterEach(() => void vi.restoreAllMocks())
+
+    const second = () => send(hookId, { sessionKey: 'c1', n: 2 }, SECOND)
+    const fieldsOf = ({ source, dedupKey, startedAt, workedMs, level }: BotRequest) =>
+      structuredClone({ source, dedupKey, startedAt, workedMs, level })
+    /** How often the second call ran, in any session. */
+    const runs = () =>
+      [...created.map((item) => item.prompt), ...sent.map((item) => item.text)].filter((text) =>
+        text.includes('"n":2'),
+      ).length
+    const failWrites = () =>
+      vi.spyOn(BotStorage.prototype, 'saveRequests').mockRejectedValue(new Error('disk is full'))
+    async function restart() {
+      await manager.dispose()
+      // The end of the app ends every turn.
+      for (const session of live.values()) session.status = 'ready'
+      manager = makeManager()
+      await manager.load()
+      await manager.webhookSessionsSettled()
+    }
+
+    it('runs a delivered call once when what follows cannot be saved', async () => {
+      const id = `wh_${callSeq + 1}`
+      const saves = failWrites()
+      expect(await second()).toEqual(ACCEPTED)
+      expect(saves).toHaveBeenCalled()
+      expect(runs()).toBe(1)
+      expect(created).toHaveLength(1)
+      expect(work).toMatchObject({
+        status: 'running',
+        source: { deliveryId: id },
+        startedAt: clock,
+        dedupKey: expect.stringMatching(/:d-2$/),
+      })
+      expect(logs.join('\n')).toContain('disk is full')
+
+      clock += 5_000
+      expect(await second()).toEqual(ACCEPTED)
+      await manager.webhookSessionsSettled()
+      expect(runs()).toBe(1)
+      saves.mockRestore()
+      await restart()
+      expect(await second()).toEqual(ACCEPTED)
+      expect(runs()).toBe(1)
+    })
+
+    it('takes back what an undelivered call wrote, and opens a session for it', async () => {
+      const before = fieldsOf(work)
+      let during: string | undefined
+      vi.mocked(bridge.sendMessage).mockImplementationOnce(async () => {
+        during = work.source.deliveryId ?? undefined
+        throw new Error('Could not start the agent')
+      })
+      expect(await second()).toEqual(ACCEPTED)
+      expect(during).toBe(`wh_${callSeq}`)
+      expect(fieldsOf(work)).toEqual(before)
+      expect(created).toHaveLength(2)
+      expect(runs()).toBe(1)
+    })
+
+    it('takes it back although the work changed meanwhile, and leaves what is newer', async () => {
+      const before = fieldsOf(work)
+      vi.mocked(bridge.sendMessage).mockImplementationOnce(async () => {
+        work.status = 'cancelled'
+        work.source = { ...work.source, asked: 'Something newer' }
+        work.startedAt = clock + 7
+        throw new Error('Could not start the agent')
+      })
+      await second()
+      expect(fieldsOf(work)).toEqual({
+        ...before,
+        source: { ...before.source, asked: 'Something newer' },
+        startedAt: clock + 7,
+      })
+      expect(work.status).toBe('cancelled')
+      expect(runs()).toBe(1)
+    })
+
+    it('runs a call once when the app ends before its session has it', async () => {
+      let fail!: (error: Error) => void
+      vi.mocked(bridge.sendMessage).mockImplementationOnce(
+        () => new Promise((_resolve, reject) => (fail = reject)),
+      )
+      void second().catch(() => {})
+      await vi.waitFor(() => expect(fail).toBeDefined())
+      const ended = manager.dispose()
+      fail(new Error('The app is closing'))
+      await ended
+      expect(runs()).toBe(0)
+      expect(created).toHaveLength(1)
+      await restart()
+      await vi.waitFor(() => expect(runs()).toBe(1))
+      await second()
+      expect(runs()).toBe(1)
+    })
+
+    it('runs a call once when the app ends right after its session has it', async () => {
+      const send = vi.mocked(bridge.sendMessage).getMockImplementation()!
+      let go!: () => void
+      vi.mocked(bridge.sendMessage).mockImplementationOnce(async (...args) => {
+        await new Promise<void>((resolve) => (go = resolve))
+        await send(...args)
+      })
+      void second().catch(() => {})
+      await vi.waitFor(() => expect(go).toBeDefined())
+      const saves = failWrites()
+      const ended = manager.dispose()
+      go()
+      await ended
+      saves.mockRestore()
+      expect(runs()).toBe(1)
+      await restart()
+      await second()
+      expect(runs()).toBe(1)
+      expect(created).toHaveLength(1)
+    })
+  })
+
   it('checks the signature before it looks at the key', async () => {
     const { hookId } = await botWith()
     const forged = call(hookId, { sessionKey: 'c1' })

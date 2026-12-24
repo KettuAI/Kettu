@@ -590,8 +590,10 @@ export function backgroundTaskStopCapability(
 
 /** 判断后台任务是否支持拉取实时输出，兼容未显式上报新字段的旧快照或远端主机。 */
 export function backgroundTaskOutputReadable(
-  task: Pick<BackgroundTaskView, 'outputReadable' | 'entryId'>,
+  task: Pick<BackgroundTaskView, 'outputReadable' | 'entryId' | 'kind'>,
 ): boolean {
+  // Hosts before 0.1.103 say a workflow's output can be read, which its agent always refuses.
+  if (task.kind === 'workflow') return false
   if (task.outputReadable !== undefined) return task.outputReadable
   return task.entryId === undefined
 }

@@ -8,6 +8,7 @@ import { constants as fsConstants } from 'node:fs'
 import { access, chmod, mkdtemp, rm, rmdir, type FileHandle } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { failureDetail, failureWords } from '../agent-host/download-failure'
 import {
   buildRangeHeaders,
   DAEMON_RESUME_DIR_NAME,
@@ -141,6 +142,10 @@ class CorruptPartError extends PackageDownloadError {
     super(message)
     this.name = 'CorruptPartError'
   }
+}
+
+function hostOf(url: string): string {
+  return URL.parse(url)?.host ?? url
 }
 
 function errorMessage(error: unknown): string {
@@ -499,6 +504,7 @@ async function downloadFromSingleSource(
     let stallTimer: ReturnType<typeof setTimeout> | null = null
     let slowTimer: ReturnType<typeof setTimeout> | null = null
     let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
+    let answer: Response | undefined
     let handle: PackagePartHandle | null = null
     let activeMeta: PartResumeMeta | null = existing.meta
     let wroteBytes = existing.offset
@@ -531,6 +537,7 @@ async function downloadFromSingleSource(
         headers,
         signal: attemptAbort.signal,
       })
+      answer = response
 
       if (connectTimer) {
         clearTimeout(connectTimer)
@@ -805,7 +812,12 @@ async function downloadFromSingleSource(
       ) {
         throw error
       }
-      throw new PackageDownloadError(`Could not download ${url}: ${errorMessage(error)}`)
+      const failure = failureWords(error, url, answer)
+      if (!failure.network) {
+        throw new PackageDownloadError(`Could not download ${url}: ${failure.log}`)
+      }
+      onLog?.(failureDetail(error))
+      throw new PackageDownloadError(`Could not download from ${hostOf(url)}: ${failure.log}`)
     } finally {
       clearTimers()
       if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort)
@@ -954,7 +966,7 @@ export async function downloadVerifiedPackage(
         if (options.signal?.aborted) throw options.signal.reason
         if (error instanceof UnsafeResumePathError) throw error
         const detail = errorMessage(error)
-        failures.push(detail)
+        failures.push(detail.replace(/\.$/, ''))
         if (error instanceof SlowSourceError) {
           slowFallbacks.push({ source: current.source, allowSlowFallback: false })
         }

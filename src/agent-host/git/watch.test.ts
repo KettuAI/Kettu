@@ -1,11 +1,12 @@
 import { EventEmitter } from 'node:events'
-import type { FSWatcher } from 'node:fs'
+import { existsSync, type FSWatcher } from 'node:fs'
 import { mkdir, mkdtemp, realpath, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Exec, ExecResult } from './exec'
 import { createGitService } from './service'
+import { WatchedFolderGoneError } from '../watch-until-gone'
 import { createGitDirWatchPool, watchGitDir, type GitDirChange, type WatchFn } from './watch'
 
 const OID_1 = '1'.repeat(40)
@@ -490,5 +491,48 @@ describe('createGitDirWatchPool and GitService recovery after fallback failure (
     expect(statusCalls).toBe(3)
 
     await service.dispose()
+  })
+
+  it('watches a git dir again that was deleted and then created again', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'kettu-watch-back-')))
+    tempDirs.push(root)
+    const gitDir = join(root, '.git')
+    const create = async (): Promise<void> => {
+      await mkdir(gitDir)
+      await writeFile(join(gitDir, 'HEAD'), 'ref: refs/heads/main\n')
+    }
+    await create()
+    const fake = createFakeWatch(() => null)
+    const exec: Exec = async (_file, args) => {
+      if (!existsSync(gitDir)) {
+        const stderr = 'fatal: not a git repository (or any of the parent directories): .git'
+        return { ...ok(), code: 128, stderr, message: stderr }
+      }
+      if (args[0] === 'rev-parse') return ok(`${root}\n${gitDir}\n${gitDir}\n`)
+      if (args[0] === 'status') return ok(`# branch.oid ${OID_2}\0# branch.head main\0`)
+      return ok('')
+    }
+    const service = createGitService(
+      { env: {}, log: () => {} },
+      { exec, watch: fake.watch, debounceMs: 10 },
+    )
+    try {
+      service.retain(root, 'win-1')
+      await service.status(root)
+      await vi.waitFor(() => expect(fake.created).toHaveLength(1))
+      await new Promise<void>((resolve) => setImmediate(resolve))
+
+      await rm(gitDir, { recursive: true })
+      fake.created[0]!.emitter.emit('error', new WatchedFolderGoneError(gitDir))
+      expect(fake.created[0]!.closed).toBe(1)
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      expect(fake.created).toHaveLength(1)
+
+      await create()
+      await vi.waitFor(() => expect(fake.created).toHaveLength(2))
+      expect(fake.created[1]!.closed).toBe(0)
+    } finally {
+      await service.dispose()
+    }
   })
 })

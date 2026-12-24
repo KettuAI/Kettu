@@ -40,6 +40,8 @@ import {
   openFleetUpdatesSettings,
   openHostSettingsItem,
 } from '@renderer/features/settings/host-sections'
+import { openProxySettings } from '@renderer/features/settings/proxy-action'
+import { i18n } from '@renderer/lib/i18n'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useClock } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
@@ -611,6 +613,18 @@ function FleetReviewPopover({
                     >
                       {task.sub}
                     </div>
+                    {task.network && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose()
+                          openProxySettings(task.hostId)
+                        }}
+                        className="rounded-xs text-caption text-secondary underline decoration-border-strong underline-offset-2 outline-none hover:text-primary hover:decoration-current focus-visible:focus-ring"
+                      >
+                        {i18n.t('settings:agents.task.proxySettings')}
+                      </button>
+                    )}
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
                     {task.skipAction && (

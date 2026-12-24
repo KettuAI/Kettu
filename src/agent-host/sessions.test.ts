@@ -155,6 +155,7 @@ function manager(
   projects: Partial<Projects> = {},
   extra: {
     dataDir?: string
+    userDataPath?: string
     platform?: Platform
     appVersion?: string
     hostId?: string
@@ -247,6 +248,7 @@ function manager(
     ...(extra.runningSessions ? { runningSessions: extra.runningSessions } : {}),
     returned: returnedFile(rootDir, log),
     portOpen: () => false,
+    ...(extra.userDataPath ? { userDataPath: extra.userDataPath } : {}),
     ...(extra.portDevice ? { portDevice: extra.portDevice } : {}),
     ...(extra.hasLocalPort ? { hasLocalPort: extra.hasLocalPort } : {}),
     ...(extra.computerUseEnabled ? { computerUseEnabled: extra.computerUseEnabled } : {}),
@@ -24248,6 +24250,89 @@ describe('registerProject: false for Bot extra folders (#3472)', () => {
       prompt: [{ type: 'text', text: 'Normal work' }],
     })
     expect(added).toEqual([normalProject])
+  })
+
+  it('keeps the own folder of a Bot out of the projects for what its work starts there', async () => {
+    const root = await realpath(dir)
+    const workspace = path.join(root, 'bots', 'bot-own', 'workspace')
+    const elsewhere = path.join(root, 'elsewhere')
+    await mkdir(workspace, { recursive: true })
+    let opened = 0
+    const config: ConfigOption[] = [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: 'default',
+        choices: [{ value: 'default', name: 'Default' }],
+      },
+    ]
+    const connection = {
+      isClosed: false,
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      newSession: async () => ({ sessionId: `acp-own-${++opened}`, config }),
+      setConfigOption: async () => config,
+      cancel: async () => {},
+      closeSession: async () => {},
+      prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null }),
+    }
+    const runtime = {
+      init: { capabilities: { resumeSession: false, loadSession: false, prompt: {} } },
+      connection,
+    }
+    const { sessions, added } = manager(
+      {},
+      {
+        userDataPath: dir,
+        agents: {
+          name: () => 'Claude Code',
+          status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+          runningConfig: () => ({ folder: null, chosen: null }),
+          environmentConfig: () => null,
+          signedIn: () => {},
+        },
+      },
+    )
+    await sessions.load()
+    const work = await sessions.createBotWorkSession({
+      projectPath: workspace,
+      agentId: 'claude-code',
+      model: null,
+      prompt: 'Look into it',
+      title: 'Research',
+      level: 'full',
+      worktree: false,
+      registerProject: false,
+      bot: { botId: 'bot-own', role: 'work', requestId: 'req-own', homeHostId: null },
+    })
+    const start = (from: string, projectPath?: string) =>
+      sessions.startFromTool(from, {
+        prompt: 'Do a part of it',
+        options: {},
+        report: false,
+        ...(projectPath === undefined ? {} : { projectPath }),
+      })
+    const child = await start(work.sessionId)
+    expect(added).toEqual([])
+    expect(sessions.summary(child)).toMatchObject({
+      projectPath: workspace,
+      parentId: work.sessionId,
+    })
+    await sessions.archive(child)
+    await sessions.unarchive(child)
+    expect(added).toEqual([])
+
+    // A project that is named, or a session of the user's own, is added as before.
+    await start(work.sessionId, elsewhere)
+    expect(added).toEqual([elsewhere])
+    const own = await sessions.create({ agentId: 'claude-code', projectPath: elsewhere })
+    await start(own.id)
+    expect(added).toEqual([elsewhere, elsewhere, elsewhere])
   })
 })
 
