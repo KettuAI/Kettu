@@ -490,6 +490,65 @@ describe('ExtensionTools: search_marketplace & list_extensions', () => {
     expect(mcp?.note).toContain('add_mcp_server')
   })
 
+  it('tells what a Marketplace plugin says it runs, and never guesses content only', async () => {
+    const said: [string, Partial<CommunityItem>, string][] = [
+      ['script in adds', { adds: [{ label: 'script', items: [] }] }, 'sandbox-script'],
+      ['tier 2', { runtimeTier: 2 }, 'sandbox-script'],
+      [
+        'script beside servers',
+        { adds: ['servers', 'script'].map((label) => ({ label, items: ['x'] })) },
+        'sandbox-script',
+      ],
+      [
+        'script despite tier 1',
+        { runtimeTier: 1, adds: [{ label: 'script', items: ['network'] }] },
+        'sandbox-script',
+      ],
+      [
+        'native in adds',
+        { adds: ['script', 'native'].map((label) => ({ label, items: ['darwin arm64'] })) },
+        'native-tier3',
+      ],
+      ['tier 3', { runtimeTier: 3 }, 'native-tier3'],
+      ['servers', { adds: [{ label: 'servers', items: ['notes'] }] }, 'includes-mcp'],
+      ['tier 1', { runtimeTier: 1 }, 'content-only'],
+      ['nothing', {}, 'unknown'],
+      ['skills alone', { adds: [{ label: 'skills', items: ['pdf'] }] }, 'unknown'],
+    ]
+    const h = createHarness({
+      directory: {
+        signedIn: false,
+        items: said.map(([name, says], index) => ({
+          id: `abcdefgh2${index}`,
+          handle: 'made-up',
+          slug: `plugin-${index}`,
+          name,
+          kind: 'agent-plugin',
+          description: 'Made up',
+          visibility: 'public',
+          official: false,
+          version: '1.0.0',
+          installs: 1,
+          updatedAt: '2026-12-14T00:00:00Z',
+          ...says,
+        })),
+        next: null,
+        yours: [],
+        error: null,
+      },
+    })
+    const res = await h.tools.call(CALLER, SEARCH_MARKETPLACE, { kind: 'plugin', limit: 30 })
+    const { items } = res.structuredContent as {
+      items: { title: string; riskSummary: string; note?: string }[]
+    }
+    expect(Object.fromEntries(items.map((item) => [item.title, item.riskSummary]))).toEqual(
+      Object.fromEntries(said.map(([name, , risk]) => [name, risk])),
+    )
+    const text = (res.content[0] as { text: string }).text
+    expect(text).toMatch(/nothing by .*\(plugin, community, unknown, not installed\)/)
+    expect(text.match(/install card shows what it may do/g)).toHaveLength(2)
+  })
+
   it('lists installed plugins, skills, and themes without exposing secret values', async () => {
     const plugin = makeInstalledPlugin({
       contents: makeContents({
