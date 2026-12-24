@@ -42,5 +42,5 @@ it('tells every client when unsent sessions are discarded, ten in a row', async 
   })
   expect(listed(window)).toEqual([])
   expect(listed(other)).toEqual([])
-  expect(await other.request('sessions.list', undefined)).toEqual([])
+  expect(await other.request('sessions.list', {})).toEqual([])
 })
