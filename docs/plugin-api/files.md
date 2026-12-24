@@ -76,7 +76,7 @@ Needs `files.read`. Gives `{ entries, nextCursor, more }`.
 | ----------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------- |
 | `recursive` | `boolean` | Every file below the folder, without what Git ignores, as `{ path, kind }`. Left out: what is directly in it, as `files.stat` gives it. |
 | `limit`     | `number`  | 1,000 when left out, at most 5,000.                                                                                                     |
-| `cursor`    | `string`  | The last answer's `nextCursor`.                                                                                                         |
+| `cursor`    | `string`  | The last answer's `nextCursor`. Left out or null: the first page.                                                                       |
 
 `more` is true when a project has more files than Kettu lists, which is 50,000.
 
@@ -196,7 +196,7 @@ Needs `files.read`. Gives `{ matches, nextCursor, more }`.
 | `query`  | `string`               | Plain text on one line, not a pattern. Case is ignored.                                                  |
 | `in`     | `'content' \| 'names'` | `'content'` when left out: lines, as `{ path, line, text }`. `'names'`: files by their path, `{ path }`. |
 | `limit`  | `number`               | 200 when left out, at most 1,000.                                                                        |
-| `cursor` | `string`               | The last answer's `nextCursor`.                                                                          |
+| `cursor` | `string`               | The last answer's `nextCursor`. Left out or null: the first page.                                        |
 
 What Git ignores is left out. `more` is true when not everything was looked through: matches past 10,000, or files over 1 MB outside a repository.
 

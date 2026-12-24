@@ -49,7 +49,8 @@ export function attentionSetting(message: HostAttention): NotificationToggleKey 
   return attentionReminder(message) ? 'permission' : ATTENTION_SETTING[message.kind]
 }
 
-const MAX_TITLE = 120
+/** The longest title a notification shows; a longer one is cut. */
+export const MAX_TITLE = 120
 /** The longest body a notification shows; a longer one is cut. */
 export const MAX_BODY = 400
 

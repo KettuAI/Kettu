@@ -20,6 +20,7 @@
 // of the host's Ed25519 public key in base32. A device checks S against the key the host gave it
 // over the channel, which hashes to that id.
 
+import type { AttentionParts } from '../attention-parts'
 import { currentPrimitives, type KeyPair } from './primitives'
 import { decodeRelayBytes, encodeRelayBytes, relayOrigin, type RelayKey } from './relay'
 import {
@@ -383,6 +384,8 @@ export type PushEvent =
       actions?: PushActions
       actionKind?: 'execute' | 'edit' | 'review' | 'question'
       quickOptions?: LiveQuickOptions
+      /** What the title and body are made of, sent only with them and where there is room. */
+      parts?: AttentionParts
     }
   | {
       kind: 'turn-ended'
@@ -391,6 +394,7 @@ export type PushEvent =
       workedMs?: number
       changedFiles?: number
       project?: string
+      parts?: AttentionParts
       /** A Live Activity's, from v3: the reply is in, but what it left in the background runs on. */
       waitsOnBackground?: true
       /** How many such tasks run, without scheduled wake-ups; absent when they cannot be counted. */
@@ -434,6 +438,7 @@ export type PushEvent =
       diffAdded?: number
       diffRemoved?: number
       quickOptions?: LiveQuickOptions
+      parts?: AttentionParts
     }
   /** 实时活动运行中态：当前焦点会话、启动时刻、实时阶段与可选 Plan 进度。 */
   | {

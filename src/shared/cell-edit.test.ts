@@ -1,16 +1,35 @@
 import { describe, expect, it } from 'vitest'
-import { SHEET_LIMITS } from './artifact-sheet'
+import { parseCsv, SHEET_LIMITS } from './artifact-sheet'
 import { editedCellText, overCell, shownCellText, typedNumber } from './cell-edit'
+import { csvOver } from './sheet-csv'
 
 describe('editedCellText', () => {
   it('keeps line breaks and outer spaces the edit did not touch', () => {
     expect(editedCellText('ONE\nTWO', 'ONE\nTWOx')).toBe('ONE\nTWOx')
     expect(editedCellText('  a\nb  ', '  a\nbc  ')).toBe('  a\nbc  ')
-    expect(editedCellText('A\r\nB\rC ', 'A\nBx\nC ')).toBe('A\r\nBx\rC ')
     expect(editedCellText('A\r\nB', 'A\nB\nC')).toBe('A\r\nB\r\nC')
     expect(editedCellText('A\r\nB', 'AB')).toBe('AB')
     expect(editedCellText('\r\n\r\n', '\n')).toBe('\r\n')
     expect(editedCellText('A\r\nB', '')).toBe('')
+  })
+
+  it('writes an edited cell that mixes line breaks with the one it uses most', () => {
+    expect(editedCellText('A\rB\rC\n', 'Z\nB\nC\n\n')).toBe('Z\rB\rC\r\r')
+    expect(editedCellText('A\rB\nC\n', 'A\nB\nCx\n')).toBe('A\nB\nCx\n')
+    expect(editedCellText('A\rB\r\nC\r\n', 'A\nBx\nC\n')).toBe('A\r\nBx\r\nC\r\n')
+    // As many of each: the first.
+    expect(editedCellText('A\r\nB\rC ', 'A\nBx\nC ')).toBe('A\r\nBx\r\nC ')
+  })
+
+  it('keeps the last blank line typed into a CSV cell that mixes line breaks', () => {
+    const csv = '"A\rB\n",x\r\n"C\rD\n",y\r\n'
+    const typed = 'Z\nB\n\n'
+    const cells = parseCsv(csv).map((row) => row.map((text) => ({ text, formula: null })))
+    cells[0]![0] = { text: editedCellText(cells[0]![0]!.text, typed), formula: null }
+    const saved = csvOver(csv, cells)
+    expect(shownCellText(parseCsv(saved)[0]![0]!)).toBe(typed)
+    // The cell nobody edited is as it was.
+    expect(saved.endsWith('"C\rD\n",y\r\n')).toBe(true)
   })
 
   it('gives back the text held when nothing was typed', () => {

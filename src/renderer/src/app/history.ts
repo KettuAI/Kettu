@@ -8,6 +8,7 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { taskGone } from '@renderer/stores/task-absence'
 import { useTasksStore } from '@renderer/stores/tasks'
 import {
   goBack,
@@ -50,9 +51,8 @@ export function canShow(view: HistoryView): boolean {
     return view.routineId === null || !loaded || view.routineId in byId
   }
   if (view.kind === 'task') {
-    const { summaries, loaded } = useTasksStore.getState()
-    const task = summaries[view.taskId]
-    return task ? !task.archivedAt : !loaded
+    const task = useTasksStore.getState().summaries[view.taskId]
+    return task ? !task.archivedAt : !taskGone(view.taskId)
   }
   if (view.kind === 'bot' || view.kind === 'bot-edit') {
     const botId = view.botId
