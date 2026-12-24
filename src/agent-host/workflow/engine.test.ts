@@ -12796,7 +12796,7 @@ steps:
         const wrote = user && !old ? { userTurnAt: at } : {}
         await tell({ status: 'running', lastTurn: null, ...wrote })
         there.reply = reply
-        await tell({ status: 'ready', lastTurn: { reason: 'completed', endedAt: at + 500 } })
+        await tell({ status: 'ready', lastTurn: { reason: 'end_turn', endedAt: at + 500 } })
       }
       await tell({})
       const view = () => h.engine.get(task.id)
