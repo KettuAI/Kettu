@@ -532,12 +532,18 @@ export class PushSender {
       case 'alert': {
         // Answering from a notification asks to see what it answers.
         const event = details ? job.event : withoutActions(job.event)
+        // A text that is cut or left out no longer says what its Allow once would allow.
+        const unsaid = withoutAllowing(event)
         const text = details
           ? { title: clip(job.title, MAX_PUSH_TITLE), body: clip(job.body, MAX_PUSH_BODY_TEXT) }
           : {}
         // A text too long once sealed goes without it, as with details off.
         const sealed =
-          (await seal({ ...base, ...text, ...event })) ?? (await seal({ ...base, ...event }))
+          (await seal({
+            ...base,
+            ...text,
+            ...(job.body.length > MAX_PUSH_BODY_TEXT ? unsaid : event),
+          })) ?? (await seal({ ...base, ...unsaid }))
         return sealed ? { type: 'alert', sealed, collapse: tag, ttl: alertTtl(job) } : null
       }
       case 'background': {
@@ -554,9 +560,9 @@ export class PushSender {
           return sealed ? { type: 'liveactivity', event: 'end', sealed } : null
         }
         // Graduated compression tiers (0 = full, 1 = trim text, 2 = trim option labels + drop
-        // secondary metadata, 3 = drop body while preserving interactive buttons, 4 = drop quick
-        // options while keeping requestId/actions, 5 = minimal fallback). Interactive buttons are
-        // never silently stripped just because body/title text pushed the envelope past MAX_SEALED.
+        // secondary metadata, 3 = drop body while preserving a question's options, 4 = drop quick
+        // options while keeping requestId, 5 = minimal fallback). The answers that allow a request
+        // go only with its whole body, which says what they allow.
         const buildState = (tier: 0 | 1 | 2 | 3 | 4 | 5): PushContent => {
           const p = job.payload
           if (!p) {
@@ -575,8 +581,10 @@ export class PushSender {
               const includeBody = details && tier <= 2 && Boolean(p.body)
               const includeSecondary = details && tier <= 1
               const includeRequest = details && tier <= 4 && Boolean(p.requestId)
-              const includeActions = details && tier <= 4 && Boolean(p.actions)
-              const includeQuick = details && tier <= 3 && Boolean(p.quickOptions)
+              const wholeBody = includeBody && (p.body?.length ?? 0) <= bodyLimit
+              const includeActions = wholeBody && Boolean(p.actions)
+              const includeQuick =
+                details && tier <= 3 && (wholeBody || p.quickOptions?.target === 'question')
               const labelLimit = tier <= 1 ? 64 : tier === 2 ? 24 : 16
               return {
                 ...base,
@@ -696,6 +704,15 @@ export class PushSender {
       }
     }
   }
+}
+
+/** The event without the answers that allow a request, for a push that does not say all of it. */
+function withoutAllowing(event: PushEvent): PushEvent {
+  if (event.kind !== 'permission') return event
+  const kept = { ...event }
+  delete kept.actions
+  if (kept.quickOptions?.target !== 'question') delete kept.quickOptions
+  return kept
 }
 
 /** The event without details/answers that require showing content on the Lock Screen. */

@@ -10,7 +10,7 @@ import {
 } from '@shared/shortcuts'
 import { HISTORY_SHORTCUTS } from '@renderer/app/history'
 import { i18n } from '@renderer/lib/i18n'
-import { formatShortcut, shortcutKeys } from '@renderer/lib/platform'
+import { formatShortcut, isMac, shortcutKeys } from '@renderer/lib/platform'
 import { PROMPT_STASH_SHORTCUT } from '@renderer/stores/prompt-stash'
 
 export type { Shortcut, ShortcutAction, ShortcutGroupName }
@@ -47,4 +47,13 @@ export function keyCaps(keys: string): string[] {
     if (key === 'Wheel') return [i18n.t('shell:shortcuts.wheel')]
     return [formatShortcut(key)]
   })
+}
+
+/** Whether a search finds a shortcut: by its texts, or its keys as shown or with spaces between. */
+export function shortcutMatches(query: string, keys: string, ...texts: string[]): boolean {
+  const caps = keyCaps(keys)
+  return [...texts, caps.join(isMac ? '' : '+'), caps.join(' '), keys]
+    .join(' ')
+    .toLowerCase()
+    .includes(query.trim().toLowerCase())
 }

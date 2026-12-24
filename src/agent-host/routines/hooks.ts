@@ -83,5 +83,7 @@ export interface RoutineSessions {
   settledRunHold(sessionId: string): Promise<string | null>
   /** Not in the session list, but perhaps one of its entries that did not read. */
   isUnreadable?(sessionId: string): boolean
+  /** Whether a client shows the session now, so a run that ends there is seen as it ends. */
+  inFront?(sessionId: string): boolean
   summary(sessionId: string): SessionSummary | null
 }

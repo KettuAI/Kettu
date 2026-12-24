@@ -593,10 +593,12 @@ describe('Windows registry environment on reload (#9270)', () => {
     await service.reload()
     const reloaded = service.agentEnv()
     expect(reloaded.GitHub_Token).toBeUndefined()
+    expect(service.info().readFailed).toBe(false)
 
     await service.reload()
     expect(service.agentEnv()).toEqual(reloaded)
     expect(service.info().warning).toContain('access denied')
+    expect(service.info().readFailed).toBe(true)
 
     // Settling the shell again reads no registry, and must not bring the variable back.
     await service.setTerminalShellPath('C:\\Program Files\\Git\\bin\\bash.exe')
