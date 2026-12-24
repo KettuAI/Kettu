@@ -109,7 +109,7 @@ function shown(device: TestDevice, id: number): string | null {
 }
 
 describe('the answer to terminals.attach', () => {
-  it.each<AcceptVia>(['direct', 'relay', 'p2p'])(
+  it.each<AcceptVia>(['direct', 'own-relay', 'official-relay', 'p2p'])(
     'comes after the output before it on a %s connection that is behind',
     async (via) => {
       const host = await setup()
