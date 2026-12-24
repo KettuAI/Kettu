@@ -7,6 +7,7 @@ import {
   parseIdentityFile,
   parseSshPort,
   parseSshTarget,
+  sshTargetProblem,
   type HostPairingFailure,
   type HostPairingState,
   type HostStatus,
@@ -81,11 +82,19 @@ export const draftOf = (address?: SshAddress): SshDraft => ({
 })
 
 /** What is wrong with each field of the form, apart from being left empty. */
-export function draftProblems(draft: SshDraft): { address: boolean; port: boolean; key: boolean } {
+export function draftProblems(draft: SshDraft): {
+  address: boolean
+  /** The address is an `ssh://` one, and its port is what is wrong. */
+  addressPort: boolean
+  port: boolean
+  key: boolean
+} {
+  const address = draft.address.trim() === '' ? null : sshTargetProblem(draft.address)
   const port = draft.port.trim()
   const key = draft.keyFile.trim()
   return {
-    address: draft.address.trim() !== '' && parseSshTarget(draft.address) === null,
+    address: address !== null,
+    addressPort: address === 'port',
     port: port !== '' && (!/^\d+$/.test(port) || parseSshPort(Number(port)) === null),
     key: draft.signIn === 'key' && key !== '' && parseIdentityFile(key) === null,
   }

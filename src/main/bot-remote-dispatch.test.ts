@@ -1400,6 +1400,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       data: {
         status: 'awaiting_permission',
         permissionCount: 1,
+        model: null,
         error: null,
         lastTurnEndedAt: 1234,
         lastTurnReason: 'end_turn',
@@ -1532,10 +1533,13 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     })
   })
 
-  it('botRemoteSessionUpdateEvent 完整保留 deliveryAt 与 interrupted 字段', () => {
+  it('botRemoteSessionUpdateEvent 完整保留 deliveryAt、interrupted 与当前智能体、模型和强度', () => {
     const summary = {
       id: 'work-9',
       status: 'awaiting_permission',
+      agentId: 'codex',
+      model: 'gpt-a',
+      effort: 'low',
       permissionCount: 2,
       title: 'Fix build',
       branch: 'bot/fix-build',
@@ -1551,6 +1555,9 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       hostId: HOST_ID,
       sessionId: 'work-9',
       status: 'awaiting_permission',
+      agentId: 'codex',
+      model: 'gpt-a',
+      effort: 'low',
       permissionCount: 2,
       error: null,
       title: 'Fix build',
@@ -1842,6 +1849,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
         state: {
           status: 'closed',
           permissionCount: 0,
+          model: null,
           error: null,
           lastTurnEndedAt: 2450,
           lastTurnReason: 'end_turn',
@@ -2313,6 +2321,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       data: {
         status: 'running',
         permissionCount: 0,
+        model: null,
         error: null,
         lastTurnEndedAt: null,
         lastTurnReason: null,

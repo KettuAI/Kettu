@@ -14,7 +14,7 @@ Use only calls, events and manifest fields that are there. Do not guess names.
 - `permissions` in `plugin.json` lists what the script uses and nothing more. The user agrees to each one, and high-risk ones are reviewed by a person before the Marketplace lists the plugin.
 - The script has `kettu` and the language itself: no Node.js, no DOM, no `import`, no `eval`. A library has to be bundled into `sh.kettu/main.js`, readable and not minified.
 - Listeners are registered at the top level, and nothing slow runs before them.
-- Text the user reads is short. Titles in the manifest take a language map such as `{ "en": "Open", "zh-CN": "打开" }`; the event's `locale` says the language of a view.
+- Text the user reads is short. Titles in the manifest take a language map such as `{ "en": "Open", "zh-CN": "打开" }`; the event's `locale` says the language of the app that asks, which may differ from one call to the next.
 - Secrets are settings of type `secret`, never text in a file.
 
 ## Work in a loop

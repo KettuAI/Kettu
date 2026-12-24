@@ -30,7 +30,7 @@ import {
 } from '@renderer/stores/artifact-viewer'
 import { setPaneSelection } from '@renderer/stores/artifacts'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
-import { openSessionWithArtifact, showArtifactPage } from '@renderer/stores/view'
+import { openSessionWithArtifact, showArtifactPage, useViewStore } from '@renderer/stores/view'
 import { anchorOf, anchorsOfGroup } from './anchors'
 import { AskPop } from './ask-pop'
 import {
@@ -47,6 +47,7 @@ import {
   whenArtifactHostConnected,
 } from './artifact-host'
 import { docLayout } from './canvas-model'
+import { composerInSight } from './composers'
 import { CommentDraft, DeleteCommentDialog, ThreadPop } from './comment-pop'
 import {
   matchingOpenThread,
@@ -620,11 +621,13 @@ export function useViewerTools(input: ToolsInput) {
     return result
   }
 
-  // Beside a session there is no popover: what is selected rides above its composer.
-  const toComposer = (anchor: CommentAnchor, others: CommentAnchor[] = []) => {
-    if (!beside) return
-    setPaneSelection({ projectPath: beside.projectPath, artifactId: id, title, anchor, others })
-    emitAppEvent({ kind: 'focus-composer' })
+  // Beside a session whose composer shows there is no popover: what is selected rides above it.
+  const toComposer = (anchor: CommentAnchor, others: CommentAnchor[] = []): boolean => {
+    if (!beside || !composerInSight(beside.panel)) return false
+    setAsk(null)
+    setPaneSelection({ sessionId: beside.panel, artifactId: id, title, anchor, others })
+    emitAppEvent({ kind: 'focus-composer', sessionId: beside.panel })
+    return true
   }
 
   const frameAnchor = (frameId: string): CommentAnchor | null => {
@@ -644,11 +647,8 @@ export function useViewerTools(input: ToolsInput) {
   /** Ask about canvas frames, from the bar over them. */
   const askFrames = (ids: string[]) => {
     if (ids.length === 0) return
-    if (beside) {
-      const anchors = ids.map(frameAnchor).filter((a): a is CommentAnchor => a !== null)
-      if (anchors[0]) toComposer(anchors[0], anchors.slice(1))
-      return
-    }
+    const anchors = ids.map(frameAnchor).filter((a): a is CommentAnchor => a !== null)
+    if (anchors[0] && toComposer(anchors[0], anchors.slice(1))) return
     const boxes = [...(input.root.current?.querySelectorAll('.k-ce-sel') ?? [])].map((el) =>
       el.getBoundingClientRect(),
     )
@@ -660,7 +660,7 @@ export function useViewerTools(input: ToolsInput) {
   const askElement = () => {
     if (!editing.picked || !shown) return
     const anchor = anchorOf(editing.picked, shown)
-    if (beside) return toComposer(anchor)
+    if (toComposer(anchor)) return
     const at =
       editor?.getAnchor()?.box ??
       editing.picked.box ??
@@ -684,14 +684,14 @@ export function useViewerTools(input: ToolsInput) {
       text: '',
       missing: false,
     }
-    if (beside) return toComposer(anchor)
+    if (toComposer(anchor)) return
     setAsk({ id: ++popSeq.current, at: null, subject: { kind: 'whole', path } })
   }
 
   /** Ask about an anchor a kind found itself, such as words selected in a document, beside `at`. */
   const askAnchor = (anchor: CommentAnchor | null, at: Box | null, wholePath?: string) => {
     if (!anchor) return askWhole(wholePath)
-    if (beside) return toComposer(anchor)
+    if (toComposer(anchor)) return
     setAsk({ id: ++popSeq.current, at, subject: { kind: 'element', anchor, page: null } })
   }
 
@@ -807,6 +807,8 @@ export function useViewerTools(input: ToolsInput) {
   const openSession = (sessionId: string) => {
     const session = useSessionsStore.getState().byId[sessionId]
     if (session) openSessionWithArtifact(session.id, session.projectPath, id)
+    // Its panel, maximized, covers the session.
+    if (sessionId === beside?.panel) useViewStore.setState({ sidePaneMaximized: false })
     setAsk(null)
     if (marqueeGroup) editor?.clearPick()
   }
@@ -817,7 +819,7 @@ export function useViewerTools(input: ToolsInput) {
   const attachAnchorsToComposer = (anchors: CommentAnchor[], draftText: string) => {
     if (!attachSession || anchors.length === 0) return
     setPaneSelection({
-      projectPath: attachSession.projectPath,
+      sessionId: attachSession.id,
       artifactId: id,
       title,
       anchor: anchors[0]!,
@@ -831,7 +833,9 @@ export function useViewerTools(input: ToolsInput) {
     }
     setAsk(null)
     openSessionWithArtifact(attachSession.id, attachSession.projectPath, id)
-    requestAnimationFrame(() => emitAppEvent({ kind: 'focus-composer' }))
+    requestAnimationFrame(() =>
+      emitAppEvent({ kind: 'focus-composer', sessionId: attachSession.id }),
+    )
   }
 
   const marqueeMessage = (): AskMessage => {

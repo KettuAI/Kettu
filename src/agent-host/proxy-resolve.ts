@@ -302,6 +302,8 @@ export interface WindowsInternetSettings {
   proxyEnable: number
   proxyServer: string
   proxyOverride: string
+  /** Whether a PAC file is named, which goes before the rest. */
+  autoConfig?: boolean
 }
 
 /** Parses Windows `HKCU\...\Internet Settings` registry values for a target URL. */
@@ -348,7 +350,9 @@ export function parseWindowsRegQueryOutput(output: string): WindowsInternetSetti
   let proxyEnable = 0
   let proxyServer = ''
   let proxyOverride = ''
+  let autoConfig = false
   for (const line of output.split(/\r?\n/)) {
+    if (/^\s*AutoConfigURL\s+REG_(?:EXPAND_)?SZ\s+\S/i.test(line)) autoConfig = true
     const enableMatch = /^\s*ProxyEnable\s+REG_DWORD\s+(0x[0-9a-f]+|\d+)/i.exec(line)
     if (enableMatch) {
       const raw = enableMatch[1]!
@@ -365,7 +369,7 @@ export function parseWindowsRegQueryOutput(output: string): WindowsInternetSetti
       proxyOverride = overrideMatch[1]!.trim()
     }
   }
-  return { proxyEnable, proxyServer, proxyOverride }
+  return { proxyEnable, proxyServer, proxyOverride, ...(autoConfig ? { autoConfig } : {}) }
 }
 
 /** Parses macOS `scutil --proxy` stdout for a target URL. */
@@ -443,18 +447,10 @@ let cachedOsProxy: {
   data: WindowsInternetSettings | string | null
 } | null = null
 
-/**
- * Reads the host OS proxy configuration directly without Electron (used by the headless daemon).
- * Cached briefly to avoid spawning OS tools on every single HTTP request.
- */
-export async function readOsSystemProxy(
-  targetUrl: string,
-  platform: Platform = process.platform as Platform,
-): Promise<string | null> {
-  const url = URL.parse(targetUrl)
-  if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:')) return null
-  if (isLoopbackHost(url.hostname)) return null
-
+/** The system's proxy settings as its own tool prints them, kept briefly. */
+async function osProxySettings(
+  platform: Platform,
+): Promise<WindowsInternetSettings | string | null> {
   const now = Date.now()
   if (!cachedOsProxy || cachedOsProxy.platform !== platform || cachedOsProxy.expiresAt <= now) {
     let data: WindowsInternetSettings | string | null = null
@@ -476,15 +472,50 @@ export async function readOsSystemProxy(
     }
     cachedOsProxy = { platform, expiresAt: now + OS_PROXY_CACHE_TTL_MS, data }
   }
+  return cachedOsProxy.data
+}
 
-  if (!cachedOsProxy.data) return null
-  if (platform === 'win32' && typeof cachedOsProxy.data === 'object') {
-    return parseWindowsInternetSettings(cachedOsProxy.data, url)
+/**
+ * Reads the host OS proxy configuration directly without Electron (used by the headless daemon).
+ * Cached briefly to avoid spawning OS tools on every single HTTP request.
+ */
+export async function readOsSystemProxy(
+  targetUrl: string,
+  platform: Platform = process.platform as Platform,
+): Promise<string | null> {
+  const url = URL.parse(targetUrl)
+  if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:')) return null
+  if (isLoopbackHost(url.hostname)) return null
+
+  const data = await osProxySettings(platform)
+  if (!data) return null
+  if (platform === 'win32' && typeof data === 'object') {
+    return parseWindowsInternetSettings(data, url)
   }
-  if (platform === 'darwin' && typeof cachedOsProxy.data === 'string') {
-    return parseMacScutilProxy(cachedOsProxy.data, url)
-  }
+  if (platform === 'darwin' && typeof data === 'string') return parseMacScutilProxy(data, url)
   return null
+}
+
+/**
+ * What the system's proxy settings go around, as they are written there. None while a PAC file
+ * decides, since the system does not use the list then.
+ */
+export async function readOsProxyBypass(platform: Platform): Promise<string[]> {
+  if (platform === 'linux') {
+    const args = ['get', 'org.gnome.system.proxy', 'ignore-hosts']
+    const listed = await execText('gsettings', args, OS_PROXY_QUERY_TIMEOUT_MS).catch(() => '')
+    return [...listed.matchAll(/'([^']*)'/g)].map((match) => match[1]!)
+  }
+  return proxyBypassOf(await osProxySettings(platform))
+}
+
+/** The list in what `osProxySettings` read. */
+export function proxyBypassOf(data: WindowsInternetSettings | string | null): string[] {
+  if (!data) return []
+  if (typeof data === 'object') return data.autoConfig ? [] : bypassEntries(data.proxyOverride)
+  if (/^\s*ProxyAutoConfigEnable\s*:\s*1\s*$/m.test(data)) return []
+  const list = /ExceptionsList\s*:\s*<array>\s*\{([^}]*)\}/.exec(data)?.[1] ?? ''
+  return [...list.matchAll(/^\s*\d+\s*:\s*(.+?)\s*$/gm)].map((match) => match[1]!)
 }
 
 // ---------------------------------------------------------------------------

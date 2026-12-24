@@ -1,7 +1,6 @@
 // The host's JSON files: versioned, migrated at load, written atomically and debounced.
 
-import { randomBytes } from 'node:crypto'
-import { link, mkdir, open, readFile, rename, rm } from 'node:fs/promises'
+import { link, open, readFile, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
 import {
   isPinnedSessionSortMode,
@@ -101,6 +100,7 @@ import {
   type RoutineRef,
 } from '@shared/routines'
 import { repairCutText } from '@shared/whole-text'
+import { inWriteTurn, replaceFile, writeTemporary } from '../main/atomic-write'
 import type { LimitsOwner } from './agent-manager/limits-owner'
 import type { AgentInit, ForkPoint, RewindPoint } from './connection'
 import type { StorageWriteOutcome } from './disk-full'
@@ -207,22 +207,12 @@ export async function renameWithRetry(from: string, to: string): Promise<void> {
   }
 }
 
-/** Writes to `<file>.tmp`, flushes it to disk and renames it over the file. */
+/** Replaces `file` through a temporary file of its own, after the writes of it asked for before. */
 export async function writeFileAtomic(file: string, contents: string): Promise<void> {
-  const tmp = `${file}.tmp`
   try {
-    await mkdir(path.dirname(file), { recursive: true })
-    const handle = await open(tmp, 'w')
-    try {
-      await handle.writeFile(contents, 'utf8')
-      await handle.sync()
-    } finally {
-      await handle.close()
-    }
-    await renameWithRetry(tmp, file)
+    await replaceFile(file, contents, renameWithRetry)
     notifyStorageWrite(file, true)
   } catch (error) {
-    await rm(tmp, { force: true }).catch(() => {})
     notifyStorageWrite(file, false, error)
     throw error
   }
@@ -238,60 +228,38 @@ export async function writeFileAtomic(file: string, contents: string): Promise<v
  * replacing an existing target at the kernel level.
  */
 export async function writeFileAtomicExclusive(file: string, contents: string): Promise<void> {
-  const tmp = `${file}.${randomBytes(6).toString('hex')}.tmp`
-  let createdTmp = false
   try {
-    await mkdir(path.dirname(file), { recursive: true })
-    const handle = await open(tmp, 'wx')
-    createdTmp = true
-    let closeErr: unknown = null
+    await inWriteTurn(file, () => createFile(file, contents))
+    notifyStorageWrite(file, true)
+  } catch (error) {
+    notifyStorageWrite(file, false, error)
+    throw error
+  }
+}
+
+async function createFile(file: string, contents: string): Promise<void> {
+  const tmp = await writeTemporary(file, contents)
+  try {
+    await link(tmp, file)
+    return
+  } catch (linkError) {
+    const code = (linkError as NodeJS.ErrnoException).code ?? ''
+    if (!HARDLINK_UNSUPPORTED.has(code)) throw linkError
+  } finally {
+    await rm(tmp, { force: true }).catch(() => {})
+  }
+
+  // Fallback for filesystems without hard-link support: O_CREAT | O_EXCL never overwrites.
+  const handle = await open(file, 'wx')
+  try {
     try {
       await handle.writeFile(contents, 'utf8')
       await handle.sync()
     } finally {
-      await handle.close().catch((err: unknown) => {
-        closeErr = err
-      })
+      await handle.close()
     }
-    if (closeErr) throw closeErr
-    try {
-      await link(tmp, file)
-      await rm(tmp, { force: true }).catch(() => {})
-      createdTmp = false
-      notifyStorageWrite(file, true)
-      return
-    } catch (linkError) {
-      const code = (linkError as NodeJS.ErrnoException).code ?? ''
-      await rm(tmp, { force: true }).catch(() => {})
-      createdTmp = false
-      if (!HARDLINK_UNSUPPORTED.has(code)) {
-        throw linkError
-      }
-    }
-
-    // Fallback for filesystems without hard-link support: O_CREAT | O_EXCL never overwrites.
-    const excl = await open(file, 'wx')
-    let wroteExcl = false
-    let exclCloseErr: unknown = null
-    try {
-      await excl.writeFile(contents, 'utf8')
-      await excl.sync()
-      wroteExcl = true
-    } finally {
-      await excl.close().catch((err: unknown) => {
-        exclCloseErr = err
-      })
-      if (!wroteExcl || exclCloseErr) {
-        await rm(file, { force: true }).catch(() => {})
-      }
-    }
-    if (exclCloseErr) throw exclCloseErr
-    notifyStorageWrite(file, true)
   } catch (error) {
-    if (createdTmp) {
-      await rm(tmp, { force: true }).catch(() => {})
-    }
-    notifyStorageWrite(file, false, error)
+    await rm(file, { force: true }).catch(() => {})
     throw error
   }
 }
@@ -2197,6 +2165,7 @@ export function parseSessionsFile(
       ...(isString(item.customTitle) ? { customTitle: item.customTitle } : {}),
       ...cacheOf(item.cache),
       ...(isString(item.model) ? { model: item.model } : {}),
+      ...(isString(item.effort) && item.effort !== '' ? { effort: item.effort } : {}),
       ...sessionProviderOf(item.provider),
       ...(Array.isArray(item.keptChoices)
         ? { keptChoices: item.keptChoices.filter(isString) }

@@ -69,6 +69,7 @@ import {
   type DiscoverKind,
   type DiscoverSources,
   type McpCategory,
+  searchFailedEmpty,
   type SearchBuckets,
   type SkillScenario,
 } from './discover-model'
@@ -80,6 +81,7 @@ import { McpInstallDialog } from './install-dialogs'
 import { MarketPageHead } from './market-rail'
 import { useMarketRailContext } from './market-rail-context'
 import { SearchInstalledSection } from './search-installed'
+import { SearchFailed, SearchNothing } from './search-empty'
 import type { InstalledSearchMatches } from './search-installed-hooks'
 import { PublisherField } from './market-card'
 import { asksFirst, itemKey, keptItemKey, oauthFlow, updateFor } from './model'
@@ -2295,17 +2297,17 @@ export function DiscoverSearchView({
       return t('search.resultsSubtitle', { total: totalDisplay })
     }
     if (installed > 0) return t('search.installedOnlySubtitle', { installed })
-    return buckets.pending ? undefined : t('search.noneTitle')
+    return undefined
   })()
 
   // Says where it looked too, since the Registry takes no short query and may not answer.
   const noneText = (() => {
     if (effectiveKind === 'all' || effectiveKind === 'mcp') {
-      if (buckets.registry === 'searched') return t('search.searchedRegistry', { query })
-      if (buckets.registry === 'short') return t('search.searchedShort', { query })
-      if (buckets.registry === 'failed') return t('search.searchedFailed', { query })
+      if (buckets.registry === 'searched') return t('search.searchedRegistry')
+      if (buckets.registry === 'short') return t('search.searchedShort')
+      if (buckets.registry === 'failed') return t('search.searchedFailed')
     }
-    return t('search.none', { query })
+    return t('search.searchedMarketplace')
   })()
 
   const hasAnyMatches =
@@ -2351,16 +2353,20 @@ export function DiscoverSearchView({
         </section>
       ) : activeEntries.length === 0 && visibleInstalledCount === 0 ? (
         <div className="ui-as-rise ui-as-int-empty">
-          <EmptyState
-            title={buckets.hasMorePages ? t('search.noneLoadedYetTitle') : t('search.noneTitle')}
-            text={
-              buckets.hasMorePages
-                ? effectiveKind === 'all'
+          {searchFailedEmpty(buckets, installedMatches.total) ? (
+            <SearchFailed query={query} buckets={buckets} />
+          ) : buckets.hasMorePages ? (
+            <EmptyState
+              title={t('search.noneLoadedYetTitle')}
+              text={
+                effectiveKind === 'all'
                   ? t('search.noneLoadedYetAll', { query })
                   : t('search.noneLoadedYet', { kind: kindTitle(effectiveKind), query })
-                : noneText
-            }
-          />
+              }
+            />
+          ) : (
+            <SearchNothing title={t('search.noneTitle', { query })} text={noneText} />
+          )}
         </div>
       ) : activeEntries.length === 0 ? null : effectiveKind === 'all' ? (
         <>

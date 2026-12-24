@@ -3,12 +3,7 @@
 
 import { open, stat } from 'node:fs/promises'
 import { MAX_INFLATED, zstdSource } from '../usage/lines'
-import {
-  MAX_REPLICA_FILE_BYTES,
-  readBoundedHeadTail,
-  readTextBounded,
-  type HeadTailSlice,
-} from './bounded-io'
+import { readBoundedHeadTail, type HeadTailSlice } from './bounded-io'
 
 const ZSTD_MAGIC = 0xfd2fb528
 /** Skippable frames have any of the 16 magics that start with these 28 bits. */
@@ -162,19 +157,6 @@ export async function readRolloutHeadTail(
     return { ...slice, tail: end.subarray(Math.max(0, end.length - tailBytes)).toString('utf8') }
   } catch {
     return slice
-  }
-}
-
-/** The first `maxBytes` of a rollout as text; null when it cannot be read that far. */
-export async function readRolloutText(
-  file: string,
-  maxBytes = MAX_REPLICA_FILE_BYTES,
-): Promise<string | null> {
-  if (!isCompressedRollout(file)) return readTextBounded(file, maxBytes)
-  try {
-    return (await zstdSource(file).read(0, maxBytes)).toString('utf8')
-  } catch {
-    return null
   }
 }
 

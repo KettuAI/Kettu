@@ -12,6 +12,7 @@ import { readdir, readFile, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
+import { FailedReads } from '../failed-reads'
 import { eachLine, openLog, resumeOffset, tailHash, unchanged } from '../lines'
 import {
   normalizeModel,
@@ -803,7 +804,7 @@ async function readJsonFile(file: string, log: ScanContext['log']): Promise<unkn
     const info = await stat(file)
     if (!info.isFile()) return null
     if (info.size > MAX_JSON_BYTES) {
-      log('warn', `Skipping oversized Grok file ${file} (${info.size} bytes)`)
+      log('warn', `Skipping oversized Grok file ${file}`)
       return null
     }
     text = await readFile(file, 'utf8')
@@ -823,6 +824,7 @@ async function readJsonFile(file: string, log: ScanContext['log']): Promise<unkn
 }
 
 export function createGrokReader(agentId: AgentId = AGENT_ID): LogReader {
+  const failed = new FailedReads()
   return {
     agentId,
 
@@ -863,6 +865,7 @@ export function createGrokReader(agentId: AgentId = AGENT_ID): LogReader {
 
           if (entry.kind === 'updates') {
             if (unchanged(cursor, size, info.mtimeNs)) return
+            if (failed.waits(file, info)) return
             const bytes = cursor && cursor.offset <= size ? size - cursor.offset : size
             updates.push({
               file,
@@ -887,6 +890,7 @@ export function createGrokReader(agentId: AgentId = AGENT_ID): LogReader {
           if (unchanged(cursor, size, info.mtimeNs) && state?.metaMtimeNs === String(metaMtimeNs)) {
             return
           }
+          if (failed.waits(file, info)) return
           pending.push({
             usageFile: entry.usageFile,
             metaFile: entry.metaFile,
@@ -933,7 +937,7 @@ export function createGrokReader(agentId: AgentId = AGENT_ID): LogReader {
             } satisfies GrokCursorState),
           }
           context.commit(rows, cursor)
-        }
+        } else await failed.add(item.usageFile, new Error('not readable'))
         context.done(item.size)
       }
 
@@ -945,6 +949,7 @@ export function createGrokReader(agentId: AgentId = AGENT_ID): LogReader {
         } catch (error) {
           if (context.signal.aborted) throw error
           // Not committed, so the next scan tries the file again.
+          await failed.add(item.file, error)
           context.log('warn', `Could not read ${item.file}: ${(error as Error).message}`)
         }
         if (read) context.commit(read.rows, read.cursor)

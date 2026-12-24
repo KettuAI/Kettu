@@ -1,6 +1,8 @@
 // The interface as plugins reach it: their entries in content slots, the badges and lines they show,
 // and which of them is answering a click right now.
 
+import type { HostEvent } from '@shared/agent-host'
+import type { Locale } from '@shared/locale'
 import type { PluginClickContract, PluginSlotRunResult } from '@shared/plugin-slot-content'
 import type { PluginViewContract } from '@shared/plugin-views'
 import { PluginBadgeBoard } from '../plugin-runtime/badges'
@@ -22,6 +24,8 @@ export class PluginInterface {
   /** What the windows ask of plugins' views, actions and slots. */
   readonly handlers: Pick<Handlers, keyof PluginViewContract | keyof PluginClickContract>
   private readonly slots: PluginSlots
+  /** The windows that show lines, with the language each said last, if it said one. */
+  private readonly languages = new Map<string, Locale | undefined>()
 
   constructor(
     private readonly parts: () => PluginHostParts,
@@ -30,16 +34,12 @@ export class PluginInterface {
     const badges = new PluginBadgeBoard((all) =>
       parts().hub.broadcast({ type: 'plugins.badges', badges: all }),
     )
-    const items = new PluginItemBoard((pluginId, entryId, sessionId, shows, again) =>
-      parts().hub.broadcast({
-        type: 'plugins.items',
-        pluginId,
-        entryId,
-        sessionId,
-        shows,
-        ...(again ? { again } : {}),
-      }),
-    )
+    const items = new PluginItemBoard((pluginId, entryId, sessionId, shows, more) => {
+      const { hub } = parts()
+      const event: HostEvent = { type: 'plugins.items', pluginId, entryId, sessionId, shows }
+      if (more?.locale === undefined) hub.broadcast({ ...event, ...more })
+      else hub.send(this.speaking(more.locale), { ...event, ...more })
+    })
     this.shown = { userActions: new UserActions(), badges, items }
     this.slots = this.createSlots(views)
     const { slots } = this
@@ -47,12 +47,14 @@ export class PluginInterface {
       'plugins.viewData': ({ pluginId, viewId, params, ...input }, { portId }) =>
         views.data(pluginId, viewId, params ?? {}, input, viewReader(parts().hub, portId)),
       'plugins.viewAction': (
-        { pluginId, viewId, params, sessionId, projectPath, about, ...input },
+        { pluginId, viewId, params, sessionId, projectPath, about, locale, ...input },
         { portId },
-      ) =>
-        this.clicked(pluginId, portId, () =>
-          views.act(pluginId, viewId, params ?? {}, input, { sessionId, projectPath, about }),
-        ),
+      ) => {
+        const place = { sessionId, projectPath, about, locale }
+        return this.clicked(pluginId, portId, () =>
+          views.act(pluginId, viewId, params ?? {}, input, place),
+        )
+      },
       'plugins.frameOpen': (
         { pluginId, viewId, params, frame, sessionId, projectPath, about },
         { portId },
@@ -65,8 +67,8 @@ export class PluginInterface {
           params: params ?? {},
           place: { sessionId, projectPath, about },
         }),
-      'plugins.frameSay': ({ frame, message, clicked }, { portId }) => {
-        const say = () => this.frames.say(frame, portId, message)
+      'plugins.frameSay': ({ frame, message, clicked, locale }, { portId }) => {
+        const say = () => this.frames.say(frame, portId, message, locale)
         const pluginId = clicked ? this.frames.pluginOf(frame, portId) : null
         return pluginId === null ? say() : this.clicked(pluginId, portId, say)
       },
@@ -78,13 +80,15 @@ export class PluginInterface {
       'plugins.actionRun': ({ pluginId, actionId, ...place }, { portId }) =>
         this.clicked(pluginId, portId, () => views.run(pluginId, actionId, place)),
       'plugins.slotRun': (click, { portId }) => this.run(click, portId),
-      'plugins.slotItems': ({ pluginId, entryId, sessionId, fresh }) =>
-        slots.items(pluginId, entryId, sessionId, fresh),
+      'plugins.slotItems': ({ pluginId, entryId, sessionId, fresh, locale }, { portId }) => {
+        this.languages.set(portId, locale)
+        return slots.items(pluginId, entryId, sessionId, fresh, locale)
+      },
       'plugins.placed': ({ slot }) => ({ entries: slots.placed(slot) }),
-      'plugins.slotSearch': ({ pluginId, entryId, query }) =>
-        slots.search(pluginId, entryId, query),
-      'plugins.slotExport': ({ pluginId, entryId, ...given }) =>
-        slots.export(pluginId, entryId, given),
+      'plugins.slotSearch': ({ pluginId, entryId, query, locale }) =>
+        slots.search(pluginId, entryId, query, locale),
+      'plugins.slotExport': ({ pluginId, entryId, locale, ...given }) =>
+        slots.export(pluginId, entryId, given, locale),
       'plugins.badges': () => ({ badges: badges.all() }),
     }
     this.frames = new PluginFrames({
@@ -137,6 +141,15 @@ export class PluginInterface {
       locale: () => parts().settings.locale,
       log: (level, message) => parts().log(level, message),
     })
+  }
+
+  /** The open windows that show lines in a language. */
+  private speaking(locale: Locale): string[] {
+    const { hub, settings } = this.parts()
+    for (const portId of this.languages.keys()) if (!hub.has(portId)) this.languages.delete(portId)
+    return [...this.languages].flatMap(([portId, said]) =>
+      (said ?? settings.locale) === locale ? [portId] : [],
+    )
   }
 
   localeChanged(): void {

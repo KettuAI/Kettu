@@ -13,7 +13,7 @@ import {
   type BotWebhookCallsQuery,
   type BotWebhookCallsResult,
 } from '@shared/bot-paging'
-import type { Bot, BotChat } from '@shared/bots'
+import type { Bot, BotChat, BotRequest } from '@shared/bots'
 import { notFound } from '../errors'
 import type { BotRecords } from './bot-records'
 import type { BotChannelManager } from './channels/manager'
@@ -32,10 +32,15 @@ export interface BotPagesHost {
   readonly webhookCalls: WebhookCallLog
   readonly channels: BotChannelManager
   readonly records: BotRecords
+  /** A request with what runs its session now. */
+  shown(request: BotRequest): BotRequest
 }
 
 export class BotPages {
   constructor(private readonly host: BotPagesHost) {}
+
+  private readonly forClient = (request: BotRequest): BotRequest =>
+    projectRequestForClient(this.host.shown(request))
 
   private async botOf(botId: string): Promise<Bot> {
     await this.host.load()
@@ -60,10 +65,10 @@ export class BotPages {
           ? await requests.withAttempts(requestId)
           : await requests.ofSession(sessionId!)
       const own = found.filter((request) => request.botId === botId)
-      return { requests: own.map(projectRequestForClient), before: null }
+      return { requests: own.map(this.forClient), before: null }
     }
     const page = await requests.page(botId, before ?? null, clampBotPageSize(limit))
-    return { requests: page.requests.map(projectRequestForClient), before: page.before }
+    return { requests: page.requests.map(this.forClient), before: page.before }
   }
 
   /** The calls of a webhook, the newest first, with the work they led to. */
@@ -80,7 +85,7 @@ export class BotPages {
       clampBotPageSize(limit),
     )
     const requests = await this.host.requests.read(page.calls.map((call) => call.requestId))
-    return { ...page, requests: requests.map(projectRequestForClient) }
+    return { ...page, requests: requests.map(this.forClient) }
   }
 
   /** The groups of a Bot's own connection to a channel, with the chats they are held in. */
