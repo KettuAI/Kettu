@@ -28,6 +28,7 @@ import {
   findNextChangeFromScroll,
   scrollTopForChange,
   scrollTopForSegmentLine,
+  scrollTopForUnifiedY,
   searchSplitDiff,
   stripLineEol,
   visibleRibbonBounds,
@@ -42,6 +43,22 @@ import {
   type SplitFindLineSpan,
   type SplitFindMatch,
 } from '@shared/split-diff'
+import {
+  applySplitSelectionSpans,
+  compareSplitPoints,
+  extractSplitSelectionText,
+  foldInSplitSelection,
+  isSplitSelectionCollapsed,
+  lineAtSplitY,
+  sameSplitSelection,
+  selectAllSplitSide,
+  splitSelectionRangeForLine,
+  wordBoundsAt,
+  type SplitLineSelectionRange,
+  type SplitSide,
+  type SplitTextPoint,
+  type SplitTextSelection,
+} from '@shared/split-diff-selection'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
 import { isMod } from '@renderer/lib/platform'
 import { useSplitDiffHighlights, type LineRangeWindow } from './split-diff-highlight'
@@ -61,6 +78,10 @@ export interface SplitDiffCommitHeader {
 export interface SplitDiffHandle {
   scrollToChange: (index: number) => void
   nextChangeFromScroll: (direction: 1 | -1) => number
+  visibleChangeIndex: () => number
+  ensureChangeVisible: (index: number) => boolean
+  ensureLinesVisible: (side: SplitSide, startLine: number, endLine: number) => boolean
+  extractSelectionText: (selection: SplitTextSelection | null) => string | null
   scrollToMatchIndex: (index: number) => void
   expandFold: (key: string) => void
 }
@@ -335,24 +356,26 @@ function renderCodeLine(
   wordRanges: readonly ColRange[] | undefined,
   findSpans: readonly SplitFindLineSpan[] | undefined,
   activeMatchIndex: number,
+  selectionRange: SplitLineSelectionRange | null,
 ): ReactNode {
-  if (text.length === 0) return null
+  const eolMark = selectionRange?.includesLineBreak ? (
+    <span className="ksd__sel-eol" aria-hidden />
+  ) : null
+  if (text.length === 0) return eolMark
   const baseTokens: readonly HighlightToken[] =
     tokens && tokens.length > 0 ? tokens : [{ content: text }]
-  const spans = splitLineSpans(baseTokens, wordRanges, findSpans, activeMatchIndex)
-  return spans.map((span, idx) => {
-    const className =
-      span.find === 'current'
-        ? span.word
-          ? 'ksd__word ksd__find ksd__find--cur'
-          : 'ksd__find ksd__find--cur'
-        : span.find === 'match'
-          ? span.word
-            ? 'ksd__word ksd__find'
-            : 'ksd__find'
-          : span.word
-            ? 'ksd__word'
-            : undefined
+  const merged = splitLineSpans(baseTokens, wordRanges, findSpans, activeMatchIndex)
+  const spans = applySplitSelectionSpans(
+    merged,
+    selectionRange ? [selectionRange.start, selectionRange.end] : null,
+  )
+  const nodes = spans.map((span, idx) => {
+    const parts: string[] = []
+    if (span.word) parts.push('ksd__word')
+    if (span.find === 'current') parts.push('ksd__find', 'ksd__find--cur')
+    else if (span.find === 'match') parts.push('ksd__find')
+    if (span.selected) parts.push('ksd__sel')
+    const className = parts.length > 0 ? parts.join(' ') : undefined
     const style =
       span.color || span.fontStyle || span.fontWeight
         ? {
@@ -368,39 +391,192 @@ function renderCodeLine(
       </span>
     )
   })
+  return eolMark ? (
+    <>
+      {nodes}
+      {eolMark}
+    </>
+  ) : (
+    nodes
+  )
 }
 
-/** Extracts selected plain text strictly from `pane`, skipping fold bars and opposite-side nodes. */
-function extractOneSideCopyText(selection: Selection, pane: HTMLElement): string | null {
-  if (selection.rangeCount === 0 || selection.isCollapsed) return null
-  const range = selection.getRangeAt(0)
-  const rows = Array.from(pane.querySelectorAll<HTMLElement>('.ksd__row'))
-  const lines: string[] = []
+interface CaretPositionLike {
+  offsetNode: Node
+  offset: number
+}
 
-  for (const row of rows) {
-    if (!range.intersectsNode(row)) continue
-    const code = row.querySelector<HTMLElement>('.ksd__code')
-    if (!code) {
-      lines.push('')
-      continue
+interface DocumentCaretApi {
+  caretPositionFromPoint?: (x: number, y: number) => CaretPositionLike | null
+  caretRangeFromPoint?: (x: number, y: number) => Range | null
+}
+
+/** Converts a DOM caret node+offset inside `codeEl` into a 0-based UTF-16 column offset. */
+function domOffsetInCode(
+  codeEl: HTMLElement,
+  targetNode: Node,
+  targetOffset: number,
+): number | null {
+  if (!codeEl.contains(targetNode)) return null
+  if (targetNode === codeEl) {
+    let col = 0
+    for (let i = 0; i < targetOffset && i < codeEl.childNodes.length; i++) {
+      col += codeEl.childNodes[i]!.textContent?.length ?? 0
     }
-    const rowRange = document.createRange()
-    rowRange.selectNodeContents(code)
-    if (
-      range.compareBoundaryPoints(Range.START_TO_END, rowRange) <= 0 ||
-      range.compareBoundaryPoints(Range.END_TO_START, rowRange) >= 0
-    ) {
-      if (code.textContent !== '') continue
-    }
-    if (range.compareBoundaryPoints(Range.START_TO_START, rowRange) > 0) {
-      rowRange.setStart(range.startContainer, range.startOffset)
-    }
-    if (range.compareBoundaryPoints(Range.END_TO_END, rowRange) < 0) {
-      rowRange.setEnd(range.endContainer, range.endOffset)
-    }
-    lines.push(rowRange.toString())
+    return col
   }
-  return lines.length > 0 ? lines.join('\n') : null
+  const walker = document.createTreeWalker(codeEl, NodeFilter.SHOW_TEXT)
+  let col = 0
+  if (targetNode.nodeType === Node.TEXT_NODE) {
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node === targetNode) return col + targetOffset
+      col += node.textContent?.length ?? 0
+    }
+    return null
+  }
+  // Element node inside codeEl (e.g. span boundary): measure up to its `targetOffset`-th child.
+  const limitChild = targetNode.childNodes[targetOffset] ?? null
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (
+      limitChild
+        ? node === limitChild ||
+          (limitChild.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+        : (targetNode.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 &&
+          !targetNode.contains(node)
+    ) {
+      return col
+    }
+    col += node.textContent?.length ?? 0
+  }
+  return col
+}
+
+/** Measures the viewport X coordinate of UTF-16 offset `col` within `codeEl` using a DOM Range. */
+function clientXAtCol(codeEl: HTMLElement, col: number): number | null {
+  const walker = document.createTreeWalker(codeEl, NodeFilter.SHOW_TEXT)
+  let seen = 0
+  let lastText: Text | null = null
+  for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+    lastText = node
+    const len = node.data.length
+    if (col <= seen + len) {
+      const range = document.createRange()
+      const off = Math.max(0, Math.min(len, col - seen))
+      range.setStart(node, off)
+      range.setEnd(node, off)
+      const rect = range.getBoundingClientRect()
+      if (rect.width > 0 || rect.height > 0 || rect.left > 0) return rect.left
+      // Collapsed range at start/end of a text node can return an all-zero rect in some builds;
+      // measure the adjacent character instead.
+      if (off < len) {
+        range.setEnd(node, off + 1)
+        return range.getBoundingClientRect().left
+      }
+      if (off > 0) {
+        range.setStart(node, off - 1)
+        return range.getBoundingClientRect().right
+      }
+    }
+    seen += len
+  }
+  if (lastText) {
+    const range = document.createRange()
+    range.selectNodeContents(lastText)
+    return range.getBoundingClientRect().right
+  }
+  return null
+}
+
+/** Resolves a viewport X coordinate to an exact UTF-16 column inside a mounted `.ksd__code`. */
+function caretColFromCodeEl(
+  codeEl: HTMLElement,
+  clientX: number,
+  lineLength: number,
+  charWidth: number,
+): number {
+  if (lineLength <= 0) return 0
+  const rect = codeEl.getBoundingClientRect()
+  if (clientX <= rect.left) return 0
+  if (clientX >= rect.right) return lineLength
+  const midY = rect.top + rect.height / 2
+  const doc = document as unknown as DocumentCaretApi
+  let col: number | null = null
+  if (typeof doc.caretPositionFromPoint === 'function') {
+    const pos = doc.caretPositionFromPoint(clientX, midY)
+    if (pos) col = domOffsetInCode(codeEl, pos.offsetNode, pos.offset)
+  }
+  if (col === null && typeof doc.caretRangeFromPoint === 'function') {
+    const range = doc.caretRangeFromPoint(clientX, midY)
+    if (range) col = domOffsetInCode(codeEl, range.startContainer, range.startOffset)
+  }
+  if (col === null) {
+    // Binary search exact glyph positions via Range (handles CJK, tabs, and user-select: none).
+    let low = 0
+    let high = lineLength
+    let measured = false
+    while (low < high) {
+      const mid = (low + high) >> 1
+      const x = clientXAtCol(codeEl, mid)
+      if (x === null) break
+      measured = true
+      if (x < clientX) low = mid + 1
+      else high = mid
+    }
+    if (measured) {
+      const prevX = low > 0 ? clientXAtCol(codeEl, low - 1) : null
+      const currX = clientXAtCol(codeEl, low)
+      col =
+        prevX !== null && currX !== null && Math.abs(clientX - prevX) < Math.abs(currX - clientX)
+          ? low - 1
+          : low
+    } else {
+      col = Math.round((clientX - rect.left) / Math.max(1, charWidth))
+    }
+  }
+  return Math.max(0, Math.min(lineLength, col))
+}
+
+/** Computes content-space `[topY, bottomY]` and unified Y span for 1-based lines on `side`. */
+function lineSpanMetrics(
+  layout: SplitDiffLayout,
+  side: SplitSide,
+  startLine: number,
+  endLine: number,
+): { topY: number; bottomY: number; uStart: number; uEnd: number } | null {
+  let topY = Infinity
+  let bottomY = -Infinity
+  let uStart = Infinity
+  let uEnd = -Infinity
+  for (const seg of layout.segments) {
+    const baseLine = side === 'left' ? seg.oldLine : seg.newLine
+    const count =
+      seg.kind === 'fold'
+        ? seg.count
+        : seg.kind === 'same'
+          ? seg.count
+          : side === 'left'
+            ? seg.oldCount
+            : seg.newCount
+    if (count <= 0) continue
+    const segEnd = baseLine + count - 1
+    if (segEnd < startLine || baseLine > endLine) continue
+    const segY = side === 'left' ? seg.yl : seg.yr
+    const segH = side === 'left' ? seg.hl : seg.hr
+    if (seg.kind === 'fold') {
+      topY = Math.min(topY, segY)
+      bottomY = Math.max(bottomY, segY + segH)
+      uStart = Math.min(uStart, seg.u)
+      uEnd = Math.max(uEnd, seg.u + seg.hu)
+    } else {
+      const lo = Math.max(startLine, baseLine) - baseLine
+      const hi = Math.min(endLine, segEnd) - baseLine
+      topY = Math.min(topY, segY + lo * layout.rowHeight)
+      bottomY = Math.max(bottomY, segY + (hi + 1) * layout.rowHeight)
+      uStart = Math.min(uStart, seg.u + Math.min(seg.hu, lo * layout.rowHeight))
+      uEnd = Math.max(uEnd, seg.u + Math.min(seg.hu, (hi + 1) * layout.rowHeight))
+    }
+  }
+  return Number.isFinite(topY) ? { topY, bottomY, uStart, uEnd } : null
 }
 
 const wordDiffCacheByFile = new WeakMap<
@@ -435,13 +611,15 @@ function SplitDiffImpl({
   onScrollAway,
   selected,
   onSelect,
+  textSelection = null,
+  onTextSelectionChange,
   findQuery,
   activeMatchIndex,
   onFindSummary,
   controllerRef,
   scrollerRef,
   overview,
-  bottomPadding = 36,
+  bottomPadding = 24,
 }: {
   fileDiff: FileDiffMetadata
   path: string
@@ -451,6 +629,8 @@ function SplitDiffImpl({
   onScrollAway: (scrollTop: number) => void
   selected: SelectedLineRange | null
   onSelect: (range: SelectedLineRange | null) => void
+  textSelection?: SplitTextSelection | null
+  onTextSelectionChange?: (selection: SplitTextSelection | null) => void
   findQuery: string
   activeMatchIndex: number
   onFindSummary: (summary: { total: number; capped: boolean }) => void
@@ -458,7 +638,7 @@ function SplitDiffImpl({
   scrollerRef: RefObject<HTMLDivElement | null>
   /** Overview distribution strip rendered beside the scroller. */
   overview: ReactNode
-  /** Extra space below the last line so floating bars never cover it. */
+  /** Extra space below the last line so bottom controls never crowd it. */
   bottomPadding?: number
 }) {
   const { t } = useTranslation('files')
@@ -481,8 +661,21 @@ function SplitDiffImpl({
 
   const scrollXRef = useRef(0)
   const currentChangeRef = useRef(currentChange)
-  const activeSideRef = useRef<'left' | 'right'>('right')
-  const lineDragRef = useRef<{ side: 'left' | 'right'; anchor: number } | null>(null)
+  const activeSideRef = useRef<SplitSide>('right')
+  const lineDragRef = useRef<{ side: SplitSide; anchor: number } | null>(null)
+  const textDragRef = useRef<{
+    side: SplitSide
+    mode: 'char' | 'word' | 'line'
+    anchor: SplitTextPoint
+    anchorWord: ColRange | null
+    anchorLine: number
+    lastX: number
+    lastY: number
+    autoScrollRaf: number
+  } | null>(null)
+  const selectedRef = useRef(selected)
+  const textSelectionRef = useRef(textSelection)
+  const onTextSelectionChangeRef = useRef(onTextSelectionChange)
   const windowOffsetsRef = useRef(windowOffsets)
   const viewportHeightRef = useRef(viewportSize.height)
 
@@ -537,6 +730,9 @@ function SplitDiffImpl({
   // fresh state without mutating refs during render.
   useLayoutEffect(() => {
     currentChangeRef.current = currentChange
+    selectedRef.current = selected
+    textSelectionRef.current = textSelection
+    onTextSelectionChangeRef.current = onTextSelectionChange
     windowOffsetsRef.current = windowOffsets
     viewportHeightRef.current = viewportSize.height
     layoutRef.current = layout
@@ -680,14 +876,205 @@ function SplitDiffImpl({
     return () => viewport.removeEventListener('wheel', onWheel)
   }, [scrollerRef])
 
-  // End line-number drag cleanly on pointerup anywhere in the window.
-  useEffect(() => {
-    const stopDrag = () => {
-      lineDragRef.current = null
-    }
-    window.addEventListener('pointerup', stopDrag)
-    return () => window.removeEventListener('pointerup', stopDrag)
+  const emitTextSelection = useCallback((next: SplitTextSelection | null) => {
+    if (sameSplitSelection(textSelectionRef.current, next)) return
+    textSelectionRef.current = next
+    onTextSelectionChangeRef.current?.(next)
   }, [])
+
+  /** Resolves pointer coordinates inside or outside `side`'s pane into an exact logical `(line, col)`. */
+  const pointFromClient = useCallback(
+    (side: SplitSide, clientX: number, clientY: number): SplitTextPoint | null => {
+      const viewport = scrollerRef.current
+      const pane = side === 'left' ? leftPaneRef.current : rightPaneRef.current
+      if (!viewport || !pane) return null
+      const curLayout = layoutRef.current
+      const vHeight = Math.max(1, viewport.clientHeight)
+      const { offsetLeft, offsetRight } = computeScrollOffsets(
+        curLayout,
+        viewport.scrollTop,
+        vHeight,
+      )
+      const offset = side === 'left' ? offsetLeft : offsetRight
+      const paneRect = pane.getBoundingClientRect()
+      const contentY = clientY - paneRect.top + offset
+      const hit = lineAtSplitY(curLayout, side, contentY)
+      if (!hit) return null
+
+      const sideLines = side === 'left' ? oldLines : newLines
+      const lineText = stripLineEol(sideLines[hit.lineIndex] ?? '')
+      if (hit.edge === 'before') return { line: hit.line, col: 0 }
+      if (hit.edge === 'after') return { line: hit.line, col: lineText.length }
+
+      const row = pane.querySelector<HTMLElement>(`.ksd__row[data-line="${hit.line}"]`)
+      const codeEl = row?.querySelector<HTMLElement>('.ksd__code')
+      if (codeEl) {
+        return {
+          line: hit.line,
+          col: caretColFromCodeEl(codeEl, clientX, lineText.length, metricsRef.current.charWidth),
+        }
+      }
+      const approxPad = 14
+      const approxCol = Math.round(
+        (clientX - paneRect.left - approxPad + scrollXRef.current) /
+          Math.max(1, metricsRef.current.charWidth),
+      )
+      return { line: hit.line, col: Math.max(0, Math.min(lineText.length, approxCol)) }
+    },
+    [newLines, oldLines, scrollerRef],
+  )
+
+  const updateDragSelection = useCallback(
+    (clientX: number, clientY: number) => {
+      const drag = textDragRef.current
+      if (!drag) return
+      const point = pointFromClient(drag.side, clientX, clientY)
+      if (!point) return
+      const sideLines = drag.side === 'left' ? oldLines : newLines
+
+      if (drag.mode === 'word' && drag.anchorWord) {
+        const lineText = stripLineEol(
+          sideLines[
+            fileDiff.isPartial
+              ? (lineAtSplitY(
+                  layoutRef.current,
+                  drag.side,
+                  clientY -
+                    (drag.side === 'left'
+                      ? leftPaneRef.current
+                      : rightPaneRef.current)!.getBoundingClientRect().top +
+                    (drag.side === 'left'
+                      ? computeScrollOffsets(
+                          layoutRef.current,
+                          scrollerRef.current!.scrollTop,
+                          Math.max(1, scrollerRef.current!.clientHeight),
+                        ).offsetLeft
+                      : computeScrollOffsets(
+                          layoutRef.current,
+                          scrollerRef.current!.scrollTop,
+                          Math.max(1, scrollerRef.current!.clientHeight),
+                        ).offsetRight),
+                )?.lineIndex ?? 0)
+              : point.line - 1
+          ] ?? '',
+        )
+        const [wStart, wEnd] = wordBoundsAt(lineText, point.col)
+        const anchorStart: SplitTextPoint = { line: drag.anchorLine, col: drag.anchorWord[0] }
+        const anchorEnd: SplitTextPoint = { line: drag.anchorLine, col: drag.anchorWord[1] }
+        if (compareSplitPoints(point, anchorStart) < 0) {
+          emitTextSelection({
+            side: drag.side,
+            anchor: anchorEnd,
+            focus: { line: point.line, col: wStart },
+          })
+        } else {
+          emitTextSelection({
+            side: drag.side,
+            anchor: anchorStart,
+            focus: { line: point.line, col: wEnd },
+          })
+        }
+        return
+      }
+
+      if (drag.mode === 'line') {
+        const lineLen = (lineNum: number): number => {
+          if (!fileDiff.isPartial) return stripLineEol(sideLines[lineNum - 1] ?? '').length
+          const seg = layoutRef.current.segments.find((s) => {
+            if (s.kind === 'fold') return false
+            const base = drag.side === 'left' ? s.oldLine : s.newLine
+            const cnt = s.kind === 'same' ? s.count : drag.side === 'left' ? s.oldCount : s.newCount
+            return lineNum >= base && lineNum < base + cnt
+          })
+          if (!seg || seg.kind === 'fold') return 0
+          const base = drag.side === 'left' ? seg.oldLine : seg.newLine
+          const baseIdx = drag.side === 'left' ? seg.oldIndex : seg.newIndex
+          return stripLineEol(sideLines[baseIdx + (lineNum - base)] ?? '').length
+        }
+        if (point.line < drag.anchorLine) {
+          emitTextSelection({
+            side: drag.side,
+            anchor: { line: drag.anchorLine, col: lineLen(drag.anchorLine) },
+            focus: { line: point.line, col: 0 },
+          })
+        } else {
+          emitTextSelection({
+            side: drag.side,
+            anchor: { line: drag.anchorLine, col: 0 },
+            focus: { line: point.line, col: lineLen(point.line) },
+          })
+        }
+        return
+      }
+
+      emitTextSelection({ side: drag.side, anchor: drag.anchor, focus: point })
+    },
+    [emitTextSelection, fileDiff.isPartial, newLines, oldLines, pointFromClient, scrollerRef],
+  )
+
+  // Track pointer drags across rows and auto-scroll smoothly when dragging past viewport edges.
+  useEffect(() => {
+    const stopAll = () => {
+      lineDragRef.current = null
+      const drag = textDragRef.current
+      if (drag) {
+        if (drag.autoScrollRaf) cancelAnimationFrame(drag.autoScrollRaf)
+        textDragRef.current = null
+      }
+    }
+
+    const stepAutoScroll = () => {
+      const drag = textDragRef.current
+      const viewport = scrollerRef.current
+      if (!drag || !viewport) return
+      drag.autoScrollRaf = 0
+      const rect = viewport.getBoundingClientRect()
+      const edge = 24
+      let delta = 0
+      if (drag.lastY < rect.top + edge) {
+        delta = -Math.min(36, Math.max(6, Math.round((rect.top + edge - drag.lastY) * 0.45)))
+      } else if (drag.lastY > rect.bottom - edge) {
+        delta = Math.min(36, Math.max(6, Math.round((drag.lastY - (rect.bottom - edge)) * 0.45)))
+      }
+      if (delta === 0) return
+      const maxScroll = Math.max(0, layoutRef.current.totalScroll - viewport.clientHeight)
+      const nextTop = Math.max(0, Math.min(maxScroll, viewport.scrollTop + delta))
+      if (nextTop !== viewport.scrollTop) {
+        viewport.scrollTop = nextTop
+        paintScroll(nextTop, true)
+        updateDragSelection(drag.lastX, drag.lastY)
+        drag.autoScrollRaf = requestAnimationFrame(stepAutoScroll)
+      }
+    }
+
+    const onPointerMove = (event: globalThis.PointerEvent) => {
+      const drag = textDragRef.current
+      if (!drag) return
+      drag.lastX = event.clientX
+      drag.lastY = event.clientY
+      updateDragSelection(event.clientX, event.clientY)
+      const viewport = scrollerRef.current
+      if (!viewport) return
+      const rect = viewport.getBoundingClientRect()
+      const outside = event.clientY < rect.top + 24 || event.clientY > rect.bottom - 24
+      if (outside && !drag.autoScrollRaf) {
+        drag.autoScrollRaf = requestAnimationFrame(stepAutoScroll)
+      } else if (!outside && drag.autoScrollRaf) {
+        cancelAnimationFrame(drag.autoScrollRaf)
+        drag.autoScrollRaf = 0
+      }
+    }
+
+    window.addEventListener('pointermove', onPointerMove)
+    window.addEventListener('pointerup', stopAll)
+    window.addEventListener('blur', stopAll)
+    return () => {
+      stopAll()
+      window.removeEventListener('pointermove', onPointerMove)
+      window.removeEventListener('pointerup', stopAll)
+      window.removeEventListener('blur', stopAll)
+    }
+  }, [paintScroll, scrollerRef, updateDragSelection])
 
   const expandFold = useCallback((key: string) => {
     setExpandedFolds((prev) => {
@@ -760,7 +1147,8 @@ function SplitDiffImpl({
       scrollToChange: (index: number) => {
         const viewport = scrollerRef.current
         if (!viewport) return
-        const target = scrollTopForChange(layoutRef.current, index, viewportHeightRef.current)
+        const vHeight = Math.max(1, viewport.clientHeight)
+        const target = scrollTopForChange(layoutRef.current, index, vHeight)
         viewport.scrollTop = target
         paintScroll(target, true)
       },
@@ -770,9 +1158,112 @@ function SplitDiffImpl({
         return findNextChangeFromScroll(
           layoutRef.current,
           viewport.scrollTop,
-          viewportHeightRef.current,
+          Math.max(1, viewport.clientHeight),
           direction,
         )
+      },
+      visibleChangeIndex: () => {
+        const viewport = scrollerRef.current
+        const curLayout = layoutRef.current
+        if (!viewport || curLayout.changes.length === 0) return -1
+        const vHeight = Math.max(1, viewport.clientHeight)
+        const { offsetLeft, offsetRight } = computeScrollOffsets(
+          curLayout,
+          viewport.scrollTop,
+          vHeight,
+        )
+        for (const seg of curLayout.changes) {
+          const leftIn =
+            seg.hl > 0 && seg.yl - offsetLeft + seg.hl > 8 && seg.yl - offsetLeft < vHeight - 8
+          const rightIn =
+            seg.hr > 0 && seg.yr - offsetRight + seg.hr > 8 && seg.yr - offsetRight < vHeight - 8
+          if (leftIn || rightIn) return seg.changeIndex
+        }
+        const next = findNextChangeFromScroll(curLayout, viewport.scrollTop, vHeight, 1)
+        return next >= 0 ? next : 0
+      },
+      ensureChangeVisible: (index: number) => {
+        const viewport = scrollerRef.current
+        const curLayout = layoutRef.current
+        const seg = curLayout.changes[index]
+        if (!viewport || !seg) return false
+        const vHeight = Math.max(1, viewport.clientHeight)
+        const { offsetLeft, offsetRight } = computeScrollOffsets(
+          curLayout,
+          viewport.scrollTop,
+          vHeight,
+        )
+        const tops: number[] = []
+        const bottoms: number[] = []
+        if (seg.hl > 0) {
+          tops.push(seg.yl - offsetLeft)
+          bottoms.push(seg.yl - offsetLeft + seg.hl)
+        }
+        if (seg.hr > 0) {
+          tops.push(seg.yr - offsetRight)
+          bottoms.push(seg.yr - offsetRight + seg.hr)
+        }
+        const topY = tops.length > 0 ? Math.min(...tops) : seg.yl - offsetLeft
+        const botY = bottoms.length > 0 ? Math.max(...bottoms) : topY + curLayout.rowHeight
+        const margin = 16
+        if (topY >= 4 && botY <= vHeight - margin) return false
+        const maxScroll = Math.max(0, curLayout.totalScroll - vHeight)
+        let target = scrollTopForChange(curLayout, index, vHeight)
+        const after = computeScrollOffsets(curLayout, target, vHeight)
+        const afterBot = Math.max(
+          seg.hl > 0 ? seg.yl - after.offsetLeft + seg.hl : -Infinity,
+          seg.hr > 0 ? seg.yr - after.offsetRight + seg.hr : -Infinity,
+        )
+        const afterTop = Math.min(
+          seg.hl > 0 ? seg.yl - after.offsetLeft : Infinity,
+          seg.hr > 0 ? seg.yr - after.offsetRight : Infinity,
+        )
+        if (afterBot > vHeight - margin && afterTop > margin) {
+          target = Math.min(maxScroll, target + (afterBot - (vHeight - margin)))
+        }
+        viewport.scrollTop = target
+        paintScroll(target, true)
+        return true
+      },
+      ensureLinesVisible: (side: SplitSide, startLine: number, endLine: number) => {
+        const viewport = scrollerRef.current
+        const curLayout = layoutRef.current
+        if (!viewport) return false
+        const span = lineSpanMetrics(curLayout, side, startLine, endLine)
+        if (!span) return false
+        const vHeight = Math.max(1, viewport.clientHeight)
+        const { offsetLeft, offsetRight } = computeScrollOffsets(
+          curLayout,
+          viewport.scrollTop,
+          vHeight,
+        )
+        const offset = side === 'left' ? offsetLeft : offsetRight
+        const topY = span.topY - offset
+        const botY = span.bottomY - offset
+        const margin = 16
+        if (topY >= 4 && botY <= vHeight - margin) return false
+        const maxScroll = Math.max(0, curLayout.totalScroll - vHeight)
+        const spanHeight = span.bottomY - span.topY
+        let target: number
+        if (topY >= 4 && spanHeight <= vHeight - margin * 2) {
+          // Only the bottom edge was covered; nudge down cleanly without jumping.
+          target = Math.min(maxScroll, viewport.scrollTop + (botY - (vHeight - margin)))
+        } else {
+          const anchorU =
+            spanHeight <= vHeight * 0.6 ? (span.uStart + span.uEnd) / 2 : span.uStart + vHeight / 4
+          target = scrollTopForUnifiedY(curLayout, anchorU, vHeight)
+        }
+        viewport.scrollTop = target
+        paintScroll(target, true)
+        return true
+      },
+      extractSelectionText: (selection: SplitTextSelection | null) => {
+        if (!selection) return null
+        const sideLines = selection.side === 'left' ? oldLines : newLines
+        return extractSplitSelectionText(sideLines, selection, {
+          layout: layoutRef.current,
+          isPartial: fileDiff.isPartial,
+        })
       },
       scrollToMatchIndex: (index: number) => {
         const match = findResultRef.current?.matches[index]
@@ -780,7 +1271,7 @@ function SplitDiffImpl({
       },
       expandFold,
     }),
-    [expandFold, paintScroll, scrollToMatch, scrollerRef],
+    [expandFold, fileDiff.isPartial, newLines, oldLines, paintScroll, scrollToMatch, scrollerRef],
   )
 
   const leftVisible = useMemo(
@@ -800,15 +1291,127 @@ function SplitDiffImpl({
     visibleRight: rightVisible.range,
   })
 
-  const onPanePointerDown = useCallback((side: 'left' | 'right') => {
-    activeSideRef.current = side
-    if (stickyRef.current) stickyRef.current.dataset.selecting = side
-  }, [])
+  const onPanePointerDown = useCallback(
+    (side: SplitSide, event: PointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0) return
+      if (event.target instanceof Element && event.target.closest('button.ksd__fold')) return
+      activeSideRef.current = side
+      event.preventDefault()
+      window.getSelection()?.removeAllRanges()
+      scrollerRef.current?.focus({ preventScroll: true })
+      if (selectedRef.current) onSelect(null)
+
+      const point = pointFromClient(side, event.clientX, event.clientY)
+      if (!point) return
+      const sideLines = side === 'left' ? oldLines : newLines
+      const lineLen = (lineNum: number): number => {
+        if (!fileDiff.isPartial) return stripLineEol(sideLines[lineNum - 1] ?? '').length
+        const hit = lineAtSplitY(
+          layoutRef.current,
+          side,
+          event.clientY -
+            (side === 'left' ? leftPaneRef.current : rightPaneRef.current)!.getBoundingClientRect()
+              .top +
+            (side === 'left'
+              ? computeScrollOffsets(
+                  layoutRef.current,
+                  scrollerRef.current!.scrollTop,
+                  Math.max(1, scrollerRef.current!.clientHeight),
+                ).offsetLeft
+              : computeScrollOffsets(
+                  layoutRef.current,
+                  scrollerRef.current!.scrollTop,
+                  Math.max(1, scrollerRef.current!.clientHeight),
+                ).offsetRight),
+        )
+        return hit ? stripLineEol(sideLines[hit.lineIndex] ?? '').length : 0
+      }
+
+      if (event.detail >= 3) {
+        const endCol = lineLen(point.line)
+        emitTextSelection({
+          side,
+          anchor: { line: point.line, col: 0 },
+          focus: { line: point.line, col: endCol },
+        })
+        textDragRef.current = {
+          side,
+          mode: 'line',
+          anchor: { line: point.line, col: 0 },
+          anchorWord: null,
+          anchorLine: point.line,
+          lastX: event.clientX,
+          lastY: event.clientY,
+          autoScrollRaf: 0,
+        }
+        return
+      }
+
+      if (event.detail === 2) {
+        const rawLine = !fileDiff.isPartial
+          ? stripLineEol(sideLines[point.line - 1] ?? '')
+          : (() => {
+              const seg = layoutRef.current.segments.find((s) => {
+                if (s.kind === 'fold') return false
+                const base = side === 'left' ? s.oldLine : s.newLine
+                const cnt = s.kind === 'same' ? s.count : side === 'left' ? s.oldCount : s.newCount
+                return point.line >= base && point.line < base + cnt
+              })
+              if (!seg || seg.kind === 'fold') return ''
+              const base = side === 'left' ? seg.oldLine : seg.newLine
+              const baseIdx = side === 'left' ? seg.oldIndex : seg.newIndex
+              return stripLineEol(sideLines[baseIdx + (point.line - base)] ?? '')
+            })()
+        const bounds = wordBoundsAt(rawLine, point.col)
+        emitTextSelection({
+          side,
+          anchor: { line: point.line, col: bounds[0] },
+          focus: { line: point.line, col: bounds[1] },
+        })
+        textDragRef.current = {
+          side,
+          mode: 'word',
+          anchor: { line: point.line, col: bounds[0] },
+          anchorWord: bounds,
+          anchorLine: point.line,
+          lastX: event.clientX,
+          lastY: event.clientY,
+          autoScrollRaf: 0,
+        }
+        return
+      }
+
+      const prev = textSelectionRef.current
+      const anchor = event.shiftKey && prev && prev.side === side ? prev.anchor : point
+      emitTextSelection({ side, anchor, focus: point })
+      textDragRef.current = {
+        side,
+        mode: 'char',
+        anchor,
+        anchorWord: null,
+        anchorLine: anchor.line,
+        lastX: event.clientX,
+        lastY: event.clientY,
+        autoScrollRaf: 0,
+      }
+    },
+    [
+      emitTextSelection,
+      fileDiff.isPartial,
+      newLines,
+      oldLines,
+      onSelect,
+      pointFromClient,
+      scrollerRef,
+    ],
+  )
 
   const onNumberPointerDown = useCallback(
-    (side: 'left' | 'right', lineNumber: number, event: PointerEvent<HTMLDivElement>) => {
+    (side: SplitSide, lineNumber: number, event: PointerEvent<HTMLDivElement>) => {
       if (event.button !== 0) return
       event.preventDefault()
+      activeSideRef.current = side
+      emitTextSelection(null)
       const lineSide = side === 'left' ? 'deletions' : 'additions'
       if (event.shiftKey && selected) {
         onSelect({
@@ -823,11 +1426,11 @@ function SplitDiffImpl({
       }
       scrollerRef.current?.focus({ preventScroll: true })
     },
-    [onSelect, scrollerRef, selected],
+    [emitTextSelection, onSelect, scrollerRef, selected],
   )
 
   const onNumberPointerEnter = useCallback(
-    (side: 'left' | 'right', lineNumber: number) => {
+    (side: SplitSide, lineNumber: number) => {
       const drag = lineDragRef.current
       if (!drag || drag.side !== side) return
       const lineSide = side === 'left' ? 'deletions' : 'additions'
@@ -836,35 +1439,66 @@ function SplitDiffImpl({
     [onSelect],
   )
 
-  const onCopy = useCallback((event: ClipboardEvent<HTMLDivElement>) => {
-    const selection = window.getSelection()
-    if (!selection || selection.isCollapsed) return
-    const anchor = selection.anchorNode
-    const anchorEl = anchor instanceof Element ? anchor : anchor?.parentElement
-    const pane =
-      anchorEl?.closest<HTMLElement>('.ksd__pane') ??
-      (activeSideRef.current === 'left' ? leftPaneRef.current : rightPaneRef.current)
-    if (!pane) return
-    const text = extractOneSideCopyText(selection, pane)
-    if (text === null) return
-    event.preventDefault()
-    event.clipboardData.setData('text/plain', text)
-  }, [])
+  const onCopy = useCallback(
+    (event: ClipboardEvent<HTMLDivElement>) => {
+      const logical = textSelectionRef.current
+      if (logical && !isSplitSelectionCollapsed(logical)) {
+        const sideLines = logical.side === 'left' ? oldLines : newLines
+        const text = extractSplitSelectionText(sideLines, logical, {
+          layout: layoutRef.current,
+          isPartial: fileDiff.isPartial,
+        })
+        if (text !== null) {
+          event.preventDefault()
+          event.clipboardData.setData('text/plain', text)
+          return
+        }
+      }
+      const gutter = selectedRef.current
+      if (gutter) {
+        const startSide = gutter.side ?? 'additions'
+        const endSide = gutter.endSide ?? startSide
+        if (startSide === endSide) {
+          const side: SplitSide = startSide === 'deletions' ? 'left' : 'right'
+          const sideLines = side === 'left' ? oldLines : newLines
+          const lo = Math.min(gutter.start, gutter.end)
+          const hi = Math.max(gutter.start, gutter.end)
+          const lastCol = !fileDiff.isPartial
+            ? stripLineEol(sideLines[hi - 1] ?? '').length
+            : Number.MAX_SAFE_INTEGER
+          const text = extractSplitSelectionText(
+            sideLines,
+            { side, anchor: { line: lo, col: 0 }, focus: { line: hi, col: lastCol } },
+            { layout: layoutRef.current, isPartial: fileDiff.isPartial },
+          )
+          if (text !== null) {
+            event.preventDefault()
+            event.clipboardData.setData('text/plain', text)
+          }
+        }
+      }
+    },
+    [fileDiff.isPartial, newLines, oldLines],
+  )
 
-  const onKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return
-    if (isMod(event) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'a') {
-      const layer = activeSideRef.current === 'left' ? leftLayerRef.current : rightLayerRef.current
-      if (!layer) return
-      event.preventDefault()
-      if (stickyRef.current) stickyRef.current.dataset.selecting = activeSideRef.current
-      const range = document.createRange()
-      range.selectNodeContents(layer)
-      const sel = window.getSelection()
-      sel?.removeAllRanges()
-      sel?.addRange(range)
-    }
-  }, [])
+  const onKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLDivElement>) => {
+      if (event.nativeEvent.isComposing || event.keyCode === 229) return
+      if (isMod(event) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'a') {
+        event.preventDefault()
+        const side = activeSideRef.current
+        const sideLines = side === 'left' ? oldLines : newLines
+        const all = selectAllSplitSide(sideLines, side, {
+          layout: layoutRef.current,
+          isPartial: fileDiff.isPartial,
+        })
+        if (selectedRef.current) onSelect(null)
+        window.getSelection()?.removeAllRanges()
+        emitTextSelection(all)
+      }
+    },
+    [emitTextSelection, fileDiff.isPartial, newLines, oldLines, onSelect],
+  )
 
   const activeChangeSeg = currentChange !== null ? (layout.changes[currentChange] ?? null) : null
   const spacerHeight = Math.max(viewportSize.height, layout.totalScroll)
@@ -920,6 +1554,11 @@ function SplitDiffImpl({
     const findMap = side === 'left' ? findResult?.leftByLine : findResult?.rightByLine
     return visible.items.map((item) => {
       if (item.kind === 'fold') {
+        const foldSeg = layout.segments.find(
+          (seg) => seg.kind === 'fold' && seg.key === item.foldKey,
+        )
+        const foldSelected =
+          foldSeg?.kind === 'fold' ? foldInSplitSelection(textSelection, side, foldSeg) : false
         const label =
           item.foldCount > 0
             ? t('diff.unmodified', { count: item.foldCount })
@@ -930,6 +1569,7 @@ function SplitDiffImpl({
               key={item.key}
               type="button"
               className="ksd__fold"
+              data-in-selection={foldSelected ? '' : undefined}
               style={{ top: item.y }}
               aria-hidden={side === 'right' || undefined}
               tabIndex={side === 'right' ? -1 : undefined}
@@ -948,6 +1588,7 @@ function SplitDiffImpl({
           <div
             key={item.key}
             className="ksd__fold"
+            data-in-selection={foldSelected ? '' : undefined}
             style={{ top: item.y }}
             aria-hidden={side === 'right' || undefined}
           >
@@ -964,6 +1605,12 @@ function SplitDiffImpl({
       const findSpans = findMap?.get(item.lineIndex)
       const tokens = highlights.getLine(side, item.lineIndex)
       const rowSelected = isLineSelected(selected, side, item.lineNumber)
+      const textSelRange = splitSelectionRangeForLine(
+        textSelection,
+        side,
+        item.lineNumber,
+        item.text.length,
+      )
       const lineType =
         item.changeKind === null
           ? 'context'
@@ -981,15 +1628,22 @@ function SplitDiffImpl({
           data-line-type={lineType}
           data-change={item.changeKind ?? undefined}
           data-selected-line={rowSelected ? '' : undefined}
+          data-text-selected={textSelRange ? '' : undefined}
           onClick={() => {
             if (item.changeIndex === null) return
-            const sel = window.getSelection()
-            if (sel && !sel.isCollapsed) return
+            if (!isSplitSelectionCollapsed(textSelectionRef.current)) return
             onSelectChange(item.changeIndex)
           }}
         >
           <span className="ksd__code">
-            {renderCodeLine(item.text, tokens, wordRanges, findSpans, activeMatchIndex)}
+            {renderCodeLine(
+              item.text,
+              tokens,
+              wordRanges,
+              findSpans,
+              activeMatchIndex,
+              textSelRange,
+            )}
           </span>
         </div>
       )
@@ -1091,7 +1745,7 @@ function SplitDiffImpl({
                 ref={leftPaneRef}
                 className="ksd__pane"
                 data-side="left"
-                onPointerDown={() => onPanePointerDown('left')}
+                onPointerDown={(event) => onPanePointerDown('left', event)}
               >
                 <div ref={leftLayerRef} className="ksd__layer">
                   {renderSideRows('left', leftVisible)}
@@ -1128,7 +1782,7 @@ function SplitDiffImpl({
                 ref={rightPaneRef}
                 className="ksd__pane"
                 data-side="right"
-                onPointerDown={() => onPanePointerDown('right')}
+                onPointerDown={(event) => onPanePointerDown('right', event)}
               >
                 <div ref={rightLayerRef} className="ksd__layer">
                   {renderSideRows('right', rightVisible)}

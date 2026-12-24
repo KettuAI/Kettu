@@ -17,10 +17,19 @@ import {
   Layout2ColumnIcon,
   Layout2RowIcon,
   MoreHorizontalIcon,
+  SparklesIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { DIFF_ASK_DISABLED_KEY, type DiffAskTarget } from '@shared/diff-ask'
 import { prepareDiffTabView } from '@shared/inline-diff-model'
 import { mediaKindOfName } from '@shared/media'
+import { buildSplitLayout } from '@shared/split-diff'
+import {
+  extractSplitSelectionText,
+  isSplitSelectionCollapsed,
+  normalizeSplitSelection,
+  type SplitTextSelection,
+} from '@shared/split-diff-selection'
 import type { ShownDiffEncoding } from '@shared/text-encoding'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Button } from '@renderer/components/ui/button'
@@ -34,7 +43,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { LineCounts } from '@renderer/features/git/parts/counts'
 import { useWideEnough } from '@renderer/features/session/markdown/use-wide-enough'
 import { PaneContext, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
-import { isMac, isMod } from '@renderer/lib/platform'
+import { isMac } from '@renderer/lib/platform'
 import { setFileDiffStyle, useFileDiffStyle, type DiffStyle } from '@renderer/stores/diff-style'
 import {
   diffId,
@@ -45,22 +54,23 @@ import {
   type DiffTarget,
   type DiffView,
 } from '@renderer/stores/files'
-import { addPreviewChatContext, usePreviewFloatingChat } from '@renderer/stores/preview-chat'
 import type { EncodingTarget } from '@renderer/stores/text-encodings'
-import type { DocTab } from '@renderer/stores/view'
+import { panelSession, useViewStore, type DocTab } from '@renderer/stores/view'
 import { EncodingPassedOver, EncodingSubmenu } from './encoding-menu'
 import { FileTypeIcon } from './file-type-icon'
 import { PathCopy } from './file-header'
-import type { AnchorRect } from './file-note-model'
-import { diffChanges } from './diff-changes'
+import { useNoteSendAvailability } from './file-note-send'
+import { DiffAskBar } from './diff-ask-bar'
+import { diffChanges, rowsOfChange } from './diff-changes'
 import { DiffFindBar } from './diff-find-bar'
 import { DiffImagesView, type ImageLayout } from './diff-images'
 import { onlyWhitespaceDiffers, useParsedDiffTab } from './diff-nav'
 import { DiffNotice, type DiffNoticeView } from './diff-notice'
 import { DiffOverview } from './diff-overview'
 import {
+  extractDiffChangeContext,
   extractDiffSelectionContext,
-  measureSelectedDiffLinesRect,
+  findHunkForRange,
   readDiffDomSelection,
   type DiffDomSelection,
 } from './diff-selection'
@@ -74,6 +84,7 @@ import {
   type StepDirection,
 } from './diff-stepper'
 import { FilesDiff } from './files-diff'
+import { hunkHeader } from './hunk-header'
 import {
   buildDomMarkdownFindIndex,
   buildDomMarkdownFindMatches,
@@ -82,11 +93,11 @@ import {
 } from './markdown-find-marks'
 import { SplitDiff, type SplitDiffHandle } from './split-diff'
 import { useDiffImages } from './use-diff-images'
-import { mentionLines, selectedLines, type MentionMiss } from './mention-lines'
-import { PreviewSelectionToolbar } from './preview-selection-toolbar'
+import { mentionLines } from './mention-lines'
 
 const UNREAD: DiffView = { result: null, error: null }
 const FROM_PANEL = { fromPanel: true }
+const NO_EXPANDED_FOLDS: ReadonlySet<string> = new Set()
 // Two columns of code need this much room; a narrower view has one, whatever was chosen.
 const SPLIT_MIN_WIDTH = 720
 const PREVIOUS_KEYS = isMac ? '\u21e7F7' : 'Shift+F7'
@@ -271,6 +282,9 @@ function Bar({
   changes = 0,
   current = null,
   onStep,
+  askOpen = false,
+  askDisabledReason = null,
+  onToggleAsk,
 }: {
   projectPath: string
   diff: DiffTarget
@@ -285,17 +299,20 @@ function Bar({
   /** The change gone to last, from 0. */
   current?: number | null
   onStep: (direction: StepDirection) => void
+  askOpen?: boolean
+  askDisabledReason?: string | null
+  onToggleAsk?: () => void
 }) {
   const { t } = useTranslation('files')
   const inFile = (end: number) => changes > 0 && current !== end
   const back = inFile(0) || files.previous !== null
   const on = inFile(changes - 1) || files.next !== null
+  const hasStepper = changes > 0 || back || on
   return (
     <PaneContext
       tools={
         <>
-          {layout}
-          {(changes > 0 || back || on) && (
+          {hasStepper && (
             <span className="kp-doc__hunks">
               {changes > 0 && (
                 <span className="px-1.5 whitespace-nowrap tabular">
@@ -323,6 +340,22 @@ function Bar({
               </PanelButton>
             </span>
           )}
+          {onToggleAsk && (
+            <>
+              {hasStepper && <span className="kp-diff-sep" aria-hidden />}
+              <PanelButton
+                label={askDisabledReason ?? t('diff.askAction')}
+                pressed={askOpen}
+                unavailable={askDisabledReason !== null}
+                className="kp-diff-ask-btn"
+                onClick={onToggleAsk}
+              >
+                <PaneIcon icon={SparklesIcon} size={14} />
+              </PanelButton>
+              {layout && <span className="kp-diff-sep" aria-hidden />}
+            </>
+          )}
+          {layout}
           <PanelButton
             label={t('diff.openFile')}
             disabled={diff.projectFile === null}
@@ -475,11 +508,15 @@ function Changes({
   const bodyRef = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const splitRef = useRef<SplitDiffHandle | null>(null)
-  const floatingChat = usePreviewFloatingChat()
+  const sessionId = panel ? panelSession(panel) : null
+  const availability = useNoteSendAvailability(sessionId)
+  const maximized = useViewStore((s) => s.sidePaneMaximized)
   const [selected, setSelected] = useState<SelectedLineRange | null>(null)
-  const [lineAnchor, setLineAnchor] = useState<AnchorRect | null>(null)
+  const [splitTextSelection, setSplitTextSelection] = useState<SplitTextSelection | null>(null)
   const [domSelection, setDomSelection] = useState<DiffDomSelection | null>(null)
-  const [miss, setMiss] = useState<MentionMiss | null>(null)
+  const [askOpen, setAskOpen] = useState(false)
+  const [askFocusTick, setAskFocusTick] = useState(0)
+  const [pinnedChange, setPinnedChange] = useState<number | null>(null)
   const [findQuery, setFindQuery] = useState('')
   const [findSummary, setFindSummary] = useState({ total: 0, capped: false })
   const [activeMatchIndex, setActiveMatchIndex] = useState(-1)
@@ -487,6 +524,10 @@ function Changes({
   const unifiedRangesRef = useRef<Range[]>([])
 
   const displayPath = diff.projectFile ?? diff.path
+  const askDraftKey = `${sessionId ?? ''}\0${findTarget}`
+  const askDisabledReason = !availability.canSend
+    ? t(`files:${DIFF_ASK_DISABLED_KEY[availability.reason]}`)
+    : null
 
   const changes = useMemo(() => diffChanges(fileDiff), [fileDiff])
   const [box, setBox] = useState<HTMLDivElement | null>(null)
@@ -569,56 +610,26 @@ function Changes({
 
   const onSelect = useCallback((range: SelectedLineRange | null) => {
     setSelected(range)
-    if (range) setDomSelection(null)
-    setMiss(null)
+    if (range) {
+      setSplitTextSelection(null)
+      setDomSelection(null)
+    }
   }, [])
-  // Lines of a commit are not the file as it is now, so only the working tree's are mentioned.
-  const mentionable = diff.ref === null && diff.projectFile !== null
-  const lines = mentionable ? selectedLines(selected) : null
 
-  const lineContext = useMemo(
-    () =>
-      floatingChat.active && selected
-        ? extractDiffSelectionContext(fileDiff, selected, displayPath)
-        : null,
-    [floatingChat.active, selected, fileDiff, displayPath],
-  )
+  const currentStep = stepper.current
+  const [prevIsSplit, setPrevIsSplit] = useState(isSplit)
+  if (currentStep !== null && pinnedChange !== currentStep) {
+    setPinnedChange(currentStep)
+  }
+  if (prevIsSplit !== isSplit) {
+    setPrevIsSplit(isSplit)
+    if (isSplit) setDomSelection(null)
+    else setSplitTextSelection(null)
+  }
 
-  const activeToolbar = useMemo(() => {
-    if (!floatingChat.active || !floatingChat.sessionId) return null
-    if (lineContext && lineAnchor) {
-      return { context: lineContext, rect: lineAnchor }
-    }
-    if (domSelection) {
-      return { context: domSelection.context, rect: domSelection.rect }
-    }
-    return null
-  }, [floatingChat.active, floatingChat.sessionId, lineContext, lineAnchor, domSelection])
-
-  // Track the viewport position of `@pierre/diffs` gutter line selections across renders and scrolls.
+  // Track mouse/keyboard text selections inside `@pierre/diffs` shadow DOM in unified view.
   useEffect(() => {
-    if (!floatingChat.active || !selected) return
-    let frame = 0
-    const measure = () => {
-      cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(() => {
-        setLineAnchor(measureSelectedDiffLinesRect(scroller.current))
-      })
-    }
-    measure()
-    const el = scroller.current
-    el?.addEventListener('scroll', measure, { passive: true })
-    window.addEventListener('resize', measure)
-    return () => {
-      cancelAnimationFrame(frame)
-      el?.removeEventListener('scroll', measure)
-      window.removeEventListener('resize', measure)
-    }
-  }, [floatingChat.active, selected, fileDiff, isSplit])
-
-  // Track mouse/keyboard text selections inside split view or `@pierre/diffs` shadow DOM while in fullscreen preview.
-  useEffect(() => {
-    if (!floatingChat.active) return
+    if (isSplit) return
     const el = scroller.current
     if (!el) return
     let frame = 0
@@ -627,6 +638,7 @@ function Changes({
       frame = requestAnimationFrame(() => {
         const next = readDiffDomSelection(el, fileDiff, displayPath)
         setDomSelection(next)
+        if (next) setSelected(null)
       })
     }
     const onSelectionChange = () => {
@@ -635,79 +647,280 @@ function Changes({
         setDomSelection(null)
       }
     }
-    const onScroll = () => {
-      setDomSelection((prev) => (prev ? readDiffDomSelection(el, fileDiff, displayPath) : null))
-    }
     el.addEventListener('mouseup', refresh)
     el.addEventListener('keyup', refresh)
-    el.addEventListener('scroll', onScroll, { passive: true })
     document.addEventListener('selectionchange', onSelectionChange)
     return () => {
       cancelAnimationFrame(frame)
       el.removeEventListener('mouseup', refresh)
       el.removeEventListener('keyup', refresh)
-      el.removeEventListener('scroll', onScroll)
       document.removeEventListener('selectionchange', onSelectionChange)
     }
-  }, [floatingChat.active, fileDiff, displayPath, isSplit])
+  }, [fileDiff, displayPath, isSplit])
 
   const clearSelection = useCallback(() => {
     setSelected(null)
-    setLineAnchor(null)
+    setSplitTextSelection(null)
     setDomSelection(null)
     window.getSelection()?.removeAllRanges()
   }, [])
 
-  const attachToFloatingChat = useCallback(
-    (expand: boolean) => {
-      if (!floatingChat.active || !floatingChat.sessionId || !activeToolbar) return
-      const { limitReached } = addPreviewChatContext(
-        floatingChat.sessionId,
-        activeToolbar.context,
-        {
-          panel: floatingChat.panel,
-          expand,
-          focus: true,
-        },
-      )
-      if (limitReached) toast(t('files:floatingChat.contextLimit'))
-      clearSelection()
-    },
-    [
-      floatingChat.active,
-      floatingChat.sessionId,
-      floatingChat.panel,
-      activeToolbar,
-      clearSelection,
-      t,
-    ],
-  )
-
-  // Support Mod+L to quote the active diff selection directly into the floating chat.
-  useEffect(() => {
-    if (!floatingChat.active || !activeToolbar) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing || event.keyCode === 229) return
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        clearSelection()
-        return
-      }
-      if (isMod(event) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'l') {
-        event.preventDefault()
-        attachToFloatingChat(false)
+  const selectionTarget = useMemo<DiffAskTarget | null>(() => {
+    if (selected) {
+      const ctx = extractDiffSelectionContext(fileDiff, selected, displayPath)
+      if (!ctx) return null
+      return {
+        path: ctx.path,
+        lines: ctx.lines,
+        side: ctx.diffSide ?? 'additions',
+        commitRef: diff.ref,
+        hunkHeader: ctx.hunkHeader,
+        text: ctx.text,
+        source: 'selection',
       }
     }
-    document.addEventListener('keydown', onKeyDown)
-    return () => document.removeEventListener('keydown', onKeyDown)
-  }, [floatingChat.active, activeToolbar, attachToFloatingChat, clearSelection])
+    if (isSplit && splitTextSelection && !isSplitSelectionCollapsed(splitTextSelection)) {
+      const norm = normalizeSplitSelection(splitTextSelection)
+      const side = norm.side === 'left' ? 'deletions' : 'additions'
+      const sideLines = norm.side === 'left' ? fileDiff.deletionLines : fileDiff.additionLines
+      const partialLayout = fileDiff.isPartial
+        ? buildSplitLayout(
+            {
+              oldLines: fileDiff.deletionLines,
+              newLines: fileDiff.additionLines,
+              hunks: fileDiff.hunks,
+              isPartial: true,
+            },
+            NO_EXPANDED_FOLDS,
+          )
+        : undefined
+      const text =
+        extractSplitSelectionText(sideLines, splitTextSelection, {
+          layout: partialLayout,
+          isPartial: fileDiff.isPartial,
+        }) ?? ''
+      const hunk = findHunkForRange(fileDiff, norm.start.line, norm.end.line, side)
+      return {
+        path: displayPath,
+        lines: [norm.start.line, norm.end.line],
+        side,
+        commitRef: diff.ref,
+        hunkHeader: hunk ? hunkHeader(hunk) : null,
+        text,
+        source: 'selection',
+      }
+    }
+    if (!isSplit && domSelection) {
+      const ctx = domSelection.context
+      return {
+        path: ctx.path,
+        lines: ctx.lines,
+        side: ctx.diffSide ?? 'additions',
+        commitRef: diff.ref,
+        hunkHeader: ctx.hunkHeader,
+        text: ctx.text,
+        source: 'selection',
+      }
+    }
+    return null
+  }, [diff.ref, displayPath, domSelection, fileDiff, isSplit, selected, splitTextSelection])
 
-  const mention = (): void => {
-    if (!lines || diff.projectFile === null) return
-    const missed = mentionLines(projectPath, diff.projectFile, lines, panel)
-    setMiss(missed)
-    if (!missed) setSelected(null)
-  }
+  const activeChangeIdx = stepper.current ?? (askOpen ? pinnedChange : null)
+
+  const changeTarget = useMemo<DiffAskTarget | null>(() => {
+    if (activeChangeIdx === null) return null
+    const ctx = extractDiffChangeContext(fileDiff, activeChangeIdx, displayPath)
+    if (!ctx) return null
+    return {
+      path: ctx.path,
+      lines: ctx.lines,
+      side: ctx.diffSide ?? 'mixed',
+      commitRef: diff.ref,
+      hunkHeader: ctx.hunkHeader,
+      text: ctx.text,
+      source: 'change',
+    }
+  }, [activeChangeIdx, diff.ref, displayPath, fileDiff])
+
+  const askTarget = useMemo<DiffAskTarget>(
+    () =>
+      selectionTarget ??
+      changeTarget ?? {
+        path: displayPath,
+        lines: null,
+        side: 'additions',
+        commitRef: diff.ref,
+        text: '',
+        source: 'file',
+      },
+    [changeTarget, diff.ref, displayPath, selectionTarget],
+  )
+
+  const resolveUnifiedVisibleChange = useCallback((): number => {
+    if (changes.list.length === 0) return -1
+    const viewport = scroller.current
+    const shadowRoot = viewport?.querySelector(DIFFS_TAG_NAME)?.shadowRoot
+    if (!viewport || !shadowRoot) return 0
+    const bounds = viewport.getBoundingClientRect()
+    for (let i = 0; i < changes.list.length; i++) {
+      const sides = rowsOfChange(shadowRoot, changes.list[i]!)
+      if (sides.length === 0) continue
+      const top = Math.min(...sides.map((s) => s.first.getBoundingClientRect().top))
+      const bottom = Math.max(...sides.map((s) => s.last.getBoundingClientRect().bottom))
+      if (bottom > bounds.top + 8 && top < bounds.bottom - 8) return i
+    }
+    return 0
+  }, [changes.list])
+
+  const ensureAskTargetVisible = useCallback(() => {
+    const viewport = scroller.current
+    if (!viewport) return
+    if (selectionTarget?.lines) {
+      const [startLine, endLine] = selectionTarget.lines
+      if (isSplit) {
+        const side = selectionTarget.side === 'deletions' ? 'left' : 'right'
+        splitRef.current?.ensureLinesVisible(side, startLine, endLine)
+        return
+      }
+      const shadowRoot = viewport.querySelector(DIFFS_TAG_NAME)?.shadowRoot
+      if (!shadowRoot) return
+      const marked = Array.from(
+        shadowRoot.querySelectorAll<HTMLElement>('[data-line][data-selected-line]'),
+      )
+      const rows =
+        marked.length > 0
+          ? marked
+          : Array.from(shadowRoot.querySelectorAll<HTMLElement>('[data-line]')).filter((el) => {
+              const num = Number(el.getAttribute('data-line'))
+              return Number.isFinite(num) && num >= startLine && num <= endLine
+            })
+      if (rows.length === 0) return
+      const bounds = viewport.getBoundingClientRect()
+      let top = Infinity
+      let bottom = -Infinity
+      for (const row of rows) {
+        const rect = row.getBoundingClientRect()
+        if (rect.width === 0 && rect.height === 0) continue
+        top = Math.min(top, rect.top)
+        bottom = Math.max(bottom, rect.bottom)
+      }
+      if (!Number.isFinite(top)) return
+      const margin = 16
+      if (bottom > bounds.bottom - margin) {
+        const need = bottom - (bounds.bottom - margin)
+        const maxShift = Math.max(0, top - bounds.top - margin)
+        viewport.scrollTop += Math.min(need, maxShift)
+      } else if (top < bounds.top + margin) {
+        viewport.scrollTop = Math.max(0, viewport.scrollTop - (bounds.top + 48 - top))
+      }
+      return
+    }
+
+    if (activeChangeIdx !== null) {
+      if (isSplit) {
+        if (splitRef.current?.ensureChangeVisible(activeChangeIdx)) {
+          stepper.select(activeChangeIdx)
+        }
+        return
+      }
+      const shadowRoot = viewport.querySelector(DIFFS_TAG_NAME)?.shadowRoot
+      const change = changes.list[activeChangeIdx]
+      if (!shadowRoot || !change) return
+      const sides = rowsOfChange(shadowRoot, change)
+      if (sides.length === 0) return
+      const bounds = viewport.getBoundingClientRect()
+      let top = Infinity
+      let bottom = -Infinity
+      for (const { first, last } of sides) {
+        top = Math.min(top, first.getBoundingClientRect().top)
+        bottom = Math.max(bottom, last.getBoundingClientRect().bottom)
+      }
+      const margin = 16
+      if (bottom > bounds.bottom - margin) {
+        const need = bottom - (bounds.bottom - margin)
+        const maxShift = Math.max(0, top - bounds.top - margin)
+        viewport.scrollTop += Math.min(need, maxShift)
+        stepper.select(activeChangeIdx)
+      } else if (top < bounds.top + margin) {
+        viewport.scrollTop = Math.max(0, viewport.scrollTop - (bounds.top + 48 - top))
+        stepper.select(activeChangeIdx)
+      }
+    }
+  }, [activeChangeIdx, changes.list, isSplit, selectionTarget, stepper])
+
+  const ensureAskTargetVisibleRef = useRef(ensureAskTargetVisible)
+  useLayoutEffect(() => {
+    ensureAskTargetVisibleRef.current = ensureAskTargetVisible
+  })
+
+  // Whenever the ask bar opens, is re-focused onto a selection, or the user steps to another
+  // change while it is open, scroll after layout settles so the bottom bar never covers the lines.
+  useLayoutEffect(() => {
+    if (!askOpen) return
+    const frame = requestAnimationFrame(() => ensureAskTargetVisibleRef.current())
+    return () => cancelAnimationFrame(frame)
+  }, [askOpen, askFocusTick, currentStep])
+
+  const openAsk = useCallback(() => {
+    if (askDisabledReason !== null) return
+    if (!selectionTarget && stepper.current === null && changes.list.length > 0) {
+      const idx = isSplit
+        ? (splitRef.current?.visibleChangeIndex() ?? 0)
+        : resolveUnifiedVisibleChange()
+      if (idx >= 0 && idx < changes.list.length) {
+        setPinnedChange(idx)
+        stepper.select(idx)
+      }
+    }
+    setAskOpen(true)
+    setAskFocusTick((tick) => tick + 1)
+  }, [
+    askDisabledReason,
+    changes.list.length,
+    isSplit,
+    resolveUnifiedVisibleChange,
+    selectionTarget,
+    stepper,
+  ])
+
+  const closeAsk = useCallback(() => {
+    setAskOpen(false)
+    scroller.current?.focus({ preventScroll: true })
+  }, [])
+
+  const toggleAsk = useCallback(() => {
+    if (askOpen) closeAsk()
+    else openAsk()
+  }, [askOpen, closeAsk, openAsk])
+
+  const mention = useCallback(() => {
+    if (!selectionTarget?.lines) return
+    const missed = mentionLines(projectPath, displayPath, selectionTarget.lines, panel, {
+      commitRef: diff.ref,
+      side: selectionTarget.side,
+      attachFile: diff.ref === null && diff.projectFile !== null,
+    })
+    if (missed) {
+      toast(missed === 'full' ? t('composer:attachments.limit') : t('files:diff.noComposer'))
+      return
+    }
+    clearSelection()
+    if (maximized) toast(t('files:diff.mentionedInComposer'))
+  }, [
+    clearSelection,
+    diff.projectFile,
+    diff.ref,
+    displayPath,
+    maximized,
+    panel,
+    projectPath,
+    selectionTarget,
+    t,
+  ])
+
+  const hasAnySelection =
+    selected !== null ||
+    (isSplit ? !isSplitSelectionCollapsed(splitTextSelection) : domSelection !== null)
 
   return (
     <>
@@ -721,6 +934,9 @@ function Changes({
         changes={changes.list.length}
         current={stepper.current}
         onStep={onStep}
+        askOpen={askOpen}
+        askDisabledReason={askDisabledReason}
+        onToggleAsk={toggleAsk}
         counts={
           <LineCounts
             insertions={fileDiff.hunks.reduce((sum, hunk) => sum + hunk.additionLines, 0)}
@@ -735,10 +951,18 @@ function Changes({
         className="kp-doc__body flex flex-col"
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing || event.keyCode === 229) return
-          if (event.key === 'Escape' && (selected || domSelection)) {
-            // Handled here, so neither the session nor fullscreen exit takes this Esc.
-            event.preventDefault()
-            clearSelection()
+          if (event.key === 'Escape') {
+            if (askOpen) {
+              event.preventDefault()
+              event.stopPropagation()
+              closeAsk()
+              return
+            }
+            if (hasAnySelection) {
+              // Handled here, so neither the session nor fullscreen exit takes this Esc.
+              event.preventDefault()
+              clearSelection()
+            }
           }
         }}
       >
@@ -753,6 +977,8 @@ function Changes({
               onScrollAway={stepper.onScroll}
               selected={selected}
               onSelect={onSelect}
+              textSelection={splitTextSelection}
+              onTextSelectionChange={setSplitTextSelection}
               findQuery={findQuery}
               activeMatchIndex={activeMatchIndex}
               onFindSummary={handleFindSummary}
@@ -805,28 +1031,59 @@ function Changes({
             }}
             viewportRef={scroller}
           />
-          {!floatingChat.active &&
-            (miss ? (
-              <span className="kp-doc__hint" data-tone="error">
-                {miss === 'full' ? t('composer:attachments.limit') : t('diff.noComposer')}
-              </span>
-            ) : lines ? (
-              <button type="button" className="kp-lines" onClick={mention}>
-                <PaneIcon icon={AtIcon} size={13} />
-                {lines[0] === lines[1]
-                  ? t('diff.mentionLine', { line: lines[0] })
-                  : t('diff.mentionLines', { start: lines[0], end: lines[1] })}
+          {!askOpen && selectionTarget?.lines && (
+            <div
+              role="toolbar"
+              aria-label={t('files:floatingChat.selectionToolbarLabel')}
+              className="kp-lines"
+              data-diff-selection-actions=""
+              onMouseDown={(event) => event.preventDefault()}
+            >
+              <button
+                type="button"
+                className="kp-lines__btn"
+                disabled={askDisabledReason !== null}
+                title={askDisabledReason ?? t('files:diff.askAction')}
+                data-diff-selection-ask=""
+                onClick={openAsk}
+              >
+                <PaneIcon icon={SparklesIcon} size={13} />
+                <span>{t('files:diff.askSelection')}</span>
               </button>
-            ) : (
-              mentionable && <span className="kp-doc__hint">{t('diff.selectHint')}</span>
-            ))}
+              <span className="kp-lines__sep" aria-hidden />
+              <button
+                type="button"
+                className="kp-lines__btn"
+                data-diff-selection-mention=""
+                onClick={mention}
+              >
+                <PaneIcon icon={AtIcon} size={13} />
+                <span>
+                  {selectionTarget.lines[0] === selectionTarget.lines[1]
+                    ? t('files:diff.mentionLine', { line: selectionTarget.lines[0] })
+                    : t('files:diff.mentionLines', {
+                        start: selectionTarget.lines[0],
+                        end: selectionTarget.lines[1],
+                      })}
+                </span>
+              </button>
+            </div>
+          )}
         </div>
-        {activeToolbar && (
-          <PreviewSelectionToolbar
-            rect={activeToolbar.rect}
-            containerRef={bodyRef}
-            onAskAgent={() => attachToFloatingChat(true)}
-            onQuoteToChat={() => attachToFloatingChat(false)}
+        {askOpen && (
+          <DiffAskBar
+            sessionId={sessionId}
+            draftKey={askDraftKey}
+            target={askTarget}
+            focusTick={askFocusTick}
+            maximized={maximized}
+            onClose={closeAsk}
+            onSent={() => {
+              clearSelection()
+              setAskOpen(false)
+              scroller.current?.focus({ preventScroll: true })
+            }}
+            onHeightChange={ensureAskTargetVisible}
           />
         )}
         {partialPatch && (

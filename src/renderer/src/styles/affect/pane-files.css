@@ -460,6 +460,13 @@
   align-items: center;
   margin-right: 2px;
 }
+.kp-diff-sep {
+  flex: none;
+  width: var(--git-line-width);
+  height: calc(14px * var(--ui-scale));
+  margin-inline: calc(4px * var(--spacing-scale));
+  background: var(--git-button-line);
+}
 .kp-doc__body {
   position: relative;
   flex: 1;
@@ -688,11 +695,10 @@
   z-index: 3;
   display: inline-flex;
   align-items: center;
-  gap: calc(6px * var(--spacing-scale));
   height: calc(28px * var(--ui-scale));
-  padding: 0 9px;
+  padding: 2px;
   border-radius: calc(var(--radius) * 4 / 3);
-  background: var(--bg-surface);
+  background: var(--bg-raised);
   box-shadow:
     0 0 0 var(--hairline) var(--border-default),
     var(--elevation-popover);
@@ -703,14 +709,36 @@
   translate: -50% 0;
   animation: kp-rise var(--duration-base) var(--ease-out-quint);
 }
-.kp-lines > svg {
-  color: var(--pane-fox);
+.kp-lines__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(5px * var(--spacing-scale));
+  height: calc(24px * var(--ui-scale));
+  padding: 0 8px;
+  border-radius: var(--radius);
+  color: var(--text-primary);
+  transition: background-color var(--duration-xs) ease;
 }
-.kp-lines kbd {
-  font: inherit;
-  font-size: var(--text-caption);
-  font-weight: var(--weight-normal);
-  color: var(--text-disabled);
+.kp-lines__btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+.kp-lines__btn:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1px;
+}
+.kp-lines__btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.kp-lines__btn > svg {
+  color: var(--text-secondary);
+}
+.kp-lines__sep {
+  flex: none;
+  width: var(--git-line-width);
+  height: calc(14px * var(--ui-scale));
+  margin-inline: 2px;
+  background: var(--git-line);
 }
 /* Floating selection toolbar and anchored note popover in the Files pane editor. */
 .kp-sel-pop {

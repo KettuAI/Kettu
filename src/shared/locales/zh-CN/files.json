@@ -310,7 +310,24 @@
     "changeSummaryChanged": "{{kind}}，旧{{oldLines}}，新{{newLines}}",
     "changeSummaryAdded": "{{kind}}，新{{lines}}",
     "changeSummaryDeleted": "{{kind}}，旧{{lines}}",
-    "activeChangeAnnouncement": "第 {{current}} / {{total}} 处：{{summary}}"
+    "activeChangeAnnouncement": "第 {{current}} / {{total}} 处：{{summary}}",
+    "askAction": "让智能体改这里",
+    "askSelection": "让智能体改这里",
+    "askPlaceholder": "让智能体改这里，或者问一句",
+    "askInputLabel": "针对此改动向智能体提问",
+    "askSend": "发送",
+    "askLine": "第 {{line}} 行",
+    "askLines": "第 {{start}}–{{end}} 行",
+    "askQueuedHint": "会话正在运行，发送后将加入队列",
+    "askSent": "已发送到当前会话",
+    "mentionedInComposer": "已放入输入框",
+    "askDisabled": {
+      "noSession": "先打开一个活跃会话，即可向智能体提问。",
+      "subagent": "子智能体会话不能直接接收消息。",
+      "starting": "请等待会话启动完成后再发送。",
+      "heldOutside": "此会话正由外部终端占用，暂时无法发送。",
+      "unavailable": "当前会话暂时无法接收消息。"
+    }
   },
   "floatingChat": {
     "label": "全屏悬浮对话",
