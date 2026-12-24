@@ -276,6 +276,13 @@ const store = createDebouncedDraftStore<Draft>({
   },
 })
 
+// A window that closes or reloads within the write delay would lose the last words typed.
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('pagehide', () => {
+    for (const sessionId of store.draftIds()) store.flush(sessionId)
+  })
+}
+
 function read(sessionId: string): Draft {
   return store.read(sessionId)
 }
@@ -465,15 +472,56 @@ export function subscribeDraftedIds(listener: () => void): () => void {
   }
 }
 
+// The latest the marks hear of a change: a busy window has no idle time, a hidden one no frame.
+const LATEST_MS = 100
+const shownListeners = new Set<() => void>()
+let stopListening: (() => void) | null = null
+let telling: { frame: number; idle?: number; timer: ReturnType<typeof setTimeout> } | null = null
+
+function tellShown(): void {
+  if (telling) {
+    cancelAnimationFrame(telling.frame)
+    if (telling.idle !== undefined) cancelIdleCallback(telling.idle)
+    clearTimeout(telling.timer)
+    telling = null
+  }
+  for (const listener of [...shownListeners]) listener()
+}
+
+/**
+ * Tells of a change in `draftedIds()` once a frame is drawn and nothing waits, for the marks that
+ * show it: the character that starts a draft comes first.
+ */
+function subscribeShownDraftedIds(listener: () => void): () => void {
+  shownListeners.add(listener)
+  stopListening ??= subscribeDraftedIds(() => {
+    telling ??= {
+      // After the frame, once nothing waits, so the marks hold back no key typed right after.
+      frame: requestAnimationFrame(() => {
+        if (telling && typeof requestIdleCallback === 'function') {
+          telling.idle = requestIdleCallback(tellShown)
+        }
+      }),
+      timer: setTimeout(tellShown, LATEST_MS),
+    }
+  })
+  return () => {
+    shownListeners.delete(listener)
+    if (shownListeners.size > 0) return
+    stopListening?.()
+    stopListening = null
+  }
+}
+
 /** React hook returning the live `ReadonlySet<string>` of drafted session IDs. */
 export function useDraftedIds(): ReadonlySet<string> {
-  return useSyncExternalStore(subscribeDraftedIds, draftedIds, draftedIds)
+  return useSyncExternalStore(subscribeShownDraftedIds, draftedIds, draftedIds)
 }
 
 /** Narrow React subscription deriving a stable primitive value from `draftedIds()`. */
 export function useDraftedSelector<T>(selector: (ids: ReadonlySet<string>) => T, fallback: T): T {
   return useSyncExternalStore(
-    subscribeDraftedIds,
+    subscribeShownDraftedIds,
     () => selector(draftedIds()),
     () => fallback,
   )
