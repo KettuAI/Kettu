@@ -168,16 +168,17 @@ async function holdOf(
     if (await exists(path.join(own, name))) return 'a repository is in the middle of a merge'
   }
 
-  // Other worktrees of a repository that would go lose their own state with it.
+  // Without its folder, the repository a worktree belongs to would keep a record of nothing.
   const commonReal = await realpath(path.resolve(cwd, common))
-  if (isInside(commonReal, entry, platform)) {
-    const listed = await read(['worktree', 'list', '--porcelain'])
-    for (const [, folder] of listed.matchAll(/^worktree (.*)$/gm)) {
-      const at = path.resolve(folder!)
-      const real = await realpath(at).catch(() => at)
-      if (samePath(real, entry, platform) || isInside(real, entry, platform)) continue
-      return 'a repository has a worktree elsewhere'
-    }
+  const goes = (at: string): boolean =>
+    samePath(at, entry, platform) || isInside(at, entry, platform)
+  if (!goes(commonReal)) return 'it is a worktree of a repository elsewhere'
+  // Other worktrees of a repository that would go lose their own state with it.
+  const listed = await read(['worktree', 'list', '--porcelain'])
+  for (const [, folder] of listed.matchAll(/^worktree (.*)$/gm)) {
+    const at = path.resolve(folder!)
+    const real = await realpath(at).catch(() => at)
+    if (!goes(real)) return 'a repository has a worktree elsewhere'
   }
 
   if (tree !== null) {

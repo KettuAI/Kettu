@@ -1,10 +1,12 @@
 // What the sweep of a Bot's temporary folder removes, and above all what it leaves alone.
 
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import {
   appendFile,
   chmod,
+  lstat,
   mkdir,
   mkdtemp,
   readdir,
@@ -23,6 +25,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BOT_SPACE_TEMP_KEEP_MS } from '@shared/bots'
 import { createExec, type Exec } from '../git/exec'
 import { BotStorage } from './storage'
+import { TempRounds } from './temp-rounds'
 
 const BOT = 'bot-sweep01'
 const HOUR_MS = 60 * 60_000
@@ -242,6 +245,13 @@ describe('Git repositories', () => {
       },
     ],
     [
+      'a branch that follows none',
+      (repo) => {
+        git(repo, 'checkout', '-q', '--no-track', '-b', 'alone')
+        git(repo, 'commit', '-q', '--allow-empty', '-m', 'two')
+      },
+    ],
+    [
       'a commit on no branch',
       (repo) => {
         git(repo, 'checkout', '-q', '--detach')
@@ -298,22 +308,41 @@ describe('Git repositories', () => {
   )
 
   it(
-    'treats a worktree, whose .git is a file, the same',
+    'leaves every worktree of a repository elsewhere, a clean one too',
     async () => {
       const { repo } = await clone()
       const main = path.join(root, 'main')
       await rename(repo, main)
-      const add = (name: string): void =>
-        void git(main, 'worktree', 'add', '-q', '--detach', path.join(temp, name, 'tree'))
-      for (const name of ['clean', 'changed', 'lost']) add(name)
+      for (const name of ['clean', 'changed', 'lost']) {
+        git(main, 'worktree', 'add', '-q', '--detach', path.join(temp, name, 'tree'))
+      }
       await appendFile(path.join(temp, 'changed/tree/a.txt'), 'two\n')
       await writeFile(path.join(temp, 'lost/tree/.git'), 'gitdir: /nowhere/at/all\n')
-      expect((await sweep()).removed.map(({ name }) => name)).toEqual(['clean'])
-      // What is not pushed anywhere in the repository keeps all of its worktrees.
-      for (const name of ['ahead', 'beside']) add(name)
-      git(path.join(temp, 'ahead/tree'), 'commit', '-q', '--allow-empty', '-m', 'two')
-      await sweep()
-      expect((await readdir(temp)).sort()).toEqual(['ahead', 'beside', 'changed', 'lost'])
+      const listed = git(main, 'worktree', 'list', '--porcelain')
+      expect((await sweep()).removed).toEqual([])
+      expect((await readdir(temp)).sort()).toEqual(['changed', 'clean', 'lost'])
+      expect(git(main, 'worktree', 'list', '--porcelain')).toBe(listed)
+    },
+    SLOW,
+  )
+
+  it(
+    'removes a worktree together with its repository, and neither without the other',
+    async () => {
+      const { repo } = await clone('both/repo')
+      git(repo, 'worktree', 'add', '-q', '--detach', path.join(temp, 'both/tree'))
+      const { remote } = await clone('other/second')
+      const bare = path.join(temp, 'bare')
+      git(temp, 'clone', '-q', '--bare', remote, bare)
+      git(bare, 'config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*')
+      git(bare, 'fetch', '-q')
+      git(bare, 'worktree', 'add', '-q', '--detach', path.join(temp, 'apart/tree'))
+      const swept = await sweep()
+      expect(swept.removed.map(({ name }) => name)).toEqual(['both', 'other'])
+      expect(swept.kept).toEqual([
+        { name: 'apart', why: 'it is a worktree of a repository elsewhere' },
+        { name: 'bare', why: 'a repository has a worktree elsewhere' },
+      ])
     },
     SLOW,
   )
@@ -418,4 +447,107 @@ describe('while something changes', () => {
     expect(swept.held).toBe('work goes on')
     expect(await readdir(temp)).toEqual(['b.txt'])
   })
+})
+
+/** Every path in `target` with its kind, date and content. */
+async function contents(target: string): Promise<string[]> {
+  const lines: string[] = []
+  for (const name of ['.', ...(await readdir(target, { recursive: true })).sort()]) {
+    const at = path.join(target, name)
+    const info = await lstat(at)
+    const hash = info.isFile()
+      ? createHash('sha256')
+          .update(await readFile(at))
+          .digest('hex')
+      : ''
+    lines.push(`${name} ${info.mode} ${info.mtimeMs} ${hash}`)
+  }
+  return lines
+}
+
+describe('a whole round over a full folder', () => {
+  it(
+    'keeps all work to the last byte, removes the rest and logs just that',
+    async () => {
+      const dirty = (await clone('dirty')).repo
+      await appendFile(path.join(dirty, 'a.txt'), 'changed\n')
+      await writeFile(path.join(dirty, 'staged.txt'), 'staged')
+      git(dirty, 'add', 'staged.txt')
+      await writeFile(path.join(dirty, 'untracked.txt'), 'untracked')
+
+      const commit = (repo: string): void =>
+        void git(repo, 'commit', '-q', '--allow-empty', '-m', 'mine')
+      commit((await clone('ahead')).repo)
+      const local = await put('local/a.txt')
+      git(path.dirname(local), 'init', '-q', '-b', 'main')
+      git(path.dirname(local), 'add', '.')
+      commit(path.dirname(local))
+      const alone = (await clone('alone')).repo
+      git(alone, 'checkout', '-q', '--no-track', '-b', 'alone')
+      commit(alone)
+      const branch = (await clone('branch')).repo
+      git(branch, 'checkout', '-q', '-b', 'other')
+      commit(branch)
+      git(branch, 'checkout', '-q', 'main')
+      const stash = (await clone('stash')).repo
+      await appendFile(path.join(stash, 'a.txt'), 'stashed\n')
+      git(stash, 'stash', '-q')
+      await appendFile(path.join((await clone('outer/in/ner')).repo, 'a.txt'), 'changed\n')
+
+      const main = path.join(dir, 'main')
+      await rename((await clone('main')).repo, main)
+      for (const name of ['tree', 'tree-clean']) {
+        git(main, 'worktree', 'add', '-q', '--detach', path.join(temp, name))
+      }
+      await appendFile(path.join(temp, 'tree/a.txt'), 'changed\n')
+
+      const fresh = await put('fresh/one/two/three/a.txt', 'fresh')
+      await put('fresh/old.txt')
+      await put('old.log', '12345')
+      await put('old/one/two/a.bin', '1234567')
+      await put('old/b.bin', '123')
+
+      const gone = ['old', 'old.log']
+      const names = (await readdir(temp)).sort()
+      for (const name of names) await modifiedAgo(path.join(temp, name), 30 * DAY_MS)
+      const later = 8 * DAY_MS
+      const lately = (Date.now() + later - HOUR_MS) / 1000
+      await utimes(fresh, lately, lately)
+
+      const kept = names.filter((name) => !gone.includes(name))
+      const look = async (): Promise<string[][]> =>
+        Promise.all(
+          [main, ...kept.map((name) => path.join(temp, name))]
+            .filter((at) => existsSync(at))
+            .map(async (at) => [at, ...(await contents(at))]),
+        )
+      const before = await look()
+
+      const lines: string[] = []
+      await storage.requests.load()
+      await new TempRounds({
+        storage,
+        platform: process.platform as 'darwin',
+        git: exec,
+        bots: new Map([[BOT, {}]]),
+        requests: [],
+        handoffs: new Map(),
+        now: () => Date.now() + later,
+        stopped: () => false,
+        sessionHold: () => null,
+        log: (_level, line) => void lines.push(line),
+      }).sweep()
+
+      expect((await readdir(temp)).sort()).toEqual(kept)
+      expect(await look()).toEqual(before)
+      expect(git(main, 'worktree', 'list', '--porcelain')).not.toContain('prunable')
+      expect(lines.filter((line) => line.startsWith('Cleared'))).toEqual([
+        `Cleared "old" (10 B) from ${BOT}/tmp`,
+        `Cleared "old.log" (5 B) from ${BOT}/tmp`,
+      ])
+      const said = lines.flatMap((line) => /^Kept "(.+?)"/.exec(line)?.[1] ?? [])
+      expect(said).toEqual(kept.filter((name) => name !== 'fresh'))
+    },
+    SLOW,
+  )
 })
