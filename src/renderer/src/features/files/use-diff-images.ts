@@ -9,7 +9,7 @@ import type { DiffTarget } from '@renderer/stores/files'
  */
 export function useDiffImages(
   projectPath: string,
-  { path, oldPath, ref, repoPath }: DiffTarget,
+  { path, oldPath, ref, baseRef, repoPath }: DiffTarget,
   result: FileDiff | null,
   enabled: boolean,
 ): DiffImages | 'loading' | null {
@@ -17,14 +17,20 @@ export function useDiffImages(
   useEffect(() => {
     if (!enabled || !result) return
     let current = true
-    host('git.diffImages', { projectPath: repoPath ?? projectPath, path, oldPath, ref }).then(
+    host('git.diffImages', {
+      projectPath: repoPath ?? projectPath,
+      path,
+      oldPath,
+      ref,
+      ...(baseRef ? { baseRef } : {}),
+    }).then(
       (images) => current && setRead({ of: result, images }),
       () => current && setRead({ of: result, images: null }),
     )
     return () => {
       current = false
     }
-  }, [enabled, result, projectPath, repoPath, path, oldPath, ref])
+  }, [enabled, result, projectPath, repoPath, path, oldPath, ref, baseRef])
   if (!enabled) return null
   // The pictures read before stay until the file's new ones are here.
   return read ? read.images : 'loading'

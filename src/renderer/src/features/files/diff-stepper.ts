@@ -13,6 +13,8 @@ import { DIFFS_TAG_NAME } from '@pierre/diffs'
 import type { ChangedFile } from '@shared/git'
 import { conflictsFirst } from '@renderer/features/git/change-order'
 import { openChangeDiff } from '@renderer/features/git/open-change-diff'
+import { usePullRequestFilesByUrl } from '@renderer/features/git/pane/pr-data'
+import { buildGitFileTree, flattenGitFileTree } from '@renderer/features/git/parts/file-tree-model'
 import { useChanges, useCommit } from '@renderer/features/git/use-git-data'
 import { dialogOpen } from '@renderer/lib/overlay-layers'
 import { diffId, diffKey, type DiffTarget } from '@renderer/stores/files'
@@ -28,8 +30,10 @@ const LEAD = 64
 // The file just gone to and the end of it to start from; its diff takes it once it is drawn.
 let landing: { key: string; from: 'first' | 'last' } | null = null
 
-const keyOf = (projectPath: string, target: Pick<DiffTarget, 'path' | 'ref' | 'repoPath'>) =>
-  diffKey(projectPath, diffId(target))
+const keyOf = (
+  projectPath: string,
+  target: Pick<DiffTarget, 'path' | 'ref' | 'baseRef' | 'repoPath'>,
+) => diffKey(projectPath, diffId(target))
 
 /** Forgets a landing its file has no change for, such as a renamed or a binary one. */
 export function dropLanding(projectPath: string, diff: DiffTarget): void {
@@ -52,21 +56,32 @@ export interface DiffFiles {
  * as in a dialog, which has no tab to show another file in, it names none to go to.
  */
 export function useDiffFiles(projectPath: string, diff: DiffTarget, steps: boolean): DiffFiles {
-  const { path, ref, repoPath } = diff
+  const { path, ref, baseRef, prUrl, repoPath } = diff
   const repository = repoPath ?? projectPath
+  const isPrDiff = !!prUrl && !!baseRef && ref !== null
   const status = useGitStore((s) => s.status[repository])
   const changes = useChanges(repository, ref === null)
-  const commit = useCommit(repository, ref ?? '', ref !== null)
-  const listed = ref === null ? changes.data : (commit.data?.files ?? null)
+  const commit = useCommit(repository, ref ?? '', ref !== null && !isPrDiff)
+  const prFiles = usePullRequestFilesByUrl(repository, prUrl ?? null, ref, isPrDiff)
+  const listed = isPrDiff
+    ? (prFiles.data?.files ?? null)
+    : ref === null
+      ? changes.data
+      : (commit.data?.files ?? null)
   const files = useMemo(() => {
     if (!listed) return null
     const byPath = new Map<string, ChangedFile>()
     // One path can be listed twice, taken out of the index and there untracked; its diff is one.
-    for (const file of ref === null ? conflictsFirst(listed) : listed) {
+    const ordered = isPrDiff
+      ? flattenGitFileTree(buildGitFileTree(listed))
+      : ref === null
+        ? conflictsFirst(listed)
+        : listed
+    for (const file of ordered) {
       if (!byPath.has(file.path)) byPath.set(file.path, file)
     }
     return [...byPath.values()]
-  }, [listed, ref])
+  }, [listed, ref, isPrDiff])
 
   return useMemo(() => {
     const at = files?.findIndex((file) => file.path === path) ?? -1
@@ -74,22 +89,36 @@ export function useDiffFiles(projectPath: string, diff: DiffTarget, steps: boole
       const file = at < 0 ? undefined : files?.[index]
       if (!steps || !file || !status) return null
       return () => {
-        landing = { key: keyOf(projectPath, { path: file.path, ref, repoPath }), from }
+        landing = { key: keyOf(projectPath, { path: file.path, ref, baseRef, repoPath }), from }
         openChangeDiff(status, file, ref, {
           preview: true,
           fromPanel: true,
+          ...(baseRef && { baseRef }),
+          ...(prUrl && { prUrl }),
           ...(repoPath && { panelProjectPath: projectPath }),
         })
       }
     }
     return {
       listed: files && at >= 0,
-      parent: commit.data?.parents?.[0] ?? null,
-      subject: commit.data?.subject ?? null,
+      parent: isPrDiff ? (baseRef ?? null) : (commit.data?.parents?.[0] ?? null),
+      subject: isPrDiff ? null : (commit.data?.subject ?? null),
       previous: to(at - 1, 'last'),
       next: to(at + 1, 'first'),
     }
-  }, [files, status, steps, path, ref, repoPath, projectPath, commit.data])
+  }, [
+    files,
+    status,
+    steps,
+    path,
+    ref,
+    baseRef,
+    prUrl,
+    isPrDiff,
+    repoPath,
+    projectPath,
+    commit.data,
+  ])
 }
 
 export interface ChangeStepper {

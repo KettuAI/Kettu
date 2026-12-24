@@ -350,6 +350,8 @@ export const HOST_METHODS_OPEN = {
     'git.repositories',
     'git.fetch',
     'git.mergeOptions',
+    'git.checkFailures',
+    'git.pullRequestFiles',
     'git.changes',
     'git.commitMessage',
     'git.pullRequestDraft',

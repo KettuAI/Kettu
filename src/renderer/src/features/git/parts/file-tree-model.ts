@@ -367,3 +367,16 @@ export function folderCheckState(
 export function defaultCanTick(file: ChangedFile): boolean {
   return file.status !== 'conflicted'
 }
+
+/** Walks a built tree depth-first and returns its files in visual display order (folders first). */
+export function flattenGitFileTree(nodes: readonly GitTreeNode[]): ChangedFile[] {
+  const ordered: ChangedFile[] = []
+  const visit = (list: readonly GitTreeNode[]): void => {
+    for (const node of list) {
+      if (node.kind === 'folder') visit(node.children)
+      else ordered.push(node.file)
+    }
+  }
+  visit(nodes)
+  return ordered
+}
