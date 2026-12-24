@@ -835,27 +835,52 @@ export function mergeHostAliases(
   return kept.length > 0 ? kept : undefined
 }
 
+const isPort = (value: unknown): value is number =>
+  Number.isSafeInteger(value) && (value as number) >= 1 && (value as number) <= 65535
+
 /**
- * An SSH address as typed, trimmed: `user@host`, a host, or an alias of the user's SSH config;
- * null when ssh would read it as an option, its user or host is empty, or it holds a space or a
+ * An SSH address trimmed; null when ssh would read it as an option, or it holds a space or a
  * control character.
  */
-export function parseSshTarget(value: unknown): string | null {
+function sshTargetText(value: unknown): string | null {
   if (typeof value !== 'string') return null
   const target = value.trim()
   if (!target || target.length > MAX_SSH_TARGET || target.startsWith('-')) return null
   // eslint-disable-next-line no-control-regex
-  if (/[\s\u0000-\u001f\u007f]/.test(target)) return null
-  // ssh takes the last `@` as the end of the user, and `ssh://user@host:port` as well.
-  const address = target.replace(/^ssh:\/\//i, '')
-  const at = address.lastIndexOf('@')
-  const host = address.slice(at + 1)
-  // `:22` is a port without a host, while `::1` is an IPv6 address.
-  return at === 0 || /^(?:$|\/|\[\]|:(?!:))/.test(host) ? null : target
+  return /[\s\u0000-\u001f\u007f]/.test(target) ? null : target
 }
 
-const isPort = (value: unknown): value is number =>
-  Number.isSafeInteger(value) && (value as number) >= 1 && (value as number) <= 65535
+/**
+ * What is wrong with an SSH address as typed: the port of an `ssh://` one, or anything else, such
+ * as an empty user or host; null when ssh can take it.
+ */
+export function sshTargetProblem(value: unknown): 'port' | 'target' | null {
+  const target = sshTargetText(value)
+  if (target === null) return 'target'
+  const uri = /^ssh:\/\/(.*?)\/?$/i.exec(target)
+  const address = uri ? uri[1]! : target
+  // ssh takes the last `@` as the end of the user.
+  const at = address.lastIndexOf('@')
+  const host = address.slice(at + 1)
+  if (at === 0) return 'target'
+  // `:22` is a port without a host, while `::1` is an IPv6 address.
+  if (!uri) return /^(?:$|\/|\[\]|:(?!:))/.test(host) ? 'target' : null
+  if (/[/?#]/.test(address) || address.slice(0, Math.max(at, 0)).includes(':')) return 'target'
+  // In a URI an IPv6 address stands in brackets, so any other colon starts the port.
+  const parts = /^(?:\[[^[\]]+\]|[^:[\]]+)(?::([^:]*))?$/.exec(host)
+  if (!parts) return 'target'
+  const port = parts[1]
+  if (port === undefined) return null
+  return /^\d+$/.test(port) && isPort(Number(port)) ? null : 'port'
+}
+
+/**
+ * An SSH address as typed, trimmed: `user@host`, a host, an alias of the user's SSH config or an
+ * `ssh://` address; null when something is wrong with it.
+ */
+export function parseSshTarget(value: unknown): string | null {
+  return sshTargetProblem(value) === null ? sshTargetText(value) : null
+}
 
 /** An SSH server's port as typed or kept, 1 to 65535; null otherwise. */
 export function parseSshPort(value: unknown): number | null {
@@ -883,8 +908,14 @@ export function parseIdentityFile(value: unknown): string | null {
  */
 export function parseSshAddress(value: unknown): SshAddress | null {
   if (typeof value !== 'object' || value === null) return null
+  const { target } = value as Record<string, unknown>
+  return parseSshTarget(target) === null ? null : keptSshAddress(value)
+}
+
+/** An address kept earlier, which stays even when it would not be taken as a new one. */
+function keptSshAddress(value: object): SshAddress | null {
   const { target, sshPort, identityFile } = value as Record<string, unknown>
-  const parsed = parseSshTarget(target)
+  const parsed = sshTargetText(target)
   if (parsed === null) return null
   const port = sshPort === undefined ? undefined : parseSshPort(sshPort)
   const file = identityFile === undefined ? undefined : parseIdentityFile(identityFile)
@@ -899,7 +930,7 @@ export function parseSshAddress(value: unknown): SshAddress | null {
 function parseSshRoute(value: unknown): SshRoute | null {
   if (typeof value !== 'object' || value === null) return null
   const { target, port } = value as Record<string, unknown>
-  const address = parseSshAddress(value)
+  const address = keptSshAddress(value)
   if (address === null || address.target !== target || !isPort(port)) return null
   return { ...address, port }
 }

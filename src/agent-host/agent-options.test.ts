@@ -1130,3 +1130,90 @@ describe("levels OpenCode listed for a provider's model", () => {
     expect(reloaded.get('opencode')?.noLevels).toEqual([none])
   })
 })
+
+describe("what a session on one of Kettu's model providers leaves (#10794)", () => {
+  // A provider's models can have plain names, as OMP lists them.
+  const PROVIDER_MODEL: ConfigOption = {
+    ...AGY_MODEL_OPTION,
+    value: 'opencode-go/deepseek-v4.1-flash',
+    choices: [{ value: 'opencode-go/deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' }],
+  }
+  const SPEED: ConfigOption = {
+    id: 'fast-mode',
+    name: 'Fast',
+    category: 'model_config',
+    type: 'boolean',
+    value: false,
+  }
+  const OTHER: ConfigOption = {
+    id: 'style',
+    name: 'Style',
+    category: 'other',
+    type: 'boolean',
+    value: true,
+  }
+  const PROVIDER_RUN = [MODE_OPTION, PROVIDER_MODEL, AGY_EFFORT_OPTION, SPEED, OTHER]
+  const onProvider = (store: AgentOptionsStore, config = PROVIDER_RUN) =>
+    store.started('omp', config, '/repo', undefined, undefined, { onProvider: true })
+  const open = (root: string) =>
+    new AgentOptionsStore({ file: agentOptionsFile(root, () => {}), changed: () => {} })
+
+  it('keeps the mode and the other options, and none of the models or their levels', async () => {
+    const root = await tempFolder('kettu-agent-options-provider-')
+    const store = open(root)
+    onProvider(store)
+    store.chose('omp', MODE_OPTION, 'auto', PROVIDER_RUN.slice(0, 1))
+    await store.flush()
+
+    const reloaded = open(root)
+    await reloaded.load()
+    expect(reloaded.get('omp')).toMatchObject({
+      config: [MODE_OPTION, OTHER],
+      levels: {},
+      remembered: { mode: 'auto' },
+    })
+    expect(reloaded.get('omp')?.defaults).toBeUndefined()
+    // The agent's own options are still to be read.
+    expect(reloaded.known('omp')).toBe(false)
+    expect(reloaded.withConfig('omp')).toBeNull()
+  })
+
+  it("leaves the agent's own models, levels and values as they are", async () => {
+    const store = open(await tempFolder('kettu-agent-options-provider-'))
+    store.started('omp', [MODE_OPTION, AGY_MODEL_OPTION, AGY_EFFORT_OPTION], '/repo')
+    const before = store.get('omp')!
+    const plan = { value: 'plan', name: 'Plan' }
+    const more: ConfigOption = {
+      ...MODE_OPTION,
+      value: 'auto',
+      choices: [...MODE_OPTION.choices!, plan],
+    }
+    onProvider(store, [more, PROVIDER_MODEL, SPEED])
+    expect(store.get('omp')).toEqual({
+      ...before,
+      config: [{ ...more, value: 'default' }, AGY_MODEL_OPTION, AGY_EFFORT_OPTION],
+    })
+    expect(store.known('omp')).toBe(true)
+
+    // A list without the agent's own value does not replace the one that has it.
+    onProvider(store, [{ ...more, value: 'plan', choices: [plan] }, PROVIDER_MODEL])
+    expect(store.get('omp')?.config[0]).toEqual({ ...more, value: 'default' })
+  })
+
+  it("makes way for the agent's own options", async () => {
+    const store = open(await tempFolder('kettu-agent-options-provider-'))
+    onProvider(store)
+    store.opened('omp', [MODE_OPTION, AGY_MODEL_OPTION, AGY_EFFORT_OPTION])
+    expect(store.get('omp')?.config).toEqual([
+      MODE_OPTION,
+      OTHER,
+      AGY_MODEL_OPTION,
+      AGY_EFFORT_OPTION,
+    ])
+    expect(store.known('omp')).toBe(false)
+
+    store.started('omp', [MODE_OPTION, AGY_MODEL_OPTION], '/repo')
+    expect(store.get('omp')?.config).toEqual([MODE_OPTION, AGY_MODEL_OPTION])
+    expect(store.known('omp')).toBe(true)
+  })
+})

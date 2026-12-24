@@ -62,6 +62,8 @@ import { catalogServer } from './registry'
 const DIRECTORY_MS = 5 * 60_000
 const STANDING_MS = 10 * 60_000
 const DIRECTORIES = 30
+// A search has someone waiting for it, and main gives a call minutes.
+const SEARCH_MS = 20_000
 const MAX_PATH = 512
 const PARALLEL = 4
 const SHA256 = /^[0-9a-f]{64}$/
@@ -356,6 +358,18 @@ export function urlBundle(server: Record<string, unknown> | undefined): BundleRe
   return null
 }
 
+/** The call's answer, or a failure once a search has waited long enough for it. */
+function inSearchTime<T>(call: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(t('marketCommunity.timeout', { seconds: SEARCH_MS / 1000 }))),
+      SEARCH_MS,
+    )
+  })
+  return Promise.race([call, late]).finally(() => clearTimeout(timer))
+}
+
 export class MarketCommunityService {
   private readonly directories = new Map<string, { at: number; result: CommunityDirectory }>()
   private featuredPicks: { at: number; items: CommunityItem[] } | null = null
@@ -456,18 +470,21 @@ export class MarketCommunityService {
     const hit = this.directories.get(key)
     if (hit && !refresh && this.now() - hit.at < DIRECTORY_MS) return hit.result
     // Public directory queries work while signed out; skip only personal `mine` requests.
+    const answer = <T>(call: Promise<T>): Promise<T> => (query.q ? inSearchTime(call) : call)
     const [page, mine] = await Promise.allSettled([
-      this.deps.call({
-        kind: 'directory',
-        ...(query.q ? { q: query.q } : {}),
-        ...(query.kind ? { listingKind: query.kind } : {}),
-        ...(query.category ? { category: query.category } : {}),
-        ...(query.publisher ? { publisher: query.publisher } : {}),
-        ...(query.sort ? { sort: query.sort } : {}),
-        ...(query.runtimeTier !== undefined ? { runtimeTier: query.runtimeTier } : {}),
-        ...(query.cursor ? { cursor: query.cursor } : {}),
-      }),
-      signedIn && !query.cursor ? this.deps.call({ kind: 'mine' }) : Promise.resolve(null),
+      answer(
+        this.deps.call({
+          kind: 'directory',
+          ...(query.q ? { q: query.q } : {}),
+          ...(query.kind ? { listingKind: query.kind } : {}),
+          ...(query.category ? { category: query.category } : {}),
+          ...(query.publisher ? { publisher: query.publisher } : {}),
+          ...(query.sort ? { sort: query.sort } : {}),
+          ...(query.runtimeTier !== undefined ? { runtimeTier: query.runtimeTier } : {}),
+          ...(query.cursor ? { cursor: query.cursor } : {}),
+        }),
+      ),
+      signedIn && !query.cursor ? answer(this.deps.call({ kind: 'mine' })) : Promise.resolve(null),
     ])
     const pageFailure = page.status === 'rejected' ? (page.reason as unknown) : null
     const mineFailure = mine.status === 'rejected' ? (mine.reason as unknown) : null

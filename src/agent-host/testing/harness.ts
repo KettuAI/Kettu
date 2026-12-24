@@ -34,7 +34,6 @@ import type { ExitInfo } from '../agent-process'
 import type { AgentLauncher, AgentTimings } from '../agent-manager/deps'
 import { detectAgent, fakeAgent } from '../catalog'
 import type { Env } from '../find-command'
-import type { GitServiceApi } from '../git/api'
 import { electronNodeRuntime } from '@shared/node-runtime'
 import { AgentHost } from '../host'
 import type { HostOptions } from '../host/options'
@@ -287,7 +286,7 @@ export interface TestHostOptions {
   userDataPath?: string
   agentEnv?: Env
   settings?: HostSettings
-  git?: GitServiceApi | null
+  git?: HostOptions['git']
   agentTimings?: Partial<AgentTimings>
   sessionTimings?: Partial<SessionTimings>
   routineTimings?: Partial<RoutineTimings>

@@ -7,7 +7,7 @@ import type { PluginProgramContract } from './plugin-native'
 import type { PluginReportInput } from './plugin-recalls'
 import type { PluginLinkResult, PluginMentionResult, PluginRefSource } from './plugin-refs'
 import { PLUGIN_CLICK_METHODS, type PluginClickContract } from './plugin-slot-content'
-import { PLUGIN_VIEW_METHODS, type PluginViewContract } from './plugin-views'
+import { PLUGIN_VIEW_METHODS, type PluginAsker, type PluginViewContract } from './plugin-views'
 import type {
   InstalledKettuPlugin,
   PluginLogEntry,
@@ -62,12 +62,12 @@ export interface PluginContract
   // The items a plugin's mention source offers for what was typed after the `@`. A script that
   // fails, hangs or answers badly gives `ok: false` with why, never an error.
   'plugins.mentionSearch': {
-    params: { pluginId: string; source: string; query: string }
+    params: { pluginId: string; source: string; query: string } & PluginAsker
     result: PluginMentionResult
   }
   // The card a plugin gives for a link in a reply, when it names the address.
   'plugins.linkCard': {
-    params: { pluginId: string; link: string; url: string }
+    params: { pluginId: string; link: string; url: string } & PluginAsker
     result: PluginLinkResult
   }
   // The commands, roles, themes or templates of the plugins that are on, with each one's file.
