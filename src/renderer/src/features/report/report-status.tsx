@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@renderer/components/ui/button'
 import { fadeExit } from '@renderer/lib/motion'
 import { useReportStore } from '@renderer/stores/report'
+import { clearBeat, setBeatInterval } from '@renderer/lib/beat'
 
 function elapsed(ms: number): string {
   const seconds = Math.max(0, Math.floor(ms / 1000))
@@ -17,8 +18,8 @@ export function RecordingPill() {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     if (!recording) return
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
+    const timer = setBeatInterval(() => setNow(Date.now()), 1000)
+    return () => clearBeat(timer)
   }, [recording])
   return (
     <AnimatePresence initial={false}>

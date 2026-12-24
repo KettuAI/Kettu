@@ -68,6 +68,7 @@ function Frame({ of, picked = false }: { of: Element; picked?: boolean }) {
   useEffect(() => {
     let frame = 0
     const follow = (): void => {
+      // eslint-disable-next-line kettu/one-beat -- keeps up with the page only while a part is picked
       frame = requestAnimationFrame(follow)
       const { left, top, width, height } = boxOf(of)
       const style = ref.current!.style

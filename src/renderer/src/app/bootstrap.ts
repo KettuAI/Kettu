@@ -309,6 +309,7 @@ import { watchUnreadFiles } from './unread-files'
 import { reportPageLoad } from './page-load'
 import { reportWindowContent } from './window-content'
 import { followWindowTitle } from './window-title'
+import { followRunningBeat } from './running-beat'
 
 /** Refreshes a host's plugin-backed commands, roles, surfaces and link/mention refs. */
 export function refreshHostPlugins(
@@ -1299,6 +1300,7 @@ export function bootstrap(): Promise<unknown> {
   )
 
   // 同步页面遮挡/隐藏态到 DOM 属性及主进程，驱动按窗口独立的流式补丁节流。
+  followRunningBeat()
   followPageVisibility((hidden) => {
     window.kettu.app?.setPageVisibility?.(hidden)
   })
