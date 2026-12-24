@@ -116,7 +116,7 @@ Needs `files.read`. A file, or a part of it.
 | `nextOffset`      | `number \| null` | Where the next one starts, or null at the end of the file. |
 | `version`         | `string`         | Changes when the file does. `files.write` takes it.        |
 
-A part of text never ends inside a character, so the parts join to the whole file. Check that `version` stays the same while you read them.
+A part of text never ends inside a character, so the parts join to the whole file. A `length` too short for the next character is an error; 4 or more never is, since no character takes more bytes. Check that `version` stays the same while you read them.
 
 ```js
 async function readAll(project, path) {

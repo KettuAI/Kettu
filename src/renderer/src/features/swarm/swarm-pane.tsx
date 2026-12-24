@@ -46,6 +46,7 @@ import {
 import { useSwarmContext } from './use-swarm'
 import { answerSwarmApproval, useSwarmApprovals } from './use-swarm-approvals'
 import './swarm.css'
+import { clearBeat, setBeatInterval } from '@renderer/lib/beat'
 
 const DONE_FREEZE_GRACE_MS = 2 * 60_000
 const LIVE_TICK_MS = 1_000
@@ -117,10 +118,10 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
     if (!hasOpenBlock) return
     const tick = () => setClock(Date.now())
     const first = window.setTimeout(tick, 0)
-    const timer = window.setInterval(tick, LIVE_TICK_MS)
+    const timer = setBeatInterval(tick, LIVE_TICK_MS)
     return () => {
       window.clearTimeout(first)
-      window.clearInterval(timer)
+      clearBeat(timer)
     }
   }, [hasOpenBlock])
 
