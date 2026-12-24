@@ -691,3 +691,63 @@
 :root[data-reduce-motion='always'] .kg-au {
   transition: none;
 }
+
+/* Edge-to-edge bottom ask bar inside Git diffs: line context, well input, primary send button. */
+.kg-diff-ask {
+  padding: calc(8px * var(--spacing-scale)) calc(10px * var(--spacing-scale))
+    calc(8px * var(--spacing-scale)) calc(12px * var(--spacing-scale));
+}
+.kg-diff-ask__row {
+  display: flex;
+  align-items: flex-end;
+  gap: calc(8px * var(--spacing-scale));
+}
+.kg-diff-ask__loc {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: var(--control-height);
+  font-size: var(--text-small);
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.kg-diff-ask__field {
+  flex: 1;
+  min-width: 0;
+  height: auto;
+  min-height: var(--control-height);
+  padding: calc(4px * var(--spacing-scale)) calc(8px * var(--spacing-scale));
+}
+.kg-diff-ask__input {
+  display: block;
+  width: 100%;
+  min-height: calc(18px * var(--ui-scale));
+  max-height: calc(96px * var(--ui-scale));
+  padding: 0;
+  border: 0;
+  background: transparent;
+  resize: none;
+  font: inherit;
+  font-size: var(--text-small);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--text-primary);
+  outline: none;
+}
+.kg-diff-ask__input::placeholder {
+  color: var(--text-tertiary);
+}
+.kg-diff-ask__input:disabled {
+  color: var(--text-disabled);
+  cursor: not-allowed;
+}
+.kg-diff-ask__feedback {
+  margin: calc(5px * var(--spacing-scale)) 0 0;
+  font-size: var(--text-caption);
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+.kg-diff-ask__feedback[data-tone='error'] {
+  color: var(--danger);
+}

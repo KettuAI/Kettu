@@ -90,23 +90,16 @@
   overflow: hidden;
 }
 
-/* Lock text selection to the side where the pointer went down so dragging never crosses panes. */
-.ksd__sticky[data-selecting='left'] .ksd__pane[data-side='right'] {
-  user-select: none;
-  -webkit-user-select: none;
-}
-.ksd__sticky[data-selecting='right'] .ksd__pane[data-side='left'] {
-  user-select: none;
-  -webkit-user-select: none;
-}
-
+/* Logical selection owns highlighting and copy across virtualized rows, so native DOM selection
+   stays off inside the panes while keeping a native text cursor. */
 .ksd__pane {
   position: relative;
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  user-select: text;
-  -webkit-user-select: text;
+  cursor: text;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .ksd__layer {
@@ -172,6 +165,16 @@
 .ksd__find--cur {
   background: color-mix(in srgb, var(--attention-dot) 45%, transparent);
 }
+.ksd__sel {
+  background: var(--diff-selection-bg);
+}
+.ksd__sel-eol {
+  display: inline-block;
+  width: 0.6em;
+  height: var(--ksd-row-h);
+  vertical-align: top;
+  background: var(--diff-selection-bg);
+}
 
 /* Thin line on the empty side showing where an insertion goes in or where deleted lines sat. */
 .ksd__marker {
@@ -231,6 +234,9 @@
   white-space: nowrap;
   user-select: none;
   -webkit-user-select: none;
+}
+.ksd__fold[data-in-selection] {
+  box-shadow: inset 0 0 0 999px var(--diff-selection-bg);
 }
 button.ksd__fold {
   cursor: pointer;
