@@ -187,6 +187,7 @@ import {
   openHarnessSettings,
   openSession,
   paneAgent,
+  paneViewOf,
   reconcileNewSessionHostForWorkspace,
   useViewStore,
 } from '@renderer/stores/view'
@@ -273,6 +274,7 @@ import {
 import { pickupSessions, pickupState } from './new-session/picker'
 import { RecentArtifacts } from './new-session/recent-artifacts'
 import { AgentGuide } from './new-session/agent-guide'
+import { FailedAgentsLine } from './new-session/failed-agents-line'
 import { useGuideStatuses } from './new-session/guide-statuses'
 import { resolveHostDefaultAgent } from './new-session/default-agent'
 import {
@@ -695,6 +697,7 @@ function DraftComposer({
     setProjectErrorState(message ? { key: draftKey, message } : null)
   const sendKey = useSettingsStore((s) => s.settings.general.sendKey)
   const status = useAgentsStore((s) => (agentId ? agentsOn(s, hostId).byId[agentId] : undefined))
+  const agentFailed = status?.state === 'failed'
   const limits = useAgentNewestLimits(hostId, agentId)
   // Resolve the initial agent from the target host's own defaultAgent setting, safely falling back
   // to the host's first startable agent when its default is unavailable (or its sole agent when unset).
@@ -703,9 +706,14 @@ function DraftComposer({
     resolveHostDefaultAgent(hostId, s, hostDefault),
   )
   useEffect(() => {
-    if (!paneId || agentId || parent || inBotMode) return
-    if (resolvedDefaultAgent) applyDefaultPaneAgent(paneId, resolvedDefaultAgent)
-  }, [paneId, agentId, parent, inBotMode, resolvedDefaultAgent])
+    if (!paneId || parent || inBotMode || resolvedDefaultAgent === agentId) return
+    // A default that failed to start leaves the picker; an agent the user picked stays.
+    const view = agentFailed ? paneViewOf(paneId) : null
+    const dropped = view?.kind === 'new' && !view.agentChosen
+    if (agentId ? dropped : resolvedDefaultAgent) {
+      applyDefaultPaneAgent(paneId, resolvedDefaultAgent)
+    }
+  }, [paneId, agentId, agentFailed, parent, inBotMode, resolvedDefaultAgent])
   // The agents listed in the unified picker rail (startable plus signed-out/needs-action).
   const railAgents = useAgentsStore(
     useShallow((s) => {
@@ -2537,6 +2545,9 @@ function DraftComposer({
         {!inBotMode && agentId && <StartNotices agentId={agentId} hostId={hostId} />}
         {!inBotMode && stopped && !(noAgent && guide) && (
           <NoAgentLine stopped={stopped} hostId={hostId} />
+        )}
+        {!inBotMode && onAgents && (
+          <FailedAgentsLine picked={status} agents={onAgents} hostId={hostId} />
         )}
       </div>
       {children}
