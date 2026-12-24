@@ -2,7 +2,6 @@
 // its first two levels. What was found is kept in memory and looked for again when a watched folder
 // gains or loses an entry, so cloning or deleting a repository shows without any setting.
 
-import { watch as fsWatch } from 'node:fs'
 import { readdir, readFile, realpath as fsRealpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { parse as parseJsonc } from 'jsonc-parser'
@@ -11,6 +10,7 @@ import type { Platform } from '@shared/platform'
 import { GIT_TIMEOUT_MS, type Exec } from './git/exec'
 import { mapLimit } from './map-limit'
 import { canonicalizePath, folderName, isAbsolutePath, isInside, pathKey } from './paths'
+import { WatchedFolderGoneError, watchUntilGone, whenBack } from './watch-until-gone'
 import { parseDotGitPointer, resolveGitPath } from './worktrees/git'
 
 export const MAX_DISCOVERED_REPOSITORIES = 64
@@ -822,15 +822,25 @@ export interface ScanRequest {
   remembered?: readonly string[]
 }
 
-/** Watches one folder, without its subfolders; `onEntries` fires when an entry is added or removed. */
-export type WatchFolder = (folder: string, onEntries: () => void) => { close(): void }
+/**
+ * Watches one folder, without its subfolders; `onEntries` fires when an entry is added or removed,
+ * and `onGone` when the folder itself was deleted, which ends the watch.
+ */
+export type WatchFolder = (
+  folder: string,
+  onEntries: () => void,
+  onGone: () => void,
+) => { close(): void }
 
-const watchFolder: WatchFolder = (folder, onEntries) => {
-  const watcher = fsWatch(folder, { persistent: false }, (event) => {
+const watchFolder: WatchFolder = (folder, onEntries, onGone) => {
+  const watcher = watchUntilGone(folder, { persistent: false }, (event) => {
     if (event === 'rename') onEntries()
   })
   // A folder that went away stops being watched; the next scan watches what is there then.
-  watcher.on('error', () => watcher.close())
+  watcher.on('error', (error) => {
+    watcher.close()
+    if (error instanceof WatchedFolderGoneError) onGone()
+  })
   return watcher
 }
 
@@ -1015,15 +1025,36 @@ export class ProjectRepositoryIndex {
     const watch = this.deps.watch ?? watchFolder
     for (const folder of [entry.projectPath, ...discovery.plainFolders]) {
       try {
-        entry.watchers.push(watch(folder, () => this.schedule(entry)))
+        entry.watchers.push(
+          watch(
+            folder,
+            () => this.schedule(entry),
+            () => this.gone(entry, folder),
+          ),
+        )
       } catch {
         // A folder that cannot be watched is scanned again only on request.
       }
     }
   }
 
+  private gone(entry: Entry, folder: string): void {
+    this.schedule(entry)
+    // A subfolder that returns shows in its parent's watch; the project's own folder has none.
+    if (folder !== entry.projectPath) return
+    whenBack(
+      folder,
+      () => this.current(entry),
+      () => this.schedule(entry),
+    )
+  }
+
+  private current(entry: Entry): boolean {
+    return !this.disposed && this.entries.get(this.key(entry.projectPath)) === entry
+  }
+
   private schedule(entry: Entry): void {
-    if (this.disposed || this.entries.get(this.key(entry.projectPath)) !== entry) return
+    if (!this.current(entry)) return
     if (entry.timer !== null) clearTimeout(entry.timer)
     entry.timer = setTimeout(() => {
       entry.timer = null

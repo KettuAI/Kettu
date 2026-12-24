@@ -1,8 +1,9 @@
 // 监听仓库的 git 目录，在引用或暂存区发生变化时按防抖窗口通知调用方。
 
-import { watch as fsWatch, type FSWatcher } from 'node:fs'
+import type { FSWatcher } from 'node:fs'
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import { watchUntilGone } from '../watch-until-gone'
 
 export type WatchFn = (
   path: string,
@@ -98,7 +99,7 @@ export function classifyGitDirChange(filename: string | null, isRefsDir: boolean
 }
 
 export async function watchGitDir(options: GitDirWatchOptions): Promise<GitDirWatch> {
-  const watch = options.watch ?? (fsWatch as unknown as WatchFn)
+  const watch = options.watch ?? watchUntilGone
   const debounceMs = options.debounceMs ?? DEBOUNCE_MS
   const maxWaitMs = options.maxWaitMs ?? MAX_WAIT_MS
   const watchers: FSWatcher[] = []

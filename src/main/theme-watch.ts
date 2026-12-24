@@ -1,7 +1,8 @@
 // Watches the themes folder, so a theme someone is writing shows as soon as a file is saved.
 
-import { watch, type FSWatcher } from 'node:fs'
+import type { FSWatcher } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
+import { WatchedFolderGoneError, watchUntilGone, whenBack } from '../agent-host/watch-until-gone'
 import { createLogger, describeError } from './log'
 
 const log = createLogger('themes')
@@ -21,17 +22,36 @@ export function watchThemeFolder(dir: string, read: () => Promise<unknown>): () 
     if (timer) clearTimeout(timer)
     watcher?.close()
   }
+  const readSoon = (): void => {
+    if (timer) clearTimeout(timer)
+    timer = setTimeout(() => void read().catch(warn), SETTLE_MS)
+  }
+  const follow = (): void => {
+    watcher = watchUntilGone(dir, { recursive: true, persistent: false }, readSoon)
+    watcher.on('error', (error) => {
+      warn(error)
+      if (!(error instanceof WatchedFolderGoneError)) {
+        stop()
+        return
+      }
+      readSoon()
+      whenBack(
+        dir,
+        () => !stopped,
+        () => {
+          try {
+            follow()
+            readSoon()
+          } catch (failure) {
+            warn(failure)
+          }
+        },
+      )
+    })
+  }
   mkdir(dir, { recursive: true })
     .then(() => {
-      if (stopped) return
-      watcher = watch(dir, { recursive: true, persistent: false }, () => {
-        if (timer) clearTimeout(timer)
-        timer = setTimeout(() => void read().catch(warn), SETTLE_MS)
-      })
-      watcher.on('error', (error) => {
-        warn(error)
-        stop()
-      })
+      if (!stopped) follow()
     })
     .catch(warn)
   return stop
