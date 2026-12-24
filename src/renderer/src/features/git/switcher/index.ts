@@ -1,1 +1,6 @@
-export { BranchSwitcherPanel, BranchSwitcherPopover } from './branch-switcher-view'
+export {
+  BranchSwitcherPanel,
+  BranchSwitcherPopover,
+  type BranchFromCommit,
+  type BranchSwitcherInitialMode,
+} from './branch-switcher-view'

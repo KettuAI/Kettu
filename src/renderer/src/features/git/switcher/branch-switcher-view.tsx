@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+  type RefObject,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   buildBranchSwitcherModel,
@@ -26,11 +34,31 @@ import {
   CreateBranchSubView,
   OverwriteConflictSubView,
   WorktreeBranchSubView,
+  type BranchFromCommit,
 } from './switcher-subviews'
+
+export type { BranchFromCommit } from './switcher-subviews'
+
+/** Initial step when opening `BranchSwitcherPanel` or `BranchSwitcherPopover`. */
+export type BranchSwitcherInitialMode =
+  | { kind: 'list' }
+  | {
+      kind: 'create'
+      initialName?: string
+      /** Cuts the new branch from this commit instead of HEAD. */
+      fromCommit?: BranchFromCommit
+      /** Back/Escape closes the popover directly instead of stepping back to the branch list. */
+      standalone?: boolean
+    }
 
 type SwitcherStep =
   | { kind: 'list' }
-  | { kind: 'create'; initialName: string }
+  | {
+      kind: 'create'
+      initialName: string
+      fromCommit?: BranchFromCommit
+      standalone?: boolean
+    }
   | {
       kind: 'worktree'
       repoKey: string
@@ -44,7 +72,20 @@ type SwitcherStep =
       target: SwitchRequestTarget
       files: SwitchOverwriteFile[]
       hasUntracked: boolean
+      returnToCreate?: { fromCommit?: BranchFromCommit; standalone?: boolean }
     }
+
+function initialStepOf(mode?: BranchSwitcherInitialMode): SwitcherStep {
+  if (mode?.kind === 'create') {
+    return {
+      kind: 'create',
+      initialName: mode.initialName ?? '',
+      ...(mode.fromCommit ? { fromCommit: mode.fromCommit } : {}),
+      ...(mode.standalone ? { standalone: true } : {}),
+    }
+  }
+  return { kind: 'list' }
+}
 
 const hostHomeDirCache = new Map<string, string>()
 
@@ -70,6 +111,7 @@ export function BranchSwitcherPanel({
   status,
   open,
   embedded = false,
+  initialMode,
   onClose,
   stepBackRef,
 }: {
@@ -77,6 +119,8 @@ export function BranchSwitcherPanel({
   open: boolean
   /** True when mounted inside an outer popover surface so width follows the host container. */
   embedded?: boolean
+  /** Optional initial step (e.g. open directly on New branch from detached HEAD or a commit). */
+  initialMode?: BranchSwitcherInitialMode
   onClose: () => void
   /**
    * Populated with a function that steps back one subview (returning true when handled, false on
@@ -84,7 +128,7 @@ export function BranchSwitcherPanel({
    */
   stepBackRef?: RefObject<(() => boolean) | null>
 }) {
-  const { t } = useTranslation('git')
+  const { t } = useTranslation(['git', 'common'])
   const { projectPath } = status
   const { data: list, error: loadError, key: repoKey } = useBranches(projectPath, open)
   const loading = list === null && loadError === null
@@ -95,7 +139,7 @@ export function BranchSwitcherPanel({
   const unborn = status.head.oid === null
 
   const [query, setQuery] = useState('')
-  const [step, setStep] = useState<SwitcherStep>({ kind: 'list' })
+  const [step, setStep] = useState<SwitcherStep>(() => initialStepOf(initialMode))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [focusToken, setFocusToken] = useState(0)
@@ -121,7 +165,7 @@ export function BranchSwitcherPanel({
 
   const activeStep: SwitcherStep =
     (step.kind === 'worktree' || step.kind === 'overwrite') && step.repoKey !== repoKey
-      ? { kind: 'list' }
+      ? initialStepOf(initialMode)
       : step
 
   const goBackToList = useCallback(() => {
@@ -130,17 +174,40 @@ export function BranchSwitcherPanel({
     setFocusToken((n) => n + 1)
   }, [])
 
+  const leaveOverwrite = useCallback(
+    (overwriteStep: Extract<SwitcherStep, { kind: 'overwrite' }>) => {
+      setError(null)
+      if (overwriteStep.returnToCreate) {
+        setStep({
+          kind: 'create',
+          initialName: overwriteStep.target.branch,
+          ...(overwriteStep.returnToCreate.fromCommit
+            ? { fromCommit: overwriteStep.returnToCreate.fromCommit }
+            : {}),
+          ...(overwriteStep.returnToCreate.standalone ? { standalone: true } : {}),
+        })
+        return
+      }
+      goBackToList()
+    },
+    [goBackToList],
+  )
+
   useEffect(() => {
     if (!stepBackRef) return
     stepBackRef.current = () => {
       if (activeStep.kind === 'list') return false
-      if (!busy) goBackToList()
+      if (activeStep.kind === 'create' && activeStep.standalone) return false
+      if (!busy) {
+        if (activeStep.kind === 'overwrite') leaveOverwrite(activeStep)
+        else goBackToList()
+      }
       return true
     }
     return () => {
       stepBackRef.current = null
     }
-  }, [stepBackRef, activeStep.kind, busy, goBackToList])
+  }, [stepBackRef, activeStep, busy, goBackToList, leaveOverwrite])
 
   const model = useMemo(
     () =>
@@ -181,7 +248,11 @@ export function BranchSwitcherPanel({
   const runSwitch = useCallback(
     async (
       target: SwitchRequestTarget,
-      options?: { stashFirst?: boolean; includeUntracked?: boolean },
+      options?: {
+        stashFirst?: boolean
+        includeUntracked?: boolean
+        returnToCreate?: { fromCommit?: BranchFromCommit; standalone?: boolean }
+      },
     ) => {
       if (busy || currentRepoKey(projectPath) !== repoKey) return
       setBusy(true)
@@ -231,6 +302,7 @@ export function BranchSwitcherPanel({
             target,
             files: outcome.files,
             hasUntracked: outcome.hasUntracked,
+            ...(options?.returnToCreate ? { returnToCreate: options.returnToCreate } : {}),
           })
           return
         case 'usedByWorktree':
@@ -306,14 +378,32 @@ export function BranchSwitcherPanel({
         <CreateBranchSubView
           initialName={activeStep.initialName}
           existingBranches={model.localNames}
+          fromCommit={activeStep.fromCommit}
+          cancelLabel={activeStep.standalone ? t('common:actions.cancel') : undefined}
           hasChanges={hasChanges}
           unborn={unborn}
           canCreateWorktree={hostSupportsExistingWorktree}
           busy={busy}
           error={error}
-          onBack={goBackToList}
+          onBack={activeStep.standalone ? onClose : goBackToList}
           onSubmit={({ branch, bringChanges, newWorktree }) =>
-            void runSwitch({ branch, create: true, bringChanges, newWorktree })
+            void runSwitch(
+              {
+                branch,
+                create: true,
+                ...(activeStep.fromCommit ? { from: activeStep.fromCommit.oid } : {}),
+                bringChanges,
+                newWorktree,
+              },
+              activeStep.fromCommit || activeStep.standalone
+                ? {
+                    returnToCreate: {
+                      ...(activeStep.fromCommit ? { fromCommit: activeStep.fromCommit } : {}),
+                      ...(activeStep.standalone ? { standalone: true } : {}),
+                    },
+                  }
+                : undefined,
+            )
           }
         />
       )}
@@ -353,11 +443,12 @@ export function BranchSwitcherPanel({
           files={activeStep.files}
           busy={busy}
           error={error}
-          onCancel={goBackToList}
+          onCancel={() => leaveOverwrite(activeStep)}
           onStashAndSwitch={() =>
             void runSwitch(activeStep.target, {
               stashFirst: true,
               includeUntracked: activeStep.hasUntracked,
+              ...(activeStep.returnToCreate ? { returnToCreate: activeStep.returnToCreate } : {}),
             })
           }
         />
@@ -374,6 +465,7 @@ export function BranchSwitcherPopover({
   status,
   open,
   anchor,
+  initialMode,
   side = 'bottom',
   align = 'start',
   sideOffset = 6,
@@ -381,7 +473,8 @@ export function BranchSwitcherPopover({
 }: {
   status: GitStatus
   open: boolean
-  anchor: RefObject<HTMLElement | null>
+  anchor: ComponentProps<typeof PopoverContent>['anchor']
+  initialMode?: BranchSwitcherInitialMode
   side?: 'top' | 'bottom' | 'left' | 'right'
   align?: 'start' | 'center' | 'end'
   sideOffset?: number
@@ -410,8 +503,14 @@ export function BranchSwitcherPopover({
       >
         {open && (
           <BranchSwitcherPanel
+            key={
+              initialMode?.kind === 'create'
+                ? `create:${initialMode.fromCommit?.oid ?? ''}`
+                : 'list'
+            }
             status={status}
             open={open}
+            initialMode={initialMode}
             onClose={() => onOpenChange(false)}
             stepBackRef={stepBackRef}
           />

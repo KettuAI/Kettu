@@ -16,6 +16,7 @@ import { openChangeDiff } from '@renderer/features/git/open-change-diff'
 import { usePullRequestFilesByUrl } from '@renderer/features/git/pane/pr-data'
 import { buildGitFileTree, flattenGitFileTree } from '@renderer/features/git/parts/file-tree-model'
 import { useChanges, useCommit } from '@renderer/features/git/use-git-data'
+import { host } from '@renderer/lib/host'
 import { dialogOpen } from '@renderer/lib/overlay-layers'
 import { diffId, diffKey, type DiffTarget } from '@renderer/stores/files'
 import { useGitStore } from '@renderer/stores/git'
@@ -32,7 +33,7 @@ let landing: { key: string; from: 'first' | 'last' } | null = null
 
 const keyOf = (
   projectPath: string,
-  target: Pick<DiffTarget, 'path' | 'ref' | 'baseRef' | 'repoPath'>,
+  target: Pick<DiffTarget, 'path' | 'ref' | 'baseRef' | 'repoPath' | 'toWorkingTree'>,
 ) => diffKey(projectPath, diffId(target))
 
 /** Forgets a landing its file has no change for, such as a renamed or a binary one. */
@@ -56,18 +57,50 @@ export interface DiffFiles {
  * as in a dialog, which has no tab to show another file in, it names none to go to.
  */
 export function useDiffFiles(projectPath: string, diff: DiffTarget, steps: boolean): DiffFiles {
-  const { path, ref, baseRef, prUrl, repoPath } = diff
+  const { path, ref, baseRef, prUrl, repoPath, toWorkingTree } = diff
   const repository = repoPath ?? projectPath
   const isPrDiff = !!prUrl && !!baseRef && ref !== null
   const status = useGitStore((s) => s.status[repository])
+  const updatedAt = status?.updatedAt ?? 0
+  const comparingWorkingTree = ref !== null && toWorkingTree === true
   const changes = useChanges(repository, ref === null)
-  const commit = useCommit(repository, ref ?? '', ref !== null && !isPrDiff)
+  const commit = useCommit(
+    repository,
+    ref ?? '',
+    ref !== null && !isPrDiff && !comparingWorkingTree,
+  )
   const prFiles = usePullRequestFilesByUrl(repository, prUrl ?? null, ref, isPrDiff)
+  const compareKey = comparingWorkingTree ? `${repository}\0${ref}` : ''
+  const [compareState, setCompareState] = useState<{
+    key: string
+    files: ChangedFile[] | null
+  }>({ key: '', files: null })
+
+  useEffect(() => {
+    if (!comparingWorkingTree || !ref) return
+    let live = true
+    host('git.compareWorkingTree', { projectPath: repository, oid: ref }).then(
+      (list) => live && setCompareState({ key: compareKey, files: list }),
+      () =>
+        live &&
+        setCompareState((prev) =>
+          prev.key === compareKey ? prev : { key: compareKey, files: [] },
+        ),
+    )
+    return () => {
+      live = false
+    }
+  }, [comparingWorkingTree, compareKey, ref, repository, updatedAt])
+
   const listed = isPrDiff
     ? (prFiles.data?.files ?? null)
     : ref === null
       ? changes.data
-      : (commit.data?.files ?? null)
+      : comparingWorkingTree
+        ? compareState.key === compareKey
+          ? compareState.files
+          : null
+        : (commit.data?.files ?? null)
   const files = useMemo(() => {
     if (!listed) return null
     const byPath = new Map<string, ChangedFile>()
@@ -89,20 +122,34 @@ export function useDiffFiles(projectPath: string, diff: DiffTarget, steps: boole
       const file = at < 0 ? undefined : files?.[index]
       if (!steps || !file || !status) return null
       return () => {
-        landing = { key: keyOf(projectPath, { path: file.path, ref, baseRef, repoPath }), from }
+        landing = {
+          key: keyOf(projectPath, {
+            path: file.path,
+            ref,
+            baseRef,
+            repoPath,
+            ...(comparingWorkingTree && { toWorkingTree: true }),
+          }),
+          from,
+        }
         openChangeDiff(status, file, ref, {
           preview: true,
           fromPanel: true,
           ...(baseRef && { baseRef }),
           ...(prUrl && { prUrl }),
+          ...(comparingWorkingTree && { toWorkingTree: true }),
           ...(repoPath && { panelProjectPath: projectPath }),
         })
       }
     }
     return {
       listed: files && at >= 0,
-      parent: isPrDiff ? (baseRef ?? null) : (commit.data?.parents?.[0] ?? null),
-      subject: isPrDiff ? null : (commit.data?.subject ?? null),
+      parent: comparingWorkingTree
+        ? null
+        : isPrDiff
+          ? (baseRef ?? null)
+          : (commit.data?.parents?.[0] ?? null),
+      subject: comparingWorkingTree || isPrDiff ? null : (commit.data?.subject ?? null),
       previous: to(at - 1, 'last'),
       next: to(at + 1, 'first'),
     }
@@ -118,6 +165,7 @@ export function useDiffFiles(projectPath: string, diff: DiffTarget, steps: boole
     repoPath,
     projectPath,
     commit.data,
+    comparingWorkingTree,
   ])
 }
 
