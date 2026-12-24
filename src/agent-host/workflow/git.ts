@@ -11,6 +11,7 @@ import {
   type Exec,
   type ExecResult,
 } from '../git/exec'
+import { identityArgs } from '../git/identity'
 
 const MERGE_TIMEOUT_MS = 120_000
 const SNAPSHOT_TIMEOUT_MS = 120_000
@@ -165,9 +166,13 @@ export function createTaskGit(exec: Exec): TaskGit {
     async merge(cwd, branch, message, options) {
       // Only branches Kettu named reach here, and none of them starts with a dash.
       const signal = options?.signal
+      const identity = await identityArgs(exec, cwd, {
+        timeoutMs: GIT_TIMEOUT_MS,
+        ...(signal ? { signal } : {}),
+      })
       const result = await git(
         cwd,
-        ['merge', '--no-ff', '--no-edit', '-m', message, branch],
+        [...identity, 'merge', '--no-ff', '--no-edit', '-m', message, branch],
         MERGE_TIMEOUT_MS,
         signal,
       )

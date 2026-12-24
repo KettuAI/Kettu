@@ -316,12 +316,13 @@
   border: 0;
   background: none;
   font: inherit;
-  color: var(--primary-foreground);
+  color: var(--link);
   font-weight: 500;
   cursor: pointer;
 }
 
 .mx-ic__upd:hover:not(:disabled) {
+  color: var(--link-hover);
   text-decoration: underline;
 }
 

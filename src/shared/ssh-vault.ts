@@ -973,8 +973,9 @@ const HIGH_RISK_RULES: readonly HighRiskRule[] = [
   {
     id: 'destructive_rm',
     label: 'Recursive deletion (rm -rf)',
+    // An option is read up to its first r or f, so that there is one way to read many of them.
     pattern:
-      /(?:^|[;&|]\s*|sudo\s+)rm\s+(?:-[^\s]*[rf][^\s]*\s+)*(?:-[^\s]*[rf][^\s]*\s+)(?:\/(?:$|\s|\*|etc|var|usr|bin|sbin|lib|boot|root|home|opt|srv)\b|~|\$HOME)/i,
+      /(?:^|[;&|]\s*|sudo\s+)rm\s+(?:-[^\srf]*[rf]\S*\s+)+(?:\/(?:$|\s|\*|etc|var|usr|bin|sbin|lib|boot|root|home|opt|srv)\b|~|\$HOME)/i,
   },
   {
     id: 'disk_wipe',
