@@ -915,6 +915,7 @@ import {
   sessionGoneNotice,
   RESUMES_AT_PROMPT,
 } from './sessions/notices'
+import { retryWaitState } from './sessions/model-retry'
 import {
   isTakeoverCarry,
   idNumber,
@@ -30575,33 +30576,8 @@ export class SessionManager {
     if (effect.observedAt !== undefined && effect.observedAt < turn.lastActivityAt - 2_000) {
       return
     }
-    const prev = live.thread.session.modelWait ?? null
-    const attempt =
-      effect.attempt !== undefined && Number.isInteger(effect.attempt) && effect.attempt > 0
-        ? effect.attempt
-        : prev?.attempt !== undefined
-          ? prev.attempt + 1
-          : 1
-    const maxAttempts =
-      effect.maxAttempts !== undefined &&
-      Number.isInteger(effect.maxAttempts) &&
-      effect.maxAttempts > 0
-        ? effect.maxAttempts
-        : undefined
-    const cleanedError = effect.error ? sanitizeModelRetryError(effect.error) : ''
-    const nextRetryAt =
-      effect.nextRetryAt !== undefined &&
-      Number.isFinite(effect.nextRetryAt) &&
-      effect.nextRetryAt > this.now()
-        ? Math.round(effect.nextRetryAt)
-        : undefined
-    const next: TurnWaitState = {
-      since: prev?.since ?? turn.lastActivityAt,
-      attempt,
-      ...(maxAttempts !== undefined ? { maxAttempts } : {}),
-      ...(cleanedError ? { error: cleanedError } : {}),
-      ...(nextRetryAt !== undefined ? { nextRetryAt } : {}),
-    }
+    const before = live.thread.session.modelWait ?? null
+    const next = retryWaitState(effect, before, turn.lastActivityAt, this.now())
     this.disarmModelWait(turn)
     this.setModelWait(live, next)
     // Behind a proxy that is gone an agent can retry for minutes, and rarely names the cause.
