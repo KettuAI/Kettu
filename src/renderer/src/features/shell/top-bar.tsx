@@ -342,12 +342,6 @@ export function BarRoom({ fixed = false, className }: { fixed?: boolean; classNa
   )
 }
 
-/**
- * The group with a bar's title before its BarRoom: it is cut off before the room shrinks, down to
- * its mark, the start of the title and the menu after it.
- */
-export const BAR_TITLE = isWeb ? 'min-w-0' : 'min-w-[calc(84px*var(--ui-scale))] shrink-1000'
-
 export function SidebarToggle({ className }: { className?: string }) {
   const { t } = useTranslation('shell')
   const collapsed = useViewStore((s) => s.sidebarCollapsed)
