@@ -515,6 +515,8 @@ export interface Live {
   /** Patches for entries the window left in the store, held while each is read back. */
   lateLoads: Map<string, Patch[]>
   nextPos: number
+  /** The entries before this position came from the store or a replay, not from work seen live. */
+  historyTo: number
   /** Entries changed since the last checkpoint. */
   dirty: Set<string>
   /** The stored part of the session view, or the head, changed since the last checkpoint. */

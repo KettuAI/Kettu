@@ -74,6 +74,8 @@ export interface PermissionRequest {
   nonBlocking?: true
   /** True when the adapter already passed this request through `checkPermissionPlugin`. */
   pluginChecked?: true
+  /** The agent says the work that asks is running, so it is no leftover of an old history. */
+  running?: true
   /** A plugin wants the user asked before the tool runs, so no permission mode answers it. */
   askedByPlugin?: true
 }
