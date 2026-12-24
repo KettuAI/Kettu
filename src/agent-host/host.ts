@@ -11898,9 +11898,7 @@ export class AgentHost {
       'routines.create': (draft) => routines.create(draft),
       'routines.update': ({ routineId, changes }) => routines.update(routineId, changes),
       'routines.delete': ({ routineId }) => routines.delete(routineId),
-      'routines.deliveryTargets': async ({ botId }) => ({
-        targets: await this.bots.routineResults.choices(botId),
-      }),
+      'routines.deliveryTargets': ({ botId }) => this.bots.routineResults.choices(botId),
       'routines.setDelivery': async ({ routineId, to }) =>
         routines.setDelivery(routineId, to && (await this.bots.routineResults.pick(to))),
       'routines.runNow': async ({ routineId }, { portId }) => {

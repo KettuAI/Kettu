@@ -2,6 +2,7 @@
 
 import type { BotTurnAccess } from '@shared/bot-channel-roles'
 import type { BotChannelReplyMode, PluginBotChannelCapabilities } from '@shared/plugin-bot-channels'
+import type { RoutineChatBlock } from '@shared/routine-delivery'
 import type { AuditedFiles } from './outbound'
 
 /** A message the sender replied to, carried as data marked with its author, never as instructions. */
@@ -121,6 +122,10 @@ export interface ChannelPairedTarget {
    * opts out, `null` leaves support unspecified until probed on send.
    */
   proactiveSend: boolean | null
+  /** Why no message of the Bot's own can go there; absent when one can. */
+  cannotSend?: RoutineChatBlock
+  /** The channel's plugin, when a newer version of it can send there. */
+  updatePluginId?: string
   /** Whether the channel's plugin sends the files of a message. */
   outboundFiles?: boolean
 }

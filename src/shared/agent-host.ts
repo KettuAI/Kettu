@@ -493,7 +493,7 @@ import type {
 import type { PortConnectionState } from './port-rpc'
 import type { PathCompletion, PathPlaces } from './remote/host-admin'
 import type { ReportOrigin } from './report'
-import type { RoutineChat, RoutineDelivery } from './routine-delivery'
+import type { RoutineChat, RoutineChats } from './routine-delivery'
 import type {
   KeptRunSessions,
   PermissionScope,
@@ -3090,7 +3090,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   // The chats of a Bot that the owner may have its Routines send their results to.
   'routines.deliveryTargets': {
     params: { botId: string }
-    result: { targets: RoutineDelivery[] }
+    result: RoutineChats
   }
   // The owner's pick among them, or null for none. Only Kettu's own pages may set it.
   'routines.setDelivery': {
