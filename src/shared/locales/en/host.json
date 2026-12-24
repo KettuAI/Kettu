@@ -424,6 +424,21 @@
       "next": "You can change them in the composer.",
       "held": "Your message was not sent. It waits in the queue until you resume it."
     },
+    "mcp": {
+      "copy": {
+        "title": "{{agent}} also runs its own {{server}}",
+        "description": "What you set for {{server}} in the Marketplace, such as tools turned off, does not hold for the copy in {{agent}}’s own configuration ({{names}}), which Kettu cannot turn off. Remove it there to use only Kettu’s."
+      },
+      "missing": "{{server}} is not in this session",
+      "key": "A value it needs is not filled in. Fill it in on the server’s page in the Marketplace, then restart the session.",
+      "signIn": "It needs you to sign in. Sign in on the server’s page in the Marketplace, then restart the session.",
+      "failed": "{{server}} did not connect",
+      "held": {
+        "title_one": "{{server}}: 1 tool is held back",
+        "title_other": "{{server}}: {{count}} tools are held back",
+        "description": "The server changed or added {{names}} since you accepted its tools, so the agent does not get them yet. Look at the changes and accept them on the server’s page in the Marketplace."
+      }
+    },
     "computerStopped": {
       "title": "Stopped using the computer",
       "description": "Agents can use it again after your next message."
@@ -1149,6 +1164,10 @@
     "mcpBlocked": {
       "title": "{{agent}} did not load MCP tools",
       "description": "Kettu passed its MCP servers to {{agent}}, but {{agent}} did not connect to any of them. If this account belongs to a Google Workspace organization, Admin Controls may have MCP servers disabled — enable MCP Servers in the Gemini Admin console (gemini.admin.google.com › Browser and MCP) and restart this session."
+    },
+    "agentsLinked": {
+      "title": "This project's own rules, plugins and skills do not apply in this worktree",
+      "description": "{{agent}} does not read an .agents folder that is a link. Kettu copies .agents into a new worktree unless it holds more than 500 files or 10 MB, or is a link out of the project. Start a session in the project folder, or make .agents smaller and start one in a new worktree."
     }
   },
   "grok": {
@@ -1256,6 +1275,7 @@
     "turnFailed": "The turn failed",
     "noForkPoint": "Codex can't find this reply in its history",
     "heldElsewhere": "This session is still open in another Codex program, such as the Codex app, a terminal or an editor. Close it there and try again in a minute.",
+    "threadNotFound": "Codex could not find this session just now, though its record is still on this computer. Try again in a moment.",
     "option": {
       "mode": "Mode",
       "modeDescription": "Approval and sandboxing preset for the session",
@@ -1732,6 +1752,7 @@
       "script": "Run script"
     },
     "notice": {
+      "mcpServers": "MCP servers need attention",
       "extensionError": "An extension of Pi failed"
     },
     "auth": {
@@ -2150,6 +2171,7 @@
     }
   },
   "marketCommunity": {
+    "timeout": "The Kettu Marketplace did not answer in {{seconds}} s",
     "signedOut": "Sign in to a Kettu account, with Kettu’s services on, to install from the Kettu Marketplace.",
     "reportSignedOut": "Sign in to a Kettu account, with Kettu’s services on, to send a report.",
     "takenDown": "This was taken down from the Kettu Marketplace.",

@@ -887,7 +887,7 @@ describe('prompt stash persistence safety and quota rollback (#7216)', () => {
     const fake = createFakeBox(sessionId, 'Main body text', drafts)
     const hook = mountHook(() => usePromptStash({ box: fake.box, hostId: null }))
 
-    expect(hook.current.canStash).toBe(true)
+    expect(hook.current.draft.holds('')).toBe(true)
     expect(hook.current.stashCurrent()).toBe(true)
 
     // After stashing, both composer text AND comments are cleared from memory and persisted draft,
@@ -935,7 +935,7 @@ describe('prompt stash persistence safety and quota rollback (#7216)', () => {
     restartedComments.addComment(sessionId, comment2)
     restartedDrafts.flushDraft(sessionId)
     restartedHook.rerender()
-    expect(restartedHook.current.canStash).toBe(true)
+    expect(restartedHook.current.draft.holds('')).toBe(true)
 
     restartedHook.current.restoreEntry(firstEntryId)
     expect(restartedBox.getText()).toBe('Main body text')

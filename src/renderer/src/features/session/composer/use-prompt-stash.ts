@@ -56,7 +56,7 @@ import { flushDraft, hasMessage } from './drafts'
 import { draftModelMentions, setDraftModelMentions } from './model-mentions'
 import { draftMentions, setDraftMentions } from './plugin-mentions'
 import { draftSessionMentions, setDraftSessionMentions } from './session-mentions'
-import { useBoxText, type PromptBoxState } from './use-prompt-box'
+import type { PromptBoxState, StashDraft } from './use-prompt-box'
 
 const STASH_UNDO_WINDOW_MS = 6_000
 
@@ -229,7 +229,8 @@ export function restoreStashedPromptInScope(scopeKey: string, entryId: string): 
 export interface PromptStashController {
   scopeKey: string
   items: readonly StashedPrompt[]
-  canStash: boolean
+  /** What the box holds, for the parts that show whether there is something to stash. */
+  draft: StashDraft
   disabled: boolean
   stashCurrent: () => boolean
   restoreEntry: (id: string) => void
@@ -260,10 +261,15 @@ export function usePromptStash({
   )
   const effectiveDisabled = disabled || box.disabled
   const comments = useReplyComments(box.draft)
-  const canStash =
-    useBoxText(box, (text) =>
-      hasMessage(text, box.attachments, box.artifacts, box.browserAnnotations),
-    ) || comments.length > 0
+  const { source, attachments, artifacts, browserAnnotations } = box
+  const commented = comments.length > 0
+  const draft = useMemo<StashDraft>(
+    () => ({
+      source,
+      holds: (text) => commented || hasMessage(text, attachments, artifacts, browserAnnotations),
+    }),
+    [source, commented, attachments, artifacts, browserAnnotations],
+  )
 
   const pane = usePane()
   const paneFocused = pane?.focused ?? true
@@ -492,7 +498,7 @@ export function usePromptStash({
   return {
     scopeKey,
     items,
-    canStash,
+    draft,
     disabled: effectiveDisabled,
     stashCurrent,
     restoreEntry,

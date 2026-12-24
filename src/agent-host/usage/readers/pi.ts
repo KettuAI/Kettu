@@ -15,6 +15,7 @@ import {
   piModelName,
   sessionIdFromPiFile,
 } from '../../pi/usage'
+import { FailedReads } from '../failed-reads'
 import { eachLine, openLog, resumeOffset, tailHash, unchanged } from '../lines'
 import {
   normalizeModel,
@@ -135,6 +136,7 @@ async function changedLogs(
   files: readonly string[],
   context: ScanContext,
   agentId: AgentId,
+  failed: FailedReads,
 ): Promise<Pending[]> {
   const pending = await Promise.all(
     files.map(async (file): Promise<Pending | null> => {
@@ -152,6 +154,7 @@ async function changedLogs(
       const rawCursor = context.cursor(file)
       const cursor = rawCursor && rawCursor.agentId === agentId ? rawCursor : null
       if (unchanged(cursor, size, info.mtimeNs)) return null
+      if (failed.waits(file, info)) return null
       const bytes = cursor && cursor.offset <= size ? size - cursor.offset : size
       return { file, cursor, bytes }
     }),
@@ -316,6 +319,7 @@ function resolveExtraPiRoot(raw: string, home: string, platform: Platform): stri
 }
 
 export function createPiReader(agentId: AgentId = AGENT_ID): LogReader {
+  const failed = new FailedReads()
   return {
     agentId,
 
@@ -364,7 +368,7 @@ export function createPiReader(agentId: AgentId = AGENT_ID): LogReader {
         }
       }
       if (!foundAny) return false
-      const pending = await changedLogs(files, context, agentId)
+      const pending = await changedLogs(files, context, agentId, failed)
       context.plan(
         pending.length,
         pending.reduce((sum, item) => sum + item.bytes, 0),
@@ -376,6 +380,7 @@ export function createPiReader(agentId: AgentId = AGENT_ID): LogReader {
           read = await readLog(item.file, item.cursor, context.signal, agentId)
         } catch (error) {
           if (context.signal.aborted) throw error
+          await failed.add(item.file, error)
           context.log('warn', `Could not read ${item.file}: ${(error as Error).message}`)
         }
         if (read) context.commit(read.rows, read.cursor)

@@ -94,7 +94,8 @@ export const EXTENSION_TOOLS: Tool[] = [
     description:
       'Searches Kettu Marketplace listings (plugins, skills, themes, and MCP servers) and the ' +
       'built-in Skill repositories. Read-only; never asks. Returns item ids, publishers, trust ' +
-      'badges, installed state, and risk summaries. Falls back to built-in/cached catalogs when ' +
+      'badges, installed state, and risk summaries, `unknown` where a listing does not say what it ' +
+      'runs. Falls back to built-in/cached catalogs when ' +
       'cloud services are off or unreachable. For MCP server hits, use add_mcp_server to add them.',
     inputSchema: {
       type: 'object',
@@ -489,7 +490,7 @@ function agentsEqual(a: 'all' | readonly AgentId[], b: 'all' | readonly AgentId[
 }
 
 type SearchRiskSummary =
-  'theme' | 'content-only' | 'includes-mcp' | 'sandbox-script' | 'native-tier3'
+  'theme' | 'content-only' | 'includes-mcp' | 'sandbox-script' | 'native-tier3' | 'unknown'
 
 interface SearchResultItem {
   id: string
@@ -531,20 +532,20 @@ function searchKindToCommunity(kind: SearchResultItem['kind']): PublishableKind 
   }
 }
 
+/** The most a listing says it runs; one that says nothing either way is never content only. */
 function communityRiskSummary(item: CommunityItem): SearchRiskSummary {
   if (item.kind === 'theme') return 'theme'
   if (item.kind === 'skill') return 'content-only'
   if (item.kind === 'mcp-server') return 'includes-mcp'
-  if (item.runtimeTier === 3) return 'native-tier3'
-  if (item.runtimeTier === 2) return 'sandbox-script'
-  const hasMcp = item.adds?.some(
-    (group) =>
-      group.label.toLowerCase() === 'mcp' ||
-      group.label.toLowerCase() === 'servers' ||
-      group.label.toLowerCase() === 'mcp servers',
-  )
-  return hasMcp ? 'includes-mcp' : 'content-only'
+  const adds = new Set(item.adds?.map((group) => group.label.toLowerCase()))
+  if (item.runtimeTier === 3 || item.native || adds.has('native')) return 'native-tier3'
+  if (item.runtimeTier === 2 || adds.has('script')) return 'sandbox-script'
+  if (adds.has('servers') || adds.has('mcp') || adds.has('mcp servers')) return 'includes-mcp'
+  return item.runtimeTier === 1 ? 'content-only' : 'unknown'
 }
+
+const UNKNOWN_RISK_NOTE =
+  'Its listing does not say whether it runs a script or programs; the install card shows what it may do.'
 
 function communityTrust(
   item: Pick<CommunityItem, 'official' | 'visibility'>,
@@ -1001,6 +1002,7 @@ export class ExtensionTools {
               : mappedKind === 'theme'
                 ? installedThemeListings.has(entry.id)
                 : installedMcpIds.has(kettuId(entry.id))
+        const riskSummary = communityRiskSummary(entry)
         push({
           id: entry.id,
           kind: mappedKind,
@@ -1009,7 +1011,8 @@ export class ExtensionTools {
           trust,
           summary: entry.description,
           installed,
-          riskSummary: communityRiskSummary(entry),
+          riskSummary,
+          ...(riskSummary === 'unknown' ? { note: UNKNOWN_RISK_NOTE } : {}),
           ...(mappedKind === 'mcp' ? { note: 'Use add_mcp_server to add this MCP server.' } : {}),
         })
       }

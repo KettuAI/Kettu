@@ -1,7 +1,6 @@
 // The host's JSON files: versioned, migrated at load, written atomically and debounced.
 
-import { randomBytes } from 'node:crypto'
-import { link, mkdir, open, readFile, rename, rm } from 'node:fs/promises'
+import { copyFile, link, open, readFile, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
 import {
   isPinnedSessionSortMode,
@@ -101,6 +100,7 @@ import {
   type RoutineRef,
 } from '@shared/routines'
 import { repairCutText } from '@shared/whole-text'
+import { inWriteTurn, replaceFile, writeTemporary } from '../main/atomic-write'
 import type { LimitsOwner } from './agent-manager/limits-owner'
 import type { AgentInit, ForkPoint, RewindPoint } from './connection'
 import type { StorageWriteOutcome } from './disk-full'
@@ -111,6 +111,7 @@ import { isTurnOrigin, type TurnOrigin } from './turn-origin'
 import { UnreadableEntries, type UnreadableEntry } from './unreadable'
 import { isVersion } from './versions'
 import { isPathBases, type PathBase } from './workflow/model'
+import { agentCopiesOf, type AgentDirCopy } from './worktrees/agent-copies'
 
 export type LogFn = (level: 'info' | 'warn' | 'error', message: string) => void
 
@@ -207,22 +208,12 @@ export async function renameWithRetry(from: string, to: string): Promise<void> {
   }
 }
 
-/** Writes to `<file>.tmp`, flushes it to disk and renames it over the file. */
+/** Replaces `file` through a temporary file of its own, after the writes of it asked for before. */
 export async function writeFileAtomic(file: string, contents: string): Promise<void> {
-  const tmp = `${file}.tmp`
   try {
-    await mkdir(path.dirname(file), { recursive: true })
-    const handle = await open(tmp, 'w')
-    try {
-      await handle.writeFile(contents, 'utf8')
-      await handle.sync()
-    } finally {
-      await handle.close()
-    }
-    await renameWithRetry(tmp, file)
+    await replaceFile(file, contents, renameWithRetry)
     notifyStorageWrite(file, true)
   } catch (error) {
-    await rm(tmp, { force: true }).catch(() => {})
     notifyStorageWrite(file, false, error)
     throw error
   }
@@ -238,60 +229,38 @@ export async function writeFileAtomic(file: string, contents: string): Promise<v
  * replacing an existing target at the kernel level.
  */
 export async function writeFileAtomicExclusive(file: string, contents: string): Promise<void> {
-  const tmp = `${file}.${randomBytes(6).toString('hex')}.tmp`
-  let createdTmp = false
   try {
-    await mkdir(path.dirname(file), { recursive: true })
-    const handle = await open(tmp, 'wx')
-    createdTmp = true
-    let closeErr: unknown = null
+    await inWriteTurn(file, () => createFile(file, contents))
+    notifyStorageWrite(file, true)
+  } catch (error) {
+    notifyStorageWrite(file, false, error)
+    throw error
+  }
+}
+
+async function createFile(file: string, contents: string): Promise<void> {
+  const tmp = await writeTemporary(file, contents)
+  try {
+    await link(tmp, file)
+    return
+  } catch (linkError) {
+    const code = (linkError as NodeJS.ErrnoException).code ?? ''
+    if (!HARDLINK_UNSUPPORTED.has(code)) throw linkError
+  } finally {
+    await rm(tmp, { force: true }).catch(() => {})
+  }
+
+  // Fallback for filesystems without hard-link support: O_CREAT | O_EXCL never overwrites.
+  const handle = await open(file, 'wx')
+  try {
     try {
       await handle.writeFile(contents, 'utf8')
       await handle.sync()
     } finally {
-      await handle.close().catch((err: unknown) => {
-        closeErr = err
-      })
+      await handle.close()
     }
-    if (closeErr) throw closeErr
-    try {
-      await link(tmp, file)
-      await rm(tmp, { force: true }).catch(() => {})
-      createdTmp = false
-      notifyStorageWrite(file, true)
-      return
-    } catch (linkError) {
-      const code = (linkError as NodeJS.ErrnoException).code ?? ''
-      await rm(tmp, { force: true }).catch(() => {})
-      createdTmp = false
-      if (!HARDLINK_UNSUPPORTED.has(code)) {
-        throw linkError
-      }
-    }
-
-    // Fallback for filesystems without hard-link support: O_CREAT | O_EXCL never overwrites.
-    const excl = await open(file, 'wx')
-    let wroteExcl = false
-    let exclCloseErr: unknown = null
-    try {
-      await excl.writeFile(contents, 'utf8')
-      await excl.sync()
-      wroteExcl = true
-    } finally {
-      await excl.close().catch((err: unknown) => {
-        exclCloseErr = err
-      })
-      if (!wroteExcl || exclCloseErr) {
-        await rm(file, { force: true }).catch(() => {})
-      }
-    }
-    if (exclCloseErr) throw exclCloseErr
-    notifyStorageWrite(file, true)
   } catch (error) {
-    if (createdTmp) {
-      await rm(tmp, { force: true }).catch(() => {})
-    }
-    notifyStorageWrite(file, false, error)
+    await rm(file, { force: true }).catch(() => {})
     throw error
   }
 }
@@ -438,6 +407,22 @@ export class JsonFile<T> {
     }
     if (unreadable && !(await unreadable.settleWith(left, write))) this.readOnly = true
     return parsed
+  }
+
+  /** Keeps the file as it is on disk beside it, before `what` changes it; whether it could. */
+  async keepCopy(what: string): Promise<boolean> {
+    const { file, log } = this.options
+    const stamp = new Date((this.options.now ?? Date.now)()).toISOString().replace(/[:.]/g, '-')
+    // Not named as a JSON file, so nothing that goes over those changes the copy.
+    const copy = `${file}.before-${what}-${stamp}`
+    try {
+      await copyFile(file, copy)
+    } catch (error) {
+      log('warn', `Could not keep a copy of ${path.basename(file)}: ${(error as Error).message}`)
+      return false
+    }
+    log('info', `Kept ${path.basename(file)} as ${path.basename(copy)}`)
+    return true
   }
 
   private async recover(reason: string): Promise<T> {
@@ -609,6 +594,8 @@ export interface WorktreeRecord {
   baseOid: string
   /** Linked repository worktrees inside a task folder; omitted for single-repository records. */
   repositories?: WorktreeRepositoryRecord[]
+  /** The project's agent config folders that were copied into the task folder. */
+  agentCopies?: AgentDirCopy[]
   removed?: 'worktree' | 'branch'
   pending?: true // its preparation has not finished, so a restart shows it as failed
   /**
@@ -2031,6 +2018,7 @@ function worktreeOf(value: unknown): { worktree?: WorktreeRecord } {
       base: value.base,
       baseOid: value.baseOid,
       ...(repositories ? { repositories } : {}),
+      ...agentCopiesOf(value.agentCopies),
       ...(value.removed === undefined ? {} : { removed: value.removed }),
       ...(value.pending === true ? { pending: true as const } : {}),
       ...(isExternal ? { externalWorktree: true as const } : {}),

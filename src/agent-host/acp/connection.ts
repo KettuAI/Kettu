@@ -337,7 +337,6 @@ import {
   type AgyAutoAllow,
 } from './agy-tools'
 import { fromCodeMode } from './code-mode'
-import { withoutRepeatedReply } from './codebuddy-replies'
 import {
   CODEBUDDY_CLIENT_META,
   codebuddyCallSpeed,
@@ -2282,11 +2281,6 @@ export class AcpConnection implements AgentConnection {
         return mapSessionUpdate(update, ctx, skills, this.hooks.stackableCommands)
       }
       let mappedUpdate = update
-      if (this.codebuddy && update.sessionUpdate === 'agent_message_chunk' && !ctx.replaying) {
-        const chunk = withoutRepeatedReply(update, ctx.scope)
-        if (!chunk) return { patches: [], effects: [] }
-        mappedUpdate = chunk
-      }
       if (this.agy && update.sessionUpdate === 'usage_update' && !ctx.replaying) {
         const win = this.windowStateOf(sessionId)
         if (

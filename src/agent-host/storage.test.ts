@@ -131,9 +131,10 @@ describe('writeFileAtomic', () => {
   it('keeps the previous version when the write cannot complete', async () => {
     const file = path.join(dir, 'x.json')
     await writeFileAtomic(file, 'old')
-    // A directory where the temporary file should go makes the write fail before the rename.
-    await mkdir(`${file}.tmp`)
+    // A folder that takes no new files makes the write fail before the rename.
+    await chmod(dir, 0o555)
     await expect(writeFileAtomic(file, 'new')).rejects.toThrow()
+    await chmod(dir, 0o755)
     expect(await readFile(file, 'utf8')).toBe('old')
   })
 })
@@ -258,11 +259,11 @@ describe('JsonFile', () => {
     const store = make(file, 10_000)
     store.save({ version: 1, value: 1 })
     expect(await store.flushWritten()).toBe(true)
-    await mkdir(`${file}.tmp`)
+    await chmod(dir, 0o555)
     store.save({ version: 1, value: 2 })
     expect(await store.flushWritten()).toBe(false)
     expect(await store.flushWritten()).toBe(false)
-    await rm(`${file}.tmp`, { recursive: true })
+    await chmod(dir, 0o755)
     store.save({ version: 1, value: 3 })
     expect(await store.flushWritten()).toBe(true)
   })
@@ -279,10 +280,10 @@ describe('JsonFile', () => {
       debounceMs: 10,
       retryMs: 20,
     })
-    await mkdir(`${file}.tmp`)
+    await chmod(dir, 0o555)
     store.save({ version: 1, value: 4 })
     await vi.waitFor(() => expect(logs.some((line) => line.includes('Could not write'))).toBe(true))
-    await rm(`${file}.tmp`, { recursive: true })
+    await chmod(dir, 0o755)
     await vi.waitFor(async () => expect(JSON.parse(await readFile(file, 'utf8')).value).toBe(4), {
       timeout: 10_000,
       interval: 20,

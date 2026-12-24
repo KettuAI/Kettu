@@ -240,6 +240,25 @@ describe('ACP v2 mapper', () => {
     expect(state.entries()).toMatchObject([{ kind: 'agent', markdown: '' }])
   })
 
+  it('leaves out a reply sent whole again, but not one sent anew once cleared (#10861)', () => {
+    const state = makeTarget()
+    const apply = (update: Parameters<typeof mapV2SessionUpdate>[0]) =>
+      state.target.apply(mapV2SessionUpdate(update, state.context()))
+    const say = (text: string) =>
+      apply({
+        sessionUpdate: 'agent_message_chunk',
+        messageId: 'm1',
+        content: { type: 'text', text },
+      })
+    say('Hello ')
+    say('there, reader.')
+    say('Hello there, reader.')
+    expect(state.entries()).toMatchObject([{ kind: 'agent', markdown: 'Hello there, reader.' }])
+    apply({ sessionUpdate: 'agent_message', messageId: 'm1', content: null })
+    say('Hello there, reader.')
+    expect(state.entries()).toMatchObject([{ kind: 'agent', markdown: 'Hello there, reader.' }])
+  })
+
   it('handles tool_call_update three-state patches, tool_call_content_chunk, and structured diffs', () => {
     const state = makeTarget()
     state.target.apply(

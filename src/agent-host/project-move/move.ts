@@ -4,6 +4,7 @@
 //
 // No file outside Kettu's own data folder is touched, and nothing in the project's folders is.
 
+import { append } from '@shared/append'
 import {
   copyFile,
   mkdir,
@@ -419,7 +420,7 @@ async function memoryOps(folders: readonly MemoryFolder[], move: PathMove): Prom
     else targets.set(key, { target, from: [folder] })
   }
   const ops: JournalOp[] = []
-  for (const { target, from } of targets.values()) ops.push(...(await mergeOps(target, from, move)))
+  for (const { target, from } of targets.values()) append(ops, await mergeOps(target, from, move))
   return ops
 }
 
@@ -440,7 +441,7 @@ async function opsFor(
     const value = movedFile(path.basename(file), read.value, move)
     if (value !== read.value) ops.push(writeOp(file, formatted(value, read.text)))
   }
-  ops.push(...(await memoryOps(await memoryFolders(userDataPath, move), move)))
+  append(ops, await memoryOps(await memoryFolders(userDataPath, move), move))
   return ops
 }
 
