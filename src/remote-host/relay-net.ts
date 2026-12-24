@@ -4,6 +4,7 @@
 // whatever the certificate's issuer, name or dates.
 
 import { createHash, type X509Certificate } from 'node:crypto'
+import http from 'node:http'
 import https from 'node:https'
 import net from 'node:net'
 import type { Duplex } from 'node:stream'
@@ -63,6 +64,34 @@ class PinnedAgent extends https.Agent {
   }
 }
 
+/** Keeps the connections `connect` makes to one relay open between requests, as `PinnedAgent`. */
+export class RelayAgent extends https.Agent {
+  constructor(private readonly connect: () => Promise<Duplex>) {
+    super({ keepAlive: true, maxSockets: 2, timeout: IDLE_CONNECTION_MS })
+  }
+
+  override createConnection(
+    _options: https.RequestOptions,
+    callback?: (error: Error | null, stream: Duplex) => void,
+  ): undefined {
+    handOver(this.connect, callback)
+  }
+}
+
+/** How long a relay's connection waits for another request before it is closed. */
+const IDLE_CONNECTION_MS = 30_000
+
+/** Gives Node.js's http client a connection once it is made, or why it was not. */
+function handOver(
+  connect: () => Promise<Duplex>,
+  callback?: (error: Error | null, stream: Duplex) => void,
+): void {
+  connect().then(
+    (stream) => callback?.(null, stream),
+    (error: Error) => (callback as ((error: Error) => void) | undefined)?.(error),
+  )
+}
+
 const agents = new Map<string, PinnedAgent>()
 
 function agentFor(url: URL, pin: string): PinnedAgent {
@@ -72,12 +101,26 @@ function agentFor(url: URL, pin: string): PinnedAgent {
   return agent
 }
 
-/** Opens a WebSocket to a relay: a standard one, or one through the pin when there is one. */
-export function openRelaySocket(url: string, pin?: string): WebSocket {
-  if (!pin) return new WebSocket(url)
+/**
+ * Opens a WebSocket to a relay: a standard one, or one through the pin when there is one, or over
+ * the connection `connect` makes, which then checks the certificate itself.
+ */
+export function openRelaySocket(
+  url: string,
+  pin?: string,
+  connect?: () => Promise<Duplex>,
+): WebSocket {
+  if (!pin && !connect) return new WebSocket(url)
   const socket = new WsWebSocket(url, {
-    createConnection: ((options: tls.ConnectionOptions) =>
-      pinnedConnect(options, pin)) as unknown as typeof net.createConnection,
+    createConnection: ((
+      options: tls.ConnectionOptions,
+      callback?: (error: Error | null, stream: Duplex) => void,
+    ) =>
+      connect
+        ? handOver(connect, callback)
+        : pinnedConnect(options, pin!)) as unknown as typeof net.createConnection,
+    // What the platform's own WebSocket and fetch send, which these stand in for without a pin.
+    ...(pin ? {} : { headers: { 'user-agent': 'node' } }),
     perMessageDeflate: false,
     maxPayload: MAX_RELAY_MESSAGE,
     handshakeTimeout: 15_000,
@@ -102,10 +145,19 @@ export interface RelayResponse {
   text: string
 }
 
-/** One request to a relay, through its pin when it has one. */
-export async function relayRequest(url: string, request: RelayRequest): Promise<RelayResponse> {
-  const { method = 'GET', headers = {}, body, pin, timeoutMs } = request
-  if (!pin) {
+/**
+ * One request to a relay, through its pin when it has one, or over the connections of `via`'s
+ * agent, which then checks the certificate itself.
+ */
+export async function relayRequest(
+  url: string,
+  request: RelayRequest,
+  via?: { agent: RelayAgent; maxAnswer: number },
+): Promise<RelayResponse> {
+  const { method = 'GET', body, pin, timeoutMs } = request
+  const headers =
+    via && !pin ? { 'user-agent': 'node', ...request.headers } : (request.headers ?? {})
+  if (!pin && !via) {
     const response = await fetch(url, {
       method,
       headers,
@@ -119,16 +171,25 @@ export async function relayRequest(url: string, request: RelayRequest): Promise<
     }
   }
   const target = new URL(url)
-  if (target.protocol !== 'https:') throw new Error('A pinned relay is reached over https alone')
+  const secure = target.protocol === 'https:'
+  if (pin && !secure) throw new Error('A pinned relay is reached over https alone')
   return new Promise((resolve, reject) => {
-    const req = https.request(
+    const signal = via ? AbortSignal.timeout(timeoutMs) : undefined
+    const connection = via
+      ? secure
+        ? { agent: via.agent }
+        : { createConnection: via.agent.createConnection.bind(via.agent) }
+      : { agent: agentFor(target, pin!) }
+    const req = (secure ? https : http).request(
       target,
       {
         method,
         headers:
           body === undefined ? headers : { ...headers, 'content-length': Buffer.byteLength(body) },
-        agent: agentFor(target, pin),
+        ...connection,
         timeout: timeoutMs,
+        // Unlike `timeout`, it counts the time the connection takes to be made.
+        ...(signal ? { signal } : {}),
       },
       (res) => {
         const chunks: Buffer[] = []
@@ -136,7 +197,8 @@ export async function relayRequest(url: string, request: RelayRequest): Promise<
         res.on('data', (chunk: Buffer) => {
           size += chunk.length
           // A relay's answers are small; a long one is not a relay's.
-          if (size > MAX_RELAY_MESSAGE) return req.destroy(new Error('The answer is too long'))
+          if (size > (via?.maxAnswer ?? MAX_RELAY_MESSAGE))
+            return req.destroy(new Error('The answer is too long'))
           chunks.push(chunk)
         })
         res.on('end', () =>
@@ -153,7 +215,9 @@ export async function relayRequest(url: string, request: RelayRequest): Promise<
       },
     )
     req.on('timeout', () => req.destroy(new Error('The relay did not answer in time')))
-    req.on('error', reject)
+    req.on('error', (error) =>
+      reject(signal?.aborted ? new Error('The relay did not answer in time') : error),
+    )
     req.end(body)
   })
 }

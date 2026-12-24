@@ -65,7 +65,7 @@ export interface DeviceNotificationsOptions {
   /** The key browsers' subscriptions are sealed with in the device file. */
   storeKey: Uint8Array
   log: LogFn
-  fetch?: typeof fetch
+  fetch: typeof fetch
   mergeMs?: number
   retry?: PushSenderOptions['retry']
 }
@@ -411,7 +411,7 @@ export class DeviceNotifications {
       shouldSend: (job) => this.notifier.isJobValid(job),
       activityStartNotSent: (job) => this.notifier.activityStartNotSent(job),
       log: options.log,
-      ...(options.fetch ? { fetch: options.fetch } : {}),
+      fetch: options.fetch,
       ...(options.retry ? { retry: options.retry } : {}),
     })
     this.webSender = new WebPushSender({
@@ -428,7 +428,7 @@ export class DeviceNotifications {
       secrets: (deviceId, web) => openWebPushSecrets(web, deviceId, options.storeKey),
       gone: (deviceId, endpoint) => void this.webGone(deviceId, endpoint),
       log: options.log,
-      ...(options.fetch ? { fetch: options.fetch } : {}),
+      fetch: options.fetch,
       ...(options.retry ? { retry: options.retry } : {}),
     })
     this.notifier = new Notifier({

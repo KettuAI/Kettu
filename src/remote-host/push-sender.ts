@@ -139,7 +139,7 @@ export interface PushSenderOptions {
   /** Called when a Live Activity `start` job is dropped or cancelled before reaching APNs. */
   activityStartNotSent?(job: PushJob): void
   log: LogFn
-  fetch?: typeof fetch
+  fetch: typeof fetch
   now?: () => number
   retry?: Partial<PushRetry>
 }
@@ -231,7 +231,7 @@ export class PushSender {
   constructor(private readonly options: PushSenderOptions) {
     this.retry = { ...RETRY, ...options.retry }
     this.now = options.now ?? Date.now
-    this.fetch = options.fetch ?? fetch
+    this.fetch = options.fetch
   }
 
   /** Queues a push for its device; the token it goes to is the one the device has now. */

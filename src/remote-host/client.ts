@@ -391,8 +391,8 @@ export interface RelayClient {
    * take no other; null while it is signed in to no Kettu account.
    */
   token(): string | null
-  /** Opens a socket to a relay, through the pin of a region at an IP address. */
-  openSocket(url: string, pin?: string): WebSocket
+  /** Opens a socket to a relay, through the pin of a region at an IP address; `own` as below. */
+  openSocket(url: string, pin?: string, own?: boolean): WebSocket
   /** The relay regions; without them, the relays of `GET /v1` in their order. */
   regions?: ClientRegions
   /** An official relay refused the active credential (4401); `token` is the credential refused. */
@@ -400,9 +400,15 @@ export interface RelayClient {
   /**
    * Reads JSON from a relay's URL, with the relay/access token as a bearer token when given and
    * optional certificate pin for verified IP-based regions; rejects when the relay cannot be
-   * reached. Without it the account's hosts cannot be listed.
+   * reached. Without it the account's hosts cannot be listed. `own` says the owner runs the relay,
+   * which is then reached without a proxy.
    */
-  fetchJson?(url: string, token?: string, pin?: string): Promise<{ status: number; body: unknown }>
+  fetchJson?(
+    url: string,
+    token?: string,
+    pin?: string,
+    own?: boolean,
+  ): Promise<{ status: number; body: unknown }>
   /** Legacy single enabled self-hosted relay for host discovery. */
   ownRelay?(): { url: string; pin: string | null; key: string } | null
   /** All enabled self-hosted relays (each with its own isolated key) for multi-relay host discovery. */
@@ -432,6 +438,8 @@ export interface HostClientOptions {
   client: Hello['client']
   /** 是否在 hello 能力位里声明支持内置浏览器调用；缺省为 true，无头 daemon 设为 false。 */
   browser?: boolean
+  /** Reads the releases an install over SSH or in WSL checks; the platform's when absent. */
+  fetch?: typeof fetch
   /** This computer's name, which pairing suggests. */
   name(): string
   /**
@@ -4608,7 +4616,8 @@ export class HostClient {
     this.ssh = options.ssh ?? SYSTEM_SSH
     this.wsl = options.wsl ?? defaultWslProgram()
     const signedRequests = (signal: AbortSignal) => ({
-      fetch,
+      // eslint-disable-next-line kettu/one-way-out -- only tests leave the fetch out.
+      fetch: options.fetch ?? fetch,
       userAgent: updaterUserAgent(options.client.version, options.client.platform, process.arch),
       signal,
     })
@@ -6129,6 +6138,7 @@ export class HostClient {
             `${target.url}${hostsPath()}`,
             bearer,
             target.pin,
+            target.own,
           )
           if (status === 401)
             return target.own ? ('own_unauthorized' as const) : ('unauthorized' as const)

@@ -1113,7 +1113,7 @@ const oneWayOut = {
     type: 'problem',
     schema: [],
     messages: {
-      past: '{{ name }} goes out past the proxy. Take a fetch from HostNetwork in src/agent-host/network.ts, hostFetch, or proxiedFetch in the daemon.',
+      past: '{{ name }} goes out past the proxy. Take a fetch from HostNetwork in src/agent-host/network.ts, hostFetch, or proxiedFetch in the daemon, or the one RemoteNetwork gives the remote host.',
     },
   },
   create(context) {
@@ -1167,7 +1167,9 @@ const oneWayOut = {
             .filter((variable) => variable.defs.length === 0)
             .flatMap((variable) => variable.references),
         ]
-        for (const identifier of new Set(uses.map((use) => use.identifier))) {
+        // TypeScript's scopes mark the names used only as types.
+        const values = uses.filter((/** @type {any} */ use) => use.isValueReference !== false)
+        for (const identifier of new Set(values.map((use) => use.identifier))) {
           const { name } = /** @type {any} */ (identifier)
           if (NETWORK_GLOBALS.has(name) && !inType(identifier)) report(identifier, name)
         }
