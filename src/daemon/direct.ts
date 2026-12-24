@@ -1,11 +1,12 @@
 // `kettu direct`: the port and the addresses devices connect to directly, as Settings shows them in
 // the app, and a change of the port after the app's warning.
 
+import { setTimeout as delay } from 'node:timers/promises'
 import type { DirectStatus, DirectUnavailable } from '@shared/host-control'
 import { addressKey, addressText } from '@shared/remote/address'
 import { listenText } from '@shared/remote/listen'
 import type { DirectAddress } from '@shared/remote/protocol'
-import type { ControlClient, DirectReport } from './control'
+import { ControlError, type ControlClient, type DaemonStatus, type DirectReport } from './control'
 
 /** Why the port could not be opened, as the app says it. */
 const CANNOT_LISTEN: Record<DirectUnavailable['reason'], string> = {
@@ -112,6 +113,45 @@ export function directReport(report: DirectReport): string {
         owned.has(addressKey(address)) ? 'yours' : 'found on this computer'
       return `${head}Addresses devices try:\n${list(status.addresses, label)}\n${leftOut}`
     }
+  }
+}
+
+/** How long `kettu direct` waits for remote access that is still starting. */
+const STARTING_WAIT_MS = 10_000
+const STARTING_POLL_MS = 250
+
+/** Whether remote access, which starts after the agent host, may still come up by itself. */
+function mayStillStart({ agent, remote }: DaemonStatus['hosts']): boolean {
+  if (remote.state === 'idle') return agent.state !== 'failed' && agent.state !== 'stopped'
+  return remote.state === 'starting' || remote.state === 'ready' || remote.state === 'waiting'
+}
+
+/**
+ * `kettu direct`: prints the port and the addresses, once remote access that is still starting has
+ * said what it listens on. Resolves with the exit code: 0 while it listens, 1 when it does not.
+ */
+export async function showDirect(
+  client: Pick<ControlClient, 'call'>,
+  write: (text: string) => void,
+  clock: { now(): number; wait(ms: number): Promise<unknown> } = {
+    now: () => Date.now(),
+    wait: (ms) => delay(ms),
+  },
+): Promise<number> {
+  const deadline = clock.now() + STARTING_WAIT_MS
+  for (;;) {
+    const late = clock.now() >= deadline
+    try {
+      const report = await client.call('direct.get', undefined)
+      if (report.status || late || !mayStillStart((await client.call('status', undefined)).hosts)) {
+        write(directReport(report))
+        return report.status?.state === 'listening' ? 0 : 1
+      }
+    } catch (error) {
+      // The daemon answers so until it has its hosts.
+      if (late || !(error instanceof ControlError) || error.code !== 'unavailable') throw error
+    }
+    await clock.wait(STARTING_POLL_MS)
   }
 }
 

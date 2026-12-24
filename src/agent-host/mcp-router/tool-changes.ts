@@ -76,6 +76,12 @@ export function toolGuard(server: MarketServer): McpToolGuard {
   return trustedSource(server) ? 'note' : 'hold'
 }
 
+/** The names of the tools held back from agents, without those turned off anyway. */
+export function heldTools(server: MarketServer, changes: McpToolChanges | null): string[] {
+  if (!changes || changes.guard !== 'hold') return []
+  return [...changes.added, ...changes.changed].filter((name) => !server.toolsOff?.includes(name))
+}
+
 export function trustedSource(server: MarketServer): boolean {
   if (server.source === 'registry') return REGISTRY_ID.test(server.id) && !server.importedFrom
   return pinnedPluginServer(server)

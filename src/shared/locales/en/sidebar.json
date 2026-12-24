@@ -1082,6 +1082,8 @@
     "thisComputer": "This computer",
     "unknown": "Another host",
     "empty": "No sessions on this host yet.",
+    "unread": "Could not load the sessions and projects of {{name}}.",
+    "unreadAgents": "Could not load the agents of {{name}}.",
     "new": "New",
     "newOn": "On {{name}}",
     "settings": "Host settings…"

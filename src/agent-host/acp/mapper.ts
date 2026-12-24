@@ -48,6 +48,7 @@ import {
   replayedAttachment,
   upgradeContext,
 } from '../replayed-content'
+import { withoutRepeatedReply } from './repeated-replies'
 import {
   addEntry,
   closeThoughts,
@@ -398,7 +399,13 @@ function mapMessageChunk(
     : (findContiguousMessageEntry(ctx, kind)?.id ?? null)
   const existing = existingId ? ctx.thread.byId[existingId] : undefined
   const isText = chunk.content.type === 'text'
-  const text = chunk.content.type === 'text' ? chunk.content.text : ''
+  let text = chunk.content.type === 'text' ? chunk.content.text : ''
+  if (kind === 'agent' && !ctx.replaying) {
+    const shown = existing?.kind === 'agent' ? existing : null
+    const added = withoutRepeatedReply(text, shown, chunk.messageId, ctx.scope)
+    if (added === null) return
+    text = added
+  }
 
   if (existing && existing.kind === kind) {
     if (isText) {

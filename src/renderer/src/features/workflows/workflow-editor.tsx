@@ -114,6 +114,7 @@ import { useBackLayer } from '@renderer/stores/back-layers'
 import { useHostDefaultAgent } from '@renderer/stores/host-scope'
 import { useLocalHostLabel, useOtherHosts } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
+import { newWorkflowDraftKey, readFormDraft, useFormDraft } from '@renderer/stores/form-drafts'
 import { runWithoutUnsavedGuard, useUnsavedGuard } from '@renderer/stores/unsaved-guard'
 import { goBack, openNewSession, openWorkflowEditor } from '@renderer/stores/view'
 import { useWorkflowsStore } from '@renderer/stores/workflows'
@@ -152,6 +153,16 @@ interface HistoryStack {
   future: string[]
 }
 
+/** What a workflow not saved yet keeps while another page shows. */
+interface NewWorkflowDraft {
+  yaml: string
+  selectedStepId: string
+  history: HistoryStack
+  /** The name in its field, null while it is not being edited. */
+  title: string | null
+  aiPrompt: string
+}
+
 export default function WorkflowEditorPage({
   workflowId,
   hostId,
@@ -171,9 +182,12 @@ export default function WorkflowEditorPage({
   // 宽屏在画布模式默认展开属性面板；切分屏/YAML 自动收起以消除 4 列挤压，用户可随时手动开关。
   const [inspectorOpen, setInspectorOpen] = useState(true)
   const [narrowInspectorOpen, setNarrowInspectorOpen] = useState(false)
-  const [draft, setDraft] = useState<WorkflowEditorDraftState>(() =>
-    createWorkflowEditorDraftState(workflowId),
-  )
+  const draftKey = workflowId === null ? newWorkflowDraftKey(hostId) : null
+  const [kept] = useState(() => readFormDraft<NewWorkflowDraft>(draftKey))
+  const [draft, setDraft] = useState<WorkflowEditorDraftState>(() => {
+    const fresh = createWorkflowEditorDraftState(workflowId)
+    return kept ? editWorkflowEditorDraft(fresh, { kind: 'ready' }, kept.yaml) : fresh
+  })
   const yamlText = draft.yaml
   const entry = draft.entry
   const serverProblems = useMemo(() => [...draft.serverProblems], [draft.serverProblems])
@@ -182,9 +196,9 @@ export default function WorkflowEditorPage({
     workflowId === null ? inspectWorkflowYamlCached(draft.yaml).view : null,
   )
   const [selectedStepId, setSelectedStepId] = useState<string>(() =>
-    workflowId === null ? 'plan' : '',
+    kept ? kept.selectedStepId : workflowId === null ? 'plan' : '',
   )
-  const [history, setHistory] = useState<HistoryStack>({ past: [], future: [] })
+  const [history, setHistory] = useState<HistoryStack>(kept?.history ?? { past: [], future: [] })
 
   const loadKey = workflowId ? `${hostId ?? ''}:${workflowId}` : null
   const [readRecord, setReadRecord] = useState<WorkflowEditorReadRecord | null>(null)
@@ -227,8 +241,8 @@ export default function WorkflowEditorPage({
   }, [history])
 
   // 顶栏点击原地编辑标题状态
-  const [editingTitle, setEditingTitle] = useState(false)
-  const [titleDraft, setTitleDraft] = useState('')
+  const [editingTitle, setEditingTitle] = useState(kept ? kept.title !== null : false)
+  const [titleDraft, setTitleDraft] = useState(kept?.title ?? '')
   const titleInputRef = useRef<HTMLInputElement>(null)
   // The title button's width and where it was pressed, for the field that takes its place.
   const [titlePress, setTitlePress] = useState<{ width: number; at: CaretPoint | null }>({
@@ -237,13 +251,20 @@ export default function WorkflowEditorPage({
   })
 
   // Bottom in-place AI planner state (updates YAML directly with full Undo/Redo support)
-  const [aiPrompt, setAiPrompt] = useState('')
+  const [aiPrompt, setAiPrompt] = useState(kept?.aiPrompt ?? '')
   const [aiPlanning, setAiPlanning] = useState(false)
   const aiPlanRef = useRef<{
     planId: string
     hostId: string | null
     loadKey: string | null
   } | null>(null)
+  const discardDraft = useFormDraft<NewWorkflowDraft>(draftKey, hostId, {
+    yaml: yamlText,
+    selectedStepId,
+    history,
+    title: editingTitle ? titleDraft : null,
+    aiPrompt,
+  })
   const [yamlFocusReq, setYamlFocusReq] = useState<YamlPaneFocusRequest | null>(null)
 
   useEffect(() => {
@@ -532,6 +553,14 @@ export default function WorkflowEditorPage({
             text: snapshot.yaml,
             approve: true,
           })
+          // Saved also when the user has left meanwhile; what they wrote after that stays.
+          if (
+            res.problems.length === 0 &&
+            (mountedRef.current ||
+              readFormDraft<NewWorkflowDraft>(draftKey)?.yaml === snapshot.yaml)
+          ) {
+            discardDraft()
+          }
           if (!mountedRef.current) return null
           await useWorkflowsStore.getState().load(hostId)
           if (!mountedRef.current) return null
@@ -575,7 +604,7 @@ export default function WorkflowEditorPage({
       }
       return promise
     },
-    [commitDraft, commitPendingEdits, hostId, t, workflowId],
+    [commitDraft, commitPendingEdits, discardDraft, draftKey, hostId, t, workflowId],
   )
 
   // 全局保存、撤销/重做快捷键与窄屏属性面板 Escape 关闭（不抢占输入框与 CodeMirror 原生撤销栈）。
@@ -846,7 +875,8 @@ export default function WorkflowEditorPage({
   }, [isLiveDirty, saveAndApprove])
 
   useUnsavedGuard({
-    scope: 'main',
+    // A new workflow is kept while another page shows, so only closing the window loses it.
+    scope: draftKey !== null && entry === null ? 'window' : 'main',
     dirty,
     isDirty: isLiveDirty,
     name: workflowTitle,

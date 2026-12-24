@@ -23,7 +23,6 @@ import {
 import { ARCHIVED_NO_PROJECT_KEY } from '@shared/archived-filter'
 import { PROJECT_FOLDER_CHANGE_SINCE } from '@shared/project-move'
 import { PROJECT_SORT_MODES, type ProjectSortMode } from '@shared/project-sort'
-import { newRoutineDraftKey } from '@shared/routine-new-draft'
 import { newSession } from '@renderer/app/actions'
 import {
   DropdownMenuGroup,
@@ -56,10 +55,8 @@ import {
   useProjectsStore,
 } from '@renderer/stores/projects'
 import { changeProjectFolder } from '@renderer/stores/project-folder'
-import { clearNewRoutineDraft } from '@renderer/stores/routines'
 import { openSessionImportDialog } from '@renderer/stores/session-import'
 import { openRoutine } from '@renderer/stores/view'
-import { windowHost } from '@renderer/stores/window-host'
 import {
   hostChangesProjectFolder,
   hostImportsToNoProject,
@@ -219,16 +216,7 @@ export function ProjectMenuItems({
           <DropdownMenuItem
             key={item}
             disabled={disabled}
-            onClick={() => {
-              const current = windowHost()
-              clearNewRoutineDraft(
-                newRoutineDraftKey({
-                  fixedHost: current.kind === 'one' ? current.hostId : undefined,
-                  projectPath: project.path,
-                }),
-              )
-              openRoutine(null, { projectPath: project.path })
-            }}
+            onClick={() => openRoutine(null, { projectPath: project.path })}
           >
             <MenuGlyph icon={Clock01Icon} />
             {t('project.menu.newRoutine')}

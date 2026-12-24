@@ -1,3 +1,5 @@
+import { lazySoon } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import {
   Fragment,
   memo,
@@ -62,7 +64,6 @@ import { PLUGIN_REF_LIMITS } from '@shared/plugin-refs'
 import type { ArtifactSummary } from '@shared/artifacts'
 import type { BotView } from '@shared/bots'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
-import { HostFolderDialog } from '@renderer/features/session/new-session/host-folder-dialog'
 import { parentOf } from '@renderer/features/session/new-session/host-folders'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useHostModelProviders } from '@renderer/stores/agent-providers'
@@ -88,7 +89,6 @@ import { ArtifactsNote } from './artifacts-note'
 import { AttachmentTray } from './attachment-tray'
 import { attachHostFiles, attachHostFolder, attachMention } from './attachments'
 import { BrowserAnnotationChips } from './browser-annotation-chips'
-import { HostFilePickerDialog } from './host-file-picker-dialog'
 import { DelegateAgentPickerPopover, DelegateRecipientChip } from './delegate-picker'
 import { setDraftDelegateTarget, type DelegateTarget } from './delegation'
 import { ComposerEditor } from './editor'
@@ -184,6 +184,16 @@ import {
 } from './use-plugin-mentions'
 import { useBoxText, type PromptBoxState } from './use-prompt-box'
 import { useSelectableArtifacts, type SelectableArtifactsNote } from './use-selectable-artifacts'
+
+const HostFilePickerDialog = lazySoon(() =>
+  import('./host-file-picker-dialog').then((module) => ({ default: module.HostFilePickerDialog })),
+)
+
+const HostFolderDialog = lazySoon(() =>
+  import('@renderer/features/session/new-session/host-folder-dialog').then((module) => ({
+    default: module.HostFolderDialog,
+  })),
+)
 
 // The box both composers share, the session's and New session's: the text with its slash, `@`,
 // and `#` popovers and the attachments, kept in a draft, inside the Chat Composer's writing area.
@@ -2834,34 +2844,38 @@ export const PromptBox = memo(function PromptBox({
         />
       )}
       {!attachmentsDisabled && (hostId !== null || isWeb) && box.remoteFolderPickerMounted && (
-        <HostFolderDialog
-          hostId={hostId}
-          open={box.remoteFolderPickerOpen}
-          onOpenChange={box.setRemoteFolderPickerOpen}
-          pickOnly
-          purpose="attach"
-          initialFolder={initialRemoteFolder}
-          onOpened={async (pickedPath) => {
-            await attachHostFolder(draft, pickedPath, hostId, remoteHostName)
-            box.setRemoteFolderPickerOpen(false)
-            requestAnimationFrame(() => box.focus())
-          }}
-        />
+        <PartBoundary>
+          <HostFolderDialog
+            hostId={hostId}
+            open={box.remoteFolderPickerOpen}
+            onOpenChange={box.setRemoteFolderPickerOpen}
+            pickOnly
+            purpose="attach"
+            initialFolder={initialRemoteFolder}
+            onOpened={async (pickedPath) => {
+              await attachHostFolder(draft, pickedPath, hostId, remoteHostName)
+              box.setRemoteFolderPickerOpen(false)
+              requestAnimationFrame(() => box.focus())
+            }}
+          />
+        </PartBoundary>
       )}
       {!attachmentsDisabled && (hostId !== null || isWeb) && box.remoteFilePickerMounted && (
-        <HostFilePickerDialog
-          hostId={hostId}
-          open={box.remoteFilePickerOpen}
-          onOpenChange={box.setRemoteFilePickerOpen}
-          initialFolder={initialRemoteFileFolder}
-          maxSelect={Math.max(0, ATTACHMENT_LIMIT - attachments.length)}
-          onAttach={(pickedFiles) => {
-            const left = attachHostFiles(draft, pickedFiles, hostId, remoteHostName)
-            box.limitError(left)
-            box.setRemoteFilePickerOpen(false)
-            requestAnimationFrame(() => box.focus())
-          }}
-        />
+        <PartBoundary>
+          <HostFilePickerDialog
+            hostId={hostId}
+            open={box.remoteFilePickerOpen}
+            onOpenChange={box.setRemoteFilePickerOpen}
+            initialFolder={initialRemoteFileFolder}
+            maxSelect={Math.max(0, ATTACHMENT_LIMIT - attachments.length)}
+            onAttach={(pickedFiles) => {
+              const left = attachHostFiles(draft, pickedFiles, hostId, remoteHostName)
+              box.limitError(left)
+              box.setRemoteFilePickerOpen(false)
+              requestAnimationFrame(() => box.focus())
+            }}
+          />
+        </PartBoundary>
       )}
       {chips.overlays}
       <TextDialog target={viewing} onClose={() => setViewing(null)} />
