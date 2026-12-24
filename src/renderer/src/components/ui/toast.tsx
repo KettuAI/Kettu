@@ -35,6 +35,7 @@ import {
   resolveToastAnchorLayout,
   resolveToastFloorTop,
   resolveToastTier,
+  toastAreaUnder,
   type RectBox,
   type ToastAnchorLayout,
   type ToastFloorCandidate,
@@ -432,6 +433,8 @@ const PHONE_TOASTER = '(max-width: 600px)'
 // Between the top bar's lower edge and a top toast.
 const TOP_GAP = 8
 
+const centerOf = ({ left, width }: ToastAnchorLayout): number => left + width / 2
+
 function toastInsetNow(): number {
   return window.matchMedia(PHONE_TOASTER).matches ? PHONE_TOAST_INSET : TOAST_INSET
 }
@@ -612,6 +615,7 @@ export function Toaster() {
   const hostRef = useRef<ToastHostRecord | null>(null)
   const frame = useRef<HTMLDivElement>(null)
   const prevLayoutRef = useRef<ToastAnchorLayout | null>(null)
+  const prevUnderDialogRef = useRef(false)
   const floorAnimRef = useRef<Animation | null>(null)
 
   useLayoutEffect(() => {
@@ -690,6 +694,7 @@ export function Toaster() {
         return
       }
       const rect = area.getBoundingClientRect()
+      const tier = resolveToastTier(activeTopLayerTiers())
       const candidates: ToastFloorCandidate[] = []
       for (const el of floorElements) {
         const measured = measureToastFloorCandidate(el)
@@ -702,14 +707,19 @@ export function Toaster() {
         if (measured) ceilingRects.push(measured)
       }
       const resolved = resolveToastAnchorLayout({
-        area: {
-          left: rect.left,
-          top: rect.top,
-          right: rect.right,
-          bottom: rect.bottom,
-          width: rect.width,
-          height: rect.height,
-        },
+        area: toastAreaUnder(
+          {
+            left: rect.left,
+            top: rect.top,
+            right: rect.right,
+            bottom: rect.bottom,
+            width: rect.width,
+            height: rect.height,
+          },
+          tier,
+          spot.side,
+          window.innerWidth,
+        ),
         floorTop,
         elevatedRects,
         ceilingRects,
@@ -720,6 +730,10 @@ export function Toaster() {
       })
       const prevLayout = prevLayoutRef.current
       prevLayoutRef.current = resolved
+      // A dialog that opens or closes moves the center; a resized area moves its toasts with it.
+      const underDialog = tier !== 'toast'
+      const dialogMoved = prevUnderDialogRef.current !== underDialog
+      prevUnderDialogRef.current = underDialog
       setPlacement((prev) => (prev === resolved.placement ? prev : resolved.placement))
       box.style.inset = `${resolved.anchorTop}px auto auto ${resolved.left}px`
       box.style.width = `${resolved.width}px`
@@ -728,16 +742,18 @@ export function Toaster() {
         shown &&
         prevLayout !== null &&
         prevLayout.placement === resolved.placement &&
-        prevLayout.left === resolved.left &&
-        prevLayout.width === resolved.width &&
-        Math.abs(prevLayout.anchorTop - resolved.anchorTop) > 0.5 &&
+        (dialogMoved ||
+          (prevLayout.left === resolved.left && prevLayout.width === resolved.width)) &&
+        (Math.abs(prevLayout.anchorTop - resolved.anchorTop) > 0.5 ||
+          Math.abs(centerOf(prevLayout) - centerOf(resolved)) > 0.5) &&
         typeof box.animate === 'function' &&
         !prefersReducedMotion()
       if (shouldGlide) {
+        const deltaX = centerOf(prevLayout) - centerOf(resolved)
         const deltaY = prevLayout.anchorTop - resolved.anchorTop
         floorAnimRef.current?.cancel()
         floorAnimRef.current = box.animate(
-          [{ transform: `translateY(${deltaY}px)` }, { transform: 'translateY(0)' }],
+          [{ transform: `translate(${deltaX}px, ${deltaY}px)` }, { transform: 'translate(0, 0)' }],
           { duration: 220, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
         )
       } else if (

@@ -20,7 +20,7 @@ import { RadioGroup, RadioGroupTile } from '@renderer/components/ui/radio-group'
 import { bytes } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { hostScope, HostScopeContext, LOCAL_SCOPE, useHostScope } from '@renderer/stores/host-scope'
-import { useAction, VENDORS } from './agent-helpers'
+import { VENDORS } from './agent-helpers'
 import { WithCode } from './agent-parts'
 import { ControlError, CopyAction, LinkButton, PathText, Pill, SetButton, Skel } from './controls'
 import { closeInstall, startInstall, useInstallWindow } from './harness-install'
@@ -32,6 +32,7 @@ import {
   SettingsDialogHeader,
   SettingsField,
 } from './settings-dialog'
+import { useEnvironmentReload } from './use-environment-reload'
 
 type SettingsT = ReturnType<typeof useTranslation<'settings'>>['t']
 
@@ -103,7 +104,7 @@ function InstallDialog({
   const status = useAgentsStore((s) => s.byId[harness])
   const { offer, error: offerError } = useOffer(harness, open)
   const [picked, setPicked] = useState<InstallRoute['id'] | null>(null)
-  const [reload, reloading, reloadError] = useAction()
+  const { reload, reloading, outcome, error: reloadError } = useEnvironmentReload()
   if (!status) return null
   const routes = offer?.routes ?? []
   const route = routes.find((r) => r.id === picked) ?? routes.find(installable) ?? routes[0] ?? null
@@ -186,6 +187,9 @@ function InstallDialog({
             <ChooseElsewhere harness={harness} onChosen={() => onOpenChange(false)} />
           )}
           <ControlError error={reloadError} />
+          <p role="status" className="kettu-sd__hint empty:hidden">
+            {outcome === 'reloaded' ? t('agents.environment.reloaded') : null}
+          </p>
         </SettingsDialogBody>
         <SettingsDialogFooter>
           <DialogClose render={<SetButton size="md" variant="ghost" />}>
@@ -205,12 +209,7 @@ function InstallDialog({
           ) : (
             (offer || offerError) &&
             !(route?.firstStart && route.details.needs.every((need) => need.ok)) && (
-              <SetButton
-                size="md"
-                variant="primary"
-                loading={reloading}
-                onClick={() => reload(() => useAgentsStore.getState().reloadEnvironment())}
-              >
+              <SetButton size="md" variant="primary" loading={reloading} onClick={reload}>
                 {t('agents.environment.reload')}
               </SetButton>
             )

@@ -8,7 +8,7 @@ import { i18n } from '@renderer/lib/i18n'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openRoutine, openSession } from '@renderer/stores/view'
-import { duplicateRoutineDraft, routineUnseenKind } from './model'
+import { duplicateRoutineDraft } from './model'
 
 /** Opens the session of one of the routine's runs, from the session list or the routine's runs. */
 export async function openRoutineRun(
@@ -43,16 +43,10 @@ export async function openActiveRun(routine: RoutineView): Promise<void> {
   await openRoutineRun(routine, routine.activeRun)
 }
 
-/** Opens the session of the routine's last run and clears unseen results on that routine. */
+/** Opens the session of the routine's last run; its host counts that run as seen once it shows. */
 export async function openLastRun(routine: RoutineView): Promise<void> {
   if (!routine.lastRun) return
   await openRoutineRun(routine, routine.lastRun)
-  if (routineUnseenKind(routine) !== null) {
-    void useRoutinesStore
-      .getState()
-      .markSeen(routine.id)
-      .catch(() => {})
-  }
 }
 
 /** Opens New routine prefilled with a full copy of the given routine's configuration. */
