@@ -2061,6 +2061,7 @@
     },
     "who": {
       "label": "Who can use it",
+      "scope": "Sessions and Bots",
       "all": "All sessions",
       "chosen": "Only the chosen Bots",
       "one": "Only “{{name}}”",

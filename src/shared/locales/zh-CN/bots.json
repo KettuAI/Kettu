@@ -1981,6 +1981,7 @@
     },
     "who": {
       "label": "谁能用",
+      "scope": "会话和 Bot",
       "all": "所有会话",
       "chosen": "只给选中的 Bot",
       "one": "只给「{{name}}」",

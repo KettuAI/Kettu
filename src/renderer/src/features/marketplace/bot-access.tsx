@@ -56,7 +56,7 @@ export function WhoCanUseMenu({ kind, item }: Kept) {
     <DropdownMenu>
       <DropdownMenuTrigger
         disabled={offline}
-        aria-label={`${t('tools.who.label')}: ${value}`}
+        aria-label={`${t(kind === 'mcp' ? 'tools.who.scope' : 'tools.who.label')}: ${value}`}
         className="ui-ss-select k-select mx-who-select"
       >
         <SelectFace value={value} />
@@ -125,7 +125,7 @@ export function WhoCanUseRow({ server }: { server: MarketServer }) {
   return (
     <div className="mx-row" data-plain="">
       <div className="mx-row__text">
-        <b>{t('tools.who.label')}</b>
+        <b>{t('tools.who.scope')}</b>
       </div>
       <div className="mx-row__end">
         <WhoCanUseMenu kind="mcp" item={server} />

@@ -437,7 +437,7 @@ function SkillInstructionsSection({ id }: { id: string }) {
 
 /** Who can use an installed skill: every session or chosen Bots, then a switch per agent. */
 function SkillAgentsRailCard({ skill }: { skill: MarketSkill }) {
-  const { t } = useTranslation('marketplace')
+  const { t } = useTranslation(['marketplace', 'bots'])
   const scope = useHostScope()
   const agents = useChoosableAgents()
   const eligible = agents.filter((agent) => agent.skills !== false)
@@ -453,7 +453,7 @@ function SkillAgentsRailCard({ skill }: { skill: MarketSkill }) {
 
   return (
     <section className="mx-side-group">
-      <h3>{t('redesign.install.whoCanUse')}</h3>
+      <h3>{t('bots:tools.who.label')}</h3>
       <WhoCanUseMenu kind="skill" item={skill} />
       {!chosen && (
         <>
