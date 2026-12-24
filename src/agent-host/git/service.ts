@@ -4,14 +4,8 @@ import { homedir } from 'node:os'
 import { join, posix, win32 } from 'node:path'
 import type { AutoFixContext } from '@shared/autofix'
 import {
-  GITHUB_ISSUE_URL,
-  GITHUB_LOGIN,
   GITHUB_PULL_REQUEST_URL,
-  GITHUB_STACK_URL,
-  githubIssueUrl,
-  githubReferenceOf,
   gitlabHostKey,
-  isRepositoryName,
   pullRequestTargetOf,
   sameGithubRepository,
   type BranchGraphPage,
@@ -25,17 +19,12 @@ import {
   type GitRemote,
   type GitStatus,
   type GitTools,
-  type IssueLookup,
   type LogCommit,
   type MergeFailure,
   type PullRequest,
-  type PullRequestStackLookup,
-  type PullRequestState,
   type PullRequestTarget,
   type PushTarget,
-  type ReferenceErrorKind,
   type ReferenceLookup,
-  type RepositoryReferenceSearchResult,
   type StashEntry,
 } from '@shared/git'
 import type {
@@ -86,12 +75,8 @@ import {
   fetchPullRequestReviewContext,
   listPullRequestHeads,
   probeToolsDetailed,
-  searchRepositoryReferences,
-  viewAvatarUrl,
   viewCurrentPullRequest,
-  viewIssueByUrl,
   viewPullRequestByUrl,
-  viewPullRequestStackByUrl,
   type GhOutcome,
 } from './gh'
 import { nextPollDelayMs, type PullRequestHead } from './github'
@@ -130,7 +115,7 @@ import {
 import { createBranchInWorktree, executeSwitchBranch } from './switch'
 import { readUnpushedTags } from './push-tags'
 import { readStashes, stashApply, stashDrop, stashPop, stashPush } from './stash'
-import { createReferenceWatcher, REFERENCE_REFRESH_MS } from './references'
+import { createReferenceStore, isLivePullRequest } from './reference-store'
 import { checkStarred, starRepository } from './star'
 import { createRepositorySummaries, type RepositorySummaryGitPart } from './repositories'
 import {
@@ -159,20 +144,11 @@ const PULL_REQUEST_MIN_INTERVAL_MS = 30_000
 /** gh 轮询连续失败时的基础与上限指数退避时长（毫秒）。 */
 const GH_POLL_FAILURE_BASE_MS = 60_000
 const GH_POLL_FAILURE_MAX_MS = 10 * 60_000
-/** knownPullRequest 同步只读查询触发后台补拉时的最大并发数，防止 500+ 会话列表瞬发 gh 风暴。 */
-const MAX_KNOWN_PR_BACKGROUND_LOADS = 2
 /** 纯文件编辑工具结束后的 git status 合并防抖窗口（毫秒）。 */
 const EDIT_TOOL_REFRESH_DEBOUNCE_MS = 1_500
 /** 项目无人 retain 后的空闲状态驱逐延迟（毫秒），释放已销毁 worktree 缓存与 Map 条目。 */
 const IDLE_PROJECT_EVICT_MS = 5 * 60_000
-const PULL_REQUEST_CACHE_MS = 5 * 60_000
-const PULL_REQUEST_CACHE_SIZE = 200
-const REFERENCE_SEARCH_CACHE_MS = 5 * 60_000
-const REFERENCE_SEARCH_FAILURE_CACHE_MS = 10_000
-const REFERENCE_SEARCH_CACHE_SIZE = 100
 export const TOOLS_TRANSIENT_CACHE_MS = 5_000
-const AVATAR_URL_CACHE_SIZE = 200
-const UNREADABLE_RETRY_MS = 10 * 60_000
 const BACKGROUND_FETCH_INTERVAL_MS = 5 * 60_000
 const AUTOFIX_POLL_MIN_MS = 10_000
 const AUTOFIX_POLL_MAX_MS = 20_000
@@ -427,12 +403,6 @@ function summaryPartFromStatus(status: GitStatus, changedCount: number): Reposit
 
 const messageOf = logText
 
-type KnownPullRequest = { state: PullRequestState; failing: boolean }
-
-function isLivePullRequest(pr: PullRequest): boolean {
-  return pr.state === 'open' || pr.state === 'draft'
-}
-
 export function createGitService(
   deps: GitServiceDeps,
   options: GitServiceOptions = {},
@@ -482,65 +452,9 @@ export function createGitService(
     },
   )
   const pending = new Set<Promise<unknown>>()
-  const pullRequestCache = new Map<string, { at: number; value: PullRequest }>()
-  const pullRequestLoads = new Map<string, Promise<PullRequest>>()
   /** 按 GitHub owner/repo 聚合的分支 PR 列表短期缓存与单飞请求，避免多 worktree 重复调用 gh pr list。 */
   const branchListCache = new Map<string, { at: number; value: PullRequestHead[] }>()
   const branchListLoads = new Map<string, ReturnType<typeof listPullRequestHeads>>()
-  const issueCache = new Map<string, { at: number; value: IssueLookup }>()
-  const issueLoads = new Map<string, Promise<IssueLookup>>()
-  const stackCache = new Map<string, { at: number; value: PullRequestStackLookup }>()
-  const stackLoads = new Map<string, Promise<PullRequestStackLookup>>()
-  const referenceSearchCache = new Map<
-    string,
-    { at: number; value: RepositoryReferenceSearchResult }
-  >()
-  const referenceSearchLoads = new Map<string, Promise<RepositoryReferenceSearchResult>>()
-  // Session rows' pull requests gh could not read, so a row does not ask again on every render.
-  const unreadablePullRequests = new Map<string, number>()
-  // Kept for the run: an avatar URL changes only when its user uploads a new picture.
-  const avatarUrls = new Map<string, string | null>()
-  const avatarUrlLoads = new Map<string, Promise<string | null>>()
-  const references = createReferenceWatcher({
-    now,
-    cached(url) {
-      if (GITHUB_PULL_REQUEST_URL.test(url)) {
-        const entry = pullRequestCache.get(url)
-        return (
-          entry && {
-            at: entry.at,
-            live: isLivePullRequest(entry.value),
-            pending: entry.value.checks.state === 'pending',
-          }
-        )
-      }
-      if (GITHUB_STACK_URL.test(url)) {
-        const entry = stackCache.get(url)
-        if (!entry) return undefined
-        return {
-          at: entry.at,
-          live: entry.value.kind === 'stack' && entry.value.stack.state === 'open',
-        }
-      }
-      const entry = issueCache.get(url)
-      if (!entry) return undefined
-      const found = entry.value
-      return {
-        at: entry.at,
-        live:
-          found.kind === 'pull'
-            ? isLivePullRequest(found.pullRequest)
-            : found.issue.state === 'open',
-        pending: found.kind === 'pull' ? found.pullRequest.checks.state === 'pending' : false,
-      }
-    },
-    read: (url, fresh = false) =>
-      GITHUB_PULL_REQUEST_URL.test(url)
-        ? api.pullRequest(url, fresh)
-        : GITHUB_STACK_URL.test(url)
-          ? api.stack(url, fresh)
-          : api.issue(url, fresh),
-  })
   let disposed = false
   let backgroundFetch: ReturnType<typeof setInterval> | null = null
   let backgroundFetching = false
@@ -557,6 +471,48 @@ export function createGitService(
   const autoFixPullRequestChanged = createEmitter<[PullRequest, string]>(reportListenerError)
   const sessionEvents = createEmitter<[string, GitEventDraft[]]>(reportListenerError)
   const toolsChanged = createEmitter<[GitTools]>(reportListenerError)
+
+  const references = createReferenceStore({
+    exec,
+    now,
+    isDisposed: () => disposed,
+    track,
+    getTools,
+    currentTools: () => currentTools,
+    markGhMissing() {
+      if (currentTools?.gh.state === 'ready') {
+        setTools({ ...currentTools, gh: { state: 'not-installed', version: null, account: null } })
+      }
+    },
+    markGhSignedOut() {
+      toolsTransient = true
+      toolsProbedAt = 0
+    },
+    invalidateTransientTools() {
+      if (toolsTransient) toolsProbedAt = 0
+    },
+    emitReferenceChanged: (url, value) => referenceChanged.emit(url, value),
+    syncWatchedPullRequestStates,
+    knownProjectPullRequests() {
+      const seen = new Set<ProjectState>()
+      const snapshots: {
+        lastPollAt: number
+        current: PullRequest | null
+        branchPullRequests: ReadonlyMap<string, BranchPullRequest>
+      }[] = []
+      for (const raw of projects.values()) {
+        const state = resolveState(raw)
+        if (seen.has(state)) continue
+        seen.add(state)
+        snapshots.push({
+          lastPollAt: state.lastPollAt,
+          current: state.pullRequest?.value ?? null,
+          branchPullRequests: state.branchPullRequests,
+        })
+      }
+      return snapshots
+    },
+  })
 
   interface AutoFixWatchEntry {
     projectPath: string
@@ -645,7 +601,7 @@ export function createGitService(
       if (outcome.ok) {
         entry.failures = 0
         nextPr = outcome.value
-        recordPullRequest(nextPr)
+        references.recordPullRequest(nextPr)
         autoFixPullRequestChanged.emit(nextPr, entry.projectPath)
         if (nextPr.state !== 'open') {
           clearAutoFixTimer(entry)
@@ -1789,33 +1745,6 @@ export function createGitService(
     logChange(state, `gh ${what}`, 'warn', `gh ${what} failed: ${outcome.log}`)
   }
 
-  function recordPullRequest(nextPr: PullRequest, options?: { syncWatched?: boolean }): void {
-    const ts = now()
-    const previousPr = pullRequestCache.get(nextPr.url)?.value
-    pullRequestCache.set(nextPr.url, { at: ts, value: nextPr })
-    trimCache(pullRequestCache)
-    const prChanged = !previousPr || !sameJson(previousPr, nextPr)
-    if (prChanged) {
-      referenceChanged.emit(nextPr.url, { kind: 'pull', pullRequest: nextPr })
-    }
-    // Keep `/issues/<n>` aliases (used by markdown `#123` links) and their watchers in sync with PR updates.
-    if (nextPr.provider !== 'gitlab') {
-      const issueUrl = githubIssueUrl(nextPr.owner, nextPr.repo, nextPr.number)
-      const existingIssue = issueCache.get(issueUrl)
-      if (existingIssue || references.watchers(issueUrl).length > 0) {
-        const issueLookup: IssueLookup = { kind: 'pull', pullRequest: nextPr }
-        issueCache.set(issueUrl, { at: ts, value: issueLookup })
-        trimCache(issueCache)
-        if (!existingIssue || !sameJson(existingIssue.value, issueLookup)) {
-          referenceChanged.emit(issueUrl, issueLookup)
-        }
-      }
-    }
-    if (prChanged && options?.syncWatched !== false) {
-      syncWatchedPullRequestStates(nextPr)
-    }
-  }
-
   function invalidateBranchListFor(state: ProjectState): void {
     const github = state.status?.remote?.github
     if (!github) return
@@ -1836,7 +1765,7 @@ export function createGitService(
     const opened = await viewPullRequestByUrl(exec, url, homedir())
     if (opened.ok) return opened.value
     const shown = state.pullRequest?.branch === branch ? state.pullRequest.value : null
-    return shown ?? pullRequestCache.get(url)?.value ?? found
+    return shown ?? references.cachedPullRequestForUrl(url) ?? found
   }
 
   function showOpenedPullRequest(projectPath: string, branch: string, pr: PullRequest): void {
@@ -1882,7 +1811,7 @@ export function createGitService(
   ): void {
     state.pullRequest = { branch, value }
     announcePullRequest(state, value)
-    if (value) recordPullRequest(value, { syncWatched: false })
+    if (value) references.recordPullRequest(value, { syncWatched: false })
   }
 
   function announcePullRequest(state: ProjectState, value: PullRequest | null): void {
@@ -1898,25 +1827,7 @@ export function createGitService(
   }
 
   function setBranchPullRequests(state: ProjectState, map: Map<string, BranchPullRequest>): void {
-    const changedWatched: string[] = []
-    for (const branchPr of map.values()) {
-      const ref = githubReferenceOf(branchPr.url)
-      const issueUrl = ref ? githubIssueUrl(ref.owner, ref.repo, ref.number) : null
-      const cachedPr =
-        pullRequestCache.get(branchPr.url)?.value ??
-        (issueUrl && issueCache.get(issueUrl)?.value.kind === 'pull'
-          ? (issueCache.get(issueUrl)!.value as { kind: 'pull'; pullRequest: PullRequest })
-              .pullRequest
-          : undefined)
-      if (!cachedPr) continue
-      const stale =
-        cachedPr.state !== branchPr.state ||
-        (isLivePullRequest(cachedPr) && (cachedPr.checks.state === 'failing') !== branchPr.failing)
-      if (!stale) continue
-      if (references.watchers(branchPr.url).length > 0) changedWatched.push(branchPr.url)
-      if (issueUrl && references.watchers(issueUrl).length > 0) changedWatched.push(issueUrl)
-    }
-    if (changedWatched.length > 0) references.refreshLive(changedWatched)
+    references.syncBranchPullRequests(map)
     if (sameJson([...state.branchPullRequests], [...map])) return
     state.branchPullRequests = map
     emitBranchPullRequests(state)
@@ -1928,205 +1839,6 @@ export function createGitService(
       state.branchPullRequests = EMPTY_BRANCH_PULL_REQUESTS
       emitBranchPullRequests(state)
     }
-  }
-
-  /** 按引用查询失败语义抛出结构化 HostError，并同步失效陈旧的 gh 工具探测状态。 */
-  function throwReferenceFailure(kind: ReferenceErrorKind, message: string, url: string): never {
-    if (kind === 'gh-missing') {
-      if (currentTools?.gh.state === 'ready') {
-        setTools({ ...currentTools, gh: { state: 'not-installed', version: null, account: null } })
-      }
-      throw new HostError('unavailable', t('git.ghMissing'), { reason: 'gh-missing' })
-    }
-    if (kind === 'gh-signed-out') {
-      toolsTransient = true
-      toolsProbedAt = 0
-      throw new HostError('auth_required', t('git.ghSignedOut'), { reason: 'gh-signed-out' })
-    }
-    if (kind === 'not-found') {
-      const ref = githubReferenceOf(url)
-      const text = ref ? t('git.referenceNotFound', { number: String(ref.number) }) : message
-      throw new HostError('not_found', text, { reason: 'not-found' })
-    }
-    if (kind === 'network') {
-      throw new HostError('unavailable', message, { reason: 'network' })
-    }
-    throw new HostError('git_error', message, { reason: 'unreadable' })
-  }
-
-  async function loadPullRequest(url: string, fresh = false): Promise<PullRequest> {
-    const tools = await getTools(fresh)
-    if (tools.gh.state === 'not-installed') {
-      throw new HostError('unavailable', t('git.ghMissing'), { reason: 'gh-missing' })
-    }
-    if (tools.gh.state === 'signed-out') {
-      throw new HostError('auth_required', t('git.ghSignedOut'), { reason: 'gh-signed-out' })
-    }
-    const outcome = await viewPullRequestByUrl(exec, url, homedir())
-    if (!outcome.ok) throwReferenceFailure(outcome.kind, outcome.message, url)
-    recordPullRequest(outcome.value)
-    return outcome.value
-  }
-
-  async function loadIssue(url: string, fresh = false): Promise<IssueLookup> {
-    const tools = await getTools(fresh)
-    if (tools.gh.state === 'not-installed') {
-      throw new HostError('unavailable', t('git.ghMissing'), { reason: 'gh-missing' })
-    }
-    if (tools.gh.state === 'signed-out') {
-      throw new HostError('auth_required', t('git.ghSignedOut'), { reason: 'gh-signed-out' })
-    }
-    const existing = issueCache.get(url)
-    const refreshPull = fresh || existing !== undefined
-    // Once GitHub identifies an issue number as a PR, re-reads can query the PR directly.
-    if (existing?.value.kind === 'pull') {
-      const pullRequest = await api.pullRequest(existing.value.pullRequest.url, refreshPull)
-      const value: IssueLookup = { kind: 'pull', pullRequest }
-      const previous = issueCache.get(url)?.value
-      issueCache.set(url, { at: now(), value })
-      trimCache(issueCache)
-      if (!previous || !sameJson(previous, value)) referenceChanged.emit(url, value)
-      return value
-    }
-    // A transferred issue is read again where it lives now, without looking up the move each time.
-    const outcome = await viewIssueByUrl(exec, existing?.value.issue.url ?? url, homedir())
-    if (!outcome.ok) throwReferenceFailure(outcome.kind, outcome.message, url)
-    const value: IssueLookup =
-      'pullRequestUrl' in outcome.value
-        ? {
-            kind: 'pull',
-            pullRequest: await api.pullRequest(outcome.value.pullRequestUrl, refreshPull),
-          }
-        : { kind: 'issue', issue: outcome.value }
-    const previous = issueCache.get(url)?.value
-    issueCache.set(url, { at: now(), value })
-    trimCache(issueCache)
-    if (!previous || !sameJson(previous, value)) referenceChanged.emit(url, value)
-    return value
-  }
-
-  async function loadStack(url: string, fresh = false): Promise<PullRequestStackLookup> {
-    const tools = await getTools(fresh)
-    let value: PullRequestStackLookup
-    if (tools.gh.state === 'not-installed') {
-      value = { kind: 'unavailable', reason: 'gh-missing' }
-    } else if (tools.gh.state === 'signed-out') {
-      value = { kind: 'unavailable', reason: 'gh-signed-out' }
-    } else {
-      value = await viewPullRequestStackByUrl(exec, url, homedir())
-      if (toolsTransient && value.kind === 'unavailable' && value.reason === 'gh-signed-out') {
-        toolsProbedAt = 0
-      }
-    }
-    const previous = stackCache.get(url)?.value
-    stackCache.set(url, { at: now(), value })
-    trimCache(stackCache)
-    if (!previous || !sameJson(previous, value)) referenceChanged.emit(url, value)
-    return value
-  }
-
-  async function loadReferenceSearch(
-    key: string,
-    owner: string,
-    repo: string,
-    query: string,
-  ): Promise<RepositoryReferenceSearchResult> {
-    const tools = await getTools()
-    let value: RepositoryReferenceSearchResult
-    if (tools.gh.state === 'not-installed') {
-      value = { kind: 'unavailable', reason: 'gh-missing' }
-    } else if (tools.gh.state === 'signed-out') {
-      value = { kind: 'unavailable', reason: 'gh-signed-out' }
-    } else {
-      value = await searchRepositoryReferences(exec, owner, repo, query, homedir())
-      if (toolsTransient && value.kind === 'unavailable' && value.reason === 'gh-signed-out') {
-        toolsProbedAt = 0
-      }
-    }
-    referenceSearchCache.delete(key)
-    referenceSearchCache.set(key, { at: now(), value })
-    while (referenceSearchCache.size > REFERENCE_SEARCH_CACHE_SIZE) {
-      const oldest = referenceSearchCache.keys().next().value
-      if (oldest === undefined) break
-      referenceSearchCache.delete(oldest)
-    }
-    return value
-  }
-
-  function trimCache(cache: Map<string, unknown>): void {
-    while (cache.size > PULL_REQUEST_CACHE_SIZE) {
-      const oldest = cache.keys().next().value
-      if (oldest === undefined) break
-      cache.delete(oldest)
-    }
-  }
-
-  function knownPullRequest(url: string): KnownPullRequest | null {
-    const of = (pr: PullRequest): KnownPullRequest => ({
-      state: pr.state,
-      failing: isLivePullRequest(pr) && pr.checks.state === 'failing',
-    })
-    // 沿用“最新优先；时间戳相同时优先当前分支 PR -> 缓存 -> 分支列表”的优先级，避免中间数组与 Set 拷贝。
-    let best: { at: number; known: KnownPullRequest } | null = null
-    const consider = (at: number, known: KnownPullRequest): void => {
-      if (best === null || at > best.at) {
-        best = { at, known }
-      }
-    }
-    const seen = new Set<ProjectState>()
-    for (const raw of projects.values()) {
-      const state = resolveState(raw)
-      if (seen.has(state)) continue
-      seen.add(state)
-      const current = state.pullRequest?.value
-      if (current?.url === url) consider(state.lastPollAt, of(current))
-    }
-    const cached = pullRequestCache.get(url)
-    if (cached) consider(cached.at, of(cached.value))
-    for (const state of seen) {
-      for (const pr of state.branchPullRequests.values()) {
-        if (pr.url === url) {
-          consider(state.lastPollAt, { state: pr.state, failing: pr.failing })
-        }
-      }
-    }
-    const newest = best as { at: number; known: KnownPullRequest } | null
-    const stale =
-      newest !== null &&
-      (newest.known.state === 'open' || newest.known.state === 'draft') &&
-      now() - newest.at >= REFERENCE_REFRESH_MS
-    if (newest !== null && !stale) return newest.known
-    const missed = unreadablePullRequests.get(url)
-    if (
-      !disposed &&
-      GITHUB_PULL_REQUEST_URL.test(url) &&
-      currentTools?.gh.state !== 'not-installed' &&
-      currentTools?.gh.state !== 'signed-out' &&
-      pullRequestLoads.size < MAX_KNOWN_PR_BACKGROUND_LOADS &&
-      !pullRequestLoads.has(url) &&
-      (missed === undefined || now() - missed >= UNREADABLE_RETRY_MS)
-    ) {
-      api.pullRequest(url).then(
-        () => unreadablePullRequests.delete(url),
-        () => unreadablePullRequests.set(url, now()),
-      )
-    }
-    return newest?.known ?? null
-  }
-
-  async function loadAvatarUrl(login: string): Promise<string | null> {
-    const tools = await getTools()
-    if (tools.gh.state === 'not-installed') throw new Error(t('git.ghMissing'))
-    if (tools.gh.state === 'signed-out') throw new Error(t('git.ghSignedOut'))
-    const outcome = await viewAvatarUrl(exec, login, homedir())
-    if (!outcome.ok) throw new Error(outcome.message)
-    avatarUrls.set(login, outcome.value)
-    while (avatarUrls.size > AVATAR_URL_CACHE_SIZE) {
-      const oldest = avatarUrls.keys().next().value
-      if (oldest === undefined) break
-      avatarUrls.delete(oldest)
-    }
-    return outcome.value
   }
 
   // Fetch
@@ -2346,7 +2058,7 @@ export function createGitService(
       shown?.branch !== branch ||
       shown.value?.url !== pr.url
     ) {
-      recordPullRequest(pr)
+      references.recordPullRequest(pr)
       return
     }
     applyCurrentPullRequest(state, branch, pr)
@@ -2543,17 +2255,7 @@ export function createGitService(
       if (state.retainers.size === 0) stopLive(state)
     },
 
-    watchReferences(subscriberId, urls, boardUrls = [], options) {
-      if (disposed) return
-      const filterUrls = (list: readonly string[]) =>
-        list.filter(
-          (url) =>
-            GITHUB_PULL_REQUEST_URL.test(url) ||
-            GITHUB_ISSUE_URL.test(url) ||
-            GITHUB_STACK_URL.test(url),
-        )
-      references.watch(subscriberId, filterUrls(urls), filterUrls(boardUrls), options)
-    },
+    watchReferences: references.watchReferences,
 
     async fetchAutoFixContext(projectPath, pr): Promise<AutoFixContext> {
       const cwd = (await resolveProject(projectPath)).projectPath
@@ -2634,12 +2336,9 @@ export function createGitService(
 
     onAutoFixPullRequest: autoFixPullRequestChanged.on,
 
-    cachedPullRequest(url) {
-      if (disposed || !GITHUB_PULL_REQUEST_URL.test(url)) return null
-      return pullRequestCache.get(url)?.value ?? null
-    },
+    cachedPullRequest: references.cachedPullRequest,
 
-    referenceWatchers: references.watchers,
+    referenceWatchers: references.referenceWatchers,
 
     releaseAll(subscriberId) {
       references.release(subscriberId)
@@ -2890,7 +2589,7 @@ export function createGitService(
         }
       })
       if (value.existing) {
-        recordPullRequest(value.existing)
+        references.recordPullRequest(value.existing)
         showOpenedPullRequest(projectPath, value.branch, value.existing)
         return { ...value.existing, existing: true }
       }
@@ -3208,95 +2907,12 @@ export function createGitService(
       })
     },
 
-    async pullRequest(url, fresh = false) {
-      if (disposed) throw new Error('The git service is disposed')
-      if (!GITHUB_PULL_REQUEST_URL.test(url)) throw new Error('Not a GitHub pull request URL')
-      const cached = pullRequestCache.get(url)
-      if (!fresh && cached && now() - cached.at < PULL_REQUEST_CACHE_MS) return cached.value
-      let load = pullRequestLoads.get(url)
-      if (!load) {
-        load = track(loadPullRequest(url, fresh)).finally(() => pullRequestLoads.delete(url))
-        pullRequestLoads.set(url, load)
-      }
-      return load
-    },
-
-    async issue(url, fresh = false) {
-      if (disposed) throw new Error('The git service is disposed')
-      if (!GITHUB_ISSUE_URL.test(url)) throw new Error('Not a GitHub issue URL')
-      const cached = issueCache.get(url)
-      if (!fresh && cached && now() - cached.at < PULL_REQUEST_CACHE_MS) return cached.value
-      let load = issueLoads.get(url)
-      if (!load) {
-        load = track(loadIssue(url, fresh)).finally(() => issueLoads.delete(url))
-        issueLoads.set(url, load)
-      }
-      return load
-    },
-
-    async stack(url, fresh = false) {
-      if (disposed) throw new Error('The git service is disposed')
-      if (githubReferenceOf(url)?.kind !== 'stack') {
-        throw new Error('Not a GitHub pull request stack URL')
-      }
-      const cached = stackCache.get(url)
-      if (cached && !fresh) {
-        // Repositories without Stacks or without access are cached longer so hover never spams gh.
-        const ttl =
-          cached.value.kind === 'unavailable' &&
-          (cached.value.reason === 'not-found' || cached.value.reason === 'forbidden')
-            ? UNREADABLE_RETRY_MS
-            : PULL_REQUEST_CACHE_MS
-        if (now() - cached.at < ttl) return cached.value
-      }
-      let load = stackLoads.get(url)
-      if (!load) {
-        load = track(loadStack(url, fresh)).finally(() => stackLoads.delete(url))
-        stackLoads.set(url, load)
-      }
-      return load
-    },
-
-    async searchReferences(owner, repo, query) {
-      if (disposed) throw new Error('The git service is disposed')
-      if (!GITHUB_LOGIN.test(owner) || !isRepositoryName(repo)) {
-        throw new Error('Not a GitHub repository')
-      }
-      const normalized = query.trim().slice(0, 100)
-      const key = `${owner.toLowerCase()}/${repo.toLowerCase()}\0${normalized.toLowerCase()}`
-      const cached = referenceSearchCache.get(key)
-      if (cached) {
-        const ttl =
-          cached.value.kind === 'ok'
-            ? REFERENCE_SEARCH_CACHE_MS
-            : cached.value.reason === 'gh-missing' || cached.value.reason === 'gh-signed-out'
-              ? REFERENCE_SEARCH_CACHE_MS
-              : REFERENCE_SEARCH_FAILURE_CACHE_MS
-        if (now() - cached.at < ttl) return cached.value
-      }
-      let load = referenceSearchLoads.get(key)
-      if (!load) {
-        load = track(loadReferenceSearch(key, owner, repo, normalized)).finally(() =>
-          referenceSearchLoads.delete(key),
-        )
-        referenceSearchLoads.set(key, load)
-      }
-      return load
-    },
-
-    knownPullRequest,
-
-    async avatarUrl(login) {
-      if (disposed) throw new Error('The git service is disposed')
-      if (!GITHUB_LOGIN.test(login)) throw new Error('Not a GitHub login')
-      if (avatarUrls.has(login)) return avatarUrls.get(login) ?? null
-      let load = avatarUrlLoads.get(login)
-      if (!load) {
-        load = track(loadAvatarUrl(login)).finally(() => avatarUrlLoads.delete(login))
-        avatarUrlLoads.set(login, load)
-      }
-      return load
-    },
+    pullRequest: references.pullRequest,
+    issue: references.issue,
+    stack: references.stack,
+    searchReferences: references.searchReferences,
+    knownPullRequest: references.knownPullRequest,
+    avatarUrl: references.avatarUrl,
 
     async currentPullRequest(projectPath) {
       let state = await resolveProject(projectPath)
@@ -3338,22 +2954,7 @@ export function createGitService(
       const generation = toolsGeneration
       const tools = await runToolsProbe(true, { resetGlabHosts: true })
       if (!disposed && generation === toolsGeneration) {
-        for (const [url, entry] of stackCache) {
-          if (
-            entry.value.kind === 'unavailable' &&
-            (entry.value.reason === 'gh-missing' || entry.value.reason === 'gh-signed-out')
-          ) {
-            stackCache.delete(url)
-          }
-        }
-        for (const [key, entry] of referenceSearchCache) {
-          if (
-            entry.value.kind === 'unavailable' &&
-            (entry.value.reason === 'gh-missing' || entry.value.reason === 'gh-signed-out')
-          ) {
-            referenceSearchCache.delete(key)
-          }
-        }
+        references.clearGhUnavailableCaches()
         for (const state of uniqueStates()) {
           if (!isLive(state)) continue
           if (state.status?.remote && !state.status.remote.github && !state.status.remote.gitlab) {
