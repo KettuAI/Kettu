@@ -105,8 +105,6 @@ class DiagramEditorSession {
   private local: Diagram
   private baseVersion: number
   private baseDiagram: Diagram
-  private lastIncomingVersion: number
-  private lastIncomingDiagram: Diagram
   private history = new DiagramHistory()
   private savedStepId = 0
   private tracker = new DiagramSaveTracker()
@@ -127,8 +125,6 @@ class DiagramEditorSession {
     this.local = diagram
     this.baseVersion = version
     this.baseDiagram = diagram
-    this.lastIncomingVersion = version
-    this.lastIncomingDiagram = diagram
     if (read) this.tracker.syncServer(version, diagram)
     this.snapshot = this.buildSnapshot()
   }
@@ -209,12 +205,20 @@ class DiagramEditorSession {
     }, SAVED_CLEAR_MS)
   }
 
+  /** Whether it holds an edit no version has. Before the first version is read nothing is one. */
+  private dirty(): boolean {
+    return this.baseVersion > 0 && this.tracker.isDirty(this.local)
+  }
+
+  /**
+   * Takes what the viewer shows. The session holds the latest version and the edits on it: while an
+   * earlier version shows, or the computer is away, it keeps both as they are and takes nothing.
+   */
   sync(artifactId: string, read: ReadDiagram | null, enabled: boolean): void {
     const nextActive = enabled && read !== null
-    const incomingDiagram = read?.diagram ?? EMPTY_DIAGRAM
-    const incomingVersion = read?.version ?? 0
 
     if (this.artifactId !== artifactId) {
+      if (this.dirty()) trackEdits(this.artifactId, this.saveNow())
       this.clearTimer()
       this.clearSavedTimer()
       this.artifactId = artifactId
@@ -223,59 +227,48 @@ class DiagramEditorSession {
       this.savedStepId = 0
       this.tracker = new DiagramSaveTracker()
       this.saveState = null
-      this.local = incomingDiagram
-      this.baseVersion = incomingVersion
-      this.baseDiagram = incomingDiagram
-      this.lastIncomingVersion = incomingVersion
-      this.lastIncomingDiagram = incomingDiagram
-      if (read) this.tracker.syncServer(incomingVersion, incomingDiagram)
+      this.local = read?.diagram ?? EMPTY_DIAGRAM
+      this.baseVersion = read?.version ?? 0
+      this.baseDiagram = this.local
+      if (read) this.tracker.syncServer(read.version, read.diagram)
       this.emit()
       return
     }
 
     let changed = false
     if (this.active !== nextActive) {
+      // What waits for its save goes now, with what is still being typed.
+      if (this.active && this.hasPending()) void this.saveNow()
       this.active = nextActive
       changed = true
+      if (nextActive && this.dirty()) this.scheduleSave()
     }
 
-    if (
-      read !== null &&
-      (incomingVersion !== this.lastIncomingVersion ||
-        incomingDiagram !== this.lastIncomingDiagram ||
-        this.baseVersion === 0)
-    ) {
-      this.lastIncomingVersion = incomingVersion
-      this.lastIncomingDiagram = incomingDiagram
-      if (!this.active || this.baseVersion === 0) {
-        this.baseVersion = incomingVersion
-        this.baseDiagram = incomingDiagram
-        this.local = incomingDiagram
-        this.tracker.syncServer(incomingVersion, incomingDiagram)
-        changed = true
-      } else if (incomingVersion !== this.baseVersion) {
-        const wasDirty = this.baseDiagram.pages.length > 0 && this.tracker.isDirty(this.local)
-        const oldBase = this.baseDiagram
-        this.tracker.syncServer(incomingVersion, incomingDiagram)
-        this.baseVersion = incomingVersion
-        this.baseDiagram = incomingDiagram
-        this.local = wasDirty
-          ? placeDiagram(
-              mergeDiagrams(oldBase, incomingDiagram, this.local, 'incoming'),
-              incomingDiagram,
-            )
-          : incomingDiagram
-        if (!wasDirty) this.savedStepId = this.history.topId()
-        changed = true
-      }
+    if (read !== null && this.baseVersion === 0) {
+      this.baseVersion = read.version
+      this.baseDiagram = read.diagram
+      this.local = read.diagram
+      this.tracker.syncServer(read.version, read.diagram)
+      changed = true
+    } else if (read !== null && this.active && read.version > this.baseVersion) {
+      const wasDirty = this.dirty()
+      const oldBase = this.baseDiagram
+      this.tracker.syncServer(read.version, read.diagram)
+      this.baseVersion = read.version
+      this.baseDiagram = read.diagram
+      this.local = wasDirty
+        ? placeDiagram(mergeDiagrams(oldBase, read.diagram, this.local, 'incoming'), read.diagram)
+        : read.diagram
+      if (!wasDirty) this.savedStepId = this.history.topId()
+      changed = true
     }
 
     if (changed) this.emit()
   }
 
   hasPending(): boolean {
+    if (this.tracker.isPending() || this.dirty()) return true
     if (!this.active) return false
-    if (this.tracker.isPending() || this.tracker.isDirty(this.local)) return true
     for (const entry of this.flushEntries) {
       if (entry.pending()) return true
     }
@@ -291,15 +284,14 @@ class DiagramEditorSession {
   }
 
   saveNow = async (): Promise<boolean> => {
-    if (!this.active) return true
-    this.runFlushes()
+    if (this.active) this.runFlushes()
     this.clearTimer()
     if (this.savingPromise) {
       this.dirtyDuringSave = true
       return this.savingPromise
     }
     const snapshot = this.local
-    if (!this.tracker.isDirty(snapshot)) {
+    if (!this.dirty()) {
       if (this.saveState?.state === 'pending') {
         this.saveState = null
         this.emit()
@@ -495,7 +487,7 @@ class DiagramEditorSession {
     this.mounted = false
     this.clearTimer()
     this.clearSavedTimer()
-    if (this.active && this.tracker.isDirty(this.local)) {
+    if (this.dirty()) {
       trackEdits(this.artifactId, this.saveNow())
     }
   }
@@ -532,8 +524,10 @@ export function useDiagramEditor(
 
   if (!read) return null
   const active = enabled
-  const diagram = active && snap.diagram.pages.length > 0 ? snap.diagram : read.diagram
-  const version = active && snap.version > 0 ? snap.version : read.version
+  // Away from its computer it still shows what the user drew on the version on screen.
+  const held = snap.version > 0 && (active || snap.version === read.version)
+  const diagram = held ? snap.diagram : read.diagram
+  const version = held ? snap.version : read.version
 
   return {
     diagram,

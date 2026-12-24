@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Delete02Icon, Layers01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { TFunction } from 'i18next'
 import { DOCUMENT_ENTRY } from '@shared/artifact-document-anchors'
 import type { DocWriting } from '@shared/artifact-runtime/document-sheet'
 import { ARTIFACT_ENTRY, isWebPageFile } from '@shared/artifact-files'
@@ -48,7 +47,6 @@ import { hostOfBotKey } from '@renderer/lib/host'
 import { sendErrorMessage } from '@renderer/lib/send-once'
 import { useHostHas, useHostHasRecord } from '@renderer/lib/host-features'
 import { hostOfPath } from '@renderer/lib/host-paths'
-import { basename } from '@renderer/lib/format'
 import { isMod, isWeb } from '@renderer/lib/platform'
 import {
   hasSavedArtifactScroll,
@@ -71,7 +69,6 @@ import {
 import { agentName } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useConnectionStore } from '@renderer/stores/connection'
-import { usePluginNames } from '@renderer/stores/plugin-names'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { taskGone } from '@renderer/stores/task-absence'
@@ -119,6 +116,7 @@ import { useDiagramPlace } from './diagram-place'
 import { DiagramPresent } from './diagram-present'
 import { DiagramSheet } from './diagram-sheet'
 import type { ContentsRow } from './contents-parts'
+import { contentsTitle } from './contents-title'
 import { DocumentSheet, type DocOutline } from './document-sheet'
 import { useWorkbook } from './use-workbook'
 import { WorkbookSheet, type BookPlaces } from './workbook-sheet'
@@ -127,7 +125,7 @@ import { AgentFollowLayer } from './agent-follow'
 import type { AgentFollow, AgentSight } from './agent-follow-model'
 import { isEditable, modeKey } from './keys'
 import { ModeKeysContext } from './mode-keys'
-import { artifactKind, type ArtifactKind } from './model'
+import { artifactKind } from './model'
 import { modesOf } from './viewer-modes'
 import { takeVersion } from './saved-version'
 import { guardArtifactLeave, useArtifactTitle } from './unsaved'
@@ -152,11 +150,11 @@ import { useArtifactAgentWork, useCommentBatches } from './use-agent-work'
 import { invokeCanvasRevealHandler, registerMountedArtifact } from './comment-stash'
 import { CommentBatchNotice } from './comment-notices'
 import { useDeck, slideName } from './use-deck'
-import { nextPageId } from '@shared/diagram/ops'
-import { pageIndexOf, useDiagram } from './use-diagram'
-import { useDiagramEditor } from './use-diagram-editor'
+import { useDiagram } from './use-diagram'
+import { useEditedDiagram } from './use-edited-diagram'
 import { staticCanvas, useCanvasDoc } from './use-canvas-doc'
 import { clampSize, useDocActions } from './use-doc-actions'
+import { useDocByline } from './use-doc-byline'
 import { useOpenDiagram } from './use-open-diagram'
 import { noteAuthor, usePresentAgents, useVisitors, useWriter } from './use-present-agents'
 import { useAuthor, useVersions } from './use-versions'
@@ -191,7 +189,7 @@ function editorMode(mode: ViewerMode): EditorMode {
  */
 export default function ArtifactViewer(place: ViewerPlace) {
   const { id } = place
-  const { t, i18n } = useTranslation(['artifacts', 'common'])
+  const { t } = useTranslation(['artifacts', 'common'])
   const panel = place.where === 'panel' ? place : null
   const narrow = useNarrowWindow()
   const phone = usePhoneWindow()
@@ -492,29 +490,14 @@ export default function ArtifactViewer(place: ViewerPlace) {
     [latest, reviewBeforeVersion, docShown, liveCanvas],
   )
   const doc = shownCanvas.doc
-  const diagramEditor = useDiagramEditor(
+  const edited = useEditedDiagram(
     id,
     diagram ?? null,
-    isDiagram && latest && !!diagram && !offline,
+    state.page,
+    isDiagram && latest && reviewBeforeVersion === null && !offline,
   )
-  const activeDiagram = diagramEditor?.diagram ?? diagram?.diagram ?? null
-  const diagramPage = activeDiagram ? pageIndexOf(activeDiagram, state.page) : 0
-  const diagramPages = activeDiagram ? activeDiagram.pages.length : 0
-  const diagramPageId = activeDiagram?.pages[diagramPage]?.id ?? null
-  const addDiagramPage = useCallback(() => {
-    if (!diagramEditor) return
-    const latestDiagram = diagramEditor.getLatest()
-    const nextId = nextPageId(latestDiagram)
-    const name = t('diagram.edit.newPageName', { number: latestDiagram.pages.length + 1 })
-    diagramEditor.commit(
-      {
-        ...latestDiagram,
-        pages: [...latestDiagram.pages, { id: nextId, name, nodes: [], edges: [] }],
-      },
-      { pageId: nextId, before: latestDiagram },
-    )
-    setViewerState(id, { page: nextId })
-  }, [diagramEditor, id, t])
+  const { diagram: activeDiagram, page: diagramPage, pageId: diagramPageId } = edited
+  const addDiagramPage = isDiagram && mode === 'edit' ? edited.addPage : null
   const canvasUnsaved = useCanvasUnsaved(id)
   const [savingCanvas, setSavingCanvas] = useState(false)
   // A canvas in the earlier format of one HTML file turns into a canvas document the first time it
@@ -1431,28 +1414,12 @@ export default function ArtifactViewer(place: ViewerPlace) {
   // What a document or a deck marks while an agent writes it; a piece of another kind holds all.
   const writerName = writer && latest ? writer.name : null
   const writerPieces = writer?.pieces ?? null
-  // Under a document's title: who wrote the version shown, its project, its day and its number.
-  const shownEntry = shown ? versions?.find((v) => v.version === shown.version) : undefined
-  const authorSession = useSessionsStore((s) =>
-    shownEntry?.author ? (s.byId[shownEntry.author] ?? null) : null,
+  const docByline = useDocByline(
+    isDocument && shown ? shown.version : null,
+    summary ?? null,
+    versions,
+    remoteHost,
   )
-  const authorPlugin = usePluginNames(remoteHost)(shownEntry?.author ?? null)
-  const docByline = useMemo(() => {
-    if (!isDocument || !shown || !summary) return []
-    const parts: string[] = []
-    if (shownEntry?.author === null) parts.push(t('doc.byline.you'))
-    else if (authorSession) {
-      parts.push(agentName(authorSession.agentId, hostOfPath(authorSession.projectPath)))
-    } else if (authorPlugin !== null) parts.push(authorPlugin)
-    if (!summary.scratch) parts.push(basename(summary.project))
-    if (shownEntry) {
-      const day = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'medium' })
-      parts.push(day.format(shownEntry.createdAt))
-    }
-    parts.push(t('viewer.version', { version: shown.version }))
-    if (summary.projectFile) parts.push(t('doc.byline.synced', { path: summary.projectFile }))
-    return parts
-  }, [isDocument, shown, summary, shownEntry, authorSession, authorPlugin, t, i18n.language])
   const writerAgent = writer?.agentId ?? null
   // Who wrote a version, as a changed cell's card names it.
   const bookWriterOf = useCallback(
@@ -1831,13 +1798,13 @@ export default function ArtifactViewer(place: ViewerPlace) {
             <DiagramSheet
               id={id}
               read={diagram}
-              editor={diagramEditor}
+              editor={edited.editor}
               pageId={state.page}
               latest={latest}
               mode={mode}
               right={state.right}
               onMode={setMode}
-              onAddPage={latest && mode === 'edit' && !offline ? addDiagramPage : null}
+              onAddPage={addDiagramPage}
               onOpenSession={(sessionId) => {
                 const session = useSessionsStore.getState().byId[sessionId]
                 if (session) openSessionWithArtifact(session.id, session.projectPath, id)
@@ -1989,7 +1956,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
     diagramPage,
     writer && writerMark ? { name: writer.name, mark: writerMark } : null,
     writing?.live && writing.place?.kind === 'node' ? writing.place.page : null,
-    latest && mode === 'edit' && !offline ? addDiagramPage : null,
+    addDiagramPage,
   )
   let where: BarPlace | null = null
   if (showing && doc) {
@@ -2151,7 +2118,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
               ? {
                   title: contentsTitle(kind, t),
                   count: t('pages.heading', {
-                    pages: t('pages.chipTotal', { count: diagramPages }),
+                    pages: t('pages.chipTotal', { count: edited.pages }),
                     frames: t('diagram.nodes', {
                       count: activeDiagram.pages.reduce((sum, p) => sum + p.nodes.length, 0),
                     }),
@@ -2483,7 +2450,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
       )}
       {presenting !== null && diagram && activeDiagram && (
         <DiagramPresent
-          read={{ version: diagramEditor?.version ?? diagram.version, diagram: activeDiagram }}
+          read={{ version: edited.editor?.version ?? diagram.version, diagram: activeDiagram }}
           title={title}
           start={presenting}
           onExit={(last) => {
@@ -2510,23 +2477,6 @@ export default function ArtifactViewer(place: ViewerPlace) {
       )}
     </div>
   )
-}
-
-/** What the contents card of a kind lists. */
-function contentsTitle(kind: ArtifactKind, t: TFunction<['artifacts', 'common']>): string {
-  switch (kind) {
-    case 'document':
-      return t('outline.short')
-    case 'slides':
-      return t('deck.slides')
-    case 'sheet':
-      return t('sheet.sheets')
-    case 'web':
-      return t('sheet.files')
-    case 'canvas':
-    case 'diagram':
-      return t('pages.title')
-  }
 }
 
 /** The room a notice and the tools take over a canvas of one file, which its fit keeps clear. */

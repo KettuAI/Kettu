@@ -72,13 +72,15 @@ afterEach(() => {
 function EditorHarness({
   id,
   read,
+  enabled = true,
   onState,
 }: {
   id: string
   read: ReadDiagram
+  enabled?: boolean
   onState: (state: DiagramEditorState | null) => void
 }) {
-  const editor = useDiagramEditor(id, read, true)
+  const editor = useDiagramEditor(id, read, enabled)
   onState(editor)
   return null
 }
@@ -145,6 +147,54 @@ describe('useDiagramEditor concurrent edits and held conflicts', () => {
     expect(latest!.diagram.pages[0]!.nodes.find((n) => n.id === 'b')?.text).toBe(
       'Approve and log it',
     )
+  })
+
+  it('saves what was just drawn when an earlier version shows, and never takes that one', async () => {
+    const d1 = makeDiagram()
+    const d2 = replacePage(d1, updateNodeText(d1.pages[0]!, 'b', 'Approve and log it').page)
+    const writes: { baseVersion: number; text: string }[] = []
+    restoreHost = patchHost((method, params) => {
+      if (method === 'artifacts.writeDiagram') {
+        const { baseVersion, text } = params as { baseVersion: number; text: string }
+        writes.push({ baseVersion, text })
+        return Promise.resolve({ version: baseVersion + 1, merged: false, text })
+      }
+      if (method === 'artifacts.edits') return Promise.resolve(undefined)
+      return undefined
+    })
+
+    let latest: DiagramEditorState | null = null
+    const show = (version: number, diagram: Diagram, enabled: boolean) => (
+      <EditorHarness
+        id="art_before"
+        read={{ version, diagram }}
+        enabled={enabled}
+        onState={(s) => (latest = s)}
+      />
+    )
+    const view = render(show(2, d2, true))
+    const d3 = replacePage(d2, moveNodes(d2.pages[0]!, ['d'], 160, 0))
+    act(() => {
+      latest!.commit(d3, { pageId: 'p1' })
+    })
+
+    // An earlier version shows before the save's second is over.
+    await act(async () => {
+      view.rerender(show(1, d1, false))
+    })
+    expect(latest!.diagram).toEqual(d1)
+    expect(writes).toEqual([{ baseVersion: 2, text: diagramText(d3) }])
+
+    // Back on the latest, whose read has not arrived yet: the earlier version is not taken for it.
+    await act(async () => {
+      view.rerender(show(1, d1, true))
+    })
+    expect(diagramText(latest!.diagram)).toBe(diagramText(d3))
+    expect(latest!.version).toBe(3)
+    await act(async () => {
+      await latest!.saveNow()
+    })
+    expect(writes).toHaveLength(1)
   })
 
   it('merges a commit whose before snapshot predates an agent edit instead of overwriting it', async () => {
