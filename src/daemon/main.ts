@@ -44,6 +44,7 @@ import {
   type DaemonStatus,
 } from './control'
 import { AlreadyRunning, SERVICE_ENV, startDaemon } from './daemon'
+import { endWithOutput } from './closed-output'
 import { markDebugRun, unmarkDebugRun } from './debug'
 import { changePort, directReport, showDirect } from './direct'
 import {
@@ -1434,8 +1435,18 @@ function mcpBridge(args: string[]): Promise<number> {
   })
 }
 
+/** Commands whose work does not stop half way when nothing reads their output any more. */
+const FINISHES: ReadonlySet<Command['kind']> = new Set([
+  'run',
+  'restart',
+  'service-install',
+  'service-uninstall',
+  'update',
+])
+
 async function main(argv: string[]): Promise<number> {
   const command = parseCommand(argv)
+  endWithOutput(FINISHES.has(command.kind))
   if (command.kind === 'help') {
     out(HELP)
     return 0
