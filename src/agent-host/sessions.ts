@@ -18486,8 +18486,9 @@ export class SessionManager {
       return this.open(sessionId, images, digest)
     if (page) {
       if (!isEmptyStoredThread(record, page.entries, page.from, page.older)) {
-        // A program outside Kettu holds the session or wrote to it: it comes back through its revive.
-        if ((await this.outsideState(record)) === 'current') {
+        // Through its revive when a program outside Kettu has it, or entries are to be taken back.
+        const kept = !this.runningTurns.takesBack(record)
+        if (kept && (await this.outsideState(record)) === 'current') {
           const hydrated = await this.hydratePage(sessionId, page)
           await this.botTargets.persistStaleBotTargetCards(record, hydrated?.entries)
           if (this.live.has(sessionId) || !this.has(sessionId)) {
@@ -42988,9 +42989,9 @@ export class SessionManager {
       batch.map((item) => ({ ...item, own: false })),
     )
     const now = this.now()
-    let lastEntryId: string | null = null
-    for (const item of batch) {
-      lastEntryId = this.addPrompt(
+    const sent = batch.map((item) => ({
+      item,
+      entryId: this.addPrompt(
         live,
         item.content,
         now,
@@ -43001,13 +43002,13 @@ export class SessionManager {
         undefined,
         undefined,
         { deferTouch: true },
-      )
-    }
+      ),
+    }))
     const wireContent = this.interSessionWireContent(batch)
     const interSessionKind = this.interSessionKindOfBatch(batch)
     this.persist(live)
-    this.startTurn(live, wireContent, now, lastEntryId, null, interSessionKind)
-    if (live.turn) live.turn.took = [...batchIds]
+    this.startTurn(live, wireContent, now, sent.at(-1)!.entryId, null, interSessionKind)
+    if (live.turn) Object.assign(live.turn, { took: [...batchIds], batch: sent })
     this.syncRunningSnapshot()
     return true
   }
@@ -46810,7 +46811,7 @@ export class SessionManager {
     if (this.stopped) return []
     const previous = this.previousRunning
     this.previousRunning = null
-    this.runningTurns.restore(previous)
+    const restored = this.runningTurns.restore(previous)
     const now = this.now()
 
     const candidates = new Map<string, SessionInterrupted>()
@@ -46879,9 +46880,9 @@ export class SessionManager {
     }
 
     // Before the snapshot goes: what it held is only in the index from here on.
-    if (marked.length > 0) {
+    if (marked.length > 0 || restored) {
       this.saveIndex()
-      await this.deps.file.flush()
+      await this.runningTurns.indexed()
       for (const sessionId of marked) {
         this.touch(sessionId)
       }

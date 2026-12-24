@@ -227,6 +227,7 @@ import {
 import { isDesktopAppBinary } from './desktop-app-binary'
 import type { AgentDriver } from './driver'
 import { driverOf, preferredProtocol, protocolFor } from './drivers'
+import { isDownloadError } from './download-failure'
 import { HostError, invalidParams } from './errors'
 import { findCommand, getEnv, isExecutableFile, needsShell, type Env } from './find-command'
 import {
@@ -4793,7 +4794,8 @@ export class AgentManager {
         }
         const message = failure((error as Error).message)
         this.deps.diagnostics.event(h.def.id, `${kind} failed`, message)
-        h.task = { kind, state: 'failed', command, method, error: message }
+        const network = isDownloadError(error) ? { network: true } : {}
+        h.task = { kind, state: 'failed', command, method, error: message, ...network }
         throw new HostError('agent_error', message, { agentId: h.def.id })
       } finally {
         h.taskAbort = null

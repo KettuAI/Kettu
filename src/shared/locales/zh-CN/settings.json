@@ -1986,7 +1986,9 @@
       "doneBody": "{{name}} 下次启动时使用新版本。"
     },
     "task": {
-      "dismiss": "关闭"
+      "dismiss": "关闭",
+      "tryAgain": "重试",
+      "proxySettings": "代理设置"
     },
     "install": {
       "button": "安装",

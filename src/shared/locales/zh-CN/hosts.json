@@ -1,4 +1,16 @@
 {
+  "download": {
+    "notFound": "找不到域名 {{host}}。",
+    "refused": "{{host}} 拒绝了连接。",
+    "reset": "还没有传完，{{host}} 就断开了连接。",
+    "timedOut": "{{host}} 迟迟没有回应。",
+    "certificate": "{{host}} 的证书没有通过验证。",
+    "unreachable": "连不上 {{host}}。",
+    "proxySilent": "代理 {{proxy}} 没有回应，所以连不上 {{host}}。",
+    "proxyFailed": "代理 {{proxy}} 没能连上 {{host}}。",
+    "direct": "{{reason}}没有使用代理。",
+    "viaProxy": "{{reason}}使用了代理 {{proxy}}。"
+  },
   "remote": {
     "connectionEnded": "连接已断开",
     "hostCouldNotAnswer": "这台电脑没能回应",

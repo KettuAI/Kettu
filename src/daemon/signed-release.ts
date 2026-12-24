@@ -4,6 +4,7 @@
 // and the desktop app's install over SSH both start from here, so no place can have a computer
 // run a script of its own or take a package of its own.
 
+import { failureWords } from '../agent-host/download-failure'
 import { RELEASE_KEYS, verifyUpdateFile } from '../main/update-sources'
 
 export const INSTALL_SCRIPT = 'install.sh'
@@ -31,19 +32,21 @@ export interface SignedRequests {
 
 /** A place that did not give a file with a signature that holds; the message says why. */
 export class SignedReleaseError extends Error {
-  constructor(message: string) {
-    super(message)
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options)
     this.name = 'SignedReleaseError'
   }
 }
 
 async function download(deps: SignedRequests, url: string, notFound = ''): Promise<Buffer> {
+  let answer: Response | undefined
   try {
     const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
     const response = await deps.fetch(url, {
       headers: { 'User-Agent': deps.userAgent },
       signal: deps.signal ? AbortSignal.any([deps.signal, timeout]) : timeout,
     })
+    answer = response
     if (!response.ok) {
       throw new Error(`it answered ${response.status}${response.status === 404 ? notFound : ''}`)
     }
@@ -64,8 +67,9 @@ async function download(deps: SignedRequests, url: string, notFound = ''): Promi
     return Buffer.concat(chunks)
   } catch (error) {
     if (deps.signal?.aborted) throw deps.signal.reason
-    const detail = (error as Error).message
-    throw new SignedReleaseError(`Could not download ${url}: ${detail}`)
+    const failure = failureWords(error, url, answer)
+    const from = failure.network ? `from ${URL.parse(url)?.host ?? url}` : url
+    throw new SignedReleaseError(`Could not download ${from}: ${failure.log}`, { cause: error })
   }
 }
 

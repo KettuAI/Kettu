@@ -20,6 +20,7 @@ import {
   type ResolvedProxy,
   type SystemProxyResolver,
 } from './proxy-resolve'
+import { noteRoute, onRoute } from './request-route'
 
 export type Fetch = typeof fetch
 
@@ -147,7 +148,7 @@ export function proxyFetch(
       !initialProxy.url &&
       (redirectMode !== 'follow' || !hasOriginBoundHeaders(input, init))
     ) {
-      return globalThis.fetch(input, init)
+      return onRoute(globalThis.fetch(input, init), url, null)
     }
     return send(
       new Request(input, init),
@@ -184,13 +185,17 @@ async function send(
     let status: number
     let location: string | undefined
     if (!resolvedProxy.url && !lookup) {
-      const response = await globalThis.fetch(url, {
-        method,
-        headers,
-        ...(body !== null ? { body: new Uint8Array(body) } : {}),
-        redirect: 'manual',
-        signal,
-      })
+      const response = await onRoute(
+        globalThis.fetch(url, {
+          method,
+          headers,
+          ...(body !== null ? { body: new Uint8Array(body) } : {}),
+          redirect: 'manual',
+          signal,
+        }),
+        url,
+        null,
+      )
       status = response.status
       location = response.headers.get('location') ?? undefined
       if (!REDIRECTS.has(status) || location === undefined || request.redirect === 'manual') {
@@ -216,7 +221,8 @@ async function send(
       status = answer.statusCode ?? 0
       location = answer.headers.location
       if (!REDIRECTS.has(status) || location === undefined || request.redirect === 'manual') {
-        return toResponse(answer, url, redirects > 0, method, signal)
+        const response = toResponse(answer, url, redirects > 0, method, signal)
+        return noteRoute(response, url, resolvedProxy.url)
       }
       discard(answer)
     }
@@ -290,7 +296,7 @@ function exchange(options: Exchange): Promise<IncomingMessage> {
       // Node names the proxy in a failed tunnel's error, with the sign-in its address carries.
       error.message = redactCredentialsInText(error.message)
       if (error.stack) error.stack = redactCredentialsInText(error.stack)
-      reject(new TypeError(error.message, { cause: error }))
+      reject(noteRoute(new TypeError(error.message, { cause: error }), url, proxyUrl))
     })
     outgoing.end(options.body ?? undefined)
   })
