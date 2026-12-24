@@ -11,7 +11,7 @@ import {
   type OpenRequest,
 } from '@renderer/stores/artifact-walk'
 import { keepDotSince, useDotSince } from '@renderer/stores/artifact-dot'
-import { saveCamera } from '@renderer/stores/artifact-viewer'
+import { savedCamera, saveCamera } from '@renderer/stores/artifact-viewer'
 import {
   arrivedAfter,
   askedPlaceOf,
@@ -266,9 +266,11 @@ export function useChangeWalk({
       const open = own ? (askedNow?.open ?? false) : target.place.kind === 'frame'
       if (target.index >= 0) setAt({ key: rangeKey, at: target.index })
       if (own && open && target.index >= 0) setRinged(rangeKey)
-      // The camera this device left a canvas page at comes back with it.
+      // The camera this device left a canvas page at comes back with it, and what its fit counted
+      // while the app still knows.
       if (!own && kept?.camera && target.place.kind === 'page') {
-        saveCamera(id, target.place.id, kept.camera)
+        const cards = savedCamera(id, target.place.id)?.cards
+        saveCamera(id, target.place.id, { ...kept.camera, cards })
       }
       setAsk(askOf(askedPlaceOf(target.place), own, open))
     }
