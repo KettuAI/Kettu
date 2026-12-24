@@ -3,6 +3,7 @@ import {
   Copy01Icon,
   Download04Icon,
   MagicWand01Icon,
+  PlayIcon,
   RefreshIcon,
   Tick02Icon,
   Upload04Icon,
@@ -17,6 +18,7 @@ import { copyOrTell } from '@renderer/lib/clipboard'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { useGitStore } from '@renderer/stores/git'
+import { executeContinueOperation } from '@renderer/stores/git-commit-actions'
 import { continueCommand } from '../next-step'
 import { GitNotice } from '../parts/bar'
 import { GitButton } from '../parts/button'
@@ -60,6 +62,25 @@ export function SyncButton({
   const { projectPath, upstream, operation, changes, head, remote } = status
 
   if (operation || changes.conflicted > 0) {
+    if (
+      changes.conflicted === 0 &&
+      (operation?.kind === 'cherry-pick' || operation?.kind === 'revert')
+    ) {
+      const resumableKind = operation.kind
+      return (
+        <GitButton
+          icon={PlayIcon}
+          primary={primary}
+          className="kg-head__brief"
+          label={t('pane.operation.continue')}
+          tip={t('pane.operation.continueHint')}
+          busy={running === 'continueOperation'}
+          disabled={running !== null && running !== 'continueOperation'}
+          reason={t('sync.waiting')}
+          onClick={() => void executeContinueOperation(status, resumableKind)}
+        />
+      )
+    }
     const command = changes.conflicted === 0 ? continueCommand(status) : null
     return command && <ContinueButton key={command} command={command} primary={primary} />
   }

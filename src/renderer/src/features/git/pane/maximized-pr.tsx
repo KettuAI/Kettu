@@ -16,6 +16,7 @@ import {
   ArrowRight01Icon,
   CancelCircleIcon,
   CheckmarkCircle02Icon,
+  Comment01Icon,
   GitPullRequestDraftIcon,
   LinkSquare02Icon,
   RefreshIcon,
@@ -60,6 +61,8 @@ import { projectRelative } from '../sync'
 import { useMergeState } from '../use-merge-state'
 import { setMaximizedSplit, SPLIT_BOUNDS, type MaximizedGitPrefs } from './maximized-prefs'
 import { prBlockerOf, useCheckFailures, usePullRequestFiles, type PrBlockerKind } from './pr-data'
+import { usePullRequestDiscussions } from './pr-discussions-data'
+import { PrDiscussionsView } from './pr-discussions-view'
 import { PrMergeDock } from './pr-merge-dock'
 import { PullRequestPage } from './pr-page'
 import { ReviewerRow } from './pr-reviewer-row'
@@ -75,7 +78,9 @@ interface FailedCheckItem {
 }
 
 type PrRightSelection =
-  { kind: 'file'; file: ChangedFile } | { kind: 'check'; item: FailedCheckItem }
+  | { kind: 'file'; file: ChangedFile }
+  | { kind: 'check'; item: FailedCheckItem }
+  | { kind: 'discussions' }
 
 const BLOCKER_ICON: Record<PrBlockerKind, IconSvgElement> = {
   draft: GitPullRequestDraftIcon,
@@ -237,6 +242,9 @@ function MaximizedPrSplit({
   const merge = useMergeState(status.projectPath, pr, asksMergeOptions(pr))
   const failures = useCheckFailures(status.projectPath, pr)
   const prFilesState = usePullRequestFiles(status.projectPath, pr, true)
+  const discussions = usePullRequestDiscussions(status.projectPath, pr, true)
+  const unresolvedCount =
+    discussions.data?.threads.reduce((sum, thread) => sum + (thread.resolved ? 0 : 1), 0) ?? 0
 
   const mr = isMergeRequest(pr)
   const prefix = pullRequestNumberPrefix(pr)
@@ -256,7 +264,7 @@ function MaximizedPrSplit({
   }, [prFilesState.data?.files])
 
   const activeSelection = useMemo<PrRightSelection | null>(() => {
-    if (selection?.kind === 'check') return selection
+    if (selection?.kind === 'check' || selection?.kind === 'discussions') return selection
     if (selection?.kind === 'file') {
       const matched = orderedFiles.find((f) => f.path === selection.file.path)
       if (matched) return { kind: 'file', file: matched }
@@ -354,7 +362,8 @@ function MaximizedPrSplit({
         })
 
   const reviewers = done ? [] : (pr.reviewers ?? [])
-  const blocker = prBlockerOf(pr, merge)
+  const rawBlocker = prBlockerOf(pr, merge)
+  const blocker = rawBlocker?.kind === 'discussions' && unresolvedCount > 0 ? null : rawBlocker
   const fileCount = prFilesState.data?.files.length ?? pr.changedFiles
 
   const fix = () => {
@@ -425,6 +434,7 @@ function MaximizedPrSplit({
           passedCount > 0 ||
           reviewers.length > 0 ||
           blocker !== null ||
+          unresolvedCount > 0 ||
           merge.problem !== null) && (
           <div className="kg-pr-list max-h-[42%] shrink-0 overflow-y-auto overscroll-contain">
             <div ref={gitRowsGlide} className="kg-list" onKeyDown={moveInGitList}>
@@ -541,6 +551,23 @@ function MaximizedPrSplit({
               )}
 
               {merge.problem && <pre className="kg-pr-err text-danger">{merge.problem}</pre>}
+
+              {unresolvedCount > 0 && (
+                <div
+                  className="kg-row"
+                  data-selected={activeSelection?.kind === 'discussions' || undefined}
+                >
+                  <GitRowMain onClick={() => setSelection({ kind: 'discussions' })}>
+                    <Glyph icon={Comment01Icon} size={16} className="shrink-0 text-tertiary" />
+                    <span className="min-w-0 flex-1 truncate text-ui text-primary">
+                      {t('pane.pr.unresolvedDiscussions')}
+                    </span>
+                    <span className="shrink-0 text-small text-tertiary tabular">
+                      {unresolvedCount}
+                    </span>
+                  </GitRowMain>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -600,7 +627,17 @@ function MaximizedPrSplit({
         data-git-col="pr-detail"
         className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
       >
-        {activeSelection?.kind === 'check' ? (
+        {activeSelection?.kind === 'discussions' ? (
+          <PrDiscussionsView
+            status={status}
+            panelProjectPath={panelProjectPath}
+            pr={pr}
+            onBack={() =>
+              setSelection(orderedFiles[0] ? { kind: 'file', file: orderedFiles[0] } : null)
+            }
+            onHandOff={onHandOff}
+          />
+        ) : activeSelection?.kind === 'check' ? (
           <div className="flex min-h-0 flex-1 flex-col overflow-auto p-5">
             <div className="flex items-center gap-2">
               <Glyph icon={CancelCircleIcon} size={16} className="shrink-0 text-danger" />

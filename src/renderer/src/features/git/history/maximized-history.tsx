@@ -314,6 +314,7 @@ export function MaximizedHistory({
 
       <HistoryTable
         status={status}
+        panelProjectPath={panelProjectPath}
         scope={scope}
         graph={graph}
         search={search}

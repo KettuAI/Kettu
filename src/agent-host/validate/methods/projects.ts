@@ -58,11 +58,17 @@ import {
   fullObjectId,
   mergeMethod,
   mergeUrl,
+  discussionThreadId,
+  discussionReplyBody,
   gitPaths,
   gitPath,
   gitChangeEntries,
   optionalStashOid,
   stashRef,
+  branchName,
+  tagName,
+  optionalTagMessage,
+  optionalResumableOperation,
   WATCHED_REFERENCES,
 } from '../git'
 import { isTextEncoding } from '@shared/text-encoding'
@@ -88,6 +94,7 @@ import {
   GITHUB_LOGIN,
 } from '@shared/git'
 import { ATTACHMENT_BYTES } from '@shared/attachments'
+import { isValidDiffChangeRef, SHA256_HEX_RE, UNDO_TOKEN_RE } from '@shared/diff-change'
 import { thumbnail } from '../sessions'
 import type { ValidatorsOf } from './types'
 import { requestShapes } from './shapes'
@@ -643,6 +650,28 @@ export function projectsValidators(
       const o = fields(params)
       return { projectPath: absolutePath(o, 'projectPath', platform), url: mergeUrl(o, 'url') }
     },
+    'git.pullRequestDiscussions': (params) => {
+      const o = fields(params)
+      return { projectPath: absolutePath(o, 'projectPath', platform), url: mergeUrl(o, 'url') }
+    },
+    'git.replyPullRequestDiscussion': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        url: mergeUrl(o, 'url'),
+        threadId: discussionThreadId(o, 'threadId'),
+        body: discussionReplyBody(o, 'body'),
+      }
+    },
+    'git.resolvePullRequestDiscussion': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        url: mergeUrl(o, 'url'),
+        threadId: discussionThreadId(o, 'threadId'),
+        resolved: flag(o, 'resolved'),
+      }
+    },
     'git.commit': (params) => {
       const o = fields(params)
       return { projectPath: absolutePath(o, 'projectPath', platform), oid: objectId(o, 'oid') }
@@ -666,8 +695,15 @@ export function projectsValidators(
       const o = fields(params)
       const ref = o.ref === null || o.ref === undefined ? null : objectId(o, 'ref')
       const baseRef = o.baseRef === null || o.baseRef === undefined ? null : objectId(o, 'baseRef')
+      const toWorkingTree = optionalFlag(o, 'toWorkingTree')
       if (baseRef !== null && ref === null) {
         throw invalidParams('baseRef requires ref')
+      }
+      if (toWorkingTree === true && ref === null) {
+        throw invalidParams('toWorkingTree requires a commit ref')
+      }
+      if (toWorkingTree === true && baseRef !== null) {
+        throw invalidParams('toWorkingTree cannot be combined with baseRef')
       }
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
@@ -675,14 +711,22 @@ export function projectsValidators(
         oldPath: o.oldPath === null || o.oldPath === undefined ? null : gitPath(o, 'oldPath'),
         ref,
         ...(baseRef !== null ? { baseRef } : {}),
+        ...(toWorkingTree === undefined ? {} : { toWorkingTree }),
       }
     },
     'git.diffImages': (params) => {
       const o = fields(params)
       const ref = o.ref === null || o.ref === undefined ? null : objectId(o, 'ref')
       const baseRef = o.baseRef === null || o.baseRef === undefined ? null : objectId(o, 'baseRef')
+      const toWorkingTree = optionalFlag(o, 'toWorkingTree')
       if (baseRef !== null && ref === null) {
         throw invalidParams('baseRef requires ref')
+      }
+      if (toWorkingTree === true && ref === null) {
+        throw invalidParams('toWorkingTree requires a commit ref')
+      }
+      if (toWorkingTree === true && baseRef !== null) {
+        throw invalidParams('toWorkingTree cannot be combined with baseRef')
       }
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
@@ -690,6 +734,7 @@ export function projectsValidators(
         oldPath: o.oldPath === null || o.oldPath === undefined ? null : gitPath(o, 'oldPath'),
         ref,
         ...(baseRef !== null ? { baseRef } : {}),
+        ...(toWorkingTree === undefined ? {} : { toWorkingTree }),
       }
     },
     'git.branches': project,
@@ -793,6 +838,7 @@ export function projectsValidators(
       if (switchBranchNameProblem(branch, MAX_BRANCH_LENGTH) !== null) {
         throw invalidParams('branch is not a valid worktree branch name')
       }
+      const from = o.from === undefined ? undefined : objectId(o, 'from')
       const bringChanges = optionalFlag(o, 'bringChanges')
       let stashMessage: string | undefined
       if (o.stashMessage !== undefined) {
@@ -806,6 +852,7 @@ export function projectsValidators(
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
         branch,
+        ...(from !== undefined ? { from } : {}),
         ...(bringChanges !== undefined ? { bringChanges } : {}),
         ...(stashMessage !== undefined ? { stashMessage } : {}),
       }
@@ -830,6 +877,18 @@ export function projectsValidators(
         paths: gitPaths(o, 'paths'),
       }
     },
+    'git.amendCommit': (params) => {
+      const o = fields(params)
+      const message = string(o, 'message', 65_536)
+      if (message.trim() === '') throw invalidParams('message must not be blank')
+      if (message.includes('\0')) throw invalidParams('message contains a NUL character')
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        message,
+        paths: gitPaths(o, 'paths'),
+        expectedHead: fullObjectId(o, 'expectedHead'),
+      }
+    },
     'git.init': project,
     'git.discardChanges': (params) => {
       const o = fields(params)
@@ -850,6 +909,57 @@ export function projectsValidators(
         }
       }
       return { projectPath, paths: gitPaths(o, 'paths') }
+    },
+    'git.revertDiffChange': (params) => {
+      const o = fields(params)
+      const oldVersion = string(o, 'oldVersion', 64)
+      if (!SHA256_HEX_RE.test(oldVersion)) {
+        throw invalidParams('oldVersion must be a 64-character lowercase hex SHA-256 digest')
+      }
+      const newVersion = string(o, 'newVersion', 64)
+      if (!SHA256_HEX_RE.test(newVersion)) {
+        throw invalidParams('newVersion must be a 64-character lowercase hex SHA-256 digest')
+      }
+      if (!isValidDiffChangeRef(o.change)) {
+        throw invalidParams('change must be a valid diff change locator')
+      }
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        path: gitPath(o, 'path'),
+        oldPath: o.oldPath === null || o.oldPath === undefined ? null : gitPath(o, 'oldPath'),
+        oldVersion,
+        newVersion,
+        change: {
+          oldStart: o.change.oldStart,
+          oldCount: o.change.oldCount,
+          newStart: o.change.newStart,
+          newCount: o.change.newCount,
+          contentHash: o.change.contentHash,
+        },
+      }
+    },
+    'git.undoRevertDiffChange': (params) => {
+      const o = fields(params)
+      const oldVersion = string(o, 'oldVersion', 64)
+      if (!SHA256_HEX_RE.test(oldVersion)) {
+        throw invalidParams('oldVersion must be a 64-character lowercase hex SHA-256 digest')
+      }
+      const currentVersion = string(o, 'currentVersion', 64)
+      if (!SHA256_HEX_RE.test(currentVersion)) {
+        throw invalidParams('currentVersion must be a 64-character lowercase hex SHA-256 digest')
+      }
+      const undoToken = string(o, 'undoToken', 64)
+      if (!UNDO_TOKEN_RE.test(undoToken)) {
+        throw invalidParams('undoToken must be a valid revert undo token')
+      }
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        path: gitPath(o, 'path'),
+        oldPath: o.oldPath === null || o.oldPath === undefined ? null : gitPath(o, 'oldPath'),
+        oldVersion,
+        currentVersion,
+        undoToken,
+      }
     },
     'git.stashes': project,
     'git.stashPush': (params) => {
@@ -895,6 +1005,63 @@ export function projectsValidators(
         projectPath: absolutePath(o, 'projectPath', platform),
         ref: stashRef(o, 'ref'),
         ...(oid === undefined ? {} : { oid }),
+      }
+    },
+    'git.createBranch': (params) => {
+      const o = fields(params)
+      const checkout = optionalFlag(o, 'checkout')
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        branch: branchName(o, 'branch'),
+        from: objectId(o, 'from'),
+        ...(checkout === undefined ? {} : { checkout }),
+      }
+    },
+    'git.createTag': (params) => {
+      const o = fields(params)
+      const message = optionalTagMessage(o, 'message')
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        name: tagName(o, 'name'),
+        oid: objectId(o, 'oid'),
+        ...(message === undefined ? {} : { message }),
+      }
+    },
+    'git.cherryPick': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        oid: objectId(o, 'oid'),
+      }
+    },
+    'git.revert': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        oid: objectId(o, 'oid'),
+      }
+    },
+    'git.continueOperation': (params) => {
+      const o = fields(params)
+      const kind = optionalResumableOperation(o, 'kind')
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        ...(kind === undefined ? {} : { kind }),
+      }
+    },
+    'git.abortOperation': (params) => {
+      const o = fields(params)
+      const kind = optionalResumableOperation(o, 'kind')
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        ...(kind === undefined ? {} : { kind }),
+      }
+    },
+    'git.compareWorkingTree': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        oid: objectId(o, 'oid'),
       }
     },
     'git.pullRequest': (params) => {

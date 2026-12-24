@@ -16,6 +16,7 @@ import { openChangeDiff } from '@renderer/features/git/open-change-diff'
 import { usePullRequestFilesByUrl } from '@renderer/features/git/pane/pr-data'
 import { buildGitFileTree, flattenGitFileTree } from '@renderer/features/git/parts/file-tree-model'
 import { useChanges, useCommit } from '@renderer/features/git/use-git-data'
+import { host } from '@renderer/lib/host'
 import { dialogOpen } from '@renderer/lib/overlay-layers'
 import { diffId, diffKey, type DiffTarget } from '@renderer/stores/files'
 import { useGitStore } from '@renderer/stores/git'
@@ -32,7 +33,7 @@ let landing: { key: string; from: 'first' | 'last' } | null = null
 
 const keyOf = (
   projectPath: string,
-  target: Pick<DiffTarget, 'path' | 'ref' | 'baseRef' | 'repoPath'>,
+  target: Pick<DiffTarget, 'path' | 'ref' | 'baseRef' | 'repoPath' | 'toWorkingTree'>,
 ) => diffKey(projectPath, diffId(target))
 
 /** Forgets a landing its file has no change for, such as a renamed or a binary one. */
@@ -61,18 +62,50 @@ export function useDiffFiles(
   steps: boolean,
   onNavigateFile?: (file: ChangedFile) => void,
 ): DiffFiles {
-  const { path, ref, baseRef, prUrl, repoPath } = diff
+  const { path, ref, baseRef, prUrl, repoPath, toWorkingTree } = diff
   const repository = repoPath ?? projectPath
   const isPrDiff = !!prUrl && !!baseRef && ref !== null
   const status = useGitStore((s) => s.status[repository])
+  const updatedAt = status?.updatedAt ?? 0
+  const comparingWorkingTree = ref !== null && toWorkingTree === true
   const changes = useChanges(repository, ref === null)
-  const commit = useCommit(repository, ref ?? '', ref !== null && !isPrDiff)
+  const commit = useCommit(
+    repository,
+    ref ?? '',
+    ref !== null && !isPrDiff && !comparingWorkingTree,
+  )
   const prFiles = usePullRequestFilesByUrl(repository, prUrl ?? null, ref, isPrDiff)
+  const compareKey = comparingWorkingTree ? `${repository}\0${ref}` : ''
+  const [compareState, setCompareState] = useState<{
+    key: string
+    files: ChangedFile[] | null
+  }>({ key: '', files: null })
+
+  useEffect(() => {
+    if (!comparingWorkingTree || !ref) return
+    let live = true
+    host('git.compareWorkingTree', { projectPath: repository, oid: ref }).then(
+      (list) => live && setCompareState({ key: compareKey, files: list }),
+      () =>
+        live &&
+        setCompareState((prev) =>
+          prev.key === compareKey ? prev : { key: compareKey, files: [] },
+        ),
+    )
+    return () => {
+      live = false
+    }
+  }, [comparingWorkingTree, compareKey, ref, repository, updatedAt])
+
   const listed = isPrDiff
     ? (prFiles.data?.files ?? null)
     : ref === null
       ? changes.data
-      : (commit.data?.files ?? null)
+      : comparingWorkingTree
+        ? compareState.key === compareKey
+          ? compareState.files
+          : null
+        : (commit.data?.files ?? null)
   const files = useMemo(() => {
     if (!listed) return null
     const byPath = new Map<string, ChangedFile>()
@@ -94,7 +127,16 @@ export function useDiffFiles(
       const file = at < 0 ? undefined : files?.[index]
       if (!steps || !file || !status) return null
       return () => {
-        landing = { key: keyOf(projectPath, { path: file.path, ref, baseRef, repoPath }), from }
+        landing = {
+          key: keyOf(projectPath, {
+            path: file.path,
+            ref,
+            baseRef,
+            repoPath,
+            ...(comparingWorkingTree && { toWorkingTree: true }),
+          }),
+          from,
+        }
         if (onNavigateFile) {
           onNavigateFile(file)
           return
@@ -104,14 +146,19 @@ export function useDiffFiles(
           fromPanel: true,
           ...(baseRef && { baseRef }),
           ...(prUrl && { prUrl }),
+          ...(comparingWorkingTree && { toWorkingTree: true }),
           ...(repoPath && { panelProjectPath: projectPath }),
         })
       }
     }
     return {
       listed: files && at >= 0,
-      parent: isPrDiff ? (baseRef ?? null) : (commit.data?.parents?.[0] ?? null),
-      subject: isPrDiff ? null : (commit.data?.subject ?? null),
+      parent: comparingWorkingTree
+        ? null
+        : isPrDiff
+          ? (baseRef ?? null)
+          : (commit.data?.parents?.[0] ?? null),
+      subject: comparingWorkingTree || isPrDiff ? null : (commit.data?.subject ?? null),
       previous: to(at - 1, 'last'),
       next: to(at + 1, 'first'),
     }
@@ -128,6 +175,7 @@ export function useDiffFiles(
     projectPath,
     commit.data,
     onNavigateFile,
+    comparingWorkingTree,
   ])
 }
 
@@ -137,6 +185,8 @@ export interface ChangeStepper {
   goTo: (index: number) => void
   /** Marks a change active without scrolling (e.g. clicking a change block in split view). */
   select: (index: number) => void
+  /** Clears the active change outline without scrolling. */
+  clear: () => void
   /** Notifies the stepper when the scroller moves so manual scrolling clears the active outline. */
   onScroll: (scrollTop: number) => void
   /** Goes to the change after or before; false where there is none left in this file. */
@@ -211,6 +261,15 @@ export function useChangeStepper(
     },
     [isSplit, list, rootOf, scrollerRef],
   )
+
+  const clear = useCallback(() => {
+    at.current = null
+    setCurrent(null)
+    if (!isSplit) {
+      const root = rootOf()
+      if (root) frameChange(root, null)
+    }
+  }, [isSplit, rootOf])
 
   const onScroll = useCallback(
     (scrollTop: number) => {
@@ -287,8 +346,8 @@ export function useChangeStepper(
   useLayoutEffect(drawn, [drawn])
 
   return useMemo(
-    () => ({ current, goTo, select, onScroll, step, drawn }),
-    [current, goTo, select, onScroll, step, drawn],
+    () => ({ current, goTo, select, clear, onScroll, step, drawn }),
+    [current, goTo, select, clear, onScroll, step, drawn],
   )
 }
 

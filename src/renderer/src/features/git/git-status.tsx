@@ -85,7 +85,7 @@ export function BranchTrayLink({
     const project = findProjectForRepoPath(s.projects, projectPath)
     return !!project?.repositories?.some((repo) => repo.git && !repo.missing)
   })
-  const [open, setOpen] = useState<'branch' | 'switch' | null>(null)
+  const [open, setOpen] = useState<'branch' | 'switch' | 'create' | null>(null)
   const popup = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   useDialogReturn(projectPath, trigger)
@@ -171,7 +171,7 @@ export function BranchTrayLink({
                 className="ui-as-tray-link kettu-branch"
                 aria-label={branchLabel(status, t)}
                 aria-keyshortcuts="Alt+Enter"
-                data-switching={open === 'switch' || undefined}
+                data-switching={open === 'switch' || open === 'create' || undefined}
                 onKeyDown={onChipKeys}
               />
             }
@@ -213,6 +213,10 @@ export function BranchTrayLink({
                   handedOff.current = true
                   setOpen('switch')
                 }}
+                onCreateBranch={() => {
+                  handedOff.current = true
+                  setOpen('create')
+                }}
                 onHandOff={handOff}
                 onOpenPane={openPane}
               />
@@ -222,7 +226,8 @@ export function BranchTrayLink({
       </Popover>
       <BranchSwitcherPopover
         status={status}
-        open={open === 'switch'}
+        open={open === 'switch' || open === 'create'}
+        initialMode={open === 'create' ? { kind: 'create' } : undefined}
         anchor={trigger}
         side="top"
         sideOffset={8}
@@ -246,12 +251,18 @@ const RUNNING_KEY = {
   publishRepo: 'status.running.publish',
   switch: 'status.running.switch',
   commit: 'status.running.commit',
+  amend: 'status.running.amend',
   init: 'status.running.init',
   discard: 'status.running.discard',
   stashPush: 'status.running.stashPush',
   stashApply: 'status.running.stashApply',
   stashPop: 'status.running.stashPop',
   stashDrop: 'status.running.stashDrop',
+  createTag: 'status.running.createTag',
+  cherryPick: 'status.running.cherryPick',
+  revert: 'status.running.revert',
+  continueOperation: 'status.running.continueOperation',
+  abortOperation: 'status.running.abortOperation',
 } as const satisfies Record<GitOperationKind, string>
 
 function BranchSummary({ status, pr }: { status: GitStatus; pr: PullRequest | null }) {

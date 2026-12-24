@@ -12477,6 +12477,8 @@ export class AgentHost {
         gitCall: (run) => this.gitCall(run),
         gitProjectCall: (projectPath, run) => this.gitProjectCall(projectPath, run),
         encodingChoice: (root, file) => this.encodingChoice(root, file),
+        fileWriter: this.files,
+        notifyFilesChanged: (root) => this.fileWatches.notify(root),
         commitMessage: (projectPath, paths) => this.commitMessage(projectPath, paths),
         pullRequestDraft: (projectPath, base) => this.pullRequestDraft(projectPath, base),
       }),

@@ -1,5 +1,6 @@
 import { memo, useMemo } from 'react'
 import type { DiffChanges } from './diff-changes'
+import type { DiffDiscussionMark } from './diff-discussions'
 
 interface Mark {
   tone: 'added' | 'removed' | 'mod' | 'gone'
@@ -57,6 +58,8 @@ export const DiffOverview = memo(function DiffOverview({
   split = false,
   gone,
   onGoTo,
+  discussions,
+  onGoToDiscussion,
 }: {
   changes: DiffChanges
   /** Whether the diff is shown side by side, whose colors are blue/green/gray. */
@@ -64,6 +67,9 @@ export const DiffOverview = memo(function DiffOverview({
   /** The file was deleted, which its lines show in gray. */
   gone: boolean
   onGoTo: (index: number) => void
+  /** Optional PR/MR review discussion marks along the strip. */
+  discussions?: readonly DiffDiscussionMark[]
+  onGoToDiscussion?: (mark: DiffDiscussionMark) => void
 }) {
   const marks = useMemo(() => marksOf(changes, split), [changes, split])
   return (
@@ -107,6 +113,21 @@ export const DiffOverview = memo(function DiffOverview({
           key={`${mark.tone}:${mark.top}`}
           data-tone={gone ? 'gone' : mark.tone}
           style={{ top: `${mark.top}%`, height: `${mark.height}%` }}
+        />
+      ))}
+      {discussions?.map((mark) => (
+        <button
+          key={`disc:${mark.id}`}
+          type="button"
+          className="kp-diff-overview__disc"
+          data-resolved={mark.resolved ? '' : undefined}
+          title={mark.label}
+          aria-label={mark.label}
+          style={{ top: `${mark.top}%` }}
+          onClick={(event) => {
+            event.stopPropagation()
+            onGoToDiscussion?.(mark)
+          }}
         />
       ))}
     </div>

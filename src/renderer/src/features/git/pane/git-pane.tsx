@@ -522,7 +522,7 @@ export default function GitPane({
     if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return
     if (event.key === 'Enter' && isMod(event)) {
       event.preventDefault()
-      commitBoxRef.current?.submit(event.shiftKey ? 'push' : 'commit')
+      commitBoxRef.current?.submit(event.shiftKey ? 'push' : 'active')
     }
   }
 

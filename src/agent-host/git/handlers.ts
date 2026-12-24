@@ -13,6 +13,7 @@ import type { EncodingChoice } from '../text-encoding/decode'
 import type { WorktreeManager } from '../worktrees/manager'
 import type { GitServiceApi } from './api'
 import type { GitRetains } from './retains'
+import type { FileWriteLock } from './revert-change'
 
 export type GitMethod = Extract<keyof Handlers, `git.${string}`>
 
@@ -33,6 +34,8 @@ export interface GitHandlerDeps {
     run: (git: GitServiceApi, canonical: string) => Promise<T>,
   ) => Promise<T>
   encodingChoice: (root: string, file: string) => Promise<EncodingChoice>
+  fileWriter?: FileWriteLock
+  notifyFilesChanged?: (root: string) => void
   commitMessage: (projectPath: string, paths: string[]) => Promise<string>
   pullRequestDraft: (
     projectPath: string,
@@ -55,6 +58,8 @@ export function gitHandlers(deps: GitHandlerDeps): Pick<Handlers, GitMethod> {
     gitCall,
     gitProjectCall,
     encodingChoice,
+    fileWriter,
+    notifyFilesChanged,
     commitMessage,
     pullRequestDraft,
   } = deps
@@ -138,18 +143,42 @@ export function gitHandlers(deps: GitHandlerDeps): Pick<Handlers, GitMethod> {
       gitProjectCall(projectPath, (g, p) => g.checkFailures(p, url)),
     'git.pullRequestFiles': ({ projectPath, url }) =>
       gitProjectCall(projectPath, (g, p) => g.pullRequestFiles(p, url)),
+    'git.pullRequestDiscussions': ({ projectPath, url }) =>
+      gitProjectCall(projectPath, (g, p) => g.pullRequestDiscussions(p, url)),
+    'git.replyPullRequestDiscussion': ({ projectPath, ...request }, { portId }) => {
+      if (!isUserPort(portId)) {
+        throw new HostError('forbidden', t('git.discussions.notUser'))
+      }
+      return gitProjectCall(projectPath, (g, p) => g.replyPullRequestDiscussion(p, request))
+    },
+    'git.resolvePullRequestDiscussion': ({ projectPath, ...request }, { portId }) => {
+      if (!isUserPort(portId)) {
+        throw new HostError('forbidden', t('git.discussions.notUser'))
+      }
+      return gitProjectCall(projectPath, (g, p) => g.resolvePullRequestDiscussion(p, request))
+    },
     'git.commit': ({ projectPath, oid }) => gitProjectCall(projectPath, (g, p) => g.commit(p, oid)),
     'git.changes': ({ projectPath }) => gitProjectCall(projectPath, (g, p) => g.changes(p)),
     'git.commitMessage': ({ projectPath, paths }) => commitMessage(projectPath, paths),
     'git.pullRequestDraft': ({ projectPath, base }) => pullRequestDraft(projectPath, base),
     'git.incoming': ({ projectPath, from }) =>
       gitProjectCall(projectPath, (g, p) => g.incoming(p, from)),
-    'git.fileDiff': ({ projectPath, path, oldPath, ref, baseRef }) =>
+    'git.fileDiff': ({ projectPath, path, oldPath, ref, baseRef, toWorkingTree }) =>
       gitProjectCall(projectPath, (g, p) =>
-        g.fileDiff(p, path, oldPath, ref, (file) => encodingChoice(p, file), baseRef),
+        g.fileDiff(
+          p,
+          path,
+          oldPath,
+          ref,
+          (file) => encodingChoice(p, file),
+          baseRef,
+          toWorkingTree,
+        ),
       ),
-    'git.diffImages': ({ projectPath, path, oldPath, ref, baseRef }) =>
-      gitProjectCall(projectPath, (g, p) => g.diffImages(p, path, oldPath, ref, baseRef)),
+    'git.diffImages': ({ projectPath, path, oldPath, ref, baseRef, toWorkingTree }) =>
+      gitProjectCall(projectPath, (g, p) =>
+        g.diffImages(p, path, oldPath, ref, baseRef, toWorkingTree),
+      ),
     'git.branches': ({ projectPath }) => gitProjectCall(projectPath, (g, p) => g.branches(p)),
     'git.graph': ({ projectPath, limit, skip, head, ref, stats }) =>
       gitProjectCall(projectPath, (g, p) => g.graph(p, { limit, skip, head, ref, stats })),
@@ -172,6 +201,8 @@ export function gitHandlers(deps: GitHandlerDeps): Pick<Handlers, GitMethod> {
       gitProjectCall(projectPath, (g, p) => g.publishBranch(p, remote, tags)),
     'git.commitChanges': ({ projectPath, message, paths }) =>
       gitProjectCall(projectPath, (g, p) => g.commitChanges(p, message, paths)),
+    'git.amendCommit': ({ projectPath, expectedHead, message, paths }) =>
+      gitProjectCall(projectPath, (g, p) => g.amendCommit(p, message, paths, expectedHead)),
     'git.init': ({ projectPath }) =>
       gitProjectCall(projectPath, async (g, p) => {
         const done = await g.init(p)
@@ -181,6 +212,39 @@ export function gitHandlers(deps: GitHandlerDeps): Pick<Handlers, GitMethod> {
       }),
     'git.discardChanges': ({ projectPath, paths, entries }) =>
       gitProjectCall(projectPath, (g, p) => g.discardChanges(p, entries ?? paths ?? [])),
+    'git.revertDiffChange': ({ projectPath, path, oldPath, oldVersion, newVersion, change }) =>
+      gitProjectCall(projectPath, async (g, p) => {
+        const outcome = await g.revertDiffChange(
+          p,
+          { path, oldPath, oldVersion, newVersion, change },
+          {
+            choiceOf: (file) => encodingChoice(p, file),
+            ...(fileWriter ? { writer: fileWriter } : {}),
+          },
+        )
+        notifyFilesChanged?.(p)
+        return outcome
+      }),
+    'git.undoRevertDiffChange': ({
+      projectPath,
+      path,
+      oldPath,
+      oldVersion,
+      currentVersion,
+      undoToken,
+    }) =>
+      gitProjectCall(projectPath, async (g, p) => {
+        const outcome = await g.undoRevertDiffChange(
+          p,
+          { path, oldPath, oldVersion, currentVersion, undoToken },
+          {
+            choiceOf: (file) => encodingChoice(p, file),
+            ...(fileWriter ? { writer: fileWriter } : {}),
+          },
+        )
+        notifyFilesChanged?.(p)
+        return outcome
+      }),
     'git.stashes': ({ projectPath }) => gitProjectCall(projectPath, (g, p) => g.stashes(p)),
     'git.stashPush': ({ projectPath, message, includeUntracked }) =>
       gitProjectCall(projectPath, (g, p) => g.stashPush(p, { message, includeUntracked })),
@@ -190,6 +254,19 @@ export function gitHandlers(deps: GitHandlerDeps): Pick<Handlers, GitMethod> {
       gitProjectCall(projectPath, (g, p) => g.stashPop(p, ref, oid)),
     'git.stashDrop': ({ projectPath, ref, oid }) =>
       gitProjectCall(projectPath, (g, p) => g.stashDrop(p, ref, oid)),
+    'git.createBranch': ({ projectPath, branch, from, checkout }) =>
+      gitProjectCall(projectPath, (g, p) => g.createBranch(p, branch, from, checkout)),
+    'git.createTag': ({ projectPath, name, oid, message }) =>
+      gitProjectCall(projectPath, (g, p) => g.createTag(p, name, oid, message)),
+    'git.cherryPick': ({ projectPath, oid }) =>
+      gitProjectCall(projectPath, (g, p) => g.cherryPick(p, oid)),
+    'git.revert': ({ projectPath, oid }) => gitProjectCall(projectPath, (g, p) => g.revert(p, oid)),
+    'git.continueOperation': ({ projectPath, kind }) =>
+      gitProjectCall(projectPath, (g, p) => g.continueOperation(p, kind)),
+    'git.abortOperation': ({ projectPath, kind }) =>
+      gitProjectCall(projectPath, (g, p) => g.abortOperation(p, kind)),
+    'git.compareWorkingTree': ({ projectPath, oid }) =>
+      gitProjectCall(projectPath, (g, p) => g.compareWorkingTree(p, oid)),
     'git.pullRequest': ({ url, fresh }) => gitCall((g) => g.pullRequest(url, fresh)),
     'git.issue': ({ url, fresh }) => gitCall((g) => g.issue(url, fresh)),
     'git.stack': ({ url, fresh }) => gitCall((g) => g.stack(url, fresh)),
