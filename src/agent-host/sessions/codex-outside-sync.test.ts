@@ -560,6 +560,10 @@ describe('Codex external-continuation rollout sync (#4011)', () => {
     await vi.waitFor(() => expect(codex.promptTexts).toContain('Kettu queued follow-up'), {
       timeout: 10_000,
     })
+    // The text is recorded as the turn starts; its reply is there once the turn has ended.
+    const turnEnded = () =>
+      vi.waitFor(() => expect(sessions.summary(imported.id).status).toBe('ready'))
+    await turnEnded()
     expect(codex.loadCalls).toHaveLength(2)
 
     const afterQueue = await sessions.open(imported.id)
@@ -574,6 +578,7 @@ describe('Codex external-continuation rollout sync (#4011)', () => {
     await vi.waitFor(() => expect(codex.promptTexts).toContain('Kettu unchanged prompt'), {
       timeout: 10_000,
     })
+    await turnEnded()
     expect(codex.loadCalls).toHaveLength(2)
 
     // 3. Closed session: external CLI appends turn -> sendFromTool() resyncs before sending.
