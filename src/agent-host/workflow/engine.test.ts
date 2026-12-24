@@ -12704,4 +12704,171 @@ steps:
       for (const id of ids) expect((await h.engine.report(id, done)).accepted).toBe(false)
     })
   })
+
+  describe('asked on a paired computer (#10624, #10625)', () => {
+    const block = (report: object) => '```kettu-step-report\n' + JSON.stringify(report) + '\n```'
+    const report = block({ outcome: 'Done', note: 'Published.' })
+
+    /** The step there asked in a turn that ended at 1000; `old` for a computer that never says who wrote. */
+    async function askedThere(old = false) {
+      let clock = 1_000_000
+      const there = {
+        summary: {
+          id: 'there-1',
+          status: 'ready',
+          permissionCount: 0,
+          projectPath: '/remote/repo',
+          lastTurn: { reason: 'completed', endedAt: 1000 },
+          ...(old ? {} : { userTurnAt: null }),
+        } as unknown as SessionSummary,
+        reply: block({ waiting_for_user: 'May I publish 1.2?' }),
+      }
+      const agentThere = {
+        id: 'codex',
+        name: 'Codex',
+        harnessId: 'codex',
+        harnessName: 'Codex',
+        ready: true,
+        status: 'ready',
+        mcp: true,
+      }
+      const target = {
+        hostId: 'host-mini',
+        name: 'mac-mini',
+        platform: 'darwin',
+        online: true,
+        self: false,
+        projects: [{ path: '/remote/repo', name: 'repo' }],
+        agents: [agentThere],
+        load: null,
+      }
+      const h = await harness({
+        workflows: {
+          there: `format: 1
+name: There
+steps:
+  - id: ship
+    name: Ship
+    host: mac-mini
+    project: /remote/repo
+    prompt: Ship it.
+    outcomes:
+      - name: Done
+        end: done
+`,
+        },
+        now: () => clock,
+        remote: {
+          selfHostId: () => 'host-local',
+          selfHostName: () => 'Local',
+          call: async (call): Promise<HostBridgeAnswer> => {
+            if (call.kind === 'list_targets') return { ok: true, data: [target] }
+            if (call.kind === 'create_session') {
+              return { ok: true, data: { ...there.summary, status: 'running', lastTurn: null } }
+            }
+            if (call.kind === 'inspect_session') {
+              return { ok: true, data: { summary: there.summary, lastReply: there.reply } }
+            }
+            return { ok: true, data: null }
+          },
+        },
+      })
+      const task = await h.engine.start({
+        projectPath: '/repo',
+        workflowId: h.workflowIds.there!,
+        text: 'Ship 1.2',
+        agentId: 'claude-code',
+        options: { model: 'opus' },
+        maxDurationMinutes: 10,
+      })
+      await h.settle()
+      const tell = async (change: Partial<SessionSummary>) => {
+        there.summary = { ...there.summary, ...change }
+        h.engine.onRemoteEvent({
+          kind: 'session_update',
+          hostId: 'host-mini',
+          summary: there.summary,
+        })
+        await h.settle()
+      }
+      /** A turn runs there from `at` on, the user's own when `user`, and ends with `reply`. */
+      const turn = async (at: number, reply: string, user: boolean) => {
+        const wrote = user && !old ? { userTurnAt: at } : {}
+        await tell({ status: 'running', lastTurn: null, ...wrote })
+        there.reply = reply
+        await tell({ status: 'ready', lastTurn: { reason: 'completed', endedAt: at + 500 } })
+      }
+      await tell({})
+      const view = () => h.engine.get(task.id)
+      expect(view().rounds[0]!.question).toBe('May I publish 1.2?')
+      const pause = async () => {
+        clock += 10 * 60_000
+        h.engine.checkCircuitBreakers()
+        await h.settle()
+        expect(view().circuitBreaker?.tripped).toBeTruthy()
+      }
+      const resume = async () => {
+        await h.engine.extendCircuitBreaker(task.id, {})
+        await h.settle()
+      }
+      return { view, tell, turn, pause, resume }
+    }
+
+    it('waits on through a turn the user did not start, then takes their reply', async () => {
+      const { view, turn } = await askedThere()
+      await turn(2000, report, false)
+      expect(view()).toMatchObject({ status: 'running' })
+      expect(view().rounds[0]!.question).toBe('May I publish 1.2?')
+      await turn(3000, report, true)
+      expect(view().status).toBe('done')
+    })
+
+    it('waits on when such a turn fails', async () => {
+      const { view, tell } = await askedThere()
+      await tell({ lastTurn: { reason: 'failed', endedAt: 2500, error: '429' } })
+      expect(view().rounds[0]).toMatchObject({ state: 'working', question: 'May I publish 1.2?' })
+    })
+
+    it('takes a message the user sent into such a turn', async () => {
+      const { view, tell } = await askedThere()
+      await tell({ status: 'running', lastTurn: null })
+      expect(view().rounds[0]!.question).toBe('May I publish 1.2?')
+      await tell({ userTurnAt: 2200 })
+      expect(view().rounds[0]!.question).toBeUndefined()
+    })
+
+    it('goes on with any later turn of a computer that does not say who wrote', async () => {
+      const { view, turn } = await askedThere(true)
+      await turn(2000, report, false)
+      expect(view().status).toBe('done')
+    })
+
+    it.each([false, true])(
+      'reads the report of an answer given while paused (old: %s)',
+      async (old) => {
+        const { view, turn, pause, resume } = await askedThere(old)
+        await pause()
+        await turn(2000, report, true)
+        expect(view().rounds[0]!.question).toBe('May I publish 1.2?')
+        await resume()
+        expect(view().status).toBe('done')
+      },
+    )
+
+    it('goes on with an answer given while paused whose turn still runs', async () => {
+      const { view, tell, pause, resume } = await askedThere()
+      await pause()
+      await tell({ status: 'running', lastTurn: null, userTurnAt: 2000 })
+      await resume()
+      expect(view().rounds[0]).toMatchObject({ state: 'working' })
+      expect(view().rounds[0]!.question).toBeUndefined()
+    })
+
+    it.each([false, true])('still asks after a pause without an answer (old: %s)', async (old) => {
+      const { view, pause, resume } = await askedThere(old)
+      await pause()
+      await resume()
+      expect(view().rounds[0]).toMatchObject({ state: 'working', question: 'May I publish 1.2?' })
+    })
+  })
 })

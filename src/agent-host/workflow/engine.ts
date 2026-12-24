@@ -105,6 +105,7 @@ import {
   formatAskingRejection,
   questionIn,
   questionOf,
+  stillAsks,
   takeAnswer,
   UNANSWERED,
   type PendingSessionRequest,
@@ -4843,9 +4844,9 @@ export class TaskEngine implements TaskSessionHooks {
         const active = ACTIVE_DISPATCH_STATUSES.has(summary.status)
         if (active) {
           rt.sawActive = true
-          if (round.awaitingUser || round.question) {
+          const answered = !stillAsks(round, summary) && takeAnswer(round)
+          if (answered || round.awaitingUser) {
             delete round.awaitingUser
-            takeAnswer(round)
             this.save(task)
           }
           return
@@ -5364,13 +5365,16 @@ export class TaskEngine implements TaskSessionHooks {
     const inspect = answer.data as RemoteSessionInspect
     const summary = inspect.summary
     const asking = summary.permissionCount > 0 || summary.status === 'awaiting_permission'
-    if (ACTIVE_DISPATCH_STATUSES.has(summary.status) || asking) {
+    const active = ACTIVE_DISPATCH_STATUSES.has(summary.status) || asking
+    // As for a local step, the question stays open however a turn ends that the user did not write in.
+    if (active || stillAsks(ref.round, summary)) {
       await this.locked(() => {
         const found = this.roundOf(taskId, roundId)
         const rt = this.remoteRuntime.get(roundId)
         if (rt) {
           rt.inspecting = false
-          rt.sawActive = true
+          rt.sawActive = active
+          if (!active) rt.baseLastTurnAt = summary.lastTurn?.endedAt ?? rt.baseLastTurnAt
         }
         if (!found || found.task.status !== 'running') return
         let changed = false
@@ -5383,7 +5387,7 @@ export class TaskEngine implements TaskSessionHooks {
           found.round.asking = asking
           changed = true
         }
-        if (!asking && takeAnswer(found.round)) changed = true
+        if (!asking && !stillAsks(found.round, summary) && takeAnswer(found.round)) changed = true
         if (changed) {
           this.save(found.task)
           this.syncRemoteEvents()
@@ -5478,6 +5482,7 @@ export class TaskEngine implements TaskSessionHooks {
         takeAnswer(round)
         if (question) {
           round.question = question
+          round.askedAt = summary.lastTurn?.endedAt
           if (rt) {
             rt.sawActive = false
             rt.baseLastTurnAt = summary.lastTurn?.endedAt ?? rt.baseLastTurnAt
@@ -5500,14 +5505,6 @@ export class TaskEngine implements TaskSessionHooks {
           return null
         }
 
-        if (!parsed.ok && parsed.reason === 'missing' && remoteInteractive) {
-          // 防御性兜底：交互式结构化步骤未附汇报块时保持等待用户对话态，不追促也不标 stuck。
-          round.awaitingUser = true
-          round.reminded = false
-          this.save(task)
-          this.pump()
-          return null
-        }
         if (!parsed.ok || documentError) {
           const failureText = documentError ?? (parsed.ok ? '' : parsed.detail)
           if (!round.reminded) {
@@ -8248,7 +8245,11 @@ export class TaskEngine implements TaskSessionHooks {
           round.retryNote = text
           // The note is the user's answer, as a reply in the step's session is.
           takeAnswer(round)
-        } else if (round.question) continue
+        } else if (round.question) {
+          // It may have been answered there meanwhile, and the step reported since.
+          if (round.hostId) void this.reconcileRemoteRound(task.id, round.id)
+          continue
+        }
         if (round.state === 'working' || round.state === 'picking') {
           if (round.sessionId) {
             const interactive = round.state === 'working' && isInteractiveStep(task, round.stepId)
