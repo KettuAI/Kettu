@@ -624,8 +624,8 @@ import {
   cameThroughChannel,
   holdsOutsideText,
   joinedOrigin,
+  keepTurnPrompts,
   originOfPrompt,
-  startedByAnother,
   turnOriginOf,
   type SessionStart,
   type TurnOrigin,
@@ -2807,6 +2807,7 @@ export class SessionManager {
           ? (live.thread.session.modelWait ?? null)
           : null,
       lastTurn: record.lastTurn ?? null,
+      userTurnAt: record.userTurnAt ?? null,
       stillRunning: live ? this.stillRunning(live) : null,
       ...(session?.restart ? { restart: session.restart } : {}),
       ...(this.workPending(record, status) ? { workPending: true as const } : {}),
@@ -8568,11 +8569,10 @@ export class SessionManager {
     const added = prompts
       .map((prompt) => originOfPrompt(record, prompt, (from) => this.isFromOutside(from)))
       .reduce(joinedOrigin)
-    if (added === 'outside' && record.turnOrigin === undefined && startedByAnother(record)) {
-      record.startedOutside = true
-    }
-    record.turnOrigin = options?.joins ? joinedOrigin(turnOriginOf(record), added) : added
-    this.ownerTurns.note(live, prompts, options?.joins === true)
+    const joins = options?.joins === true
+    const own = keepTurnPrompts(record, prompts, added, { now: this.now(), joins })
+    if (own) this.deps.task?.current?.userJoined?.(live.id)
+    this.ownerTurns.note(live, prompts, joins)
   }
 
   /**
@@ -28829,7 +28829,7 @@ export class SessionManager {
           if (live.record.origin === 'task') {
             this.deps.task?.current?.turnStarted(live.id, { byUser: false })
           }
-        } else if (!item.from) this.deps.task?.current?.userJoined?.(live.id)
+        }
         this.decisions.settleWaitingDecisionsForPrompt(live, isUserMessage, { notify: false })
         this.settleBlockingGenUi(live, { notify: false })
         this.persist(live)

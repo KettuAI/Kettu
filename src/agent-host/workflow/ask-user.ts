@@ -2,6 +2,7 @@
 // report block of its reply, whatever outcomes the workflow gives the step. The step stays open
 // with the question on it, no reminder is sent, and the user's reply in its session goes on with it.
 
+import type { SessionSummary } from '@shared/agent-host'
 import { cutText } from '@shared/whole-text'
 import { QUESTION_CHARS, type TaskStepSummary, type TaskSummary } from '@shared/workflow'
 import { t } from '../i18n'
@@ -52,10 +53,29 @@ export function questionIn(reply: string | null | undefined): string | null {
   }
 }
 
+/**
+ * Whether the round still waits for its answer as its session on a paired computer stands.
+ *
+ * What answers a question is the same wherever the step runs: a message the user wrote in the step's
+ * session, in a turn of its own or in the running one, or what they decide on the task about the step
+ * itself, such as the note they resume it with. A note for the whole task, a message from another
+ * session and a turn the agent starts by itself answer nothing.
+ *
+ * A computer before 0.1.104 does not say who wrote, so any later turn there counts as the answer.
+ */
+export function stillAsks(
+  round: RoundRecord,
+  { userTurnAt }: Pick<SessionSummary, 'userTurnAt'>,
+): boolean {
+  if (round.question === undefined || round.askedAt === undefined) return false
+  return userTurnAt !== undefined && (userTurnAt ?? 0) <= round.askedAt
+}
+
 /** Takes the user's reply as the answer to what the round asked; false when it asked nothing. */
 export function takeAnswer(round: RoundRecord): boolean {
   if (round.question === undefined) return false
   delete round.question
+  delete round.askedAt
   round.reminded = false
   return true
 }
