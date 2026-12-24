@@ -3,6 +3,7 @@ import {
   Copy01Icon,
   Download04Icon,
   MagicWand01Icon,
+  Tick02Icon,
   Upload04Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -128,11 +129,14 @@ type PushHint = 'ghMissing' | 'ghSignedOut' | 'unknownRemote' | 'localUpstream' 
 function ContinueButton({ command, primary }: { command: string; primary: boolean }) {
   const { t } = useTranslation('git')
   const [copied, setCopied] = useState(false)
+  const label = copied ? t('timeline.copied') : t('pane.copyContinue')
   return (
     <GitButton
-      icon={Copy01Icon}
+      icon={copied ? Tick02Icon : Copy01Icon}
       primary={primary}
-      label={copied ? t('timeline.copied') : t('pane.copyContinue')}
+      className="kg-head__brief"
+      aria-label={label}
+      label={label}
       tip={t('pane.continueHint', { command })}
       onClick={() =>
         void copyOrTell(command, () => {

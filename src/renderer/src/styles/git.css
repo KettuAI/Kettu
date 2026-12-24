@@ -116,6 +116,7 @@
 
 /* The header: 44 px of branch and sync over 36 px of views, whatever state the branch is in. */
 .kg-head {
+  container: kg-head / inline-size;
   height: calc(80px * var(--ui-scale));
 }
 .kg-head__top {
@@ -167,6 +168,13 @@
 .kg-head__pick[data-part='repo'] {
   max-width: 45%;
   flex-shrink: 0.5;
+}
+/* Beside the progress of a rebase, a narrow pane keeps the button's icon and gives the branch's
+   name the room of its label. */
+@container kg-head (max-width: 420px) {
+  .kg-head__brief > span {
+    display: none;
+  }
 }
 .kg-head .kg-tabs[data-slot] {
   height: calc(28px * var(--ui-scale));
