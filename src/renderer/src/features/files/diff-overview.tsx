@@ -2,7 +2,7 @@ import { memo, useMemo } from 'react'
 import type { DiffChanges } from './diff-changes'
 
 interface Mark {
-  tone: 'added' | 'removed'
+  tone: 'added' | 'removed' | 'mod' | 'gone'
   top: number
   height: number
 }
@@ -10,13 +10,14 @@ interface Mark {
 // Closer than this they are one mark, so a file changed all over does not draw thousands.
 const MERGE_PERCENT = 0.15
 
-function marksOf({ list, lines }: DiffChanges): Mark[] {
+function marksOf({ list, lines }: DiffChanges, split: boolean): Mark[] {
   const marks: Mark[] = []
   const last: Partial<Record<Mark['tone'], Mark>> = {}
-  const add = (tone: Mark['tone'], from: number, count: number) => {
+  const total = Math.max(1, lines)
+  const add = (tone: Mark['tone'], from: number, count: number, denom: number) => {
     if (count === 0) return
-    const top = (from / lines) * 100
-    const height = (count / lines) * 100
+    const top = (from / denom) * 100
+    const height = (count / denom) * 100
     const before = last[tone]
     if (before && top - (before.top + before.height) < MERGE_PERCENT) {
       before.height = top + height - before.top
@@ -24,9 +25,25 @@ function marksOf({ list, lines }: DiffChanges): Mark[] {
     }
     marks.push((last[tone] = { tone, top, height }))
   }
+  if (split) {
+    // In split view each change spans max(deletions, additions) on the shared scroll axis, and
+    // carries the three split colors: blue modified, green added, gray deleted.
+    let saved = 0
+    for (const change of list) saved += Math.min(change.deletions, change.additions)
+    const splitTotal = Math.max(1, total - saved)
+    let overlapSoFar = 0
+    for (const change of list) {
+      const tone: Mark['tone'] =
+        change.deletions === 0 ? 'added' : change.additions === 0 ? 'gone' : 'mod'
+      const span = Math.max(change.deletions, change.additions)
+      add(tone, change.top - overlapSoFar, span, splitTotal)
+      overlapSoFar += Math.min(change.deletions, change.additions)
+    }
+    return marks
+  }
   for (const change of list) {
-    add('removed', change.top, change.deletions)
-    add('added', change.top + change.deletions, change.additions)
+    add('removed', change.top, change.deletions, total)
+    add('added', change.top + change.deletions, change.additions, total)
   }
   return marks
 }
@@ -37,22 +54,45 @@ function marksOf({ list, lines }: DiffChanges): Mark[] {
  */
 export const DiffOverview = memo(function DiffOverview({
   changes,
+  split = false,
   gone,
   onGoTo,
 }: {
   changes: DiffChanges
+  /** Whether the diff is shown side by side, whose colors are blue/green/gray. */
+  split?: boolean
   /** The file was deleted, which its lines show in gray. */
   gone: boolean
   onGoTo: (index: number) => void
 }) {
-  const marks = useMemo(() => marksOf(changes), [changes])
+  const marks = useMemo(() => marksOf(changes, split), [changes, split])
   return (
     <div
       aria-hidden
       className="kp-diff-overview"
       onClick={(event) => {
+        if (changes.list.length === 0) return
         const box = event.currentTarget.getBoundingClientRect()
-        const line = ((event.clientY - box.top) / box.height) * changes.lines
+        const ratio = Math.max(0, Math.min(1, (event.clientY - box.top) / box.height))
+        if (split) {
+          let saved = 0
+          for (const change of changes.list) saved += Math.min(change.deletions, change.additions)
+          const splitTotal = Math.max(1, changes.lines - saved)
+          const target = ratio * splitTotal
+          let nearest = 0
+          let distance = Infinity
+          let overlapSoFar = 0
+          changes.list.forEach(({ top, deletions, additions }, index) => {
+            const start = top - overlapSoFar
+            const span = Math.max(deletions, additions)
+            const away = Math.max(start - target, target - (start + span), 0)
+            if (away < distance) [nearest, distance] = [index, away]
+            overlapSoFar += Math.min(deletions, additions)
+          })
+          onGoTo(nearest)
+          return
+        }
+        const line = ratio * changes.lines
         let nearest = 0
         let distance = Infinity
         changes.list.forEach(({ top, deletions, additions }, index) => {

@@ -619,13 +619,25 @@ export function projectsValidators(
     },
     'git.mergePullRequest': (params) => {
       const o = fields(params)
+      if (o.deleteBranch !== undefined && typeof o.deleteBranch !== 'boolean') {
+        throw invalidParams('deleteBranch must be a boolean')
+      }
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
         url: mergeUrl(o, 'url'),
         headOid: fullObjectId(o, 'headOid'),
         base: refName(o, 'base'),
         method: mergeMethod(o, 'method'),
+        ...(o.deleteBranch !== undefined ? { deleteBranch: o.deleteBranch } : {}),
       }
+    },
+    'git.checkFailures': (params) => {
+      const o = fields(params)
+      return { projectPath: absolutePath(o, 'projectPath', platform), url: mergeUrl(o, 'url') }
+    },
+    'git.pullRequestFiles': (params) => {
+      const o = fields(params)
+      return { projectPath: absolutePath(o, 'projectPath', platform), url: mergeUrl(o, 'url') }
     },
     'git.commit': (params) => {
       const o = fields(params)
@@ -648,20 +660,32 @@ export function projectsValidators(
     },
     'git.fileDiff': (params) => {
       const o = fields(params)
+      const ref = o.ref === null || o.ref === undefined ? null : objectId(o, 'ref')
+      const baseRef = o.baseRef === null || o.baseRef === undefined ? null : objectId(o, 'baseRef')
+      if (baseRef !== null && ref === null) {
+        throw invalidParams('baseRef requires ref')
+      }
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
         path: gitPath(o, 'path'),
         oldPath: o.oldPath === null || o.oldPath === undefined ? null : gitPath(o, 'oldPath'),
-        ref: o.ref === null || o.ref === undefined ? null : objectId(o, 'ref'),
+        ref,
+        ...(baseRef !== null ? { baseRef } : {}),
       }
     },
     'git.diffImages': (params) => {
       const o = fields(params)
+      const ref = o.ref === null || o.ref === undefined ? null : objectId(o, 'ref')
+      const baseRef = o.baseRef === null || o.baseRef === undefined ? null : objectId(o, 'baseRef')
+      if (baseRef !== null && ref === null) {
+        throw invalidParams('baseRef requires ref')
+      }
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
         path: gitPath(o, 'path'),
         oldPath: o.oldPath === null || o.oldPath === undefined ? null : gitPath(o, 'oldPath'),
-        ref: o.ref === null || o.ref === undefined ? null : objectId(o, 'ref'),
+        ref,
+        ...(baseRef !== null ? { baseRef } : {}),
       }
     },
     'git.branches': project,

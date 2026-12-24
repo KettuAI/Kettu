@@ -85,6 +85,7 @@ export type AppEvent =
   | { kind: 'find-in-terminal'; terminalId?: string } // Cmd+F / Ctrl+Shift+F: the find bar of the focused terminal
   | { kind: 'find-in-browser'; sessionId?: string | null } // Mod+F: the find bar of the built-in browser
   | { kind: 'find-in-file'; target: string } // Mod+F: the find bar of the active Markdown preview in Files
+  | { kind: 'find-in-diff'; target: string } // Mod+F: the find bar of the active Git diff tab
   | { kind: 'find-in-code'; target: string } // Mod+F: the find row of a long text in a code block
   | { kind: 'toggle-browser-devtools'; sessionId?: string | null } // Alt+Cmd+I / Ctrl+Shift+I: built-in browser DevTools
   | { kind: 'focus-files-search'; panel: string } // Mod+P: expand and focus search in the active Files workspace
