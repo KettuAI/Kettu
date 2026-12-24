@@ -95,6 +95,11 @@
   line-height: 24px;
   color: var(--text-secondary);
 }
+/* How long what is typed is, once a cell cannot hold it. */
+.awb-over {
+  flex-shrink: 0;
+  color: var(--warning);
+}
 .awb-tall svg {
   transition: transform var(--duration-card-in) var(--ease-out-quint);
 }

@@ -121,7 +121,9 @@
   },
   "sheet": {
     "removeChart": "Remove chart",
-    "opening": "Opening…"
+    "opening": "Opening…",
+    "typedTooLong": "{{cell}} has {{length}} characters and holds at most {{max}}. Shorten it to enter it, or press Esc to drop it.",
+    "pasteTooLong": "Nothing was pasted: {{cell}} would get {{length}} characters and holds at most {{max}}."
   },
   "diagram": {
     "label": "Diagram",
