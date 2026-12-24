@@ -98,7 +98,9 @@ docker exec -it kettu kettu pair
 kettu direct listen tailscale0   # 也可以写 100.x.y.z、eth0/ipv4；写 all 恢复监听全部
 ```
 
-`kettu pair` 显示二维码和链接，链接里 `#` 后面的内容不会发给网站。`kettu pair --code` 还会生成 8 位配对码，这时会把链接临时交给 Kettu 账号服务。
+`kettu direct` 只列出设备会尝试的地址，也就是私有网络和 VPN 的地址；不列出回环、链路本地和公网地址、`198.18.0.0/15`，以及容器和虚拟机的网桥。监听全部地址时，这些没有列出的地址上端口同样是开着的。
+
+`kettu pair` 显示二维码和链接，链接里 `#` 后面的内容不会发给网站。`kettu pair --code` 还会生成 8 位配对码，这时会把链接临时交给 Kettu 账号服务。已配对的设备始终可以使用这台电脑的终端；要收回某台设备的权限，先用 `kettu devices` 查到它的 ID，再运行 `kettu devices remove <id>`。
 
 _（在无头 NAS 或 Docker 主机上，可通过 `-e KETTU_WEB_REMOTE_ADMIN=1` 或运行 `kettu web-admin on` 显式授权已认证网页客户端在「设置 › 远程访问」管理中继、设备发现开关与添加设备。）_
 

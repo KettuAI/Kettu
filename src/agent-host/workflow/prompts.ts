@@ -17,7 +17,7 @@ import {
   type WorkflowStep,
 } from '@shared/workflow'
 import { SERVICE_NAME } from '../service-name'
-import { askUserText, lastReportBlock, WAIT_FIELD } from './ask-user'
+import { askUserText, lastReportBlock, questionIn, WAIT_FIELD } from './ask-user'
 import { stepOf } from './graph'
 import type { RoundRecord, TaskRecord } from './model'
 import { cutText } from '@shared/whole-text'
@@ -634,6 +634,14 @@ export type ParsedRemoteStepReport =
       deliverables: StepDeliverable[] | null
     }
   | { ok: false; reason: 'missing' | 'invalid'; detail: string }
+
+/**
+ * Whether a reply already holds the step's whole report, which then counts although its turn failed
+ * after it. A block that only asks the user is none, and an interactive step ends with the user.
+ */
+export function holdsWholeReport(reply: string | null | undefined, interactive: boolean): boolean {
+  return !interactive && questionIn(reply) === null && parseRemoteStepReport(reply ?? '').ok
+}
 
 /** 从远端会话最新回复中解析最后一个 `kettu-step-report` 结构化回报块。 */
 export function parseRemoteStepReport(reply: string): ParsedRemoteStepReport {

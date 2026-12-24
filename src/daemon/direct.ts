@@ -38,6 +38,10 @@ function list(addresses: DirectAddress[], label: (address: DirectAddress) => str
     .join('\n')
 }
 
+/** What `findAddresses` leaves out, said where the port is open on those addresses too. */
+const LEFT_OUT =
+  'Not listed: loopback, link-local, public and 198.18.0.0/15 addresses, container and VM bridges.\n'
+
 /** What `kettu direct` prints: the port and the addresses devices try, or why nothing listens. */
 export function directReport(report: DirectReport): string {
   const { status, own } = report
@@ -90,18 +94,23 @@ export function directReport(report: DirectReport): string {
         yours
       )
     case 'listening': {
-      const head = `Direct connections listen on port ${status.port}.\n${listenLine}${missing}${webLine}`
+      // With nothing picked the port is open on more addresses than the list holds.
+      const everywhere = !report.listen
+      const where = everywhere ? 'Listens on every address of this computer.\n' : listenLine
+      const leftOut = everywhere ? LEFT_OUT : ''
+      const head = `Direct connections listen on port ${status.port}.\n${where}${missing}${webLine}`
       if (status.addresses.length === 0) {
         return (
           head +
           'No private or VPN address found yet; add one of your own with\n' +
-          'kettu direct add <host>:<port>.\n'
+          'kettu direct add <host>:<port>.\n' +
+          leftOut
         )
       }
       const owned = new Set(own.map(addressKey))
       const label = (address: DirectAddress): string =>
         owned.has(addressKey(address)) ? 'yours' : 'found on this computer'
-      return `${head}Addresses devices try:\n${list(status.addresses, label)}\n`
+      return `${head}Addresses devices try:\n${list(status.addresses, label)}\n${leftOut}`
     }
   }
 }

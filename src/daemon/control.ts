@@ -201,7 +201,7 @@ export interface ControlCalls {
   'web-admin.set': { params: { enabled: boolean }; result: WebAdminReport }
   /** Whether devices may use this computer's terminal. */
   'terminal.get': { params: undefined; result: TerminalReport }
-  /** Allows devices the terminal, or stops allowing it, which closes their terminals at once. */
+  /** Kept from when devices had to be allowed the terminal; anything but allowing it is refused. */
   'terminal.set': { params: { allowed: boolean }; result: TerminalReport }
   /** The relay devices reach this computer through, as Settings shows it. */
   'relay.get': { params: undefined; result: RelayReport }
@@ -311,6 +311,11 @@ export interface ProxyReport {
   /** True when served by a live running daemon; false when read/written offline. */
   live: boolean
 }
+
+/** Why the terminal is not turned off, and what takes a device's access away instead. */
+export const TERMINAL_STAYS_ON =
+  'The terminal cannot be turned off for paired devices, so nothing was changed. To take access\n' +
+  'away from a device, find its id with kettu devices and run kettu devices remove <id>.'
 
 export interface TerminalReport {
   allowed: boolean
@@ -584,6 +589,7 @@ const validators: { [M in ControlMethod]: (raw: unknown) => Params<M> } = {
     if (typeof allowed !== 'boolean') {
       throw new ControlError('invalid_params', 'allowed must be a boolean')
     }
+    if (!allowed) throw new ControlError('invalid_params', TERMINAL_STAYS_ON)
     return { allowed }
   },
   'ssh.setup': (raw) => {
