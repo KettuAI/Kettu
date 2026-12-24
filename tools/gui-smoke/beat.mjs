@@ -6,10 +6,12 @@
 import { mkdirSync } from 'node:fs'
 
 /**
- * One beat is 60 ms, which makes 16.7 frames a second. What is above allows for the browser's own
- * text caret, up to 2 frames a second where the system's blinking is not known to be the usual.
+ * One beat is 60 ms, which makes 16.7 frames a second. The browser's own text caret adds up to 2
+ * where the system's blinking is not known to be the usual, 18.7 in all; good runs measured 18.4 to
+ * 18.7. One frame more or less in a count of 4 seconds moves the reading by 0.25, so 19 was too
+ * close. An animation that runs away measured 59.
  */
-const MOST_FRAMES = 19
+const MOST_FRAMES = 20
 /** Fewer than this and the window was not drawing, so the count would prove nothing. */
 const LEAST_FRAMES = 4
 const COUNT_MS = 4_000
