@@ -126,7 +126,7 @@ export function isNoOpPinChoice(
   targetPlace: PinPlace,
   hasHostLayer: boolean,
 ): boolean {
-  return effectivePinPlace(currentScope, hasHostLayer) === targetPlace
+  return effectivePinPlace(currentScope, hasHostLayer || targetPlace === 'host') === targetPlace
 }
 
 /**
@@ -142,8 +142,11 @@ export function planPinMenu(input: PlanPinMenuInput): PinMenuPlan {
     canProjectPin = kind === 'session' || kind === 'task',
     away = false,
   } = input
-  const current = effectivePinPlace(scope, hasHostLayer)
   const isSession = kind === 'session'
+  // An older computer knows only its own pins, so a session there keeps that place without a
+  // computer layer too.
+  const offersHost = hasHostLayer || (isSession && !hostSupportsSidebarPins)
+  const current = effectivePinPlace(scope, offersHost)
   const options: PinMenuOption[] = []
 
   const addOption = (place: PinPlace, disabled: boolean, reason?: PinDisableReason) => {
@@ -164,7 +167,7 @@ export function planPinMenu(input: PlanPinMenuInput): PinMenuPlan {
 
   if (kind === 'session') {
     if (canProjectPin) addOption('project', away)
-    if (hasHostLayer) addOption('host', away)
+    if (offersHost) addOption('host', away)
     addOption(
       'sidebar',
       away || !hostSupportsSidebarPins,

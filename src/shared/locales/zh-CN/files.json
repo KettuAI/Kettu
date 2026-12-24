@@ -300,7 +300,18 @@
     "imageOver": "叠加",
     "imageBefore": "改动前",
     "imageAfter": "改动后",
-    "imageDivider": "改动前后的分隔线"
+    "imageDivider": "改动前后的分隔线",
+    "parentCommit": "父提交",
+    "splitRegion": "左右对比",
+    "changesList": "此文件中的改动",
+    "kindChanged": "改动",
+    "kindAdded": "新增",
+    "kindDeleted": "删除",
+    "lineSpan_other": "第 {{lines}} 行",
+    "changeSummaryChanged": "{{kind}}，旧{{oldLines}}，新{{newLines}}",
+    "changeSummaryAdded": "{{kind}}，新{{lines}}",
+    "changeSummaryDeleted": "{{kind}}，旧{{lines}}",
+    "activeChangeAnnouncement": "第 {{current}} / {{total}} 处：{{summary}}"
   },
   "floatingChat": {
     "label": "全屏悬浮对话",

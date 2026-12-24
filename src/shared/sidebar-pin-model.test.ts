@@ -149,6 +149,21 @@ describe('planPinMenu & planMultiPinMenu', () => {
     expect(oldFlatProject.mode).toBe('single')
     expect(oldFlatProject.single?.disabled).toBe(false)
 
+    // A session there keeps the place its computer knows, ticked when it is pinned on it.
+    const oldFlatSession = planPinMenu({
+      kind: 'session',
+      scope: 'global',
+      hasHostLayer: false,
+      hostSupportsSidebarPins: false,
+    })
+    expect(oldFlatSession.options.map((o) => [o.place, o.checked, o.disabled])).toEqual([
+      ['project', false, false],
+      ['host', true, false],
+      ['sidebar', false, true],
+    ])
+    expect(isNoOpPinChoice('global', 'host', false)).toBe(true)
+    expect(isNoOpPinChoice('sidebar', 'host', false)).toBe(false)
+
     const oldFlatTask = planPinMenu({
       kind: 'task',
       scope: null,
