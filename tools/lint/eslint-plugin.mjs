@@ -18,6 +18,11 @@
 // 7. one-way-out: no request or socket the agent host or the daemon opens by itself, past the one
 //    place that knows the proxy. It sees fetch, WebSocket and EventSource, request() and get() of
 //    Node's http and https, undici, and the parts the network modules are made of.
+//    child-env: no program the agent host starts without the environment that holds the proxy. It
+//    sees Node's child_process called with no `env` or with the process's own, passed on under
+//    another name, and `ownEnv()`, which leaves the system's proxy out. It does not see an options
+//    object made elsewhere. Modules that start only this computer's own tools are left out in
+//    eslint.config.mjs.
 // 8. no-bare-watch: no fs.watch outside the module that ends a watch whose folder was deleted. On
 //    Windows such a watch fires without end and keeps a core busy. It sees watch imported from fs
 //    or fs/promises, and taken from the module as a whole, imported or required.
@@ -1171,6 +1176,87 @@ const oneWayOut = {
   },
 }
 
+const CHILD_MODULES = new Set(['child_process', 'node:child_process'])
+const CHILD_CALLS = new Set([
+  'exec',
+  'execFile',
+  'execFileSync',
+  'execSync',
+  'fork',
+  'spawn',
+  'spawnSync',
+])
+
+/** @type {import('eslint').Rule.RuleModule} */
+const childEnv = {
+  meta: {
+    type: 'problem',
+    schema: [],
+    messages: {
+      bare: 'This program starts without the proxy. Give it `env` from EnvironmentService.agentEnv(), after ready().',
+      own: 'ownEnv() leaves the system proxy out and is only for the requests of HostNetwork. Use agentEnv().',
+    },
+  },
+  create(context) {
+    /** The names this file has for child_process and its functions. @type {Set<string>} */
+    const modules = new Set()
+    /** @type {Set<string>} */
+    const starts = new Set()
+    /** @param {any} node */
+    const nameOf = (node) => (node.computed ? node.property.value : node.property.name)
+    /** @param {any} node @returns {boolean} */
+    const isStart = (node) =>
+      node?.type === 'Identifier'
+        ? starts.has(node.name)
+        : node?.type === 'MemberExpression' &&
+          modules.has(node.object.name) &&
+          CHILD_CALLS.has(nameOf(node))
+    /** Whether a part of an expression is the process's own environment. @param {any} node */
+    const ownProcess = (node) =>
+      /\bprocess\s*(?:\.\s*env\b(?!\s*[.[])|\[)/.test(context.sourceCode.getText(node))
+    return {
+      /** @param {any} node */
+      ImportDeclaration(node) {
+        if (node.importKind === 'type' || !CHILD_MODULES.has(node.source.value)) return
+        for (const part of node.specifiers) {
+          if (part.importKind === 'type') continue
+          if (part.type !== 'ImportSpecifier') modules.add(part.local.name)
+          else if (CHILD_CALLS.has(part.imported.name)) starts.add(part.local.name)
+        }
+      },
+      /** @param {any} node */
+      CallExpression(node) {
+        if (node.callee.type === 'MemberExpression' && nameOf(node.callee) === 'ownEnv') {
+          context.report({ node, messageId: 'own' })
+        }
+        // One handed to promisify() is called where this cannot see it.
+        for (const argument of node.arguments) {
+          if (isStart(argument)) context.report({ node: argument, messageId: 'bare' })
+        }
+        if (!isStart(node.callee)) return
+        const words = node.arguments.slice(1)
+        const options = words.find((/** @type {any} */ part) => part.type === 'ObjectExpression')
+        if (!options) {
+          // Options under a name are made elsewhere; a call with none at all has no environment.
+          const named = words.some(
+            (/** @type {any} */ part, /** @type {number} */ index) =>
+              index > 0 && /^(?:Identifier|MemberExpression|CallExpression)$/.test(part.type),
+          )
+          if (!named) context.report({ node, messageId: 'bare' })
+          return
+        }
+        const env = options.properties.find(
+          (/** @type {any} */ part) => part.type === 'Property' && part.key.name === 'env',
+        )
+        const spread = options.properties.some(
+          (/** @type {any} */ part) => part.type === 'SpreadElement',
+        )
+        if (env ? ownProcess(env.value) : !spread) context.report({ node, messageId: 'bare' })
+      },
+    }
+  },
+}
+
 const FS_MODULES = new Set(['fs', 'node:fs', 'fs/promises', 'node:fs/promises'])
 
 /** @type {import('eslint').Rule.RuleModule} */
@@ -1324,6 +1410,7 @@ export const rules = {
   'shared-parts': sharedParts,
   'no-replacement-text': noReplacementText,
   'one-way-out': oneWayOut,
+  'child-env': childEnv,
   'no-bare-watch': noBareWatch,
   'one-beat': oneBeat,
 }

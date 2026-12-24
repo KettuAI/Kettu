@@ -138,8 +138,8 @@ describe('the variables of a program that installs or updates', () => {
     expect(tools).toMatchObject({
       HTTP_PROXY: 'http://system.test:7890',
       https_proxy: 'http://system.test:7890',
-      NO_PROXY: '.lan,localhost,127.0.0.1,::1,npm.corp.test',
     })
+    expect(tools.NO_PROXY).toMatch(/^\.lan,localhost,127\.0\.0\.1,::1,.*,npm\.corp\.test$/)
     expect(tools).not.toHaveProperty('CODEX_HOME')
   })
 

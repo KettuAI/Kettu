@@ -12,6 +12,7 @@ import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
 import { getEnv } from '../../find-command'
+import { FailedReads } from '../failed-reads'
 import { unchanged } from '../lines'
 import { normalizeModel, type LogReader, type ScanContext, type UsageRow } from '../model'
 
@@ -149,6 +150,7 @@ function readRequests(
 }
 
 export function createDevinReader(agentId: AgentId = AGENT_ID): LogReader {
+  const failed = new FailedReads()
   return {
     agentId,
 
@@ -185,6 +187,7 @@ export function createDevinReader(agentId: AgentId = AGENT_ID): LogReader {
       for (const { file, id, since, size, mtimeNs, bytes } of changed) {
         context.signal.throwIfAborted()
         try {
+          failed.recall(file, { size, mtimeNs })
           const { rows, latest } = readRequests(file, since, agentId)
           // The offset is the latest activity, so sessions active since are read again whole.
           context.commit(rows, {
@@ -197,9 +200,10 @@ export function createDevinReader(agentId: AgentId = AGENT_ID): LogReader {
             state: null,
           })
         } catch (error) {
+          await failed.add(file, error, { size, mtimeNs })
           const code = (error as { errcode?: number }).errcode
           if (code === undefined || !BUSY_CODES.has(code & 0xff)) throw error
-          context.log('info', `${file} is busy; it is read again at the next scan`)
+          context.log('info', `${file} is busy; it is read again later`)
         }
         context.done(bytes)
       }

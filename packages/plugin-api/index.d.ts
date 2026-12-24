@@ -881,7 +881,10 @@ export type PluginSettingValue = keyof KettuSettings extends never
 export interface KettuCalls {
   /** The newest plugin API version this Kettu speaks. */
   'api.version': { args: []; result: number }
-  /** The interface language. */
+  /**
+   * The language set on the computer Kettu runs on. An app that is open on it may show another: what
+   * it asks for says so in the event's `locale`.
+   */
   'app.locale': { args: []; result: PluginLocale }
   /** The window's color mode; null where Kettu runs without a window. */
   'app.colorMode': { args: []; result: 'light' | 'dark' | null }
@@ -2020,6 +2023,7 @@ export interface ViewRequest {
   view: string
   /** What the view was opened with, from an action's `open.params`; at most 8 entries of 200 characters. */
   params: Record<string, string>
+  /** The language of the app that asks, for this answer alone. */
   locale: PluginLocale
   /** With `sessions.summary`: what the view is shown beside. Left out without that permission. */
   context?: ViewContext
@@ -2107,6 +2111,7 @@ export interface UiMessage {
   /** The view the page is of, as the manifest names it. */
   view: string
   params: Record<string, string>
+  /** The language of the app that asks, for this answer alone. */
   locale: PluginLocale
   /** With `sessions.summary`: the session in front of the user and its project. */
   context?: ViewContext
@@ -2161,6 +2166,7 @@ export interface ViewActionRequest extends ViewRequest {
 export interface ActionRunRequest {
   /** The id the manifest declares the action by. */
   action: string
+  /** The language of the app that asks, for this answer alone. */
   locale: PluginLocale
   /** With `sessions.summary`: the session in front of the user and its project. */
   context?: ViewContext
@@ -2374,6 +2380,7 @@ export interface MentionSearchRequest {
   source: string
   /** What follows the `@`, at most 200 characters; empty right after the `@`. */
   query: string
+  /** The language of the app that asks, for this answer alone. */
   locale: PluginLocale
 }
 
@@ -2382,6 +2389,7 @@ export interface MentionContentRequest {
   source: string
   /** The `id` of the item. */
   item: string
+  /** The language of the app that asks, for this answer alone. */
   locale: PluginLocale
 }
 
@@ -2392,6 +2400,7 @@ export interface LinkCardRequest {
   url: string
   /** What the pattern's `{name}` parts matched, decoded, at most 200 characters each. */
   match: Record<string, string>
+  /** The language of the app that asks, for this answer alone. */
   locale: PluginLocale
 }
 
@@ -2571,6 +2580,7 @@ export interface TaskStepInfo {
  * than 100 events behind misses the next ones.
  */
 export interface KettuEvents {
+  /** The language set on the computer Kettu runs on changed. */
   'app.locale': { locale: PluginLocale }
   'app.colorMode': { colorMode: 'light' | 'dark' }
   /**
@@ -4787,6 +4797,7 @@ export interface SlotRunRequest {
   slot: SlotId
   /** The entry's `id` in the manifest. */
   id: string
+  /** The language of the app that asks, for this answer alone. */
   locale: PluginLocale
   /** For `menu.item`: the menu it was picked from. */
   in?: 'session' | 'project' | 'message' | 'composer'
@@ -4864,6 +4875,7 @@ export interface SlotItemRequest {
   slot: SlotId
   /** The entry's `id` in the manifest. */
   id: string
+  /** The language of the app that asks, for this answer alone. */
   locale: PluginLocale
   /** For `statusbar.item` and `board.status`, with `sessions.summary`: the session it shows in. */
   session?: SessionInfo
@@ -4874,6 +4886,7 @@ export interface SlotSearchRequest {
   id: string
   /** At most 500 characters. */
   query: string
+  /** The language of the app that asks, for this answer alone. */
   locale: PluginLocale
 }
 
@@ -4893,6 +4906,7 @@ export interface SlotSearchRow {
 export interface SlotExportRequest {
   /** The entry's `id` in the manifest. */
   id: string
+  /** The language of the app that asks, for this answer alone. */
   locale: PluginLocale
   of: 'conversation' | 'artifact'
   title: string

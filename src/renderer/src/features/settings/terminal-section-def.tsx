@@ -3,7 +3,6 @@
 import { ComputerTerminal01Icon, GitBranchIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useHostPlatform } from '@renderer/lib/host-platform'
-import { isMac } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import type { RowDef, SectionDef } from './model'
 import {
@@ -30,15 +29,14 @@ export function useTerminalSection(): SectionDef {
       group: group('shell', t('terminal.groups.shell')),
       render: () => <ShellPicker />,
     },
-  ]
-  if (!isMac) {
-    rows.push({
+    {
       id: 'ctrl-copy-paste',
       setting: 'terminal.ctrl-copy-paste',
+      ofWindow: true,
       group: group('shortcuts', t('terminal.groups.shortcuts')),
       render: () => <TerminalCtrlCopyPaste label={t('terminal.ctrlCopyPaste.name')} />,
-    })
-  }
+    },
+  ]
   return {
     id: 'terminal',
     title: t('sections.terminal'),

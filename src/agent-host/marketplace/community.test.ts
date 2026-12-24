@@ -78,6 +78,8 @@ const sha = (data: string | Buffer) => createHash('sha256').update(data).digest(
 const SKILL = '---\nname: changelog-writer\ndescription: One line per change.\n---\n\nWrite it.\n'
 
 interface Fake {
+  /** The service takes every call and answers none. */
+  silent?: boolean
   shared?: MarketSharedListing
   calls: MarketCall[]
   listings: Record<string, MarketListing | MarketCallError>
@@ -124,6 +126,7 @@ function service(
     kept: () => [],
     call: (async (call: MarketCall) => {
       f.calls.push(call)
+      if (f.silent) return new Promise(() => {})
       switch (call.kind) {
         case 'directory':
           return call.cursor
@@ -283,6 +286,24 @@ describe('writeFolder', () => {
 })
 
 describe('MarketCommunityService', () => {
+  it('ends a search the service never answers, with the reason', async () => {
+    vi.useFakeTimers()
+    try {
+      const f = fake({ directory: [listing()], silent: true })
+      const community = service(f)
+      let page: Awaited<ReturnType<typeof community.directory>> | undefined
+      void community.directory({ q: 'nothing' }).then((answer) => (page = answer))
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(page).toMatchObject({ items: [], yours: [] })
+      expect(page?.error).toMatch(/did not answer in 20 s/)
+      // The failure is not kept as the answer to the same search.
+      f.silent = false
+      expect((await community.directory({ q: 'nothing' })).items).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('reads no file and runs nothing before Install', async () => {
     const f = fake({ directory: [listing()] })
     const community = service(f)

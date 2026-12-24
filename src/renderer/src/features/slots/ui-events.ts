@@ -89,7 +89,7 @@ export function receivePluginUiEvent(event: HostEvent, hostId: string | null): b
   if (event.type === 'plugins.badges') receivePluginBadges(hostId, event.badges)
   else if (event.type === 'plugins.ui') answer(event, hostId)
   else if (event.type === 'plugins.items')
-    receivePluginItems({ ...event, hostId }, event.shows, event.again)
+    receivePluginItems({ ...event, hostId }, event.shows, event)
   else return false
   return true
 }
