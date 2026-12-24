@@ -204,6 +204,7 @@ describe('commit action validation and stderr parsing', () => {
   it('grants paired computers and plugins the same access tier as git.commitChanges', () => {
     const hostMethodSet = new Set<string>(HOST_METHODS)
     const gitWriteOpen = new Set<string>(HOST_METHODS_OPEN['git.write'])
+    const gitReadOpen = new Set<string>(HOST_METHODS_OPEN['git.read'])
 
     expect(forbiddenToDevices('git.commitChanges', { projectPath: '/repo' })).toBe(false)
     for (const method of GIT_COMMIT_ACTION_METHODS) {
@@ -211,7 +212,9 @@ describe('commit action validation and stderr parsing', () => {
       expect(forbiddenToDevices(method, { projectPath: '/repo' })).toBe(false)
       expect(isOtherHostMethod(method)).toBe(true)
       expect(isDirectRemoteMethod(method)).toBe(true)
-      expect(gitWriteOpen.has(method)).toBe(true)
+      expect(
+        method === 'git.compareWorkingTree' ? gitReadOpen.has(method) : gitWriteOpen.has(method),
+      ).toBe(true)
       expect(method in HOST_REQUEST_LIMITS).toBe(true)
     }
   })
@@ -864,5 +867,43 @@ describe('commit actions on a git repository', () => {
     )
     const recovered = await emptyRepo.service.abortOperation(emptyRepo.fixture.repo, 'cherry-pick')
     expect(recovered.status.operation).toBeNull()
+  })
+
+  it('compares any commit against the working tree (tracked edits and untracked files)', async () => {
+    const { fixture, service } = await setup()
+    const baseOid = gitSync(fixture.repo, 'rev-parse', 'HEAD')
+
+    await writeFile(path.join(fixture.repo, 'a.txt'), 'v1\nline2\n')
+    gitSync(fixture.repo, 'add', 'a.txt')
+    gitSync(fixture.repo, 'commit', '-q', '-m', 'Update a')
+
+    // Add both a working-tree edit and an untracked file.
+    await writeFile(path.join(fixture.repo, 'a.txt'), 'v2\nline2\nline3\n')
+    await writeFile(path.join(fixture.repo, 'untracked.txt'), 'hello\nworld\n')
+
+    const files = await service.compareWorkingTree(fixture.repo, baseOid)
+    expect(files.map((file) => ({ path: file.path, status: file.status }))).toEqual([
+      { path: 'a.txt', status: 'modified' },
+      { path: 'untracked.txt', status: 'untracked' },
+    ])
+    expect(files.find((file) => file.path === 'untracked.txt')?.insertions).toBe(2)
+
+    const diff = await service.fileDiff(fixture.repo, 'a.txt', null, baseOid, undefined, true)
+    expect(diff.oldText).toBe('base\n')
+    expect(diff.newText).toBe('v2\nline2\nline3\n')
+
+    const untrackedDiff = await service.fileDiff(
+      fixture.repo,
+      'untracked.txt',
+      null,
+      baseOid,
+      undefined,
+      true,
+    )
+    expect(untrackedDiff.oldText).toBeNull()
+    expect(untrackedDiff.newText).toBe('hello\nworld\n')
+
+    // Invalid commit id is rejected before reaching git.
+    await expectHostError(service.compareWorkingTree(fixture.repo, '--all'), 'invalid_params')
   })
 })

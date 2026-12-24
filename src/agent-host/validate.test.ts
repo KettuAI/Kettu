@@ -3846,6 +3846,60 @@ describe('computer use requests', () => {
       rejects(() => posix[method]({ projectPath: '/p', kind: '' }))
       rejects(() => posix[method]({ projectPath: '/p', kind: 1 }))
     }
+
+    expect(posix['git.compareWorkingTree']({ projectPath: '/p', oid: oid.slice(0, 7) })).toEqual({
+      projectPath: '/p',
+      oid: oid.slice(0, 7),
+    })
+    rejects(() => posix['git.compareWorkingTree']({ projectPath: 'relative', oid }))
+    rejects(() => posix['git.compareWorkingTree']({ projectPath: '/p', oid: 'HEAD' }))
+    rejects(() => posix['git.compareWorkingTree']({ projectPath: '/p', oid: '--stat' }))
+
+    for (const method of ['git.fileDiff', 'git.diffImages'] as const) {
+      expect(
+        posix[method]({
+          projectPath: '/p',
+          path: 'a.txt',
+          oldPath: null,
+          ref: oid,
+          toWorkingTree: true,
+        }),
+      ).toEqual({
+        projectPath: '/p',
+        path: 'a.txt',
+        oldPath: null,
+        ref: oid,
+        toWorkingTree: true,
+      })
+      rejects(() =>
+        posix[method]({
+          projectPath: '/p',
+          path: 'a.txt',
+          oldPath: null,
+          ref: null,
+          toWorkingTree: true,
+        }),
+      )
+    }
+
+    expect(
+      posix['git.createBranchWorktree']({
+        projectPath: '/p',
+        branch: 'feat/from-commit',
+        from: oid.slice(0, 7),
+      }),
+    ).toEqual({
+      projectPath: '/p',
+      branch: 'feat/from-commit',
+      from: oid.slice(0, 7),
+    })
+    rejects(() =>
+      posix['git.createBranchWorktree']({
+        projectPath: '/p',
+        branch: 'feat/from-commit',
+        from: '--all',
+      }),
+    )
   })
 
   it('validates git.switchBranch options and git.createBranchWorktree parameters (#11087)', () => {

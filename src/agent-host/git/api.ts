@@ -110,6 +110,7 @@ export interface GitServiceApi {
     projectPath: string,
     params: {
       branch: string
+      from?: string
       bringChanges?: boolean
       stashMessage?: string
       createWorktree: (
@@ -167,6 +168,8 @@ export interface GitServiceApi {
   ): Promise<GitCommitActionResult>
   /** Aborts a stopped cherry-pick or revert, restoring the state before it began. */
   abortOperation(projectPath: string, kind?: GitResumableOperation): Promise<GitOperation>
+  /** Lists files differing between commit `oid` and the working tree (including untracked). */
+  compareWorkingTree(projectPath: string, oid: string): Promise<ChangedFile[]>
   /** Opens a pull request, or finds the open one that stands in its way, with `existing` set. */
   createPullRequest(
     projectPath: string,
@@ -203,6 +206,7 @@ export interface GitServiceApi {
     ref: string | null,
     /** The encoding the user chose for a file, by its absolute path. */
     choiceOf?: (file: string) => Promise<EncodingChoice>,
+    toWorkingTree?: boolean,
   ): Promise<FileDiff>
   /** Both sides of a changed picture, or null when either cannot be shown. */
   diffImages(
@@ -210,6 +214,7 @@ export interface GitServiceApi {
     path: string,
     oldPath: string | null,
     ref: string | null,
+    toWorkingTree?: boolean,
   ): Promise<DiffImages | null>
   /** The root of the repository `projectPath` is in, or null outside one. */
   repositoryRoot(projectPath: string): Promise<string | null>

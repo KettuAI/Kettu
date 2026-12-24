@@ -642,6 +642,7 @@ export const GIT_COMMIT_ACTION_METHODS = [
   'git.revert',
   'git.continueOperation',
   'git.abortOperation',
+  'git.compareWorkingTree',
 ] as const
 
 export interface GitStashContract {
@@ -699,6 +700,11 @@ export interface GitCommitActionContract {
   'git.abortOperation': {
     params: { projectPath: string; kind?: GitResumableOperation }
     result: GitOperation
+  }
+  // Lists files differing between commit `oid` and the working tree (including untracked files).
+  'git.compareWorkingTree': {
+    params: { projectPath: string; oid: string }
+    result: ChangedFile[]
   }
 }
 
@@ -1744,15 +1750,28 @@ export function planDefaultBranchPrSteps(
 }
 
 export interface GitDiffContract {
-  // ref null: the working tree against HEAD; otherwise the commit against its first parent.
+  // ref null: the working tree against HEAD; otherwise the commit against its first parent
+  // (or against the working tree when `toWorkingTree` is true).
   'git.fileDiff': {
-    params: { projectPath: string; path: string; oldPath: string | null; ref: string | null }
+    params: {
+      projectPath: string
+      path: string
+      oldPath: string | null
+      ref: string | null
+      toWorkingTree?: boolean
+    }
     result: FileDiff
   }
   // Both sides of a changed picture; null when either cannot be shown. A host up to
   // 0.1.106 has no such method.
   'git.diffImages': {
-    params: { projectPath: string; path: string; oldPath: string | null; ref: string | null }
+    params: {
+      projectPath: string
+      path: string
+      oldPath: string | null
+      ref: string | null
+      toWorkingTree?: boolean
+    }
     result: DiffImages | null
   }
 }

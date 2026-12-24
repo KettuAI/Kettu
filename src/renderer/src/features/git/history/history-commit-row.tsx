@@ -1,10 +1,12 @@
-import { memo, useCallback, useMemo, type MouseEvent, type ReactNode } from 'react'
+import { memo, useCallback, useMemo, useState, type MouseEvent, type ReactNode } from 'react'
+import { MoreHorizontalIcon } from '@hugeicons/core-free-icons'
 import type { BranchGraphCommit } from '@shared/git'
 import { HISTORY_WIP_OID, type HistoryScope } from '@shared/git-history-graph'
 import { fullTime, mediumAgo } from '@renderer/lib/format'
 import { useClock } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
-import { GitRowMain } from '../parts/list'
+import { GitIconButton } from '../parts/button'
+import { GitRowEnd, GitRowMain } from '../parts/list'
 import { HistoryRefBadges } from './history-ref-badges'
 
 export interface HistoryCommitRowProps {
@@ -32,11 +34,16 @@ export interface HistoryCommitRowProps {
   refPlacement?: 'after-subject' | 'before-subject'
   /** Rounded compact row in the side pane, or full-bleed row in table views. */
   variant?: 'list' | 'table'
+  /** True while this row's context or More menu is open so its row action stays revealed. */
+  actionsOpen?: boolean
+  /** Accessible label for the row's More button. */
+  moreLabel?: string
   /** Inline style (typically virtualized vertical transform). */
   style?: React.CSSProperties
   registerRowRef?: (oid: string, el: HTMLButtonElement | null) => void
   onSelect: (oid: string) => void
   onContextMenu?: (event: MouseEvent<HTMLElement>, commit: BranchGraphCommit) => void
+  onOpenMenu?: (anchor: HTMLElement, commit: BranchGraphCommit) => void
 }
 
 const HistoryCommitTime = memo(function HistoryCommitTime({
@@ -87,11 +94,20 @@ export const HistoryCommitRow = memo(function HistoryCommitRow({
   trailingSlot,
   refPlacement = 'after-subject',
   variant = 'list',
+  actionsOpen = false,
+  moreLabel = 'More',
   style,
   registerRowRef,
   onSelect,
   onContextMenu,
+  onOpenMenu,
 }: HistoryCommitRowProps) {
+  const [actionsMounted, setActionsMounted] = useState(selected || actionsOpen)
+  if ((selected || actionsOpen) && !actionsMounted) setActionsMounted(true)
+
+  const armActions = useCallback(() => {
+    setActionsMounted(true)
+  }, [])
   const setRef = useCallback(
     (el: HTMLButtonElement | null) => registerRowRef?.(commit.oid, el),
     [commit.oid, registerRowRef],
@@ -102,6 +118,13 @@ export const HistoryCommitRow = memo(function HistoryCommitRow({
       onContextMenu?.(event, commit)
     },
     [commit, onContextMenu],
+  )
+  const handleOpenMore = useCallback(
+    (event: MouseEvent<HTMLButtonElement>) => {
+      event.stopPropagation()
+      onOpenMenu?.(event.currentTarget, commit)
+    },
+    [commit, onOpenMenu],
   )
 
   const badges =
@@ -115,12 +138,21 @@ export const HistoryCommitRow = memo(function HistoryCommitRow({
       />
     ) : null
 
+  const showRowMenu = onOpenMenu !== undefined && variant === 'list'
+  const trailing = trailingSlot ?? (
+    <HistoryCommitTime authoredAt={commit.authoredAt} language={language} />
+  )
+
   return (
     <div
       data-history-row={commit.oid}
       data-selected={selected || undefined}
+      data-actions={actionsOpen || undefined}
       data-search-dim={dimmed || undefined}
       data-search-match={activeMatch || undefined}
+      onPointerEnter={showRowMenu ? armActions : undefined}
+      onPointerDown={showRowMenu ? armActions : undefined}
+      onFocus={showRowMenu ? armActions : undefined}
       onContextMenu={onContextMenu ? handleContextMenu : undefined}
       style={variant === 'list' ? { ...style, paddingInlineStart: graphWidth } : style}
       className={cn(
@@ -150,8 +182,27 @@ export const HistoryCommitRow = memo(function HistoryCommitRow({
         </span>
         {refPlacement === 'after-subject' && badges}
         {authorSlot}
-        {trailingSlot ?? <HistoryCommitTime authoredAt={commit.authoredAt} language={language} />}
+        {!showRowMenu && trailing}
       </GitRowMain>
+      {showRowMenu && (
+        <GitRowEnd
+          slots={1}
+          counts={trailing}
+          actions={
+            actionsMounted ? (
+              <GitIconButton
+                inRow
+                icon={MoreHorizontalIcon}
+                label={moreLabel}
+                data-history-row-more={commit.oid}
+                aria-haspopup="menu"
+                aria-expanded={actionsOpen}
+                onClick={handleOpenMore}
+              />
+            ) : null
+          }
+        />
+      )}
     </div>
   )
 })

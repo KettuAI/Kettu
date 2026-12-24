@@ -102,6 +102,14 @@
   + .kg-row__counts {
   opacity: 0;
 }
+@media (hover: none) {
+  .kg-row[data-selected] .kg-row__actions {
+    opacity: 1;
+  }
+  .kg-row[data-selected] .kg-row__actions:not(:empty) + .kg-row__counts {
+    opacity: 0;
+  }
+}
 .kg-row__counts {
   pointer-events: none;
 }

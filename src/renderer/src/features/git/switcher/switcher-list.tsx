@@ -1,9 +1,20 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+} from 'react'
 import {
   Add01Icon,
   ArrowRight01Icon,
   Cancel01Icon,
   CloudIcon,
+  Copy01Icon,
+  FolderLinksIcon,
   GitBranchIcon,
   Search01Icon,
   Tick02Icon,
@@ -21,12 +32,21 @@ import {
   type SwitcherSelectableItem,
 } from '@shared/branch-switcher-model'
 import { Trans } from '@renderer/components/trans'
+import {
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuShortcut,
+} from '@renderer/components/ui/dropdown-menu'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { VirtualRows } from '@renderer/features/files/virtual-rows'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { copyOrTell } from '@renderer/lib/clipboard'
+import { hostPath } from '@renderer/lib/host-paths'
+import { formatShortcut, isMod } from '@renderer/lib/platform'
 import { useUiScale } from '@renderer/lib/ui-scale'
 import { cn } from '@renderer/lib/utils'
 import { GitSection } from '../parts/bar'
+import { GitContextMenu, pointAnchor, type PointAnchor } from '../parts/context-menu'
 import { GIT_ROW_HEIGHT, gitRowsGlide, gitVirtualRowsGlide } from '../parts/list-rows'
 
 const MAX_VISIBLE_ROWS = 11
@@ -80,6 +100,7 @@ function LocalBranchRow({
   optionId,
   onHover,
   onSelect,
+  onContextMenu,
 }: {
   item: SwitcherLocalBranchItem
   selected: boolean
@@ -87,6 +108,7 @@ function LocalBranchRow({
   optionId: string
   onHover: () => void
   onSelect: () => void
+  onContextMenu: (event: MouseEvent<HTMLButtonElement>) => void
 }) {
   const { t } = useTranslation('git')
   return (
@@ -101,6 +123,7 @@ function LocalBranchRow({
       onPointerMove={onHover}
       onMouseDown={(event) => event.preventDefault()}
       onClick={onSelect}
+      onContextMenu={onContextMenu}
       className="kg-row w-full cursor-default text-left text-ui outline-none disabled:opacity-50"
     >
       <Glyph icon={GitBranchIcon} size={14} className="shrink-0 text-icon" />
@@ -127,6 +150,7 @@ function RemoteBranchRow({
   optionId,
   onHover,
   onSelect,
+  onContextMenu,
 }: {
   item: SwitcherRemoteBranchItem
   selected: boolean
@@ -134,6 +158,7 @@ function RemoteBranchRow({
   optionId: string
   onHover: () => void
   onSelect: () => void
+  onContextMenu: (event: MouseEvent<HTMLButtonElement>) => void
 }) {
   return (
     <button
@@ -147,6 +172,7 @@ function RemoteBranchRow({
       onPointerMove={onHover}
       onMouseDown={(event) => event.preventDefault()}
       onClick={onSelect}
+      onContextMenu={onContextMenu}
       className="kg-row w-full cursor-default text-left text-ui outline-none disabled:opacity-50"
     >
       <Glyph icon={CloudIcon} size={14} className="shrink-0 text-icon" />
@@ -244,6 +270,11 @@ export function SwitcherListView({
     mode: 'keyboard',
   })
   const [reveal, setReveal] = useState<{ query: string; index: number; token: number } | null>(null)
+  const [branchMenu, setBranchMenu] = useState<{
+    item: SwitcherLocalBranchItem | SwitcherRemoteBranchItem
+    anchor: PointAnchor
+  } | null>(null)
+  const [branchMenuOpen, setBranchMenuOpen] = useState(false)
 
   const activeId = useMemo(() => {
     if (picked.query === query && picked.id !== null && model.byId.has(picked.id)) {
@@ -292,6 +323,17 @@ export function SwitcherListView({
 
   const onInputKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return
+    if (isMod(event) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'c') {
+      const input = event.currentTarget
+      if (input.selectionStart === input.selectionEnd) {
+        const item = activeId ? model.byId.get(activeId) : undefined
+        if (item && (item.kind === 'local' || item.kind === 'remote')) {
+          event.preventDefault()
+          void copyOrTell(item.kind === 'local' ? item.name : item.branch)
+          return
+        }
+      }
+    }
     if (event.key === 'ArrowDown') {
       event.preventDefault()
       moveSelection(stepSwitcherActiveId(model.selectableIds, activeId, 1))
@@ -330,6 +372,20 @@ export function SwitcherListView({
   const listHeight = Math.min(model.rows.length, MAX_VISIBLE_ROWS) * rowPx
   const optionDomId = (id: string): string => `${listId}-${id}`
 
+  const openBranchMenu = useCallback(
+    (
+      event: MouseEvent<HTMLButtonElement>,
+      item: SwitcherLocalBranchItem | SwitcherRemoteBranchItem,
+    ) => {
+      event.preventDefault()
+      event.stopPropagation()
+      hoverItem(item.id)
+      setBranchMenu({ item, anchor: pointAnchor(event.clientX, event.clientY) })
+      setBranchMenuOpen(true)
+    },
+    [hoverItem],
+  )
+
   const renderRow = (row: SwitcherListRow) => {
     if (row.kind === 'section') {
       return (
@@ -349,6 +405,7 @@ export function SwitcherListView({
           optionId={optionDomId(row.id)}
           onHover={() => hoverItem(row.id)}
           onSelect={() => onSelectItem(row)}
+          onContextMenu={(event) => openBranchMenu(event, row)}
         />
       )
     }
@@ -361,6 +418,7 @@ export function SwitcherListView({
         optionId={optionDomId(row.id)}
         onHover={() => hoverItem(row.id)}
         onSelect={() => onSelectItem(row)}
+        onContextMenu={(event) => openBranchMenu(event, row)}
       />
     )
   }
@@ -450,6 +508,77 @@ export function SwitcherListView({
             />
           </div>
         </div>
+      )}
+
+      {branchMenu && (
+        <GitContextMenu
+          open={branchMenuOpen}
+          anchor={branchMenu.anchor}
+          onOpenChange={setBranchMenuOpen}
+          onClosed={() => setBranchMenu(null)}
+        >
+          {branchMenu.item.kind === 'local' ? (
+            <>
+              {!branchMenu.item.current && (
+                <>
+                  <DropdownMenuItem
+                    disabled={busy}
+                    onClick={() => onSelectItem(branchMenu.item)}
+                  >
+                    <Glyph
+                      icon={branchMenu.item.worktree ? FolderLinksIcon : GitBranchIcon}
+                      size={14}
+                    />
+                    <span className="min-w-0 flex-1 truncate">
+                      {t(
+                        branchMenu.item.worktree
+                          ? 'switcher.worktreeOptions'
+                          : 'switcher.switchToBranch',
+                      )}
+                    </span>
+                    <DropdownMenuShortcut>↩</DropdownMenuShortcut>
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                </>
+              )}
+              <DropdownMenuItem
+                onClick={() => void copyOrTell((branchMenu.item as SwitcherLocalBranchItem).name)}
+              >
+                <Glyph icon={Copy01Icon} size={14} />
+                <span className="min-w-0 flex-1 truncate">{t('pane.copyBranch')}</span>
+                <DropdownMenuShortcut>{formatShortcut('Mod+C')}</DropdownMenuShortcut>
+              </DropdownMenuItem>
+              {branchMenu.item.worktree && (
+                <DropdownMenuItem
+                  onClick={() =>
+                    void copyOrTell(hostPath((branchMenu.item as SwitcherLocalBranchItem).worktree!))
+                  }
+                >
+                  <Glyph icon={FolderLinksIcon} size={14} />
+                  <span className="min-w-0 flex-1 truncate">{t('switcher.copyWorktreePath')}</span>
+                </DropdownMenuItem>
+              )}
+            </>
+          ) : (
+            <>
+              <DropdownMenuItem disabled={busy} onClick={() => onSelectItem(branchMenu.item)}>
+                <Glyph icon={CloudIcon} size={14} />
+                <span className="min-w-0 flex-1 truncate">{t('switcher.checkoutLocally')}</span>
+                <DropdownMenuShortcut>↩</DropdownMenuShortcut>
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                onClick={() =>
+                  void copyOrTell((branchMenu.item as SwitcherRemoteBranchItem).branch)
+                }
+              >
+                <Glyph icon={Copy01Icon} size={14} />
+                <span className="min-w-0 flex-1 truncate">{t('pane.copyBranch')}</span>
+                <DropdownMenuShortcut>{formatShortcut('Mod+C')}</DropdownMenuShortcut>
+              </DropdownMenuItem>
+            </>
+          )}
+        </GitContextMenu>
       )}
     </div>
   )

@@ -356,6 +356,7 @@ export const HOST_METHODS_OPEN = {
     'git.incoming',
     'git.fileDiff',
     'git.diffImages',
+    'git.compareWorkingTree',
     'git.branches',
     'git.graph',
     'git.stashes',

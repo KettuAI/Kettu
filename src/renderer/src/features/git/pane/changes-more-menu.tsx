@@ -1,3 +1,4 @@
+import { useState, type MouseEvent } from 'react'
 import {
   ArchiveArrowDownIcon,
   ArchiveArrowUpIcon,
@@ -21,6 +22,8 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { shortAgo } from '@renderer/lib/format'
 import { useNow } from '@renderer/lib/use-now'
 import { openGitDialog, useGitStore } from '@renderer/stores/git'
+import { GitContextMenu, pointAnchor, type PointAnchor } from '../parts/context-menu'
+import { StashContextMenuItems } from '../parts/stash-menu'
 import { runStep } from '../steps'
 import {
   setChangesFlatView,
@@ -52,6 +55,10 @@ export function ChangesMoreItems({
   const now = useNow()
   const { projectPath, changes, head, operation } = status
   const running = useGitStore((s) => s.running[projectPath] ?? null)
+  const [stashMenu, setStashMenu] = useState<{ entry: StashEntry; anchor: PointAnchor } | null>(
+    null,
+  )
+  const [stashMenuOpen, setStashMenuOpen] = useState(false)
 
   const blocked = !!operation || changes.conflicted > 0
   const unborn = head.oid === null
@@ -86,6 +93,13 @@ export function ChangesMoreItems({
       entries,
       ...(hasAmbiguous ? {} : { paths: entries.map((entry) => entry.path) }),
     })
+  }
+
+  const openStashContextMenu = (event: MouseEvent<HTMLElement>, entry: StashEntry): void => {
+    event.preventDefault()
+    event.stopPropagation()
+    setStashMenu({ entry, anchor: pointAnchor(event.clientX, event.clientY) })
+    setStashMenuOpen(true)
   }
 
   return (
@@ -125,6 +139,7 @@ export function ChangesMoreItems({
                 key={`${entry.ref}:${entry.oid}`}
                 disabled={blocked || running !== null}
                 onClick={() => void applyOrPop(entry, 'stashPop')}
+                onContextMenu={(event) => openStashContextMenu(event, entry)}
               >
                 <Glyph icon={ArchiveArrowUpIcon} />
                 <span className="min-w-0 flex-1 truncate" title={entry.message}>
@@ -209,6 +224,23 @@ export function ChangesMoreItems({
         <Glyph icon={Delete02Icon} />
         {t('pane.changes.discardAll')}
       </DropdownMenuItem>
+      {stashMenu && (
+        <GitContextMenu
+          open={stashMenuOpen}
+          anchor={stashMenu.anchor}
+          onOpenChange={setStashMenuOpen}
+          onClosed={() => setStashMenu(null)}
+        >
+          <StashContextMenuItems
+            entry={stashMenu.entry}
+            blocked={blocked}
+            busy={running !== null}
+            onPop={(entry) => void applyOrPop(entry, 'stashPop')}
+            onApply={(entry) => void applyOrPop(entry, 'stashApply')}
+            onDrop={(entry) => openGitDialog(projectPath, { kind: 'dropStash', entry })}
+          />
+        </GitContextMenu>
+      )}
     </>
   )
 }

@@ -277,6 +277,7 @@
     "previous": "上一处改动",
     "next": "下一处改动",
     "position": "{{current}} / {{total}}",
+    "workingTree": "工作区",
     "openFile": "打开文件",
     "style": "差异显示方式",
     "unified": "统一",

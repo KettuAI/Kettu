@@ -652,20 +652,32 @@ export function projectsValidators(
     },
     'git.fileDiff': (params) => {
       const o = fields(params)
+      const ref = o.ref === null || o.ref === undefined ? null : objectId(o, 'ref')
+      const toWorkingTree = optionalFlag(o, 'toWorkingTree')
+      if (toWorkingTree === true && ref === null) {
+        throw invalidParams('toWorkingTree requires a commit ref')
+      }
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
         path: gitPath(o, 'path'),
         oldPath: o.oldPath === null || o.oldPath === undefined ? null : gitPath(o, 'oldPath'),
-        ref: o.ref === null || o.ref === undefined ? null : objectId(o, 'ref'),
+        ref,
+        ...(toWorkingTree === undefined ? {} : { toWorkingTree }),
       }
     },
     'git.diffImages': (params) => {
       const o = fields(params)
+      const ref = o.ref === null || o.ref === undefined ? null : objectId(o, 'ref')
+      const toWorkingTree = optionalFlag(o, 'toWorkingTree')
+      if (toWorkingTree === true && ref === null) {
+        throw invalidParams('toWorkingTree requires a commit ref')
+      }
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
         path: gitPath(o, 'path'),
         oldPath: o.oldPath === null || o.oldPath === undefined ? null : gitPath(o, 'oldPath'),
-        ref: o.ref === null || o.ref === undefined ? null : objectId(o, 'ref'),
+        ref,
+        ...(toWorkingTree === undefined ? {} : { toWorkingTree }),
       }
     },
     'git.branches': project,
@@ -751,6 +763,7 @@ export function projectsValidators(
       if (switchBranchNameProblem(branch, MAX_BRANCH_LENGTH) !== null) {
         throw invalidParams('branch is not a valid worktree branch name')
       }
+      const from = o.from === undefined ? undefined : objectId(o, 'from')
       const bringChanges = optionalFlag(o, 'bringChanges')
       let stashMessage: string | undefined
       if (o.stashMessage !== undefined) {
@@ -764,6 +777,7 @@ export function projectsValidators(
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
         branch,
+        ...(from !== undefined ? { from } : {}),
         ...(bringChanges !== undefined ? { bringChanges } : {}),
         ...(stashMessage !== undefined ? { stashMessage } : {}),
       }
@@ -903,6 +917,13 @@ export function projectsValidators(
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
         ...(kind === undefined ? {} : { kind }),
+      }
+    },
+    'git.compareWorkingTree': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        oid: objectId(o, 'oid'),
       }
     },
     'git.pullRequest': (params) => {

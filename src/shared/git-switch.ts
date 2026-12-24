@@ -78,6 +78,8 @@ export interface SwitchBranchParams extends SwitchBranchOptions {
 export interface CreateBranchWorktreeParams {
   projectPath: string
   branch: string
+  /** Optional commit id to cut the new worktree branch from; defaults to HEAD. */
+  from?: string
   bringChanges?: boolean
   stashMessage?: string
 }

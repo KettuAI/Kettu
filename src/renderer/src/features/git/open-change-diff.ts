@@ -9,6 +9,8 @@ import { peekFileDiff } from './use-git-data'
 export interface OpenChangeDiffOptions extends OpenDocOptions {
   /** Owning panel project folder when `status.projectPath` is a nested or added repository. */
   panelProjectPath?: string
+  /** When true with a non-null `commit`, compares that commit against the working tree. */
+  toWorkingTree?: boolean
 }
 
 /** Computes a file's path relative to `panelProjectPath` when `repoRoot` is nested inside it. */
@@ -33,7 +35,7 @@ export function openChangeDiff(
   commit: string | null,
   options: OpenChangeDiffOptions = { preview: true },
 ): void {
-  const { panelProjectPath, ...docOptions } = options
+  const { panelProjectPath, toWorkingTree, ...docOptions } = options
   const root = status.repo?.root ?? status.projectPath
   const isSubRepo = !!panelProjectPath && !sameRepoPath(status.projectPath, panelProjectPath)
   const targetProject = isSubRepo ? panelProjectPath : status.projectPath
@@ -42,6 +44,7 @@ export function openChangeDiff(
     path: file.path,
     oldPath: file.oldPath,
     ref: commit,
+    ...(toWorkingTree && commit !== null ? { toWorkingTree: true } : {}),
     projectFile:
       file.status === 'deleted'
         ? null

@@ -4,9 +4,11 @@
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
+  GIT_CHANGES_LIMIT,
   isValidBranchName,
   isValidTagName,
   MAX_TAG_MESSAGE_LENGTH,
+  type ChangedFile,
   type GitCommitActionFailure,
   type GitCommitActionResult,
   type GitOperation,
@@ -16,8 +18,17 @@ import {
 import type { GitServiceApi } from './api'
 import { HostError } from '../errors'
 import { t } from '../i18n'
-import { commandFailureText, failureText, GIT_TIMEOUT_MS, type Exec, type ExecResult } from './exec'
+import {
+  commandFailureText,
+  expectOk,
+  failureText,
+  GIT_TIMEOUT_MS,
+  type Exec,
+  type ExecResult,
+} from './exec'
 import { COMMIT_TIMEOUT_MS, logOf, SWITCH_TIMEOUT_MS } from './operations'
+import { parseNameStatus, parseNumstat, withLineCounts } from './parse'
+import { countUntrackedFileLines, UNTRACKED_LINE_COUNT_LIMIT } from './untracked-lines'
 
 const COMMIT_OID_RE = /^[0-9a-f]{4,64}$/i
 const FULL_OID_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i
@@ -142,7 +153,7 @@ function overwrittenError(files: string[], log: string): HostError {
   })
 }
 
-async function resolveCommitOid(exec: Exec, root: string, rawOid: string): Promise<string> {
+export async function resolveCommitOid(exec: Exec, root: string, rawOid: string): Promise<string> {
   const oid = checkCommitOid(rawOid)
   const result = await exec('git', ['rev-parse', '--verify', '--quiet', `${oid}^{commit}`], {
     cwd: root,
@@ -517,6 +528,57 @@ export async function abortCommitOperation(
   throw timeoutOrError(kind, SWITCH_TIMEOUT_MS, result)
 }
 
+/**
+ * Lists files differing between commit `rawOid` and the working tree, including untracked files
+ * not present in the commit, capped at `GIT_CHANGES_LIMIT`.
+ */
+export async function readCommitToWorkingTreeFiles(
+  exec: Exec,
+  root: string,
+  rawOid: string,
+): Promise<ChangedFile[]> {
+  const resolvedOid = await resolveCommitOid(exec, root, rawOid)
+  const git = (args: readonly string[]): Promise<ExecResult> =>
+    exec('git', args, { cwd: root, timeoutMs: GIT_TIMEOUT_MS })
+  const [names, numbers, untracked] = await Promise.all([
+    git(['diff', '--no-ext-diff', '-z', '-M', '--name-status', resolvedOid, '--']),
+    git(['diff', '--no-ext-diff', '-z', '-M', '--numstat', resolvedOid, '--']),
+    git(['ls-files', '--others', '--exclude-standard', '-z']),
+  ])
+  const tracked = withLineCounts(
+    parseNameStatus(expectOk('git diff', names).stdout),
+    parseNumstat(expectOk('git diff', numbers).stdout),
+  )
+  const files: ChangedFile[] = tracked.slice(0, GIT_CHANGES_LIMIT)
+  const remaining = GIT_CHANGES_LIMIT - files.length
+  if (remaining <= 0) return files
+
+  const seen = new Set(files.map((file) => file.path))
+  const untrackedPaths: string[] = []
+  for (const path of expectOk('git ls-files', untracked).stdout.split('\0')) {
+    if (!path || seen.has(path)) continue
+    seen.add(path)
+    untrackedPaths.push(path)
+    if (untrackedPaths.length >= remaining) break
+  }
+  if (untrackedPaths.length === 0) return files
+
+  const counts = await countUntrackedFileLines(root, untrackedPaths, {
+    limit: UNTRACKED_LINE_COUNT_LIMIT,
+  })
+  for (const path of untrackedPaths) {
+    const insertions = counts.get(path) ?? null
+    files.push({
+      path,
+      oldPath: null,
+      status: 'untracked',
+      insertions,
+      deletions: insertions === null ? null : 0,
+    })
+  }
+  return files
+}
+
 export interface CommitActionsDeps {
   exec: Exec
   locked<T>(
@@ -525,11 +587,18 @@ export interface CommitActionsDeps {
   ): Promise<{ status: GitStatus; value: T }>
   exclusive(projectPath: string, run: (status: GitStatus) => Promise<string>): Promise<GitOperation>
   checkWorkingTree(status: GitStatus): string
+  readRepo(projectPath: string): Promise<string>
 }
 
 export type CommitActionsApi = Pick<
   GitServiceApi,
-  'createBranch' | 'createTag' | 'cherryPick' | 'revert' | 'continueOperation' | 'abortOperation'
+  | 'createBranch'
+  | 'createTag'
+  | 'cherryPick'
+  | 'revert'
+  | 'continueOperation'
+  | 'abortOperation'
+  | 'compareWorkingTree'
 >
 
 /** Binds commit-level write actions to the git service's per-repository lock and status checks. */
@@ -538,6 +607,7 @@ export function createCommitActions({
   locked,
   exclusive,
   checkWorkingTree,
+  readRepo,
 }: CommitActionsDeps): CommitActionsApi {
   return {
     createBranch(projectPath, branch, from, checkout = true) {
@@ -589,6 +659,11 @@ export function createCommitActions({
         const active = resolveResumableOperation(status.operation, kind)
         return abortCommitOperation(exec, status.repo.root, active)
       })
+    },
+
+    async compareWorkingTree(projectPath, oid) {
+      const root = await readRepo(projectPath)
+      return readCommitToWorkingTreeFiles(exec, root, oid)
     },
   }
 }

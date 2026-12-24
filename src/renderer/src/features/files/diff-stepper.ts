@@ -14,6 +14,7 @@ import type { ChangedFile } from '@shared/git'
 import { conflictsFirst } from '@renderer/features/git/change-order'
 import { openChangeDiff } from '@renderer/features/git/open-change-diff'
 import { useChanges, useCommit } from '@renderer/features/git/use-git-data'
+import { host } from '@renderer/lib/host'
 import { dialogOpen } from '@renderer/lib/overlay-layers'
 import { diffId, diffKey, type DiffTarget } from '@renderer/stores/files'
 import { useGitStore } from '@renderer/stores/git'
@@ -27,8 +28,10 @@ const LEAD = 64
 // The file just gone to and the end of it to start from; its diff takes it once it is drawn.
 let landing: { key: string; from: 'first' | 'last' } | null = null
 
-const keyOf = (projectPath: string, target: Pick<DiffTarget, 'path' | 'ref' | 'repoPath'>) =>
-  diffKey(projectPath, diffId(target))
+const keyOf = (
+  projectPath: string,
+  target: Pick<DiffTarget, 'path' | 'ref' | 'repoPath' | 'toWorkingTree'>,
+) => diffKey(projectPath, diffId(target))
 
 /** Forgets a landing its file has no change for, such as a renamed or a binary one. */
 export function dropLanding(projectPath: string, diff: DiffTarget): void {
@@ -49,12 +52,39 @@ export interface DiffFiles {
  * as in a dialog, which has no tab to show another file in, it names none to go to.
  */
 export function useDiffFiles(projectPath: string, diff: DiffTarget, steps: boolean): DiffFiles {
-  const { path, ref, repoPath } = diff
+  const { path, ref, repoPath, toWorkingTree } = diff
   const repository = repoPath ?? projectPath
   const status = useGitStore((s) => s.status[repository])
+  const updatedAt = status?.updatedAt ?? 0
+  const comparingWorkingTree = ref !== null && toWorkingTree === true
   const changes = useChanges(repository, ref === null)
-  const commit = useCommit(repository, ref ?? '', ref !== null)
-  const listed = ref === null ? changes.data : (commit.data?.files ?? null)
+  const commit = useCommit(repository, ref ?? '', ref !== null && !comparingWorkingTree)
+  const compareKey = comparingWorkingTree ? `${repository}\0${ref}` : ''
+  const [compareState, setCompareState] = useState<{
+    key: string
+    files: ChangedFile[] | null
+  }>({ key: '', files: null })
+
+  useEffect(() => {
+    if (!comparingWorkingTree || !ref) return
+    let live = true
+    host('git.compareWorkingTree', { projectPath: repository, oid: ref }).then(
+      (list) => live && setCompareState({ key: compareKey, files: list }),
+      () => live && setCompareState((prev) => (prev.key === compareKey ? prev : { key: compareKey, files: [] })),
+    )
+    return () => {
+      live = false
+    }
+  }, [comparingWorkingTree, compareKey, ref, repository, updatedAt])
+
+  const listed =
+    ref === null
+      ? changes.data
+      : comparingWorkingTree
+        ? compareState.key === compareKey
+          ? compareState.files
+          : null
+        : (commit.data?.files ?? null)
   const files = useMemo(() => {
     if (!listed) return null
     const byPath = new Map<string, ChangedFile>()
@@ -71,21 +101,30 @@ export function useDiffFiles(projectPath: string, diff: DiffTarget, steps: boole
       const file = at < 0 ? undefined : files?.[index]
       if (!steps || !file || !status) return null
       return () => {
-        landing = { key: keyOf(projectPath, { path: file.path, ref, repoPath }), from }
+        landing = {
+          key: keyOf(projectPath, {
+            path: file.path,
+            ref,
+            repoPath,
+            ...(comparingWorkingTree && { toWorkingTree: true }),
+          }),
+          from,
+        }
         openChangeDiff(status, file, ref, {
           preview: true,
           fromPanel: true,
+          ...(comparingWorkingTree && { toWorkingTree: true }),
           ...(repoPath && { panelProjectPath: projectPath }),
         })
       }
     }
     return {
       listed: files && at >= 0,
-      parent: commit.data?.parents?.[0] ?? null,
+      parent: comparingWorkingTree ? null : (commit.data?.parents?.[0] ?? null),
       previous: to(at - 1, 'last'),
       next: to(at + 1, 'first'),
     }
-  }, [files, status, steps, path, ref, repoPath, projectPath, commit.data])
+  }, [files, status, steps, path, ref, repoPath, projectPath, commit.data, comparingWorkingTree])
 }
 
 export interface ChangeStepper {

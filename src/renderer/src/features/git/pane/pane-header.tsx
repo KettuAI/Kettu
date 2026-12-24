@@ -1,17 +1,19 @@
 import { useRef, useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
+  Cancel01Icon,
   Copy01Icon,
   FolderLinksIcon,
   GitBranchIcon,
   GitCommitIcon,
   LinkSquare02Icon,
   MoreHorizontalIcon,
+  PlayIcon,
   RefreshIcon,
   UnfoldMoreIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { remoteHostOf, type GitStatus } from '@shared/git'
+import { remoteHostOf, type GitResumableOperation, type GitStatus } from '@shared/git'
 import { Button } from '@renderer/components/ui/button'
 import {
   DropdownMenu,
@@ -28,6 +30,7 @@ import { copyOrTell } from '@renderer/lib/clipboard'
 import { hostPath } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { openGitDialog, useGitStore } from '@renderer/stores/git'
+import { executeAbortOperation, executeContinueOperation } from '@renderer/stores/git-commit-actions'
 import type { MergedRepositoryItem } from '@renderer/stores/project-repos'
 import { BranchSwitcherPopover } from '../switcher'
 import { continueCommand } from '../next-step'
@@ -189,17 +192,24 @@ function FetchFailed({ status }: { status: GitStatus }) {
   )
 }
 
+function resumableKindOf(operation: GitStatus['operation']): GitResumableOperation | null {
+  if (operation?.kind === 'cherry-pick' || operation?.kind === 'revert') return operation.kind
+  return null
+}
+
 /** What is needed now and then: page actions, fetching, copying and opening elsewhere. */
 function MoreMenu({ status, more }: { status: GitStatus; more?: ReactNode }) {
   const { t } = useTranslation('git')
   const now = useNow()
   const sessionId = useLinkSessionId()
-  const { projectPath, remote, repo } = status
+  const { projectPath, remote, repo, operation, changes } = status
   const running = useGitStore((s) => s.running[projectPath]?.kind ?? null)
   const hasLog = useGitStore((s) => !!s.failed[projectPath])
   const remoteHost = remoteHostOf(remote)
   const fetching = running === 'fetch'
-  const command = status.changes.conflicted === 0 ? continueCommand(status) : null
+  const resumable = resumableKindOf(operation)
+  const canContinue = resumable !== null && changes.conflicted === 0 && running === null
+  const command = !resumable && changes.conflicted === 0 ? continueCommand(status) : null
   return (
     <DropdownMenu>
       <Tooltip>
@@ -227,6 +237,39 @@ function MoreMenu({ status, more }: { status: GitStatus; more?: ReactNode }) {
         <TooltipContent>{fetching ? t('status.running.fetch') : t('pane.more')}</TooltipContent>
       </Tooltip>
       <DropdownMenuContent align="end" className="w-60">
+        {resumable && (
+          <>
+            <Tooltip>
+              <TooltipTrigger render={<div />}>
+                <DropdownMenuItem
+                  data-operation-action="continue"
+                  disabled={!canContinue}
+                  onClick={() => void executeContinueOperation(status, resumable)}
+                >
+                  <Glyph icon={PlayIcon} />
+                  {t('pane.operation.continue')}
+                </DropdownMenuItem>
+              </TooltipTrigger>
+              <TooltipContent side="left">
+                {changes.conflicted > 0
+                  ? t('pane.operation.resolveFirst')
+                  : running
+                    ? t('sync.waiting')
+                    : t('pane.operation.continueHint')}
+              </TooltipContent>
+            </Tooltip>
+            <DropdownMenuItem
+              variant="destructive"
+              data-operation-action="abort"
+              disabled={running !== null}
+              onClick={() => void executeAbortOperation(status, resumable)}
+            >
+              <Glyph icon={Cancel01Icon} />
+              {t('pane.operation.abort')}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+          </>
+        )}
         {more && (
           <>
             {more}

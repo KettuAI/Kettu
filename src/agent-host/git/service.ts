@@ -130,7 +130,7 @@ import {
 import { createBranchInWorktree, executeSwitchBranch } from './switch'
 import { readUnpushedTags } from './push-tags'
 import { readStashes, stashApply, stashDrop, stashPop, stashPush } from './stash'
-import { createCommitActions } from './commit-actions'
+import { createCommitActions, resolveCommitOid } from './commit-actions'
 import { createReferenceWatcher, REFERENCE_REFRESH_MS } from './references'
 import { checkStarred, starRepository } from './star'
 import { createRepositorySummaries, type RepositorySummaryGitPart } from './repositories'
@@ -2772,7 +2772,12 @@ export function createGitService(
         const hasUntracked = status.changes.untracked > 0
         const hasChanges =
           status.changes.staged + status.changes.unstaged + status.changes.untracked > 0
-        const base = !status.head.detached && status.head.branch ? status.head.branch : 'HEAD'
+        const base =
+          params.from !== undefined
+            ? await resolveCommitOid(exec, root, params.from)
+            : !status.head.detached && status.head.branch
+              ? status.head.branch
+              : 'HEAD'
         return createBranchInWorktree(exec, root, {
           branch: params.branch,
           bringChanges: params.bringChanges ?? false,
@@ -2864,7 +2869,17 @@ export function createGitService(
       })
     },
 
-    ...createCommitActions({ exec, locked, exclusive, checkWorkingTree }),
+    ...createCommitActions({
+      exec,
+      locked,
+      exclusive,
+      checkWorkingTree,
+      readRepo: async (projectPath) => {
+        const status = await knownStatus(await resolveProject(projectPath))
+        if (!status.repo) throw new Error(t('git.notRepository'))
+        return status.repo.root
+      },
+    }),
 
     async createPullRequest(projectPath, draft) {
       const { value } = await locked(projectPath, async (status) => {
@@ -3060,7 +3075,7 @@ export function createGitService(
       return (await knownStatus(await resolveProject(projectPath))).repo?.root ?? null
     },
 
-    async fileDiff(projectPath, path, oldPath, ref, choiceOf) {
+    async fileDiff(projectPath, path, oldPath, ref, choiceOf, toWorkingTree = false) {
       const state = await resolveProject(projectPath)
       const status = await knownStatus(state)
       const active = resolveState(state)
@@ -3071,7 +3086,7 @@ export function createGitService(
           (process.platform === 'win32' ? win32 : posix).join(status.repo.root, path),
         )) ?? NO_CHOICE
       const chosen = `${choice.file ?? ''}\0${choice.project ?? ''}`
-      if (ref !== null) {
+      if (ref !== null && !toWorkingTree) {
         const immutable = HEX_40_RE.test(ref)
         const cacheKey = immutable
           ? `${ref.toLowerCase()}\0${path}\0${oldPath ?? ''}\0${chosen}`
@@ -3096,16 +3111,24 @@ export function createGitService(
           return diff
         })
       }
-      const loadKey = `wt:${active.seq}\0${active.worktreeEpoch}\0${path}\0${oldPath ?? ''}\0${chosen}`
+      const loadKey = `wt:${active.seq}\0${active.worktreeEpoch}\0${ref ?? ''}\0${path}\0${oldPath ?? ''}\0${chosen}`
       return dedupeInFlight(active.fileDiffLoads, loadKey, () =>
-        readFileDiff(exec, status.repo!.root, path, oldPath, null, unborn, choice),
+        readFileDiff(exec, status.repo!.root, path, oldPath, ref, unborn, choice, toWorkingTree),
       )
     },
 
-    async diffImages(projectPath, path, oldPath, ref) {
+    async diffImages(projectPath, path, oldPath, ref, toWorkingTree = false) {
       const status = await knownStatus(await resolveProject(projectPath))
       if (!status.repo) throw new Error(t('git.notRepository'))
-      return readDiffImages(exec, status.repo.root, path, oldPath, ref, status.head.oid === null)
+      return readDiffImages(
+        exec,
+        status.repo.root,
+        path,
+        oldPath,
+        ref,
+        status.head.oid === null,
+        toWorkingTree,
+      )
     },
 
     async branches(projectPath) {

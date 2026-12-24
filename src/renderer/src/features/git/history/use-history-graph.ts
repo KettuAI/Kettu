@@ -17,6 +17,7 @@ import {
   type HistoryScope,
 } from '@shared/git-history-graph'
 import { errorMessage, host } from '@renderer/lib/host'
+import { useGitStore } from '@renderer/stores/git'
 
 const LOAD_MORE_LIMIT = 160
 
@@ -209,6 +210,7 @@ export function useHistoryGraph({
 
   const [state, setState] = useState<HistoryGraphState>(() => emptyState(key, scope, maxColumns))
   const [reloadTick, setReloadTick] = useState(0)
+  const graphRevision = useGitStore((s) => s.graphRevision[projectPath] ?? 0)
   const requestSeq = useRef(0)
   const loadingMoreRef = useRef(false)
 
@@ -258,6 +260,7 @@ export function useHistoryGraph({
     branchSig,
     enabled,
     fetchedInAllSig,
+    graphRevision,
     headOidSig,
     key,
     maxColumns,

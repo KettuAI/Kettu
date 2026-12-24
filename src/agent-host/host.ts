@@ -12557,12 +12557,14 @@ export class AgentHost {
       'git.pullRequestDraft': ({ projectPath, base }) => this.pullRequestDraft(projectPath, base),
       'git.incoming': ({ projectPath, from }) =>
         this.gitProjectCall(projectPath, (g, p) => g.incoming(p, from)),
-      'git.fileDiff': ({ projectPath, path, oldPath, ref }) =>
+      'git.fileDiff': ({ projectPath, path, oldPath, ref, toWorkingTree }) =>
         this.gitProjectCall(projectPath, (g, p) =>
-          g.fileDiff(p, path, oldPath, ref, (file) => this.encodingChoice(p, file)),
+          g.fileDiff(p, path, oldPath, ref, (file) => this.encodingChoice(p, file), toWorkingTree),
         ),
-      'git.diffImages': ({ projectPath, path, oldPath, ref }) =>
-        this.gitProjectCall(projectPath, (g, p) => g.diffImages(p, path, oldPath, ref)),
+      'git.diffImages': ({ projectPath, path, oldPath, ref, toWorkingTree }) =>
+        this.gitProjectCall(projectPath, (g, p) =>
+          g.diffImages(p, path, oldPath, ref, toWorkingTree),
+        ),
       'git.branches': ({ projectPath }) =>
         this.gitProjectCall(projectPath, (g, p) => g.branches(p)),
       'git.graph': ({ projectPath, limit, skip, head }) =>
@@ -12616,6 +12618,8 @@ export class AgentHost {
         this.gitProjectCall(projectPath, (g, p) => g.continueOperation(p, kind)),
       'git.abortOperation': ({ projectPath, kind }) =>
         this.gitProjectCall(projectPath, (g, p) => g.abortOperation(p, kind)),
+      'git.compareWorkingTree': ({ projectPath, oid }) =>
+        this.gitProjectCall(projectPath, (g, p) => g.compareWorkingTree(p, oid)),
       'git.pullRequest': ({ url, fresh }) => this.gitCall((g) => g.pullRequest(url, fresh)),
       'git.issue': ({ url, fresh }) => this.gitCall((g) => g.issue(url, fresh)),
       'git.stack': ({ url, fresh }) => this.gitCall((g) => g.stack(url, fresh)),

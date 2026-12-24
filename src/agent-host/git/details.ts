@@ -401,6 +401,7 @@ async function readBoundedPatch(
   oldPath: string | null,
   ref: string | null,
   choice: EncodingChoice,
+  toWorkingTree = false,
 ): Promise<BoundedPatchResult> {
   const renamed = oldPath !== null && oldPath !== path
   const args = [
@@ -415,7 +416,7 @@ async function readBoundedPatch(
     '--dst-prefix=b/',
     ...(renamed ? ['-C'] : []),
     '-U3',
-    ...(ref === null ? ['HEAD'] : [`${ref}^`, ref]),
+    ...(ref === null ? ['HEAD'] : toWorkingTree ? [ref] : [`${ref}^`, ref]),
     '--',
     ...(renamed ? [oldPath, path] : [path]),
   ]
@@ -438,8 +439,8 @@ async function readBoundedPatch(
   const bytes = bytesOf(result)
   const { patch, ...encoding } = await decodePatch(bytes, choice, (side) =>
     side === 'before'
-      ? startOf(exec, root, ref === null ? 'HEAD' : `${ref}^`, oldPath ?? path)
-      : startOf(exec, root, ref, path),
+      ? startOf(exec, root, ref === null ? 'HEAD' : toWorkingTree ? ref : `${ref}^`, oldPath ?? path)
+      : startOf(exec, root, toWorkingTree ? null : ref, path),
   )
   if (bytes.length > DIFF_PATCH_MAX_BYTES) {
     if (hasLongPatchLine(patch)) return { kind: 'rejected', reason: 'long-lines' }
@@ -466,24 +467,34 @@ export async function readFileDiff(
   ref: string | null,
   unborn: boolean,
   choice: EncodingChoice = NO_CHOICE,
+  toWorkingTree = false,
 ): Promise<FileDiff> {
   insideRoot(root, path)
   if (oldPath !== null) insideRoot(root, oldPath)
   const oldName = oldPath ?? path
+  const workingTree = ref === null || toWorkingTree
   const [oldSide, newSide] = await Promise.all([
     ref === null
       ? unborn
         ? MISSING
         : blobSide(exec, root, 'HEAD', oldName, true)
-      : blobSide(exec, root, `${ref}^`, oldName),
-    ref === null ? diskSide(root, path) : blobSide(exec, root, ref, path),
+      : blobSide(exec, root, toWorkingTree ? ref : `${ref}^`, oldName, toWorkingTree),
+    workingTree ? diskSide(root, path) : blobSide(exec, root, ref, path),
   ])
   const decoded = decodeSides(oldSide.bytes ?? NOTHING, newSide.bytes ?? NOTHING, choice)
   const binary =
     oldSide.binary || newSide.binary || decoded.before === null || decoded.after === null
   const tooLarge = !binary && (oldSide.tooLarge || newSide.tooLarge)
   if (tooLarge && oldSide.present && newSide.present) {
-    const fallback = await readBoundedPatch(exec, root, path, oldPath, ref, choice)
+    const fallback = await readBoundedPatch(
+      exec,
+      root,
+      path,
+      oldPath,
+      ref,
+      choice,
+      toWorkingTree,
+    )
     if (fallback.kind === 'binary') {
       return {
         path,
@@ -553,22 +564,24 @@ export async function readDiffImages(
   oldPath: string | null,
   ref: string | null,
   unborn: boolean,
+  toWorkingTree = false,
 ): Promise<DiffImages | null> {
   insideRoot(root, path)
   if (oldPath !== null) insideRoot(root, oldPath)
   const oldName = oldPath ?? path
+  const workingTree = ref === null || toWorkingTree
   const [oldSide, newSide] = await Promise.all([
     ref === null && unborn
       ? MISSING
       : blobSide(
           exec,
           root,
-          ref === null ? 'HEAD' : `${ref}^`,
+          ref === null ? 'HEAD' : toWorkingTree ? ref : `${ref}^`,
           oldName,
-          ref === null,
+          workingTree,
           DIFF_IMAGE_LIMIT,
         ),
-    ref === null
+    workingTree
       ? diskSide(root, path, undefined, DIFF_IMAGE_LIMIT)
       : blobSide(exec, root, ref, path, false, DIFF_IMAGE_LIMIT),
   ])
