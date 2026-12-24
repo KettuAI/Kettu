@@ -21,6 +21,7 @@ import { RemoteDesktopHostRow } from '@renderer/features/remote-desktop/remote-d
 import { DialogLedger } from '@renderer/components/ui/dialog-parts'
 import { ControlError, DangerButton, LoadingDots, SetButton, SetInput } from './controls'
 import { LoadColumns } from './host-load'
+import { OnBattery } from './host-menu-load'
 import { webHostLine } from './host-text'
 import { HostState, OtherAccountHosts } from './hosts-section'
 import { DeviceTile, HostIcon } from './remote-parts'
@@ -41,14 +42,19 @@ export function WebHostRow({ host }: { host: WebHost }) {
   const live = useLiveLoad(null)
   return (
     <>
-      <div className="ui-sg-row">
+      <div className="ui-sg-row k-host-row">
         <Thing
           mark={<DeviceTile icon={<HostIcon platform={host.platform ?? ''} />} />}
-          name={<span className="k-name">{host.name}</span>}
+          name={
+            <>
+              <span className="k-name">{host.name}</span>
+              {online && live && <OnBattery load={live.load} />}
+            </>
+          }
         >
           <ItemLine>{webHostLine(t, host)}</ItemLine>
         </Thing>
-        <span className="ui-sg-control">
+        <span className="ui-sg-control k-host-end">
           {online && live ? <LoadColumns load={live.load} /> : <HostState host={host} />}
         </span>
       </div>
