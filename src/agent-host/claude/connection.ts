@@ -98,14 +98,7 @@ import {
   type InheritedEffort,
   type SessionChoices,
 } from './config'
-import {
-  ClaudeMapper,
-  DEFAULT_CONTEXT_WINDOW,
-  mapCommands,
-  MODE_OPTION_ID,
-  SYNTHETIC_MODEL,
-  type Delivery,
-} from './mapper'
+import { ClaudeMapper, mapCommands, MODE_OPTION_ID, SYNTHETIC_MODEL, type Delivery } from './mapper'
 import {
   ANSWER_IN_REPLY,
   answeredMode,
@@ -4921,7 +4914,7 @@ function usageOutput(
   window: ResolvedContextWindow | null,
 ): MapperOutput {
   const previous = ctx.thread.session.usage
-  const size = window?.size ?? previous?.size ?? DEFAULT_CONTEXT_WINDOW
+  const size = window?.size ?? previous?.size ?? 0
   const rawCompact =
     window !== null ? window.autoCompactWindow : (previous?.autoCompactWindow ?? null)
   const autoCompactWindow =

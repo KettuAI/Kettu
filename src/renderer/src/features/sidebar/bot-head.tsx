@@ -6,7 +6,6 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type CSSProperties,
   type KeyboardEvent,
   type MouseEvent,
@@ -28,7 +27,7 @@ import { BotAvatar, type BotAvatarSize } from '@renderer/features/bots/bot-avata
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { openImportBotDialog } from '@renderer/stores/import-bot'
-import { hostGroup, useSessionsStore } from '@renderer/stores/sessions'
+import { hostGroup } from '@renderer/stores/sessions'
 import { uiScale } from '@renderer/lib/ui-scale'
 import { openBot, useViewStore } from '@renderer/stores/view'
 import {
@@ -42,6 +41,7 @@ import {
 } from './bot-group-hooks'
 import { openNewBotGroup } from './bot-group-actions'
 import { NewBotGroupItem } from './bot-group-menu'
+import { useOpenWorkMark } from './open-work-mark'
 import type { RowStatus } from './row-status'
 import { SessionIndicator } from './session-indicator'
 
@@ -71,29 +71,6 @@ const FOLD_AVATAR: Variants = {
     y: 0,
     transition: { type: 'spring', duration: 0.34, bounce: 0.15 },
   },
-}
-
-function subscribeViewAndSessions(listener: () => void): () => void {
-  const unsubView = useViewStore.subscribe(listener)
-  const unsubSessions = useSessionsStore.subscribe(listener)
-  return () => {
-    unsubView()
-    unsubSessions()
-  }
-}
-
-function currentBotId(): string | null {
-  const view = useViewStore.getState()
-  if (view.settings.open) return null
-  if (view.main.kind === 'bot' || view.main.kind === 'bot-edit') return view.main.botId
-  if (view.main.kind !== 'session') return null
-  const active = useSessionsStore.getState().byId[view.main.sessionId]
-  return active?.origin === 'bot_work' ? (active.bot?.botId ?? null) : null
-}
-
-/** The Bot whose page, settings or work session is open, as its row marks it. */
-function useCurrentBotId(): string | null {
-  return useSyncExternalStore(subscribeViewAndSessions, currentBotId, currentBotId)
 }
 
 /** Opens the Bot last open among `botIds`, or the first of them. */
@@ -230,7 +207,10 @@ export function BotFoldAvatars({
   const ref = useRef<HTMLSpanElement>(null)
   const [room, setRoom] = useState<number | null>(null)
   const states = useBotFoldStates(entries)
-  const current = useCurrentBotId()
+  const current = useViewStore((s) =>
+    !s.settings.open && (s.main.kind === 'bot' || s.main.kind === 'bot-edit') ? s.main.botId : null,
+  )
+  const viewingWork = useOpenWorkMark((s) => s.botId)
   const shown = entries.length > 0
 
   useLayoutEffect(() => {
@@ -298,6 +278,7 @@ export function BotFoldAvatars({
             data-bot-id={interactive ? bot.id : undefined}
             data-fold-host={interactive && hostId !== undefined ? hostGroup(hostId) : undefined}
             data-current={current === bot.id ? '' : undefined}
+            data-viewing-work={viewingWork === bot.id ? '' : undefined}
             data-off={away || undefined}
             onPointerDown={interactive ? (event) => event.stopPropagation() : undefined}
             onClick={interactive ? (event) => press(event, () => openBot(bot.id)) : undefined}

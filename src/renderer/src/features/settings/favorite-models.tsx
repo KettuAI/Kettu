@@ -268,7 +268,6 @@ export const FavoriteModelsGroup = memo(
                 providerIcon={provider.icon}
                 presetId={provider.presetId}
                 isLocal={provider.isLocal}
-                agentId={status.id}
               />
             ),
           })

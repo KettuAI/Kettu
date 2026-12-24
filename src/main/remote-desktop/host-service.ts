@@ -69,14 +69,10 @@ import {
   type RemoteDesktopTransportHint,
   type RemoteDesktopVideoPacket,
 } from '@shared/remote-desktop'
-import {
-  typedText,
-  type RemoteDesktopClipboardPart,
-  type RemoteDesktopOwnClipboard,
-} from '@shared/remote-desktop-clipboard'
+import { typedText, type RemoteDesktopOwnClipboard } from '@shared/remote-desktop-clipboard'
 import type { DataLaneRouter, IncomingLaneRequest } from '../../remote-host/data-lane'
 import type { NativePluginLogger } from '../native-plugins/host'
-import { ClipboardShare, PASTE_MS } from './clipboard'
+import { ClipboardShare, PASTE_MS, type CameText } from './clipboard'
 import {
   LocalRemoteDesktopPluginBridge,
   type RemoteDesktopPluginBridge,
@@ -1926,8 +1922,12 @@ export class RemoteDesktopHostService {
 
     switch (parsed.type) {
       case 'clipboard': {
+        if (viewer.mode !== 'control' || !viewer.clipboard) return
+        this.syncClipboard()
+        const came = this.clipboard?.receive(parsed)
+        if (!came) return
         const work = (this.clipboardWork ?? Promise.resolve())
-          .then(() => this.handleClipboardPart(viewer, parsed))
+          .then(() => this.handleClipboardText(viewer, came))
           .catch((error: unknown) => this.log.warn(`Could not paste: ${(error as Error).message}`))
         this.clipboardWork = work
         await work
@@ -3898,23 +3898,19 @@ export class RemoteDesktopHostService {
     )
   }
 
-  private async handleClipboardPart(
-    viewer: ViewerRecord,
-    part: RemoteDesktopClipboardPart,
-  ): Promise<void> {
-    if (viewer.mode !== 'control' || !viewer.clipboard || !this.clipboard) return
-    this.syncClipboard()
-    const came = await this.clipboard.receive(part, this.sharesClipboard())
-    if (!came || part.paste !== true || viewer.mode !== 'control') return
+  private async handleClipboardText(viewer: ViewerRecord, came: CameText): Promise<void> {
+    if (viewer.mode !== 'control' || !this.clipboard) return
+    const kept = this.sharesClipboard() && (await this.clipboard.keep(came))
+    if (!came.paste || viewer.mode !== 'control') return
     await this.pauseAgentComputerUseIfNeeded()
-    const input: RemoteDesktopInputEvent[] = came.kept
+    const input: RemoteDesktopInputEvent[] = kept
       ? [{ kind: 'key', code: 'KeyV', action: 'press', modifiers: [this.pasteModifier] }]
       : typedText(came.text)
     for (const event of input) {
       await viewer.pluginStreams.sendControl({ type: 'input', event }).catch(() => {})
     }
     // An app may take a moment to act on the shortcut, and would take an Enter that follows first.
-    if (came.kept) await delay(PASTE_MS)
+    if (kept) await delay(PASTE_MS)
   }
 
   private get pasteModifier(): RemoteDesktopModifier {

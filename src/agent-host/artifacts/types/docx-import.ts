@@ -3,6 +3,7 @@
 // page layout, headers and footers, comments and tracked changes have no place in it; pictures of
 // kinds a document cannot show are left out and counted. Loaded with the first import.
 
+import { append } from '@shared/append'
 import mammoth from 'mammoth'
 import { imageInfo } from '@shared/image-info'
 
@@ -160,7 +161,7 @@ export class DocxMarkdown {
         if (table !== '') blocks.push(table)
       } else if ('children' in element && element.children) {
         // A frame or content control around blocks.
-        blocks.push(...this.blocks(element.children))
+        append(blocks, this.blocks(element.children))
       }
     }
     return blocks

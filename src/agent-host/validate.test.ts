@@ -1133,6 +1133,24 @@ describe('createValidators', () => {
     rejects(() => shot(`https://example.com/${sha}`))
     rejects(() => shot(`/api/v1/marketplace/listings/${id}/screenshots/../icon`))
 
+    // A first publish's screenshots: the folder's by path and new ones by their bytes, in order.
+    const first = (screenshots: unknown) =>
+      posix['market.publishFolder']({ path: '/tmp/a', listing: { screenshots } }).listing
+        ?.screenshots
+    const added = { type: 'image/png', data: 'iVBORw0KGgo=' }
+    expect(first([{ path: 'a/b.png' }, { ...added, other: 1 }])).toEqual([
+      { path: 'a/b.png' },
+      added,
+    ])
+    expect(first([])).toEqual([])
+    rejects(() => first('a.png'))
+    rejects(() => first(['a.png']))
+    rejects(() => first([{ path: '' }]))
+    rejects(() => first([{ ...added, type: 'image/svg+xml' }]))
+    rejects(() => first([{ ...added, data: 'not base64!' }]))
+    rejects(() => first([{ ...added, data: 'A'.repeat(3_000_000) }]))
+    rejects(() => first(Array.from({ length: 9 }, () => added)))
+
     // The publish page's edits, kept with the folder's draft.
     const edits = {
       language: 'en',

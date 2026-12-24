@@ -1,5 +1,6 @@
 // Safe preview and all-or-nothing reversal of a single turn's file changes.
 
+import { append } from '@shared/append'
 import { createHash, randomBytes } from 'node:crypto'
 import type { Stats } from 'node:fs'
 import {
@@ -677,11 +678,11 @@ function reverseLineHunks(
   const out: string[] = []
   let cursor = 0
   for (const item of matched) {
-    out.push(...currentLines.slice(cursor, item.start))
-    out.push(...item.oldLines)
+    append(out, currentLines.slice(cursor, item.start))
+    append(out, item.oldLines)
     cursor = item.end
   }
-  out.push(...currentLines.slice(cursor))
+  append(out, currentLines.slice(cursor))
   return { ok: true, text: out.join('\n') }
 }
 

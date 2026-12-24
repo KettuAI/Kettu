@@ -120,6 +120,7 @@ import {
   useContextReading,
   useShownCacheHit,
 } from './context-reading'
+import { NamedModelMark } from './model-mark'
 import type { ThemedTrigger } from '@renderer/features/theme-components/active'
 import { LimitsPart } from '@renderer/features/usage/limits-part'
 import { agentName } from '@renderer/stores/agents'
@@ -427,7 +428,8 @@ export function ContextButton({
   const waiting = !!key && (!read || (!read.loading && read.key !== key))
   useContextRead(sessionId, key, direct && !closed && !context && !read?.error && waiting)
   if (!trigger && !hasContext && !hasQuota && !hasCacheHit) return null
-  const share = !pending && shown && shown.size > 0 ? shown.used / shown.size : 0
+  const sized = !!shown && shown.size > 0
+  const share = !pending && sized ? shown.used / shown.size : 0
   const tone = pending ? 'low' : contextTone(share)
   const percent = Math.round(share * 100)
   const quotaPercent = hasQuota && activeLimit ? limitPercent(activeLimit, limitView) : null
@@ -463,7 +465,9 @@ export function ContextButton({
               ? [t('usage.context.autoCompactAt', { size: tokens(shownAutoCompact, tokenUnit) })]
               : []),
           ].join(' · ')
-        : undefined
+        : !pending
+          ? t('usage.window.unknown')
+          : undefined
   const ariaParts: string[] = []
   if (hasCacheHit) ariaParts.push(cacheHitText)
   if (hasQuota && activeLimit && quotaPercent !== null) {
@@ -480,7 +484,9 @@ export function ContextButton({
     ariaParts.push(
       pending
         ? t('usage.contextPending')
-        : t(read?.error ? 'usage.contextPercentStale' : 'usage.contextPercent', { percent }),
+        : !sized
+          ? t('usage.window.unknown')
+          : t(read?.error ? 'usage.contextPercentStale' : 'usage.contextPercent', { percent }),
     )
   }
   const ariaLabel = ariaParts.length > 0 ? ariaParts.join(' · ') : t('usage.title')
@@ -553,7 +559,7 @@ export function ContextButton({
             >
               <Ring value={share} className="kettu-meter-ring" data-level={METER[tone]} />
               <span className="tabular kettu-tray-meter__percent">
-                {pending ? '—' : `${read?.error ? '≈' : ''}${percent}%`}
+                {pending || !sized ? '—' : `${read?.error ? '≈' : ''}${percent}%`}
               </span>
             </span>
           )}
@@ -1071,21 +1077,26 @@ function ContextPart({
       unlisted.length > 0 ||
       showSubagentNote ||
       showStaleNote)
+  const sized = summary.cap > 0
   const freeText = pending
     ? ''
-    : summary.level === 'full'
-      ? summary.over > 0
-        ? t('usage.window.over', { n: tokens(summary.over, tokenUnit) })
-        : t('usage.window.full')
-      : summary.level === 'warn'
-        ? t('usage.window.left', { n: tokens(summary.free, tokenUnit) })
-        : t('usage.window.free', { n: tokens(summary.free, tokenUnit) })
+    : !sized
+      ? t('usage.window.unknown')
+      : summary.level === 'full'
+        ? summary.over > 0
+          ? t('usage.window.over', { n: tokens(summary.over, tokenUnit) })
+          : t('usage.window.full')
+        : summary.level === 'warn'
+          ? t('usage.window.left', { n: tokens(summary.free, tokenUnit) })
+          : t('usage.window.free', { n: tokens(summary.free, tokenUnit) })
   const statusTone = !pending && summary.level !== 'ok' ? summary.level : undefined
   const statTitle = pending
     ? t('usage.contextPending')
     : [
         t('usage.context.tokens', {
-          tokens: `${exactCount(summary.used)} / ${exactCount(summary.cap)}`,
+          tokens: sized
+            ? `${exactCount(summary.used)} / ${exactCount(summary.cap)}`
+            : exactCount(summary.used),
         }),
         freeText,
         ...(summary.autoCompactWindow !== null
@@ -1109,7 +1120,7 @@ function ContextPart({
           {model && (
             <span className="kettu-ctx__model" title={model}>
               <span className="kettu-ctx__model-icon">
-                <AgentMark agent={agentId} size={12} />
+                <NamedModelMark name={model} agentId={agentId} size={12} />
               </span>
               <span>{model}</span>
             </span>
@@ -1120,17 +1131,21 @@ function ContextPart({
           className="kettu-ctx__bar"
           role="meter"
           aria-valuemin={0}
-          aria-valuemax={pending ? undefined : summary.cap}
-          aria-valuenow={pending ? undefined : Math.min(summary.used, summary.cap)}
-          aria-valuetext={pending ? t('usage.contextPending') : undefined}
+          aria-valuemax={pending || !sized ? undefined : summary.cap}
+          aria-valuenow={pending || !sized ? undefined : Math.min(summary.used, summary.cap)}
+          aria-valuetext={
+            pending ? t('usage.contextPending') : sized ? undefined : t('usage.window.unknown')
+          }
           aria-label={
             pending
               ? t('usage.contextPending')
-              : t('usage.window.used', {
-                  used: tokens(summary.used, tokenUnit),
-                  cap: tokens(summary.cap, tokenUnit),
-                  percent: summary.percent,
-                })
+              : !sized
+                ? t('usage.context.title')
+                : t('usage.window.used', {
+                    used: tokens(summary.used, tokenUnit),
+                    cap: tokens(summary.cap, tokenUnit),
+                    percent: summary.percent,
+                  })
           }
           data-hot={hotRow ? '' : undefined}
           onPointerLeave={() => setHot(null)}
@@ -1173,14 +1188,18 @@ function ContextPart({
                 {tokens(hotRow.tokens, tokenUnit)} ({formatPartShare(hotRow.tokens, summary.cap)})
               </span>
             </span>
-          ) : pending ? (
+          ) : pending || !sized ? (
             <span className="kettu-ctx__stat" title={statTitle}>
-              <strong className="kettu-ctx__percent">—</strong>
+              <strong className="kettu-ctx__percent">
+                {pending ? '—' : tokens(summary.used, tokenUnit)}
+              </strong>
               <span className="kettu-ctx__sep" aria-hidden>
                 ·
               </span>
               <span className="kettu-ctx__counts">
-                {t('usage.window.of', { n: tokens(summary.cap, tokenUnit) })}
+                {!sized
+                  ? t('usage.window.unknown')
+                  : t('usage.window.of', { n: tokens(summary.cap, tokenUnit) })}
               </span>
             </span>
           ) : (
@@ -1209,7 +1228,7 @@ function ContextPart({
                 className={cn('kettu-ctx__details-chevron', expanded && 'rotate-180')}
               />
             </button>
-          ) : pending ? null : (
+          ) : pending || !sized ? null : (
             <span className="kettu-ctx__free" data-tone={statusTone} title={freeText}>
               {freeText}
             </span>

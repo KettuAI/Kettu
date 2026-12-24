@@ -6,6 +6,7 @@ import {
   clipboardParts,
   REMOTE_DESKTOP_CLIPBOARD_CHARS,
   typedText,
+  writesNewest,
   type ClipboardText,
   type RemoteDesktopClipboardPart,
   type RemoteDesktopOwnClipboard,
@@ -28,9 +29,13 @@ export class ViewerClipboard {
   /** The text both sides have, which does not go over again. */
   private both: string | null = null
   private writing: Promise<void> = Promise.resolve()
+  private readonly writeNewest: (text: string) => Promise<void>
+  private writes = 0
   private pasting: Promise<void> | null = null
 
-  constructor(private readonly deps: ViewerClipboardDeps) {}
+  constructor(private readonly deps: ViewerClipboardDeps) {
+    this.writeNewest = writesNewest(async (text, signal) => deps.own.write(text, signal))
+  }
 
   /** A new connection, whose computer may hold something else by now. */
   reset(): void {
@@ -81,12 +86,15 @@ export class ViewerClipboard {
   }
 
   async write(text: string): Promise<void> {
+    const turn = ++this.writes
+    let notice: ClipboardNotice | null = null
     try {
-      await this.deps.own.write(text)
-      this.deps.say(null)
+      await this.writeNewest(text)
     } catch {
-      this.deps.say({ kind: 'blocked', text })
+      notice = { kind: 'blocked', text }
     }
+    // A newer text has a notice of its own.
+    if (turn === this.writes) this.deps.say(notice)
   }
 
   private async held(): Promise<ClipboardText> {
