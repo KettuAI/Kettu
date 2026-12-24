@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
+import type { HostPinScope } from '@shared/agent-host'
 import {
   parseBotGroups,
   botGroupNamed,
   type BotGroup,
   type BotGroupsState,
+  type BotPin,
 } from '@shared/bot-groups'
 import { MAX_PROJECT_GROUPS, normalizeReorderedGroups } from '@shared/project-groups'
 import { HostError, invalidParams, notFound } from '../errors'
@@ -16,6 +18,7 @@ import { botGroupName } from '../validate/bot-groups'
 export interface BotGroupsHost {
   readonly userDataPath: string
   readonly log: LogFn
+  now?(): number
   load(): Promise<void>
   hasBot(botId: string): boolean
   changed(state: BotGroupsState): void
@@ -86,10 +89,21 @@ export class BotGroups {
   }
 
   private view(): BotGroupsState {
+    const pins: Record<string, BotPin> = {}
+    if (this.state.pins) {
+      for (const [botId, pin] of Object.entries(this.state.pins)) {
+        pins[botId] = pin.pinScope === 'sidebar' ? { ...pin } : { pinnedAt: pin.pinnedAt }
+      }
+    }
     return {
       groups: this.state.groups.map((group) => ({ ...group })),
       members: { ...this.state.members },
+      ...(Object.keys(pins).length > 0 ? { pins } : {}),
     }
+  }
+
+  private now(): number {
+    return this.host.now ? this.host.now() : Date.now()
   }
 
   /**
@@ -129,7 +143,7 @@ export class BotGroups {
     await this.change((state) => {
       const members = { ...state.members }
       for (const botId of botIds) if (this.host.hasBot(botId)) members[botId] = id
-      return { groups: withGroup(state.groups, id, name), members }
+      return { ...state, groups: withGroup(state.groups, id, name), members }
     })
     return { ...groupIn(this.state, id) }
   }
@@ -150,6 +164,7 @@ export class BotGroups {
     await this.change((state) => {
       groupIn(state, id)
       return {
+        ...state,
         groups: normalizeReorderedGroups(
           state.groups.filter((group) => group.id !== id),
           [],
@@ -158,6 +173,54 @@ export class BotGroups {
           Object.entries(state.members).filter(([, groupId]) => groupId !== id),
         ),
       }
+    })
+  }
+
+  /** Pins or unpins a Bot group globally in the top Pinned section. */
+  async pinGroup(id: string, pinned: boolean): Promise<BotGroup> {
+    await this.read()
+    await this.change((state) => {
+      const target = groupIn(state, id)
+      if (pinned) {
+        if (target.pinnedAt !== undefined) return null
+        const next = { ...target, pinnedAt: this.now() }
+        return {
+          ...state,
+          groups: state.groups.map((group) => (group.id === id ? next : group)),
+        }
+      }
+      if (target.pinnedAt === undefined) return null
+      const next = { ...target }
+      delete next.pinnedAt
+      return {
+        ...state,
+        groups: state.groups.map((group) => (group.id === id ? next : group)),
+      }
+    })
+    return { ...groupIn(this.state, id) }
+  }
+
+  /** Pins or unpins a Bot on its computer (`'global'`) or globally (`'sidebar'`). */
+  async pinBot(botId: string, pinned: boolean, scope: HostPinScope = 'global'): Promise<void> {
+    await Promise.all([this.host.load(), this.read()])
+    await this.change((state) => {
+      this.requireBot(botId)
+      const current = state.pins?.[botId]
+      if (!pinned) {
+        if (!current) return null
+        const pins = { ...state.pins }
+        delete pins[botId]
+        const next: BotGroupsState = { ...state }
+        if (Object.keys(pins).length > 0) next.pins = pins
+        else delete next.pins
+        return next
+      }
+      const nextScope = scope === 'sidebar' ? ('sidebar' as const) : undefined
+      if (current && current.pinScope === nextScope) return null
+      const pin: BotPin = nextScope
+        ? { pinnedAt: this.now(), pinScope: 'sidebar' }
+        : { pinnedAt: this.now() }
+      return { ...state, pins: { ...state.pins, [botId]: pin } }
     })
   }
 
@@ -207,6 +270,18 @@ export class BotGroups {
   /** Forgets a Bot that was deleted or moved away. Its group stays, empty or not. */
   async forget(botId: string): Promise<void> {
     await this.read()
-    await this.change((state) => withMember(state, botId, null))
+    await this.change((state) => {
+      const nextMemberState = withMember(state, botId, null)
+      const hadPin = Boolean(state.pins?.[botId])
+      if (!nextMemberState && !hadPin) return null
+      const base = nextMemberState ?? state
+      if (!hadPin) return base
+      const pins = { ...base.pins }
+      delete pins[botId]
+      const next: BotGroupsState = { ...base }
+      if (Object.keys(pins).length > 0) next.pins = pins
+      else delete next.pins
+      return next
+    })
   }
 }

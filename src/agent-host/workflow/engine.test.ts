@@ -12873,4 +12873,34 @@ steps:
       expect(view().rounds[0]).toMatchObject({ state: 'working', question: 'May I publish 1.2?' })
     })
   })
+
+  it('pins tasks across global, project, and sidebar scopes, and clears pin on archive', async () => {
+    let clock = 2_000
+    const h = await harness({ workflows: { parallel: PARALLEL }, now: () => (clock += 100) })
+    const task = await h.start('parallel')
+
+    const onHost = await h.engine.update(task.id, { pinned: true })
+    expect(onHost.pinnedAt).toEqual(expect.any(Number))
+    expect(onHost.pinScope).toBe('global')
+    const firstPinnedAt = onHost.pinnedAt!
+
+    // Re-pinning in the same scope keeps pinnedAt unchanged.
+    const sameScope = await h.engine.update(task.id, { pinned: true, pinScope: 'global' })
+    expect(sameScope.pinnedAt).toBe(firstPinnedAt)
+    expect(sameScope.pinScope).toBe('global')
+
+    // Switching place updates scope and refreshes pinnedAt from the host clock.
+    const inProject = await h.engine.update(task.id, { pinned: true, pinScope: 'project' })
+    expect(inProject.pinScope).toBe('project')
+    expect(inProject.pinnedAt).toBeGreaterThan(firstPinnedAt)
+    const inSidebar = await h.engine.update(task.id, { pinned: true, pinScope: 'sidebar' })
+    expect(inSidebar.pinScope).toBe('sidebar')
+    expect(inSidebar.pinnedAt).toBeGreaterThan(inProject.pinnedAt!)
+
+    // Archiving clears both pinnedAt and pinScope.
+    const archived = await h.engine.update(task.id, { archived: true })
+    expect(archived.archivedAt).toEqual(expect.any(Number))
+    expect(archived.pinnedAt).toBeNull()
+    expect(archived.pinScope).toBeUndefined()
+  })
 })

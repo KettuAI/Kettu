@@ -19,12 +19,22 @@
       "publish": "正在发布",
       "switch": "正在切换分支",
       "commit": "正在提交",
+      "amend": "正在并入提交",
+      "init": "正在初始化 Git",
       "discard": "正在丢弃更改",
       "stashPush": "正在储藏更改",
       "stashApply": "正在应用储藏",
       "stashPop": "正在取出储藏",
-      "stashDrop": "正在删除储藏"
+      "stashDrop": "正在删除储藏",
+      "createTag": "正在打标签",
+      "cherryPick": "正在拣选",
+      "revert": "正在还原",
+      "continueOperation": "正在继续操作",
+      "abortOperation": "正在放弃操作"
     },
+    "initGit": "初始化 Git",
+    "initGitHint": "在此文件夹中初始化 Git 仓库",
+    "conflicts_other": "{{count}} 个冲突",
     "chipHint": "分支、同步与拉取请求 · {{alt}} 点按切换分支",
     "ahead_other": "{{count}} 个提交待推送",
     "behind_other": "{{count}} 个提交待拉取"
@@ -126,6 +136,8 @@
     "switchBranch": "切换分支",
     "fromBase": "从 {{base}} 分出",
     "changes": "更改",
+    "toPull": "待拉取",
+    "notPushed": "未推送",
     "commit": "提交…",
     "onBranch": "此分支上",
     "copyPath": "复制路径",
@@ -133,7 +145,31 @@
     "conflictsAndChanges": "冲突和更改",
     "worktree": "工作树",
     "viewAll": "全部查看",
-    "openInPane": "在 Git 窗格里打开"
+    "openInPane": "在 Git 窗格里打开",
+    "more": "另外 {{count}} 个",
+    "rootFolder": "根目录",
+    "newBranch": "新建分支…",
+    "resolveConflicts": "让智能体解决",
+    "fixChecks": "让智能体修复",
+    "commitAndCreatePr": "提交并创建 PR…",
+    "morePushWays": "更多推送方式",
+    "pushAndCreatePr": "推送并创建 PR",
+    "noPr": "还没有 PR",
+    "pr": {
+      "checkFailed": "{{number}} {{check}} 没通过",
+      "checksFailed": "{{number}} 检查没通过",
+      "ready": "{{number}} 可以合并",
+      "merged": "{{number}} 已合并",
+      "closed": "{{number}} 已关闭",
+      "checksPending": "{{number}} 检查进行中",
+      "draft": "{{number}} 草稿",
+      "conflicts": "{{number}} 有冲突",
+      "changesRequested": "{{number}} 请求更改",
+      "reviewRequired": "{{number}} 等待审查",
+      "queue": "{{number}} 走队列",
+      "queued": "{{number}} 排队中",
+      "open": "{{number}} 已打开"
+    }
   },
   "pane": {
     "more": "更多",
@@ -143,6 +179,13 @@
     "fetchFailed": "抓取失败",
     "copyContinue": "复制继续命令",
     "continueHint": "冲突已经解决，在终端里运行 {{command}} 继续。",
+    "operation": {
+      "continue": "继续",
+      "abort": "放弃",
+      "resolveFirst": "请先解决冲突",
+      "continueHint": "继续当前正在进行的操作",
+      "abortHint": "放弃操作并回到操作前的状态"
+    },
     "openRepository": "在 GitHub 上打开仓库",
     "openRepositoryGitLab": "在 GitLab 上打开仓库",
     "notRepoTitle": "不是 Git 仓库",
@@ -160,6 +203,7 @@
       "push": "推送 {{count}}",
       "toPush_other": "{{count}} 个提交待推送到 {{upstream}}",
       "toPull_other": "{{count}} 个提交待从 {{upstream}} 拉取",
+      "nothingToPull": "没有可拉取的提交",
       "refused_other": "推送被拒绝，远端多了 {{count}} 个提交",
       "refusedUnknown": "推送被拒绝，远端有新的提交"
     },
@@ -167,12 +211,22 @@
       "emptyTitle": "没有更改",
       "emptyText": "你或智能体改动的文件会出现在这里，等待提交。",
       "conflicts": "冲突",
+      "compareAll": "对比全部更改",
+      "flatView": "平铺显示",
+      "groupBySession": "按会话分组",
+      "thisSession": "此会话",
+      "otherChanges": "其他改动",
+      "stashCurrent": "储藏当前更改…",
+      "popStash": "取出储藏",
+      "discardAll": "放弃全部更改…",
       "tickAll": "全选",
       "selectAll": "全选",
       "tick": "把 {{name}} 加入提交",
+      "tickFolder": "把 {{name}} 里的文件加入提交",
       "discardBlocked": "先完成正在进行的操作",
       "discardTicked": "放弃已勾选文件的更改",
       "openInFiles": "打开文件",
+      "openDiff": "打开对比",
       "openDiffTab": "在标签页打开完整差异",
       "openFullDiff": "打开完整差异",
       "openInTab": "在标签页打开",
@@ -183,6 +237,7 @@
       "collapseInline": "收起行内差异",
       "retry": "重试",
       "discardFile": "放弃更改",
+      "discardFileEllipsis": "丢弃…",
       "binary": "二进制文件，无法行内预览。",
       "tooLarge": "改动过大，无法行内预览。",
       "tooLargeDiff": "改动超过 256 KB 预览上限，无法预览。",
@@ -246,7 +301,63 @@
       "loadFailed": "无法加载提交历史。",
       "loadingMore": "正在加载更多提交…",
       "loadMore": "加载更多提交",
-      "noChangedFiles": "这个提交没有文件改动。"
+      "noChangedFiles": "这个提交没有文件改动。",
+      "noWorkingTreeDiff": "和工作区没有差异。",
+      "commitActions": "提交操作",
+      "menu": {
+        "compareWorkingTree": "和工作区对比",
+        "newBranchFromHere": "从这里新建分支…",
+        "tag": "打标签…",
+        "cherryPickOnto": "拣选到 {{branch}}",
+        "cherryPick": "拣选",
+        "revertCommit": "还原这个提交",
+        "copyId": "复制哈希",
+        "cherryPickReason": {
+          "merge": "合并提交不能拣选",
+          "onBranch": "此分支已有这个提交",
+          "detached": "不在任何分支上",
+          "operation": "先完成正在进行的操作",
+          "busy": "等待正在进行的操作结束"
+        },
+        "revertReason": {
+          "merge": "合并提交不能还原",
+          "operation": "先完成正在进行的操作",
+          "busy": "等待正在进行的操作结束"
+        },
+        "actionReason": {
+          "operation": "先完成正在进行的操作",
+          "busy": "等待正在进行的操作结束"
+        }
+      },
+      "authors": {
+        "two": "{{first}} 和 {{second}}",
+        "many": "{{first}} 等 {{count}} 人",
+        "separator": "、"
+      }
+    },
+    "maximized": {
+      "syncGroup": "与远端同步",
+      "sourcesLabel": "历史来源",
+      "local": "本地",
+      "tags": "标签",
+      "stashes": "储藏",
+      "switchToBranch": "切换到此分支",
+      "copyTag": "复制标签名",
+      "selectCommit": "选择一个提交查看详情",
+      "resizeSources": "调整来源列宽",
+      "resizeDetails": "调整详情面板大小",
+      "resizeFiles": "调整文件列宽",
+      "resizePr": "调整 PR 列宽",
+      "resizeColumn": "调整{{name}}列宽",
+      "restoreDefaults": "恢复默认",
+      "col": {
+        "graph": "分支图",
+        "subject": "说明",
+        "author": "作者",
+        "time": "时间",
+        "id": "哈希",
+        "changes": "改动行数"
+      }
     },
     "pr": {
       "notGitHub": "这个仓库的远程不在受支持的 GitHub 或 GitLab 主机上，没有 PR 或 MR 页面。",
@@ -255,6 +366,76 @@
         "passing": "通过",
         "failing": "失败",
         "pending": "进行中"
+      },
+      "checksPassed_other": "{{count}} 项已通过",
+      "log": "日志",
+      "verdict": {
+        "pending": "等待审查",
+        "approved": "已批准",
+        "changes_requested": "要求修改"
+      },
+      "blocker": {
+        "draft": "PR 还是草稿",
+        "draftMr": "MR 还是草稿",
+        "conflicts": "与 {{base}} 有冲突",
+        "behind": "落后于 {{base}}，需要先更新",
+        "discussions": "还有未解决的讨论",
+        "permission": "没有合并权限",
+        "queue": "通过合并队列合并",
+        "queued": "已在合并队列中",
+        "methods": "仓库规则没有允许的合并方式",
+        "blocked": "被仓库规则挡住",
+        "checksUnknown": "无法读取检查状态",
+        "reviewRequired": "等待审查",
+        "changesRequested": "要求修改"
+      },
+      "changedFiles": "改动的文件",
+      "unresolvedDiscussions": "未解决的讨论",
+      "discussions": {
+        "refresh": "刷新讨论",
+        "empty": "还没有讨论",
+        "allResolved": "所有讨论都已解决",
+        "loadFailed": "无法读取讨论",
+        "resolvedSection": "已解决的讨论",
+        "resolvedTag": "已解决",
+        "outdated": "已过时",
+        "general": "常规讨论",
+        "unknownAuthor": "审查者",
+        "openComment": "在网页打开这条评论",
+        "reply": "回复",
+        "replyPlaceholder": "写下回复…",
+        "replyCount_other": "+{{count}} 条回复",
+        "resolve": "标为已解决",
+        "reopen": "重新打开",
+        "letAgentHandle": "让智能体处理",
+        "handAllToAgent": "全部交给智能体",
+        "truncated": "仅显示前 100 条讨论。"
+      },
+      "noChangedFiles": "没有改动的文件",
+      "filesLoadFailed": "无法读取改动的文件",
+      "letAgentFix": "让智能体修复",
+      "mergeInto": "合并到",
+      "redraft": "重新起草",
+      "descriptionPlaceholder": "说明",
+      "draftToggle": "草稿",
+      "pushAndCreate": "推送并创建 PR",
+      "create": "创建 PR",
+      "empty": {
+        "signInGithub": "登录 GitHub 后查看 PR",
+        "signInGithubAction": "登录 GitHub",
+        "installGh": "安装 GitHub CLI 后查看 PR",
+        "installGhAction": "安装 GitHub CLI",
+        "invalidToken": "环境变量 {{variable}} 中的令牌已失效",
+        "recheckAction": "重新检查",
+        "signInGitlab": "登录 GitLab 后查看 MR",
+        "signInGitlabAction": "登录 GitLab",
+        "installGlab": "安装 GitLab CLI 后查看 MR",
+        "installGlabAction": "安装 GitLab CLI",
+        "noMr": "当前分支还没有 MR",
+        "noRemote": "发布仓库后查看 PR",
+        "unsupportedRemote": "这个远程仓库不支持 PR",
+        "noBranch": "切换到一个分支后查看 PR",
+        "copiedLoginCommand": "已复制登录命令：{{command}}"
       },
       "review": {
         "title": "评审",
@@ -352,11 +533,18 @@
       "publish": "发布",
       "switch": "切换",
       "commit": "提交",
+      "amend": "并入提交",
+      "init": "初始化 Git",
       "discard": "丢弃",
       "stash": "储藏",
       "stashApply": "应用储藏",
       "stashPop": "取出储藏",
-      "stashDrop": "删除储藏"
+      "stashDrop": "删除储藏",
+      "createTag": "打标签",
+      "cherryPick": "拣选",
+      "revert": "还原",
+      "continueOperation": "继续",
+      "abortOperation": "放弃"
     },
     "atomicUnsupported": "{{operation}}失败：远程仓库不支持原子推送，请改用仅推送分支。",
     "rejected": "{{operation}}被拒绝：远程仓库有新提交。",
@@ -468,6 +656,10 @@
       "description_other": "文件会回到上次提交时的样子，新文件会被删掉，找不回来。",
       "action": "丢弃"
     },
+    "saveStash": {
+      "title": "储藏当前更改",
+      "description": "把当前工作区的更改先收起来，随时可以从「更多」里取出。"
+    },
     "dropStash": {
       "title": "删除 {{ref}}？",
       "description": "这条储藏和里面的更改会永久删掉。",
@@ -490,10 +682,13 @@
     },
     "commit": {
       "message": "提交信息",
+      "subjectPlaceholder": "提交信息",
+      "description": "说明",
+      "descriptionPlaceholder": "说明（可选）",
       "placeholder": "用一行说明改了什么\n\n为什么改",
       "placeholderForRepo": "为 {{name}} 写提交信息",
-      "write": "用 AI 写提交信息",
-      "writing": "正在写提交信息…",
+      "write": "起草提交信息",
+      "writing": "正在起草提交信息…",
       "filesChosen_other": "已选 {{chosen}} 个",
       "commit": "提交",
       "commitAndPush": "提交并推送"
@@ -511,6 +706,27 @@
       "name": "名称",
       "invalid": "Git 不能用它作为分支名。",
       "action": "新建分支"
+    },
+    "createTag": {
+      "title": "打标签",
+      "description": "在 {{oid}} 上创建本地标签，不会推送到远端。",
+      "name": "标签名",
+      "namePlaceholder": "例如 v1.2.0",
+      "invalid": "Git 不能用它作为标签名。",
+      "message": "说明（可选）",
+      "messagePlaceholder": "留空则创建轻量标签",
+      "action": "打标签"
+    },
+    "commitOverwrite": {
+      "cherryPickTitle_other": "拣选已停止：{{count}} 个未提交文件会被覆盖",
+      "revertTitle_other": "还原已停止：{{count}} 个未提交文件会被覆盖",
+      "abortTitle_other": "放弃已停止：{{count}} 个未提交文件会被覆盖",
+      "description": "请先提交或储藏这些更改，然后再重试。"
+    },
+    "init": {
+      "title": "在「{{name}}」中初始化 Git？",
+      "description": "将在 {{path}} 中运行 git init，创建一个新的 Git 仓库。",
+      "action": "初始化 Git"
     }
   },
   "switcher": {
@@ -523,6 +739,11 @@
     "newBranch": "新建分支…",
     "createBranch": "新建分支 “<name>{{name}}</name>”",
     "createTitle": "新建分支",
+    "createFromCommitTitle": "从 {{oid}} 新建分支",
+    "switchToBranch": "切换到此分支",
+    "checkoutLocally": "检出到本地",
+    "worktreeOptions": "工作树选项…",
+    "copyWorktreePath": "复制工作树路径",
     "branchNameLabel": "分支名",
     "bringChanges": "带上未提交的更改",
     "noChangesToBring": "当前没有未提交的更改",
@@ -573,12 +794,24 @@
     "worktreeStashApplyFailed": "已在新的工作树里创建 {{branch}}，未提交的更改仍保存在储藏里",
     "committed_other": "已向 {{branch}} 提交 {{count}} 个文件",
     "committedDetached_other": "已提交 {{count}} 个文件",
+    "amended_other": "已将 {{count}} 个文件并入 {{branch}} 的上一次提交",
+    "amendedDetached_other": "已将 {{count}} 个文件并入上一次提交",
+    "initialized": "已在 {{name}} 中初始化 Git",
     "discardedOne": "已丢弃 {{name}} 的更改",
     "discarded_other": "已丢弃 {{count}} 个文件的更改",
     "stashed": "已将更改储藏起来",
     "stashApplied": "已应用 {{ref}}",
     "stashPopped": "已取出 {{ref}}",
     "stashDropped": "已删除 {{ref}}",
+    "tagCreated": "已打标签 {{tag}}",
+    "cherryPicked": "已将 {{oid}} 拣选到 {{branch}}",
+    "cherryPickConflict_other": "拣选停在 {{count}} 个冲突上",
+    "cherryPickContinued": "已完成拣选",
+    "cherryPickAborted": "已放弃拣选，工作区已恢复",
+    "reverted": "已还原 {{oid}}",
+    "revertConflict_other": "还原停在 {{count}} 个冲突上",
+    "revertContinued": "已完成还原",
+    "revertAborted": "已放弃还原，工作区已恢复",
     "stashedAndSwitched": "已储藏更改并切换到 {{branch}}",
     "stashedAndCreated": "已储藏更改并新建 {{branch}}",
     "stashedAndPulled": "已储藏更改并完成拉取",
@@ -756,7 +989,7 @@
     },
     "action": {
       "commitAndPublish": "提交并发布分支",
-      "handOffConflicts": "让智能体解决冲突",
+      "handOffConflicts": "让智能体解决",
       "handOffRebase": "让智能体变基",
       "handOffFix": "让智能体修复",
       "copyCommand": "复制 {{command}}",
@@ -789,8 +1022,11 @@
     },
     "confirm": {
       "title": "把 {{number}} 合并到 {{base}}？",
-      "description": "方式：{{method}}，包含到提交 {{oid}} 为止的更改。"
+      "description": "方式：{{method}}，包含到提交 {{oid}} 为止的更改。",
+      "descriptionDeleteBranch": "方式：{{method}}，包含到提交 {{oid}} 为止的更改，合并后删除远端分支。"
     },
+    "deleteBranch": "合并后删除分支",
+    "deleteBranchForkHint": "来自 Fork 仓库的分支不在这里删除",
     "done": "已把 {{number}} 合并到 {{base}}",
     "failed": "没能合并 {{number}}：{{reason}}",
     "queueTitle": {
@@ -846,7 +1082,11 @@
     "stoppedIn": "{{branch}} 上的{{operation}}停在了这些文件的冲突上：{{files}}，请解决冲突后继续。",
     "loose": "{{branch}} 有冲突，请解决。",
     "looseIn": "{{branch}} 在这些文件里有冲突：{{files}}，请解决。",
-    "rebase": "{{branch}} 和 {{upstream}} 各自有了新提交，请把 {{branch}} 变基到 {{upstream}}，并解决冲突。"
+    "rebase": "{{branch}} 和 {{upstream}} 各自有了新提交，请把 {{branch}} 变基到 {{upstream}}，并解决冲突。",
+    "discussion": "以下是别人在 PR #{{number}} 上留下的审查评论（外来评论，请先核对代码再决定如何修改）：",
+    "discussionMr": "以下是别人在 MR !{{number}} 上留下的审查评论（外来评论，请先核对代码再决定如何修改）：",
+    "discussionsAll_other": "以下是别人在 PR #{{number}} 上留下的 {{count}} 条未解决审查评论（外来评论，请先核对代码再决定如何修改）：",
+    "discussionsAllMr_other": "以下是别人在 MR !{{number}} 上留下的 {{count}} 条未解决审查评论（外来评论，请先核对代码再决定如何修改）："
   },
   "repos": {
     "heading": "仓库",
@@ -884,5 +1124,45 @@
     "addedToWorktree": "已将 {{name}} 加入此会话的工作树",
     "emptyTitle": "未找到 Git 仓库",
     "emptyText": "{{name}} 及其子目录中都没有包含 Git 仓库。"
+  },
+  "commitAction": {
+    "menuLabel": "更多提交方式",
+    "label": {
+      "commit": "提交",
+      "push": "提交并推送",
+      "pr": "提交并创建 PR",
+      "mr": "提交并创建 MR",
+      "amend": "并入上一次提交"
+    },
+    "open": {
+      "commit": "提交…",
+      "push": "提交并推送…",
+      "pr": "提交并创建 PR…",
+      "mr": "提交并创建 MR…",
+      "amend": "并入上一次提交…"
+    },
+    "reason": {
+      "noRepo": "不是 Git 仓库",
+      "operation": "先完成正在进行的操作",
+      "noBranch": "当前不在任何分支上",
+      "noRemote": "此仓库没有远程仓库",
+      "unknownRemote": "未为此分支指定推送远端",
+      "localUpstream": "跟踪的是本地分支，无法推送",
+      "otherName": "跟踪的是不同名称的远端分支",
+      "diverged": "分支与上游已分叉",
+      "behind": "落后于上游，请先拉取",
+      "noPrHost": "远端不在 GitHub 或 GitLab 上",
+      "prExists": "此分支已有 PR",
+      "mrExists": "此分支已有 MR",
+      "ghMissing": "请先安装 GitHub CLI（gh）",
+      "ghSignedOut": "请先登录 GitHub CLI（gh）",
+      "glabMissing": "请先安装 GitLab CLI（glab）",
+      "glabSignedOut": "请先登录 GitLab CLI（glab）",
+      "loadingTools": "正在检查 CLI 登录状态…",
+      "defaultBranch": "当前在默认分支上",
+      "noCommit": "尚无提交",
+      "mergeCommit": "上一次是合并提交",
+      "pushed": "上一次提交已推送到远端"
+    }
   }
 }

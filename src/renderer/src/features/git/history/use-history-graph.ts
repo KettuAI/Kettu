@@ -17,6 +17,7 @@ import {
   type HistoryScope,
 } from '@shared/git-history-graph'
 import { errorMessage, host } from '@renderer/lib/host'
+import { useGitStore } from '@renderer/stores/git'
 
 const LOAD_MORE_LIMIT = 160
 
@@ -42,10 +43,11 @@ function layoutOptionsFor(
   scope: HistoryScope,
   maxColumns: number | undefined,
   wipParentOid: string | null,
+  headOid: string | null = null,
 ) {
   return scope === 'branch'
-    ? { linear: true, wipParentOid }
-    : { linear: false, maxColumns, wipParentOid }
+    ? { linear: true, wipParentOid, headOid }
+    : { linear: false, maxColumns, wipParentOid, headOid }
 }
 
 function emptyState(
@@ -95,7 +97,7 @@ function buildStateFromPage(
   const wipParentOid = hasChanges && commits.length > 0 ? page.headOid : null
   const layout = computeHistoryGraphLayout(
     commits,
-    layoutOptionsFor(scope, maxColumns, wipParentOid),
+    layoutOptionsFor(scope, maxColumns, wipParentOid, page.headOid),
   )
   return {
     key,
@@ -168,6 +170,10 @@ export interface UseHistoryGraphOptions {
   enabled?: boolean
   /** Maximum lanes in `'all'` scope. Defaults to 4 for the side panel; pass undefined for tables. */
   maxColumns?: number
+  /** Optional canonical ref (`refs/heads/*`, `refs/remotes/*`, `refs/tags/*`) for single-source views. */
+  ref?: string | null
+  /** Request per-commit line insertions and deletions (only when the Changed lines column is shown). */
+  stats?: boolean
 }
 
 export interface HistoryGraphData {
@@ -199,16 +205,32 @@ export function useHistoryGraph({
   status,
   enabled = true,
   maxColumns = HISTORY_GRAPH_MAX_SIDE_LANES,
+  ref = null,
+  stats = false,
 }: UseHistoryGraphOptions): HistoryGraphData {
-  const key = `${projectPath}\0${scope}\0${maxColumns ?? 'unbounded'}`
+  // Keep `maxColumns` out of the fetch key so maximizing/restoring recomputes lanes in place
+  // without re-fetching commits or dropping loaded pages and scroll state.
+  const effectiveScope: HistoryScope = ref !== null ? 'all' : scope
+  const normalizedMaxColumns =
+    effectiveScope === 'branch'
+      ? 1
+      : maxColumns === undefined || !Number.isFinite(maxColumns)
+        ? null
+        : Math.max(1, Math.trunc(maxColumns))
+  const key = `${projectPath}\0${effectiveScope}\0${ref ?? ''}`
   const hasChanges = status ? changedFileCount(status.changes) > 0 : false
   const hasChangesRef = useRef(hasChanges)
+  const maxColumnsRef = useRef(maxColumns)
   useLayoutEffect(() => {
     hasChangesRef.current = hasChanges
-  }, [hasChanges])
+    maxColumnsRef.current = maxColumns
+  }, [hasChanges, maxColumns])
 
-  const [state, setState] = useState<HistoryGraphState>(() => emptyState(key, scope, maxColumns))
+  const [state, setState] = useState<HistoryGraphState>(() =>
+    emptyState(key, effectiveScope, maxColumns),
+  )
   const [reloadTick, setReloadTick] = useState(0)
+  const graphRevision = useGitStore((s) => s.graphRevision[projectPath] ?? 0)
   const requestSeq = useRef(0)
   const loadingMoreRef = useRef(false)
 
@@ -217,7 +239,7 @@ export function useHistoryGraph({
   const headOidSig = status?.head.oid ?? null
   const branchSig = status?.head.branch ?? null
   const fetchedInAllSig =
-    scope === 'all' ? `${status?.lastFetchedAt ?? 0}:${status?.upstream?.behind ?? 0}` : ''
+    effectiveScope === 'all' ? `${status?.lastFetchedAt ?? 0}:${status?.upstream?.behind ?? 0}` : ''
 
   useEffect(() => {
     if (!enabled || !projectPath) return
@@ -229,11 +251,20 @@ export function useHistoryGraph({
       projectPath,
       limit: GIT_GRAPH_DEFAULT_LIMIT,
       skip: 0,
-      head: scope === 'branch',
+      ...(ref !== null ? { ref } : { head: effectiveScope === 'branch' }),
+      ...(stats ? { stats: true } : {}),
     }).then(
       (page) => {
         if (!live || requestSeq.current !== seq) return
-        setState(buildStateFromPage(key, page, scope, maxColumns, hasChangesRef.current))
+        setState(
+          buildStateFromPage(
+            key,
+            page,
+            effectiveScope,
+            maxColumnsRef.current,
+            hasChangesRef.current,
+          ),
+        )
       },
       (error: unknown) => {
         if (!live || requestSeq.current !== seq) return
@@ -242,7 +273,7 @@ export function useHistoryGraph({
           prev.key === key
             ? { ...prev, loaded: true, loading: false, loadingMore: false, error: message }
             : {
-                ...emptyState(key, scope, maxColumns),
+                ...emptyState(key, effectiveScope, maxColumnsRef.current),
                 loaded: true,
                 loading: false,
                 error: message,
@@ -256,19 +287,21 @@ export function useHistoryGraph({
     }
   }, [
     branchSig,
+    effectiveScope,
     enabled,
     fetchedInAllSig,
+    graphRevision,
     headOidSig,
     key,
-    maxColumns,
     projectPath,
+    ref,
     reloadTick,
-    scope,
+    stats,
   ])
 
   const active = useMemo(
-    () => (state.key === key ? state : emptyState(key, scope, maxColumns)),
-    [key, maxColumns, scope, state],
+    () => (state.key === key ? state : emptyState(key, effectiveScope, maxColumns)),
+    [effectiveScope, key, maxColumns, state],
   )
 
   // Derive remote presence in place from live GitStatus so pushing flips hollow dots to filled
@@ -284,30 +317,51 @@ export function useHistoryGraph({
   )
 
   const headAncestors = useMemo(
-    () => (scope === 'all' ? computeHeadAncestors(commits, active.headOid) : null),
-    [active.headOid, commits, scope],
+    () => (effectiveScope === 'all' ? computeHeadAncestors(commits, active.headOid) : null),
+    [active.headOid, commits, effectiveScope],
   )
 
-  // Keep the wip row in sync with working-tree changes without re-fetching commits.
+  // Keep the wip row and lane cap in sync without re-fetching commits (e.g. maximize <-> restore).
   const layout = useMemo(() => {
     if (!active.loaded || active.commits.length === 0) return active.layout
-    const desiredWipParent = hasChanges ? active.headOid : null
-    if (active.layout.wipParentOid === desiredWipParent) return active.layout
+    const includeWip =
+      hasChanges &&
+      (ref === null ||
+        (status?.head.branch !== null && ref === `refs/heads/${status?.head.branch}`))
+    const desiredWipParent = includeWip ? active.headOid : null
+    if (
+      active.layout.wipParentOid === desiredWipParent &&
+      active.layout.headOid === active.headOid &&
+      active.layout.maxColumns === normalizedMaxColumns
+    ) {
+      return active.layout
+    }
     return computeHistoryGraphLayout(
       active.commits,
-      layoutOptionsFor(scope, maxColumns, desiredWipParent),
+      layoutOptionsFor(effectiveScope, maxColumns, desiredWipParent, active.headOid),
     )
-  }, [active.commits, active.headOid, active.layout, active.loaded, hasChanges, maxColumns, scope])
+  }, [
+    active.commits,
+    active.headOid,
+    active.layout,
+    active.loaded,
+    effectiveScope,
+    hasChanges,
+    maxColumns,
+    normalizedMaxColumns,
+    ref,
+    status?.head.branch,
+  ])
 
   const refresh = useCallback(() => {
     loadingMoreRef.current = false
     setState((prev) =>
       prev.key === key
         ? { ...prev, loading: true, error: null, loadMoreError: null }
-        : emptyState(key, scope, maxColumns),
+        : emptyState(key, effectiveScope, maxColumns),
     )
     setReloadTick((n) => n + 1)
-  }, [key, maxColumns, scope])
+  }, [effectiveScope, key, maxColumns])
 
   const loadMore = useCallback(() => {
     if (
@@ -331,7 +385,8 @@ export function useHistoryGraph({
       projectPath,
       limit: LOAD_MORE_LIMIT,
       skip,
-      head: scope === 'branch',
+      ...(ref !== null ? { ref } : { head: effectiveScope === 'branch' }),
+      ...(stats ? { stats: true } : {}),
     }).then(
       (page) => {
         if (requestSeq.current !== seq) return
@@ -353,10 +408,12 @@ export function useHistoryGraph({
     active.key,
     active.loading,
     active.nextSkip,
+    effectiveScope,
     enabled,
     key,
     projectPath,
-    scope,
+    ref,
+    stats,
   ])
 
   return {

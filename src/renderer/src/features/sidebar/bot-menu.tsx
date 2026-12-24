@@ -27,6 +27,8 @@ import {
   type BotView,
 } from '@shared/bots'
 import { canStartChat } from '@shared/external-bots'
+import { hostPinScope } from '@shared/session-pin'
+import { planPinMenu } from '@shared/sidebar-pin-model'
 import { mapWslPathToWindows } from '@shared/wsl-path'
 import {
   DropdownMenuGroup,
@@ -41,7 +43,9 @@ import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { errorMessage } from '@renderer/lib/host'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { sortBotChatsByActivity, useBotChatListStore } from '@renderer/stores/bot-chat-list'
+import { botPinOf, useBotGroupsStore } from '@renderer/stores/bot-groups'
 import { useBotsStore } from '@renderer/stores/bots'
+import { hostSupportsSidebarPins, useProjectsStore } from '@renderer/stores/projects'
 import { openBot, openBotEditor, toggleBotExpanded } from '@renderer/stores/view'
 import {
   botMenuGroups,
@@ -53,6 +57,9 @@ import {
   type BotSubChatMenuItem,
 } from './bot-menu-model'
 import { BotGroupSubMenu } from './bot-group-menu'
+import { useHostLabel } from './host-label'
+import { runPinBot, useHasHostLayer } from './pin-actions'
+import { PinMenuEntry } from './pin-menu'
 import { MenuWhat } from './sidebar-menu-parts'
 
 /**
@@ -79,6 +86,17 @@ export function BotMenuItems({
   // Local (and same-machine WSL 2 on Windows) Bots can reveal their workspace in the file manager.
   const revealable = !isWeb && (home === null || wslDistro !== null)
   const ordered = useBotChatListStore((s) => bot.id in s.order)
+  const hasHostLayer = useHasHostLayer()
+  const hostName = useHostLabel(home)
+  const supportsSidebarPins = useProjectsStore((s) => hostSupportsSidebarPins(s.noProjects, home))
+  const botPin = useBotGroupsStore((s) => botPinOf(s.byHost, home, bot.id))
+  const pinPlan = planPinMenu({
+    kind: 'bot',
+    scope: botPin ? hostPinScope(botPin) : null,
+    hasHostLayer,
+    hostSupportsSidebarPins: supportsSidebarPins,
+    away,
+  })
   const groups = botMenuGroups({
     expandable,
     ordered,
@@ -143,6 +161,15 @@ export function BotMenuItems({
             <MenuGlyph icon={PencilEdit02Icon} />
             {t('newChat')}
           </DropdownMenuItem>
+        )
+      case 'pin':
+        return (
+          <PinMenuEntry
+            key={item}
+            plan={pinPlan}
+            hostName={hostName}
+            onChoose={(place) => void runPinBot(bot, home, place, hasHostLayer)}
+          />
         )
       case 'edit':
         return (

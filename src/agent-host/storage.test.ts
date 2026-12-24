@@ -912,7 +912,8 @@ describe('the host files', () => {
       version: 1,
       sessions: [{ ...session, pinnedAt: 10 }],
     })
-    // Drops orphan pinScope without pinnedAt, unknown values, scratch sessions, and non-user origins.
+    // Drops orphan pinScope without pinnedAt, unknown values, and non-user origins; keeps
+    // project pinScope on pinned scratch user sessions so they can pin inside No project.
     expect(parseSessionsFile({ sessions: [{ ...session, pinScope: 'project' }] })).toEqual({
       version: 1,
       sessions: [session],
@@ -929,7 +930,7 @@ describe('the host files', () => {
       }),
     ).toEqual({
       version: 1,
-      sessions: [{ ...session, scratch: true, pinnedAt: 10 }],
+      sessions: [{ ...session, scratch: true, pinnedAt: 10, pinScope: 'project' }],
     })
     expect(
       parseSessionsFile({
@@ -1915,8 +1916,10 @@ describe('the host files', () => {
     await first.load()
     expect(first.noProject()).toEqual({
       pinnedAt: null,
+      sidebarPins: true,
       sessionSort: 'activity',
       pinnedSessionSort: 'pin',
+      pinnedProjectSort: 'custom',
       pinnedProjectOrder: null,
     })
     const heard: unknown[] = []
@@ -1926,8 +1929,10 @@ describe('the host files', () => {
     expect(heard).toEqual([
       {
         pinnedAt: 3,
+        sidebarPins: true,
         sessionSort: 'activity',
         pinnedSessionSort: 'pin',
+        pinnedProjectSort: 'custom',
         pinnedProjectOrder: null,
       },
     ])
@@ -1937,8 +1942,10 @@ describe('the host files', () => {
     await next.load()
     expect(next.noProject()).toEqual({
       pinnedAt: 3,
+      sidebarPins: true,
       sessionSort: 'activity',
       pinnedSessionSort: 'pin',
+      pinnedProjectSort: 'custom',
       pinnedProjectOrder: null,
     })
     expect(next.list()[0]).toMatchObject({ path: '/repo', pinnedAt: null })
@@ -2029,10 +2036,12 @@ describe('the host files', () => {
     })
     expect(reloaded.noProject()).toEqual({
       pinnedAt: null,
+      sidebarPins: true,
       sessionSort: 'created',
       sessionOrder: ['np2', 'np1'],
       pinnedSessionSort: 'custom',
       pinnedSessionOrder: ['p2', 'p1'],
+      pinnedProjectSort: 'custom',
       pinnedProjectOrder: null,
     })
 
@@ -2058,6 +2067,8 @@ describe('the host files', () => {
         projects: [
           {
             ...project,
+            pinnedAt: 50,
+            pinScope: 'unknown-future-scope',
             sessionSort: 'pin',
             sessionOrder: ['a', '', 123, 'a', 'b'],
           },
@@ -2068,7 +2079,7 @@ describe('the host files', () => {
       }),
     ).toEqual({
       version: 1,
-      projects: [{ ...project, sessionOrder: ['a', 'b'] }],
+      projects: [{ ...project, pinnedAt: 50, sessionOrder: ['a', 'b'] }],
       pinnedSessionOrder: ['x'],
     })
   })
@@ -2167,6 +2178,68 @@ describe('the host files', () => {
     ])
     win.pin(win.matchPrimary('C:\\Work\\Alpha'), false)
     expect(win.noProject().pinnedProjectOrder).toEqual([remoteKey, remoteNoProject])
+  })
+
+  it('persists sidebar pinScope on projects, No project, project groups, pinnedProjectSort, and pinnedBotOrder', async () => {
+    const file = projectsFile(dir, log)
+    file.save({
+      version: 1,
+      projects: [{ path: '/a', name: 'a', addedAt: 1, lastOpenedAt: 2 }],
+    })
+    await file.flush()
+    let time = 100
+    const makeRegistry = () =>
+      new Projects({
+        file: projectsFile(dir, log),
+        platform: 'linux',
+        now: () => ++time,
+        isDirectory: async () => true,
+      })
+
+    const first = makeRegistry()
+    await first.load()
+    const record = first.matchPrimary('/a')
+    // Legacy global (on-computer) pin omits pinScope.
+    first.pin(record, true)
+    expect(first.list()[0]).toMatchObject({ path: '/a', pinnedAt: 101 })
+    expect(first.list()[0]!.pinScope).toBeUndefined()
+
+    // Switching place updates pinnedAt and sets pinScope: 'sidebar'.
+    first.pin(record, true, 'sidebar')
+    expect(first.list()[0]).toMatchObject({ path: '/a', pinnedAt: 102, pinScope: 'sidebar' })
+    // Re-pinning in the same place is a no-op.
+    first.pin(record, true, 'sidebar')
+    expect(first.list()[0]!.pinnedAt).toBe(102)
+
+    // Pinning No project globally and pinning a project group.
+    first.pinNoProject(true, 'sidebar')
+    const grp = first.createGroup('Backend')
+    const pinnedGrp = first.pinGroup(grp.id, true)
+    expect(pinnedGrp.pinnedAt).toBe(104)
+
+    first.setPinnedProjectSort('activity', [`project-group:${grp.id}`, '/a', 'no-project'])
+    first.setPinnedBotOrder(['bot-1', 'bot-group::g1', 'bot-1'])
+    await first.flush()
+
+    const reloaded = makeRegistry()
+    await reloaded.load()
+    expect(reloaded.list()[0]).toMatchObject({ path: '/a', pinnedAt: 102, pinScope: 'sidebar' })
+    expect(reloaded.noProject()).toMatchObject({
+      pinnedAt: 103,
+      pinScope: 'sidebar',
+      sidebarPins: true,
+      pinnedProjectSort: 'activity',
+      pinnedProjectOrder: [`project-group:${grp.id}`, '/a', 'no-project'],
+      pinnedBotOrder: ['bot-1', 'bot-group::g1'],
+    })
+    expect(reloaded.listGroups()[0]).toMatchObject({ id: grp.id, pinnedAt: 104 })
+
+    // Archiving clears both pinnedAt and pinScope; dissolving group cleans order.
+    reloaded.archive(reloaded.matchPrimary('/a'))
+    expect(reloaded.list()[0]!.pinnedAt).toBeNull()
+    expect(reloaded.list()[0]!.pinScope).toBeUndefined()
+    reloaded.deleteGroup(grp.id)
+    expect(reloaded.noProject().pinnedProjectOrder).toEqual(['no-project'])
   })
 
   it('persists custom project display names, falls back on clear, and manages multiple source folders', async () => {

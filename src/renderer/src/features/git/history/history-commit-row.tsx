@@ -1,10 +1,18 @@
-import { memo, useCallback, useMemo, type MouseEvent, type ReactNode } from 'react'
+import { memo, useCallback, useMemo, useState, type MouseEvent, type ReactNode } from 'react'
+import { MoreHorizontalIcon } from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
 import type { BranchGraphCommit } from '@shared/git'
-import { HISTORY_WIP_OID, type HistoryScope } from '@shared/git-history-graph'
+import {
+  HISTORY_WIP_OID,
+  selectVisibleHistoryRefs,
+  type HistoryScope,
+} from '@shared/git-history-graph'
 import { fullTime, mediumAgo } from '@renderer/lib/format'
 import { useClock } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
-import { GitRowMain } from '../parts/list'
+import { GitIconButton } from '../parts/button'
+import { GitRowEnd, GitRowMain } from '../parts/list'
+import { commitPeople, formatCommitAuthorsList } from './commit-authors-model'
 import { HistoryRefBadges } from './history-ref-badges'
 
 export interface HistoryCommitRowProps {
@@ -32,19 +40,32 @@ export interface HistoryCommitRowProps {
   refPlacement?: 'after-subject' | 'before-subject'
   /** Rounded compact row in the side pane, or full-bleed row in table views. */
   variant?: 'list' | 'table'
+  /** Flex order of the subject cell in table variant when columns are reordered. */
+  subjectOrder?: number
+  /** Marks alternating even rows in virtualized tables without relying on DOM nth-of-type. */
+  striped?: boolean
+  /** Optional roving tabIndex for keyboard column navigation in tables. */
+  tabIndex?: number
+  /** True while this row's context or More menu is open so its row action stays revealed. */
+  actionsOpen?: boolean
+  /** Accessible label for the row's More button. */
+  moreLabel?: string
   /** Inline style (typically virtualized vertical transform). */
   style?: React.CSSProperties
   registerRowRef?: (oid: string, el: HTMLButtonElement | null) => void
   onSelect: (oid: string) => void
   onContextMenu?: (event: MouseEvent<HTMLElement>, commit: BranchGraphCommit) => void
+  onOpenMenu?: (anchor: HTMLElement, commit: BranchGraphCommit) => void
 }
 
 const HistoryCommitTime = memo(function HistoryCommitTime({
   authoredAt,
   language,
+  className,
 }: {
   authoredAt: number
   language: string
+  className?: string
 }) {
   const relative = useClock((now) => {
     void language
@@ -57,7 +78,10 @@ const HistoryCommitTime = memo(function HistoryCommitTime({
 
   return (
     <span
-      className="shrink-0 text-right text-caption whitespace-nowrap text-tertiary tabular"
+      className={cn(
+        'shrink-0 text-right text-caption whitespace-nowrap text-tertiary tabular',
+        className,
+      )}
       title={exact}
     >
       {relative}
@@ -87,11 +111,24 @@ export const HistoryCommitRow = memo(function HistoryCommitRow({
   trailingSlot,
   refPlacement = 'after-subject',
   variant = 'list',
+  subjectOrder = 0,
+  striped = false,
+  tabIndex,
+  actionsOpen = false,
+  moreLabel = 'More',
   style,
   registerRowRef,
   onSelect,
   onContextMenu,
+  onOpenMenu,
 }: HistoryCommitRowProps) {
+  const { t } = useTranslation('git')
+  const [actionsMounted, setActionsMounted] = useState(selected || actionsOpen)
+  if ((selected || actionsOpen) && !actionsMounted) setActionsMounted(true)
+
+  const armActions = useCallback(() => {
+    setActionsMounted(true)
+  }, [])
   const setRef = useCallback(
     (el: HTMLButtonElement | null) => registerRowRef?.(commit.oid, el),
     [commit.oid, registerRowRef],
@@ -103,6 +140,40 @@ export const HistoryCommitRow = memo(function HistoryCommitRow({
     },
     [commit, onContextMenu],
   )
+  const handleOpenMore = useCallback(
+    (event: MouseEvent<HTMLButtonElement>) => {
+      event.stopPropagation()
+      onOpenMenu?.(event.currentTarget, commit)
+    },
+    [commit, onOpenMenu],
+  )
+
+  const separator = t('pane.history.authors.separator')
+  const authorNames = useMemo(
+    () => formatCommitAuthorsList(commitPeople(commit), separator),
+    [commit, separator],
+  )
+  const visibleRefNames = useMemo(() => {
+    if (commit.refs.length === 0) return ''
+    const { visible } = selectVisibleHistoryRefs(commit.refs, {
+      scope,
+      shortOid: commit.shortOid,
+      remotes,
+      maxVisible: variant === 'table' ? 3 : 2,
+    })
+    return visible.map((ref) => ref.label).join(', ')
+  }, [commit.refs, commit.shortOid, remotes, scope, variant])
+  const relativeTime = useClock((now) => {
+    void language
+    return mediumAgo(commit.authoredAt, now)
+  })
+  const rowAriaLabel = useMemo(() => {
+    const parts = [commit.subject]
+    if (visibleRefNames) parts.push(visibleRefNames)
+    if (authorNames) parts.push(authorNames)
+    if (relativeTime) parts.push(relativeTime)
+    return parts.join(', ')
+  }, [authorNames, commit.subject, relativeTime, visibleRefNames])
 
   const badges =
     commit.refs.length > 0 ? (
@@ -115,12 +186,42 @@ export const HistoryCommitRow = memo(function HistoryCommitRow({
       />
     ) : null
 
+  const subjectContent = (
+    <>
+      {refPlacement === 'before-subject' && badges}
+      <span
+        className={cn(
+          'min-w-0 truncate text-control',
+          variant === 'table' ? 'shrink' : 'flex-1',
+          offBranch ? 'text-tertiary' : 'text-primary',
+        )}
+        title={commit.subject}
+      >
+        {commit.subject}
+      </span>
+      {refPlacement === 'after-subject' && badges}
+    </>
+  )
+  const showRowMenu = onOpenMenu !== undefined && variant === 'list'
+  const trailing = trailingSlot ?? (
+    <HistoryCommitTime
+      authoredAt={commit.authoredAt}
+      language={language}
+      className={authorSlot ? 'w-[calc(64px*var(--ui-scale))]' : undefined}
+    />
+  )
+
   return (
     <div
       data-history-row={commit.oid}
       data-selected={selected || undefined}
+      data-striped={striped || undefined}
+      data-actions={actionsOpen || undefined}
       data-search-dim={dimmed || undefined}
       data-search-match={activeMatch || undefined}
+      onPointerEnter={showRowMenu ? armActions : undefined}
+      onPointerDown={showRowMenu ? armActions : undefined}
+      onFocus={showRowMenu ? armActions : undefined}
       onContextMenu={onContextMenu ? handleContextMenu : undefined}
       style={variant === 'list' ? { ...style, paddingInlineStart: graphWidth } : style}
       className={cn(
@@ -132,26 +233,47 @@ export const HistoryCommitRow = memo(function HistoryCommitRow({
       <GitRowMain
         ref={setRef}
         role="option"
+        tabIndex={tabIndex}
+        aria-label={rowAriaLabel}
         aria-selected={selected}
-        aria-expanded={expanded}
+        aria-expanded={variant === 'list' ? expanded : undefined}
         aria-setsize={totalCount}
         aria-posinset={rowIndex + 1}
         onClick={handleClick}
+        className={variant === 'table' ? 'gap-0' : undefined}
       >
-        {refPlacement === 'before-subject' && badges}
-        <span
-          className={cn(
-            'min-w-0 flex-1 truncate text-control',
-            offBranch ? 'text-tertiary' : 'text-primary',
-          )}
-          title={commit.subject}
-        >
-          {commit.subject}
-        </span>
-        {refPlacement === 'after-subject' && badges}
+        {variant === 'table' ? (
+          <span
+            className="kg-table__c-subject"
+            style={{ order: subjectOrder, paddingInlineStart: graphWidth }}
+          >
+            {subjectContent}
+          </span>
+        ) : (
+          subjectContent
+        )}
         {authorSlot}
-        {trailingSlot ?? <HistoryCommitTime authoredAt={commit.authoredAt} language={language} />}
+        {!showRowMenu && trailing}
       </GitRowMain>
+      {showRowMenu && (
+        <GitRowEnd
+          slots={1}
+          counts={trailing}
+          actions={
+            actionsMounted ? (
+              <GitIconButton
+                inRow
+                icon={MoreHorizontalIcon}
+                label={moreLabel}
+                data-history-row-more={commit.oid}
+                aria-haspopup="menu"
+                aria-expanded={actionsOpen}
+                onClick={handleOpenMore}
+              />
+            ) : null
+          }
+        />
+      )}
     </div>
   )
 })
@@ -162,6 +284,8 @@ export interface HistoryWipRowProps {
   totalCount: number
   dimmed?: boolean
   variant?: 'list' | 'table'
+  subjectOrder?: number
+  tabIndex?: number
   style?: React.CSSProperties
   registerRowRef?: (oid: string, el: HTMLButtonElement | null) => void
   onOpenChanges: () => void
@@ -174,6 +298,8 @@ export const HistoryWipRow = memo(function HistoryWipRow({
   totalCount,
   dimmed = false,
   variant = 'list',
+  subjectOrder = 0,
+  tabIndex,
   style,
   registerRowRef,
   onOpenChanges,
@@ -197,12 +323,23 @@ export const HistoryWipRow = memo(function HistoryWipRow({
       <GitRowMain
         ref={setRef}
         role="option"
+        tabIndex={tabIndex}
         aria-selected={false}
         aria-setsize={totalCount}
         aria-posinset={1}
         onClick={onOpenChanges}
+        className={variant === 'table' ? 'gap-0' : undefined}
       >
-        <span className="min-w-0 flex-1 truncate text-control text-primary">{label}</span>
+        {variant === 'table' ? (
+          <span
+            className="kg-table__c-subject"
+            style={{ order: subjectOrder, paddingInlineStart: graphWidth }}
+          >
+            <span className="min-w-0 truncate text-control text-primary">{label}</span>
+          </span>
+        ) : (
+          <span className="min-w-0 flex-1 truncate text-control text-primary">{label}</span>
+        )}
       </GitRowMain>
     </div>
   )

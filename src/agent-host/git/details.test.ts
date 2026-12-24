@@ -12,15 +12,18 @@ import {
   readCommitDetails,
   readDiffImages,
   readFileDiff as readShownDiff,
+  sha256Hex,
 } from './details'
 import { encodeAs } from '../testing/encode'
 import { CommandError, createExec, type Exec } from './exec'
 import { createGitService } from './service'
 
-/** The diff without how it was decoded, which has tests of its own. */
+/** The diff without how it was decoded or raw side versions, which have tests of their own. */
 async function readFileDiff(...args: Parameters<typeof readShownDiff>) {
   const { encoding, ...diff } = await readShownDiff(...args)
   expect(encoding).toBeDefined()
+  delete diff.oldVersion
+  delete diff.newVersion
   return diff
 }
 
@@ -919,6 +922,30 @@ describe('readFileDiff text encodings (#6679)', () => {
       await service.dispose()
     }
   })
+
+  it('returns raw-byte SHA-256 versions for text diffs and omits them for binary or tooLarge', async () => {
+    const oldBytes = Buffer.from('alpha\r\nbeta\r\n', 'utf8')
+    const newBytes = Buffer.from('alpha\r\ngamma\r\n', 'utf8')
+    const binBytes = Buffer.from([0x00, 0x01, 0x02, 0x03])
+    const { exec, repo } = await repoWith({
+      'text.txt': oldBytes,
+      'bin.dat': binBytes,
+    })
+    await writeFile(path.join(repo, 'text.txt'), newBytes)
+    await writeFile(path.join(repo, 'added.txt'), 'fresh\n')
+
+    const modified = await readShownDiff(exec, repo, 'text.txt', null, null, false)
+    expect(modified.oldVersion).toBe(sha256Hex(oldBytes))
+    expect(modified.newVersion).toBe(sha256Hex(newBytes))
+
+    const added = await readShownDiff(exec, repo, 'added.txt', null, null, false)
+    expect(added.oldVersion).toBeNull()
+    expect(added.newVersion).toBe(sha256Hex(Buffer.from('fresh\n', 'utf8')))
+
+    const binary = await readShownDiff(exec, repo, 'bin.dat', null, null, false)
+    expect(binary.oldVersion).toBeUndefined()
+    expect(binary.newVersion).toBeUndefined()
+  })
 })
 
 describe('readDiffImages', () => {
@@ -976,6 +1003,45 @@ describe('readDiffImages', () => {
       await expect(
         readDiffImages(exec, repo, 'fake.png', '../secret.png', null, false),
       ).rejects.toThrow('Not a repository path')
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+
+  it('extracts Co-authored-by trailers and strips them from commit details body', async () => {
+    const fixture = await createRepoFixture({ 'a.txt': 'one\n' })
+    try {
+      await writeRepoFiles(fixture.repo, { 'a.txt': 'two\n' })
+      gitSync(fixture.repo, 'add', 'a.txt')
+      gitSync(
+        fixture.repo,
+        'commit',
+        '-q',
+        '-m',
+        [
+          'feat(refund): lock order',
+          '',
+          'Lock the order before writing the refund.',
+          '',
+          'Reviewed-by: Alex <alex@example.com>',
+          'Co-authored-by: Mia Zhou <mia@example.com>',
+          'Co-authored-by: Test Author <TEST@EXAMPLE.COM>',
+          'Co-authored-by: Sam Park <sam@example.com>',
+        ].join('\n'),
+      )
+      const oid = gitSync(fixture.repo, 'rev-parse', 'HEAD')
+      const details = await readCommitDetails(fixture.exec, fixture.repo, oid)
+      expect(details.coAuthors).toEqual([
+        { name: 'Mia Zhou', email: 'mia@example.com' },
+        { name: 'Sam Park', email: 'sam@example.com' },
+      ])
+      expect(details.body).toBe(
+        [
+          'Lock the order before writing the refund.',
+          '',
+          'Reviewed-by: Alex <alex@example.com>',
+        ].join('\n'),
+      )
     } finally {
       await fixture.cleanup()
     }

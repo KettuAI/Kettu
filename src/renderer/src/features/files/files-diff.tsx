@@ -1,5 +1,10 @@
-import { memo, useMemo } from 'react'
-import type { FileDiffMetadata, PostRenderPhase, SelectedLineRange } from '@pierre/diffs'
+import { memo, useMemo, type ReactNode } from 'react'
+import type {
+  DiffLineAnnotation,
+  FileDiffMetadata,
+  PostRenderPhase,
+  SelectedLineRange,
+} from '@pierre/diffs'
 import { FileDiff, WorkerPoolContext } from '@pierre/diffs/react'
 import { useCodeThemes } from '@renderer/features/session/markdown/code-themes'
 import { useDiffLabels } from '@renderer/features/session/markdown/diff-labels'
@@ -24,7 +29,14 @@ const FLAT_SEPARATOR = [
   '[data-separator=line-info] [data-unmodified-lines]{flex:1;line-height:26px}',
 ].join('')
 
+const FIND_HIGHLIGHTS = [
+  '::highlight(file-find-match){background-color:var(--mark)}',
+  '::highlight(file-find-current){background-color:color-mix(in srgb,var(--attention-dot) 45%,transparent)}',
+].join('')
+
 const CODE_SPACING = '[data-code]{padding-block:6px}'
+const LINE_ANNOTATIONS =
+  '[data-line-annotation]{white-space:normal;font-family:var(--font-sans);line-height:normal}'
 
 // A line above and one below the change gone to.
 const CURRENT_CHANGE = [
@@ -58,12 +70,15 @@ function numberOldLines(root: ShadowRoot): void {
  * The Files pane's diff of a parsed change, a bar along each changed line, unchanged runs folded,
  * lines selectable by their numbers to mention them.
  */
-function FilesDiffImpl({
+function FilesDiffImpl<LAnnotation = undefined>({
   fileDiff,
   diffStyle,
   selected,
   onSelect,
   onDrawn,
+  lineAnnotations,
+  renderAnnotation,
+  expandUnchanged = false,
 }: {
   fileDiff: FileDiffMetadata
   diffStyle: DiffStyle
@@ -71,6 +86,9 @@ function FilesDiffImpl({
   onSelect: (range: SelectedLineRange | null) => void
   /** After each time the rows were drawn, which can replace them. */
   onDrawn: () => void
+  lineAnnotations?: DiffLineAnnotation<LAnnotation>[]
+  renderAnnotation?: (annotation: DiffLineAnnotation<LAnnotation>) => ReactNode
+  expandUnchanged?: boolean
 }) {
   const dark = useDark()
   const theme = useCodeThemes()
@@ -91,6 +109,7 @@ function FilesDiffImpl({
       overflow: 'scroll' as const,
       diffIndicators: indicators,
       hunkSeparators: 'line-info' as const,
+      expandUnchanged,
       // One click unfolds all the lines of a strip.
       expansionLineCount: Number.MAX_SAFE_INTEGER,
       lineDiffType: 'word' as const,
@@ -108,10 +127,12 @@ function FilesDiffImpl({
         TINTS_AS_GIVEN +
         FLAT_SEPARATOR +
         CODE_SPACING +
+        LINE_ANNOTATIONS +
         CURRENT_CHANGE +
+        FIND_HIGHLIGHTS +
         (twoNumbers ? TWO_NUMBERS : ''),
     }),
-    [dark, theme, diffStyle, indicators, twoNumbers, onSelect, translate, onDrawn],
+    [dark, theme, diffStyle, indicators, expandUnchanged, twoNumbers, onSelect, translate, onDrawn],
   )
   const { pool, generation } = useDiffsPool()
   return (
@@ -120,6 +141,8 @@ function FilesDiffImpl({
         key={generation}
         fileDiff={fileDiff}
         options={options}
+        lineAnnotations={lineAnnotations}
+        renderAnnotation={renderAnnotation}
         selectedLines={selected}
         className={fileDiff.type === 'deleted' ? 'files-diff files-diff--deleted' : 'files-diff'}
       />
@@ -127,4 +150,4 @@ function FilesDiffImpl({
   )
 }
 
-export const FilesDiff = memo(FilesDiffImpl)
+export const FilesDiff = memo(FilesDiffImpl) as typeof FilesDiffImpl

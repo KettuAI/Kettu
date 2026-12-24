@@ -17,7 +17,13 @@
         "--danger-tint",
         "--success-tint",
         "--info-tint",
-        "--warning-tint"
+        "--warning-tint",
+        "--diff-add",
+        "--diff-add-word",
+        "--diff-mod",
+        "--diff-mod-word",
+        "--diff-gone",
+        "--diff-gone-word"
       ]
     },
     {

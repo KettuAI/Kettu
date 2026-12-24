@@ -11,6 +11,7 @@ import {
   isReferenceCacheStale,
   isReferenceErrorKind,
   REFERENCE_NETWORK_ERROR_RETRY_MS,
+  type ChangedFile,
   type ChangeSelection,
   type GitLabRepository,
   type GitOperation,
@@ -32,6 +33,7 @@ import {
   type StackUnavailableReason,
   type StashEntry,
 } from '@shared/git'
+import type { CommitAction } from '@shared/git-commit'
 import type { SwitchBranchOptions } from '@shared/git-switch'
 import { errorCode, errorMessage, host, hostAt } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
@@ -55,11 +57,18 @@ export type GitOperationKind =
   | 'publishRepo'
   | 'switch'
   | 'commit'
+  | 'amend'
+  | 'init'
   | 'discard'
   | 'stashPush'
   | 'stashApply'
   | 'stashPop'
   | 'stashDrop'
+  | 'createTag'
+  | 'cherryPick'
+  | 'revert'
+  | 'continueOperation'
+  | 'abortOperation'
 
 export interface RunningOperation {
   kind: GitOperationKind
@@ -84,6 +93,8 @@ export type GitOperationRequest =
   | { kind: 'publishRepo'; name: string; visibility: RepositoryVisibility }
   | ({ kind: 'switch'; branch: string; create: boolean } & SwitchBranchOptions)
   | { kind: 'commit'; message: string; paths: string[] }
+  | { kind: 'amend'; message: string; paths: string[]; expectedHead: string }
+  | { kind: 'init' }
   | { kind: 'discard'; paths?: string[]; entries?: ChangeSelection[] }
   | { kind: 'stashPush'; message?: string; includeUntracked?: boolean }
   | { kind: 'stashApply'; ref: string; oid?: string }
@@ -96,6 +107,7 @@ export interface MergeRequest {
   headOid: string
   base: string
   method: MergeMethod
+  deleteBranch?: boolean
 }
 
 /** The last merge the user asked for in a project: running, or why it failed. */
@@ -121,6 +133,7 @@ export type GitDialog =
       tags: PushTag[]
     }
   | { kind: 'discard'; paths?: string[]; entries?: ChangeSelection[] }
+  | { kind: 'saveStash'; files?: readonly ChangedFile[] | null; changesError?: string | null }
   | { kind: 'dropStash'; entry: StashEntry }
   | { kind: 'merge'; pr: PullRequest; request: MergeRequest }
   | {
@@ -128,6 +141,15 @@ export type GitDialog =
       operation: Extract<GitOperationRequest, { kind: 'switch' | 'pull' }>
       log: string
     }
+  | { kind: 'createTag'; oid: string; shortOid: string; subject: string }
+  | {
+      kind: 'commitOverwrite'
+      operation: 'cherryPick' | 'revert' | 'abortOperation'
+      shortOid?: string
+      files: string[]
+      log: string
+    }
+  | { kind: 'init' }
   | { kind: 'log' }
 
 /** The Git pane's pages. */
@@ -140,8 +162,8 @@ export interface CommitBox {
   edited: boolean
   /** A message was asked for since the last commit, so the box does not ask by itself again. */
   drafted: boolean
-  /** Mod+Enter commits and pushes, as the box was opened by Commit and push. */
-  andPush: boolean
+  /** HEAD OID whose message was auto-loaded for Amend, so switching away clears an unedited fill. */
+  amendHead: string | null
   /** A message is being written, which the box shows whichever page the pane is on. */
   writing: boolean
   /** Why the last draft or commit failed. */
@@ -152,15 +174,15 @@ export const EMPTY_BOX: CommitBox = {
   message: '',
   edited: false,
   drafted: false,
-  andPush: false,
+  amendHead: null,
   writing: false,
   problem: null,
 }
 
-/** What opened the commit box: the files it is for, or all of them, and what Mod+Enter does. */
+/** What opened the commit box: the files it is for, or all of them, and the chosen action. */
 export interface CommitAsk {
   only: string[] | null
-  andPush: boolean
+  action: CommitAction
 }
 
 /** A branch's new pull request, which keeps what is typed while the pane shows another page. */
@@ -277,6 +299,8 @@ export interface GitStore {
   selectedRepo: Record<string, string>
   /** By project, monotonically incremented after stash writes so open views reload the stash stack. */
   stashRevision: Record<string, number>
+  /** By project, monotonically incremented after commit actions so History refreshes refs/tags. */
+  graphRevision: Record<string, number>
 }
 
 export const useGitStore = create<GitStore>()(() => ({
@@ -300,6 +324,7 @@ export const useGitStore = create<GitStore>()(() => ({
   deepScan: {},
   selectedRepo: {},
   stashRevision: {},
+  graphRevision: {},
 }))
 
 /** The GitHub reference cache and tool status of `hostId` (null for this computer). */
@@ -1757,6 +1782,15 @@ function send(projectPath: string, request: GitOperationRequest): Promise<GitOpe
         message: request.message,
         paths: request.paths,
       })
+    case 'amend':
+      return host('git.amendCommit', {
+        projectPath,
+        message: request.message,
+        paths: request.paths,
+        expectedHead: request.expectedHead,
+      })
+    case 'init':
+      return host('git.init', { projectPath })
     case 'discard':
       return host('git.discardChanges', {
         projectPath,
@@ -1880,44 +1914,14 @@ export function editCommitBoxMessage(projectPath: string, message: string): void
   updateCommitBox(projectPath, { message, edited: true, problem: null })
 }
 
-/**
- * 仅在用户显式点击生成按钮时调用，为已勾选的变更文件生成提交信息。
- * 打开 Git 面板或切换仓库时不会自动调用此函数；生成过程中先复核当前工作区变更。
- */
-export async function generateCommitMessage(
-  projectPath: string,
-  tickedPaths: readonly string[],
-  options?: { isVisible?: () => boolean },
-): Promise<boolean> {
-  const asked = useGitStore.getState().box[projectPath] ?? EMPTY_BOX
-  if (asked.writing || tickedPaths.length === 0) return false
-  updateCommitBox(projectPath, { drafted: true, writing: true, problem: null })
-  try {
-    // 列表可能仍停留在上一次提交前，先过滤出当前确实仍有变更的文件路径。
-    const here = new Set((await host('git.changes', { projectPath })).map((file) => file.path))
-    const paths = tickedPaths.filter((path) => here.has(path))
-    if (paths.length === 0) {
-      updateCommitBox(projectPath, { drafted: false, writing: false })
-      return false
-    }
-    const written = await host('git.commitMessage', { projectPath, paths })
-    updateCommitBox(projectPath, {
-      message: written,
-      edited: false,
-      writing: false,
-      problem: null,
-    })
-    return true
-  } catch (failure) {
-    // 若面板在请求返回前已卸载，仅结束生成态而不把无人看到的报错残留到下次打开。
-    const visible = options?.isVisible ? options.isVisible() : true
-    updateCommitBox(projectPath, {
-      writing: false,
-      problem: visible ? errorMessage(failure) : null,
-    })
-    return false
-  }
-}
+export {
+  generateCommitMessage,
+  getCommitAction,
+  loadAmendMessage,
+  setCommitAction,
+  useCommitAction,
+  useCommitActionStore,
+} from './git-commit-action'
 
 interface ActivePullRequestDraft {
   seq: number
@@ -2059,6 +2063,7 @@ export async function requestPullRequestDraft(
   projectPath: string,
   headBranch: string,
   base: string,
+  options?: { force?: boolean },
 ): Promise<boolean> {
   const trimmedBase = base.trim()
   if (headBranch.trim() === '' || trimmedBase === '') return false
@@ -2067,13 +2072,14 @@ export async function requestPullRequestDraft(
   const formKey = pullRequestFormKey(projectPath, headBranch)
   const draftTarget = pullRequestDraftTarget(headBranch, trimmedBase)
   const now = useGitStore.getState().pullRequestForm[formKey] ?? EMPTY_PULL_REQUEST_FORM
-  if (now.draftedFor === draftTarget) return false
+  if (!options?.force && now.draftedFor === draftTarget) return false
 
   invalidateInFlightPullRequestDraft(repoKey, formKey)
 
   const seq = ++pullRequestDraftSeq
   activePullRequestDrafts.set(repoKey, { seq, formKey, headBranch, draftTarget })
   updatePullRequestForm(projectPath, headBranch, {
+    ...(options?.force ? { titleEdited: false, bodyEdited: false } : {}),
     draftedFor: draftTarget,
     drafting: true,
     draftError: null,

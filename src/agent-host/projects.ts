@@ -4,10 +4,13 @@ import { randomUUID } from 'node:crypto'
 import { realpath as fsRealpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import {
+  MAX_PINNED_BOT_ORDER,
   MAX_PINNED_PROJECT_ORDER,
   MAX_SESSION_ORDER,
   PINNED_NO_PROJECT_KEY,
+  type HostPinScope,
   type NoProject,
+  type PinnedProjectSortMode,
   type PinnedSessionSortMode,
   type Project,
   type ProjectAddRepositoryResult,
@@ -24,6 +27,7 @@ import {
   normalizeProjectGroupNameKey,
   normalizeReorderedGroups,
   parseProjectGroups,
+  projectGroupCollapseKey,
   sanitizeProjectGroupId,
   validateProjectGroupName,
   type ProjectGroup,
@@ -123,11 +127,14 @@ export class Projects {
   private records: ProjectRecord[] = []
   private groups: ProjectGroup[] = []
   private noProjectPinnedAt: number | undefined
+  private noProjectPinScope: 'sidebar' | undefined
   private noProjectSessionSort: SessionSortMode | undefined
   private noProjectSessionOrder: string[] | undefined
   private pinnedSessionSort: PinnedSessionSortMode | undefined
   private pinnedSessionOrder: string[] | undefined
+  private pinnedProjectSort: PinnedProjectSortMode | undefined
   private pinnedProjectOrder: string[] | undefined
+  private pinnedBotOrder: string[] | undefined
   private followedMoves: string[] = []
   /** Whether the Bots' own folders listed by mistake were looked for. */
   botWorkspacesSorted = false
@@ -272,14 +279,21 @@ export class Projects {
       }
     }
     this.noProjectPinnedAt = file.noProjectPinnedAt
+    this.noProjectPinScope =
+      file.noProjectPinnedAt !== undefined && file.noProjectPinScope === 'sidebar'
+        ? 'sidebar'
+        : undefined
     this.noProjectSessionSort = file.noProjectSessionSort
     this.noProjectSessionOrder = file.noProjectSessionOrder
       ? [...file.noProjectSessionOrder]
       : undefined
     this.pinnedSessionSort = file.pinnedSessionSort
     this.pinnedSessionOrder = file.pinnedSessionOrder ? [...file.pinnedSessionOrder] : undefined
+    this.pinnedProjectSort = file.pinnedProjectSort
     const loadedPinnedOrder = this.normalizePinnedProjectOrder(file.pinnedProjectOrder ?? [])
     this.pinnedProjectOrder = loadedPinnedOrder.length > 0 ? loadedPinnedOrder : undefined
+    const loadedBotOrder = normalizeBoundedOrder(file.pinnedBotOrder ?? [], MAX_PINNED_BOT_ORDER)
+    this.pinnedBotOrder = loadedBotOrder.length > 0 ? loadedBotOrder : undefined
     this.followedMoves = [...(file.followedMoves ?? [])]
     this.botWorkspacesSorted = file.botWorkspacesSorted === true
     if (merge) this.save()
@@ -353,6 +367,9 @@ export class Projects {
       lastOpenedAt: record.lastOpenedAt,
       ...(lastActivityAt > 0 ? { lastActivityAt } : {}),
       pinnedAt: record.pinnedAt ?? null,
+      ...(record.pinnedAt !== undefined && record.pinScope === 'sidebar'
+        ? { pinScope: 'sidebar' as const }
+        : {}),
       archivedAt: record.archivedAt ?? null,
       order: record.order ?? null,
       ...(record.groupId ? { groupId: record.groupId } : {}),
@@ -900,6 +917,10 @@ export class Projects {
     if (effectiveSnapshot) this.lastEmittedNoProjectActivity = lastActivityAt
     return {
       pinnedAt: this.noProjectPinnedAt ?? null,
+      ...(this.noProjectPinnedAt !== undefined && this.noProjectPinScope === 'sidebar'
+        ? { pinScope: 'sidebar' as const }
+        : {}),
+      sidebarPins: true as const,
       ...(lastActivityAt > 0 ? { lastActivityAt } : {}),
       sessionSort: this.noProjectSessionSort ?? 'activity',
       ...(this.noProjectSessionOrder && this.noProjectSessionOrder.length > 0
@@ -909,10 +930,14 @@ export class Projects {
       ...(this.pinnedSessionOrder && this.pinnedSessionOrder.length > 0
         ? { pinnedSessionOrder: [...this.pinnedSessionOrder] }
         : {}),
+      pinnedProjectSort: this.pinnedProjectSort ?? 'custom',
       pinnedProjectOrder:
         this.pinnedProjectOrder && this.pinnedProjectOrder.length > 0
           ? [...this.pinnedProjectOrder]
           : null,
+      ...(this.pinnedBotOrder && this.pinnedBotOrder.length > 0
+        ? { pinnedBotOrder: [...this.pinnedBotOrder] }
+        : {}),
       ...(this.deps.moves?.length ? { folderMoves: [...this.deps.moves] } : {}),
     }
   }
@@ -1468,6 +1493,7 @@ export class Projects {
   archive(record: ProjectRecord): Project {
     if (record.archivedAt !== undefined) return this.toProject(record)
     delete record.pinnedAt
+    delete record.pinScope
     this.removePinnedProjectOrderEntry(record.path)
     record.archivedAt = this.now()
     this.changed()
@@ -1488,16 +1514,22 @@ export class Projects {
     this.changed()
   }
 
-  pin(record: ProjectRecord, pinned: boolean): void {
+  pin(record: ProjectRecord, pinned: boolean, scope: HostPinScope = 'global'): void {
     if (pinned && record.archivedAt !== undefined) return
-    if (pinned === (record.pinnedAt !== undefined)) return
-    if (pinned) {
-      record.pinnedAt = this.now()
-      this.appendPinnedProjectOrderEntry(record.path)
-    } else {
+    if (!pinned) {
+      if (record.pinnedAt === undefined && record.pinScope === undefined) return
       delete record.pinnedAt
+      delete record.pinScope
       this.removePinnedProjectOrderEntry(record.path)
+      this.changed()
+      return
     }
+    const nextScope: 'sidebar' | undefined = scope === 'sidebar' ? 'sidebar' : undefined
+    if (record.pinnedAt !== undefined && record.pinScope === nextScope) return
+    record.pinnedAt = this.now()
+    if (nextScope === 'sidebar') record.pinScope = 'sidebar'
+    else delete record.pinScope
+    this.appendPinnedProjectOrderEntry(record.path)
     this.changed()
   }
 
@@ -1587,7 +1619,27 @@ export class Projects {
     for (const record of this.records) {
       if (record.groupId === id) delete record.groupId
     }
+    this.removePinnedProjectOrderEntry(projectGroupCollapseKey(null, id))
     this.changed()
+  }
+
+  /** Pins or unpins a project group globally in the top Pinned section. */
+  pinGroup(id: string, pinned: boolean): ProjectGroup {
+    const target = this.groups.find((group) => group.id === id)
+    if (!target) throw notFound(t('project.noGroup'))
+    const key = projectGroupCollapseKey(null, id)
+    if (pinned) {
+      if (target.pinnedAt === undefined) {
+        target.pinnedAt = this.now()
+        this.appendPinnedProjectOrderEntry(key)
+        this.changed()
+      }
+    } else if (target.pinnedAt !== undefined) {
+      delete target.pinnedAt
+      this.removePinnedProjectOrderEntry(key)
+      this.changed()
+    }
+    return { ...target }
   }
 
   /** Saves a new display order for the host's project groups. */
@@ -1603,15 +1655,20 @@ export class Projects {
     return this.listGroups()
   }
 
-  pinNoProject(pinned: boolean): void {
-    if (pinned === (this.noProjectPinnedAt !== undefined)) return
-    if (pinned) {
-      this.noProjectPinnedAt = this.now()
-      this.appendPinnedProjectOrderEntry(PINNED_NO_PROJECT_KEY)
-    } else {
+  pinNoProject(pinned: boolean, scope: HostPinScope = 'global'): void {
+    if (!pinned) {
+      if (this.noProjectPinnedAt === undefined && this.noProjectPinScope === undefined) return
       this.noProjectPinnedAt = undefined
+      this.noProjectPinScope = undefined
       this.removePinnedProjectOrderEntry(PINNED_NO_PROJECT_KEY)
+      this.changed()
+      return
     }
+    const nextScope: 'sidebar' | undefined = scope === 'sidebar' ? 'sidebar' : undefined
+    if (this.noProjectPinnedAt !== undefined && this.noProjectPinScope === nextScope) return
+    this.noProjectPinnedAt = this.now()
+    this.noProjectPinScope = nextScope
+    this.appendPinnedProjectOrderEntry(PINNED_NO_PROJECT_KEY)
     this.changed()
   }
 
@@ -1621,6 +1678,33 @@ export class Projects {
     const nextOrder = normalized.length > 0 ? normalized : undefined
     if (sameOrder(this.pinnedProjectOrder, nextOrder)) return
     this.pinnedProjectOrder = nextOrder
+    this.changed()
+  }
+
+  /** Updates how Pinned sorts pinned projects, optionally saving a custom folder order. */
+  setPinnedProjectSort(sort: PinnedProjectSortMode, order?: readonly string[]): void {
+    const nextSort = sort === 'custom' ? undefined : sort
+    const nextOrder =
+      order !== undefined
+        ? (() => {
+            const normalized = this.normalizePinnedProjectOrder(order)
+            return normalized.length > 0 ? normalized : undefined
+          })()
+        : this.pinnedProjectOrder
+    if (this.pinnedProjectSort === nextSort && sameOrder(this.pinnedProjectOrder, nextOrder)) {
+      return
+    }
+    this.pinnedProjectSort = nextSort
+    this.pinnedProjectOrder = nextOrder
+    this.changed()
+  }
+
+  /** Saves the user's custom order for pinned Bots and Bot groups. */
+  setPinnedBotOrder(order: readonly string[]): void {
+    const normalized = normalizeBoundedOrder(order, MAX_PINNED_BOT_ORDER)
+    const nextOrder = normalized.length > 0 ? normalized : undefined
+    if (sameOrder(this.pinnedBotOrder, nextOrder)) return
+    this.pinnedBotOrder = nextOrder
     this.changed()
   }
 
@@ -1770,6 +1854,9 @@ export class Projects {
       ...(this.noProjectPinnedAt === undefined
         ? {}
         : { noProjectPinnedAt: this.noProjectPinnedAt }),
+      ...(this.noProjectPinnedAt !== undefined && this.noProjectPinScope === 'sidebar'
+        ? { noProjectPinScope: 'sidebar' as const }
+        : {}),
       ...(this.noProjectSessionSort === undefined
         ? {}
         : { noProjectSessionSort: this.noProjectSessionSort }),
@@ -1782,8 +1869,14 @@ export class Projects {
       ...(this.pinnedSessionOrder && this.pinnedSessionOrder.length > 0
         ? { pinnedSessionOrder: [...this.pinnedSessionOrder] }
         : {}),
+      ...(this.pinnedProjectSort === undefined
+        ? {}
+        : { pinnedProjectSort: this.pinnedProjectSort }),
       ...(this.pinnedProjectOrder && this.pinnedProjectOrder.length > 0
         ? { pinnedProjectOrder: [...this.pinnedProjectOrder] }
+        : {}),
+      ...(this.pinnedBotOrder && this.pinnedBotOrder.length > 0
+        ? { pinnedBotOrder: [...this.pinnedBotOrder] }
         : {}),
       ...(this.followedMoves.length > 0 ? { followedMoves: [...this.followedMoves] } : {}),
       ...(this.botWorkspacesSorted ? { botWorkspacesSorted: true } : {}),
@@ -1812,25 +1905,31 @@ export class Projects {
 
 const REMOTE_HOST_PATH_KEY = /^kettu-host:[0-9a-f]{32}:[\s\S]+$/
 const REMOTE_NO_PROJECT_KEY = /^no-project:[0-9a-f]{32}$/
+const PINNED_PROJECT_GROUP_KEY = /^project-group:(?:[0-9a-f]{32}:)?[^\s\0]{1,128}$/
 
 function isSpecialPinnedKey(entry: string): boolean {
   return (
     entry === PINNED_NO_PROJECT_KEY ||
     REMOTE_NO_PROJECT_KEY.test(entry) ||
-    REMOTE_HOST_PATH_KEY.test(entry)
+    REMOTE_HOST_PATH_KEY.test(entry) ||
+    PINNED_PROJECT_GROUP_KEY.test(entry)
   )
 }
 
-function normalizeOrder(order: readonly string[]): string[] {
+function normalizeBoundedOrder(order: readonly string[], max: number): string[] {
   const seen = new Set<string>()
   const out: string[] = []
   for (const id of order) {
     if (!id || seen.has(id)) continue
     seen.add(id)
     out.push(id)
-    if (out.length >= MAX_SESSION_ORDER) break
+    if (out.length >= max) break
   }
   return out
+}
+
+function normalizeOrder(order: readonly string[]): string[] {
+  return normalizeBoundedOrder(order, MAX_SESSION_ORDER)
 }
 
 function sameOrder(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {

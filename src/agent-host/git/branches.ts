@@ -1,7 +1,7 @@
 // The local and remote-tracking branches and the remotes, as the branch pickers list them.
 
 import { realpath } from 'node:fs/promises'
-import type { GitRemote, RemoteBranchInfo } from '@shared/git'
+import type { GitRemote, RemoteBranchInfo, TagInfo } from '@shared/git'
 import type { DetailedBranchInfo } from '@shared/git-switch'
 import type { Platform } from '@shared/platform'
 import { canonicalizePath, samePath } from '../paths'
@@ -16,6 +16,7 @@ import {
 const PLATFORM = process.platform as Platform
 const HEADS = 'refs/heads/'
 const REMOTES = 'refs/remotes/'
+const TAGS = 'refs/tags/'
 const REFLOG_LIMIT = 200
 const CHECKOUT_REFLOG_RE = /^checkout: moving from (.+) to (.+)$/
 const REFLOG_UNIX_RE = /@\{(\d+)\}$/
@@ -244,6 +245,32 @@ export async function readRemoteBranches(exec: Exec, root: string): Promise<Remo
           name: refname.slice(REMOTES.length),
           oid,
           committedAt: Number.isFinite(seconds) ? seconds * 1000 : null,
+        },
+      ]
+    })
+}
+
+/** Lists repository tags newest-first, peeling annotated tags to their target commit OID. */
+export async function readTags(exec: Exec, root: string): Promise<TagInfo[]> {
+  const refs = await git(exec, root, [
+    'for-each-ref',
+    '--sort=-creatordate',
+    '--format=%(refname)%00%(objectname)%00%(*objectname)%00%(creatordate:unix)',
+    TAGS,
+  ])
+  return expectOk('git for-each-ref', refs)
+    .stdout.split('\n')
+    .flatMap((record): TagInfo[] => {
+      const [refname = '', oid = '', peeled = '', time = ''] = record.split('\0')
+      if (!refname.startsWith(TAGS)) return []
+      const targetOid = (peeled || oid).trim()
+      if (!targetOid) return []
+      const seconds = time === '' ? Number.NaN : Number(time)
+      return [
+        {
+          name: refname.slice(TAGS.length),
+          oid: targetOid,
+          createdAt: Number.isFinite(seconds) ? seconds * 1000 : null,
         },
       ]
     })

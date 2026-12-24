@@ -19,7 +19,7 @@ import {
 import { validateGenUiState, GENUI_KEY_PATTERN, GENUI_LIMITS, type GenUiState } from '@shared/genui'
 import { invalidParams } from '../../errors'
 import { DECISION_LIMITS } from '@shared/decision'
-import type { HostParams } from '@shared/agent-host'
+import { isHostPinScope, type HostParams, type HostPinScope } from '@shared/agent-host'
 import { AGENT_INBOX_LIMITS, validateAgentInboxAnswer } from '@shared/agent-inbox'
 import {
   botDraft,
@@ -562,6 +562,25 @@ export function botsValidators(
         botId: string(o, 'botId', ID_CHARS),
         groupId: o.groupId === null ? null : botGroupId(o.groupId),
       }
+    },
+    'bots.pin': (params) => {
+      const o = fields(params)
+      let scope: HostPinScope | undefined
+      if (o.scope !== undefined) {
+        if (!isHostPinScope(o.scope)) {
+          throw invalidParams('scope must be global or sidebar')
+        }
+        scope = o.scope
+      }
+      return {
+        botId: string(o, 'botId', ID_CHARS),
+        pinned: flag(o, 'pinned'),
+        ...(scope !== undefined ? { scope } : {}),
+      }
+    },
+    'bots.pinGroup': (params) => {
+      const o = fields(params)
+      return { id: botGroupId(o.id), pinned: flag(o, 'pinned') }
     },
     'bots.dismissIdle': (params) => {
       const o = fields(params)

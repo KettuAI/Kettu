@@ -303,10 +303,12 @@ function ActivityPageButton({
                 closeOnClick={false}
                 onClick={() => togglePageVisibility(candidate.key)}
               >
-                <span aria-hidden className="kettu-ab-menu-chk">
-                  {shown && <Glyph icon={Tick02Icon} size={14} />}
-                </span>
                 <span>{candidate.label}</span>
+                {shown && (
+                  <span aria-hidden className="kettu-ab-menu-chk">
+                    <Glyph icon={Tick02Icon} size={14} />
+                  </span>
+                )}
               </ContextMenuItem>
             )
           })}

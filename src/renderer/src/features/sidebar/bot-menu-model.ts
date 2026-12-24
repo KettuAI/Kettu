@@ -22,6 +22,7 @@ export function startNewBotChat(botId: string): void {
 export type BotMenuItem =
   | 'openPage'
   | 'newChat'
+  | 'pin'
   | 'edit'
   | 'group'
   | 'toggleChats'
@@ -57,6 +58,7 @@ export function botMenuGroups(ctx: BotMenuContext): BotMenuItem[][] {
     [
       'openPage',
       ...(ctx.noNewChat ? [] : (['newChat'] as const)),
+      'pin',
       'edit',
       'group',
       ...(ctx.expandable ? (['toggleChats'] as const) : []),
@@ -79,6 +81,7 @@ export function isBotMenuItemDisabled(
 ): boolean {
   switch (item) {
     case 'newChat':
+    case 'pin':
     case 'group':
     case 'showInFileManager':
     case 'export':

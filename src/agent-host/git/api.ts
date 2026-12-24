@@ -1,21 +1,27 @@
 // The git service's interface, as the rest of the agent host uses it.
 
 import type { AutoFixContext } from '@shared/autofix'
+import type { DiffRevertOutcome, DiffUndoRevertOutcome } from '@shared/diff-change'
 import type {
   BranchGraphPage,
   BranchList,
   ChangedFile,
   ChangeTarget,
+  CheckRunFailure,
+  CommitAuthorAvatarLookupEntry,
   CommitDetails,
   DiffImages,
   FileDiff,
+  GitCommitActionResult,
   GitOperation,
+  GitResumableOperation,
   GitStatus,
   GitTools,
   IssueLookup,
   LogCommit,
   MergeOptions,
   PullRequest,
+  PullRequestFiles,
   PullRequestStackLookup,
   PullRequestState,
   PushTag,
@@ -25,6 +31,12 @@ import type {
   RepositoryVisibility,
   StashEntry,
 } from '@shared/git'
+import type {
+  PullRequestDiscussionComment,
+  PullRequestDiscussions,
+  ReplyPullRequestDiscussionRequest,
+  ResolvePullRequestDiscussionRequest,
+} from '@shared/git-discussions'
 import type { CreateBranchWorktreeResult, SwitchBranchOptions } from '@shared/git-switch'
 import type { GitEntry, ToolEntry, ToolKind } from '@shared/thread'
 import type { EncodingChoice } from '../text-encoding/decode'
@@ -32,6 +44,11 @@ import type { CommitContext } from './commit-context'
 import type { MergeRequest } from './merge'
 import type { PullRequestContext, PullRequestContextOptions } from './pull-request-context'
 import type { RepositoryTarget } from './repositories'
+import type {
+  FileWriteLock,
+  RevertDiffChangeRequest,
+  UndoRevertDiffChangeRequest,
+} from './revert-change'
 import type { StarCheck } from './star'
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
@@ -108,6 +125,7 @@ export interface GitServiceApi {
     projectPath: string,
     params: {
       branch: string
+      from?: string
       bringChanges?: boolean
       stashMessage?: string
       createWorktree: (
@@ -125,11 +143,47 @@ export interface GitServiceApi {
    */
   commitChanges(projectPath: string, message: string, paths: string[]): Promise<GitOperation>
   /**
+   * Amends HEAD with the working tree state of `paths`, after re-verifying inside the repository's
+   * exclusive lock that HEAD still matches `expectedHead`, is not pushed to any remote, and is not
+   * a merge commit. Refuses without touching any file if any check fails.
+   */
+  amendCommit(
+    projectPath: string,
+    message: string,
+    paths: string[],
+    expectedHead: string,
+  ): Promise<GitOperation>
+  /** Runs `git init` in `projectPath` when it is not already inside a repository. */
+  init(projectPath: string): Promise<GitOperation>
+  /**
    * Puts the changed files named by `targets` back as HEAD has them; new files are deleted.
    * Each target may be a repository-relative path (refused if multiple change records share it)
    * or an explicit `{ path, status }` selection.
    */
   discardChanges(projectPath: string, targets: readonly ChangeTarget[]): Promise<GitOperation>
+  /**
+   * Reverts one contiguous change in the working-tree file back to `HEAD` after verifying both
+   * sides still match what the user saw.
+   */
+  revertDiffChange(
+    projectPath: string,
+    request: RevertDiffChangeRequest,
+    options?: {
+      choiceOf?: (file: string) => Promise<EncodingChoice>
+      writer?: FileWriteLock
+      beforeCommit?: () => Promise<void>
+    },
+  ): Promise<{ status: GitStatus } & DiffRevertOutcome>
+  /** Undoes a recent single-change revert if neither `HEAD` nor the working-tree file changed. */
+  undoRevertDiffChange(
+    projectPath: string,
+    request: UndoRevertDiffChangeRequest,
+    options?: {
+      choiceOf?: (file: string) => Promise<EncodingChoice>
+      writer?: FileWriteLock
+      beforeCommit?: () => Promise<void>
+    },
+  ): Promise<{ status: GitStatus } & DiffUndoRevertOutcome>
   /** Lists stash entries for the repository, newest first (`stash@{0}` first). */
   stashes(projectPath: string): Promise<StashEntry[]>
   /** Saves working tree changes onto the stash stack. */
@@ -143,6 +197,28 @@ export interface GitServiceApi {
   stashPop(projectPath: string, ref: string, oid?: string): Promise<GitOperation>
   /** Permanently removes a stash entry from the stack. */
   stashDrop(projectPath: string, ref: string, oid?: string): Promise<GitOperation>
+  /** Creates a local branch at commit `from`, switching to it unless `checkout` is false. */
+  createBranch(
+    projectPath: string,
+    branch: string,
+    from: string,
+    checkout?: boolean,
+  ): Promise<GitOperation>
+  /** Creates a local tag on commit `oid`, annotated when `message` is non-blank. */
+  createTag(projectPath: string, name: string, oid: string, message?: string): Promise<GitOperation>
+  /** Cherry-picks commit `oid` onto HEAD as a new commit, or stops cleanly on conflicts. */
+  cherryPick(projectPath: string, oid: string): Promise<GitCommitActionResult>
+  /** Reverts commit `oid` as a new commit, or stops cleanly on conflicts. */
+  revert(projectPath: string, oid: string): Promise<GitCommitActionResult>
+  /** Continues a stopped cherry-pick or revert once conflicts are resolved. */
+  continueOperation(
+    projectPath: string,
+    kind?: GitResumableOperation,
+  ): Promise<GitCommitActionResult>
+  /** Aborts a stopped cherry-pick or revert, restoring the state before it began. */
+  abortOperation(projectPath: string, kind?: GitResumableOperation): Promise<GitOperation>
+  /** Lists files differing between commit `oid` and the working tree (including untracked). */
+  compareWorkingTree(projectPath: string, oid: string): Promise<ChangedFile[]>
   /** Opens a pull request, or finds the open one that stands in its way, with `existing` set. */
   createPullRequest(
     projectPath: string,
@@ -155,6 +231,22 @@ export interface GitServiceApi {
    * Asked again while it runs, it answers with the same merge.
    */
   mergePullRequest(projectPath: string, request: MergeRequest): Promise<PullRequest>
+  /** Concise redacted failure output lines for failing checks of the current PR at `url`. */
+  checkFailures(projectPath: string, url: string): Promise<CheckRunFailure[]>
+  /** Changed files and resolved base/head OIDs for the current PR at `url`. */
+  pullRequestFiles(projectPath: string, url: string): Promise<PullRequestFiles>
+  /** Review discussion threads on the current PR/MR at `url`. */
+  pullRequestDiscussions(projectPath: string, url: string): Promise<PullRequestDiscussions>
+  /** Replies to one discussion thread on the current PR/MR. */
+  replyPullRequestDiscussion(
+    projectPath: string,
+    request: ReplyPullRequestDiscussionRequest,
+  ): Promise<PullRequestDiscussionComment>
+  /** Resolves or reopens one discussion thread on the current PR/MR. */
+  resolvePullRequestDiscussion(
+    projectPath: string,
+    request: ResolvePullRequestDiscussionRequest,
+  ): Promise<{ id: string; resolved: boolean }>
   commit(projectPath: string, oid: string): Promise<CommitDetails>
   changes(projectPath: string): Promise<ChangedFile[]>
   /**
@@ -179,6 +271,8 @@ export interface GitServiceApi {
     ref: string | null,
     /** The encoding the user chose for a file, by its absolute path. */
     choiceOf?: (file: string) => Promise<EncodingChoice>,
+    baseRef?: string | null,
+    toWorkingTree?: boolean,
   ): Promise<FileDiff>
   /** Both sides of a changed picture, or null when either cannot be shown. */
   diffImages(
@@ -186,6 +280,8 @@ export interface GitServiceApi {
     path: string,
     oldPath: string | null,
     ref: string | null,
+    baseRef?: string | null,
+    toWorkingTree?: boolean,
   ): Promise<DiffImages | null>
   /** The root of the repository `projectPath` is in, or null outside one. */
   repositoryRoot(projectPath: string): Promise<string | null>
@@ -197,7 +293,7 @@ export interface GitServiceApi {
    */
   graph(
     projectPath: string,
-    options?: { limit?: number; skip?: number; head?: boolean },
+    options?: { limit?: number; skip?: number; head?: boolean; ref?: string; stats?: boolean },
   ): Promise<BranchGraphPage>
   /** Details for a pull request chip; `url` matches GITHUB_PULL_REQUEST_URL. */
   pullRequest(url: string, fresh?: boolean): Promise<PullRequest>
@@ -242,6 +338,11 @@ export interface GitServiceApi {
   referenceWatchers(url: string): string[]
   /** The avatar URL of a chip's author, null when GitHub's avatar host has none; `login` matches GITHUB_LOGIN. */
   avatarUrl(login: string): Promise<string | null>
+  /** Commit author and co-author GitHub avatars looked up via `gh` for visible history rows. */
+  commitAuthorAvatars(
+    projectPath: string,
+    commits: readonly CommitAuthorAvatarLookupEntry[],
+  ): Promise<Record<string, string | null>>
   /** The current branch's pull request, from the last `gh pr view`. */
   currentPullRequest(projectPath: string): Promise<PullRequest | null>
   /** Branch name to pull request for session rows; empty until gh has answered. */

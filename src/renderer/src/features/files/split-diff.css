@@ -1,0 +1,583 @@
+/* Side-by-side diff without filler rows: each pane runs through its own lines, and the 112 px
+   middle gutter pairs both line-number columns (36 px each) with a 40 px band of connected change
+   ribbons. All colors come from theme tokens in styles/tokens.css and styles/git.css. */
+
+.ksd {
+  --ksd-row-h: var(--code-line-height);
+  --ksd-fold-h: calc(24px * var(--ui-scale));
+  --ksd-gutter-w: calc(112px * var(--ui-scale));
+  --ksd-num-w: calc(36px * var(--ui-scale));
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg-app);
+}
+
+/* Off-flow metric probe so calc(--code-size) and --font-mono resolve accurately on resize. */
+.ksd__probe {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  padding: 0 calc(14px * var(--spacing-scale));
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: var(--code-size);
+  letter-spacing: var(--letter-spacing-code);
+  line-height: var(--ksd-row-h);
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* Commit version labels above each column when comparing a commit against its parent. */
+.ksd__head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: calc(28px * var(--ui-scale));
+  border-bottom: var(--git-line-width) solid var(--git-line);
+  background: var(--bg-app);
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+.ksd__head-side {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-width: 0;
+  padding: 0 calc(14px * var(--spacing-scale));
+}
+.ksd__head-mid {
+  flex: none;
+  width: var(--ksd-gutter-w);
+}
+.ksd__head-rail {
+  flex: none;
+  width: calc(10px * var(--ui-scale));
+}
+.ksd__head-hash {
+  flex: none;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.ksd__head-hash--new {
+  color: var(--text-primary);
+}
+.ksd__head-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ksd__body {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.ksd__viewport {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  outline: none;
+}
+
+.ksd__spacer {
+  position: relative;
+  width: 100%;
+}
+
+.ksd__sticky {
+  --ksd-sx: 0px;
+  position: sticky;
+  top: 0;
+  display: flex;
+  width: 100%;
+  overflow: hidden;
+}
+
+/* Logical selection owns highlighting and copy across virtualized rows, so native DOM selection
+   stays off inside the panes while keeping a native text cursor. */
+.ksd__pane {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  cursor: text;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.ksd__layer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  will-change: transform;
+}
+
+.ksd__row {
+  position: absolute;
+  right: 0;
+  left: 0;
+  height: var(--ksd-row-h);
+  padding: 0 calc(14px * var(--spacing-scale));
+  font-family: var(--font-mono);
+  font-size: var(--code-size);
+  font-variant-ligatures: var(--code-ligatures);
+  letter-spacing: var(--letter-spacing-code);
+  line-height: var(--ksd-row-h);
+  color: var(--text-primary);
+  white-space: pre;
+  contain: layout style;
+}
+.ksd__row[data-change='mod'] {
+  background: var(--diff-mod);
+}
+.ksd__row[data-change='add'] {
+  background: var(--diff-add);
+}
+.ksd__row[data-change='gone'] {
+  background: var(--diff-gone);
+}
+.ksd__row[data-selected-line] {
+  box-shadow: inset 0 0 0 999px var(--diff-selection-bg);
+}
+
+.ksd__code {
+  display: inline-block;
+  min-width: 1px;
+  transform: translateX(var(--ksd-sx));
+}
+
+.ksd__word {
+  padding: 1px 0;
+  border-radius: 2px;
+}
+.ksd__row[data-change='mod'] .ksd__word {
+  background: var(--diff-mod-word);
+}
+.ksd__row[data-change='add'] .ksd__word {
+  background: var(--diff-add-word);
+}
+.ksd__row[data-change='gone'] .ksd__word {
+  background: var(--diff-gone-word);
+}
+
+.ksd__find {
+  border-radius: 2px;
+  background: var(--mark);
+}
+.ksd__find--cur {
+  background: color-mix(in srgb, var(--attention-dot) 45%, transparent);
+}
+.ksd__sel {
+  background: var(--diff-selection-bg);
+}
+.ksd__sel-eol {
+  display: inline-block;
+  width: 0.6em;
+  height: var(--ksd-row-h);
+  vertical-align: top;
+  background: var(--diff-selection-bg);
+}
+
+/* Thin line on the empty side showing where an insertion goes in or where deleted lines sat. */
+.ksd__marker {
+  position: absolute;
+  right: 0;
+  left: 0;
+  z-index: 1;
+  height: 0;
+  border-top: 1.5px solid var(--ksd-accent);
+  opacity: 0.75;
+  pointer-events: none;
+}
+.ksd__marker[data-change='add'] {
+  --ksd-accent: var(--code-success);
+}
+.ksd__marker[data-change='gone'] {
+  --ksd-accent: var(--syntax-comment);
+}
+
+/* Stronger outline around the change that F7 is currently at. */
+.ksd__frame {
+  position: absolute;
+  right: 0;
+  left: 0;
+  z-index: 2;
+  border-top: 1px solid var(--ksd-accent);
+  border-bottom: 1px solid var(--ksd-accent);
+  opacity: 0.8;
+  pointer-events: none;
+}
+.ksd__frame[data-change='mod'] {
+  --ksd-accent: var(--diff-mod-accent);
+}
+.ksd__frame[data-change='add'] {
+  --ksd-accent: var(--code-success);
+}
+.ksd__frame[data-change='gone'] {
+  --ksd-accent: var(--syntax-comment);
+}
+
+.ksd__fold {
+  position: absolute;
+  right: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  width: 100%;
+  height: var(--ksd-fold-h);
+  padding: 0 calc(14px * var(--spacing-scale));
+  background: var(--git-bar);
+  font-family: var(--font-sans);
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  line-height: var(--ksd-fold-h);
+  color: var(--text-tertiary);
+  text-align: left;
+  white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.ksd__fold[data-in-selection] {
+  box-shadow: inset 0 0 0 999px var(--diff-selection-bg);
+}
+button.ksd__fold {
+  cursor: pointer;
+}
+button.ksd__fold:hover {
+  color: var(--text-primary);
+}
+button.ksd__fold:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1.5px;
+}
+
+/* Middle gutter: 36 px old line numbers, 40 px ribbon/action band, 36 px new line numbers. */
+.ksd__gutter {
+  position: relative;
+  flex: none;
+  width: var(--ksd-gutter-w);
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.ksd__ribbons {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.ksd__ribbon[data-kind='mod'] {
+  fill: var(--diff-mod);
+}
+.ksd__ribbon[data-kind='add'] {
+  fill: var(--diff-add);
+}
+.ksd__ribbon[data-kind='gone'] {
+  fill: var(--diff-gone);
+}
+.ksd__ribbon[data-kind='fold'] {
+  fill: var(--git-bar);
+}
+.ksd__cap {
+  fill: none;
+  stroke-width: 1.5;
+  opacity: 0.75;
+}
+.ksd__cap[data-kind='add'] {
+  stroke: var(--code-success);
+}
+.ksd__cap[data-kind='gone'] {
+  stroke: var(--syntax-comment);
+}
+.ksd__outline {
+  fill: none;
+  stroke-width: 1;
+  opacity: 0.8;
+}
+.ksd__outline[data-kind='mod'] {
+  stroke: var(--diff-mod-accent);
+}
+.ksd__outline[data-kind='add'] {
+  stroke: var(--code-success);
+}
+.ksd__outline[data-kind='gone'] {
+  stroke: var(--syntax-comment);
+}
+
+.ksd__nums {
+  position: absolute;
+  top: 0;
+  width: var(--ksd-num-w);
+  will-change: transform;
+  font-family: var(--font-mono);
+  font-size: calc(11px * var(--ui-scale));
+  line-height: var(--ksd-row-h);
+  color: var(--diff-gutter-fg);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.ksd__nums[data-side='left'] {
+  left: 0;
+}
+.ksd__nums[data-side='right'] {
+  right: 0;
+}
+
+.ksd__num {
+  position: absolute;
+  right: 0;
+  left: 0;
+  height: var(--ksd-row-h);
+  padding-right: calc(8px * var(--spacing-scale));
+  cursor: pointer;
+}
+.ksd__num[data-wide-num] {
+  padding-right: calc(3px * var(--spacing-scale));
+}
+.ksd__num:hover {
+  color: var(--text-primary);
+}
+.ksd__num[data-change='mod'] {
+  background: var(--diff-mod);
+}
+.ksd__num[data-change='add'] {
+  background: var(--diff-add);
+}
+.ksd__num[data-change='gone'] {
+  background: var(--diff-gone);
+}
+.ksd__num[data-selected-line] {
+  box-shadow: inset 0 0 0 999px var(--diff-selection-bg);
+}
+.ksd__num--fold {
+  height: var(--ksd-fold-h);
+  background: var(--git-bar);
+  cursor: default;
+}
+
+/* Reserved 40 px center band for per-change gutter actions (revert and partial-commit checks). */
+.ksd__actions {
+  position: absolute;
+  top: 0;
+  right: var(--ksd-num-w);
+  bottom: 0;
+  left: var(--ksd-num-w);
+  z-index: 3;
+  pointer-events: none;
+}
+
+.ksd__revert {
+  position: absolute;
+  top: 0;
+  left: 1px;
+  display: grid;
+  place-items: center;
+  width: calc(19px * var(--ui-scale));
+  height: calc(19px * var(--ui-scale));
+  border-radius: calc(5px * var(--ui-scale));
+  color: var(--text-tertiary);
+  opacity: 0;
+  pointer-events: auto;
+  cursor: pointer;
+  will-change: transform;
+  transition:
+    opacity var(--duration-xs) ease,
+    background-color var(--duration-xs) ease,
+    color var(--duration-xs) ease;
+}
+.ksd__revert[data-visible],
+.ksd__revert:hover,
+.ksd__revert:focus-visible {
+  opacity: 1;
+}
+.ksd__revert:hover:not([data-disabled]):not([data-busy]) {
+  background: var(--bg-raised);
+  box-shadow: 0 0 0 var(--git-line-width) var(--git-button-line);
+  color: var(--text-primary);
+}
+.ksd__revert:active:not([data-disabled]):not([data-busy]) {
+  background: var(--bg-hover);
+}
+.ksd__revert:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1px;
+}
+.ksd__revert[data-disabled] {
+  cursor: not-allowed;
+  color: var(--text-disabled);
+}
+.ksd__revert[data-disabled][data-visible],
+.ksd__revert[data-disabled]:hover,
+.ksd__revert[data-disabled]:focus-visible {
+  opacity: 0.6;
+}
+.ksd__revert[data-busy] {
+  cursor: wait;
+}
+
+/* Unified diff per-change revert action layer anchored at the start row of each change. */
+.kp-diff-uni-actions {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+.kp-diff-uni-revert {
+  position: absolute;
+  right: calc(8px * var(--spacing-scale));
+  display: grid;
+  place-items: center;
+  width: calc(19px * var(--ui-scale));
+  height: calc(19px * var(--ui-scale));
+  border-radius: calc(5px * var(--ui-scale));
+  background: var(--bg-raised);
+  box-shadow: 0 0 0 var(--git-line-width) var(--git-button-line);
+  color: var(--text-tertiary);
+  opacity: 0;
+  pointer-events: auto;
+  cursor: pointer;
+  transition:
+    opacity var(--duration-xs) ease,
+    background-color var(--duration-xs) ease,
+    color var(--duration-xs) ease;
+}
+.kp-diff-uni-revert[data-visible],
+.kp-diff-uni-revert:hover,
+.kp-diff-uni-revert:focus-visible {
+  opacity: 1;
+}
+.kp-diff-uni-revert:hover:not([data-disabled]):not([data-busy]) {
+  background: var(--bg-raised);
+  color: var(--text-primary);
+}
+.kp-diff-uni-revert:active:not([data-disabled]):not([data-busy]) {
+  background: var(--bg-hover);
+}
+.kp-diff-uni-revert:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1px;
+}
+.kp-diff-uni-revert[data-disabled] {
+  cursor: not-allowed;
+  color: var(--text-disabled);
+}
+.kp-diff-uni-revert[data-disabled][data-visible],
+.kp-diff-uni-revert[data-disabled]:hover,
+.kp-diff-uni-revert[data-disabled]:focus-visible {
+  opacity: 0.6;
+}
+.kp-diff-uni-revert[data-busy] {
+  cursor: wait;
+}
+
+/* Floating bottom-center undo bar shown for 6 seconds after reverting a single change. */
+.kp-diff-toast {
+  position: absolute;
+  bottom: calc(16px * var(--ui-scale));
+  left: 50%;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: calc(8px * var(--spacing-scale));
+  height: calc(36px * var(--ui-scale));
+  padding: 0 calc(6px * var(--spacing-scale)) 0 calc(14px * var(--spacing-scale));
+  border-radius: calc(10px * var(--ui-scale));
+  background: var(--bg-raised);
+  box-shadow:
+    0 0 0 var(--git-line-width) var(--git-button-line),
+    var(--elevation-popover);
+  font-size: var(--text-small);
+  color: var(--text-primary);
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+.kp-diff-toast__undo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(5px * var(--spacing-scale));
+  height: calc(24px * var(--ui-scale));
+  padding: 0 calc(8px * var(--spacing-scale));
+  border-radius: calc(6px * var(--ui-scale));
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  color: var(--control-on);
+  cursor: pointer;
+  transition: background-color var(--duration-xs) ease;
+}
+.kp-diff-toast__undo:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+.kp-diff-toast__undo:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: 1px;
+}
+.kp-diff-toast__undo:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ksd__revert,
+  .kp-diff-uni-revert,
+  .kp-diff-toast__undo {
+    transition: none;
+  }
+}
+
+/* Shared horizontal scrollbar shown only when lines overflow the code pane width. */
+.ksd__xbar {
+  flex: none;
+  height: 11px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border-top: var(--git-line-width) solid var(--git-line);
+  background: var(--bg-app);
+}
+.ksd__xbar-inner {
+  height: 1px;
+}
+
+/* Inline PR/MR review discussions anchored beneath their line inside the anchored pane. */
+.ksd__note {
+  position: absolute;
+  right: 0;
+  left: 0;
+  z-index: 3;
+  background: var(--bg-surface);
+  border-top: var(--git-line-width) solid var(--git-line);
+  font-family: var(--font-sans);
+  line-height: normal;
+  white-space: normal;
+}
+.ksd__note .kg-disc-folded {
+  border-top: 0;
+}
+.ksd__note-unified {
+  background: var(--bg-surface);
+  border-top: var(--git-line-width) solid var(--git-line);
+  font-family: var(--font-sans);
+  line-height: normal;
+  white-space: normal;
+}
+.ksd__note-unified .kg-disc-folded {
+  border-top: 0;
+}

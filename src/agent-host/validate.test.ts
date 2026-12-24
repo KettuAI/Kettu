@@ -1522,12 +1522,33 @@ describe('createValidators', () => {
   it('requires an absolute project path and an explicit boolean for pinning', () => {
     const pin = posix['projects.pin']
     expect(pin({ path: '/repo', pinned: false })).toEqual({ path: '/repo', pinned: false })
+    expect(pin({ path: '/repo', pinned: true, scope: 'global' })).toEqual({
+      path: '/repo',
+      pinned: true,
+      scope: 'global',
+    })
+    expect(pin({ path: '/repo', pinned: true, scope: 'sidebar' })).toEqual({
+      path: '/repo',
+      pinned: true,
+      scope: 'sidebar',
+    })
+    rejects(() => pin({ path: '/repo', pinned: true, scope: 'project' }))
+    rejects(() => pin({ path: '/repo', pinned: true, scope: 'invalid' }))
     rejects(() => pin({ path: 'repo', pinned: true }))
     rejects(() => pin({ path: '/repo', pinned: 'true' }))
     rejects(() => pin({ path: '/repo' }))
-    expect(pin({ path: null, pinned: true })).toEqual({ path: null, pinned: true })
+    expect(pin({ path: null, pinned: true, scope: 'sidebar' })).toEqual({
+      path: null,
+      pinned: true,
+      scope: 'sidebar',
+    })
     rejects(() => pin({ pinned: true }))
     rejects(() => pin({ path: null, pinned: 1 }))
+
+    const pinGroup = posix['projects.pinGroup']
+    expect(pinGroup({ id: 'grp-1', pinned: true })).toEqual({ id: 'grp-1', pinned: true })
+    rejects(() => pinGroup({ id: 'bad id', pinned: true }))
+    rejects(() => pinGroup({ id: 'grp-1', pinned: 'yes' }))
   })
 
   it('requires absolute project paths, or null for the end, to move a project', () => {
@@ -1558,6 +1579,24 @@ describe('createValidators', () => {
     ).toEqual({
       order: ['/b', 'no-project', `kettu-host:${remoteHost}:/srv/app`, `no-project:${remoteHost}`],
     })
+    expect(
+      setPinnedOrder({
+        order: ['project-group:grp-1', `project-group:${remoteHost}:grp-2`, '/b'],
+      }),
+    ).toEqual({
+      order: ['project-group:grp-1', `project-group:${remoteHost}:grp-2`, '/b'],
+    })
+    expect(
+      posix['projects.setPinnedProjectSort']({ sort: 'activity', order: ['/b', 'no-project'] }),
+    ).toEqual({ sort: 'activity', order: ['/b', 'no-project'] })
+    expect(posix['projects.setPinnedProjectSort']({ sort: 'name' })).toEqual({ sort: 'name' })
+    rejects(() => posix['projects.setPinnedProjectSort']({ sort: 'pin' }))
+    rejects(() => posix['projects.setPinnedProjectSort']({ sort: 'manual' }))
+    expect(
+      posix['projects.setPinnedBotOrder']({ order: ['bot-a', 'bot-group::g1', 'bot-a'] }),
+    ).toEqual({ order: ['bot-a', 'bot-group::g1'] })
+    rejects(() => posix['projects.setPinnedBotOrder']({ order: [''] }))
+    rejects(() => posix['projects.setPinnedBotOrder']({ order: ['a\0b'] }))
     expect(
       windows['projects.setPinnedOrder']({
         order: ['C:\\Work\\App', 'no-project', `kettu-host:${remoteHost}:/srv/app`],
@@ -1768,6 +1807,19 @@ describe('createValidators', () => {
     })
     rejects(() => posix['bots.setGroup']({ botId: 'bot-a' }))
     rejects(() => posix['bots.setGroup']({ botId: '', groupId: 'g1' }))
+    expect(posix['bots.pin']({ botId: 'bot-a', pinned: true })).toEqual({
+      botId: 'bot-a',
+      pinned: true,
+    })
+    expect(posix['bots.pin']({ botId: 'bot-a', pinned: true, scope: 'sidebar' })).toEqual({
+      botId: 'bot-a',
+      pinned: true,
+      scope: 'sidebar',
+    })
+    rejects(() => posix['bots.pin']({ botId: 'bot-a', pinned: true, scope: 'project' }))
+    rejects(() => posix['bots.pin']({ botId: '', pinned: true }))
+    expect(posix['bots.pinGroup']({ id: 'g1', pinned: true })).toEqual({ id: 'g1', pinned: true })
+    rejects(() => posix['bots.pinGroup']({ id: 'bad id', pinned: true }))
 
     rejects(() => update({ path: '/a', scripts: 'pnpm dev' }))
     rejects(() => update({ path: '/a', scripts: [{ id: 'bad id', name: 'A', command: 'ls' }] }))
@@ -3503,6 +3555,26 @@ describe('computer use requests', () => {
       skip: 20,
       head: false,
     })
+    expect(
+      posix['git.graph']({ projectPath: '/p', ref: 'refs/heads/feat/refund', stats: true }),
+    ).toEqual({
+      projectPath: '/p',
+      ref: 'refs/heads/feat/refund',
+      stats: true,
+    })
+    expect(
+      posix['git.graph']({ projectPath: '/p', ref: 'refs/remotes/origin/feat/search' }),
+    ).toEqual({
+      projectPath: '/p',
+      ref: 'refs/remotes/origin/feat/search',
+    })
+    expect(
+      posix['git.graph']({ projectPath: '/p', ref: 'refs/tags/v1.1.0', stats: false }),
+    ).toEqual({
+      projectPath: '/p',
+      ref: 'refs/tags/v1.1.0',
+      stats: false,
+    })
     rejects(() => posix['git.graph']({}))
     rejects(() => posix['git.graph']({ projectPath: 'relative/path' }))
     rejects(() => posix['git.graph']({ projectPath: '/p', limit: 0 }))
@@ -3516,6 +3588,58 @@ describe('computer use requests', () => {
     rejects(() => posix['git.graph']({ projectPath: '/p', skip: '0' }))
     rejects(() => posix['git.graph']({ projectPath: '/p', head: 'true' }))
     rejects(() => posix['git.graph']({ projectPath: '/p', head: 1 }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', ref: '--all' }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', ref: 'HEAD' }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', ref: 'refs/heads/-flag' }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', ref: 'refs/heads/a..b' }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', ref: 'refs/remotes/origin' }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', ref: 'refs/stash' }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', ref: 123 }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', stats: 'true' }))
+  })
+
+  it('validates git.commitAuthorAvatars with bounded commits and non-empty emails', () => {
+    const oid = 'a'.repeat(40)
+    expect(
+      posix['git.commitAuthorAvatars']({
+        projectPath: '/p',
+        commits: [{ oid, emails: ['  lin@example.com  ', 'mia@example.com'], extra: true }],
+        extra: 1,
+      }),
+    ).toEqual({
+      projectPath: '/p',
+      commits: [{ oid, emails: ['lin@example.com', 'mia@example.com'] }],
+    })
+    expect(posix['git.commitAuthorAvatars']({ projectPath: '/p', commits: [] })).toEqual({
+      projectPath: '/p',
+      commits: [],
+    })
+    rejects(() => posix['git.commitAuthorAvatars']({ projectPath: 'rel', commits: [] }))
+    rejects(() => posix['git.commitAuthorAvatars']({ projectPath: '/p', commits: 'bad' }))
+    rejects(() =>
+      posix['git.commitAuthorAvatars']({
+        projectPath: '/p',
+        commits: Array.from({ length: 13 }, () => ({ oid, emails: ['a@b.com'] })),
+      }),
+    )
+    rejects(() =>
+      posix['git.commitAuthorAvatars']({
+        projectPath: '/p',
+        commits: [{ oid: '-flag', emails: ['a@b.com'] }],
+      }),
+    )
+    rejects(() =>
+      posix['git.commitAuthorAvatars']({
+        projectPath: '/p',
+        commits: [{ oid, emails: [] }],
+      }),
+    )
+    rejects(() =>
+      posix['git.commitAuthorAvatars']({
+        projectPath: '/p',
+        commits: [{ oid, emails: ['   '] }],
+      }),
+    )
   })
 
   it('takes a merge only with the full commit, target branch and method the user saw', () => {
@@ -3529,10 +3653,60 @@ describe('computer use requests', () => {
       method: 'squash',
     }
     expect(posix['git.mergePullRequest']({ ...merge, admin: true })).toEqual(merge)
+    expect(posix['git.mergePullRequest']({ ...merge, deleteBranch: true })).toEqual({
+      ...merge,
+      deleteBranch: true,
+    })
+    expect(posix['git.mergePullRequest']({ ...merge, deleteBranch: false })).toEqual({
+      ...merge,
+      deleteBranch: false,
+    })
     expect(posix['git.mergePullRequest']({ ...merge, url: gitlab })).toMatchObject({ url: gitlab })
     expect(posix['git.mergeOptions']({ projectPath: '/p', url: gitlab, extra: 1 })).toEqual({
       projectPath: '/p',
       url: gitlab,
+    })
+    expect(posix['git.checkFailures']({ projectPath: '/p', url: github, extra: 1 })).toEqual({
+      projectPath: '/p',
+      url: github,
+    })
+    expect(posix['git.pullRequestFiles']({ projectPath: '/p', url: gitlab, extra: 1 })).toEqual({
+      projectPath: '/p',
+      url: gitlab,
+    })
+    expect(
+      posix['git.pullRequestDiscussions']({ projectPath: '/p', url: github, extra: 1 }),
+    ).toEqual({
+      projectPath: '/p',
+      url: github,
+    })
+    expect(
+      posix['git.replyPullRequestDiscussion']({
+        projectPath: '/p',
+        url: github,
+        threadId: 'PRRT_kwDO_1==',
+        body: 'Fixed now.',
+        extra: 1,
+      }),
+    ).toEqual({
+      projectPath: '/p',
+      url: github,
+      threadId: 'PRRT_kwDO_1==',
+      body: 'Fixed now.',
+    })
+    expect(
+      posix['git.resolvePullRequestDiscussion']({
+        projectPath: '/p',
+        url: gitlab,
+        threadId: '6a9c1750b37d513a',
+        resolved: true,
+        extra: 1,
+      }),
+    ).toEqual({
+      projectPath: '/p',
+      url: gitlab,
+      threadId: '6a9c1750b37d513a',
+      resolved: true,
     })
     for (const change of [
       { headOid: undefined },
@@ -3540,6 +3714,7 @@ describe('computer use requests', () => {
       { base: '-main' },
       { method: 'admin' },
       { method: undefined },
+      { deleteBranch: 'yes' },
       { url: 'https://github.com/me/app/issues/39' },
       { url: 'https://github.com/me/app/pull/39/merge?admin=1' },
       { url: 'file:///acme/app/-/merge_requests/5' },
@@ -3547,6 +3722,85 @@ describe('computer use requests', () => {
     ]) {
       rejects(() => posix['git.mergePullRequest']({ ...merge, ...change }))
     }
+    for (const bad of [
+      { projectPath: 'relative', url: github },
+      { projectPath: '/p', url: 'https://github.com/me/app/issues/39' },
+      { projectPath: '/p', url: 'file:///etc/passwd' },
+    ]) {
+      rejects(() => posix['git.checkFailures'](bad))
+      rejects(() => posix['git.pullRequestFiles'](bad))
+      rejects(() => posix['git.pullRequestDiscussions'](bad))
+    }
+    const reply = { projectPath: '/p', url: github, threadId: 'PRRT_1', body: 'ok' }
+    for (const bad of [
+      { projectPath: 'relative' },
+      { url: 'https://github.com/me/app/issues/39' },
+      { threadId: '' },
+      { threadId: '-f' },
+      { threadId: '../escape' },
+      { threadId: 'has space' },
+      { threadId: 'a'.repeat(129) },
+      { body: '' },
+      { body: '   \n\t ' },
+      { body: 'a\0b' },
+      { body: 'x'.repeat(65_537) },
+    ]) {
+      rejects(() => posix['git.replyPullRequestDiscussion']({ ...reply, ...bad }))
+    }
+    const resolve = { projectPath: '/p', url: github, threadId: 'PRRT_1', resolved: true }
+    for (const bad of [
+      { projectPath: 'relative' },
+      { url: 'https://github.com/me/app/issues/39' },
+      { threadId: '-bad' },
+      { threadId: 'a..b' },
+      { resolved: 'true' },
+      { resolved: undefined },
+    ]) {
+      rejects(() => posix['git.resolvePullRequestDiscussion']({ ...resolve, ...bad }))
+    }
+    const baseOid = 'b'.repeat(40)
+    expect(
+      posix['git.fileDiff']({
+        projectPath: '/p',
+        path: 'src/a.ts',
+        oldPath: null,
+        ref: merge.headOid,
+        baseRef: baseOid,
+      }),
+    ).toEqual({
+      projectPath: '/p',
+      path: 'src/a.ts',
+      oldPath: null,
+      ref: merge.headOid,
+      baseRef: baseOid,
+    })
+    rejects(() =>
+      posix['git.fileDiff']({
+        projectPath: '/p',
+        path: 'src/a.ts',
+        oldPath: null,
+        ref: null,
+        baseRef: baseOid,
+      }),
+    )
+    rejects(() =>
+      posix['git.fileDiff']({
+        projectPath: '/p',
+        path: 'src/a.ts',
+        oldPath: null,
+        ref: merge.headOid,
+        baseRef: '--cached',
+      }),
+    )
+    rejects(() =>
+      posix['git.diffImages']({
+        projectPath: '/p',
+        path: 'a.png',
+        oldPath: null,
+        ref: null,
+        baseRef: baseOid,
+      }),
+    )
   })
 
   it('validates git.pushTags and optional tag names on git.push / git.publishBranch', () => {
@@ -3690,6 +3944,174 @@ describe('computer use requests', () => {
       rejects(() => posix[method]({ projectPath: '/p', ref: 'stash@{0}..HEAD' }))
       rejects(() => posix[method]({ projectPath: 'relative', ref: 'stash@{0}' }))
     }
+  })
+
+  it('validates commit action RPCs and rejects invalid commit ids, names, messages, and operation kinds', () => {
+    const oid = 'a'.repeat(40)
+    expect(
+      posix['git.createBranch']({
+        projectPath: '/p',
+        branch: 'feat/from-commit',
+        from: oid.slice(0, 7),
+        extra: 1,
+      }),
+    ).toEqual({
+      projectPath: '/p',
+      branch: 'feat/from-commit',
+      from: oid.slice(0, 7),
+    })
+    expect(
+      posix['git.createBranch']({
+        projectPath: '/p',
+        branch: 'feat/no-switch',
+        from: oid,
+        checkout: false,
+      }),
+    ).toEqual({
+      projectPath: '/p',
+      branch: 'feat/no-switch',
+      from: oid,
+      checkout: false,
+    })
+    rejects(() => posix['git.createBranch']({ projectPath: 'relative', branch: 'ok', from: oid }))
+    rejects(() => posix['git.createBranch']({ projectPath: '/p', branch: '-flag', from: oid }))
+    rejects(() => posix['git.createBranch']({ projectPath: '/p', branch: 'HEAD', from: oid }))
+    rejects(() => posix['git.createBranch']({ projectPath: '/p', branch: 'a..b', from: oid }))
+    rejects(() => posix['git.createBranch']({ projectPath: '/p', branch: 'ok', from: 'HEAD' }))
+    rejects(() => posix['git.createBranch']({ projectPath: '/p', branch: 'ok', from: '--all' }))
+    rejects(() => posix['git.createBranch']({ projectPath: '/p', branch: 'ok', from: 'abc' }))
+    rejects(() =>
+      posix['git.createBranch']({ projectPath: '/p', branch: 'ok', from: oid, checkout: 'no' }),
+    )
+
+    expect(posix['git.createTag']({ projectPath: '/p', name: 'v1.2.0', oid })).toEqual({
+      projectPath: '/p',
+      name: 'v1.2.0',
+      oid,
+    })
+    expect(
+      posix['git.createTag']({
+        projectPath: '/p',
+        name: 'release/v1.2.0',
+        oid: oid.slice(0, 8),
+        message: '#123 Release\n- line 2',
+      }),
+    ).toEqual({
+      projectPath: '/p',
+      name: 'release/v1.2.0',
+      oid: oid.slice(0, 8),
+      message: '#123 Release\n- line 2',
+    })
+    expect(posix['git.createTag']({ projectPath: '/p', name: 'v1.2.0', oid, message: '' })).toEqual(
+      { projectPath: '/p', name: 'v1.2.0', oid },
+    )
+    expect(
+      posix['git.createTag']({ projectPath: '/p', name: 'v1.2.0', oid, message: '   \n ' }),
+    ).toEqual({ projectPath: '/p', name: 'v1.2.0', oid })
+    rejects(() => posix['git.createTag']({ projectPath: '/p', name: '-a', oid }))
+    rejects(() => posix['git.createTag']({ projectPath: '/p', name: 'v1..2', oid }))
+    rejects(() => posix['git.createTag']({ projectPath: '/p', name: 'v1.0.lock', oid }))
+    rejects(() => posix['git.createTag']({ projectPath: '/p', name: 'v1.0', oid: 'main' }))
+    rejects(() =>
+      posix['git.createTag']({ projectPath: '/p', name: 'v1.0', oid, message: 'bad\0nul' }),
+    )
+    rejects(() =>
+      posix['git.createTag']({ projectPath: '/p', name: 'v1.0', oid, message: 'x'.repeat(65_537) }),
+    )
+    rejects(() => posix['git.createTag']({ projectPath: '/p', name: 'v1.0', oid, message: 123 }))
+
+    for (const method of ['git.cherryPick', 'git.revert'] as const) {
+      expect(posix[method]({ projectPath: '/p', oid: oid.slice(0, 7), extra: true })).toEqual({
+        projectPath: '/p',
+        oid: oid.slice(0, 7),
+      })
+      rejects(() => posix[method]({ projectPath: 'relative', oid }))
+      rejects(() => posix[method]({ projectPath: '/p', oid: '' }))
+      rejects(() => posix[method]({ projectPath: '/p', oid: '--abort' }))
+      rejects(() => posix[method]({ projectPath: '/p', oid: 'HEAD' }))
+      rejects(() => posix[method]({ projectPath: '/p', oid: `${oid}..${oid}` }))
+    }
+
+    for (const method of ['git.continueOperation', 'git.abortOperation'] as const) {
+      expect(posix[method]({ projectPath: '/p', extra: 1 })).toEqual({ projectPath: '/p' })
+      expect(posix[method]({ projectPath: '/p', kind: 'cherry-pick' })).toEqual({
+        projectPath: '/p',
+        kind: 'cherry-pick',
+      })
+      expect(posix[method]({ projectPath: '/p', kind: 'revert' })).toEqual({
+        projectPath: '/p',
+        kind: 'revert',
+      })
+      rejects(() => posix[method]({ projectPath: 'relative' }))
+      rejects(() => posix[method]({ projectPath: '/p', kind: 'rebase' }))
+      rejects(() => posix[method]({ projectPath: '/p', kind: 'merge' }))
+      rejects(() => posix[method]({ projectPath: '/p', kind: '' }))
+      rejects(() => posix[method]({ projectPath: '/p', kind: 1 }))
+    }
+
+    expect(posix['git.compareWorkingTree']({ projectPath: '/p', oid: oid.slice(0, 7) })).toEqual({
+      projectPath: '/p',
+      oid: oid.slice(0, 7),
+    })
+    rejects(() => posix['git.compareWorkingTree']({ projectPath: 'relative', oid }))
+    rejects(() => posix['git.compareWorkingTree']({ projectPath: '/p', oid: 'HEAD' }))
+    rejects(() => posix['git.compareWorkingTree']({ projectPath: '/p', oid: '--stat' }))
+
+    for (const method of ['git.fileDiff', 'git.diffImages'] as const) {
+      expect(
+        posix[method]({
+          projectPath: '/p',
+          path: 'a.txt',
+          oldPath: null,
+          ref: oid,
+          toWorkingTree: true,
+        }),
+      ).toEqual({
+        projectPath: '/p',
+        path: 'a.txt',
+        oldPath: null,
+        ref: oid,
+        toWorkingTree: true,
+      })
+      rejects(() =>
+        posix[method]({
+          projectPath: '/p',
+          path: 'a.txt',
+          oldPath: null,
+          ref: null,
+          toWorkingTree: true,
+        }),
+      )
+      rejects(() =>
+        posix[method]({
+          projectPath: '/p',
+          path: 'a.txt',
+          oldPath: null,
+          ref: oid,
+          baseRef: oid,
+          toWorkingTree: true,
+        }),
+      )
+    }
+
+    expect(
+      posix['git.createBranchWorktree']({
+        projectPath: '/p',
+        branch: 'feat/from-commit',
+        from: oid.slice(0, 7),
+      }),
+    ).toEqual({
+      projectPath: '/p',
+      branch: 'feat/from-commit',
+      from: oid.slice(0, 7),
+    })
+    rejects(() =>
+      posix['git.createBranchWorktree']({
+        projectPath: '/p',
+        branch: 'feat/from-commit',
+        from: '--all',
+      }),
+    )
   })
 
   it('validates git.switchBranch options and git.createBranchWorktree parameters (#11087)', () => {
@@ -4972,6 +5394,19 @@ describe('worktree requests', () => {
         taskId: 't-0123456789ab',
         permissionMode: null,
       }),
+    )
+    expect(
+      posix['tasks.update']({ taskId: 't-0123456789ab', pinned: true, pinScope: 'sidebar' }),
+    ).toEqual({ taskId: 't-0123456789ab', pinned: true, pinScope: 'sidebar' })
+    expect(
+      posix['tasks.update']({ taskId: 't-0123456789ab', pinned: true, pinScope: 'project' }),
+    ).toEqual({ taskId: 't-0123456789ab', pinned: true, pinScope: 'project' })
+    rejects(() => posix['tasks.update']({ taskId: 't-0123456789ab', pinScope: 'sidebar' }))
+    rejects(() =>
+      posix['tasks.update']({ taskId: 't-0123456789ab', pinned: false, pinScope: 'sidebar' }),
+    )
+    rejects(() =>
+      posix['tasks.update']({ taskId: 't-0123456789ab', pinned: true, pinScope: 'invalid' }),
     )
   })
 
@@ -7038,6 +7473,11 @@ describe('static model provider requests', () => {
       pinned: true,
       scope: 'global',
     })
+    expect(posix['sessions.pin']({ sessionId: 's1', pinned: true, scope: 'sidebar' })).toEqual({
+      sessionId: 's1',
+      pinned: true,
+      scope: 'sidebar',
+    })
     expect(posix['sessions.pin']({ sessionId: 's1', pinned: false, extra: 1 })).toEqual({
       sessionId: 's1',
       pinned: false,
@@ -7578,6 +8018,121 @@ describe('static model provider requests', () => {
     )
   })
 
+  it('validates git.revertDiffChange and git.undoRevertDiffChange (#11096)', () => {
+    const revert = posix['git.revertDiffChange']
+    const undo = posix['git.undoRevertDiffChange']
+    const shaA = 'a'.repeat(64)
+    const shaB = 'b'.repeat(64)
+    const shaC = 'c'.repeat(64)
+    const token = 'f'.repeat(32)
+    const validChange = {
+      oldStart: 2,
+      oldCount: 1,
+      newStart: 2,
+      newCount: 2,
+      contentHash: shaC,
+    }
+
+    expect(
+      revert({
+        projectPath: '/repo',
+        path: 'src/a.ts',
+        oldPath: null,
+        oldVersion: shaA,
+        newVersion: shaB,
+        change: { ...validChange, ignoredExtra: 123 },
+      }),
+    ).toEqual({
+      projectPath: '/repo',
+      path: 'src/a.ts',
+      oldPath: null,
+      oldVersion: shaA,
+      newVersion: shaB,
+      change: validChange,
+    })
+
+    expect(
+      revert({
+        projectPath: '/repo',
+        path: 'src/new.ts',
+        oldPath: 'src/old.ts',
+        oldVersion: shaA,
+        newVersion: shaB,
+        change: validChange,
+      }),
+    ).toMatchObject({ oldPath: 'src/old.ts' })
+
+    rejects(() =>
+      revert({
+        projectPath: '/repo',
+        path: '../escape.ts',
+        oldPath: null,
+        oldVersion: shaA,
+        newVersion: shaB,
+        change: validChange,
+      }),
+    )
+    rejects(() =>
+      revert({
+        projectPath: '/repo',
+        path: 'src/a.ts',
+        oldPath: null,
+        oldVersion: 'not-a-sha',
+        newVersion: shaB,
+        change: validChange,
+      }),
+    )
+    rejects(() =>
+      revert({
+        projectPath: '/repo',
+        path: 'src/a.ts',
+        oldPath: null,
+        oldVersion: shaA,
+        newVersion: shaB,
+        change: { ...validChange, oldCount: 0, newCount: 0 },
+      }),
+    )
+
+    expect(
+      undo({
+        projectPath: '/repo',
+        path: 'src/a.ts',
+        oldPath: null,
+        oldVersion: shaA,
+        currentVersion: shaB,
+        undoToken: token,
+      }),
+    ).toEqual({
+      projectPath: '/repo',
+      path: 'src/a.ts',
+      oldPath: null,
+      oldVersion: shaA,
+      currentVersion: shaB,
+      undoToken: token,
+    })
+
+    rejects(() =>
+      undo({
+        projectPath: '/repo',
+        path: 'src/a.ts',
+        oldPath: null,
+        oldVersion: shaA,
+        currentVersion: shaB,
+        undoToken: 'short',
+      }),
+    )
+    rejects(() =>
+      undo({
+        projectPath: '/repo',
+        path: 'src/a.ts',
+        oldPath: null,
+        oldVersion: shaA,
+        currentVersion: 'BAD',
+        undoToken: token,
+      }),
+    )
+  })
+
   it('validates sessions.toolSwitchAgent parameters and botUserSession invariants (#7573)', () => {
     const sw = posix['sessions.toolSwitchAgent']
     expect(
@@ -8078,5 +8633,34 @@ describe('static model provider requests', () => {
       },
     })
     rejects(() => apply({ plan: { schemaVersion: 99 }, options: {} }))
+  })
+
+  it('validates git.amendCommit parameters strictly', () => {
+    const amend = posix['git.amendCommit']
+    const head = 'a'.repeat(40)
+    expect(
+      amend({
+        projectPath: '/repo',
+        message: 'fix: amend',
+        paths: ['src/app.ts'],
+        expectedHead: head,
+        extra: 'ignored',
+      }),
+    ).toEqual({
+      projectPath: '/repo',
+      message: 'fix: amend',
+      paths: ['src/app.ts'],
+      expectedHead: head,
+    })
+    rejects(() => amend({ projectPath: '/repo', message: '   ', paths: ['a'], expectedHead: head }))
+    rejects(() =>
+      amend({ projectPath: '/repo', message: 'a\0b', paths: ['a'], expectedHead: head }),
+    )
+    rejects(() => amend({ projectPath: '/repo', message: 'ok', paths: [], expectedHead: head }))
+    rejects(() => amend({ projectPath: '/repo', message: 'ok', paths: ['a'], expectedHead: 'abc' }))
+    rejects(() => amend({ projectPath: '/repo', message: 'ok', paths: ['a'] }))
+    rejects(() =>
+      amend({ projectPath: 'relative', message: 'ok', paths: ['a'], expectedHead: head }),
+    )
   })
 })

@@ -1,30 +1,82 @@
-import type { PinnedSessionSortMode, SessionPinScope, SessionSummary } from './agent-host'
+import type {
+  HostPinScope,
+  PinnedSessionSortMode,
+  SessionPinScope,
+  SessionSummary,
+} from './agent-host'
+import type { NoProject } from './no-project'
 
-export type PinnableSession = Pick<SessionSummary, 'pinnedAt' | 'pinScope' | 'scratch'>
+export type PinnableSession = Pick<SessionSummary, 'pinnedAt' | 'pinScope'> & {
+  scratch?: boolean
+}
 
 export type ProjectPinnableSession = Pick<SessionSummary, 'parentId' | 'origin' | 'scratch'>
 
 /**
- * Whether a top-level session belongs to a project and may be pinned at the top of that project
- * in addition to supporting the global Pinned group.
+ * Whether a top-level session may be pinned at the top of its project (or No project when
+ * `allowScratch` is true on hosts that support `sidebarPins`).
  */
-export function supportsProjectPin(summary: ProjectPinnableSession): boolean {
-  return summary.parentId === null && summary.origin === 'user' && !summary.scratch
+export function supportsProjectPin(
+  summary: ProjectPinnableSession,
+  options?: { allowScratch?: boolean },
+): boolean {
+  return (
+    summary.parentId === null &&
+    summary.origin === 'user' &&
+    (options?.allowScratch === true || !summary.scratch)
+  )
+}
+
+/** Whether a host advertises full sidebar-wide pin support (`NoProject.sidebarPins === true`). */
+export function hostSupportsSidebarPins(noProject: NoProject | undefined | null): boolean {
+  return noProject?.sidebarPins === true
 }
 
 /**
- * Effective pin scope of a session:
+ * Effective pin scope of a session or task:
  * - `null` when unpinned
- * - `'project'` when pinned with `pinScope === 'project'` and not a No-project (scratch) session
- * - `'global'` when pinned with `pinScope === 'global'` or absent (legacy data), or on a scratch session
+ * - `'project'` when pinned with `pinScope === 'project'` (top of its project or No project)
+ * - `'sidebar'` when pinned with `pinScope === 'sidebar'` (globally in top Pinned)
+ * - `'global'` when pinned with `pinScope === 'global'`, absent (legacy data), or an unknown value
  */
 export function sessionPinScope(summary: PinnableSession): SessionPinScope | null {
   if (summary.pinnedAt == null) return null
-  if (summary.pinScope === 'project' && !summary.scratch) return 'project'
+  if (summary.pinScope === 'project') return 'project'
+  if (summary.pinScope === 'sidebar') return 'sidebar'
   return 'global'
 }
 
+/** The place a host stores for a session's pin: only the user's own sessions pin in a project. */
+export function allowedPinScope(
+  scope: SessionPinScope | undefined,
+  origin: SessionSummary['origin'],
+): SessionPinScope {
+  if (scope === 'sidebar') return 'sidebar'
+  return scope === 'project' && origin === 'user' ? 'project' : 'global'
+}
+
+/** Effective pin scope of a project, No project group, or Bot: `'sidebar'`, `'global'`, or `null`. */
+export function hostPinScope(item: {
+  pinnedAt?: number | null
+  pinScope?: unknown
+}): HostPinScope | null {
+  if (item.pinnedAt == null) return null
+  return item.pinScope === 'sidebar' ? 'sidebar' : 'global'
+}
+
+/** Whether a session or task is pinned outside its project (either on its computer or globally). */
 export function isGloballyPinned(summary: PinnableSession): boolean {
+  const scope = sessionPinScope(summary)
+  return scope === 'global' || scope === 'sidebar'
+}
+
+/** Whether a session or task is pinned globally into the top cross-computer Pinned section. */
+export function isSidebarPinned(summary: PinnableSession): boolean {
+  return sessionPinScope(summary) === 'sidebar'
+}
+
+/** Whether a session or task is pinned on its own computer (legacy `'global'` / omitted scope). */
+export function isHostPinned(summary: PinnableSession): boolean {
   return sessionPinScope(summary) === 'global'
 }
 
@@ -36,6 +88,8 @@ export function isProjectPinned(summary: PinnableSession): boolean {
 export interface SortableSidebarRow {
   id: string
   projectPinned: boolean
+  /** True when pinned globally (`pinScope === 'sidebar'`); orders before on-computer pins. */
+  sidebarPinned?: boolean
   pinnedAt: number
   updatedAt: number
   createdAt: number
@@ -96,8 +150,12 @@ export function compareSortableSidebarRows(
 ): (a: SortableSidebarRow, b: SortableSidebarRow) => number {
   const byIdTie = (a: SortableSidebarRow, b: SortableSidebarRow) =>
     a.id < b.id ? -1 : a.id > b.id ? 1 : 0
-  const byPinOrder = (a: SortableSidebarRow, b: SortableSidebarRow) =>
-    a.pinnedAt - b.pinnedAt || byIdTie(a, b)
+  const byPinOrder = (a: SortableSidebarRow, b: SortableSidebarRow) => {
+    const tierA = a.sidebarPinned ? 0 : 1
+    const tierB = b.sidebarPinned ? 0 : 1
+    if (tierA !== tierB) return tierA - tierB
+    return a.pinnedAt - b.pinnedAt || byIdTie(a, b)
+  }
 
   let rank: Map<string, number> | null = null
   if (mode === 'custom' && customOrder && customOrder.length > 0) {

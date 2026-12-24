@@ -31,6 +31,11 @@ import {
   type PorcelainEntries,
   type PorcelainStatus,
 } from './parse'
+import {
+  countUntrackedFileLines,
+  UNTRACKED_LINE_COUNT_LIMIT,
+  type UntrackedLineCacheEntry,
+} from './untracked-lines'
 
 export interface RepoInfo {
   root: string
@@ -47,6 +52,8 @@ export interface CachedRefsState {
   baseRef: string | null
   base: GitStatus['base']
   commits: CommitSummary[]
+  headPushed?: boolean
+  headMerge?: boolean
 }
 
 /** What survives between refreshes of one project. */
@@ -54,10 +61,11 @@ export interface RepoCache {
   repo: RepoInfo | null
   config: { signature: string; entries: [string, string][] } | null
   refs: CachedRefsState | null
+  untrackedLines: Map<string, UntrackedLineCacheEntry>
 }
 
 export function createRepoCache(): RepoCache {
-  return { repo: null, config: null, refs: null }
+  return { repo: null, config: null, refs: null, untrackedLines: new Map() }
 }
 
 export interface StatusContext {
@@ -227,8 +235,8 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
   const parsed = parsePorcelainStatus(porcelain)
   const entries = parsePorcelainEntries(porcelain)
   const unborn = parsed.oid === null
-  // An unborn branch has a name in git's output but no commit to show or compare.
-  const branch = unborn ? null : parsed.branch
+  // Keep the branch name git reports even on an unborn repository (oid === null).
+  const branch = parsed.branch
 
   const knownHosts =
     repoGlabHosts.length > 0
@@ -243,7 +251,7 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
     gitlab: parseGitlabRemote(remoteInfo.url, gitlabOptions),
   }
 
-  let push = branch === null ? null : resolvePushTarget(config, branch, gitlabOptions)
+  let push = unborn || branch === null ? null : resolvePushTarget(config, branch, gitlabOptions)
   let upstream =
     parsed.upstream !== null && parsed.ahead !== null
       ? { name: parsed.upstream, ahead: parsed.ahead, behind: parsed.behind }
@@ -281,14 +289,18 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
   let baseRef: string | null
   let base: GitStatus['base']
   let commits: CommitSummary[]
+  let headMeta: { pushed?: boolean; merge?: boolean }
 
   if (unborn) {
     ctx.cache.refs = null
-    diffStat = { insertions: 0, deletions: 0 }
     baseRef = null
     base = null
     commits = []
-    fingerprintRead = await readFingerprint(ctx, info, entries)
+    headMeta = {}
+    ;[diffStat, fingerprintRead] = await Promise.all([
+      parsed.staged > 0 ? readStagedShortstat(ctx) : { insertions: 0, deletions: 0 },
+      readFingerprint(ctx, info, entries),
+    ])
   } else {
     const baseKey = refsCacheBaseKey(
       info,
@@ -322,6 +334,10 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
       baseRef = cachedRefs.baseRef
       base = cachedRefs.base
       commits = cachedRefs.commits
+      headMeta = {
+        ...(cachedRefs.headPushed !== undefined ? { pushed: cachedRefs.headPushed } : {}),
+        ...(cachedRefs.headMerge !== undefined ? { merge: cachedRefs.headMerge } : {}),
+      }
     } else {
       ;[diffStat, baseRef, fingerprintRead] = await Promise.all([
         hasTrackedChanges ? readShortstat(ctx) : { insertions: 0, deletions: 0 },
@@ -331,17 +347,45 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
       const onBase =
         baseRef !== null && branch !== null && branch === branchOfRef(baseRef, remote?.name)
       const comparedBase = onBase ? null : baseRef
-      ;[base, commits] = await Promise.all([
+      ;[base, commits, headMeta] = await Promise.all([
         comparedBase === null ? null : readBase(ctx, comparedBase),
         readCommits(ctx, comparedBase, upstream, upstreamRef),
+        readHeadMeta(ctx, parsed.oid!),
       ])
       const finalFilesSig = ctx.watcherAlive
         ? null
         : baseRef === priorBaseRef
           ? filesSig
           : await readBaseRefsSignature(info, remote?.name ?? null, baseRef)
-      ctx.cache.refs = { baseKey, filesSig: finalFilesSig, baseRef, base, commits }
+      ctx.cache.refs = {
+        baseKey,
+        filesSig: finalFilesSig,
+        baseRef,
+        base,
+        commits,
+        ...(headMeta.pushed !== undefined ? { headPushed: headMeta.pushed } : {}),
+        ...(headMeta.merge !== undefined ? { headMerge: headMeta.merge } : {}),
+      }
     }
+  }
+
+  if (
+    fingerprintRead.untrackedExact &&
+    fingerprintRead.untracked.length > 0 &&
+    fingerprintRead.untracked.length <= UNTRACKED_LINE_COUNT_LIMIT
+  ) {
+    const untrackedCounts = await countUntrackedFileLines(info.root, fingerprintRead.untracked, {
+      cache: ctx.cache.untrackedLines,
+    })
+    let added = 0
+    for (const count of untrackedCounts.values()) {
+      if (count !== null) added += count
+    }
+    if (added > 0) {
+      diffStat = { insertions: diffStat.insertions + added, deletions: diffStat.deletions }
+    }
+  } else {
+    ctx.cache.untrackedLines.clear()
   }
 
   const changedCount = entries.paths.length + fingerprintRead.untrackedCount
@@ -350,7 +394,13 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
     status: {
       projectPath: ctx.projectPath,
       repo: { root: info.root, gitDir: info.gitDir },
-      head: { branch, oid: parsed.oid, detached: parsed.detached },
+      head: {
+        branch,
+        oid: parsed.oid,
+        detached: parsed.detached,
+        ...(headMeta.pushed !== undefined ? { pushed: headMeta.pushed } : {}),
+        ...(headMeta.merge !== undefined ? { merge: headMeta.merge } : {}),
+      },
       upstream,
       base,
       changes: changeCounts(
@@ -378,6 +428,7 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
 
 interface FingerprintRead {
   fingerprint: string
+  untracked: string[]
   untrackedCount: number
   untrackedExact: boolean
 }
@@ -470,6 +521,7 @@ async function readFingerprint(
   }
   return {
     fingerprint: hash.digest('hex'),
+    untracked: untrackedExact ? untracked : [],
     untrackedCount: untracked.length,
     untrackedExact,
   }
@@ -553,8 +605,10 @@ async function readBaseRefsSignature(
     join(info.commonDir, 'packed-refs'),
     join(info.commonDir, 'refs', 'heads', 'main'),
     join(info.commonDir, 'refs', 'heads', 'master'),
+    join(info.commonDir, 'refs', 'remotes'),
   ])
   if (remoteName !== null) {
+    paths.add(join(info.commonDir, 'refs', 'remotes', remoteName))
     paths.add(join(info.commonDir, 'refs', 'remotes', remoteName, 'HEAD'))
     paths.add(join(info.commonDir, 'refs', 'remotes', remoteName, 'main'))
     paths.add(join(info.commonDir, 'refs', 'remotes', remoteName, 'master'))
@@ -621,6 +675,13 @@ async function readShortstat(
   return parseShortstat(expectOk('git diff', result).stdout)
 }
 
+async function readStagedShortstat(
+  ctx: StatusContext,
+): Promise<{ insertions: number; deletions: number }> {
+  const result = await git(ctx, ['diff', '--shortstat', '--no-ext-diff', '--cached', '--'])
+  return parseShortstat(expectOk('git diff', result).stdout)
+}
+
 /**
  * The branch commits are compared with: the remote's default branch, else `main`, else
  * `master`, preferring the remote-tracking copy. One `for-each-ref` answers all of it.
@@ -683,6 +744,26 @@ async function readBase(ctx: StatusContext, baseRef: string): Promise<GitStatus[
   const result = await git(ctx, ['rev-list', '--left-right', '--count', `${baseRef}...HEAD`, '--'])
   const { left, right } = parseLeftRightCount(expectOk('git rev-list', result).stdout)
   return { name: baseRef, ahead: right, behind: left }
+}
+
+/** Reports whether HEAD is a merge commit and whether any remote ref already reaches it. */
+async function readHeadMeta(
+  ctx: StatusContext,
+  oid: string,
+): Promise<{ pushed?: boolean; merge?: boolean }> {
+  const [parentsResult, unpushedResult] = await Promise.all([
+    git(ctx, ['show', '-s', '--no-show-signature', '--format=%P', oid, '--']),
+    git(ctx, ['rev-list', '-n', '1', oid, '--not', '--remotes']),
+  ])
+  const meta: { pushed?: boolean; merge?: boolean } = {}
+  if (parentsResult.failure === null && parentsResult.code === 0) {
+    const raw = parentsResult.stdout.trim()
+    meta.merge = raw !== '' && raw.split(/\s+/).length >= 2
+  }
+  if (unpushedResult.failure === null && unpushedResult.code === 0) {
+    meta.pushed = unpushedResult.stdout.trim() === ''
+  }
+  return meta
 }
 
 // Without a base, or on the base itself, the commits worth listing are the unpushed ones.

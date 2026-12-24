@@ -174,6 +174,12 @@ export interface DiffTarget {
   oldPath: string | null
   /** The commit, or null for the working tree against HEAD. */
   ref: string | null
+  /** When true with a non-null `ref`, compares that commit against the working tree. */
+  toWorkingTree?: boolean
+  /** Optional base commit when comparing two refs, such as a pull request's merge-base to head. */
+  baseRef?: string | null
+  /** Pull/merge request URL when this diff belongs to a PR's changed files list. */
+  prUrl?: string
   /** The same file as the Files pane names it, or null when it lies outside the project. */
   projectFile: string | null
   /** Repository root when viewing a diff from a sub-repository or added repository folder. */
@@ -1372,11 +1378,18 @@ function setFiles(projectPath: string, files: OpenFile[]): void {
 
 export const diffKey = (projectPath: string, id: string): string => `${projectPath}\0${id}`
 
-/** A diff tab's id within its panel: optional repo root, the commit, then the file. */
-export const diffId = (target: Pick<DiffTarget, 'path' | 'ref' | 'repoPath'>): string =>
-  target.repoPath
-    ? `${target.repoPath}\0${target.ref ?? ''}:${target.path}`
-    : `${target.ref ?? ''}:${target.path}`
+/** A diff tab's id within its panel: optional repo root, the commit or span, then the file. */
+export const diffId = (
+  target: Pick<DiffTarget, 'path' | 'ref' | 'baseRef' | 'repoPath' | 'toWorkingTree'>,
+): string => {
+  const span =
+    target.toWorkingTree && target.ref
+      ? `${target.ref}..wt`
+      : target.baseRef
+        ? `${target.baseRef}..${target.ref ?? ''}`
+        : (target.ref ?? '')
+  return target.repoPath ? `${target.repoPath}\0${span}:${target.path}` : `${span}:${target.path}`
+}
 
 /** Forgets what a closed tab read, unless another panel of the project still has the tab. */
 function release(panel: string, projectPath: string, tab: DocTab): void {
@@ -2750,7 +2763,7 @@ export function refreshFiles(projectPath: string): void {
   }
   for (const { owner, tab } of shown.values()) {
     // The working tree's side of a diff changes with the files.
-    if (tab.kind === 'diff' && tab.ref === null) void readDiff(owner, tab)
+    if (tab.kind === 'diff' && (tab.ref === null || tab.toWorkingTree)) void readDiff(owner, tab)
     else if (tab.kind === 'file') void readOpenFile(owner, tab.id)
   }
   if (useFilesStore.getState().byProject[projectPath] || inFlight.has(projectPath)) {
@@ -2769,13 +2782,15 @@ async function readDiff(projectPath: string, target: DiffTarget): Promise<void> 
     )
   }
   try {
-    const { path, oldPath, ref, repoPath } = target
+    const { path, oldPath, ref, baseRef, repoPath, toWorkingTree } = target
     settle({
       result: await host('git.fileDiff', {
         projectPath: repoPath ?? projectPath,
         path,
         oldPath,
         ref,
+        ...(baseRef ? { baseRef } : {}),
+        ...(toWorkingTree ? { toWorkingTree: true } : {}),
       }),
       error: null,
     })
@@ -2793,18 +2808,30 @@ export function showOpenDiff(projectPath: string, target: DiffTarget): void {
   void readDiff(projectPath, target)
 }
 
+/** Reloads an open diff tab and resolves once the updated diff is stored. */
+export function reloadOpenDiff(projectPath: string, target: DiffTarget): Promise<void> {
+  const key = diffKey(projectPath, diffId(target))
+  if (!useFilesStore.getState().diffs[key]) {
+    useFilesStore.setState((s) => ({ diffs: { ...s.diffs, [key]: { result: null, error: null } } }))
+  }
+  return readDiff(projectPath, target)
+}
+
 /**
  * Shows a file's change in a diff tab of the side panel in view: the tab it has, or for a
  * `preview` open the preview tab's place, else a new tab.
  */
 export function openDiff(projectPath: string, target: DiffTarget, options?: OpenDocOptions): void {
-  const { path, oldPath, ref, projectFile, repoPath } = target
+  const { path, oldPath, ref, baseRef, prUrl, projectFile, repoPath, toWorkingTree } = target
   const tab: Extract<DocTab, { kind: 'diff' }> = {
     kind: 'diff',
     id: diffId(target),
     path,
     oldPath,
     ref,
+    ...(toWorkingTree ? { toWorkingTree: true } : {}),
+    ...(baseRef && { baseRef }),
+    ...(prUrl && { prUrl }),
     projectFile,
     ...(repoPath && { repoPath }),
     preview: options?.preview ?? false,

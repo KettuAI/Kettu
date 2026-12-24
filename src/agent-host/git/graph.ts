@@ -4,6 +4,7 @@ import {
   GIT_GRAPH_DEFAULT_LIMIT,
   GIT_GRAPH_MAX_LIMIT,
   GIT_GRAPH_MAX_SKIP,
+  isValidGraphRef,
   type BranchGraphCommit,
   type BranchGraphPage,
   type BranchGraphRef,
@@ -12,7 +13,8 @@ import { expectOk, GIT_TIMEOUT_MS, type Exec, type ExecResult } from './exec'
 import { parseBranchGraphLog, parseBranchGraphRefs, parseOidLines } from './parse'
 
 const HEADS_PREFIX = 'refs/heads/'
-const NO_COMMITS_RE = /does not have any commits yet|bad default revision 'HEAD'/i
+const NO_COMMITS_RE =
+  /does not have any commits yet|bad default revision 'HEAD'|unknown revision|bad revision|ambiguous argument/i
 // Covers the maximum paginatable depth so remote reachability stays exact across every page.
 const LOCAL_ONLY_MAX_COUNT = GIT_GRAPH_MAX_SKIP + GIT_GRAPH_MAX_LIMIT + 1
 
@@ -21,6 +23,10 @@ export interface BranchGraphOptions {
   skip?: number
   /** Only the first-parent commits of HEAD, instead of every branch and tag. */
   head?: boolean
+  /** Canonical ref (`refs/heads/*`, `refs/remotes/*`, `refs/tags/*`) to scope history to. */
+  ref?: string | null
+  /** Include per-commit line insertions and deletions against the first parent. */
+  stats?: boolean
 }
 
 /** Snapshot of HEAD, refs, and remote reachability reused across pages in the same refs epoch. */
@@ -51,11 +57,22 @@ export function normalizeBranchGraphOptions(options: BranchGraphOptions = {}): {
   limit: number
   skip: number
   head: boolean
+  ref: string | null
+  stats: boolean
 } {
+  let ref: string | null = null
+  if (options.ref !== undefined && options.ref !== null) {
+    if (!isValidGraphRef(options.ref)) {
+      throw new Error(`Invalid git graph ref: ${options.ref}`)
+    }
+    ref = options.ref
+  }
   return {
     limit: clampInt(options.limit ?? GIT_GRAPH_DEFAULT_LIMIT, 1, GIT_GRAPH_MAX_LIMIT),
     skip: clampInt(options.skip ?? 0, 0, GIT_GRAPH_MAX_SKIP),
-    head: options.head === true,
+    head: ref !== null ? false : options.head === true,
+    ref,
+    stats: options.stats === true,
   }
 }
 
@@ -137,12 +154,12 @@ export async function readBranchGraph(
   options: BranchGraphOptions = {},
   refsSnapshot?: BranchGraphRefsSnapshot,
 ): Promise<BranchGraphPage> {
-  const { limit, skip, head } = normalizeBranchGraphOptions(options)
+  const { limit, skip, head, ref, stats } = normalizeBranchGraphOptions(options)
   const { headOid, currentBranch, detached, refsByOid, remotes, localOnlyOids } =
     refsSnapshot ?? (await readBranchGraphRefs(exec, root))
 
   // Empty repository with no commits on any branch/tag/remote (or unborn HEAD in `head` scope).
-  if (headOid === null && (head || refsByOid.size === 0)) {
+  if (headOid === null && (head || (ref === null && refsByOid.size === 0))) {
     return {
       commits: [],
       headOid: null,
@@ -155,12 +172,15 @@ export async function readBranchGraph(
   }
 
   const everything = ['--branches', '--remotes', '--tags']
-  const revArgs = head
-    ? ['HEAD', '--first-parent']
-    : headOid !== null
-      ? [...everything, 'HEAD']
-      : everything
-  const log = await git(exec, root, [
+  const revArgs =
+    ref !== null
+      ? [ref]
+      : head
+        ? ['HEAD', '--first-parent']
+        : headOid !== null
+          ? [...everything, 'HEAD']
+          : everything
+  const logArgs = [
     'log',
     ...revArgs,
     '--topo-order',
@@ -168,8 +188,18 @@ export async function readBranchGraph(
     '--encoding=UTF-8',
     `--skip=${skip}`,
     `--max-count=${limit + 1}`,
-    '--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%s%x1e',
-  ])
+  ]
+  if (stats) {
+    logArgs.push(
+      '--diff-merges=first-parent',
+      '--shortstat',
+      '--format=%x1e%H%x00%P%x00%an%x00%ae%x00%at%x00%s%x00%b%x1f',
+    )
+  } else {
+    logArgs.push('--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%s%x00%b%x1e')
+  }
+  logArgs.push('--')
+  const log = await git(exec, root, logArgs)
 
   if (log.failure === null && log.code !== 0 && NO_COMMITS_RE.test(log.stderr)) {
     return {
@@ -193,9 +223,12 @@ export async function readBranchGraph(
     subject: entry.subject,
     authorName: entry.authorName,
     authorEmail: entry.authorEmail,
+    coAuthors: entry.coAuthors,
     authoredAt: entry.time * 1000,
     refs: refsByOid.get(entry.oid) ?? [],
     onRemote: localOnlyOids !== null && !localOnlyOids.has(entry.oid),
+    ...(entry.insertions !== undefined ? { insertions: entry.insertions } : {}),
+    ...(entry.deletions !== undefined ? { deletions: entry.deletions } : {}),
   }))
 
   return {

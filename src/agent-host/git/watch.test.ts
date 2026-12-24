@@ -403,8 +403,11 @@ describe('createGitDirWatchPool and GitService recovery after fallback failure (
       if (cmd === 'config') return ok('remote.origin.url\ngit@github.com:KettuAI/Kettu.git\0')
       if (cmd === 'for-each-ref') return ok('refs/remotes/origin/main\0\n')
       if (cmd === 'rev-list') {
-        revListCalls += 1
-        return ok(`${behindCount}\t1\n`)
+        if (args.includes('--left-right')) {
+          revListCalls += 1
+          return ok(`${behindCount}\t1\n`)
+        }
+        return ok(`${OID_2}\n`)
       }
       if (cmd === 'log') return ok(`${OID_2}\x00feat commit\x001700000000\n`)
       return ok('')

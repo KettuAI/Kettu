@@ -1,6 +1,7 @@
 // What the branch popover asks for on demand: a commit's details, the working tree's files,
 // commits to pull, and the two sides of one file's change.
 
+import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, open, readlink, realpath } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -35,6 +36,7 @@ import {
   withLineCounts,
   type PorcelainFiles,
 } from './parse'
+import { countUntrackedFileLines, UNTRACKED_LINE_COUNT_LIMIT } from './untracked-lines'
 
 /** A side of a diff larger than this is not sent. */
 export const DIFF_SIDE_LIMIT = 1024 * 1024
@@ -85,6 +87,7 @@ export async function readCommitDetails(
     body: parsed.body,
     authorName: parsed.authorName,
     authorEmail: parsed.authorEmail,
+    coAuthors: parsed.coAuthors,
     authoredAt: parsed.time * 1000,
     files,
   }
@@ -93,8 +96,10 @@ export async function readCommitDetails(
 export interface ReadChangesOptions {
   /** Max entries to return; pass `null` to read the complete working-tree status without truncation. */
   limit?: number | null
-  /** Whether to run `git diff --numstat HEAD` for line counts. Defaults to `true`. */
+  /** Whether to run `git diff --numstat HEAD` and count untracked text lines. Defaults to `true`. */
   lineCounts?: boolean
+  /** Repository root used to resolve untracked paths when `cwd` is a nested subdirectory. */
+  repoRoot?: string
 }
 
 /** The working tree's changed files against `HEAD`, at most 500 by default, and which are submodules. */
@@ -106,6 +111,7 @@ export async function readChanges(
 ): Promise<PorcelainFiles> {
   const limit = options?.limit === undefined ? CHANGES_LIMIT : options.limit
   const includeLineCounts = options?.lineCounts ?? true
+  const repoRoot = options?.repoRoot ?? cwd
   const [status, numbers] = await Promise.all([
     git(exec, cwd, ['status', '--porcelain=v2', '-z', '--untracked-files=all']),
     unborn || !includeLineCounts
@@ -115,10 +121,56 @@ export async function readChanges(
   const { files, submodules, stagedDeletedWithUntracked, stagedDeletedUntrackedCandidates } =
     parsePorcelainFiles(expectOk('git status', status).stdout)
   const listed = limit === null ? files : files.slice(0, limit)
+
+  let stagedNumbers: ExecResult | null = null
+  if (
+    unborn &&
+    includeLineCounts &&
+    listed.some((file) => file.status !== 'untracked' && file.status !== 'conflicted')
+  ) {
+    stagedNumbers = await git(exec, cwd, [
+      'diff',
+      '--no-ext-diff',
+      '-z',
+      '-M',
+      '--numstat',
+      '--cached',
+      '--',
+    ])
+  }
+
+  const diffNumbers = numbers ?? stagedNumbers
+  let resultFiles = diffNumbers
+    ? withLineCounts(listed, parseNumstat(expectOk('git diff', diffNumbers).stdout))
+    : listed
+
+  if (includeLineCounts) {
+    let totalUntracked = 0
+    for (const file of files) {
+      if (file.status === 'untracked' && !submodules.has(file.path) && !file.path.endsWith('/')) {
+        totalUntracked += 1
+      }
+    }
+    if (totalUntracked > 0 && totalUntracked <= UNTRACKED_LINE_COUNT_LIMIT) {
+      const untrackedPaths = resultFiles
+        .filter(
+          (file) =>
+            file.status === 'untracked' && !submodules.has(file.path) && !file.path.endsWith('/'),
+        )
+        .map((file) => file.path)
+      if (untrackedPaths.length > 0) {
+        const counts = await countUntrackedFileLines(repoRoot, untrackedPaths)
+        resultFiles = resultFiles.map((file) => {
+          if (file.status !== 'untracked' || submodules.has(file.path)) return file
+          const lines = counts.get(file.path)
+          return typeof lines === 'number' ? { ...file, insertions: lines, deletions: 0 } : file
+        })
+      }
+    }
+  }
+
   return {
-    files: numbers
-      ? withLineCounts(listed, parseNumstat(expectOk('git diff', numbers).stdout))
-      : listed,
+    files: resultFiles,
     submodules,
     stagedDeletedWithUntracked,
     stagedDeletedUntrackedCandidates,
@@ -146,8 +198,13 @@ export async function readIncoming(exec: Exec, cwd: string, ref: string): Promis
   }))
 }
 
+/** Lowercase 64-char SHA-256 hex digest of raw bytes. */
+export function sha256Hex(bytes: Uint8Array): string {
+  return createHash('sha256').update(bytes).digest('hex')
+}
+
 /** A side as its bytes, null for one that is missing, or not read as it is binary or too large. */
-type Side = { present: boolean; bytes: Buffer | null; binary: boolean; tooLarge: boolean }
+export type Side = { present: boolean; bytes: Buffer | null; binary: boolean; tooLarge: boolean }
 const MISSING: Side = { present: false, bytes: null, binary: false, tooLarge: false }
 const TOO_LARGE: Side = { present: true, bytes: null, binary: false, tooLarge: true }
 
@@ -167,7 +224,7 @@ const bytesOf = (result: ExecResult): Buffer => result.stdoutBytes ?? Buffer.fro
 // submodule's `commit` gitlink, is a missing side. `checkout` gives the blob as a checkout writes
 // it, with its line endings converted, so it compares with the working tree; LFS objects stay
 // pointers rather than being downloaded.
-async function blobSide(
+export async function blobSide(
   exec: Exec,
   cwd: string,
   rev: string,
@@ -240,7 +297,7 @@ export function insideRoot(root: string, path: string): string {
 
 const PLATFORM = process.platform as Platform
 
-function within(root: string, path: string): boolean {
+export function withinRoot(root: string, path: string): boolean {
   const rootKey = pathKey(root, PLATFORM)
   const key = pathKey(path, PLATFORM)
   return key === rootKey || key.startsWith(rootKey.endsWith(sep) ? rootKey : rootKey + sep)
@@ -261,7 +318,7 @@ async function diskSide(
   } catch {
     return MISSING
   }
-  if (!within(await realpath(root), folder)) throw new Error(`Not a repository path: ${path}`)
+  if (!withinRoot(await realpath(root), folder)) throw new Error(`Not a repository path: ${path}`)
   const file = join(folder, basename(full))
   let info
   try {
@@ -351,8 +408,11 @@ async function readBoundedPatch(
   oldPath: string | null,
   ref: string | null,
   choice: EncodingChoice,
+  baseRef: string | null = null,
+  toWorkingTree = false,
 ): Promise<BoundedPatchResult> {
   const renamed = oldPath !== null && oldPath !== path
+  const oldRev = ref === null ? 'HEAD' : toWorkingTree ? ref : (baseRef ?? `${ref}^`)
   const args = [
     '-c',
     'core.quotepath=false',
@@ -365,7 +425,7 @@ async function readBoundedPatch(
     '--dst-prefix=b/',
     ...(renamed ? ['-C'] : []),
     '-U3',
-    ...(ref === null ? ['HEAD'] : [`${ref}^`, ref]),
+    ...(ref === null ? ['HEAD'] : toWorkingTree ? [ref] : [oldRev, ref]),
     '--',
     ...(renamed ? [oldPath, path] : [path]),
   ]
@@ -388,8 +448,8 @@ async function readBoundedPatch(
   const bytes = bytesOf(result)
   const { patch, ...encoding } = await decodePatch(bytes, choice, (side) =>
     side === 'before'
-      ? startOf(exec, root, ref === null ? 'HEAD' : `${ref}^`, oldPath ?? path)
-      : startOf(exec, root, ref, path),
+      ? startOf(exec, root, oldRev, oldPath ?? path)
+      : startOf(exec, root, toWorkingTree ? null : ref, path),
   )
   if (bytes.length > DIFF_PATCH_MAX_BYTES) {
     if (hasLongPatchLine(patch)) return { kind: 'rejected', reason: 'long-lines' }
@@ -405,8 +465,9 @@ async function readBoundedPatch(
 
 /**
  * The two sides of a file's change: `HEAD` against the working tree when `ref` is null, else
- * the commit against its first parent. `oldPath` names the file before a rename. The text is only
- * for showing: each side is decoded from its own encoding, or from the one of `choice`.
+ * `ref` against `baseRef` (or its first parent when `baseRef` is null). `oldPath` names the file
+ * before a rename. The text is only for showing: each side is decoded from its own encoding, or
+ * from the one of `choice`.
  */
 export async function readFileDiff(
   exec: Exec,
@@ -416,24 +477,37 @@ export async function readFileDiff(
   ref: string | null,
   unborn: boolean,
   choice: EncodingChoice = NO_CHOICE,
+  baseRef: string | null = null,
+  toWorkingTree = false,
 ): Promise<FileDiff> {
   insideRoot(root, path)
   if (oldPath !== null) insideRoot(root, oldPath)
   const oldName = oldPath ?? path
+  const workingTree = ref === null || toWorkingTree
+  const oldRev = ref === null ? 'HEAD' : toWorkingTree ? ref : (baseRef ?? `${ref}^`)
   const [oldSide, newSide] = await Promise.all([
     ref === null
       ? unborn
         ? MISSING
         : blobSide(exec, root, 'HEAD', oldName, true)
-      : blobSide(exec, root, `${ref}^`, oldName),
-    ref === null ? diskSide(root, path) : blobSide(exec, root, ref, path),
+      : blobSide(exec, root, oldRev, oldName, toWorkingTree),
+    workingTree ? diskSide(root, path) : blobSide(exec, root, ref, path),
   ])
   const decoded = decodeSides(oldSide.bytes ?? NOTHING, newSide.bytes ?? NOTHING, choice)
   const binary =
     oldSide.binary || newSide.binary || decoded.before === null || decoded.after === null
   const tooLarge = !binary && (oldSide.tooLarge || newSide.tooLarge)
   if (tooLarge && oldSide.present && newSide.present) {
-    const fallback = await readBoundedPatch(exec, root, path, oldPath, ref, choice)
+    const fallback = await readBoundedPatch(
+      exec,
+      root,
+      path,
+      oldPath,
+      ref,
+      choice,
+      baseRef,
+      toWorkingTree,
+    )
     if (fallback.kind === 'binary') {
       return {
         path,
@@ -482,6 +556,12 @@ export async function readFileDiff(
       chosen: before?.chosen ?? after?.chosen ?? (binary ? choice.file : null),
       ...passedOverIn({ before, after }),
     },
+    ...(shown
+      ? {
+          oldVersion: oldSide.bytes ? sha256Hex(oldSide.bytes) : null,
+          newVersion: newSide.bytes ? sha256Hex(newSide.bytes) : null,
+        }
+      : {}),
   }
 }
 
@@ -503,22 +583,25 @@ export async function readDiffImages(
   oldPath: string | null,
   ref: string | null,
   unborn: boolean,
+  baseRef: string | null = null,
+  toWorkingTree = false,
 ): Promise<DiffImages | null> {
   insideRoot(root, path)
   if (oldPath !== null) insideRoot(root, oldPath)
   const oldName = oldPath ?? path
+  const workingTree = ref === null || toWorkingTree
   const [oldSide, newSide] = await Promise.all([
     ref === null && unborn
       ? MISSING
       : blobSide(
           exec,
           root,
-          ref === null ? 'HEAD' : `${ref}^`,
+          ref === null ? 'HEAD' : toWorkingTree ? ref : (baseRef ?? `${ref}^`),
           oldName,
-          ref === null,
+          workingTree,
           DIFF_IMAGE_LIMIT,
         ),
-    ref === null
+    workingTree
       ? diskSide(root, path, undefined, DIFF_IMAGE_LIMIT)
       : blobSide(exec, root, ref, path, false, DIFF_IMAGE_LIMIT),
   ])

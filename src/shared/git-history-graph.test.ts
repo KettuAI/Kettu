@@ -197,6 +197,71 @@ describe('computeHistoryGraphLayout', () => {
     expect(byOid.get('head')!.outEdges).toEqual([{ fromCol: 0, toCol: 0, color: 0 }])
   })
 
+  it('pins the current branch to column 0 in control blue even when other branches have newer commits and no wip row', () => {
+    const commits: HistoryGraphInputCommit[] = [
+      { oid: 'b1', parents: ['b1a'] },
+      { oid: 'b2', parents: ['b2a'] },
+      { oid: 'b3', parents: ['b3a'] },
+      { oid: 'b4', parents: ['b4a'] },
+      { oid: 'head2', parents: ['head1'] },
+      { oid: 'b4a', parents: ['base'] },
+      { oid: 'b3a', parents: ['base'] },
+      { oid: 'b2a', parents: ['base'] },
+      { oid: 'b1a', parents: ['base'] },
+      { oid: 'head1', parents: ['base'] },
+      { oid: 'base', parents: [] },
+    ]
+    const layout = computeHistoryGraphLayout(commits, {
+      maxColumns: HISTORY_GRAPH_MAX_SIDE_LANES,
+      headOid: 'head2',
+    })
+    const byOid = new Map(layout.rows.map((r) => [r.oid, r]))
+
+    // Current branch and its first-parent spine stay pinned to column 0 with color 0 (control blue).
+    expect(byOid.get('head2')!.col).toBe(0)
+    expect(byOid.get('head2')!.color).toBe(0)
+    expect(byOid.get('head1')!.col).toBe(0)
+    expect(byOid.get('head1')!.color).toBe(0)
+    expect(byOid.get('base')!.col).toBe(0)
+    expect(byOid.get('base')!.color).toBe(0)
+
+    // Every other branch sits to the right (cols 1..3) and never takes control blue (color 0).
+    for (const oid of ['b1', 'b2', 'b3', 'b4', 'b1a', 'b2a', 'b3a', 'b4a']) {
+      expect(byOid.get(oid)!.col).toBeGreaterThanOrEqual(1)
+      expect(byOid.get(oid)!.col).toBeLessThan(HISTORY_GRAPH_MAX_SIDE_LANES)
+      expect(byOid.get(oid)!.color).not.toBe(0)
+    }
+  })
+
+  it('curves newer branches ahead of HEAD into column 0 and preserves pinning across pages', () => {
+    const commits: HistoryGraphInputCommit[] = [
+      { oid: 'ahead', parents: ['head'] },
+      { oid: 'mergeOther', parents: ['side', 'head'] },
+      { oid: 'side', parents: ['base'] },
+      { oid: 'head', parents: ['base'] },
+      { oid: 'base', parents: [] },
+    ]
+
+    let incremental = createEmptyHistoryGraphLayout({ maxColumns: 4, headOid: 'head' })
+    incremental = appendHistoryGraphLayout(incremental, commits.slice(0, 2))
+    incremental = appendHistoryGraphLayout(incremental, commits.slice(2))
+    const byOid = new Map(incremental.rows.map((r) => [r.oid, r]))
+
+    expect(byOid.get('ahead')!.col).toBeGreaterThanOrEqual(1)
+    expect(byOid.get('ahead')!.color).not.toBe(0)
+    expect(byOid.get('mergeOther')!.col).toBeGreaterThanOrEqual(1)
+    expect(byOid.get('mergeOther')!.color).not.toBe(0)
+    expect(byOid.get('head')!.col).toBe(0)
+    expect(byOid.get('head')!.color).toBe(0)
+    expect(byOid.get('head')!.inEdges).toEqual(
+      expect.arrayContaining([
+        { fromCol: byOid.get('ahead')!.col, toCol: 0, color: byOid.get('ahead')!.color },
+      ]),
+    )
+    expect(byOid.get('base')!.col).toBe(0)
+    expect(byOid.get('base')!.color).toBe(0)
+  })
+
   it('appends pages incrementally with identical results to a full layout and handles 5,000 commits fast', () => {
     const total = 5_000
     const commits: HistoryGraphInputCommit[] = new Array(total)
@@ -398,11 +463,15 @@ describe('applyStatusRemoteState', () => {
 })
 
 describe('matchHistoryCommits', () => {
-  it('matches by subject, author, short/full oid, or ref name case-insensitively', () => {
+  it('matches by subject, author, co-author, short/full oid, or ref name case-insensitively', () => {
     const commits = [
       commit('f479ce0111', [], {
         subject: 'refactor(refund): guard checks',
         authorName: 'Lin Chen',
+        coAuthors: [
+          { name: 'Sam Park', email: 'sam.park@example.com' },
+          { name: 'Yuki Kato', email: 'yuki@example.com' },
+        ],
         refs: [{ name: 'feat/refund', kind: 'local', current: true }],
       }),
       commit('a236599222', [], {
@@ -414,6 +483,8 @@ describe('matchHistoryCommits', () => {
     expect(matchHistoryCommits(commits, '  ')).toEqual([])
     expect(matchHistoryCommits(commits, 'CART')).toEqual([1])
     expect(matchHistoryCommits(commits, 'mia')).toEqual([1])
+    expect(matchHistoryCommits(commits, 'sam park')).toEqual([0])
+    expect(matchHistoryCommits(commits, 'YUKI@EXAMPLE.COM')).toEqual([0])
     expect(matchHistoryCommits(commits, 'f479ce0')).toEqual([0])
   })
 })

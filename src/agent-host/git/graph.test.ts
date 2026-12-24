@@ -76,17 +76,40 @@ describe('readBranchGraph', () => {
   })
 
   it('normalizes pagination and scope options', () => {
-    expect(normalizeBranchGraphOptions()).toEqual({ limit: 80, skip: 0, head: false })
+    expect(normalizeBranchGraphOptions()).toEqual({
+      limit: 80,
+      skip: 0,
+      head: false,
+      ref: null,
+      stats: false,
+    })
     expect(normalizeBranchGraphOptions({ limit: 0, skip: -5, head: true })).toEqual({
       limit: 1,
       skip: 0,
       head: true,
+      ref: null,
+      stats: false,
     })
     expect(normalizeBranchGraphOptions({ limit: 999, skip: 200_000 })).toEqual({
       limit: 200,
       skip: 100_000,
       head: false,
+      ref: null,
+      stats: false,
     })
+    expect(
+      normalizeBranchGraphOptions({ ref: 'refs/heads/main', head: true, stats: true }),
+    ).toEqual({
+      limit: 80,
+      skip: 0,
+      head: false,
+      ref: 'refs/heads/main',
+      stats: true,
+    })
+    expect(() => normalizeBranchGraphOptions({ ref: '--all' })).toThrow()
+    expect(() => normalizeBranchGraphOptions({ ref: 'HEAD..main' })).toThrow()
+    expect(() => normalizeBranchGraphOptions({ ref: 'refs/stash' })).toThrow()
+    expect(() => normalizeBranchGraphOptions({ ref: 'refs/remotes/origin' })).toThrow()
   })
 
   it('returns an empty page without errors on an unborn repository in both scopes', async () => {
@@ -336,5 +359,85 @@ describe('readBranchGraph', () => {
       current: false,
       remote: 'origin',
     })
+  })
+
+  it('extracts deduplicated Co-authored-by trailers in commit graph pages', async () => {
+    const fixture = await createFixture()
+    cleanups.push(() => fixture.cleanup())
+
+    const oid = await commitFile(
+      fixture.repo,
+      'co.txt',
+      'hello\n',
+      [
+        'feat(refund): lock order',
+        '',
+        'Lock the row inside a transaction.',
+        '',
+        'Co-authored-by: Mia Zhou <mia@example.com>',
+        'Co-authored-by: Test Author <TEST@EXAMPLE.COM>',
+        'Co-authored-by: Sam Park <sam@example.com>',
+        'Co-authored-by: Mia Again <MIA@example.com>',
+      ].join('\n'),
+    )
+
+    const page = await readBranchGraph(fixture.exec, fixture.repo, { head: true })
+    const entry = page.commits.find((c) => c.oid === oid)
+    expect(entry?.coAuthors).toEqual([
+      { name: 'Mia Zhou', email: 'mia@example.com' },
+      { name: 'Sam Park', email: 'sam@example.com' },
+    ])
+  })
+
+  it('filters by canonical branch, remote, and tag refs and optionally reports line stats', async () => {
+    const fixture = await createFixture()
+    cleanups.push(() => fixture.cleanup())
+
+    const originBare = path.join(fixture.root, 'origin.git')
+    gitSync(fixture.root, 'init', '-q', '--bare', originBare)
+    gitSync(fixture.repo, 'remote', 'add', 'origin', originBare)
+
+    const c1 = await commitFile(fixture.repo, 'a.txt', 'line1\nline2\nline3\n', 'base')
+    gitSync(fixture.repo, 'tag', '-a', 'v1.0.0', '-m', 'Release 1.0')
+    gitSync(fixture.repo, 'push', '-q', '-u', 'origin', 'main')
+
+    gitSync(fixture.repo, 'checkout', '-q', '-b', 'feat/side', c1)
+    const side = await commitFile(
+      fixture.repo,
+      'a.txt',
+      'line1\nchanged\nline3\nadded\n',
+      'side work',
+    )
+    gitSync(fixture.repo, 'push', '-q', 'origin', 'feat/side')
+
+    gitSync(fixture.repo, 'checkout', '-q', 'main')
+    const c2 = await commitFile(fixture.repo, 'b.txt', 'one\ntwo\n', 'main work')
+
+    const sideBranchPage = await readBranchGraph(fixture.exec, fixture.repo, {
+      ref: 'refs/heads/feat/side',
+      stats: true,
+    })
+    expect(sideBranchPage.commits.map((c) => c.oid)).toEqual([side, c1])
+    expect(sideBranchPage.commits[0]?.insertions).toBe(2)
+    expect(sideBranchPage.commits[0]?.deletions).toBe(1)
+    expect(sideBranchPage.commits[1]?.insertions).toBe(3)
+    expect(sideBranchPage.commits[1]?.deletions).toBe(0)
+
+    const remotePage = await readBranchGraph(fixture.exec, fixture.repo, {
+      ref: 'refs/remotes/origin/feat/side',
+    })
+    expect(remotePage.commits.map((c) => c.oid)).toEqual([side, c1])
+    expect(remotePage.commits[0]?.insertions).toBeUndefined()
+
+    const tagPage = await readBranchGraph(fixture.exec, fixture.repo, {
+      ref: 'refs/tags/v1.0.0',
+    })
+    expect(tagPage.commits.map((c) => c.oid)).toEqual([c1])
+
+    const missingRefPage = await readBranchGraph(fixture.exec, fixture.repo, {
+      ref: 'refs/heads/does-not-exist',
+    })
+    expect(missingRefPage.commits).toEqual([])
+    expect(c2).toBeTruthy()
   })
 })
