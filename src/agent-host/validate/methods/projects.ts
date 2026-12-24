@@ -76,6 +76,7 @@ import { MAX_BRANCH_LENGTH } from '@shared/branch-name'
 import { switchBranchNameProblem } from '@shared/git-switch'
 import {
   isRepositoryName,
+  isValidGraphRef,
   GIT_COMMIT_AVATAR_MAX_EMAIL_CHARS,
   GIT_COMMIT_AVATAR_MAX_EMAILS_PER_ENTRY,
   GIT_COMMIT_AVATAR_MAX_ENTRIES,
@@ -726,11 +727,29 @@ export function projectsValidators(
         }
         head = o.head
       }
+      let ref: string | undefined
+      if (o.ref !== undefined) {
+        if (typeof o.ref !== 'string' || !isValidGraphRef(o.ref)) {
+          throw invalidParams(
+            'ref must be a valid refs/heads/*, refs/remotes/*, or refs/tags/* ref',
+          )
+        }
+        ref = o.ref
+      }
+      let stats: boolean | undefined
+      if (o.stats !== undefined) {
+        if (typeof o.stats !== 'boolean') {
+          throw invalidParams('stats must be a boolean')
+        }
+        stats = o.stats
+      }
       return {
         projectPath,
         ...(limit === undefined ? {} : { limit }),
         ...(skip === undefined ? {} : { skip }),
         ...(head === undefined ? {} : { head }),
+        ...(ref === undefined ? {} : { ref }),
+        ...(stats === undefined ? {} : { stats }),
       }
     },
     'git.switchBranch': (params) => {

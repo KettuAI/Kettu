@@ -38,6 +38,12 @@ export interface HistoryCommitRowProps {
   refPlacement?: 'after-subject' | 'before-subject'
   /** Rounded compact row in the side pane, or full-bleed row in table views. */
   variant?: 'list' | 'table'
+  /** Flex order of the subject cell in table variant when columns are reordered. */
+  subjectOrder?: number
+  /** Marks alternating even rows in virtualized tables without relying on DOM nth-of-type. */
+  striped?: boolean
+  /** Optional roving tabIndex for keyboard column navigation in tables. */
+  tabIndex?: number
   /** Inline style (typically virtualized vertical transform). */
   style?: React.CSSProperties
   registerRowRef?: (oid: string, el: HTMLButtonElement | null) => void
@@ -98,6 +104,9 @@ export const HistoryCommitRow = memo(function HistoryCommitRow({
   trailingSlot,
   refPlacement = 'after-subject',
   variant = 'list',
+  subjectOrder = 0,
+  striped = false,
+  tabIndex,
   style,
   registerRowRef,
   onSelect,
@@ -154,10 +163,28 @@ export const HistoryCommitRow = memo(function HistoryCommitRow({
       />
     ) : null
 
+  const subjectContent = (
+    <>
+      {refPlacement === 'before-subject' && badges}
+      <span
+        className={cn(
+          'min-w-0 truncate text-control',
+          variant === 'table' ? 'shrink' : 'flex-1',
+          offBranch ? 'text-tertiary' : 'text-primary',
+        )}
+        title={commit.subject}
+      >
+        {commit.subject}
+      </span>
+      {refPlacement === 'after-subject' && badges}
+    </>
+  )
+
   return (
     <div
       data-history-row={commit.oid}
       data-selected={selected || undefined}
+      data-striped={striped || undefined}
       data-search-dim={dimmed || undefined}
       data-search-match={activeMatch || undefined}
       onContextMenu={onContextMenu ? handleContextMenu : undefined}
@@ -171,24 +198,25 @@ export const HistoryCommitRow = memo(function HistoryCommitRow({
       <GitRowMain
         ref={setRef}
         role="option"
+        tabIndex={tabIndex}
         aria-label={rowAriaLabel}
         aria-selected={selected}
-        aria-expanded={expanded}
+        aria-expanded={variant === 'list' ? expanded : undefined}
         aria-setsize={totalCount}
         aria-posinset={rowIndex + 1}
         onClick={handleClick}
+        className={variant === 'table' ? 'gap-0' : undefined}
       >
-        {refPlacement === 'before-subject' && badges}
-        <span
-          className={cn(
-            'min-w-0 flex-1 truncate text-control',
-            offBranch ? 'text-tertiary' : 'text-primary',
-          )}
-          title={commit.subject}
-        >
-          {commit.subject}
-        </span>
-        {refPlacement === 'after-subject' && badges}
+        {variant === 'table' ? (
+          <span
+            className="kg-table__c-subject"
+            style={{ order: subjectOrder, paddingInlineStart: graphWidth }}
+          >
+            {subjectContent}
+          </span>
+        ) : (
+          subjectContent
+        )}
         {authorSlot}
         {trailingSlot ?? (
           <HistoryCommitTime
@@ -208,6 +236,8 @@ export interface HistoryWipRowProps {
   totalCount: number
   dimmed?: boolean
   variant?: 'list' | 'table'
+  subjectOrder?: number
+  tabIndex?: number
   style?: React.CSSProperties
   registerRowRef?: (oid: string, el: HTMLButtonElement | null) => void
   onOpenChanges: () => void
@@ -220,6 +250,8 @@ export const HistoryWipRow = memo(function HistoryWipRow({
   totalCount,
   dimmed = false,
   variant = 'list',
+  subjectOrder = 0,
+  tabIndex,
   style,
   registerRowRef,
   onOpenChanges,
@@ -243,12 +275,23 @@ export const HistoryWipRow = memo(function HistoryWipRow({
       <GitRowMain
         ref={setRef}
         role="option"
+        tabIndex={tabIndex}
         aria-selected={false}
         aria-setsize={totalCount}
         aria-posinset={1}
         onClick={onOpenChanges}
+        className={variant === 'table' ? 'gap-0' : undefined}
       >
-        <span className="min-w-0 flex-1 truncate text-control text-primary">{label}</span>
+        {variant === 'table' ? (
+          <span
+            className="kg-table__c-subject"
+            style={{ order: subjectOrder, paddingInlineStart: graphWidth }}
+          >
+            <span className="min-w-0 truncate text-control text-primary">{label}</span>
+          </span>
+        ) : (
+          <span className="min-w-0 flex-1 truncate text-control text-primary">{label}</span>
+        )}
       </GitRowMain>
     </div>
   )

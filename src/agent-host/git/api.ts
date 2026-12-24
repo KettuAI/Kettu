@@ -208,7 +208,7 @@ export interface GitServiceApi {
    */
   graph(
     projectPath: string,
-    options?: { limit?: number; skip?: number; head?: boolean },
+    options?: { limit?: number; skip?: number; head?: boolean; ref?: string; stats?: boolean },
   ): Promise<BranchGraphPage>
   /** Details for a pull request chip; `url` matches GITHUB_PULL_REQUEST_URL. */
   pullRequest(url: string, fresh?: boolean): Promise<PullRequest>

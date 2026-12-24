@@ -190,6 +190,7 @@
       "push": "推送 {{count}}",
       "toPush_other": "{{count}} 个提交待推送到 {{upstream}}",
       "toPull_other": "{{count}} 个提交待从 {{upstream}} 拉取",
+      "nothingToPull": "没有可拉取的提交",
       "refused_other": "推送被拒绝，远端多了 {{count}} 个提交",
       "refusedUnknown": "推送被拒绝，远端有新的提交"
     },
@@ -292,6 +293,30 @@
         "two": "{{first}} 和 {{second}}",
         "many": "{{first}} 等 {{count}} 人",
         "separator": "、"
+      }
+    },
+    "maximized": {
+      "syncGroup": "与远端同步",
+      "sourcesLabel": "历史来源",
+      "local": "本地",
+      "tags": "标签",
+      "stashes": "储藏",
+      "switchToBranch": "切换到此分支",
+      "copyTag": "复制标签名",
+      "selectCommit": "选择一个提交查看详情",
+      "resizeSources": "调整来源列宽",
+      "resizeDetails": "调整详情面板大小",
+      "resizeFiles": "调整文件列宽",
+      "resizePr": "调整 PR 列宽",
+      "resizeColumn": "调整{{name}}列宽",
+      "restoreDefaults": "恢复默认",
+      "col": {
+        "graph": "分支图",
+        "subject": "说明",
+        "author": "作者",
+        "time": "时间",
+        "id": "哈希",
+        "changes": "改动行数"
       }
     },
     "pr": {

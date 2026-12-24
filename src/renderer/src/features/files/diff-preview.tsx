@@ -19,6 +19,7 @@ import {
   MoreHorizontalIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import type { ChangedFile } from '@shared/git'
 import { prepareDiffTabView } from '@shared/inline-diff-model'
 import { mediaKindOfName } from '@shared/media'
 import type { ShownDiffEncoding } from '@shared/text-encoding'
@@ -99,18 +100,29 @@ export function DiffPreview({
   projectPath,
   panel,
   tab,
+  onNavigateFile,
 }: {
   projectPath: string
   panel?: string
   tab: Extract<DocTab, { kind: 'diff' }>
+  /** Overrides cross-file F7 stepping when embedded inside a split Git pane instead of a tab. */
+  onNavigateFile?: (file: ChangedFile) => void
 }) {
   const { t } = useTranslation('files')
-  const { path, oldPath, ref, projectFile, repoPath } = tab
+  const { path, oldPath, ref, baseRef, prUrl, projectFile, repoPath } = tab
   const view = useFilesStore((s) => s.diffs[diffKey(projectPath, diffId(tab))] ?? UNREAD)
   // Read as the tab shows: again after it was left, and after a restart brought it back.
   useEffect(() => {
-    showOpenDiff(projectPath, { path, oldPath, ref, projectFile, ...(repoPath && { repoPath }) })
-  }, [projectPath, path, oldPath, ref, projectFile, repoPath])
+    showOpenDiff(projectPath, {
+      path,
+      oldPath,
+      ref,
+      ...(baseRef && { baseRef }),
+      ...(prUrl && { prUrl }),
+      projectFile,
+      ...(repoPath && { repoPath }),
+    })
+  }, [projectPath, path, oldPath, ref, baseRef, prUrl, projectFile, repoPath])
   const { result, error } = view
   const tabView = useMemo(() => prepareDiffTabView(result, error), [result, error])
   const parsed = useParsedDiffTab(result?.path ?? path, oldPath, tabView)
@@ -145,7 +157,12 @@ export function DiffPreview({
 
   const root = useRef<HTMLDivElement>(null)
   const stepper = useRef<ChangeStepper | null>(null)
-  const files = useDiffFiles(projectPath, tab, panel !== undefined)
+  const files = useDiffFiles(
+    projectPath,
+    tab,
+    panel !== undefined || onNavigateFile !== undefined,
+    onNavigateFile,
+  )
   const step = useCallback(
     (direction: StepDirection) => {
       if (stepper.current?.step(direction)) return

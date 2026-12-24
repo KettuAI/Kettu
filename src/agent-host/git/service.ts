@@ -36,7 +36,13 @@ import type {
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import { logText } from '../localized-error'
-import { readBranches, readRemoteBranches, readRemotes, remotesFromConfigEntries } from './branches'
+import {
+  readBranches,
+  readRemoteBranches,
+  readRemotes,
+  readTags,
+  remotesFromConfigEntries,
+} from './branches'
 import { createCoalescer, type Coalescer } from './coalesce'
 import { createCommitAuthorAvatarResolver } from './commit-avatars'
 import { readCommitContext } from './commit-context'
@@ -2818,15 +2824,16 @@ export function createGitService(
           status.remote && status.defaultBranch
             ? `refs/remotes/${status.remote.name}/${status.defaultBranch}`
             : null
-        const [branches, remoteBranches, remotesRead] = await Promise.all([
+        const [branches, remoteBranches, tags, remotesRead] = await Promise.all([
           readBranches(exec, status.repo!.root, {
             defaultBranch: status.defaultBranch,
             defaultBaseRef,
           }),
           readRemoteBranches(exec, status.repo!.root),
+          readTags(exec, status.repo!.root),
           readRemotesFromCache(),
         ])
-        const value: BranchList = { branches, remoteBranches, remotes: remotesRead.remotes }
+        const value: BranchList = { branches, remoteBranches, tags, remotes: remotesRead.remotes }
         if (active.refsEpoch === epoch) {
           active.branchesCache = {
             refsEpoch: epoch,
@@ -2844,7 +2851,8 @@ export function createGitService(
       const active = resolveState(state)
       if (!status.repo) throw new Error(t('git.notRepository'))
       const normalized = normalizeBranchGraphOptions(options)
-      const pageKey = `${normalized.limit}:${normalized.skip}:${normalized.head ? 'head' : 'all'}`
+      const scopeKey = normalized.ref ? `ref:${normalized.ref}` : normalized.head ? 'head' : 'all'
+      const pageKey = `${normalized.limit}:${normalized.skip}:${scopeKey}:${normalized.stats ? 'stats' : 'plain'}`
       const epoch = active.refsEpoch
       if (active.watcher?.alive === true && active.graphCache.refsEpoch === epoch) {
         const cached = lruGet(active.graphCache.pages, pageKey)

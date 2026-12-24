@@ -74,7 +74,10 @@ export function ChangesPage({
   groupBySession,
   sessionTouchedPaths,
   focusCommit,
+  showLineCounts = true,
+  selectedFilePath,
   onSelectFile,
+  onPreviewFile,
   onHandOff,
 }: {
   /** The side panel the pane shows in, whose row the diffs open in. */
@@ -89,8 +92,14 @@ export function ChangesPage({
   sessionTouchedPaths: ReadonlySet<string>
   /** Focuses the commit message input when an opener asks for the commit box. */
   focusCommit: () => void
-  /** Reports the most recently picked file so the header's compare button opens it. */
+  /** Hides per-file +/- line counts when a live diff pane sits beside the list. */
+  showLineCounts?: boolean
+  /** Controlled selected file path when paired with an embedded diff pane. */
+  selectedFilePath?: string | null
+  /** Reports the most recently picked file so the header's compare button or embedded diff opens it. */
   onSelectFile?: (file: ChangedFile | null) => void
+  /** Overrides single-click preview opening (used by maximized split Changes view). */
+  onPreviewFile?: (file: ChangedFile) => void
   /** Puts a sentence in the session's composer. */
   onHandOff: (text: string) => void
 }) {
@@ -198,11 +207,17 @@ export function ChangesPage({
     () => `diff:${diffId({ path: '', ref: null, ...(isSubRepo && { repoPath: projectPath }) })}`,
     [isSubRepo, projectPath],
   )
-  const shownPath = shown && shown.startsWith(diffPrefix) ? shown.slice(diffPrefix.length) : null
+  const shownPath =
+    selectedFilePath !== undefined
+      ? selectedFilePath
+      : shown && shown.startsWith(diffPrefix)
+        ? shown.slice(diffPrefix.length)
+        : null
   const rowPanelProjectPath = isSubRepo ? ownerFolder : undefined
   // The row last used is the selected one, until the panel shows another file's change.
   const [picked, setPicked] = useState<{ key: string; shown: string | null } | null>(null)
-  const pickedKey = picked && picked.shown === shownPath ? picked.key : null
+  const pickedKey =
+    selectedFilePath !== undefined ? null : picked && picked.shown === shownPath ? picked.key : null
   const handlePick = useCallback(
     (key: string, file: ChangedFile | null) => {
       setPicked({ key, shown: shownPath })
@@ -243,13 +258,17 @@ export function ChangesPage({
 
   const handleOpenFile = useCallback(
     (file: ChangedFile, options: { preview: boolean }) => {
+      if (options.preview && onPreviewFile) {
+        onPreviewFile(file)
+        return
+      }
       openChangeDiff(status, file, null, {
         ...KEPT,
         preview: options.preview,
         ...(rowPanelProjectPath ? { panelProjectPath: rowPanelProjectPath } : {}),
       })
     },
-    [status, rowPanelProjectPath],
+    [onPreviewFile, status, rowPanelProjectPath],
   )
 
   const display = resolveChangesDisplay(changes)
@@ -324,7 +343,7 @@ export function ChangesPage({
           files: clean,
           mode: 'flat',
           selectable: false,
-          showCounts: true,
+          showCounts: showLineCounts,
         })
       }
       return list
@@ -340,7 +359,7 @@ export function ChangesPage({
           files: thisSessionFiles,
           mode: viewMode,
           selectable: true,
-          showCounts: true,
+          showCounts: showLineCounts,
         })
       }
       if (otherFiles.length > 0) {
@@ -350,7 +369,7 @@ export function ChangesPage({
           files: otherFiles,
           mode: viewMode,
           selectable: true,
-          showCounts: true,
+          showCounts: showLineCounts,
         })
       }
       return list
@@ -362,7 +381,7 @@ export function ChangesPage({
         files: clean,
         mode: flat ? 'flat' : 'tree',
         selectable: !hasConflicts,
-        showCounts: true,
+        showCounts: showLineCounts,
       },
     ]
   }, [
@@ -373,6 +392,7 @@ export function ChangesPage({
     thisSessionFiles,
     otherFiles,
     hasConflicts,
+    showLineCounts,
     status,
     files,
     onHandOff,
@@ -533,13 +553,14 @@ export function ChangesPage({
         selection={selection}
         selectedKey={pickedKey}
         selectedFilePath={shownPath}
+        showLineCounts={showLineCounts}
         onSelectKey={handlePick}
         onOpenFile={handleOpenFile}
         onToggleInline={handleToggleInline}
         expandedInlineKeys={expandedPaths}
         renderInlineDiff={renderInlineDiff}
-        renderFileActions={renderFileActions}
-        fileActionSlots={2}
+        renderFileActions={onPreviewFile ? undefined : renderFileActions}
+        fileActionSlots={onPreviewFile ? 0 : 2}
         renderFileContextMenu={renderFileContextMenu}
         resetKey={projectPath}
         aria-label={t('pane.tab.changes')}

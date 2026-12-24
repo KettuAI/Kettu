@@ -55,7 +55,12 @@ export interface DiffFiles {
  * The files around a diff's own: of the working tree, or of the commit it shows. Without `steps`,
  * as in a dialog, which has no tab to show another file in, it names none to go to.
  */
-export function useDiffFiles(projectPath: string, diff: DiffTarget, steps: boolean): DiffFiles {
+export function useDiffFiles(
+  projectPath: string,
+  diff: DiffTarget,
+  steps: boolean,
+  onNavigateFile?: (file: ChangedFile) => void,
+): DiffFiles {
   const { path, ref, baseRef, prUrl, repoPath } = diff
   const repository = repoPath ?? projectPath
   const isPrDiff = !!prUrl && !!baseRef && ref !== null
@@ -90,6 +95,10 @@ export function useDiffFiles(projectPath: string, diff: DiffTarget, steps: boole
       if (!steps || !file || !status) return null
       return () => {
         landing = { key: keyOf(projectPath, { path: file.path, ref, baseRef, repoPath }), from }
+        if (onNavigateFile) {
+          onNavigateFile(file)
+          return
+        }
         openChangeDiff(status, file, ref, {
           preview: true,
           fromPanel: true,
@@ -118,6 +127,7 @@ export function useDiffFiles(projectPath: string, diff: DiffTarget, steps: boole
     repoPath,
     projectPath,
     commit.data,
+    onNavigateFile,
   ])
 }
 

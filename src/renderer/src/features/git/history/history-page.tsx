@@ -113,6 +113,12 @@ export interface HistoryPageProps {
   graph: HistoryGraphData
   search: HistorySearchController
   onOpenChanges: () => void
+  /** Controlled selected/expanded commit OID shared across narrow <-> maximized transitions. */
+  selectedOid?: string | null
+  onSelectOid?: (oid: string | null) => void
+  /** Initial scrollTop getter restored when returning from the maximized History table. */
+  getInitialScrollTop?: () => number
+  onScrollTopChange?: (scrollTop: number) => void
   /** Optional custom author renderer in rows (for future co-author avatar stacks). */
   renderRowAuthor?: (commit: BranchGraphCommit) => ReactNode
   /** Optional custom author renderer in details (for future co-author avatar stacks). */
@@ -133,6 +139,10 @@ export function HistoryPage({
   graph,
   search,
   onOpenChanges,
+  selectedOid: controlledSelectedOid,
+  onSelectOid,
+  getInitialScrollTop,
+  onScrollTopChange,
   renderRowAuthor,
   renderDetailsAuthor,
   onCommitContextMenu,
@@ -144,12 +154,17 @@ export function HistoryPage({
   const viewKey = `${status.projectPath}\0${scope}`
   const [expandedState, setExpandedState] = useState<{ key: string; oid: string | null }>({
     key: viewKey,
-    oid: null,
+    oid: controlledSelectedOid ?? null,
   })
   const [expandedHeight, setExpandedHeight] = useState(DEFAULT_EXPANDED_HEIGHT)
   const [viewportWidth, setViewportWidth] = useState(0)
   const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null)
-  const expandedOid = expandedState.key === viewKey ? expandedState.oid : null
+  const expandedOid =
+    controlledSelectedOid !== undefined
+      ? controlledSelectedOid
+      : expandedState.key === viewKey
+        ? expandedState.oid
+        : null
 
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const bindScrollRef = useCallback((el: HTMLDivElement | null) => {
@@ -160,6 +175,8 @@ export function HistoryPage({
   const rowRefs = useRef(new Map<string, HTMLButtonElement>())
   const viewportHeightRef = useRef(DEFAULT_VIEWPORT_HEIGHT)
   const scrollRafRef = useRef<number | null>(null)
+  const appliedInitialRef = useRef<string | null>(null)
+  const prevViewKeyRef = useRef(viewKey)
 
   const rows = graph.layout.rows
   const totalRows = rows.length
@@ -189,6 +206,7 @@ export function HistoryPage({
     loadingMore: graph.loadingMore,
     loadMoreError: graph.loadMoreError,
     loadMore: graph.loadMore,
+    onScrollTopChange,
   })
   useLayoutEffect(() => {
     latestRef.current = {
@@ -200,6 +218,7 @@ export function HistoryPage({
       loadingMore: graph.loadingMore,
       loadMoreError: graph.loadMoreError,
       loadMore: graph.loadMore,
+      onScrollTopChange,
     }
   }, [
     effectiveExpandedHeight,
@@ -208,6 +227,7 @@ export function HistoryPage({
     graph.loadMore,
     graph.loadMoreError,
     graph.loadingMore,
+    onScrollTopChange,
     rowHeight,
     totalRows,
   ])
@@ -261,23 +281,40 @@ export function HistoryPage({
     })
   }, [])
 
-  // Reset scroll position when switching repository or scope.
+  // Restore scroll position when returning from maximized view, or reset to 0 on repo/scope switch.
   useLayoutEffect(() => {
     const scroller = scrollRef.current
-    if (scroller) scroller.scrollTop = 0
     const height = scroller?.clientHeight || viewportHeightRef.current
     if (height > 0) viewportHeightRef.current = height
-    syncRange(0, height, true)
-  }, [viewKey, syncRange])
 
-  // Re-sync mounted window whenever rows, scale, or expanded height change.
-  useLayoutEffect(() => {
-    const scroller = scrollRef.current
-    const scrollTop = scroller?.scrollTop ?? 0
-    const height = scroller?.clientHeight || viewportHeightRef.current
-    if (height > 0) viewportHeightRef.current = height
-    syncRange(scrollTop, height, true)
-  }, [effectiveExpandedHeight, expandedRowIndex, rowHeight, syncRange, totalRows])
+    if (prevViewKeyRef.current !== viewKey) {
+      prevViewKeyRef.current = viewKey
+      appliedInitialRef.current = viewKey
+      if (scroller) scroller.scrollTop = 0
+      onScrollTopChange?.(0)
+      syncRange(0, height, true)
+      return
+    }
+
+    if (scroller && appliedInitialRef.current !== viewKey && totalRows > 0) {
+      appliedInitialRef.current = viewKey
+      const maxScroll = Math.max(0, totalRows * rowHeight + effectiveExpandedHeight - height)
+      const target = Math.max(0, Math.min(maxScroll, getInitialScrollTop?.() ?? 0))
+      scroller.scrollTop = target
+      syncRange(target, height, true)
+      return
+    }
+
+    syncRange(scroller?.scrollTop ?? 0, height, true)
+  }, [
+    effectiveExpandedHeight,
+    getInitialScrollTop,
+    onScrollTopChange,
+    rowHeight,
+    syncRange,
+    totalRows,
+    viewKey,
+  ])
 
   useEffect(() => {
     if (!scrollEl) return
@@ -311,6 +348,7 @@ export function HistoryPage({
       if (!scroller) return
       const height = scroller.clientHeight || viewportHeightRef.current
       if (height > 0) viewportHeightRef.current = height
+      latestRef.current.onScrollTopChange?.(scroller.scrollTop)
       syncRange(scroller.scrollTop, height)
 
       const state = latestRef.current
@@ -358,12 +396,16 @@ export function HistoryPage({
 
   const handleSelectCommit = useCallback(
     (oid: string) => {
+      if (onSelectOid) {
+        onSelectOid(expandedOid === oid ? null : oid)
+        return
+      }
       setExpandedState((prev) => ({
         key: viewKey,
         oid: prev.key === viewKey && prev.oid === oid ? null : oid,
       }))
     },
-    [viewKey],
+    [expandedOid, onSelectOid, viewKey],
   )
 
   const registerRowRef = useCallback((oid: string, el: HTMLButtonElement | null) => {
@@ -387,7 +429,8 @@ export function HistoryPage({
         }
         if (activeExpandedOid !== null) {
           event.preventDefault()
-          setExpandedState({ key: viewKey, oid: null })
+          if (onSelectOid) onSelectOid(null)
+          else setExpandedState({ key: viewKey, oid: null })
         }
         return
       }
@@ -409,7 +452,16 @@ export function HistoryPage({
         rowRefs.current.get(nextOid)?.focus({ preventScroll: true })
       })
     },
-    [activeExpandedOid, rowIndexByOid, rows, scrollRowIntoView, search, totalRows, viewKey],
+    [
+      activeExpandedOid,
+      onSelectOid,
+      rowIndexByOid,
+      rows,
+      scrollRowIntoView,
+      search,
+      totalRows,
+      viewKey,
+    ],
   )
 
   const isOnRemote = useCallback(

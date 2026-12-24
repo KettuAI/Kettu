@@ -485,6 +485,10 @@ export interface BranchGraphCommit {
    * Absent on older hosts.
    */
   onRemote?: boolean
+  /** Total added lines against first parent when `stats: true` was requested. */
+  insertions?: number
+  /** Total deleted lines against first parent when `stats: true` was requested. */
+  deletions?: number
 }
 
 /** One page of repository commit history across branches, in topological order. */
@@ -574,10 +578,21 @@ export interface RemoteBranchInfo {
   committedAt: number | null
 }
 
+/** A tag in the repository, sorted newest-first by creator/committer date. */
+export interface TagInfo {
+  name: string
+  /** Target commit OID (peeled for annotated tags). */
+  oid: string
+  /** Creation or commit time in Unix milliseconds, or null. */
+  createdAt: number | null
+}
+
 export interface BranchList {
   branches: BranchInfo[]
   /** The remote-tracking branches, the most recently committed first, without `<remote>/HEAD`. */
   remoteBranches: RemoteBranchInfo[]
+  /** Repository tags, newest first; absent on older hosts. */
+  tags?: TagInfo[]
   remotes: GitRemote[]
 }
 
@@ -1387,6 +1402,20 @@ export function isValidBranchName(name: string): boolean {
   if ([...name].some((char) => char <= ' ' || char === '\u007f')) return false
   if (/[~^:?*[\\]/.test(name)) return false
   return name.split('/').every((part) => !part.startsWith('.') && !part.endsWith('.lock'))
+}
+
+/**
+ * Validates a canonical ref filter passed to `git.graph` (`refs/heads/*`, `refs/remotes/*`, or
+ * `refs/tags/*`), rejecting CLI flags, revision ranges, reflogs, and arbitrary paths.
+ */
+export function isValidGraphRef(ref: string): boolean {
+  if (ref.startsWith('refs/heads/')) return isValidBranchName(ref.slice('refs/heads/'.length))
+  if (ref.startsWith('refs/remotes/')) {
+    const rest = ref.slice('refs/remotes/'.length)
+    return rest.includes('/') && isValidBranchName(rest)
+  }
+  if (ref.startsWith('refs/tags/')) return isValidTagName(ref.slice('refs/tags/'.length))
+  return false
 }
 
 interface GithubRepository {
