@@ -39,6 +39,7 @@ import {
   scopeLevelOf,
   workflowPermissionOfGrantLevel,
 } from '@shared/bot-grants'
+import { workerOfSummary } from '@shared/bot-worker'
 import { EMPTY_TURN, endedEmpty } from '@shared/empty-reply'
 import { resolveRemoteHostTargetProjects, resolveToolAgentStatus } from '@shared/host-dispatch'
 import type { Platform } from '@shared/platform'
