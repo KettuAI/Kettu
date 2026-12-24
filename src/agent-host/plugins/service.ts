@@ -81,6 +81,7 @@ import type { NativePlugin } from '../plugin-runtime/native-programs'
 import { addedAccess, computePackageAccessDigests } from './access'
 import { activationOf } from './activation'
 import { PluginExtensions } from './added'
+import { addedAllowances, readAllowances } from './allowances'
 import { changedItems, type ChangedItem } from './changes'
 import {
   changeChannelKinds,
@@ -1641,7 +1642,8 @@ export class PluginsService {
   /**
    * Looks for a newer version of each plugin from GitHub or the Kettu Marketplace, or of one.
    * A newer version is installed, and the one before kept to roll back to; one that adds a
-   * script or asks for more permissions waits for the user instead, with what it adds.
+   * script, asks for more permissions or lets agents do more without asking waits for the user
+   * instead, with what it adds.
    */
   async checkUpdates(only?: string): Promise<InstalledKettuPlugin[]> {
     const waiting: { id: string; needed: ProgramNeeded }[] = []
@@ -1825,7 +1827,11 @@ export class PluginsService {
     })
     const shown = record.held
     const waits =
-      added.script || added.permissions.length > 0 || added.servers.length > 0 || added.native
+      added.script ||
+      added.permissions.length > 0 ||
+      added.servers.length > 0 ||
+      added.native ||
+      added.allows !== undefined
     const serverApproved = (srv: PluginHeldServer): boolean => {
       const prev = (shown?.servers ?? []).find((item) => item.name === srv.name)
       return (
@@ -1847,7 +1853,8 @@ export class PluginsService {
       (added.script && !shown.script) ||
       added.permissions.some((item) => !shown.permissions.includes(item)) ||
       added.servers.some((srv) => !serverApproved(srv)) ||
-      !nativeApproved
+      !nativeApproved ||
+      addedAllowances(shown.allows ?? [], added.allows ?? []).length > 0
     if (waits && (!agreed || unapproved)) {
       record.held = {
         version: fetched.pkg.contents.version,
@@ -1858,6 +1865,7 @@ export class PluginsService {
         ...(added.servers.length > 0 ? { servers: added.servers } : {}),
         ...(added.native ? { native: true } : {}),
         ...(added.native && added.nativeDigest ? { nativeDigest: added.nativeDigest } : {}),
+        ...(added.allows ? { allows: added.allows } : {}),
         foundAt: shown?.revision === fetched.revision ? shown.foundAt : this.now(),
       }
       record.availableUpdate = null
@@ -2368,7 +2376,10 @@ export class PluginsService {
   load(): Promise<PluginsFile> {
     if (this.data) return Promise.resolve(this.data)
     this.loading ??= this.deps.file.load().then(
-      (file) => (this.data = file),
+      async (file) => {
+        await readAllowances(Object.values(file.plugins), (record) => this.packageDir(record))
+        return (this.data = file)
+      },
       (error: unknown) => {
         this.deps.log('warn', `Could not read the installed plugins: ${(error as Error).message}`)
         return (this.data = emptyPluginsFile())

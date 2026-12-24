@@ -2432,7 +2432,7 @@ export interface ExtensionInstallPreview {
   hasScript?: boolean
   permissions?: { permission: string; risk: 'normal' | 'caution' | 'high' }[]
   hasHooks?: boolean
-  /** Skill allowed-tools list when declared in SKILL.md. */
+  /** What a skill's `allowed-tools`, or a plugin's skills and commands, allow without asking. */
   allowedTools?: string[]
 }
 

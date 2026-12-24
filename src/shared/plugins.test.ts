@@ -149,6 +149,11 @@ describe('comparing the consent of two plans', () => {
       sameConsent(plan(), plan({ permissions: [...contents.permissions, 'sessions.content'] })),
     ).toBe(false)
     expect(sameConsent(plan(), plan({ version: '1.3.0' }))).toBe(false)
+    const allows = [
+      { item: 'skill', name: 'a', kind: 'tool', what: 'Bash', high: true },
+    ] satisfies PluginContents['allows']
+    expect(sameConsent(plan(), plan({ allows }))).toBe(false)
+    expect(sameConsent(plan(), plan({ allows: [] }))).toBe(true)
     expect(
       sameConsent(
         plan(),
