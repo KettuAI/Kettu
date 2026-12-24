@@ -2,7 +2,14 @@
 // columns of large cards (never a switch), protected recovery alerts, and Theme Mix.
 
 import { useInstalledText } from './use-item-text'
-import { useEffect, useMemo, useState, type CSSProperties, type KeyboardEvent } from 'react'
+import {
+  useEffect,
+  useMemo,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react'
 import {
   Alert02Icon,
   CodeIcon,
@@ -46,6 +53,7 @@ import { ReplaceDialog, type Conflict } from '@renderer/features/settings/theme-
 import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { useDark } from '@renderer/hooks/use-dark'
 import { errorMessage } from '@renderer/lib/host'
+import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useSettingsStore } from '@renderer/stores/settings'
 import {
@@ -56,6 +64,7 @@ import {
   useThemesStore,
 } from '@renderer/stores/themes'
 import { openMarketplace, setMarketplaceTab } from '@renderer/stores/view'
+import { useHostName } from '@renderer/stores/window-host'
 import { formatPublisherLabel } from './discover-model'
 import { GetPill } from './discover-views'
 import { PublisherField } from './market-card'
@@ -186,6 +195,7 @@ export function InstalledThemesSection({
   const { t } = useTranslation(['marketplace', 'settings', 'common', 'components'])
   const picks = useSettingsStore((s) => s.settings.appearance.themeComponents)
   const scope = useHostScope()
+  const host = useHostName()(null)
   const catalogOff = useMarketplaceCatalogOffHere()
   const themesState = useThemesStore((s) => s.state)
   const { installed, chosen, failed, failedPlugins } = themesState
@@ -323,6 +333,17 @@ export function InstalledThemesSection({
 
   return (
     <div className="mx-themes-installed">
+      {!compact && (
+        <div className="mx-hint">
+          <span className="mx-hint__ic" aria-hidden="true">
+            <Icon icon={InformationCircleIcon} size={15} />
+          </span>
+          <span className="mx-hint__text">
+            {t(isWeb ? 'marketplace:themes.listServed' : 'marketplace:themes.listHere', { host })}
+          </span>
+        </div>
+      )}
+
       {!compact && failed && (
         <ProtectedSurface surface="theme-recovery" scope="settings" elevated>
           <ThemeLoadFailureAlert
@@ -606,6 +627,7 @@ export function ThemeCard({
   onOpen,
   onUse,
   onUpdate,
+  action = null,
 }: {
   /** Local installed theme id so `theme.preview` resolves via the theme asset protocol. */
   themeId?: string | null
@@ -624,6 +646,8 @@ export function ThemeCard({
   onOpen: () => void
   onUse?: () => void
   onUpdate?: () => void
+  /** Stands in place of Use. */
+  action?: ReactNode
 }) {
   const { t } = useTranslation(['marketplace', 'settings'])
   const previewImages = useThemePreviewImages(themeId, theme, useListingCover(listingId))
@@ -691,7 +715,9 @@ export function ThemeCard({
               ariaLabel={`${t('marketplace:themes.use')} ${name}`}
               onClick={onUse}
             />
-          ) : null}
+          ) : (
+            action
+          )}
         </div>
       </div>
     </article>

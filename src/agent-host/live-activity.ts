@@ -4,8 +4,16 @@
 // 同时让工作流在整段生命周期（运行、跨步骤切换、等待人工审核/交互、短时终态窗口）内稳定保活。
 
 import path from 'node:path'
-import { repliedWithBackgroundWork, type SessionSummary } from '@shared/agent-host'
+import {
+  backgroundTaskCount,
+  hasActiveBackgroundWork,
+  isActivelyRunning,
+  isWaitingBackground,
+  repliedWithBackgroundWork,
+  type SessionSummary,
+} from '@shared/agent-host'
 import type {
+  HostActivityBackground,
   HostActivityLimit,
   HostActivityRecent,
   HostActivityRunning,
@@ -36,6 +44,18 @@ export interface HostActivitySnapshotInput {
   tasks: readonly TaskView[]
   /** 按需查询工作流本机步骤会话（或原发起会话）的实时摘要，用于提取实时工具活动与权限等待元数据。 */
   stepSessionSummary?: (sessionId: string) => SessionSummary | null
+  /** When a session's last background task ended, if that was after its turn did. */
+  backgroundEndedAt?: (session: SessionSummary) => number | undefined
+}
+
+/**
+ * How many background tasks a session that does not work waits on, 0 when its agent names none;
+ * null when it waits on nothing but scheduled wake-ups, or on nothing at all.
+ */
+function backgroundWait(s: SessionSummary): number | null {
+  if (!s.stillRunning || isActivelyRunning(s)) return null
+  const count = backgroundTaskCount(s.stillRunning)
+  return count > 0 || s.stillRunning.unnamed === true ? count : null
 }
 
 function firstNonEmptyLine(text: string | null | undefined): string | undefined {
@@ -266,6 +286,7 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
   const running: HostActivityRunning[] = []
   const error: HostActivityRecent[] = []
   const ended: HostActivityRecent[] = []
+  const background: HostActivityBackground[] = []
   const waitingMeta: Record<string, HostActivityWaitingMeta> = {}
   const sessionById = new Map<string, SessionSummary>()
   const runningIds = new Set<string>()
@@ -288,6 +309,7 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
         ...(project ? { project } : {}),
       }
     }
+    const heldOpen = isWaitingBackground(s) && !!s.stillRunning && hasActiveBackgroundWork(s)
     if (s.status === 'running' || s.status === 'awaiting_permission') {
       if (!runningIds.has(s.id)) {
         runningIds.add(s.id)
@@ -314,8 +336,23 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
               }
             : {}),
           parentId: s.parentId,
+          ...(heldOpen ? { waitsOnBackground: true as const } : {}),
         })
       }
+    }
+    const recent = {
+      sessionId: s.id,
+      agentId: s.agentId,
+      title,
+      ...(s.lastTurn?.summary ? { body: s.lastTurn.summary } : {}),
+      ...(s.lastTurn?.workedMs !== undefined ? { workedMs: s.lastTurn.workedMs } : {}),
+      ...(s.lastTurn?.changedFiles !== undefined ? { changedFiles: s.lastTurn.changedFiles } : {}),
+      ...(project ? { project } : {}),
+    }
+    const tasksLeft = backgroundWait(s)
+    const counted = tasksLeft ? { backgroundTasks: tasksLeft } : {}
+    if (tasksLeft !== null && heldOpen && !s.lastTurn) {
+      background.push({ ...recent, endedAt: s.updatedAt, ...counted, turnOpen: true })
     }
     if (
       s.lastTurn?.reason === 'limit' &&
@@ -346,27 +383,21 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
       s.attention === 'unread' &&
       // A Bot reports its work itself, so the end of a work session raises no alert of its own.
       s.origin !== 'bot_work' &&
-      !repliedWithBackgroundWork(s) &&
       s.lastTurn &&
       s.lastTurn.reason !== 'failed' &&
       s.lastTurn.reason !== 'limit' &&
-      s.lastTurn.reason !== 'cancelled' &&
-      now - s.lastTurn.endedAt <= HOST_ACTIVITY_ENDED_WINDOW_MS
+      s.lastTurn.reason !== 'cancelled'
     ) {
-      if (!endedIds.has(s.id)) {
+      const endedAt = input.backgroundEndedAt?.(s) ?? s.lastTurn.endedAt
+      if (tasksLeft !== null) {
+        background.push({ ...recent, endedAt: s.lastTurn.endedAt, ...counted })
+      } else if (
+        !repliedWithBackgroundWork(s) &&
+        now - endedAt <= HOST_ACTIVITY_ENDED_WINDOW_MS &&
+        !endedIds.has(s.id)
+      ) {
         endedIds.add(s.id)
-        ended.push({
-          sessionId: s.id,
-          agentId: s.agentId,
-          title,
-          endedAt: s.lastTurn.endedAt,
-          ...(s.lastTurn.summary ? { body: s.lastTurn.summary } : {}),
-          ...(s.lastTurn.workedMs !== undefined ? { workedMs: s.lastTurn.workedMs } : {}),
-          ...(s.lastTurn.changedFiles !== undefined
-            ? { changedFiles: s.lastTurn.changedFiles }
-            : {}),
-          ...(project ? { project } : {}),
-        })
+        ended.push({ ...recent, endedAt })
       }
     }
   }
@@ -638,6 +669,7 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
   })
   error.sort((a, b) => b.endedAt - a.endedAt)
   ended.sort((a, b) => b.endedAt - a.endedAt)
+  background.sort((a, b) => b.endedAt - a.endedAt)
 
   // 仅当存在近期因套餐限额暂停的会话时才在实时活动展示限额卡片。
   let limit: HostActivityLimit | null = null
@@ -657,7 +689,55 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
     running: running.slice(0, MAX_RUNNING_ITEMS),
     error: error.slice(0, MAX_RECENT_ITEMS),
     ended: ended.slice(0, MAX_RECENT_ITEMS),
+    background: background.slice(0, MAX_RECENT_ITEMS),
     limit,
     waitingMeta,
+  }
+}
+
+/** The snapshots one after another, which tell when background tasks ended and what is no news. */
+export class LiveActivityReport {
+  private lastJson = ''
+  /** By session that waits on background tasks, when the turn that left them ended. */
+  private waiting = new Map<string, number>()
+  /** By session whose tasks are over, that turn's end and when they ended. */
+  private over = new Map<string, { turnEndedAt: number; at: number }>()
+
+  /** The snapshot now, or null when it says what the last one did. */
+  next(input: Omit<HostActivitySnapshotInput, 'backgroundEndedAt'>): HostActivitySnapshot | null {
+    this.note(input.sessions, input.now)
+    const activity = buildHostActivitySnapshot({
+      ...input,
+      backgroundEndedAt: (s) => this.over.get(s.id)?.at,
+    })
+    const json = JSON.stringify(activity)
+    if (json === this.lastJson) return null
+    this.lastJson = json
+    return activity
+  }
+
+  /** The next snapshot is news again, and nothing is known of the time until then. */
+  reset(): void {
+    this.lastJson = ''
+    this.waiting.clear()
+    this.over.clear()
+  }
+
+  private note(sessions: readonly SessionSummary[], now: number): void {
+    const waiting = new Map<string, number>()
+    const over = new Map<string, { turnEndedAt: number; at: number }>()
+    for (const s of sessions) {
+      const turnEndedAt = s.lastTurn?.endedAt
+      if (turnEndedAt === undefined || isActivelyRunning(s)) continue
+      if (backgroundWait(s) !== null) {
+        waiting.set(s.id, turnEndedAt)
+        continue
+      }
+      const known = this.over.get(s.id)
+      if (known?.turnEndedAt === turnEndedAt) over.set(s.id, known)
+      else if (this.waiting.get(s.id) === turnEndedAt) over.set(s.id, { turnEndedAt, at: now })
+    }
+    this.waiting = waiting
+    this.over = over
   }
 }

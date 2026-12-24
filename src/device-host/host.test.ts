@@ -64,6 +64,8 @@ const fake = vi.hoisted(() => {
     physicalIosError: null as Error | null,
     androidError: null as Error | null,
     env: {} as Record<string, string>,
+    /** The app paths handed to the installer. */
+    installs: [] as string[],
     /** The AVD each running emulator was started from. */
     avds: new Map<string, string>(),
     /** An AVD runs as `serial`, so adb lists the emulator in its place. */
@@ -188,7 +190,13 @@ vi.mock('./agent', () => {
     ActionError,
     // An agent's action: a snapshot runs until it is stopped, anything else is done at once.
     AgentActions: class {
-      run(_session: string, target: FoundDevice, action: { type: string }, signal: AbortSignal) {
+      run(
+        _session: string,
+        target: FoundDevice,
+        action: { type: string; path?: string },
+        signal: AbortSignal,
+      ) {
+        if (action.type === 'install') fake.installs.push(action.path!)
         if (target.platform === 'ios' && target.kind === 'physical') {
           if (fake.physicalActionError) {
             return Promise.reject(
@@ -991,7 +999,7 @@ describe('devices that did not open (#9845)', () => {
 })
 
 /** The device host as main runs it, its agent calls in and a port per client. */
-function startHost(): {
+function startHost(platform: NodeJS.Platform = 'darwin'): {
   call(request: DeviceCall): Promise<DeviceCallAnswer>
   port(device?: PortDevice | null): {
     request(method: string, params: unknown): Promise<unknown>
@@ -1015,7 +1023,7 @@ function startHost(): {
   })
   control!({
     type: 'device-host:init',
-    platform: 'darwin',
+    platform,
     appVersion: '0.0.0',
     locale: 'en',
     nodeRuntime: { command: 'node', env: {} },
@@ -1389,6 +1397,47 @@ describe('who uses a device in a turn', () => {
       deviceId: EMULATOR.id,
       at: null,
     })
+  })
+})
+
+describe('the app an agent installs (#10564)', () => {
+  async function installed(
+    platform: NodeJS.Platform,
+    projectPath: string | null,
+    path: string,
+  ): Promise<string> {
+    fake.devices.push({ ...EMULATOR })
+    fake.installs.length = 0
+    const host = startHost(platform)
+    const agent = { sessionId: 's1', agentName: 'Agent', deviceId: EMULATOR.id }
+    await host.call({ kind: 'open', ...agent })
+    const action = { type: 'install' as const, path }
+    await host.call({ kind: 'action', ...agent, action, projectPath })
+    expect(fake.installs).toHaveLength(1)
+    return fake.installs[0]!
+  }
+
+  it.each([
+    String.raw`C:\tmp\app.apk`,
+    'C:/tmp/app.apk',
+    String.raw`\\server\share\app.apk`,
+    String.raw`\\?\C:\tmp\app.apk`,
+  ])('hands on the absolute Windows path %s as it is', async (path) => {
+    expect(await installed('win32', String.raw`C:\proj\demo`, path)).toBe(path)
+    expect(await installed('win32', null, path)).toBe(path)
+  })
+
+  it('finds a relative path in the project', async () => {
+    const windows = String.raw`C:\proj\demo\build\app.apk`
+    expect(await installed('win32', String.raw`C:\proj\demo`, 'build/app.apk')).toBe(windows)
+    expect(await installed('linux', '/proj/demo', 'build/app.apk')).toBe('/proj/demo/build/app.apk')
+    expect(await installed('linux', '/proj/demo', '../app.apk')).toBe('/proj/app.apk')
+    expect(await installed('linux', null, 'build/app.apk')).toBe('build/app.apk')
+  })
+
+  it('goes by the paths of the computer it runs on', async () => {
+    expect(await installed('darwin', '/proj/demo', '/tmp/app.apk')).toBe('/tmp/app.apk')
+    expect(await installed('linux', '/proj/demo', 'C:/app.apk')).toBe('/proj/demo/C:/app.apk')
   })
 })
 

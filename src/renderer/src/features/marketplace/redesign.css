@@ -374,6 +374,10 @@
 .mx-id__by > span + span {
   flex: none;
 }
+.mx-id__by > .mx-id__host {
+  flex: 0 1 auto;
+  min-width: 0;
+}
 .mx-id__by > span + span::before {
   content: '\00b7';
   margin-right: 4px;
@@ -853,9 +857,6 @@
   font-size: calc(13.5px * var(--ui-scale));
   line-height: calc(21px * var(--ui-scale));
   color: var(--text);
-}
-.mx-prose--pre {
-  white-space: pre-wrap;
 }
 
 .mx-can {
@@ -1939,6 +1940,26 @@
   font-size: calc(13px * var(--ui-scale));
   font-weight: 500;
   color: var(--muted);
+}
+/* What names another computer, whose name may be long. */
+.mx-host-act,
+.mx-done--host {
+  max-width: calc(240px * var(--ui-scale));
+  min-width: 0;
+}
+.mx-host-act {
+  display: inline-flex;
+}
+.k-mkt-shell .mx-host-act .ui-buttonc__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mx-done--host > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mx-done--host > svg {
+  flex: none;
 }
 
 .mx-theme-alert {

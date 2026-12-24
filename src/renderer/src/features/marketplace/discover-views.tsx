@@ -95,6 +95,7 @@ import { PluginUpdateDialog } from './plugin-install'
 import { needsDesktopApp } from './plugin-model'
 import { requestQuickAgents } from './quick-agents'
 import { useMarketplaceThemeAction } from './theme-hooks'
+import { UseHerePill } from './theme-use-here'
 import {
   communitySubject,
   featuredCoverArt,
@@ -213,6 +214,8 @@ interface PresentationFrameProps {
   verified: boolean
   publisher: string
   kindLabel: string | null
+  /** Which other computer has it, said in place of the kind while its Marketplace is shown. */
+  installedOn?: string | null
   alsoCount?: number
   description: string | null
   whyText?: string | null
@@ -226,23 +229,26 @@ function MetaLine({
   publisher,
   verified,
   kindLabel,
+  installedOn,
   alsoCount,
 }: {
   publisher: string
   verified: boolean
   kindLabel: string | null
+  installedOn?: string | null
   alsoCount?: number
 }) {
   const { t } = useTranslation('marketplace')
-  if (!publisher && !kindLabel && !(alsoCount && alsoCount > 0)) return null
+  const about = installedOn ?? kindLabel
+  if (!publisher && !about && !(alsoCount && alsoCount > 0)) return null
   return (
     <>
       {publisher && <PublisherField name={publisher} verified={verified} size={12} />}
-      {publisher && kindLabel && <span> · </span>}
-      {kindLabel && <span>{kindLabel}</span>}
+      {publisher && about && <span> · </span>}
+      {about && <span title={installedOn ?? undefined}>{about}</span>}
       {alsoCount !== undefined && alsoCount > 0 && (
         <>
-          {(publisher || kindLabel) && <span> · </span>}
+          {(publisher || about) && <span> · </span>}
           <span className="mk4-also">
             {t('computers.search.onYourComputers', { count: alsoCount })}
           </span>
@@ -324,6 +330,7 @@ function EntryDrawing({
   verified,
   publisher,
   kindLabel,
+  installedOn,
   alsoCount,
   description: rawDescription,
   whyText,
@@ -406,6 +413,7 @@ function EntryDrawing({
               publisher={publisher}
               verified={verified}
               kindLabel={kindLabel}
+              installedOn={installedOn}
               alsoCount={alsoCount}
             />
           </div>
@@ -448,6 +456,7 @@ function EntryDrawing({
             publisher={publisher}
             verified={verified}
             kindLabel={kindLabel}
+            installedOn={installedOn}
             alsoCount={alsoCount}
           />
         </div>
@@ -861,7 +870,6 @@ function CommunityThemeDiscoverItem({
   whyText?: string | null
 }) {
   const { t } = useTranslation('marketplace')
-  const scope = useHostScope()
   const { name, description } = useListingText(item)
   const publisher = formatPublisherLabel(item.handle, item.official)
   // A theme follows the account to every computer, so it has no picker of computers.
@@ -879,13 +887,20 @@ function CommunityThemeDiscoverItem({
       verified={item.official}
       publisher={publisher}
       kindLabel={hideKind ? null : t('kind.theme')}
+      installedOn={
+        action.hostName !== null && action.installed
+          ? t('themes.installedOnHost', { host: action.hostName })
+          : null
+      }
       description={description}
       whyText={whyText}
       query={query}
       first={first}
       onOpen={open}
       action={
-        action.inUse ? (
+        action.hostName !== null ? (
+          <UseHerePill action={action} name={name} onOpen={open} />
+        ) : action.inUse ? (
           <GetPill
             state="done"
             label={t('themes.inUse')}
@@ -900,21 +915,12 @@ function CommunityThemeDiscoverItem({
             onClick={() => void action.install({ update: true })}
           />
         ) : action.installed ? (
-          scope.hostId === null ? (
-            <GetPill
-              state={action.busy === 'use' ? 'busy' : 'use'}
-              label={t('get.verb.use')}
-              ariaLabel={t('row.action', { action: t('get.verb.use'), name })}
-              onClick={() => void action.useTheme()}
-            />
-          ) : (
-            <GetPill
-              state="done"
-              label={t('listing.installed')}
-              ariaLabel={t('mcp.openNamed', { name })}
-              onClick={open}
-            />
-          )
+          <GetPill
+            state={action.busy === 'use' ? 'busy' : 'use'}
+            label={t('get.verb.use')}
+            ariaLabel={t('row.action', { action: t('get.verb.use'), name })}
+            onClick={() => void action.useTheme()}
+          />
         ) : (
           <GetPill
             state={action.busy === 'install' ? 'busy' : 'install'}

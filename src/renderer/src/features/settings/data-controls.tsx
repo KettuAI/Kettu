@@ -19,6 +19,7 @@ import { ControlError, CopyAction, RevealButton, SetButton, SettingSwitch, Skel 
 import { RowLine } from './rows'
 import { useApply } from './use-apply'
 import { useSettings } from './use-settings'
+import { clearBeat, setBeatInterval } from '@renderer/lib/beat'
 
 /** Opens the report dialog for the host the sections show. */
 export function ReportProblem() {
@@ -44,8 +45,8 @@ export function RecordSteps() {
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
     if (!recording) return
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
+    const timer = setBeatInterval(() => setNow(Date.now()), 1000)
+    return () => clearBeat(timer)
   }, [recording])
   const toggle = () => {
     setError(null)
@@ -134,8 +135,8 @@ export function DetailedRecords({ label }: { label: string }) {
   const canClearVerbose = diagnostics?.canClearVerbose ?? (!isWeb && scope.hostId === null)
   useEffect(() => {
     if (!on) return
-    const timer = setInterval(() => setNow(Date.now()), 60_000)
-    return () => clearInterval(timer)
+    const timer = setBeatInterval(() => setNow(Date.now()), 60_000)
+    return () => clearBeat(timer)
   }, [on])
   const remove = () => {
     setDeleteError(null)

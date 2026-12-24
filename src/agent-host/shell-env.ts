@@ -966,6 +966,8 @@ export class EnvironmentService {
       resolvedAt: this.resolvedAt,
       durationMs: resolved?.durationMs ?? null,
       warning: resolved?.warning ? translate(resolved.warning) : null,
+      readFailed:
+        resolved?.source === 'fallback' || resolved?.warning?.key === 'environment.registryFailed',
       nodeVersion: this.node.nodeVersion,
       npmPath: this.node.npmPath,
     }

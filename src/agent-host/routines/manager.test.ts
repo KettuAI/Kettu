@@ -36,6 +36,7 @@ import {
 import type { ThreadStore } from '../threads/store'
 import type { RoutineCallName, RoutineCalls, RoutineRunStats } from './calls'
 import type { RoutineSessionHooksRef, RoutineSessions, RunTurnResult } from './hooks'
+import { runViewed } from '../host/routine-sessions'
 import { RoutinesManager, type RoutineBotBridge } from './manager'
 
 const ID = 'r-0123456789ab'
@@ -163,8 +164,17 @@ class FakeRuns {
         )
         return kept.slice(0, Math.max(0, kept.length - keep))
       }
-      case 'markSeen':
-        return null
+      case 'markSeen': {
+        const { routineId, sessionId } = params as RoutineCalls['markSeen']['params']
+        const marked = of(routineId).filter(
+          (run) =>
+            !run.seen &&
+            !ACTIVE.has(run.status) &&
+            (sessionId === undefined || run.sessionId === sessionId),
+        )
+        for (const run of marked) run.seen = true
+        return marked.map((run) => ({ ...run }))
+      }
       case 'deliver': {
         const { runId, delivery } = params as RoutineCalls['deliver']['params']
         const run = this.runs.get(runId)
@@ -190,6 +200,7 @@ function setup(overrides?: {
   isOfficialDisabled?: (agentId: string) => boolean
   readLimits?: (agentId: string) => Promise<void>
   onCancel?: (sessionId: string, manager: RoutinesManager) => Promise<void> | void
+  inFront?: (sessionId: string) => boolean
   onDeleteSession?: (sessionId: string) => Promise<void> | void
   summaryOf?: (sessionId: string) => SessionSummary | null
   sessionSummary?: (
@@ -263,6 +274,7 @@ function setup(overrides?: {
     settledRunHold: async (sessionId) =>
       holds.get(sessionId) ?? settledHolds.get(sessionId) ?? null,
     isUnreadable: (sessionId) => unreadable.has(sessionId),
+    inFront: (sessionId) => overrides?.inFront?.(sessionId) ?? false,
     summary: (sessionId) => overrides?.summaryOf?.(sessionId) ?? null,
   }
   const manager: RoutinesManager = new RoutinesManager({
@@ -3013,6 +3025,45 @@ describe('sessions of old runs (#9640)', () => {
     await h.manager.load()
     await h.manager.syncUpsertTemplate({ ...SYNCED, keptRunSessions: 25 })
     expect(saved(h)).toMatchObject({ keptRunSessions: 100, waitingKeptRunSessions: 25 })
+  })
+})
+
+describe('the runs the user has seen', () => {
+  const ref = { routine: { routineId: ID } } as unknown as SessionSummary
+
+  it('counts only the run whose session is viewed, and tells the clients', async () => {
+    const h = setup({ summaryOf: () => ref })
+    const first = await h.running()
+    h.manager.hooks.turnEnded(first, ENDED)
+    await settle()
+    await h.manager.runNow(ID)
+    await settle()
+    const second = [...h.store.runs.values()].find((run) => run.sessionId !== first)!.sessionId!
+    h.manager.hooks.turnStarted(second)
+    // Viewed while it works: there is no result to see yet.
+    await runViewed(h.manager, h.sessions, second)
+    h.manager.hooks.turnEnded(second, { ...ENDED, stopReason: null, error: { message: 'boom' } })
+    await settle()
+    expect(h.shown.get(ID)?.unseen).toEqual({ failed: 1, ended: 2 })
+
+    await runViewed(h.manager, h.sessions, first)
+    await settle()
+    expect(h.shown.get(ID)?.unseen).toEqual({ failed: 1, ended: 1 })
+    expect(h.runEvents.at(-1)).toMatchObject({ sessionId: first, seen: true })
+
+    await runViewed(h.manager, h.sessions, second)
+    await settle()
+    expect(h.shown.get(ID)?.unseen).toEqual({ failed: 0, ended: 0 })
+    await h.manager.shutdown()
+  })
+
+  it('takes a run that ends while its session is in front as seen', async () => {
+    const h = setup({ inFront: () => true })
+    h.manager.hooks.turnEnded(await h.running(), ENDED)
+    await settle()
+    expect(h.shown.get(ID)?.lastRun).toMatchObject({ status: 'succeeded', seen: true })
+    expect(h.shown.get(ID)?.unseen).toEqual({ failed: 0, ended: 0 })
+    await h.manager.shutdown()
   })
 })
 

@@ -6,6 +6,7 @@ import type { Routine } from '@shared/routines'
 import { useBotsStore } from '@renderer/stores/bots'
 import { isAway, useHostsStore } from '@renderer/stores/hosts'
 import { routinesRead, useRoutinesStore } from '@renderer/stores/routines'
+import { clearBeat, setBeatInterval } from '@renderer/lib/beat'
 
 const IDLE_TICK_MS = 60 * 60_000
 
@@ -62,8 +63,8 @@ export function useIdleBots(): BotView[] {
   const [now, setNow] = useState(() => Date.now())
 
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), IDLE_TICK_MS)
-    return () => clearInterval(timer)
+    const timer = setBeatInterval(() => setNow(Date.now()), IDLE_TICK_MS)
+    return () => clearBeat(timer)
   }, [])
 
   return useMemo(() => {

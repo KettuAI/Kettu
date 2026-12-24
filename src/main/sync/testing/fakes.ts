@@ -6,7 +6,7 @@ import type {
   SyncRemoteItemMeta,
   SyncStorageBackend,
 } from '@shared/config-sync'
-import type { LocalSyncAdapter, SyncApplyBatch } from '../manager'
+import type { LocalSyncAdapter, SyncApplyBatch, SyncApplyResult } from '../manager'
 import { applyPortableSettings, type ExportedSyncItems } from '../provider'
 
 export type Stored = Omit<Extract<SyncRemoteGetResult, { deleted: false }>, 'deleted'> & {
@@ -116,7 +116,7 @@ export class SettingsAdapter implements LocalSyncAdapter {
     }
   }
 
-  async applyRemoteChanges(batch: SyncApplyBatch) {
+  async applyRemoteChanges(batch: SyncApplyBatch): Promise<SyncApplyResult | void> {
     if (this.failApplies > 0) {
       this.failApplies -= 1
       throw new Error('disk full')
