@@ -668,6 +668,7 @@ import {
   browserApp,
   BY_USER,
 } from './host/helpers'
+import { McpProblems } from './host/mcp-problems'
 import { type HostOptions, harnessesFolder, moveHarnessInstalls } from './host/options'
 import {
   LIMIT_MERGE_MS,
@@ -946,6 +947,13 @@ export class AgentHost {
   private readonly mcpCalls: McpCalls
   /** The library servers each session's agent was handed at its last attach, by server id. */
   private readonly sessionMcp = new Map<string, Map<string, McpHanded>>()
+  private readonly mcpProblems = new McpProblems({
+    handed: (sessionId) => this.sessionMcp.get(sessionId),
+    server: (id) => this.routedServers().find((server) => server.id === id),
+    state: (server) => this.mcpState(server),
+    changes: (server) => this.mcpToolChanges.changes(server.id, toolGuard(server)),
+    mask: (id) => this.mcpMask(id),
+  })
   /** The tools those servers gave it as last known, by server id. */
   private readonly sessionToolNames = new Map<string, Map<string, SessionToolNames>>()
   /** The bridge program, once it is found where main said; null without one. */
@@ -3601,6 +3609,7 @@ export class AgentHost {
         library: async (sessionId, record, connection, transports, taken, project, aside) => {
           const handed = new Map<string, McpHanded>()
           if (!aside) {
+            this.mcpProblems.start(sessionId)
             this.sessionMcp.set(sessionId, handed)
             this.sessionToolNames.delete(sessionId)
           }
@@ -3649,6 +3658,7 @@ export class AgentHost {
             taken,
             project: record.projectPath,
             handed: (server, name, how) => handed.set(server.id, { name, how }),
+            skipped: (server, why) => !aside && this.mcpProblems.skip(sessionId, server, why),
             own,
             ...(projectOwn.length > 0 ? { projectOwn } : {}),
             ...(reservedNames.length > 0 ? { reservedNames } : {}),
@@ -3682,6 +3692,7 @@ export class AgentHost {
         },
         extensionPrint: (record) => this.extensionPrint(record),
         toolNames: (sessionId) => this.toolNamesOf(sessionId),
+        problems: (sessionId) => this.mcpProblems.of(sessionId),
         libraryPrint: (record) => {
           const also = [
             ...(record.task ? (this.tasks.toolsOf(record.task)?.mcp ?? []) : []),
