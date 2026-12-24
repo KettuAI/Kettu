@@ -304,7 +304,7 @@ export class RunningTurns {
   }
 
   private putBack(record: SessionRecord, message: HeldMessage): void {
-    const { item, entryId, giving, botTurn, batch } = message
+    const { item, giving, botTurn, batch } = message
     if (isResume(item.from)) {
       // Past Kettu's own words comes the message those were not sure of.
       const unsure = item.content.slice(2)
