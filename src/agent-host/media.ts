@@ -25,6 +25,7 @@ import {
   XLSX_TYPE,
   PPTX_TYPE,
 } from '@shared/media'
+import { startsWithSvg } from '@shared/leading-markup'
 import type { Platform } from '@shared/platform'
 import { readBytes } from './files'
 import { isAbsolutePath, pathKey } from './paths'
@@ -76,12 +77,8 @@ export function imageType(bytes: Buffer): Exclude<MediaImageType, 'image/svg+xml
   return null
 }
 
-// After an optional BOM, XML declaration, comments and doctype, the first element is `<svg`.
-const SVG_START =
-  /^\uFEFF?\s*(?:<\?xml[^>]*\?>\s*)?(?:(?:<!--[\s\S]*?-->|<!DOCTYPE[^>[]*(?:\[[\s\S]*?\])?\s*>)\s*)*<svg[\s/>]/i
-
 export function isSvg(head: Buffer): boolean {
-  return SVG_START.test(head.toString('utf8', 0, Math.min(head.length, 4096)))
+  return startsWithSvg(head.toString('utf8', 0, Math.min(head.length, 4096)))
 }
 
 export interface PixelSize {

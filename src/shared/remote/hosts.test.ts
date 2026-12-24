@@ -66,6 +66,32 @@ describe('parseSshAddress', () => {
     ).toEqual({ target: 'lin@10.0.0.12', sshPort: 2222, identityFile: '/k/id' })
   })
 
+  it('takes every way to write a host, and refuses an empty user or host', () => {
+    for (const target of [
+      'dev-box',
+      'lin@dev-box',
+      'lin@corp@dev-box',
+      '::1',
+      'lin@fe80::1%en0',
+      'lin@[::1]:22',
+      'ssh://lin@dev-box:2222',
+    ]) {
+      expect(parseSshAddress({ target })).toEqual({ target })
+    }
+    for (const target of [
+      '@dev',
+      'lin@',
+      '@',
+      ':22',
+      'lin@:22',
+      'lin@[]:22',
+      'ssh://',
+      'ssh://@dev',
+    ]) {
+      expect(parseSshAddress({ target }), target).toBeNull()
+    }
+  })
+
   it('refuses a bad target or a bad option', () => {
     for (const value of [
       null,

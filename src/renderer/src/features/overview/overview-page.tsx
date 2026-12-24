@@ -79,6 +79,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { deliveryBaseName } from '@renderer/features/bots/bot-tasks'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { DecisionFullCard } from '@renderer/features/session/decision/decision-card'
+import { PausedTitle } from '@renderer/components/paused-title'
 import { answeredBy, respondToPermission } from '@renderer/features/session/entries/helpers'
 import {
   openReminded,
@@ -148,6 +149,7 @@ import { ResolvedView, type ResolvedHistoryEntry } from './resolved-view'
 import { useTopbarFit } from './topbar-fit'
 import { useReviewContextChips, type ContextDrawerSubject } from './use-context-drawer'
 import { openRequestSession, refreshSessionRequests, useInboxRequests } from './use-inbox-requests'
+import { blockingAnswerKey, stageItem, useStagePause } from './use-stage-pause'
 import {
   matchesOverviewHostFilter,
   useOverviewTaskRows,
@@ -697,6 +699,31 @@ export default function OverviewPage() {
     )
     return match?.item ?? null
   }, [enlargedKey, enlargedBlockingDecision, allReviewItems])
+
+  const batchKept = batchKeys.length > 0
+  const stageShown = () => {
+    if (tab !== 'review') return null
+    if (enlargedBlockingDecision) {
+      const { item } = enlargedBlockingDecision
+      return stageItem({ kind: 'blocking', key: item.key, item })
+    }
+    if (enlargedMessagePick) {
+      const key = messageKey(enlargedMessagePick.id)
+      return stageItem({ kind: 'message', key, item: enlargedMessagePick })
+    }
+    if (picking) return { kind: 'batch' as const }
+    const hold = answeredHold ?? messageSentHold
+    if (!hold) return selectedReview ? stageItem(selectedReview) : null
+    const answerKey = answeredHold?.item ? blockingAnswerKey(answeredHold.item) : null
+    return { kind: 'hold' as const, key: hold.key, answerKey, nextKey: hold.nextKey }
+  }
+  const stagePause = useStagePause({
+    stage: detailRef,
+    shown: stageShown(),
+    picked: pickedOpen,
+    view: [tab, queueFilter, rawHostFilter, resetSeq, enlargedKey, batchKept].join(),
+    busy: batchBusy || archivingReports,
+  })
 
   // ---- Tag label & tone helpers ----
   const blockingTagOf = useCallback(
@@ -1629,6 +1656,10 @@ export default function OverviewPage() {
         isSentAnimation: messageSentHold !== null,
       })
       if (!action) return
+      if (stagePause.dropsKey(action, event)) {
+        event.preventDefault()
+        return
+      }
 
       switch (action.type) {
         case 'undo':
@@ -1807,6 +1838,7 @@ export default function OverviewPage() {
     markActed,
     handleBatchRespond,
     sendMessageAnswer,
+    stagePause,
   ])
 
   // ---- Context Drawer subject & clickable body chips ----
@@ -2535,7 +2567,9 @@ export default function OverviewPage() {
                 ref={detailRef}
                 className="k-ov-stage"
                 aria-label={t('workbench.tabs.review')}
+                {...stagePause.handlers}
               >
+                <PausedTitle pause={stagePause.pause} />
                 {narrow && (
                   <div className="k-ov-narrow-bar">
                     <Button variant="ghost" size="xs" onClick={() => setNarrowView('list')}>

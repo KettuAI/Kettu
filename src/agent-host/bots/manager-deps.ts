@@ -46,6 +46,7 @@ import type {
   UserContent,
 } from '@shared/thread'
 import type { RenderedTurn } from '../carried-context'
+import type { Exec } from '../git/exec'
 import type { BotWorkActivitySnapshot } from '../sessions/thread-activity'
 import type { BotWorkPermissionSnapshot } from '../sessions/deps'
 import type { LeavingBotChats, MovedBotChats } from '../sessions/moved-bot-chats'
@@ -305,6 +306,8 @@ export interface BotSessionBridge {
   isWorkSessionActive?(sessionId: string): boolean
   /** Whether a local work session or any descendant currently has running background/scheduled work or waiting cards. */
   hasRunningWork?(sessionId: string): boolean
+  /** Why a session still needs the files of the Bot's space, which is at `folders`; null for none. */
+  spaceHold?(botId: string, folders: readonly string[]): string | null
   /**
    * Lets go of a deleted Bot's local sessions: removes its chats and its work in `spaceDir`, and
    * turns its work sessions in projects into the user's own; returns the removed ids.
@@ -507,6 +510,8 @@ export interface BotManagerDeps {
   /** The Bots' database in the thread worker; one in this process when absent. */
   records?: BotRecordStore
   platform: Platform
+  /** Runs git, to check the repositories in a Bot's temporary folder; they all stay without it. */
+  git?: Exec
   /** Optional home directory override for extra-folder safety checks (defaults to os.homedir()). */
   homeDir?: string
   hostName(): string
