@@ -152,6 +152,16 @@ button.ks-tool-file:hover .ks-tool-file__name {
   gap: 0;
   padding: 2px 0 0;
 }
+/* A long run's steps come in blocks, lists within its list, that are drawn while near the view.
+   Away from it a block is a space of a row per step, with the rail running through. */
+.ks-thread .ui-tcc-group__list > .ks-step-block {
+  padding: 0;
+}
+.ks-thread .ks-step-block[data-away] {
+  height: calc(var(--ks-away-steps) * 30px * var(--ui-scale));
+  background: linear-gradient(var(--thread-rail), var(--thread-rail)) no-repeat
+    calc(var(--ks-rail-x) - 0.75px) 0 / 1.5px 100%;
+}
 /* Lightweight bottom Collapse bar for expanded groups, aligned on the timeline rail axis. */
 .ks-thread .ui-tcc-group__foot {
   margin-top: 4px;
@@ -680,13 +690,15 @@ button.ks-tool-file:hover .ks-tool-file__name {
    larger in the accent with a soft pulse. The dots hang off the row, whose rise animation makes it
    their containing block, so they are placed from the row back across its margin. */
 .ks-thread .ui-tcc-group__list > .ui-tcc:not(:last-child)::before,
+.ks-thread .ks-step-block:not(:last-child) > .ui-tcc:last-child::before,
 .ks-thread .ui-tcc-group__list > .ui-tcc > .ui-tcc__top::after,
 .ks-thread .ui-tcc-group__list > .ui-tcc[data-status='running'] > .ui-tcc__top::before {
   content: '';
   position: absolute;
   pointer-events: none;
 }
-.ks-thread .ui-tcc-group__list > .ui-tcc:not(:last-child)::before {
+.ks-thread .ui-tcc-group__list > .ui-tcc:not(:last-child)::before,
+.ks-thread .ks-step-block:not(:last-child) > .ui-tcc:last-child::before {
   z-index: 1;
   top: 15px;
   bottom: -15px;
@@ -735,8 +747,10 @@ button.ks-tool-file:hover .ks-tool-file__name {
   animation-play-state: paused;
 }
 
-/* A step that arrives while shown: the rail draws down to it, its dot pops and its row rises. */
-.ks-thread .ui-tcc-group__list > .ui-tcc:has(+ .ks-step-new)::before {
+/* A step that arrives while shown: the rail draws down to it, its dot pops and its row rises. The
+   step before it is told, not found with `:has(+ .ks-step-new)`, which restyles every step of the
+   run each time one arrives. */
+.ks-thread .ui-tcc-group__list > .ks-step-leads::before {
   animation: ks-step-draw var(--duration-slow) var(--ease-out-quint) backwards;
 }
 .ks-thread .ui-tcc-group__list > .ks-step-new > .ui-tcc__top::after {
@@ -1142,7 +1156,7 @@ button.ks-tool-file:hover .ks-tool-file__name {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ks-thread .ui-tcc-group__list > .ui-tcc:has(+ .ks-step-new)::before,
+  .ks-thread .ui-tcc-group__list > .ks-step-leads::before,
   .ks-thread .ui-tcc-group__list > .ui-tcc > .ui-tcc__top,
   .ks-thread .ui-tcc-group__list > .ui-tcc[data-status='running'] > .ui-tcc__top::before,
   .ks-thread .ui-tcc-group__list > .ui-tcc > .ui-tcc__top::after,
