@@ -315,6 +315,7 @@ export class Replays {
     live.replaying = true
     live.partial = false
     live.emptyReplay = false
+    live.historyTo = 0
     live.scope = newTurnScope()
     host.emit(live, [{ op: 'thread.reset' }])
     this.own.set(live, new OwnChanges())
@@ -326,6 +327,7 @@ export class Replays {
       const child = existing ?? host.makeLive(record, host.records.has(record.id), 'starting')
       child.replaying = true
       child.mentioned = false
+      child.historyTo = 0
       child.scope = newTurnScope()
       if (!isAgy) {
         setActivityAside(child)
@@ -354,6 +356,7 @@ export class Replays {
       )
     }
     this.restoreKept(live)
+    live.historyTo = live.nextPos
     if (whole) {
       host.reconcileRequests(live)
       host.closeOpenEntries(live)
@@ -517,6 +520,7 @@ export class Replays {
       this.own.delete(child)
       child.replaying = false
       this.restoreKept(child)
+      child.historyTo = child.nextPos
       if (this.owed.delete(child)) host.persist(child)
       if (whole && child.mentioned) {
         host.reconcileRequests(child)
