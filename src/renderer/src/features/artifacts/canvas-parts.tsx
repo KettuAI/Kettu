@@ -15,7 +15,6 @@ import {
   type ShapeNote,
 } from '@shared/canvas-doc'
 import { strokePath } from '@shared/canvas-stroke'
-import type { SnapGuide } from '@shared/space-geometry'
 import { saveArtifactScroll, savedArtifactScroll } from '@renderer/stores/artifact-viewer'
 import { ArtifactIframe } from './artifact-iframe'
 import type { Camera } from './camera'
@@ -33,33 +32,6 @@ export interface Opened extends Reading {
   /** The room below the frame that the dock keeps, which a long frame scrolls clear of. */
   bottom: number
   viewHeight: number
-}
-
-/** Imperatively updates snap-guide lines so dragging never triggers React re-renders. */
-export function renderGuides(host: HTMLElement | null, guides: readonly SnapGuide[]): void {
-  if (!host) return
-  while (host.children.length > guides.length) host.lastElementChild?.remove()
-  for (let i = 0; i < guides.length; i++) {
-    const g = guides[i]!
-    let el = host.children[i] as HTMLElement | undefined
-    if (!el) {
-      el = document.createElement('div')
-      el.className = 'k-ce-guide'
-      host.appendChild(el)
-    }
-    el.dataset.axis = g.axis
-    if (g.axis === 'x') {
-      el.style.left = `${g.at}px`
-      el.style.top = `${g.from}px`
-      el.style.height = `${Math.max(0, g.to - g.from)}px`
-      el.style.width = ''
-    } else {
-      el.style.top = `${g.at}px`
-      el.style.left = `${g.from}px`
-      el.style.width = `${Math.max(0, g.to - g.from)}px`
-      el.style.height = ''
-    }
-  }
 }
 
 /** One legacy note, drawn read-only on the canvas at its own place. */

@@ -68,6 +68,7 @@ import {
   FRAME_PRESETS,
   NUDGE_PX,
   NUDGE_SHIFT_PX,
+  renderGuides,
   SNAP_SCREEN_PX,
   splitDeletableFrames,
   type FramePreset,
@@ -82,7 +83,7 @@ import {
   FrameFlag,
   type DocPageActions,
 } from './canvas-dock'
-import { NoteView, OpenedFrame, OpenedPosition, renderGuides, type Opened } from './canvas-parts'
+import { NoteView, OpenedFrame, OpenedPosition, type Opened } from './canvas-parts'
 import { FrameThumb } from './canvas-present'
 import { CanvasFrame } from './canvas-view'
 import { TweakCard } from './canvas-editor-panels'

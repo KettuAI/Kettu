@@ -20,7 +20,6 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import type { TFunction } from 'i18next'
 import { artifactLink } from '@shared/artifact-links'
 import type { Box, CanvasPage } from '@shared/canvas-doc'
 import { Dropdown, type MenuItem } from '@renderer/components/affect/app-shell'
@@ -30,7 +29,7 @@ import { TurnDots } from '@renderer/features/session/turn-dots'
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { formatShortcut } from '@renderer/lib/platform'
 import type { FitMode } from '@renderer/stores/artifact-viewer'
-import { formatPresetSize, FRAME_PRESETS, type FramePreset } from './canvas-arrange'
+import { addFrameMenuItems, type FramePreset } from './canvas-arrange'
 import { useCanvasState, type CanvasControls } from './canvas-controls'
 import { compareTool, type CompareSwitch } from './compare-dock'
 import { fitItems } from './fit-items'
@@ -48,19 +47,6 @@ export interface DocPageActions {
   download: ((page: CanvasPage) => void) | null
   present: (page: CanvasPage) => void
   handOff: (ids: string[]) => void
-}
-
-/** Menu items for adding a new empty frame at one of the common sizes. */
-export function addFrameMenuItems(
-  t: TFunction<'artifacts'>,
-  onAdd: (preset: FramePreset) => void,
-): MenuItem[] {
-  return FRAME_PRESETS.map((preset) => ({
-    label: t(`canvas.presets.${preset.id}`),
-    value: formatPresetSize(preset),
-    icon: preset.icon,
-    onSelect: () => onAdd(preset),
-  }))
 }
 
 /** The bar over frames selected together: count, Tidy in Edit mode, and Ask. */

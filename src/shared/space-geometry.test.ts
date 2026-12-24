@@ -64,7 +64,7 @@ describe('space-geometry', () => {
     const target = box(0, 0, 400, 300)
 
     // Left-edge alignment with a wider box keeps the edge guide.
-    const edgeSnap = snapBox(box(5, 420, 200, 300), [target], 10)
+    const edgeSnap = snapBox(box(5, 420, 180, 300), [target], 10)
     expect(edgeSnap.dx).toBe(-5)
     expect(edgeSnap.dy).toBe(0)
     expect(edgeSnap.guides).toEqual([{ axis: 'x', at: 0, from: 0, to: 720 }])
@@ -85,7 +85,7 @@ describe('space-geometry', () => {
     expect(both.guides).toContainEqual({ axis: 'y', at: 250, from: 0, to: 700 })
 
     // Outside tolerance or no neighbors produces no shift and no guides.
-    expect(snapBox(box(50, 50, 100, 100), [target], 5)).toEqual({ dx: 0, dy: 0, guides: [] })
+    expect(snapBox(box(50, 70, 100, 100), [target], 5)).toEqual({ dx: 0, dy: 0, guides: [] })
     expect(snapBox(box(0, 0, 100, 100), [], 10)).toEqual({ dx: 0, dy: 0, guides: [] })
   })
 

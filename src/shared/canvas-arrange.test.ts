@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { applyCanvasOps, type CanvasDoc, type CanvasPage } from '@shared/canvas-doc'
+import { applyCanvasOps, PAGE_MAX, PAGE_MIN, type CanvasDoc, type CanvasPage } from './canvas-doc'
 import {
   buildAddFrameOp,
   buildDeleteOps,
@@ -7,7 +7,6 @@ import {
   buildMoveOps,
   buildTidyOps,
   FRAME_COL_GAP,
-  FRAME_PRESETS,
   nextFrameName,
   splitDeletableFrames,
 } from './canvas-arrange'
@@ -34,15 +33,14 @@ describe('canvas-arrange', () => {
 
   it('builds an add-frame op placed to the right of existing frames and applies cleanly', () => {
     const doc = docOf([page('p1', 0, 40, 1000, 800, 'Desktop')])
-    const preset = FRAME_PRESETS.find((p) => p.id === 'phone')!
-    const built = buildAddFrameOp(doc, 'c1', preset, 'Phone')
+    const built = buildAddFrameOp(doc, 'c1', { width: 402, height: 874 }, 'Phone')
     expect(built.page).toMatchObject({
       canvas: 'c1',
       name: 'Phone',
       x: 1000 + FRAME_COL_GAP,
       y: 40,
-      width: preset.width,
-      height: preset.height,
+      width: 402,
+      height: 874,
     })
     const next = applyCanvasOps(doc, [built.op])
     expect(next.pages).toHaveLength(2)
@@ -81,10 +79,10 @@ describe('canvas-arrange', () => {
   it('clamps frame width/height edits and ignores no-op patches', () => {
     const p = page('p1', 0, 0, 400, 800, 'Home')
     expect(buildFramePropOps(p, { name: 'Home', x: 0 })).toEqual([])
-    expect(buildFramePropOps(p, { name: ' Landing ', width: 50, height: 99999 })).toEqual([
+    expect(buildFramePropOps(p, { name: ' Landing ', width: 10, height: 99999 })).toEqual([
       { op: 'set', id: 'p1', key: 'name', value: 'Landing' },
-      { op: 'set', id: 'p1', key: 'width', value: 160 },
-      { op: 'set', id: 'p1', key: 'height', value: 4000 },
+      { op: 'set', id: 'p1', key: 'width', value: PAGE_MIN },
+      { op: 'set', id: 'p1', key: 'height', value: PAGE_MAX },
     ])
   })
 

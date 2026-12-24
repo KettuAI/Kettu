@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { CanvasEvent } from '@shared/artifact-canvas'
+import { CANVAS_BLANK_PAGE, type CanvasEvent } from '@shared/artifact-canvas'
 import { CANVAS_FILE, parseCanvasDoc, stringifyCanvasDoc, type CanvasDoc } from '@shared/canvas-doc'
 import { HostError } from '../errors'
 import { startThreadService } from '../threads/service'
@@ -433,7 +433,7 @@ describe('concurrent frame arrangement and agent frame writes', () => {
     expect(head.doc.pages.map((p) => p.id)).toEqual(['pa', 'pb', 'pd'])
     expect(head.doc.pages.find((p) => p.id === 'pa')).toMatchObject({ x: 180, y: 240 })
     expect(await head.html('b.html')).toBe('<h1>Detail v2 from agent</h1>')
-    expect(await head.html('pd.html')).toContain('<!doctype html>')
+    expect(await head.html('pd.html')).toBe(CANVAS_BLANK_PAGE)
   })
 
   it('merges when user already saved arrangement v2 and agent writes another frame from v1', async () => {
