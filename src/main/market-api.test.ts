@@ -936,6 +936,18 @@ describe('runMarketCall', () => {
     expect(listing.source).not.toHaveProperty('url')
   })
 
+  it('reads whether the service keeps a listing’s text only when it says so', async () => {
+    const read = async (features: unknown) => {
+      const body = { publisher: null, listings: [], storage: { bytes: 0, limit: 1 }, features }
+      return (await api(fake(() => json(200, body)).fetch).mine()).savesListingText
+    }
+    expect(await read({ listingText: false })).toBe(false)
+    expect(await read({ listingText: true })).toBe(true)
+    for (const silent of [undefined, null, {}, [], { listingText: 'no' }]) {
+      expect(await read(silent)).toBeUndefined()
+    }
+  })
+
   /** The listing as read from a body whose `locales` is this JSON, so `__proto__` is a key. */
   const withLocales = async (locales: string) => {
     const body = `{"listing":${JSON.stringify(PUBLIC).slice(0, -1)},"locales":${locales}}}`
