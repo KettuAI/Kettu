@@ -5464,6 +5464,18 @@ describe('worktree requests', () => {
       botId: 'bot-aabbcc112233',
       changes: { targetMode: 'selected', targets: [{ hostId: null, projectPath: '/repo' }] },
     })
+    const pdf = { kind: 'skill', id: 'a/b:pdf', name: 'pdf', source: 'catalog' }
+    const edit = (toolsEdit: unknown) =>
+      posix['bots.update']({ botId: 'bot-aabbcc112233', changes: { toolsEdit } })
+    expect(edit({ put: [pdf], remove: [{ kind: 'mcp', id: 'exa' }], uninstall: true })).toEqual({
+      botId: 'bot-aabbcc112233',
+      changes: {
+        toolsEdit: { put: [pdf], remove: [{ kind: 'mcp', id: 'exa' }], uninstall: true },
+      },
+    })
+    rejects(() => edit({ put: [pdf, pdf] }))
+    rejects(() => edit({ put: [{ ...pdf, kind: 'plugin' }] }))
+    rejects(() => edit({ remove: [{ kind: 'plugin', id: 'x' }] }))
     rejects(() =>
       posix['bots.create']({
         name: 'Lead',

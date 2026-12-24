@@ -54,6 +54,12 @@ import {
   type SkillUpdateInfo,
   type SkillUpdatesResult,
 } from '@shared/marketplace'
+import { carriesTool, isForChosenBots, type BotCarry } from '@shared/bot-tools'
+import {
+  cleanSyncedSkillDescription,
+  isSyncBinaryFile,
+  validateSyncSkillRelativePath,
+} from './skill-sync-files'
 import type { MarketInspectLocalResult } from '@shared/market-inspect'
 import { RECENT_UPDATE_WINDOW_MS } from '@shared/skill-usage'
 import type { Platform } from '@shared/platform'
@@ -161,72 +167,18 @@ const COPY_RANDOM_BYTES = 2
 const ARCHIVE_ORIGIN = /\.zip(?:[\\/]|$)/i
 /** Claude Code's plugins that link synced copies, by the copies they link. */
 const COPIES_PLUGIN = /-v[0-9a-f]{12}(-kettu)?$/
+/** A plugin of what a Bot's sessions get, written again when one starts. */
+const BOT_PLUGIN = /-bot-[0-9a-f]{12}(-v[0-9a-f]{12})?$/
 const MAX_CHILD_SKILL_SCAN = 256
 const PARTIAL = '.partial-'
 const RM_ASIDE = { recursive: true, force: true, maxRetries: 4, retryDelay: 50 } as const
 /** An update check reads a repository's commit from GitHub's API at most this often. */
 const FOLDER_CHECK_MS = 60 * 60_000
-const MAX_PATH = 512
 /** 自建纯文本 Skill 云同步单文件体积上限（与主进程 provider.ts 对齐：128 KB）。 */
 const SYNC_CUSTOM_SKILL_MAX_FILE_BYTES = 128 * 1024
 /** 自建纯文本 Skill 云同步单目录总体积上限（与主进程 provider.ts 对齐：512 KB）。 */
 const SYNC_CUSTOM_SKILL_MAX_TOTAL_BYTES = 512 * 1024
 /** 自建 Skill 同步拒绝的二进制文件扩展名集合。 */
-const SYNC_BINARY_EXTENSIONS = new Set([
-  '.exe',
-  '.dll',
-  '.so',
-  '.dylib',
-  '.bin',
-  '.wasm',
-  '.node',
-  '.zip',
-  '.tar',
-  '.gz',
-  '.tgz',
-  '.7z',
-  '.rar',
-  '.dmg',
-  '.pkg',
-  '.msi',
-  '.app',
-  '.elf',
-  '.class',
-  '.jar',
-  '.pyc',
-  '.o',
-  '.a',
-  '.lib',
-])
-
-/** 校验自建 Skill 同步文件的相对路径是否绝对安全（严禁 `..`、绝对路径、盘符、反斜杠、空字节与控制字符）。 */
-function validateSyncSkillRelativePath(rawPath: string): string | null {
-  if (typeof rawPath !== 'string' || rawPath.length === 0 || rawPath.length > MAX_PATH) return null
-  // eslint-disable-next-line no-control-regex
-  if (rawPath.includes('\0') || rawPath.includes('\\') || /[\u0000-\u001f\u007f]/.test(rawPath)) {
-    return null
-  }
-  if (rawPath.startsWith('/') || /^[A-Za-z]:/.test(rawPath)) return null
-  const segments = rawPath.split('/')
-  if (segments.some((seg) => seg === '' || seg === '.' || seg === '..')) return null
-  return segments.join('/')
-}
-
-/** 检测相对路径扩展名或字节流是否属于二进制文件。 */
-function isSyncBinaryFile(relativePath: string, bytes: Buffer): boolean {
-  const lower = relativePath.toLowerCase()
-  const dot = lower.lastIndexOf('.')
-  if (dot >= 0 && SYNC_BINARY_EXTENSIONS.has(lower.slice(dot))) return true
-  return bytes.includes(0)
-}
-
-/** 清理用于写入 settings.marketplace.skills 的单行描述文本（无控制字符，长度 1..1024）。 */
-function cleanSyncedSkillDescription(raw: string, fallback: string): string {
-  // eslint-disable-next-line no-control-regex
-  const cleaned = raw.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim()
-  return (cleaned || fallback).slice(0, 1024)
-}
-
 /** Saves a changed skill in the settings; a rejection puts its folders back. */
 export type SaveSkill = (skill: MarketSkill) => Promise<unknown>
 
@@ -374,7 +326,7 @@ function keptFolder(skill: Pick<MarketSkill, 'id' | 'copy'>): string {
 
 /** Whether a kept skill goes to an agent. */
 export function skillFor(skill: MarketSkill, agentId: AgentId): boolean {
-  return skill.on && (skill.agents === 'all' || skill.agents.includes(agentId))
+  return carriesTool('skill', skill, null, agentId)
 }
 
 /**
@@ -1671,11 +1623,16 @@ export class MarketSkillsService {
   }
 
   /** The skill folders the agent gets, each holding one skill, in the settings' order. */
-  roots(agentId: AgentId): string[] {
+  roots(agentId: AgentId, carry: BotCarry | null = null): string[] {
     return this.deps
       .settings()
-      .filter((skill) => skillFor(skill, agentId) && this.present.has(keptFolder(skill)))
+      .filter((skill) => this.gives(skill, agentId, carry))
       .map((skill) => this.hand(skill))
+  }
+
+  /** Whether a session gets a skill whose files are here; `carry` is its Bot's, if any. */
+  private gives(skill: MarketSkill, agentId: AgentId, carry: BotCarry | null): boolean {
+    return carriesTool('skill', skill, carry, agentId) && this.present.has(keptFolder(skill))
   }
 
   /** The folder of a skill for an agent to read, kept from then on until the next start. */
@@ -1711,12 +1668,14 @@ export class MarketSkillsService {
    * The skills a session of the agent reads with Kettu's skill tools, those a workflow step names
    * in `step` with them; null for an agent that loads skill folders itself.
    */
-  sessionSkills(agentId: AgentId, step: readonly string[] = []): SessionSkill[] | null {
+  sessionSkills(
+    agentId: AgentId,
+    step: readonly string[] = [],
+    carry: BotCarry | null = null,
+  ): SessionSkill[] | null {
     if (skillRoute(agentId) === 'folder') return null
-    const given = this.deps
-      .settings()
-      .filter((skill) => skillFor(skill, agentId) && this.present.has(keptFolder(skill)))
-    return [...given, ...this.stepSkills(agentId, step)].map((skill) => ({
+    const given = this.deps.settings().filter((skill) => this.gives(skill, agentId, carry))
+    return [...given, ...this.stepSkills(agentId, step, carry)].map((skill) => ({
       name: skill.name,
       description: skill.description,
       dir: path.join(this.hand(skill), skill.name),
@@ -1727,7 +1686,7 @@ export class MarketSkillsService {
   externalSkills(): SessionSkill[] {
     return this.deps
       .settings()
-      .filter((skill) => skill.on && this.present.has(keptFolder(skill)))
+      .filter((skill) => skill.on && !isForChosenBots(skill) && this.present.has(keptFolder(skill)))
       .map((skill) => ({
         name: skill.name,
         description: skill.description,
@@ -1745,15 +1704,16 @@ export class MarketSkillsService {
     agentId: AgentId,
     kettu: boolean,
     step: readonly string[] = [],
+    carry: BotCarry | null = null,
   ): Promise<Pick<SessionOptions, 'skillRoots' | 'localPlugins'>> {
     await this.syncing
     const harness = harnessOf(agentId)
-    const added = this.stepSkills(agentId, step)
+    const added = this.stepSkills(agentId, step, carry)
     if (harness === 'codex' || harness === 'pi') {
       return {
         skillRoots: [
           ...(kettu ? this.kettuRoots() : []),
-          ...this.roots(agentId),
+          ...this.roots(agentId, carry),
           ...added.map((skill) => this.hand(skill)),
         ],
       }
@@ -1761,12 +1721,14 @@ export class MarketSkillsService {
     if (harness === 'claude-code') {
       // An agent added since the last sync, as one found on a first start is.
       if (!this.written.has(agentId)) await this.queued(() => this.writePlugins(agentId))
-      if (added.length > 0) {
-        const plugin = await this.stepPlugin(agentId, kettu, added)
+      if (carry || added.length > 0) {
+        const plugin = await this.sessionPlugin(agentId, kettu, added, carry)
         if (plugin) {
           this.handed.add(path.basename(plugin))
           return { localPlugins: [plugin] }
         }
+        // The agent's own plugin holds skills this Bot may not carry.
+        if (carry) return {}
       }
       const plugin = (kettu ? this.kettuPlugins : this.plugins).get(agentId)
       if (plugin) {
@@ -1780,7 +1742,11 @@ export class MarketSkillsService {
   }
 
   /** The skills a step names that are on and on disk, and that the agent does not get anyway. */
-  private stepSkills(agentId: AgentId, names: readonly string[]): MarketSkill[] {
+  private stepSkills(
+    agentId: AgentId,
+    names: readonly string[],
+    carry: BotCarry | null,
+  ): MarketSkill[] {
     if (names.length === 0) return []
     return this.deps
       .settings()
@@ -1788,36 +1754,42 @@ export class MarketSkillsService {
         (skill) =>
           skill.on &&
           (names.includes(skill.name) || names.includes(skill.id)) &&
-          !skillFor(skill, agentId) &&
+          !carriesTool('skill', skill, carry, agentId) &&
           this.present.has(keptFolder(skill)),
       )
   }
 
   /**
-   * Claude Code's plugin for a step's session: the agent's own skills, Kettu's first when `kettu`,
-   * and the step's. Its folder is named by what it adds, so the step's sessions share it.
+   * Claude Code's plugin for the session of a step or a Bot: the skills it gets, Kettu's first when
+   * `kettu`, and the step's. Its folder is named by what sets it apart, so sessions that get the
+   * same share it and a Bot whose list changes never touches the links of a running session.
    */
-  private async stepPlugin(
+  private async sessionPlugin(
     agentId: AgentId,
     kettu: boolean,
     added: readonly MarketSkill[],
+    carry: BotCarry | null,
   ): Promise<string | null> {
     const ids = new Set(added.map((skill) => skill.id))
+    const given = this.deps
+      .settings()
+      .filter((skill) => this.gives(skill, agentId, carry) || ids.has(skill.id))
     const key = createHash('sha256')
-      .update(JSON.stringify([kettu, [...ids].sort()]))
+      .update(
+        JSON.stringify([kettu, [...ids].sort(), ...(carry ? [given.map((s) => s.id).sort()] : [])]),
+      )
       .digest('hex')
       .slice(0, 12)
     const folder = path.join(
       this.root,
       'claude',
-      `${skillFolder(agentId)}-step-${key}${this.copiesKey()}`,
+      `${skillFolder(agentId)}-${carry ? 'bot' : 'step'}-${key}${this.copiesKey()}`,
     )
     const made = new Map<AgentId, string>()
+    this.handed.add(path.basename(folder))
     await this.queued(async () => {
       const market: [string, string][] = []
-      for (const skill of this.deps.settings()) {
-        if (!this.present.has(keptFolder(skill))) continue
-        if (!skillFor(skill, agentId) && !ids.has(skill.id)) continue
+      for (const skill of given) {
         market.push([skill.name, path.join(this.hand(skill), skill.name)])
       }
       const own = kettu ? this.deps.ownSkills?.() : undefined
@@ -1825,7 +1797,7 @@ export class MarketSkillsService {
       try {
         await this.writeClaudePlugin(made, agentId, folder, linkNames(first, market))
       } catch (error) {
-        this.deps.log('warn', `Could not write a step's skills: ${(error as Error).message}`)
+        this.deps.log('warn', `Could not write a session's skills: ${(error as Error).message}`)
       }
     })
     return made.get(agentId) ?? null
@@ -2142,9 +2114,11 @@ export class MarketSkillsService {
     const root = path.join(this.root, 'claude')
     const current = this.copiesKey()
     for (const name of await readdir(root).catch(() => [])) {
+      if (this.handed.has(name)) continue
       const match = COPIES_PLUGIN.exec(name)
-      if (!match || this.handed.has(name)) continue
-      if (current !== '' && match[0].startsWith(current)) continue
+      if (!BOT_PLUGIN.test(name)) {
+        if (!match || (current !== '' && match[0].startsWith(current))) continue
+      }
       await rm(path.join(root, name), { recursive: true, force: true })
     }
   }

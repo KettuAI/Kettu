@@ -5239,7 +5239,9 @@
       "doneSettings": "settings",
       "doneNoteHeld": "Undo within 10 minutes brings it back as it was",
       "restored": "Restored {{name}}",
-      "restoreFailed": "Could not restore {{name}}: {{error}}"
+      "restoreFailed": "Could not restore {{name}}: {{error}}",
+      "botLoses": "“{{name}}” loses it",
+      "botLosesNote": "Undo puts it back on its list."
     },
     "signOut": {
       "title": "Sign out of {{name}}?",

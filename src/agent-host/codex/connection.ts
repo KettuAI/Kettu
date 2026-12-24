@@ -128,6 +128,13 @@ import {
   type ModeId,
   type Settings,
 } from './config'
+import {
+  CODEX_BUNDLED_COMPUTER_USE_PLUGINS,
+  CODEX_COMPUTER_USE_MCP_SERVERS,
+  extractConfiguredMcp,
+  isRecord,
+  type ConfiguredMcpServers,
+} from './configured-mcp'
 import { estimateMcpServers, estimateSkills } from './context'
 import { CodexRolloutContextTracker, resolveCodexActiveContextTokens } from './context-usage'
 import {
@@ -215,6 +222,7 @@ import {
   ThreadLifecycle,
   type ThreadLifecycleHost,
 } from './thread-lifecycle'
+import { SkillLists, type SkillPlan } from './skill-lists'
 import { firstUserItemText, listedTitle, subagentParentId, subagentTitle } from './thread-titles'
 
 /** What the driver knows of the launch, for the sign-in and sign-out Codex runs in a terminal. */
@@ -413,121 +421,6 @@ function sandboxMode(policy: SandboxPolicy): SandboxMode {
   return 'workspace-write'
 }
 
-/** Codex bundled computer-use plugins disabled whenever Kettu disables native computer use. */
-const CODEX_BUNDLED_COMPUTER_USE_PLUGINS = [
-  'unified-computer-use@openai-bundled',
-  'computer-use@openai-bundled',
-] as const
-
-const CODEX_COMPUTER_USE_PLUGIN_RE = /(?:^|[-_/@])computer[-_]?use(?:$|[-_/@])|cua_repl/i
-const CODEX_COMPUTER_USE_MCP_SERVERS = ['cua_repl', 'cua'] as const
-
-type McpServerTransport = { command: string } | { url: string }
-
-interface ConfiguredMcpServers {
-  /** Every `mcp_servers` key present in the layers Codex will load for this thread. */
-  names: ReadonlySet<string>
-  /** Subset of `names` that are enabled (not explicitly `enabled: false`) in those layers. */
-  enabled: ReadonlySet<string>
-  /** Minimal transport (`command` or `url`) from active layers, preserved on disabled overrides. */
-  transports: ReadonlyMap<string, McpServerTransport>
-  /** Configured plugin ids in active layers matching Codex's computer-use / CUA plugins. */
-  computerUsePlugins: ReadonlySet<string>
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function mcpServerTable(value: unknown): Record<string, unknown> {
-  if (!isRecord(value) || !isRecord(value.mcp_servers)) return {}
-  return value.mcp_servers
-}
-
-function pluginTable(value: unknown): Record<string, unknown> {
-  if (!isRecord(value) || !isRecord(value.plugins)) return {}
-  return value.plugins
-}
-
-function mcpServerTransport(value: unknown): McpServerTransport | null {
-  if (!isRecord(value)) return null
-  const command =
-    typeof value.command === 'string' && value.command.trim() !== '' ? value.command : null
-  const url = typeof value.url === 'string' && value.url.trim() !== '' ? value.url : null
-  if (command && url) return null
-  if (command) return { command }
-  if (url) return { url }
-  return null
-}
-
-/**
- * Extracts the `mcp_servers` keys Codex will load for a thread from `config/read`: all non-project
- * layers (user, system, MDM, CLI) always apply, while `project` layers apply only when the thread
- * trusts the folder. Includes disabled entries because Codex still deep-merges overrides into them.
- */
-function extractConfiguredMcp(
-  response: ConfigReadResponse,
-  projectTrusted: boolean,
-): ConfiguredMcpServers {
-  const names = new Set<string>()
-  const enabledState = new Map<string, boolean>()
-  const transports = new Map<string, McpServerTransport>()
-  const computerUsePlugins = new Set<string>()
-  const effective = mcpServerTable(response.config)
-  const effectivePlugins = pluginTable(response.config)
-  if (Array.isArray(response.layers) && response.layers.length > 0) {
-    const allLayerNames = new Set<string>()
-    const allLayerPlugins = new Set<string>()
-    // Layers are returned highest precedence first; walk lowest-to-highest so overrides win.
-    for (const layer of [...response.layers].reverse()) {
-      const table = mcpServerTable(layer.config)
-      const plugins = pluginTable(layer.config)
-      const active = projectTrusted || layer.name?.type !== 'project'
-      for (const [name, raw] of Object.entries(table)) {
-        allLayerNames.add(name)
-        if (!active) continue
-        names.add(name)
-        if (isRecord(raw) && typeof raw.enabled === 'boolean') {
-          enabledState.set(name, raw.enabled)
-        } else if (!enabledState.has(name)) {
-          enabledState.set(name, true)
-        }
-        const transport = mcpServerTransport(raw)
-        if (transport) transports.set(name, transport)
-      }
-      for (const pluginId of Object.keys(plugins)) {
-        allLayerPlugins.add(pluginId)
-        if (!active) continue
-        if (CODEX_COMPUTER_USE_PLUGIN_RE.test(pluginId)) computerUsePlugins.add(pluginId)
-      }
-    }
-    // Include keys from `config.mcp_servers` that did not originate from any reported layer.
-    for (const [name, raw] of Object.entries(effective)) {
-      if (allLayerNames.has(name)) continue
-      names.add(name)
-      enabledState.set(name, !(isRecord(raw) && raw.enabled === false))
-      const transport = mcpServerTransport(raw)
-      if (transport) transports.set(name, transport)
-    }
-    for (const pluginId of Object.keys(effectivePlugins)) {
-      if (allLayerPlugins.has(pluginId)) continue
-      if (CODEX_COMPUTER_USE_PLUGIN_RE.test(pluginId)) computerUsePlugins.add(pluginId)
-    }
-  } else {
-    for (const [name, raw] of Object.entries(effective)) {
-      names.add(name)
-      enabledState.set(name, !(isRecord(raw) && raw.enabled === false))
-      const transport = mcpServerTransport(raw)
-      if (transport) transports.set(name, transport)
-    }
-    for (const pluginId of Object.keys(effectivePlugins)) {
-      if (CODEX_COMPUTER_USE_PLUGIN_RE.test(pluginId)) computerUsePlugins.add(pluginId)
-    }
-  }
-  const enabled = new Set([...names].filter((name) => enabledState.get(name) !== false))
-  return { names, enabled, transports, computerUsePlugins }
-}
-
 /**
  * Extracts the effective `service_tier` from `config/read`, honoring `projectTrusted` so
  * untrusted project layers cannot override the user's configured tier.
@@ -640,6 +533,7 @@ interface BuiltSessionConfig {
   /** `config/read` response reused when checking Codex's configured `service_tier`. */
   configResponse?: ConfigReadResponse | null
   window?: ThreadWindow
+  skills?: SkillPlan
 }
 
 function sessionConfig(
@@ -701,6 +595,7 @@ function sessionConfig(
     ...(options.disableNativeComputerUse && configured !== null
       ? CODEX_COMPUTER_USE_MCP_SERVERS.filter((name) => configured.names.has(name))
       : []),
+    ...(options.leaveOwnOut ? (configured?.own ?? []) : []),
   ].filter((name) => !used.has(name) && (configured === null || configured.names.has(name)))
   for (const name of new Set(off)) {
     const transport = configured?.transports.get(name)
@@ -720,6 +615,12 @@ function sessionConfig(
       disabledPlugins[pluginId] = { enabled: false }
     }
     config.plugins = disabledPlugins
+  }
+  if (options.leaveOwnOut) {
+    // Codex's apps are the user's own connectors.
+    features.apps = false
+    const plugins = [...(configured?.ownPlugins ?? [])].map((id) => [id, { enabled: false }])
+    config.plugins = { ...(config.plugins as object), ...Object.fromEntries(plugins) }
   }
   return { config, dynamicMcpServers: used }
 }
@@ -1103,7 +1004,12 @@ export class CodexConnection implements AgentConnection {
   /** Startup parse/load `configWarning` notifications with file locations not repeated per thread. */
   private readonly startupConfigWarnings = new Map<string, ConfigWarningNotification>()
   /** The skill folders last set on app-server, as JSON. */
-  private skillRoots: string | null = null
+  private readonly skillLists = new SkillLists({
+    setRoots: (extraRoots) => this.call('skills/extraRoots/set', { extraRoots }),
+    list: (cwd) => this.skills(cwd),
+    isClosed: () => this.isClosed,
+    log: (message) => this.hooks.log('warn', message),
+  })
   private account: AgentAccount | null = null
   /** 最近一次 `account/read` 读到的 ChatGPT 账号原始套餐，用于识别 JWT 是否已刷新或切换。 */
   private lastAuthChatGptPlan: { email: string | null; planType: string } | null = null
@@ -1307,23 +1213,6 @@ export class CodexConnection implements AgentConnection {
   /** A request of app-server outside any thread, such as its plugins and skills. */
   request<T>(method: string, params?: unknown): Promise<T> {
     return this.call<T>(method, params)
-  }
-
-  /**
-   * The folders of the skills Kettu adds, which app-server keeps for the whole process, so each
-   * thread's start sets them only when they changed. A Codex without the request runs without them.
-   */
-  private async setSkillRoots(roots: readonly string[] | undefined): Promise<void> {
-    if (roots === undefined) return
-    const key = JSON.stringify(roots)
-    if (key === this.skillRoots) return
-    try {
-      await this.call('skills/extraRoots/set', { extraRoots: [...roots] })
-    } catch (error) {
-      if (this.isClosed) throw error
-      this.hooks.log('warn', `Could not give Codex Kettu's skills: ${(error as Error).message}`)
-    }
-    this.skillRoots = key
   }
 
   private async call<T>(method: string, params?: unknown): Promise<T> {
@@ -1750,7 +1639,8 @@ export class CodexConnection implements AgentConnection {
     if (
       (options.mcpServers?.length ?? 0) === 0 &&
       (options.projectServers?.length ?? 0) === 0 &&
-      !options.disableNativeComputerUse
+      !options.disableNativeComputerUse &&
+      !options.leaveOwnOut
     ) {
       return { mcp: null, response: null }
     }
@@ -1789,6 +1679,27 @@ export class CodexConnection implements AgentConnection {
     cwd: string,
     options: SessionOptions,
   ): Promise<BuiltSessionConfig> {
+    const skills = await this.skillLists.plan(cwd, options)
+    const built = await this.buildConfigOf(cwd, options)
+    if (skills.off.length === 0) return { ...built, skills }
+    const off = skills.off.map((path) => ({ path, enabled: false }))
+    return { ...built, skills, config: { ...built.config, skills: { config: off } } }
+  }
+
+  /** What a thread opened with, kept so its skills can follow when Kettu adds others. */
+  private noteOpened(
+    record: ThreadRecord,
+    cwd: string,
+    options: SessionOptions,
+    built: BuiltSessionConfig,
+    saved = true,
+  ): void {
+    record.dynamicMcpServers = built.dynamicMcpServers
+    this.windows.opened(record.id, built.window)
+    if (built.skills) this.skillLists.opened(record.id, cwd, options, built.skills, saved)
+  }
+
+  private async buildConfigOf(cwd: string, options: SessionOptions): Promise<BuiltSessionConfig> {
     const [folders, configured] = await Promise.all([
       this.trustRoots(cwd, options),
       this.configuredMcpServers(cwd, options),
@@ -1974,7 +1885,6 @@ export class CodexConnection implements AgentConnection {
     // set to "Follow Codex", omit them so Codex resolves `~/.codex/config.toml` directly.
     const explicitModeId = this.explicitInitialMode(options)
     const explicitMode = explicitModeId ? modeOf(explicitModeId) : null
-    await this.setSkillRoots(options.skillRoots)
     const builtConfig = await this.buildSessionConfig(cwd, options)
     const rawInitialModel =
       !codexProvider && typeof options.initialModel === 'string' ? options.initialModel.trim() : ''
@@ -2023,8 +1933,7 @@ export class CodexConnection implements AgentConnection {
         ),
       options.providerLaunch?.effortLevels,
     )
-    record.dynamicMcpServers = builtConfig.dynamicMcpServers
-    this.windows.opened(record.id, builtConfig.window)
+    this.noteOpened(record, cwd, options, builtConfig, false)
     if (!codexProvider && !record.customProvider && effectiveResponse.serviceTier === null) {
       const configuredTier = await this.configuredServiceTierFallback(
         cwd,
@@ -2073,7 +1982,6 @@ export class CodexConnection implements AgentConnection {
     const resolvedModeId: ModeId | null =
       explicitModeId ?? (known && !followSeen ? known.mode : null)
     const mode = resolvedModeId ? modeOf(resolvedModeId) : null
-    await this.setSkillRoots(options.skillRoots)
     const builtConfig = await this.buildSessionConfig(cwd, options)
     const resumeKnownModel =
       !codexProvider &&
@@ -2133,8 +2041,7 @@ export class CodexConnection implements AgentConnection {
         ),
       options.providerLaunch?.effortLevels,
     )
-    record.dynamicMcpServers = builtConfig.dynamicMcpServers
-    this.windows.opened(record.id, builtConfig.window)
+    this.noteOpened(record, cwd, options, builtConfig)
     if (
       !known &&
       !codexProvider &&
@@ -2566,7 +2473,6 @@ export class CodexConnection implements AgentConnection {
     const resolvedModeId: ModeId | null =
       explicitModeId ?? (source && !followSource ? source.mode : null)
     const mode = resolvedModeId ? modeOf(resolvedModeId) : null
-    await this.setSkillRoots(options.skillRoots)
     const builtConfig = await this.buildSessionConfig(cwd, options)
     const switchingProviderKind =
       !codexProvider &&
@@ -2613,8 +2519,7 @@ export class CodexConnection implements AgentConnection {
       isCustom,
       customEffortLevels,
     )
-    record.dynamicMcpServers = builtConfig.dynamicMcpServers
-    this.windows.opened(record.id, builtConfig.window)
+    this.noteOpened(record, cwd, options, builtConfig)
     if (resolvedModeId !== null) {
       record.followConfigPolicy = false
       record.settings = { ...record.settings, mode: resolvedModeId }
@@ -2873,7 +2778,9 @@ export class CodexConnection implements AgentConnection {
     this.hooks.traffic('out', { method: 'sideQuestion', sessionId })
     // Keep `developerInstructions` identical to the parent thread so OpenAI prompt caching stays
     // warm across the entire inherited history; `SIDE_INSTRUCTIONS` goes in the tail user turn.
-    const builtConfig = await this.buildSessionConfig(cwd, { ...options, mcpServers: servers })
+    const skillRoots = options.skillRoots ?? this.skillLists.rootsOf(sessionId)
+    const sideOptions = { ...options, mcpServers: servers, ...(skillRoots ? { skillRoots } : {}) }
+    const builtConfig = await this.buildSessionConfig(cwd, sideOptions)
     const response = await this.call<ThreadResponse>('thread/fork', {
       threadId: sessionId,
       cwd,
@@ -2903,8 +2810,7 @@ export class CodexConnection implements AgentConnection {
       isCustom,
       customEffortLevels,
     )
-    record.dynamicMcpServers = builtConfig.dynamicMcpServers
-    this.windows.opened(record.id, builtConfig.window)
+    this.noteOpened(record, cwd, sideOptions, builtConfig)
     if (ask.lightweight) {
       record.settings = suggestionSettings(
         record.settings,
@@ -3122,6 +3028,7 @@ export class CodexConnection implements AgentConnection {
   async closeSession(sessionId: string): Promise<void> {
     await this.call('thread/unsubscribe', { threadId: sessionId })
     this.windows.closed(sessionId)
+    this.skillLists.closed(sessionId)
   }
 
   archiveSession(sessionId: string): Promise<UpstreamSync> {
@@ -4605,6 +4512,42 @@ export class CodexConnection implements AgentConnection {
     return this.promptTurn(record, prompt, sent, options)
   }
 
+  /**
+   * Skills Kettu gave another thread since this one opened would show here too: app-server loads
+   * the thread again with those turned off, which keeps its history.
+   */
+  private async followSkills(record: ThreadRecord): Promise<void> {
+    const opened = this.skillLists.stale(record.id)
+    if (!opened?.saved || this.descendantsOf(record.id).some((id) => this.threads.get(id)?.running))
+      return
+    const { cwd, options } = opened
+    const built = await this.buildSessionConfig(cwd, options)
+    const provider =
+      options.providerLaunch?.codexThreadConfig?.modelProvider ??
+      explicitCodexModelProvider(options)
+    await this.call('thread/unsubscribe', { threadId: record.id })
+    await this.resumeThread({
+      threadId: record.id,
+      cwd,
+      config: built.config,
+      ...(provider ? { modelProvider: provider } : {}),
+      ...(record.settings.model ? { model: record.settings.model } : {}),
+      ...developerInstructions(options),
+      excludeTurns: true,
+    })
+    this.noteOpened(record, cwd, options, built)
+    void this.publishCommands(record.id)
+  }
+
+  private startTurn(
+    record: ThreadRecord,
+    input: Parameters<CodexConnection['turnParams']>[1],
+  ): Promise<{ turn: Turn }> {
+    return this.skillLists.startTurn(record.id, () =>
+      this.call('turn/start', this.turnParams(record, input)),
+    )
+  }
+
   private promptTurn(
     record: ThreadRecord,
     prompt: readonly PromptBlock[],
@@ -4613,6 +4556,7 @@ export class CodexConnection implements AgentConnection {
     beforeTurn?: (models: readonly Model[]) => void,
   ): Promise<PromptResult> {
     return this.runTurn(record, async (prompting) => {
+      await this.followSkills(record)
       const models = await this.listModels()
       if (this.cancelPendingTurn(record, prompting)) return null
       beforeTurn?.(models)
@@ -4622,10 +4566,7 @@ export class CodexConnection implements AgentConnection {
         : mode.sandbox.type
       record.activeTurnSandbox = record.sandboxConstrained ? 'workspaceWrite' : turnSandbox
       record.deferredModeSync = false
-      const response = await this.call<{ turn: Turn }>(
-        'turn/start',
-        this.turnParams(record, userInputs(prompt, options)),
-      )
+      const response = await this.startTurn(record, userInputs(prompt, options))
       sent?.(response.turn.id)
       return response.turn.id
     })
@@ -4965,7 +4906,7 @@ export class CodexConnection implements AgentConnection {
     const seq = ++record.skillsSeq
     const [models, skills] = await Promise.all([
       this.listModels(),
-      this.skills(record.cwd).catch((error: unknown) => {
+      this.skills(record.cwd, threadId).catch((error: unknown) => {
         if (!this.isClosed) {
           this.hooks.log('warn', `Could not list Codex's skills: ${(error as Error).message}`)
         }
@@ -4982,17 +4923,18 @@ export class CodexConnection implements AgentConnection {
     this.emitCommands(record, currentModels)
   }
 
-  private async skills(cwd: string | null): Promise<SkillMetadata[]> {
+  private async skills(cwd: string | null, threadId?: string): Promise<SkillMetadata[]> {
     const response = await this.call<SkillsListResponse>(
       'skills/list',
       cwd === null ? {} : { cwds: [cwd] },
     )
-    return response.data.flatMap((entry) => entry.skills)
+    const skills = response.data.flatMap((entry) => entry.skills)
+    return threadId === undefined ? skills : this.skillLists.visible(threadId, skills)
   }
 
   async readContextEstimates(sessionId: string, cwd: string): Promise<ContextEstimates> {
     const [skills, mcpServers] = await Promise.allSettled([
-      this.skills(cwd).then(estimateSkills),
+      this.skills(cwd, sessionId).then(estimateSkills),
       this.mcpPages(sessionId).then(estimateMcpServers),
     ])
     return {
@@ -5047,7 +4989,9 @@ export class CodexConnection implements AgentConnection {
       case 'status':
         return this.answer(record, () => this.statusAnswer(record))
       case 'skills':
-        return this.answer(record, async () => skillsMessage(await this.skills(record.cwd)))
+        return this.answer(record, async () =>
+          skillsMessage(await this.skills(record.cwd, record.id)),
+        )
       case 'mcp':
         return this.answer(record, (signal) => this.mcpAnswer(record, rest, signal))
     }
@@ -5091,11 +5035,10 @@ export class CodexConnection implements AgentConnection {
 
   private review(record: ThreadRecord, target: ReviewTarget): Promise<PromptResult> {
     return this.commandTurn(record, async () => {
-      const response = await this.call<ReviewStartResponse>('review/start', {
-        threadId: record.id,
-        target,
-        delivery: 'inline',
-      })
+      const params = { threadId: record.id, target, delivery: 'inline' }
+      const response = await this.skillLists.startTurn(record.id, () =>
+        this.call<ReviewStartResponse>('review/start', params),
+      )
       return response.turn.id
     })
   }
@@ -5134,10 +5077,9 @@ export class CodexConnection implements AgentConnection {
       await this.call<ThreadGoalSetResponse>('thread/goal/set', { threadId: record.id, ...goal })
       if (await this.goalStarted(record, prompting)) return null
       if (this.cancelPendingTurn(record, prompting)) return null
-      const response = await this.call<{ turn: Turn }>(
-        'turn/start',
-        this.turnParams(record, [{ type: 'text', text: GOAL_CONTINUATION, text_elements: [] }]),
-      )
+      const response = await this.startTurn(record, [
+        { type: 'text', text: GOAL_CONTINUATION, text_elements: [] },
+      ])
       return response.turn.id
     })
   }

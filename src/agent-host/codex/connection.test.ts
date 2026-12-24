@@ -723,12 +723,58 @@ describe('sessions', () => {
     await connection.newSession('/project', { skillRoots: ['/kettu/skills/pdf-1'] })
     await connection.newSession('/project', { hidden: 'options' })
     await connection.newSession('/project', { skillRoots: [] })
-    expect(server.sent('skills/extraRoots/set')).toEqual([
-      { extraRoots: ['/kettu/skills/pdf-1'] },
-      { extraRoots: [] },
-    ])
+    expect(server.sent('skills/extraRoots/set')).toEqual([{ extraRoots: ['/kettu/skills/pdf-1'] }])
     const methods = server.requests.map((request) => request.method)
     expect(methods.indexOf('skills/extraRoots/set')).toBeLessThan(methods.indexOf('thread/start'))
+  })
+
+  it('loads an open thread again before its next turn once another got skills it must not see', async () => {
+    const { server, connection } = await connect()
+    server.on('skills/extraRoots/set', () => ({}))
+    server.on('thread/unsubscribe', () => ({}))
+    const { sessionId } = await connection.newSession('/project', { skillRoots: ['/kettu/a'] })
+    connection.register(sessionId, threadTarget().target)
+    let turns = 0
+    server.on('turn/start', () => {
+      const id = `turn-${++turns}`
+      queueMicrotask(() =>
+        server.notify('turn/completed', { threadId: sessionId, turn: turn(id, 'completed') }),
+      )
+      return { turn: turn(id, 'inProgress') }
+    })
+    await connection.prompt(sessionId, [{ type: 'text', text: 'one' }])
+    expect(server.sent('thread/resume')).toHaveLength(0)
+    server.on('thread/start', () => threadResponse('other'))
+    await connection.newSession('/project', { skillRoots: ['/kettu/b'] })
+    await connection.prompt(sessionId, [{ type: 'text', text: 'two' }])
+    await connection.prompt(sessionId, [{ type: 'text', text: 'three' }])
+    expect(server.sent('thread/unsubscribe')).toEqual([{ threadId: sessionId }])
+    expect(server.sent('thread/resume')).toHaveLength(1)
+  })
+
+  it('leaves the user’s own servers and plugins out of a thread that asks for it, not the project’s', async () => {
+    const { server, connection } = await connect()
+    server.on('config/read', () => ({
+      config: {
+        mcp_servers: { mine: { command: 'mine' }, repo: { command: 'repo' } },
+        plugins: { 'notes@team': { enabled: true } },
+      },
+      layers: [
+        { name: { type: 'project' }, config: { mcp_servers: { repo: { command: 'repo' } } } },
+        {
+          name: { type: 'user' },
+          config: {
+            mcp_servers: { mine: { command: 'mine' } },
+            plugins: { 'notes@team': { enabled: true } },
+          },
+        },
+      ],
+    }))
+    await connection.newSession('/project', { leaveOwnOut: true, projectTrusted: true })
+    const sent = server.sent('thread/start')[0] as { config: Record<string, unknown> }
+    expect(sent.config.mcp_servers).toEqual({ mine: { command: 'mine', enabled: false } })
+    expect(sent.config.plugins).toEqual({ 'notes@team': { enabled: false } })
+    expect(sent.config.features).toMatchObject({ apps: false })
   })
 
   it('passes the Marketplace’s servers in the thread config, leaving out SSE, which Codex lacks', async () => {

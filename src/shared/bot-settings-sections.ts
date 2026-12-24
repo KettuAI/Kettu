@@ -7,6 +7,7 @@ import type { BotGrantAsk, BotGrantRef } from './bots'
 export type BotSettingsPageId =
   | 'role'
   | 'agent'
+  | 'tools'
   | 'projects'
   | 'ssh'
   | 'space'
@@ -21,7 +22,7 @@ export type BotSettingsPageId =
 
 /** The left list's groups, a hairline between each. */
 export const BOT_SETTINGS_PAGE_GROUPS: readonly (readonly BotSettingsPageId[])[] = [
-  ['role', 'agent'],
+  ['role', 'agent', 'tools'],
   ['projects', 'ssh', 'space'],
   ['channels', 'webhooks', 'routines', 'bots'],
   ['notifications', 'limits', 'computer', 'lifecycle'],

@@ -5054,7 +5054,9 @@
       "doneSettings": "设置",
       "doneNoteHeld": "10 分钟内能撤销，原样恢复",
       "restored": "已恢复 {{name}}",
-      "restoreFailed": "没能恢复 {{name}}：{{error}}"
+      "restoreFailed": "没能恢复 {{name}}：{{error}}",
+      "botLoses": "「{{name}}」会用不了它",
+      "botLosesNote": "撤销后会放回它的列表。"
     },
     "signOut": {
       "title": "退出 {{name}} 的登录？",
