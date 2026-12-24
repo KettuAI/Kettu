@@ -620,12 +620,10 @@ function CallRow({
     <Fragment>
       <tr data-failed={failed ? '' : undefined}>
         <td title={monthDayTime(call.at)}>{clockTime(call.at)}</td>
-        <td>
-          <code className="k-mkt-mono k-mcp-call-tool" title={call.tool}>
-            {call.tool}
-          </code>
+        <td className="k-mcp-call-text" title={call.tool}>
+          <code className="k-mkt-mono">{call.tool}</code>
         </td>
-        <td>
+        <td className="k-mcp-call-text">
           {call.sessionId ? (
             <button
               type="button"

@@ -2525,13 +2525,14 @@
   outline: none;
 }
 
-/* Its columns keep their width, so a narrow card scrolls the table inside itself. */
+/* A card narrower than the table's least width scrolls it inside itself. */
 .k-mcp-calls-scroll {
   overflow-x: auto;
 }
 
 .k-mcp-calls {
   width: 100%;
+  min-width: calc(38rem * var(--ui-scale));
   border-collapse: collapse;
   font-size: calc(0.8125rem * var(--ui-scale));
 }
@@ -2555,9 +2556,10 @@
   text-align: end;
 }
 
-.k-mcp-call-tool {
-  display: block;
-  max-width: 16rem;
+/* The tool and the session share what the other columns leave, however long their text is. */
+.k-mcp-calls .k-mcp-call-text {
+  width: 50%;
+  max-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -2566,7 +2568,7 @@
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
-  max-width: 16rem;
+  max-width: 100%;
 }
 
 .k-mcp-session span {
