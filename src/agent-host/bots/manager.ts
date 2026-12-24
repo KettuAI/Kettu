@@ -8877,6 +8877,9 @@ export class BotManager {
     const { blocks, openingText } = userBlocksOf(params)
     const hadMain = Boolean(bot.mainSessionId)
     const into = options.into && this.openChatOf(bot, options.into)?.id
+    if (options.into && !into) {
+      throw new HostError('conflict', t('bot.handoff.chatClosed', { name: bot.name }))
+    }
     const { sessionId, release } = into
       ? await this.ensureChatSessionForSend(bot.id, into, openingText, undefined)
       : await this.ensureMainSessionForSend(bot.id, openingText, {

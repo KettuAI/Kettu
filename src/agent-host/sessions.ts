@@ -412,6 +412,7 @@ import type { RoutineAnswer, RoutineAsk } from './routines/tools'
 import type { McpAnswer, McpAsk } from './marketplace/mcp-tools'
 import type { ExtensionAnswer, ExtensionAsk } from './marketplace/extension-tools'
 import { chatTurnOf, channelDataBlocks, senderBlock, type ChatTurn } from './bots/channel-chats'
+import { isInBotWorkspace } from './bots/own-workspace'
 import {
   checksPassed,
   CHECKS_FAILED_TEXT,
@@ -3668,7 +3669,7 @@ export class SessionManager {
     return false
   }
 
-  private *allRecords(): IterableIterator<SessionRecord> {
+  *allRecords(): IterableIterator<SessionRecord> {
     yield* this.records.values()
     for (const live of this.live.values()) yield live.record
   }
@@ -14149,6 +14150,8 @@ export class SessionManager {
       currentBranch?: boolean
       /** Set false to skip adding the folder to the main sidebar project list (used by Bot extra folders). */
       registerProject?: boolean
+      /** No project was named, so it works where its starter does. */
+      inStarterFolder?: boolean
       /**
        * Optional authorized grant roots that must contain the resolved `projectPath` via realpath
        * (enforced for remote Bot subdirectory dispatches to prevent symlink escapes).
@@ -14398,7 +14401,9 @@ export class SessionManager {
         requestedExistingWorktree.path,
       )
     }
-    if (!isScratch && params.registerProject !== false) {
+    const staysOut =
+      params.inStarterFolder === true && (await isInBotWorkspace(projectPath, this.deps))
+    if (!isScratch && params.registerProject !== false && !staysOut) {
       await projects.add(projectPath)
     }
     const projectOwner =
@@ -42392,6 +42397,7 @@ export class SessionManager {
       agentId,
       projectPath: resolvedTarget,
       ...(!detached && sameProject && sameHost ? { parentId: callerId } : {}),
+      inStarterFolder: params.projectPath === undefined,
       ...(existingWorktree ? { existingWorktree } : {}),
       options,
       prompt: [{ type: 'text', text: params.prompt }],
@@ -45336,6 +45342,11 @@ export class SessionManager {
     // The sidebar lists only active projects, so restore or re-add the owning project if needed.
     const { projectPath } = record
     const { projects, platform } = this.deps
+    // Never auto-register a Bot workspace or extra folder as a sidebar project on unarchive.
+    const isBotNonProject =
+      record.origin === 'bot_work' ||
+      (record.origin === 'routine' && record.bot !== undefined) ||
+      (await isInBotWorkspace(projectPath, this.deps))
     if (typeof projects.find === 'function') {
       const hasFindPrimary = typeof projects.findPrimary === 'function'
       const explicitOwner =
@@ -45349,9 +45360,6 @@ export class SessionManager {
           : undefined) ??
         projects.find(projectPath) ??
         explicitOwner
-      // Never auto-register a Bot workspace or extra folder as a sidebar project on unarchive.
-      const isBotNonProject =
-        record.origin === 'bot_work' || (record.origin === 'routine' && record.bot !== undefined)
       if (!owner && !this.isScratchRecord(record) && !isBotNonProject) {
         await this.deps.projects.add(projectPath)
       } else if (
@@ -45363,12 +45371,7 @@ export class SessionManager {
       }
     } else {
       const listed = this.owningProjectOf(record) !== undefined
-      if (
-        !listed &&
-        !this.isScratchRecord(record) &&
-        record.origin !== 'bot_work' &&
-        !(record.origin === 'routine' && record.bot !== undefined)
-      ) {
+      if (!listed && !this.isScratchRecord(record) && !isBotNonProject) {
         await this.deps.projects.add(projectPath)
       }
     }

@@ -128,6 +128,8 @@ export class Projects {
   private pinnedSessionOrder: string[] | undefined
   private pinnedProjectOrder: string[] | undefined
   private followedMoves: string[] = []
+  /** Whether the Bots' own folders listed by mistake were looked for. */
+  botWorkspacesSorted = false
   private missing = new Map<string, boolean>()
   private listeners = new Set<
     (projects: Project[], noProject: NoProject, projectGroups: ProjectGroup[]) => void
@@ -275,6 +277,7 @@ export class Projects {
     const loadedPinnedOrder = this.normalizePinnedProjectOrder(file.pinnedProjectOrder ?? [])
     this.pinnedProjectOrder = loadedPinnedOrder.length > 0 ? loadedPinnedOrder : undefined
     this.followedMoves = [...(file.followedMoves ?? [])]
+    this.botWorkspacesSorted = file.botWorkspacesSorted === true
     this.iconDataUrls.clear()
     await Promise.all([this.hydrateIcons(), this.refreshMissing(false)])
   }
@@ -1442,6 +1445,11 @@ export class Projects {
     this.changed()
   }
 
+  noteBotWorkspacesSorted(): void {
+    this.botWorkspacesSorted = true
+    this.changed()
+  }
+
   /** Hides a project from the sidebar while keeping its record, settings and history. */
   archive(record: ProjectRecord): Project {
     if (record.archivedAt !== undefined) return this.toProject(record)
@@ -1759,6 +1767,7 @@ export class Projects {
         ? { pinnedProjectOrder: [...this.pinnedProjectOrder] }
         : {}),
       ...(this.followedMoves.length > 0 ? { followedMoves: [...this.followedMoves] } : {}),
+      ...(this.botWorkspacesSorted ? { botWorkspacesSorted: true } : {}),
     })
     this.notify()
   }
