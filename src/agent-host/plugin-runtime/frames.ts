@@ -29,6 +29,7 @@ export interface PluginFramesDeps {
   ask: PluginViews['ask']
   context(pluginId: string, place: PluginViewPlace): Promise<PluginViewContext | null>
   subject: PluginViews['subject']
+  /** The language set on this host, for a window that did not say its own. */
   locale(): Locale
   open(portId: string): boolean
   send(portIds: string[], event: HostEvent): void
@@ -81,7 +82,12 @@ export class PluginFrames {
   }
 
   /** Tells the script what one of its pages said, in the order the page said it. */
-  async say(id: string, portId: string, message: string): Promise<PluginFrameSaid> {
+  async say(
+    id: string,
+    portId: string,
+    message: string,
+    locale: Locale = this.deps.locale(),
+  ): Promise<PluginFrameSaid> {
     const frame = this.frames.get(id)
     if (frame?.portId !== portId || !this.declares(frame)) return GONE
     if (frame.unanswered >= UNANSWERED) {
@@ -92,7 +98,7 @@ export class PluginFrames {
     const told: Omit<PluginFrameMessage, 'context'> = {
       view,
       params,
-      locale: this.deps.locale(),
+      locale,
       frame: id,
       message: JSON.parse(message) as unknown,
     }

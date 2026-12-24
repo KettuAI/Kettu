@@ -8,6 +8,11 @@ export const DRAFTS_CHARS = 64 * 1024 * 1024
 export const DRAFTS_MAX = 200
 /** How long an edit nobody came back for is kept. */
 export const DRAFT_MS = 30 * 24 * 60 * 60 * 1000
+/**
+ * How long one must have been found too old before it goes. A wrong clock, now or when it was kept,
+ * makes an edit of today look old, and this is the time to come back for it.
+ */
+export const DRAFT_STALE_MS = 7 * 24 * 60 * 60 * 1000
 
 export interface DraftRow {
   key: string
@@ -18,6 +23,8 @@ export interface DraftRow {
   slot: string
   at: number
   size: number
+  /** When it was first found too old, by the clock then. */
+  staleAt?: number
 }
 
 /** Where drafts lie. Each call is one step: no other window's comes in between. */
@@ -27,6 +34,8 @@ export interface DraftStorage {
   remove(keys: readonly string[]): Promise<void>
   /** Gives the draft at `key` to `row`, in one step; null when another window took it. */
   move(key: string, row: DraftRow): Promise<unknown>
+  /** Sets, or with null clears, `staleAt` of the rows still at `keys`. */
+  mark(keys: readonly string[], staleAt: number | null): Promise<void>
 }
 
 export interface Drafts {
@@ -34,7 +43,9 @@ export interface Drafts {
   drop(id: string, slot: string): Promise<void>
   /** Takes the artifact's edits of windows that are gone, the newest of each slot not in `held`. */
   claim(id: string, held: readonly string[]): Promise<{ slot: string; draft: unknown }[]>
-  /** Removes what is too old, and the oldest of what is too much. */
+  /**
+   * Removes what is too old, and the oldest of what is too much, save what a window open now keeps.
+   */
   prune(): Promise<void>
 }
 
@@ -50,15 +61,30 @@ export function createDrafts({ client, storage, live, now = Date.now }: DraftsOp
   const keyOf = (id: string, slot: string): string => `${client}\0${id}\0${slot}`
 
   const prune = async (): Promise<void> => {
+    // The rows first: a window that kept one of them was open by then, so `live` tells of it.
     const rows = (await storage.rows()).sort((a, b) => b.at - a.at)
+    const open = await live()
+    // Without this window among them, the windows open are not known, and nothing goes.
+    if (!open.has(client)) return
+    const time = now()
     let chars = 0
-    const gone = rows.filter((row, i) => {
+    const gone: string[] = []
+    const stale: string[] = []
+    const fresh: string[] = []
+    rows.forEach((row, i) => {
       chars += row.size
-      // The newest stays however large it is.
-      if (i === 0) return false
-      return i >= DRAFTS_MAX || chars > DRAFTS_CHARS || now() - row.at > DRAFT_MS
+      const { key, staleAt } = row
+      const kept = open.has(row.client)
+      const old = !kept && time - row.at > DRAFT_MS
+      // The newest stays however large it is, though not however old.
+      const over = !kept && i > 0 && (i >= DRAFTS_MAX || chars > DRAFTS_CHARS)
+      if (over || (old && staleAt !== undefined && time - staleAt >= DRAFT_STALE_MS)) gone.push(key)
+      else if (old && (staleAt === undefined || staleAt > time)) stale.push(key)
+      else if (!old && staleAt !== undefined) fresh.push(key)
     })
-    if (gone.length > 0) await storage.remove(gone.map((row) => row.key))
+    if (stale.length > 0) await storage.mark(stale, time)
+    if (fresh.length > 0) await storage.mark(fresh, null)
+    if (gone.length > 0) await storage.remove(gone)
   }
 
   return {
@@ -77,6 +103,7 @@ export function createDrafts({ client, storage, live, now = Date.now }: DraftsOp
       for (const row of left) {
         if (held.includes(row.slot) || taken.has(row.slot)) continue
         const mine = { ...row, key: keyOf(id, row.slot), client }
+        delete mine.staleAt
         const draft = await storage.move(row.key, mine)
         if (draft != null) taken.set(row.slot, draft)
       }

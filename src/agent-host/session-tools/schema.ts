@@ -202,7 +202,7 @@ const DETACH: Schema = {
 const NOW: Schema = {
   type: 'boolean',
   default: false,
-  description: 'Steer/interrupt running turn; false queues.',
+  description: 'Steer/interrupt running turn; false interrupts nothing.',
 }
 
 const CASCADE: Schema = {

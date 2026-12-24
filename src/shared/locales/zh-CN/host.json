@@ -91,7 +91,7 @@
     "importedResumableDescription": "更早的对话正文保存在 {{agent}} 内部。发送下一条消息即可原地续接该会话。",
     "importedReplicaTitle": "已导入 {{agent}} 历史对话副本",
     "importedReplicaDescription": "历史对话已导入为只读副本。发送消息即可由所选智能体携带上下文继续对话。",
-    "importedOlderOmittedTitle": "未导入更早的消息",
+    "importedOlderOmittedTitle": "更早的内容没有导入",
     "importedOlderOmittedDescription": "仅导入了最近 {{count}} 条消息，完整对话仍保存在 {{agent}} 中。",
     "untitled": "未命名会话",
     "title": {
@@ -817,6 +817,7 @@
     "cliWindowsShimBoth": "{{agent}} 找到的 {{path}} 是 Windows 脚本垫片，无法直接运行。Windows 下需要原生版 `{{exe}}`，请通过 `{{winget}}` 或官方 PowerShell 安装脚本（`{{script}}`）安装，或在「设置 › Harness」中手动指定 `{{exe}}`。",
     "cliWindowsShimWinget": "{{agent}} 找到的 {{path}} 是 Windows 脚本垫片，无法直接运行。Windows 下需要原生版 `{{exe}}`，请通过 `{{winget}}` 安装，或在「设置 › Harness」中手动指定 `{{exe}}`。",
     "cliWindowsShimScript": "{{agent}} 找到的 {{path}} 是 Windows 脚本垫片，无法直接运行。Windows 下需要原生版 `{{exe}}`，请通过官方 PowerShell 安装脚本（`{{script}}`）安装，或在「设置 › Harness」中手动指定 `{{exe}}`。",
+    "cliWindowsShimNpm": "{{detail}}这一份是用 npm 装的，也可以运行 `{{command}}` 更新，新版自带原生程序。",
     "cliFailed": "{{agent}} 无法读取它的程序的版本：{{reason}}",
     "cliOutdated": "{{agent}} 需要 {{command}} {{required}} 或更高版本，当前安装的是 {{installed}}。请在「设置 › Harness」中更新。",
     "notInstalledByKettu": "{{agent}} 不由 Kettu 安装。",

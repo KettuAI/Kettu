@@ -71,7 +71,7 @@ import { commandOf, failureOf, lastLine, stepOf, type OperationKind } from './sy
 const DOT: Record<JourneyTone, string> = {
   todo: 'bg-surface text-tertiary shadow-[0_0_0_1.5px_var(--border-strong)]',
   done: 'bg-success text-(--bg-surface)',
-  now: 'bg-(--primary-foreground) text-(--bg-surface) shadow-[0_0_0_4px_var(--primary-from)]',
+  now: 'bg-(--control-on) text-(--bg-surface) shadow-[0_0_0_4px_color-mix(in_srgb,var(--control-on)_16%,transparent)]',
   fail: 'bg-danger text-(--bg-surface) shadow-[0_0_0_4px_color-mix(in_srgb,var(--danger)_16%,transparent)]',
   hold: 'bg-warning text-(--bg-surface) shadow-[0_0_0_4px_color-mix(in_srgb,var(--warning)_16%,transparent)]',
   merged: 'bg-merged text-(--bg-surface)',
@@ -174,7 +174,7 @@ export function Journey({
 }
 
 const TILE: Record<NextTone, string> = {
-  primary: 'text-(--primary-foreground)',
+  primary: 'text-(--control-on)',
   danger: 'text-danger',
   warning: 'text-warning',
   success: 'text-success',

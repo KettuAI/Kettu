@@ -8,6 +8,7 @@ import {
 } from '@shared/plugin-refs'
 import type { PluginViewError } from '@shared/plugin-views'
 import { errorMessage, hostAt } from '@renderer/lib/host'
+import { currentLocale } from '@renderer/lib/i18n'
 import { usePluginRefs } from '@renderer/stores/plugin-refs'
 
 // How long the typing rests before the plugins are asked, so a word is not searched letter by letter.
@@ -88,6 +89,7 @@ export function usePluginMentions(hostId: string | null, query: string | null): 
         pluginId: source.pluginId,
         source: decl.id,
         query: typed.slice(0, PLUGIN_REF_LIMITS.query),
+        locale: currentLocale(),
       })
         .then(
           (result): Answer =>

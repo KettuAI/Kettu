@@ -36,6 +36,7 @@ import {
 import { isBotReplyFile, type BotReplyFile } from './bot-reply-files'
 import { parseFromChannel, type FromChannel } from './from-channel'
 import type { Platform } from './platform'
+import type { PluginItemRef } from './plugin-item-ref'
 import {
   isPluginApproval,
   isPluginRewritten,
@@ -673,6 +674,10 @@ export interface QueuedPrompt {
    * `'directive'` for active follow-up task instructions (e.g. `send_message`).
    */
   interSessionKind?: InterSessionKind
+  /** Sent with `now`, so it may stop what the agent does. */
+  now?: true
+  /** The entry it had in a turn that was cut off before the agent read it. */
+  steeredEntry?: string
   /**
    * Set while the end of the app kept a message from its agent: the entry it had in the thread.
    * Continuing the session sends it instead of asking the agent to go on.
@@ -3239,9 +3244,7 @@ export type ContentRef =
   | { kind: 'terminal'; terminalId: string; name: string }
   | { kind: 'page'; tabId: string; name: string }
   | { kind: 'device'; deviceId: string; name: string }
-  // An item a plugin's mention source offered that the user chose: the plugin adds its content to
-  // the message when it is sent. `word` is what the text names it by after the `@`.
-  | { kind: 'plugin'; pluginId: string; source: string; item: string; word: string; name: string }
+  | PluginItemRef
   | { kind: 'unsupported'; label: string }
 
 export interface Attachment {

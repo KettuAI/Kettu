@@ -121,23 +121,26 @@ export function TestNotification() {
   }
   return (
     <>
-      {unsupported && (
-        <span role="status" className="k-error k-muted">
-          {unsupportedText()}
-        </span>
-      )}
       <span role="status" className="sr-only">
         {sent ? t('notifications.sent') : ''}
       </span>
-      <ControlError error={error} />
       <SetButton
         loading={busy}
-        title={unsupported ? unsupportedText() : undefined}
         icon={sent ? <Icon icon={Tick02Icon} size={14} /> : undefined}
         onClick={() => void run()}
       >
         {t('notifications.test')}
       </SetButton>
+      {unsupported && (
+        <span role="status" className="k-notify__reason">
+          {unsupportedText()}
+        </span>
+      )}
+      {error && (
+        <span role="alert" className="k-notify__reason" data-error="">
+          {error}
+        </span>
+      )}
     </>
   )
 }
