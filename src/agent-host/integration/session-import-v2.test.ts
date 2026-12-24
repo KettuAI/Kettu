@@ -771,7 +771,7 @@ describe('Session Import 2.0 host engine (#8559 + #8300)', () => {
       acpSessionId: 'claude-large-1',
       projectPath: project,
       continueWithAgentId: 'fake-agent',
-    }
+    } as const
     const imported = await port.request('sessions.import', params)
     expect(imported).toMatchObject({
       title: 'The oldest prompt',
