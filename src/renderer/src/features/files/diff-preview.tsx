@@ -35,7 +35,7 @@ import { LineCounts } from '@renderer/features/git/parts/counts'
 import { useWideEnough } from '@renderer/features/session/markdown/use-wide-enough'
 import { PaneContext, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
 import { isMac, isMod } from '@renderer/lib/platform'
-import { setDiffStyle, useDiffStyle, type DiffStyle } from '@renderer/stores/diff-style'
+import { setFileDiffStyle, useFileDiffStyle, type DiffStyle } from '@renderer/stores/diff-style'
 import {
   diffId,
   diffKey,
@@ -420,17 +420,17 @@ function PassedOver({
   )
 }
 
-/** Between one column and the old and new file side by side, for every diff on this device. */
+/** Between one column and the old and new file side by side, for full-file diff tabs on this device. */
 function DiffStyleToggle() {
   const { t } = useTranslation('files')
-  const style = useDiffStyle((s) => s.style)
+  const style = useFileDiffStyle((s) => s.style)
   return (
     <SegmentedControl<DiffStyle>
       aria-label={t('diff.style')}
       variant="tray"
       size="md"
       value={style}
-      onChange={setDiffStyle}
+      onChange={setFileDiffStyle}
       options={[
         {
           value: 'split',
@@ -491,7 +491,7 @@ function Changes({
   const changes = useMemo(() => diffChanges(fileDiff), [fileDiff])
   const [box, setBox] = useState<HTMLDivElement | null>(null)
   const wide = useWideEnough(box, SPLIT_MIN_WIDTH)
-  const chosen = useDiffStyle((s) => s.style)
+  const chosen = useFileDiffStyle((s) => s.style)
   // A file with one side has nothing to lay beside it.
   const oneSided = fileDiff.type === 'new' || fileDiff.type === 'deleted'
   const isSplit = wide && !oneSided && chosen === 'split'
