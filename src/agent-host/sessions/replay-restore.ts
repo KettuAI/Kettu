@@ -280,11 +280,12 @@ export function setActivityAside(live: Live): void {
   live.activity = new ToolActivity()
 }
 
-/** Puts back what a reset thread had beside its entries, which are in it again. */
+/**
+ * Puts back what a reset thread had beside its entries, which are in it again. The scope is the one
+ * from before, which `joinScopes` completes once the entries that came since are there as well.
+ */
 export function restoreState(live: Live, before: SubagentBefore, changed: Iterable<string>): void {
-  const scope = live.scope
   Object.assign(live, before.state)
-  live.scope = joinScopes(before.state.scope, scope, live)
   for (const id of changed) live.dirty.add(id)
   // A write under way as the replay began failed since, so nothing says what the store has.
   if (live.writeFailures > before.writeFailures) live.rewrite = true

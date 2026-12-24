@@ -2,12 +2,13 @@
 // Files pane lists or shows may have changed on disk: inside git or outside it, after an agent's
 // edit or another program's.
 
-import { watch as fsWatch, type FSWatcher } from 'node:fs'
+import type { FSWatcher } from 'node:fs'
 import path from 'node:path'
 import type { FileList } from '@shared/files'
 import type { Platform } from '@shared/platform'
 import type { WatchFn } from './git/watch'
 import { pathKey } from './paths'
+import { WatchedFolderGoneError, watchUntilGone, whenBack } from './watch-until-gone'
 
 export interface FilesWatchesOptions {
   platform: Platform
@@ -109,7 +110,7 @@ export class FilesWatches {
       debounceMs: this.options.debounceMs ?? DEBOUNCE_MS,
       intervalMs: this.options.intervalMs ?? INTERVAL_MS,
       folderLimit: this.options.folderLimit ?? FOLDER_LIMIT,
-      watch: this.options.watch ?? (fsWatch as unknown as WatchFn),
+      watch: this.options.watch ?? watchUntilGone,
       onChange: (names) => {
         const project = this.projects.get(key)
         if (!project) return
@@ -117,6 +118,13 @@ export class FilesWatches {
       },
       onError: (error) =>
         this.options.log('warn', `Watching the files of ${root} failed: ${error.message}`),
+      onBack: () => {
+        const project = this.projects.get(key)
+        if (project?.watch !== watch) return
+        watch.close()
+        project.watch = this.start(key, root, watch)
+        this.notify(root)
+      },
     })
     if (before) watch.takeFrom(before)
     return watch
@@ -132,6 +140,8 @@ interface FolderWatchOptions {
   watch: WatchFn
   onChange(names: readonly string[] | null): void
   onError(error: Error): void
+  /** The folder was deleted while it was watched, and exists again. */
+  onBack(): void
 }
 
 /** One project folder's watchers and the rules for which of their changes count. */
@@ -281,8 +291,11 @@ class FolderWatch {
     watcher.on('error', (error: Error) => {
       watcher.close()
       if (this.watchers.get(folder) === watcher) this.watchers.delete(folder)
-      if (folder === '') this.fail(error)
-      else this.trigger()
+      if (folder !== '') return this.trigger()
+      this.fail(error)
+      if (error instanceof WatchedFolderGoneError) {
+        whenBack(this.options.root, () => !this.closed, this.options.onBack)
+      }
     })
     this.watchers.set(folder, watcher)
   }

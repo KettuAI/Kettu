@@ -2913,6 +2913,9 @@
   },
   "bot": {
     "mainChat": "Main chat",
+    "handoff": {
+      "chatClosed": "{{name}}’s chat was closed before the message got there, so nothing was sent. Send it again."
+    },
     "groups": {
       "tooMany": "You can create at most {{max}} Bot groups on this computer",
       "missing": "Bot group not found",

@@ -4,7 +4,7 @@
 // 优先通过 fs.watch + 防抖 + 轮询兜底读取 `<geminiDir>/<appDataDir>/brain/<coordinatorId>/.system_generated/swarm/`；
 // 当磁盘目录不存在（远端执行、历史回放或测试场景）时，根据观测到的 ACP 工具调用合成 `source: 'acp_fallback'` 快照。
 
-import { watch, type FSWatcher } from 'node:fs'
+import type { FSWatcher } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -36,6 +36,7 @@ import {
   isSafeAgyAppDataDir,
   isSafeAgySessionId,
 } from './agy-store'
+import { watchUntilGone } from '../watch-until-gone'
 
 /** 默认文件系统变更防抖窗口（毫秒）。 */
 export const DEFAULT_SWARM_DEBOUNCE_MS = 200
@@ -951,7 +952,7 @@ export class AgySwarm {
       tracker.watchedDir = null
     }
     try {
-      const watcher = watch(dir, { persistent: false }, () => {
+      const watcher = watchUntilGone(dir, { persistent: false }, () => {
         this.scheduleRead(tracker, this.debounceMs)
       })
       watcher.on('error', () => {

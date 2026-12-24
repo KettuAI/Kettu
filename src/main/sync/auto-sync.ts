@@ -1,8 +1,9 @@
 // When cloud sync runs by itself: once at the start, after sleep and when the network is back, every
 // half hour, and once local changes have settled. It only decides when; ConfigSyncService syncs.
 
-import { watch, type FSWatcher } from 'node:fs'
+import type { FSWatcher } from 'node:fs'
 import { networkInterfaces } from 'node:os'
+import { watchUntilGone } from '../../agent-host/watch-until-gone'
 
 /** Between two looks at the cloud while nothing else asks for one. */
 export const PULL_INTERVAL_MS = 30 * 60_000
@@ -190,7 +191,7 @@ export class AutoSync {
     for (const folder of this.deps.folders) {
       if (this.watchers.has(folder)) continue
       try {
-        const watcher = watch(folder, { persistent: false }, () => this.localChanged())
+        const watcher = watchUntilGone(folder, { persistent: false }, () => this.localChanged())
         watcher.on('error', () => {
           watcher.close()
           this.watchers.delete(folder)
