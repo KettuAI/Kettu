@@ -136,3 +136,36 @@ describe('the references of a text', () => {
     expect(found).toBeGreaterThan(100)
   })
 })
+
+describe('deferred scripts of the head', () => {
+  const script = '<script defer src="app.js"></script>'
+  const moved = '<script>start()</script>'
+
+  it('go before the real end of the body, not before text that looks like it', async () => {
+    const library = `<script>const end = "</head></body>"</script>`
+    const rest = '<style>/* </body> */</style><!-- </head></body> -->'
+    const files = {
+      'index.html': `<head>${library}${rest}${script}</head><body><p>Hi</p>${library}</body></html>`,
+      'app.js': 'start()',
+    }
+    expect((await inlined(files)).page).toBe(
+      `<head>${library}${rest}</head><body><p>Hi</p>${library}${moved}</body></html>`,
+    )
+  })
+
+  it('go before it when a file put in the page holds the text too', async () => {
+    const files = {
+      'index.html': `<head><script src="lib.js"></script>${script}</head><body>Hi</body >`,
+      'lib.js': 'wrap("</body>")',
+      'app.js': 'start()',
+    }
+    expect((await inlined(files)).page).toBe(
+      `<head><script>wrap("</body>")</script></head><body>Hi${moved}</body >`,
+    )
+  })
+
+  it('go to the end of a page that does not close its body', async () => {
+    const files = { 'index.html': `<head>${script}</head><p>Hi`, 'app.js': 'start()' }
+    expect((await inlined(files)).page).toBe(`<head></head><p>Hi${moved}`)
+  })
+})
