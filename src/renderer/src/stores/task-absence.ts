@@ -8,7 +8,9 @@ import { useTasksStore } from './tasks'
 import { openTask } from './view'
 
 export type TaskAbsence =
-  | { kind: 'loading' | 'gone' }
+  | { kind: 'loading' }
+  /** Every list it may be on was read without it. */
+  | { kind: 'gone' }
   /** Its computer is not connected. */
   | { kind: 'away' }
   /** A list it may be on failed to load. */
