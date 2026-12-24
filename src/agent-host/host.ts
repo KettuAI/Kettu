@@ -1692,7 +1692,11 @@ export class AgentHost {
       create: (draft, by) => this.routines.create(draft, by),
       update: (routineId, changes, by) => this.routines.update(routineId, changes, by),
       delete: (routineId) => this.routines.delete(routineId),
-      runNow: (routineId, by) => this.routines.runNow(routineId, by),
+      runNow: async (routineId, by, sessionId) => {
+        const run = await this.routines.runNow(routineId, by)
+        this.sessions.followedBrowser.workStarted(run.id, { sessionId })
+        return run
+      },
       holdOf: (sessionId) => this.sessions.routineHold(sessionId),
       agents: () => this.agents.statuses(),
       agentOptions: (agentId) => this.toolAgentOptions(agentId),
@@ -3528,6 +3532,7 @@ export class AgentHost {
       portDevice: (portId) => this.hub.deviceOf(portId),
       browserInUse: (id) =>
         browserInUse(this.sessions.browserSender(id), this.hub, this.browserRoutes.get(id)),
+      hasOwnBrowser: options.hasMainBrowser === true,
       hasLocalPort: () => this.hub.hasLocalWindowPort(),
       threads: this.threads,
       agentFile: (sessionId, file) =>
@@ -4312,6 +4317,8 @@ export class AgentHost {
           if (params.worktree || params.level !== 'read') await this.env.ready()
           return this.sessions.createBotWorkSession(params)
         },
+        workAsked: (requestId, sessionId) =>
+          this.sessions.followedBrowser.workStarted(requestId, { sessionId }),
         sendMessage: async (sessionId, content, options) => {
           const { portId, device, ...queueOptions } = options ?? {}
           await this.sessions.queue(
@@ -4952,6 +4959,7 @@ export class AgentHost {
       },
       tasks: {
         start: (params, from, given) => this.tasks.start(params, from, given),
+        started: (taskId, portId) => this.sessions.followedBrowser.workStarted(taskId, { portId }),
         pastRuns: (workflowId) => this.tasks.pastRuns(workflowId),
         draftIds: () => this.tasks.draftIds(),
       },
@@ -12008,7 +12016,11 @@ export class AgentHost {
       }),
       'routines.setDelivery': async ({ routineId, to }) =>
         routines.setDelivery(routineId, to && (await this.bots.routineResults.pick(to))),
-      'routines.runNow': ({ routineId }) => routines.runNow(routineId),
+      'routines.runNow': async ({ routineId }, { portId }) => {
+        const run = await routines.runNow(routineId)
+        sessions.followedBrowser.workStarted(run.id, { portId })
+        return run
+      },
       'routines.answerChange': ({ sessionId, entryId, decision }, { device }) =>
         this.sessions.answerRoutine(sessionId, entryId, decision, fromDevice(device)),
       'routines.cancelRun': ({ runId }) => routines.cancelRun(runId),
@@ -12340,35 +12352,17 @@ export class AgentHost {
         text: await this.workflowSuggestions.file(id),
       }),
       'workflows.answerSuggestion': async (
-        {
-          id,
-          answer,
-          reason,
-          agentId,
-          options,
-          permissionMode,
-          stepModel,
-          maxRounds,
-          maxDurationMinutes,
-          worktree,
-          language,
-        },
-        { device },
+        { id, answer, reason, ...first },
+        { device, portId },
       ) => {
         const from = fromDevice(device)
         switch (answer) {
           case 'start': {
-            const first = {
-              ...(agentId ? { agentId } : {}),
-              ...(options ? { options } : {}),
-              ...(permissionMode ? { permissionMode } : {}),
-              ...(stepModel ? { stepModel } : {}),
-              ...(maxRounds !== undefined ? { maxRounds } : {}),
-              ...(maxDurationMinutes !== undefined ? { maxDurationMinutes } : {}),
-              ...(worktree !== undefined ? { worktree } : {}),
-              ...(language ? { language } : {}),
-            }
-            const { view, done } = await this.workflowSuggestions.start(id, first, from)
+            const { view, done } = await this.workflowSuggestions.start(
+              id,
+              { ...first, portId },
+              from,
+            )
             void done.catch((error: unknown) =>
               this.diagnostics.log(
                 'warn',
@@ -12425,8 +12419,12 @@ export class AgentHost {
         return [...ids].flatMap((id) => (sessions.has(id) ? [sessions.summary(id)] : []))
       },
       'tasks.checkRoles': (params) => this.tasks.checkRoles(params),
-      'tasks.start': ({ from, requestId, ...params }) =>
-        startTaskOnce(sessions.sends, this.tasks, requestId, () => this.tasks.start(params, from)),
+      'tasks.start': ({ from, requestId, ...params }, { portId }) =>
+        startTaskOnce(sessions.sends, this.tasks, requestId, async () => {
+          const task = await this.tasks.start(params, from)
+          sessions.followedBrowser.workStarted(task.id, { portId })
+          return task
+        }),
       'tasks.review': ({ taskId, roundId, approve, note }) =>
         this.tasks.review(taskId, roundId, approve, note ?? null),
       'tasks.answer': ({ taskId, roundId, outcome, note }) =>

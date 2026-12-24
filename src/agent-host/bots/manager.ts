@@ -2743,6 +2743,13 @@ export class BotManager {
     return this.handoffs.get(this.mainTurns.handoffOf(sessionId) ?? '')
   }
 
+  /** Names the session work was asked for in: for a hand-off's turn in a chat, the one it is from. */
+  private tellWorkAsked({ id, source }: BotRequest): void {
+    if (!source.sessionId || source.hostId) return
+    const handoff = this.activeHandoffOf(source.sessionId)
+    this.deps.sessions.workAsked?.(id, handoff?.sourceSessionId ?? source.sessionId)
+  }
+
   /** Whether `sessionId` is a Bot's chat currently running a hand-off turn. */
   isMainServingHandoff(sessionId: string): boolean {
     return this.activeHandoffOf(sessionId) !== undefined
@@ -10111,6 +10118,7 @@ export class BotManager {
       archivedAt: null,
     }
     this.requests.set(request.id, request)
+    this.tellWorkAsked(request)
     this.recordBotWork(bot.id, now)
     if (retried) this.supersede(retried, request)
     if (before) this.waitBehind(request, before, false)
@@ -10568,6 +10576,7 @@ export class BotManager {
       archivedAt: null,
     }
     this.requests.set(request.id, request)
+    this.tellWorkAsked(request)
     this.recordBotWork(bot.id, now)
     if (retried) this.supersede(retried, request)
     if (resolvedBefore) this.waitBehind(request, resolvedBefore, false)
