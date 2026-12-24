@@ -130,6 +130,8 @@
     "title": "{{step}} 的 {{agent}} 在问你",
     "body": "它的会话在等一个授权或回答。",
     "open": "打开会话",
+    "waiting": "等你回复 · {{step}}",
+    "reply": "打开会话回复",
     "clearAndResume": "清除失效提问并续跑"
   },
   "blocked": {

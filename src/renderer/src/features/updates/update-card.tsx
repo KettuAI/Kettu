@@ -39,6 +39,7 @@ import {
   setSettingsDot,
   useUpdatesStore,
 } from '@renderer/stores/updates'
+import { openProxySettings } from '@renderer/features/settings/proxy-action'
 import { openHarnessSettings } from '@renderer/stores/view'
 import type { HarnessFailure } from './agent-updates'
 import { appUpdateText, type AppUpdateNotice } from './app-updates'
@@ -1020,7 +1021,7 @@ function FailedCard({
       note={<span title={failure.error}>{failure.error}</span>}
       action={
         <CardButton primary onClick={retry}>
-          {t('harness.retry')}
+          {failure.network ? i18n.t('settings:agents.task.tryAgain') : t('harness.retry')}
         </CardButton>
       }
       below={
@@ -1034,6 +1035,19 @@ function FailedCard({
             >
               {t('harness.otherWay')}
             </button>
+            {failure.network && (
+              <>
+                {' '}
+                ·{' '}
+                <button
+                  type="button"
+                  onClick={() => openProxySettings(null)}
+                  className="rounded-xs text-secondary underline decoration-border-strong underline-offset-2 outline-none hover:text-primary hover:decoration-current focus-visible:focus-ring"
+                >
+                  {i18n.t('settings:agents.task.proxySettings')}
+                </button>
+              </>
+            )}
           </div>
           {updated > 0 && (
             <div className="mt-1">

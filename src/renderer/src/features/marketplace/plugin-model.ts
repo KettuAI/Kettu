@@ -313,7 +313,8 @@ export function holdsProgramOnly(plugin: InstalledKettuPlugin): boolean {
     holdsProgram(plugin) &&
     held.permissions.length === 0 &&
     !(held.script && contents.script === null) &&
-    !held.servers?.length
+    !held.servers?.length &&
+    !held.allows?.length
   )
 }
 

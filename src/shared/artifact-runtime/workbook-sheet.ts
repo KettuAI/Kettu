@@ -7,6 +7,7 @@
 // pass, each field capped, and it is only ever data.
 
 import { RUNTIME_VERSION } from '../artifact-capabilities'
+import { isKeptLength, KEPT_WHOLE_CHARS } from '../artifact-kept'
 import { isSheetName, parseRange, SHEET_LIMITS } from '../artifact-sheet'
 
 /** The most ranges the window asks the viewer to find or tint, and a layout reports. */
@@ -78,6 +79,8 @@ export interface BookKept {
   at: number
   was: string
   now: string
+  /** How many characters `now` replaces, in a long edit, whose `was` is left empty. */
+  cut?: number
   /** 16-hex-char fingerprint of the full target workbook text, used to detect landed flushes. */
   hash: string
   /** True when kept as a safety net for an unmount flush that should auto-save if still pending. */
@@ -135,6 +138,8 @@ export type BookReport =
        */
       kept?: BookKept | null
     }
+  /** An edit not saved yet that is too long for a save report, numbered in the order made. */
+  | { t: 'kept'; seq: number; kept: BookKept }
   /**
    * The pointer resting on a changed cell: the cell, where it lies, what names it (its row's and
    * column's labels) and its text as shown before and now; `cell` null once it leaves.
@@ -158,6 +163,8 @@ export type BookReport =
 
 /** How the window wants the workbook shown. */
 export interface BookState {
+  /** The window, as it names itself to the host; older windows leave it out. */
+  client?: string
   /** The sheet to show, from 0. */
   sheet: number
   mode: 'view' | 'comment' | 'edit'
@@ -322,14 +329,19 @@ const SAVE_STATES: readonly BookSaveState[] = [
   'refused',
 ]
 
-/** What the sheet viewer says changed in the workbook, or null when malformed or too large. */
-export function parseBookKept(value: unknown): BookKept | null {
+/**
+ * What the sheet viewer says changed in the workbook, or null when malformed or too large; `long`
+ * takes one of any length a workbook may have.
+ */
+export function parseBookKept(value: unknown, long = false): BookKept | null {
   if (!isRecord(value)) return null
-  const { version, at, was, now, hash, autoSave } = value
+  const { version, at, was, now, hash, autoSave, cut } = value
   if (!Number.isSafeInteger(version) || (version as number) < 1) return null
   if (!Number.isSafeInteger(at) || (at as number) < 0 || (at as number) > MAX_OFFSET) return null
   if (typeof was !== 'string' || typeof now !== 'string') return null
-  if (was.length > BOOK_KEPT_CHARS || now.length > BOOK_KEPT_CHARS) return null
+  if (was.length > BOOK_KEPT_CHARS) return null
+  if (now.length > (long ? KEPT_WHOLE_CHARS : BOOK_KEPT_CHARS)) return null
+  if (cut !== undefined && (!long || was !== '' || !isKeptLength(cut))) return null
   if (typeof hash !== 'string' || !KEPT_HASH.test(hash)) return null
   if (autoSave !== undefined && typeof autoSave !== 'boolean') return null
   return {
@@ -337,6 +349,7 @@ export function parseBookKept(value: unknown): BookKept | null {
     at: at as number,
     was,
     now,
+    ...(cut !== undefined && { cut }),
     hash,
     ...(autoSave !== undefined && { autoSave }),
   }
@@ -403,6 +416,10 @@ export function parseBookReport(value: unknown): BookReport | null {
       } as const
       if (value.kept === undefined) return save
       return { ...save, kept: value.kept === null ? null : parseBookKept(value.kept) }
+    }
+    case 'kept': {
+      const kept = parseBookKept(value.kept, true)
+      return kept && isKeptLength(value.seq) ? { t: 'kept', seq: value.seq, kept } : null
     }
     case 'hover': {
       if (value.cell === null) return { t: 'hover', cell: null }

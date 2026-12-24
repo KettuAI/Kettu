@@ -7,6 +7,16 @@ import type { CapabilityTransport } from './capabilities'
 export const CONTENT_CAPABILITY = 'content'
 
 export const CONTENT_OPS = ['read', 'write'] as const
+/** `write` with the window that saves; a host from before 0.1.103 has only `write`. */
+export const CONTENT_WRITE_AS = 'writeAs'
+
+/** Whether a page's message writes content, which goes through though its frame is going. */
+export function isContentWrite(message: { kind?: unknown; cap?: unknown; op?: unknown }): boolean {
+  const { kind, cap, op } = message
+  return (
+    kind === 'call' && cap === CONTENT_CAPABILITY && (op === 'write' || op === CONTENT_WRITE_AS)
+  )
+}
 
 /** A version's content: its content file's text, with the version's files listed. */
 export interface ContentRead {
@@ -30,12 +40,14 @@ export interface ContentNamespace {
   read(version: number): Promise<ContentRead>
   /**
    * A new version of the user's with the content file's text, from `baseVersion`, the latest;
-   * `files` adds new pictures under images/, their bytes in base64.
+   * `files` adds new pictures under images/, their bytes in base64, and `client` is the window
+   * that saves, as it tells the host of its edits.
    */
   write(
     baseVersion: number,
     text: string,
     files?: readonly ContentFile[],
+    client?: string | null,
   ): Promise<{ version: number }>
 }
 
@@ -48,11 +60,19 @@ export function contentNamespace(
   return Object.freeze({
     read: (version: number) =>
       transport.call(CONTENT_CAPABILITY, 'read', { version }) as Promise<ContentRead>,
-    write: (baseVersion: number, text: string, files?: readonly ContentFile[]) =>
-      transport.call(
-        CONTENT_CAPABILITY,
-        'write',
-        files?.length ? { baseVersion, text, files } : { baseVersion, text },
-      ) as Promise<{ version: number }>,
+    write: (
+      baseVersion: number,
+      text: string,
+      files?: readonly ContentFile[],
+      client?: string | null,
+    ) => {
+      const named = !!client && ops.includes(CONTENT_WRITE_AS)
+      return transport.call(CONTENT_CAPABILITY, named ? CONTENT_WRITE_AS : 'write', {
+        baseVersion,
+        text,
+        ...(files?.length && { files }),
+        ...(named && { client }),
+      }) as Promise<{ version: number }>
+    },
   })
 }

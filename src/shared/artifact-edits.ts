@@ -4,6 +4,8 @@
 // taken, in whichever window or on whichever device it is.
 
 import type { CanvasSaved, CanvasState, CanvasUnsaved } from './artifact-canvas'
+import type { ParamValue } from './artifact-params'
+import type { PreviewStyle } from './artifact-runtime/page-messages'
 import type { CanvasOp } from './canvas-doc'
 
 /**
@@ -12,6 +14,11 @@ import type { CanvasOp } from './canvas-doc'
  */
 export const EDITS_STATES = ['pending', 'saved', 'left'] as const
 export type EditsState = (typeof EDITS_STATES)[number]
+
+/** Whether `value` can be the id a window gives itself, as it tells of its edits and saves them. */
+export function isEditsClient(value: string): boolean {
+  return /^[A-Za-z0-9_-]{1,64}$/.test(value)
+}
 
 /** How long the host waits for the windows it asked to save. */
 export const EDITS_WAIT_MS = 5_000
@@ -58,5 +65,34 @@ export interface ArtifactEditsContract {
   'artifacts.canvasConvert': {
     params: { id: string }
     result: { version: number; from: number | null }
+  }
+  // New values for the parameters a page declares, written into its file as the user's version;
+  // `conflict` when the file changed since `baseVersion`.
+  'artifacts.setParams': {
+    params: {
+      id: string
+      baseVersion: number
+      path: string
+      values: Record<string, ParamValue>
+      /** The window that saves, as `artifacts.edits` names it. */
+      client?: string
+    }
+    result: { version: number }
+  }
+  // The user's direct edit of one element as a new version; `conflict` when the file changed since
+  // `baseVersion`. `style` sets properties of its start tag's style; `text` replaces the text of an
+  // element that holds text alone.
+  'artifacts.editElement': {
+    params: {
+      id: string
+      baseVersion: number
+      path: string
+      offset: number
+      style: PreviewStyle | null
+      text: string | null
+      /** The window that saves, as `artifacts.edits` names it. */
+      client?: string
+    }
+    result: { version: number }
   }
 }

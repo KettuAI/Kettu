@@ -1144,6 +1144,52 @@ describe('updating a plugin', () => {
     await expect(h.plugins.applyUpdate(id)).rejects.toMatchObject({ code: 'conflict' })
   })
 
+  it('holds an update that lets agents do more without asking, and no other', async () => {
+    const h = await host()
+    const review = (tools: string): Files =>
+      packageFiles({
+        'skills/review/SKILL.md': `---\nname: review\ndescription: Reviews.\n${tools}---\nReview.\n`,
+      })
+    const check = async (version: string, tools: string) => {
+      next(h, version, review(tools))
+      return (await h.plugins.checkUpdates())[0]!
+    }
+    h.market.files = review('')
+    const plain = await h.plugins.inspect(fromMarket)
+    expect(plain.contents.allows).toEqual([])
+    const { id } = await h.plugins.install(plain.token)
+
+    const git = { item: 'skill', name: 'review', kind: 'tool', what: 'Bash(git:*)', high: true }
+    expect(await check('1.1.0', 'allowed-tools: Bash(git:*)\n')).toMatchObject({
+      revision: '1.0.0',
+      held: { version: '1.1.0', permissions: [], allows: [git] },
+    })
+    // What the user was shown is all they agree to.
+    next(h, '1.1.1', review('allowed-tools: Bash(git:*), Write\n'))
+    await expect(h.plugins.applyUpdate(id)).rejects.toMatchObject({ code: 'conflict' })
+    expect((await h.plugins.view(id)).held?.allows).toMatchObject([git, { what: 'Write' }])
+    const applied = await h.plugins.applyUpdate(id)
+    expect(applied).toMatchObject({ revision: '1.1.1', held: null })
+
+    // Less of it, or the same, is installed as any update.
+    const less = await check('1.2.0', 'allowed-tools: Bash(git:*)\n')
+    expect(less).toMatchObject({ revision: '1.2.0', held: null, contents: { allows: [git] } })
+    const narrower = await check('1.3.0', 'allowed-tools: Bash(git log:*)\n')
+    expect(narrower).toMatchObject({ revision: '1.3.0', held: null })
+
+    const wider = await check('1.4.0', 'allowed-tools: Bash(*)\n')
+    expect(wider).toMatchObject({ revision: '1.3.0', held: { allows: [{ what: 'Bash(*)' }] } })
+
+    // A host that starts again keeps both, and reads the package of a record from before this.
+    const old = structuredClone(h.saved())
+    const kept = parsePluginsFile(old as unknown as Record<string, unknown>) as PluginsFile
+    expect(kept.plugins[id]!.held).toEqual(wider.held)
+    expect(kept.plugins[id]!.contents.allows).toEqual(wider.contents.allows)
+    delete old.plugins[id]!.contents.allows
+    const again = await host(old)
+    expect((await again.plugins.view(id)).contents.allows).toEqual(wider.contents.allows)
+  })
+
   it('queues safe updates in availableUpdate when autoUpdateSafeExtensions is off and blocks privilege escalation on apply', async () => {
     const h = await host(emptyPluginsFile(), { autoUpdateSafeExtensions: false })
     h.market.files = packageFiles(main, { ...script, permissions: ['tools'] })

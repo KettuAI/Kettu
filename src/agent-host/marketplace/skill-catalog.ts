@@ -339,20 +339,23 @@ export function importedSkillFields(text: string, folder: string): ImportedSkill
  * spaces outside parentheses, since a rule such as `Bash(npx expo *)` holds spaces.
  */
 export function allowedTools(text: string): string[] {
+  return toolsNamed(text)
+    .filter((tool) => tool.length <= TOOL_CHARS)
+    .slice(0, TOOLS)
+}
+
+/** The same, however many and long they are. */
+export function toolsNamed(text: string): string[] {
   const list = frontmatterLists(text)['allowed-tools']
   const line = frontmatter(text)['allowed-tools']
   const items = list ?? (line === undefined ? [] : splitTools(line))
-  const out: string[] = []
-  for (const item of items) {
-    const tool = item
+  const tools = items.map((item) =>
+    item
       .trim()
       .replace(/^(['"])(.*)\1$/, '$2')
-      .trim()
-    if (tool === '' || tool.length > TOOL_CHARS || out.includes(tool)) continue
-    out.push(tool)
-    if (out.length === TOOLS) break
-  }
-  return out
+      .trim(),
+  )
+  return [...new Set(tools)].filter((tool) => tool !== '')
 }
 
 function splitTools(line: string): string[] {

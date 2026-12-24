@@ -47,6 +47,7 @@ import {
   rollBackPlugin,
   uninstallPlugin,
 } from './plugin-actions'
+import { AllowanceSection } from './plugin-allowances'
 import { Line, PermissionLine, PluginUpdateDialog } from './plugin-install'
 import { PluginNeededBy } from './plugin-needs'
 import { RemovesList } from './uninstall-parts'
@@ -831,6 +832,7 @@ export function PluginListingBody({
     return (
       <>
         <PluginItemsSection rows={contentsRows(plugin.contents)} />
+        <AllowanceSection allows={plugin.contents.allows} />
         <PluginRunsSection contents={plugin.contents} />
       </>
     )

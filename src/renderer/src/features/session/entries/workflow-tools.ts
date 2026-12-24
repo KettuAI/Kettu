@@ -91,6 +91,8 @@ const isNext = (value: unknown): value is CheckNext =>
 
 export interface ReportCall {
   outcome: string | null
+  /** What it asks the user in place of a report. */
+  question: string | null
   accepted: boolean
   /** Null where the harness passed on only Kettu's words. */
   checks: CheckLine<ReportCheck>[] | null
@@ -107,6 +109,7 @@ export function reportOf(entry: ToolEntry): ReportCall {
       : null
   return {
     outcome: text(input.outcome),
+    question: text(input.waiting_for_user),
     accepted: typeof result?.accepted === 'boolean' ? result.accepted : entry.status !== 'failed',
     checks,
     next: isNext(result?.next) ? result.next : null,

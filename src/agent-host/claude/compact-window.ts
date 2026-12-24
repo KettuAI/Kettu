@@ -83,6 +83,18 @@ export function hasOneMillionContextSuffix(model: string): boolean {
   return ONE_M_SUFFIX.test(model.trim())
 }
 
+const DOTTED_CLAUDE_VERSION = /(claude-(?:[a-z]+-)*\d{1,2})\.(?=\d{1,2}(?!\d))/
+
+/**
+ * A model id for comparing context windows: gateways answer `claude-opus-5.5` for the
+ * `claude-opus-5-5` they were asked for. The provider's prefix, the family and the version stay.
+ */
+export function contextModelKey(model: string): string {
+  const canonical = canonicalClaudeModel(model)
+  const name = canonical.lastIndexOf('/') + 1
+  return canonical.slice(0, name) + canonical.slice(name).replace(DOTTED_CLAUDE_VERSION, '$1-')
+}
+
 /** The windows in Claude Code's resolved settings and the agent's environment. */
 export function compactWindows(
   settings: Record<string, unknown>,

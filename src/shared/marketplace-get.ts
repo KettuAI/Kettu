@@ -29,6 +29,8 @@ export type GetFacts =
       native: boolean
       script: boolean
       mcp: boolean
+      /** How many things its skills and commands let an agent do without asking. */
+      allowances: number
     }
   | {
       kind: 'mcp'
@@ -41,8 +43,8 @@ export type GetFacts =
 
 /**
  * Whether getting the item waits for a confirmation panel. Themes, avatar packs, trusted skills
- * without `allowed-tools`, content-only plugins from the Marketplace and MCP servers that need
- * nothing are got at once with Undo; everything else asks first, every native plugin and every
+ * without `allowed-tools`, content-only plugins from the Marketplace that let an agent do nothing
+ * without asking and MCP servers that need nothing are got at once with Undo; everything else asks first, every native plugin and every
  * workflow included.
  */
 export function asksBeforeGetting(facts: GetFacts): boolean {
@@ -62,7 +64,13 @@ export function asksBeforeGetting(facts: GetFacts): boolean {
         facts.allowedTools > 0
       )
     case 'plugin':
-      return facts.native || facts.script || facts.mcp || facts.source !== 'kettu'
+      return (
+        facts.native ||
+        facts.script ||
+        facts.mcp ||
+        facts.allowances > 0 ||
+        facts.source !== 'kettu'
+      )
   }
 }
 

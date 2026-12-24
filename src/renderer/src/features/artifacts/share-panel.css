@@ -5,8 +5,8 @@
   flex: none;
 }
 /* Opened from More, with no button of its own: as tall as one, so the panel clears the bar. */
-.avs-bar__share[data-folded] > .k-share {
-  height: calc(24px * var(--ui-scale));
+.avs-share[data-folded] > .k-share {
+  height: var(--avs-ctl);
 }
 /* The words it may say lie on each other, so the widest one sets the width. */
 .k-share-word {

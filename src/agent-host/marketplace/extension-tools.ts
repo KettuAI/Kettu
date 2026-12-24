@@ -27,6 +27,7 @@ import {
   type InstalledKettuPlugin,
   type PluginSource,
 } from '@shared/plugins'
+import { allowanceRows, allowanceText } from '@shared/plugin-allowances'
 import { pluginOfCaller } from '@shared/plugin-caller'
 import type { ThemeMarketplaceInstallResult } from '@shared/themes'
 import type {
@@ -152,9 +153,9 @@ export const EXTENSION_TOOLS: Tool[] = [
       'Installs one Kettu Plugin, Skill, or Theme per call. ' +
       `${PROMPT_INJECTION_GUARD} ` +
       'Low-risk Marketplace items (themes, skills from a trusted source without allowed-tools, and ' +
-      'content-only Tier 1 plugins) install directly with inline Undo in interactive sessions when ' +
+      'content-only Tier 1 plugins that let agents do nothing without asking) install directly with inline Undo in interactive sessions when ' +
       'Strict permissions is off. Skills with allowed-tools or from the community, plugins with a ' +
-      'script or MCP servers, Tier 3 native binaries, external GitHub/local sources, or calls under ' +
+      'script, MCP servers or skills with allowed-tools, Tier 3 native binaries, external GitHub/local sources, or calls under ' +
       'Strict permissions / read-only / plan / delegated sessions always wait for a confirmation ' +
       `card. Never passes secrets. ${WAITS}`,
     inputSchema: {
@@ -1402,6 +1403,7 @@ export class ExtensionTools {
     const hasHighPerm = permissions.some((p) => p.risk === 'high')
     const hasElevatedPerm = permissions.some((p) => p.risk !== 'normal')
     const isExternal = pluginSource.kind !== 'kettu'
+    const allowed = allowanceRows(contents.allows)
 
     const alwaysAsk = asksBeforeGetting({
       kind: 'plugin',
@@ -1409,6 +1411,7 @@ export class ExtensionTools {
       native: isNative,
       script: hasScript,
       mcp: hasMcp,
+      allowances: allowed.length,
     })
     // The session's mode when the tool was called decides, even if it changes while a card waits.
     const approvesWorkflows = this.deps.gate?.(sessionId, 'workflow.approve') === 'allow'
@@ -1422,9 +1425,9 @@ export class ExtensionTools {
           ? 'official'
           : 'community'
     const risk: ExtensionRiskLevel =
-      isNative || hasMcp || hasHighPerm || isExternal
+      isNative || hasMcp || hasHighPerm || isExternal || allowed.some((row) => row.high)
         ? 'high'
-        : hasScript && (!listingOfficial || hasElevatedPerm)
+        : allowed.length > 0 || (hasScript && (!listingOfficial || hasElevatedPerm))
           ? 'caution'
           : 'low'
     const sourceLabel =
@@ -1470,6 +1473,7 @@ export class ExtensionTools {
       hasScript,
       ...(permissions.length > 0 ? { permissions } : {}),
       ...(contents.hooks ? { hasHooks: true } : {}),
+      ...(allowed.length > 0 ? { allowedTools: allowed.map(allowanceText) } : {}),
     }
 
     let consumed = false

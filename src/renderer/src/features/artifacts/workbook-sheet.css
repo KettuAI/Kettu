@@ -1,4 +1,9 @@
-/* A sheet in the viewer: the formula bar, the grid's frame and the sheet tabs, edge to edge. */
+/* A sheet in the viewer: the formula bar, the grid's frame and the sheet tabs, edge to edge. The
+   shell keeps its tools and cards clear of the tabs. */
+.avs:has(.awb) {
+  --awb-tabs: 38px;
+  --avs-foot-room: var(--awb-tabs);
+}
 
 .awb {
   position: absolute;
@@ -64,7 +69,7 @@
 .awb-fbar[data-tall] :is(.awb-fx, .awb-formula, .awb-cut) {
   margin-top: 2px;
 }
-.awb-fbar[data-tall] :is(.awb-tall, .awb-fbar__end) {
+.awb-fbar[data-tall] .awb-tall {
   margin-top: 1px;
 }
 .awb-fbar[data-tall] .awb-formula {
@@ -96,14 +101,6 @@
 .awb-tall[aria-expanded='true'] svg {
   transform: rotate(180deg);
 }
-.awb-fbar__end {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-}
-.awb-fbar__end:empty {
-  display: none;
-}
 .awb-undo {
   display: inline-grid;
   place-items: center;
@@ -131,6 +128,7 @@
   width: 100%;
   height: 100%;
   border: 0;
+  transform-origin: 0 0;
 }
 
 .awb-tabs {
@@ -138,7 +136,7 @@
   display: flex;
   align-items: center;
   gap: calc(2px * var(--spacing-scale));
-  height: 38px;
+  height: var(--awb-tabs);
   padding: 0 10px 0 8px;
   border-top: var(--border-width) solid var(--border-subtle);
   background: var(--bg-app);
@@ -209,60 +207,6 @@
   height: 14px;
   border-radius: calc(var(--radius) * 2 / 3);
   box-shadow: inset 0 0 0 1px var(--border-default);
-}
-
-/* The pill sits in the formula bar: centred over it where wide, in place of the formula between
-   the address and the mode at middle width, and under the formula bar where narrow so it keeps its
-   width and never covers the mode pill. */
-.awb-fbar {
-  position: relative;
-}
-/* Lift the formula bar above floating viewer cards while an inline mode or more menu is open. */
-.awb-fbar:has(.ui-as-popover) {
-  z-index: var(--layer-menu);
-}
-.awb-fbar__pill {
-  position: absolute;
-  top: 4px;
-  left: 50%;
-  z-index: 20;
-  max-width: calc(100% - 520px);
-  transform: translateX(-50%);
-}
-.awb-fbar__pill:empty {
-  display: none;
-}
-.avs[data-tier='middle'] .awb-fbar__pill {
-  position: relative;
-  top: auto;
-  left: auto;
-  flex: 1;
-  align-self: flex-start;
-  display: flex;
-  justify-content: center;
-  min-width: 0;
-  max-width: none;
-  height: 36px;
-  margin-top: 4px;
-  transform: none;
-}
-.avs[data-tier='middle']
-  .awb-fbar:has(.awb-fbar__pill:not(:empty))
-  :is(.awb-fx, .awb-formula, .awb-cut, .awb-tall) {
-  display: none;
-}
-.avs[data-tier='narrow'] .awb-fbar__pill {
-  top: 50px;
-  max-width: calc(100% - 16px);
-}
-.awb-fbar__pill > .avs-pill__in {
-  min-width: 0;
-  max-width: 100%;
-}
-
-/* The dock clears the sheet tabs. */
-.avs .avs-content:has(.awb) > .avs-dock {
-  bottom: calc(52px + var(--avs-content-b));
 }
 
 /* The card over a changed cell the pointer rests on: the cell, its text before and now, by whom. */

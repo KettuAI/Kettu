@@ -3,7 +3,6 @@ import {
   ArrowRight01Icon,
   Comment01Icon,
   MinusSignIcon,
-  PencilEdit02Icon,
   PlusSignIcon,
   TextAlignCenterIcon,
   TextAlignLeftIcon,
@@ -30,6 +29,7 @@ import { useEditorState, type ArtifactEditor, type Picked } from './editor'
 import { expectedDomText, isDomTextMismatch } from './edit-text'
 import { CardHead, KeptNote, Notice, SaveChip, UndoButton } from './tool-parts'
 import { useUnsaved } from './unsaved'
+import { CLIENT } from './viewer-edits'
 import { trackEdits, useViewerEdits } from './viewer-edits'
 import { useEditRun } from './use-edit-run'
 
@@ -454,6 +454,7 @@ export function EditPanel({
           offset: to.offset,
           style: Object.keys(change.style).length > 0 ? change.style : null,
           text: change.text,
+          client: CLIENT,
         })
         wrote.current = made
         landed.current = snapshot
@@ -831,9 +832,8 @@ export function EditPanel({
     <aside aria-label={t('edit.title')} className="k-av-side k-vt-card">
       <SettingsStyles />
       <CardHead
-        icon={PencilEdit02Icon}
         title={heldBy ? t(HELD_NAME[heldBy.piece]) : name}
-        sub={
+        line={
           heldBy ? (
             t('edit.heldSub')
           ) : (
@@ -992,11 +992,7 @@ export function HeldCard({
   const { t } = useTranslation('artifacts')
   return (
     <aside aria-label={t('edit.title')} className="k-av-side k-vt-card">
-      <CardHead
-        icon={PencilEdit02Icon}
-        title={t(HELD_NAME[heldBy.piece])}
-        sub={t('edit.heldSub')}
-      />
+      <CardHead title={t(HELD_NAME[heldBy.piece])} line={t('edit.heldSub')} />
       <div className="k-vt-body">
         <Notice
           head={

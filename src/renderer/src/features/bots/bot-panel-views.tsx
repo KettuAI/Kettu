@@ -51,10 +51,10 @@ import {
   MEDIA_AUDIO_NAME,
   MEDIA_DOCUMENT_NAME,
   MEDIA_VIDEO_NAME,
-  OFFICE_PREVIEW_LIMIT,
   PPTX_TYPE,
   XLS_TYPE,
   XLSX_TYPE,
+  isTooLargeToShow,
   mediaGrantVersion,
   mediaKindOfName,
   type MediaGrant,
@@ -1623,10 +1623,7 @@ export function BotSpacePreview({
   const isMarkdown = MARKDOWN.test(entry.name)
   const canCopy = !!data && !data.binary && data.content.length > 0
   const docKind = media?.kind === 'document' ? spaceDocumentKind(media.mimeType) : null
-  const mediaTooLarge =
-    media !== null &&
-    (media.tooLarge === true ||
-      (docKind !== null && docKind !== 'pdf' && media.size > OFFICE_PREVIEW_LIMIT))
+  const mediaTooLarge = media !== null && isTooLargeToShow(media)
   const isDocStage =
     !loading && !loadError && docKind !== null && !mediaTooLarge && !activeMediaState.failure
   const downloadLabel = isWeb || home !== null ? t('space.download') : t('space.saveAs')

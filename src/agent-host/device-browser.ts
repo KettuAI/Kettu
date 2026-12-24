@@ -35,10 +35,10 @@ const ERROR_CODES = new Set([
   'unavailable',
 ])
 
-/** What an agent is told when the desktop app that sent the turn is no longer connected. */
+/** What an agent is told when the desktop app its session's browser is in is not connected. */
 export const BROWSER_GONE =
-  'The browser is unavailable: the Kettu desktop app that sent this turn is not connected to ' +
-  'this host now. Ask the user to check the page themselves, or try again once they are back.'
+  "The browser is unavailable: the Kettu desktop app this session's browser opens in is offline, " +
+  'not connected to this host now. Ask the user to check the page themselves, or try again once they are back.'
 
 /** What main or a desktop app answered a browser call: its result, or the error that refused it. */
 export function answerOf(result: unknown, problem: unknown): BrowserCallAnswer {
@@ -201,6 +201,9 @@ export function browserTarget(
   hasMainBrowser = false,
   bound: BrowserRoute | null = null,
 ): BrowserTarget {
+  // A session that follows its starter's desktop app says that one is offline, rather than open
+  // its pages on another computer.
+  if (sender?.followed && bound?.kind !== 'main') hasMainBrowser = false
   if (bound) {
     const boundTarget = resolveBoundRoute(bound, ports, hasMainBrowser)
     if (boundTarget) return boundTarget
@@ -212,6 +215,40 @@ export function browserTarget(
     }
   }
   return resolveSenderBrowserTarget(sender, ports, hasMainBrowser)
+}
+
+/**
+ * The paired desktop app whose browser a session uses now, which a session it starts follows; one
+ * that is offline still counts. Null when it uses the host's own browser or none, and for a
+ * session that follows another itself.
+ */
+export function browserInUse(
+  sender: TurnSender | null,
+  ports: BrowserPorts,
+  bound: BrowserRoute | null,
+): TurnSender | null {
+  if (sender?.followed || bound?.kind === 'main') return null
+  const target = browserTarget(sender, ports, false, bound)
+  if (target.kind === 'main') return null
+  if (target.kind === 'device') {
+    return { portId: target.portId, device: ports.deviceOf(target.portId), followed: true }
+  }
+  if (sender?.device?.browser) return { ...sender, followed: true }
+  if (!bound) return null
+  const device: PortDevice = { id: bound.deviceId, name: '', browser: true }
+  return { portId: bound.portId, device, followed: true }
+}
+
+/** The route that keeps a session on the browser a call of its ran in; null for none to keep. */
+export function routeOfTarget(
+  target: Exclude<BrowserTarget, { kind: 'gone' }>,
+  ports: BrowserPorts,
+  hasMainBrowser: boolean,
+): BrowserRoute | null {
+  if (target.kind === 'main') return hasMainBrowser ? { kind: 'main' } : null
+  const device = ports.deviceOf(target.portId)
+  if (!device?.browser) return null
+  return { kind: 'device', deviceId: device.id, portId: target.portId }
 }
 
 /**

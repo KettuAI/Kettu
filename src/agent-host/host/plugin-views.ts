@@ -81,7 +81,7 @@ async function subjectFile(
   files: FilesService,
   root: string,
   path: string,
-): Promise<Omit<SubjectFile, 'at'> | null> {
+): Promise<Omit<SubjectFile, 'at' | 'place'> | null> {
   const content = await files.read(root, path, true)
   switch (content.kind) {
     case 'text':
@@ -106,11 +106,18 @@ export function createPluginViews(
   const subjects = new ViewSubjects({
     slots: (pluginId) => parts().plugins.slots(pluginId),
     tools: () => parts().plugins.tools(),
-    file: async ({ projectPath, path, sessionId }) => {
+    file: async ({ projectPath, path, sessionId }, pluginId) => {
       const read = await own
         .inFolder(projectPath, sessionId, (root) => subjectFile(parts().files, root, path))
         .catch(() => null)
-      return read && { ...read, at: `${places.titleOf(projectPath)}/${path}` }
+      if (!read) return null
+      const paths = parts().plugins.permissionsOf(pluginId).includes(PATHS_PERMISSION)
+      const place = await places.fileAt(projectPath, path, { paths, sessionId })
+      return {
+        ...read,
+        at: `${places.titleOf(projectPath)}/${path}`,
+        ...(place ? { place } : {}),
+      }
     },
     entry: (sessionId, entryId) =>
       parts()

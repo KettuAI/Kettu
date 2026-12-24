@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   autoCompactWindow,
   compactWindows,
+  contextModelKey,
   contextWindow,
   NO_COMPACT_WINDOWS,
   resolveContextWindow,
@@ -169,5 +170,29 @@ describe('compactWindows and resolveContextWindow', () => {
       size: 1_000_000,
       autoCompactWindow: null,
     })
+  })
+})
+
+describe('contextModelKey (#10501)', () => {
+  it.each([
+    ['copilot/claude-opus-5-5[1m]', 'copilot/claude-opus-5.5'],
+    ['claude-opus-5-5', 'claude-opus-5.5-20261201'],
+    ['claude-3-5-sonnet', 'Claude-3.5-Sonnet'],
+  ])('takes %s and %s as one model', (a, b) => {
+    expect(contextModelKey(a)).toBe(contextModelKey(b))
+  })
+
+  it.each([
+    ['copilot/claude-opus-5-5', 'claude-opus-5.5'],
+    ['copilot/claude-opus-5-5', 'other/claude-opus-5.5'],
+    ['gate-1-2/claude-opus-5-5', 'gate-1.2/claude-opus-5.5'],
+    ['claude-opus-5-5', 'claude-sonnet-5.5'],
+    ['claude-opus-5-5', 'claude-opus-5.50'],
+    ['claude-opus-5-5', 'claude-opus-5.4'],
+    ['claude-opus-5', 'claude-opus-5.5'],
+    ['claude-opus-5-20261201', 'claude-opus-5.20261201'],
+    ['group/model-4-1', 'group/model-4.1'],
+  ])('keeps %s and %s apart', (a, b) => {
+    expect(contextModelKey(a)).not.toBe(contextModelKey(b))
   })
 })

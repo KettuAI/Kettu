@@ -23,11 +23,9 @@ import {
   type Workbook,
 } from '@shared/artifact-sheet'
 import { createSheetSaveController, SHEET_SAVE_AFTER_MS } from '@shared/artifact-sheet-saver'
-import { MESSAGE_BYTES } from '@shared/artifact-runtime/page-messages'
 import {
   fitBookLayout,
   type BookKept,
-  type BookReport,
   type BookSaveState,
   type BookState,
 } from '@shared/artifact-runtime/workbook-sheet'
@@ -37,6 +35,7 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { normalizeCssColor } from '@renderer/lib/css-color'
 import { cn } from '@renderer/lib/utils'
 import { markReady } from '../common/boot'
+import { createSaveReports, REPORT_BYTES, reportBytes } from '../common/save-reports'
 import { useContent } from '../common/use-content'
 import { useSource } from '../common/use-source'
 import { SheetChartView } from './chart'
@@ -48,12 +47,6 @@ import { copyThroughWindow, report, useDrive, type BookAsk } from './use-drive'
 const SETTLE_MS = 5_000
 /** How long a page in a frame waits for the window to drive it before it shows its own tabs. */
 const DRIVE_WAIT_MS = 800
-/** Maximum UTF-8 bytes for a report, so a kept span or a long cell never exceeds MESSAGE_BYTES. */
-const REPORT_BYTES = MESSAGE_BYTES - 2_048
-
-function reportBytes(value: BookReport): number {
-  return new TextEncoder().encode(JSON.stringify(value)).length
-}
 
 function bookOf(text: string | null | undefined): Workbook | null | 'invalid' {
   if (text === null || text === undefined) return null
@@ -281,29 +274,10 @@ function changedTint(): string {
   )
 }
 
-function sendSaveReport(
-  state: BookSaveState,
-  version: number | null,
-  undo: boolean,
-  kept?: BookKept | null,
-): void {
-  if (kept !== undefined && kept !== null) {
-    const payload = { t: 'save', state, version, undo, kept } as const
-    if (reportBytes(payload) <= REPORT_BYTES) {
-      report(payload)
-      return
-    }
-    report({ t: 'save', state, version, undo })
-    return
-  }
-  report({
-    t: 'save',
-    state,
-    version,
-    undo,
-    ...(kept === null && { kept: null }),
-  })
-}
+const sendSave = createSaveReports<
+  { state: BookSaveState; version: number | null; undo: boolean },
+  BookKept
+>(report, (seq, kept) => report({ t: 'kept', seq, kept }))
 
 function sameWorkbookText(a: string, b: string): boolean {
   if (a === b) return true
@@ -323,7 +297,7 @@ function DrivenBook({
   state: BookState
   asksRef: React.RefObject<(ask: BookAsk) => void>
 }) {
-  const source = useSource(config, state.version)
+  const source = useSource(config, state.version, state.client)
   const parsed = useMemo(() => bookOf(source.loaded?.text), [source.loaded?.text])
   const container = useRef<HTMLDivElement>(null)
   const events = useRef<GridEvents>({
@@ -341,7 +315,7 @@ function DrivenBook({
       readSnapshot: () => null,
       write: async () => ({ ok: false, code: 'failed' }),
       sameText: sameWorkbookText,
-      onSaveState: sendSaveReport,
+      onSaveState: (state, version, undo, kept) => sendSave({ state, version, undo }, kept),
     }),
   )
   // Flush pending edits before `useGrid` disposes the Univer workbook on unmount.
@@ -394,6 +368,7 @@ function DrivenBook({
       },
       write: (baseVersion, text) => source.write(baseVersion, text),
       readLatest: () => source.latest(),
+      readVersion: (version) => source.textOf(version),
       onRestored: (loaded) => {
         const book = bookOf(loaded.text)
         if (grid && book && book !== 'invalid') {

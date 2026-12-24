@@ -9,6 +9,7 @@ import { RUNTIME_VERSION } from '../artifact-capabilities'
 import type { ChangedPassage } from '../artifact-changes'
 import { imagePathOf, isImagePath } from '../artifact-document'
 import { artifactPathProblem } from '../artifact-files'
+import { isKeptLength, KEPT_WHOLE_CHARS } from '../artifact-kept'
 
 /**
  * The most headings a layout report carries, and the most tracked blocks; the viewer drops the
@@ -67,6 +68,8 @@ export interface DocKept {
   at: number
   was: string
   now: string
+  /** How many characters `now` replaces, in a long edit, whose `was` is left empty. */
+  cut?: number
   /** The base version the diff span applies to; absent from older viewers. */
   version?: number
   /** 16-hex-char fingerprint of the full target document text, used to detect landed flushes. */
@@ -168,6 +171,8 @@ export type DocReport =
        */
       kept?: DocKept | null
     }
+  /** An edit not saved yet that is too long for a save report, numbered in the order made. */
+  | { t: 'kept'; seq: number; kept: DocKept }
   /** Code the viewer asks the window to put on the clipboard, which it cannot write itself. */
   | { t: 'copy'; id: number; text: string }
   /** A Mermaid diagram the user asked to open larger in the window's viewer. */
@@ -194,6 +199,8 @@ export interface DocWriting {
 
 /** How the window wants the document shown. */
 export interface DocState {
+  /** The window, as it names itself to the host; older windows leave it out. */
+  client?: string
   /** The window scrolls the sheet and the viewer lays the whole document out at its height. */
   embed: boolean
   /** The room on either side of the text, in pixels. */
@@ -309,13 +316,20 @@ function box(value: unknown): DocBox | null {
     : { x, y, width, height }
 }
 
-/** What the page says it typed, or null when it is not that or too long to keep. */
-export function parseDocKept(value: unknown): DocKept | null {
+/**
+ * What the page says it typed, or null when it is not that or too long to keep; `long` takes one of
+ * any length a document may have.
+ */
+export function parseDocKept(value: unknown, long = false): DocKept | null {
   if (!isRecord(value)) return null
   const at = offset(value.at)
-  const { was, now, version, hash, autoSave } = value
+  const { was, now, version, hash, autoSave, cut } = value
   if (at === null || typeof was !== 'string' || typeof now !== 'string') return null
-  if (was.length > DOC_KEPT_CHARS || now.length > DOC_KEPT_CHARS) return null
+  if (was.length > DOC_KEPT_CHARS) return null
+  if (now.length > (long ? KEPT_WHOLE_CHARS : DOC_KEPT_CHARS)) return null
+  if (cut !== undefined && (!long || was !== '' || version === undefined || !isKeptLength(cut))) {
+    return null
+  }
   if (version !== undefined && (!Number.isSafeInteger(version) || (version as number) < 1)) {
     return null
   }
@@ -325,6 +339,7 @@ export function parseDocKept(value: unknown): DocKept | null {
     at,
     was,
     now,
+    ...(cut !== undefined && { cut }),
     ...(version !== undefined && { version: version as number }),
     ...(hash !== undefined && { hash }),
     ...(autoSave !== undefined && { autoSave }),
@@ -347,13 +362,14 @@ export function hashDocumentText(text: string): string {
 
 /**
  * Computes the minimal single changed span between `was` and `now`, or null when unchanged or
- * larger than `DOC_KEPT_CHARS`.
+ * larger than `DOC_KEPT_CHARS`; with `long`, one of any length the document may have.
  */
 export function docKeptOf(
   was: string,
   now: string,
   version?: number | null,
   autoSave?: boolean,
+  long = false,
 ): DocKept | null {
   if (was === now) return null
   let start = 0
@@ -368,15 +384,18 @@ export function docKeptOf(
   }
   const before = was.slice(start, was.length - end)
   const after = now.slice(start, now.length - end)
-  if (before.length > DOC_KEPT_CHARS || after.length > DOC_KEPT_CHARS) return null
+  const cut = before.length > DOC_KEPT_CHARS || after.length > DOC_KEPT_CHARS
+  if (cut && (!long || after.length > KEPT_WHOLE_CHARS)) return null
   const validVersion =
     typeof version === 'number' && Number.isSafeInteger(version) && version >= 1
       ? version
       : undefined
+  if (cut && validVersion === undefined) return null
   return {
     at: start,
-    was: before,
+    was: cut ? '' : before,
     now: after,
+    ...(cut && { cut: before.length }),
     ...(validVersion !== undefined && { version: validVersion }),
     hash: hashDocumentText(now),
     ...(autoSave !== undefined && { autoSave }),
@@ -399,10 +418,10 @@ export function applyDocKept(
   if (
     (kept.version === undefined || loaded.version === kept.version) &&
     kept.at <= loaded.text.length &&
-    loaded.text.slice(kept.at, kept.at + kept.was.length) === kept.was
+    loaded.text.startsWith(kept.was, kept.at)
   ) {
-    const text =
-      loaded.text.slice(0, kept.at) + kept.now + loaded.text.slice(kept.at + kept.was.length)
+    const end = kept.at + (kept.cut ?? kept.was.length)
+    const text = loaded.text.slice(0, kept.at) + kept.now + loaded.text.slice(end)
     if (kept.hash === undefined || hashDocumentText(text) === kept.hash) {
       return { kind: 'patched', text }
     }
@@ -545,6 +564,10 @@ export function parseDocReport(value: unknown): DocReport | null {
       } as const
       if (value.kept === undefined) return save
       return { ...save, kept: value.kept === null ? null : parseDocKept(value.kept) }
+    }
+    case 'kept': {
+      const kept = parseDocKept(value.kept, true)
+      return kept && isKeptLength(value.seq) ? { t: 'kept', seq: value.seq, kept } : null
     }
     case 'copy': {
       if (!isCopyId(value.id)) return null

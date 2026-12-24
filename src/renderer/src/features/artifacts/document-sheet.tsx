@@ -19,11 +19,9 @@ import {
   Heading03Icon,
   InformationCircleIcon,
   LeftToRightListBulletIcon,
-  LeftToRightListDashIcon,
   LeftToRightListNumberIcon,
   Link01Icon,
   MinusSignIcon,
-  MoreHorizontalIcon,
   PlusSignIcon,
   QuoteDownIcon,
   Redo02Icon,
@@ -37,6 +35,7 @@ import {
   Undo02Icon,
   CodeIcon,
 } from '@hugeicons/core-free-icons'
+import type { IconSvgElement } from '@hugeicons/react'
 import { useReducedMotionConfig } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { findParagraph, paragraphPlace } from '@shared/artifact-changes'
@@ -50,9 +49,7 @@ import {
   type DocAsk,
   type DocBox,
   type DocHeading,
-  type DocKept,
   type DocReport,
-  type DocSaveState,
   type DocState,
   type DocWriting,
 } from '@shared/artifact-runtime/document-sheet'
@@ -65,8 +62,7 @@ import {
   type ArtifactScrollPosition,
   type ArtifactScrollTarget,
 } from '@shared/artifact-scroll'
-import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
-import { MarkdownTocTrigger } from '@renderer/components/markdown-toc'
+import { Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { openPicture } from '@renderer/features/session/markdown/open-picture'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { useDark } from '@renderer/hooks/use-dark'
@@ -77,13 +73,7 @@ import { DOC_SIZES, setDocSize, useDocSize } from '@renderer/stores/artifact-doc
 import { closeViewer, openViewer, useViewerStore } from '@renderer/stores/viewer'
 import { ArtifactIframe } from './artifact-iframe'
 import { useFollowScroll, type AgentFollow } from './agent-follow-model'
-import {
-  dropPendingDocument,
-  dropUnsaved,
-  keepPendingDocument,
-  keepUnsaved,
-  useArtifactUnsavedStore,
-} from '@renderer/stores/artifact-unsaved'
+import { dropUnsaved, useArtifactUnsavedStore } from '@renderer/stores/artifact-unsaved'
 import {
   saveArtifactScroll,
   savedArtifactScroll,
@@ -91,17 +81,29 @@ import {
 } from '@renderer/stores/artifact-viewer'
 import { matchingOpenThread, threadNumbers } from './comment-threads'
 import { FrameLink } from './frame-link'
+import { useModeKeys } from './mode-keys'
 import { OutlineCard } from './outline-card'
 import type { PlaceAsk, SheetWalk } from './change-walk'
 import type { SheetAgent } from './page-sheet'
 import { Waiting } from './page-frame'
 import { sheetSave } from './sheet-save'
 import { useSheetUnsaved } from './unsaved'
+import { CLIENT } from './viewer-edits'
+import { useFrameKept } from './use-frame-kept'
 import { useDocParagraphs } from './use-doc-paragraphs'
 import { SaveChip } from './tool-parts'
 import { framePageUrl, type ShownVersion } from './use-artifact'
-import { DockButton, DockRule, ViewerSlot } from './viewer-shell'
+import {
+  DockButton,
+  DockMenu,
+  DockRule,
+  ViewerDock,
+  ViewerZoom,
+  type DockAsk,
+  type DockTool,
+} from './viewer-dock'
 import { useShell } from './viewer-shell-context'
+import { columnPlace, useCardGlide } from './card-room'
 import './document-sheet.css'
 
 /** The reading column, and the room on either side of it in the main area and in the side panel. */
@@ -112,7 +114,7 @@ const PAD_COMPACT = 28
 const LAND = 64
 /** The most paragraphs of the section on screen whose places are tracked to tell where it is. */
 const HERE_TRACKED = 80
-/** What the caret keeps clear of: the controls at the top and the capsule at the foot. */
+/** What the caret keeps clear of: a notice at the top and the tools at the foot. */
 const CARET_TOP = 64
 const CARET_BOTTOM = 96
 /** The foot of the sheet the dock and the Follow chip cover. */
@@ -154,6 +156,16 @@ interface Draft {
   box: DocBox
   /** The words selected, which the frame marks while the comment is written. */
   quote: string | null
+  /** Words are written in it, so nothing but its own buttons closes it. */
+  typed?: boolean
+}
+
+/** A document's sections as the bar offers them, and the way to one. */
+export interface DocOutline {
+  sections: readonly { slug: string; text: string }[]
+  /** The one on screen, from 0. */
+  current: number
+  go: (index: number) => void
 }
 
 type Selection = Extract<DocReport, { t: 'select' }> & { at: number }
@@ -170,7 +182,7 @@ function bytesToBase64(bytes: Uint8Array): string {
  * A document artifact on paper that fills the viewer: the document's own editor in a frame as tall
  * as the document, scrolled here, so the pins in its margin, a comment under a block and the bar
  * over selected words lie on the page with it. Edit types straight into the document, View only
- * reads it; the controls float over its corners and the capsule at its foot. The viewer reports
+ * reads it, and a click in Comment comments on a block. The viewer reports
  * its layout, the caret and the words selected; nothing it reports is more than data.
  */
 export function DocumentSheet({
@@ -187,12 +199,11 @@ export function DocumentSheet({
   walk,
   asked,
   onAsked,
-  onChangesShown,
   comments,
   agent,
+  ask: askAgent,
   onAsk,
-  onHeadings,
-  onSection,
+  onOutline,
   focusThread,
   writing = null,
   follow = null,
@@ -218,15 +229,14 @@ export function DocumentSheet({
   /** A section or a changed passage to bring into view, until it is. */
   asked: PlaceAsk | null
   onAsked: (seq: number) => void
-  /** Whether Changes shows the earlier words, which the viewer's pill says. */
-  onChangesShown: (on: boolean) => void
   comments: DocComments
   agent: SheetAgent | null
+  /** Asking an agent, last among the tools. */
+  ask: DockAsk | null
   /** Asks the agent about the document, or about the words or block in `anchor`, beside `at`. */
   onAsk: ((anchor: CommentAnchor | null, at: WindowBox | null) => void) | null
-  onHeadings: (count: number) => void
-  /** The section currently on screen (1-based index and total), for the side panel's context bar. */
-  onSection?: (section: { text: string; index: number; count: number } | null) => void
+  /** The document's sections and the one on screen, for the bar; null when it has too few. */
+  onOutline: (outline: DocOutline | null) => void
   /** A thread chosen in the comments card, to open under its block and scroll to. */
   focusThread: { thread: string; seq: number } | null
   /** An agent writing it: the section it holds, the tag's words and its cursor. */
@@ -245,7 +255,7 @@ export function DocumentSheet({
   skipInitialRestore?: boolean
 }) {
   const { t } = useTranslation('artifacts')
-  const { tier, where, leftCard } = useShell()
+  const { tier, leftCard, insets } = useShell()
   const reduce = useReducedMotionConfig()
   const dark = useDark()
   const root = useRef<HTMLDivElement>(null)
@@ -273,13 +283,17 @@ export function DocumentSheet({
       observer.disconnect()
     }
   }, [])
-  const marking = !!walk && latest && version === walk.to
+  const walked = !!walk && latest && version === walk.to
+  const marking = walked && walk.marking
   const docParagraphs = useDocParagraphs(id, version)
   const paragraphs = docParagraphs?.paragraphs ?? null
-  const pad = compact ? PAD_COMPACT : PAD
-  const width = room || 1280
-  const textWidth = Math.max(200, Math.min(COLUMN, width - 2 * pad))
-  const textLeft = (width - textWidth) / 2
+  const {
+    frame: width,
+    left: textLeft,
+    width: textWidth,
+    pad,
+  } = columnPlace(room || 1280, insets.right, COLUMN, compact ? PAD_COMPACT : PAD)
+  useCardGlide(content, insets.right, { left: textLeft, top: 0, size: 1 })
 
   // A document opens ready to type in.
   const opened = useRef(false)
@@ -295,6 +309,12 @@ export function DocumentSheet({
   const [embedded, setEmbedded] = useState(false)
   const [draft, setDraft] = useState<Draft | null>(null)
   const [openThread, setOpenThread] = useState<string | null>(null)
+  // An empty comment box goes with the mode it was opened in.
+  const [draftMode, setDraftMode] = useState(mode)
+  if (draftMode !== mode) {
+    setDraftMode(mode)
+    if (draft && !draft.typed) setDraft(null)
+  }
   const [selection, setSelection] = useState<Selection | null>(null)
   const selectionRef = useRef<Selection | null>(null)
   useEffect(() => {
@@ -308,13 +328,12 @@ export function DocumentSheet({
   }, [])
   const [format, setFormat] = useState<Format | null>(null)
   const [save, setSave] = useState<Save | null>(null)
-  const pendingKeptRef = useRef<DocKept | null>(null)
-  const saveStateRef = useRef<DocSaveState | null>(null)
+  const { place, frameKept, frame, renewFrame } = useFrameKept(id, 'document')
   const [loaded, setLoaded] = useState(false)
   // A change typed that did not confirm saved before the viewer was left, to verify or restore.
   const kept = useArtifactUnsavedStore((s) => {
     const failed = s.byId[id]?.document
-    if (failed?.kind === 'document') return failed.kept
+    if (failed?.kind === 'document') return failed.from === frame ? null : failed.kept
     return s.pendingDocuments[id] ?? null
   })
 
@@ -322,6 +341,7 @@ export function DocumentSheet({
   const origin = url.slice(0, -1)
   const [src] = useState(() => `${framePageUrl(url, shown)}?theme=${dark ? 'dark' : 'light'}`)
   const link = useMemo(() => new FrameLink(origin, () => {}), [origin])
+  useModeKeys(link)
   const [prevReloads, setPrevReloads] = useState(reloads)
   if (reloads !== prevReloads) {
     setPrevReloads(reloads)
@@ -340,20 +360,22 @@ export function DocumentSheet({
     failed: !!save && ['failed', 'conflict', 'refused'].includes(save.state),
     onRetry: () => ask('retry'),
     onDiscard: () => {
-      pendingKeptRef.current = null
-      saveStateRef.current = null
+      frameKept.reset()
       setSave(null)
       dropUnsaved(id, 'document')
     },
   })
   const attachFrame = useCallback((el: HTMLIFrameElement | null) => link.attach(el), [link])
-  const handlePortReady = useCallback(() => link.loaded(), [link])
+  const handlePortReady = useCallback(() => {
+    renewFrame()
+    link.loaded()
+  }, [link, renewFrame])
   const handleLoaded = useCallback(() => setLoaded(true), [])
 
   // What changed, and Changes, which shows its earlier words in the text.
   const passages = useMemo(
-    () => (walk?.changes.kind === 'sections' && marking ? walk.changes.passages : []),
-    [walk, marking],
+    () => (walk?.changes.kind === 'sections' && walked ? walk.changes.passages : []),
+    [walk, walked],
   )
   const [changesOn, setChangesOn] = useState(false)
   // The block landed on: a changed passage the pill walks to, or a heading a link names.
@@ -366,7 +388,6 @@ export function DocumentSheet({
     setStep(null)
     setChangesOn(false)
   }
-  useEffect(() => onChangesShown(changesOn), [changesOn, onChangesShown])
   const changedSlugs = useMemo(
     () => new Set(passages.map((p) => p.section).filter((s) => s !== null)),
     [passages],
@@ -444,6 +465,7 @@ export function DocumentSheet({
   const bylineKey = byline.join('\n')
   useEffect(() => {
     const state: DocState = {
+      client: CLIENT,
       embed: embedded,
       pad,
       size,
@@ -451,8 +473,11 @@ export function DocumentSheet({
       mode: latest ? mode : 'view',
       version,
       track,
-      marks: passages.length ? { from: marksFrom, passages, sections: sectionVersions } : null,
-      changes: changesOn,
+      marks:
+        marking && passages.length
+          ? { from: marksFrom, passages, sections: sectionVersions }
+          : null,
+      changes: changesOn && marking,
       step,
       focus,
       still: !!reduce,
@@ -474,6 +499,7 @@ export function DocumentSheet({
     mode,
     version,
     track,
+    marking,
     passages,
     marksFrom,
     sectionVersions,
@@ -530,20 +556,13 @@ export function DocumentSheet({
     }
   }, [])
 
-  // Keep any in-progress edit diff as an unmount/reload safety net in case the iframe's flush
-  // cannot complete before teardown (for example large documents or offline failures).
+  // An edit still on its way to be saved is kept as the frame goes or loads again, since its last
+  // save may not get through.
   useEffect(() => {
-    pendingKeptRef.current = null
-    saveStateRef.current = null
+    frameKept.reset()
     resetUnsaved()
-    return () => {
-      const pending = pendingKeptRef.current
-      const currentState = saveStateRef.current
-      if (pending && (currentState === 'editing' || currentState === 'saving')) {
-        keepPendingDocument(id, { ...pending, autoSave: true })
-      }
-    }
-  }, [id, reloads, resetUnsaved])
+    return () => frameKept.leave(place)
+  }, [frameKept, place, reloads, resetUnsaved])
 
   const typedOnce = useRef(false)
   const onReport = useRef<(doc: DocReport) => void>(() => {})
@@ -556,6 +575,8 @@ export function DocumentSheet({
           setEmbedded(true)
           return
         case 'pick': {
+          // A double click picks words; their own bar offers the comment.
+          if (selectionRef.current) return
           const existing = comments.blocks
             ? matchingOpenThread(
                 comments.threads ?? [],
@@ -595,6 +616,7 @@ export function DocumentSheet({
           const next = doc.at === null ? null : (doc as Selection)
           selectionRef.current = next
           setSelection(next)
+          if (next) setDraft((d) => (d && d.quote === null && !d.typed ? null : d))
           return
         }
         case 'format':
@@ -664,28 +686,15 @@ export function DocumentSheet({
               ? prev
               : doc,
           )
-          saveStateRef.current = doc.state
           if (!typedOnce.current && doc.state === 'saving') {
             typedOnce.current = true
             onTyped()
           }
-          if (doc.state === 'saved' || doc.kept === null) {
-            pendingKeptRef.current = null
-            dropUnsaved(id, 'document')
-          } else if (
-            doc.state === 'failed' ||
-            doc.state === 'conflict' ||
-            doc.state === 'refused'
-          ) {
-            const unsaved = doc.kept ?? pendingKeptRef.current
-            pendingKeptRef.current = unsaved
-            dropPendingDocument(id)
-            if (unsaved)
-              keepUnsaved(id, { kind: 'document', kept: { ...unsaved, autoSave: false } })
-          } else if (doc.kept !== undefined) {
-            pendingKeptRef.current = doc.kept
-          }
+          frameKept.report(place, doc)
           reportSaveState(doc.state)
+          return
+        case 'kept':
+          frameKept.long(place, doc.seq, doc.kept)
           return
         case 'copy': {
           // The frame may not write the clipboard, so its code blocks copy through this window.
@@ -710,7 +719,6 @@ export function DocumentSheet({
 
   const outline = useMemo(() => layout?.headings ?? [], [layout])
   const headingCount = outline.length
-  useEffect(() => onHeadings(headingCount), [headingCount, onHeadings])
 
   // The section on screen: the last heading near the top, or the one picked in the TOC while
   // the sheet stays where the pick took it, which near the end can leave later headings in view.
@@ -732,15 +740,20 @@ export function DocumentSheet({
     const idx = current ? outline.findIndex((h) => h.slug === current) : 0
     return idx >= 0 ? idx : 0
   }, [outline, current])
-  const currentHeadingText = currentIndex >= 0 ? (outline[currentIndex]?.text ?? null) : null
+  const sectionsKey = JSON.stringify(outline.map((h) => [h.slug, h.text]))
+  const goToSection = useRef<(index: number) => void>(() => {})
   useEffect(() => {
-    if (!onSection) return
-    if (currentHeadingText === null || currentIndex < 0 || headingCount < MIN_TOC_HEADINGS) {
-      onSection(null)
-    } else {
-      onSection({ text: currentHeadingText, index: currentIndex + 1, count: headingCount })
-    }
-  }, [onSection, currentHeadingText, currentIndex, headingCount])
+    if (currentIndex < 0 || headingCount < MIN_TOC_HEADINGS) onOutline(null)
+    else
+      onOutline({
+        sections: (JSON.parse(sectionsKey) as [string, string][]).map(([slug, text]) => ({
+          slug,
+          text,
+        })),
+        current: currentIndex,
+        go: (index) => goToSection.current(index),
+      })
+  }, [onOutline, sectionsKey, currentIndex, headingCount])
   const scrollFrame = useRef(0)
   const followScroll = useFollowScroll(follow)
   const movedByUser = followScroll.moved
@@ -799,6 +812,44 @@ export function DocumentSheet({
       cancelAnimationFrame(scrollFrame.current)
     }
   }, [syncView, room])
+
+  // A column that gets narrower beside a card breaks its lines anew: the paragraph being read stays
+  // where it was on screen.
+  const readAt = useRef<{ at: number; part: number; gap: number; until: number } | null>(null)
+  const columnWas = useRef(textWidth)
+  useLayoutEffect(() => {
+    if (columnWas.current === textWidth) return
+    columnWas.current = textWidth
+    const top = scroller.current?.scrollTop ?? 0
+    readAt.current = null
+    if (top <= 0 || !layout) return
+    // The places come in no order: the one at the view's top, else the nearest to it.
+    const off = (p: { y: number; height: number }) => Math.max(p.y - top, top - (p.y + p.height), 0)
+    const read = layout.places.reduce<(typeof layout.places)[number] | null>(
+      (best, p) => (best === null || off(p) < off(best) ? p : best),
+      null,
+    )
+    if (!read) return
+    const part = Math.max(0, Math.min(1, (top - read.y) / Math.max(1, read.height)))
+    readAt.current = {
+      at: read.at,
+      part,
+      gap: top - (read.y + part * read.height),
+      until: performance.now() + 1000,
+    }
+  }, [textWidth, layout])
+  useLayoutEffect(() => {
+    const read = readAt.current
+    const sc = scroller.current
+    if (!read || !sc || !layout) return
+    const now = layout.places.find((p) => p.at === read.at)
+    if (!now || performance.now() > read.until) return
+    const top = Math.round(now.y + read.part * now.height + read.gap)
+    if (Math.abs(sc.scrollTop - top) < 1) return
+    sc.scrollTop = top
+    lastProgrammaticTopRef.current = sc.scrollTop
+    syncView()
+  }, [layout, syncView])
 
   // Queue scroll restoration on initial mount and on panel switches while mounted; in-place
   // version changes keep the current viewport without replaying another version's saved offset.
@@ -1141,6 +1192,19 @@ export function DocumentSheet({
     width: popWidth,
   })
 
+  useEffect(() => {
+    goToSection.current = (index) => {
+      const heading = outline[index]
+      if (heading) goTo(heading)
+    }
+  })
+  const saying =
+    latest &&
+    save &&
+    !(save.state === 'saved' && (save.version === null || save.version < shown.version)) &&
+    (editing || save.state !== 'saved')
+      ? save
+      : null
   const canComment = latest && comments.blocks
   const caret = format?.caret ?? null
 
@@ -1166,7 +1230,7 @@ export function DocumentSheet({
           <div
             ref={content}
             className="ads-content"
-            style={sheetHeight !== null ? { height: sheetHeight } : undefined}
+            style={{ width, ...(sheetHeight !== null && { height: sheetHeight }) }}
           >
             <ArtifactIframe
               iframeRef={attachFrame}
@@ -1237,7 +1301,16 @@ export function DocumentSheet({
                   height: draft.box.height,
                 }
                 return (
-                  <div key={`${draft.at}`} ref={popRef} className="ads-pop" style={popStyle(place)}>
+                  <div
+                    key={`${draft.at}`}
+                    ref={popRef}
+                    className="ads-pop"
+                    style={popStyle(place)}
+                    onInput={(event) => {
+                      const typed = (event.target as HTMLTextAreaElement).value !== ''
+                      setDraft((d) => d && { ...d, typed })
+                    }}
+                  >
                     {comments.draft(anchor, () => setDraft(null))}
                   </div>
                 )
@@ -1276,8 +1349,9 @@ export function DocumentSheet({
           headings={outline}
           current={current}
           changed={changedSlugs}
+          marking={marking}
           version={walk?.to ?? version}
-          marks={marking ? walk?.marks : undefined}
+          marks={walked ? walk.marks : undefined}
           comments={sectionComments(
             outline,
             pins.map((p) => p.thread.anchor.offset!),
@@ -1286,42 +1360,16 @@ export function DocumentSheet({
           writing={latest ? writing?.section : null}
         />
       )}
-      {where !== 'panel' && leftCard && headingCount >= MIN_TOC_HEADINGS && (
-        <div className="ads-float ads-float--start">
-          <MarkdownTocTrigger
-            open={leftCard.shown}
-            count={headingCount}
-            variant="float"
-            compact={compact}
-            onToggle={() => leftCard.setShown(!leftCard.shown)}
-          />
-        </div>
-      )}
-      {latest &&
-        save &&
-        !(save.state === 'saved' && (save.version === null || save.version < shown.version)) &&
-        (mode === 'edit' || save.state !== 'saved') && (
-          <ViewerSlot slot="corner">
-            <SaveChip save={sheetSave(save, t)} onRetry={() => ask('retry')} />
-          </ViewerSlot>
-        )}
-      <Capsule
-        id={id}
+      <DocTools
         editing={editing}
-        compact={compact}
-        size={size}
         format={format}
+        save={saying}
         changes={
-          passages.length && !editing
+          marking && passages.length > 0 && !editing
             ? { on: changesOn, toggle: () => setChangesOn((on) => !on) }
             : null
         }
-        outline={
-          leftCard && !editing
-            ? { shown: leftCard.shown, toggle: () => leftCard.setShown(!leftCard.shown) }
-            : null
-        }
-        agent={agent}
+        ask={askAgent && (onAsk ? { ...askAgent, onAsk: () => onAsk(null, null) } : askAgent)}
         onCommand={ask}
         onComment={
           canComment
@@ -1332,7 +1380,19 @@ export function DocumentSheet({
               }
             : null
         }
-        onAsk={onAsk ? () => onAsk(null, null) : null}
+      />
+      <ViewerZoom
+        label={t('doc.size', { percent: size })}
+        name={t('doc.sizeLabel')}
+        onStep={(direction) => {
+          const next = DOC_SIZES[DOC_SIZES.indexOf(size) + direction]
+          if (next) setDocSize(id, next)
+        }}
+        items={DOC_SIZES.map((n) => ({
+          label: t('doc.size', { percent: n }),
+          checked: n === size,
+          onSelect: () => setDocSize(id, n),
+        }))}
       />
     </div>
   )
@@ -1381,35 +1441,28 @@ const LISTS = [
 ] as const
 
 /**
- * The capsule at the page's foot. Typing: the block's style, bold, italic, a link, lists, a table,
- * more blocks, then Comment and Ask. Reading: the Outline, the type size, Changes, Comment and Ask.
+ * The document's tools. Typing: undo and redo, the block's style, bold, italic, a link, lists, a
+ * table and more blocks. Reading: the earlier words of what changed. Then a comment.
  */
-function Capsule({
-  id,
+function DocTools({
   editing,
-  compact,
-  size,
   format,
+  save,
   changes,
-  outline,
-  agent,
+  ask,
   onCommand,
   onComment,
-  onAsk,
 }: {
-  id: string
   editing: boolean
-  compact: boolean
-  size: (typeof DOC_SIZES)[number]
   format: Format | null
+  save: Save | null
   changes: { on: boolean; toggle: () => void } | null
-  outline: { shown: boolean; toggle: () => void } | null
-  agent: SheetAgent | null
+  ask: DockAsk | null
   onCommand: (ask: DocAsk) => void
   onComment: (() => void) | null
-  onAsk: (() => void) | null
 }) {
   const { t } = useTranslation('artifacts')
+  const { tier } = useShell()
   const block = format?.block ?? 'paragraph'
   const marks = format?.marks ?? []
   const label = (key: BlockKey) => t(`doc.blocks.${key}`)
@@ -1433,12 +1486,6 @@ function Capsule({
     { label: label('callout'), icon: InformationCircleIcon, onSelect: () => onCommand('callout') },
     { label: label('math'), icon: FunctionIcon, onSelect: () => onCommand('math') },
     { label: label('diagram'), icon: FlowchartIcon, onSelect: () => onCommand('diagram') },
-  ]
-  const more: MenuItem[] = [
-    ...(compact
-      ? [{ label: label('table'), icon: TableIcon, onSelect: () => onCommand('table') }]
-      : []),
-    ...inserts,
     {
       label: t('doc.marks.strike'),
       icon: TextStrikethroughIcon,
@@ -1452,185 +1499,132 @@ function Capsule({
       checked: marks.includes('code'),
       onSelect: () => onCommand('code'),
     },
-    {
-      label: t('doc.undo'),
-      icon: Undo02Icon,
-      disabled: !format?.undo,
-      divider: true,
-      shortcut: formatShortcut('Mod+Z'),
-      onSelect: () => onCommand('undo'),
-    },
-    {
-      label: t('doc.redo'),
-      icon: Redo02Icon,
-      disabled: !format?.redo,
-      shortcut: formatShortcut('Mod+Shift+Z'),
-      onSelect: () => onCommand('redo'),
-    },
   ]
-  const sizes: MenuItem[] = DOC_SIZES.map((n) => ({
-    label: t('doc.size', { percent: n }),
-    checked: n === size,
-    onSelect: () => setDocSize(id, n),
-  }))
-  const askLabel = agent ? t('sheet.ask', { agent: agent.name }) : t('doc.ask')
-  const menuButton =
-    (title: string, content: ReactNode, wide = false) =>
-    ({ open, toggle }: { open: boolean; toggle: () => void }) => (
-      <button
-        type="button"
-        title={title}
-        aria-label={title}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        onClick={toggle}
-        className="avs-dock__btn"
-        data-text={wide ? '' : undefined}
-      >
-        {content}
-      </button>
-    )
-
+  const does = (
+    id: DocAsk & string,
+    group: string,
+    name: string,
+    icon: IconSvgElement,
+    also: { pressed?: boolean; disabled?: boolean; shortcut?: string } = {},
+  ): DockTool => ({
+    id,
+    group,
+    node: (
+      <DockButton
+        label={also.shortcut ? `${name} ${also.shortcut}` : name}
+        icon={icon}
+        pressed={also.pressed}
+        disabled={also.disabled}
+        onClick={() => onCommand(id)}
+      />
+    ),
+    more: [
+      {
+        label: name,
+        icon,
+        checked: also.pressed,
+        disabled: also.disabled,
+        shortcut: also.shortcut,
+        onSelect: () => onCommand(id),
+      },
+    ],
+  })
   return (
-    <div
-      role="toolbar"
-      aria-label={editing ? t('doc.tools') : t('doc.reading')}
-      className="ads-capsule"
-      onMouseDown={(event) => {
-        // The editor keeps its selection while a tool is pressed.
-        if ((event.target as Element).closest('button')) event.preventDefault()
-      }}
-    >
-      {editing ? (
-        <>
-          <Dropdown
-            side="top"
-            align="start"
-            items={styles}
-            trigger={menuButton(
-              t('doc.blockStyle'),
-              <span className="ads-capsule__style">
-                {label(styleName)}
-                <Icon icon={ArrowDown01Icon} size={12} />
-              </span>,
-              true,
-            )}
-          />
-          <DockRule />
-          <DockButton
-            label={t('doc.marks.bold')}
-            icon={TextBoldIcon}
-            pressed={marks.includes('bold')}
-            onClick={() => onCommand('bold')}
-          />
-          <DockButton
-            label={t('doc.marks.italic')}
-            icon={TextItalicIcon}
-            pressed={marks.includes('italic')}
-            onClick={() => onCommand('italic')}
-          />
-          {!compact && (
-            <DockButton
-              label={t('doc.marks.link')}
-              icon={Link01Icon}
-              pressed={marks.includes('link')}
-              onClick={() => onCommand('link')}
+    <ViewerDock
+      ask={ask}
+      tools={[
+        ...(editing
+          ? [
+              does('undo', 'save', t('doc.undo'), Undo02Icon, {
+                disabled: !format?.undo,
+                shortcut: formatShortcut('Mod+Z'),
+              }),
+              does('redo', 'save', t('doc.redo'), Redo02Icon, {
+                disabled: !format?.redo,
+                shortcut: formatShortcut('Mod+Shift+Z'),
+              }),
+            ]
+          : []),
+        save && {
+          id: 'saved',
+          group: 'save',
+          node: (
+            <SaveChip
+              save={sheetSave(save, t)}
+              compact={tier !== 'wide' && save.state !== 'failed'}
+              onRetry={() => onCommand('retry')}
             />
-          )}
-          <DockRule />
-          <Dropdown
-            side="top"
-            align="start"
-            items={lists}
-            trigger={menuButton(
-              t('doc.lists'),
-              <>
-                <Icon icon={LeftToRightListBulletIcon} size={15} />
-                {!compact && <Icon icon={ArrowDown01Icon} size={11} />}
-              </>,
-              !compact,
-            )}
-          />
-          {!compact && (
-            <DockButton
-              label={label('table')}
-              icon={TableIcon}
-              pressed={format?.table}
-              onClick={() => onCommand('table')}
-            />
-          )}
-          <Dropdown
-            side="top"
-            align="end"
-            items={more}
-            trigger={menuButton(
-              t('doc.more'),
-              compact ? (
-                <>
-                  <Icon icon={PlusSignIcon} size={15} />
-                  <Icon icon={ArrowDown01Icon} size={11} />
-                </>
-              ) : (
-                <Icon icon={MoreHorizontalIcon} size={15} />
-              ),
-              compact,
-            )}
-          />
-        </>
-      ) : (
-        <>
-          {outline && (
-            <DockButton
-              label={t('outline.title')}
-              icon={LeftToRightListDashIcon}
-              pressed={outline.shown}
-              onClick={outline.toggle}
-            />
-          )}
-          <Dropdown
-            side="top"
-            align="start"
-            items={sizes}
-            title={t('doc.sizeLabel')}
-            trigger={menuButton(
-              t('doc.sizeButton', { percent: size }),
-              <Icon icon={TextFontIcon} size={15} />,
-            )}
-          />
-          {changes && (
+          ),
+        },
+        ...(editing
+          ? [
+              {
+                id: 'style',
+                group: 'text',
+                node: (
+                  <DockMenu label={t('doc.blockStyle')} items={styles}>
+                    <span className="ads-style">
+                      {label(styleName)}
+                      <Icon icon={ArrowDown01Icon} size={12} />
+                    </span>
+                  </DockMenu>
+                ),
+                more: [{ label: t('doc.blockStyle'), icon: TextFontIcon, submenu: styles }],
+              },
+              does('bold', 'text', t('doc.marks.bold'), TextBoldIcon, {
+                pressed: marks.includes('bold'),
+              }),
+              does('italic', 'text', t('doc.marks.italic'), TextItalicIcon, {
+                pressed: marks.includes('italic'),
+              }),
+              does('link', 'text', t('doc.marks.link'), Link01Icon, {
+                pressed: marks.includes('link'),
+              }),
+              {
+                id: 'lists',
+                group: 'blocks',
+                node: (
+                  <DockMenu label={t('doc.lists')} icon={LeftToRightListBulletIcon} items={lists} />
+                ),
+                more: [{ label: t('doc.lists'), icon: LeftToRightListBulletIcon, submenu: lists }],
+              },
+              does('table', 'blocks', label('table'), TableIcon, { pressed: format?.table }),
+              {
+                id: 'insert',
+                group: 'blocks',
+                node: <DockMenu label={t('doc.more')} icon={PlusSignIcon} items={inserts} />,
+                more: [{ label: t('doc.more'), icon: PlusSignIcon, submenu: inserts }],
+              },
+            ]
+          : []),
+        changes && {
+          id: 'changes',
+          group: 'changes',
+          node: (
             <DockButton
               label={t('doc.changes')}
               icon={GitCompareIcon}
               pressed={changes.on}
               onClick={changes.toggle}
-            >
-              {compact ? undefined : t('doc.changes')}
-            </DockButton>
-          )}
-        </>
-      )}
-      {(onComment || onAsk) && <DockRule />}
-      {onComment && (
-        <DockButton label={t('doc.comment')} icon={Comment01Icon} onClick={onComment} />
-      )}
-      {onAsk && (
-        <button
-          type="button"
-          title={askLabel}
-          aria-label={askLabel}
-          onClick={onAsk}
-          className="avs-dock__btn ads-capsule__ask"
-          data-text=""
-        >
-          {agent && (
-            <span className="aps-ask__mark" aria-hidden>
-              {agent.mark}
-            </span>
-          )}
-          {compact ? t('doc.ask') : askLabel}
-        </button>
-      )}
-    </div>
+            />
+          ),
+          more: [
+            {
+              label: t('doc.changes'),
+              icon: GitCompareIcon,
+              checked: changes.on,
+              onSelect: changes.toggle,
+            },
+          ],
+        },
+        onComment && {
+          id: 'comment',
+          group: 'comment',
+          node: <DockButton label={t('doc.comment')} icon={Comment01Icon} onClick={onComment} />,
+          more: [{ label: t('doc.comment'), icon: Comment01Icon, onSelect: onComment }],
+        },
+      ]}
+    />
   )
 }
 
@@ -1716,7 +1710,7 @@ function SelectionBar({
       )}
       {onComment && (
         <button type="button" className="avs-dock__btn" data-text="" onClick={onComment}>
-          <Icon icon={Comment01Icon} size={15} />
+          <Icon icon={Comment01Icon} size={16} />
           {t('doc.comment')}
         </button>
       )}

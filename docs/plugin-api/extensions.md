@@ -90,6 +90,8 @@ await kettu.call('extensions.addCommand', {
 
 An agent asks the user before it does what a skill or a command says, and what a script adds cannot change that. A text is refused, with the reason, when it has a field in its frontmatter that lets an agent act without asking, such as `allowed-tools`, `permissionMode` or `hooks`, a command that is run for its output, such as `` !`git status` ``, or a frontmatter that is not plain `key: value` lines. It is the same for [the file calls](./files.md#what-is-never-reachable). The user can add such a one themselves.
 
+A skill or command in the package itself may have such a field. The install card and the plugin's page then list what it allows, and an update that adds to it, or widens it as from `Bash(git:*)` to `Bash(*)`, waits for the user as one with a new permission does. An update that narrows it or leaves it as it is does not. Where Kettu cannot tell, it asks: write the frontmatter as plain `key: value` lines, and name each tool on its own.
+
 ## `extensions.remove` and `extensions.list`
 
 `extensions.remove({ kind, name })` takes back something the script added, `kind` being `mcp`, `skill` or `command`. It resolves to false when the plugin added nothing of that name. What the package holds cannot be removed this way.

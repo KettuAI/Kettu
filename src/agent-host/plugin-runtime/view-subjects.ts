@@ -4,6 +4,7 @@
 
 import {
   PLUGIN_FILE_BYTES,
+  type PluginFilePlace,
   type PluginViewAbout,
   type PluginViewSubject,
 } from '@shared/plugin-slot-content'
@@ -30,7 +31,10 @@ export interface ViewSubjectDeps {
   /** The tools of the plugins that are on, in the order the service lists them. */
   tools(): readonly PluginToolOwner[]
   /** A file of a folder the user has open, or why there is none. */
-  file(about: Extract<PluginViewAbout, { kind: 'file' }>): Promise<SubjectFile | null>
+  file(
+    about: Extract<PluginViewAbout, { kind: 'file' }>,
+    pluginId: string,
+  ): Promise<SubjectFile | null>
   entry(sessionId: string, entryId: string): Promise<ThreadEntry | null>
   record(pluginId: string, fact: PluginActivityFact): void
 }
@@ -39,6 +43,8 @@ export interface ViewSubjectDeps {
 export interface SubjectFile {
   /** Where it is, for the plugin's activity: its project and the path in it, as `files.*` say it. */
   at: string
+  /** The same place, as `files.*` take it; left out where they could not reach it. */
+  place?: PluginFilePlace
   size: number
   text?: string
   bytes?: Buffer
@@ -92,13 +98,14 @@ export class ViewSubjects {
       case 'file': {
         const name = about.path.slice(about.path.lastIndexOf('/') + 1)
         if (!slotShows(entry, fileFacts(name))) return null
-        const read = await this.deps.file(about)
+        const read = await this.deps.file(about, pluginId)
         if (!read) return null
         this.deps.record(pluginId, { kind: 'file-read', target: read.at, received: read.size })
         const file: NonNullable<PluginViewSubject['file']> = {
           name,
           path: about.path,
           size: read.size,
+          ...(read.place ? { at: read.place } : {}),
         }
         if (read.text !== undefined) {
           file.text = fitted(read.text, TEXT_ROOM)

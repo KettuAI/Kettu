@@ -684,6 +684,7 @@
       "noNpm": "Updates are checked with npm, and npm was not found on PATH.",
       "checkFailed": "Could not check for updates. {{reason}}",
       "offline": "The npm registry could not be reached.",
+      "lookupFailed": "The newest version of {{name}} could not be looked up: {{reason}}",
       "timeout": "npm did not answer within {{seconds}} s.",
       "noVersion": "npm named no version of {{package}}.",
       "registryOffline": "The ACP Registry could not be reached.",
@@ -1991,6 +1992,7 @@
     "cannotPin": "This step has started, so it cannot be pinned now",
     "needsYou": "{{title}} needs you",
     "needsYouBody": "{{step}} · {{workflow}}",
+    "waitsBody": "{{step}} asks: {{question}}",
     "done": "{{title}} is done",
     "dropped": "{{title}} ended without being done",
     "cancelled": "{{title}} was cancelled",
@@ -2244,7 +2246,7 @@
     "program": {
       "notFetched": "The plugin’s program could not be set up: {{reason}}",
       "stalled": "The download stopped coming. Check your network and try again.",
-      "unreachable": "The download failed ({{reason}}). Check your network or the proxy in Settings › Advanced.",
+      "unreachable": "The download failed: {{reason}} Check your network or the proxy in Settings › Advanced.",
       "missing": "There’s no file at {{url}} any more. Tell the plugin’s author.",
       "status": "GitHub answered with {{status}}. Try again later.",
       "moved": "Its repository was renamed or moved on GitHub, so the address in the plugin no longer counts. The author has to publish a version with the new address.",
@@ -2912,6 +2914,9 @@
   },
   "bot": {
     "mainChat": "Main chat",
+    "handoff": {
+      "chatClosed": "{{name}}’s chat was closed before the message got there, so nothing was sent. Send it again."
+    },
     "groups": {
       "tooMany": "You can create at most {{max}} Bot groups on this computer",
       "missing": "Bot group not found",

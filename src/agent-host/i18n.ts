@@ -1,6 +1,7 @@
 // Text the host writes for the user, in the language main sends with the settings.
 
 import i18next, { type ParseKeys } from 'i18next'
+import { setLocale as setHostsLocale } from '@shared/hosts-text'
 import { i18nOptions, type Locale } from '@shared/locale'
 import en from '@shared/locales/en/host.json'
 import enSettings from '@shared/locales/en/settings.json'
@@ -72,6 +73,8 @@ export function hasMessage(key: string): boolean {
 }
 
 export function setLocale(locale: Locale): boolean {
+  // The words the hosts and the daemon share, such as why a download failed.
+  setHostsLocale(locale)
   if (i18n.language === locale) return false
   void i18n.changeLanguage(locale)
   return true
