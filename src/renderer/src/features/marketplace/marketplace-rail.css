@@ -439,6 +439,20 @@
     var(--elevation-popover);
 }
 
+/* The page starts below the open field, so the field never covers its heading. */
+.k-mkt-shell:has(> .mk4-rail .mk4-railbtn[aria-expanded='true']) > .k-mkt-scroll {
+  height: auto;
+  margin-top: calc(60px * var(--ui-scale));
+}
+
+.mk4-search-acts {
+  display: flex;
+  margin-top: var(--space-3);
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-2);
+}
+
 .mk4-search-pop .mk4-search {
   height: calc(32px * var(--ui-scale));
   margin-bottom: 0;

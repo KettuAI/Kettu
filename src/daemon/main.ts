@@ -45,7 +45,7 @@ import {
 } from './control'
 import { AlreadyRunning, SERVICE_ENV, startDaemon } from './daemon'
 import { markDebugRun, unmarkDebugRun } from './debug'
-import { changePort, directReport } from './direct'
+import { changePort, directReport, showDirect } from './direct'
 import {
   addHostSsh,
   discoveredHostsReport,
@@ -53,7 +53,7 @@ import {
   pairHostDiscovered,
   pairHostLink,
 } from './host-cli'
-import { NO_SYSTEM_ENCRYPTION, prepareDataFolder, privateFolder } from './key'
+import { DataFolderError, NO_SYSTEM_ENCRYPTION, prepareDataFolder, privateFolder } from './key'
 import { followLogs, noRecordsText, parseTime, readLogs, type LogFilter } from './logs'
 import { forwardHost, pairDevice, sshTarget } from './pair'
 import { downloadVerifiedPackage, RESUME_CACHE_DIR_NAME } from './package-download'
@@ -311,10 +311,12 @@ async function direct(
   try {
     switch (command.kind) {
       case 'direct': {
-        const report = await callControl(socket, 'direct.get', undefined)
-        out(directReport(report))
-        // As `kettu direct port` exits when its port cannot be opened.
-        return report.status?.state === 'failed' ? 1 : 0
+        const client = await connectControl(socket)
+        try {
+          return await showDirect(client, out)
+        } finally {
+          client.close()
+        }
       }
       case 'direct-port': {
         const client = await connectControl(socket)
@@ -1487,6 +1489,7 @@ async function main(argv: string[]): Promise<number> {
       error instanceof Failure ||
       error instanceof ReportOutputError ||
       error instanceof AlreadyRunning ||
+      error instanceof DataFolderError ||
       error instanceof ServiceError ||
       error instanceof UpdateError ||
       isDiskRefusal(error)
