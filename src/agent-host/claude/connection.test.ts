@@ -2926,6 +2926,25 @@ describe('a turn', () => {
     await turn.catch(() => {})
   })
 
+  it('counts a message as read once its turn ran to the end', async () => {
+    let query!: FakeQuery
+    s.sdk.script = (q) => {
+      query = q
+      if (q.inputs.length === 1) q.running()
+    }
+    const turn = s.connection.prompt(sessionId, [{ type: 'text', text: 'start' }])
+    await settle()
+    let read!: Promise<boolean>
+    await s.connection.steer(sessionId, [{ type: 'text', text: 'also' }], {
+      betweenSteps: true,
+      read: (told) => (read = told),
+    })
+    query.finish()
+    await turn
+    s.connection.close()
+    await expect(read).resolves.toBe(true)
+  })
+
   it('tells that a message was not read when its process ends', async () => {
     s.sdk.script = (q) => q.running()
     const turn = s.connection.prompt(sessionId, [{ type: 'text', text: 'start' }])

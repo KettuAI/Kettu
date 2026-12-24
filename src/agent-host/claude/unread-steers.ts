@@ -27,13 +27,23 @@ export function steersRead(session: object, uuids: readonly (string | undefined)
   for (const uuid of uuids) if (uuid) settle(session, uuid, true)
 }
 
+const waiting = (session: object): string[] => [...(unread.get(session)?.keys() ?? [])]
+
+/** A turn that ran to its end took every message in, also with a version that tells of none. */
+export function turnSettled(
+  session: object,
+  turn: { cancelled: boolean; pendingSteers: Set<string> },
+): void {
+  if (!turn.cancelled) steersRead(session, waiting(session))
+  turn.pendingSteers.clear()
+}
+
 /** Takes back, before a stop, what Claude Code would go on with after it; it reads what it keeps. */
 export function withdrawSteers(session: object, query: Query): void {
-  for (const uuid of [...(unread.get(session)?.keys() ?? [])]) {
-    query.cancelAsyncMessage?.(uuid).then(
-      (cancelled) => {
-        if (cancelled) settle(session, uuid, false)
-      },
+  for (const uuid of waiting(session)) {
+    const withdrawn = query.cancelAsyncMessage?.(uuid) ?? Promise.resolve(false)
+    withdrawn.then(
+      (cancelled) => settle(session, uuid, !cancelled),
       () => {},
     )
   }
@@ -41,5 +51,5 @@ export function withdrawSteers(session: object, query: Query): void {
 
 /** The process ended, and what it had not read with it. */
 export function loseSteers(session: object): void {
-  for (const uuid of [...(unread.get(session)?.keys() ?? [])]) settle(session, uuid, false)
+  for (const uuid of waiting(session)) settle(session, uuid, false)
 }

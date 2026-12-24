@@ -124,7 +124,7 @@ import {
 } from './permissions'
 import { mcpPreToolUseMatcher, writeOptionHook } from './pre-tool-use'
 import { leaveNote, noteHook } from './quiet-notes'
-import { followSteer, loseSteers, steersRead, withdrawSteers } from './unread-steers'
+import { followSteer, loseSteers, steersRead, turnSettled, withdrawSteers } from './unread-steers'
 import { findClaudeTranscript } from '../prompt-cache'
 import { ReplayGate } from '../replay-pace'
 import { claudeRequestError, isProviderKeyError } from './request-errors'
@@ -3005,7 +3005,7 @@ export class ClaudeConnection implements AgentConnection {
     this.clearTurnTimers(turn)
     turn.resultSettling = false
     turn.awaitingSteer = false
-    turn.pendingSteers.clear()
+    turnSettled(session, turn)
     for (const delivery of session.mapper.workSettled()) this.deliver(delivery)
     if (turn.error && !turn.cancelled) {
       // A turn that failed for its sign-in or key reopens its query, which reads them again.
