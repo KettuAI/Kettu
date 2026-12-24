@@ -111,11 +111,13 @@ export function ProjectFilterMenu({
                 className={cn('k-ar-mi', value === null && 'is-on')}
                 onClick={() => pick(null)}
               >
-                <span className="k-ar-mi__ck">
-                  {value === null && <Icon icon={Tick02Icon} size={14} />}
-                </span>
                 <span className="k-ar-mi__t">{t('archived.allProjects')}</span>
                 <span className="k-ar-mi__k k-num">{total}</span>
+                {value === null && (
+                  <span className="k-ar-mi__ck">
+                    <Icon icon={Tick02Icon} size={14} />
+                  </span>
+                )}
               </button>
               {options.length > 0 && <div className="k-ar-pop__div" />}
             </>
@@ -129,14 +131,16 @@ export function ProjectFilterMenu({
               className={cn('k-ar-mi', value === opt.id && 'is-on')}
               onClick={() => pick(opt.id)}
             >
-              <span className="k-ar-mi__ck">
-                {value === opt.id && <Icon icon={Tick02Icon} size={14} />}
-              </span>
               <span className="k-ar-mi__ico" aria-hidden="true">
                 <ProjectMark icon={opt.icon} size={14} fallback="folder-glyph" />
               </span>
               <span className="k-ar-mi__t">{opt.label}</span>
               <span className="k-ar-mi__k k-num">{opt.count}</span>
+              {value === opt.id && (
+                <span className="k-ar-mi__ck">
+                  <Icon icon={Tick02Icon} size={14} />
+                </span>
+              )}
             </button>
           ))}
           {shown.length === 0 && (
@@ -207,11 +211,13 @@ export function AgentFilterMenu({
             className={cn('k-ar-mi', value === null && 'is-on')}
             onClick={() => pick(null)}
           >
-            <span className="k-ar-mi__ck">
-              {value === null && <Icon icon={Tick02Icon} size={14} />}
-            </span>
             <span className="k-ar-mi__t">{t('archived.allAgents')}</span>
             <span className="k-ar-mi__k k-num">{total}</span>
+            {value === null && (
+              <span className="k-ar-mi__ck">
+                <Icon icon={Tick02Icon} size={14} />
+              </span>
+            )}
           </button>
           {options.length > 0 && <div className="k-ar-pop__div" />}
           {options.map((opt) => (
@@ -223,14 +229,16 @@ export function AgentFilterMenu({
               className={cn('k-ar-mi', value === opt.agentId && 'is-on')}
               onClick={() => pick(opt.agentId)}
             >
-              <span className="k-ar-mi__ck">
-                {value === opt.agentId && <Icon icon={Tick02Icon} size={14} />}
-              </span>
               <span className="k-ar-mi__ico" aria-hidden="true">
                 <AgentMark agent={opt.agentId} size={15} hostId={hostId} />
               </span>
               <span className="k-ar-mi__t">{opt.label}</span>
               <span className="k-ar-mi__k k-num">{opt.count}</span>
+              {value === opt.agentId && (
+                <span className="k-ar-mi__ck">
+                  <Icon icon={Tick02Icon} size={14} />
+                </span>
+              )}
             </button>
           ))}
         </div>

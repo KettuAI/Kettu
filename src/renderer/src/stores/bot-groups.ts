@@ -3,6 +3,7 @@
 // while their host is offline.
 
 import { create } from 'zustand'
+import type { HostPinScope } from '@shared/agent-host'
 import {
   botGroupNamed,
   botGroupPartOn,
@@ -10,6 +11,7 @@ import {
   type BotGroup,
   type BotGroupRow,
   type BotGroupsState,
+  type BotPin,
 } from '@shared/bot-groups'
 import { normalizeReorderedGroups } from '@shared/project-groups'
 import { errorCode, hostAt, rawBotId } from '@renderer/lib/host'
@@ -53,6 +55,15 @@ export function botGroupsOf(hostId: string | null): BotGroupsState | undefined {
   return useBotGroupsStore.getState().byHost[hostId ?? '']
 }
 
+/** Returns the pin record of `botId` on `hostId`, if pinned. */
+export function botPinOf(
+  byHost: Readonly<Record<string, BotGroupsState>>,
+  hostId: string | null,
+  botId: string,
+): BotPin | undefined {
+  return byHost[hostId ?? '']?.pins?.[rawBotId(botId)]
+}
+
 function show(key: string): void {
   const state = hostStates.get(key)
   const changes = pending.get(key) ?? []
@@ -67,7 +78,14 @@ function show(key: string): void {
 function tell(key: string, state: BotGroupsState | undefined): void {
   if (state) hostStates.set(key, state)
   else hostStates.delete(key)
-  writeJson(KEY, Object.fromEntries([...hostStates].filter(([, { groups }]) => groups.length > 0)))
+  writeJson(
+    KEY,
+    Object.fromEntries(
+      [...hostStates].filter(
+        ([, { groups, pins }]) => groups.length > 0 || (pins && Object.keys(pins).length > 0),
+      ),
+    ),
+  )
   show(key)
 }
 
@@ -148,6 +166,7 @@ export async function createBotGroup(
     state.groups.some((item) => item.id === group.id)
       ? state
       : {
+          ...state,
           groups: [...state.groups, group],
           members: {
             ...state.members,
@@ -200,4 +219,63 @@ export async function moveBotToGroup(
   const part = botGroupPartOn(row, hostId)
   if (part) return assign(hostId, botId, part.groupId)
   return putBotInGroupNamed(hostId, botId, row.name)
+}
+
+/** Pins or unpins a Bot on its host (`scope: 'global'` = on its computer, `'sidebar'` = globally). */
+export function pinBot(
+  hostId: string | null,
+  botId: string,
+  pinned: boolean,
+  scope?: HostPinScope,
+): Promise<void> {
+  const rawId = rawBotId(botId)
+  return changeBotGroups(
+    hostId,
+    (state) => {
+      const pins = { ...(state.pins ?? {}) }
+      if (!pinned) {
+        delete pins[rawId]
+      } else {
+        const prev = pins[rawId]
+        const nextScope = scope === 'sidebar' ? ('sidebar' as const) : undefined
+        const unchanged = prev !== undefined && prev.pinScope === nextScope
+        pins[rawId] = {
+          pinnedAt: unchanged ? prev.pinnedAt : Date.now(),
+          ...(nextScope === 'sidebar' ? { pinScope: 'sidebar' } : {}),
+        }
+      }
+      if (Object.keys(pins).length === 0) {
+        const next = { ...state }
+        delete next.pins
+        return next
+      }
+      return { ...state, pins }
+    },
+    () =>
+      hostAt(
+        hostId,
+        'bots.pin',
+        pinned && scope !== undefined ? { botId, pinned, scope } : { botId, pinned },
+      ),
+  )
+}
+
+/** Pins or unpins one computer's Bot group (always in the top Pinned section). */
+export function pinBotGroup(hostId: string | null, id: string, pinned: boolean): Promise<BotGroup> {
+  return changeBotGroups(
+    hostId,
+    (state) => ({
+      ...state,
+      groups: state.groups.map((group) => {
+        if (group.id !== id) return group
+        if (!pinned) {
+          const next = { ...group }
+          delete next.pinnedAt
+          return next
+        }
+        return { ...group, pinnedAt: group.pinnedAt ?? Date.now() }
+      }),
+    }),
+    () => hostAt(hostId, 'bots.pinGroup', { id, pinned }),
+  )
 }

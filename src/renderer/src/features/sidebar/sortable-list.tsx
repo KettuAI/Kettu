@@ -8,7 +8,13 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from 'react'
-import { DragDropProvider, type DragEndEvent, type DragOverEvent } from '@dnd-kit/react'
+import {
+  DragDropProvider,
+  type DragEndEvent,
+  type DragMoveEvent,
+  type DragOverEvent,
+  type DragStartEvent,
+} from '@dnd-kit/react'
 import { isSortable, useSortable, type UseSortableInput } from '@dnd-kit/react/sortable'
 import {
   isPointWithinSortableDropBounds,
@@ -17,6 +23,7 @@ import {
 } from '@shared/sidebar-sortable'
 import { tabSensors } from '@renderer/components/tab-sensors'
 import { cn } from '@renderer/lib/utils'
+import { finishPinDrag, startProjectOrBotPinDrag, updatePinDragPointer } from './pin-drag-drop'
 
 // How far a pointer may travel during a held press that still counts as a click on the heading.
 const PRESS_TRAVEL = 10
@@ -194,6 +201,7 @@ export function SortableList({
   onMove,
   onPress,
   onPreview,
+  dragPinKind,
   className,
   children,
 }: {
@@ -204,6 +212,8 @@ export function SortableList({
   onPress?: (id: string) => void
   /** Live drag position while dragging over the list; cleared on drag end. */
   onPreview?: (preview: { from: number; to: number } | null) => void
+  /** When set, dragging an item into the top Pinned section pins it globally. */
+  dragPinKind?: 'project' | 'bot'
   children: ReactNode
 }) {
   const [drawn, setDrawn] = useState(0)
@@ -214,6 +224,7 @@ export function SortableList({
       onMove={onMove}
       onPress={onPress}
       onPreview={onPreview}
+      dragPinKind={dragPinKind}
       onReset={reset}
       className={className}
     >
@@ -226,6 +237,7 @@ function SortableListInner({
   onMove,
   onPress,
   onPreview,
+  dragPinKind,
   onReset,
   className,
   children,
@@ -234,12 +246,25 @@ function SortableListInner({
   onMove: (from: number, to: number, id: string) => void
   onPress?: (id: string) => void
   onPreview?: (preview: { from: number; to: number } | null) => void
+  dragPinKind?: 'project' | 'bot'
   onReset: () => void
   children: ReactNode
 }) {
   const list = useRef<HTMLDivElement>(null)
   const [registry] = useState(() => new SortableRegistry())
+  const dragStart = (event: DragStartEvent) => {
+    if (!dragPinKind) return
+    const source = event.operation.source ?? null
+    if (!source) return
+    startProjectOrBotPinDrag(dragPinKind, String(source.id))
+    updatePinDragPointer(event.operation.position.current)
+  }
+  const dragMove = (event: DragMoveEvent) => {
+    if (!dragPinKind) return
+    updatePinDragPointer(event.to ?? event.operation.position.current)
+  }
   const dragOver = (event: DragOverEvent) => {
+    if (dragPinKind) updatePinDragPointer(event.operation.position.current)
     if (!onPreview) return
     const source = event.operation.source ?? null
     if (!isSortable(source)) return
@@ -247,6 +272,10 @@ function SortableListInner({
   }
   const dragEnded = (event: DragEndEvent) => {
     onPreview?.(null)
+    if (dragPinKind && finishPinDrag(event.canceled)) {
+      onReset()
+      return
+    }
     const source = event.operation.source ?? null
     if (event.canceled || !isSortable(source)) return
     const { initial, current } = event.operation.position
@@ -285,7 +314,13 @@ function SortableListInner({
           {children}
         </div>
       </SortableListContext>
-      <DragDropProvider sensors={tabSensors} onDragOver={dragOver} onDragEnd={dragEnded}>
+      <DragDropProvider
+        sensors={tabSensors}
+        onDragStart={dragStart}
+        onDragMove={dragMove}
+        onDragOver={dragOver}
+        onDragEnd={dragEnded}
+      >
         <SortableBridges registry={registry} />
       </DragDropProvider>
     </>

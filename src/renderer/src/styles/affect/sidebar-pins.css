@@ -1,0 +1,240 @@
+/* Sidebar-wide Pinned section, hover pin popover, drop slot, and landing motion. */
+
+.kettu-pins-count {
+  margin-left: 6px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--faint);
+}
+
+.kettu-pins-body {
+  display: flex;
+  flex-direction: column;
+  margin-top: var(--kettu-side-row-gap);
+}
+
+.kettu-pins-label + .kettu-pins-body {
+  margin-top: 2px;
+}
+
+.kettu-pins-body.kettu-pins-body > * + * {
+  margin-top: 8px;
+}
+
+.kettu-pins-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--kettu-side-row-gap);
+}
+
+.kettu-pins-label {
+  position: relative;
+}
+
+.kettu-pins-label__end {
+  display: grid;
+  place-items: center;
+  margin-left: auto;
+  margin-right: 6px;
+}
+
+.kettu-pins-label__end:empty {
+  display: none;
+}
+
+.kettu-pins-label:is(:hover, :has(:focus-visible), [data-menu]) .kettu-pins-label__end {
+  display: none;
+}
+
+.kettu-pins-label[data-folded] > .kettu-host-label.kettu-side-label {
+  flex: 0 auto;
+  width: auto;
+}
+
+/* Drop slot shown when Pinned is empty and a supported pinnable item is dragged. */
+.kettu-pin-slot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: calc(34px * var(--ui-scale));
+  margin: 4px 0 2px;
+  border-radius: var(--radius-card);
+  border: 1px dashed var(--border-strong);
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+  transition:
+    border-color var(--duration-fast) ease,
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+
+.kettu-pin-slot[data-hot] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  color: var(--text-primary);
+}
+
+.kettu-pins-section[data-drop-hot] {
+  border-radius: var(--radius-card);
+  box-shadow: inset 0 0 0 1px var(--accent);
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
+}
+
+/* Pressed state of the hover pin button while its popover is open. */
+.ui-as-chat-row__tool.kettu-pin-tool[data-hot] {
+  background: var(--sidebar-item-active-bg, var(--hover));
+  color: var(--ink);
+}
+
+/* Hover pin places popover: matches Kettu's menu look (12 px radius, 30 px rows) with a 14 px
+   pointer bridge toward the trigger row so moving straight into the menu never closes it. */
+.kettu-pin-pop {
+  position: fixed;
+  z-index: var(--layer-menu);
+  display: flex;
+  flex-direction: column;
+  min-width: calc(164px * var(--ui-scale));
+  max-width: calc(280px * var(--ui-scale));
+  padding: 5px;
+  border-radius: calc(var(--radius-card) * 1.5);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: var(--shadow-menu), var(--hover-card-drop);
+  outline: none;
+}
+
+.kettu-pin-pop::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -14px;
+  height: 14px;
+}
+
+.kettu-pin-pop[data-above]::before {
+  top: auto;
+  bottom: -14px;
+}
+
+.kettu-pin-pop__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: calc(30px * var(--ui-scale));
+  padding: 0 8px;
+  border: 0;
+  border-radius: calc(var(--radius-card) - 1px);
+  background: transparent;
+  color: var(--popover-foreground);
+  font-size: var(--text-control);
+  line-height: 1.35;
+  cursor: default;
+  outline: none;
+  user-select: none;
+}
+
+.kettu-pin-pop__item--tall {
+  min-height: auto;
+  align-items: flex-start;
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+
+.kettu-pin-pop__item:not(:disabled):is(:hover, :focus-visible) {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+}
+
+.kettu-pin-pop__item:disabled {
+  color: var(--text-disabled);
+  pointer-events: none;
+}
+
+.kettu-pin-pop__item:disabled[data-reason] {
+  pointer-events: auto;
+}
+
+.kettu-pin-pop__key {
+  margin-left: auto;
+  padding-left: 16px;
+  font: inherit;
+  font-size: var(--text-caption);
+  color: var(--text-tertiary);
+}
+
+.kettu-pin-pop__sep {
+  height: var(--hairline);
+  margin: 4px 3px;
+  background: var(--border-subtle);
+}
+
+/* Soft accent pulse where a pinned row lands. */
+@keyframes kettu-pin-land {
+  from {
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+  }
+  to {
+    background: transparent;
+  }
+}
+
+[data-pin-land] > .ui-as-side__item,
+[data-pin-land] > .ui-as-chat-row > .ui-as-side__item,
+[data-pin-land] > .ui-as-chat-folder-row > .ui-as-side__item,
+[data-pin-land] > .kettu-bot-card-wrap > .ui-as-chat-folder-row > .ui-as-side__item,
+[data-pin-land] > .kettu-pg-head-row > .kettu-pg-head {
+  animation: kettu-pin-land 1.2s ease-out;
+}
+
+/* Hide hover pin button on touch devices or narrow viewports (< 720 px); doubled `.ui-as`
+   outranks App Shell's `.ui-as-chat-row__tool { display: grid }`. */
+@media (hover: none), (pointer: coarse), (width <= 719px) {
+  .ui-as.ui-as .kettu-pin-tool {
+    display: none;
+  }
+  .ui-as.ui-as
+    .ui-as-chat-row:has(> .ui-as-chat-row__tools > .kettu-pin-tool)
+    .ui-as-chat-row__link {
+    padding-right: 34px;
+  }
+}
+
+/* Activity bar panel uses the same 2 px same-host line as Classic. */
+.kettu-ab-panel [data-same-host] {
+  position: relative;
+}
+
+.kettu-ab-panel [data-same-host]::before {
+  content: '';
+  position: absolute;
+  top: calc(var(--kettu-side-row-gap) / -2);
+  bottom: calc(var(--kettu-side-row-gap) / -2);
+  left: 0;
+  z-index: 1;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.kettu-ab-panel [data-same-host] [data-same-host]::before {
+  display: none;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .kettu-ab-panel [data-same-host]::before {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-pin-land] > .ui-as-side__item,
+  [data-pin-land] > .ui-as-chat-row > .ui-as-side__item,
+  [data-pin-land] > .ui-as-chat-folder-row > .ui-as-side__item,
+  [data-pin-land] > .kettu-bot-card-wrap > .ui-as-chat-folder-row > .ui-as-side__item,
+  [data-pin-land] > .kettu-pg-head-row > .kettu-pg-head {
+    animation: none;
+  }
+}

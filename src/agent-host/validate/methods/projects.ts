@@ -34,9 +34,14 @@ import {
 } from '@shared/project-groups'
 import { type ProjectFolderLink, fileReadLimit, FILE_READ_LIMIT } from '@shared/files'
 import {
+  MAX_PINNED_BOT_ORDER,
   MAX_PINNED_PROJECT_ORDER,
   PINNED_NO_PROJECT_KEY,
+  type HostPinScope,
+  type PinnedProjectSortMode,
   type PinnedSessionSortMode,
+  isHostPinScope,
+  isPinnedProjectSortMode,
   isPinnedSessionSortMode,
   isSessionSortMode,
   MAX_SESSION_ORDER,
@@ -90,6 +95,41 @@ const HELD_ATTACHMENTS = 100_000
 /** Whether it is a folder on another host, as this computer names it. */
 const isHostPath = (value: string): boolean =>
   value.length <= PATH_CHARS && /^kettu-host:[0-9a-f]{32}:[\s\S]+$/.test(value)
+
+const isPinnedProjectGroupKey = (value: string): boolean =>
+  /^project-group:(?:[0-9a-f]{32}:)?[^\s\0]{1,128}$/.test(value)
+
+function validatePinnedProjectOrder(raw: unknown, platform: Platform): string[] {
+  if (!Array.isArray(raw) || raw.length > MAX_PINNED_PROJECT_ORDER) {
+    throw invalidParams(`order must be an array of at most ${MAX_PINNED_PROJECT_ORDER} entries`)
+  }
+  const seen = new Set<string>()
+  const order: string[] = []
+  for (const entry of raw) {
+    if (
+      typeof entry !== 'string' ||
+      entry.length === 0 ||
+      entry.length > PATH_CHARS ||
+      entry.includes('\0')
+    ) {
+      throw invalidParams('each order entry must be a valid pinned project key')
+    }
+    const valid =
+      entry === PINNED_NO_PROJECT_KEY ||
+      /^no-project:[0-9a-f]{32}$/.test(entry) ||
+      isPinnedProjectGroupKey(entry) ||
+      isHostPath(entry) ||
+      isAbsolutePath(entry, platform)
+    if (!valid) {
+      throw invalidParams('each order entry must be an absolute path or pinned folder key')
+    }
+    if (!seen.has(entry)) {
+      seen.add(entry)
+      order.push(entry)
+    }
+  }
+  return order
+}
 
 /** Checks the parameters of the `projects.*`, `paths.*`, `worktrees.*`, `links.*`, `git.*`, `media.*`, `attachments.*`, `files.*`, `fs.*`, `projectConfig.*`, `fileAccess.*` methods. */
 export function projectsValidators(
@@ -268,10 +308,25 @@ export function projectsValidators(
     'projects.touch': folder,
     'projects.pin': (params) => {
       const o = fields(params)
+      let scope: HostPinScope | undefined
+      if (o.scope !== undefined) {
+        if (!isHostPinScope(o.scope)) {
+          throw invalidParams('scope must be global or sidebar')
+        }
+        scope = o.scope
+      }
       return {
         path: o.path === null ? null : absolutePath(o, 'path', platform),
         pinned: flag(o, 'pinned'),
+        ...(scope !== undefined ? { scope } : {}),
       }
+    },
+    'projects.pinGroup': (params) => {
+      const o = fields(params)
+      if (!isValidProjectGroupId(o.id)) {
+        throw invalidParams('id must be a valid project group id')
+      }
+      return { id: o.id, pinned: flag(o, 'pinned') }
     },
     'projects.move': (params) => {
       const o = fields(params)
@@ -344,8 +399,22 @@ export function projectsValidators(
     },
     'projects.setPinnedOrder': (params) => {
       const o = fields(params)
-      if (!Array.isArray(o.order) || o.order.length > MAX_PINNED_PROJECT_ORDER) {
-        throw invalidParams(`order must be an array of at most ${MAX_PINNED_PROJECT_ORDER} entries`)
+      return { order: validatePinnedProjectOrder(o.order, platform) }
+    },
+    'projects.setPinnedProjectSort': (params) => {
+      const o = fields(params)
+      if (!isPinnedProjectSortMode(o.sort)) {
+        throw invalidParams('sort must be one of custom, activity, name')
+      }
+      const sort: PinnedProjectSortMode = o.sort
+      const order =
+        o.order !== undefined ? validatePinnedProjectOrder(o.order, platform) : undefined
+      return { sort, ...(order !== undefined ? { order } : {}) }
+    },
+    'projects.setPinnedBotOrder': (params) => {
+      const o = fields(params)
+      if (!Array.isArray(o.order) || o.order.length > MAX_PINNED_BOT_ORDER) {
+        throw invalidParams(`order must be an array of at most ${MAX_PINNED_BOT_ORDER} entries`)
       }
       const seen = new Set<string>()
       const order: string[] = []
@@ -353,18 +422,10 @@ export function projectsValidators(
         if (
           typeof entry !== 'string' ||
           entry.length === 0 ||
-          entry.length > PATH_CHARS ||
+          entry.length > 256 ||
           entry.includes('\0')
         ) {
-          throw invalidParams('each order entry must be a valid pinned project key')
-        }
-        const valid =
-          entry === PINNED_NO_PROJECT_KEY ||
-          /^no-project:[0-9a-f]{32}$/.test(entry) ||
-          isHostPath(entry) ||
-          isAbsolutePath(entry, platform)
-        if (!valid) {
-          throw invalidParams('each order entry must be an absolute path or pinned folder key')
+          throw invalidParams('each order entry must be a non-empty string up to 256 chars')
         }
         if (!seen.has(entry)) {
           seen.add(entry)

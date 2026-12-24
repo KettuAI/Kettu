@@ -270,4 +270,83 @@ describe('one project for one folder', () => {
       expect(await stored()).toEqual([record, record])
     })
   })
+
+  describe('sidebar pins', () => {
+    it('supports global and sidebar pin scopes on projects, No project, groups, and local sort/order', async () => {
+      let now = 1_000
+      const projects = new Projects({
+        file: memoryFile({
+          version: 1,
+          projects: [
+            { path: '/repo/a', name: 'A', addedAt: 1, lastOpenedAt: 2 },
+            { path: '/repo/b', name: 'B', addedAt: 1, lastOpenedAt: 2, pinnedAt: 500 },
+          ],
+        }),
+        platform: 'darwin',
+        now: () => (now += 10),
+      })
+      await projects.load()
+
+      // Advertises sidebarPins capability and preserves legacy pinned project untouched.
+      expect(projects.noProject().sidebarPins).toBe(true)
+      const legacy = projects.matchPrimary('/repo/b')
+      expect(legacy.pinnedAt).toBe(500)
+      expect(legacy.pinScope).toBeUndefined()
+
+      // Pinning a project globally vs on its computer updates pinScope and refreshes pinnedAt on scope change.
+      const a = projects.matchPrimary('/repo/a')
+      projects.pin(a, true)
+      expect(a.pinnedAt).toBe(1010)
+      expect(a.pinScope).toBeUndefined()
+      projects.pin(a, true, 'global')
+      expect(a.pinnedAt).toBe(1010)
+      projects.pin(a, true, 'sidebar')
+      expect(a.pinScope).toBe('sidebar')
+      expect(a.pinnedAt).toBeGreaterThan(1010)
+      const sidebarPinnedAt = a.pinnedAt!
+      projects.pin(a, true, 'global')
+      expect(a.pinScope).toBeUndefined()
+      expect(a.pinnedAt).toBeGreaterThan(sidebarPinnedAt)
+
+      // Archiving a sidebar-pinned project clears both pinnedAt and pinScope.
+      projects.pin(a, true, 'sidebar')
+      const archived = projects.archive(a)
+      expect(archived.pinnedAt).toBeNull()
+      expect(archived.pinScope).toBeUndefined()
+
+      // No project supports global and sidebar scopes.
+      projects.pinNoProject(true)
+      const npHost = projects.noProject()
+      expect(npHost.pinnedAt).toEqual(expect.any(Number))
+      expect(npHost.pinScope).toBeUndefined()
+      projects.pinNoProject(true, 'sidebar')
+      const npGlobal = projects.noProject()
+      expect(npGlobal.pinScope).toBe('sidebar')
+      expect(npGlobal.pinnedAt).toBeGreaterThan(npHost.pinnedAt!)
+      projects.pinNoProject(false)
+      const npCleared = projects.noProject()
+      expect(npCleared.pinnedAt).toBeNull()
+      expect(npCleared.pinScope).toBeUndefined()
+
+      // Project group pinning and pinned project sort / pinned bot order.
+      const group = projects.createGroup('Work')
+      const pinnedGroup = projects.pinGroup(group.id, true)
+      expect(pinnedGroup.pinnedAt).toEqual(expect.any(Number))
+      projects.setPinnedProjectSort('name')
+      expect(projects.noProject().pinnedProjectSort).toBe('name')
+      projects.setPinnedProjectSort('custom', [`project-group:${group.id}`, '/repo/b'])
+      expect(projects.noProject().pinnedProjectSort).toBe('custom')
+      expect(projects.noProject().pinnedProjectOrder).toEqual([
+        `project-group:${group.id}`,
+        '/repo/b',
+      ])
+      projects.setPinnedBotOrder(['bot-1', 'kettu-host:abcd1234abcd1234abcd1234abcd1234:bot-2'])
+      expect(projects.noProject().pinnedBotOrder).toEqual([
+        'bot-1',
+        'kettu-host:abcd1234abcd1234abcd1234abcd1234:bot-2',
+      ])
+      projects.deleteGroup(group.id)
+      expect(projects.noProject().pinnedProjectOrder).toEqual(['/repo/b'])
+    })
+  })
 })

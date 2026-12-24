@@ -30,6 +30,7 @@ import {
   compareSortableSidebarRows,
   isGloballyPinned,
   isProjectPinned,
+  isSidebarPinned,
   latestActivityOf,
   type SortableSidebarRow,
 } from '@shared/session-pin'
@@ -3386,7 +3387,12 @@ function foldBotWork(rows: SidebarRow[], projectKey: string): SidebarRow[] {
 function toSortableRow(row: SidebarRow, needTitle = true): SortableSidebarRow {
   return {
     id: row.id,
-    projectPinned: row.kind === 'session' && isProjectPinned(row.node.summary),
+    projectPinned:
+      (row.kind === 'session' && isProjectPinned(row.node.summary)) ||
+      (row.kind === 'task' && isProjectPinned(row.task)),
+    sidebarPinned:
+      (row.kind === 'session' && isSidebarPinned(row.node.summary)) ||
+      (row.kind === 'task' && isSidebarPinned(row.task)),
     pinnedAt: rowPinnedAt(row),
     updatedAt: rowUpdatedAt(row),
     createdAt: rowCreatedAt(row),
