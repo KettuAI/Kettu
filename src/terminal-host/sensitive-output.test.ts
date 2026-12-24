@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { plainTail } from '@shared/terminal-text'
 import {
+  LINE_OMITTED,
+  MAX_STAGED_CHARS,
   POST_TAKEOVER_GRACE_MS,
   SensitiveOutputGuard,
   stripPasswordPromptSuffix,
@@ -135,5 +137,78 @@ describe('SensitiveOutputGuard', () => {
     const ingested = guard.ingestOutput('HiddenSecret99\r              \r\nReady\r\n', now + 10)
     expect(ingested).not.toContain('HiddenSecret99')
     expect(ingested).toContain('Ready')
+  })
+})
+
+describe('a line over the staging limit', () => {
+  const now = 1_000
+  const secret = 'HiddenSecret99'
+
+  /** What an agent reads after `chunks` arrive during a takeover in which `secret` was typed. */
+  function read(chunks: string[], before = ''): string {
+    const guard = new SensitiveOutputGuard()
+    let given = before ? guard.ingestOutput(before, now) : ''
+    guard.beginTakeover(now)
+    guard.recordUserInput(`${secret}\r`, { inTakeover: true, isPasswordPrompt: false, now })
+    for (const chunk of chunks) {
+      given += guard.ingestOutput(chunk, now)
+      const { append, preview } = guard.drainOrPreviewStaged(now)
+      given += append
+      expect(guard.sanitizePlainOutput(plainTail(given + preview, 50))).not.toContain(secret)
+    }
+    return guard.sanitizePlainOutput(plainTail(given + guard.drainOrPreviewStaged(now).preview, 50))
+  }
+
+  /** `text` in one piece, and cut in two at each place around the limit. */
+  function cuts(text: string): string[][] {
+    const places = [1, MAX_STAGED_CHARS / 2, text.indexOf('\n'), text.indexOf('\n') + 1]
+    for (let at = -20; at <= 20; at++) places.push(MAX_STAGED_CHARS + at)
+    return [[text], ...places.map((at) => [text.slice(0, at), text.slice(at)])]
+  }
+
+  it('keeps a line up to the limit and leaves out a longer one however it arrives', () => {
+    const fits = 'x'.repeat(MAX_STAGED_CHARS)
+    for (const chunks of cuts(`${fits}\r\nnext\r\n`)) expect(read(chunks)).toMatch(/x\nnext$/)
+    for (const chunks of cuts(`${fits}x\r\nnext\r\n`)) {
+      expect(read(chunks)).toBe(`${LINE_OMITTED}\nnext`)
+    }
+  })
+
+  it('gives nothing of the line, before or after the limit', () => {
+    const pad = (length: number): string => 'x'.repeat(length)
+    const lines = [
+      `${secret}${pad(MAX_STAGED_CHARS)}`,
+      `${pad(MAX_STAGED_CHARS - 7)}${secret}${pad(20)}`,
+      `${pad(MAX_STAGED_CHARS - 5)}password: ${secret}`,
+      `${pad(MAX_STAGED_CHARS - 5)}\r${secret}`,
+      `${pad(MAX_STAGED_CHARS - 7)}Hidden\x1b[31mSecret\x1b[0m99`,
+      `${pad(MAX_STAGED_CHARS)}x\r% ${secret}`,
+    ]
+    for (const line of lines) {
+      for (const chunks of cuts(`${line}\nnext\n`)) {
+        expect(read(chunks)).toBe(`${LINE_OMITTED}\nnext`)
+      }
+    }
+  })
+
+  it('leaves out the rest of the line after the protection ends, and then recovers', () => {
+    const guard = new SensitiveOutputGuard()
+    guard.beginTakeover(now)
+    const long = 'x'.repeat(MAX_STAGED_CHARS + 1)
+    expect(plainTail(guard.ingestOutput(long, now), 1)).toBe(LINE_OMITTED)
+    guard.endTakeover(now)
+    const later = now + POST_TAKEOVER_GRACE_MS + 1
+    expect(guard.drainOrPreviewStaged(later)).toEqual({ append: '', preview: '' })
+    expect(guard.ingestOutput(secret, later)).toBe('')
+    expect(guard.ingestOutput(`${secret}\nnext\n$ `, later)).toBe('\nnext\n$ ')
+    expect(guard.ingestOutput(long, later)).toBe(long)
+  })
+
+  it('stands in for the start of the line and keeps an open control sequence hidden', () => {
+    const long = 'x'.repeat(MAX_STAGED_CHARS + 1)
+    expect(read([`${long}\nnext\n`], '\x1b]0;a title')).toBe(LINE_OMITTED)
+    expect(read([`${long}\x07\nnext\n`], '\x1b]0;a title')).toBe(`${LINE_OMITTED}\nnext`)
+    expect(read([`\x1b]52;c;${long}`, '\nmore\x07\nnext\n'])).toBe(`${LINE_OMITTED}\nnext`)
+    expect(read([`${long}\nnext\n`], 'start of the line')).toBe(`${LINE_OMITTED}\nnext`)
   })
 })
