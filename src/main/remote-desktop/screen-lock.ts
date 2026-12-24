@@ -14,8 +14,9 @@ const MACOS_CG_SESSION =
 /**
  * Whether the Mac's screen is locked now. Electron's `getSystemIdleState` only knows of a lock that
  * happened while it was watching, and the computer is often locked long before a viewer connects.
+ * Null when the system gives no answer.
  */
-export async function isMacScreenLocked(): Promise<boolean> {
+export async function isMacScreenLocked(): Promise<boolean | null> {
   try {
     const { stdout } = await execFileAsync('/usr/sbin/ioreg', ['-n', 'Root', '-d1', '-a'], {
       timeout: 2_000,
@@ -23,7 +24,7 @@ export async function isMacScreenLocked(): Promise<boolean> {
     })
     return /<key>IOConsoleLocked<\/key>\s*<true\/>/.test(stdout)
   } catch {
-    return false
+    return null
   }
 }
 

@@ -45,6 +45,7 @@ export class RequestStore implements RequestSource {
   private inFile = false
   /** The file did not read whole and could not be copied, so it stays as it is. */
   private stuck = false
+  private windowRead = false
 
   constructor(
     private readonly file: string,
@@ -53,6 +54,11 @@ export class RequestStore implements RequestSource {
     private readonly unreadable: UnreadableEntries,
     private readonly parse: (raw: unknown) => BotRequest | null,
   ) {}
+
+  /** Whether memory started with all the open work there is, as far as can be told. */
+  get readWhole(): boolean {
+    return this.windowRead && !this.stuck && !this.unreadable.any
+  }
 
   /** What memory starts with, once the requests in the file have moved to the database. */
   async load(): Promise<LoadedRequests> {
@@ -65,6 +71,7 @@ export class RequestStore implements RequestSource {
     // Only what stays in memory is compared from here on.
     for (const { id } of held?.requests ?? []) this.records.forgetRequest(id)
     const window = await this.records.requestWindow()
+    this.windowRead = window !== null
     await this.unreadable.noteDatabase(BOT_RECORDS_FILE, 'botRecords')
     this.inFile = !moved
     if (moved) return window ?? { requests: [], tails: {}, starts: [] }

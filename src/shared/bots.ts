@@ -2020,7 +2020,7 @@ export const BOT_APPROVAL_RELEASE_MS = 30 * 60_000
 /** How long the card of work that gave its slot up stays open before the work expires. */
 export const BOT_APPROVAL_EXPIRE_MS = 24 * 60 * 60_000
 
-/** How long files stay in the temporary part of a Bot's space. */
+/** How long an item in the temporary part of a Bot's space stays after the last change in it. */
 export const BOT_SPACE_TEMP_KEEP_MS = 7 * 24 * 60 * 60_000
 
 /** How long a request waits in line before it expires without its turn. */
