@@ -1300,6 +1300,8 @@ describe('migrated session accounts (#8739)', () => {
       ['native-2', 'claude-code~work', 'native'],
       ['native-3', 'claude-code~work', 'replica'],
     ])
+    // Those resumed keep the plan's title too (#10747).
+    expect(imported[0]).toMatchObject({ title: 'Session 0' })
     expect(imported[3]).toMatchObject({
       configDir: folder('.claude-lost'),
       replica: { title: 'Session 3', turns: [{ role: 'user', text: 'Hello' }] },
