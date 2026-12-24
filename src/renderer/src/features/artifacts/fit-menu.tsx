@@ -1,23 +1,17 @@
-import { ArrowDown01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { ArrowDown01Icon } from '@hugeicons/core-free-icons'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import type { FitMode } from '@renderer/stores/artifact-viewer'
+import { fitItems } from './fit-items'
 
-const MODES: FitMode[] = ['auto', 'screen', 'width', 'actual']
-
-/** How an opened or presented frame is sized: the reading size, or one of three plain fits. */
+/** How a presented frame is sized: the reading size, or one of three plain fits. */
 export function FitMenu({ value, onChange }: { value: FitMode; onChange: (fit: FitMode) => void }) {
   const { t } = useTranslation('artifacts')
   return (
     <Dropdown
       side="top"
       align="end"
-      items={MODES.map((mode, i) => ({
-        label: t(`reading.fit.${mode}`),
-        checked: mode === value,
-        divider: i === 1,
-        onSelect: () => onChange(mode),
-      }))}
+      items={fitItems(value, onChange, t)}
       trigger={({ open, toggle }) => (
         <button
           type="button"

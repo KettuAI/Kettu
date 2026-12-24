@@ -3,6 +3,7 @@
 import { useMemo } from 'react'
 import { ArrowDown01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { mediaGrantVersion } from '@shared/media'
 import type { PluginViewPlace } from '@shared/plugin-views'
 import { Button } from '@renderer/components/ui/button'
 import {
@@ -58,6 +59,16 @@ export function PreviewChoiceMenu({ choice }: { choice: PreviewChoice }) {
   )
 }
 
+/** Changes whenever the file does. */
+function revisionOf(content: OpenFile['content']): string {
+  if (!content) return ''
+  if (content.kind === 'media') return mediaGrantVersion(content.grant)
+  // An older host gives only a text's version, so the size stands for one of any other file.
+  const version =
+    'version' in content && typeof content.version === 'string' ? content.version : content.kind
+  return `${version}:${content.size}`
+}
+
 export function FileSlot({
   entry,
   root,
@@ -83,19 +94,8 @@ export function FileSlot({
       },
     }
   }, [id, root, path, sessionId])
-  // An older host gives only a text's version, so the size stands for one of any other file.
-  const version =
-    content && 'version' in content && typeof content.version === 'string'
-      ? content.version
-      : (content?.kind ?? '')
-  const size = content && 'size' in content ? content.size : 0
+  const revision = revisionOf(content)
   return (
-    <SlotView
-      entry={entry}
-      place={place}
-      revision={`${version}:${size}`}
-      fit={false}
-      className="k-slot-file"
-    />
+    <SlotView entry={entry} place={place} revision={revision} fit={false} className="k-slot-file" />
   )
 }

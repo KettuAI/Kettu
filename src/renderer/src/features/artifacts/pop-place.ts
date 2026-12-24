@@ -66,7 +66,7 @@ export function usePopPlace(
     live?: LiveAnchor | null
   },
 ): OffscreenEdge | null {
-  const { tier, chrome, cards } = useShell()
+  const { tier, insets, cards } = useShell()
   const clip = options?.clip ?? null
   const live = options?.live ?? null
   const [offscreen, setOffscreen] = useState<OffscreenEdge | null>(null)
@@ -91,7 +91,7 @@ export function usePopPlace(
       if (area.width <= 0 || area.height <= 0) return
       const height = el.offsetHeight
       // Cards may float over the stage (as over a canvas) or sit beside it (as beside a page);
-      // read both the mounted card container (covering right.body and slots) and chrome insets,
+      // read both the mounted card container (covering right.body and slots) and the shell's insets,
       // ignoring bottom-docked cards on narrow viewports.
       const leftCard = readCardFootprint(cards.left, 'left')
       const rightCard = readCardFootprint(cards.right, 'right')
@@ -99,7 +99,7 @@ export function usePopPlace(
         area,
         leftCard,
         rightCard,
-        chrome,
+        chrome: insets,
       })
 
       const liveState = live?.get() ?? null
@@ -169,7 +169,7 @@ export function usePopPlace(
     }
     // `key` and `clipKey` capture static box coordinates; `live` drives dynamic updates directly.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, clipKey, live, tier, chrome.left, chrome.right, cards.left, cards.right, width, enabled])
+  }, [key, clipKey, live, tier, insets.left, insets.right, cards.left, cards.right, width, enabled])
 
   return enabled ? offscreen : null
 }

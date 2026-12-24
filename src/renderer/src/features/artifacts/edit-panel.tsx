@@ -3,7 +3,6 @@ import {
   ArrowRight01Icon,
   Comment01Icon,
   MinusSignIcon,
-  PencilEdit02Icon,
   PlusSignIcon,
   TextAlignCenterIcon,
   TextAlignLeftIcon,
@@ -831,9 +830,8 @@ export function EditPanel({
     <aside aria-label={t('edit.title')} className="k-av-side k-vt-card">
       <SettingsStyles />
       <CardHead
-        icon={PencilEdit02Icon}
         title={heldBy ? t(HELD_NAME[heldBy.piece]) : name}
-        sub={
+        line={
           heldBy ? (
             t('edit.heldSub')
           ) : (
@@ -992,11 +990,7 @@ export function HeldCard({
   const { t } = useTranslation('artifacts')
   return (
     <aside aria-label={t('edit.title')} className="k-av-side k-vt-card">
-      <CardHead
-        icon={PencilEdit02Icon}
-        title={t(HELD_NAME[heldBy.piece])}
-        sub={t('edit.heldSub')}
-      />
+      <CardHead title={t(HELD_NAME[heldBy.piece])} line={t('edit.heldSub')} />
       <div className="k-vt-body">
         <Notice
           head={

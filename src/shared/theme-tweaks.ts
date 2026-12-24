@@ -1533,6 +1533,10 @@ function applyThemePatchLayer(base: Theme | null, patch: ThemeTweak): Theme {
     ...(base?.license ? { license: base.license } : {}),
     ...(base?.description ? { description: base.description } : {}),
     ...(base?.preview ? { preview: base.preview } : {}),
+    ...(base?.previews ? { previews: base.previews } : {}),
+    ...(base?.locales ? { locales: base.locales } : {}),
+    ...(base?.minKettuVersion ? { minKettuVersion: base.minKettuVersion } : {}),
+    ...(base?.layout ? { layout: base.layout } : {}),
     ...(base?.options && base.options.length > 0 ? { options: base.options } : {}),
   }
 
@@ -1926,6 +1930,8 @@ export function buildMergedThemePackage(input: BuildMergedThemePackageInput): Th
   // Active option patches are baked into the exported manifest, so strip `options` to avoid
   // double-applying them on re-import.
   delete exportedTheme.options
+  // The copy has a name of its own, which the base theme's translated names would hide.
+  delete exportedTheme.locales
   if (author) exportedTheme.author = author
   else delete exportedTheme.author
   if (version) exportedTheme.version = version

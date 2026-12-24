@@ -51,6 +51,7 @@ import { compareVersions } from '@shared/market-publish'
 import { TEXT_ENCODING_NAMES } from '@shared/text-encoding'
 import {
   DOCX_TYPE,
+  isTooLargeToShow,
   MEDIA_DOCUMENT_NAME,
   mediaGrantVersion,
   OFFICE_PREVIEW_LIMIT,
@@ -1555,7 +1556,7 @@ function FileDocument({
       />
     )
   }
-  const tooLarge = grant.tooLarge || (kind !== 'pdf' && grant.size > OFFICE_PREVIEW_LIMIT)
+  const tooLarge = isTooLargeToShow(grant)
   if (tooLarge || failure) {
     const [title, text] = tooLarge
       ? tooLargeText(t, kind, grant.size)

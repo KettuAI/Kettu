@@ -25,28 +25,27 @@ import {
 import {
   MAX_TOC_WIDTH,
   MIN_TOC_WIDTH,
-  DEFAULT_TOC_WIDTH,
   clampTocWidth,
   dragTocWidth,
   stepTocWidth,
 } from '@shared/markdown-toc'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
-import { cardIn, cardOut } from '@renderer/lib/motion'
+import { viewerCard } from '@renderer/lib/motion'
 import { cn } from '@renderer/lib/utils'
 import { useBackLayer } from '@renderer/stores/back-layers'
 import { isEditable } from './keys'
 import {
   EDGE,
-  LABELLED_PX,
   LEFT_W,
   NO_SHELL,
   RIGHT_W,
   ShellContext,
+  STACK_PX,
   TIGHT_PX,
   tierOf,
   useShell,
-  type Insets,
+  type FoldedZoom,
   type ShellValue,
   type Slot,
 } from './viewer-shell-context'
@@ -98,8 +97,9 @@ function findInitialLeftCardFocusTarget(
 }
 
 /**
- * What a kind puts into one of the shell's places. The left card and the kind's right card show
- * it only while they are open; the dock and the pill hide while nothing is in them.
+ * What a kind puts into one of the shell's places. The contents card and the kind's right card
+ * show it only while they are open; the tools, the zoom and the notice hide while nothing is in
+ * them.
  */
 export function ViewerSlot({ slot, children }: { slot: Slot; children: ReactNode }) {
   const target = useShell().targets[slot]
@@ -117,55 +117,47 @@ export interface RightContent {
 /** The navigator a kind has in the left card. */
 export interface LeftCard {
   title: ReactNode
-  /** Open when the user has not chosen, at the wide and middle tiers. */
+  /** Open at the wide tier while the user has not chosen; narrower it would lie over the content. */
   byDefault: boolean
   open: boolean | null
-  onOpenChange: (open: boolean) => void
-  /** Its width, when not the shell's usual one. */
-  width?: number
+  /** Null where the user is back at what it does by itself, so another width keeps its own way. */
+  onOpenChange: (open: boolean | null) => void
   /** Enables smooth docked resizing (180-380px) persisted through the caller. */
   resizable?: {
     width: number
     onCommit: (width: number) => void
     onReset: () => void
   }
-  /**
-   * In the side panel or where the viewer is narrow, it pops under the content's top left over
-   * the content instead of standing along the left edge.
-   */
-  pop?: boolean
 }
 
 /**
- * One artifact viewer's frame, the same in the main area and in a session's side panel: the bar
- * on top, the content on the shell's ground, and around it the left card, the right card, the dock
- * at the foot and the pill at the top. The cards float over a canvas, which keeps its fit clear of
- * them, and stand beside any other content, which is never covered.
+ * One artifact viewer's frame, the same for every kind, in the main area and in a session's side
+ * panel: the bar on top, the content on the shell's ground, and around it the contents card on the
+ * left, one card on the right, the tools at the foot's middle, the zoom at its right and a notice
+ * at the top. The cards float: opening one moves neither these nor the other card, and only the
+ * right one, beside the content, makes it give room. At the bottom of a narrow view it does not.
  */
 export function ArtifactShell({
   where,
   bar,
-  layout,
+  frameYields,
   ground,
   left,
   right,
   expanded = false,
-  corner,
-  start,
   children,
 }: {
   where: 'main' | 'panel'
   bar: ReactNode
-  /** `float`: the cards lie over the content; `beside`: the content gives them room. */
-  layout: 'float' | 'beside'
-  ground: 'dots' | 'plain'
+  /**
+   * The content's frame ends where the right card begins. The other kinds are told how much the card
+   * covers and make room themselves.
+   */
+  frameYields: boolean
+  ground: 'dots' | 'stage' | 'paper' | 'plain'
   left: LeftCard | null
   right: RightContent | null
   expanded?: boolean
-  /** The content's top right: the mode, and in the side panel More. */
-  corner?: ReactNode
-  /** The content's top left, where a kind's navigation folds. */
-  start?: ReactNode
   children: ReactNode
 }) {
   const { t } = useTranslation(['artifacts', 'common'])
@@ -177,7 +169,8 @@ export function ArtifactShell({
   const leftOpenerRef = useRef<HTMLElement | null>(null)
   const wasLeftPoppedRef = useRef(false)
   const [width, setWidth] = useState(0)
-  const [bottomH, setBottomH] = useState(0)
+  const [foldedZoom, setFoldedZoom] = useState<FoldedZoom | null>(null)
+  const full = where === 'main' || expanded
   const [targets, setTargets] = useState<Record<Slot, HTMLElement | null>>(NO_SHELL.targets)
   const [cards, setCards] = useState<{ left: HTMLElement | null; right: HTMLElement | null }>(
     NO_SHELL.cards,
@@ -206,37 +199,42 @@ export function ArtifactShell({
   }, [])
 
   // Below wide the cards take turns: the right one folds the left, which comes back after it.
-  const leftWanted = left ? (left.open ?? (narrow ? false : left.byDefault)) : false
+  const leftWanted = left ? (left.open ?? (tier === 'wide' && left.byDefault)) : false
   const leftShown = leftWanted && (tier === 'wide' || !right)
   const rightShown = right !== null
-  const leftPops = (left?.pop ?? false) && (narrow || (where === 'panel' && tier !== 'wide'))
+  const leftPops = tier !== 'wide'
   // The dock and close helpers read these when invoked so callbacks keep stable identities.
   const latestRef = useRef({ left, right, tier })
   useLayoutEffect(() => {
     latestRef.current = { left, right, tier }
   })
-  const closePoppedLeftCard = useCallback((reason: LeftCardCloseReason) => {
-    const opener = leftOpenerRef.current
-    leftFocusPendingRef.current = false
-    leftOpenerRef.current = null
-    latestRef.current.left?.onOpenChange(false)
-    if (
-      opener &&
-      shouldRestoreLeftCardOpenerFocus({
-        reason,
-        openerConnected: opener.isConnected,
-        openerWithinViewer: Boolean(root.current?.contains(opener)),
-        openerDisabled:
-          (opener instanceof HTMLButtonElement && opener.disabled) ||
-          opener.getAttribute('aria-disabled') === 'true',
-      })
-    ) {
-      opener.focus({ preventScroll: true })
-    }
+  const chooseLeft = useCallback((shown: boolean) => {
+    const { left: now, tier: at } = latestRef.current
+    now?.onOpenChange(shown === (at === 'wide' && now.byDefault) ? null : shown)
   }, [])
-  useBackLayer((narrow || leftPops) && leftShown && Boolean(left), () =>
-    closePoppedLeftCard('outside'),
+  const closePoppedLeftCard = useCallback(
+    (reason: LeftCardCloseReason) => {
+      const opener = leftOpenerRef.current
+      leftFocusPendingRef.current = false
+      leftOpenerRef.current = null
+      chooseLeft(false)
+      if (
+        opener &&
+        shouldRestoreLeftCardOpenerFocus({
+          reason,
+          openerConnected: opener.isConnected,
+          openerWithinViewer: Boolean(root.current?.contains(opener)),
+          openerDisabled:
+            (opener instanceof HTMLButtonElement && opener.disabled) ||
+            opener.getAttribute('aria-disabled') === 'true',
+        })
+      ) {
+        opener.focus({ preventScroll: true })
+      }
+    },
+    [chooseLeft],
   )
+  useBackLayer(leftPops && leftShown && Boolean(left), () => closePoppedLeftCard('outside'))
   useBackLayer(narrow && Boolean(right), () => right?.onClose())
 
   // Move focus into the left card when the user opens it or when it pops over the content.
@@ -365,19 +363,13 @@ export function ArtifactShell({
   }, [leftShown, leftPops, left, where, targets.left, closePoppedLeftCard])
 
   const leftResizable = Boolean(leftShown && !leftPops && !narrow && left?.resizable)
-  const leftWidth =
-    leftResizable && left?.resizable ? clampTocWidth(left.resizable.width) : (left?.width ?? LEFT_W)
+  const leftWidth = leftResizable && left?.resizable ? clampTocWidth(left.resizable.width) : LEFT_W
   const leftRoom = leftShown && !leftPops ? leftWidth + EDGE : 0
   const rightRoom = rightShown && !narrow ? RIGHT_W + EDGE : 0
-  // Beside content gives the cards room; over a canvas they only move the fit and the chrome.
-  const contentRoom: Insets =
-    layout === 'beside' && !narrow ? { left: leftRoom, right: rightRoom } : { left: 0, right: 0 }
-  // Narrow, the left card lies over the content, which keeps its fit.
-  const insetLeft = layout === 'float' && !narrow ? leftRoom : contentRoom.left
-  const insetRight = layout === 'float' ? rightRoom : contentRoom.right
-  const chromeLeft = layout === 'float' || narrow ? leftRoom : 0
-  const chromeRight = layout === 'float' ? rightRoom : 0
-  const bottomRoom = rightShown && narrow ? bottomH + 2 * 8 : 0
+  const contentRight = frameYields ? rightRoom : 0
+  const insetRight = rightRoom - contentRight
+  const openLeft = leftPops ? null : leftShown
+  const openRight = rightShown && !frameYields
 
   const setTarget = (slot: Slot, el: HTMLElement | null) =>
     setTargets((was) => (was[slot] === el ? was : { ...was, [slot]: el }))
@@ -390,48 +382,54 @@ export function ArtifactShell({
   const rightTarget = useCallback((el: HTMLElement | null) => setTarget('right', el), [])
   const dockTarget = useCallback((el: HTMLElement | null) => setTarget('dock', el), [])
   const pillTarget = useCallback((el: HTMLElement | null) => setTarget('pill', el), [])
-  const cornerTarget = useCallback((el: HTMLElement | null) => setTarget('corner', el), [])
+  const zoomTarget = useCallback((el: HTMLElement | null) => setTarget('zoom', el), [])
   const hasLeft = left !== null
-  const setLeft = useCallback((shown: boolean) => {
-    const now = latestRef.current
-    if (shown) {
-      leftFocusPendingRef.current = true
-      const active = document.activeElement
-      leftOpenerRef.current =
-        active instanceof HTMLElement && root.current?.contains(active) ? active : null
-    } else {
-      leftFocusPendingRef.current = false
-      leftOpenerRef.current = null
-    }
-    // Below wide, opening the left card puts the right one away.
-    if (shown && now.tier !== 'wide') now.right?.onClose()
-    now.left?.onOpenChange(shown)
-  }, [])
+  const setLeft = useCallback(
+    (shown: boolean) => {
+      const now = latestRef.current
+      if (shown) {
+        leftFocusPendingRef.current = true
+        const active = document.activeElement
+        leftOpenerRef.current =
+          active instanceof HTMLElement && root.current?.contains(active) ? active : null
+      } else {
+        leftFocusPendingRef.current = false
+        leftOpenerRef.current = null
+      }
+      // Below wide, opening the left card puts the right one away.
+      if (shown && now.tier !== 'wide') now.right?.onClose()
+      chooseLeft(shown)
+    },
+    [chooseLeft],
+  )
   const tight = width > 0 && width < TIGHT_PX
-  const labelled = (width || 1280) >= LABELLED_PX
   const activeLeftCard = leftShown ? cards.left : null
   const activeRightCard = rightShown && !narrow ? cards.right : null
   const value = useMemo<ShellValue>(
     () => ({
       where,
+      full,
       tier,
+      width,
       tight,
-      labelled,
-      insets: { left: insetLeft, right: insetRight },
-      chrome: { left: chromeLeft, right: chromeRight },
+      insets: { left: leftRoom, right: insetRight },
+      open: { left: openLeft, right: openRight },
       cards: { left: activeLeftCard, right: activeRightCard },
       targets,
       leftCard: hasLeft ? { shown: leftShown, popped: leftPops, setShown: setLeft } : null,
+      foldedZoom,
+      setFoldedZoom,
     }),
     [
       where,
+      full,
       tier,
+      width,
       tight,
-      labelled,
-      insetLeft,
+      leftRoom,
       insetRight,
-      chromeLeft,
-      chromeRight,
+      openLeft,
+      openRight,
       activeLeftCard,
       activeRightCard,
       targets,
@@ -439,20 +437,9 @@ export function ArtifactShell({
       leftPops,
       hasLeft,
       setLeft,
+      foldedZoom,
     ],
   )
-
-  const bottomCard = useRef<ResizeObserver | null>(null)
-  const measureBottom = useCallback((el: HTMLDivElement | null) => {
-    bottomCard.current?.disconnect()
-    bottomCard.current = null
-    if (!el) return
-    const observer = new ResizeObserver(([entry]) => {
-      if (entry) setBottomH(Math.round(entry.borderBoxSize[0]?.blockSize ?? 0))
-    })
-    observer.observe(el)
-    bottomCard.current = observer
-  }, [])
 
   const slide = (side: 'left' | 'right' | 'bottom' | 'top') => {
     if (reduce)
@@ -467,8 +454,8 @@ export function ArtifactShell({
             : { y: 12 }
     return {
       initial: { opacity: 0, filter: 'blur(6px)', ...from },
-      animate: { opacity: 1, filter: 'blur(0px)', x: 0, y: 0, transition: cardIn },
-      exit: { opacity: 0, filter: 'blur(6px)', ...from, transition: cardOut },
+      animate: { opacity: 1, filter: 'blur(0px)', x: 0, y: 0, transition: viewerCard },
+      exit: { opacity: 0, filter: 'blur(6px)', ...from, transition: viewerCard },
     }
   }
 
@@ -478,20 +465,9 @@ export function ArtifactShell({
 
   useEffect(() => () => leftDragCleanupRef.current?.(), [])
 
-  const applyLiveLeftWidth = useCallback(
-    (nextWidth: number) => {
-      const rootEl = root.current
-      if (!rootEl) return
-      rootEl.style.setProperty('--avs-left-w', `${nextWidth}px`)
-      const room = `${nextWidth + EDGE}px`
-      if (layout === 'beside') {
-        rootEl.style.setProperty('--avs-content-l', room)
-      } else {
-        rootEl.style.setProperty('--avs-chrome-l', room)
-      }
-    },
-    [layout],
-  )
+  const applyLiveLeftWidth = useCallback((nextWidth: number) => {
+    root.current?.style.setProperty('--avs-left-w', `${nextWidth}px`)
+  }, [])
 
   const onLeftResizePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || !left?.resizable) return
@@ -592,13 +568,18 @@ export function ArtifactShell({
 
   const onLeftResizeDoubleClick = () => {
     leftDragCleanupRef.current?.()
-    applyLiveLeftWidth(DEFAULT_TOC_WIDTH)
-    leftResizerRef.current?.setAttribute('aria-valuenow', String(DEFAULT_TOC_WIDTH))
+    applyLiveLeftWidth(LEFT_W)
+    leftResizerRef.current?.setAttribute('aria-valuenow', String(LEFT_W))
     left?.resizable?.onReset()
   }
 
   const onLeftResizeKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (!left?.resizable) return
+    if (event.key === 'Home') {
+      event.preventDefault()
+      onLeftResizeDoubleClick()
+      return
+    }
     const next = stepTocWidth(left.resizable.width, event.key, event.shiftKey)
     if (next === undefined) return
     event.preventDefault()
@@ -609,11 +590,7 @@ export function ArtifactShell({
 
   const style = {
     '--avs-left-w': `${leftWidth}px`,
-    '--avs-content-l': `${contentRoom.left}px`,
-    '--avs-content-r': `${contentRoom.right}px`,
-    '--avs-content-b': `${bottomRoom}px`,
-    '--avs-chrome-l': `${chromeLeft}px`,
-    '--avs-chrome-r': `${chromeRight}px`,
+    '--avs-content-r': `${contentRight}px`,
   } as CSSProperties
 
   return (
@@ -624,7 +601,8 @@ export function ArtifactShell({
         data-where={where}
         data-tier={tier}
         data-tight={tight || undefined}
-        data-expanded={expanded || undefined}
+        data-stacked={(width > 0 && width < STACK_PX) || undefined}
+        data-full={full || undefined}
         style={style}
       >
         {bar}
@@ -638,24 +616,15 @@ export function ArtifactShell({
                 return
               }
               // When the left card lies over the content, a press on the content folds it.
-              if ((narrow || leftPops) && leftShown) closePoppedLeftCard('outside')
+              if (leftPops && leftShown) closePoppedLeftCard('outside')
             }}
           >
             {children}
-            <div ref={pillTarget} className="avs-pill" />
-            {start && !(leftShown && !leftPops) && (
-              <div className="avs-float avs-float--start">{start}</div>
-            )}
-            <div className="avs-float avs-float--end">
-              <div ref={cornerTarget} className="avs-float__slot" />
-              {corner}
-            </div>
-            <div
-              ref={dockTarget}
-              role="toolbar"
-              aria-label={t('tools.label')}
-              className="avs-dock"
-            />
+          </div>
+          <div ref={pillTarget} className="avs-pill" />
+          <div className="avs-foot">
+            <div ref={dockTarget} className="avs-foot__mid" />
+            <div ref={zoomTarget} className="avs-foot__end" />
           </div>
           <AnimatePresence initial={false}>
             {leftShown && left && (
@@ -671,12 +640,10 @@ export function ArtifactShell({
                 <div className="avs-card__head">
                   <div className="avs-card__title">{left.title}</div>
                   <div ref={leftHeadTarget} className="avs-card__acts" />
-                  {!leftPops && (
-                    <CardClose
-                      label={t('common:actions.close')}
-                      onClick={() => left.onOpenChange(false)}
-                    />
-                  )}
+                  <CardClose
+                    label={t('common:actions.close')}
+                    onClick={() => (leftPops ? closePoppedLeftCard('escape') : chooseLeft(false))}
+                  />
                 </div>
                 <div ref={leftTarget} className="avs-card__body" />
               </motion.div>
@@ -703,7 +670,7 @@ export function ArtifactShell({
             {right && (
               <motion.div
                 key={narrow ? 'bottom' : 'right'}
-                ref={narrow ? measureBottom : rightCardEl}
+                ref={narrow ? undefined : rightCardEl}
                 className="avs-card"
                 data-side={narrow ? 'bottom' : 'right'}
                 {...slide(narrow ? 'bottom' : 'right')}
@@ -746,46 +713,7 @@ function CardClose({
       onClick={onClick}
       className={cn('avs-card__close', floating && 'avs-card__close--float')}
     >
-      <Icon icon={Cancel01Icon} size={14} />
+      <Icon icon={Cancel01Icon} size={16} stroke={1.9} />
     </button>
   )
-}
-
-/** A button of the dock: an icon, with its words in a tooltip, or a label beside it. */
-export function DockButton({
-  label,
-  icon,
-  pressed,
-  disabled,
-  children,
-  onClick,
-}: {
-  label: string
-  icon?: Parameters<typeof Icon>[0]['icon']
-  pressed?: boolean
-  disabled?: boolean
-  /** Words shown beside the icon, where there is room. */
-  children?: ReactNode
-  onClick: () => void
-}) {
-  return (
-    <button
-      type="button"
-      aria-label={children ? undefined : label}
-      title={label}
-      aria-pressed={pressed}
-      disabled={disabled}
-      onClick={onClick}
-      className="avs-dock__btn"
-      data-text={children ? '' : undefined}
-    >
-      {icon && <Icon icon={icon} size={15} />}
-      {children}
-    </button>
-  )
-}
-
-/** A hairline between the dock's groups. */
-export function DockRule() {
-  return <span aria-hidden className="avs-dock__rule" />
 }

@@ -24,6 +24,7 @@ import {
   SNIPPET_CHARS,
   parseSelectMessage,
   selectRate,
+  isModeKey,
 } from './page-messages'
 
 const keyMessage = (extra: Record<string, unknown>) => ({
@@ -39,6 +40,15 @@ describe('a key a page passes on', () => {
   it('reads one of the keys the viewer steps with', () => {
     expect(parseSelectMessage(keyMessage({ key: 'ArrowRight' }))?.key).toBe('ArrowRight')
     expect(parseSelectMessage(keyMessage({ key: 'g' }))?.key).toBe('g')
+  })
+
+  it('reads the keys that change the mode', () => {
+    for (const key of ['v', 'c', 'e']) {
+      expect(parseSelectMessage(keyMessage({ key }))?.key).toBe(key)
+      expect(isModeKey(key)).toBe(true)
+    }
+    expect(isModeKey('g')).toBe(false)
+    expect(parseSelectMessage(keyMessage({ key: 'V' }))).toBeNull()
   })
 
   it('drops any other key', () => {
