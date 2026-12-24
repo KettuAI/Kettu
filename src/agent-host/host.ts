@@ -192,7 +192,7 @@ import {
 } from '@shared/agent-inbox'
 import { AgentFiles } from './agent-files'
 import { agentOptionsFile, AgentOptionsStore, startModeIn } from './agent-options'
-import { shouldSuppressBotWorkAttention } from './attention'
+import { endStaysQuiet } from './attention'
 import { formatHistoryTurn } from './carried-context'
 import { SessionDispatcher } from './session-dispatcher'
 import { dispatchOnce } from './sessions/dispatch-once'
@@ -4204,19 +4204,10 @@ export class AgentHost {
               reason: kind,
             })
           }
-          // Bot work sessions (`bot_work`) stay silent on turn-ended/error unless opted in;
+          // Bot work and sub-sessions stay silent on turn-ended/error unless opted in;
           // a Bot's chats and opted-in work still obey the Bot's own notification switches.
           const bot = this.sessions.botRefOf(sessionId)
-          const isBotWork = this.sessions.isBotWork(sessionId) || bot?.role === 'work'
-          if (
-            shouldSuppressBotWorkAttention(
-              kind,
-              isBotWork,
-              this.settings.botWorkNotifications === true,
-            )
-          ) {
-            return
-          }
+          if (endStaysQuiet(kind, this.sessions, sessionId, this.settings)) return
           const moment =
             kind === 'turn-ended'
               ? 'done'
