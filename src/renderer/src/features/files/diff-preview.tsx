@@ -27,10 +27,10 @@ import {
 import { useTranslation } from 'react-i18next'
 import { DIFF_ASK_DISABLED_KEY, type DiffAskTarget } from '@shared/diff-ask'
 import { extractDiffChangeRefs, type DiffChangeRef } from '@shared/diff-change'
+import type { ChangedFile, PullRequest } from '@shared/git'
+import type { PullRequestDiscussionThread } from '@shared/git-discussions'
 import { prepareDiffTabView } from '@shared/inline-diff-model'
 import { mediaKindOfName } from '@shared/media'
-import type { PullRequest } from '@shared/git'
-import type { PullRequestDiscussionThread } from '@shared/git-discussions'
 import { buildSplitLayout } from '@shared/split-diff'
 import {
   extractSplitSelectionText,
@@ -197,15 +197,18 @@ export function DiffPreview({
   projectPath,
   panel,
   tab,
+  onNavigateFile,
   readOnly = false,
 }: {
   projectPath: string
   panel?: string
   tab: Extract<DocTab, { kind: 'diff' }>
+  /** Overrides cross-file F7 stepping when embedded inside a split Git pane instead of a tab. */
+  onNavigateFile?: (file: ChangedFile) => void
   readOnly?: boolean
 }) {
   const { t } = useTranslation('files')
-  const { path, oldPath, ref, baseRef, projectFile, repoPath, toWorkingTree } = tab
+  const { path, oldPath, ref, baseRef, prUrl, projectFile, repoPath, toWorkingTree } = tab
   const key = diffKey(projectPath, diffId(tab))
   const view = useFilesStore((s) => s.diffs[key] ?? UNREAD)
   const hasDirtyEditor = useFilesStore((s) => hasDirtyEditorForDiff(s.open, projectPath, tab))
@@ -216,11 +219,12 @@ export function DiffPreview({
       oldPath,
       ref,
       ...(baseRef && { baseRef }),
+      ...(prUrl && { prUrl }),
       projectFile,
       ...(repoPath && { repoPath }),
       ...(toWorkingTree && { toWorkingTree }),
     })
-  }, [projectPath, path, oldPath, ref, baseRef, projectFile, repoPath, toWorkingTree])
+  }, [projectPath, path, oldPath, ref, baseRef, prUrl, projectFile, repoPath, toWorkingTree])
   const { result, error } = view
   const tabView = useMemo(() => prepareDiffTabView(result, error), [result, error])
   const parsed = useParsedDiffTab(result?.path ?? path, oldPath, tabView)
@@ -430,7 +434,12 @@ export function DiffPreview({
 
   const root = useRef<HTMLDivElement>(null)
   const stepper = useRef<ChangeStepper | null>(null)
-  const files = useDiffFiles(projectPath, tab, panel !== undefined)
+  const files = useDiffFiles(
+    projectPath,
+    tab,
+    panel !== undefined || onNavigateFile !== undefined,
+    onNavigateFile,
+  )
   const step = useCallback(
     (direction: StepDirection) => {
       if (stepper.current?.step(direction)) return

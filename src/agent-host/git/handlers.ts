@@ -180,8 +180,8 @@ export function gitHandlers(deps: GitHandlerDeps): Pick<Handlers, GitMethod> {
         g.diffImages(p, path, oldPath, ref, baseRef, toWorkingTree),
       ),
     'git.branches': ({ projectPath }) => gitProjectCall(projectPath, (g, p) => g.branches(p)),
-    'git.graph': ({ projectPath, limit, skip, head }) =>
-      gitProjectCall(projectPath, (g, p) => g.graph(p, { limit, skip, head })),
+    'git.graph': ({ projectPath, limit, skip, head, ref, stats }) =>
+      gitProjectCall(projectPath, (g, p) => g.graph(p, { limit, skip, head, ref, stats })),
     'git.switchBranch': ({ projectPath, branch, create, ...options }) =>
       gitProjectCall(projectPath, (g, p) => g.switchBranch(p, branch, create, options)),
     'git.createBranchWorktree': ({ projectPath, ...params }) =>

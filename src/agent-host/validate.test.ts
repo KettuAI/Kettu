@@ -3555,6 +3555,26 @@ describe('computer use requests', () => {
       skip: 20,
       head: false,
     })
+    expect(
+      posix['git.graph']({ projectPath: '/p', ref: 'refs/heads/feat/refund', stats: true }),
+    ).toEqual({
+      projectPath: '/p',
+      ref: 'refs/heads/feat/refund',
+      stats: true,
+    })
+    expect(
+      posix['git.graph']({ projectPath: '/p', ref: 'refs/remotes/origin/feat/search' }),
+    ).toEqual({
+      projectPath: '/p',
+      ref: 'refs/remotes/origin/feat/search',
+    })
+    expect(
+      posix['git.graph']({ projectPath: '/p', ref: 'refs/tags/v1.1.0', stats: false }),
+    ).toEqual({
+      projectPath: '/p',
+      ref: 'refs/tags/v1.1.0',
+      stats: false,
+    })
     rejects(() => posix['git.graph']({}))
     rejects(() => posix['git.graph']({ projectPath: 'relative/path' }))
     rejects(() => posix['git.graph']({ projectPath: '/p', limit: 0 }))
@@ -3568,6 +3588,14 @@ describe('computer use requests', () => {
     rejects(() => posix['git.graph']({ projectPath: '/p', skip: '0' }))
     rejects(() => posix['git.graph']({ projectPath: '/p', head: 'true' }))
     rejects(() => posix['git.graph']({ projectPath: '/p', head: 1 }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', ref: '--all' }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', ref: 'HEAD' }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', ref: 'refs/heads/-flag' }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', ref: 'refs/heads/a..b' }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', ref: 'refs/remotes/origin' }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', ref: 'refs/stash' }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', ref: 123 }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', stats: 'true' }))
   })
 
   it('validates git.commitAuthorAvatars with bounded commits and non-empty emails', () => {

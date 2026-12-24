@@ -4383,7 +4383,14 @@ export interface HostContract
   'git.branches': { params: { projectPath: string }; result: BranchList }
   // Read-only paginated commit graph across branches, tags, and HEAD (or HEAD first-parent when `head` is true).
   'git.graph': {
-    params: { projectPath: string; limit?: number; skip?: number; head?: boolean }
+    params: {
+      projectPath: string
+      limit?: number
+      skip?: number
+      head?: boolean
+      ref?: string
+      stats?: boolean
+    }
     result: BranchGraphPage
   }
   // Pushes the branch, which has no upstream yet, to one of the repository's remotes and tracks it.
