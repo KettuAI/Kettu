@@ -103,6 +103,7 @@ import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { needsRepositorySummaries, sameRepoPath } from '@renderer/stores/project-repos'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
+import { openTaskOn } from '@renderer/stores/task-absence'
 import { useSuggestion, useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { useHostWorkflows } from '@renderer/stores/workflows'
 import {
@@ -115,7 +116,7 @@ import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { MODE_GLYPH, modeLook } from '../composer/modes'
 import { AgentMenu } from '../new-session/agent-menu'
 import { StepSpeedNote } from '@renderer/features/session/new-session/step-speed-note'
-import { openTask, openWorkflowMarketplace } from '../new-session/open-task'
+import { openWorkflowMarketplace } from '../new-session/open-task'
 import { readFirstOptions } from '../new-session/prepared'
 import {
   applyMenuModelChoice,
@@ -240,6 +241,7 @@ function Card({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
   const answer = card.answer
   const pressed = useSuggestionsStore((s) => s.pressed[card.id] === true)
   const taskId = answer.kind === 'started' ? answer.taskId : null
+  const { hostId } = useHostScope()
   // The window that pressed Start opens the task once it started.
   useEffect(() => {
     if (!taskId || !pressed) return
@@ -249,8 +251,8 @@ function Card({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
       return { pressed: rest }
     })
     chartToTask(card.id, taskId)
-    openTask(taskId, { flow: true })
-  }, [taskId, pressed, card.id])
+    openTaskOn(taskId, hostId)
+  }, [taskId, pressed, card.id, hostId])
 
   switch (answer.kind) {
     case 'started':
@@ -2045,6 +2047,7 @@ function StartedLine({
   taskId: string
   agent: string
 }) {
+  const { hostId } = useHostScope()
   const { t, i18n } = useTranslation('session')
   return (
     <div className="flex min-w-0 flex-col gap-1">
@@ -2064,7 +2067,7 @@ function StartedLine({
         </span>
         <button
           type="button"
-          onClick={() => openTask(taskId)}
+          onClick={() => openTaskOn(taskId, hostId)}
           className="inline-flex shrink-0 items-center gap-0.5 text-link hover:underline"
         >
           {t('workflow.delivery.openTask')}

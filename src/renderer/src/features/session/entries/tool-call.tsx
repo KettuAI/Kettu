@@ -214,6 +214,7 @@ export function StepCard({
   time: ownTime,
   icon,
   late = false,
+  leads = false,
 }: Omit<StepFacts, 'glyph'> & {
   sessionId: string
   entry: ThreadEntry
@@ -224,6 +225,8 @@ export function StepCard({
   icon: ReactNode
   /** Mounted after its run first opened, out of view, so it takes no part in the entrance. */
   late?: boolean
+  /** A step just arrived after it, which its rail draws down to. */
+  leads?: boolean
 }) {
   const { t } = useTranslation('session')
   const ssh = useThreadsStore((s) => sshExecOfCall(s.replicas[sessionId]?.state, entry.id))
@@ -264,7 +267,12 @@ export function StepCard({
     labels,
     chevron: rail ? ('after' as const) : ('before' as const),
     className:
-      cn(fresh && 'ks-step-new', opening && 'ks-step-opening', late && 'ks-step-late') || undefined,
+      cn(
+        fresh && 'ks-step-new',
+        leads && 'ks-step-leads',
+        opening && 'ks-step-opening',
+        late && 'ks-step-late',
+      ) || undefined,
     shine: true,
     onOpenChange,
   }

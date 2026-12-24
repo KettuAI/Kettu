@@ -10,7 +10,7 @@ import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { MarkdownFindBar } from '@renderer/features/files/markdown-find-bar'
 import { clearFileFindMarks, setFileFindMarks } from '@renderer/features/files/markdown-find-marks'
 import { FindInSession } from '@renderer/features/session/find/find-in-session'
-import { clearMarks, entryRangesOf, setMarks } from '@renderer/features/session/find/find-marks'
+import { clearMarks, entryMatchesOf, setMarks } from '@renderer/features/session/find/find-marks'
 import type { ThreadJumps } from '@renderer/features/session/thread'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useThreadsStore } from '@renderer/stores/threads'
@@ -126,7 +126,7 @@ describe('asking the host', () => {
 describe('matches between blocks', () => {
   const found = (html: string, ...words: string[]): string[] => {
     const root = element(`<div data-agent-message="">${html}</div>`)
-    const texts = entryRangesOf(root, words).map((range) => range.toString())
+    const texts = entryMatchesOf(root, words).flat().map(String)
     root.remove()
     return texts
   }

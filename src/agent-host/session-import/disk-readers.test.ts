@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Platform } from '@shared/platform'
 import { clineDiskReader, cursorDiskReader } from './cline-cursor-readers'
 import {
+  antigravityDiskReader,
   claudeDiskReader,
   codexDiskReader,
   ompDiskReader,
@@ -1067,5 +1068,89 @@ describe('sessions with more messages than an import takes (#8875)', () => {
     expect(preview?.firstPrompt).toBe('message 0')
     expect(preview?.latestReply).toBe(`message ${TOTAL - 1}`)
     expect(preview?.recentTurns.at(-1)?.text).toBe(`message ${TOTAL - 1}`)
+  })
+})
+
+describe('antigravityDiskReader (#10747)', () => {
+  const id = '11111111-1111-4111-8111-111111111111'
+  const at = (second: number): string =>
+    new Date(Date.UTC(2026, 11, 1, 10, 0, second)).toISOString()
+  const read = async (records: object[]) => {
+    const logs = path.join(root, '.gemini/antigravity-cli/brain', id, '.system_generated/logs')
+    await mkdir(logs, { recursive: true })
+    await writeFile(
+      path.join(logs, 'transcript.jsonl'),
+      records.map((record) => JSON.stringify(record)).join('\n'),
+    )
+    const ctx: DiskReaderContext = {
+      configDir: path.join(root, '.gemini'),
+      env: {},
+      home: root,
+      platform: process.platform as Platform,
+      now: () => Date.now(),
+    }
+    const { sessions } = await antigravityDiskReader.list(ctx)
+    return {
+      session: sessions[0],
+      preview: await antigravityDiskReader.preview!(ctx, id),
+      turns: (await antigravityDiskReader.extractTurns!(ctx, id)).map(({ role, text }) => [
+        role,
+        text,
+      ]),
+    }
+  }
+
+  it('reads the records as the CLI writes them', async () => {
+    const step = (step_index: number, source: string, type: string, content?: string): object => ({
+      step_index,
+      source,
+      type,
+      status: 'DONE',
+      created_at: at(step_index),
+      ...(content === undefined ? {} : { content }),
+    })
+    const { session, preview, turns } = await read([
+      step(
+        0,
+        'USER_EXPLICIT',
+        'USER_INPUT',
+        '<USER_REQUEST>\nFix the login page\n\nIt is blank.\n</USER_REQUEST>\n' +
+          '<ADDITIONAL_METADATA>\nThe current local time is: noon.\n</ADDITIONAL_METADATA>\n' +
+          '<USER_SETTINGS_CHANGE>\nModel changed.\n</USER_SETTINGS_CHANGE>',
+      ),
+      step(1, 'MODEL', 'PLANNER_RESPONSE'),
+      step(2, 'MODEL', 'GENERIC', 'total 0'),
+      step(3, 'MODEL', 'PLANNER_RESPONSE', 'Fixed.'),
+      step(4, 'USER_EXPLICIT', 'USER_INPUT', 'Thanks'),
+    ])
+    expect(session).toMatchObject({
+      title: 'Fix the login page It is blank.',
+      firstPrompt: 'Fix the login page It is blank.',
+      messageCount: 3,
+      createdAtMs: Date.parse(at(0)),
+      updatedAtMs: Date.parse(at(4)),
+    })
+    expect(preview).toMatchObject({
+      title: 'Fix the login page It is blank.',
+      latestReply: 'Fixed.',
+      messageCount: 3,
+    })
+    expect(turns).toEqual([
+      ['user', 'Fix the login page\n\nIt is blank.'],
+      ['assistant', 'Fixed.'],
+      ['user', 'Thanks'],
+    ])
+  })
+
+  it('still reads the older records with a role', async () => {
+    const { session, turns } = await read([
+      { role: 'user', content: 'Hello', timestamp: at(0) },
+      { role: 'assistant', content: 'Hi', timestamp: at(1) },
+    ])
+    expect(session).toMatchObject({ title: 'Hello', messageCount: 2 })
+    expect(turns).toEqual([
+      ['user', 'Hello'],
+      ['assistant', 'Hi'],
+    ])
   })
 })
