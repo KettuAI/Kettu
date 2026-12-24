@@ -6,6 +6,7 @@
 import type { PortChannel } from '@shared/port-channel'
 import type { Resync } from '@shared/remote/protocol'
 import type { LogFn } from '../agent-host/storage'
+import { isPatches } from './main-states'
 
 /** Messages kept for main's port while it is on its way. */
 export const MAX_WAITING = 1000
@@ -99,9 +100,4 @@ export class MainPort {
 
 function isResync(message: unknown): boolean {
   return (message as Partial<Resync> | null)?.type === 'resync'
-}
-
-function isPatches(message: unknown): boolean {
-  const { type, event } = (message ?? {}) as { type?: unknown; event?: { type?: unknown } | null }
-  return type === 'event' && event?.type === 'session.patches'
 }

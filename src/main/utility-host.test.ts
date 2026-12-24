@@ -490,3 +490,35 @@ describe('UtilityHost that starts itself again', () => {
     expect(sent.at(-1)).toEqual({ failed: false })
   })
 })
+
+describe('UtilityHost confirms what it took', () => {
+  it('answers a mark in any state, and hands it to nobody', () => {
+    const { runtime, children } = createFakeRuntime()
+    const onMessage = vi.fn()
+    const host = new UtilityHostCore<ToChild, FromChild>(
+      {
+        label: 'test-host',
+        modulePath: '/fake/host.js',
+        serviceName: 'Test Host',
+        initMessage: () => ({ type: 'init' }),
+        shutdownMessage: { type: 'shutdown' },
+        readyType: 'ready',
+        stoppedType: 'stopped',
+        onMessage,
+      },
+      runtime,
+    )
+    host.start()
+    const child = children[0]!
+    const answers = (): unknown[] =>
+      child.posted.map(({ message }) => message).filter((message) => 'count' in (message as object))
+    child.emit('message', { type: 'flow:mark', count: 64 })
+    child.emitReady()
+    child.emit('message', { type: 'flow:mark', count: 128 })
+    void host.stop()
+    child.emit('message', { type: 'flow:mark', count: 192 })
+    expect(answers()).toEqual([64, 128, 192].map((count) => ({ type: 'flow:ack', count })))
+    expect(onMessage).not.toHaveBeenCalled()
+    child.emitCleanExit()
+  })
+})
