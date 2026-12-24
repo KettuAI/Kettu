@@ -5,16 +5,11 @@ import path from 'node:path'
 import { harnessOf, type AgentId, type HarnessId } from '@shared/agents'
 import { ownMcpOf, type OwnMcp } from '@shared/own-mcp'
 import type { Platform } from '@shared/platform'
-import type { McpConfigFile } from '../marketplace/mcp-config'
-import {
-  codexProjectMcpPaths,
-  harnessProjectMcpPaths,
-  mcpConfigPaths,
-} from '../marketplace/mcp-config-paths'
+import { mcpConfigPaths } from '../marketplace/mcp-config-paths'
 import { readConfiguredMcpNames, readOwnMcpServers } from '../marketplace/mcp-discovery'
 import type { OwnServer } from '../marketplace/servers'
-import { projectRoots } from '../project-settings'
 import { usesMcpExtension } from '../pi/mcp-extension'
+import { sessionMcpFiles } from './session-mcp-files'
 
 export interface SessionOwnMcp {
   own: OwnServer[]
@@ -36,15 +31,7 @@ export async function sessionOwnMcp(options: {
   const { platform, home, agents, agentId, folder, projects, getEnv } = options
   const harness = harnessOf(agentId)
   const ownFiles = mcpConfigPaths(platform, home, agents, projects, getEnv, true)
-  const projectFiles = folder
-    ? harness === 'codex'
-      ? codexProjectMcpPaths(await projectRoots(folder, platform), platform)
-      : harnessProjectMcpPaths(harness, folder, platform)
-    : []
-  const systemFiles: McpConfigFile[] =
-    harness === 'codex' && platform !== 'win32'
-      ? [{ path: '/etc/codex/config.toml', layout: 'codex' }]
-      : []
+  const { projectOwnFiles, systemFiles } = await sessionMcpFiles(harness, folder, platform)
   let ownMcp = ownMcpOf(harness)
   if (harness === 'pi' && ownMcp && ownFiles[0]) {
     // Pi leaves tools out by name, which an extension gives names of its own.
@@ -53,9 +40,9 @@ export async function sessionOwnMcp(options: {
   }
   const [own, projectOwn, reservedNames] = await Promise.all([
     readOwnMcpServers(ownFiles),
-    readOwnMcpServers(projectFiles),
+    readOwnMcpServers(projectOwnFiles),
     ownMcp?.sameName === 'own'
-      ? readConfiguredMcpNames([...ownFiles, ...projectFiles, ...systemFiles])
+      ? readConfiguredMcpNames([...ownFiles, ...projectOwnFiles, ...systemFiles])
       : [],
   ])
   return { own, projectOwn, reservedNames, ownMcp }
