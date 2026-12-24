@@ -13,7 +13,7 @@ import { clearBeat, setBeatInterval } from "@renderer/lib/beat";
  * runs has a dashed ring and an "Approval" badge. While it works, a short fading light runs down the trail from the
  * step into the sub-step it is on.
  * Clean style: one white card with hairline shadows.
- * Kettu: sub-steps with onSelect are buttons, formatTime localizes the live timer, labels.count names the header count.
+ * Kettu: sub-steps with onSelect are buttons, formatTime localizes the live timer, labels.count names the header count, note adds a quiet fact before it.
  * The styles are injected below, so no extra files are needed.
  */
 
@@ -83,6 +83,8 @@ export type AgentTrailProps = {
   title?: string;
   /** Who works on it, on the right of the header – the agent or model's name and logo */
   agent?: { name: string; logo?: ReactNode };
+  /** A quiet fact in the header, before the count */
+  note?: string;
   /** Which steps show their sub-steps – by default only the running one */
   expanded?: string[];
   onExpandedChange?: (ids: string[]) => void;
@@ -190,7 +192,7 @@ const SLICE = 2;
 
 /* ---------- Component ---------- */
 
-export function AgentTrail({ steps, title, agent, expanded: expandedProp, onExpandedChange, onApprove, onDecline, formatTime, labels: labelsProp, className }: AgentTrailProps) {
+export function AgentTrail({ steps, title, agent, note, expanded: expandedProp, onExpandedChange, onApprove, onDecline, formatTime, labels: labelsProp, className }: AgentTrailProps) {
   const labels: AgentTrailLabels = { ...defaults, ...labelsProp };
   const list = cleanSteps(steps);
   const uid = useId();
@@ -257,6 +259,7 @@ export function AgentTrail({ steps, title, agent, expanded: expandedProp, onExpa
                 </span>
               </span>
             ) : null}
+            {note ? <span className="ui-atrc__note">{note}</span> : null}
             <span className="ui-atrc__count" aria-label={countLabel}>
               {doneCount}/{list.length}
             </span>
@@ -753,6 +756,7 @@ const css = /* css */ `
 /* The step's tool, between the marker and the title */
 .ui-atrc__tool { margin-inline-end: 6px; transition: opacity 300ms ease; }
 .ui-atrc__step[data-state="pending"] .ui-atrc__tool { opacity: 0.55; }
+.ui-atrc__note { flex: none; font-size: calc(12px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); color: var(--ui-atrc-muted); font-variant-numeric: tabular-nums; }
 .ui-atrc__count { flex: none; font-size: calc(12px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); color: var(--ui-atrc-muted); font-variant-numeric: tabular-nums; }
 
 /* ----- One step: a 32px row, the sub-steps under it ----- */
