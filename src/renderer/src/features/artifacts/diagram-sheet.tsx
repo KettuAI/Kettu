@@ -2,23 +2,25 @@
 // contents card, all in the shell every kind shares. The drawing itself is `viewers/diagram`.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { MinusSignIcon, PlusSignIcon, SparklesIcon } from '@hugeicons/core-free-icons'
+import { cubicBezier } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { nodeKey } from '@shared/artifact-change-walk'
 import { NODES_PER_ANCHOR, type CommentAnchor } from '@shared/artifact-comments'
 import { boundsOf, nodeName, streamOf } from '@shared/diagram/drawing'
 import { isPlaced, type Box } from '@shared/diagram/format'
+import { viewerCard } from '@renderer/lib/motion'
 import { setViewerState, type ViewerMode } from '@renderer/stores/artifact-viewer'
 import { PageStage, type AreaDrag } from '@renderer/viewers/diagram/page-stage'
 import { useDiagramCamera, type Insets } from '@renderer/viewers/diagram/use-camera'
 import { useFollowScroll, type AgentFollow } from './agent-follow-model'
-import { atMaxZoom, atMinZoom, type Camera } from './camera'
+import type { Camera } from './camera'
+import { slideClear } from './card-room'
 import type { PlaceAsk, SheetWalk } from './change-walk'
 import { matchingOpenThread, threadNumbers } from './comment-threads'
 import { DiagramCard } from './diagram-card'
-import type { SheetAgent } from './page-sheet'
 import { drawingOf, nodesAnchor, pageIndexOf, type ReadDiagram } from './use-diagram'
-import { DockButton, DockRule, ViewerSlot } from './viewer-shell'
+import { ViewerDock, ViewerZoom, type DockAsk } from './viewer-dock'
+import { ViewerSlot } from './viewer-shell'
 import { useShell } from './viewer-shell-context'
 import type { BookComments } from './workbook-sheet'
 import './document-sheet.css'
@@ -29,6 +31,7 @@ const POP_WIDTH = 320
 /** The dock lies over the page's foot. */
 const DOCK_ROOM = 24
 const FLASH_MS = 1_000
+const cardEase = cubicBezier(...viewerCard.ease)
 
 function onScreen(box: Box, { x, y, z }: Camera) {
   return { left: box.x * z + x, top: box.y * z + y, width: box.w * z, height: box.h * z }
@@ -57,7 +60,7 @@ export function DiagramSheet({
   mode,
   walk,
   comments,
-  agent,
+  ask,
   onAsk,
   asked,
   onAsked,
@@ -72,9 +75,9 @@ export function DiagramSheet({
   mode: ViewerMode
   walk: SheetWalk | null
   comments: BookComments
-  agent: SheetAgent | null
+  ask: DockAsk | null
   /** Asks an agent about nodes, or the whole diagram for null. */
-  onAsk: ((anchor: CommentAnchor | null) => void) | null
+  onAsk: (anchor: CommentAnchor | null) => void
   /** A page or a node asked for by a link, a card or the pill, until it is shown. */
   asked: Pick<PlaceAsk, 'seq' | 'page' | 'node' | 'start' | 'flash'> | null
   onAsked: (seq: number) => void
@@ -82,7 +85,8 @@ export function DiagramSheet({
   follow?: AgentFollow | null
 }) {
   const { t } = useTranslation('artifacts')
-  const { tier, insets: cards } = useShell()
+  const shell = useShell()
+  const cards = shell.insets
   const { diagram } = read
   const at = pageIndexOf(diagram, pageId)
   const page = diagram.pages[at]!
@@ -97,7 +101,14 @@ export function DiagramSheet({
   const [stage, setStage] = useState<HTMLElement | null>(null)
   const insets: Insets = { top: 0, bottom: DOCK_ROOM, left: cards.left, right: cards.right }
   const followScroll = useFollowScroll(follow)
-  const view = useDiagramCamera(stage, page.id, drawing.bounds, insets, followScroll.moved)
+  const view = useDiagramCamera(
+    stage,
+    page.id,
+    drawing.bounds,
+    insets,
+    followScroll.moved,
+    shell.open,
+  )
   const { camera, size, show } = view
   const setPage = useCallback((next: string) => setViewerState(id, { page: next }), [id])
 
@@ -316,6 +327,8 @@ export function DiagramSheet({
         const key = nodeKey(each.page, node)
         out.set(key, (out.get(key) ?? 0) + 1)
       }
+      // One on several nodes of a page is still one of the page's.
+      out.set(each.page, (out.get(each.page) ?? 0) + 1)
     }
     return out
   }, [threads])
@@ -351,16 +364,36 @@ export function DiagramSheet({
   }
   const draftBox = draftHere ? boundsOfIds(draftHere.ids) : null
 
-  // A card that opens moves the page only when it would cover what is picked, whichever of the
-  // two comes first: a comment sent opens its card before its thread.
+  // The right card, as it opens or once something under it is picked, moves the page only where it
+  // covers what is picked: sideways, just far enough, at the same zoom. A comment that is sent opens
+  // its card before its thread. Closing the card moves nothing, and neither does the left one.
   const pickedBox = useRef<Box | null>(null)
   useEffect(() => {
     pickedBox.current = picked ? boundsOfIds(picked.split('/')) : null
   })
+  const over = useRef({ camera, size, insets })
   useEffect(() => {
-    if (pickedBox.current && (cards.left > 0 || cards.right > 0)) show(pickedBox.current)
-  }, [cards.left, cards.right, picked, show])
-  const askLabel = agent ? t('sheet.ask', { agent: agent.name }) : t('ask.whole')
+    over.current = { camera, size, insets }
+  })
+  const card = shell.cards.right
+  const { slide } = view
+  useEffect(() => {
+    const box = pickedBox.current
+    const { camera: from, size: room, insets: taken } = over.current
+    if (!card || !box || !from || !room || taken.right === 0) return
+    const by = slideClear(
+      { x: box.x, y: box.y, width: box.w, height: box.h },
+      from,
+      {
+        x: room.width - taken.right,
+        y: 0,
+        width: taken.right,
+        height: card.offsetTop + card.offsetHeight,
+      },
+      taken.left,
+    )
+    if (by > 0) slide(-by, viewerCard.duration * 1000, cardEase)
+  }, [card, picked, slide])
   const zoom = camera?.z ?? 1
 
   return (
@@ -475,6 +508,7 @@ export function DiagramSheet({
           page={page.id}
           node={chosenHere}
           changed={changed}
+          marking={walk?.marking ?? false}
           comments={commented}
           writing={
             follow?.writing.live && writesPage && writesNode
@@ -492,53 +526,29 @@ export function DiagramSheet({
           }}
         />
       </ViewerSlot>
-      <ViewerSlot slot="dock">
-        <DockButton
-          label={t('canvas.zoomOut')}
-          icon={MinusSignIcon}
-          disabled={atMinZoom(zoom)}
-          onClick={() => view.zoomStep(-1)}
-        />
-        <DockButton label={t('canvas.zoomToFit')} onClick={view.fit}>
-          <span className="avs-dock__pct">
-            {t('canvas.zoom', { percent: Math.round(zoom * 100) })}
-          </span>
-        </DockButton>
-        <DockButton
-          label={t('canvas.zoomIn')}
-          icon={PlusSignIcon}
-          disabled={atMaxZoom(zoom)}
-          onClick={() => view.zoomStep(1)}
-        />
-        {onAsk && (
-          <>
-            <DockRule />
-            {agent ? (
-              <button
-                type="button"
-                title={askLabel}
-                aria-label={tier === 'narrow' ? askLabel : undefined}
-                onClick={() => onAsk(chosenHere ? nodesAnchor(read, at, [chosenHere]) : null)}
-                className="avs-dock__btn aps-ask"
-                data-text=""
-              >
-                <span className="aps-ask__mark" aria-hidden>
-                  {agent.mark}
-                </span>
-                {tier !== 'narrow' && askLabel}
-              </button>
-            ) : (
-              <DockButton
-                label={askLabel}
-                icon={SparklesIcon}
-                onClick={() => onAsk(chosenHere ? nodesAnchor(read, at, [chosenHere]) : null)}
-              >
-                {t('ask.short')}
-              </DockButton>
-            )}
-          </>
-        )}
-      </ViewerSlot>
+      <ViewerDock
+        tools={[]}
+        ask={
+          ask && {
+            ...ask,
+            onAsk: () => onAsk(chosenHere ? nodesAnchor(read, at, [chosenHere]) : null),
+          }
+        }
+      />
+      <ViewerZoom
+        label={t('canvas.zoom', { percent: Math.round(zoom * 100) })}
+        name={t('tools.zoom')}
+        onStep={view.zoomStep}
+        items={[
+          { label: t('canvas.fitAll'), onSelect: view.fit },
+          ...[0.5, 1, 2].map((z, i) => ({
+            label: t('canvas.zoom', { percent: z * 100 }),
+            divider: i === 0,
+            checked: Math.round(zoom * 100) === z * 100,
+            onSelect: () => view.zoomTo(z),
+          })),
+        ]}
+      />
     </>
   )
 }

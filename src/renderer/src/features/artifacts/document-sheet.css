@@ -1,27 +1,12 @@
 /* A document artifact: paper filling the viewer, scrolled here, with the document's frame as tall
    as the document inside it, the pins, a comment and the bar over selected words on the page with
-   the text, and the controls floating over its corners and its foot. */
+   the text. */
 
 .ads-room {
   position: absolute;
   inset: 0;
   isolation: isolate;
   background: var(--bg-app);
-}
-/* The text scrolls under the floating controls through a short fade. */
-.ads-room::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  right: 0;
-  left: 0;
-  z-index: 2;
-  height: 52px;
-  background: linear-gradient(var(--bg-app) 55%, color-mix(in srgb, var(--bg-app) 0%, transparent));
-  pointer-events: none;
-}
-.avs[data-where='panel'] .ads-room::before {
-  display: none;
 }
 .ads-sheet {
   position: absolute;
@@ -56,69 +41,13 @@
   opacity: 1;
 }
 
-/* The Outline at the top left. */
-.ads-float {
-  position: absolute;
-  top: 12px;
-  z-index: 4;
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-.ads-float--start {
-  left: 14px;
-}
-.ads-room[data-compact] .ads-float--start {
-  left: 8px;
-}
-
-/* The capsule at the foot: the writing tools, or the reading ones. */
-.ads-capsule {
-  position: absolute;
-  bottom: 16px;
-  left: 50%;
-  z-index: 4;
-  display: flex;
-  align-items: center;
-  gap: calc(2px * var(--spacing-scale));
-  max-width: calc(100% - 24px);
-  padding: 4px;
-  border: var(--border-width) solid var(--border-subtle);
-  border-radius: 999px;
-  background: var(--bg-raised);
-  box-shadow: var(--elevation-popover);
-  white-space: nowrap;
-  translate: -50% 0;
-}
-.ads-capsule .avs-dock__btn {
-  min-width: 32px;
-  height: 32px;
-  border-radius: 999px;
-  color: var(--text-secondary);
-}
-.ads-capsule .avs-dock__btn[data-text] {
-  padding: 0 9px;
-  font-size: var(--ui-size);
-  font-weight: var(--weight-medium);
-}
-.ads-room[data-compact] .ads-capsule .avs-dock__btn {
-  min-width: 30px;
-  height: 30px;
-}
-.ads-capsule__style {
+/* The block's style among the tools, as wide as its longest names so the rest stays put. */
+.ads-style {
   display: inline-flex;
   align-items: center;
   justify-content: space-between;
-  gap: calc(6px * var(--spacing-scale));
-  min-width: 70px;
-  color: var(--text-primary);
-}
-.ads-capsule__ask.avs-dock__btn[data-text] {
-  padding: 0 12px 0 9px;
-  color: var(--text-primary);
-}
-.ads-capsule .avs-dock__rule {
-  margin: 0 3px;
+  gap: 6px;
+  min-width: round(up, 76px * var(--ui-scale), 2px);
 }
 
 /* A thread's pin in the margin beside its block. */

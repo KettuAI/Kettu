@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react'
-import { SlidersHorizontalIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { PageParam, ParamValue } from '@shared/artifact-params'
 import { createArtifactTweakCoordinator, TWEAK_PARAMS_SAVE_MS } from '@shared/artifact-tweak-saver'
@@ -59,7 +58,7 @@ export function TweakCard({
         />
       ) : (
         <>
-          <CardHead icon={SlidersHorizontalIcon} title={t('tweak.title')} />
+          <CardHead title={t('tweak.title')} />
           <div className="k-vt-body">
             <Notice>{t('tweak.none')}</Notice>
           </div>
@@ -274,9 +273,8 @@ function TweakBody({
   return (
     <>
       <CardHead
-        icon={SlidersHorizontalIcon}
         title={t('tweak.title')}
-        sub={page.name}
+        line={page.name}
         status={<SaveChip save={run.save} onRetry={write} />}
       >
         <UndoButton onUndo={undo} />

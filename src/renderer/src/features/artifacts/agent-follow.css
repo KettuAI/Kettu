@@ -1,38 +1,25 @@
-/* Follow: the chip that points at an agent writing out of sight, and the edge and bar while the
-   view follows it. Both sit over the content, above its dock, centred between the cards beside it. */
-.k-agf-chip,
-.k-agf-bar {
+/* Follow: the chip that points at an agent writing out of sight, over the tools' middle, and the
+   edge while the view follows it. */
+.k-agf-chip {
   position: absolute;
-  left: calc(50% + (var(--avs-chrome-l, 0px) - var(--avs-chrome-r, 0px)) / 2);
-  bottom: 70px;
+  left: 50%;
+  bottom: calc(var(--avs-gap) * 2 + var(--avs-foot) + var(--avs-foot-room, 0px));
   z-index: 8;
   display: flex;
   align-items: center;
   gap: calc(7px * var(--spacing-scale));
   max-width: calc(100% - 24px);
-  transform: translateX(-50%);
-  border-radius: 999px;
-  box-shadow: var(--elevation-popover);
-  white-space: nowrap;
-}
-.k-agf-chip {
-  height: calc(32px * var(--ui-scale));
+  height: round(32px * var(--ui-scale), 2px);
   padding: 0 4px 0 11px;
-  border: var(--border-width) solid var(--border-subtle);
-  background: var(--bg-raised);
-  font: 400 calc(13px * var(--ui-scale))/1 var(--font-sans);
+  transform: translateX(-50%);
+  border-radius: var(--radius-card);
+  background: var(--card);
+  box-shadow:
+    0 0 0 0.5px var(--line-strong),
+    var(--elevation-float);
+  font: 400 var(--ui-size) / 1 var(--font-sans);
   color: var(--text-secondary);
-}
-.k-agf-bar {
-  height: 30px;
-  padding: 0 4px 0 10px;
-  background: var(--artifact-writing);
-  font: 400 calc(12.5px * var(--ui-scale))/1 var(--font-sans);
-  color: var(--on-fill);
-}
-[data-tier='narrow'] .k-agf-chip,
-[data-tier='narrow'] .k-agf-bar {
-  bottom: 66px;
+  white-space: nowrap;
 }
 .k-agf-words {
   min-width: 0;
@@ -42,9 +29,6 @@
 .k-agf-chip b {
   font-weight: var(--weight-semibold);
   color: var(--text-primary);
-}
-.k-agf-bar b {
-  font-weight: var(--weight-semibold);
 }
 .k-agf-mark {
   display: inline-flex;
@@ -64,16 +48,12 @@
   margin: 0 2px;
   background: var(--border-subtle);
 }
-.k-agf-bar .k-agf-sep {
-  background: color-mix(in srgb, var(--on-fill) 40%, transparent);
-}
-.k-agf-go,
-.k-agf-stop {
+.k-agf-go {
   display: inline-flex;
   flex: none;
   align-items: center;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--radius);
   font: 600 calc(12.5px * var(--ui-scale))/1 var(--font-sans);
   cursor: pointer;
   transition: background-color var(--duration-fast) ease;
@@ -87,17 +67,7 @@
 .k-agf-go:hover {
   background: color-mix(in srgb, var(--artifact-writing) 20%, transparent);
 }
-.k-agf-stop {
-  height: calc(22px * var(--ui-scale));
-  padding: 0 9px;
-  background: color-mix(in srgb, var(--on-fill) 22%, transparent);
-  color: var(--on-fill);
-}
-.k-agf-stop:hover {
-  background: color-mix(in srgb, var(--on-fill) 32%, transparent);
-}
-.k-agf-go:focus-visible,
-.k-agf-stop:focus-visible {
+.k-agf-go:focus-visible {
   outline: calc(var(--border-width-focus) + 0.5px) solid var(--focus-ring-color);
   outline-offset: 1px;
 }

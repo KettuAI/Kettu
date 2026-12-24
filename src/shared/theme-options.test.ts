@@ -309,6 +309,22 @@ describe('declarative theme options protocol', () => {
     expect(resolveThemeBackgrounds(offBg, 'light')?.window).toBeUndefined()
     expect(resolveThemeWindow(offBg, 'light')?.material).toBe('none')
 
+    // What an option does not name stays as the theme has it.
+    const whole = {
+      ...base,
+      layout: { 'window.actions': { order: ['history'], hide: ['pin'] } },
+      locales: { 'zh-CN': { name: '工作室' } },
+      previews: { light: 'assets/light.webp' },
+      minKettuVersion: '0.1.100',
+    }
+    const { layout, locales, previews, minKettuVersion } = whole
+    expect(applyThemeOptions(whole, { accent: 'forest' })).toMatchObject({
+      layout,
+      locales,
+      previews,
+      minKettuVersion,
+    })
+
     // With show-bg=true, dimming range updates both light and dark window background overlays.
     const dimmed = applyThemeOptions(base, { dimming: 0.85 })!
     expect(resolveThemeBackgrounds(dimmed, 'light')?.window?.overlayOpacity).toBe(0.85)
@@ -344,7 +360,7 @@ describe('declarative theme options protocol', () => {
     if (!parsed.ok) return
 
     const exported = buildMergedThemePackage({
-      baseTheme: parsed.theme,
+      baseTheme: { ...parsed.theme, locales: { 'zh-CN': { name: '工作室' } } },
       baseAssets: new Map([['assets/bg.svg', SAFE_SVG]]),
       tweak: {
         version: 1,
@@ -355,6 +371,7 @@ describe('declarative theme options protocol', () => {
     expect(exported.ok).toBe(true)
     if (!exported.ok) return
     expect(exported.pkg.theme.options).toBeUndefined()
+    expect(exported.pkg.theme.locales).toBeUndefined()
     expect(exported.pkg.theme.fonts?.prose).toBe('inter')
     expect(exported.pkg.theme.light?.colors['primary-from']).toBe('#23693b')
     expect(exported.pkg.theme.light?.backgrounds?.window?.overlayOpacity).toBe(0.85)

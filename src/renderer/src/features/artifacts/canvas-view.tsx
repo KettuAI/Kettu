@@ -10,6 +10,7 @@ import {
 import { CenterFocusIcon, Download04Icon, PlayIcon } from '@hugeicons/core-free-icons'
 import { animate, type AnimationPlaybackControls } from 'motion/react'
 import { useTranslation } from 'react-i18next'
+import { reveal } from '@shared/artifact-sight'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { glide } from '@renderer/lib/motion'
 import { cn } from '@renderer/lib/utils'
@@ -23,7 +24,6 @@ import {
   NAME_MIN_WIDTH,
   pageAt,
   pageInNextRow,
-  reveal,
   stepLive,
   stepZoom,
   TITLE_MIN_WIDTH,

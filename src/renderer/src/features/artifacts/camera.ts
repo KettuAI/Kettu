@@ -1,26 +1,11 @@
 // The canvas's camera: where its pages show on screen, how it zooms and fits, which pages stay
 // live, and which labels have room.
 
+import type { SideRoom } from '@shared/artifact-fit'
+import type { Box, Camera, Size } from '@shared/artifact-sight'
 import { ROW_GAP, type PlacedPage } from './canvas'
 
-/** Screen = canvas * z + (x, y), in CSS pixels of the view. */
-export interface Camera {
-  x: number
-  y: number
-  z: number
-}
-
-export interface Size {
-  width: number
-  height: number
-}
-
-export interface Box {
-  x: number
-  y: number
-  width: number
-  height: number
-}
+export type { Box, Camera, Size }
 
 export const ZOOM_STEPS = [0.05, 0.1, 0.25, 0.5, 1, 2, 4] as const
 export const MIN_ZOOM = 0.05
@@ -30,6 +15,9 @@ export const MAX_ZOOM = 4
 const FIT_SIDE = 48
 const FIT_ABOVE = 78
 const FIT_BELOW = 48
+/** Room left above the frames a canvas lands on, and the zoom it lands at least at. */
+const LAND_ABOVE = 96
+const LAND_FLOOR = 0.2
 
 export function clampZoom(z: number): number {
   return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z))
@@ -59,6 +47,18 @@ export function fitBox(box: Box, view: Size, top = 0, bottom = 0, left = 0, righ
     z,
     x: left + FIT_SIDE + (room.width - box.width * z) / 2 - box.x * z,
     y: top + FIT_ABOVE + (room.height - box.height * z) / 2 - box.y * z,
+  }
+}
+
+/** Where a canvas lands: its frames' width from their top, never above 100% or under 20%. */
+export function landOn(box: Box | undefined, view: Size, top: number, beside: SideRoom): Camera {
+  if (!box || box.width === 0) return { x: view.width / 2, y: view.height / 2, z: 1 }
+  const room = Math.max(1, view.width - beside.left - beside.right - 2 * FIT_SIDE)
+  const z = Math.min(1, Math.max(LAND_FLOOR, room / box.width))
+  return {
+    z,
+    x: beside.left + FIT_SIDE + Math.max(0, (room - box.width * z) / 2) - box.x * z,
+    y: top + LAND_ABOVE - box.y * z,
   }
 }
 
@@ -100,25 +100,6 @@ export function visible(camera: Camera, view: Size): Box {
     y: -camera.y / camera.z,
     width: view.width / camera.z,
     height: view.height / camera.z,
-  }
-}
-
-/** The smallest move that brings `box` into view with `margin` screen pixels around it. */
-export function reveal(camera: Camera, box: Box, view: Size, margin = 48): Camera {
-  const left = box.x * camera.z + camera.x
-  const top = box.y * camera.z + camera.y
-  const right = left + box.width * camera.z
-  const bottom = top + box.height * camera.z
-  const shift = (start: number, end: number, size: number): number => {
-    if (end - start > size - 2 * margin) return margin - start
-    if (start < margin) return margin - start
-    if (end > size - margin) return size - margin - end
-    return 0
-  }
-  return {
-    z: camera.z,
-    x: camera.x + shift(left, right, view.width),
-    y: camera.y + shift(top, bottom, view.height),
   }
 }
 

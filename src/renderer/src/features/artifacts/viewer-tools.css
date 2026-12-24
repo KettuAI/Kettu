@@ -11,58 +11,44 @@
 .k-vt-head {
   display: flex;
   flex: none;
-  align-items: flex-start;
-  gap: calc(10px * var(--spacing-scale));
-  padding: 12px 44px 10px 12px;
-}
-.k-vt-head__tile {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: calc(28px * var(--ui-scale));
-  height: calc(28px * var(--ui-scale));
-  border-radius: calc(var(--radius) * 4 / 3);
-  background: var(--chip);
-  color: var(--text);
-}
-.k-vt-head__text {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-}
-.k-vt-head__row {
-  display: flex;
   align-items: center;
-  gap: var(--space-1);
-  min-width: 0;
-  min-height: calc(24px * var(--ui-scale));
+  height: round(40px * var(--ui-scale), 2px);
+  /* The shell's close stands at its end. */
+  padding: 0 calc(8px + round(28px * var(--ui-scale), 2px)) 0 14px;
 }
 .k-vt-head__title {
   flex: 0 1 auto;
   min-width: 0;
   margin: 0;
   overflow: hidden;
-  font-size: calc(13.5px * var(--ui-scale));
+  font-size: var(--ui-size);
   font-weight: var(--weight-medium);
   color: var(--strong);
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.k-vt-head__row > .k-vt-icon:first-of-type {
+.k-vt-head__count {
+  flex: none;
+  margin-left: 6px;
+  font-size: smaller;
+  font-weight: var(--weight-normal);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.k-vt-head > .k-vt-icon:first-of-type {
   margin-left: auto;
 }
-.k-vt-head__subrow {
+.k-vt-head__line {
   display: flex;
+  flex: none;
   align-items: center;
   gap: var(--space-2);
   min-width: 0;
   min-height: calc(20px * var(--ui-scale));
-}
-.k-vt-head__subrow > .k-vt-head__sub {
-  flex: 1;
+  padding: 0 14px 6px;
 }
 .k-vt-head__sub {
+  flex: 1;
   min-width: 0;
   overflow: hidden;
   font-size: var(--text-small);
@@ -1011,6 +997,9 @@
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
+.k-vt-save[data-compact] .k-vt-save__in {
+  padding: 0 6px;
+}
 .k-vt-save[data-state='pending'] {
   color: var(--muted);
 }
@@ -1338,6 +1327,50 @@
   height: 18px;
   margin-left: auto;
   color: var(--control-on);
+}
+/* What changed, under the version that did it, with the way through its places. */
+.k-vt-steps {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: 0 8px 6px 38px;
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+}
+.k-vt-steps__said {
+  flex: 1;
+  min-width: 0;
+}
+.k-vt-steps__at {
+  min-width: round(up, 34px * var(--ui-scale), 2px);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.k-vt-steps__btn {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: round(24px * var(--ui-scale), 2px);
+  height: round(24px * var(--ui-scale), 2px);
+  border-radius: var(--radius);
+  color: var(--text-tertiary);
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.k-vt-steps__btn[data-text] {
+  width: auto;
+  padding: 0 8px;
+  font-weight: var(--weight-medium);
+  color: var(--text-secondary);
+}
+.k-vt-steps__btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.k-vt-steps__btn:focus-visible {
+  outline: calc(var(--border-width-focus) + 0.5px) solid var(--focus-ring-color);
+  outline-offset: -1px;
 }
 .k-vt-run__toggle {
   display: inline-flex;

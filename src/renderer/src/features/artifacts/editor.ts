@@ -10,6 +10,7 @@ import {
   type PreviewStyle,
 } from '@shared/artifact-runtime/page-messages'
 import { FrameLink } from './frame-link'
+import { useModeKeys } from './mode-keys'
 
 /** How long a page has to say where an element lies. */
 const LOCATE_WAIT_MS = 2000
@@ -767,6 +768,7 @@ export function useEditorFrame(
   onLoad: () => void
 } {
   const frame = useMemo(() => editor?.frame(page) ?? null, [editor, page])
+  useModeKeys(frame?.link ?? null)
   const element = useRef<HTMLIFrameElement | null>(null)
   const loaded = useRef(false)
 
