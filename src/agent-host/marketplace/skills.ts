@@ -863,7 +863,7 @@ export class MarketSkillsService {
   syncDeleteCustomSkill(rawId: string): Promise<boolean> {
     const localId = normalizeLocalCustomSkillId(rawId)
     const folderName = skillFolder(localId)
-    return this.queued(async () => {
+    return this.inTurn(async () => {
       await this.recovered()
       const entries = await readdir(this.store).catch(() => [])
       const own = (name: string) => name === folderName || name.startsWith(`${folderName}-`)
@@ -1978,7 +1978,7 @@ export class MarketSkillsService {
   }
 
   /** Runs a change to the skills' folders once those asked for before it are done. */
-  private queued<T>(run: () => Promise<T>): Promise<T> {
+  private inTurn<T>(run: () => Promise<T>): Promise<T> {
     const next = this.changing.then(run)
     this.changing = next.catch(() => {})
     return next
@@ -1986,7 +1986,7 @@ export class MarketSkillsService {
 
   /** Runs one change to a kept skill's folders, after undoing what a failed one left. */
   private changeSkill<T>(id: string, run: () => Promise<T>): Promise<T> {
-    return this.queued(async () => {
+    return this.inTurn(async () => {
       await this.recovered()
       const left = this.unrestored.get(id)
       if (left) {
