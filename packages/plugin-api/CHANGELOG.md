@@ -2,6 +2,14 @@
 
 What a plugin's author may notice, by the version of Kettu that brings it.
 
+## Kettu 0.1.104
+
+- **`files.read` says when `length` is too short.** Reading text with a `length` of 1 to 3 bytes
+  could not take the next character when that is longer. Kettu then answered with no text and a
+  `nextOffset` of null, as at the end of the file, and the test harness with the same offset again.
+  Both now fail and say to pass 4 or more. `nextOffset` is null only at the end of the file.
+- The harness also refuses an `offset` in the middle of a character with Kettu's own words.
+
 ## Kettu 0.1.103
 
 - **A file preview says where its file is.** `subject.file.at` is `{ session, path }` or

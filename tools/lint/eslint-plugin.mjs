@@ -21,6 +21,11 @@
 // 8. no-bare-watch: no fs.watch outside the module that ends a watch whose folder was deleted. On
 //    Windows such a watch fires without end and keeps a core busy. It sees watch imported from fs
 //    or fs/promises, and taken from the module as a whole, imported or required.
+// 9. one-beat: nothing in the renderer that moves or counts without end by a clock of its own, which
+//    has the whole window drawn on frames of its own. It sees an animation or transition that repeats
+//    for Infinity, setInterval that sets a component's state, and a function that always asks for its
+//    next animation frame. CSS animations need no rule: lib/loop-beat.ts finds them by itself.
+//    It does not see a frame loop that can end; the GUI smoke test counts the frames of a running turn.
 import { colorLiteralMessage, findColorLiterals } from './color-literals.mjs'
 
 /** @type {import('eslint').Rule.RuleModule} */
@@ -1235,6 +1240,83 @@ const noBareWatch = {
   },
 }
 
+/** @type {import('eslint').Rule.RuleModule} */
+const oneBeat = {
+  meta: {
+    type: 'problem',
+    docs: { description: 'Keep what moves or counts without end to the shared beat' },
+    schema: [],
+    messages: {
+      endless:
+        'This repeats without end by its own clock. Use a CSS animation, which lib/loop-beat.ts keeps to the beat.',
+      timer:
+        'A clock on screen ticks on the beat: use setBeatInterval from lib/beat, or useSeconds.',
+      frames: "This draws without end at the display's rate. Use nextLoopFrame from lib/beat.",
+    },
+  },
+  create(context) {
+    /** @param {any} callee @param {string} name */
+    const calls = (callee, name) =>
+      callee.name === name ||
+      (callee.type === 'MemberExpression' &&
+        /^(window|globalThis)$/.test(callee.object.name) &&
+        callee.property.name === name)
+    /** Whether a function's own body calls a state setter. @param {any} fn */
+    const setsState = (fn) => {
+      const body = fn.body.type === 'BlockStatement' ? fn.body.body : [fn.body]
+      return body.some((/** @type {any} */ part) => {
+        const call = part.type === 'ExpressionStatement' ? part.expression : part
+        return call.type === 'CallExpression' && SETTER_RE.test(call.callee.name ?? '')
+      })
+    }
+    /** The function an argument is or names. @param {any} node @returns {any} */
+    const functionOf = (node) => {
+      if (/^(Arrow)?FunctionExpression$/.test(node?.type)) return node
+      if (node?.type !== 'Identifier') return null
+      let scope = /** @type {any} */ (context.sourceCode.getScope(node))
+      while (scope && !scope.set.has(node.name)) scope = scope.upper
+      const definition = scope?.set.get(node.name)?.defs[0]?.node
+      if (definition?.type === 'FunctionDeclaration') return definition
+      const init = definition?.init
+      return /^(Arrow)?FunctionExpression$/.test(init?.type) ? init : null
+    }
+    return {
+      /** @param {any} node */
+      Property(node) {
+        const name = node.key.name ?? node.key.value
+        if ((name === 'repeat' || name === 'iterations') && node.value.name === 'Infinity') {
+          context.report({ node, messageId: 'endless' })
+        }
+      },
+      /** @param {any} node */
+      CallExpression(node) {
+        const fn = functionOf(node.arguments[0])
+        if (!fn) return
+        if (calls(node.callee, 'setInterval') && setsState(fn)) {
+          context.report({ node, messageId: 'timer' })
+        }
+        if (!calls(node.callee, 'requestAnimationFrame') || fn.body.type !== 'BlockStatement')
+          return
+        const { body } = fn.body
+        const at = body.findIndex(
+          (/** @type {any} */ part) =>
+            part.range[0] <= node.range[0] && node.range[1] <= part.range[1],
+        )
+        // Inside the function it asks for, in a plain statement no return can come before.
+        if (
+          at >= 0 &&
+          body[at].type === 'ExpressionStatement' &&
+          !body
+            .slice(0, at)
+            .some((/** @type {any} */ part) => /\breturn\b/.test(context.sourceCode.getText(part)))
+        ) {
+          context.report({ node, messageId: 'frames' })
+        }
+      },
+    }
+  },
+}
+
 export const rules = {
   'no-color-literals': noColorLiterals,
   'no-unstable-store-selector': noUnstableStoreSelector,
@@ -1245,6 +1327,7 @@ export const rules = {
   'no-replacement-text': noReplacementText,
   'one-way-out': oneWayOut,
   'no-bare-watch': noBareWatch,
+  'one-beat': oneBeat,
 }
 
 export default { meta: { name: 'kettu' }, rules }

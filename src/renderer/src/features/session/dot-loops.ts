@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, type RefObject } from 'react'
+import { BEAT_MS, clearBeat, holdBeat, setBeatInterval } from '@renderer/lib/beat'
 import { subscribePageVisibility, subscribeWindowBlurred } from '@renderer/lib/page-visibility'
 import { onThemeStyleChange } from '@renderer/lib/theme-style'
 import { prefersReducedMotion } from '@renderer/stores/settings'
@@ -59,14 +60,10 @@ function entryDurationMs(entry: SchedulerEntry): number {
 }
 
 export interface DotLoopSchedulerDeps {
-  /** 采样周期（毫秒），默认 60ms（约 16.67fps）。 */
-  intervalMs?: number
   /** Whether an entry must hold still now: all do on page hide and reduced motion, beats on blur too. */
   isHeld: (entry: SchedulerEntry) => boolean
   /** 单调时钟来源，默认使用 performance.now。 */
   now?: () => number
-  setInterval?: (fn: () => void, ms: number) => ReturnType<typeof globalThis.setInterval>
-  clearInterval?: (id: ReturnType<typeof globalThis.setInterval>) => void
 }
 
 /**
@@ -77,22 +74,15 @@ export interface DotLoopSchedulerDeps {
  */
 export class DotLoopScheduler {
   private readonly entries = new Set<SchedulerEntry>()
-  private readonly intervalMs: number
   private readonly isHeld: (entry: SchedulerEntry) => boolean
   private readonly now: () => number
-  private readonly scheduleInterval: (
-    fn: () => void,
-    ms: number,
-  ) => ReturnType<typeof globalThis.setInterval>
-  private readonly cancelInterval: (id: ReturnType<typeof globalThis.setInterval>) => void
-  private timer: ReturnType<typeof globalThis.setInterval> | null = null
+  private timer: number | null = null
+  private period = 0
+  private releaseBeat: (() => void) | null = null
 
   constructor(deps: DotLoopSchedulerDeps) {
-    this.intervalMs = deps.intervalMs ?? DOT_FRAME_INTERVAL_MS
     this.isHeld = deps.isHeld
     this.now = deps.now ?? (() => performance.now())
-    this.scheduleInterval = deps.setInterval ?? ((fn, ms) => globalThis.setInterval(fn, ms))
-    this.cancelInterval = deps.clearInterval ?? ((id) => globalThis.clearInterval(id))
   }
 
   /** 当前是否正在驱动全局限帧定时器（供测试与诊断验证按需启停）。 */
@@ -217,27 +207,34 @@ export class DotLoopScheduler {
     }
   }
 
-  private hasActiveEntry(): boolean {
+  /** How often to draw: not at all, on every beat, or on every second one with only `chase` marks. */
+  private wantedPeriod(): number {
+    let period = 0
     for (const entry of this.entries) {
-      if (!entry.paused && entry.visible && !this.isHeld(entry)) return true
+      if (entry.paused || !entry.visible || this.isHeld(entry)) continue
+      // A chase moves on by one dot in 120 ms, so half the frames still show each of its steps.
+      if (isBeatLoopEntry(entry) || entry.pattern !== 'chase') return BEAT_MS
+      period = BEAT_MS * 2
     }
-    return false
+    return period
   }
 
   private syncTimer(): void {
-    if (this.hasActiveEntry()) {
-      if (this.timer === null) {
-        this.timer = this.scheduleInterval(() => this.tick(), this.intervalMs)
-      }
-    } else {
-      this.stopTimer()
-    }
+    const period = this.wantedPeriod()
+    if (period === 0) return this.stopTimer()
+    if (this.period === period) return
+    clearBeat(this.timer)
+    this.period = period
+    this.timer = setBeatInterval(() => this.tick(), period)
+    this.releaseBeat ??= holdBeat()
   }
 
   private stopTimer(): void {
-    if (this.timer === null) return
-    this.cancelInterval(this.timer)
+    clearBeat(this.timer)
     this.timer = null
+    this.period = 0
+    this.releaseBeat?.()
+    this.releaseBeat = null
   }
 }
 
@@ -354,7 +351,8 @@ export function useDotLoops(
       lastOpacities: Array.from({ length: CELLS.length }, () => null),
       applyCellOpacity: (index, opacity) => {
         const cell = snapshot[index]
-        if (cell) cell.style.opacity = String(opacity)
+        // Full opacity would end the dot's stacking context, which lays the page out again.
+        if (cell) cell.style.opacity = String(Math.min(opacity, 0.999))
       },
       resetCells: () => {
         for (const cell of snapshot) {
