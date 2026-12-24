@@ -69,7 +69,7 @@ kettu.on('view.action', async ({ view, action }) => {
 | --------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
 | `view`    | `string`                 | The view's id.                                                                                                            |
 | `params`  | `Record<string, string>` | What it was opened with, from an action's `open.params`. `{}` for one opened by the user.                                 |
-| `locale`  | `string`                 | The language of the interface. A view is read again when the user changes it.                                             |
+| `locale`  | `string`                 | [The language of the app that asks](#the-language-of-the-app-that-asks). A view is read again when the user changes it.   |
 | `context` | `object`                 | Only with `sessions.summary`, see below.                                                                                  |
 | `subject` | `object`                 | For a view in a [slot](./slots.md#views-in-slots) such as a card or a file preview: what it is shown for.                 |
 | `tables`  | `object`                 | For a page with tables that have `paging`, see [tables whose rows the script pages](#tables-whose-rows-the-script-pages). |
@@ -92,6 +92,14 @@ It answers with one of these, or with nothing when it went well:
 | `open`   | `{ view, params }`: goes to another view of the plugin, with a Back button to this one. |
 
 Without `open` the view is read again. An action that carries `open` itself goes there without asking the script.
+
+### The language of the app that asks
+
+One computer can be open in several apps at once: its own window, a browser, a phone. Each may show another language, so what an app asks for carries its language as `locale`: `view.data`, `view.action`, `ui.message`, `action.run`, `slot.run`, `slot.item`, `slot.search`, `slot.export`, `mention.search`, `mention.content` and `link.card`. Answer in it, and do not keep it for another call: the next one may come from another app.
+
+It is the language set on the computer when no app asked, as when an agent opens a view, and for an older app that does not say its own. [`app.locale`](../plugins.md) is always that one, both the call and the event. Use it for what no app asked for, such as a notice of a schedule.
+
+Before Kettu 0.1.105 `locale` was always the language set on the computer.
 
 ### Actions
 
@@ -651,4 +659,4 @@ An app that draws no pages, such as an older version of the desktop app that is 
 - **Leaving out `id`** on a form or tabs, so that a new `notice` above it empties the form.
 - **Waiting for a slow server in `view.data`.** Answer with what is in `storage`, fetch elsewhere, and call `views.refresh` when it is there.
 - **Zero for unknown.** A day without data is `null` in a chart.
-- **One text for every language.** `locale` says which one the user reads.
+- **One text for every language.** `locale` says which one the user reads: go by the one of the event at hand, and keep texts in `storage` without a language, or one for each.

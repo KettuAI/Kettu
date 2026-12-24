@@ -3,6 +3,7 @@
 
 import { createElement, Fragment, useEffect, useMemo, type ReactNode } from 'react'
 import type { IconSvgElement } from '@hugeicons/react'
+import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { PluginSlotItem, PluginSlotSubject } from '@shared/plugin-slot-content'
 import type { PluginSlotId } from '@shared/plugin-slots'
@@ -10,6 +11,7 @@ import type { PluginViewError } from '@shared/plugin-views'
 import { VIEW_ICONS } from '@renderer/features/plugin-views/icons'
 import { openLinkIn } from '@renderer/features/session/open-link'
 import { hostAt } from '@renderer/lib/host'
+import { currentLocale } from '@renderer/lib/i18n'
 import {
   itemsKey,
   loadPluginItems,
@@ -38,12 +40,14 @@ function LineReader({ entry, sessionId }: { entry: PluginEntry; sessionId: strin
   const { hostId } = entry.plugin
   const { pluginId, revision } = entry.plugin.surface
   const { id } = entry
+  // Its script answers in the language it is asked in, so another one is another place to read.
+  const { language } = useTranslation('plugin-views').i18n
   const place = useMemo<ItemsPlace>(
     () => ({ hostId, pluginId, entryId: id, sessionId }),
     [hostId, pluginId, id, sessionId],
   )
-  useEffect(() => showPluginItems(place), [place])
-  useEffect(() => void loadPluginItems(place), [place, revision])
+  useEffect(() => showPluginItems(place), [place, language])
+  useEffect(() => void loadPluginItems(place), [place, revision, language])
   const seconds = usePluginItemsStore((s) => {
     const shows = s.byPlace[itemsKey(place)]
     return shows?.ok ? shows.refreshSeconds : undefined
@@ -51,7 +55,7 @@ function LineReader({ entry, sessionId }: { entry: PluginEntry; sessionId: strin
   useEffect(() => {
     if (seconds === undefined) return
     return refreshPluginItems(place, seconds)
-  }, [place, seconds])
+  }, [place, seconds, language])
   return null
 }
 
@@ -139,6 +143,7 @@ export function openLead(
       entryId: decl.id,
       subject,
       ...(sessionId === null ? {} : { sessionId }),
+      locale: currentLocale(),
     })
   void answerClick({ hostId, pluginId, label }, async () => {
     const result = await ask()

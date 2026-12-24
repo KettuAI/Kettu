@@ -3,7 +3,7 @@
 
 import { pluginSlotOf, type PluginSlotKey } from '@shared/plugin-slot-key'
 import { hostAt } from '@renderer/lib/host'
-import { i18n } from '@renderer/lib/i18n'
+import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { loadPluginSurfaces, usePluginSurfacesStore } from '@renderer/stores/plugin-surfaces'
 import { sourceKey } from './choices'
 import { pluginEntry } from './entry'
@@ -22,7 +22,10 @@ export async function openPlacedLine(key: PluginSlotKey, item?: string): Promise
   )
   if (!source) return
   const entry = pluginEntry(source, HOST, i18n.language)
-  const shows = await hostAt(HOST, 'plugins.slotItems', pluginSlotOf(key)).catch(() => null)
+  const shows = await hostAt(HOST, 'plugins.slotItems', {
+    ...pluginSlotOf(key),
+    locale: currentLocale(),
+  }).catch(() => null)
   const line = shows?.ok
     ? shows.items.find((found) => item === undefined || found.id === item)
     : undefined

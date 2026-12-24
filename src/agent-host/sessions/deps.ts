@@ -13,6 +13,7 @@ import type { Platform } from '@shared/platform'
 import type { PluginControls } from '@shared/plugin-controls'
 import type { PluginHookEvent } from '@shared/plugins'
 import type { PluginMentionRef } from '@shared/plugin-refs'
+import type { PluginAsker } from '@shared/plugin-views'
 import type { PortDevice } from '@shared/remote/device'
 import type {
   BotGrantLevel,
@@ -371,7 +372,7 @@ export interface SessionPlugins {
   /** What the items the user mentioned add to the message, or why one could not be added. */
   mentions(
     session: SessionSummary,
-    mentioned: readonly PluginMentionRef[],
+    mentioned: readonly (PluginMentionRef & PluginAsker)[],
   ): Promise<PluginAttachment[]>
   /**
    * The plugin that denies a permission request within the deadline or, for one it `may`, that
