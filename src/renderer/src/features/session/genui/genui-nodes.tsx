@@ -1058,7 +1058,7 @@ function ChartView({ node, ctx }: { node: GenUiChartNode; ctx: GenUiRenderContex
                   x={pt.x}
                   y={layout.categoryLabelY}
                   textAnchor="middle"
-                  fill={isSelected ? 'var(--primary-foreground)' : 'var(--text-tertiary)'}
+                  fill={isSelected ? 'var(--link)' : 'var(--text-tertiary)'}
                   fontSize="10.5"
                   fontWeight={isSelected ? 600 : 400}
                 >
@@ -1130,7 +1130,7 @@ function ChartView({ node, ctx }: { node: GenUiChartNode; ctx: GenUiRenderContex
                 x={bar.centerX}
                 y={layout.categoryLabelY}
                 textAnchor="middle"
-                fill={isSelected ? 'var(--primary-foreground)' : 'var(--text-tertiary)'}
+                fill={isSelected ? 'var(--link)' : 'var(--text-tertiary)'}
                 fontSize="10.5"
                 fontWeight={isSelected ? 600 : 400}
               >

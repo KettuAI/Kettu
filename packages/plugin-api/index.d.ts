@@ -996,11 +996,12 @@ export interface KettuCalls {
   }
   /**
    * Needs `sessions.start` for a session this plugin started, or `sessions.control` for any session
-   * the user has in the sidebar. The thread shows the message under the plugin's name. A session
-   * that works gets it after its turn; with `now`, it joins the turn or, where the agent cannot
-   * take it in, stops the turn first. It never answers what a session asks the user: one that
-   * waits for an answer gets the message after it, `now` or not. `text` is at most 100,000
-   * characters.
+   * the user has in the sidebar. The thread shows the message under the plugin's name. It stops
+   * nothing: a session that works gets it between two steps or after its turn, once a call the user
+   * allowed has ended. With `now`, it joins the turn at once, which may stop what runs, or, where
+   * the agent cannot take it in, stops the turn first. It never answers what a session asks the
+   * user: one that waits for an answer gets the message after it, `now` or not. `text` is at most
+   * 100,000 characters.
    */
   'sessions.send': {
     args: [options: { id: string; text: string; now?: boolean }]
