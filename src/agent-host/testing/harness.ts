@@ -579,11 +579,8 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
       })),
     sessionRouterPath: SESSION_ROUTER,
     // No Node.js is found, so only the fake agent is available.
-    ...((globalThis as { probe?: string }).probe
-      ? {}
-      : { probeNode: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }) }),
+    probeNode: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
     detect: async (def, ctx) => {
-      if ((globalThis as { probe?: string }).probe?.split(',').includes(def.id)) return detectAgent(def, ctx)
       if (def.id === 'fake-agent') return detectAgent(def, ctx)
       if (def.id === 'codex' && options.fakeAppServer) {
         const display = { command: 'codex', args: ['app-server'], env: {} }
