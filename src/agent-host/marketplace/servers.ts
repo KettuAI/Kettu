@@ -16,6 +16,7 @@ import {
 import { harnessOf } from '@shared/agents'
 import { mcpFingerprint, type McpEndpoint } from '@shared/mcp-fingerprint'
 import { servedInProject } from '@shared/mcp-insight'
+import { ownMcpOf, type OwnMcp } from '@shared/own-mcp'
 import type { NodeRuntime } from '@shared/host-control'
 import { createRedactor } from '@shared/log/redact'
 import type { Platform } from '@shared/platform'
@@ -33,10 +34,7 @@ import { isBridgeSpec } from './mcp-terminal-files'
 export type MarketKeys = ReadonlyMap<string, ReadonlyMap<string, string>>
 
 /** The MCP transports an agent speaks. */
-export type McpTransports = Pick<
-  AgentInit['capabilities'],
-  'mcpHttp' | 'mcpSse' | 'mcpStdio' | 'mcpMergesSameName'
->
+export type McpTransports = Pick<AgentInit['capabilities'], 'mcpHttp' | 'mcpSse' | 'mcpStdio'>
 
 export const ALL_TRANSPORTS: McpTransports = { mcpHttp: true, mcpSse: true, mcpStdio: true }
 
@@ -329,6 +327,31 @@ function runnable(server: MarketServer, keys: MarketKeys, node: NodeRuntime | un
 export interface OwnServer {
   name: string
   endpoint: McpEndpoint
+  /** Its headers or environment. */
+  values?: Readonly<Record<string, string>>
+}
+
+/** Whether the agent's own entry has each header or variable the library's server has. */
+function carries(
+  item: OwnServer,
+  server: MarketServer,
+  keys: ReadonlyMap<string, string> | undefined,
+): boolean {
+  const { spec } = server
+  const values: readonly McpValue[] = spec.type === 'http' ? spec.headers : spec.env
+  const headers = spec.type === 'http'
+  const own = new Map(
+    Object.entries(item.values ?? {}).map(([name, value]) => [
+      headers ? name.toLowerCase() : name,
+      value,
+    ]),
+  )
+  return values.every((value) => {
+    const has = own.get(headers ? value.name.toLowerCase() : value.name)
+    if (!('input' in value)) return has === value.value
+    const input = keys?.get(value.name)
+    return input === undefined ? !value.required : has === `${value.prefix ?? ''}${input}`
+  })
 }
 
 /** The library server a bridge entry connects to, or null for any other entry. */
@@ -382,26 +405,27 @@ export function libraryServers(
     /** A server the session should get was left out, for what the user has yet to give it. */
     skipped?(server: MarketServer, why: McpSkip): void
     /**
-     * The servers the agent's own configuration sets up, which an entry of the same name
-     * replaces.
+     * The servers the agent's own configuration sets up. One that is a library server as it is
+     * stays the agent's; for one Kettu asks more of, Kettu's stands in where the agent lets it.
      */
     own?: readonly OwnServer[]
+    /** What the agent does with those, when it is not what its harness does by itself. */
+    ownMcp?: OwnMcp | null
+    /** Kettu holds back something of the server in this session, besides the tools turned off. */
+    holds?(server: MarketServer): boolean
+    /** The agent also runs its own copies of a server that Kettu holds something back of. */
+    copies?(server: MarketServer, names: string[]): void
     /**
      * Servers declared by untrusted project files (such as `.mcp.json`): never used to rename a
      * library server, only matched by fingerprint so duplicates can be suppressed.
      */
     projectOwn?: readonly OwnServer[]
-    /**
-     * All server names declared in the agent's own or project configuration (including disabled or
-     * unparsed entries) that cannot be reused when `mcpMergesSameName` is true.
-     */
+    /** All server names in the agent's configuration, those that are off or not readable too. */
     reservedNames?: readonly string[]
-    /** The agent's own server of that name is another server, which Kettu's entry replaces. */
-    conflict?(server: MarketServer, own: string): void
     /** The session's project, which a server set to some projects only goes to when it names. */
     project?: string
     /** Each server handed, under the name the agent knows it by and how it reaches it. */
-    handed?(server: MarketServer, name: string, how: 'router' | 'agent' | 'gateway'): void
+    handed?(server: MarketServer, name: string, how: 'router' | 'agent' | 'gateway' | 'own'): void
   },
 ): McpServer[] {
   const used = new Set(options.taken ?? [])
@@ -413,67 +437,70 @@ export function libraryServers(
   const projectNames = new Set(projectOwn.map((item) => item.name))
   const reservedNames = new Set(options.reservedNames ?? [])
   const libraryNames = servers.map((server) => server.name)
-  const normalizeMergeName = (name: string): string => name.replace(/\s+/g, '_')
-  const mergeTaken = new Set<string>()
-  const markMergeTaken = (name: string): void => {
-    mergeTaken.add(name)
-    mergeTaken.add(normalizeMergeName(name))
-  }
-  for (const name of [...used, ...ownNames, ...projectNames, ...reservedNames]) {
-    markMergeTaken(name)
+  const traits = options.ownMcp === undefined ? ownMcpOf(harnessOf(agentId)) : options.ownMcp
+  const pi = harnessOf(agentId) === 'pi'
+  const key = pi ? sameToolPrefix : (name: string): string => name.replace(/\s+/g, '_')
+  // An entry Kettu wrote for the agent's terminal runs the bridge to this very server.
+  const isIt = (server: MarketServer, item: OwnServer): boolean =>
+    mcpFingerprint(item.endpoint) === mcpFingerprint(endpointOf(server.spec)) ||
+    bridgeTarget(item.endpoint) === server.name
+  const restricted = (server: MarketServer): boolean =>
+    (server.toolsOff?.length ?? 0) > 0 || options.holds?.(server) === true
+  /** The agent's own entry that already is what Kettu would hand it, so it goes on running it. */
+  const already = (server: MarketServer): OwnServer | undefined => {
+    if (!traits || restricted(server) || serverSecretKeys(server).length > 0) return undefined
+    if (server.spec.type === 'http' && server.spec.oauth) return undefined
+    if (server.spec.type === 'stdio' && ['folder', 'all'].includes(runOf(server).mode)) return
+    const same = own.filter(
+      (item) =>
+        isIt(server, item) &&
+        bridgeTarget(item.endpoint) === null &&
+        carries(item, server, keys.get(server.id)),
+    )
+    return same.find((item) => item.name === server.name) ?? same[0]
   }
   const nameOf = (server: MarketServer): Handed => {
-    const print = mcpFingerprint(endpointOf(server.spec))
-    // An entry Kettu wrote for the agent's terminal runs the bridge to this very server.
-    const isIt = (item: OwnServer): boolean =>
-      mcpFingerprint(item.endpoint) === print || bridgeTarget(item.endpoint) === server.name
-    if (transports.mcpMergesSameName) {
-      const normalized = normalizeMergeName(server.name)
-      const sameMergeName = (item: OwnServer): boolean =>
-        item.name === server.name || normalizeMergeName(item.name) === normalized
-      const replaces = [
-        ...new Set(
-          [...own, ...projectOwn]
-            .filter((item) => sameMergeName(item) || isIt(item))
-            .map((item) => item.name),
-        ),
-      ]
-      const taken = (name: string) =>
-        mergeTaken.has(name) || mergeTaken.has(normalizeMergeName(name))
-      let name = server.name
-      if (taken(name)) name = `${server.name}-kettu`
-      for (let n = 2; taken(name); n++) name = `${server.name}-kettu-${n}`
-      used.add(name)
-      markMergeTaken(name)
-      const clash = own.find((item) => sameMergeName(item) && !isIt(item))
-      if (clash) options.conflict?.(server, clash.name)
-      return replaces.length > 0 ? { name, replaces } : { name }
-    }
-    // Pi says `mcp__` before each server's name, so `mcp_docs` is `docs` where no other server is.
-    const bare = harnessOf(agentId) === 'pi' ? bareName(server.name) : server.name
-    const free = ![...ownNames, ...projectNames, ...reservedNames, ...libraryNames].some(
-      (name) => sameToolPrefix(name) === sameToolPrefix(bare),
-    )
-    const listed = bare !== server.name && free && !used.has(bare) ? bare : server.name
-    // The same server under another name in the agent's own file is handed under that name, so
-    // the agent runs it once, as Kettu's. Prefer the library server's own name when both exist.
+    const copies = [...own, ...projectOwn].filter((item) => isIt(server, item))
+    // Under the name of the agent's own copy Kettu's takes its place, unless the agent's own wins.
     const same =
-      own.find((item) => item.name === server.name && isIt(item) && !used.has(item.name)) ??
-      own.find((item) => isIt(item) && !used.has(item.name))
-    let name = same?.name ?? listed
-    for (let n = 2; used.has(name); n++) name = `${server.name}-${n}`
+      traits?.sameName === 'own'
+        ? undefined
+        : (own.find(
+            (item) => item.name === server.name && isIt(server, item) && !used.has(item.name),
+          ) ?? own.find((item) => isIt(server, item) && !used.has(item.name)))
+    const others = new Set(
+      [...ownNames, ...reservedNames, ...(traits?.sameName === 'own' ? projectNames : [])].map(key),
+    )
+    const taken = (name: string): boolean => used.has(name) || used.has(key(name))
+    // Pi says `mcp__` before each server's name, so `mcp_docs` is `docs` where no other server is.
+    const bare = pi ? bareName(server.name) : server.name
+    const free =
+      bare !== server.name &&
+      !taken(bare) &&
+      ![...others, ...[...projectNames, ...libraryNames].map(key)].includes(key(bare))
+    let name = same?.name ?? (free ? bare : server.name)
+    // Another server of that name is the agent's own, and both stay.
+    if (!same && others.has(key(name))) name = `${name}-kettu`
+    const base = name
+    for (let n = 2; taken(name) || (!same && others.has(key(name))); n++) name = `${base}-${n}`
     used.add(name)
-    const clash = own.find((item) => item.name === name && !isIt(item))
-    if (clash) options.conflict?.(server, clash.name)
-    // Additional copies of the same server under other names (such as a second alias in the
-    // agent's config or a project `.mcp.json` entry) cannot be shadowed by `name` alone.
+    used.add(key(name))
+    // Copies of the same server under other names, such as an alias in the agent's configuration
+    // or a project's file, are not shadowed by `name`.
     const replaces = [
       ...new Set(
-        [...own, ...projectOwn]
-          .filter((item) => item.name !== name && !used.has(item.name) && isIt(item))
-          .map((item) => item.name),
+        copies
+          .map((item) => item.name)
+          .filter((item) => item !== name && (traits?.sameName === 'own' || !used.has(item))),
       ),
     ]
+    if (restricted(server) && !traits?.leavesOut) {
+      const left = copies
+        .filter((item) => bridgeTarget(item.endpoint) === null)
+        .map((item) => item.name)
+        .filter((item) => traits?.sameName !== 'kettu' || item !== name)
+      if (left.length > 0) options.copies?.(server, [...new Set(left)])
+    }
     return replaces.length > 0 ? { name, replaces } : { name }
   }
   const router = options.router ?? null
@@ -495,6 +522,11 @@ export function libraryServers(
     }
     if (spec.type === 'http' && spec.oauth && options.oauth?.access(server) === null) {
       options.skipped?.(server, 'sign-in')
+      continue
+    }
+    const mine = already(server)
+    if (mine) {
+      options.handed?.(server, mine.name, 'own')
       continue
     }
     const keepsSecret = serverSecretKeys(server).length > 0

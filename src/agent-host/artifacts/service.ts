@@ -2319,15 +2319,14 @@ export class ArtifactService {
       if (!router) return deny(404, 'Not found')
       // A copy of an entry Kettu wrote, started inside one of Kettu's own sessions, which already
       // has the server through its own token.
-      if (req.headers[BRIDGE_SESSION_HEADER] !== undefined) {
-        return router.upgradeEmpty(socket, head, name)
-      }
-      const caller = this.deps.terminal!.caller(
-        header(req.headers[BRIDGE_AGENT_HEADER]),
-        header(req.headers[BRIDGE_CWD_HEADER]) ?? '',
-      )
-      if (!caller) return router.upgradeEmpty(socket, head, name)
-      return router.upgrade(socket, head, caller, name)
+      const session = req.headers[BRIDGE_SESSION_HEADER] !== undefined
+      const agent = header(req.headers[BRIDGE_AGENT_HEADER])
+      const kettu = this.externalConfig.enabled
+      if (session) return router.upgradeEmpty(socket, head, name, { agent, session, kettu })
+      const cwd = header(req.headers[BRIDGE_CWD_HEADER]) ?? ''
+      const caller = this.deps.terminal!.caller(agent, cwd)
+      if (!caller) return router.upgradeEmpty(socket, head, name, { agent, session, kettu })
+      return router.upgrade(socket, head, caller, name, kettu)
     }
     const router = this.deps.router
     if (!router) return deny(404, 'Not found')

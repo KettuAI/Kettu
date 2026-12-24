@@ -16,7 +16,7 @@ export interface McpNotice {
 
 const NAMES_SHOWN = 8
 
-function problemNotice(problem: McpProblem): McpNotice {
+function problemNotice(problem: McpProblem, agent: string): McpNotice {
   const { server, why } = problem
   switch (why) {
     case 'held': {
@@ -29,6 +29,16 @@ function problemNotice(problem: McpProblem): McpNotice {
         description: t('notice.mcp.held.description', { names }),
       }
     }
+    case 'copy':
+      return {
+        severity: 'warning',
+        title: t('notice.mcp.copy.title', { agent, server }),
+        description: t('notice.mcp.copy.description', {
+          agent,
+          server,
+          names: problem.names.join(', '),
+        }),
+      }
     case 'failed':
       return {
         severity: 'warning',
@@ -50,12 +60,13 @@ const problemKey = (problem: McpProblem): string =>
     problem.server,
     problem.why,
     problem.why === 'held' ? [...problem.tools].sort() : null,
+    problem.why === 'copy' ? [...problem.names].sort() : null,
   ])
 
 const PLAIN_NAME = /^[A-Za-z0-9_.:/-]{1,64}$/
 
 /** What servers say of themselves stays out: only names that cannot be read as a sentence go in. */
-function problemLine(problem: McpProblem): string {
+function problemLine(problem: Exclude<McpProblem, { why: 'copy' }>): string {
   const server = JSON.stringify(problem.server.replace(/[<>\n\r]/g, ' ').slice(0, 64))
   switch (problem.why) {
     case 'held': {
@@ -83,6 +94,7 @@ export function mcpNote(
 ): string | null {
   const lines: string[] = []
   for (const problem of deps.mcp?.problems?.(live.id) ?? []) {
+    if (problem.why === 'copy') continue
     const key = `${live.record.acpSessionId} ${problemKey(problem)}`
     const told = live.mcpTold.get(key)
     if (told !== undefined && told !== turnId) continue
@@ -113,7 +125,7 @@ export function mcpNotices(
     const key = problemKey(problem)
     if (live.mcpNoticed.has(key)) continue
     live.mcpNoticed.add(key)
-    out.push(problemNotice(problem))
+    out.push(problemNotice(problem, deps.agents.name(live.record.agentId)))
   }
   const blocked = agyBlockedNotice(live, stopReason, deps)
   return blocked ? [...out, blocked] : out

@@ -2610,7 +2610,7 @@ export function BotEmptyComposer({
             <PromptStashTray
               scopeKey={draft}
               items={stash.items}
-              hasDraft={stash.canStash}
+              draft={stash.draft}
               disabled={stash.disabled}
               onRestore={stash.restoreEntry}
               onRemove={stash.removeEntry}
@@ -2652,7 +2652,8 @@ export function BotEmptyComposer({
         models={[]}
         extra={
           <PromptStashTrigger
-            visible={stash.canStash && !stash.disabled}
+            draft={stash.draft}
+            disabled={stash.disabled}
             onStash={stash.stashCurrent}
           />
         }

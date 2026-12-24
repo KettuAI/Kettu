@@ -1,5 +1,12 @@
-import { HostFolderDialog } from '@renderer/features/session/new-session/host-folder-dialog'
+import { lazySoon } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { fileOpened, useGroupFolder } from './project-group-actions'
+
+const HostFolderDialog = lazySoon(() =>
+  import('@renderer/features/session/new-session/host-folder-dialog').then((module) => ({
+    default: module.HostFolderDialog,
+  })),
+)
 
 /**
  * The folder browser of `openProjectIntoGroup`. It mounts once for the window, not in the group's
@@ -10,16 +17,18 @@ export function GroupFolderDialog() {
   if (!target) return null
   const close = () => useGroupFolder.setState({ open: false })
   return (
-    <HostFolderDialog
-      hostId={target.hostId}
-      open={open}
-      onOpenChange={(next) => {
-        if (!next) close()
-      }}
-      onOpened={(path) => {
-        close()
-        return fileOpened(path, target)
-      }}
-    />
+    <PartBoundary>
+      <HostFolderDialog
+        hostId={target.hostId}
+        open={open}
+        onOpenChange={(next) => {
+          if (!next) close()
+        }}
+        onOpened={(path) => {
+          close()
+          return fileOpened(path, target)
+        }}
+      />
+    </PartBoundary>
   )
 }
