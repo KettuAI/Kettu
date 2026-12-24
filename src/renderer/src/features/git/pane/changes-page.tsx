@@ -33,6 +33,7 @@ import {
 } from '@renderer/stores/git'
 import { sameRepoPath } from '@renderer/stores/project-repos'
 import { useViewStore } from '@renderer/stores/view'
+import { conflictsFirst } from '../change-order'
 import { handOffText } from '../hand-off'
 import { openChangeDiff, repoFileInProject } from '../open-change-diff'
 import { GitButton, GitIconButton } from '../parts/button'
@@ -119,11 +120,7 @@ export function ChangesPage({
     requestAnimationFrame(() => focusCommit())
   }, [data, error, ask, projectPath, focusCommit])
 
-  const files = useMemo(
-    () =>
-      (data ?? []).toSorted((a, b) => +(b.status === 'conflicted') - +(a.status === 'conflicted')),
-    [data],
-  )
+  const files = useMemo(() => conflictsFirst(data ?? []), [data])
   const filesRef = useRef(files)
   useLayoutEffect(() => {
     filesRef.current = files

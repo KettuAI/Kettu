@@ -3,7 +3,6 @@ import {
   Cancel01Icon,
   FolderAddIcon,
   GitCompareIcon,
-  GitForkIcon,
   Layers01Icon,
   RefreshIcon,
   Search01Icon,
@@ -58,6 +57,15 @@ import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { panelSession } from '@renderer/stores/view'
 import { handOffText } from '../hand-off'
+import {
+  HistoryScopePicker,
+  HistorySearchBar,
+  HistorySearchButton,
+} from '../history/history-controls'
+import { HistoryPage } from '../history/history-page'
+import { useHistoryScope } from '../history/history-scope'
+import { useHistorySearch } from '../history/history-search'
+import { useHistoryGraph } from '../history/use-history-graph'
 import { openChangeDiff } from '../open-change-diff'
 import { GitBar, GitNotice } from '../parts/bar'
 import { GitIconButton } from '../parts/button'
@@ -69,8 +77,6 @@ import { ChangesPage } from './changes-page'
 import { useChangesViewPrefs } from './changes-view-prefs'
 import { CommitBox, type CommitBoxHandle } from './commit-box'
 import { committable, followChanges } from './commit-selection'
-import { CommitsPage } from './commits-page'
-import { openBranchGraph } from './open-pane'
 import { PaneHeader, type PaneRepoContext } from './pane-header'
 import { RefusedPush, SyncButton } from './pane-sync'
 import { PullRequestPage } from './pr-page'
@@ -79,7 +85,7 @@ import { useSessionTouchedPaths } from './session-changes'
 
 /**
  * The side panel's Git pane: a header with the branch and how it stands to its remote, and three
- * pages: working tree changes with commit box, commits and pull request.
+ * pages: working tree changes with commit box, history (graph + commits) and pull request.
  */
 export default function GitPane({ panel, projectPath }: { panel: string; projectPath: string }) {
   const { t } = useTranslation('git')
@@ -298,6 +304,17 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
     status?.repo?.root ?? changesPath,
     projectPath,
   )
+  const [historyScope, setHistoryScope] = useHistoryScope()
+  const historyGraph = useHistoryGraph({
+    projectPath: changesPath,
+    scope: historyScope,
+    status,
+    enabled: repo && tab === 'history',
+  })
+  const historySearch = useHistorySearch(historyGraph.commits)
+  const historyEmpty =
+    status?.head.oid === null || (historyGraph.loaded && historyGraph.commits.length === 0)
+  const historySearchOpen = tab === 'history' && historySearch.open && !historyEmpty
 
   // Files left out of the commit stay left out while they are staged, unstaged or renamed.
   useEffect(() => {
@@ -545,7 +562,11 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
         ) : (
           <Tabs
             value={tab}
-            onValueChange={(next) => setGitPaneTab(panel, next as GitPaneTab)}
+            onValueChange={(next) => {
+              const nextTab = next as GitPaneTab
+              if (nextTab !== 'history' && historySearch.open) historySearch.closeSearch()
+              setGitPaneTab(panel, nextTab)
+            }}
             className="min-h-0 flex-1 gap-0"
           >
             <PaneHeader
@@ -558,29 +579,41 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
                     status={status}
                     gh={gh}
                     primary={
-                      tab === 'commits' || (tab === 'changes' && files !== null && count === 0)
+                      tab === 'history' || (tab === 'changes' && files !== null && count === 0)
                     }
                     onRebase={askToRebase}
                   />
                 )
               }
               tabs={
-                <TabsList className="kg-tabs">
-                  <TabsTrigger value="changes" className="flex-none">
-                    {t('pane.tab.changes')}
-                    {count > 0 && (
-                      <span className="text-tertiary tabular">
-                        {cappedCount(count, GIT_CHANGES_LIMIT)}
-                      </span>
-                    )}
-                  </TabsTrigger>
-                  <TabsTrigger value="commits" className="flex-none">
-                    {t('pane.tab.commits')}
-                  </TabsTrigger>
-                  <TabsTrigger value="pr" className="flex-none">
-                    {t(isGitLab ? 'pane.tab.mr' : 'pane.tab.pr')}
-                  </TabsTrigger>
-                </TabsList>
+                historySearchOpen ? (
+                  <HistorySearchBar
+                    query={historySearch.query}
+                    activeIndex={historySearch.activeMatchPosition}
+                    matchCount={historySearch.matches.length}
+                    onQueryChange={historySearch.setQuery}
+                    onNext={historySearch.nextMatch}
+                    onPrev={historySearch.prevMatch}
+                    onClose={historySearch.closeSearch}
+                  />
+                ) : (
+                  <TabsList className="kg-tabs">
+                    <TabsTrigger value="changes" className="flex-none">
+                      {t('pane.tab.changes')}
+                      {count > 0 && (
+                        <span className="text-tertiary tabular">
+                          {cappedCount(count, GIT_CHANGES_LIMIT)}
+                        </span>
+                      )}
+                    </TabsTrigger>
+                    <TabsTrigger value="history" className="flex-none">
+                      {t('pane.tab.history')}
+                    </TabsTrigger>
+                    <TabsTrigger value="pr" className="flex-none">
+                      {t(isGitLab ? 'pane.tab.mr' : 'pane.tab.pr')}
+                    </TabsTrigger>
+                  </TabsList>
+                )
               }
               tools={
                 tab === 'changes' ? (
@@ -592,12 +625,11 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
                       onClick={handleCompareAll}
                     />
                   )
-                ) : tab === 'commits' ? (
-                  <GitIconButton
-                    icon={GitForkIcon}
-                    label={t('pane.branchGraph')}
-                    onClick={() => openBranchGraph(panel, status.projectPath)}
-                  />
+                ) : tab === 'history' && !historySearchOpen && !historyEmpty ? (
+                  <div className="flex h-(--control-height) items-center gap-0.5">
+                    <HistoryScopePicker scope={historyScope} onScopeChange={setHistoryScope} />
+                    <HistorySearchButton onClick={historySearch.openSearch} />
+                  </div>
                 ) : null
               }
               more={
@@ -632,8 +664,15 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
                   onHandOff={handOff}
                 />
               </TabsContent>
-              <TabsContent value="commits" className={cn(PAGE, 'px-3.5')}>
-                <CommitsPage status={status} panelProjectPath={projectPath} />
+              <TabsContent value="history" className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                <HistoryPage
+                  status={status}
+                  panelProjectPath={projectPath}
+                  scope={historyScope}
+                  graph={historyGraph}
+                  search={historySearch}
+                  onOpenChanges={() => setGitPaneTab(panel, 'changes')}
+                />
               </TabsContent>
               <TabsContent value="pr" className={cn(PAGE, 'px-2.5')}>
                 <PullRequestPage

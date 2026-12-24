@@ -5,10 +5,12 @@ import path from 'node:path'
 import { parsePatchFiles } from '@pierre/diffs'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  DIFF_IMAGE_LIMIT,
   DIFF_PATCH_MAX_BYTES,
   DIFF_PATCH_MAX_LINE_CHARS,
   DIFF_SIDE_LIMIT,
   readCommitDetails,
+  readDiffImages,
   readFileDiff as readShownDiff,
 } from './details'
 import { encodeAs } from '../testing/encode'
@@ -915,6 +917,67 @@ describe('readFileDiff text encodings (#6679)', () => {
       expect(asked).toEqual([path.join(repo, 'a.txt')])
     } finally {
       await service.dispose()
+    }
+  })
+})
+
+describe('readDiffImages', () => {
+  const picture = (fill: number, size = 64) =>
+    Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), Buffer.alloc(size, fill)])
+  const side = (bytes: Buffer) => ({
+    mimeType: 'image/png',
+    size: bytes.length,
+    data: bytes.toString('base64'),
+  })
+
+  it('reads both sides, in the working tree and at a commit', async () => {
+    const fixture = await createRepoFixture({ 'old.png': picture(1), 'gone.png': picture(2) })
+    try {
+      const { exec, repo } = fixture
+      await writeRepoFiles(repo, { 'old.png': picture(3), 'added.png': picture(4) })
+      expect(await readDiffImages(exec, repo, 'old.png', null, null, false)).toEqual({
+        before: side(picture(1)),
+        after: side(picture(3)),
+      })
+      expect(await readDiffImages(exec, repo, 'added.png', null, null, false)).toEqual({
+        before: null,
+        after: side(picture(4)),
+      })
+      gitSync(repo, 'rm', '-q', 'gone.png')
+      gitSync(repo, 'add', '-A')
+      gitSync(repo, 'commit', '-q', '-m', 'Change pictures')
+      const oid = gitSync(repo, 'rev-parse', 'HEAD')
+      expect(await readDiffImages(exec, repo, 'gone.png', null, oid, false)).toEqual({
+        before: side(picture(2)),
+        after: null,
+      })
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+
+  it('sends nothing for what is no picture, is too large or lies outside', async () => {
+    const fixture = await createRepoFixture({
+      'fake.png': 'version https://git-lfs.github.com/spec/v1\n',
+      'big.png': picture(1),
+    })
+    try {
+      const { exec, repo, root } = fixture
+      await writeFile(path.join(root, 'secret.png'), picture(9))
+      await writeRepoFiles(repo, {
+        'fake.png': picture(1),
+        'big.png': picture(2, DIFF_IMAGE_LIMIT),
+      })
+      expect(await readDiffImages(exec, repo, 'fake.png', null, null, false)).toBeNull()
+      expect(await readDiffImages(exec, repo, 'big.png', null, null, false)).toBeNull()
+      await expect(readDiffImages(exec, repo, '../secret.png', null, null, false)).rejects.toThrow(
+        'Not a repository path',
+      )
+      await expect(
+        readDiffImages(exec, repo, 'fake.png', '../secret.png', null, false),
+      ).rejects.toThrow('Not a repository path')
+    } finally {
+      await fixture.cleanup()
     }
   })
 })

@@ -107,6 +107,10 @@ mac:
   extraResources:
     - from: node_modules/electron/dist/LICENSES.chromium.html
       to: LICENSES.chromium.html
+    # Loaded by main and the agent host from the real file system (src/main/process-control.ts), and
+    # signed with the app as every binary in it is.
+    - from: out/process-control
+      to: process-control
   # Each platform's files holds the whole list, with none at the top level: electron-builder walks
   # a platform's files as a set of its own and gives a set without an inclusion **/*, so an
   # exclusion there copied the whole project folder into app.asar.
@@ -128,6 +132,7 @@ mac:
     # Helpers are shipped outside app.asar via extraResources.
     - '!out/helpers{,/**/*}'
     - '!out/dock-tile{,/**/*}'
+    - '!out/process-control{,/**/*}'
     - '!node_modules/node-pty/prebuilds/win32-*{,/**/*}'
 dmg:
   artifactName: ${productName}-${version}-${arch}.${ext}

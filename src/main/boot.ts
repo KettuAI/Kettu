@@ -4,8 +4,11 @@
 import { createRequire } from 'node:module'
 import { app } from 'electron'
 import { compileCacheFor, removeOldCompileCaches, startCompileCache } from './compile-cache'
+import { stayRunningWithoutMemory } from './process-control'
 
 const CLEANUP_DELAY_MS = 60_000
+
+stayRunningWithoutMemory()
 
 if (app.isPackaged) {
   const userData = app.getPath('userData')

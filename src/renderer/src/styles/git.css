@@ -192,6 +192,23 @@
   color: var(--text-primary);
 }
 
+/* A compact field sitting on the window gray, such as History's search bar. */
+.kg-field {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  height: var(--control-height);
+  padding-inline: calc(8px * var(--spacing-scale));
+  border: var(--git-line-width) solid var(--git-button-line);
+  border-radius: var(--git-button-radius);
+  background: var(--git-well);
+  color: var(--text-primary);
+}
+.kg-field:focus-within {
+  border-color: var(--control-on);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--control-on) 22%, transparent);
+}
+
 /* Folder tree rows: 18 px indent per depth, 14 px chevron slot so root files align with folders. */
 .kg-tree {
   --kg-depth: 0;

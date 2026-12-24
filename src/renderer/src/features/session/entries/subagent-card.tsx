@@ -3,8 +3,7 @@ import { AlertCircleIcon, ArrowRight01Icon, Tick02Icon } from '@hugeicons/core-f
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
-import { AgentDotWrap } from '@renderer/components/agents/agent-mark'
-import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Button } from '@renderer/components/ui/button'
 import {
   ContextMenu,
@@ -28,10 +27,10 @@ import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openSession } from '@renderer/stores/view'
 import { useRevealRequest, useRevealScroll } from '../reveal-subagent'
-import { SUBAGENT_ICON } from '../subagent/icon'
-import { subagentModelName } from '../subagent/model'
+import { useSubagentNames } from '../subagent/model'
 import { useLoadSubagent, useProgressOf, useSubagentDigest } from '../subagent/progress'
-import { useEntry, useEntryAnimation, useSessionView } from '../use-thread'
+import { SubagentRanText } from '../subagent/ran'
+import { useEntry, useEntryAnimation } from '../use-thread'
 import type { EntryProps } from './basic'
 
 // How long a block brought into view stays marked.
@@ -87,7 +86,6 @@ function SubagentBlock({
 }) {
   const { t } = useTranslation('session')
   const themed = useThemeComponent('thread.subagent')
-  const childDot = useAgentDot(child?.agentId ?? null, child ? hostOfSession(child) : null)
   // Both: the ref is current at once for a reveal, and the state lets the observer follow the
   // root, a new element once the context menu wraps it.
   const rootRef = useRef<HTMLDivElement | null>(null)
@@ -106,8 +104,7 @@ function SubagentBlock({
   const thinkingTokens = useThreadsStore(
     (s) => s.replicas[childId]?.state?.session.thinkingTokens ?? 0,
   )
-  const parentConfig = useSessionView(child?.parentId ?? parentId)?.config
-  const model = subagentModelName(parentConfig, digest?.model)
+  const names = useSubagentNames(child?.parentId ?? parentId, digest?.ran)
   // A theme's own button is in the root, without Kettu's.
   const rename = useRenaming(
     () =>
@@ -134,10 +131,10 @@ function SubagentBlock({
   const { running } = progress
   const failed = !!child && (child.attention === 'error' || child.status === 'failed')
   const cancelled = !running && !failed && digest?.stopReason === 'cancelled'
-  const meta = waiting
+  const separator = t('summary.separator')
+  const stats = waiting
     ? t('status.needsApproval')
     : [
-        model,
         cancelled ? t('status.cancelled') : null,
         progress.tools === null ? null : t('subagent.tools', { count: progress.tools }),
         progress.elapsedMs === null ? null : duration(progress.elapsedMs),
@@ -149,7 +146,8 @@ function SubagentBlock({
           : null,
       ]
         .filter(Boolean)
-        .join(t('summary.separator'))
+        .join(separator)
+  const meta = [names.label, stats].filter(Boolean).join(separator)
 
   const state = waiting
     ? 'waiting'
@@ -163,17 +161,13 @@ function SubagentBlock({
             ? 'done'
             : 'pending'
 
-  const icon = (size: number, className?: string) => (
-    <AgentDotWrap color={childDot} size={size}>
-      <HugeiconsIcon
-        icon={SUBAGENT_ICON}
-        size={size}
-        strokeWidth={1.9}
-        aria-hidden
-        className={cn('ks-subagent__icon shrink-0', className)}
-      />
-    </AgentDotWrap>
-  )
+  // Its place stays while the sub-agent's session is not known yet.
+  const mark = (size: number) =>
+    child ? (
+      <AgentMark agent={child.agentId} size={size} hostId={hostOfSession(child)} />
+    ) : (
+      <span aria-hidden className="shrink-0" style={{ width: size, height: size }} />
+    )
   const open = () => child && openSession(child.id, child.projectPath)
   const name = child ? sessionTitle(child) : t('subagent.fallbackTitle')
   const own = (
@@ -191,10 +185,20 @@ function SubagentBlock({
         onClick={open}
         className="ks-subagent__head active:not-aria-[haspopup]:scale-100 focus-visible:ring-inset"
       >
-        {icon(16, 'size-4')}
+        {mark(16)}
         <span className="ks-subagent__name">{name}</span>
         <span className="ks-subagent__desc">{child?.description}</span>
-        {meta && <span className="ks-subagent__meta tabular-nums">{meta}</span>}
+        {meta && (
+          <span className="ks-subagent__meta tabular-nums">
+            <SubagentRanText names={names} />
+            {stats && (
+              <span className="ks-subagent__stats">
+                {names.model && separator}
+                <span className="ks-subagent__said">{stats}</span>
+              </span>
+            )}
+          </span>
+        )}
         <span className="grid w-4 shrink-0 place-items-center">
           {waiting ? (
             <span
@@ -249,7 +253,8 @@ function SubagentBlock({
         ...(said ? { said } : {}),
         name,
         ...(child?.description ? { about: child.description } : {}),
-        ...(model ? { model } : {}),
+        ...(names.model ? { model: names.model } : {}),
+        ...(names.effort ? { effort: names.effort } : {}),
         ...(progress.tools === null ? {} : { tools: progress.tools }),
         ...(progress.elapsedMs === null ? {} : { seconds: Math.floor(progress.elapsedMs / 1000) }),
         meta,
@@ -264,7 +269,7 @@ function SubagentBlock({
             })
           : null,
       }}
-      parts={{ agent: (size = 16) => icon(size) }}
+      parts={{ agent: (size = 16) => mark(size) }}
       root={{
         ...(child ? { render: <ContextMenuTrigger className="select-auto" /> } : {}),
         ref: attachRoot,

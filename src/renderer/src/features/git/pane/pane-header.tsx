@@ -5,7 +5,6 @@ import {
   FolderLinksIcon,
   GitBranchIcon,
   GitCommitIcon,
-  GitForkIcon,
   LinkSquare02Icon,
   MoreHorizontalIcon,
   RefreshIcon,
@@ -36,7 +35,6 @@ import { GitBar } from '../parts/bar'
 import { branchName, fetchedText, isLinkedWorktree } from '../popover-keys'
 import { runStep } from '../steps'
 import { lastLine } from '../sync'
-import { openBranchGraph } from './open-pane'
 import { RepoSwitcher, type AddableWorktreeRepo } from './repo-switcher'
 
 export interface PaneRepoContext {
@@ -61,7 +59,6 @@ export interface PaneRepoContext {
  */
 export function PaneHeader({
   status,
-  panel,
   repo,
   sync,
   tabs,
@@ -69,7 +66,8 @@ export function PaneHeader({
   more,
 }: {
   status: GitStatus
-  panel: string
+  /** Retained for callers during the concurrent header rollout. */
+  panel?: string
   /** Present for multi-repository projects or non-repo roots with a discovered sub-repository. */
   repo: PaneRepoContext | null
   /** The one button that moves the branch, or nothing when it is in sync. */
@@ -140,11 +138,11 @@ export function PaneHeader({
         <span className="flex-1" />
         <FetchFailed status={status} />
         {sync}
-        <MoreMenu status={status} panel={panel} more={more} />
+        <MoreMenu status={status} more={more} />
       </div>
       <div className="kg-head__views">
         {tabs}
-        <span className="flex-1" />
+        {tools && <span className="flex-1" />}
         {tools}
       </div>
       <BranchSwitcher
@@ -189,8 +187,8 @@ function FetchFailed({ status }: { status: GitStatus }) {
   )
 }
 
-/** What is needed now and then: page actions, fetching, the branch graph, copying and opening. */
-function MoreMenu({ status, panel, more }: { status: GitStatus; panel: string; more?: ReactNode }) {
+/** What is needed now and then: page actions, fetching, copying and opening elsewhere. */
+function MoreMenu({ status, more }: { status: GitStatus; more?: ReactNode }) {
   const { t } = useTranslation('git')
   const now = useNow()
   const sessionId = useLinkSessionId()
@@ -251,13 +249,6 @@ function MoreMenu({ status, panel, more }: { status: GitStatus; panel: string; m
                 : fetchedText(status, now, t)}
           </TooltipContent>
         </Tooltip>
-        <DropdownMenuItem
-          data-git-branch-graph=""
-          onClick={() => openBranchGraph(panel, projectPath)}
-        >
-          <Glyph icon={GitForkIcon} />
-          {t('pane.branchGraph')}
-        </DropdownMenuItem>
         <DropdownMenuSeparator />
         {command && (
           <DropdownMenuItem onClick={() => void copyOrTell(command)}>
