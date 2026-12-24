@@ -6,7 +6,8 @@ import {
   type GenUiHostTheme,
   type GenUiState,
 } from '@shared/genui'
-import { readFrameTheme, THEME_COLOR_TOKENS, watchFrameTheme } from '@renderer/lib/frame-theme'
+import { readFrameTheme, THEME_COLOR_TOKENS } from '@renderer/lib/frame-theme'
+import { watchFrameTheme } from '@renderer/lib/watch-frame-theme'
 import { lazyPart } from '@renderer/components/lazy-part'
 
 /** Loaded in a browser alone. */

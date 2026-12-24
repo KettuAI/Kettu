@@ -3,7 +3,6 @@
 
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { CodeBlock } from 'streamdown'
 import { PLUGIN_CODE_CHARS } from '@shared/plugin-slot-content'
 import type { PluginViewPlace } from '@shared/plugin-views'
 import { useSessionHost } from '@renderer/features/session/entries/session-host'
@@ -13,6 +12,7 @@ import {
   BlockSpacer,
   PreviewSourceSwitch,
 } from '@renderer/features/session/markdown/block-frame'
+import { CodeBody } from '@renderer/features/session/markdown/code-body'
 import { CodeFrame, type BlockProps } from '@renderer/features/session/markdown/code-frame'
 import { EntryOwner, SlotView } from './slot-view'
 import type { PluginEntry } from './entry'
@@ -63,7 +63,7 @@ function Drawn({
       }
     >
       {source ? (
-        <CodeBlock code={code} language={language} lineNumbers />
+        <CodeBody code={code} language={language} />
       ) : (
         <SlotView entry={entry} place={place} />
       )}

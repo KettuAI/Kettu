@@ -25,7 +25,11 @@ export interface PluginSessionsHost {
   summary(sessionId: string): SessionSummary
   isArchived(record: SessionRecord): boolean
   botWorkVisibilityOf(record: SessionRecord): BotWorkVisibility
-  find(sessionId: string, query: string): Promise<{ matches: SessionFindMatch[]; capped: boolean }>
+  /** What the user and the agent wrote with every word of `query`, without tools and thoughts. */
+  findMessages(
+    sessionId: string,
+    query: string,
+  ): Promise<{ matches: SessionFindMatch[]; capped: boolean }>
   historyEntries(
     sessionId: string,
   ): Promise<{ record: SessionRecord; entries: readonly ThreadEntry[] }>
@@ -167,6 +171,16 @@ export class PluginSessions {
     return record !== undefined && this.shown(record)
   }
 
+  /** The sessions of the project at `folder`, the latest changed first, also ones `knows` refuses. */
+  within(folder: string): { id: string }[] {
+    const { platform } = this.host.deps
+    const key = pathKey(folder, platform)
+    return [...new Set([...this.host.records.keys(), ...this.host.live.keys()])]
+      .flatMap((id) => this.recordOf(id) ?? [])
+      .filter((record) => pathKey(record.projectPath, platform) === key)
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+  }
+
   /** The folders sessions work in, each once, without the ones made for a session alone. */
   folders(): string[] {
     const folders = new Set<string>()
@@ -219,12 +233,13 @@ export class PluginSessions {
 
   /** The messages of a session that hold every word, each with the turn it is in. */
   async search(sessionId: string, query: string, limit: number): Promise<PluginSearchResult> {
-    const { matches, capped } = await this.host.find(sessionId, query)
+    const { matches, capped } = await this.host.findMessages(sessionId, query)
     if (matches.length === 0) return { matches: [], more: false }
-    const wanted = new Map(matches.slice(-limit).map((match) => [match.entryId, match]))
+    const wanted = new Map(matches.map((match) => [match.entryId, match]))
     const { entries } = await this.host.historyEntries(sessionId)
     const word = queryWords(query)[0]!
-    const out: PluginSearchMatch[] = []
+    const found: { turn: number; role: PluginSearchMatch['role']; text: string; count: number }[] =
+      []
     let turn = 0
     for (const entry of entries) {
       if (entry.kind === 'user' && !entry.steered) turn++
@@ -237,14 +252,22 @@ export class PluginSessions {
             ? entry.markdown
             : null
       if (text === null) continue
-      out.push({
+      found.push({
         turn,
         role: entry.kind === 'user' ? 'user' : 'assistant',
-        excerpt: snippetOf(text, foldBulk(text), word),
+        text,
         count: match.occurrences ?? 1,
       })
     }
-    return { matches: out.reverse(), more: capped || matches.length > limit }
+    // Cut only now, so what is left out above never takes the place of a message.
+    const latest = found.slice(-limit).reverse()
+    return {
+      matches: latest.map(({ text, ...match }) => ({
+        ...match,
+        excerpt: snippetOf(text, foldBulk(text), word),
+      })),
+      more: capped || found.length > limit,
+    }
   }
 
   /** A session entered the list of sessions. */

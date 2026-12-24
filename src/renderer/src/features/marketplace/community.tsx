@@ -38,7 +38,6 @@ import {
 } from '@shared/market-community'
 import type { MarketListing, PublishKind } from '@shared/market-publish'
 import { displayTitle, type CatalogServer } from '@shared/marketplace'
-import { cleanItemCopy } from '@shared/marketplace-item'
 import { thingKey } from '@shared/marketplace-computers'
 import { platformName } from '@shared/platform'
 import { listedSystems } from '@shared/plugin-native'
@@ -1076,7 +1075,6 @@ function ListedOther({
             heading={listing.kind === 'workflow' ? t('itemPage.workflow.whenToUse') : undefined}
             original={readme.original}
             versions={readme.versions}
-            render={(text) => <p className="mx-prose mx-prose--pre">{cleanItemCopy(text)}</p>}
           />
         )}
 

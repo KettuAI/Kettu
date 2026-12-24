@@ -508,19 +508,22 @@ export class SearchIndex {
    * The messages of one session that hold every one of `words`, which are folded, oldest first.
    * A session holds a few hundred thousand characters at most, so its rows are scanned with
    * `instr` instead of finding the words in the whole index first. With more than `limit`
-   * messages the newest are kept and `capped` is true.
+   * messages the newest are kept and `capped` is true. `among` holds the only positions to look at.
    */
   findIn(
     sessionId: string,
     words: readonly string[],
     limit: number,
+    among?: ReadonlySet<number>,
   ): { matches: SessionMatch[]; capped: boolean } {
     if (words.length === 0) return { matches: [], capped: false }
-    const conditions = words.map(() => 'instr(folded, ?) > 0').join(' AND ')
+    const conditions = words.map(() => 'instr(folded, ?) > 0')
+    if (among) conditions.push('pos IN (SELECT value FROM json_each(?))')
+    const params = among ? [...words, JSON.stringify([...among])] : words
     const rows = this.sql(
       `SELECT pos, entry_id, role, folded FROM message
-       WHERE session_id = ? AND ${conditions} ORDER BY pos DESC LIMIT ?`,
-    ).all(sessionId, ...words, limit + 1)
+       WHERE session_id = ? AND ${conditions.join(' AND ')} ORDER BY pos DESC LIMIT ?`,
+    ).all(sessionId, ...params, limit + 1)
     const capped = rows.length > limit
     const matches = rows
       .slice(0, limit)
