@@ -209,7 +209,14 @@ function OpenFrame({
     if (!element) return
     const say = async (message: string, clicked: boolean): Promise<void> => {
       const ask = async () => {
-        await opened.current
+        const opening = opened.current
+        try {
+          await opening
+        } catch {
+          // Only this request may have failed, so it is made once more, by the first that needs it.
+          if (opened.current === opening) open()
+          await opened.current
+        }
         const said = { frame: id, message, ...(clicked ? { clicked } : {}) } as const
         return requestRef.current('plugins.frameSay', said)
       }

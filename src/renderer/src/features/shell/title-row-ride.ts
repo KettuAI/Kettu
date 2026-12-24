@@ -68,6 +68,7 @@ export function rideTitleRow(
 
   let origin: number | null = null
   const follow = (): void => {
+    // eslint-disable-next-line kettu/one-beat -- keeps up with the sidebar's slide, then is stopped
     frame = requestAnimationFrame(follow)
     const left = box.getBoundingClientRect().left - app.getBoundingClientRect().left
     origin ??= left

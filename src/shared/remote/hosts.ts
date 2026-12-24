@@ -837,14 +837,21 @@ export function mergeHostAliases(
 
 /**
  * An SSH address as typed, trimmed: `user@host`, a host, or an alias of the user's SSH config;
- * null when ssh would read it as an option, or it holds a space or a control character.
+ * null when ssh would read it as an option, its user or host is empty, or it holds a space or a
+ * control character.
  */
 export function parseSshTarget(value: unknown): string | null {
   if (typeof value !== 'string') return null
   const target = value.trim()
   if (!target || target.length > MAX_SSH_TARGET || target.startsWith('-')) return null
   // eslint-disable-next-line no-control-regex
-  return /[\s\u0000-\u001f\u007f]/.test(target) ? null : target
+  if (/[\s\u0000-\u001f\u007f]/.test(target)) return null
+  // ssh takes the last `@` as the end of the user, and `ssh://user@host:port` as well.
+  const address = target.replace(/^ssh:\/\//i, '')
+  const at = address.lastIndexOf('@')
+  const host = address.slice(at + 1)
+  // `:22` is a port without a host, while `::1` is an IPv6 address.
+  return at === 0 || /^(?:$|\/|\[\]|:(?!:))/.test(host) ? null : target
 }
 
 const isPort = (value: unknown): value is number =>

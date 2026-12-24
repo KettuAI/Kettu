@@ -1,13 +1,15 @@
-// Single shared requestAnimationFrame clock for all visible declarative Bot avatar rigs.
+// Single shared clock for all visible declarative Bot avatar rigs: the display's frames, or the beat
+// (lib/beat.ts) while something runs.
 // Runs zero frames (0% CPU) when no visible rigs are subscribed, or when the page is hidden,
 // the window is blurred, or reduced motion is enabled.
 
+import { nextLoopFrame } from '@renderer/lib/beat'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 
 export type RigTickListener = (nowSec: number, dtSec: number) => void
 
 const listeners = new Set<RigTickListener>()
-let rafId = 0
+let cancelFrame: (() => void) | null = null
 let lastMs = 0
 let simSec = 0
 let watchersInstalled = false
@@ -24,36 +26,34 @@ function isPausedGlobally(): boolean {
 }
 
 function stopLoop(): void {
-  if (rafId) {
-    cancelAnimationFrame(rafId)
-    rafId = 0
-  }
+  cancelFrame?.()
+  cancelFrame = null
   lastMs = 0
 }
 
 function step(ms: number): void {
-  rafId = 0
+  cancelFrame = null
   if (listeners.size === 0 || isPausedGlobally()) {
     lastMs = 0
     return
   }
-  const dt = lastMs > 0 ? Math.min(0.05, Math.max(0, (ms - lastMs) / 1000)) : 1 / 60
+  const dt = lastMs > 0 ? Math.min(0.1, Math.max(0, (ms - lastMs) / 1000)) : 1 / 60
   lastMs = ms
   simSec += dt
   for (const fn of listeners) {
     fn(simSec, dt)
   }
   if (listeners.size > 0 && !isPausedGlobally()) {
-    rafId = requestAnimationFrame(step)
+    cancelFrame = nextLoopFrame(step)
   }
 }
 
 function syncLoop(): void {
   if (listeners.size === 0 || isPausedGlobally()) {
     stopLoop()
-  } else if (!rafId) {
+  } else if (!cancelFrame) {
     lastMs = 0
-    rafId = requestAnimationFrame(step)
+    cancelFrame = nextLoopFrame(step)
   }
 }
 

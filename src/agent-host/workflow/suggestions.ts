@@ -64,6 +64,8 @@ type First = {
   maxDurationMinutes?: number | null
   worktree?: TaskWorktreeChoice
   language?: string
+  /** The port Start was pressed at. */
+  portId?: string
 }
 
 export interface DraftRecord {
@@ -393,6 +395,8 @@ export interface SuggestionsDeps {
       from: { sessionId: string; outside: boolean; channel: boolean },
       given?: ResolvedWorkflow,
     ): Promise<TaskView>
+    /** The user started the task from the app at `portId`. */
+    started?(taskId: string, portId: string): void
     pastRuns(workflowId: string): { runs: number; medianMs: number | null }
     /** The drafts tasks ran on, which are kept with their texts as long as those tasks. */
     draftIds?(): ReadonlySet<string>
@@ -1265,6 +1269,7 @@ export class WorkflowSuggestions {
       await this.deps.library.approve(workflowId, record.hash)
       view = await this.deps.tasks.start({ ...params, workflowId }, from)
     }
+    if (first.portId !== undefined) this.deps.tasks.started?.(view.id, first.portId)
     this.deps.log('info', `Workflow card ${id} started task ${view.id}`)
     return view.id
   }

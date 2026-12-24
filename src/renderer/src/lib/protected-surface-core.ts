@@ -937,6 +937,21 @@ export function resolveToastFloorTop(
   return floorTop
 }
 
+/**
+ * The box toasts are centered over. A dialog is centered in the window, so while one is open they
+ * are too; their height stays the area's, so they only move sideways. A theme that puts them at a
+ * side keeps them at that side of the area.
+ */
+export function toastAreaUnder(
+  area: RectBox,
+  tier: ToastTier,
+  align: 'left' | 'center' | 'right',
+  windowWidth: number,
+): RectBox {
+  if (tier === 'toast' || align !== 'center') return area
+  return { ...area, left: 0, right: windowWidth, width: windowWidth }
+}
+
 export interface ToastAnchorInput {
   area: RectBox
   floorTop: number

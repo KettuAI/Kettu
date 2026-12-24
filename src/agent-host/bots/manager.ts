@@ -50,7 +50,6 @@ import {
   holdsBotSlot,
   BOT_APPROVAL_EXPIRE_MS,
   BOT_APPROVAL_RELEASE_MS,
-  BOT_SPACE_TEMP_KEEP_MS,
   BOT_QUEUE_EXPIRE_MS,
   BOT_WEBHOOK_SESSION_KEY_CHARS,
   BOT_WORKING_STATUSES,
@@ -362,6 +361,7 @@ import {
   channelChatLines,
   chatLevelLabel,
   cleanText,
+  TEMP_FOLDER_LINE,
 } from './chat-text'
 import {
   RUNTIME_SAVE_MS,
@@ -460,6 +460,7 @@ import { RoutineResults } from './routine-results'
 import { BotRoutineRuns } from './routine-runs'
 import { DeliveryActions } from './delivery-actions'
 import { isUnseenFailure, UnseenFailures } from './unseen-failures'
+import { TempRounds } from './temp-rounds'
 import { WorkStall } from './work-stall'
 import { BotGroups } from './bot-groups'
 import { BotMoves } from './bot-moves'
@@ -636,6 +637,7 @@ export class BotManager {
   private approvalTimer: ReturnType<typeof setTimeout> | null = null
   /** Clears what lay in the Bots' temporary folders too long. */
   private tempSweepTimer: ReturnType<typeof setInterval> | null = null
+  private readonly tempRounds: TempRounds
   private deliverySweepTimer: ReturnType<typeof setInterval> | null = null
   /** Requests whose worktree is being removed. */
   private readonly deliveryCleaning = new Set<string>()
@@ -837,6 +839,18 @@ export class BotManager {
     this.storage = new BotStorage(deps.userDataPath, deps.log, {
       ...(deps.records ? { records: deps.records } : {}),
       now: () => this.now(),
+    })
+    this.tempRounds = new TempRounds({
+      storage: this.storage,
+      platform: deps.platform,
+      git: deps.git,
+      bots: this.bots,
+      requests: this.requests,
+      handoffs: this.handoffs,
+      now: () => this.now(),
+      stopped: () => this.disposed || deps.runsHeld?.() === true,
+      sessionHold: (botId, folders) => deps.sessions.spaceHold?.(botId, folders),
+      log: deps.log,
     })
     this.webhookCalls = new WebhookCallLog(this.storage.records, () => this.saveRuntimeSoon())
     this.targets = new BotTargets({
@@ -1080,11 +1094,13 @@ export class BotManager {
     this.armWaitExpiry()
     this.armWaitingHostReconcile()
     this.armApprovalTimer()
-    this.startTempSweep()
+    this.startDeliverySweep()
     for (const botId of this.pendingReports.keys()) this.armReportTimer(botId)
-    void this.runStartupRecovery().catch((error: unknown) => {
-      this.deps.log('warn', `Could not settle interrupted Bot work: ${String(error)}`)
-    })
+    void this.runStartupRecovery().then(
+      () => this.startTempSweep(),
+      (error: unknown) =>
+        this.deps.log('warn', `Could not settle interrupted Bot work: ${String(error)}`),
+    )
     this.deps.webhooks?.changed()
   }
 
@@ -2743,6 +2759,13 @@ export class BotManager {
     return this.handoffs.get(this.mainTurns.handoffOf(sessionId) ?? '')
   }
 
+  /** Names the session work was asked for in: for a hand-off's turn in a chat, the one it is from. */
+  private tellWorkAsked({ id, source }: BotRequest): void {
+    if (!source.sessionId || source.hostId) return
+    const handoff = this.activeHandoffOf(source.sessionId)
+    this.deps.sessions.workAsked?.(id, handoff?.sourceSessionId ?? source.sessionId)
+  }
+
   /** Whether `sessionId` is a Bot's chat currently running a hand-off turn. */
   isMainServingHandoff(sessionId: string): boolean {
     return this.activeHandoffOf(sessionId) !== undefined
@@ -3692,38 +3715,27 @@ export class BotManager {
     }
   }
 
-  /** Clears what lay in every Bot's temporary folder longer than a week. */
+  /** Clears what nothing changed in for a week from the Bots' temporary folders. */
   async sweepTempFolders(): Promise<void> {
     if (!this.loaded || this.disposed) return
-    const now = this.now()
-    for (const botId of [...this.bots.keys()]) {
-      if (this.disposed) return
-      try {
-        const removed = await this.storage.sweepTemp(
-          botId,
-          now,
-          BOT_SPACE_TEMP_KEEP_MS,
-          this.deps.platform,
-        )
-        if (removed > 0) this.deps.log('info', `Cleared ${removed} old items from ${botId}/tmp`)
-      } catch (error) {
-        this.deps.log('warn', `Could not clear Bot ${botId}'s temporary folder: ${String(error)}`)
-      }
-    }
+    await this.tempRounds.sweep()
   }
 
+  /** Only once the start has settled what the last run left: until then no work looks open. */
   private startTempSweep(): void {
     if (this.disposed || this.tempSweepTimer) return
     void this.sweepTempFolders()
     this.tempSweepTimer = setInterval(() => void this.sweepTempFolders(), TEMP_SWEEP_EVERY_MS)
     this.tempSweepTimer.unref?.()
-    if (!this.deliverySweepTimer) {
-      this.deliverySweepTimer = setInterval(
-        () => void this.deliveryActions.sweepDeliveries(),
-        DELIVERY_SWEEP_EVERY_MS,
-      )
-      this.deliverySweepTimer.unref?.()
-    }
+  }
+
+  private startDeliverySweep(): void {
+    if (this.disposed || this.deliverySweepTimer) return
+    this.deliverySweepTimer = setInterval(
+      () => void this.deliveryActions.sweepDeliveries(),
+      DELIVERY_SWEEP_EVERY_MS,
+    )
+    this.deliverySweepTimer.unref?.()
   }
 
   /** Records a Bot memory an outside session proposed, for the Bot's panel to list. */
@@ -8786,7 +8798,8 @@ export class BotManager {
         ? `This is one of your chats beside the main one${agentTitle ? ` ("${agentTitle}")` : ''}: it has its own context but shares your role, memory, folder, grants and work. Work you hand out from here reports back here.`
         : 'This is your main chat. The user may open other chats beside it; they share your role, memory, folder, grants and work.',
       chat?.kind === 'channel' ? channelChatLines(bot, chat, level) : '',
-      `Your current working directory is this Bot’s own folder, where this chat runs at ${chatLevelLabel(level)}; keep your notes in notes/, find what the user sent you in inbox/, and put scratch files and command output in tmp/, which is cleared after 7 days.`,
+      `Your current working directory is this Bot’s own folder, where this chat runs at ${chatLevelLabel(level)}; keep your notes in notes/, find what the user sent you in inbox/, and put scratch files and command output in tmp/.`,
+      TEMP_FOLDER_LINE,
       'You may read the granted projects and folders on this computer, and operate the granted SSH servers with the Kettu SSH tools.',
       'Do NOT modify project code from this chat. To change a project, run long or parallel work, or use another agent, start a work session with the unified Kettu session tools (list_targets, list_agents, list_sessions, start_session, get_session, read_session_history, send_message, switch_session_agent, stop_session, rename_session, archive_session, unarchive_session, set_session_visibility) together with read_bot_work, then report clearly to the user.',
       'For non-project work (server/SSH/Docker ops, research, or general tasks that belong to no granted project), omit project (or pass project: null) in start_session on this computer so it runs in this Bot’s own workspace — never pick an unrelated project from Computers & projects. Only pass a project or extra folder when the task actually belongs to it; for an unregistered local directory, pass its actual path so Kettu asks the user to grant it as an extra folder.',
@@ -10111,6 +10124,7 @@ export class BotManager {
       archivedAt: null,
     }
     this.requests.set(request.id, request)
+    this.tellWorkAsked(request)
     this.recordBotWork(bot.id, now)
     if (retried) this.supersede(retried, request)
     if (before) this.waitBehind(request, before, false)
@@ -10568,6 +10582,7 @@ export class BotManager {
       archivedAt: null,
     }
     this.requests.set(request.id, request)
+    this.tellWorkAsked(request)
     this.recordBotWork(bot.id, now)
     if (retried) this.supersede(retried, request)
     if (resolvedBefore) this.waitBehind(request, resolvedBefore, false)

@@ -283,7 +283,8 @@ export function ComponentView(props: ThemedViewProps) {
   return (
     <ErrorBoundary
       label={`${of.by}:${of.id}`}
-      resetKey={`${of.by}:${of.id}`}
+      // Each reading of the theme's files makes a new one, so a mended template is tried again.
+      resetKey={of.template}
       fallback={() => fallback}
     >
       <Root

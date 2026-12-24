@@ -87,6 +87,10 @@ export function chatTitleForAgent(chat: BotChat): string {
 const REPLY_FILES_LINE =
   'To send files or images with such a reply, call `attach_reply_files` with their paths before you finish.'
 
+/** What a Bot is told of how long files stay in its folder, as `sweepTempFolder` goes by it. */
+export const TEMP_FOLDER_LINE =
+  'Kettu removes an item from tmp/ on its own once nothing in it has changed for 7 days, however large it is; it leaves Git repositories with uncommitted or unpushed work, and clears nothing while work of yours is unfinished. Put clones, worktrees and build caches in a folder of your own outside tmp/, such as repos/ or cache/: nothing there is removed on its own, so remove them yourself once they are no longer needed.'
+
 /** What a chat that holds a channel conversation tells its agent about where it talks. */
 export function channelChatLines(bot: Bot, chat: BotChat, level: BotGrantLevel): string {
   const channel = chat.channel

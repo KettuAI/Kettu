@@ -8,6 +8,7 @@ import { createRedactor } from '@shared/log/redact'
 import type { ModelRequestsPage } from '@shared/model-requests'
 import type { Platform } from '@shared/platform'
 import { AcpMessages, acpModelRequests } from '../model-requests/acp-messages'
+import { maskStrings } from '../model-requests/mask'
 import { ompModelRequests } from '../model-requests/omp'
 import type { RequestsTarget } from '../model-requests/reader'
 import { folderName } from '../pi/session-files'
@@ -81,7 +82,7 @@ const reply = (id: string, at: number, more: Record<string, unknown> = {}) =>
     },
   })
 
-async function setup(content: string | null) {
+async function setup(content: string | null, mask = createRedactor()) {
   const home = await mkdtemp(path.join(os.tmpdir(), 'kettu-omp-requests-'))
   homes.push(home)
   const agentDir = path.join(home, '.omp', 'agent')
@@ -100,7 +101,7 @@ async function setup(content: string | null) {
       home,
       env: async () => ({}),
       memory: acpModelRequests(store),
-      mask: createRedactor(),
+      mask,
     })
   return { reader: make(), make, store, file, agentDir, fileOf, header }
 }
@@ -323,5 +324,51 @@ describe('OMP model requests', () => {
     expect(recorded.text).not.toContain('my dog')
     // The counts beside them are no secrets.
     expect(recorded.text).toContain('"totalTokens":240')
+  })
+
+  describe('with the home folder written as ~', () => {
+    const mask = createRedactor({
+      home: '/Users/ann',
+      platform: 'darwin',
+      secrets: () => ['made-up-value-42'],
+    })
+
+    it('keeps the text under a name that is a path in the home folder', async () => {
+      const args = { '/Users/ann/project': 'trusted by the user', '/Users/ann': ['one', 'two'] }
+      const call = { type: 'toolCall', id: 'c', name: 'trust', arguments: args }
+      const { reader } = await setup(
+        user('u', 0, 'Hi') + reply('a', 3_000, { content: [call] }),
+        mask,
+      )
+      const page = (await reader.page(target, null))!
+      const raw = await reader.raw(target, page.turns[0]!.requests[0]!.raw, true)
+      expect(raw.records.at(-1)).toMatchObject({ message: { content: [{ arguments: args }] } })
+    })
+
+    it('hides the value of a secret name, wherever the name lies', () => {
+      const masked = maskStrings(
+        {
+          password: 'my dog',
+          '/Users/ann/.api_key': 'my dog',
+          '/Users/ann/notes': 'uses made-up-value-42 here',
+          '/Users/ann/max_tokens': '4096',
+        },
+        mask,
+      )
+      expect(masked).toEqual({
+        password: '<redacted>',
+        '/Users/ann/.api_key': '<redacted>',
+        '/Users/ann/notes': 'uses <redacted> here',
+        '/Users/ann/max_tokens': '4096',
+      })
+    })
+
+    it('hides every text of a list under a secret name', () => {
+      const lists = { api_keys: ['first one', 'second'], '/Users/ann/x': ['first one', 'second'] }
+      expect(maskStrings(lists, mask)).toEqual({
+        api_keys: ['<redacted>', '<redacted>'],
+        '/Users/ann/x': ['first one', 'second'],
+      })
+    })
   })
 })

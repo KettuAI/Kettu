@@ -59,6 +59,8 @@ export interface ComposerEditorHandle {
   insert(text: string): void
   /** Replaces the whole text and puts the caret at `caret`, the end by default. */
   setText(text: string, caret?: number): void
+  /** Shows another draft's text, with nothing to undo or redo from the one before it. */
+  openDraft(text: string): void
   /**
    * Shows a sent message in place of the draft, or of the last one when `again`. What could be
    * undone and redone is kept for `endRecall`; once the message is edited, undo goes from it
@@ -107,6 +109,8 @@ interface BeforeRecall {
   caret: number
   undoHistory: unknown
 }
+
+const NOTHING_TO_UNDO: unknown = EditorState.create({ extensions: history() }).field(historyField)
 
 // The guess at the next message an empty box offers.
 const suggestionOf = Facet.define<string, string | null>({ combine: (values) => values[0] ?? null })
@@ -540,6 +544,12 @@ export function ComposerEditor({
           annotations: fromBox.of(true),
           scrollIntoView: true,
         })
+      },
+      openDraft: (text) => {
+        const editor = view.current
+        if (!editor) return
+        beforeRecall.current = null
+        editor.dispatch(putBack(editor.state, text, text.length, NOTHING_TO_UNDO))
       },
       recall: (text, again) => {
         const editor = view.current

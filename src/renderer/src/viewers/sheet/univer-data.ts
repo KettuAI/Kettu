@@ -448,9 +448,16 @@ export function richText(data: Pick<ICellData, 'p'> | null | undefined): string 
   )
 }
 
+/** A formula's result as far as a cell holds it, never ending in half a character. */
+function resultText(text: string): string {
+  if (text.length <= SHEET_LIMITS.text) return text
+  return text.slice(0, SHEET_LIMITS.text).replace(/[\ud800-\udbff]$/, '')
+}
+
+/** What a cell holds; text past the limit stays whole, so the save is refused and nothing is lost. */
 function valueOf(data: ICellData): CellValue {
   const rich = data.f ? null : richText(data)
-  if (rich) return rich.slice(0, SHEET_LIMITS.text)
+  if (rich) return rich
   const v = data.v
   if (v === null || v === undefined) return null
   if (data.t === CellValueType.BOOLEAN) return v === true || v === 1 || v === 'TRUE' || v === 'true'
@@ -458,7 +465,7 @@ function valueOf(data: ICellData): CellValue {
   if (typeof v === 'boolean') return v
   // Text typed after an apostrophe is kept plain, its lines ended as in rich text.
   const text = data.t === CellValueType.FORCE_STRING ? String(v).replace(/\r\n?/g, '\n') : String(v)
-  return text.slice(0, SHEET_LIMITS.text)
+  return data.f ? resultText(text) : text
 }
 
 /** The lines the grid hides by hand, the last of them run on from `endless` past the grid. */
@@ -526,9 +533,7 @@ export function workbookOf(
         if (unlocked) style.unlocked = true
         if (hideFormula) style.hideFormula = true
         const formula =
-          typeof cell.f === 'string' && cell.f.length > 1 && cell.f.length <= SHEET_LIMITS.formula
-            ? normalFormula(cell.f)
-            : null
+          typeof cell.f === 'string' && cell.f.length > 1 ? normalFormula(cell.f) : null
         const value = valueOf(cell)
         // Lines typed in place show as lines again only in a cell that wraps, as in Excel.
         if (value !== cell.v && typeof value === 'string' && value.includes('\n')) style.wrap = true

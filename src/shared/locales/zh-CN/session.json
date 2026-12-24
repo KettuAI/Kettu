@@ -1590,6 +1590,7 @@
       "chatHint": "一个智能体，一段对话",
       "heading": "工作流",
       "unreadableHint": "文件读不出来",
+      "libraryUnread": "无法读取工作流库：{{error}}",
       "blocked": {
         "approval": "待批准",
         "changed": "已改动，待批准",
@@ -2631,6 +2632,7 @@
       "approved": "“{{name}}”已批准",
       "changed": "“{{name}}”在你批准后改动过",
       "removed": "“{{name}}”已经不在库里了",
+      "unknown": "无法查看“{{name}}”的状态",
       "refused": "工作流没有保存",
       "refusedHint": "{{agent}} 可以改好这些问题后重新保存。",
       "approveHint": "在市场里批准之前，什么都不能用它。",

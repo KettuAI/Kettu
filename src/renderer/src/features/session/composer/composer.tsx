@@ -80,7 +80,7 @@ import { SelectionChip } from '@renderer/features/artifacts/selection-chip'
 import { usePane } from '@renderer/features/split/pane-context'
 import { useAccountStore } from '@renderer/stores/account'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
-import { reloadHostProvidersList, useHostModelProviders } from '@renderer/stores/agent-providers'
+import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import {
   dropStagedSwitch,
   setPendingSwitch,
@@ -222,6 +222,7 @@ import { pickScopeKey, type Select } from './use-pick'
 import { useBlockedEnter } from './use-blocked-enter'
 import { useSlashCommands } from './use-slash-commands'
 import { useBoxText, usePromptBox, type Taken } from './use-prompt-box'
+import { useProviderDown } from './use-provider-down'
 import { useSessionFolder } from '@renderer/lib/session-folder'
 import { firstWaiting, pressWaitingCard } from '../waiting-card'
 import { inFlightQueuedSend, resolveEmptyComposerQueueSend, runQueuedSendNow } from '../queue-send'
@@ -1130,9 +1131,6 @@ function ComposerInner({
     SessionProviderView | null | undefined
   >(undefined)
   const [dismissedPendingNoticeKey, setDismissedPendingNoticeKey] = useState<string | null>(null)
-  const [providerDown, setProviderDown] = useState<ProviderDownNoticeState | null>(null)
-  const [downDismissedKey, setDownDismissedKey] = useState<string | null>(null)
-  const [retryingDown, setRetryingDown] = useState(false)
   const providerReqSeq = useRef(0)
   useEffect(() => {
     // 切换会话时递增请求序号，使旧会话在途的服务商切换回包自然失效。
@@ -1142,8 +1140,6 @@ function ComposerInner({
     setProviderSessionKey(sessionId)
     setOptimisticProvider(undefined)
     setDismissedPendingNoticeKey(null)
-    setProviderDown(null)
-    setDownDismissedKey(null)
     setConfigError(null)
     setGeminiTrustPrompt(null)
     setTrustingGeminiFolder(false)
@@ -2003,6 +1999,14 @@ function ComposerInner({
       .finally(finishSend)
   }
 
+  const providerDown = useProviderDown({
+    sessionId,
+    hostId,
+    provider:
+      effectiveProvider && !starting && !mustSwitch && !pending
+        ? (hostProviders.find((p) => p.id === effectiveProvider.providerId) ?? null)
+        : null,
+  })
   const captureProviderDownError = (reason: unknown): void => {
     const message = errorMessage(reason)
     const active = effectiveProvider ?? session.provider ?? null
@@ -2012,7 +2016,7 @@ function ComposerInner({
       record?.isLocal &&
       (isProviderUnreachable(record) || /ECONNREFUSED|connect\s+failed|unreachable/i.test(message))
     ) {
-      setProviderDown({
+      providerDown.report({
         kind: 'local-proxy',
         providerId: record.id,
         providerName: record.name,
@@ -2066,7 +2070,7 @@ function ComposerInner({
       .then(() => {
         releaseSuggestion(false)
         setProviderSwitch(null)
-        setProviderDown(null)
+        providerDown.clear()
         removeComments(sessionId, commentIds)
       })
       .catch((reason: unknown) => {
@@ -2081,7 +2085,7 @@ function ComposerInner({
 
   const handleSelectProvider = (selection: ProviderModelSelection): void => {
     setConfigError(null)
-    setProviderDown(null)
+    providerDown.clear()
     const currentView = session.provider ?? null
     const currentProtocol =
       currentView?.protocol ??
@@ -2582,7 +2586,7 @@ function ComposerInner({
         releaseSuggestion?.(false)
         // 仅在消息立即发送而非排队等待时清掉空闲同协议提示，避免运行中排队发送冲掉预约展示。
         if (!itemId && providerSwitch?.mode === 'same-protocol') setProviderSwitch(null)
-        setProviderDown(null)
+        providerDown.clear()
         // It waits in the queue after all, which shows it there.
         if (itemId) unshow?.()
         if (itemId && carriesOn) endContinue(sessionId)
@@ -2621,7 +2625,7 @@ function ComposerInner({
       )
         .then(() => {
           if (target) setProviderSwitch(null)
-          setProviderDown(null)
+          providerDown.clear()
         })
         .catch((reason: unknown) => {
           captureProviderDownError(reason)
@@ -3047,37 +3051,7 @@ function ComposerInner({
     blockedEnter.refused ??
     configError
 
-  const observedProviderDown: ProviderDownNoticeState | null = (() => {
-    if (!effectiveProvider || starting || mustSwitch || pending) return null
-    const record = hostProviders.find((p) => p.id === effectiveProvider.providerId)
-    if (record?.isLocal && isProviderUnreachable(record)) {
-      return {
-        kind: 'local-proxy',
-        providerId: record.id,
-        providerName: record.name,
-      }
-    }
-    return null
-  })()
-  const activeProviderDown =
-    providerDown ??
-    (observedProviderDown &&
-    downDismissedKey !== `${observedProviderDown.kind}:${observedProviderDown.providerId}`
-      ? observedProviderDown
-      : null)
-  const handleRetryProviderDown = async (): Promise<void> => {
-    if (!activeProviderDown || retryingDown) return
-    setRetryingDown(true)
-    try {
-      await hostAt(hostId, 'providers.test', { providerId: activeProviderDown.providerId })
-      await reloadHostProvidersList(hostId)
-      setProviderDown(null)
-    } catch (e: unknown) {
-      setConfigError(errorMessage(e))
-    } finally {
-      setRetryingDown(false)
-    }
-  }
+  const activeProviderDown = providerDown.down
   const officialAccountLabel =
     agentInfo.account && agentInfo.account.kind !== 'none' && agentInfo.account.label
       ? agentInfo.account.label
@@ -3125,17 +3099,13 @@ function ComposerInner({
   })
   const stableDismissGeminiTrust = useCallback(() => setGeminiTrustPrompt(null), [])
   const stableRetryProviderDown = useStableCallback(() => {
-    void handleRetryProviderDown()
+    providerDown.retry().catch((e: unknown) => setConfigError(errorMessage(e)))
   })
-  const stableSwitchModelFromProviderDown = useCallback((down: ProviderDownNoticeState) => {
-    setProviderDown(null)
-    setDownDismissedKey(`${down.kind}:${down.providerId}`)
+  const stableSwitchModelFromProviderDown = useStableCallback((down: ProviderDownNoticeState) => {
+    providerDown.dismiss(down)
     setModelMenuOpen(true)
-  }, [])
-  const stableDismissProviderDown = useCallback((down: ProviderDownNoticeState) => {
-    setProviderDown(null)
-    setDownDismissedKey(`${down.kind}:${down.providerId}`)
-  }, [])
+  })
+  const stableDismissProviderDown = useStableCallback(providerDown.dismiss)
   const stableUndoProviderSwitch = useStableCallback(handleUndoProviderSwitch)
   const stableDismissProviderSwitch = useStableCallback(() => {
     if (runningPendingProviderNotice && pendingNoticeKey) {
@@ -3464,7 +3434,7 @@ function ComposerInner({
         onDismissGeminiTrust={stableDismissGeminiTrust}
         activeProviderDown={activeProviderDown}
         effectiveProviderModel={effectiveProvider?.model ?? null}
-        retryingDown={retryingDown}
+        retryingDown={providerDown.retrying}
         onRetryProviderDown={stableRetryProviderDown}
         onSwitchModelFromProviderDown={stableSwitchModelFromProviderDown}
         onDismissProviderDown={stableDismissProviderDown}

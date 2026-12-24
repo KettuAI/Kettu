@@ -49,6 +49,7 @@ function fakeEditor(first: string) {
     text: () => text,
     selection: () => ({ from: text.length, to: text.length }),
     setText: (next: string) => void (text = next),
+    openDraft: (next: string) => void (text = next),
     undoMark: () => ++marks,
     focus: () => {},
   } as unknown as ComposerEditorHandle

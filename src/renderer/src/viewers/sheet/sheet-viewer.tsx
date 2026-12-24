@@ -38,6 +38,7 @@ import { markReady } from '../common/boot'
 import { createSaveReports, REPORT_BYTES, reportBytes } from '../common/save-reports'
 import { useContent } from '../common/use-content'
 import { useSource } from '../common/use-source'
+import type { Overlong } from './cell-limit'
 import { SheetChartView } from './chart'
 import type { Grid, GridEvents, ShownChart } from './grid'
 import { COLUMN_HEADER_HEIGHT, ROW_HEADER_WIDTH } from './metrics'
@@ -45,6 +46,8 @@ import { copyThroughWindow, report, useDrive, type BookAsk } from './use-drive'
 
 /** The longest a print waits for the formula engine's results. */
 const SETTLE_MS = 5_000
+/** How long the notice of a paste that was not written stays. */
+const PASTE_NOTICE_MS = 8_000
 /** How long a page in a frame waits for the window to drive it before it shows its own tabs. */
 const DRIVE_WAIT_MS = 800
 
@@ -121,6 +124,21 @@ function Opening() {
   )
 }
 
+/** Over the grid while a cell is open with more than it holds, or after a paste of such a cell. */
+function TooLong({ over }: { over: Overlong }) {
+  const { t, i18n } = useTranslation('viewers')
+  const number = new Intl.NumberFormat(i18n.language)
+  return (
+    <div role="alert" className="sheet-opening sheet-too-long">
+      {t(over.pasted ? 'sheet.pasteTooLong' : 'sheet.typedTooLong', {
+        cell: over.cell,
+        length: number.format(over.length),
+        max: number.format(over.max),
+      })}
+    </div>
+  )
+}
+
 /** The grid in `container`, made once the page has the room for it. */
 function useGrid(
   container: React.RefObject<HTMLDivElement | null>,
@@ -144,6 +162,7 @@ function useGrid(
           released: () => events.current.released(),
           hovered: (at) => events.current.hovered(at),
           opening: (now) => events.current.opening(now),
+          overlong: (over) => events.current.overlong(over),
           copied: (text, html) => events.current.copied(text, html),
         }),
       )
@@ -307,6 +326,7 @@ function DrivenBook({
     released: () => {},
     hovered: () => {},
     opening: () => {},
+    overlong: () => {},
     copied: () => false,
   })
   const [saver] = useState(() =>
@@ -324,6 +344,12 @@ function DrivenBook({
   }, [saver])
   const grid = useGrid(container, events, flushBeforeDispose)
   const [opening, setOpening] = useState(false)
+  const [overlong, setOverlong] = useState<Overlong | null>(null)
+  useEffect(() => {
+    if (!overlong?.pasted) return
+    const timer = setTimeout(() => setOverlong(null), PASTE_NOTICE_MS)
+    return () => clearTimeout(timer)
+  }, [overlong])
   const stateRef = useRef(state)
 
   const sendLayout = useRef(0)
@@ -423,6 +449,7 @@ function DrivenBook({
       hovered: hover,
       // At once, as the page stands still from the frame after next.
       opening: (now) => flushSync(() => setOpening(now)),
+      overlong: setOverlong,
       moved: () => {
         hover(null)
         layout()
@@ -464,6 +491,14 @@ function DrivenBook({
     grid.setEditable(stateRef.current.mode === 'edit' && loaded.version === source.head)
     layout()
   }, [grid, saver, source.loaded, source.head, parsed, layout])
+
+  // Outside Edit nothing is typed in the grid, so the keys that switch the mode go on to the window
+  // even while the grid's hidden editor has the focus.
+  const readOnly = state.mode !== 'edit'
+  useEffect(() => {
+    document.body.toggleAttribute('data-kettu-mode-keys', readOnly)
+    return () => document.body.removeAttribute('data-kettu-mode-keys')
+  }, [readOnly])
 
   // Leaving Edit saves any pending debounced edits immediately.
   const prevMode = useRef(state.mode)
@@ -598,6 +633,7 @@ function DrivenBook({
       {parsed === 'invalid' && <Problem reason={null} />}
       {!grid && !source.failed && <Loading />}
       {opening && <Opening />}
+      {overlong && <TooLong over={overlong} />}
     </div>
   )
 }
@@ -614,6 +650,7 @@ function PlainBook({ config, view }: { config: ViewerConfig; view: ViewerView })
     released: () => {},
     hovered: () => {},
     opening: () => {},
+    overlong: () => {},
     copied: () => false,
   })
   const grid = useGrid(container, events)
@@ -683,6 +720,7 @@ function PrintBook({ config }: { config: ViewerConfig }) {
     released: () => {},
     hovered: () => {},
     opening: () => {},
+    overlong: () => {},
     copied: () => false,
   })
   const grid = useGrid(container, events)

@@ -15,6 +15,7 @@ import {
   isImeComposingKeyEvent,
   resolvePermissionRequestKey,
 } from "@shared/ime-guard";
+import { clearBeat, setBeatInterval } from "@renderer/lib/beat";
 
 /*
  * Permission Request – an agent asks for one specific right, in a single self-contained file.
@@ -389,8 +390,8 @@ export function PermissionRequest({
     current?.allow && current.scope === "timed" && finite(current.until) && nowProp === undefined;
   useEffect(() => {
     if (!running) return;
-    const t = window.setInterval(() => setTick(Date.now()), 1000);
-    return () => window.clearInterval(t);
+    const t = setBeatInterval(() => setTick(Date.now()), 1000);
+    return () => clearBeat(t);
   }, [running]);
   const now = nowProp ?? tick;
 

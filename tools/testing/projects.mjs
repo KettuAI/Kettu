@@ -66,6 +66,8 @@ export const INTEGRATION_TESTS = [
   'src/remote-host/ssh-install.test.ts',
   'src/remote-host/user-forwards.test.ts',
   'src/remote-host/web.test.ts',
+  // Builds a page with Vite and opens it in Chrome.
+  'src/renderer/src/smoke/find-marks.test.ts',
   // Changes the process's time zone, which only takes effect outside a worker thread.
   'src/renderer/src/stores/usage-isolation.test.ts',
   'src/terminal-host/shell.test.ts',

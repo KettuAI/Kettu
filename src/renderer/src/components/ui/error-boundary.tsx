@@ -9,8 +9,8 @@ import { Button } from '@renderer/components/ui/button'
 import { cn } from '@renderer/lib/utils'
 
 export interface ErrorBoundaryProps {
-  /** Resets a caught error automatically when the active view changes. */
-  resetKey?: string
+  /** Resets a caught error when it changes, as with the active view; objects by identity. */
+  resetKey?: unknown
   /** Optional label written to the console error log for diagnostics. */
   label?: string
   /** Optional fallback renderer replacing the default recovery card. */

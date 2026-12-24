@@ -967,6 +967,20 @@ describe('reading and writing', () => {
     await expect(both('files.read', { ...app('big.txt'), offset: 1 })).rejects.toThrow(/middle/)
   })
 
+  it('says that a length is too short for the next character, and never that the file ended', async () => {
+    const { both, project } = await setup()
+    await writeFile(path.join(project, 'smile.txt'), '\u{1f642}abc')
+    const read = (offset: number, length: number) =>
+      both('files.read', { ...app('smile.txt'), offset, length })
+    for (const length of [1, 2, 3]) {
+      await expect(read(0, length)).rejects.toThrow(/length is too short.*4 or more/)
+    }
+    expect(await read(0, 4)).toMatchObject({ text: '\u{1f642}', nextOffset: 4 })
+    expect(await read(4, 1)).toMatchObject({ text: 'a', nextOffset: 5 })
+    expect(await read(6, 1)).toMatchObject({ text: 'c', nextOffset: null })
+    expect(await read(7, 1)).toMatchObject({ text: '', nextOffset: null })
+  })
+
   it('keeps every answer within what crosses at once', async () => {
     const { both, project } = await setup()
     // Each of these takes six characters in JSON.

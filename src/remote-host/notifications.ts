@@ -6,8 +6,8 @@
 import { attentionBackgroundTasks } from '@shared/attention'
 import { t } from '@shared/hosts-text'
 import type {
+  HostActivityBackground,
   HostActivityLimit,
-  HostActivityRecent,
   HostActivityRunning,
   HostActivitySnapshot,
   HostActivityWaitingMeta,
@@ -64,7 +64,7 @@ export interface DeviceNotificationsOptions {
   /** The key browsers' subscriptions are sealed with in the device file. */
   storeKey: Uint8Array
   log: LogFn
-  fetch: typeof fetch
+  fetch?: typeof fetch
   mergeMs?: number
   retry?: PushSenderOptions['retry']
 }
@@ -282,10 +282,11 @@ export function parseHostActivity(value: unknown): HostActivitySnapshot | null {
         : {}),
       ...(plan ? { plan } : {}),
       ...(typeof r.parentId === 'string' || r.parentId === null ? { parentId: r.parentId } : {}),
+      ...(r.waitsOnBackground === true ? { waitsOnBackground: true as const } : {}),
     })
   }
-  const parseRecent = (arr: unknown[]): HostActivityRecent[] => {
-    const out: HostActivityRecent[] = []
+  const parseRecent = (arr: unknown[]): HostActivityBackground[] => {
+    const out: HostActivityBackground[] = []
     for (const item of arr.slice(0, 10)) {
       if (typeof item !== 'object' || item === null) continue
       const r = item as Record<string, unknown>
@@ -315,6 +316,12 @@ export function parseHostActivity(value: unknown): HostActivitySnapshot | null {
         ...(typeof r.exitCode === 'number' && Number.isInteger(r.exitCode)
           ? { exitCode: r.exitCode }
           : {}),
+        ...(typeof r.backgroundTasks === 'number' &&
+        Number.isInteger(r.backgroundTasks) &&
+        r.backgroundTasks > 0
+          ? { backgroundTasks: r.backgroundTasks }
+          : {}),
+        ...(r.turnOpen === true ? { turnOpen: true as const } : {}),
       })
     }
     return out
@@ -361,6 +368,7 @@ export function parseHostActivity(value: unknown): HostActivitySnapshot | null {
     running,
     error: parseRecent(raw.error),
     ended: parseRecent(raw.ended),
+    ...(Array.isArray(raw.background) ? { background: parseRecent(raw.background) } : {}),
     limit,
     waitingMeta,
   }
@@ -397,7 +405,7 @@ export class DeviceNotifications {
       shouldSend: (job) => this.notifier.isJobValid(job),
       activityStartNotSent: (job) => this.notifier.activityStartNotSent(job),
       log: options.log,
-      fetch: options.fetch,
+      ...(options.fetch ? { fetch: options.fetch } : {}),
       ...(options.retry ? { retry: options.retry } : {}),
     })
     this.webSender = new WebPushSender({
@@ -414,7 +422,7 @@ export class DeviceNotifications {
       secrets: (deviceId, web) => openWebPushSecrets(web, deviceId, options.storeKey),
       gone: (deviceId, endpoint) => void this.webGone(deviceId, endpoint),
       log: options.log,
-      fetch: options.fetch,
+      ...(options.fetch ? { fetch: options.fetch } : {}),
       ...(options.retry ? { retry: options.retry } : {}),
     })
     this.notifier = new Notifier({
