@@ -84,11 +84,11 @@ import type { RuntimeAnswer } from '@shared/artifact-capabilities'
 import { ARTIFACT_ENTRY, artifactFileType, DISK_FILE_BYTES } from '@shared/artifact-files'
 import { type ArtifactImportResult, NO_SESSION } from '@shared/artifacts'
 import type { AttachmentGrant } from '@shared/attachments'
+import { workerOfSummary } from '@shared/bot-worker'
 import {
   BOT_EXPORT_MAX_BYTES,
   BOT_MOVE_MAX_BYTES,
   isWorkingSessionStatus,
-  lastTurnError,
   parseBotAccountContext,
   shouldExcludeArchivedBotWorkFromSearch,
   type BotRemoteAnswer,
@@ -372,6 +372,7 @@ import { WebhookConnector, webhookHostId } from './bots/webhooks'
 import { spaceHold } from './bots/temp-rounds'
 import { BotTools, HANDOFF_TO_BOT } from './bots/tools'
 import { BotWorkUserSends } from './bots/user-send'
+import { workStateOf } from './bots/work-state'
 import { memoryRowPatch } from './settings/memory-rows'
 import {
   SETTINGS_WAIT_MS,
@@ -475,6 +476,7 @@ import {
   type FolderServer,
 } from './project-settings'
 import { ProjectMcpAnswers } from './project-mcp'
+import { shownOptions } from './host/shown-options'
 import { beginFolderChange, HostFolderChange } from './host/folder-change'
 import { TerminalRuns } from './host/terminal-runs'
 import { stopForPairedHost } from './host/tool-stop'
@@ -1935,7 +1937,7 @@ export class AgentHost {
       applyTargetAccessGrant: (params) => this.bots.applyTargetAccessGrant(params),
       accessWaitMs: (sessionId) =>
         this.bots.accessWaitMs(this.sessions.botRefOf(sessionId), sessionId),
-      workOf: (botId) => this.bots.workOf(botId),
+      workOf: (botId, requestId) => this.bots.workOf(botId, requestId),
       readWorkReply: (botId, requestId) => this.bots.readRequestReply(botId, requestId),
       answerWorkRequest: (params) => this.bots.answerWorkRequestFromBot(params),
       escalateWorkRequest: (params) => this.bots.escalateWorkRequestFromBot(params),
@@ -2065,8 +2067,7 @@ export class AgentHost {
     })
     this.agentOptions = new AgentOptionsStore({
       file: agentOptionsFile(options.userDataPath, log),
-      changed: (changed) =>
-        this.hub.broadcast({ type: 'agent.options', options: this.withStartMode(changed) }),
+      changed: (changed) => this.sendOptions(changed.agentId, changed),
     })
     this.preparedRecords = new PreparedRecords(preparedFile(options.userDataPath, log))
     this.marketCatalog = new MarketCatalogService({
@@ -4065,21 +4066,15 @@ export class AgentHost {
           this.scheduleActivity()
           void this.bots.onLocalSessionUpdate({
             sessionId: summary.id,
-            status: summary.status,
-            permissionCount: summary.permissionCount,
+            ...workStateOf(summary),
             ...(summary.directPermissionCount !== undefined
               ? { directPermissionCount: summary.directPermissionCount }
               : {}),
-            error: lastTurnError(summary.lastTurn) ?? summary.error ?? null,
             branch: summary.branch,
             archivedAt: summary.archivedAt,
             origin: summary.origin,
-            workPending: summary.workPending === true,
-            lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
-            lastTurnReason: summary.lastTurn?.reason ?? null,
             interrupted: summary.interrupted ?? null,
-            ...(summary.botDroppedCalls ? { droppedCalls: summary.botDroppedCalls } : {}),
-            outsideTurns: true as const,
+            worker: workerOfSummary(summary),
           })
           this.syncBotWorking()
         },
@@ -4476,16 +4471,9 @@ export class AgentHost {
           if (!this.sessions.has(sessionId)) return null
           const summary = this.sessions.summary(sessionId)
           return {
-            status: summary.status,
-            permissionCount: summary.permissionCount,
-            error: lastTurnError(summary.lastTurn) ?? summary.error ?? null,
-            lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
-            lastTurnReason: summary.lastTurn?.reason ?? null,
-            workPending: summary.workPending === true,
-            agentId: summary.agentId,
+            ...workStateOf(summary),
+            ...workerOfSummary(summary),
             ...(summary.botOutsideOnly ? { outsideOnly: true as const } : {}),
-            outsideTurns: true as const,
-            ...(summary.botDroppedCalls ? { droppedCalls: summary.botDroppedCalls } : {}),
             ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
             ...(summary.pinnedAt !== null ? { pinnedAt: summary.pinnedAt } : {}),
             ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
@@ -5972,6 +5960,8 @@ export class AgentHost {
         [...refreshIds],
       )
     }
+    const had = new Set(previous.addedAgents.map((agent) => agent.id))
+    for (const { id } of next.addedAgents) if (!had.has(id)) this.sendOptions(id)
     this.startModesChanged(previous, next)
     if (piPermissionModesEnabled(previous) !== piPermissionModesEnabled(next)) {
       this.piPermissionModesChanged(piPermissionModesEnabled(next))
@@ -6935,9 +6925,9 @@ export class AgentHost {
         takesStartMode(status.id) &&
         (!takesOptionalPermissionModes(status.id) || piPermissionModesEnabled(this.settings))
       ) {
-        const option = this.agentOptions
-          .get(status.id)
-          ?.config.find((o) => o.category === 'mode' && o.type === 'select' && !!o.choices?.length)
+        const option = this.optionsShown(status.id)?.config.find(
+          (o) => o.category === 'mode' && o.type === 'select' && !!o.choices?.length,
+        )
         if (option?.choices) {
           modes[status.id] = option.choices.map((choice) => ({
             value: choice.value,
@@ -8179,9 +8169,18 @@ export class AgentHost {
   }
 
   /** The options as New session takes them, with the start mode the settings name for the agent. */
-  private withStartMode(options: AgentOptions): AgentOptions {
-    const startMode = startModeIn(this.settings, options.agentId)
-    return startMode === undefined ? options : { ...options, startMode }
+  private optionsShown(
+    agentId: AgentId,
+    kept: AgentOptions | null = this.agentOptions.get(agentId),
+  ): AgentOptions | null {
+    const options = shownOptions(agentId, kept)
+    const startMode = startModeIn(this.settings, agentId)
+    return !options || startMode === undefined ? options : { ...options, startMode }
+  }
+
+  private sendOptions(agentId: AgentId, kept?: AgentOptions): void {
+    const options = this.optionsShown(agentId, kept)
+    if (options) this.hub.broadcast({ type: 'agent.options', options })
   }
 
   /**
@@ -8194,10 +8193,7 @@ export class AgentHost {
       if (startModeIn(previous, agentId) === startModeIn(next, agentId)) continue
       this.sessions.startModeChanged(agentId)
       const forgot = this.agentOptions.forgetMode(agentId)
-      const entry = this.agentOptions.get(agentId)
-      if (entry && !forgot) {
-        this.hub.broadcast({ type: 'agent.options', options: this.withStartMode(entry) })
-      }
+      if (!forgot) this.sendOptions(agentId)
     }
   }
 
@@ -8209,17 +8205,11 @@ export class AgentHost {
     this.sessions.piPermissionModesChanged(enabled)
     if (!enabled) {
       const dropped = this.agentOptions.dropModeOption('pi')
-      const entry = this.agentOptions.get('pi')
-      if (entry && !dropped) {
-        this.hub.broadcast({ type: 'agent.options', options: this.withStartMode(entry) })
-      }
+      if (!dropped) this.sendOptions('pi')
       return
     }
     const forgot = this.agentOptions.forgetMode('pi')
-    const entry = this.agentOptions.get('pi')
-    if (entry && !forgot) {
-      this.hub.broadcast({ type: 'agent.options', options: this.withStartMode(entry) })
-    }
+    if (!forgot) this.sendOptions('pi')
     if (this.agents.has('pi') && !this.agents.isDisabled('pi')) {
       const status = this.agents.status('pi')
       if (
@@ -10880,7 +10870,9 @@ export class AgentHost {
         agents.refreshAccount(agentId, { force, afterSignIn }),
       'agents.options': () => {
         void agents.refreshStaleConfigOptions()
-        return this.agentOptions.list().map((o) => this.withStartMode(o))
+        const kept = this.agentOptions.list().map((entry) => entry.agentId)
+        const ids = new Set([...kept, ...this.agents.statuses().map((status) => status.id)])
+        return [...ids].flatMap((agentId) => this.optionsShown(agentId) ?? [])
       },
       'agents.pinModel': ({ agentId, model, pinned }) =>
         this.agentOptions.pin(agentId, model, pinned),

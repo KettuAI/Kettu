@@ -72,7 +72,50 @@ describe('the risks of an SSH command', () => {
     const unknown = ['$DIR', '"$DIR"/*', '$(cat list)']
     asks('destructive_rm', all(['rm'], FORCE, unknown))
     asks('destructive_rm', all(['cat list | xargs rm'], FORCE))
+    const last = ['dist', 'node_modules', 'lib', '*']
+    asks('destructive_rm', all(['rm -rf '], ['$DIR/', '"${DIR}"/', '$(pwd)/'], last))
+    asks('destructive_rm', all(['for d in $(ls); do rm -rf $d/'], last, ['; done']))
     runs(all(['rm'], FORCE, ['"/tmp/$NAME"']))
+  })
+
+  it('judges a folder in a variable by the values the command gives it', () => {
+    const list = ['packages/a packages/b', 'packages/*', './a']
+    const each = (values: readonly string[], target: readonly string[]): string[] =>
+      all(['for d in '], values, ['; do rm -rf '], target, ['; done'])
+    runs(each(list, ['"$d"', '$d/lib', '"${d}/dist"']), '/srv/app')
+    runs(all(['D='], ['lib', 'packages/a', '/tmp/a'], ['; ', ' && ', '\n'], ['rm -rf "$D"']))
+    runs(['for p in a b; do D=packages/$p; rm -rf "$D/lib"; done'])
+    asks('destructive_rm', each(SYSTEM, ['$d', '"$d/dist"', '"${d}"/lib']))
+    asks('destructive_rm', each(['a /etc', '../..', '*'], ['"$d"']), '/srv/app')
+    asks('destructive_rm', each(['*'], ['"$d"']), '/etc')
+    const system = all(['D='], SYSTEM, ['; ', ' && '])
+    asks('destructive_rm', all(system, ['rm -rf '], ['$D', '"$D"/lib', '"$D/dist"']))
+    asks('destructive_rm', all(system, ['cd $D && rm -rf '], ['lib', '*']))
+    // Set again, emptied, set for something else or perhaps not at all.
+    const change = ['D=/etc; ', 'D=; ', 'read D; ', 'unset D; ', 'eval x; ', 'D+=/../../etc; ']
+    asks('destructive_rm', all(['D=lib; '], change, ['rm -rf $D']))
+    asks('destructive_rm', all(change.slice(0, 2), ['D=lib; '], ['rm -rf '], ['$D', '$D/dist']))
+    const perhaps = [
+      'D=lib rm -rf $D',
+      'D=lib & rm -rf $D',
+      'D=lib | rm -rf $D',
+      'D=; rm -rf $D/dist',
+    ]
+    asks('destructive_rm', [...perhaps, 'if a; then ls; D=lib; fi; rm -rf $D', 'rm -rf $D; D=lib'])
+    asks('destructive_rm', [
+      'a && D=lib; rm -rf $D',
+      'a || D=lib; rm -rf $D',
+      'D="a /etc"; rm -rf $D',
+    ])
+    asks('destructive_rm', ['for d in a; do rm -rf $d; d=/etc; done', 'O=-rf; D=/etc; rm $O $D'])
+  })
+
+  it('gives a subshell what is set around it, and keeps what is set in a block there', () => {
+    const inside = ['(cd web && rm -rf "$D")', '{ rm -rf "$D"; }', '{ cd web && rm -rf $D; }']
+    runs(all(['D=lib; '], inside))
+    asks('destructive_rm', all(['D='], SYSTEM, ['; '], inside))
+    asks('destructive_rm', ['(D=lib); rm -rf $D', '{ D=lib; } | cat; rm -rf $D'])
+    asks('destructive_rm', all(['D=/etc; '], ['(cd $D && rm -rf lib)', '{ cd $D; }; rm -rf lib']))
   })
 
   it('judges the deletion of what a search finds by the folders it looks in', () => {

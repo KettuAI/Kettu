@@ -81,6 +81,8 @@ export function parseShellCommand(
   let group: string | undefined
   let caseDepth = 0
   let atPattern = false
+  // Every word of the step so far may stand before a command.
+  let leading = true
   const functions: string[] = []
 
   const result = (unparseable: boolean): ParsedCommand => ({
@@ -91,8 +93,7 @@ export function parseShellCommand(
     ...(functions.length > 0 ? { functions } : {}),
   })
   const unparseableResult = (): ParsedCommand => result(true)
-  const atCommand = (): boolean =>
-    group === undefined && pendingRedirect === null && words.every((lead) => GROUP_LEADS.has(lead))
+  const atCommand = (): boolean => group === undefined && pendingRedirect === null && leading
 
   const pushWord = (text: string, quoted: boolean): void => {
     if (pendingRedirect === 'write') {
@@ -114,6 +115,7 @@ export function parseShellCommand(
       pendingRedirect = null
     } else {
       words.push(text)
+      leading &&= GROUP_LEADS.has(text)
     }
   }
 
@@ -145,6 +147,7 @@ export function parseShellCommand(
       group = undefined
       operator = nextOperator
       words = []
+      leading = true
       writeRedirects = []
       readRedirects = []
       heredocBody = null
@@ -433,7 +436,7 @@ export function parseShellCommand(
     const next = command[i + 1]
 
     if (groups) {
-      if (/\s/.test(c)) endWord()
+      if (c === ' ' || c === '\t' || c === '\n') endWord()
       // Nothing but redirections may follow a subshell.
       if (group !== undefined && words.at(-1) !== '()') return unparseableResult()
       if (word === null && words.at(-1) === 'in' && words.at(-3) === 'case') {
@@ -480,8 +483,9 @@ export function parseShellCommand(
         continue
       }
       const alone = next === undefined || /[\s;&|<>]/.test(next)
-      if (word === null && alone && ((c === '{' && atCommand()) || (c === '}' && atCommand()))) {
+      if (word === null && alone && (c === '{' || c === '}') && atCommand()) {
         words.push(c)
+        leading &&= GROUP_LEADS.has(c)
         i++
         continue
       }
