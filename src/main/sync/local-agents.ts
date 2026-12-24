@@ -51,7 +51,8 @@ function isPresent(settings: Record<string, unknown>, agentId: string): boolean 
   // Settings do not list the agents of plugins.
   if (pluginAgent(agentId)) return true
   const added = settings['addedAgents']
-  return Array.isArray(added) && added.some((agent) => isRecord(agent) && agent['id'] === agentId)
+  // Without a list there is no telling that it was removed.
+  return !Array.isArray(added) || added.some((agent) => isRecord(agent) && agent['id'] === agentId)
 }
 
 /** The settings that arrived, without those for which an account of this computer is chosen. */
