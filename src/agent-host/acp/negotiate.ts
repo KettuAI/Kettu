@@ -24,6 +24,7 @@ import {
   type SessionSetup,
   type SessionTarget,
   type SignInClient,
+  type UpstreamSync,
 } from '../connection'
 import type { AgentTransport } from '../driver'
 import { t } from '../i18n'
@@ -663,7 +664,7 @@ export class DualAcpConnection implements AgentConnection {
     return this.requireDelegate().closeSession(sessionId, options)
   }
 
-  deleteSession(sessionId: string): Promise<void> {
+  deleteSession(sessionId: string): Promise<UpstreamSync> {
     return this.requireDelegate().deleteSession(sessionId)
   }
 
