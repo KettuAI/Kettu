@@ -122,6 +122,7 @@ import {
   refreshBotMemoryOverview,
   useBotMemoryStore,
 } from './bot-memory-store'
+import { BotSpaceAsks } from './bot-space-asks'
 import { refreshSpace, useSpaceStore } from './bot-space-store'
 import { readBotMemoryAccess, useBotMemoryAccess } from './use-bot-memory-access'
 
@@ -1207,15 +1208,18 @@ export function BotSpaceSection({
 }
 
 function SpaceDocumentPreview({
-  botId,
+  bot,
   path,
+  quotePath,
   name,
   grant,
   onPages,
   onFailed,
 }: {
-  botId: string
+  bot: BotView
   path: string
+  /** The file as a quote of its words names it. */
+  quotePath: string
   name: string
   grant: MediaGrant
   onPages: (pages: { current: number; total: number } | null) => void
@@ -1232,7 +1236,7 @@ function SpaceDocumentPreview({
 
   if (!kind) return null
   const stage = {
-    viewKey: `bot-space:${botId}\0${path}`,
+    viewKey: `bot-space:${bot.id}\0${path}`,
     url: grant.url,
     name,
     onFailed,
@@ -1246,10 +1250,15 @@ function SpaceDocumentPreview({
           </div>
         }
       >
-        {kind === 'pdf' && <PdfStage {...stage} path={path} onPicture={onPicture} />}
-        {kind === 'word' && <WordStage {...stage} path={path} onPicture={onPicture} />}
-        {kind === 'sheet' && <SheetStage {...stage} />}
-        {kind === 'slides' && <PptxStage {...stage} />}
+        {kind === 'sheet' ? (
+          <SheetStage {...stage} />
+        ) : (
+          <BotSpaceAsks bot={bot} path={quotePath}>
+            {kind === 'pdf' && <PdfStage {...stage} path={path} onPicture={onPicture} />}
+            {kind === 'word' && <WordStage {...stage} path={path} onPicture={onPicture} />}
+            {kind === 'slides' && <PptxStage {...stage} />}
+          </BotSpaceAsks>
+        )}
       </PartBoundary>
     </div>
   )
@@ -1621,6 +1630,8 @@ export function BotSpacePreview({
   }
 
   const isMarkdown = MARKDOWN.test(entry.name)
+  // The Bot works in its workspace, so a file there goes by its path in it.
+  const quotePath = root ? hostFilePath(root, entry.path) : entry.path
   const canCopy = !!data && !data.binary && data.content.length > 0
   const docKind = media?.kind === 'document' ? spaceDocumentKind(media.mimeType) : null
   const mediaTooLarge = media !== null && isTooLargeToShow(media)
@@ -1948,8 +1959,9 @@ export function BotSpacePreview({
               ) : docKind ? (
                 <SpaceDocumentPreview
                   key={mediaKey}
-                  botId={bot.id}
+                  bot={bot}
                   path={previewKey}
+                  quotePath={quotePath}
                   name={entry.name}
                   grant={media}
                   onPages={setDocPages}
@@ -1973,16 +1985,20 @@ export function BotSpacePreview({
                 <span>{t('space.previewEmpty')}</span>
               </div>
             ) : isMarkdown ? (
-              <div className="kbs-preview__md" data-selectable="">
-                <Markdown
-                  markdown={data.content}
-                  className="[&>:first-child]:mt-0 [&>:last-child]:mb-0"
-                />
-              </div>
+              <BotSpaceAsks bot={bot} path={quotePath} flow>
+                <div className="kbs-preview__md" data-selectable="">
+                  <Markdown
+                    markdown={data.content}
+                    className="[&>:first-child]:mt-0 [&>:last-child]:mb-0"
+                  />
+                </div>
+              </BotSpaceAsks>
             ) : (
-              <pre className="kbs-preview__code" data-selectable="">
-                <code>{data.content}</code>
-              </pre>
+              <BotSpaceAsks bot={bot} path={quotePath} code={data.content} flow>
+                <pre className="kbs-preview__code" data-selectable="">
+                  <code>{data.content}</code>
+                </pre>
+              </BotSpaceAsks>
             )}
           </>
         )}

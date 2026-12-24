@@ -10,7 +10,11 @@ import {
   type RemoteDesktopPluginToHostControl,
   type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
-import { clipboardParts, type ClipboardText } from '@shared/remote-desktop-clipboard'
+import {
+  clipboardParts,
+  type ClipboardText,
+  type RemoteDesktopOwnClipboard,
+} from '@shared/remote-desktop-clipboard'
 import { RemoteDesktopHostService, type RemoteDesktopLanePortMessage } from './host-service'
 import type { RemoteDesktopPluginBridge } from './plugin-bridge'
 
@@ -75,10 +79,10 @@ async function connect({
   const clipboard = {
     held: { kind: 'none' } as ClipboardText,
     read: async () => clipboard.held,
-    write: async (text: string) => {
+    write: (async (text) => {
       await delay(20)
       clipboard.held = { kind: 'text', text }
-    },
+    }) as RemoteDesktopOwnClipboard['write'],
   }
   const service = new RemoteDesktopHostService({
     supported: true,
@@ -144,6 +148,40 @@ describe('the clipboard of a computer under control', () => {
     const paste = { kind: 'key', code: 'KeyV', action: 'press', modifiers: [key] }
     expect(inputs()).toEqual([paste])
     await vi.waitFor(() => expect(inputs()).toEqual([paste, ENTER]))
+  })
+
+  it('keeps the newest of the texts that come while one is being written', async () => {
+    const { clipboard, send } = await connect()
+    const written: string[] = []
+    const ends: (() => void)[] = []
+    clipboard.write = (text, signal) =>
+      new Promise((resolve, reject) => {
+        written.push(text)
+        ends.push(resolve)
+        signal?.addEventListener('abort', () => reject(new Error('A newer text came')))
+      })
+    const copy = (id: number, text: string) => send(clipboardParts(id, text)[0]!)
+    copy(0, 'first')
+    await vi.waitFor(() => expect(written).toEqual(['first']))
+    // The first makes way at once, though its clipboard is still in use.
+    copy(1, 'second')
+    copy(2, 'third')
+    await vi.waitFor(() => expect(written).toEqual(['first', 'third']))
+    ends[1]!()
+  })
+
+  it('pastes every text that was pasted, in order', async () => {
+    const { clipboard, send, inputs } = await connect()
+    const written: string[] = []
+    const { write } = clipboard
+    clipboard.write = async (text) => {
+      written.push(text)
+      await write(text)
+    }
+    for (const text of ['one', 'two']) send(pasteOf(text))
+    await vi.waitFor(() => expect(inputs()).toHaveLength(2))
+    expect(written).toEqual(['one', 'two'])
+    expect(inputs().map((event) => event.kind)).toEqual(['key', 'key'])
   })
 
   it('gives what is copied there to the device that controls it', async () => {
