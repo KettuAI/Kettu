@@ -5086,7 +5086,11 @@ export class AgentHost {
           ...(groupId !== undefined ? { groupId } : {}),
         })
         if (patch.pinnedAt !== undefined) {
-          this.projects.pin(record, patch.pinnedAt !== null)
+          this.projects.pin(
+            record,
+            patch.pinnedAt !== null,
+            patch.pinScope === 'sidebar' ? 'sidebar' : 'global',
+          )
         }
       },
       moveProvider: (fromId, toId) =>
@@ -11217,10 +11221,11 @@ export class AgentHost {
       },
       'projects.unarchive': ({ path }) => projects.unarchive(projects.matchPrimary(path)),
       'projects.touch': ({ path }) => projects.touch(projects.match(path)),
-      'projects.pin': ({ path, pinned }) =>
+      'projects.pin': ({ path, pinned, scope }) =>
         path === null
-          ? projects.pinNoProject(pinned)
-          : projects.pin(projects.matchPrimary(path), pinned),
+          ? projects.pinNoProject(pinned, scope)
+          : projects.pin(projects.matchPrimary(path), pinned, scope),
+      'projects.pinGroup': ({ id, pinned }) => projects.pinGroup(id, pinned),
       'projects.move': ({ path, before, groupId }) =>
         projects.move(
           projects.matchPrimary(path),
@@ -11233,6 +11238,9 @@ export class AgentHost {
       'projects.deleteGroup': ({ id }) => projects.deleteGroup(id),
       'projects.reorderGroups': ({ ids }) => projects.reorderGroups(ids),
       'projects.setPinnedOrder': ({ order }) => projects.setPinnedProjectOrder(order),
+      'projects.setPinnedProjectSort': ({ sort, order }) =>
+        projects.setPinnedProjectSort(sort, order),
+      'projects.setPinnedBotOrder': ({ order }) => projects.setPinnedBotOrder(order),
       'projects.followMoves': ({ moves }) => projects.followMoves(moves),
       'projects.setSessionSort': ({ path, pinned, sort, order }) => {
         if (pinned) {
@@ -12004,6 +12012,8 @@ export class AgentHost {
       'bots.deleteGroup': ({ id }) => this.bots.groups.delete(id),
       'bots.reorderGroups': ({ ids }) => this.bots.groups.reorder(ids),
       'bots.setGroup': ({ botId, groupId }) => this.bots.groups.assign(botId, groupId),
+      'bots.pin': ({ botId, pinned, scope }) => this.bots.groups.pinBot(botId, pinned, scope),
+      'bots.pinGroup': ({ id, pinned }) => this.bots.groups.pinGroup(id, pinned),
       'bots.uploadAvatar': ({ botId, mimeType, dataBase64, crop }) =>
         this.bots.uploadAvatar(botId, mimeType, dataBase64, crop),
       'bots.applyPackAvatar': ({ botId, packId, avatarId, palette, bundle }) =>

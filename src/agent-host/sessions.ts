@@ -2825,7 +2825,9 @@ export class SessionManager {
             pinScope:
               record.pinScope === 'project' && this.canProjectPin(record)
                 ? ('project' as const)
-                : ('global' as const),
+                : record.pinScope === 'sidebar'
+                  ? ('sidebar' as const)
+                  : ('global' as const),
           }
         : {}),
       archivedAt: record.archivedAt ?? null,
@@ -40596,10 +40598,8 @@ export class SessionManager {
     }
   }
 
-  private canProjectPin(
-    record: Pick<SessionRecord, 'projectPath' | 'scratch' | 'origin'>,
-  ): boolean {
-    return record.origin === 'user' && !this.isScratchRecord(record)
+  private canProjectPin(record: Pick<SessionRecord, 'origin'>): boolean {
+    return record.origin === 'user'
   }
 
   pin(sessionId: string, pinned: boolean, scope: SessionPinScope = 'global'): void {
@@ -40611,16 +40611,25 @@ export class SessionManager {
       this.saveRecord(sessionId)
       return
     }
-    const nextScope: SessionPinScope = this.canProjectPin(record) ? scope : 'global'
+    const nextScope: SessionPinScope =
+      scope === 'project'
+        ? this.canProjectPin(record)
+          ? 'project'
+          : 'global'
+        : scope === 'sidebar'
+          ? 'sidebar'
+          : 'global'
     const currentScope: SessionPinScope | null =
       record.pinnedAt === undefined
         ? null
         : record.pinScope === 'project' && this.canProjectPin(record)
           ? 'project'
-          : 'global'
+          : record.pinScope === 'sidebar'
+            ? 'sidebar'
+            : 'global'
     if (currentScope === nextScope) return
     record.pinnedAt = this.now()
-    if (nextScope === 'project') record.pinScope = 'project'
+    if (nextScope === 'project' || nextScope === 'sidebar') record.pinScope = nextScope
     else delete record.pinScope
     this.saveRecord(sessionId)
   }

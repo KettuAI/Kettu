@@ -380,6 +380,7 @@ async function createTestHarness(options?: {
       icon?: Project['icon'] | null
       scripts?: Project['scripts']
       pinnedAt?: number | null
+      pinScope?: 'sidebar'
       groupName?: string | null
     }
   }> = []
@@ -401,7 +402,11 @@ async function createTestHarness(options?: {
       if (typeof patch.name === 'string') target.name = patch.name
       if (patch.icon !== undefined) target.icon = patch.icon ?? undefined
       if (patch.scripts !== undefined) target.scripts = structuredClone(patch.scripts)
-      if (patch.pinnedAt !== undefined) target.pinnedAt = patch.pinnedAt ?? undefined
+      if (patch.pinnedAt !== undefined) {
+        target.pinnedAt = patch.pinnedAt ?? undefined
+        if (patch.pinnedAt !== null && patch.pinScope === 'sidebar') target.pinScope = 'sidebar'
+        else delete target.pinScope
+      }
       if (patch.groupName !== undefined) {
         if (patch.groupName === null || patch.groupName.trim() === '') {
           delete target.groupId
@@ -517,7 +522,11 @@ async function createMemoryBridgeHarness(projects: Project[]) {
       if (typeof patch.name === 'string') target.name = patch.name
       if (patch.icon !== undefined) target.icon = patch.icon ?? undefined
       if (patch.scripts !== undefined) target.scripts = structuredClone(patch.scripts)
-      if (patch.pinnedAt !== undefined) target.pinnedAt = patch.pinnedAt ?? undefined
+      if (patch.pinnedAt !== undefined) {
+        target.pinnedAt = patch.pinnedAt ?? undefined
+        if (patch.pinnedAt !== null && patch.pinScope === 'sidebar') target.pinScope = 'sidebar'
+        else delete target.pinScope
+      }
     },
     log,
   })
@@ -2900,6 +2909,60 @@ describe('AgentHostSyncBridge', () => {
       ])
     } finally {
       await h.dispose()
+    }
+  })
+
+  it('carries project pinScope alongside pinnedAt in encrypted sync snapshots and applies it', async () => {
+    const devA = await createTestHarness({
+      projects: [
+        {
+          path: '/Users/alice/work/app',
+          name: 'app',
+          missing: false,
+          lastOpenedAt: 2000,
+          pinnedAt: 5000,
+          pinScope: 'sidebar',
+        },
+        {
+          path: '/Users/alice/work/local-pin',
+          name: 'local-pin',
+          missing: false,
+          lastOpenedAt: 1000,
+          pinnedAt: 4000,
+        },
+      ],
+    })
+    const devB = await createTestHarness({
+      projects: [
+        { path: '/srv/bob/app', name: 'app', missing: false, lastOpenedAt: 2000 },
+        { path: '/srv/bob/local-pin', name: 'local-pin', missing: false, lastOpenedAt: 1000 },
+      ],
+    })
+    try {
+      const snap = await devA.bridge.readSnapshot()
+      const metas = snap.projectMetas ?? []
+      expect(metas.find((m) => m.name === 'app')).toMatchObject({
+        pinnedAt: 5000,
+        pinScope: 'sidebar',
+      })
+      expect(metas.find((m) => m.name === 'local-pin')?.pinScope).toBeUndefined()
+
+      const applied = await devB.bridge.applyChanges({ projectMetaUpserts: metas })
+      expect(applied.outcomes?.projectMetaUpserts).toEqual([
+        { status: 'applied' },
+        { status: 'applied' },
+      ])
+      expect(devB.projects.find((p) => p.name === 'app')).toMatchObject({
+        pinnedAt: 5000,
+        pinScope: 'sidebar',
+      })
+      expect(devB.projects.find((p) => p.name === 'local-pin')).toMatchObject({
+        pinnedAt: 4000,
+      })
+      expect(devB.projects.find((p) => p.name === 'local-pin')?.pinScope).toBeUndefined()
+    } finally {
+      await devA.dispose()
+      await devB.dispose()
     }
   })
 })

@@ -21,15 +21,18 @@ function syncedPart(event: HostEvent): { key: string; value: unknown } | null | 
         key: 'projects',
         value: [
           event.projectGroups,
-          event.projects.map(({ path, name, icon, scripts, pinnedAt, groupId, archivedAt }) => [
-            path,
-            name,
-            icon,
-            scripts,
-            pinnedAt,
-            groupId,
-            archivedAt,
-          ]),
+          event.projects.map(
+            ({ path, name, icon, scripts, pinnedAt, pinScope, groupId, archivedAt }) => [
+              path,
+              name,
+              icon,
+              scripts,
+              pinnedAt,
+              pinScope,
+              groupId,
+              archivedAt,
+            ],
+          ),
         ],
       }
     case 'routine.changed': {

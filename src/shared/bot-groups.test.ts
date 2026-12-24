@@ -24,6 +24,34 @@ describe('parseBotGroups', () => {
     ).toEqual({ groups: [{ id: 'g1', name: 'Ops', order: 0 }], members: { a: 'g1' } })
     expect(parseBotGroups(undefined)).toEqual({ groups: [], members: {} })
   })
+
+  it('parses Bot pins and group pinnedAt leniently and normalizes unknown pinScope to absent', () => {
+    expect(
+      parseBotGroups({
+        groups: [
+          { id: 'g1', name: 'Ops', order: 0, pinnedAt: 50 },
+          { id: 'g2', name: 'Dev', order: 1, pinnedAt: -5 },
+        ],
+        members: { a: 'g1' },
+        pins: {
+          a: { pinnedAt: 10, pinScope: 'sidebar' },
+          b: { pinnedAt: 20, pinScope: 'future' },
+          c: { pinnedAt: 'bad' },
+          '': { pinnedAt: 30 },
+        },
+      }),
+    ).toEqual({
+      groups: [
+        { id: 'g1', name: 'Ops', order: 0, pinnedAt: 50 },
+        { id: 'g2', name: 'Dev', order: 1 },
+      ],
+      members: { a: 'g1' },
+      pins: {
+        a: { pinnedAt: 10, pinScope: 'sidebar' },
+        b: { pinnedAt: 20 },
+      },
+    })
+  })
 })
 
 describe('botGroupRows', () => {

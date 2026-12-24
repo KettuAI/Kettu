@@ -1356,7 +1356,7 @@ export function sessionsValidators(
       let scope: SessionPinScope | undefined
       if (o.scope !== undefined) {
         if (!isSessionPinScope(o.scope)) {
-          throw invalidParams('scope must be global or project')
+          throw invalidParams('scope must be global, project or sidebar')
         }
         scope = o.scope
       }

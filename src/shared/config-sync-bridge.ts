@@ -284,6 +284,7 @@ export interface HostSyncProjectMetaItem {
   icon?: ProjectIcon | null
   scripts?: ProjectScript[]
   pinnedAt?: number | null
+  pinScope?: 'sidebar'
   /** Portable sidebar group name (`null` clears group assignment; `undefined` preserves legacy local group). */
   groupName?: string | null
 }

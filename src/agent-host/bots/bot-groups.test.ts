@@ -148,4 +148,46 @@ describe('BotGroups', () => {
     expect(await onDisk()).toEqual({ version: 1, ...state })
     expect(heard.at(-1)).toEqual(state)
   })
+
+  it('pins and unpins Bots and Bot groups across scopes and cleans up on forget', async () => {
+    let clock = 100
+    const withClock = () =>
+      new BotGroups({
+        userDataPath: dir,
+        log: () => logged(),
+        now: () => ++clock,
+        load: async () => {},
+        hasBot: (botId) => ['a', 'b'].includes(botId),
+        changed: (state) => heard.push(state),
+      })
+    const groups = withClock()
+    const ops = await groups.create('Ops', ['a'])
+    await groups.pinBot('a', true)
+    await groups.pinBot('a', true, 'global') // same place is a no-op
+    expect((await groups.list()).pins).toEqual({ a: { pinnedAt: 101 } })
+
+    // Switching place updates pinnedAt and sets pinScope: 'sidebar'.
+    await groups.pinBot('a', true, 'sidebar')
+    expect((await groups.list()).pins).toEqual({ a: { pinnedAt: 102, pinScope: 'sidebar' } })
+
+    // Group pinning sets pinnedAt and persists across reload.
+    const pinnedGroup = await groups.pinGroup(ops.id, true)
+    expect(pinnedGroup.pinnedAt).toBe(103)
+    expect(await withClock().list()).toEqual({
+      groups: [{ id: ops.id, name: 'Ops', order: 0, pinnedAt: 103 }],
+      members: { a: ops.id },
+      pins: { a: { pinnedAt: 102, pinScope: 'sidebar' } },
+    })
+
+    await groups.pinGroup(ops.id, false)
+    expect((await groups.list()).groups[0]!.pinnedAt).toBeUndefined()
+
+    await groups.forget('a')
+    expect(await groups.list()).toEqual({
+      groups: [{ id: ops.id, name: 'Ops', order: 0 }],
+      members: {},
+    })
+    await expect(groups.pinBot('unknown', true)).rejects.toMatchObject({ code: 'not_found' })
+    await expect(groups.pinGroup('gone', true)).rejects.toMatchObject({ code: 'not_found' })
+  })
 })

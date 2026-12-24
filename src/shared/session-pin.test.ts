@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
   compareSortableSidebarRows,
+  hostPinScope,
+  hostSupportsSidebarPins,
   isGloballyPinned,
+  isHostPinned,
   isProjectPinned,
+  isSidebarPinned,
   mergePinnedSessionOrder,
   reorderPinnedProjectOrder,
   reorderSectionRowIds,
@@ -24,26 +28,52 @@ function row(id: string, overrides: Partial<SortableSidebarRow> = {}): SortableS
 }
 
 describe('session pin scope resolution', () => {
-  it('distinguishes unpinned, legacy global pin, explicit global pin, and project pin', () => {
+  it('distinguishes unpinned, on-computer global pin, sidebar pin, unknown scope, and project pin', () => {
     expect(sessionPinScope({ pinnedAt: null, scratch: false })).toBeNull()
     expect(sessionPinScope({ pinnedAt: null, pinScope: 'project', scratch: false })).toBeNull()
+    expect(sessionPinScope({ pinnedAt: null, pinScope: 'sidebar', scratch: false })).toBeNull()
     expect(sessionPinScope({ pinnedAt: 10, scratch: false })).toBe('global')
     expect(sessionPinScope({ pinnedAt: 10, pinScope: 'global', scratch: false })).toBe('global')
     expect(sessionPinScope({ pinnedAt: 10, pinScope: 'project', scratch: false })).toBe('project')
+    expect(sessionPinScope({ pinnedAt: 10, pinScope: 'sidebar', scratch: false })).toBe('sidebar')
+    // Unknown values from a future host read as absent (on-computer 'global').
+    expect(sessionPinScope({ pinnedAt: 10, pinScope: 'future' as 'global', scratch: false })).toBe(
+      'global',
+    )
 
     expect(isGloballyPinned({ pinnedAt: 10, scratch: false })).toBe(true)
+    expect(isHostPinned({ pinnedAt: 10, scratch: false })).toBe(true)
+    expect(isSidebarPinned({ pinnedAt: 10, scratch: false })).toBe(false)
     expect(isProjectPinned({ pinnedAt: 10, scratch: false })).toBe(false)
+
+    expect(isGloballyPinned({ pinnedAt: 10, pinScope: 'sidebar', scratch: false })).toBe(true)
+    expect(isHostPinned({ pinnedAt: 10, pinScope: 'sidebar', scratch: false })).toBe(false)
+    expect(isSidebarPinned({ pinnedAt: 10, pinScope: 'sidebar', scratch: false })).toBe(true)
+    expect(isProjectPinned({ pinnedAt: 10, pinScope: 'sidebar', scratch: false })).toBe(false)
+
     expect(isGloballyPinned({ pinnedAt: 10, pinScope: 'project', scratch: false })).toBe(false)
     expect(isProjectPinned({ pinnedAt: 10, pinScope: 'project', scratch: false })).toBe(true)
+
+    expect(hostPinScope({ pinnedAt: null })).toBeNull()
+    expect(hostPinScope({ pinnedAt: 10 })).toBe('global')
+    expect(hostPinScope({ pinnedAt: 10, pinScope: 'sidebar' })).toBe('sidebar')
+    expect(hostPinScope({ pinnedAt: 10, pinScope: 'unknown' })).toBe('global')
+
+    expect(hostSupportsSidebarPins(undefined)).toBe(false)
+    expect(hostSupportsSidebarPins({ pinnedAt: null })).toBe(false)
+    expect(hostSupportsSidebarPins({ pinnedAt: null, sidebarPins: true })).toBe(true)
   })
 
-  it('always resolves scratch (No project) sessions to global pin and disallows project pin', () => {
-    expect(sessionPinScope({ pinnedAt: 10, pinScope: 'project', scratch: true })).toBe('global')
-    expect(isProjectPinned({ pinnedAt: 10, pinScope: 'project', scratch: true })).toBe(false)
-    expect(isGloballyPinned({ pinnedAt: 10, pinScope: 'project', scratch: true })).toBe(true)
+  it('supports project pin on scratch (No project) sessions when the host allows it', () => {
+    expect(sessionPinScope({ pinnedAt: 10, pinScope: 'project', scratch: true })).toBe('project')
+    expect(isProjectPinned({ pinnedAt: 10, pinScope: 'project', scratch: true })).toBe(true)
+    expect(isGloballyPinned({ pinnedAt: 10, pinScope: 'project', scratch: true })).toBe(false)
 
     expect(supportsProjectPin({ parentId: null, origin: 'user', scratch: false })).toBe(true)
     expect(supportsProjectPin({ parentId: null, origin: 'user', scratch: true })).toBe(false)
+    expect(
+      supportsProjectPin({ parentId: null, origin: 'user', scratch: true }, { allowScratch: true }),
+    ).toBe(true)
     expect(supportsProjectPin({ parentId: 'p', origin: 'user', scratch: false })).toBe(false)
     expect(supportsProjectPin({ parentId: null, origin: 'routine', scratch: false })).toBe(false)
     expect(supportsProjectPin({ parentId: null, origin: 'bot_main', scratch: false })).toBe(false)

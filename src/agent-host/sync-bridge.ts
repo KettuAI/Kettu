@@ -61,7 +61,7 @@ export interface AgentHostSyncBridgeDeps {
   /** 返回当前本机已打开/登记的项目列表，用于 Routine、Memory 与项目元数据按项目名自动关联。 */
   listProjects: () => readonly Pick<
     Project,
-    'path' | 'name' | 'archivedAt' | 'icon' | 'scripts' | 'pinnedAt' | 'groupId'
+    'path' | 'name' | 'archivedAt' | 'icon' | 'scripts' | 'pinnedAt' | 'pinScope' | 'groupId'
   >[]
   /** 可选：返回当前本机的侧栏项目分组列表，用于跨机同步项目所属分组名。 */
   listProjectGroups?: () => readonly ProjectGroup[]
@@ -73,6 +73,7 @@ export interface AgentHostSyncBridgeDeps {
       icon?: ProjectIcon | null
       scripts?: ProjectScript[]
       pinnedAt?: number | null
+      pinScope?: 'sidebar'
       groupName?: string | null
     },
   ) => Promise<void> | void
@@ -100,7 +101,7 @@ export {
 
 type SyncProjectInput = Pick<
   Project,
-  'path' | 'name' | 'archivedAt' | 'icon' | 'scripts' | 'pinnedAt' | 'groupId'
+  'path' | 'name' | 'archivedAt' | 'icon' | 'scripts' | 'pinnedAt' | 'pinScope' | 'groupId'
 >
 
 type ProjectIdentity = PortableProjectIdentity<SyncProjectInput>
@@ -315,6 +316,9 @@ export class AgentHostSyncBridge {
         ...(syncIcon !== undefined ? { icon: syncIcon } : {}),
         scripts,
         ...(project.pinnedAt !== undefined ? { pinnedAt: project.pinnedAt } : {}),
+        ...(project.pinnedAt != null && project.pinScope === 'sidebar'
+          ? { pinScope: 'sidebar' as const }
+          : {}),
         ...(resolvedGroupName !== undefined ? { groupName: resolvedGroupName } : {}),
       })
     }
@@ -737,6 +741,9 @@ export class AgentHostSyncBridge {
               ...(incomingIcon !== undefined ? { icon: incomingIcon } : {}),
               ...(meta.scripts !== undefined ? { scripts: meta.scripts } : {}),
               ...(meta.pinnedAt !== undefined ? { pinnedAt: meta.pinnedAt } : {}),
+              ...(meta.pinnedAt != null && meta.pinScope === 'sidebar'
+                ? { pinScope: 'sidebar' as const }
+                : {}),
               ...(meta.groupName !== undefined ? { groupName: meta.groupName } : {}),
             })
             projectMetaOutcomes.push({ status: 'applied' })
