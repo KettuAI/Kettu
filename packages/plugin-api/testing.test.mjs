@@ -453,6 +453,28 @@ test('files, programs and Git work on a computer the test makes up', async () =>
   await assert.rejects(reader.call('process.run', { command: 'ls' }), /"process.run"/)
 })
 
+test('a part of a file too short for its next character is refused', async () => {
+  const permissions = ['files.read']
+  const plugin = loadPluginFromSource(
+    { manifest: { name: 'parts', extensions: { 'sh.kettu': { permissions } } }, source: '' },
+    { files: { projects: { app: { 'smile.txt': '\u{1f642}abc' } } } },
+  )
+  /** @param {number} offset @param {number} length @returns {Promise<any>} */
+  const read = async (offset, length) => {
+    const options = { project: 'app', path: 'smile.txt', offset, length }
+    const part = /** @type {any} */ (await plugin.call('files.read', options))
+    return [part.text, part.nextOffset]
+  }
+  for (const length of [1, 2, 3]) {
+    await assert.rejects(read(0, length), /length is too short.*4 or more/)
+  }
+  await assert.rejects(read(1, 1), /middle of a character/)
+  assert.deepEqual(await read(0, 4), ['\u{1f642}', 4])
+  assert.deepEqual(await read(4, 1), ['a', 5])
+  assert.deepEqual(await read(6, 1), ['c', null])
+  assert.deepEqual(await read(7, 1), ['', null])
+})
+
 test('options Kettu refuses are refused with its words', async () => {
   const { calls } = JSON.parse(
     readFileSync(path.join(import.meta.dirname, 'capabilities.json'), 'utf8'),

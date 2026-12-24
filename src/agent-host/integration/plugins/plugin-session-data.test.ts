@@ -105,6 +105,27 @@ describe('plugin-session-data', () => {
     return [...parts.values()].map(({ name, text }) => ({ name, value: JSON.parse(text) }))
   }
 
+  it('tells a plugin of a role the user saves or deletes', async () => {
+    const host = await startTestHost({ pluginHost: true })
+    hosts.push(host)
+    const pluginId = await install(host, 'roles', ['workspace.read'])
+    const window = host.connect()
+    const told = () =>
+      seenBy(host, pluginId).filter(
+        (item) => item.name === 'workspace.changed' && item.value.lists.includes('roles'),
+      ).length
+    // Installing the plugin is a change of its own, told within a second.
+    await new Promise((done) => setTimeout(done, 2_500))
+    for (const change of [
+      () => window.request('roles.save', { slug: 'writer', title: 'Writer', body: 'Write.' }),
+      () => window.request('roles.delete', { slug: 'writer' }),
+    ]) {
+      const before = told()
+      await change()
+      await vi.waitFor(() => expect(told()).toBe(before + 1), { timeout: 10_000, interval: 100 })
+    }
+  })
+
   it('shows each plugin what its permissions say and nothing more', async () => {
     const host = await startTestHost({ pluginHost: true })
     hosts.push(host)

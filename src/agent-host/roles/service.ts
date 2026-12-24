@@ -48,6 +48,8 @@ export interface RolesDeps {
   plugins(): Promise<PluginResource[]>
   /** The skills and MCP servers the Marketplace keeps. */
   kept(): { skills: readonly KeptTool[]; mcp: readonly KeptTool[] }
+  /** The user's own roles were saved or deleted. */
+  changed?(): void
   log: LogFn
 }
 
@@ -522,6 +524,7 @@ export class RolesService {
       }
     }
 
+    this.deps.changed?.()
     const all = await this.entries()
     const saved = all.find((entry) => entry.origin.kind === 'user' && entry.name === params.slug)
     if (!saved) {
@@ -555,6 +558,7 @@ export class RolesService {
       }
       throw error
     }
+    this.deps.changed?.()
   }
 
   /** The role a reference names, the user's first when two share a name. */
