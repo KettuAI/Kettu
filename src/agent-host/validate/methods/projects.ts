@@ -592,6 +592,15 @@ export function projectsValidators(
         ref: o.ref === null || o.ref === undefined ? null : objectId(o, 'ref'),
       }
     },
+    'git.diffImages': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        path: gitPath(o, 'path'),
+        oldPath: o.oldPath === null || o.oldPath === undefined ? null : gitPath(o, 'oldPath'),
+        ref: o.ref === null || o.ref === undefined ? null : objectId(o, 'ref'),
+      }
+    },
     'git.branches': project,
     'git.graph': (params) => {
       const o = fields(params)
