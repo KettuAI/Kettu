@@ -9,6 +9,7 @@ import { botChannelChat, botChats, type Bot, type BotChat } from '@shared/bots'
 import {
   sameRoutineChat,
   type RoutineChat,
+  type RoutineChats,
   type RoutineDelivery,
   type RunDelivery,
 } from '@shared/routine-delivery'
@@ -87,18 +88,27 @@ export function resultsSinceMessage(entries: readonly ThreadEntry[]): ChannelRou
 export class RoutineResults {
   constructor(private readonly host: RoutineResultsHost) {}
 
-  /** The chats the owner may pick for a Routine of the Bot. */
-  async choices(botId: string): Promise<RoutineDelivery[]> {
+  /** The chats the owner may pick for a Routine of the Bot, and those that take no result. */
+  async choices(botId: string): Promise<Required<RoutineChats>> {
     await this.host.load()
     const bot = this.host.bots.get(botId)
-    return bot ? this.targetsOf(bot).map((target) => deliveryTo(target)) : []
+    const chats: Required<RoutineChats> = { targets: [], blocked: [] }
+    for (const target of bot ? this.targetsOf(bot) : []) {
+      const { cannotSend: why, updatePluginId } = target
+      const to = deliveryTo(target)
+      if (why) chats.blocked.push({ ...to, why, ...(updatePluginId ? { updatePluginId } : {}) })
+      else chats.targets.push(to)
+    }
+    return chats
   }
 
   /** The owner's pick with its names; throws when it is not among the Bot's chats now. */
   async pick(chat: RoutineChat): Promise<RoutineDelivery> {
-    const found = (await this.choices(chat.botId)).find((choice) => sameRoutineChat(choice, chat))
-    if (!found) throw new HostError('invalid_params', t('routines.chatGone'))
-    return found
+    const { targets, blocked } = await this.choices(chat.botId)
+    const found = targets.find((choice) => sameRoutineChat(choice, chat))
+    if (found) return found
+    const cannot = blocked.some((choice) => sameRoutineChat(choice, chat))
+    throw new HostError('invalid_params', t(cannot ? 'routines.chatBlocked' : 'routines.chatGone'))
   }
 
   /** Sends all of a run's result to the Routine's chat and says what became of it. */
@@ -166,9 +176,7 @@ export class RoutineResults {
   }
 
   private targetsOf(bot: Bot): ChannelPairedTarget[] {
-    return this.host.channels
-      .listPairedTargets(bot.id, botChats(bot))
-      .filter((target) => target.proactiveSend !== false)
+    return this.host.channels.listPairedTargets(bot.id, botChats(bot))
   }
 
   /** Puts what was sent into the chat's session, opened when nobody has written there yet. */

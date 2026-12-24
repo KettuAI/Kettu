@@ -28,6 +28,23 @@ export interface RoutineDelivery extends RoutineChat {
   chatTitle: string | null
 }
 
+/** Why a chat takes no result: its channel only answers messages, or wants one of its issues named. */
+export type RoutineChatBlock = 'reply_only' | 'needs_thread'
+
+/** A chat of the Bot's that cannot be picked. */
+export interface BlockedRoutineChat extends RoutineDelivery {
+  why: RoutineChatBlock
+  /** The channel's plugin, when a newer version of it can send there. */
+  updatePluginId?: string
+}
+
+/** The chats of a Bot, those its Routines can send to and the others. */
+export interface RoutineChats {
+  targets: RoutineDelivery[]
+  /** Absent from hosts before 0.1.106, which list all of them as targets. */
+  blocked?: BlockedRoutineChat[]
+}
+
 /** What became of a run's result: sent, sent in part, not sent, or its chat is no longer there. */
 export type RunDeliveryState = 'sent' | 'partial' | 'failed' | 'gone'
 

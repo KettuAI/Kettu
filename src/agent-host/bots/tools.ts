@@ -77,6 +77,7 @@ import type { BotChangeEntry, QuestionAnswer } from '@shared/thread'
 import type { Caller } from '../artifacts/tools'
 import { MAX_REPLY_LIMIT } from '../session-tools/limits'
 import { sliceReply } from '../session-tools/reply'
+import { sendFields } from './channels/send-block'
 import { resolveBotAgentSwitchSelection } from './agent-switch'
 import {
   BOT_CHANNEL_SEND_MAX_BODY_CHARS,
@@ -3149,7 +3150,7 @@ export class BotTools {
         ...(t.peerId ? [`peerId=${t.peerId}`] : []),
         ...(t.sendAs ? [`sendAs=${t.sendAs}`] : []),
         `active=${t.active}`,
-        ...(t.proactiveSend !== null ? [`proactiveSend=${t.proactiveSend}`] : []),
+        ...sendFields(t),
         ...(t.outboundFiles !== undefined ? [`files=${t.outboundFiles}`] : []),
       ]
       return `- ${t.channelTitle} (${fields.join(', ')})`
