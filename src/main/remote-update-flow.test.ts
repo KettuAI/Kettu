@@ -1947,9 +1947,11 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
         join(pendingDir, 'update-info.json'),
         '{"fileName":"Kettu-0.1.78-x64-setup.exe"}',
       )
+      const packageFile = join(pendingDir, 'Kettu-0.1.78-x64-setup.exe')
+      await writeFile(packageFile, 'beta')
       const clearHelper = vi.fn(async () => {})
       mockState.autoUpdater!.downloadedUpdateHelper = {
-        file: join(pendingDir, 'Kettu-0.1.78-x64-setup.exe'),
+        file: packageFile,
         clear: clearHelper,
       }
 
@@ -2002,9 +2004,10 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
       expect(updater.getStatus().state.kind).toBe('idle')
       expect(mockState.autoUpdater!.autoInstallOnAppQuit).toBe(false)
       await vi.waitFor(() => {
-        expect(clearHelper).toHaveBeenCalledTimes(1)
         expect(mockState.autoUpdater!.checkForUpdates).toHaveBeenCalledTimes(2)
       })
+      // Clearing the helper would empty the folder, whoever's the files in it are.
+      expect(clearHelper).not.toHaveBeenCalled()
       await expect(stat(pendingDir)).rejects.toThrow()
       expect(updater.getStatus().state.kind).toBe('idle')
       expect(mockState.autoUpdater!.autoInstallOnAppQuit).toBe(false)
