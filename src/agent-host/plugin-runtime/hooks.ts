@@ -10,7 +10,7 @@ import type { PluginControls } from '@shared/plugin-controls'
 import { PLUGIN_BEFORE_SEND_DEADLINE_MS } from '@shared/plugin-host'
 import { PLUGIN_REF_LIMITS, type PluginMentionRef } from '@shared/plugin-refs'
 import { hookPermissions, type PluginHookEvent } from '@shared/plugins'
-import { PLUGIN_VIEW_LIMITS } from '@shared/plugin-views'
+import { PLUGIN_VIEW_LIMITS, type PluginAsker } from '@shared/plugin-views'
 import type { PermissionOption, ToolEntry, ToolKind } from '@shared/thread'
 import type { PluginActivityFact } from './activity'
 import type { PluginRefs } from './refs'
@@ -419,13 +419,13 @@ export class PluginHooks {
    */
   async mentions(
     session: SessionSummary,
-    mentioned: readonly PluginMentionRef[],
+    mentioned: readonly (PluginMentionRef & PluginAsker)[],
   ): Promise<PluginAttachment[]> {
     if (session.origin !== 'user') return []
     const read = await Promise.all(
       mentioned.slice(0, PLUGIN_REF_LIMITS.perMessage).map(async (ref) => ({
         ref,
-        answer: await this.deps.refs.content(ref.pluginId, ref.source, ref.item),
+        answer: await this.deps.refs.content(ref.pluginId, ref.source, ref.item, ref.locale),
       })),
     )
     let room: number = PLUGIN_REF_LIMITS.total

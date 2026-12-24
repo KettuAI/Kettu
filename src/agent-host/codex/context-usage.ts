@@ -15,6 +15,7 @@ import {
   fileSource,
   resumeOffset,
   tailHash,
+  TooLargeError,
   zstdSource,
   type ByteSource,
 } from '../usage/lines'
@@ -519,6 +520,8 @@ export class CodexRolloutContextTracker {
   private offset = 0
   private tail: number | null = null
   private zstMtimeMs: number | null = null
+  /** Whether that compressed file is too large to read, which it stays until it changes. */
+  private tooLarge = false
   private cached: CodexContextUsageSnapshot | null = null
 
   reset(): void {
@@ -526,6 +529,7 @@ export class CodexRolloutContextTracker {
     this.offset = 0
     this.tail = null
     this.zstMtimeMs = null
+    this.tooLarge = false
     this.cached = null
   }
 
@@ -553,10 +557,20 @@ export class CodexRolloutContextTracker {
     }
 
     if (resolvedPath.endsWith('.zst')) {
-      if (this.zstMtimeMs === fileInfo.mtimeMs && this.cached) return this.cached
+      if (this.zstMtimeMs === fileInfo.mtimeMs && (this.cached || this.tooLarge)) return this.cached
       this.accumulator.reset()
       const source: ByteSource = zstdSource(resolvedPath)
-      await eachLine(source, 0, (line) => this.accumulator.feedLine(line))
+      try {
+        await eachLine(source, 0, (line) => this.accumulator.feedLine(line))
+      } catch (error) {
+        if (error instanceof TooLargeError) {
+          this.zstMtimeMs = fileInfo.mtimeMs
+          this.tooLarge = true
+          this.cached = null
+        }
+        throw error
+      }
+      this.tooLarge = false
       this.zstMtimeMs = fileInfo.mtimeMs
       this.cached = this.accumulator.snapshot()
       return this.cached

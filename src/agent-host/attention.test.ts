@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { attentionSoundScenario } from '@shared/attention'
 import { DEFAULT_NOTIFICATION_SOUNDS } from '@shared/notification-sounds'
-import type { PendingPermission, ThreadState, ToolEntry } from '@shared/thread'
+import type { PendingPermission, PendingQuestion, ThreadState, ToolEntry } from '@shared/thread'
 import {
   allowOnceOption,
   liveQuickOptions,
   replySummary,
+  requestParts,
   requestText,
   shouldSuppressBotWorkAttention,
   turnEndedSoundScenario,
@@ -212,6 +213,43 @@ describe('a request in a notification', () => {
     }
   })
 
+  it('tells what its text is made of, in the words the text has', () => {
+    const parts = (entry: ToolEntry | undefined) => {
+      const made = requestParts(entry, FOLDER)!
+      const { kind, ...rest } = made
+      for (const value of Object.values(rest)) {
+        expect(requestText(entry, FOLDER)).toContain(String(value))
+      }
+      return { kind, ...rest }
+    }
+    expect(parts(run('pnpm test'))).toEqual({ kind: 'run', command: 'pnpm test' })
+    expect(parts(run('\ncd app\nrm -r out\nls'))).toEqual({
+      kind: 'run',
+      command: 'cd app',
+      moreLines: 2,
+    })
+    expect(parts(tool({}))).toEqual({ kind: 'run', agentWords: 'Clean up old files' })
+    expect(parts(tool({ title: '' }))).toEqual({ kind: 'run' })
+    expect(parts(files('edit', '/work/app/a.ts', '/b.ts'))).toEqual({
+      kind: 'edit',
+      file: 'a.ts',
+      moreFiles: 1,
+    })
+    expect(parts(files('delete', '/etc/hosts'))).toEqual({ kind: 'delete', file: '/etc/hosts' })
+    expect(parts(files('move'))).toEqual({ kind: 'move', agentWords: 'Clean up old files' })
+    expect(parts(tool({ title: 'mcp__docs__list' }))).toEqual({
+      kind: 'use',
+      tool: 'mcp__docs__list',
+    })
+    expect(parts(tool({ question: 'Go on?' }))).toEqual({ kind: 'ask', question: 'Go on?' })
+    expect(parts(undefined)).toEqual({ kind: 'permission' })
+    // The agent's question alone has no words of Kettu's.
+    const question = { id: 'q', question: 'Which one?' } as unknown as PendingQuestion
+    expect(requestParts(tool({}), FOLDER, [question])).toBeNull()
+    const long = requestParts(run('x'.repeat(5000)), FOLDER)
+    expect(long).toEqual({ kind: 'run', command: `${'x'.repeat(399)}\u2026` })
+  })
+
   it('offers no Allow once where its text is a question or its request a plan', () => {
     const permission = { requestId: 'r', options, plan: { markdown: '# Plan' } }
     expect(
@@ -247,14 +285,17 @@ describe('a request in a notification', () => {
         allow: { optionId: 'once', name: 'Allow' },
         deny: { optionId: 'no', name: 'Deny' },
       },
+      parts: { kind: 'run', command: 'rm -r out' },
     })
     expect(notice('ls\nrm -r out')).toEqual({
       body: 'Wants to run ls \u2026 and 1 more line',
       request: { id: 'r' },
+      parts: { kind: 'run', command: 'ls', moreLines: 1 },
     })
     expect(notice()).toEqual({
       body: 'Wants to run a command. The agent says: Clean up old files',
       request: { id: 'r' },
+      parts: { kind: 'run', agentWords: 'Clean up old files' },
     })
   })
 })

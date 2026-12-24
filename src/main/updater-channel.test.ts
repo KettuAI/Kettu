@@ -1,0 +1,406 @@
+import { EventEmitter } from 'node:events'
+import { access, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { CancellationToken } from 'electron-updater'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
+import type { AppState, AppStateStore } from './app-state'
+import { partFilePaths } from './update-range-resume'
+
+type Channel = 'stable' | 'beta'
+
+const STABLE = '0.1.82'
+const BETA = '0.1.83-beta.1'
+/** Longer than any wait for a check or a download that never ends. */
+const LONG = 10 * 60 * 1000
+
+const packageName = (version: string): string => `Kettu-${version}-x64-setup.exe`
+
+interface Feed {
+  channel: Channel
+  answer(version: string): void
+  fail(error: Error): void
+}
+
+/**
+ * Behaves as electron-updater does where channels matter: checks share the one in progress, the
+ * feed is asked for its channel as the check starts, and a download takes the last release found.
+ */
+class FakeAutoUpdater extends EventEmitter {
+  logger: unknown = null
+  allowPrerelease = false
+  allowDowngrade = false
+  autoDownload = true
+  autoInstallOnAppQuit = true
+  disableDifferentialDownload = false
+  disableWebInstaller = false
+  netSession = { setProxy: vi.fn(async () => {}) }
+  setFeedURL = vi.fn()
+  quitAndInstall = vi.fn()
+  downloadedUpdateHelper: { file: string | null } | null = null
+  checkForUpdatesPromise: Promise<unknown> | null = null
+  updateInfoAndProvider: { info: { version: string } } | null = null
+  /** The checks that reached the feed, in order. */
+  feeds: Feed[] = []
+  downloads: string[] = []
+  pendingDir = ''
+  /** Leaves a started download running until it is cancelled. */
+  holdDownloads = false
+  ignoreCancel = false
+
+  checkForUpdates(): Promise<unknown> {
+    if (this.checkForUpdatesPromise) return this.checkForUpdatesPromise
+    const clear = (): void => {
+      this.checkForUpdatesPromise = null
+    }
+    this.checkForUpdatesPromise = this.doCheck().then(
+      (result) => {
+        clear()
+        return result
+      },
+      (error: Error) => {
+        clear()
+        this.emit('error', error)
+        throw error
+      },
+    )
+    return this.checkForUpdatesPromise
+  }
+
+  private async doCheck(): Promise<unknown> {
+    this.emit('checking-for-update')
+    const version = await new Promise<string>((resolve, reject) => {
+      this.feeds.push({ channel: mockState.feedChannel!(), answer: resolve, fail: reject })
+    })
+    const info = {
+      version,
+      files: [{ url: packageName(version), sha512: `sha-${version}`, size: 1000 }],
+      releaseNotes: null,
+    }
+    this.updateInfoAndProvider = { info }
+    this.emit('update-available', info)
+    return { isUpdateAvailable: true, updateInfo: info }
+  }
+
+  async downloadUpdate(token?: CancellationToken): Promise<string[]> {
+    const { version } = this.updateInfoAndProvider!.info
+    this.downloads.push(version)
+    const file = join(this.pendingDir, packageName(version))
+    await mkdir(this.pendingDir, { recursive: true })
+    await writeFile(file, version)
+    if (this.holdDownloads) {
+      await new Promise((_resolve, reject) => {
+        if (!this.ignoreCancel) token?.once('cancel', () => reject(new Error('cancelled')))
+      })
+    }
+    await writeFile(
+      join(this.pendingDir, 'update-info.json'),
+      JSON.stringify({ fileName: packageName(version) }),
+    )
+    this.downloadedUpdateHelper = { file }
+    this.emit('update-downloaded', { version, releaseNotes: null, downloadedFile: file })
+    return [file]
+  }
+}
+
+const mockState = vi.hoisted(() => ({
+  autoUpdater: null as FakeAutoUpdater | null,
+  feedChannel: null as (() => 'stable' | 'beta') | null,
+}))
+
+vi.mock('electron', async () => {
+  const { EventEmitter: Emitter } = await import('node:events')
+  return {
+    app: Object.assign(new Emitter(), {
+      name: 'Kettu',
+      isPackaged: true,
+      getVersion: () => '0.1.81',
+      getPath: () => '/tmp/kettu-updater-channel-test',
+      commandLine: { hasSwitch: () => false, getSwitchValue: () => '' },
+    }),
+    autoUpdater: new Emitter(),
+    BrowserWindow: { getAllWindows: () => [], getFocusedWindow: () => null },
+    dialog: { showMessageBox: vi.fn(async () => ({ response: 1 })) },
+    shell: { openPath: vi.fn(async () => '') },
+  }
+})
+
+vi.mock('./auto-updater', () => ({
+  loadAutoUpdater: async () => ({
+    autoUpdater: mockState.autoUpdater!,
+    CancellationToken,
+    CancellationError: class CancellationError extends Error {},
+    Provider: class {},
+  }),
+}))
+
+vi.mock('./update-provider', () => ({
+  sourcesProvider: (_provider: unknown, _token: unknown, deps: { channel: () => Channel }) => {
+    mockState.feedChannel = deps.channel
+    return class {}
+  },
+}))
+
+vi.mock('./events', () => ({ broadcast: vi.fn() }))
+
+vi.stubEnv('MAIN_VITE_UPDATE_MODE', 'install')
+
+const { Updater } = await import('./updater')
+const realTimeout = globalThis.setTimeout
+
+const exists = (path: string): Promise<boolean> =>
+  access(path).then(
+    () => true,
+    () => false,
+  )
+
+describe('switching the update channel (#10805)', () => {
+  let cacheDir: string
+  let userDataDir: string
+  let pendingDir: string
+  let auto: FakeAutoUpdater
+
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    cacheDir = await mkdtemp(join(tmpdir(), 'kettu-channel-cache-'))
+    userDataDir = await mkdtemp(join(tmpdir(), 'kettu-channel-data-'))
+    pendingDir = join(cacheDir, 'pending')
+    auto = mockState.autoUpdater = new FakeAutoUpdater()
+    auto.pendingDir = pendingDir
+  })
+
+  afterEach(async () => {
+    vi.useRealTimers()
+    await rm(cacheDir, { recursive: true, force: true })
+    await rm(userDataDir, { recursive: true, force: true })
+  })
+
+  function start(channel: Channel, automatic: SettingsFile['updates']['automatic'] = 'download') {
+    let settings: SettingsFile = {
+      ...DEFAULT_SETTINGS,
+      updates: { ...DEFAULT_SETTINGS.updates, channel, automatic },
+    }
+    const state = {
+      lastRunVersion: '0.1.81',
+      dismissedUpdate: null,
+      skippedUpdate: null,
+      updateAfterMove: null,
+      updateSources: null,
+      notifiedUpdate: null,
+      stableCheck: null as AppState['stableCheck'],
+    }
+    const updater = new Updater({
+      appState: {
+        get: () => state,
+        update: (changes: Partial<AppState>) => Object.assign(state, changes),
+      } as unknown as AppStateStore,
+      settings: () => settings,
+      platform: 'win32',
+      userDataDir,
+      cacheDir,
+      requestRestart: () => true,
+      waitableSessions: async () => 0,
+      requestMove: () => false,
+    })
+    const switchTo = (next: Channel): void => {
+      settings = { ...settings, updates: { ...settings.updates, channel: next } }
+      updater.settingsChanged(settings, new Set(['updates']))
+    }
+    return { updater, state, switchTo }
+  }
+
+  /** Lets the promises and file calls under way finish; the fake clock stands still. */
+  async function settle(): Promise<void> {
+    for (let i = 0; i < 8; i++) await new Promise((resolve) => realTimeout(resolve, 4))
+  }
+
+  async function check(updater: InstanceType<typeof Updater>): Promise<void> {
+    void updater.check()
+    await settle()
+  }
+
+  it('drops the result of a check the switch interrupted and checks the new channel', async () => {
+    const { updater, state, switchTo } = start('beta')
+    await check(updater)
+    switchTo('stable')
+    await settle()
+    // The user's own check does not take over the old one either.
+    await check(updater)
+    expect(auto.feeds.map((feed) => feed.channel)).toEqual(['beta'])
+
+    auto.feeds[0]!.answer(BETA)
+    await settle()
+    expect(auto.downloads).toEqual([])
+    expect(state.stableCheck).toBeNull()
+    expect(auto.feeds.map((feed) => feed.channel)).toEqual(['beta', 'stable'])
+
+    auto.feeds[1]!.answer(STABLE)
+    await settle()
+    expect(auto.downloads).toEqual([STABLE])
+    expect(updater.getStatus().state).toMatchObject({ kind: 'ready', version: STABLE })
+    expect(state.stableCheck).toMatchObject({ latest: STABLE })
+  })
+
+  it('checks only the last channel after switching there and back', async () => {
+    const { updater, switchTo } = start('beta')
+    await check(updater)
+    switchTo('stable')
+    await settle()
+    switchTo('beta')
+    await settle()
+    switchTo('stable')
+    await settle()
+    auto.feeds[0]!.answer(BETA)
+    await settle()
+    expect(auto.feeds.map((feed) => feed.channel)).toEqual(['beta', 'stable'])
+    auto.feeds[1]!.answer(STABLE)
+    await settle()
+    expect(auto.downloads).toEqual([STABLE])
+    expect(updater.getStatus()).toMatchObject({
+      channel: 'stable',
+      state: { kind: 'ready', version: STABLE },
+    })
+  })
+
+  it('goes on when the interrupted check fails, without showing its error', async () => {
+    const { updater, switchTo } = start('beta')
+    await check(updater)
+    switchTo('stable')
+    auto.feeds[0]!.fail(new Error('beta feed is down'))
+    await settle()
+    expect(updater.getStatus().state.kind).toBe('checking')
+    expect(auto.feeds.map((feed) => feed.channel)).toEqual(['beta', 'stable'])
+    auto.feeds[1]!.answer(STABLE)
+    await settle()
+    expect(auto.downloads).toEqual([STABLE])
+  })
+
+  it('stops waiting for a check that never ends, and still ignores it when it does', async () => {
+    const { updater, switchTo } = start('beta', 'notify')
+    await check(updater)
+    switchTo('stable')
+    await settle()
+    expect(auto.feeds).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(LONG)
+    await settle()
+    expect(auto.feeds.map((feed) => feed.channel)).toEqual(['beta', 'stable'])
+
+    auto.feeds[1]!.answer(STABLE)
+    await settle()
+    expect(updater.getStatus().state).toMatchObject({ kind: 'available', version: STABLE })
+    // The Beta feed answers after all: neither its event nor what the updater kept of it counts.
+    auto.feeds[0]!.answer(BETA)
+    await settle()
+    expect(updater.getStatus().state).toMatchObject({ kind: 'available', version: STABLE })
+    void updater.download()
+    await settle()
+    expect(auto.downloads).toEqual([STABLE])
+  })
+
+  it.each([
+    ['beta', 'stable', BETA, STABLE],
+    ['stable', 'beta', STABLE, BETA],
+  ] as const)(
+    'cancels a %s download on a switch to %s and deletes only that package',
+    async (from, to, old, next) => {
+      const { updater, switchTo } = start(from)
+      auto.holdDownloads = true
+      await check(updater)
+      auto.feeds[0]!.answer(old)
+      await settle()
+      expect(updater.getStatus().state).toMatchObject({ kind: 'downloading', version: old })
+      const other = join(pendingDir, 'someone-elses-file.exe')
+      await writeFile(other, 'keep')
+      const resumeDir = join(cacheDir, 'resume')
+      const part = partFilePaths(resumeDir, {
+        version: old,
+        fileName: packageName(old),
+        expectedHash: `sha-${old}`,
+      }).partPath
+      await mkdir(resumeDir)
+      await writeFile(part, 'half')
+      await writeFile(join(resumeDir, 'other.part'), 'keep')
+
+      auto.holdDownloads = false
+      switchTo(to)
+      await settle()
+      expect(await readdir(pendingDir)).toEqual(['someone-elses-file.exe'])
+      expect(await readdir(resumeDir)).toEqual(['other.part'])
+      expect(auto.feeds.map((feed) => feed.channel)).toEqual([from, to])
+      auto.feeds[1]!.answer(next)
+      await settle()
+      expect(auto.downloads).toEqual([old, next])
+      expect(updater.getStatus().state).toMatchObject({ kind: 'ready', version: next })
+      expect(await exists(other)).toBe(true)
+    },
+  )
+
+  it('stops waiting for a download that ignores its cancellation', async () => {
+    const { updater, switchTo } = start('beta')
+    auto.holdDownloads = true
+    auto.ignoreCancel = true
+    await check(updater)
+    auto.feeds[0]!.answer(BETA)
+    await settle()
+    switchTo('stable')
+    await settle()
+    await vi.advanceTimersByTimeAsync(LONG)
+    await settle()
+    expect(auto.feeds.map((feed) => feed.channel)).toEqual(['beta', 'stable'])
+    expect(await exists(pendingDir)).toBe(false)
+  })
+
+  it('discards a Beta that waits for its restart, but nothing outside its folder', async () => {
+    const { updater, switchTo } = start('beta')
+    await check(updater)
+    auto.feeds[0]!.answer(BETA)
+    await settle()
+    expect(updater.getStatus().state).toMatchObject({ kind: 'ready', version: BETA })
+    expect(auto.autoInstallOnAppQuit).toBe(true)
+    // The updater names a file elsewhere: it is not one Kettu downloaded.
+    const outside = join(userDataDir, packageName(BETA))
+    await writeFile(outside, 'keep')
+    auto.downloadedUpdateHelper = { file: outside }
+
+    switchTo('stable')
+    expect(auto.autoInstallOnAppQuit).toBe(false)
+    await settle()
+    expect(await exists(pendingDir)).toBe(false)
+    expect(await exists(outside)).toBe(true)
+    expect(auto.downloadedUpdateHelper).toBeNull()
+    auto.feeds[1]!.answer(STABLE)
+    await settle()
+    expect(updater.getStatus().state).toMatchObject({ kind: 'ready', version: STABLE })
+  })
+
+  it.skipIf(process.platform === 'win32')('deletes nothing through a linked folder', async () => {
+    const { updater, switchTo } = start('beta')
+    await check(updater)
+    auto.feeds[0]!.answer(BETA)
+    await settle()
+    const elsewhere = join(userDataDir, 'elsewhere')
+    await mkdir(elsewhere)
+    await writeFile(join(elsewhere, packageName(BETA)), 'keep')
+    await rm(pendingDir, { recursive: true })
+    await symlink(elsewhere, pendingDir)
+    switchTo('stable')
+    await settle()
+    expect(await readdir(elsewhere)).toEqual([packageName(BETA)])
+  })
+
+  it('keeps a stable update that waits for its restart until Beta has a newer one', async () => {
+    const { updater, switchTo } = start('stable')
+    await check(updater)
+    auto.feeds[0]!.answer(STABLE)
+    await settle()
+    switchTo('beta')
+    await settle()
+    expect(updater.getStatus().state).toMatchObject({ kind: 'ready', version: STABLE })
+    expect(await exists(join(pendingDir, packageName(STABLE)))).toBe(true)
+    expect(auto.feeds.map((feed) => feed.channel)).toEqual(['stable', 'beta'])
+    auto.feeds[1]!.answer(BETA)
+    await settle()
+    expect(updater.getStatus().state).toMatchObject({ kind: 'ready', version: BETA })
+  })
+})

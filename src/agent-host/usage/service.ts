@@ -7,6 +7,7 @@ import type { AgentId } from '@shared/thread'
 import type { ScanProgress } from '@shared/usage'
 import { startWalFolding, type WalFoldingOptions } from '../wal'
 import { UsageDb } from './db'
+import { FailedReads } from './failed-reads'
 import { releasePeerLogs } from './log-owners'
 import type { LogReader, ScanContext } from './model'
 import type { ScanRequest, ScanResult, UsageReply, UsageRequest } from './protocol'
@@ -65,6 +66,9 @@ function throttle(run: () => void, ms: number): { call(): void; flush(): void } 
   }
 }
 
+/** How many messages of the readers are remembered. */
+const MOST_SAID = 2_000
+
 export function startUsageService(
   file: string,
   readers: readonly LogReader[],
@@ -88,6 +92,15 @@ export function startUsageService(
   let progress: ScanProgress | null = null
   const progressed = throttle(() => reply({ type: 'progress', progress }), NOTICE_MS)
   let scanning: AbortController | null = null
+  // What reading the logs said, so that the scans after it do not say it again.
+  const said = new Set<string>()
+  const logOnce: typeof log = (level, message) => {
+    if (said.has(message)) return
+    if (said.size >= MOST_SAID) said.clear()
+    said.add(message)
+    log(level, message)
+  }
+  const failedPeerLogs = new FailedReads()
   // Scans run one after another; a request during one waits for it.
   let queue: Promise<unknown> = Promise.resolve()
   const readerCache = new Map<AgentId, LogReader>(readers.map((reader) => [reader.agentId, reader]))
@@ -174,10 +187,16 @@ export function startUsageService(
     let cancelled = false
     try {
       try {
-        const released = await releasePeerLogs(store, request, resolveReader, {
-          signal: controller.signal,
-          log,
-        })
+        const released = await releasePeerLogs(
+          store,
+          request,
+          resolveReader,
+          {
+            signal: controller.signal,
+            log: logOnce,
+          },
+          failedPeerLogs,
+        )
         if (released > 0) changed.call()
       } catch (error) {
         if (controller.signal.aborted) return { results, cancelled: true }
@@ -213,7 +232,7 @@ export function startUsageService(
             progress!.doneBytes += bytes
             progressed.call()
           },
-          log: (level, message) => log(level, `${agentId}: ${message}`),
+          log: (level, message) => logOnce(level, `${agentId}: ${message}`),
         }
         try {
           results.push({ agentId, found: await reader.scan(context), error: null })
@@ -223,7 +242,7 @@ export function startUsageService(
             break
           }
           const message = (error as Error)?.message ?? String(error)
-          log('warn', `Reading ${agentId}'s logs failed: ${message}`)
+          logOnce('warn', `Reading ${agentId}'s logs failed: ${message}`)
           results.push({ agentId, found: null, error: message })
         }
       }
@@ -270,6 +289,7 @@ export function startUsageService(
             ? () => scan(store, request)
             : async () => {
                 store.removeLogs(request.agentId, request.includeAdded)
+                said.clear()
                 // Reset cached reader state (such as Codex deferred rollouts) before re-import.
                 const base = readers.find((reader) => reader.agentId === harnessOf(request.agentId))
                 if (request.agentId !== base?.agentId) readerCache.delete(request.agentId)

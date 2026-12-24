@@ -9,6 +9,7 @@ import { openPluginHome } from '@renderer/features/slots/plugin-home'
 import { openLead } from '@renderer/features/slots/slot-items'
 import { useShownWindowEntries } from '@renderer/features/slots/use-entries'
 import { errorMessage, hostAt } from '@renderer/lib/host'
+import { currentLocale } from '@renderer/lib/i18n'
 import { haystackOf, type SearchEntry } from './search-model'
 
 const DEBOUNCE_MS = 200
@@ -79,7 +80,12 @@ export function usePluginResults(query: string): { rows: SearchEntry[]; searchin
       for (const name of names.split(',')) {
         const [hostId, entry] = name.split('|') as [string, string]
         const [pluginId, entryId] = entry.split('/') as [string, string]
-        void hostAt(hostId || null, 'plugins.slotSearch', { pluginId, entryId, query: asked })
+        void hostAt(hostId || null, 'plugins.slotSearch', {
+          pluginId,
+          entryId,
+          query: asked,
+          locale: currentLocale(),
+        })
           .catch((error: unknown): PluginSlotSearchResult => ({
             ok: false,
             error: { code: 'request_failed', detail: errorMessage(error) },

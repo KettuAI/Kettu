@@ -2,6 +2,7 @@
 // show them, the requests that wait with the options the island may answer, the summary, and
 // every word in the current language. The helper sorts, counts and words nothing itself.
 
+import { createHash } from 'node:crypto'
 import { basename, isAbsolute, relative } from 'node:path'
 import {
   showsFailure,
@@ -61,6 +62,9 @@ const IDLE_ROWS = 6
 const IDLE_WITHIN_MS = 24 * 60 * 60_000
 const MAX_REQUEST_LINES = 6
 const MAX_LINE_CHARS = 300
+/** The longest text a request is sent whole with, and what all of a view's requests share. */
+const MAX_WHOLE_CHARS = 20_000
+const MAX_WHOLE_TOTAL_CHARS = 200_000
 
 /** What one host reports, as the bridge keeps it. */
 export interface HostState {
@@ -120,6 +124,8 @@ export interface SentRequest {
   projectPath: string
   /** The text it was sent with, which an answer that allows it is about. */
   lines: readonly string[]
+  /** The `whole` it was sent with; null for a request that was not sent whole. */
+  whole: string | null
 }
 
 export interface BuiltView {
@@ -213,13 +219,21 @@ function clip(text: string): string {
 }
 
 /** A command's lines as they are written, without the empty ones; a very long one is cut. */
-function commandLines(command: string): string[] {
+function shortLines(command: string): string[] {
   return command
     .split('\n')
     .filter((line) => line.trim())
     .map((line) =>
       line.length > MAX_LINE_CHARS ? `${cutText(line, MAX_LINE_CHARS - 1)}…` : line.trimEnd(),
     )
+}
+
+/** A text's lines just as they are, but for the empty ones around it. */
+function wholeLines(text: string): string[] {
+  return text
+    .replace(/^(?:[^\S\n]*\n)+/, '')
+    .trimEnd()
+    .split('\n')
 }
 
 /** A file as the project names it, or as it is when it lies outside. */
@@ -279,7 +293,7 @@ function toolLine(
 
 function pendingToolLine(tool: PendingTool, projectPath: string): string {
   if (tool.toolKind === 'execute' && !mcpName(tool.title)) {
-    const lines = commandLines(commandOf(tool.rawInput) ?? '')
+    const lines = shortLines(commandOf(tool.rawInput) ?? '')
     if (lines.length === 0) return islandT('line.runUnsaid')
     const command = clip(lines[0]!)
     return islandT('line.run', { command: lines.length > 1 ? `${command} …` : command })
@@ -312,18 +326,22 @@ function allows(
 
 /**
  * Whether an answer to a request as it was sent may still allow what waits now: the request may
- * have changed since the island drew it. An answer that allows nothing always may.
+ * have changed since the island drew it, and one sent whole is allowed only with word that all of
+ * it was on screen. An answer that allows nothing always may.
  */
 export function mayStillAnswer(
   sent: SentRequest,
   optionId: string,
   pending: PendingRequest,
+  seen?: string,
 ): boolean {
   const answer = sent.answers.get(optionId)
   if (!answer) return false
   if (pending.kind !== 'tool' || pending.permission.plan) return true
   if (!allows(pending.permission.options, answer)) return true
-  const now = buildRequest(pending, sent.sessionId, '', sent.projectPath, null)
+  if (sent.whole !== null && seen !== sent.whole) return false
+  const room = sent.whole === null ? 0 : MAX_WHOLE_CHARS
+  const now = buildRequest(pending, sent.sessionId, '', sent.projectPath, null, room)
   return (
     now.answers.has(optionId) &&
     now.request.lines.length === sent.lines.length &&
@@ -336,13 +354,17 @@ interface BuiltRequest {
   answers: Map<string, HostAnswer>
 }
 
-/** A request as the island shows it, with the calls its options make. */
+/**
+ * A request as the island shows it, with the calls its options make. `room` is how long a text may
+ * be to go whole, 0 for a helper that draws only a few lines.
+ */
 function buildRequest(
   pending: PendingRequest,
   sessionId: string,
   rowKey: string,
   projectPath: string,
   askedAt: number | null,
+  room: number,
 ): BuiltRequest {
   const key = `${rowKey}#${pending.entryId}`
   const answers = new Map<string, HostAnswer>()
@@ -424,6 +446,12 @@ function buildRequest(
         lines: string[],
         code: boolean,
       ): BuiltRequest => {
+        if (text !== null && text.length <= room && howShown(text, true) === 'whole') {
+          const built = make('permission', title, [], code, options)
+          const all = wholeLines(text)
+          const whole = createHash('sha256').update(all.join('\n')).digest('hex').slice(0, 32)
+          return { ...built, request: { ...built.request, lines: all, whole } }
+        }
         const fits = lines.length <= MAX_REQUEST_LINES && fitsCard(lines, code)
         const shown = howShown(text, fits)
         if (shown === 'whole') return make('permission', title, lines, code, options)
@@ -448,14 +476,12 @@ function buildRequest(
       if (mcp) {
         const command = mcpCommand(tool.rawInput)
         if (command === null) return make('permission', mcp, [], false, options)
-        return permit(mcp, command, commandLines(command), true)
+        return permit(mcp, command, shortLines(command), true)
       }
       const title = islandT(`request.tool.${TOOL_KEY[tool.toolKind]}`)
       if (tool.toolKind === 'execute') {
         const command = commandOf(tool.rawInput)
-        return command === null
-          ? unsaid(title)
-          : permit(title, command, commandLines(command), true)
+        return command === null ? unsaid(title) : permit(title, command, shortLines(command), true)
       }
       const files = FILE_KINDS.has(tool.toolKind) ? filesOf(tool) : []
       if (files.length === 0) {
@@ -841,6 +867,7 @@ export function buildView(
   update: UpdateStatus | null = null,
   limitView: LimitView = 'used',
   lines: readonly PlacedEntry[] = [],
+  wholeText = false,
 ): BuiltView {
   const owners = new Map<SessionSummary, HostState>()
   const hostsById = new Map<string, HostState>()
@@ -877,6 +904,7 @@ export function buildView(
   const rowMap = new Map<string, { hostKey: string; sessionId: string }>()
   const requests: IslandRequest[] = []
   const sent = new Map<string, SentRequest>()
+  let room = wholeText ? MAX_WHOLE_TOTAL_CHARS : 0
   const requestOwners = new Map<string, RequestOwner>()
   const listedIn = new Map<SessionSummary, IslandGroup>()
   for (const s of groups.needsYou) listedIn.set(s, 'needs_you')
@@ -908,7 +936,11 @@ export function buildView(
         row.key,
         requestProject,
         waiting.askedAt[pending.entryId] ?? null,
+        Math.min(room, MAX_WHOLE_CHARS),
       )
+      if (built.request.whole) {
+        room -= built.request.lines.reduce((sum, line) => sum + line.length + 1, 0)
+      }
       requests.push(built.request)
       sent.set(built.request.key, {
         hostKey: state.key,
@@ -917,6 +949,7 @@ export function buildView(
         answers: built.answers,
         projectPath: requestProject,
         lines: built.request.lines,
+        whole: built.request.whole ?? null,
       })
       requestOwners.set(built.request.key, {
         hostKey: state.key,
@@ -1045,6 +1078,7 @@ function sameRequest(a: IslandRequest, b: IslandRequest): boolean {
     a.kind !== b.kind ||
     a.title !== b.title ||
     a.code !== b.code ||
+    a.whole !== b.whole ||
     a.askedAt !== b.askedAt ||
     a.lines.length !== b.lines.length ||
     a.options.length !== b.options.length

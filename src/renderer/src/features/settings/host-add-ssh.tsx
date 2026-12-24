@@ -355,6 +355,7 @@ export function SshAddressFields({
             readOnly={working}
             autoFocus
             aria-invalid={problems.address || undefined}
+            aria-describedby={problems.addressPort ? errorId : undefined}
             placeholder={t('hosts.add.ssh.placeholder')}
             spellCheck={false}
             autoComplete="off"
@@ -381,7 +382,7 @@ export function SshAddressFields({
           />
         </SettingsField>
       </div>
-      {problems.port && (
+      {(problems.port || problems.addressPort) && (
         <p id={errorId} role="alert" className="kettu-sd__error">
           {t('hosts.add.ssh.manual.portInvalid')}
         </p>

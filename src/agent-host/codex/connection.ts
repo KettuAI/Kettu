@@ -73,6 +73,7 @@ import {
   planName,
   rateLimitsPlanType,
 } from './account'
+import { ActiveThreads } from './active-threads'
 import { isAsyncQuestion, type AsyncQuestionItem } from './async-questions'
 import {
   asyncQuestionApproval,
@@ -1081,6 +1082,7 @@ export class CodexConnection implements AgentConnection {
   private readonly subagentTitles = new Map<string, string>()
   /** 当前各线程正阻塞等待用户确认的审批请求数，用于避免切换模式时与阻塞审批互锁。 */
   private readonly openApprovals = new Map<string, number>()
+  private readonly activeThreads = new ActiveThreads()
   /** Who waits for `thread/closed`, by thread. */
   private readonly closedWaiters = new Map<string, Set<() => void>>()
   /** The models as last listed, which each turn's service tier is read from. */
@@ -1413,6 +1415,7 @@ export class CodexConnection implements AgentConnection {
         authStatus: true,
         steering: true,
         quietSteering: true,
+        stepSteering: true,
         rewind: true,
         additionalDirectories: true,
         mcpHttp: true,
@@ -2113,6 +2116,7 @@ export class CodexConnection implements AgentConnection {
       ...developerInstructions(options),
       excludeTurns: true,
     })
+    this.activeThreads.note(threadId, response.thread.status)
     const resumedKnown = known && followSeen ? { ...known, mode: modeFromPolicy(response) } : known
     const baseSettings: Settings | undefined =
       resumedKnown && codexProvider
@@ -3916,9 +3920,8 @@ export class CodexConnection implements AgentConnection {
         this.countTokens(threadId, p)
         break
       case 'thread/status/changed':
-        this.threads
-          .get(threadId)
-          ?.watch?.((p.status as ThreadStatus).type === 'active' ? 'active' : 'inactive')
+        this.activeThreads.note(threadId, p.status as ThreadStatus)
+        this.threads.get(threadId)?.watch?.(this.activeThreads.state(threadId))
         break
       case 'thread/settings/updated': {
         const settings = (p.threadSettings ?? null) as {
@@ -4091,7 +4094,8 @@ export class CodexConnection implements AgentConnection {
     let answer: PermissionAnswer
     try {
       // Nothing of Codex's waits on the answer; the host settles the request when it must.
-      answer = await target.requestPermission(approval.request, new AbortController().signal)
+      const request = this.activeThreads.mark(threadId, record.running, approval.request)
+      answer = await target.requestPermission(request, new AbortController().signal)
     } catch {
       return
     }
@@ -4569,7 +4573,8 @@ export class CodexConnection implements AgentConnection {
     this.openApprovals.set(threadId, (this.openApprovals.get(threadId) ?? 0) + 1)
     let answer: PermissionAnswer
     try {
-      answer = await target.requestPermission(approval.request, signal)
+      const request = this.activeThreads.mark(threadId, record.running, approval.request)
+      answer = await target.requestPermission(request, signal)
     } catch (error) {
       if (approval.settled) {
         const out: MapperOutput = { patches: [], effects: [] }
