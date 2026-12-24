@@ -54,6 +54,36 @@ export class SignInMissingError extends UsageReadError {
   }
 }
 
+/**
+ * Only the harness's short-lived token ran out: its next run renews it with the refresh token it
+ * holds. Kettu never does, since a renewal replaces that token and could sign the harness out.
+ */
+export class RenewalDueError extends UsageReadError {
+  constructor(vendor: string) {
+    super(t('usageRead.signInExpired', { vendor }))
+  }
+}
+
+/** Why a token past its time cannot be used: due for renewal, or without one, signed out. */
+export function tokenExpired(vendor: string, refreshToken: unknown): UsageReadError {
+  return typeof refreshToken === 'string' && refreshToken.trim()
+    ? new RenewalDueError(vendor)
+    : new UsageReadError(t('usageRead.signInExpired', { vendor }))
+}
+
+/** Asks with a token still in its time, so a vendor that answers 401 wants a new sign-in. */
+export async function askWithLiveToken(
+  request: VendorRequest,
+  place: SignInPlace,
+): Promise<unknown> {
+  try {
+    return await askVendor(request, place)
+  } catch (error) {
+    if (!(error instanceof UsageReadError) || error.status !== 401) throw error
+    throw new UsageReadError(t('usageRead.signInExpired', { vendor: request.vendor }), 401)
+  }
+}
+
 const TIMEOUT_MS = 10_000
 
 /** A variable of the agent's environment, trimmed; undefined when unset or blank. */

@@ -2892,6 +2892,47 @@ describe('a turn', () => {
     await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
   })
 
+  it('gives a quiet note with the next tool result, and drops it with its turn', async () => {
+    let query!: FakeQuery
+    s.sdk.script = (q) => {
+      query = q
+      q.running()
+    }
+    const note = [{ type: 'text' as const, text: '<kettu-plan>\nOld\n</kettu-plan>' }]
+    const quiet = { interSession: true, quiet: true }
+    const toolEnds = (agent?: string) =>
+      s.sdk.last.options.hooks!.PostToolUse![0]!.hooks[0]!(
+        {
+          hook_event_name: 'PostToolUse',
+          session_id: sessionId,
+          tool_name: 'Bash',
+          tool_use_id: 'tool-1',
+          ...(agent ? { agent_id: agent } : {}),
+        },
+        'tool-1',
+        { signal: new AbortController().signal },
+      )
+    const turn = s.connection.prompt(sessionId, [{ type: 'text', text: 'start' }])
+    await settle()
+    expect(await s.connection.steer(sessionId, note, quiet)).toBe('injected')
+    await settle()
+    // No message goes in, which would stop the tool.
+    expect(query.inputs).toHaveLength(1)
+    expect(await toolEnds('subagent-1')).toEqual({})
+    expect(await toolEnds()).toEqual({
+      hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: note[0]!.text },
+    })
+    expect(await toolEnds()).toEqual({})
+    await s.connection.steer(sessionId, note, quiet)
+    query.finish()
+    await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+    const next = s.connection.prompt(sessionId, [{ type: 'text', text: 'next' }])
+    await settle()
+    expect(await toolEnds()).toEqual({})
+    query.finish()
+    await next
+  })
+
   it('interrupts a turn that is stopped, which ends cancelled', async () => {
     s.sdk.script = (query) => query.running()
     s.sdk.onInterrupt = (query) => query.finish({ terminal_reason: 'aborted_streaming' })

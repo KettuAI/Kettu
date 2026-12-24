@@ -964,6 +964,28 @@ describe('stopping and steering', () => {
     expect(pi.sent('prompt')[1]).toMatchObject({ message: 'What did I say?' })
   })
 
+  it("gives a quiet note back to no queue, neither the session's nor as a turn of its own", async () => {
+    const { connection, spawned, cwd } = await connect()
+    const { sessionId } = await connection.newSession(cwd)
+    const seen = watch()
+    connection.register(sessionId, seen.target)
+    const pi = spawned[0]!
+    const note = text('<kettu-plan>\nThe plan is old.\n</kettu-plan>')
+    for (const stop of [true, false]) {
+      pi.runs.push([{ type: 'agent_start' }])
+      const turn = connection.prompt(sessionId, text('Work'))
+      await tick()
+      await connection.steer(sessionId, note, { interSession: true, quiet: true })
+      if (stop) await connection.cancel(sessionId)
+      else pi.send({ type: 'agent_settled', aborted: false })
+      await turn
+      await tick()
+    }
+    expect(pi.queue).toEqual([])
+    expect(seen.requeued).toEqual([])
+    expect(pi.sent('prompt')).toHaveLength(2)
+  })
+
   it('takes no message into a session without a running turn', async () => {
     const { connection, spawned, cwd } = await connect()
     const { sessionId } = await connection.newSession(cwd)
