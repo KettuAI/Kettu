@@ -85,6 +85,10 @@
 .app-region-drag .avs-bar__left {
   padding-right: var(--bar-room);
 }
+/* Transient save text borrows that trailing drag-room padding so the title and place stay still. */
+.app-region-drag .avs-bar__left > :is(.avs-ver[data-save], .avs-ver-failed):last-child {
+  margin-right: calc(-1 * var(--bar-room));
+}
 .avs-bar__right {
   justify-content: flex-end;
 }
@@ -121,11 +125,27 @@
 .avs-ruler i[data-key='control'] {
   width: var(--avs-ctl);
 }
-.avs-ruler i:is([data-key='count'], [data-key^='version'], [data-key='timed'], [data-key='sub']) {
+.avs-ruler
+  i:is(
+    [data-key='count'],
+    [data-key^='version'],
+    [data-key='timed'],
+    [data-key='saving'],
+    [data-key='saved'],
+    [data-key='sub']
+  ) {
   font-weight: var(--weight-normal);
   font-variant-numeric: tabular-nums;
 }
-.avs .avs-ruler i:is([data-key='count'], [data-key^='version'], [data-key='timed']) {
+.avs
+  .avs-ruler
+  i:is(
+    [data-key='count'],
+    [data-key^='version'],
+    [data-key='timed'],
+    [data-key='saving'],
+    [data-key='saved']
+  ) {
   font-size: var(--text-small);
 }
 .avs-ruler i[data-key='cap'] {
@@ -386,7 +406,7 @@ button.avs-bar__switch:hover,
   background: color-mix(in srgb, var(--artifact-writing) 14%, transparent);
   color: var(--artifact-writing);
 }
-.avs-btn.avs-ver {
+.avs .avs-btn.avs-ver {
   padding: 0 6px;
   font-size: var(--text-small);
   font-weight: var(--weight-normal);
@@ -407,7 +427,7 @@ button.avs-bar__switch:hover,
   color: color-mix(in srgb, var(--attention) 80%, var(--text-primary));
 }
 .avs-btn.avs-ver[data-save] {
-  gap: 5px;
+  gap: 4px;
 }
 .avs-btn.avs-ver[data-save='pending'] {
   color: var(--text-tertiary);

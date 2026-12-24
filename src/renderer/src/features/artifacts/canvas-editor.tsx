@@ -1223,27 +1223,28 @@ export const CanvasEditor = memo(function CanvasEditor({
       setSpaceHeld(false)
       return
     }
+    // Capture-phase Escape cancels an active frame drag or marquee BEFORE ArtifactViewer's
+    // bubble-phase Escape handler can clear selection or close cards.
+    const onDragEscapeCapture = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return
+      const activeDrag = drag.current
+      if (!activeDrag || activeDrag.kind === 'pan') return
+      drag.current = null
+      setPanning(false)
+      setDraggingFrames(false)
+      if (activeDrag.kind === 'frames') {
+        for (const node of activeDrag.nodes) node.style.translate = ''
+        renderGuides(guidesRef.current, [])
+      } else if (activeDrag.kind === 'marquee') {
+        if (marqueeRef.current) marqueeRef.current.hidden = true
+        setSelection(activeDrag.beforeMarquee)
+      }
+      event.preventDefault()
+      event.stopImmediatePropagation()
+    }
     const onWinKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
       if (!stage.current || stage.current.offsetParent === null) return
-
-      // Escape during an active frame drag or marquee cancels it in place without saving.
-      if (event.key === 'Escape' && drag.current && drag.current.kind !== 'pan') {
-        const activeDrag = drag.current
-        drag.current = null
-        setPanning(false)
-        setDraggingFrames(false)
-        if (activeDrag.kind === 'frames') {
-          for (const node of activeDrag.nodes) node.style.translate = ''
-          renderGuides(guidesRef.current, [])
-        } else if (activeDrag.kind === 'marquee') {
-          if (marqueeRef.current) marqueeRef.current.hidden = true
-          setSelection(activeDrag.beforeMarquee)
-        }
-        event.preventDefault()
-        event.stopPropagation()
-        return
-      }
 
       const active = document.activeElement
       const viewerRoot = root.current?.closest('.avs') ?? root.current
@@ -1340,10 +1341,12 @@ export const CanvasEditor = memo(function CanvasEditor({
         setSpaceHeld(false)
       }
     }
+    window.addEventListener('keydown', onDragEscapeCapture, true)
     window.addEventListener('keydown', onWinKeyDown)
     window.addEventListener('keyup', onWinKeyUp)
     window.addEventListener('blur', onWinBlur)
     return () => {
+      window.removeEventListener('keydown', onDragEscapeCapture, true)
       window.removeEventListener('keydown', onWinKeyDown)
       window.removeEventListener('keyup', onWinKeyUp)
       window.removeEventListener('blur', onWinBlur)

@@ -234,6 +234,8 @@ function Bar(props: BarProps) {
     ['version', versionShort],
     ['versionOnly', versionOnly],
     ['timed', versionTimed],
+    ['saving', t('edit.saving')],
+    ['saved', version ? t('edit.saved', { version: version.number }) : null],
     ['present', t('viewer.present')],
     ['export', t('doc.export.button')],
     // The word on Share changes with who can open the page: the longest one sets its room.
@@ -361,7 +363,7 @@ function Bar(props: BarProps) {
                 const failed = activeSave.save
                 return (
                   <span className="avs-ver-failed" role="alert" title={failed.error}>
-                    <Icon icon={Alert02Icon} size={16} stroke={1.9} />
+                    <Icon icon={Alert02Icon} size={14} stroke={1.9} />
                     <span>{failed.text ?? t('edit.notSaved')}</span>
                     {failed.retry !== false && (
                       <button
@@ -386,7 +388,7 @@ function Bar(props: BarProps) {
                       : null
               const saveText =
                 save && saveFullText
-                  ? wide
+                  ? wide && fit.saveWords
                     ? saveFullText
                     : save.state === 'pending'
                       ? versionShort
@@ -414,9 +416,9 @@ function Bar(props: BarProps) {
                   >
                     {save?.state === 'pending' && <span aria-hidden className="avs-ver__dot" />}
                     {save?.state === 'saved' && (
-                      <Icon icon={CheckmarkCircle02Icon} size={16} stroke={1.9} />
+                      <Icon icon={CheckmarkCircle02Icon} size={14} stroke={1.9} />
                     )}
-                    {save?.state === 'undone' && <Icon icon={Undo02Icon} size={16} stroke={1.9} />}
+                    {save?.state === 'undone' && <Icon icon={Undo02Icon} size={14} stroke={1.9} />}
                     <span>{saveText ?? versionWords}</span>
                     {!save && version.unseen && <span aria-hidden className="avs-dot" />}
                   </TooltipTrigger>
