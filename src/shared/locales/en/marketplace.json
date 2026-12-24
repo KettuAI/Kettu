@@ -5356,7 +5356,8 @@
     },
     "toast": {
       "sent": "{{name}} is on its way. Its card in the session shows how it went.",
-      "textKept": "{{name}} is published, but your changes to its text aren’t on it yet: {{reason}}"
+      "textKept": "{{name}} is published, but your changes to its text aren’t on it yet: {{reason}}",
+      "shotsKept": "{{name}} is published, but not every screenshot is on it: {{reason}}"
     },
     "bar": {
       "first": "First publish",
@@ -5492,6 +5493,8 @@
     },
     "shots": {
       "remove": "Remove screenshot",
+      "nth": "Screenshot {{n}} of {{count}}",
+      "move": "Drag to reorder",
       "none": "No screenshots",
       "add": "Add screenshot",
       "fromFolder": "Add screenshots once the listing is published, or name them in .kettu/listing.json",
