@@ -1,3 +1,5 @@
+import { lazySoon } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown01Icon,
@@ -81,9 +83,12 @@ import { changeRowMenuModel, isChangeDeleted, type ChangeRowMenuModel } from './
 import { DiffBlock } from './diff-block'
 import { PANEL } from './helpers'
 import { ThemedChanges } from './themed-changes'
-import { TurnUndoDialog } from './turn-undo-dialog'
 import { cachedStats, diffsSettled, useDiffStats } from './use-diff-stats'
 import { rowGlide } from '@renderer/lib/row-glide'
+
+const TurnUndoDialog = lazySoon(() =>
+  import('./turn-undo-dialog').then((module) => ({ default: module.TurnUndoDialog })),
+)
 
 // A file with a Preview button is one row with it.
 const glideFiles = rowGlide(
@@ -390,14 +395,16 @@ export const ChangesCard = memo(function ChangesCard({
   }
 
   const dialog = !botWork && (
-    <TurnUndoDialog
-      open={undoOpen}
-      onOpenChange={setUndoOpen}
-      sessionId={sessionId}
-      projectPath={projectPath}
-      toolIds={toolIds}
-      onApplied={() => setUndoneLocally(true)}
-    />
+    <PartBoundary>
+      <TurnUndoDialog
+        open={undoOpen}
+        onOpenChange={setUndoOpen}
+        sessionId={sessionId}
+        projectPath={projectPath}
+        toolIds={toolIds}
+        onApplied={() => setUndoneLocally(true)}
+      />
+    </PartBoundary>
   )
   // What a theme's card has in either layout.
   const drawn = {

@@ -702,6 +702,10 @@ export interface Live {
   agyPoisonedProcess: boolean
   /** Agent ID for which this live session already emitted the silent Antigravity MCP-block notice. */
   agyMcpNoticeAgentId: AgentId | null
+  /** The MCP problems the thread already has a notice of. */
+  mcpNoticed: Set<string>
+  /** The MCP problems the agent was told of, by the turn whose prompt told it. */
+  mcpTold: Map<string, string>
   /** The version of the harness's program its agent runs, when the agent says. */
   harnessVersion: string | null
   /**

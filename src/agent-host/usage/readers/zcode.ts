@@ -11,6 +11,7 @@ import { DatabaseSync, type SQLOutputValue, type StatementSync } from 'node:sqli
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
 import { getEnv } from '../../find-command'
+import { FailedReads } from '../failed-reads'
 import { unchanged } from '../lines'
 import {
   normalizeModel,
@@ -349,6 +350,9 @@ function readDatabase(
 }
 
 export function createZCodeReader(agentId: AgentId = AGENT_ID): LogReader {
+  const failed = new FailedReads()
+  // The databases with a session that could not be read.
+  const partly = new FailedReads()
   return {
     agentId,
 
@@ -371,6 +375,7 @@ export function createZCodeReader(agentId: AgentId = AGENT_ID): LogReader {
         const rawCursor = context.cursor(cursorId)
         const cursor = rawCursor && rawCursor.agentId === agentId ? rawCursor : null
         if (unchanged(cursor, change.size, change.mtimeNs)) continue
+        if (partly.waits(file, change)) continue
         pending.push({ file, change, cursorId })
       }
 
@@ -386,6 +391,7 @@ export function createZCodeReader(agentId: AgentId = AGENT_ID): LogReader {
         context.signal.throwIfAborted()
         const fallbackAt = Number(item.change.mtimeNs / 1_000_000n)
         try {
+          failed.recall(item.file, item.change)
           if (readDatabase(item.file, agentId, fallbackAt, context)) {
             context.commit([], {
               id: item.cursorId,
@@ -396,10 +402,11 @@ export function createZCodeReader(agentId: AgentId = AGENT_ID): LogReader {
               tail: null,
               state: null,
             })
-          }
+          } else await partly.add(item.file, new Error('sessions left out'), item.change)
         } catch (error) {
+          if (!context.signal.aborted) await failed.add(item.file, error, item.change)
           if (!isBusy(error)) throw error
-          context.log('info', `The database is busy; it is read again at the next scan`)
+          context.log('info', `${item.file} is busy; it is read again later`)
         } finally {
           context.done(item.change.bytes)
         }

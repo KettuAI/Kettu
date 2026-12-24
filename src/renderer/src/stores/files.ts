@@ -31,6 +31,7 @@ import {
 import { botWorkspaceHost, errorCode, errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
+import { KeepTrying, timedOut } from '@renderer/lib/keep-trying'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { invalidateFilePreviewCache } from '@renderer/features/files/file-hover-cache'
@@ -1169,9 +1170,13 @@ export function ensureLinkChecked(
 const UNWATCH_DELAY_MS = 1000
 const unwatching = new Map<string, ReturnType<typeof setTimeout>>()
 
+const hostWatches = new KeepTrying()
+
 function watchOnHost(projectPath: string): void {
   // A host from before `files.watch` refreshes on focus and git status alone.
-  void host('files.watch', { projectPath }).catch(() => {})
+  void hostWatches.start(projectPath, () => host('files.watch', { projectPath }), {
+    again: timedOut,
+  })
 }
 
 /**
@@ -1207,6 +1212,7 @@ export function watchFiles(projectPath: string): () => void {
       projectPath,
       setTimeout(() => {
         unwatching.delete(projectPath)
+        hostWatches.stop(projectPath)
         void host('files.unwatch', { projectPath }).catch(() => {})
       }, UNWATCH_DELAY_MS),
     )
