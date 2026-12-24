@@ -83,8 +83,11 @@ export function FileSlot({
       },
     }
   }, [id, root, path, sessionId])
-  // A binary file has no version of its own, so its size stands for one.
-  const version = content?.kind === 'text' ? content.version : (content?.kind ?? '')
+  // An older host gives only a text's version, so the size stands for one of any other file.
+  const version =
+    content && 'version' in content && typeof content.version === 'string'
+      ? content.version
+      : (content?.kind ?? '')
   const size = content && 'size' in content ? content.size : 0
   return (
     <SlotView
