@@ -1076,7 +1076,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       file: marketKeysFile(options.dataPath),
       cipher: NO_SYSTEM_ENCRYPTION,
       plainTextAllowed: true,
-      servers: () => settings.get().marketplace.mcp,
+      servers: () => settings.marketServers(),
       changed: (contents) => {
         hosts?.marketKeysChanged(contents)
         configSync?.localChanged()

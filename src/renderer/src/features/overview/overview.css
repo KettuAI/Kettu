@@ -221,9 +221,29 @@
   grid-template-columns: auto 1fr auto;
 }
 
+.k-ov-topbar[data-fold~='name'] .k-ov-topbar__left {
+  padding-right: var(--bar-room);
+}
+
 .k-ov-topbar[data-fold~='name'] :is(.k-ov-topbar__icon, .k-ov-topbar__title, .k-ov-host-btn),
 .k-ov-topbar[data-fold~='name'] .k-ov-seg-count--muted {
   display: none;
+}
+
+.k-ov-topbar[data-fold~='tabs'] .k-ov-topbar__center > * {
+  width: 100%;
+  min-width: 0;
+}
+.k-ov-topbar[data-fold~='tabs'] .k-ov-topbar__center button {
+  flex: 0 1 auto;
+  min-width: 0;
+  padding-inline: 5px;
+}
+.k-ov-topbar[data-fold~='tabs'] .k-ov-seg-label {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* ==========================================================================
@@ -2835,6 +2855,11 @@
 
   .k-ov-topbar[data-cornered] {
     padding-left: var(--corner-inset);
+  }
+
+  /* Without the name there is still room to drag the window by. */
+  .k-ov-topbar__left {
+    padding-right: var(--bar-room);
   }
 
   .k-ov-topbar__icon,

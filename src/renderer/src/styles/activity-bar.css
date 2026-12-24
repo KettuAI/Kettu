@@ -110,7 +110,6 @@
   border-radius: 10px;
   color: var(--muted);
   cursor: default;
-  -webkit-app-region: no-drag;
   transition:
     background-color var(--duration-sm) ease,
     color var(--duration-sm) ease;

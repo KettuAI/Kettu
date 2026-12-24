@@ -1,3 +1,4 @@
+import { isWeb } from '@renderer/lib/platform'
 import { onThemeStyleChange } from '@renderer/lib/theme-style'
 import { createShellResizeDeferrer, type ShellResizeDeferrer } from './shell-resize'
 
@@ -13,6 +14,9 @@ export const TOP_BAR_CHROME_GAP = 10
 /** 右侧单个快捷工具按钮的占位宽度（px）及为标题预留的最小宽度（px）。 */
 export const TOP_BAR_TOOL_SLOT = 30
 export const TOP_BAR_TOOL_RESERVE = 150
+
+/** What a title bar keeps free to drag the window by (px); the same as `--bar-room`. */
+export const TOP_BAR_DRAG_ROOM = isWeb ? 0 : 48
 
 /** 供外层容器测宽与单测桩共用的轻量元素接口。 */
 export interface TopBarContainerLike {
@@ -163,7 +167,12 @@ export function computeTopBarToolSlots(
   barReserve = TOP_BAR_TOOL_RESERVE,
 ): number {
   const room =
-    metrics.outerWidth - metrics.padLeft - metrics.padRight - metrics.cornerSpace - barReserve
+    metrics.outerWidth -
+    metrics.padLeft -
+    metrics.padRight -
+    metrics.cornerSpace -
+    barReserve -
+    TOP_BAR_DRAG_ROOM
   return Math.max(0, Math.floor(room / toolSlot) - fixedSlots)
 }
 
@@ -392,3 +401,9 @@ export function subscribeTopBarOuterMetrics(
     }
   }
 }
+
+/**
+ * The group with a bar's title before its BarRoom: it is cut off before the room shrinks, down to
+ * its mark, the start of the title and the menu after it.
+ */
+export const BAR_TITLE = isWeb ? 'min-w-0' : 'min-w-[calc(84px*var(--ui-scale))] shrink-1000'

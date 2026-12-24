@@ -44,7 +44,7 @@ export interface WebPushSenderOptions {
   /** The push service no longer takes the device's subscription. */
   gone(deviceId: string, endpoint: string): void
   log: LogFn
-  fetch?: typeof fetch
+  fetch: typeof fetch
   now?: () => number
   retry?: Partial<PushRetry>
 }
@@ -70,7 +70,7 @@ export class WebPushSender {
   constructor(private readonly options: WebPushSenderOptions) {
     this.retry = { ...RETRY, ...options.retry }
     this.now = options.now ?? Date.now
-    this.fetch = options.fetch ?? fetch
+    this.fetch = options.fetch
   }
 
   send(job: WebAlert): void {

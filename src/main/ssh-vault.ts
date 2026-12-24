@@ -45,6 +45,7 @@ import {
 import { isBlockedExecutablePath, isLocalAbsolutePath } from './executable-path'
 import { quarantineFile, readJsonFile, writeFileAtomic } from './json-file'
 import type { Logger } from './log'
+import { noteUnread } from './unread-files'
 import {
   defaultSshConfigFile,
   listSshConfigEntries,
@@ -232,6 +233,8 @@ export class SshVault {
   private servers: ManagedSshServer[]
   private credentials: SshCredentialMeta[]
   private writeQueue: Promise<void> = Promise.resolve()
+  /** The file is there but could not be read, so nothing is saved to it. */
+  private unread = false
   private readonly knownHostsFile: string
   private readonly sshConfigOptions?: SshConfigLocationOptions
 
@@ -315,10 +318,16 @@ export class SshVault {
         return vault
       }
     }
-    const reason = read.kind === 'unreadable' ? `: ${read.reason}` : ''
-    options.log.warn(`ssh-servers.json is invalid${reason}; quarantining`)
-    await quarantineFile(options.file)
-    return new SshVault(
+    if (read.kind === 'failed') {
+      options.log.error(
+        `Could not read ssh-servers.json: ${read.reason}; it stays as it is and nothing is saved to it`,
+      )
+    } else {
+      const reason = read.kind === 'unreadable' ? `: ${read.reason}` : ''
+      options.log.warn(`ssh-servers.json is invalid${reason}; quarantining`)
+      await quarantineFile(options.file)
+    }
+    const vault = new SshVault(
       options.file,
       knownHostsFile,
       options.secrets,
@@ -333,6 +342,21 @@ export class SshVault {
       },
       sshConfigLocation,
     )
+    if (read.kind === 'failed') {
+      noteUnread(options.file, async () => {
+        const again = await SshVault.load(options)
+        if (again.unread) return false
+        vault.unread = false
+        vault.enabled = again.enabled
+        vault.configSignInMigrated = again.configSignInMigrated
+        vault.servers = again.servers
+        vault.credentials = again.credentials
+        vault.onChanged(vault.snapshot())
+        return true
+      })
+      vault.unread = true
+    }
+    return vault
   }
 
   /**
@@ -1548,7 +1572,8 @@ export class SshVault {
   }
 
   private async persistAndEmit(): Promise<void> {
-    const run = (): Promise<void> => {
+    const run = async (): Promise<void> => {
+      if (this.unread) return
       const fileData: VaultFile = {
         version: 1,
         enabled: this.enabled,

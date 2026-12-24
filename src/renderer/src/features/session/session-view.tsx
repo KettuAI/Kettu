@@ -32,7 +32,7 @@ import { FloatingBoardStage } from '@renderer/features/board/floating-board-stag
 import { ClosePaneButton } from '@renderer/features/shell/header-tools'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { SHEET_INSIDE_RADIUS } from '@renderer/features/shell/sheet'
-import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
+import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
 import { usePane } from '@renderer/features/split/pane-context'
 import { StepSentBack } from '@renderer/features/tasks/step-crumb'
 import { ProjectConfigSkippedBanner } from './project-config-banner'
@@ -178,10 +178,10 @@ export function SessionView({
           header
         ) : embedded ? null : (
           <TopBar cornered={pane?.cornered}>
-            <span className="flex-1" />
-            <NoDrag className="kp-bar-tools">
+            <BarRoom />
+            <BarGroup className="kp-bar-tools">
               <ClosePaneButton />
-            </NoDrag>
+            </BarGroup>
           </TopBar>
         )}
         <ColumnScroller>

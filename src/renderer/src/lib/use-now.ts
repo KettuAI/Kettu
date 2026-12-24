@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { clearBeat, setBeatInterval } from './beat'
 import { isPageHidden, subscribePageVisibility } from './page-visibility'
 
 /**
@@ -8,7 +9,7 @@ import { isPageHidden, subscribePageVisibility } from './page-visibility'
 function makeClock(period: number) {
   let now = Date.now()
   const listeners = new Set<() => void>()
-  let timer: ReturnType<typeof setInterval> | undefined
+  let timer: number | undefined
   let stopVisibility: (() => void) | undefined
 
   const emit = (): void => {
@@ -18,12 +19,12 @@ function makeClock(period: number) {
 
   const startTimer = (): void => {
     if (timer || listeners.size === 0 || isPageHidden()) return
-    timer = setInterval(emit, period)
+    timer = setBeatInterval(emit, period)
   }
 
   const stopTimer = (): void => {
     if (!timer) return
-    clearInterval(timer)
+    clearBeat(timer)
     timer = undefined
   }
 

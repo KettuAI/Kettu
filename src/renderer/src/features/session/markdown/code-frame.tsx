@@ -11,7 +11,7 @@ import {
 import { TextWrapIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import { CodeBlock, useIsCodeFenceIncomplete, type ExtraProps } from 'streamdown'
+import { useIsCodeFenceIncomplete, type ExtraProps } from 'streamdown'
 import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import { nextCodeBlockFoldOverride, resolveCodeBlockFold } from '@shared/code-block-fold'
@@ -21,6 +21,7 @@ import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { useSettingsStore } from '@renderer/stores/settings-store'
 import { TurnDots } from '../turn-dots'
 import { BlockAction, BlockCopy, BlockFrame, BlockSpacer } from './block-frame'
+import { CodeBody } from './code-body'
 import { fenceFileName, fenceLanguage, fenceStartLine } from './code-meta'
 import { CommandBar } from './command-bar'
 import { isCommandLanguage, useSessionPlatform } from './command'
@@ -200,9 +201,10 @@ export function CodeFrame({
           <BlockCopy text={code} label={t('block.copy')} />
         </div>
       )}
-      <CodeBlock
+      <CodeBody
         code={shown}
         language={lang}
+        wrap={wrap}
         isIncomplete={isIncomplete}
         lineNumbers={!compact}
         startLine={startLine}

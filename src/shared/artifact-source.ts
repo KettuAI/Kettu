@@ -110,8 +110,13 @@ function readAttributes(
 /**
  * Calls `visit` with each start tag written in the HTML, in order, outside comments and the text
  * of raw text elements such as scripts, styles and text areas; `visit` returning false stops.
+ * `visitEnd` gets the end tags of all other elements, by lowercase name and the offset of their `<`.
  */
-export function eachStartTag(html: string, visit: (tag: StartTag) => boolean | void): void {
+export function eachStartTag(
+  html: string,
+  visit: (tag: StartTag) => boolean | void,
+  visitEnd?: (name: string, start: number) => void,
+): void {
   const n = html.length
   let i = 0
   while (i < n) {
@@ -128,6 +133,10 @@ export function eachStartTag(html: string, visit: (tag: StartTag) => boolean | v
       // An end tag, a doctype or a processing instruction: no element starts in it.
       const end = html.indexOf('>', lt + 2)
       if (end < 0) return
+      if (visitEnd && next === 0x2f) {
+        const name = /^[a-z][^\s/>]*/i.exec(html.slice(lt + 2, end))
+        if (name) visitEnd(name[0].toLowerCase(), lt)
+      }
       i = end + 1
       continue
     }

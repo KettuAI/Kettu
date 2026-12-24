@@ -1828,6 +1828,10 @@ export interface SessionSummary {
   modelWait?: TurnWaitState | null
   // How its last turn ended; null while a turn runs and before any ended; absent from older hosts
   lastTurn?: LastTurn | null
+  // When the user last wrote in it themselves, starting a turn or joining one, by its computer's
+  // clock: after `lastTurn.endedAt`, the running turn is theirs; null when they never did; absent
+  // from hosts before 0.1.104
+  userTurnAt?: number | null
   // Background work currently running for this session (between turns and during active turns);
   // null when nothing runs in the background; absent from older hosts
   stillRunning?: StillRunning | null

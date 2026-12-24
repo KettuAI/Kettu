@@ -82,6 +82,7 @@ import { useMarketplaceScopeInfo } from './multi-host'
 import { subscribeQuickAgents, type QuickAgentsTarget } from './quick-agents'
 import { serverSubject } from './tile-art'
 import { ItemTile } from './tiles'
+import { clearBeat, setBeatInterval } from '@renderer/lib/beat'
 
 /** Mounted once inside MarketplacePage so toast actions can open the right Agents dialog. */
 export function QuickAgentsHost() {
@@ -196,8 +197,8 @@ function DeviceExpiryLine({ service, expiresAt }: { service: string; expiresAt: 
   const { t } = useTranslation('marketplace')
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1000)
-    return () => window.clearInterval(timer)
+    const timer = setBeatInterval(() => setNow(Date.now()), 1000)
+    return () => clearBeat(timer)
   }, [])
   const remaining = expiresAt - now
   return (

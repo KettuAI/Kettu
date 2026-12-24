@@ -2918,6 +2918,8 @@
       "startedBody": "{{host}} 上线了，「{{title}}」已开始。",
       "deliveryStuckTitle": "{{bot}} 的交付等你处理",
       "deliveryStuckBody": "“{{title}}”没交付完，改动还在工作树里。",
+      "stillRunning": "会话还在运行，没有丢弃这次改动。工作树和分支都没有动。",
+      "wentOn": "这次交付之后已经继续处理，这张卡片不再适用。工作树和分支都没有动。",
       "expiredTitle": "{{bot}} 的活过期了",
       "expiredBody": "{{host}} 24 小时内没有上线，「{{title}}」已过期。",
       "approvalExpiredBody": "「{{title}}」24 小时没人回答，已过期。",

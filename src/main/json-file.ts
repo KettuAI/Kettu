@@ -1,18 +1,42 @@
 import { mkdir, open, readFile, rename } from 'node:fs/promises'
 import { basename, dirname, extname, join } from 'node:path'
-import { describeError, type Logger } from './log'
+import type { Logger } from './log'
 
 export type JsonReadResult =
-  { kind: 'missing' } | { kind: 'ok'; value: unknown } | { kind: 'unreadable'; reason: string }
+  | { kind: 'missing' }
+  | { kind: 'ok'; value: unknown }
+  /** It was read and is not JSON. */
+  | { kind: 'unreadable'; reason: string }
+  /** It is there but could not be read, which says nothing of what it holds: never replace it. */
+  | { kind: 'failed'; reason: string }
 
-/** Reads and parses a JSON file. A missing file is not an error; a malformed one is reported. */
+/** The waits between tries of a read that fails, about a second in all. */
+const READ_RETRY_MS = [50, 100, 150, 300, 400]
+
+/** Says a file could not be read, to those that cannot go on without what it holds. */
+export class UnreadFileError extends Error {
+  constructor(path: string, reason: string) {
+    super(`Could not read ${path}: ${reason}`)
+    this.name = 'UnreadFileError'
+  }
+}
+
+/**
+ * Reads and parses a JSON file. A missing file is not an error; a malformed one is reported. A
+ * read that fails, as while another program holds the file, is tried again for about a second.
+ */
 export async function readJsonFile(path: string): Promise<JsonReadResult> {
   let text: string
-  try {
-    text = await readFile(path, 'utf8')
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { kind: 'missing' }
-    return { kind: 'unreadable', reason: describeError(error) }
+  for (let attempt = 0; ; attempt++) {
+    try {
+      text = await readFile(path, 'utf8')
+      break
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { kind: 'missing' }
+      const wait = READ_RETRY_MS[attempt]
+      if (wait === undefined) return { kind: 'failed', reason: (error as Error).message }
+      await sleep(wait)
+    }
   }
   try {
     return { kind: 'ok', value: JSON.parse(text) as unknown }
@@ -134,6 +158,7 @@ export class JsonFileWriter {
   private retryTimer: NodeJS.Timeout | null = null
   private failures = 0
   private running: Promise<WriteOutcome> | null = null
+  private held = false
 
   constructor(
     private readonly path: string,
@@ -148,7 +173,17 @@ export class JsonFileWriter {
     return this.pending !== null || this.running !== null
   }
 
+  /** Saves nothing from now on, as the file holds what could not be read. */
+  hold(): void {
+    this.held = true
+  }
+
+  release(): void {
+    this.held = false
+  }
+
   schedule(value: unknown): void {
+    if (this.held) return
     this.generation++
     this.pending = { value, generation: this.generation }
     if (this.timer) clearTimeout(this.timer)

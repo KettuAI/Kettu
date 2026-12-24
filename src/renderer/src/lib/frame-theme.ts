@@ -55,14 +55,3 @@ export function readFrameTheme(names: readonly string[]): FrameThemeValues {
   }
   return { mode: dark ? 'dark' : 'light', tokens }
 }
-
-/** Calls `changed` whenever the window's theme may be another one, until it is taken back. */
-export function watchFrameTheme(changed: () => void): () => void {
-  if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') return () => {}
-  const observer = new MutationObserver(changed)
-  observer.observe(document.documentElement, {
-    attributes: true,
-    attributeFilter: ['data-theme', 'class', 'style'],
-  })
-  return () => observer.disconnect()
-}

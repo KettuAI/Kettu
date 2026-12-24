@@ -86,7 +86,8 @@ import { useNarrowWindow } from '@renderer/features/shell/narrow'
 import { RowEndContext } from '@renderer/features/shell/corner'
 import { SHEET, SHEET_PANEL } from '@renderer/features/shell/sheet'
 import { TITLE_FIELD, TITLE_NAME } from '@renderer/features/shell/title-name'
-import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
+import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
+import { BAR_TITLE } from '@renderer/features/shell/top-bar-layout'
 import { useRenaming } from '@renderer/features/sidebar/use-renaming'
 import { errorMessage, host, hostAt, sessionHost, taskHost } from '@renderer/lib/host'
 import { sendErrorMessage, sendOnce } from '@renderer/lib/send-once'
@@ -452,7 +453,7 @@ function TaskBar({
   const progress = progressText(task)
   return (
     <TopBar>
-      <NoDrag className="min-w-0 gap-2 overflow-x-clip">
+      <BarGroup className={cn('gap-2 overflow-x-clip', BAR_TITLE)}>
         <span className="grid w-4 shrink-0 place-items-center">
           <TaskRing task={task} size={16} />
         </span>
@@ -517,9 +518,9 @@ function TaskBar({
           {progress && <span className="ks-chip__dim tabular-nums">{progress}</span>}
         </span>
         <TaskState task={task} />
-      </NoDrag>
-      <span className="flex-1" />
-      <NoDrag className="flex shrink-0 items-center gap-1.5">
+      </BarGroup>
+      <BarRoom />
+      <BarGroup className="flex shrink-0 items-center gap-1.5">
         <SegmentedControl
           aria-label={t('page.view')}
           variant="tray"
@@ -548,7 +549,7 @@ function TaskBar({
             />
           )}
         </Button>
-      </NoDrag>
+      </BarGroup>
       <CancelTaskDialog task={task} open={cancelling} onOpenChange={setCancelling} />
       <DeleteTasksDialog
         tasks={[task]}

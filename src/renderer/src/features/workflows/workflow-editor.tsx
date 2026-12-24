@@ -101,10 +101,10 @@ import { useNarrowWindow } from '@renderer/features/shell/narrow'
 import { RowEndContext } from '@renderer/features/shell/corner'
 import { SHEET, SHEET_PANEL } from '@renderer/features/shell/sheet'
 import { TITLE_FIELD, TITLE_NAME } from '@renderer/features/shell/title-name'
-import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
+import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { dialogOpen } from '@renderer/lib/overlay-layers'
-import { isMod } from '@renderer/lib/platform'
+import { isMod, isWeb } from '@renderer/lib/platform'
 import { placeCaret, pressPoint, type CaretPoint } from '@renderer/lib/rename-caret'
 import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
 import { layoutStorage } from '@renderer/lib/storage'
@@ -122,6 +122,11 @@ import { StepInspector, type InspectorTab, type StepInspectorHandle } from './st
 import { YamlPane, type YamlPaneFocusRequest } from './yaml-pane'
 
 const INSPECT_CACHE_MAX = 8
+
+// The desktop's bar keeps room to drag the window by, which its buttons make up for when it is short.
+const TIGHT_GROUP = isWeb ? undefined : '@max-[45rem]/top-bar:gap-0.5'
+const TIGHT_BUTTON = isWeb ? undefined : '@max-[45rem]/top-bar:px-1.5'
+const SAVE_WORD = isWeb ? '@max-[36rem]/top-bar:hidden' : '@max-[56rem]/top-bar:hidden'
 const inspectCache = new Map<string, ReturnType<typeof inspectWorkflowYaml>>()
 
 function inspectWorkflowYamlCached(text: string): ReturnType<typeof inspectWorkflowYaml> {
@@ -907,7 +912,7 @@ export default function WorkflowEditorPage({
     >
       {/* 顶栏：左区 overflow-x-clip + 点击编辑自适应标题；右区配合 @container/top-bar 渐进降级零撞车 */}
       <TopBar>
-        <NoDrag className="min-w-0 flex-1 gap-1.5 overflow-x-clip">
+        <BarGroup className="min-w-0 flex-1 gap-1.5 overflow-x-clip">
           <Button
             variant="quiet"
             size="icon-sm"
@@ -971,9 +976,11 @@ export default function WorkflowEditorPage({
                 <span className="@max-[42rem]/top-bar:hidden">{t('editor.validShort')}</span>
               </span>
             ))}
-        </NoDrag>
+        </BarGroup>
+        {/* The bar's gaps on both sides are part of the room, which this full bar is short of. */}
+        <BarRoom fixed={isWeb || narrow} className="-mx-2.5 grow-0" />
 
-        <NoDrag className="flex shrink-0 items-center gap-1.5">
+        <BarGroup className={cn('flex shrink-0 items-center gap-1.5', TIGHT_GROUP)}>
           <SegmentedControl<EditorViewMode>
             aria-label={t('editor.modeVisual')}
             variant="tray"
@@ -991,6 +998,7 @@ export default function WorkflowEditorPage({
           <Button
             size="sm"
             variant={needsSave ? 'default' : 'outline'}
+            className={TIGHT_BUTTON}
             disabled={saving || !editorReady || !!inspection.syntaxError}
             title={
               saving
@@ -1002,7 +1010,7 @@ export default function WorkflowEditorPage({
             onClick={() => void saveAndApprove(false)}
           >
             <Glyph icon={Shield01Icon} size={12} />
-            <span className="@max-[36rem]/top-bar:hidden">
+            <span className={SAVE_WORD}>
               {saving
                 ? t('editor.saving')
                 : needsSave
@@ -1013,6 +1021,7 @@ export default function WorkflowEditorPage({
 
           <Button
             size="sm"
+            className={TIGHT_BUTTON}
             disabled={saving || !editorReady || totalErrors > 0}
             title={t('editor.runNow')}
             onClick={() => void runNow()}
@@ -1072,11 +1081,16 @@ export default function WorkflowEditorPage({
             title={isInspectorShown ? t('editor.closeInspector') : t('editor.openInspector')}
             aria-pressed={editorReady && isInspectorShown}
             onClick={toggleInspector}
-            className={cn('shrink-0', editorReady && isInspectorShown && 'bg-hover text-primary')}
+            className={cn(
+              'shrink-0',
+              editorReady && isInspectorShown && 'bg-hover text-primary',
+              // Beside the editor the inspector has a close button of its own.
+              !isWeb && !narrow && isInspectorShown && '@max-[36rem]/top-bar:hidden',
+            )}
           >
             <Glyph icon={SidebarRightIcon} size={15} />
           </Button>
-        </NoDrag>
+        </BarGroup>
       </TopBar>
 
       {/* 主编辑区：画布 | 分屏（DAG + 无损 YAML）| YAML */}

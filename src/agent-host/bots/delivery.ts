@@ -4,7 +4,8 @@
 
 import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
 import { cutText } from '@shared/whole-text'
-import { isHostError } from '../errors'
+import { HostError, isHostError } from '../errors'
+import { t } from '../i18n'
 import {
   BOT_DELIVERY_CHECK_CHARS,
   BOT_DELIVERY_MAX_CHECKS,
@@ -21,6 +22,7 @@ import {
   type BotDelivery,
   type BotDeliveryAction,
   type BotDeliveryCheck,
+  type BotDeliveryGoesOn,
   type BotDeliveryStep,
 } from '@shared/bot-delivery'
 
@@ -44,6 +46,25 @@ export function isMissingWorktreeOrRepoError(error: unknown): boolean {
   }
   const message = error instanceof Error ? error.message : String(error)
   return MISSING_WORKTREE_RE.test(message)
+}
+
+/** The user's answer on a delivery's card was refused, and nothing was touched. */
+export class DeliveryGoesOnError extends HostError {
+  constructor(readonly why: BotDeliveryGoesOn) {
+    super('restricted', t(why === 'running' ? 'bot.work.stillRunning' : 'bot.work.wentOn'))
+  }
+}
+
+/** What a work session's computer answers its Bot's home about a discard it refused. */
+export function refusedDiscard(error: unknown): { result: 'kept'; refused: BotDeliveryGoesOn } {
+  if (error instanceof DeliveryGoesOnError) return { result: 'kept', refused: error.why }
+  throw error
+}
+
+/** Reads such an answer; null when the discard was not refused. */
+export function refusalOf(data: unknown): BotDeliveryGoesOn | null {
+  const refused = (data as { refused?: unknown } | null)?.refused
+  return refused === 'running' || refused === 'reworked' ? refused : null
 }
 
 /** What a work session reports through `report_delivery`. */
@@ -238,6 +259,20 @@ export function deliveryPassed(delivery: BotDelivery, now: number): BotDelivery 
   if (!botDeliveryWaits(delivery)) return delivery
   const next: BotDelivery = { ...delivery, passedAt: now }
   delete next.stoppedAt
+  return next
+}
+
+/** A session's delivery with the answers its Bot's home has; what the session reported stays. */
+export function deliverySynced(current: BotDelivery | undefined, home: BotDelivery): BotDelivery {
+  const next = { ...(current ?? home) }
+  if (home.held) next.held = true
+  else delete next.held
+  if (home.choice) next.choice = home.choice
+  else delete next.choice
+  if (home.cleanedAt !== undefined) next.cleanedAt = home.cleanedAt
+  else delete next.cleanedAt
+  if (home.passedAt !== undefined) next.passedAt = home.passedAt
+  else delete next.passedAt
   return next
 }
 

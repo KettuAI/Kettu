@@ -1,10 +1,14 @@
 import { useLayoutEffect, useRef, type RefObject } from 'react'
+import { isWeb } from '@renderer/lib/platform'
 
 /**
  * What the title row gives up until its tabs and buttons fit side by side, in this order: the
- * words of Archive notices, those of Context, then the page's name as in a narrow window.
+ * words of Archive notices, those of Context, then the page's name as in a narrow window. On the
+ * desktop, where the row keeps room to drag the window by, the tabs' names are cut short last.
  */
-const FOLD_STEPS = ['archive', 'context', 'name'] as const
+const FOLD_STEPS = isWeb
+  ? (['archive', 'context', 'name'] as const)
+  : (['archive', 'context', 'name', 'tabs'] as const)
 
 /** Whether a row's parts, which never shrink, are wider together than the row. */
 function overflows(row: HTMLElement): boolean {

@@ -110,16 +110,29 @@ interface Kept {
   answered: boolean
 }
 
+/**
+ * Where an entry's lines are kept: for a session, for everywhere, or, as an answer to being asked
+ * without a session, for no session alone.
+ */
+function placeKey(entryId: string, sessionId: string | null, answered: boolean): string {
+  return sessionId === null && !answered ? entryId : `${entryId}/${sessionId ?? ''}`
+}
+
+function placeOf(key: string): { entryId: string; sessionId: string | null } {
+  const [entryId = '', sessionId = ''] = key.split('/')
+  return { entryId, sessionId: sessionId || null }
+}
+
 export class PluginItemBoard {
   private readonly byPlugin = new Map<string, Map<string, Kept>>()
   private readonly paced = new Paced(TELL_EVERY_MS)
 
   constructor(private readonly told: Told) {}
 
-  /** What an entry shows in a session: what was set for it, else what was set everywhere. */
+  /** What an entry shows in a session or in none: its own lines, else what was set everywhere. */
   get(pluginId: string, entryId: string, sessionId: string | null): PluginSlotItems | null {
     const kept = this.byPlugin.get(pluginId)
-    const own = sessionId === null ? undefined : kept?.get(`${entryId}/${sessionId}`)
+    const own = kept?.get(placeKey(entryId, sessionId, true))
     return (own ?? kept?.get(entryId))?.shows ?? null
   }
 
@@ -132,14 +145,16 @@ export class PluginItemBoard {
   ): void {
     const kept = this.byPlugin.get(pluginId) ?? new Map<string, Kept>()
     this.byPlugin.set(pluginId, kept)
-    const key = sessionId === null ? entryId : `${entryId}/${sessionId}`
-    const same = JSON.stringify(kept.get(key)?.shows) === JSON.stringify(shows)
+    const key = placeKey(entryId, sessionId, answered)
+    // What is set everywhere takes the place of what was answered without a session.
+    const replaced = key === entryId && kept.delete(placeKey(entryId, null, true))
+    const same = !replaced && JSON.stringify(kept.get(key)?.shows) === JSON.stringify(shows)
     kept.delete(key)
     kept.set(key, { shows, answered })
     if (same) return
     for (const old of [...kept.keys()].slice(0, -KEPT)) kept.delete(old)
     this.paced.run(`${pluginId}/${key}`, () =>
-      this.told(pluginId, entryId, sessionId, this.byPlugin.get(pluginId)?.get(key)?.shows ?? null),
+      this.told(pluginId, entryId, sessionId, this.get(pluginId, entryId, sessionId)),
     )
   }
 
@@ -149,7 +164,7 @@ export class PluginItemBoard {
       for (const [key, { answered }] of [...kept]) {
         if (!answered) continue
         kept.delete(key)
-        const [entryId = '', sessionId = null] = key.split('/')
+        const { entryId, sessionId } = placeOf(key)
         this.paced.forget(`${pluginId}/${key}`)
         this.told(pluginId, entryId, sessionId, null, true)
       }
@@ -162,7 +177,7 @@ export class PluginItemBoard {
     if (!kept) return
     this.byPlugin.delete(pluginId)
     for (const key of kept.keys()) {
-      const [entryId = '', sessionId = null] = key.split('/')
+      const { entryId, sessionId } = placeOf(key)
       this.paced.forget(`${pluginId}/${key}`)
       this.told(pluginId, entryId, sessionId, null)
     }

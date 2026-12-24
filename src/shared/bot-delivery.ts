@@ -34,6 +34,9 @@ export type BotDeliveryChoice = 'discard' | 'push_pr' | 'merge'
 /** What the user may do from a delivery card. */
 export type BotDeliveryAction = BotDeliveryChoice | 'hold' | 'continue'
 
+/** Why a discard was refused: the session runs, or already went on after the delivery. */
+export type BotDeliveryGoesOn = 'running' | 'reworked'
+
 export interface BotDelivery {
   /** What was done, one line. */
   summary: string

@@ -216,6 +216,7 @@ import {
   detectUnsupportedSocksBrowserProxyAuth,
   detectUnsupportedSocksProxyAuth,
   sessionProxy,
+  systemProxyOf,
 } from './proxy'
 import { Sharing } from './sharing'
 import { KettuUnauthorized } from './sharing/kettu'
@@ -594,7 +595,7 @@ async function start(): Promise<void> {
   // Dedicated session pinned to OS system proxy mode so agent-host and plugins can query
   // Chromium's native Windows/macOS/Linux proxy stack (including PAC and bypass rules).
   const systemProxySession = session.fromPartition('kettu-system-proxy', { cache: false })
-  const systemProxyReady = systemProxySession.setProxy({ mode: 'system' })
+  const resolveSystemProxy = systemProxyOf(systemProxySession)
   // Off, nothing of this computer reaches Kettu's services: the account, relay, push and sharing.
   const cloudOn = (): boolean => settings.get().cloud.enabled
   const marketCatalogOn = (): boolean => marketplaceCatalogEnabled(settings.get().cloud)
@@ -1205,7 +1206,7 @@ async function start(): Promise<void> {
     file: marketKeysFile(userDataPath),
     cipher: identityCipher,
     plainTextAllowed: false,
-    servers: () => settings.get().marketplace.mcp,
+    servers: () => settings.marketServers(),
     changed: (contents) => {
       hostRef.current?.pushMarketKeys(contents)
       configSyncRef?.localChanged()
@@ -1839,10 +1840,7 @@ async function start(): Promise<void> {
         themes,
         chosenId: () => settings.get().appearance.colorTheme,
       }),
-    resolveSystemProxy: async (url) => {
-      await systemProxyReady
-      return systemProxySession.resolveProxy(url)
-    },
+    resolveSystemProxy,
     ensureProtocolBridge: async (onProgress) => {
       await nativePluginsReady
       return ensureProtocolBridge(nativePlugins, (progress) => onProgress(progress.percent))
@@ -2419,6 +2417,7 @@ async function start(): Promise<void> {
     newRelayKey: () => newRelayKey(userDataPath, identityCipher),
     relayUrl,
     pushUrl,
+    network: { proxy: () => settings.get().proxy, resolveSystemProxy },
     relay: () => {
       const relayGroups = account.knownRelayGroups()
       return {
@@ -3531,6 +3530,7 @@ async function start(): Promise<void> {
     }
     if (changed.has('proxy')) {
       terminalHost.pushProxy(next.proxy)
+      remoteHost.proxyChanged()
       proxyAuth.reset()
       warnIfUnsupportedSocksProxy(next.proxy)
       const nextProxy = sessionProxy(

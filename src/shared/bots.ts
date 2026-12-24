@@ -15,7 +15,7 @@ import {
   type PluginBotChannelRole,
 } from './bot-channel-roles'
 import type { BotPendingResume, BotRepeatable } from './bot-resume'
-import type { BotDelivery } from './bot-delivery'
+import type { BotDelivery, BotDeliveryGoesOn } from './bot-delivery'
 import type { BotHandoffAsk } from './bot-handoff-ask'
 import {
   BOT_WEBHOOK_CAUSES,
@@ -2877,7 +2877,7 @@ export type BotWorkDeliveryOp =
 /** What a work session on another computer answers about its delivery. */
 export type BotWorkDeliveryAnswer =
   | { delivery: BotDelivery | null }
-  | { result: 'removed' | 'kept' | 'gone'; merged?: boolean }
+  | { result: 'removed' | 'kept' | 'gone'; merged?: boolean; refused?: BotDeliveryGoesOn }
   | Record<string, never>
 
 /** Resolved Bot webhook ingress route (official connectors or self-hosted relay). */

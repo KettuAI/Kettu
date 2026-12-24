@@ -6,7 +6,9 @@ import type {
   RequestTurn,
   RequestsSource,
 } from '@shared/model-requests'
+import { jsonText } from '@shared/json-text'
 import type { SessionView } from '@shared/thread'
+import { runSliced } from '@shared/time-slices'
 import { useSessionView } from '@renderer/features/session/use-thread'
 import { copyText } from '@renderer/lib/copy-text'
 import { errorMessage, host } from '@renderer/lib/host'
@@ -396,7 +398,11 @@ export function useRequestRaw(sessionId: string, raw: string | null): RequestRaw
         // The card closed or moved on while it was read, so nothing asks for the copy any more.
         if (epochRef.current !== epoch) return
       }
-      if (!(await copyText(JSON.stringify(whole.records, null, 2)))) {
+      const text = await new Promise<string>((resolve) => {
+        runSliced(jsonText(whole.records), resolve)
+      })
+      if (epochRef.current !== epoch) return
+      if (!(await copyText(text))) {
         patch(epoch, { copying: false, copyError: { kind: 'write' } })
         return
       }

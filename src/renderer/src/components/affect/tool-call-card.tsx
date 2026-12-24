@@ -23,6 +23,7 @@ import { resolveToolCallCardHeadState } from "@shared/tool-call-card";
 import { copyOrTell } from "@renderer/lib/clipboard";
 import { anchorBeforeCollapse, useCollapsibleSticky } from "@renderer/lib/collapsible-sticky";
 import { isPageHidden, subscribePageVisibility } from "@renderer/lib/page-visibility";
+import { clearBeat, setBeatTimeout } from "@renderer/lib/beat";
 
 /*
  * Tool Call Card (Clean) – one tool call of an AI agent, in a single self-contained file.
@@ -900,7 +901,7 @@ const ToolCardTime = memo(function ToolCardTime({
     let timer: number | null = null;
     const stop = () => {
       if (timer !== null) {
-        window.clearTimeout(timer);
+        clearBeat(timer);
         timer = null;
       }
     };
@@ -912,7 +913,7 @@ const ToolCardTime = memo(function ToolCardTime({
     };
     const schedule = (elapsed: number) => {
       if (isPageHidden()) return;
-      timer = window.setTimeout(() => {
+      timer = setBeatTimeout(() => {
         timer = null;
         schedule(update());
       }, nextStopwatchDelay(elapsed));
@@ -991,7 +992,7 @@ const ToolGroupTime = memo(function ToolGroupTime({
     let timer: number | null = null;
     const stop = () => {
       if (timer !== null) {
-        window.clearTimeout(timer);
+        clearBeat(timer);
         timer = null;
       }
     };
@@ -1003,7 +1004,7 @@ const ToolGroupTime = memo(function ToolGroupTime({
     };
     const schedule = (elapsed: number) => {
       if (isPageHidden()) return;
-      timer = window.setTimeout(() => {
+      timer = setBeatTimeout(() => {
         timer = null;
         schedule(update());
       }, nextStopwatchDelay(elapsed));
@@ -1275,7 +1276,7 @@ const css = /* css */ `
 .ui-tcc__spinner circle { stroke: var(--ui-tcc-line); stroke-width: 1.6; }
 .ui-tcc__spinner path { stroke: var(--ui-tcc-accent); stroke-width: 1.6; }
 /* 旋转图标限帧至 20fps 并隔离绘制边界，避免高刷屏空转推高 WindowServer 合成负载 */
-.ui-tcc__spinner { contain: layout paint style; animation: ui-tcc-spin 800ms steps(16, end) infinite; }
+.ui-tcc__spinner { contain: layout paint style; animation: ui-tcc-spin 800ms linear infinite; }
 /* Done: a solid blue dot whose white check draws itself */
 .ui-tcc__ok { animation: ui-tcc-pop 460ms cubic-bezier(0.34, 1.56, 0.64, 1) both; }
 .ui-tcc__ok circle { fill: var(--ui-tcc-accent); }
@@ -1589,7 +1590,7 @@ const css = /* css */ `
   pointer-events: none;
   user-select: none;
   mask: linear-gradient(90deg, transparent 38%, black 50%, transparent 62%) center / 300% 100% no-repeat;
-  animation: ui-tcc-glint 1.8s steps(36, end) infinite;
+  animation: ui-tcc-glint 1.8s linear infinite;
 }
 .ui-tcc__glint > span {
   display: block;
@@ -1597,7 +1598,7 @@ const css = /* css */ `
   color: var(--ui-tcc-shine);
   text-overflow: ellipsis;
   white-space: nowrap;
-  animation: ui-tcc-glint-back 1.8s steps(36, end) infinite;
+  animation: ui-tcc-glint-back 1.8s linear infinite;
 }
 
 /* 折叠工具组及非活跃（inert）区域内的运行态扫光与旋转动画立即暂停，防止离屏隐藏态空转 */

@@ -50,6 +50,8 @@ afterEach(async () => {
 
 /** The app on the test's data folder; `stop` ends it as a quit does. */
 async function launch() {
+  /** Every summary and removal, with the windows it went to; undefined is every client. */
+  const told: { kind: 'summary' | 'removed'; id: string; ports?: readonly string[] }[] = []
   const targets = new Map<string, SessionTarget>()
   /** Whether each start in the repository was told that the folder is trusted. */
   const trusted: boolean[] = []
@@ -141,7 +143,13 @@ async function launch() {
     reportsDir: path.join(dir, 'reports'),
     diagnostics: new Diagnostics(),
     git: () => null,
-    events: new Proxy({} as SessionEvents, { get: () => () => {} }),
+    events: new Proxy(
+      {
+        summary: ({ id }, ports) => told.push({ kind: 'summary', id, ports }),
+        removed: (id, ports) => told.push({ kind: 'removed', id, ports }),
+      } as Partial<SessionEvents> as SessionEvents,
+      { get: (own, name) => Reflect.get(own, name) ?? (() => {}) },
+    ),
     settings: () =>
       ({
         startModes: {},
@@ -197,13 +205,38 @@ async function launch() {
   const asks = (...ids: string[]): boolean[] =>
     ids.map((id) => sessions.summary(id).folderAsk !== undefined)
   const exit = () => agents.hooks?.agentExited('codex', { code: 1, signal: null })
-  return { sessions, projectHooks, trusted, stop, start, cards, asks, exit }
+  return { sessions, told, projectHooks, trusted, stop, start, cards, asks, exit }
 }
 
 async function withStarter() {
   const app = await launch()
   return { ...app, starter: await app.start(undefined, home) }
 }
+
+describe('a prepared session whose folder has a card nobody answered', () => {
+  const prepare = (app: Awaited<ReturnType<typeof launch>>, replace = false) =>
+    app.sessions.prepare({ agentId: 'codex', projectPath: repo, replace }, 'win-1')
+
+  it('is never told to other clients when it is discarded', async () => {
+    const app = await launch()
+    const { id } = await prepare(app)
+    await app.sessions.discard(id)
+    expect(app.told.filter((event) => event.id === id && event.ports === undefined)).toEqual([])
+    expect(app.told.at(-1)).toEqual({ kind: 'removed', id, ports: ['win-1'] })
+    expect(app.sessions.list()).toEqual([])
+    await expect(app.sessions.open(id)).rejects.toMatchObject({ code: 'not_found' })
+  })
+
+  it('is never told to other clients when another one takes its place', async () => {
+    const app = await launch()
+    const first = await prepare(app)
+    const second = await prepare(app, true)
+    expect(second.id).not.toBe(first.id)
+    await expect.poll(() => app.sessions.has(first.id)).toBe(false)
+    expect(app.told.filter((event) => event.ports === undefined)).toEqual([])
+    expect(app.sessions.list()).toEqual([])
+  })
+})
 
 describe('a card about a folder that waits for an answer', () => {
   it('shows on its session and on those above it, and holds nothing up', async () => {

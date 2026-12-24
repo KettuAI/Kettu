@@ -9446,6 +9446,28 @@ steps:
     h.engine.close()
   })
 
+  it('tells where commits are kept also when a part of the worktree stays (#10532)', async () => {
+    const kept = [{ repo: '/repo/web', path: '/wt/web', why: 'uncommitted' as const, count: 1 }]
+    const saved = [{ repo: '/repo/api', ref: 'refs/kettu/removed/1', count: 1, until: 1 }]
+    const h = await harness({
+      workflows: { ship: SHIP },
+      removeWorktree: async () => ({ removed: false, kept, saved }),
+    })
+    const task = await h.start('ship')
+    await h.engine.cancel(task.id)
+    await h.settle()
+    const shown = {
+      exists: true,
+      branchExists: true,
+      head: null,
+      uncommitted: 1,
+      unpushed: 0,
+      merged: false,
+    }
+    expect(await h.engine.removeWorktree(task.id, 'main', shown)).toMatchObject({ kept, saved })
+    h.engine.close()
+  })
+
   it('#6887: cleans up worktrees on start failure/close and on cancel of parallel lanes', async () => {
     const removedOnStartFail: { branch: string; mode: string }[] = []
     const hFail = await harness({
@@ -10176,6 +10198,63 @@ steps:
       const nextLocal = await h.start('localFlow')
       await h.settle()
       expect(h.engine.get(nextLocal.id).rounds[0]!.state).toBe('working')
+      h.engine.close()
+    }
+
+    // 2b. A failed turn that also asks keeps its error; the note on a paused question answers it.
+    {
+      let nowMs = 1_000_000
+      const sends: string[] = []
+      const extra: { now: () => number; inspectReply: string; inspectError?: string } = {
+        now: () => nowMs,
+        inspectReply: '```kettu-step-report\n{"waiting_for_user":"May I publish 1.2?"}\n```',
+        inspectError: '429 Too Many Requests',
+      }
+      const h = await makeHarnessWithRemote(async (call) => {
+        sends.push(call.text)
+        return { ok: true, data: null }
+      }, extra)
+      const { id } = await h.engine.start({
+        projectPath: '/repo',
+        workflowId: h.workflowIds.remoteFlow!,
+        text: 'Breaker test',
+        agentId: 'claude-code',
+        options: { model: 'opus' },
+        maxDurationMinutes: 10,
+      })
+      await h.settle()
+      const turnEnds = async (endedAt: number) => {
+        h.engine.onRemoteEvent({
+          kind: 'session_update',
+          hostId: 'host-mini',
+          summary: {
+            id: 'remote-s-1',
+            status: 'ready',
+            permissionCount: 0,
+            projectPath: '/remote/repo',
+            lastTurn: { reason: 'completed', endedAt },
+          } as unknown as SessionSummary,
+        })
+        await h.settle()
+      }
+      await turnEnds(1_500)
+      expect(h.engine.get(id).rounds[0]!.stuck?.detail).toBe('429 Too Many Requests')
+
+      delete extra.inspectError
+      await h.engine.retry(id, 'remote-build', null)
+      await turnEnds(2_000)
+      expect(h.engine.get(id).rounds[0]!.question).toBe('May I publish 1.2?')
+      nowMs += 10 * 60_000
+      h.engine.checkCircuitBreakers()
+      await h.settle()
+      sends.length = 0
+      await h.engine.extendCircuitBreaker(id, { note: 'Yes, publish it.' })
+      await h.settle()
+      expect(sends).toEqual([expect.stringContaining('Yes, publish it.')])
+      expect(h.engine.get(id).rounds[0]!.question).toBeUndefined()
+      extra.inspectReply = '```kettu-step-report\n{"outcome":"Done","note":"Finished"}\n```'
+      await turnEnds(3_000)
+      expect(h.engine.get(id).status).toBe('done')
       h.engine.close()
     }
 
@@ -12522,5 +12601,274 @@ steps:
     })
     await h.settle()
     expect(h.engine.get(task.id)).toMatchObject({ status: 'done' })
+  })
+  it('keeps the error of a turn that failed with its question in the reply (#10591)', async () => {
+    const h = await harness({ workflows: { one: ONE }, usesStructuredReport: () => true })
+    const task = await h.start('one')
+    h.engine.turnEnded(h.sessionOf(task.id, 'ship'), {
+      byUser: false,
+      error: '429 Too Many Requests',
+      output: '```kettu-step-report\n{"waiting_for_user":"May I publish 1.2?"}\n```',
+      structuredReport: true,
+    })
+    await h.settle()
+    const round = h.engine.get(task.id).rounds[0]!
+    expect(round.stuck).toEqual({ reason: 'no_report', detail: '429 Too Many Requests' })
+    expect(round.question).toBeUndefined()
+  })
+
+  it('refuses picks until the user answers (#10590)', async () => {
+    const h = await harness({ workflows: { parallel: PARALLEL } })
+    const task = await h.start('parallel')
+    const id = h.sessionOf(task.id, 'split')
+    expect((await h.engine.report(id, done)).next.kind).toBe('pick')
+    const question = 'Which agent does the back end?'
+    expect((await h.engine.report(id, { ...ask, question })).accepted).toBe(true)
+    const picks = ['front', 'back'].map((step) => ({
+      step,
+      agent: 'codex',
+      model: 'gpt',
+      effort: null,
+      reason: 'ok',
+    }))
+    const refused = await h.engine.pick(id, picks)
+    expect(refused).toMatchObject({ accepted: false, next: { kind: 'retry' } })
+    const { detail } = refused.checks[0]!.lines[0]!
+    expect(detail).toContain(question)
+    expect(detail).toContain('before calling pick_step_agents')
+    expect(h.engine.get(task.id).rounds).toHaveLength(1)
+
+    h.engine.turnStarted(id, { byUser: true })
+    await h.settle()
+    expect((await h.engine.pick(id, picks)).accepted).toBe(true)
+    await h.settle()
+    expect(h.engine.get(task.id).rounds).toHaveLength(3)
+  })
+
+  describe('paused by the circuit breaker (#10587)', () => {
+    /** Both branches ask, then the time limit pauses the task. */
+    async function paused() {
+      let clock = 1_000_000
+      const h = await harness({ workflows: { parallel: PARALLEL }, now: () => clock })
+      const task = await h.engine.start({
+        projectPath: '/repo',
+        workflowId: h.workflowIds.parallel!,
+        text: 'Add an export button',
+        agentId: 'claude-code',
+        options: { model: 'opus' },
+        maxDurationMinutes: 10,
+      })
+      await h.settle()
+      const split = h.sessionOf(task.id, 'split')
+      await h.engine.report(split, done)
+      await h.engine.pick(
+        split,
+        ['front', 'back'].map((step) => ({
+          step,
+          agent: 'codex',
+          model: 'gpt',
+          effort: null,
+          reason: 'ok',
+        })),
+      )
+      await h.settle()
+      const ids = ['front', 'back'].map((step) => h.sessionOf(task.id, step))
+      for (const id of ids) {
+        expect((await h.engine.report(id, ask)).accepted).toBe(true)
+        h.engine.turnEnded(id, { byUser: false })
+      }
+      clock += 10 * 60_000
+      h.engine.checkCircuitBreakers()
+      await h.settle()
+      expect(h.engine.get(task.id).circuitBreaker?.tripped).toBeTruthy()
+      h.sent.length = 0
+      return { h, task, ids }
+    }
+
+    it('takes the note as the answer of every step that asked', async () => {
+      const { h, task, ids } = await paused()
+      await h.engine.extendCircuitBreaker(task.id, { note: 'Yes, publish it.' })
+      await h.settle()
+      expect(h.engine.get(task.id).needs).toEqual([])
+      expect(h.sent.map((message) => message.sessionId)).toEqual(ids)
+      for (const message of h.sent) expect(message.text).toContain('Yes, publish it.')
+      for (const id of ids) expect((await h.engine.report(id, done)).accepted).toBe(true)
+    })
+
+    it('goes on waiting for every answer without a note', async () => {
+      const { h, task, ids } = await paused()
+      await h.engine.extendCircuitBreaker(task.id, {})
+      await h.settle()
+      expect(h.sent).toEqual([])
+      expect(h.engine.get(task.id).needs).toHaveLength(2)
+      for (const id of ids) expect((await h.engine.report(id, done)).accepted).toBe(false)
+    })
+  })
+
+  describe('asked on a paired computer (#10624, #10625)', () => {
+    const block = (report: object) => '```kettu-step-report\n' + JSON.stringify(report) + '\n```'
+    const report = block({ outcome: 'Done', note: 'Published.' })
+
+    /** The step there asked in a turn that ended at 1000; `old` for a computer that never says who wrote. */
+    async function askedThere(old = false) {
+      let clock = 1_000_000
+      const there = {
+        summary: {
+          id: 'there-1',
+          status: 'ready',
+          permissionCount: 0,
+          projectPath: '/remote/repo',
+          lastTurn: { reason: 'completed', endedAt: 1000 },
+          ...(old ? {} : { userTurnAt: null }),
+        } as unknown as SessionSummary,
+        reply: block({ waiting_for_user: 'May I publish 1.2?' }),
+      }
+      const agentThere = {
+        id: 'codex',
+        name: 'Codex',
+        harnessId: 'codex',
+        harnessName: 'Codex',
+        ready: true,
+        status: 'ready',
+        mcp: true,
+      }
+      const target = {
+        hostId: 'host-mini',
+        name: 'mac-mini',
+        platform: 'darwin',
+        online: true,
+        self: false,
+        projects: [{ path: '/remote/repo', name: 'repo' }],
+        agents: [agentThere],
+        load: null,
+      }
+      const h = await harness({
+        workflows: {
+          there: `format: 1
+name: There
+steps:
+  - id: ship
+    name: Ship
+    host: mac-mini
+    project: /remote/repo
+    prompt: Ship it.
+    outcomes:
+      - name: Done
+        end: done
+`,
+        },
+        now: () => clock,
+        remote: {
+          selfHostId: () => 'host-local',
+          selfHostName: () => 'Local',
+          call: async (call): Promise<HostBridgeAnswer> => {
+            if (call.kind === 'list_targets') return { ok: true, data: [target] }
+            if (call.kind === 'create_session') {
+              return { ok: true, data: { ...there.summary, status: 'running', lastTurn: null } }
+            }
+            if (call.kind === 'inspect_session') {
+              return { ok: true, data: { summary: there.summary, lastReply: there.reply } }
+            }
+            return { ok: true, data: null }
+          },
+        },
+      })
+      const task = await h.engine.start({
+        projectPath: '/repo',
+        workflowId: h.workflowIds.there!,
+        text: 'Ship 1.2',
+        agentId: 'claude-code',
+        options: { model: 'opus' },
+        maxDurationMinutes: 10,
+      })
+      await h.settle()
+      const tell = async (change: Partial<SessionSummary>) => {
+        there.summary = { ...there.summary, ...change }
+        h.engine.onRemoteEvent({
+          kind: 'session_update',
+          hostId: 'host-mini',
+          summary: there.summary,
+        })
+        await h.settle()
+      }
+      /** A turn runs there from `at` on, the user's own when `user`, and ends with `reply`. */
+      const turn = async (at: number, reply: string, user: boolean) => {
+        const wrote = user && !old ? { userTurnAt: at } : {}
+        await tell({ status: 'running', lastTurn: null, ...wrote })
+        there.reply = reply
+        await tell({ status: 'ready', lastTurn: { reason: 'end_turn', endedAt: at + 500 } })
+      }
+      await tell({})
+      const view = () => h.engine.get(task.id)
+      expect(view().rounds[0]!.question).toBe('May I publish 1.2?')
+      const pause = async () => {
+        clock += 10 * 60_000
+        h.engine.checkCircuitBreakers()
+        await h.settle()
+        expect(view().circuitBreaker?.tripped).toBeTruthy()
+      }
+      const resume = async () => {
+        await h.engine.extendCircuitBreaker(task.id, {})
+        await h.settle()
+      }
+      return { view, tell, turn, pause, resume }
+    }
+
+    it('waits on through a turn the user did not start, then takes their reply', async () => {
+      const { view, turn } = await askedThere()
+      await turn(2000, report, false)
+      expect(view()).toMatchObject({ status: 'running' })
+      expect(view().rounds[0]!.question).toBe('May I publish 1.2?')
+      await turn(3000, report, true)
+      expect(view().status).toBe('done')
+    })
+
+    it('waits on when such a turn fails', async () => {
+      const { view, tell } = await askedThere()
+      await tell({ lastTurn: { reason: 'failed', endedAt: 2500, error: '429' } })
+      expect(view().rounds[0]).toMatchObject({ state: 'working', question: 'May I publish 1.2?' })
+    })
+
+    it('takes a message the user sent into such a turn', async () => {
+      const { view, tell } = await askedThere()
+      await tell({ status: 'running', lastTurn: null })
+      expect(view().rounds[0]!.question).toBe('May I publish 1.2?')
+      await tell({ userTurnAt: 2200 })
+      expect(view().rounds[0]!.question).toBeUndefined()
+    })
+
+    it('goes on with any later turn of a computer that does not say who wrote', async () => {
+      const { view, turn } = await askedThere(true)
+      await turn(2000, report, false)
+      expect(view().status).toBe('done')
+    })
+
+    it.each([false, true])(
+      'reads the report of an answer given while paused (old: %s)',
+      async (old) => {
+        const { view, turn, pause, resume } = await askedThere(old)
+        await pause()
+        await turn(2000, report, true)
+        expect(view().rounds[0]!.question).toBe('May I publish 1.2?')
+        await resume()
+        expect(view().status).toBe('done')
+      },
+    )
+
+    it('goes on with an answer given while paused whose turn still runs', async () => {
+      const { view, tell, pause, resume } = await askedThere()
+      await pause()
+      await tell({ status: 'running', lastTurn: null, userTurnAt: 2000 })
+      await resume()
+      expect(view().rounds[0]).toMatchObject({ state: 'working' })
+      expect(view().rounds[0]!.question).toBeUndefined()
+    })
+
+    it.each([false, true])('still asks after a pause without an answer (old: %s)', async (old) => {
+      const { view, pause, resume } = await askedThere(old)
+      await pause()
+      await resume()
+      expect(view().rounds[0]).toMatchObject({ state: 'working', question: 'May I publish 1.2?' })
+    })
   })
 })

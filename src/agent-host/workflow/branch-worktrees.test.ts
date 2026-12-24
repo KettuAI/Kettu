@@ -188,9 +188,16 @@ describe('the worktrees of parallel branches', { timeout: 60_000 }, () => {
     const holds = [{ repo: second, path: entries[1]!.path, why: 'uncommitted', count: 1 }]
     expect(keptWorktrees(record)[0]!.holds).toEqual(holds)
 
-    // Agreed to, the clean repository goes and the other still stays on disk.
+    // Agreed to, the clean repository goes and the other still stays on disk; where the commits of
+    // the one that went are kept is told all the same (#10532).
+    git(entries[0]!.path, 'checkout', '-q', '--detach')
+    await commit(entries[0]!.path, 'loose.txt')
     const shown = await branches.inspect(record, 'l1')
-    expect(await branches.removeKept(record, 'l1', shown!)).toEqual({ removed: false, kept: holds })
+    expect(await branches.removeKept(record, 'l1', shown!)).toMatchObject({
+      removed: false,
+      kept: holds,
+      saved: [{ repo, count: 1 }],
+    })
     expect(record.lanes[0]!.state).toBe('abandoned')
     expect(await isThere(path.join(entries[1]!.path, 'draft.txt'))).toBe(true)
   })

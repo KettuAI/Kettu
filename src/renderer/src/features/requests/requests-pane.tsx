@@ -4,7 +4,9 @@
 import {
   Component,
   Fragment,
+  useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -22,6 +24,7 @@ import {
   Layers01Icon,
   Message01Icon,
   Robot01Icon,
+  Search01Icon,
   Tick02Icon,
   UserIcon,
 } from '@hugeicons/core-free-icons'
@@ -44,7 +47,10 @@ import {
   type RequestsSource,
   type RequestsSystem,
 } from '@shared/model-requests'
+import { jsonText } from '@shared/json-text'
 import type { SessionView } from '@shared/thread'
+import { runSliced } from '@shared/time-slices'
+import { emitAppEvent } from '@renderer/app/events'
 import { Button } from '@renderer/components/ui/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { RingSpinner } from '@renderer/components/ui/spinner'
@@ -56,6 +62,7 @@ import {
   BlockSpacer,
 } from '@renderer/features/session/markdown/block-frame'
 import { foldLines } from '@renderer/features/session/markdown/code-meta'
+import { LongCode } from '@renderer/features/session/markdown/long-code'
 import { useSessionView } from '@renderer/features/session/use-thread'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { PaneBody, PaneEmpty, PaneIcon } from '@renderer/features/shell/panel-button'
@@ -1132,16 +1139,21 @@ function PartLine({ part }: { part: RequestPart }) {
   )
 }
 
-/** The records as JSON, folded strings written as how much they hold. */
-function rawText(records: unknown[], folded: (n: number) => string): string {
-  return JSON.stringify(
-    records,
-    (_key, value: unknown) => {
+/**
+ * The records as JSON, folded strings written as how much they hold. Long ones are written over a
+ * few frames; until then it is the text of the records before them, or null.
+ */
+function useRawText(records: unknown[] | null): string | null {
+  const [text, setText] = useState<string | null>(null)
+  useLayoutEffect(() => {
+    if (!records) return
+    const folded = (value: object): string | null => {
       const n = foldedBytes(value)
-      return n === null ? value : folded(n)
-    },
-    2,
-  )
+      return n === null ? null : `… ${bytes(n)} folded`
+    }
+    return runSliced(jsonText(records, folded), setText)
+  }, [records])
+  return text
 }
 
 function RawJson({ sessionId, raw }: { sessionId: string; raw: string }) {
@@ -1150,11 +1162,12 @@ function RawJson({ sessionId, raw }: { sessionId: string; raw: string }) {
   const { value, error, fullError, loadingFull, copying, copied, copyError, showFull, copy } =
     useRequestRaw(sessionId, raw)
   const [linesFolded, setLinesFolded] = useState(true)
+  const id = useId()
+  const code = useRawText(value?.records ?? null)
+  const { shown, hidden } = useMemo(() => foldLines(code ?? '', linesFolded), [code, linesFolded])
   const view = resolveRequestRawView({ value, error, fullError, loadingFull })
   if (view.kind === 'error') return <p className="kr-error">{view.error}</p>
-  if (view.kind === 'loading') return <Skeleton className="kr-skel-raw" />
-  const code = rawText(view.value.records, (n) => `… ${bytes(n)} folded`)
-  const { shown, hidden } = foldLines(code, linesFolded)
+  if (view.kind === 'loading' || code === null) return <Skeleton className="kr-skel-raw" />
   return (
     <BlockFrame
       className="kr-raw"
@@ -1177,6 +1190,14 @@ function RawJson({ sessionId, raw }: { sessionId: string; raw: string }) {
                   ? t('error.retry')
                   : t('detail.showFull')}
             </Button>
+          )}
+          {!linesFolded && (
+            <BlockAction
+              label={ts('block.find.label')}
+              onClick={() => emitAppEvent({ kind: 'find-in-code', target: id })}
+            >
+              <Glyph icon={Search01Icon} size={14} />
+            </BlockAction>
           )}
           <BlockAction
             label={copying ? t('detail.copying') : copied ? t('detail.copied') : t('detail.copy')}
@@ -1212,7 +1233,11 @@ function RawJson({ sessionId, raw }: { sessionId: string; raw: string }) {
           </Button>
         </div>
       )}
-      <CodeBlock code={shown} language="json" lineNumbers />
+      {linesFolded ? (
+        <CodeBlock code={shown} language="json" lineNumbers />
+      ) : (
+        <LongCode id={id} code={code} label={t('detail.raw')} wrap />
+      )}
       {hidden > 0 || !linesFolded ? (
         <button
           type="button"
