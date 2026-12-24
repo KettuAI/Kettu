@@ -4,7 +4,7 @@ import type { ProxyConfig } from 'electron'
 import { describe, expect, it } from 'vitest'
 import { BYPASS_EXAMPLES, WRONG_RANGES } from '@shared/proxy-bypass.examples'
 import { browserSessionProxy, sessionProxy } from './proxy'
-import { withBypassRanges } from './proxy-bypass'
+import { withBypassRules } from './proxy-bypass'
 
 const PROXY = 'http://proxy.test:7890'
 
@@ -19,15 +19,24 @@ function pacAnswer(config: ProxyConfig, url: string): string {
   ) as string
 }
 
-/** Whether Chromium goes direct, for the kinds of rule the examples leave to it: ranges alone. */
+/** Whether Chromium goes direct, by its own reading of the rules the examples need. */
 function goesDirect(config: ProxyConfig, url: string): boolean {
   if (config.pacScript) return pacAnswer(config, url) === 'DIRECT'
-  const host = new URL(url).hostname.replace(/^\[|\]$/g, '')
+  const { hostname, port, protocol } = new URL(url)
+  const host = hostname.replace(/^\[|\]$/g, '')
   const family = isIP(host)
   return (config.proxyBypassRules ?? '')
+    .toLowerCase()
     .split(',')
     .filter(Boolean)
     .some((rule) => {
+      if (!rule.includes('/')) {
+        const [, name, only] = /^([^:]+)(?::(\d+))?$/.exec(rule)!
+        if (only && only !== (port || (protocol === 'https:' ? '443' : '80'))) return false
+        // A name is that host alone, and one with a dot in front its subdomains alone.
+        const pattern = name!.startsWith('.') ? `*${name}` : name!
+        return pattern.startsWith('*') ? host.endsWith(pattern.slice(1)) : host === pattern
+      }
       const [address, prefix] = rule.split('/') as [string, string]
       // Chromium drops a rule it cannot read, such as one with brackets or a port.
       expect(isIP(address), rule).not.toBe(0)
@@ -39,7 +48,7 @@ function goesDirect(config: ProxyConfig, url: string): boolean {
     })
 }
 
-describe('address ranges in a session proxy', () => {
+describe('the bypass list of a session proxy', () => {
   it('sends the requests direct that the agent host does', () => {
     for (const { list, url, direct } of BYPASS_EXAMPLES) {
       const custom = sessionProxy({ mode: 'custom', url: PROXY, noProxy: list })
@@ -50,13 +59,17 @@ describe('address ranges in a session proxy', () => {
     }
   })
 
-  it('leaves out the wrong ones, and touches no list without ranges', () => {
+  it('leaves out the wrong ranges, and keeps what is no domain as it is', () => {
     const noProxy = [...WRONG_RANGES, 'localhost', '10.0.0.0/8'].join(',')
     expect(sessionProxy({ mode: 'custom', url: PROXY, noProxy }).proxyBypassRules).toBe(
-      'localhost,10.0.0.0/8',
+      'localhost,*.localhost,10.0.0.0/8',
     )
-    const plain = { proxyRules: PROXY, proxyBypassRules: 'localhost, .internal' }
-    expect(withBypassRanges(plain)).toBe(plain)
+    const others =
+      '<local>,*.corp.example,http://a.example,a.example:81,192.0.2.7,[::1],<-loopback>'
+    const config = { proxyRules: PROXY, proxyBypassRules: others }
+    expect(withBypassRules(config)).toEqual(config)
+    const none = { mode: 'system' as const }
+    expect(withBypassRules(none)).toBe(none)
   })
 
   it('names the proxy of each scheme in a script', () => {

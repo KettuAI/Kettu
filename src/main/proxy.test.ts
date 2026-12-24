@@ -46,7 +46,7 @@ describe('sessionProxy', () => {
     ).toEqual({
       mode: 'fixed_servers',
       proxyRules: 'http://127.0.0.1:7890',
-      proxyBypassRules: 'localhost,.internal,[::1]',
+      proxyBypassRules: 'localhost,*.localhost,internal,*.internal,[::1]',
     })
 
     // 仅设置 HTTPS_PROXY 时只为 https 流量配置代理，并支持裸 host:port。
@@ -128,7 +128,7 @@ describe('sessionProxy', () => {
     ).toEqual({
       mode: 'fixed_servers',
       proxyRules: 'http://127.0.0.1:7890',
-      proxyBypassRules: 'localhost',
+      proxyBypassRules: 'localhost,*.localhost',
     })
   })
 
@@ -141,7 +141,7 @@ describe('sessionProxy', () => {
       }),
     ).toEqual({
       proxyRules: 'http://proxy.example.com:8080',
-      proxyBypassRules: 'localhost, .internal',
+      proxyBypassRules: 'localhost,*.localhost,internal,*.internal',
     })
   })
 
@@ -222,7 +222,8 @@ describe('browserSessionProxy', () => {
     ).toEqual({
       mode: 'fixed_servers',
       proxyRules: 'http://127.0.0.1:7890',
-      proxyBypassRules: '.internal,10.0.0.0/8,localhost,*.localhost,127.0.0.1,[::1],*.test',
+      proxyBypassRules:
+        'internal,*.internal,10.0.0.0/8,localhost,*.localhost,127.0.0.1,[::1],*.test',
     })
 
     expect(
@@ -308,12 +309,12 @@ describe('BrowserProxySync', () => {
       {
         mode: 'fixed_servers',
         proxyRules: 'http://127.0.0.1:7890',
-        proxyBypassRules: '.internal,localhost,*.localhost,127.0.0.1,[::1],*.test',
+        proxyBypassRules: 'internal,*.internal,localhost,*.localhost,127.0.0.1,[::1],*.test',
       },
       {
         mode: 'fixed_servers',
         proxyRules: 'socks5://127.0.0.1:10808',
-        proxyBypassRules: '.corp.local,localhost,*.localhost,127.0.0.1,[::1],*.test',
+        proxyBypassRules: 'corp.local,*.corp.local,localhost,*.localhost,127.0.0.1,[::1],*.test',
       },
       { mode: 'system' },
       {
@@ -376,7 +377,7 @@ describe('BrowserProxySync', () => {
       {
         mode: 'fixed_servers',
         proxyRules: 'http://127.0.0.1:7891',
-        proxyBypassRules: '.local,localhost,*.localhost,127.0.0.1,[::1],*.test',
+        proxyBypassRules: 'local,*.local,localhost,*.localhost,127.0.0.1,[::1],*.test',
       },
     ])
   })
@@ -1028,7 +1029,7 @@ describe('内置浏览器独立三态代理 (#4579)', () => {
     expect(browserSessionProxy(globalCustomOn, { mode: 'follow' })).toEqual({
       mode: 'fixed_servers',
       proxyRules: 'http://127.0.0.1:7890',
-      proxyBypassRules: '.global.local,localhost,*.localhost,127.0.0.1,[::1],*.test',
+      proxyBypassRules: 'global.local,*.global.local,localhost,*.localhost,127.0.0.1,[::1],*.test',
     })
 
     // 2. direct：无论全局代理是否开启 applyToBrowser，内置浏览器均直连
@@ -1055,7 +1056,8 @@ describe('内置浏览器独立三态代理 (#4579)', () => {
     expect(browserSessionProxy(globalCustomOn, browserCustom)).toEqual({
       mode: 'fixed_servers',
       proxyRules: 'http://127.0.0.1:8899',
-      proxyBypassRules: '.corp.internal,[::1],localhost,*.localhost,127.0.0.1,*.test',
+      proxyBypassRules:
+        'corp.internal,*.corp.internal,[::1],localhost,*.localhost,127.0.0.1,*.test',
     })
   })
 
@@ -1110,12 +1112,12 @@ describe('内置浏览器独立三态代理 (#4579)', () => {
       {
         mode: 'fixed_servers',
         proxyRules: 'http://127.0.0.1:8899',
-        proxyBypassRules: '.local,localhost,*.localhost,127.0.0.1,[::1],*.test',
+        proxyBypassRules: 'local,*.local,localhost,*.localhost,127.0.0.1,[::1],*.test',
       },
       {
         mode: 'fixed_servers',
         proxyRules: 'http://127.0.0.1:8899',
-        proxyBypassRules: '.staging,localhost,*.localhost,127.0.0.1,[::1],*.test',
+        proxyBypassRules: 'staging,*.staging,localhost,*.localhost,127.0.0.1,[::1],*.test',
       },
       {
         mode: 'fixed_servers',
