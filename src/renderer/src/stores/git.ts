@@ -34,6 +34,7 @@ import {
 } from '@shared/git'
 import { errorCode, errorMessage, host, hostAt } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
+import { KeepTrying, timedOut } from '@renderer/lib/keep-trying'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { useProjectsStore } from './projects'
 import {
@@ -477,6 +478,9 @@ export function receiveCurrentPr(projectPath: string, pr: PullRequest | null): v
 
 // The projects a pane in view shows, which keep their repository live.
 let livePaths: string[] = []
+// Reading a project's status is also what has its host watch it.
+const watches = new KeepTrying()
+const referencesKey = (hostId: string | null): string => `references:${gitHostKey(hostId)}`
 
 /** Keeps each shown project's repository live, and lets go of one no pane shows. */
 export function showProjects(paths: readonly string[]): void {
@@ -485,13 +489,20 @@ export function showProjects(paths: readonly string[]): void {
   const previous = livePaths
   livePaths = next
   for (const path of previous) {
-    if (!next.includes(path)) void host('git.unwatch', { projectPath: path }).catch(() => {})
+    if (next.includes(path)) continue
+    watches.stop(path)
+    void host('git.unwatch', { projectPath: path }).catch(() => {})
   }
   for (const projectPath of next) {
     if (previous.includes(projectPath)) continue
-    void host('git.status', { projectPath })
-      .then(receiveGitStatus)
-      .catch(() => {})
+    void watches.start(
+      projectPath,
+      async (current) => {
+        const status = await host('git.status', { projectPath })
+        if (current()) receiveGitStatus(status)
+      },
+      { again: timedOut },
+    )
     void host('git.currentPullRequest', { projectPath })
       .then((pr) => receiveCurrentPr(projectPath, pr))
       .catch(() => {})
@@ -543,6 +554,7 @@ export function rewatchGit(hostId: string | null = null): void {
 
 /** Clears sent-watch tracking when a remote host connection closes, so reconnect re-subscribes. */
 export function gitHostClosed(hostId: string): void {
+  watches.stop(referencesKey(hostId))
   sentReferencesByHost.delete(hostId)
 }
 
@@ -1466,10 +1478,14 @@ function syncHostReferences(hostId: string | null, again: boolean): void {
     ...(boardUrls.length > 0 ? { boardUrls } : {}),
     ...(again && urls.length > 0 ? { refresh: true } : {}),
   }
-  void hostAt(hostId, 'git.watchReferences', payload).catch(() => {
-    if (key !== '' && sentReferencesByHost.get(hostId) === key) {
-      sentReferencesByHost.delete(hostId)
-    }
+  void watches.start(referencesKey(hostId), () => hostAt(hostId, 'git.watchReferences', payload), {
+    again: timedOut,
+    done: () => {
+      if (key !== '') sentReferencesByHost.set(hostId, key)
+    },
+    failed: () => {
+      if (key !== '') sentReferencesByHost.delete(hostId)
+    },
   })
 }
 
