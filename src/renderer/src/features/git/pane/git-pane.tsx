@@ -22,7 +22,6 @@ import { PaneBody, PaneEmpty, PaneIcon } from '@renderer/features/shell/panel-bu
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { isMod } from '@renderer/lib/platform'
-import { cn } from '@renderer/lib/utils'
 import {
   addProjectRepository,
   cancelProjectDeepScan,
@@ -79,7 +78,8 @@ import { CommitBox, type CommitBoxHandle } from './commit-box'
 import { committable, followChanges } from './commit-selection'
 import { PaneHeader, type PaneRepoContext } from './pane-header'
 import { RefusedPush, SyncButton } from './pane-sync'
-import { PullRequestPage } from './pr-page'
+import { prPageHasPrimaryAction } from './pr-data'
+import { PrHeaderTools, PullRequestPage } from './pr-page'
 import { formatDeepScanProgress, notifyDeepScanResult } from './repo-discovery'
 import { useSessionTouchedPaths } from './session-changes'
 
@@ -579,7 +579,9 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
                     status={status}
                     gh={gh}
                     primary={
-                      tab === 'history' || (tab === 'changes' && files !== null && count === 0)
+                      tab === 'history' ||
+                      (tab === 'changes' && files !== null && count === 0) ||
+                      (tab === 'pr' && !prPageHasPrimaryAction(status, pr, gh, glab))
                     }
                     onRebase={askToRebase}
                   />
@@ -630,6 +632,8 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
                     <HistoryScopePicker scope={historyScope} onScopeChange={setHistoryScope} />
                     <HistorySearchButton onClick={historySearch.openSearch} />
                   </div>
+                ) : tab === 'pr' ? (
+                  <PrHeaderTools status={status} pr={pr} gh={gh} />
                 ) : null
               }
               more={
@@ -674,7 +678,7 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
                   onOpenChanges={() => setGitPaneTab(panel, 'changes')}
                 />
               </TabsContent>
-              <TabsContent value="pr" className={cn(PAGE, 'px-2.5')}>
+              <TabsContent value="pr" className="flex min-h-0 flex-1 flex-col overflow-hidden">
                 <PullRequestPage
                   status={status}
                   pr={pr}
@@ -683,6 +687,7 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
                   files={files}
                   changesError={changes.error}
                   panel={panel}
+                  panelProjectPath={projectPath}
                   onHandOff={handOff}
                 />
               </TabsContent>
@@ -718,7 +723,6 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
 }
 
 const CHANGES_PAGE = 'flex min-h-0 flex-1 flex-col overflow-hidden'
-const PAGE = 'flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain pt-2'
 
 function Loading() {
   return (

@@ -1,6 +1,6 @@
 // Pure helper utilities shared by the agent-host git service.
 
-import type { GitStatus, PullRequest } from '@shared/git'
+import type { GitStatus } from '@shared/git'
 import type { RepositorySummaryGitPart } from './repositories'
 
 export function createEmitter<A extends unknown[]>(onError: (error: unknown) => void) {
@@ -89,8 +89,4 @@ export function summaryPartFromStatus(
     ...(unborn ? { unborn: true as const } : {}),
     ...(status.head.detached && status.head.oid !== null ? { detachedAt: status.head.oid } : {}),
   }
-}
-
-export function isLivePullRequest(pr: PullRequest): boolean {
-  return pr.state === 'open' || pr.state === 'draft'
 }

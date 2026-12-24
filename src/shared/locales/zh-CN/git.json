@@ -288,7 +288,12 @@
       "loadFailed": "无法加载提交历史。",
       "loadingMore": "正在加载更多提交…",
       "loadMore": "加载更多提交",
-      "noChangedFiles": "这个提交没有文件改动。"
+      "noChangedFiles": "这个提交没有文件改动。",
+      "authors": {
+        "two": "{{first}} 和 {{second}}",
+        "many": "{{first}} 等 {{count}} 人",
+        "separator": "、"
+      }
     },
     "pr": {
       "notGitHub": "这个仓库的远程不在受支持的 GitHub 或 GitLab 主机上，没有 PR 或 MR 页面。",
@@ -297,6 +302,55 @@
         "passing": "通过",
         "failing": "失败",
         "pending": "进行中"
+      },
+      "checksPassed_other": "{{count}} 项已通过",
+      "log": "日志",
+      "verdict": {
+        "pending": "等待审查",
+        "approved": "已批准",
+        "changes_requested": "要求修改"
+      },
+      "blocker": {
+        "draft": "PR 还是草稿",
+        "draftMr": "MR 还是草稿",
+        "conflicts": "与 {{base}} 有冲突",
+        "behind": "落后于 {{base}}，需要先更新",
+        "discussions": "还有未解决的讨论",
+        "permission": "没有合并权限",
+        "queue": "通过合并队列合并",
+        "queued": "已在合并队列中",
+        "methods": "仓库规则没有允许的合并方式",
+        "blocked": "被仓库规则挡住",
+        "checksUnknown": "无法读取检查状态",
+        "reviewRequired": "等待审查",
+        "changesRequested": "要求修改"
+      },
+      "changedFiles": "改动的文件",
+      "noChangedFiles": "没有改动的文件",
+      "filesLoadFailed": "无法读取改动的文件",
+      "letAgentFix": "让智能体修复",
+      "mergeInto": "合并到",
+      "redraft": "重新起草",
+      "descriptionPlaceholder": "说明",
+      "draftToggle": "草稿",
+      "pushAndCreate": "推送并创建 PR",
+      "create": "创建 PR",
+      "empty": {
+        "signInGithub": "登录 GitHub 后查看 PR",
+        "signInGithubAction": "登录 GitHub",
+        "installGh": "安装 GitHub CLI 后查看 PR",
+        "installGhAction": "安装 GitHub CLI",
+        "invalidToken": "环境变量 {{variable}} 中的令牌已失效",
+        "recheckAction": "重新检查",
+        "signInGitlab": "登录 GitLab 后查看 MR",
+        "signInGitlabAction": "登录 GitLab",
+        "installGlab": "安装 GitLab CLI 后查看 MR",
+        "installGlabAction": "安装 GitLab CLI",
+        "noMr": "当前分支还没有 MR",
+        "noRemote": "发布仓库后查看 PR",
+        "unsupportedRemote": "这个远程仓库不支持 PR",
+        "noBranch": "切换到一个分支后查看 PR",
+        "copiedLoginCommand": "已复制登录命令：{{command}}"
       },
       "review": {
         "title": "评审",
@@ -848,8 +902,11 @@
     },
     "confirm": {
       "title": "把 {{number}} 合并到 {{base}}？",
-      "description": "方式：{{method}}，包含到提交 {{oid}} 为止的更改。"
+      "description": "方式：{{method}}，包含到提交 {{oid}} 为止的更改。",
+      "descriptionDeleteBranch": "方式：{{method}}，包含到提交 {{oid}} 为止的更改，合并后删除远端分支。"
     },
+    "deleteBranch": "合并后删除分支",
+    "deleteBranchForkHint": "来自 Fork 仓库的分支不在这里删除",
     "done": "已把 {{number}} 合并到 {{base}}",
     "failed": "没能合并 {{number}}：{{reason}}",
     "queueTitle": {

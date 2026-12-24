@@ -77,6 +77,14 @@ export function useNotificationsSection(): SectionDef {
       render: () => <NotificationSwitch field="error" label={t('notifications.error.name')} />,
     },
     {
+      id: 'sub-sessions',
+      setting: 'notifications.sub-sessions',
+      group: when,
+      render: () => (
+        <NotificationSwitch field="subSessions" label={t('notifications.subSessions.name')} />
+      ),
+    },
+    {
       id: 'bot-work',
       setting: 'notifications.bot-work',
       group: when,
