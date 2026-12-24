@@ -12,6 +12,8 @@ export interface ProblemOptions {
   others(): HostedHost[]
   open(id: string): void
   switchAccount(): void
+  /** Whether another computer of the page is connected, which goes on without this one. */
+  othersConnected(): boolean
 }
 
 /** Why the host cannot be used now: what the relay said, or the host's own `other_account`. */
@@ -35,6 +37,10 @@ export function ProblemCard({
   const { t } = useTranslation('web')
   const { problem, connected } = useSyncExternalStore(store.subscribe, store.get)
   if (connected || !problem || problem === 'signed_out') return null
+  // The sidebar says which computer is away; the card is for a page that can do nothing else.
+  if ((problem === 'host_offline' || problem === 'unreachable') && options.othersConnected()) {
+    return null
+  }
   const others = options.others()
   return (
     <div className="pointer-events-none fixed inset-x-0 bottom-0 z-50 flex justify-center p-4">

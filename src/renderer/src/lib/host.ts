@@ -7,7 +7,7 @@ import type {
   SessionSummary,
 } from '@shared/agent-host'
 import { filterValidAgentStatuses } from '@shared/agents'
-import { ARTIFACT_ID, artifactRef } from '@shared/artifacts'
+import { artifactRef } from '@shared/artifacts'
 import {
   resolveRemoteDispatchTargetHostId,
   type ExecuteCrossHostDelegationInput,
@@ -15,7 +15,6 @@ import {
 import type { Platform } from '@shared/platform'
 import { isBotRoutineTitle } from '@shared/prompt-headers'
 import { portErrorCode } from '@shared/port-rpc'
-import { DEVICE_ID } from '@shared/remote/device'
 import type {
   TerminalEvent,
   TerminalMethod,
@@ -25,8 +24,8 @@ import type {
 import { hostDownReason, qualifyFolderAnswer, qualifyFolderChange } from './host-folder-change'
 import { hostOfPath, hostPath, onHost } from './host-paths'
 import { i18n } from './i18n'
+import { keepArtifactHosts, keptArtifactHosts } from './kept-artifact-hosts'
 import { noteHostRequest } from './own-answers'
-import { readJson, writeJson } from './storage'
 
 // A request goes to the host its session or project is on: this computer's agent host, or another
 // host's through main. What another host answers names its folders as the window does, so the
@@ -55,11 +54,6 @@ const attachmentHosts = new Map<string, string>()
 /** The other host a terminal runs on, learned from what that host says of it. */
 const terminalHosts = new Map<string, string>()
 
-const ARTIFACT_HOSTS_KEY = 'hosts.artifacts'
-
-/** As many artifacts of other hosts as a window is likely to show again after a restart. */
-const MAX_KEPT_ARTIFACTS = 2_000
-
 /**
  * The other host an artifact is kept on, learned from that host's lists, events and sessions, and
  * kept in this computer's storage, so an artifact the window shows again after a restart is asked
@@ -67,23 +61,7 @@ const MAX_KEPT_ARTIFACTS = 2_000
  */
 const artifactHosts = new Map<string, string>(keptArtifactHosts())
 
-function keptArtifactHosts(): [string, string][] {
-  const kept = readJson<unknown>(ARTIFACT_HOSTS_KEY, null)
-  if (typeof kept !== 'object' || kept === null) return []
-  return Object.entries(kept).filter(
-    (entry): entry is [string, string] =>
-      ARTIFACT_ID.test(entry[0]) && typeof entry[1] === 'string' && DEVICE_ID.test(entry[1]),
-  )
-}
-
-let artifactHostsSave: ReturnType<typeof setTimeout> | null = null
-
-function saveArtifactHosts(): void {
-  artifactHostsSave ??= setTimeout(() => {
-    artifactHostsSave = null
-    writeJson(ARTIFACT_HOSTS_KEY, Object.fromEntries([...artifactHosts].slice(-MAX_KEPT_ARTIFACTS)))
-  }, 2000)
-}
+const saveArtifactHosts = (): void => keepArtifactHosts(artifactHosts)
 
 /** The artifacts this computer keeps, which no other host may claim. */
 const ownArtifacts = new Set<string>()
