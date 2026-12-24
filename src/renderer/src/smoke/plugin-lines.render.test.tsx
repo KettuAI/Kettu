@@ -3,7 +3,8 @@ import { act, cleanup, render } from '@testing-library/react'
 import { useEffect } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { usePluginLines } from '@renderer/features/slots/slot-items'
-import { usePluginItemsStore } from '@renderer/stores/plugin-items'
+import { i18n } from '@renderer/lib/i18n'
+import { receivePluginItems, usePluginItemsStore } from '@renderer/stores/plugin-items'
 import { usePluginSurfacesStore } from '@renderer/stores/plugin-surfaces'
 
 const plugin = {
@@ -20,6 +21,7 @@ const plugin = {
 }
 
 let asked = 0
+let languages: unknown[] = []
 let down = false
 let seconds = 15
 let hidden = false
@@ -45,14 +47,16 @@ beforeEach(() => {
   vi.useFakeTimers()
   vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden)
   asked = 0
+  languages = []
   down = false
   seconds = 15
   hidden = false
   const api = window.kettu as unknown as Record<string, unknown>
   api.agents = {
-    request: async (method: string) => {
+    request: async (method: string, { locale }: { locale?: string }) => {
       if (method !== 'plugins.slotItems') return new Promise(() => {})
       asked += 1
+      languages.push(locale)
       if (down) throw new Error('Not connected')
       return { ok: true, items: [{ text: `value ${asked}` }], refreshSeconds: seconds }
     },
@@ -142,4 +146,26 @@ it('says so when it never had an answer', async () => {
   render(<Lines />)
   await pass(0)
   expect(shown).toEqual(['error'])
+})
+
+it('asks in the language the window shows, and never shows what was said in another', async () => {
+  const place = { hostId: null, pluginId: 'p', entryId: 'build', sessionId: 's1' }
+  render(<Lines />)
+  await pass(0)
+  expect(languages).toEqual(['en'])
+  try {
+    await act(() => i18n.changeLanguage('zh-CN'))
+    await pass(0)
+    expect(languages).toEqual(['en', 'zh-CN'])
+    expect(shown).toEqual(['value 2'])
+    // An answer on its way since before, then one in the new language, then what the script set.
+    act(() => receivePluginItems(place, { items: [{ text: 'late' }] }, { locale: 'en' }))
+    expect(shown).toEqual(['value 2'])
+    act(() => receivePluginItems(place, { items: [{ text: 'new' }] }, { locale: 'zh-CN' }))
+    expect(shown).toEqual(['new'])
+    act(() => receivePluginItems(place, { items: [{ text: 'set' }] }))
+    expect(shown).toEqual(['set'])
+  } finally {
+    await act(() => i18n.changeLanguage('en'))
+  }
 })

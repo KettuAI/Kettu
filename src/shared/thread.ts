@@ -36,6 +36,7 @@ import {
 import { isBotReplyFile, type BotReplyFile } from './bot-reply-files'
 import { parseFromChannel, type FromChannel } from './from-channel'
 import type { Platform } from './platform'
+import type { PluginItemRef } from './plugin-item-ref'
 import {
   isPluginApproval,
   isPluginRewritten,
@@ -3243,9 +3244,7 @@ export type ContentRef =
   | { kind: 'terminal'; terminalId: string; name: string }
   | { kind: 'page'; tabId: string; name: string }
   | { kind: 'device'; deviceId: string; name: string }
-  // An item a plugin's mention source offered that the user chose: the plugin adds its content to
-  // the message when it is sent. `word` is what the text names it by after the `@`.
-  | { kind: 'plugin'; pluginId: string; source: string; item: string; word: string; name: string }
+  | PluginItemRef
   | { kind: 'unsupported'; label: string }
 
 export interface Attachment {

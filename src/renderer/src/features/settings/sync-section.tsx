@@ -259,6 +259,41 @@ export function SyncPendingConflictsRow() {
   )
 }
 
+/** The items automatic sync leaves out for having gone back and forth between computers. */
+export function SyncPausedItemsRow() {
+  const { t } = useTranslation('settings')
+  const items = useConfigSyncStore((s) => s.state?.pausedItems) ?? []
+  const busy = useConfigSyncStore((s) => s.busy)
+  const syncing = useConfigSyncStore((s) => s.state?.status === 'syncing')
+  const syncNow = useConfigSyncStore((s) => s.syncNow)
+  if (items.length === 0) return null
+
+  return (
+    <div className="ui-sg-row">
+      <span className="ui-sg-label">
+        <b>
+          {t('sync.pending.pausedTitle', {
+            count: items.length,
+            names: items.slice(0, 3).join(', '),
+          })}{' '}
+          <Pill className="ks-badge-warn">{t('sync.pending.badgePaused')}</Pill>
+        </b>
+        <small>{t('sync.pending.pausedDesc')}</small>
+      </span>
+      <span className="ui-sg-control">
+        <SetButton
+          variant="secondary"
+          size="sm"
+          disabled={syncing || busy !== null}
+          onClick={() => void syncNow().catch(() => {})}
+        >
+          {t('sync.status.syncNow')}
+        </SetButton>
+      </span>
+    </div>
+  )
+}
+
 /** 待本机确认分组中的入站 Noise 密钥转交请求提示行。 */
 export function SyncIncomingHandoffRow() {
   const { t } = useTranslation('settings')

@@ -963,60 +963,6 @@ export interface HighRiskMatch {
   label: string
 }
 
-interface HighRiskRule {
-  id: string
-  label: string
-  pattern: RegExp
-}
-
-const HIGH_RISK_RULES: readonly HighRiskRule[] = [
-  {
-    id: 'destructive_rm',
-    label: 'Recursive deletion (rm -rf)',
-    // An option is read up to its first r or f, so that there is one way to read many of them.
-    pattern:
-      /(?:^|[;&|]\s*|sudo\s+)rm\s+(?:-[^\srf]*[rf]\S*\s+)+(?:\/(?:$|\s|\*|etc|var|usr|bin|sbin|lib|boot|root|home|opt|srv)\b|~|\$HOME)/i,
-  },
-  {
-    id: 'disk_wipe',
-    label: 'Filesystem format or raw disk write (mkfs/dd/shred/wipefs)',
-    pattern:
-      /(?:^|[;&|]\s*|sudo\s+)(?:mkfs(?:\.[a-z0-9]+)?|wipefs|shred)\b|\bdd\b[^\n]*\bof=\/dev\//i,
-  },
-  {
-    id: 'host_power',
-    label: 'Host reboot or shutdown',
-    pattern:
-      /(?:^|[;&|]\s*|sudo\s+)(?:reboot|shutdown|poweroff|halt|init\s+[06]|systemctl\s+(?:reboot|poweroff|halt))\b/i,
-  },
-  {
-    id: 'firewall_reset',
-    label: 'Firewall flush or disable',
-    pattern:
-      /(?:iptables|ip6tables)\s+[^\n]*(?:-F|--flush|-X)|ufw\s+disable|nft\s+flush\s+ruleset/i,
-  },
-  {
-    id: 'ssh_lockout',
-    label: 'SSH daemon or authorized_keys modification',
-    pattern: /\/etc\/ssh\/|authorized_keys|\b(?:passwd|usermod|visudo|chpasswd)\b/i,
-  },
-  {
-    id: 'remote_pipe_shell',
-    label: 'Unreviewed remote script piped to shell',
-    pattern:
-      /\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|python3?)\b|base64\s+(?:-d|--decode)\s*\|\s*(?:sudo\s+)?(?:sh|bash)/i,
-  },
-]
-
-/** Detects common catastrophic shell patterns to force confirmation even on standard servers. */
-export function detectHighRiskSshCommand(command: string): HighRiskMatch[] {
-  const hits: HighRiskMatch[] = []
-  for (const rule of HIGH_RISK_RULES) {
-    if (rule.pattern.test(command)) hits.push({ id: rule.id, label: rule.label })
-  }
-  return hits
-}
-
 const SECRET_FILE_RE =
   /(?:^|\/)(?:\.env(?:\.[^/]+)?|id_(?:rsa|ed25519|ecdsa|dsa)|[^/]*\.pem|[^/]*\.key|shadow|gshadow|credentials\.json|secrets?\.(?:ya?ml|json|toml))$/i
 

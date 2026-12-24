@@ -125,6 +125,8 @@ export interface ServerCommand {
 
 export interface RouterDeps {
   servers(): readonly MarketServer[]
+  /** Waited for before each start of a command server, so it gets the environment of now. */
+  ready?(): Promise<void>
   /** The program a command server runs, or why it cannot, such as a key with no value. */
   command(server: MarketServer): ServerCommand | string
   /** A remote server's fixed headers and filled inputs. */
@@ -712,6 +714,8 @@ export class McpRouter {
   ): Promise<Upstream> {
     if (this.closing || signal?.aborted) throw new Error('The server stopped')
     const sdk = await this.loadSdk()
+    if (this.closing || signal?.aborted) throw new Error('The server stopped')
+    await this.deps.ready?.()
     if (this.closing || signal?.aborted) throw new Error('The server stopped')
     const server = this.deps.servers().find((item) => item.id === serverId)
     if (!server) throw new Error('The server was removed')
