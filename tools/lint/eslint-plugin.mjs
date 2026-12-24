@@ -18,6 +18,9 @@
 // 7. one-way-out: no request or socket the agent host or the daemon opens by itself, past the one
 //    place that knows the proxy. It sees fetch, WebSocket and EventSource, request() and get() of
 //    Node's http and https, undici, and the parts the network modules are made of.
+// 8. no-bare-watch: no fs.watch outside the module that ends a watch whose folder was deleted. On
+//    Windows such a watch fires without end and keeps a core busy. It sees watch imported from fs
+//    or fs/promises, and taken from the module as a whole, imported or required.
 import { colorLiteralMessage, findColorLiterals } from './color-literals.mjs'
 
 /** @type {import('eslint').Rule.RuleModule} */
@@ -1163,6 +1166,73 @@ const oneWayOut = {
   },
 }
 
+const FS_MODULES = new Set(['fs', 'node:fs', 'fs/promises', 'node:fs/promises'])
+
+/** @type {import('eslint').Rule.RuleModule} */
+const noBareWatch = {
+  meta: {
+    type: 'problem',
+    schema: [],
+    messages: {
+      bare: 'On Windows fs.watch never stops firing for a deleted folder. Use watchUntilGone from src/agent-host/watch-until-gone.ts.',
+    },
+  },
+  create(context) {
+    /** The names this file has for a whole fs module. @type {Set<string>} */
+    const modules = new Set()
+    /** @param {any} node */
+    const report = (node) => context.report({ node, messageId: 'bare' })
+    /** @param {any} node @returns {boolean} whether it gives an fs module, or its promises */
+    const isModule = (node) => {
+      if (node?.type === 'Identifier') return modules.has(node.name)
+      if (node?.type === 'AwaitExpression') return isModule(node.argument)
+      if (node?.type === 'ImportExpression') return FS_MODULES.has(node.source.value)
+      if (node?.type === 'CallExpression') {
+        return node.callee.name === 'require' && FS_MODULES.has(node.arguments[0]?.value)
+      }
+      return (
+        node?.type === 'MemberExpression' &&
+        (nameOf(node) === 'promises' || nameOf(node) === 'default') &&
+        isModule(node.object)
+      )
+    }
+    /** @param {any} node */
+    const nameOf = (node) => (node.computed ? node.property.value : node.property.name)
+    return {
+      /** @param {any} node */
+      ImportDeclaration(node) {
+        if (node.importKind === 'type' || !FS_MODULES.has(node.source.value)) return
+        for (const part of node.specifiers) {
+          if (part.importKind === 'type') continue
+          const name = part.type === 'ImportSpecifier' ? part.imported.name : null
+          if (name === 'watch') report(part)
+          else if (name === null || name === 'default' || name === 'promises') {
+            modules.add(part.local.name)
+          }
+        }
+      },
+      /** @param {any} node */
+      ExportNamedDeclaration(node) {
+        if (node.exportKind === 'type' || !FS_MODULES.has(node.source?.value)) return
+        for (const part of node.specifiers) if (part.local.name === 'watch') report(part)
+      },
+      /** @param {any} node */
+      VariableDeclarator(node) {
+        if (!isModule(node.init)) return
+        if (node.id.type === 'Identifier') modules.add(node.id.name)
+        if (node.id.type !== 'ObjectPattern') return
+        for (const part of node.id.properties) {
+          if (part.type === 'Property' && part.key.name === 'watch') report(part)
+        }
+      },
+      /** @param {any} node */
+      MemberExpression(node) {
+        if (nameOf(node) === 'watch' && isModule(node.object)) report(node)
+      },
+    }
+  },
+}
+
 export const rules = {
   'no-color-literals': noColorLiterals,
   'no-unstable-store-selector': noUnstableStoreSelector,
@@ -1172,6 +1242,7 @@ export const rules = {
   'shared-parts': sharedParts,
   'no-replacement-text': noReplacementText,
   'one-way-out': oneWayOut,
+  'no-bare-watch': noBareWatch,
 }
 
 export default { meta: { name: 'kettu' }, rules }
