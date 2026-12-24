@@ -2,6 +2,7 @@
 // under the host's state, kept for 30 days. A call's arguments and what it returned are never
 // kept; the session's own record has them, and a second copy would only be one more to leak.
 
+import { append } from '@shared/append'
 import { appendFile, mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { isAgentId } from '@shared/agents'
@@ -162,7 +163,7 @@ export class McpCalls {
             (!query.failed || record.result !== 'ok') &&
             (needle === '' || record.tool.toLowerCase().includes(needle)),
         )
-      out.push(...records.reverse())
+      append(out, records.reverse())
       if (out.length >= limit) break
     }
     return out.sort((a, b) => b.at - a.at).slice(0, limit)

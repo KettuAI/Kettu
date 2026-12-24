@@ -1498,6 +1498,8 @@ export interface PublishPlan {
    * (`issues`) and the interface languages it leaves to machine translation.
    */
   listing?: PublishListingFacts
+  /** Whether a first publish takes screenshots; hosts before 0.1.105 leave it out. */
+  takesScreenshots?: boolean
   problems: MarketProblem[]
   /** The folder is a plugin of this harness, which converts into a Kettu plugin. */
   convertible?: ConvertFrom
