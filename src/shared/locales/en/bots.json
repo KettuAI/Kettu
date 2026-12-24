@@ -693,7 +693,12 @@
     "askRowMigrateProject": "Migrate {{name}} to a project grant",
     "askRead": "reading",
     "askWrite": "changing",
-    "askHost": "using"
+    "askHost": "using",
+    "handoffExternal": "hand work to {{name}}",
+    "handoffLeaves": "These words go to {{name}} and stay in your {{name}} account",
+    "handoffOnce": "Just this once",
+    "handoffAlways": "Always allow",
+    "handoffAlwaysLine": "Work for <b>@{{handle}}</b> goes without asking from now on"
   },
   "sshAccess": {
     "askRow": "Allow using {{name}}",
@@ -729,7 +734,11 @@
     "revealFile": "Show {{name}} in its workspace",
     "revealFailed": "The file could not be shown.",
     "privacy": "{{from}} cannot see {{name}}’s memory or workspace, only what this job handed back",
-    "privacySession": "This session cannot see {{name}}’s memory or workspace, only what this job handed back"
+    "privacySession": "This session cannot see {{name}}’s memory or workspace, only what this job handed back",
+    "ticketExternal": "Sent to your {{name}} account",
+    "backLater": "later added",
+    "privacyExternal": "{{from}} sees only the answer to this job, none of your other conversations with {{name}}",
+    "privacyExternalSession": "This session sees only the answer to this job, none of your other conversations with {{name}}"
   },
   "collab": {
     "privateMark": "Private: only you",
@@ -2208,6 +2217,109 @@
       "note": "Use the same {{name}} account. Your conversations are still here.",
       "noteKey": "Enter a new key of the same {{name}} account. Your conversations are still here.",
       "done": "Signed in to {{name}} again"
+    },
+    "status": {
+      "ready": "Connected",
+      "signedOut": "Sign in again",
+      "unreachable": "Not reachable",
+      "asks": "Needs your approval"
+    },
+    "panel": {
+      "receive": "Messages it sends on its own",
+      "receiveNote": "Kettu tells you when it writes to you",
+      "open": {
+        "muse": "Open in Muse",
+        "cue": "Open in Manus",
+        "dots": "Open in ChatGPT"
+      },
+      "openNote": {
+        "muse": "Change what it may do and remembers there",
+        "cue": "Change its settings there",
+        "dots": "Approve what it asks for there"
+      },
+      "jobs": "Handed to it",
+      "noJobs": "Work other Bots and sessions hand to it shows up here.",
+      "from": "From {{name}}",
+      "fromSession": "From a session",
+      "back": "Handed back",
+      "working": "Working on it",
+      "yesterday": "Yesterday"
+    },
+    "handoff": {
+      "row": "Hand work to {{name}}"
+    },
+    "settings": {
+      "pages": {
+        "agent": "Connection",
+        "lifecycle": "Pause & disconnect"
+      },
+      "subs": {
+        "role": "The name, handle and color that tell your {{service}} accounts apart.",
+        "agent": "How Kettu reaches your {{service}} account.",
+        "bots": "Whether other Bots can hand work to {{name}}.",
+        "notifications": "When {{name}} lets you know.",
+        "computer": "The computer {{name}} is connected on.",
+        "lifecycle": "Hold {{name}} for a while, or take it out of Kettu."
+      },
+      "color": "Color",
+      "colorNote": "The ground of its avatar, the same wherever it shows",
+      "account": "Account",
+      "signedInOn": "Signed in on {{host}}",
+      "synced": "synced {{when}}",
+      "sep": ", ",
+      "newKey": "Change key",
+      "receiveNote": "When {{name}} writes to you on its own, it shows up here",
+      "via": {
+        "program": "Connection program",
+        "way": "Connected through"
+      },
+      "through": {
+        "cue": "Manus API",
+        "dots": "The ChatGPT sign-in of Codex"
+      },
+      "throughNote": {
+        "muse": "Open source (MIT), runs on {{host}}, updated with Kettu",
+        "cue": "With the key you made, kept in the keychain of {{host}}",
+        "dots": "An experiment, which a change at OpenAI may break"
+      },
+      "there": "Managed in {{name}}",
+      "rights": "Permissions and memory",
+      "rightsNote": "What {{name}} can reach and remembers is changed in {{name}}",
+      "open": {
+        "muse": "Open Muse",
+        "cue": "Open Manus",
+        "dots": "Open ChatGPT"
+      },
+      "accept": "Other Bots can hand work over while you are there",
+      "acceptNote": {
+        "muse": "The work is sent to your Muse account, and the result goes back only to the Bot that handed it over",
+        "cue": "The work is sent to your cue account, and the result goes back only to the Bot that handed it over",
+        "dots": "The work is sent to your ChatGPT account, and the result goes back only to the Bot that handed it over"
+      },
+      "oneWay": "{{name}} only answers the work it is given. It never turns to the Bots in Kettu.",
+      "allowed": "Allowed without asking",
+      "allowedNote": "Bots you chose “Always allow” for hand work over without asking you.",
+      "allowedAt": "Allowed {{when}}",
+      "today": "today, {{time}}",
+      "askAgain": "Ask every time",
+      "notify": {
+        "waiting": "When it needs you",
+        "done": "When a message arrives",
+        "failed": "When something fails"
+      },
+      "notifyNote": {
+        "waiting": "It asks you to approve something",
+        "done": "It answered you, or wrote on its own",
+        "failed": "A message was not sent, or the service had an error"
+      },
+      "homeHolds": "The sign-in and the copies of its chats are only on this computer",
+      "homeStays": "It cannot move. To use it on another computer, connect the account there.",
+      "paused": "Paused",
+      "pausedNote": "Once resumed, the messages from this time are filled in",
+      "pauseNote": "Kettu stops sending and receiving; {{name}} itself goes on",
+      "disconnect": "Disconnect",
+      "disconnectNote": "Takes it out of Kettu; the chats in {{name}} stay",
+      "disconnectOpen": "Disconnect…"
     }
   }
 }

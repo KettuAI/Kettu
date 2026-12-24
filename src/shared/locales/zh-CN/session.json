@@ -3597,5 +3597,17 @@
       "switchModelPrefilled": "已切回 Coordinator 并预填 @{{name}} 的换模型指令，请确认后发送",
       "killPrefilled": "已切回 Coordinator 并预填移除 @{{name}} 的安全指令，请确认后发送"
     }
+  },
+  "external": {
+    "said": "你在 {{name}} App 里说的",
+    "proactive": "{{name}} 主动发来",
+    "handed": "{{name}}交来的",
+    "handedSession": "「{{title}}」交来的",
+    "asks": "{{name}} 要你批准一件事",
+    "answerThere": {
+      "muse": "去 Muse 里处理",
+      "cue": "去 Manus 里处理",
+      "dots": "去 ChatGPT 里处理"
+    }
   }
 }

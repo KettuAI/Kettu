@@ -14,14 +14,8 @@ import {
 import { toast } from '@renderer/components/ui/toast'
 import { RowGroup } from '@renderer/features/settings/rows'
 import { rawBotId } from '@renderer/lib/host'
-import {
-  KeyRow,
-  SignInButton,
-  SignInCard,
-  SignInNotices,
-  useExternalOptions,
-  useSignIn,
-} from './connect-page'
+import { KeyRow, SignInButton, SignInCard, SignInNotices } from './connect-page'
+import { useExternalOptions, useSignIn } from './sign-in'
 
 interface SignInAgain {
   bot: BotView

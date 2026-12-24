@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentProps,
   type CSSProperties,
   type ReactNode,
 } from 'react'
@@ -202,6 +203,7 @@ import { BotWorkNow } from './bot-work-now'
 import { BotWorkRecord } from './bot-work-record'
 import { useBotOpenWork } from './use-bot-open-work'
 import { BotLockedComposer, BotStateBanner } from './bot-state-banner'
+import { ExternalColumn } from './external/column'
 import { ExternalComposer, ExternalNewChat } from './external/composer'
 import { ExternalStateBanner } from './external/state-banner'
 import { ChatStrip, TopBarHistoryMenu } from './bot-chat-strip'
@@ -935,7 +937,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
                   onLiveIconsOnly={setLiveIconsOnly}
                   onResizeEnd={() => setResizing(false)}
                 />
-                <BotProfileColumn
+                <BotColumn
                   bot={bot}
                   hostName={hostName}
                   offlineHost={offline ? hostName : null}
@@ -964,7 +966,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
               aria-hidden={!columnOpen}
               inert={!columnOpen || undefined}
             >
-              <BotProfileColumn
+              <BotColumn
                 bot={bot}
                 hostName={hostName}
                 offlineHost={offline ? hostName : null}
@@ -978,6 +980,21 @@ export default function BotWorkbench({ botId }: { botId: string }) {
       </div>
       <BotDiffDialog botId={bot.id} />
     </div>
+  )
+}
+
+function BotColumn(props: ComponentProps<typeof BotProfileColumn>) {
+  const { bot, hostName, offlineHost, floating, onClose } = props
+  if (!bot.external) return <BotProfileColumn {...props} />
+  return (
+    <ExternalColumn
+      bot={bot}
+      provider={bot.external.provider}
+      hostName={hostName}
+      offline={offlineHost !== null}
+      floating={floating}
+      onClose={onClose}
+    />
   )
 }
 

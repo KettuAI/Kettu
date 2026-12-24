@@ -7,29 +7,9 @@ import type { BotView } from '@shared/bots'
 import { EXTERNAL_NAMES, type ExternalProvider, type ExternalState } from '@shared/external-bots'
 import { Trans } from '@renderer/components/trans'
 import { Button } from '@renderer/components/ui/button'
-import { toast } from '@renderer/components/ui/toast'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { clockTime, daysBefore, monthDayTime } from '@renderer/lib/format'
-import { errorMessage } from '@renderer/lib/host'
-import { retryExternalBot } from '@renderer/stores/external-bots'
+import { syncTime, useRetry } from './account'
 import { SignInAgainDialog } from './sign-in-dialog'
-
-/** The time alone today, with the date before. */
-export function syncTime(at: number): string {
-  return daysBefore(at) === 0 ? clockTime(at) : monthDayTime(at)
-}
-
-export function useRetry(botId: string): { busy: boolean; retry: () => void } {
-  const [busy, setBusy] = useState(false)
-  const retry = (): void => {
-    if (busy) return
-    setBusy(true)
-    void retryExternalBot(botId)
-      .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
-      .finally(() => setBusy(false))
-  }
-  return { busy, retry }
-}
 
 export function ExternalStateBanner({
   bot,

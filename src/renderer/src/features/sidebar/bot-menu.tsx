@@ -34,7 +34,7 @@ import {
   DropdownMenuSeparator,
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
-import { chatTitleText } from '@renderer/features/bots/bot-chat-parts'
+import { chatTitleText } from '@renderer/features/bots/chat-titles'
 import { BotChatDeleteDialog, BotChatRenameDialog } from '@renderer/features/bots/bot-chat-dialogs'
 import { useLocalWslDistroForHost } from '@renderer/features/files/wsl-local'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'

@@ -64,16 +64,9 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { loadAllBotChats, loadOlderBotChats } from '@renderer/stores/bot-pages'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { closeBotManage } from '@renderer/stores/view'
-import {
-  ChannelChatMark,
-  ChatLead,
-  ChatMenuTitle,
-  chatTitleText,
-  isIdleChat,
-  useChatTitle,
-  type ChatState,
-} from './bot-chat-parts'
+import { ChannelChatMark, ChatLead, ChatMenuTitle } from './bot-chat-parts'
 import { useChannelChatHint } from './channel-roles'
+import { chatTitleText, isIdleChat, useChatTitle, type ChatState } from './chat-titles'
 import { ExternalChatsMenu } from './external/chats-menu'
 import './bot-pages.css'
 

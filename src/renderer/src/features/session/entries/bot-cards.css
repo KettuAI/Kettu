@@ -469,6 +469,24 @@ button.ks-botrow:focus-visible {
   color: var(--thread-prose);
 }
 
+/* Over a message of an external account: where it came from, and when. */
+.ks-botevent--ext {
+  gap: 7px;
+  margin-bottom: 14px;
+}
+.ks-botevent--ext[data-mine] {
+  justify-content: flex-end;
+  margin-bottom: 8px;
+}
+.ks-botevent--ext b {
+  color: var(--text-secondary);
+}
+.ks-botevent--ext time {
+  flex: none;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
 /* A job handed to another Bot: the ticket when it goes out and the card of what came back. */
 .ks-botho {
   display: flex;

@@ -34,7 +34,8 @@ import { loadOlderBotChats } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
 import { openExternalConversation, useExternalConversations } from '@renderer/stores/external-bots'
 import { closeBotManage } from '@renderer/stores/view'
-import { ChatLead, ChatMenuTitle, type ChatState } from '../bot-chat-parts'
+import { ChatLead, ChatMenuTitle } from '../bot-chat-parts'
+import type { ChatState } from '../chat-titles'
 import { LoadOlder } from '../load-older'
 
 const FIRST_SHOWN = 5

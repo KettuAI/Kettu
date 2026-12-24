@@ -59,3 +59,9 @@ export async function updateExternalBot(changes: ExternalBotChanges): Promise<vo
 export async function retryExternalBot(botId: string): Promise<void> {
   await hostAt(homeOf(botId), 'bots.externalRetry', { botId })
 }
+
+/** Asks for the Bot anew: when its account last answered moves on without an event. */
+export async function refreshExternalBot(botId: string): Promise<void> {
+  const home = homeOf(botId)
+  useBotsStore.getState().receiveBot(await hostAt(home, 'bots.get', { botId }), home)
+}

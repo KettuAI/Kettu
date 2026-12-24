@@ -52,7 +52,7 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
-import { chatTitleText } from '@renderer/features/bots/bot-chat-parts'
+import { chatTitleText } from '@renderer/features/bots/chat-titles'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { useBotChannels } from '@renderer/features/bots/bot-page-model'
 import { useOpenWork } from '@renderer/features/bots/use-bot-open-work'
