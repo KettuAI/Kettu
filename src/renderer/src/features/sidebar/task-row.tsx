@@ -430,7 +430,7 @@ export const TaskRow = memo(function TaskRow({
 
   const button = (
     <button
-      ref={reorderGroup ? drag.ref : undefined}
+      ref={flat ? undefined : drag.ref}
       type="button"
       className={cn(
         'ui-as-side__item ui-as-chat-row__link data-multi-selected:bg-(--row-picked)!',
