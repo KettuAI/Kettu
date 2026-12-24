@@ -240,8 +240,9 @@ function since(at: number | null, now: number): string {
 /** Whether devices may use the terminal, as Settings › Remote access says it in the app. */
 export function terminalReport(allowed: boolean): string {
   return allowed
-    ? 'Devices may use the terminal: they can run any command on this computer, beyond what an\n' +
-        'agent asks to run. kettu terminal off closes their terminals, which keep running here.\n'
+    ? 'Paired devices may use the terminal: they can run any command on this computer, beyond what\n' +
+        'an agent asks to run. To take access away from a device, find its id with kettu devices and\n' +
+        'run kettu devices remove <id>.\n'
     : 'Devices may not use the terminal. kettu terminal on lets them.\n'
 }
 

@@ -176,9 +176,8 @@ Commands:
   web-admin [status]           Say whether paired web clients may manage relays and pairing
   web-admin on|off             Allow or disallow paired web clients to manage this host's
                                relays, discovery and device pairing (off by default)
-  terminal                     Say whether devices may use this computer's terminal
-  terminal on                  Let devices use the terminal, which runs any command
-  terminal off                 Stop it; devices' terminals close but keep running here
+  terminal                     Say that paired devices may use this computer's terminal, which runs
+                               any command; devices remove takes a device's access away
   relay status                 Say which relays devices reach this computer through
   relay list                   List routing mode, slot order, cloud pools and saved self-hosted relays
   relay add <link> [--name <n>] Check and add a self-hosted relay (up to 8 saved, 5 enabled)

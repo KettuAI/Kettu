@@ -65,14 +65,9 @@ import { ownRelayBypassUrls, proxiedFetch, type OwnRelayBypassInput } from './pr
 import { runProxyCommand, type ProxyCliCommand } from './proxy-cli'
 import { controlSocketPath, DATA_ENV, dataPath, logFolderPath } from './paths'
 import { terminalQuestions, type ConfirmTerminal } from './questions'
-import {
-  devicesReport,
-  runningReport,
-  stoppedReport,
-  terminalReport,
-  webAdminReport,
-} from './report'
+import { devicesReport, runningReport, stoppedReport, webAdminReport } from './report'
 import { syncInitReport, syncStatusReport } from './sync-cli'
+import { terminalCommand } from './terminal'
 import { confirmDaemonRestart, type RestartGuardAction } from './restart-guard'
 import { resolveCliDaemonTarget, resolveServiceInstallTarget } from './runtime'
 import {
@@ -435,17 +430,13 @@ async function webAdmin(
   }
 }
 
-/** `kettu terminal`, with `on` or `off` to change it, through the running daemon. */
+/** `kettu terminal`, through the running daemon. */
 async function terminal(
   socket: string,
   command: Extract<Command, { kind: 'terminal' | 'terminal-set' }>,
 ): Promise<number> {
   try {
-    const report =
-      command.kind === 'terminal'
-        ? await callControl(socket, 'terminal.get', undefined)
-        : await callControl(socket, 'terminal.set', { allowed: command.allowed })
-    out(terminalReport(report.allowed))
+    out(await terminalCommand(socket, command))
     return 0
   } catch (error) {
     if (error instanceof NotRunning) throw new Failure(error.message, NOT_RUNNING)

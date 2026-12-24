@@ -199,6 +199,31 @@ describe.skipIf(!system.supported)('the install script with checksums given', ()
     expect(t.linked()).toBe(true)
   })
 
+  it('unpacks as root in a container, where tar may not set the owner the package records', () => {
+    const t = setup()
+    // Stands in for GNU tar run by root there: it sets the owner unless told not to, and fails.
+    const bin = path.join(t.root, 'bin')
+    mkdirSync(bin)
+    writeFileSync(
+      path.join(bin, 'tar'),
+      [
+        '#!/bin/sh',
+        'case $1 in',
+        '  -*o*) PATH=/usr/bin:/bin exec tar "$@" ;;',
+        'esac',
+        "echo 'tar: Cannot change ownership to uid 1001, gid 1001: Operation not permitted' >&2",
+        'exit 2',
+        '',
+      ].join('\n'),
+      { mode: 0o755 },
+    )
+    const script = installRun('0.2.0', `${t.hash}  ${t.file}\n`, { [RELEASES_ENV]: t.releases })
+    const run = sh(script, [], t.home, { PATH: `${bin}:/usr/bin:/bin` })
+    expect(run.stderr).not.toContain('Cannot change ownership')
+    expect(run.status).toBe(0)
+    expect(t.linked()).toBe(true)
+  })
+
   it('refuses a package that does not match them, though the place serves checksums that do', () => {
     const t = setup((hash) => `${hash}  ${system.name}.tar.gz\n`)
     const wrong = `${'d'.repeat(64)}  ${t.file}\n`
