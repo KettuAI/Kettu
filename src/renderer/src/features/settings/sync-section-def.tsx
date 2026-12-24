@@ -281,25 +281,19 @@ export function useSyncSection(): SectionDef {
           } satisfies RowDef,
         ]
       : []),
-    ...(hasConflicts
+    ...(hasConflicts || hasPausedItems
       ? [
           {
             id: 'pending-conflicts',
             setting: 'sync.pending-conflicts',
             group: pendingGroup,
             layout: 'custom' as const,
-            render: () => <SyncPendingConflictsRow />,
-          } satisfies RowDef,
-        ]
-      : []),
-    ...(hasPausedItems
-      ? [
-          {
-            id: 'paused-items',
-            setting: 'sync.paused-items',
-            group: pendingGroup,
-            layout: 'custom' as const,
-            render: () => <SyncPausedItemsRow />,
+            render: () => (
+              <>
+                <SyncPendingConflictsRow />
+                <SyncPausedItemsRow />
+              </>
+            ),
           } satisfies RowDef,
         ]
       : []),

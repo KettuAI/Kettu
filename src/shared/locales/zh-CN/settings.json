@@ -6117,7 +6117,6 @@
       "conflictSummary": "{{title}} 在本机与“{{remote}}”同时被修改",
       "unnamedComputer": "另一台电脑",
       "compareConflicts": "对比处理",
-      "pausedCatalogName": "已暂停自动同步的内容",
       "pausedTitle_other": "{{count}} 项内容已暂停自动同步：{{names}}",
       "badgePaused": "已暂停",
       "pausedDesc": "它在几台电脑之间反复来回改动。请先在其中一台上改成想要的样子，再点“立即同步”。其他内容照常同步。",

@@ -74,6 +74,7 @@ import {
   type SettingsPatch,
   type DefaultAgentUnset,
 } from './settings'
+import { onSystem, type SettingSystem } from './settings-systems'
 import { NO_WIDER_THAN_AUTO, type PluginAccess } from './settings-plugins'
 import {
   CUSTOMIZABLE_SHORTCUT_MAP,
@@ -293,6 +294,8 @@ export interface CatalogEntry {
   target?(item: string | null): { item: string | null; row: string }
   /** The value lives in a plugin's own record or in MemoryService's settings, not in the settings file. */
   store?: 'plugin' | 'memory'
+  /** The only systems that have the row; `on` never asks for the system itself. */
+  systems?: readonly SettingSystem[]
   /** Whether the host has the row; always when absent. */
   on?(ctx: CatalogContext, item: string | null): boolean
   options?:
@@ -451,7 +454,6 @@ function toolbarButton(item: KettuToolbarItem | 'history'): CatalogEntry {
     access: 'change',
     kind: 'switch',
     options: ON_OFF,
-    ...(item === 'pin' ? { on: (ctx) => ctx.desktop && ctx.platform === 'darwin' } : {}),
     get: (file) => !file.appearance.toolbarHidden.includes(item),
     patch: (value, file) => {
       const others = file.appearance.toolbarHidden.filter((hidden) => hidden !== item)
@@ -786,7 +788,7 @@ const ENTRIES = {
     keywords: 'general.background.keywords',
     part: 'desktop',
     access: 'change',
-    on: (ctx) => ctx.desktop && ctx.platform === 'darwin',
+    systems: ['darwin'],
     ...flag('general', 'background', (file) => file.general.background),
   },
   'general.close-window': {
@@ -798,7 +800,7 @@ const ENTRIES = {
     keywords: 'general.closeWindow.keywords',
     part: 'desktop',
     access: 'change',
-    on: (ctx) => ctx.desktop && ctx.platform !== 'darwin',
+    systems: ['win32', 'linux'],
     kind: 'choice',
     options: (ctx) =>
       choices(CLOSE_BEHAVIORS, (value) =>
@@ -1170,7 +1172,7 @@ const ENTRIES = {
     keywords: 'appearance.appIcon.syncBundleKeywords',
     part: 'desktop',
     access: 'change',
-    on: (ctx) => ctx.desktop && ctx.platform === 'darwin',
+    systems: ['darwin'],
     ...flag('appearance', 'macSyncAppBundleIcon', (file) => file.appearance.macSyncAppBundleIcon),
   },
   'appearance.tray-icon-style': {
@@ -1579,7 +1581,7 @@ const ENTRIES = {
     keywords: 'notifications.island.keywords',
     part: 'desktop',
     access: 'change',
-    on: (ctx) => ctx.desktop && ctx.platform === 'darwin',
+    systems: ['darwin'],
     ...flag('notifications', 'island', (file) => file.notifications.island),
   },
   'notifications.permission': {
@@ -1715,7 +1717,7 @@ const ENTRIES = {
     keywords: 'notifications.badge.keywords',
     part: 'desktop',
     access: 'change',
-    on: (ctx) => ctx.desktop && ctx.platform !== 'linux',
+    systems: ['darwin', 'win32'], // Linux desktops differ in how they show a count.
     ...flag('notifications', 'badge', (file) => file.notifications.badge),
   },
   'notifications.plugin-kinds': {
@@ -1855,17 +1857,6 @@ const ENTRIES = {
     group: 'sync.pending.group',
     name: 'sync.pending.conflictCatalogName',
     description: 'sync.dialogs.conflict.description',
-    keywords: 'sync.keywords',
-    part: 'desktop',
-    kind: 'action',
-    on: (ctx) => ctx.desktop,
-  },
-  'sync.paused-items': {
-    section: 'sync',
-    row: 'paused-items',
-    group: 'sync.pending.group',
-    name: 'sync.pending.pausedCatalogName',
-    description: 'sync.pending.pausedDesc',
     keywords: 'sync.keywords',
     part: 'desktop',
     kind: 'action',
@@ -2533,7 +2524,7 @@ const ENTRIES = {
     keywords: 'computer.enabled.keywords',
     part: 'desktop',
     kind: 'action',
-    on: (ctx) => ctx.desktop && ctx.platform === 'darwin',
+    systems: ['darwin'],
   },
   'computer-use.screen-recording': {
     section: 'computer-use',
@@ -2544,7 +2535,7 @@ const ENTRIES = {
     keywords: 'computer.enabled.keywords',
     part: 'desktop',
     kind: 'action',
-    on: (ctx) => ctx.desktop && ctx.platform === 'darwin',
+    systems: ['darwin'],
   },
   'computer-use.windows': {
     section: 'computer-use',
@@ -2554,7 +2545,7 @@ const ENTRIES = {
     description: 'computer.windows.description',
     part: 'desktop',
     kind: 'info',
-    on: (ctx) => ctx.desktop && ctx.platform === 'win32',
+    systems: ['win32'],
   },
   'computer-use.desktop': {
     section: 'computer-use',
@@ -2563,7 +2554,7 @@ const ENTRIES = {
     name: 'computer.desktop.name',
     part: 'desktop',
     kind: 'info',
-    on: (ctx) => ctx.desktop && ctx.platform === 'linux',
+    systems: ['linux'],
   },
   'system-permissions.full-disk-access': {
     section: 'system-permissions',
@@ -2574,7 +2565,7 @@ const ENTRIES = {
     keywords: 'systemPermissions.fullDiskAccess.keywords',
     part: 'desktop',
     kind: 'action',
-    on: (ctx) => ctx.desktop && ctx.platform === 'darwin',
+    systems: ['darwin'],
   },
   'system-permissions.accessibility': {
     section: 'system-permissions',
@@ -2585,7 +2576,7 @@ const ENTRIES = {
     keywords: 'computer.enabled.keywords',
     part: 'desktop',
     kind: 'action',
-    on: (ctx) => ctx.desktop && ctx.platform === 'darwin',
+    systems: ['darwin'],
   },
   'system-permissions.screen-recording': {
     section: 'system-permissions',
@@ -2596,7 +2587,7 @@ const ENTRIES = {
     keywords: 'computer.enabled.keywords',
     part: 'desktop',
     kind: 'action',
-    on: (ctx) => ctx.desktop && ctx.platform === 'darwin',
+    systems: ['darwin'],
   },
   'computer-use.allowed-apps': {
     section: 'permissions',
@@ -3617,7 +3608,7 @@ const ENTRIES = {
     keywords: 'terminal.ctrlCopyPaste.keywords',
     part: 'desktop',
     access: 'change',
-    on: (ctx) => ctx.desktop && ctx.platform !== 'darwin',
+    systems: ['win32', 'linux'],
     ...flag('terminal', 'ctrlCopyPaste', (file) => file.terminal.ctrlCopyPaste),
   },
 
@@ -4272,7 +4263,7 @@ const ENTRIES = {
     keywords: 'shortcuts.items.captureArea.keywords',
     part: 'desktop',
     kind: 'info',
-    on: (ctx) => ctx.desktop && ctx.platform === 'darwin',
+    systems: ['darwin'],
     get: (file) => file.shortcuts?.captureArea || null,
   },
   'shortcuts.captureAreaGlobal': {
@@ -4285,7 +4276,7 @@ const ENTRIES = {
     part: 'desktop',
     kind: 'switch',
     access: 'read',
-    on: (ctx) => ctx.desktop && ctx.platform === 'darwin',
+    systems: ['darwin'],
     get: (file) => file.shortcuts?.captureAreaGlobal ?? false,
   },
   'shortcuts.newSession': customShortcut('newSession'),
@@ -4412,6 +4403,7 @@ export function parseToolId(value: string): { id: SettingId; item: string | null
 /** Whether the host has the row: its part applies there, and it is on for its system and item. */
 export function present(entry: CatalogEntry, ctx: CatalogContext, item: string | null): boolean {
   if (entry.part === 'desktop' && !ctx.desktop) return false
+  if (!onSystem(entry, ctx.platform)) return false
   return entry.on?.(ctx, item) ?? true
 }
 

@@ -6246,7 +6246,6 @@
       "conflictSummary": "{{title}} was edited both here and on “{{remote}}”",
       "unnamedComputer": "another computer",
       "compareConflicts": "Compare",
-      "pausedCatalogName": "Items paused in automatic sync",
       "pausedTitle_one": "{{count}} item is no longer synced automatically: {{names}}",
       "pausedTitle_other": "{{count}} items are no longer synced automatically: {{names}}",
       "badgePaused": "Paused",
