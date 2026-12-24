@@ -818,6 +818,7 @@
     "thisComputer": "This computer",
     "online": "{{platform}} · Online",
     "offline": "Offline · usable once online",
+    "unanswered": "Can't check right now",
     "added": "Added",
     "noProjects": "No projects on this computer yet",
     "noMatch": "Nothing matches",

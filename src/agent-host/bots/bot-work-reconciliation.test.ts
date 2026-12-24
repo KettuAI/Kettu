@@ -2370,11 +2370,12 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
     expect(dispatchCount).toBe(0)
     expect((await manager.workOf(bot.id)).find((r) => r.id === req.id)?.status).toBe('waiting_host')
 
-    // Probe times out (`offline` outcome) while list_targets is online -> retryPending fails closed.
+    // Probe times out while list_targets is online -> retryPending fails closed, and does not call
+    // the computer offline.
     probeMode = 'offline'
     await expect(manager.retryPending(req.id)).rejects.toMatchObject({
       code: 'conflict',
-      message: 'win11-31 is still offline.',
+      message: 'win11-31 did not answer. It may still be online; try again in a moment.',
     })
     expect(dispatchCount).toBe(0)
 
