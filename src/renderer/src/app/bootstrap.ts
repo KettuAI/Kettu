@@ -302,6 +302,7 @@ import {
 } from '@renderer/features/settings/host-requests'
 import { draftReportHostClosed, draftReportHostOpened } from './draft-report'
 import { goneHosts, hostListed, initHostSessions } from './host-sessions'
+import { readList, stopLists } from './list-reads'
 import { isAutomaticNavigation, withAutomaticNavigation } from './navigation-context'
 import { openFailed } from './open-failed'
 import { showUnreadableNotices } from './unreadable-notices'
@@ -631,8 +632,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
 /** What the shell needs before it can show a session. */
 function loadSessionState(): Promise<unknown> {
   return Promise.allSettled([
-    useProjectsStore.getState().refresh(),
-    useSessionsStore.getState().refresh(),
+    readList(null, 'lists', () =>
+      Promise.all([useProjectsStore.getState().refresh(), useSessionsStore.getState().refresh()]),
+    ),
     useRoutinesStore.getState().load(),
     useBotsStore.getState().load(),
     useTasksStore.getState().load(),
@@ -647,10 +649,7 @@ function loadSessionState(): Promise<unknown> {
  * each harness's `--version`, so launch does not wait for them.
  */
 function loadAgents(): Promise<void> {
-  return useAgentsStore
-    .getState()
-    .refresh()
-    .catch((error: unknown) => console.warn(`Could not read the agents: ${errorMessage(error)}`))
+  return readList(null, 'agents', () => useAgentsStore.getState().refresh())
 }
 
 const MARKETPLACE_WARMUP_DELAY_MS = 4_000
@@ -1038,6 +1037,7 @@ export function bootstrap(): Promise<unknown> {
     if (state === 'resuming') return
     if (state !== 'connected') {
       wasDisconnected = true
+      stopLists(null)
       remindersHostLost()
       clearHostSessionBrowserTabs(null)
       clearHostPluginProjectAdds(null)

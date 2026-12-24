@@ -93,7 +93,13 @@ afterEach(() => {
 
 const botListOf = (chats: readonly BotChat[]) => [...chats].reverse()
 
-const write = (id: string, text: string) => act(() => writeDraft(id, text))
+/** The rows are told of a draft only once the box it is written in has drawn, 100 ms later at most. */
+const changeDraft = (change: () => void) =>
+  act(async () => {
+    change()
+    await new Promise((resolve) => setTimeout(resolve, 120))
+  })
+const write = (id: string, text: string) => changeDraft(() => writeDraft(id, text))
 
 describe("a Bot's chat rows", () => {
   it('show the sub-agent badge, which the folded Bot adds up (#10150)', async () => {
@@ -112,16 +118,16 @@ describe("a Bot's chat rows", () => {
 
   it('show a draft until it is sent or cleared, but not in the chat open now (#10261)', async () => {
     const { row, botRow } = await mount()
-    write(`bot:${BOT_ID}:new`, 'half a question')
+    await write(`bot:${BOT_ID}:new`, 'half a question')
     expect(draftTag(row('new'))).not.toBeNull()
     expect(draftTag(row('second'))).toBeNull()
     expect(draftTag(botRow())).toBeNull()
     expand(false)
     expect(draftTag(botRow())).not.toBeNull()
-    act(() => clearDraft(`bot:${BOT_ID}:new`))
+    await changeDraft(() => clearDraft(`bot:${BOT_ID}:new`))
     expect(draftTag(botRow())).toBeNull()
 
-    write('other', 'more')
+    await write('other', 'more')
     expect(draftTag(botRow())).not.toBeNull()
     act(() => {
       useBotsStore.setState({ chatShown: { [BOT_ID]: 'second' } })

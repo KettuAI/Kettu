@@ -1141,7 +1141,7 @@ export class PluginsService {
     }
     const open = [...this.plans].filter(([, plan]) => plan.of === null).map(([key]) => key)
     if (of === null) {
-      for (const key of open.slice(0, open.length - MAX_PLANS + 1)) this.discard(key)
+      for (const key of open.slice(0, Math.max(0, open.length - MAX_PLANS + 1))) this.discard(key)
     }
     this.plans.set(token, { ...fetched, source, at: this.now(), of })
     const { skills } = await this.deps.settings()

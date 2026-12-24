@@ -53,6 +53,7 @@ import {
 import { browserAnnotationLabel } from './browser-annotations'
 import { rowGlide } from '@renderer/lib/row-glide'
 import { glideTrayRows } from '../tray-glide'
+import { useBoxText, type StashDraft } from './use-prompt-box'
 
 const glideStash = rowGlide('.ks-stash-item')
 
@@ -135,7 +136,7 @@ function entryTags(entry: StashedPrompt, t: Translate): StashMetaTag[] {
 
 export interface StashTraySectionProps {
   items: readonly StashedPrompt[]
-  hasDraft: boolean
+  draft: StashDraft
   disabled?: boolean
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -151,7 +152,7 @@ export interface StashTraySectionProps {
  */
 export function StashTraySection({
   items,
-  hasDraft,
+  draft,
   disabled = false,
   open,
   onOpenChange,
@@ -161,6 +162,7 @@ export function StashTraySection({
   maxListHeight = null,
 }: StashTraySectionProps) {
   const { t } = useTranslation(['composer', 'common'])
+  const hasDraft = useBoxText(draft, draft.holds)
   const n = items.length
   const root = useRef<HTMLDivElement>(null)
   const [confirmClear, setConfirmClear] = useState(false)
@@ -613,7 +615,7 @@ function StashList({
 export interface PromptStashTrayProps {
   scopeKey: string
   items: readonly StashedPrompt[]
-  hasDraft: boolean
+  draft: StashDraft
   disabled?: boolean
   onRestore: (id: string) => void
   onRemove: (id: string) => void
@@ -627,7 +629,7 @@ export interface PromptStashTrayProps {
 export function PromptStashTray({
   scopeKey,
   items,
-  hasDraft,
+  draft,
   disabled = false,
   onRestore,
   onRemove,
@@ -787,7 +789,7 @@ export function PromptStashTray({
       <div ref={stack} className="ks-tray__stack">
         <StashTraySection
           items={items}
-          hasDraft={hasDraft}
+          draft={draft}
           disabled={disabled}
           open={open}
           onOpenChange={onOpenChange}
