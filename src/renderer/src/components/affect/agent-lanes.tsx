@@ -3,6 +3,7 @@
 
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useUiScale } from "@renderer/lib/ui-scale";
+import { clearBeat, setBeatInterval } from "@renderer/lib/beat";
 
 /*
  * Agent Lanes – where every agent is right now, as a live timeline, in a single self-contained file.
@@ -185,8 +186,8 @@ export function AgentLanes({
   // Real time: blocks and curves are drawn from the same clock, every quarter second – they always move together
   useEffect(() => {
     if (nowProp !== undefined) return;
-    const id = window.setInterval(() => setTick(Date.now()), 250);
-    return () => window.clearInterval(id);
+    const id = setBeatInterval(() => setTick(Date.now()), 250);
+    return () => clearBeat(id);
   }, [nowProp]);
   const now = nowProp ?? tick;
   const from = now - span;

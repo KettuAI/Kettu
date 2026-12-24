@@ -1333,7 +1333,8 @@ export interface KettuCalls {
    * Needs `files.read`: a file, or the part of it from byte `offset` of up to `length` bytes
    * (524288 at most, 262144 when left out). `nextOffset` is where the next part starts, null at
    * the end. `as: 'text'`, which is used when left out, is UTF-8 cut only between characters, and
-   * fails for a file that is not; `'base64'` gives the bytes. Keep `version` for `files.write`.
+   * fails for a file that is not, or when `length` is too short for the next character, which 4
+   * never is; `'base64'` gives the bytes. Keep `version` for `files.write`.
    */
   'files.read': {
     args: [options: PluginFilePath & { as?: 'text' | 'base64'; offset?: number; length?: number }]
