@@ -704,6 +704,11 @@ export class HostAdmin {
         sessionId: message.sessionId,
         title,
         body,
+        ...(message.agentId !== undefined ? { agentId: message.agentId } : {}),
+        ...(message.changedFiles !== undefined ? { changedFiles: message.changedFiles } : {}),
+        ...(message.backgroundTasks !== undefined
+          ? { backgroundTasks: message.backgroundTasks }
+          : {}),
         ...(message.allowOnce ? { allowOnce: message.allowOnce } : {}),
         ...(message.reminder ? { reminder: message.reminder, soundScenario: 'approval' } : {}),
       }
