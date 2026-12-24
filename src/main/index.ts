@@ -1205,7 +1205,7 @@ async function start(): Promise<void> {
     file: marketKeysFile(userDataPath),
     cipher: identityCipher,
     plainTextAllowed: false,
-    servers: () => settings.get().marketplace.mcp,
+    servers: () => settings.marketServers(),
     changed: (contents) => {
       hostRef.current?.pushMarketKeys(contents)
       configSyncRef?.localChanged()

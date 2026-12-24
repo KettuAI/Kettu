@@ -41,6 +41,13 @@
     "copyName": "The original is kept as {{name}}",
     "show": "Show in folder"
   },
+  "unread": {
+    "settings": "Kettu couldn’t read your settings",
+    "settingsKept": "Your settings file hasn’t been changed. For now Kettu uses the default settings and doesn’t save changes to them.",
+    "files": "Kettu couldn’t read some of its files",
+    "filesKept": "They haven’t been changed. For now Kettu works without them and saves nothing to them: {{files}}",
+    "read": "Kettu can read its files again"
+  },
   "openProjectFailed": "Couldn't open the project: {{error}}",
   "launch": {
     "loadFailed": "Couldn't load your projects",

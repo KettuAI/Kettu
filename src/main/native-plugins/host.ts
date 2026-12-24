@@ -40,6 +40,7 @@ import type { PluginRecallList } from '@shared/plugin-recalls'
 import { ISLAND_PROTOCOL, MAX_LINE_BYTES } from '../island/protocol'
 import { readJsonFile, quarantineFile, writeFileAtomic } from '../json-file'
 import type { Logger } from '../log'
+import { forgetUnread, isUnread, noteUnread } from '../unread-files'
 import { DOWNLOADS_URL } from '../update-sources'
 import {
   canReadFile,
@@ -1280,7 +1281,10 @@ export class ClientNativePluginHost {
   async init(): Promise<void> {
     const kept = await this.deps.keptRecalls?.()
     if (kept) this.recalls.take(kept)
-    await this.loadRegistry().then(() => recoverVersions(this.deps.baseDir, this.stored))
+    await this.loadRegistry()
+    // Which plugins are installed is not known, so none starts, moves or updates until it is.
+    if (isUnread(this.registryPath)) return
+    await recoverVersions(this.deps.baseDir, this.stored)
     if (!this.headlessOnly) {
       await this.migrateLegacyDynamicIsland()
     }
@@ -2540,6 +2544,19 @@ export class ClientNativePluginHost {
       await quarantineFile(this.registryPath, this.now()).catch(() => {})
       return
     }
+    if (read.kind === 'failed') {
+      this.log.error(
+        `Could not read ${this.registryPath}: ${read.reason}; it stays as it is, and no native plugin runs until it reads`,
+      )
+      noteUnread(this.registryPath, async () => {
+        if ((await readJsonFile(this.registryPath)).kind === 'failed') return false
+        forgetUnread(this.registryPath)
+        await this.init()
+        this.emitChanged()
+        return !isUnread(this.registryPath)
+      })
+      return
+    }
     const raw = read.value
     if (
       typeof raw !== 'object' ||
@@ -2586,6 +2603,9 @@ export class ClientNativePluginHost {
     patch: NativeRecallPatch = {},
   ): Promise<void> {
     const run = async (): Promise<void> => {
+      if (isUnread(this.registryPath)) {
+        throw new Error(`${this.registryPath} could not be read, so nothing is saved to it`)
+      }
       const change = 'enabled' in patch ? { ...patch, updatedAt: this.now() } : patch
       const entries = [...this.stored].map(([id, item]) => [
         id,

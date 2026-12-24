@@ -239,6 +239,7 @@
     "ended": "和这台电脑的连接已断开"
   },
   "hostAdmin": {
+    "settingsUnread": "Kettu 没能读取那台电脑上的设置，所以无法保存更改。请在那台电脑上重启 Kettu 再试。",
     "starting": "Kettu 正在启动",
     "deviceNeedsName": "设备需要一个名字",
     "notProgram": "“{{path}}”不是可以运行的程序",

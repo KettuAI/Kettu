@@ -7,7 +7,12 @@ import {
   type BotRequest,
   type BotView,
 } from '@shared/bots'
-import { botDeliveryMerged, botDeliveryWaits, type BotDeliveryAction } from '@shared/bot-delivery'
+import {
+  botDeliveryMerged,
+  botDeliveryWaits,
+  type BotDelivery,
+  type BotDeliveryAction,
+} from '@shared/bot-delivery'
 import type { WorktreeInspection } from '@shared/git'
 import type { FromSession } from '@shared/thread'
 import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
@@ -17,6 +22,7 @@ import {
   deliveryActionText,
   deliveryAfterAction,
   deliveryCleaned,
+  DeliveryGoesOnError,
   deliveryMerged,
   isMissingWorktreeOrRepoError,
 } from './delivery'
@@ -153,6 +159,33 @@ export class DeliveryActions {
     if (bot) await this.host.emitBotChanged(bot)
   }
 
+  /** Shows a delivery as it is now, for a client that acted on an older state. */
+  private showDelivery(bot: Bot, request: BotRequest): void {
+    this.host.syncDeliveryCard(bot, request)
+    this.host.emitRequest(request)
+  }
+
+  /**
+   * Refuses what the user picked on the card of a change its session already went on with. A
+   * discard is also refused while the session works; for work on another computer that is what is
+   * known here, and that computer checks again.
+   */
+  private assertDecides(
+    bot: Bot,
+    request: BotRequest,
+    delivery: BotDelivery,
+    action: BotDeliveryAction,
+  ): void {
+    const reworked = delivery.passedAt !== undefined
+    const running =
+      action === 'discard' &&
+      (this.host.pendingRework.has(request.id) ||
+        (request.targetHostId !== null && !BOT_TERMINAL_STATUSES.has(request.status)))
+    if (!reworked && !running) return
+    this.showDelivery(bot, request)
+    throw new DeliveryGoesOnError(running ? 'running' : 'reworked')
+  }
+
   /**
    * The user's answer on a delivery card: hold the merge or let it go on, or, for a change its role
    * file says nothing about, discard it, push it with a pull request or merge it.
@@ -185,6 +218,7 @@ export class DeliveryActions {
       if (botDeliveryMerged(delivery)) {
         throw new HostError('conflict', 'This change was already merged or discarded.')
       }
+      this.assertDecides(bot, request, delivery, action)
       let result: 'removed' | 'merged_kept' | 'kept' | 'gone'
       try {
         result = await this.host.removeWorkWorktree(
@@ -193,6 +227,10 @@ export class DeliveryActions {
           expected ? { expected } : {},
         )
       } catch (error) {
+        if (error instanceof DeliveryGoesOnError) {
+          this.showDelivery(bot, request)
+          throw error
+        }
         // It changed since the user looked, so they look again.
         if (expected && isHostError(error) && error.code === 'conflict') throw error
         if (isMissingWorktreeOrRepoError(error)) {
@@ -220,6 +258,7 @@ export class DeliveryActions {
         throw new HostError('conflict', 'This change was already merged or discarded.')
       }
       const choosing = action === 'push_pr' || action === 'merge'
+      if (choosing) this.assertDecides(bot, request, delivery, action)
       if (choosing && !botDeliveryWaits(delivery)) {
         throw new HostError('conflict', 'This change already has a way to be delivered.')
       }

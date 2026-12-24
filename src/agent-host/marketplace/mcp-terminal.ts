@@ -247,6 +247,8 @@ function claudeRule(entry: string, tool: string): string {
 }
 
 export interface McpTerminalDeps {
+  /** The settings could not be read, so what they do not name is not gone. */
+  settingsUnread?(): boolean
   dataPath: string
   log: LogFn
   ledger: JsonFile<Ledger>
@@ -785,6 +787,7 @@ export class McpTerminal {
   /** Every takeover that is on, brought in line: at start, and whenever the library changes. */
   sync(): Promise<void> {
     return this.run(async () => {
+      if (this.deps.settingsUnread?.()) return
       const ledger = await this.load()
       for (const targetId of Object.keys(ledger.agents)) {
         try {

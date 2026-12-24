@@ -2936,6 +2936,8 @@
       "startedBody": "{{host}} is back online, so “{{title}}” started.",
       "deliveryStuckTitle": "{{bot}}’s delivery needs you",
       "deliveryStuckBody": "“{{title}}” did not finish delivering; the change is still in its worktree.",
+      "stillRunning": "This session is still working, so its change was not discarded. The worktree and branch are untouched.",
+      "wentOn": "The work has gone on since this delivery, so this card no longer applies. The worktree and branch are untouched.",
       "expiredTitle": "{{bot}}’s work expired",
       "expiredBody": "{{host}} did not come back online within 24 hours, so “{{title}}” expired.",
       "approvalExpiredBody": "Nobody answered about “{{title}}” within 24 hours, so it expired.",
