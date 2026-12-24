@@ -420,6 +420,7 @@ function summaryPartFromStatus(status: GitStatus, changedCount: number): Reposit
     github: status.remote?.github ?? null,
     gitlab: status.remote?.gitlab ?? null,
     ...(unborn ? { unborn: true as const } : {}),
+    ...(status.head.detached && status.head.oid !== null ? { detachedAt: status.head.oid } : {}),
   }
 }
 

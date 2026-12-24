@@ -2,9 +2,10 @@ import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { ChangedFile, GitStatus } from '@shared/git'
 import { Skeleton } from '@renderer/components/ui/skeleton'
-import { ChangeBadge } from '@renderer/features/files/change-badge'
 import { cn } from '@renderer/lib/utils'
 import { openChangeDiff } from './open-change-diff'
+import { LineCounts } from './parts/counts'
+import { GitFileLabel } from './parts/list'
 import { kidKeys } from './popover-keys'
 import { useIsShownDiff } from './shown-diff'
 
@@ -13,7 +14,11 @@ import { useIsShownDiff } from './shown-diff'
  * `data-git-line`, and follows the pointer and the arrow keys alike.
  */
 export const ROW =
-  '-mx-1.5 flex w-[calc(100%+--spacing(3))] min-w-0 items-center rounded-tile px-1.5 text-left outline-none transition-colors duration-(--duration-fast) focus-visible:bg-hover data-[popup-open]:bg-hover in-data-[popup-open]:bg-hover'
+  '-mx-1.5 flex w-[calc(100%+--spacing(3))] min-w-0 items-center rounded-(--git-row-radius) px-1.5 text-left outline-none transition-colors duration-(--duration-fast) focus-visible:bg-hover data-[popup-open]:bg-hover in-data-[popup-open]:bg-hover'
+
+/** A row of the pane whose focus is its selection: blue, and gray in a window at the back. */
+export const GIT_FOCUS_ROW =
+  'focus:bg-(--git-select) in-data-window-unfocused:focus:bg-(--git-select-idle)'
 
 /** A part's label row: its name and count, and an action at the end. */
 export function PartHead({ children }: { children: ReactNode }) {
@@ -33,57 +38,7 @@ export function Count({ children }: { children: ReactNode }) {
   )
 }
 
-/** "+48 −6", in mono, the parts that are none left out. */
-export function LineCounts({
-  insertions,
-  deletions,
-  className,
-}: {
-  insertions: number | null
-  deletions: number | null
-  className?: string
-}) {
-  if (insertions === null || deletions === null) return null
-  return (
-    <span className={cn('inline-flex shrink-0 gap-1 font-mono text-code-sm tabular', className)}>
-      <span className="text-success">+{insertions}</span>
-      <span className="text-danger">−{deletions}</span>
-    </span>
-  )
-}
-
-/**
- * Five squares in the share of added and removed lines, each side at least one square when it has
- * any lines at all; none for a change with no lines to count.
- */
-function barOf(insertions: number, deletions: number): ('added' | 'removed')[] {
-  const total = insertions + deletions
-  if (total === 0) return []
-  let added = Math.round((5 * insertions) / total)
-  if (insertions > 0 && added === 0) added = 1
-  if (deletions > 0 && added === 5) added = 4
-  return Array.from({ length: 5 }, (_, i) => (i < added ? 'added' : 'removed'))
-}
-
-export function LineBar({ insertions, deletions }: { insertions: number; deletions: number }) {
-  const squares = barOf(insertions, deletions)
-  if (squares.length === 0) return null
-  return (
-    <span aria-hidden className="inline-flex shrink-0 gap-[1.5px]">
-      {squares.map((square, i) => (
-        <i
-          key={i}
-          className={cn(
-            'h-2.5 w-1 rounded-[1.5px]',
-            square === 'added' ? 'bg-success' : 'bg-danger',
-          )}
-        />
-      ))}
-    </span>
-  )
-}
-
-/** A changed file: its tile, name, folder and line counts; it opens its diff in a tab. */
+/** A changed file: its icon, name, folder and line counts; it opens its diff in a tab. */
 export function ChangeRow({
   status,
   file,
@@ -105,10 +60,7 @@ export function ChangeRow({
   onOpened: () => void
 }) {
   const { t } = useTranslation('git')
-  const slash = file.path.lastIndexOf('/')
-  const name = file.path.slice(slash + 1)
-  // The two folders nearest the file say enough; the tooltip has the whole path.
-  const folder = slash < 0 ? '' : file.path.slice(0, slash).split('/').slice(-2).join('/')
+  const name = file.path.slice(file.path.lastIndexOf('/') + 1)
   const conflicted = file.status === 'conflicted'
   const shown = useIsShownDiff({
     path: file.path,
@@ -125,10 +77,10 @@ export function ChangeRow({
       data-git-line=""
       className={cn(
         ROW,
-        'h-7.5 gap-2.25',
+        'h-(--git-row-height) gap-2',
         nested && 'pl-8',
-        fromPanel && 'focus:bg-hover',
-        shown && 'bg-selected',
+        fromPanel && GIT_FOCUS_ROW,
+        shown && 'bg-(--git-select)',
       )}
       aria-current={shown || undefined}
       title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
@@ -140,20 +92,13 @@ export function ChangeRow({
       }}
       onDoubleClick={() => openChangeDiff(status, file, commit, diffOptions)}
     >
-      <ChangeBadge status={file.status} />
-      <span className="min-w-0 shrink truncate text-ui text-primary">{name}</span>
-      <span className="min-w-0 flex-1 truncate text-small text-tertiary">{folder}</span>
+      <GitFileLabel path={file.path} status={file.status} />
       {conflicted ? (
         <span className="inline-flex h-4.5 shrink-0 items-center rounded-full bg-danger/11 px-1.75 text-caption font-medium text-danger">
           {t('popover.conflict')}
         </span>
       ) : (
-        <>
-          <LineCounts insertions={file.insertions} deletions={file.deletions} />
-          {!nested && file.insertions !== null && file.deletions !== null && (
-            <LineBar insertions={file.insertions} deletions={file.deletions} />
-          )}
-        </>
+        <LineCounts insertions={file.insertions} deletions={file.deletions} columns />
       )}
     </button>
   )
