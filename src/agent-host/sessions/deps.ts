@@ -52,6 +52,7 @@ import type { Attachments } from '../attachments'
 import type { AgentManager } from '../agents'
 import type { AgentConnection, McpServer, SessionOptions } from '../connection'
 import type { Diagnostics } from '../diagnostics'
+import type { McpProblem } from '../host/mcp-problems'
 import type { McpTransports } from '../marketplace/servers'
 import type { SessionSkill } from '../marketplace/skill-tools'
 import type { CommandNeeds } from '../commands/format'
@@ -297,6 +298,8 @@ export interface SessionMcp {
    * tools are not known. A server that left the library keeps the tools it last had here.
    */
   toolNames?(sessionId: string): ReadonlyMap<string, readonly string[] | null>
+  /** The library servers, or tools of theirs, that the session's agent does not have, and why. */
+  problems?(sessionId: string): McpProblem[]
   /** The session left memory, closed, released or deleted: its token ends. */
   detached(sessionId: string): void
   /**
