@@ -139,6 +139,7 @@ async function setup(records: readonly SessionRecord[], settings: object = {}) {
     loadSession: true,
     resumeSession: true,
     steering: true,
+    stepSteering: true,
     prompt: { image: false, audio: false, embeddedContext: false },
   }
   const runtime = { init: { capabilities }, connection }
