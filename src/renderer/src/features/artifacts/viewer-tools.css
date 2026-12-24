@@ -35,7 +35,8 @@
   color: var(--muted);
   white-space: nowrap;
 }
-.k-vt-head > .k-vt-icon:first-of-type {
+.k-vt-head > .k-vt-icon:first-of-type,
+.k-vt-head > .ui-as-anchor:first-of-type {
   margin-left: auto;
 }
 .k-vt-head__line {

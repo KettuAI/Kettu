@@ -1747,7 +1747,19 @@ function createCanvasPinAnchor(
           : null,
       }
     },
-    subscribe: (listener) => controls.subscribe(listener),
+    // The camera tells its listeners before React has moved the pin, so the pin is measured on the
+    // next frame. Measured at once, the popover would stay where the pin was one step earlier.
+    subscribe: (listener) => {
+      let raf = 0
+      const stop = controls.subscribe(() => {
+        cancelAnimationFrame(raf)
+        raf = requestAnimationFrame(listener)
+      })
+      return () => {
+        cancelAnimationFrame(raf)
+        stop()
+      }
+    },
   }
 }
 

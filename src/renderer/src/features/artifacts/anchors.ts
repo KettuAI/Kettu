@@ -79,7 +79,10 @@ export function anchorLabel(anchor: CommentAnchor): string {
       element = i18n.t('artifacts:anchor.table')
     }
   }
-  if (page && element) return i18n.t('artifacts:anchor.inPage', { page, element })
+  // A slide or a frame is often named after its own heading: one name says both.
+  if (page && element && page !== element) {
+    return i18n.t('artifacts:anchor.inPage', { page, element })
+  }
   return element ?? page ?? i18n.t('artifacts:anchor.page')
 }
 
