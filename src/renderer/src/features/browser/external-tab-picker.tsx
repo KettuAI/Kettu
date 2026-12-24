@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { PlusSignIcon, Search01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { ExternalChromeTabChoice, SessionBrowserEngine } from '@shared/browser'
+import type { ExternalChromeTabChoice } from '@shared/browser'
 import { Button } from '@renderer/components/ui/button'
 import {
   Combobox,
@@ -22,11 +22,9 @@ import { useBrowserList, useBrowserListReason } from './use-browser-list'
 
 export function ExternalTabPicker({
   sessionId,
-  engine,
   onChoose,
 }: {
   sessionId: string
-  engine: SessionBrowserEngine
   onChoose: (tab: ExternalChromeTabChoice) => void
 }) {
   const { t } = useTranslation('browser')
@@ -55,7 +53,6 @@ export function ExternalTabPicker({
         <OpenTabs
           key={sessionId}
           sessionId={sessionId}
-          engine={engine}
           onClose={() => setOpen(false)}
           onChoose={(tab) => {
             setOpen(false)
@@ -70,12 +67,10 @@ export function ExternalTabPicker({
 /** The list of an open picker, which reads the tabs each time it opens. */
 function OpenTabs({
   sessionId,
-  engine,
   onChoose,
   onClose,
 }: {
   sessionId: string
-  engine: SessionBrowserEngine
   onChoose: (tab: ExternalChromeTabChoice) => void
   onClose: () => void
 }) {
@@ -87,7 +82,7 @@ function OpenTabs({
     <ExternalTabList
       tabs={items}
       reading={reading}
-      failure={reading || !failure ? null : { reason: reasonOf(failure.error, engine) }}
+      failure={reading || !failure ? null : { reason: reasonOf(failure.error) }}
       onRetry={read}
       onChoose={onChoose}
       onClose={onClose}
@@ -201,22 +196,24 @@ export function ExternalTabList({
         </div>
       )}
       {failure && (
-        <div className="flex items-start justify-between gap-2 py-1 pr-1 pl-2 text-hint">
-          <div role="alert" className="min-w-0 py-1 break-words">
-            <p>{t('external.pickTabsFailed')}</p>
-            {failure.reason && <p className="text-small text-secondary">{failure.reason}</p>}
+        <div role="alert" className="py-1 pr-1 pl-2 text-hint">
+          <div className="flex items-center justify-between gap-2">
+            <p className="min-w-0">{t('external.pickTabsFailed')}</p>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="shrink-0"
+              onClick={() => {
+                onRetry?.()
+                input.current?.focus()
+              }}
+            >
+              {t('actions.tryAgain')}
+            </Button>
           </div>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="shrink-0"
-            onClick={() => {
-              onRetry?.()
-              input.current?.focus()
-            }}
-          >
-            {t('actions.tryAgain')}
-          </Button>
+          {failure.reason && (
+            <p className="pr-1 pb-1 text-small break-words text-secondary">{failure.reason}</p>
+          )}
         </div>
       )}
       {tabs?.length === 0 && !reading && !failure && (

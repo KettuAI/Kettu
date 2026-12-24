@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { classifyExternalChromeError, type SessionBrowserEngine } from '@shared/browser'
+import { classifyExternalChromeError } from '@shared/browser'
 import { errorMessage } from '@renderer/lib/host'
 
 export interface BrowserList<T> {
@@ -42,21 +42,22 @@ export function useBrowserList<T>(request: () => Promise<readonly T[]>): Browser
 }
 
 /** Why a read failed, in the user's language where Kettu knows the cause; null when none was given. */
-export function useBrowserListReason(): (
-  error: unknown,
-  engine: SessionBrowserEngine,
-) => string | null {
+export function useBrowserListReason(): (error: unknown) => string | null {
   const { t } = useTranslation(['browser', 'settings'])
-  return (error, engine) => {
-    const raw = error == null ? '' : errorMessage(error).trim()
-    if (engine === 'autoconnect') {
+  return (error) => {
+    // Main's tool failures arrive with the name of their class.
+    const raw =
+      error == null
+        ? ''
+        : errorMessage(error)
+            .replace(/^ToolFailure:/, '')
+            .trim()
+    if (/external chrome|remote debugging/i.test(raw)) {
       const code = classifyExternalChromeError(raw)
       if (code) return t(`settings:browser.engine.errors.${code}`)
-    } else if (/extension is not connected/i.test(raw)) {
-      return t('external.extensionOfflineTitle')
-    } else if (/timed out/i.test(raw)) {
-      return t('external.extensionTimeout')
     }
+    if (/extension is not connected/i.test(raw)) return t('external.extensionOfflineTitle')
+    if (/timed out/i.test(raw)) return t('external.browserTimeout')
     return raw || null
   }
 }

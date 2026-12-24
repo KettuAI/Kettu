@@ -94,7 +94,7 @@ export function BrowserEngineSwitcher({
         ? (shortName ?? t('external.engineChrome'))
         : t('external.engineBuiltin')
 
-  const profilesReason = profiles.failure && reasonOf(profiles.failure.error, 'extension')
+  const profilesReason = profiles.failure && reasonOf(profiles.failure.error)
   const labelCounts = new Map<string, number>()
   for (const inst of extensionInstances) {
     const base = `${shortBrowserName(inst.browserName)} · ${inst.profileName}`
@@ -297,7 +297,6 @@ export function ExternalBrowserPanel({
         <div className="flex items-center gap-1">
           <ExternalTabPicker
             sessionId={sessionId}
-            engine={state.engine}
             onChoose={(tab) =>
               void (tab.alreadyShared ? revokeTab(tab.targetId) : shareTab(tab.targetId))
             }

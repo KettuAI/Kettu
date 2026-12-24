@@ -53,13 +53,13 @@ beforeEach(() => {
 })
 afterEach(cleanup)
 
-const panel = (engine: 'extension' | 'autoconnect' = 'extension') =>
+const panel = () =>
   render(
     <TooltipProvider>
       <ExternalBrowserPanel
         sessionId="s1"
         agentName="Codex"
-        state={{ ...state, engine }}
+        state={state}
         onSwitchEngine={() => {}}
       />
     </TooltipProvider>,
@@ -104,16 +104,17 @@ describe('the tab picker when the tabs cannot be read (#10683)', () => {
     expect(document.querySelectorAll('[role="alert"] p')).toHaveLength(1)
   })
 
-  it.each(['extension', 'autoconnect'] as const)(
-    'words a timeout of the %s connection itself',
-    async (engine) => {
-      browser.externalChromeTabs.mockRejectedValue(new Error('Request tabs.list timed out'))
-      await openPicker(panel(engine))
-      await vi.waitFor(() => expect(alertText()).not.toBeNull())
-      expect(alertText()).not.toContain('tabs.list')
-      expect(document.querySelectorAll('[role="alert"] p')).toHaveLength(2)
-    },
-  )
+  it.each([
+    'ToolFailure: Extension request tabs.list timed out',
+    'ToolFailure: External Chrome is not connected. Open Chrome 144+.',
+    'ToolFailure: The profile went away',
+  ])('says why without the names Kettu uses inside: %s', async (message) => {
+    browser.externalChromeTabs.mockRejectedValue(new Error(message))
+    await openPicker(panel())
+    await vi.waitFor(() => expect(alertText()).not.toBeNull())
+    expect(alertText()).not.toMatch(/ToolFailure|tabs\.list/)
+    expect(document.querySelectorAll('[role="alert"] p')).toHaveLength(2)
+  })
 
   it('forgets the failure when it is opened again', async () => {
     browser.externalChromeTabs
