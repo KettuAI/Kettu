@@ -592,6 +592,7 @@
     "others_other": "另外 {{count}} 个会留下：正在使用，或者没能检查。",
     "deleteBoth": "连同工作树一起删除",
     "removed": "已连同工作树一起删除",
+    "partly": "已移除一部分工作树",
     "stopped": "需求还没删除就停下了，没有再删别的：{{message}}"
   }
 }

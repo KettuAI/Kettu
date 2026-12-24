@@ -23,7 +23,9 @@ const LOOKS_AT_ONCE = 4
 
 /** What became of a worktree that was to be removed. */
 export type BranchRemoval =
-  { removed: true; saved?: WorktreeSavedCommits[] } | { removed: false; kept: WorktreeHold[] }
+  | { removed: true; saved?: WorktreeSavedCommits[] }
+  /** `saved`: of the repositories of it that did go. */
+  | { removed: false; kept: WorktreeHold[]; saved?: WorktreeSavedCommits[] }
 
 /** A branch's worktree, and the task's other branches its work may have been merged into. */
 export interface BranchWorktree {
@@ -125,6 +127,7 @@ export function taskWorktreeRemoval(
           ...(expected ? { confirmed: true as const } : {}),
           ...(stillWanted ? { stillWanted } : {}),
         })
+        const told = result.saved ? { saved: result.saved } : {}
         if (result.kept && result.kept.length > 0) {
           const holds = worktreeHolds(projectPath, record, state)
           const kept = result.kept.map(
@@ -136,9 +139,9 @@ export function taskWorktreeRemoval(
                 message: entry.reason,
               },
           )
-          return { removed: false, kept }
+          return { removed: false, kept, ...told }
         }
-        return { removed: true, ...(result.saved ? { saved: result.saved } : {}) }
+        return { removed: true, ...told }
       } catch (error) {
         if (expected) throw error
         if (!isHostError(error) || error.code !== 'conflict') return failed(error)

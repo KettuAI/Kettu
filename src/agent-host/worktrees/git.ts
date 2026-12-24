@@ -25,13 +25,7 @@ import type {
 } from '@shared/git'
 import type { Platform } from '@shared/platform'
 import { HostError, invalidParams, notFound } from '../errors'
-import {
-  commandFailureText,
-  failureText,
-  GIT_TIMEOUT_MS,
-  type Exec,
-  type ExecResult,
-} from '../git/exec'
+import { failureText, GIT_TIMEOUT_MS, type Exec, type ExecResult } from '../git/exec'
 import { t } from '../i18n'
 import { mapLimit } from '../map-limit'
 import { canonicalizePath, folderName, isAbsolutePath, isInside, pathKey, samePath } from '../paths'
@@ -49,6 +43,7 @@ import {
   type WorktreeRequest,
 } from './api'
 import { copyLocalFiles } from './copy'
+import { dropEntries, gitError, ok, type ListedWorktree } from './stale-entries'
 import { sameWorktreeState, worktreeHeld, worktreeUnsettled } from './held-work'
 import {
   branchFromTemplate,
@@ -219,14 +214,6 @@ function normalizeRelativeRepoPath(value: string): string | null {
 function isWorktreeGitdirPointer(pointer: string): boolean {
   const normalized = pointer.replace(/\\/g, '/').replace(/\/+$/, '')
   return /(?:^|\/)worktrees\/[^/]+$/i.test(normalized)
-}
-
-function gitError(label: string, result: ExecResult): HostError {
-  return new HostError('git_error', commandFailureText(label, result))
-}
-
-function ok(result: ExecResult): boolean {
-  return result.failure === null && result.code === 0
 }
 
 export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
@@ -580,15 +567,6 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       if (moduleRoots.some((root) => isInside(canonicalGitDir, root, platform))) return true
     }
     return false
-  }
-
-  interface ListedWorktree {
-    path: string
-    head: string | null
-    branch: string | null
-    bare: boolean
-    detached: boolean
-    prunable: boolean
   }
 
   async function listWorktrees(projectPath: string): Promise<ListedWorktree[]> {
@@ -2343,39 +2321,36 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       merged: boolean
     }> = []
     let allBranchesDeleted = options.branch !== 'keep'
+    // What stays is known first, so that nothing is saved, or told, of what is not removed.
+    const going: typeof ordered = []
+    for (const entry of ordered) {
+      const uncommitted = currentByKey.get(pathKey(entry.path, platform))?.uncommitted ?? 0
+      const nested = kept.some((item) => isInside(item.path, entry.path, platform))
+      if (uncommitted === 0 && !nested) {
+        going.push(entry)
+        continue
+      }
+      const repo = folderName(entry.repo, platform)
+      kept.push({
+        repo: entry.repo,
+        path: entry.path,
+        reason:
+          uncommitted > 0
+            ? t('worktree.keptUncommitted', { repo, count: uncommitted })
+            : t('worktree.keptNested', { repo }),
+      })
+    }
     // Every repository's before the first one goes, so a failure leaves the folder whole.
     const saved: WorktreeSavedCommits[] = []
-    for (const entry of ordered) {
+    for (const entry of going) {
       const repoState = currentByKey.get(pathKey(entry.path, platform))
-      if (!repoState || repoState.uncommitted > 0) continue
+      if (!repoState) continue
       const at = { path: entry.path, branch: record.branch }
       saved.push(...((await keepCommits(entry.repo, at, repoState, options.branch)).saved ?? []))
     }
 
-    for (const entry of ordered) {
+    for (const entry of going) {
       const repoState = currentByKey.get(pathKey(entry.path, platform))
-      if (repoState && repoState.uncommitted > 0) {
-        kept.push({
-          repo: entry.repo,
-          path: entry.path,
-          reason: t('worktree.keptUncommitted', {
-            repo: folderName(entry.repo, platform),
-            count: repoState.uncommitted,
-          }),
-        })
-        allBranchesDeleted = false
-        continue
-      }
-      if (kept.some((item) => isInside(item.path, entry.path, platform))) {
-        kept.push({
-          repo: entry.repo,
-          path: entry.path,
-          reason: t('worktree.keptNested', { repo: folderName(entry.repo, platform) }),
-        })
-        allBranchesDeleted = false
-        continue
-      }
-
       if (repoState?.exists) {
         const listed = await listWorktrees(entry.repo)
         const own = listed.slice(1).find((item) => samePath(item.path, entry.path, platform))
@@ -2671,7 +2646,8 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
   /**
    * Drops the entries of worktrees whose folders are gone, after giving their commits a ref. One
    * whose parent folder is missing too may be on a drive that is not there, so it stays, except
-   * for `gone`, which the caller knows about.
+   * for `gone`, which the caller knows about. Only an entry of `gone` that cannot be dropped fails
+   * it; the others have nothing to do with what the caller does, so they are logged.
    */
   async function prune(projectPath: string, record?: WorktreeRecord, gone?: string): Promise<void> {
     if (record?.repositories && record.repositories.length > 0) {
@@ -2681,12 +2657,14 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       )
       return
     }
+    const asked = (entry: ListedWorktree): boolean =>
+      gone !== undefined &&
+      (isInside(entry.path, gone, platform) || samePath(entry.path, gone, platform))
     await inTurn([projectPath], async () => {
       const stale = (await listWorktrees(projectPath)).slice(1).filter((entry) => entry.prunable)
       const going: ListedWorktree[] = []
       for (const entry of stale) {
-        const known = gone !== undefined && isInside(entry.path, gone, platform)
-        if (known || (gone !== undefined && samePath(entry.path, gone, platform))) going.push(entry)
+        if (asked(entry)) going.push(entry)
         else if (await isDirectory(p.dirname(entry.path))) going.push(entry)
       }
       await savedCommits.keep(
@@ -2695,12 +2673,12 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           oid === null ? [] : [{ oid, branch: branch ?? 'detached', goes: false, tell: false }],
         ),
       )
-      if (going.length === stale.length) {
-        const result = await git(projectPath, ['worktree', 'prune'])
-        if (!ok(result)) throw gitError('git worktree prune', result)
-        return
-      }
-      for (const entry of going) await runWorktreeRemove(projectPath, entry.path, ['--force'])
+      await dropEntries(going, going.length === stale.length, asked, {
+        prune: () => git(projectPath, ['worktree', 'prune']),
+        remove: (entry) => runWorktreeRemove(projectPath, entry.path, ['--force']),
+        list: () => listWorktrees(projectPath),
+        log: (message) => deps.log?.('warn', message),
+      })
     })
   }
 

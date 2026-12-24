@@ -4,11 +4,12 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Platform } from '@shared/platform'
-import { createExec } from '../git/exec'
+import { createExec, type Exec } from '../git/exec'
+import type { WorktreeRepositoryRecord } from '@shared/git'
 import type { WorktreeRecord } from '../storage'
 import type { WorktreeGit } from './api'
 import { createWorktreeGit } from './git'
-import { worktreeHolds } from './held-work'
+import { sameWorktreeState, worktreeHolds } from './held-work'
 
 const PLATFORM = process.platform as Platform
 const ENV = {
@@ -51,6 +52,9 @@ describe('work a worktree holds', { timeout: 60_000 }, () => {
   let project: string
   let at: number
   let worktrees: WorktreeGit
+  let logs: string[]
+  /** Answers a git command in place of git; undefined runs it. */
+  let answer: (args: readonly string[]) => { code: number; stderr: string } | undefined
 
   async function repository(name: string): Promise<string> {
     const repo = path.join(dir, name)
@@ -67,8 +71,17 @@ describe('work a worktree holds', { timeout: 60_000 }, () => {
     dir = await realpath(await mkdtemp(path.join(tmpdir(), 'kettu-held-')))
     project = await repository('project')
     at = Date.UTC(2026, 11, 23, 10, 0, 0)
+    logs = []
+    answer = () => undefined
+    const { exec } = createExec(() => ({ ...process.env, ...ENV }))
+    const wrapped: Exec = async (file, args, options) => {
+      const faked = answer(args)
+      if (!faked) return exec(file, args, options)
+      return { ...(await exec(file, ['--version'], options)), stdout: '', ...faked }
+    }
     worktrees = createWorktreeGit({
-      exec: createExec(() => ({ ...process.env, ...ENV })).exec,
+      exec: wrapped,
+      log: (_level, message) => logs.push(message),
       platform: PLATFORM,
       homeDir: path.join(dir, 'home'),
       now: () => at,
@@ -237,6 +250,126 @@ describe('work a worktree holds', { timeout: 60_000 }, () => {
     expect(saved(web)).toEqual([oid])
     expect(saved(api)).toEqual([])
     expect(await isThere(record.path)).toBe(false)
+  })
+
+  async function group(...names: string[]): Promise<{ root: string; record: WorktreeRecord }> {
+    const root = path.join(dir, 'group')
+    const repositories: string[] = []
+    for (const name of names) repositories.push(await repository(`group/${name}`))
+    const record = await worktrees.create({
+      projectPath: root,
+      repositories,
+      projectRepositories: repositories,
+      text: 'both',
+      root: null,
+      template: 'kettu/{slug}',
+    })
+    return { root, record }
+  }
+
+  it('asks again when a repository was added after the user looked (#10519)', async () => {
+    const { root, record } = await group('api')
+    const web = await repository('group/web')
+    const shown = await worktrees.inspect(root, record)
+    const added = await worktrees.addRepository({
+      projectRoot: root,
+      sessionCwd: record.path,
+      record,
+      repositoryPath: web,
+    })
+    const both = { ...record, repositories: [...record.repositories!, added] }
+    const options = { branch: 'keep', confirmed: true } as const
+    await expect(
+      worktrees.remove(root, both, { ...options, expected: shown }),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    expect(await isThere(added.path)).toBe(true)
+    const now = await worktrees.inspect(root, both)
+    await expect(
+      worktrees.remove(root, record, { ...options, expected: now }),
+    ).rejects.toMatchObject({ code: 'conflict' })
+
+    // A client from before the repositories were sent.
+    const older = { ...now }
+    delete older.repositories
+    await worktrees.remove(root, both, { ...options, expected: older })
+    expect(await isThere(record.path)).toBe(false)
+  })
+
+  it('asks again once a branch without a commit has one (#10519)', () => {
+    const state = {
+      exists: true,
+      branchExists: true,
+      head: 'a'.repeat(40),
+      uncommitted: 0,
+      unpushed: 0,
+      merged: true,
+    }
+    const unborn = { ...state, unsavedHead: true as const }
+    const born = { ...unborn, checkout: 'b'.repeat(40) }
+    const keyOf = (at: string): string => at
+    expect(sameWorktreeState(unborn, unborn, keyOf)).toBe(true)
+    expect(sameWorktreeState(born, unborn, keyOf)).toBe(false)
+    expect(sameWorktreeState(born, born, keyOf)).toBe(true)
+    // A client from before what is checked out was sent.
+    expect(sameWorktreeState({ ...state, checkout: 'b'.repeat(40) }, state, keyOf)).toBe(true)
+  })
+
+  it('saves commits only of the repositories that go (#10532)', async () => {
+    const { root, record } = await group('outer', 'outer/inner', 'web')
+    const [outer, inner, web] = ['outer', 'inner', 'web'].map((name) =>
+      record.repositories!.find((entry) => path.basename(entry.repo) === name)!,
+    ) as [WorktreeRepositoryRecord, WorktreeRepositoryRecord, WorktreeRepositoryRecord]
+    await writeFile(path.join(outer.repo, '.git', 'info', 'exclude'), 'inner\n')
+    for (const entry of [outer, web]) {
+      git(entry.path, 'checkout', '-q', '--detach')
+      await commit(entry.path, 'loose.txt')
+    }
+    await writeFile(path.join(inner.path, 'draft.txt'), 'draft\n')
+    const expected = await worktrees.inspect(root, record)
+    const removed = await worktrees.remove(root, record, {
+      branch: 'delete',
+      expected,
+      confirmed: true,
+    })
+    expect(removed.kept?.map((entry) => entry.path)).toEqual([inner.path, outer.path])
+    expect(removed.saved).toMatchObject([{ repo: web.repo, count: 1 }])
+    expect(saved(outer.repo)).toEqual([])
+    expect(await isThere(path.join(outer.path, 'loose.txt'))).toBe(true)
+    expect(await isThere(web.path)).toBe(false)
+  })
+
+  it('fails only for a stale entry it was asked about, with what git says (#10533)', async () => {
+    const drive = path.join(dir, 'drive')
+    await mkdir(drive)
+    const own = await create('own')
+    const other = await create('other')
+    await rm(own.path, { recursive: true })
+    await rm(other.path, { recursive: true })
+    const stuck = (target: string) => (args: readonly string[]) =>
+      args.includes('remove') && args.at(-1) === target
+        ? { code: 128, stderr: 'fatal: failed to delete: Permission denied' }
+        : undefined
+    const prunes = (args: readonly string[]) =>
+      args.includes('prune')
+        ? { code: 0, stderr: 'error: failed to delete: Permission denied' }
+        : undefined
+
+    answer = prunes
+    await expect(worktrees.recreate(project, own)).rejects.toThrow(/Permission denied/)
+    expect(logs.join()).toContain(other.path)
+
+    // With another one on a drive that is not there, each entry is dropped by itself.
+    await create('away', path.join(drive, 'worktrees'))
+    await rename(drive, path.join(dir, 'unplugged'))
+    answer = stuck(own.path)
+    await expect(worktrees.recreate(project, own)).rejects.toThrow(/Permission denied/)
+    git(project, 'worktree', 'add', '-q', other.path, other.branch)
+    await rm(other.path, { recursive: true })
+    logs = []
+    answer = stuck(other.path)
+    await worktrees.recreate(project, own)
+    expect(await isThere(path.join(own.path, 'a.txt'))).toBe(true)
+    expect(logs).toEqual([expect.stringMatching(/other.*Permission denied/s)])
   })
 
   it('leaves a worktree on a drive that is not there alone', async () => {
