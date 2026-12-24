@@ -1,6 +1,7 @@
 // What the search index keeps of a thread: user messages, agent replies, inline cards (plans,
 // questions, elicitations, workflows, GenUI), and in-session tool/thought contents.
 
+import { append } from '@shared/append'
 import { diffLinesMyers as diffHunkLinesMyers, hunksOfDiff } from '@shared/diff-hunks'
 import { KETTU_SERVER, mcpCallOf, workflowToolOfCall } from '@shared/mcp-call'
 import {
@@ -211,8 +212,8 @@ function collectStructuredDiffText(hunks: readonly DiffHunk[], collector: TextCo
       before.slice(start, before.length - end),
       after.slice(start, after.length - end),
     )
-    removed.push(...fallback.removed)
-    added.push(...fallback.added)
+    append(removed, fallback.removed)
+    append(added, fallback.added)
   }
 
   pushBalancedDiffLines(removed, added, collector)

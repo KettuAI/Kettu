@@ -206,8 +206,8 @@ describe('Nested handoff_to_bot chain lifecycle (#7473)', () => {
   }
 
   /**
-   * Loads a manager after a restart and waits for the recovery `load()` leaves running: it settles
-   * hand-offs too, so a turn ending meanwhile could return before its report was delivered.
+   * Loads a manager and waits for the recovery `load()` leaves running, after a first start too: it
+   * settles hand-offs, so a turn ending meanwhile could return before its report was delivered.
    */
   async function loadAndRecover(manager: BotManager) {
     const recovery = vi.spyOn(
@@ -324,7 +324,7 @@ describe('Nested handoff_to_bot chain lifecycle (#7473)', () => {
 
   it('keeps a 2-hop nested handoff open until Bot B finishes and delivers the final result once to the original caller', async () => {
     const manager = makeManager()
-    await manager.load()
+    await loadAndRecover(manager)
     const botA = await createBot(manager, 'Bot A', 'bot-a')
     const botB = await createBot(manager, 'Bot B', 'bot-b')
 
@@ -423,7 +423,7 @@ describe('Nested handoff_to_bot chain lifecycle (#7473)', () => {
 
   it('propagates the final result across a 3-hop chain (S -> Bot A -> Bot B -> Bot C) and wakes S once', async () => {
     const manager = makeManager()
-    await manager.load()
+    await loadAndRecover(manager)
     const botA = await createBot(manager, 'Bot A', 'bot-a')
     const botB = await createBot(manager, 'Bot B', 'bot-b')
     const botC = await createBot(manager, 'Bot C', 'bot-c')
@@ -495,7 +495,7 @@ describe('Nested handoff_to_bot chain lifecycle (#7473)', () => {
 
   it('propagates downstream failure up a 3-hop chain without falsely marking ancestor handoffs completed', async () => {
     const manager = makeManager()
-    await manager.load()
+    await loadAndRecover(manager)
     const botA = await createBot(manager, 'Bot A', 'bot-a')
     const botB = await createBot(manager, 'Bot B', 'bot-b')
     const botC = await createBot(manager, 'Bot C', 'bot-c')
@@ -560,7 +560,7 @@ describe('Nested handoff_to_bot chain lifecycle (#7473)', () => {
 
   it('allows an intermediate Bot to recover via a fallback handoff after an earlier child handoff fails', async () => {
     const manager = makeManager()
-    await manager.load()
+    await loadAndRecover(manager)
     const botA = await createBot(manager, 'Bot A', 'bot-a')
     const botB = await createBot(manager, 'Bot B', 'bot-b')
     const botC = await createBot(manager, 'Bot C', 'bot-c')
@@ -609,7 +609,7 @@ describe('Nested handoff_to_bot chain lifecycle (#7473)', () => {
 
   it('does not poison parent completion when a nested handoff call is rejected synchronously before starting', async () => {
     const manager = makeManager()
-    await manager.load()
+    await loadAndRecover(manager)
     const botA = await createBot(manager, 'Bot A', 'bot-a')
     const botB = await createBot(manager, 'Bot B', 'bot-b')
     await manager.update(botB.id, { paused: true })
@@ -647,7 +647,7 @@ describe('Nested handoff_to_bot chain lifecycle (#7473)', () => {
 
   it('handles downstream cancellation, parent cancellation, and cascaded stop_session cleanly', async () => {
     const manager = makeManager()
-    await manager.load()
+    await loadAndRecover(manager)
     const botA = await createBot(manager, 'Bot A', 'bot-a')
     const botB = await createBot(manager, 'Bot B', 'bot-b')
 
@@ -758,7 +758,7 @@ describe('Nested handoff_to_bot chain lifecycle (#7473)', () => {
 
   it('waits for all parallel child handoffs from an intermediate Bot before completing the root handoff', async () => {
     const manager = makeManager()
-    await manager.load()
+    await loadAndRecover(manager)
     const botA = await createBot(manager, 'Bot A', 'bot-a')
     const botB = await createBot(manager, 'Bot B', 'bot-b')
     const botC = await createBot(manager, 'Bot C', 'bot-c')
@@ -802,7 +802,7 @@ describe('Nested handoff_to_bot chain lifecycle (#7473)', () => {
 
   it('settles parent handoff with downstream outcome (not stale acceptance text) when waking W_A is dropped', async () => {
     const manager = makeManager()
-    await manager.load()
+    await loadAndRecover(manager)
     const botA = await createBot(manager, 'Bot A', 'bot-a')
     const botB = await createBot(manager, 'Bot B', 'bot-b')
 
@@ -1024,7 +1024,7 @@ describe('Nested handoff_to_bot chain lifecycle (#7473)', () => {
 
   it('keeps a main-chat @handle handoff open when the Bot hands off to another Bot and enforces caller ceiling', async () => {
     const manager = makeManager()
-    await manager.load()
+    await loadAndRecover(manager)
     const botA = await createBot(manager, 'Bot A', 'bot-a', 'full')
     const botB = await createBot(manager, 'Bot B', 'bot-b', 'full')
 
@@ -1096,7 +1096,7 @@ describe('Nested handoff_to_bot chain lifecycle (#7473)', () => {
     'keeps on work whether a channel asked for it once the hand-off has ended (%s)',
     async (channel) => {
       const manager = makeManager()
-      await manager.load()
+      await loadAndRecover(manager)
       const botA = await createBot(manager, 'Bot A', 'bot-a', 'full')
       const botB = await createBot(manager, 'Bot B', 'bot-b', 'full')
       const came = (id: string): boolean => {
@@ -1138,7 +1138,7 @@ describe('Nested handoff_to_bot chain lifecycle (#7473)', () => {
 
   it('preserves permission ceilings, loop guard, and single-hop parity', async () => {
     const manager = makeManager()
-    await manager.load()
+    await loadAndRecover(manager)
     const botA = await createBot(manager, 'Bot A', 'bot-a', 'commands')
     const botB = await createBot(manager, 'Bot B', 'bot-b', 'write')
     const botC = await createBot(manager, 'Bot C', 'bot-c', 'full')
@@ -1194,7 +1194,7 @@ describe('Nested handoff_to_bot chain lifecycle (#7473)', () => {
     let ceiling: ModeRank = 3
     const pluginCeiling = vi.fn(async () => ceiling)
     const manager = makeManager({ pluginCeiling })
-    await manager.load()
+    await loadAndRecover(manager)
     const full = await createBot(manager, 'Bot A', 'bot-a', 'full')
     const reads = await createBot(manager, 'Bot B', 'bot-b', 'read')
     for (const [bot, rank, level] of [
@@ -1230,7 +1230,7 @@ describe('Nested handoff_to_bot chain lifecycle (#7473)', () => {
 
     it('is handed on at once when it may do more than read, never above its own level', async () => {
       const manager = makeManager()
-      await manager.load()
+      await loadAndRecover(manager)
       const botA = await createBot(manager, 'Bot A', 'bot-a', 'full')
       const botB = await createBot(manager, 'Bot B', 'bot-b', 'full')
       const botC = await createBot(manager, 'Bot C', 'bot-c', 'full')
@@ -1271,7 +1271,7 @@ describe('Nested handoff_to_bot chain lifecycle (#7473)', () => {
 
     it('waits for the owner when it may only read, also after a restart', async () => {
       const manager = makeManager()
-      await manager.load()
+      await loadAndRecover(manager)
       const botA = await createBot(manager, 'Bot A', 'bot-a', 'full')
       const botB = await createBot(manager, 'Bot B', 'bot-b', 'full')
       const botC = await createBot(manager, 'Bot C', 'bot-c', 'full')
@@ -1301,9 +1301,37 @@ describe('Nested handoff_to_bot chain lifecycle (#7473)', () => {
     })
   })
 
+  it('reports the reply when the Bot is looked at while that reply is still being read', async () => {
+    const manager = makeManager()
+    await loadAndRecover(manager)
+    const bot = await createBot(manager, 'Bot A', 'bot-a')
+    const handoff = await manager.handoff({
+      botId: bot.id,
+      sessionId: 'user-looking',
+      text: 'Check the headers',
+    })
+    let reading!: () => void
+    const started = new Promise<void>((resolve) => (reading = resolve))
+    let read!: (reply: string) => void
+    vi.mocked(fake.bridge.readLatestReply).mockImplementationOnce(() => {
+      reading()
+      return new Promise((resolve) => (read = resolve))
+    })
+    const finished = finishTurn(manager, handoff.botSessionId!, 'All headers are valid.')
+    await started
+    await manager.get(bot.id)
+    expect(fake.reports).toEqual([])
+
+    read('All headers are valid.')
+    await finished
+    expect(fake.reports.map((r) => r.from.handoff)).toEqual([
+      expect.objectContaining({ status: 'completed', result: 'All headers are valid.' }),
+    ])
+  })
+
   it('guards parent work during child settlement awaits, queued child handoffs, and downstream Bot deletion', async () => {
     const manager = makeManager()
-    await manager.load()
+    await loadAndRecover(manager)
     const botA = await createBot(manager, 'Bot A', 'bot-a')
     const botB = await manager.create({
       name: 'Bot B',

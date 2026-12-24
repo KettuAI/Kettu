@@ -19,6 +19,13 @@ import { WORKTREE_DEFAULT_REPO_LIMIT } from '@shared/git'
 import type { HostTargetProject } from '@shared/host-dispatch'
 import type { Platform } from '@shared/platform'
 import { folderName, isInside, pathKey, samePath } from '../paths'
+import {
+  AGENT_DIR_MAX_BYTES,
+  AGENT_DIR_MAX_FILES,
+  digestOf,
+  isAsCopied,
+  type AgentDirCopy,
+} from './agent-copies'
 import { folderNameFor, insideRoot } from './names'
 
 export const TASK_FOLDER_CONCURRENCY = 4
@@ -742,6 +749,8 @@ export interface ShareEntriesResult {
   linked: string[]
   copied: string[]
   failed: string[]
+  /** The agent config folders among `copied`. */
+  agentCopies: AgentDirCopy[]
 }
 
 /**
@@ -775,6 +784,14 @@ export function isLightweightAgentConfigDir(name: string): boolean {
   return LIGHTWEIGHT_AGENT_CONFIG_DIRS.has(name.toLowerCase())
 }
 
+/**
+ * On macOS and Linux only `.agents` is copied: Antigravity follows no link to or in it, while every
+ * other agent reads its own folder through one.
+ */
+function isCopied(name: string, shareMode: 'posix' | 'win32'): boolean {
+  return shareMode === 'win32' ? isLightweightAgentConfigDir(name) : name === '.agents'
+}
+
 export interface AgentDirCopyLimits {
   /** 单个代理配置目录允许实体复制的最大总字节数（默认 10 MiB）。 */
   maxBytes?: number
@@ -784,8 +801,8 @@ export interface AgentDirCopyLimits {
   maxDepth?: number
 }
 
-export const DEFAULT_AGENT_DIR_MAX_BYTES = 10 * 1024 * 1024
-export const DEFAULT_AGENT_DIR_MAX_FILES = 500
+export const DEFAULT_AGENT_DIR_MAX_BYTES = AGENT_DIR_MAX_BYTES
+export const DEFAULT_AGENT_DIR_MAX_FILES = AGENT_DIR_MAX_FILES
 export const DEFAULT_AGENT_DIR_MAX_DEPTH = 16
 
 interface ResolvedAgentDirCopyLimits {
@@ -804,6 +821,8 @@ type AgentDirCopyPlan =
       ok: true
       dirs: string[][]
       files: PlannedAgentFile[]
+      /** Links to outside the project, which are never copied. */
+      outside: PlannedAgentFile[]
       totalBytes: number
       skippedSymlinks: string[]
     }
@@ -815,7 +834,8 @@ type AgentDirCopyPlan =
 
 /**
  * Shares non-repository top-level files and folders from a plain project directory into its
- * mapped location inside a task folder. Uses symlinks on POSIX; on Windows, materializes known
+ * mapped location inside a task folder. Uses symlinks on POSIX, except for `.agents`, which it
+ * copies within the same limits, linking it when they are exceeded; on Windows, materializes known
  * lightweight agent config/skill directories (within size/file-count/depth guardrails, falling
  * back to directory junctions if exceeded) and uses directory junctions + file copies for the
  * rest. Failures are logged and never abort worktree creation.
@@ -844,7 +864,7 @@ export async function sharePlainProjectEntries(input: {
   const canonicalProjectRoot = await realpath(input.sourceDir).catch(() =>
     p.resolve(input.sourceDir),
   )
-  const result: ShareEntriesResult = { linked: [], copied: [], failed: [] }
+  const result: ShareEntriesResult = { linked: [], copied: [], failed: [], agentCopies: [] }
   await shareDirEntries(
     input.sourceDir,
     input.targetDir,
@@ -923,28 +943,31 @@ async function shareDirEntries(
     if (await pathExists(dst)) continue
 
     try {
-      if (shareMode === 'win32') {
-        if (isLightweightAgentConfigDir(entry.name)) {
-          const outcome = await shareLightweightAgentDirWindows({
-            src,
-            dst,
-            isSymlink: entry.isSymbolicLink(),
-            isDirectory: entry.isDirectory(),
-            canonicalProjectRoot,
-            platform,
-            limits,
-            log,
-          })
-          if (outcome === 'copied') {
-            result.copied.push(dst)
-            continue
-          }
-          if (outcome === 'linked') {
-            result.linked.push(dst)
-            continue
-          }
-          if (outcome === 'handled') continue
+      if (isCopied(entry.name, shareMode)) {
+        const outcome = await shareLightweightAgentDir({
+          src,
+          dst,
+          isSymlink: entry.isSymbolicLink(),
+          isDirectory: entry.isDirectory(),
+          canonicalProjectRoot,
+          platform,
+          shareMode,
+          limits,
+          log,
+        })
+        if (outcome === 'copied') {
+          result.copied.push(dst)
+          const digest = await digestOf(dst)
+          if (digest !== null) result.agentCopies.push({ path: dst, source: src, digest })
+          continue
         }
+        if (outcome === 'linked') {
+          result.linked.push(dst)
+          continue
+        }
+        if (outcome === 'handled') continue
+      }
+      if (shareMode === 'win32') {
         if (entry.isDirectory()) {
           await symlink(src, dst, 'junction')
           result.linked.push(dst)
@@ -963,13 +986,14 @@ async function shareDirEntries(
   }
 }
 
-async function shareLightweightAgentDirWindows(input: {
+async function shareLightweightAgentDir(input: {
   src: string
   dst: string
   isSymlink: boolean
   isDirectory: boolean
   canonicalProjectRoot: string
   platform: Platform
+  shareMode: 'posix' | 'win32'
   limits: ResolvedAgentDirCopyLimits
   log?: (level: 'warn', message: string) => void
 }): Promise<'copied' | 'linked' | 'handled' | 'not_dir'> {
@@ -1030,6 +1054,10 @@ async function shareLightweightAgentDirWindows(input: {
       await mkdir(p.dirname(targetFile), { recursive: true })
       await copyFile(file.src, targetFile, constants.COPYFILE_EXCL)
     }
+    // The agents that follow links go on finding what is behind these.
+    if (input.shareMode === 'posix') {
+      for (const link of plan.outside) await symlink(link.src, p.join(dst, ...link.relParts))
+    }
     return 'copied'
   } catch (error) {
     await rm(dst, { recursive: true, force: true }).catch(() => {})
@@ -1051,6 +1079,7 @@ async function planAgentDirCopy(
   const p = api(platform)
   const dirs: string[][] = []
   const files: PlannedAgentFile[] = []
+  const outside: PlannedAgentFile[] = []
   const skippedSymlinks: string[] = []
   let totalBytes = 0
   let totalFiles = 0
@@ -1088,8 +1117,9 @@ async function planAgentDirCopy(
           continue
         }
         if (!insideRoot(canonicalProjectRoot, resolved, platform)) {
+          outside.push({ src: resolved, relParts: childRel })
           skippedSymlinks.push(
-            `Skipped symlink ${childSrc} -> ${resolved} resolving outside project root ${canonicalProjectRoot}.`,
+            `Did not copy symlink ${childSrc} -> ${resolved} resolving outside project root ${canonicalProjectRoot}.`,
           )
           continue
         }
@@ -1202,7 +1232,7 @@ async function planAgentDirCopy(
   const initialAncestors = new Set<string>([pathKey(rootReal, platform)])
   const failed = await walk(rootReal, [], 0, initialAncestors)
   if (failed) return failed
-  return { ok: true, dirs, files, totalBytes, skippedSymlinks }
+  return { ok: true, dirs, files, outside, totalBytes, skippedSymlinks }
 }
 
 const RETRYABLE_RM_CODES = new Set(['EBUSY', 'EPERM', 'ENOTEMPTY', 'EACCES'])
@@ -1310,11 +1340,12 @@ async function sameFileContent(fileA: string, fileB: string): Promise<boolean> {
   }
 }
 
-async function isUnmodifiedWindowsSharedCopy(
+async function isUnmodifiedSharedCopy(
   filePath: string,
   sharedRoot: { sourceDir: string; targetDir: string },
   repositoryPaths: readonly string[],
   platform: Platform,
+  shareMode: 'posix' | 'win32',
 ): Promise<boolean> {
   const p = api(platform)
   const targetDir = p.resolve(sharedRoot.targetDir)
@@ -1327,7 +1358,7 @@ async function isUnmodifiedWindowsSharedCopy(
   let cur = targetDir
   for (let depth = 0; depth < parts.length; depth++) {
     const seg = parts[depth]!
-    if (depth === parts.length - 1 || isLightweightAgentConfigDir(seg)) {
+    if ((shareMode === 'win32' && depth === parts.length - 1) || isCopied(seg, shareMode)) {
       eligible = true
       break
     }
@@ -1346,14 +1377,15 @@ async function isUnmodifiedWindowsSharedCopy(
 /**
  * Counts real, non-symlink files living inside a multi-repo task container outside its registered
  * child repositories so removal risk detection does not silently discard container-only files.
- * Symlinks and Windows directory junctions are skipped without traversal, and unmodified Windows
- * copies of shared plain-folder root files are excluded to prevent clean-container false positives.
+ * Symlinks and Windows directory junctions are skipped without traversal, and unmodified copies of
+ * the project's own files are excluded to prevent clean-container false positives.
  */
 export async function countContainerExtraFiles(input: {
   containerRoot: string
   repositoryPaths: readonly string[]
   platform: Platform
   sharedRoot?: { sourceDir: string; targetDir: string }
+  agentCopies?: readonly AgentDirCopy[]
   shareMode?: 'posix' | 'win32'
 }): Promise<number> {
   const { platform, sharedRoot } = input
@@ -1364,9 +1396,13 @@ export async function countContainerExtraFiles(input: {
   if (resolvedRepos.some((repoPath) => samePath(repoPath, containerRoot, platform))) return 0
   const repoKeys = new Set(resolvedRepos.map((repoPath) => pathKey(repoPath, platform)))
 
+  const copies = new Map(
+    (input.agentCopies ?? []).map((copy) => [pathKey(copy.path, platform), copy]),
+  )
+
   let count = 0
 
-  async function walk(dir: string): Promise<void> {
+  async function walk(dir: string, inCopy?: AgentDirCopy): Promise<void> {
     if (count >= MAX_CONTAINER_EXTRA_FILES) return
     let entries
     try {
@@ -1387,14 +1423,18 @@ export async function countContainerExtraFiles(input: {
       }
       if (info.isSymbolicLink()) continue
       if (info.isDirectory()) {
-        await walk(target)
+        const copy = inCopy ?? copies.get(pathKey(target, platform))
+        // The project's own files may have changed since; the copy holds nothing new while it has not.
+        if (copy && copy !== inCopy && (await isAsCopied(copy))) continue
+        await walk(target, copy)
         continue
       }
       if (!info.isFile()) continue
+      const original = inCopy && p.join(inCopy.source, p.relative(inCopy.path, target))
+      if (original !== undefined && (await sameFileContent(target, original))) continue
       if (
-        shareMode === 'win32' &&
         sharedRoot !== undefined &&
-        (await isUnmodifiedWindowsSharedCopy(target, sharedRoot, resolvedRepos, platform))
+        (await isUnmodifiedSharedCopy(target, sharedRoot, resolvedRepos, platform, shareMode))
       ) {
         continue
       }

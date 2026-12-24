@@ -9,7 +9,7 @@
   "src/agent-host/bots/bot-targets.ts": 2250,
   "src/agent-host/bots/channels/manager.ts": 3800,
   "src/agent-host/bots/manager.ts": 19600,
-  "src/agent-host/bots/storage.ts": 2850,
+  "src/agent-host/bots/storage.ts": 2750,
   "src/agent-host/bots/tools.ts": 3900,
   "src/agent-host/claude/connection.ts": 4950,
   "src/agent-host/claude/mapper.ts": 2450,

@@ -423,6 +423,10 @@
       "held": "你的消息没有发送，会留在队列中，点击「继续」后才会发出。"
     },
     "mcp": {
+      "copy": {
+        "title": "{{agent}} 还在运行它自己的 {{server}}",
+        "description": "你在市场里对 {{server}} 的设置（比如关掉的工具）管不到 {{agent}} 自己配置里的那一份（{{names}}），Kettu 也关不掉它。想只用 Kettu 的，请在 {{agent}} 的配置里删掉它。"
+      },
       "missing": "这个会话里没有 {{server}}",
       "key": "它需要的值还没有填。在市场里打开这个服务器的页面填好，然后重启会话。",
       "signIn": "它需要你登录。在市场里打开这个服务器的页面登录，然后重启会话。",
@@ -1144,6 +1148,10 @@
     "mcpBlocked": {
       "title": "{{agent}} 未加载任何 MCP 工具",
       "description": "Kettu 已向 {{agent}} 传入 MCP 服务，但 {{agent}} 未建立任何 MCP 连接。如果该账号属于 Google Workspace 组织，可能是管理员策略禁用了 MCP——请在 Gemini 管理控制台（gemini.admin.google.com › Browser and MCP）开启 MCP Servers 后重启会话。"
+    },
+    "agentsLinked": {
+      "title": "这个项目自己的规则、插件和技能在此工作树中不生效",
+      "description": "{{agent}} 不会读取以链接方式放进来的 .agents 文件夹。新建工作树时，Kettu 会把 .agents 复制过去，除非它超过 500 个文件或 10 MB，或者本身是指向项目外的链接。可以直接在项目文件夹中开始会话，或精简 .agents 后在新的工作树中开始会话。"
     }
   },
   "grok": {
@@ -1251,6 +1259,7 @@
     "turnFailed": "这一轮失败了",
     "noForkPoint": "Codex 在它的历史里找不到这条回复",
     "heldElsewhere": "这个会话还开在另一个 Codex 程序里，比如 Codex 应用、终端或编辑器。在那边关掉它，过一分钟再试。",
+    "threadNotFound": "Codex 暂时找不到这个会话，但它的记录还在这台电脑上。过一会儿再试。",
     "option": {
       "mode": "模式",
       "modeDescription": "这个会话的授权和沙箱预设",

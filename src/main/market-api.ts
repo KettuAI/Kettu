@@ -362,7 +362,7 @@ function parseListingRefusal(value: unknown): Pick<MineListing, 'refusal'> {
 
 /**
  * The listing text a service that stores it with the listing gives, field by field; an older
- * service gives none of them, and each stays absent so the publish page leaves its block out.
+ * service gives none of them, and each stays absent.
  */
 function parseMineListingText(fields: Record<string, unknown>): Partial<MineListing> {
   const out: Partial<MineListing> = {}
@@ -1251,6 +1251,7 @@ export class MarketApi {
     const body = await this.json('/mine', { method: 'GET' })
     const storage = record(body?.storage)
     if (!Array.isArray(body?.listings) || !storage) throw unexpected('mine')
+    const listingText = record(body.features)?.listingText
     return {
       publisher: body.publisher == null ? null : parsePublisher(body.publisher),
       listings: body.listings.map(parseMineListing),
@@ -1258,6 +1259,7 @@ export class MarketApi {
         bytes: isCount(storage.bytes) ? storage.bytes : 0,
         limit: isCount(storage.limit) ? storage.limit : 0,
       },
+      ...(typeof listingText === 'boolean' ? { savesListingText: listingText } : {}),
     }
   }
 

@@ -162,14 +162,16 @@ export function applyThemeFontStyle(css: string): void {
   notifyStyleChange()
 }
 
-/** Writes validated, URL-rewritten package `theme.css` below Kettu's guard and protected layers. */
-export function applyCustomThemeStyle(css: string): void {
+/**
+ * Writes validated, URL-rewritten package `theme.css` below Kettu's guard and protected layers, and
+ * says whether that is another one than before.
+ */
+export function applyCustomThemeStyle(css: string): boolean {
   ensureStyleOrder()
-  if (customElement) {
-    if (customElement.textContent === css) return
-    customElement.textContent = css
-  }
+  if (!customElement || customElement.textContent === css) return false
+  customElement.textContent = css
   notifyStyleChange()
+  return true
 }
 
 /** Writes the style sheets of the parts the theme draws itself, each kept to its own part. */

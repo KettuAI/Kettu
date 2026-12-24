@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ReactNode,
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
@@ -181,6 +182,28 @@ export function useBoxText<T>(
   const { source } = box
   const read = () => select(source.text, source.caret)
   return useSyncExternalStore(source.subscribe, read, read)
+}
+
+/**
+ * Draws what depends on the box's text. A composer reads the text through this where it is used:
+ * between an empty box and its first character only these small parts render, not the composer.
+ */
+export function BoxReads<T>({
+  box,
+  read,
+  children,
+}: {
+  box: { source: BoxText }
+  read: (text: string) => T
+  children: (value: T) => ReactNode
+}): ReactNode {
+  return children(useBoxText(box, read))
+}
+
+/** A box's text, and whether the box holds something to stash with it. */
+export interface StashDraft {
+  source: BoxText
+  holds: (text: string) => boolean
 }
 
 /**
