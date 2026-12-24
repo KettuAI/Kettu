@@ -2,6 +2,7 @@
 // turn's reply says and changed.
 
 import path from 'node:path'
+import { MAX_BODY } from '@shared/attention'
 import { diffHunkStats } from '@shared/diff-hunks'
 import { hidesText } from '@shared/hidden-text'
 import type { AttentionRequest } from '@shared/host-control'
@@ -10,9 +11,10 @@ import type { NotificationSoundScenario } from '@shared/notification-sounds'
 import { plainLine } from '@shared/plain-line'
 import { splitRecommended } from '@shared/recommended'
 import type { LiveQuickOptions } from '@shared/remote/push'
+import { textWidth } from '@shared/text-width'
 import { cutText } from '@shared/whole-text'
 import {
-  ONE_LINE_CHARS,
+  ONE_LINE_CELLS,
   previewsCommand,
   type BotWorkRequestEntry,
   type PendingPermission,
@@ -79,7 +81,7 @@ function fileLine(
   const more = files.size - 1
   return {
     text: t(key, { target: more > 0 ? t('attention.moreFiles', { file, count: more }) : file }),
-    whole: more === 0 && file.length <= ONE_LINE_CHARS && !hidesText(file),
+    whole: more === 0 && textWidth(file) <= ONE_LINE_CELLS && !hidesText(file),
   }
 }
 
@@ -125,7 +127,9 @@ export function allowOnceOption(
 ): string | null {
   const asks = tool?.permission
   if (asks?.plan || asks?.questions || asks?.elicitation) return null
-  if (!askedLine(tool, projectPath).whole) return null
+  const asked = askedLine(tool, projectPath)
+  // Marks and joined emoji take few cells but many characters, which a notification cuts.
+  if (!asked.whole || asked.text.length > MAX_BODY) return null
   return options.find((option) => option.kind === 'allow_once')?.id ?? null
 }
 

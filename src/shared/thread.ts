@@ -159,6 +159,7 @@ import {
 } from './decision'
 import type { SwarmMemberInfo, SwarmSnapshot } from './swarm'
 import type { SessionImportInfo } from './session-import'
+import { textWidth } from './text-width'
 import { cutText } from './whole-text'
 
 export type {
@@ -1265,15 +1266,15 @@ export function isConfigValue(option: ConfigOption, value: string | boolean): bo
   return typeof value === 'string' && !!option.choices?.some((choice) => choice.value === value)
 }
 
-/** The most characters of a command or a file name that count as one line. */
-export const ONE_LINE_CHARS = 60
+/** The most of a command or a file name that counts as one line, in the cells `textWidth` counts. */
+export const ONE_LINE_CELLS = 60
 
 /**
  * A command of more than one step, or too long for one line: a card shows it in full below its
  * header, and a notification, which shows one line, does not offer to allow it.
  */
 export function previewsCommand(command: string): boolean {
-  return command.length > ONE_LINE_CHARS || /&&|\|\||[;|\n]/.test(command)
+  return /&&|\|\||[;|\n]/.test(command) || textWidth(command) > ONE_LINE_CELLS
 }
 
 /**

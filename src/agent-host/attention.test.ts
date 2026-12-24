@@ -125,6 +125,23 @@ describe('a request in a notification', () => {
     expect(said(run('ls && rm a')).allow).toBeNull()
   })
 
+  it('measures a command by the cells it takes', () => {
+    const allowed = (command: string) => said(run(command)).allow !== null
+    expect(allowed('\u4e2d'.repeat(30))).toBe(true)
+    expect(allowed('\u4e2d'.repeat(31))).toBe(false)
+    // 16 cells of Latin text and 22 or 23 characters of two.
+    const commit = (length: number) => `git commit -m "${'\u4e2d'.repeat(length)}"`
+    expect(allowed(commit(22))).toBe(true)
+    expect(allowed(commit(23))).toBe(false)
+    const joined = '\u{1f469}\u200d\u{1f4bb}'
+    expect(allowed(joined.repeat(30))).toBe(true)
+    expect(allowed(joined.repeat(31))).toBe(false)
+    // One cell each, but more characters than a notification shows.
+    expect(allowed(`echo e${'\u0301'.repeat(400)}`)).toBe(false)
+    expect(said(files('edit', `/work/app/${'\u4e2d'.repeat(30)}`)).allow).toBe('once')
+    expect(said(files('edit', `/work/app/${'\u4e2d'.repeat(31)}`)).allow).toBeNull()
+  })
+
   it.each([undefined, '', ' \n', '{}'])(
     'never shows the title as the command, nor offers to allow it, with input %j',
     (rawInput) => {
