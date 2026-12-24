@@ -589,37 +589,37 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const [docFocus, setDocFocus] = useState<{ thread: string; seq: number } | null>(null)
 
   // What is picked beside a session is the context its composer offers, until something else is.
-  const projectPath = panel?.projectPath ?? null
+  const besideId = panel?.panel ?? null
   useEffect(() => {
-    if (!projectPath || editing.mode !== 'select' || !shown) return
+    if (!besideId || editing.mode !== 'select' || !shown) return
     if (editing.pickedGroup && editing.pickedGroup.selections.length > 0) {
       const anchors = anchorsOfGroup(editing.pickedGroup, shown)
       if (anchors[0]) {
         setPaneSelection({
-          projectPath,
+          sessionId: besideId,
           artifactId: id,
           title,
           anchor: anchors[0],
           others: anchors.slice(1),
         })
-        emitAppEvent({ kind: 'focus-composer' })
+        emitAppEvent({ kind: 'focus-composer', sessionId: besideId })
       }
       return
     }
     if (!editing.picked) return
     setPaneSelection({
-      projectPath,
+      sessionId: besideId,
       artifactId: id,
       title,
       anchor: anchorOf(editing.picked, shown),
     })
-  }, [projectPath, editing.mode, editing.picked, editing.pickedGroup, shown, id, title])
+  }, [besideId, editing.mode, editing.picked, editing.pickedGroup, shown, id, title])
   const choosePage = useCallback(
     (index: number) => {
       const page = shown?.canvas?.pages[index]
-      if (!projectPath || !page || !shown) return
+      if (!besideId || !page || !shown) return
       setPaneSelection({
-        projectPath,
+        sessionId: besideId,
         artifactId: id,
         title,
         anchor: {
@@ -633,15 +633,15 @@ export default function ArtifactViewer(place: ViewerPlace) {
         },
       })
     },
-    [shown, projectPath, id, title],
+    [shown, besideId, id, title],
   )
   useEffect(
     () => () => {
-      if (projectPath && useArtifactsStore.getState().paneSelection?.artifactId === id) {
+      if (besideId && useArtifactsStore.getState().paneSelection?.artifactId === id) {
         setPaneSelection(null)
       }
     },
-    [id, projectPath],
+    [id, besideId],
   )
 
   const pageName = useMemo(
@@ -803,7 +803,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
     presence: artifact.presence ?? null,
     doc,
     page: state.page,
-    beside: panel && projectPath ? { panel: panel.panel, projectPath } : null,
+    beside: panel?.projectPath ? { panel: panel.panel, projectPath: panel.projectPath } : null,
     content,
     area,
     root: frame,
@@ -1416,7 +1416,15 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const hasDoc = !!docShown
   const askWhole = useCallback(() => toolsNow.current.askWhole(), [])
   // Asking is the last tool of every kind; a kind asks about what is selected in it, else the whole.
-  const dockAsk = latest && summary ? { agent: targetName || null, onAsk: askWhole } : null
+  // Its computer gone, its record goes too, and the button stays to say so.
+  const askOff = offline
+    ? hostName
+      ? t('ask.offline', { host: hostName })
+      : t('ask.offlineLocal')
+    : summary
+      ? null
+      : t('ask.opening')
+  const dockAsk = latest ? { agent: targetName || null, off: askOff, onAsk: askWhole } : null
   const canvasStates = useMemo<CanvasStates | null>(() => {
     if (!hasDoc) return null
     const mark = writer ? (
@@ -2320,7 +2328,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             <ViewerSlot slot="left">
               <SkeletonRows nested={kind === 'canvas' || kind === 'diagram'} />
             </ViewerSlot>
-            <OpeningTools agent={targetName || null} />
+            <OpeningTools agent={targetName || null} off={askOff ?? t('ask.opening')} />
           </>
         )}
       </ArtifactShell>
