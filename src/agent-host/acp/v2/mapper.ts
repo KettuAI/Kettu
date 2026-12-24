@@ -398,10 +398,9 @@ function mapMessageChunk(
     text = withoutRepeatedReply(text, shown, chunk.messageId, ctx.scope)
     if (text === null) return
   }
-  const isText = text !== null
 
   if (existing && existing.kind === kind) {
-    if (isText) {
+    if (text !== null) {
       if (text !== '') {
         out.patches.push({ op: 'entry.appendText', id: existing.id, text })
       }
@@ -421,7 +420,7 @@ function mapMessageChunk(
     return
   }
 
-  if (kind === 'thought' && !isText) {
+  if (kind === 'thought' && text === null) {
     out.effects.push({
       kind: 'ignored',
       variant: 'agent_thought_chunk',
@@ -437,7 +436,7 @@ function mapMessageChunk(
       kind: 'agent',
       id,
       markdown: text ?? '',
-      attachments: isText ? [] : [mapV2ContentRef(chunk.content)],
+      attachments: text === null ? [mapV2ContentRef(chunk.content)] : [],
       streaming,
       ...(streaming ? { at: ctx.now } : {}),
     })
