@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   BubbleChatIcon,
   ClipboardIcon,
@@ -21,6 +21,7 @@ import {
   ContextMenuShortcut,
   ContextMenuTrigger,
 } from '@renderer/components/ui/context-menu'
+import { Spinner } from '@renderer/components/ui/spinner'
 import { useHostNoticeRoom } from '@renderer/features/shell/host-notice'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
 import { createShellResizeDeferrer, isShellResizing } from '@renderer/features/shell/shell-resize'
@@ -35,7 +36,9 @@ import {
   type TerminalState,
 } from '@renderer/stores/terminals'
 import { useViewStore } from '@renderer/stores/view'
+import { useTerminalReconnecting } from './reconnecting'
 import { terminalCopyShortcut, terminalFindShortcut, terminalPasteShortcut } from './terminal-keys'
+import { useTerminalLift } from './terminal-room'
 import { TerminalSearchBar } from './terminal-search-bar'
 import {
   askAboutSelection,
@@ -80,9 +83,12 @@ function isDraggingResizeHandle(element: Element | null): boolean {
 export function TerminalView({
   terminal,
   focused = true,
+  strip = false,
 }: {
   terminal: TerminalState
   focused?: boolean
+  /** Whether the password strip lies over its foot. */
+  strip?: boolean
 }) {
   const signIn = terminal.signIn === true
   const { t } = useTranslation(['terminal', 'common'])
@@ -95,6 +101,8 @@ export function TerminalView({
   const [searchInit, setSearchInit] = useState({ query: '', seq: 0 })
   const noticeRoom = useHostNoticeRoom()
   const stopped = terminal.stale
+  const reconnecting =
+    useTerminalReconnecting(terminal.id) && !stopped && terminal.exitCode === null
   const terminalSessionId = terminal.sessionId ?? terminal.owner?.sessionId ?? null
   const readOnly = useSessionBotWorkReadOnly(terminalSessionId)
   const ask = useAsk()
@@ -203,24 +211,7 @@ export function TerminalView({
     }
   }, [instance])
 
-  // Under the window's notice a side panel cuts the terminal instead of resizing it: at its foot,
-  // or at its top once the line being typed on would be cut.
-  useLayoutEffect(() => {
-    const el = container.current
-    if (!el || !instance || noticeRoom === 0 || !el.closest('[data-side-panel]')) return
-    const { term } = instance
-    const lift = () => {
-      const line = ((term.buffer.active.cursorY + 1) * el.clientHeight) / term.rows
-      const over = Math.ceil(line - (el.clientHeight - noticeRoom))
-      el.style.transform = over > 0 ? `translateY(${-Math.min(over, noticeRoom)}px)` : ''
-    }
-    lift()
-    const moved = term.onCursorMove(lift)
-    return () => {
-      moved.dispose()
-      el.style.transform = ''
-    }
-  }, [instance, noticeRoom])
+  useTerminalLift(instance, container, strip)
 
   // Hide the mouse pointer while typing inside the terminal and reveal it once moved.
   useEffect(() => {
@@ -358,6 +349,18 @@ export function TerminalView({
           }
         >
           <div ref={container} className="kp-tscreen__xterm" />
+          {/* Over the screen, so the terminal keeps its size. */}
+          {reconnecting && (
+            <div
+              role="status"
+              className="pointer-events-none absolute inset-x-0 top-2 z-10 flex justify-center"
+            >
+              <span className="flex items-center gap-1.5 rounded-2xl bg-popover px-3 py-1 text-xs text-secondary shadow-menu">
+                <Spinner className="size-3" />
+                {t('view.reconnecting')}
+              </span>
+            </div>
+          )}
           {searchOpen && instance && (
             <TerminalSearchBar
               instance={instance}

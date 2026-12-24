@@ -278,6 +278,20 @@ describe('inspecting a plugin', () => {
     await expect(h.plugins.install(plan.token)).rejects.toMatchObject({ code: 'not_found' })
   })
 
+  it('holds four inspected packages, and lets go of only the oldest for a fifth', async () => {
+    const h = await host()
+    const { folder } = await installFolder(h)
+    const inspect = async () => (await h.plugins.inspect({ kind: 'local', path: folder })).token
+    const first = await inspect()
+    const second = await inspect()
+    await inspect()
+    await inspect()
+    await expect(h.plugins.changes(first)).resolves.toBeDefined()
+    await inspect()
+    await expect(h.plugins.changes(first)).rejects.toMatchObject({ code: 'not_found' })
+    await expect(h.plugins.changes(second)).resolves.toBeDefined()
+  })
+
   it('installs the rest of a package whose skill has the name of one Kettu keeps, and says so', async () => {
     const h = await host()
     const mine: MarketSkill = {

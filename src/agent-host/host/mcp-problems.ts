@@ -7,7 +7,10 @@ import { heldTools } from '../mcp-router/tool-changes'
 import type { McpHanded } from './helpers'
 
 export type McpProblem = { server: string } & (
-  { why: McpSkip } | { why: 'held'; tools: string[] } | { why: 'failed'; reason: string }
+  | { why: McpSkip }
+  | { why: 'copy'; names: string[] }
+  | { why: 'held'; tools: string[] }
+  | { why: 'failed'; reason: string }
 )
 
 export interface McpProblemsDeps {
@@ -16,6 +19,8 @@ export interface McpProblemsDeps {
   server(id: string): MarketServer | undefined
   state(server: MarketServer): McpRunState
   changes(server: MarketServer): McpToolChanges | null
+  /** The servers turned off for the session, by id. */
+  off(sessionId: string): ReadonlySet<string>
   /** Masks the server's keys in what it answered. */
   mask(id: string): (text: string) => string
 }
@@ -25,9 +30,13 @@ export class McpProblems {
 
   constructor(private readonly deps: McpProblemsDeps) {}
 
+  /** The servers of each attached session that its agent runs from its own configuration. */
+  private readonly ownRuns = new Map<string, Set<string>>()
+
   /** The session's servers are about to be handed anew. */
   start(sessionId: string): void {
     this.skipped.delete(sessionId)
+    this.ownRuns.delete(sessionId)
   }
 
   skip(sessionId: string, server: MarketServer, why: McpSkip): void {
@@ -35,10 +44,39 @@ export class McpProblems {
     this.skipped.set(sessionId, [...list, { server: server.name, why }])
   }
 
+  /** Whether Kettu keeps the server, or any of its tools, from the session's agent. */
+  holdsBack(sessionId: string, server: MarketServer): boolean {
+    return (
+      (server.toolsOff?.length ?? 0) > 0 ||
+      heldTools(server, this.deps.changes(server)).length > 0 ||
+      this.deps.off(sessionId).has(server.id)
+    )
+  }
+
+  /** The session's agent has the server in its own configuration, and runs that. */
+  ownRun(sessionId: string, server: MarketServer): void {
+    this.ownRuns.set(sessionId, (this.ownRuns.get(sessionId) ?? new Set()).add(server.id))
+  }
+
+  detached(sessionId: string): void {
+    this.ownRuns.delete(sessionId)
+  }
+
+  /** The agent runs its own copy, which holds back nothing of what Kettu does by now. */
+  outdated(sessionId: string, server: MarketServer): boolean {
+    return this.ownRuns.get(sessionId)?.has(server.id) === true && this.holdsBack(sessionId, server)
+  }
+
+  /** The agent runs copies of its own of a server Kettu holds something back of. */
+  copy(sessionId: string, server: MarketServer, names: string[]): void {
+    const list = this.skipped.get(sessionId) ?? []
+    this.skipped.set(sessionId, [...list, { server: server.name, why: 'copy', names }])
+  }
+
   of(sessionId: string): McpProblem[] {
     const out = [...(this.skipped.get(sessionId) ?? [])]
     for (const [id, { how }] of this.deps.handed(sessionId) ?? []) {
-      const server = how === 'agent' ? undefined : this.deps.server(id)
+      const server = how === 'agent' || how === 'own' ? undefined : this.deps.server(id)
       if (!server) continue
       const state = this.deps.state(server)
       if (state.state === 'needs-sign-in') out.push({ server: server.name, why: 'sign-in' })

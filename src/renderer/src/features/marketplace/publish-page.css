@@ -996,8 +996,23 @@ button.pp-pop__r {
 }
 
 .pp-shot:hover .pp-shot__x,
+.pp-shot:focus-visible .pp-shot__x,
 .pp-shot__x:focus-visible {
   opacity: 1;
+}
+
+.pp-shot[data-sorts] {
+  cursor: grab;
+}
+
+.pp-shot[data-sorts]:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.pp-shot[data-dragging] {
+  z-index: 1;
+  cursor: grabbing;
 }
 
 @media (prefers-reduced-motion: reduce) {

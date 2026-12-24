@@ -19535,6 +19535,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(
           resolveHostDefaultAgent('h1', state as never, {
             defaultAgent: startingAgent({ ...there, lastUsedAgent: 'pi' }),
+            chosen: false,
             loaded: true,
             disabled: false,
           }),

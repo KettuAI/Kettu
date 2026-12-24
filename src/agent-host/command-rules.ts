@@ -1,7 +1,7 @@
 // Whether a command goes past a rule that allows it always: the rule names a command that reads or
 // adds, and this one has an option that forces it, writes to a file or loads code.
 
-import { parseShellCommand } from './acp/agy-auto-policy'
+import { parseShellCommand } from './acp/shell-command'
 import { stepWrites, type Shell } from './command-safety'
 
 export function exceedsRule(command: string, shell: Shell = 'posix'): boolean {
