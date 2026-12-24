@@ -146,7 +146,7 @@ import { isHtmlFile, previewHtml, useHtmlPreview } from './html-preview'
 import { EncodingPassedOver, EncodingSubmenu } from './encoding-menu'
 import { fileQuote, linesPassage, selectedPassage, type FilePassage } from './file-quote'
 import { mentionPaths, quoteInComposer, useComposerTarget } from './mention-lines'
-import { sendFileSelectionNote, useNoteSendAvailability } from './file-note-send'
+import { askAboutPassage, usePassageComment } from './passage-send'
 import { resolveFilePath } from './file-location'
 import { rootFileDisplayPath } from './multi-root'
 import { copyPaths } from './operations'
@@ -1440,7 +1440,7 @@ function usePassageSend(projectPath: string, panel: string, file: OpenFile) {
   const sessionId = panelSession(panel)
   const composerTarget = useComposerTarget(panel)
   const floatingChat = usePreviewFloatingChat()
-  const availability = useNoteSendAvailability(sessionId)
+  const comment = usePassageComment(sessionId, path)
   const summary = useSessionsStore((s) => (sessionId ? s.byId[sessionId] : undefined))
   const agent = useMemo(() => {
     if (!summary || (!composerTarget && !floatingChat.active) || file.agent) return null
@@ -1457,21 +1457,11 @@ function usePassageSend(projectPath: string, panel: string, file: OpenFile) {
     actions: {
       path,
       agent,
-      canComment: availability.canSend && !file.agent,
-      queued: availability.canSend && availability.mode === 'queue',
+      canComment: comment.canComment && !file.agent,
+      queued: comment.queued,
       onSelect: (passage: FilePassage | null) =>
         passage ? readerPassages.set(key, passage) : readerPassages.delete(key),
-      onComment: async (passage: FilePassage, note: string) => {
-        if (!sessionId) throw new Error(t('note.disabled.noSession'))
-        const result = await sendFileSelectionNote({
-          sessionId,
-          path,
-          passage,
-          note,
-          optimistic: availability.canSend && availability.mode === 'send',
-        })
-        if (result.outcome === 'queued') toast(t('note.queuedToast'))
-      },
+      onComment: comment.onComment,
       onAsk: (passage: FilePassage) => {
         if (floatingChat.active && floatingChat.sessionId) {
           const { limitReached } = addPreviewChatContext(
@@ -1490,9 +1480,7 @@ function usePassageSend(projectPath: string, panel: string, file: OpenFile) {
           return
         }
         if (!composerTarget) return
-        const missed = quoteInComposer(composerTarget, fileQuote(path, passage))
-        if (missed === 'no-composer') toast(t('tree.noComposer'))
-        else if (missed === 'full') toast(t('composer:attachments.limit'))
+        askAboutPassage(composerTarget, path, passage)
       },
     },
   }
