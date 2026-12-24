@@ -1221,6 +1221,37 @@ describe('Notifier foreground and background suppression', () => {
     expect(parseAttention(ended)?.body).toBe('Started it.')
   })
 
+  it('takes what a text is made of only as it knows it, and only for its own kind', () => {
+    const parsed = (kind: string, parts: unknown) =>
+      parseAttention({ kind, sessionId: 's-1', title: 'Build', body: 'Text', parts })?.parts
+    const run = { kind: 'run', command: 'ls', moreLines: 2 }
+    const ended = {
+      kind: 'turn-ended',
+      session: 'Build',
+      done: true,
+      reply: 'Started it.',
+      changedFiles: 3,
+      backgroundTasks: 1,
+    }
+    expect(parsed('permission', run)).toEqual(run)
+    expect(parsed('turn-ended', ended)).toEqual(ended)
+    expect(parsed('turn-ended', { ...ended, reply: undefined, reason: 'refusal' })).toMatchObject({
+      reason: 'refusal',
+    })
+    expect(parsed('permission', ended)).toBeUndefined()
+    expect(parsed('turn-ended', run)).toBeUndefined()
+    expect(parsed('error', run)).toBeUndefined()
+    expect(parsed('permission', { ...run, moreLines: -1, extra: 'x' })).toEqual({
+      kind: 'run',
+      command: 'ls',
+    })
+    expect(parsed('permission', { kind: 'run', command: 'x'.repeat(401) })).toEqual({ kind: 'run' })
+    for (const bad of [null, 'run', [], { kind: 'other' }, { kind: 'use' }, { kind: 'ask' }]) {
+      expect(parsed('permission', bad)).toBeUndefined()
+    }
+    expect(parsed('turn-ended', { kind: 'turn-ended', reason: 'toString' })).toBeUndefined()
+  })
+
   it('parses front.local into Attention.localInFront (#5024)', () => {
     const withLocalFalse = parseAttention({
       kind: 'turn-ended',
