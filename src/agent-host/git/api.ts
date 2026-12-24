@@ -1,7 +1,11 @@
 // The git service's interface, as the rest of the agent host uses it.
 
 import type { AutoFixContext } from '@shared/autofix'
-import type { DiffRevertOutcome, DiffUndoRevertOutcome } from '@shared/diff-change'
+import type {
+  DiffRevertOutcome,
+  DiffUndoRevertOutcome,
+  PartialFileCommit,
+} from '@shared/diff-change'
 import type {
   BranchGraphPage,
   BranchList,
@@ -140,8 +144,17 @@ export interface GitServiceApi {
   /**
    * Commits the working tree state of the changed files at `paths`, relative to the repository
    * root, with a rename's old path, and leaves every other change, staged or not, as it was.
+   * When `options.partialFiles` is provided, those files are committed partially in a temporary index.
    */
-  commitChanges(projectPath: string, message: string, paths: string[]): Promise<GitOperation>
+  commitChanges(
+    projectPath: string,
+    message: string,
+    paths: string[],
+    options?: {
+      partialFiles?: readonly PartialFileCommit[]
+      choiceOf?: (file: string) => Promise<EncodingChoice>
+    },
+  ): Promise<GitOperation>
   /**
    * Amends HEAD with the working tree state of `paths`, after re-verifying inside the repository's
    * exclusive lock that HEAD still matches `expectedHead`, is not pushed to any remote, and is not
@@ -152,6 +165,10 @@ export interface GitServiceApi {
     message: string,
     paths: string[],
     expectedHead: string,
+    options?: {
+      partialFiles?: readonly PartialFileCommit[]
+      choiceOf?: (file: string) => Promise<EncodingChoice>
+    },
   ): Promise<GitOperation>
   /** Runs `git init` in `projectPath` when it is not already inside a repository. */
   init(projectPath: string): Promise<GitOperation>
@@ -253,7 +270,14 @@ export interface GitServiceApi {
    * What a commit message for the changed files at `paths` is written from; refuses a path that
    * names no change, as `commitChanges` does.
    */
-  commitContext(projectPath: string, paths: string[]): Promise<CommitContext>
+  commitContext(
+    projectPath: string,
+    paths: string[],
+    options?: {
+      partialFiles?: readonly PartialFileCommit[]
+      choiceOf?: (file: string) => Promise<EncodingChoice>
+    },
+  ): Promise<CommitContext>
   /**
    * What a pull request's title and description are written from: the commits and files of the
    * branch against `base`, the default branch's remote tracking ref while `base` is that branch.

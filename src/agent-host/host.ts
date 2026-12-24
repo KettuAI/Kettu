@@ -9059,8 +9059,17 @@ export class AgentHost {
    * Generates a Git commit message for the given paths, automatically falling back across
    * hidden-capable lightweight agents when a pinned target is unavailable or fails to start.
    */
-  private async commitMessage(projectPath: string, paths: string[]): Promise<string> {
-    const context = await this.gitProjectCall(projectPath, (g, p) => g.commitContext(p, paths))
+  private async commitMessage(
+    projectPath: string,
+    paths: string[],
+    partialFiles?: readonly import('@shared/diff-change').PartialFileCommit[],
+  ): Promise<string> {
+    const context = await this.gitProjectCall(projectPath, (g, p) =>
+      g.commitContext(p, paths, {
+        ...(partialFiles ? { partialFiles } : {}),
+        choiceOf: (file) => this.encodingChoice(p, file),
+      }),
+    )
     const dir = path.join(this.options.userDataPath, 'agent-reports')
     try {
       const { value } = await runHiddenLightTask({
@@ -12459,7 +12468,8 @@ export class AgentHost {
         encodingChoice: (root, file) => this.encodingChoice(root, file),
         fileWriter: this.files,
         notifyFilesChanged: (root) => this.fileWatches.notify(root),
-        commitMessage: (projectPath, paths) => this.commitMessage(projectPath, paths),
+        commitMessage: (projectPath, paths, partialFiles) =>
+          this.commitMessage(projectPath, paths, partialFiles),
         pullRequestDraft: (projectPath, base) => this.pullRequestDraft(projectPath, base),
       }),
       'autofix.toggle': async ({ projectPath, pr, enabled }) => {

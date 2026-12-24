@@ -296,10 +296,16 @@ button.ksd__fold:focus-visible {
 .ksd__ribbon[data-kind='fold'] {
   fill: var(--git-bar);
 }
+.ksd__ribbon[data-excluded] {
+  opacity: 0.4;
+}
 .ksd__cap {
   fill: none;
   stroke-width: 1.5;
   opacity: 0.75;
+}
+.ksd__cap[data-excluded] {
+  opacity: 0.35;
 }
 .ksd__cap[data-kind='add'] {
   stroke: var(--code-success);
@@ -433,16 +439,71 @@ button.ksd__fold:focus-visible {
   cursor: wait;
 }
 
-/* Unified diff per-change revert action layer anchored at the start row of each change. */
+.ksd__check {
+  position: absolute;
+  top: 0;
+  right: 1px;
+  display: grid;
+  place-items: center;
+  width: calc(19px * var(--ui-scale));
+  height: calc(19px * var(--ui-scale));
+  border-radius: calc(5px * var(--ui-scale));
+  opacity: 0;
+  pointer-events: auto;
+  cursor: pointer;
+  will-change: transform;
+  transition: opacity var(--duration-xs) ease;
+}
+.ksd__check[data-visible],
+.ksd__check[data-excluded],
+.ksd__check:hover,
+.ksd__check:focus-visible {
+  opacity: 1;
+}
+.ksd__check:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1px;
+}
+.ksd__check-box {
+  display: grid;
+  place-items: center;
+  width: calc(14px * var(--ui-scale));
+  height: calc(14px * var(--ui-scale));
+  border-radius: calc(var(--radius) * 2 / 3);
+  background: var(--git-well);
+  box-shadow: var(--mark-ring);
+  color: transparent;
+  transition:
+    background-color var(--duration-xs) ease,
+    box-shadow var(--duration-xs) ease,
+    color var(--duration-xs) ease;
+}
+.ksd__check:hover:not([data-checked]) .ksd__check-box,
+.kp-diff-uni-check:hover:not([data-checked]) .ksd__check-box {
+  box-shadow: inset 0 0 0 var(--border-width-strong) var(--text-tertiary);
+}
+.ksd__check[data-checked] .ksd__check-box {
+  background: var(--control-on);
+  box-shadow: none;
+  color: var(--switch-thumb);
+}
+
+/* Unified diff per-change action group anchored at the start row of each change. */
 .kp-diff-uni-actions {
   position: absolute;
   inset: 0;
   z-index: 2;
   pointer-events: none;
 }
-.kp-diff-uni-revert {
+.kp-diff-uni-group {
   position: absolute;
   right: calc(8px * var(--spacing-scale));
+  display: inline-flex;
+  align-items: center;
+  gap: calc(3px * var(--spacing-scale));
+  pointer-events: none;
+}
+.kp-diff-uni-revert {
   display: grid;
   place-items: center;
   width: calc(19px * var(--ui-scale));
@@ -452,7 +513,7 @@ button.ksd__fold:focus-visible {
   box-shadow: 0 0 0 var(--git-line-width) var(--git-button-line);
   color: var(--text-tertiary);
   opacity: 0;
-  pointer-events: auto;
+  pointer-events: none;
   cursor: pointer;
   transition:
     opacity var(--duration-xs) ease,
@@ -463,6 +524,7 @@ button.ksd__fold:focus-visible {
 .kp-diff-uni-revert:hover,
 .kp-diff-uni-revert:focus-visible {
   opacity: 1;
+  pointer-events: auto;
 }
 .kp-diff-uni-revert:hover:not([data-disabled]):not([data-busy]) {
   background: var(--bg-raised);
@@ -486,6 +548,34 @@ button.ksd__fold:focus-visible {
 }
 .kp-diff-uni-revert[data-busy] {
   cursor: wait;
+}
+
+.kp-diff-uni-check {
+  display: grid;
+  place-items: center;
+  width: calc(19px * var(--ui-scale));
+  height: calc(19px * var(--ui-scale));
+  border-radius: calc(5px * var(--ui-scale));
+  opacity: 0;
+  pointer-events: none;
+  cursor: pointer;
+  transition: opacity var(--duration-xs) ease;
+}
+.kp-diff-uni-check[data-visible],
+.kp-diff-uni-check[data-excluded],
+.kp-diff-uni-check:hover,
+.kp-diff-uni-check:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+.kp-diff-uni-check:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1px;
+}
+.kp-diff-uni-check[data-checked] .ksd__check-box {
+  background: var(--control-on);
+  box-shadow: none;
+  color: var(--switch-thumb);
 }
 
 /* Floating bottom-center undo bar shown for 6 seconds after reverting a single change. */
@@ -537,7 +627,10 @@ button.ksd__fold:focus-visible {
 
 @media (prefers-reduced-motion: reduce) {
   .ksd__revert,
+  .ksd__check,
+  .ksd__check-box,
   .kp-diff-uni-revert,
+  .kp-diff-uni-check,
   .kp-diff-toast__undo {
     transition: none;
   }
