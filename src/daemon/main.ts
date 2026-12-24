@@ -1,6 +1,6 @@
 // Entry of the `kettu` CLI under Node.js, built into out/daemon/main.cjs beside the hosts' bundles.
 
-import { logProcessFailures, openProcessLog } from '@shared/log/process-log'
+import { logProcessFailures, openProcessLog, writeLog } from '@shared/log/process-log'
 import { spawn } from 'node:child_process'
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
@@ -67,6 +67,7 @@ import { controlSocketPath, DATA_ENV, dataPath, logFolderPath } from './paths'
 import { terminalQuestions, type ConfirmTerminal } from './questions'
 import { devicesReport, runningReport, stoppedReport, webAdminReport } from './report'
 import { syncInitReport, syncStatusReport } from './sync-cli'
+import { guardStart } from './start-guard'
 import { terminalCommand } from './terminal'
 import { confirmDaemonRestart, type RestartGuardAction } from './restart-guard'
 import { resolveCliDaemonTarget, resolveServiceInstallTarget } from './runtime'
@@ -1037,6 +1038,7 @@ async function run(
       )
     }
     const logDir = logFolderPath({ platform: process.platform, home, env: process.env, cwd })
+    const started = guardStart()
     openProcessLog({
       dir: logDir,
       name: 'daemon',
@@ -1053,7 +1055,11 @@ async function run(
       bundleDir: __dirname,
       env: process.env,
       debug: command.debug,
+    }).catch((error: unknown) => {
+      writeLog('error', 'daemon', `The daemon did not start: ${(error as Error)?.message ?? error}`)
+      throw error
     })
+    started()
     await new Promise<void>((resolve, reject) => {
       const stop = (): void => {
         void daemon.stop().then(resolve, reject)
