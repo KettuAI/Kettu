@@ -7275,9 +7275,9 @@ export class SessionManager {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
     const worktree = record?.worktree
     if (!worktree || worktree.path === '' || !this.deps.worktrees) return 'gone'
+    const mark = this.turnMark(sessionId)
     const idle = () =>
-      !this.wentOnSince(sessionId, this.turnMark(sessionId)) &&
-      this.summary(sessionId).workPending !== true
+      !this.wentOnSince(sessionId, mark) && this.summary(sessionId).workPending !== true
     if (why === 'discarded' && !idle()) throw new DeliveryGoesOnError('running')
     if (record.externalWorktree === true || worktree.externalWorktree === true) return 'kept'
     if (worktree.removed !== undefined) return 'gone'
@@ -7291,7 +7291,6 @@ export class SessionManager {
       await this.tellWorktreeKept(sessionId, worktree.path, reason).catch(() => {})
       return 'kept'
     }
-    const mark = this.turnMark(sessionId)
     if (why === 'merged' && this.turnIsLater(sessionId, options)) return keep('turn')
     let state: WorktreeInspection & { others: string[] }
     try {
