@@ -918,6 +918,19 @@ export class RemoteServer {
     return content?.type ? { type: content.type, version: content.version } : null
   }
 
+  /** Embedded diagram snapshots for a document or slide frame's virtual endpoint. */
+  async frameEmbeddedDiagrams(
+    token: string,
+    version: number | null,
+  ): Promise<HostResult<'artifacts.embeddedDiagrams'>['snapshots'] | null> {
+    const frame = this.frames.find(token)
+    if (!frame) return null
+    const content = await frame.session.artifactContent(frame.artifactId, version)
+    if (content?.type?.name !== 'document' && content?.type?.name !== 'slides') return null
+    const resolved = await frame.session.artifactEmbeddedDiagrams(frame.artifactId, content.version)
+    return resolved?.snapshots ?? null
+  }
+
   sessionEnded(session: DeviceSession): void {
     this.sessions.delete(session)
     this.frames.closeAll(session)
@@ -2974,6 +2987,23 @@ class DeviceSession {
     if (!this.live) return null
     try {
       return await this.ask('artifacts.content', {
+        id: artifactId,
+        ...(version === null ? {} : { version }),
+      })
+    } catch (error) {
+      if (isPortError(error) && error.code === 'not_found') return null
+      throw error
+    }
+  }
+
+  /** Resolved embedded diagrams for a document or slide version. */
+  async artifactEmbeddedDiagrams(
+    artifactId: string,
+    version: number | null,
+  ): Promise<HostResult<'artifacts.embeddedDiagrams'> | null> {
+    if (!this.live) return null
+    try {
+      return await this.ask('artifacts.embeddedDiagrams', {
         id: artifactId,
         ...(version === null ? {} : { version }),
       })

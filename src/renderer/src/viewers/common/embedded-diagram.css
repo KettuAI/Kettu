@@ -1,0 +1,407 @@
+/* Embedded live diagrams in documents and slides. Every color reads from theme tokens or the
+   slide's deck palette so light, dark and custom themes all match without raw color literals. */
+
+.kd-embed-dg-wrap {
+  margin: 12px 0 22px;
+}
+
+.kd-embed-dg {
+  --out: 0px;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  margin-inline: var(--out);
+  border-radius: var(--radius-card);
+  background: var(--bg-surface);
+  /* Ring via box-shadow so hover emphasis never changes box metrics or shifts prose. */
+  box-shadow: 0 0 0 1px var(--border-subtle);
+  overflow: hidden;
+  transition: box-shadow var(--duration-fast) var(--ease-standard);
+}
+
+.kd-embed-dg:hover,
+.kd-embed-dg:focus-within {
+  box-shadow: 0 0 0 1px var(--border-strong);
+}
+
+/* Wide diagrams reach out symmetrically past the 720px text column up to 1040px, matching wide
+   tables; on narrow viewports --out naturally clamps to 0px so the page never widens. */
+.kd-prose .kd-embed-dg[data-wide] {
+  --wide-dg: 1040px;
+  --out: calc(
+    (
+        min(var(--wide-dg), 100cqi - 2 * var(--doc-pad)) -
+          min(var(--col), 100cqi - 2 * var(--doc-pad))
+      ) /
+      -2
+  );
+}
+
+.kd-embed-dg__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 32px;
+  padding: 0 6px 0 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  font-family: var(--font-sans);
+  user-select: none;
+}
+
+.kd-embed-dg__title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+  font-size: 12px;
+  line-height: 1;
+  color: var(--text-secondary);
+}
+
+.kd-embed-dg__icon {
+  flex: none;
+  color: var(--text-tertiary);
+}
+
+.kd-embed-dg__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.kd-embed-dg__page {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-tertiary);
+}
+
+.kd-embed-dg__actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-fast) var(--ease-standard);
+}
+
+.kd-embed-dg:hover .kd-embed-dg__actions,
+.kd-embed-dg:focus-within .kd-embed-dg__actions,
+.kd-embed-dg__actions[data-visible] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .kd-embed-dg__actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+.kd-page:not([data-driven]) .kd-embed-dg__actions,
+html[data-print] .kd-embed-dg__actions {
+  display: none;
+}
+
+.kd-embed-dg__btn {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-tile);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+
+.kd-embed-dg__btn:hover,
+.kd-embed-dg__btn:focus-visible {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.kd-embed-dg__btn:focus-visible {
+  outline: 1.5px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+
+.kd-embed-dg__btn[data-active] {
+  color: var(--text-primary);
+}
+
+.kd-embed-dg__stage {
+  --kdg-ground: var(--bg-surface);
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  padding: 18px 20px;
+  background: var(--bg-surface);
+}
+
+.kd-embed-dg__stage[data-clickable] {
+  cursor: pointer;
+}
+
+.kd-embed-dg__canvas {
+  margin-inline: auto;
+}
+
+.kd-embed-dg__canvas .kdg-picture {
+  width: 100%;
+  height: auto;
+  max-width: none !important;
+  max-height: none !important;
+}
+
+.kd-embed-dg__placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 112px;
+  padding: 20px 18px;
+  text-align: center;
+  font-family: var(--font-sans);
+  color: var(--text-secondary);
+}
+
+.kd-embed-dg__placeholder-icon {
+  color: var(--text-tertiary);
+}
+
+.kd-embed-dg__placeholder-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--text-primary);
+}
+
+.kd-embed-dg__placeholder-desc {
+  margin: 0;
+  max-width: 44ch;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-tertiary);
+}
+
+.kd-embed-dg__action {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  margin-top: 4px;
+  padding: 0 11px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-raised);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+
+.kd-embed-dg__action:hover,
+.kd-embed-dg__action:focus-visible {
+  background: var(--bg-hover);
+}
+
+.kd-embed-dg__action:focus-visible {
+  outline: 1.5px solid var(--focus-ring-color);
+  outline-offset: 2px;
+}
+
+.kd-embed-dg__skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 20px;
+}
+
+/* Reduced motion */
+.kd-doc[data-still] .kd-embed-dg,
+.kd-doc[data-still] .kd-embed-dg__actions,
+.kd-doc[data-still] .kd-embed-dg__btn,
+:root[data-reduce-motion='always'] .kd-embed-dg,
+:root[data-reduce-motion='always'] .kd-embed-dg__actions,
+:root[data-reduce-motion='always'] .kd-embed-dg__btn {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kd-embed-dg,
+  .kd-embed-dg__actions,
+  .kd-embed-dg__btn {
+    transition: none;
+  }
+}
+
+/* Print / PDF: keep diagram inside page margins and avoid splitting across pages. */
+html[data-print] .kd-embed-dg {
+  --out: 0px;
+  margin-inline: 0;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+html[data-print] .kd-embed-dg__stage {
+  overflow: visible;
+  padding: 14px 16px;
+}
+
+html[data-print] .kd-embed-dg__canvas {
+  min-width: 0 !important;
+  width: 100% !important;
+}
+
+/* Slide variant: borderless diagram fitted cleanly into its box, following the slide's palette. */
+.slide-diagram {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.slide-diagram[data-clickable] {
+  cursor: pointer;
+}
+
+.slide-diagram .kdg-picture {
+  width: 100%;
+  height: 100%;
+  max-width: 100% !important;
+  max-height: 100% !important;
+}
+
+/* Match diagram stroke/fill/text tokens to the slide's own light/dark theme rather than app chrome. */
+.slide .slide-diagram .kdg {
+  --kdg-ground: var(--slide-dg-ground, var(--slide-background));
+  --kdg-line: var(--slide-dg-line);
+  --kdg-fill: var(--slide-dg-fill);
+}
+
+.slide .slide-diagram .kdg text {
+  fill: var(--slide-dg-text);
+}
+
+.slide .slide-diagram .kdg-node[data-shape='text'] text,
+.slide .slide-diagram .kdg-label text {
+  fill: var(--slide-dg-muted);
+}
+
+.slide .slide-diagram .kdg-lane__band {
+  fill: var(--slide-dg-lane);
+  stroke: var(--slide-dg-lane-line);
+}
+
+.slide .slide-diagram .kdg-lane__strip {
+  fill: var(--kdg-fill);
+  stroke: var(--slide-dg-lane-line);
+}
+
+.slide .slide-diagram .kdg-edge {
+  --kdg-line: var(--slide-dg-edge);
+}
+
+.slide .slide-diagram .kdg [data-color='gray'] {
+  --kdg-fill: var(--slide-dg-gray-fill);
+  --kdg-line: var(--slide-dg-gray-line);
+}
+
+.slide .slide-diagram .kdg [data-color='blue'] {
+  --kdg-fill: var(--slide-dg-blue-fill);
+  --kdg-line: var(--slide-dg-blue-line);
+}
+
+.slide .slide-diagram .kdg [data-color='green'] {
+  --kdg-fill: var(--slide-dg-green-fill);
+  --kdg-line: var(--slide-dg-green-line);
+}
+
+.slide .slide-diagram .kdg [data-color='amber'] {
+  --kdg-fill: var(--slide-dg-amber-fill);
+  --kdg-line: var(--slide-dg-amber-line);
+}
+
+.slide .slide-diagram .kdg [data-color='red'] {
+  --kdg-fill: var(--slide-dg-red-fill);
+  --kdg-line: var(--slide-dg-red-line);
+}
+
+.slide .slide-diagram .kdg [data-color='violet'] {
+  --kdg-fill: var(--slide-dg-violet-fill);
+  --kdg-line: var(--slide-dg-violet-line);
+}
+
+.slide-diagram__placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  width: 100%;
+  height: 100%;
+  padding: 24px 32px;
+  border-radius: 16px;
+  border: 2px dashed var(--slide-line);
+  background: var(--slide-surface);
+  color: var(--slide-muted);
+  text-align: center;
+  box-sizing: border-box;
+}
+
+.slide-diagram__placeholder-title {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 600;
+  color: var(--slide-text);
+}
+
+.slide-diagram__placeholder-desc {
+  margin: 0;
+  max-width: 36ch;
+  font-size: 20px;
+  line-height: 1.4;
+  color: var(--slide-muted);
+}
+
+.slide-diagram__action {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  margin-top: 6px;
+  padding: 0 18px;
+  border: 1.5px solid var(--slide-line);
+  border-radius: 10px;
+  background: var(--slide-background);
+  font-size: 19px;
+  font-weight: 600;
+  color: var(--slide-text);
+  cursor: pointer;
+}
+
+.slide-diagram__action:hover {
+  border-color: var(--slide-accent);
+}

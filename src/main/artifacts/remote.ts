@@ -21,9 +21,11 @@ import {
   isArtifactTypeName,
 } from '@shared/artifact-types'
 import { artifactRef } from '@shared/artifacts'
+import type { DiagramExportPictures, ResolvedEmbeddedDiagrams } from '@shared/diagram-embed'
 import type {
   ArtifactContentFile,
   ArtifactContentResult,
+  ArtifactEmbeddedDiagramsResult,
   ArtifactExportResult,
 } from '@shared/host-control'
 import { t } from '../i18n'
@@ -292,6 +294,7 @@ export class RemoteArtifacts {
     format: ArtifactExportFormat,
     sheet?: number,
     results?: unknown,
+    diagrams?: DiagramExportPictures,
   ): Promise<ArtifactExportResult> {
     let result: unknown
     try {
@@ -301,6 +304,7 @@ export class RemoteArtifacts {
         format,
         ...(sheet !== undefined && { sheet }),
         ...(results !== undefined && { results }),
+        ...(diagrams !== undefined && { diagrams }),
       })
     } catch (error) {
       if (codeOf(error) === 'not_found') return { kind: 'not_found' }
@@ -322,6 +326,38 @@ export class RemoteArtifacts {
       exported.push({ path: name, bytes })
     }
     return { kind: 'exported', title, files: exported }
+  }
+
+  /** Embedded diagram snapshots and SVGs resolved on the remote host. */
+  async embeddedDiagrams(
+    hostId: string,
+    id: string,
+    version: number | null,
+  ): Promise<ArtifactEmbeddedDiagramsResult> {
+    try {
+      const raw = (await this.deps.call(hostId, 'artifacts.embeddedDiagrams', {
+        id,
+        ...(version === null ? {} : { version }),
+      })) as Partial<ResolvedEmbeddedDiagrams> | null
+      if (
+        !raw ||
+        typeof raw !== 'object' ||
+        typeof raw.snapshots !== 'object' ||
+        raw.snapshots === null ||
+        !Array.isArray(raw.svgs) ||
+        typeof raw.digest !== 'string'
+      ) {
+        return { kind: 'failed', message: t('artifacts.hostExportFailed') }
+      }
+      return { kind: 'resolved', resolved: raw as ResolvedEmbeddedDiagrams }
+    } catch (error) {
+      if (codeOf(error) === 'not_found') return { kind: 'not_found' }
+      const message = (error as { message?: unknown } | null)?.message
+      return {
+        kind: 'failed',
+        message: typeof message === 'string' ? message : t('artifacts.hostExportFailed'),
+      }
+    }
   }
 
   private async read(

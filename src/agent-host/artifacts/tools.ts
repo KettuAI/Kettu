@@ -69,6 +69,7 @@ import { ArtifactError, type ArtifactStore, type FoundVersion, type SessionTurn 
 import type { PluginTemplate, PluginTemplates } from './plugin-templates'
 import { ArtifactTypes, ContentError } from './types/registry'
 import { prepareDiagram } from './diagram-files'
+import { checkNewDiagramRefs } from './embedded-diagrams'
 import { readSheetFile, readSlidesFile } from './import'
 import { changedPlaces, type Place, placeFields, placesOf, placesText } from './places'
 
@@ -1526,7 +1527,7 @@ export class ArtifactTools {
     if (type?.name === 'sheet') await sheetFromFile(sizes, changed)
     if (type?.name === 'slides') await slidesFromFile(sizes, changed)
     const notes = type?.name === 'diagram' ? await this.diagram(base, sizes, changed) : []
-    if (type) await this.checkType(type, base, sizes, changed)
+    if (type) await this.checkType(caller, type, base, sizes, changed)
     const entry = changed.get(ARTIFACT_ENTRY)
     return {
       changes: [...changed].map(([path, data]) => ({ path, data })),
@@ -1604,6 +1605,7 @@ export class ArtifactTools {
 
   /** Refuses a typed version whose content does not fit its format, saying what to fix. */
   private async checkType(
+    caller: Caller,
     type: ArtifactTypeInfo,
     base: FoundVersion | null,
     sizes: ReadonlyMap<string, number>,
@@ -1611,22 +1613,32 @@ export class ArtifactTools {
   ): Promise<void> {
     const entryPath = CONTENT_ENTRIES[type.name]
     const stored = base?.files.find((file) => file.path === entryPath)
-    const bytes = changed.has(entryPath)
-      ? changed.get(entryPath)
-      : stored && base
-        ? await this.deps.store.bytes(base, stored)
-        : null
+    const prevBytes = stored && base ? await this.deps.store.bytes(base, stored) : null
+    const bytes = changed.has(entryPath) ? changed.get(entryPath) : prevBytes
+    const nextText = bytes ? utf8(bytes) : null
     const written = new Map<string, Uint8Array>()
     for (const [path, data] of changed) if (data) written.set(path, data)
     try {
       this.types.check(type, {
         paths: new Set(sizes.keys()),
-        entry: bytes ? utf8(bytes) : null,
+        entry: nextText,
         changed: written,
       })
     } catch (error) {
       if (error instanceof ContentError) throw contentRefusal(error)
       throw error
+    }
+    if ((type.name === 'document' || type.name === 'slides') && nextText !== null) {
+      const project = base ? base.artifact.project : this.requireProject(caller)
+      const prevText = prevBytes ? utf8(prevBytes) : null
+      const refProblems = await checkNewDiagramRefs(
+        this.deps.store,
+        project,
+        type.name,
+        nextText,
+        prevText,
+      )
+      if (refProblems.length > 0) throw invalid(refProblems.join(' '))
     }
   }
 

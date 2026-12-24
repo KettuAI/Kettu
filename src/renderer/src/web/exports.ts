@@ -2,6 +2,7 @@
 // saves what it made, one file as a download or Markdown with its pictures into a folder.
 
 import { EXPORT_EXTENSIONS, EXPORT_TYPES, type ArtifactExportFormat } from '@shared/artifact-types'
+import type { DiagramExportPictures, ResolvedEmbeddedDiagrams } from '@shared/diagram-embed'
 import { PNG_EDGE, PNG_SCALE, svgSize } from '@shared/diagram/svg'
 import { safeName } from '@shared/file-name'
 import type { HostLink } from '@shared/remote/link'
@@ -64,6 +65,49 @@ async function pngOf(svg: ArrayBuffer): Promise<Blob> {
   }
 }
 
+async function blobToBase64(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer())
+  let binary = ''
+  const chunk = 0x8000
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk))
+  }
+  return btoa(binary)
+}
+
+async function embeddedExportPictures(
+  link: HostLink,
+  id: string,
+  version: number,
+): Promise<DiagramExportPictures | undefined> {
+  let resolved: ResolvedEmbeddedDiagrams | null = null
+  try {
+    resolved = (await link.request('artifacts.embeddedDiagrams', {
+      id,
+      version,
+    })) as ResolvedEmbeddedDiagrams
+  } catch {
+    return undefined
+  }
+  if (!resolved || !Array.isArray(resolved.svgs) || resolved.svgs.length === 0) return undefined
+  const out: DiagramExportPictures = {}
+  const encoder = new TextEncoder()
+  for (const entry of resolved.svgs) {
+    try {
+      const blob = await pngOf(encoder.encode(entry.svg).buffer)
+      out[entry.key] = {
+        pngBase64: await blobToBase64(blob),
+        width: entry.width,
+        height: entry.height,
+        title: entry.title,
+      }
+    } catch {
+      // Skip rasterization failure so remaining diagrams still export cleanly.
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
 /** `artifact:export-as`: the host's conversion, saved by the browser. */
 export async function exportAs(
   link: HostLink,
@@ -79,12 +123,17 @@ export async function exportAs(
     downloadFile(new Blob([bytes], { type: EXPORT_TYPES.pdf }), `${safeName(title, id)}.pdf`)
     return true
   }
+  const diagrams =
+    format === 'docx' || format === 'pptx' || format === 'md'
+      ? await embeddedExportPictures(link, id, version)
+      : undefined
   const { title, files } = (await link.request('artifacts.export', {
     id,
     version,
     // The host makes no pixels; the browser draws them from the picture it does make.
     format: format === 'png' ? 'svg' : format,
     ...(sheet !== undefined && { sheet }),
+    ...(diagrams !== undefined && { diagrams }),
   })) as {
     title: string
     files: { path: string; bytes: ArrayBuffer }[]

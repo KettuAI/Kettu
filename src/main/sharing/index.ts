@@ -19,6 +19,7 @@ import type {
   ArtifactBrief,
   ArtifactContentFile,
   ArtifactContentResult,
+  ArtifactEmbeddedDiagramsResult,
 } from '@shared/host-control'
 import {
   ACCESS_CODE_MAX,
@@ -48,6 +49,7 @@ import { isInside } from '../artifacts/protocol'
 import type { JsonFileFlushOptions } from '../json-file'
 import { createLogger } from '../log'
 import { planAuto, type AutoStep } from './auto'
+import { bakePublishedDiagrams, type DiagramRasterizer } from './bake-diagrams'
 import { accountSubdomain, Cloudflare, findAccounts, workerName, type Fetch } from './cloudflare'
 import {
   KettuShare,
@@ -84,6 +86,8 @@ export interface SharingHost {
   artifacts(): Promise<ArtifactBrief[] | null>
   /** Persists Kettu account ownership onto an unowned local artifact once published to Kettu. */
   claimOwner?(id: string, accountId: string): void
+  /** Resolves embedded diagrams of a document or slide version for static baking on publish. */
+  embeddedDiagrams?(id: string, version: number | null): Promise<ArtifactEmbeddedDiagramsResult>
 }
 
 export interface ViewerFile {
@@ -132,6 +136,8 @@ export interface SharingDeps {
   locale?(): Locale
   /** Pre-loaded store, if already opened; loaded from `userDataPath` when omitted. */
   store?: SharingStore
+  /** Rasterizes an embedded diagram SVG to PNG bytes for static published copies. */
+  rasterizeDiagram?: DiagramRasterizer
 }
 
 type Failed = Extract<SharingResult, { failed: SharingFailure }>
@@ -1855,6 +1861,38 @@ export class Sharing {
         throw new SharingError('failed', `Could not read the canvas: ${(error as Error).message}`)
       }
     }
+    let bakedEntryPath: string | null = null
+    let bakedEntryBytes: Buffer | null = null
+    let bakedExtras: PageFile[] = []
+    if (
+      (found.type?.name === 'document' || found.type?.name === 'slides') &&
+      this.deps.host.embeddedDiagrams &&
+      this.deps.rasterizeDiagram
+    ) {
+      const embedded = await this.deps.host.embeddedDiagrams(id, found.version)
+      if (embedded.kind === 'failed') {
+        throw new SharingError('unavailable', 'Could not prepare embedded diagrams for publishing.')
+      }
+      if (embedded.kind === 'resolved' && Object.keys(embedded.resolved.snapshots).length > 0) {
+        const entryPath = CONTENT_ENTRIES[found.type.name]
+        const entryFile = found.files.find((f) => f.path === entryPath)
+        if (entryFile) {
+          const entryText = await readFile(entryFile.file, 'utf8')
+          const baked = await bakePublishedDiagrams({
+            type: found.type.name,
+            entryText,
+            existingPaths: new Set(found.files.map((f) => f.path)),
+            embedded: embedded.resolved,
+            rasterize: this.deps.rasterizeDiagram,
+          })
+          if (baked) {
+            bakedEntryPath = entryPath
+            bakedEntryBytes = Buffer.from(baked.entryText, 'utf8')
+            bakedExtras = baked.extraFiles
+          }
+        }
+      }
+    }
     for (const file of found.files) {
       const outPath =
         canvasExport?.remappedIndexPath && file.path === ARTIFACT_ENTRY
@@ -1862,18 +1900,21 @@ export class Sharing {
           : file.path
       try {
         const bytes =
-          canvasExport?.canvasJson !== null &&
-          canvasExport?.canvasJson !== undefined &&
-          file.path === CANVAS_FILE
-            ? Buffer.from(canvasExport.canvasJson, 'utf8')
-            : isHtmlPath(outPath)
-              ? Buffer.from(withMeta(await readFile(file.file, 'utf8')), 'utf8')
-              : await readFile(file.file)
+          bakedEntryPath !== null && bakedEntryBytes !== null && file.path === bakedEntryPath
+            ? bakedEntryBytes
+            : canvasExport?.canvasJson !== null &&
+                canvasExport?.canvasJson !== undefined &&
+                file.path === CANVAS_FILE
+              ? Buffer.from(canvasExport.canvasJson, 'utf8')
+              : isHtmlPath(outPath)
+                ? Buffer.from(withMeta(await readFile(file.file, 'utf8')), 'utf8')
+                : await readFile(file.file)
         files.push({ path: outPath, bytes })
       } catch (error) {
         throw new SharingError('failed', `Could not read the artifact: ${(error as Error).message}`)
       }
     }
+    if (bakedExtras.length > 0) files.push(...bakedExtras)
     if (canvasExport) {
       files.push({
         path: ARTIFACT_ENTRY,

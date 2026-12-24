@@ -34,10 +34,12 @@ export function SlideThumb({
   artifactId,
   deck,
   slide,
+  diagramKey = '',
 }: {
   artifactId: string
   deck: DeckOutline
   slide: DeckSlide
+  diagramKey?: string
 }) {
   const box = useRef<HTMLSpanElement>(null)
   const inView = useInView(box)
@@ -47,6 +49,7 @@ export function SlideThumb({
     deck.version,
     { slide: slide.number },
     pictures && inView,
+    diagramKey,
   )
   const style = {
     '--adk-sketch-bg': deck.palette.background,
@@ -91,6 +94,7 @@ export function SlidesCard({
   onPick,
   writing,
   editing = null,
+  diagramKey = '',
 }: {
   artifactId: string
   deck: DeckOutline
@@ -106,6 +110,7 @@ export function SlidesCard({
   /** The slides an agent is writing, by number, and its mark. */
   writing?: { slides: readonly number[]; mark: ReactNode } | null
   editing?: RailEditing | null
+  diagramKey?: string
 }) {
   const { t } = useTranslation('artifacts')
   const list = useRef<HTMLDivElement>(null)

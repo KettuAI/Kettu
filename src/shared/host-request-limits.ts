@@ -669,6 +669,8 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'artifacts.consents': HOST_MS,
   'artifacts.revokeConsent': HOST_MS,
   'artifacts.export': NONE,
+  'artifacts.embeddedDiagrams': HOST_MS,
+  'artifacts.createDiagram': HOST_MS,
   'browser.answer': HOST_MS,
   'browser.waiting': HOST_MS,
   'browser.origin': HOST_MS,

@@ -22,6 +22,7 @@ import {
 } from 'docx'
 import { GFM, parser } from '@lezer/markdown'
 import { imagePathOf } from '@shared/artifact-document'
+import { diagramRefKey, parseDiagramRef, type DiagramExportPictures } from '@shared/diagram-embed'
 import { imageInfo } from '@shared/image-info'
 
 const markdown = parser.configure(GFM)
@@ -85,6 +86,7 @@ class Converter {
   constructor(
     private readonly text: string,
     private readonly images: ReadonlyMap<string, Uint8Array>,
+    private readonly diagrams?: DiagramExportPictures,
   ) {}
 
   private slice(node: { from: number; to: number }): string {
@@ -191,7 +193,34 @@ class Converter {
     const url = node.getChild('URL')
     const marks = node.getChildren('LinkMark')
     const alt = this.text.slice(marks[0]?.to ?? node.from, marks[1]?.from ?? node.from)
-    const path = url ? imagePathOf(this.slice(url).replace(/^<|>$/g, '')) : null
+    const rawTarget = url ? this.slice(url).replace(/^<|>$/g, '') : ''
+    const diagramRef = rawTarget ? parseDiagramRef(rawTarget) : null
+    if (diagramRef) {
+      const pic = this.diagrams?.[diagramRefKey(diagramRef)]
+      const bytes = pic?.pngBase64 ? Buffer.from(pic.pngBase64, 'base64') : undefined
+      const info = bytes ? imageInfo(bytes) : null
+      const logicalW = pic && pic.width > 0 ? pic.width : (info?.width ?? 0)
+      const logicalH = pic && pic.height > 0 ? pic.height : (info?.height ?? 0)
+      if (!bytes || !info || logicalW <= 0 || logicalH <= 0) {
+        const label = alt || pic?.title || 'Diagram unavailable'
+        return new TextRun({ text: `[${label}]`, italics: true })
+      }
+      const scale = Math.min(1, PAGE_WIDTH_PX / logicalW)
+      return new ImageRun({
+        type: info.type === 'jpeg' ? 'jpg' : info.type,
+        data: bytes,
+        transformation: {
+          width: Math.round(logicalW * scale),
+          height: Math.round(logicalH * scale),
+        },
+        altText: {
+          name: pic?.title || 'diagram',
+          description: alt || pic?.title || 'diagram',
+          title: pic?.title || alt || 'diagram',
+        },
+      })
+    }
+    const path = rawTarget ? imagePathOf(rawTarget) : null
     const bytes = path ? this.images.get(path) : undefined
     const info = bytes ? imageInfo(bytes) : null
     if (!bytes || !info || info.width === 0 || info.height === 0) {
@@ -354,8 +383,9 @@ export async function documentDocx(
   title: string,
   text: string,
   images: ReadonlyMap<string, Uint8Array>,
+  diagrams?: DiagramExportPictures,
 ): Promise<Uint8Array> {
-  const converter = new Converter(text, images)
+  const converter = new Converter(text, images, diagrams)
   const children = converter.blocks(markdown.parse(text).topNode)
   const document = new Document({
     title,

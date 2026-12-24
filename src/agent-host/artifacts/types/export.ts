@@ -18,9 +18,16 @@ import {
   type ExportedFile,
   isExportFormat,
 } from '@shared/artifact-types'
+import {
+  diagramRefKey,
+  markdownDiagramRefs,
+  rewriteMarkdownDiagramRefs,
+  type DiagramExportPictures,
+} from '@shared/diagram-embed'
 import { parseDiagram } from '@shared/diagram/format'
 import { writeMermaid } from '@shared/diagram/mermaid-write'
 import { diagramSvg } from '@shared/diagram/svg'
+import { resolveEmbeddedDiagrams } from '../embedded-diagrams'
 import type { ArtifactStore, FoundVersion } from '../store'
 
 /** An export this host cannot make: of a plain artifact, or to a format the type has not. */
@@ -55,6 +62,11 @@ export async function exportVersion(
    * them.
    */
   results?: unknown,
+  /**
+   * For a document or slide deck, rendered pictures of its embedded diagrams (2x PNGs from the
+   * desktop or web client).
+   */
+  diagrams?: DiagramExportPictures,
 ): Promise<ExportedFile[]> {
   const type = found.type
   if (!type) throw new ExportError(`${found.artifact.id} is not made from a type`)
@@ -71,20 +83,60 @@ export async function exportVersion(
   const name = `${entry.slice(0, entry.lastIndexOf('.'))}.${EXPORT_EXTENSIONS[format]}`
   const title = found.artifact.title
   switch (format) {
-    case 'md':
+    case 'md': {
+      let exportedText = text
+      if (markdownDiagramRefs(text).length > 0) {
+        const resolved = await resolveEmbeddedDiagrams(store, found)
+        const svgByKey = new Map(resolved.svgs.map((entry) => [entry.key, entry]))
+        const allocated = new Map<string, string>()
+        let counter = 0
+        const takePath = (ext: 'png' | 'svg'): string => {
+          while (true) {
+            counter += 1
+            const candidate = `images/diagram-${counter}.${ext}`
+            if (!images.has(candidate)) return candidate
+          }
+        }
+        exportedText = rewriteMarkdownDiagramRefs(text, (entry) => {
+          if (!entry.ref) return `*(${entry.alt || 'Diagram unavailable'})*`
+          const key = diagramRefKey(entry.ref)
+          const existing = allocated.get(key)
+          if (existing) {
+            const label = entry.alt || resolved.snapshots[key]?.title || 'Diagram'
+            return `![${label}](${existing})`
+          }
+          const pic = diagrams?.[key]
+          const svgEntry = svgByKey.get(key)
+          if (pic?.pngBase64) {
+            const target = takePath('png')
+            images.set(target, Buffer.from(pic.pngBase64, 'base64'))
+            allocated.set(key, target)
+            return `![${entry.alt || pic.title || 'Diagram'}](${target})`
+          }
+          if (svgEntry) {
+            const target = takePath('svg')
+            images.set(target, Buffer.from(svgEntry.svg, 'utf8'))
+            allocated.set(key, target)
+            return `![${entry.alt || svgEntry.title || 'Diagram'}](${target})`
+          }
+          const fallback = entry.alt || resolved.snapshots[key]?.title || 'Diagram unavailable'
+          return `*(${fallback})*`
+        })
+      }
       return [
-        { path: entry, bytes: Buffer.from(text, 'utf8') },
+        { path: entry, bytes: Buffer.from(exportedText, 'utf8') },
         ...[...images].map(([path, bytes]) => ({ path, bytes })),
       ]
+    }
     case 'docx': {
       const { documentDocx } = await import('./docx')
-      return [{ path: name, bytes: await documentDocx(title, text, images) }]
+      return [{ path: name, bytes: await documentDocx(title, text, images, diagrams) }]
     }
     case 'pptx': {
       const parsed = parseDeck(text)
       if ('problems' in parsed) throw new ExportError(parsed.problems.join(' '))
       const { slidesPptx } = await import('./pptx')
-      return [{ path: name, bytes: await slidesPptx(title, parsed.deck, images) }]
+      return [{ path: name, bytes: await slidesPptx(title, parsed.deck, images, diagrams) }]
     }
     case 'xlsx':
     case 'csv': {

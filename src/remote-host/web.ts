@@ -24,6 +24,7 @@ import {
 } from '@shared/artifact-policy'
 import { VIEWER_PREFIX, viewerBase, viewerPage } from '@shared/artifact-types'
 import { fileAnswer } from '@shared/byte-range'
+import { EMBEDDED_DIAGRAMS_PATH } from '@shared/diagram-embed'
 import { t } from '@shared/hosts-text'
 import { matchLocale, type Locale } from '@shared/locale'
 import { MAX_NOISE_MESSAGE } from '@shared/remote/noise'
@@ -172,7 +173,7 @@ export interface WebServerOptions {
   /** The type viewers' built files; by default the folder beside the web client's. */
   viewers?: string | null
   server: Pick<RemoteServer, 'accept' | 'refusedOne' | 'frameFile'> &
-    Partial<Pick<RemoteServer, 'frameType'>>
+    Partial<Pick<RemoteServer, 'frameType' | 'frameEmbeddedDiagrams'>>
   /** The direct port's, which a WebSocket's handshake spends like a TCP connection's. */
   limits: HandshakeLimits
   log: LogFn
@@ -334,6 +335,18 @@ export class WebServer {
     if (!host || !HOST.test(host)) return plain(response, 400, 'The host is not valid.')
     const wanted = parseServed(rest, params)
     if (!wanted) return plain(response, 404, notFound(request), frameCors(request))
+    if (wanted.path === EMBEDDED_DIAGRAMS_PATH) {
+      const snapshots = await this.options.server.frameEmbeddedDiagrams?.(token, wanted.version)
+      if (!snapshots) return plain(response, 404, notFound(request), frameCors(request))
+      const headers = frameHeaders(request, host, `${FRAME_PATH}${token}/`, false)
+      const body = Buffer.from(JSON.stringify(snapshots), 'utf8')
+      response.writeHead(200, {
+        ...headers,
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': body.length,
+      })
+      return void response.end(request.method === 'HEAD' ? undefined : body)
+    }
     if (wanted.path === ARTIFACT_ENTRY || wanted.path.startsWith(VIEWER_PREFIX)) {
       const typed = await this.options.server.frameType?.(token, wanted.version)
       if (typed) {

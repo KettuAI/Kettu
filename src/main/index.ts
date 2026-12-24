@@ -22,6 +22,7 @@ import {
 import { ATTENTION_SETTING } from '@shared/attention'
 import { electronApp } from '@electron-toolkit/utils'
 import { ARTIFACT_ID, parseArtifactRef } from '@shared/artifacts'
+import { PNG_EDGE, PNG_SCALE } from '@shared/diagram/svg'
 import { BROWSER_PARTITION, isDraftBrowserSession, sessionBrowserTabsOf } from '@shared/browser'
 import { inferExtensionDownloadTarget } from '@shared/browser-extension-updates'
 import { browserHostFile } from '@shared/browser-host'
@@ -2879,11 +2880,17 @@ async function start(): Promise<void> {
     shortcuts: () => settings.get().shortcuts.overrides,
     captureArea: () => settings.get().shortcuts.captureArea,
     passesKeys: (frame) => genUiFrames.passesKeys(frame),
-    exportVersion: (ref, version, format, sheet, results) => {
+    exportVersion: (ref, version, format, sheet, results, diagrams) => {
       const { hostId, id } = artifactOn(ref)
       return hostId === null
-        ? agentHost.artifactExport(id, version, format, sheet, results)
-        : remoteArtifacts.exportVersion(hostId, id, version, format, sheet, results)
+        ? agentHost.artifactExport(id, version, format, sheet, results, diagrams)
+        : remoteArtifacts.exportVersion(hostId, id, version, format, sheet, results, diagrams)
+    },
+    embeddedDiagrams: (ref, version) => {
+      const { hostId, id } = artifactOn(ref)
+      return hostId === null
+        ? agentHost.artifactEmbeddedDiagrams(id, version)
+        : remoteArtifacts.embeddedDiagrams(hostId, id, version)
     },
   })
   await artifacts.install(session.defaultSession)
@@ -2912,6 +2919,15 @@ async function start(): Promise<void> {
       content: (id, version) => agentHost.artifactContent(id, version),
       artifacts: () => agentHost.artifacts(),
       claimOwner: (id, accountId) => agentHost.claimArtifactOwner(id, accountId),
+      embeddedDiagrams: (id, version) => agentHost.artifactEmbeddedDiagrams(id, version),
+    },
+    rasterizeDiagram: async (svg, width, height) => {
+      const { rasterizeImageToPng } = await import('./media-rasterize')
+      const scale = Math.min(PNG_SCALE, PNG_EDGE / Math.max(1, width, height))
+      return rasterizeImageToPng(Buffer.from(svg, 'utf8'), 'image/svg+xml', {
+        width: Math.max(1, Math.round(width * scale)),
+        height: Math.max(1, Math.round(height * scale)),
+      })
     },
     kettu: {
       base: accountBase,

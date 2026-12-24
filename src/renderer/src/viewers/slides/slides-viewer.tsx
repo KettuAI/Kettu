@@ -2,7 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft01Icon, ArrowRight01Icon, Presentation01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import { parseDeck, slideSize, type Deck } from '@shared/artifact-slides'
+import { deckDiagramRefs, parseDeck, slideSize, type Deck } from '@shared/artifact-slides'
+import { EMBEDDED_DIAGRAMS_PATH, type EmbeddedDiagramSnapshots } from '@shared/diagram-embed'
 import type { ViewerConfig, ViewerView } from '@shared/artifact-types'
 import { Button } from '@renderer/components/ui/button'
 import { Empty, EmptyDescription, EmptyHeader } from '@renderer/components/ui/empty'
@@ -14,6 +15,7 @@ import { useContent } from '../common/use-content'
 import { deckStyle, withText, type TextPath } from './deck'
 import { DrivenDeck } from './driven-deck'
 import { SlideView } from './slide'
+import { SlideDiagrams } from './slide-writing'
 import { Stage } from './stage'
 import { useDrive, type DeckAsk } from './use-drive'
 
@@ -61,6 +63,28 @@ function PlayerDeck({ config, view }: { config: ViewerConfig; view: ViewerView }
   const [index, setIndex] = useState(() => Number(remembered.get(REMEMBERED)) || 0)
   const [presenting, setPresenting] = useState(false)
   const deck = draft ?? (parsed && 'deck' in parsed ? parsed.deck : null)
+  const hasDiagrams = useMemo(() => (deck ? deckDiagramRefs(deck).length > 0 : false), [deck])
+  const [servedDiagrams, setServedDiagrams] = useState<EmbeddedDiagramSnapshots | null>(null)
+  useEffect(() => {
+    if (!hasDiagrams) return
+    let active = true
+    void fetch(EMBEDDED_DIAGRAMS_PATH)
+      .then((res) => (res.ok ? (res.json() as Promise<EmbeddedDiagramSnapshots>) : {}))
+      .then((snapshots) => {
+        if (active) setServedDiagrams(snapshots)
+      })
+      .catch(() => {
+        if (active) setServedDiagrams({})
+      })
+    return () => {
+      active = false
+    }
+  }, [hasDiagrams])
+  const diagramsReady = !hasDiagrams || servedDiagrams !== null
+  const diagramCtx = useMemo(
+    () => ({ snapshots: servedDiagrams ?? {}, mode: 'view' as const, driven: false }),
+    [servedDiagrams],
+  )
   const count = deck?.slides.length ?? 0
   const at = Math.min(index, Math.max(0, count - 1))
   const editing = draft !== null
@@ -98,9 +122,9 @@ function PlayerDeck({ config, view }: { config: ViewerConfig; view: ViewerView }
   }, [view, count, at, presenting])
 
   useLayoutEffect(() => {
-    if (view !== 'print' || !deck) return
+    if ((view !== 'print' && view !== 'thumbnail') || !deck || !diagramsReady) return
     void markReady()
-  }, [view, deck])
+  }, [view, deck, diagramsReady])
 
   if (content.failed || (parsed && 'problems' in parsed)) {
     return (
@@ -133,12 +157,14 @@ function PlayerDeck({ config, view }: { config: ViewerConfig; view: ViewerView }
       }
     : null
   const slide = (i: number) => (
-    <SlideView
-      slide={deck.slides[i]!}
-      index={i}
-      editing={editor}
-      label={t('slides.slide', { number: i + 1 })}
-    />
+    <SlideDiagrams.Provider value={diagramCtx}>
+      <SlideView
+        slide={deck.slides[i]!}
+        index={i}
+        editing={editor}
+        label={t('slides.slide', { number: i + 1 })}
+      />
+    </SlideDiagrams.Provider>
   )
 
   if (view === 'print') {

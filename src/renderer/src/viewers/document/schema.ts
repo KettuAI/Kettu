@@ -2,7 +2,13 @@
 // it reads from Markdown and writes back. The editor adds its views on top; tests and the
 // round trip use these alone, which need no page.
 
-import { Mark, Node, type AnyExtension, type JSONContent } from '@tiptap/core'
+import {
+  Mark,
+  Node,
+  type AnyExtension,
+  type JSONContent,
+  type NodeViewRenderer,
+} from '@tiptap/core'
 import type { DOMOutputSpec, Node as PMNode } from '@tiptap/pm/model'
 import { NodeSelection, Plugin } from '@tiptap/pm/state'
 import { Image } from '@tiptap/extension-image'
@@ -10,6 +16,7 @@ import { TaskItem, TaskList } from '@tiptap/extension-list'
 import { BlockMath, InlineMath } from '@tiptap/extension-mathematics'
 import { TableKit } from '@tiptap/extension-table'
 import { StarterKit } from '@tiptap/starter-kit'
+import { formatDiagramMarkdown, parseDiagramRef } from '@shared/diagram-embed'
 import { drawTex, KATEX_OPTIONS } from '@renderer/features/session/markdown/tex'
 
 /** The callouts GitHub's Markdown knows, written `> [!NOTE]`. */
@@ -652,6 +659,119 @@ const DocumentStarterKit = StarterKit.extend({
   },
 })
 
+const DIAGRAM_EMBED_START = /^ {0,3}!\[[^\r\n\]]*\]\(<?kettu:\/\/artifact\//m
+const DIAGRAM_EMBED_LINE =
+  /^ {0,3}!\[([^\]\r\n]*)\]\(<?(kettu:\/\/artifact\/[^)\s>]+)>?\)[ \t]*(?:\r?\n|$)/
+
+/** A live embedded diagram artifact (`![Title](kettu://artifact/<id>[/page/<pageId>])`). */
+export const DiagramEmbed = Node.create<{ nodeView: NodeViewRenderer | null }>({
+  name: 'diagramEmbed',
+  group: 'block',
+  atom: true,
+  draggable: false,
+  selectable() {
+    return this.editor?.isEditable ?? false
+  },
+
+  addOptions() {
+    return { nodeView: null }
+  },
+
+  addAttributes() {
+    return {
+      id: { default: '' },
+      page: { default: '' },
+      alt: { default: '' },
+    }
+  },
+
+  parseHTML() {
+    return [
+      {
+        tag: 'figure[data-diagram-embed]',
+        getAttrs: (element) => {
+          const el = element as HTMLElement
+          return {
+            id: el.dataset.diagramId ?? '',
+            page: el.dataset.diagramPage ?? '',
+            alt: el.dataset.diagramAlt ?? '',
+          }
+        },
+      },
+    ]
+  },
+
+  renderHTML({ node }) {
+    return [
+      'figure',
+      {
+        'data-diagram-embed': '',
+        'data-diagram-id': String(node.attrs.id ?? ''),
+        'data-diagram-page': String(node.attrs.page ?? ''),
+        'data-diagram-alt': String(node.attrs.alt ?? ''),
+      },
+    ]
+  },
+
+  addNodeView() {
+    return this.options.nodeView ?? null
+  },
+
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        filterTransaction: (tr) => {
+          if (
+            !this.editor.isEditable &&
+            tr.selectionSet &&
+            tr.selection instanceof NodeSelection &&
+            tr.selection.node.type.name === this.name
+          ) {
+            return false
+          }
+          return true
+        },
+      }),
+    ]
+  },
+
+  markdownTokenizer: {
+    name: 'diagramEmbed',
+    level: 'block',
+    start: (src: string) => {
+      const match = DIAGRAM_EMBED_START.exec(src)
+      return match ? match.index : -1
+    },
+    tokenize: (src) => {
+      const match = DIAGRAM_EMBED_LINE.exec(src)
+      if (!match) return undefined
+      const ref = parseDiagramRef(match[2]!)
+      if (!ref) return undefined
+      return {
+        type: 'diagramEmbed',
+        raw: match[0],
+        id: ref.id,
+        page: ref.page ?? '',
+        alt: match[1] ?? '',
+      }
+    },
+  },
+
+  parseMarkdown: (token, helpers) =>
+    helpers.createNode('diagramEmbed', {
+      id: String(token.id ?? ''),
+      page: String(token.page ?? ''),
+      alt: String(token.alt ?? ''),
+    }),
+
+  renderMarkdown: (node: JSONContent) => {
+    const id = String(node.attrs?.id ?? '')
+    const page = String(node.attrs?.page ?? '')
+    const alt = String(node.attrs?.alt ?? '')
+    return formatDiagramMarkdown({ id, ...(page ? { page } : {}) }, alt)
+  },
+})
+
 /** What the editor adds to how nodes draw and answer clicks; the Markdown never sees it. */
 export interface DocumentViews {
   heads?: CalloutOptions['heads']
@@ -661,6 +781,8 @@ export interface DocumentViews {
   rawSelectable?: boolean
   /** A formula clicked, to change its LaTeX. */
   onMaths?: (node: PMNode, pos: number) => void
+  /** Renders a live embedded diagram block in the document viewer. */
+  diagramNodeView?: NodeViewRenderer
 }
 
 /** Every extension the document's schema is made of, with their Markdown. */
@@ -669,6 +791,7 @@ export function documentExtensions({
   onMaths,
   drawRaw,
   rawSelectable = true,
+  diagramNodeView,
 }: DocumentViews = {}): AnyExtension[] {
   return [
     DocumentStarterKit.configure({
@@ -687,6 +810,7 @@ export function documentExtensions({
     TaskList,
     TaskItem.configure({ nested: true }),
     Image.configure({ inline: false, allowBase64: false }),
+    DiagramEmbed.configure({ nodeView: diagramNodeView ?? null }),
     InlineMaths.configure({ onClick: onMaths, katexOptions: INLINE_KATEX_OPTIONS }),
     BlockMaths.configure({ onClick: onMaths, katexOptions: BLOCK_KATEX_OPTIONS }),
     Callout.configure({ heads }),

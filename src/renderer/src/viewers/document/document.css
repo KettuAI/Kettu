@@ -2,6 +2,7 @@
 @import 'katex/dist/katex.min.css';
 @import '../common/viewer.css';
 @import './reader.css';
+@import '../common/embedded-diagram.css';
 
 /* Driven as a sheet, the window scrolls it, so the page is as tall as the document and no taller.
    Use overflow: clip so drag-selection cannot scroll the embedded frame's own viewport out of view. */

@@ -82,6 +82,12 @@ export type {
   SkippedItem,
   SkippedItemCategory,
 }
+import type {
+  CreatedDiagram,
+  DiagramExportPictures,
+  DiagramStarter,
+  ResolvedEmbeddedDiagrams,
+} from './diagram-embed'
 import type { SessionChangeOutcome } from './session-change'
 import type { SessionFailureReason } from './session-failure'
 import type {
@@ -4802,14 +4808,26 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   'artifacts.export': {
     // `sheet`: for CSV, the workbook's sheet to write, from 0; the first when left out. `results`:
     // a workbook's formula cells' results as a viewer worked them out, checked against the version.
+    // `diagrams`: rendered pictures of embedded diagrams for documents and slide decks.
     params: {
       id: string
       version: number
       format: ArtifactExportFormat
       sheet?: number
       results?: SheetResults
+      diagrams?: DiagramExportPictures
     }
     result: { title: string; files: { path: string; bytes: ArrayBuffer }[] }
+  }
+  // Resolved embedded diagrams of a document or slide version: snapshots, SVGs and cache digest.
+  'artifacts.embeddedDiagrams': {
+    params: { id: string; version?: number }
+    result: ResolvedEmbeddedDiagrams
+  }
+  // Creates a new version-1 diagram artifact in the same project as `fromId`.
+  'artifacts.createDiagram': {
+    params: { fromId: string; title: string; starter: DiagramStarter }
+    result: CreatedDiagram
   }
   // A desktop app's side of the browser calls the host sent its port, as main's is for the host's
   // own windows: the answer, the call's wait on a new site, and the site's question and its end,
@@ -5960,6 +5978,8 @@ export const HOST_METHODS = [
   'artifacts.consents',
   'artifacts.revokeConsent',
   'artifacts.export',
+  'artifacts.embeddedDiagrams',
+  'artifacts.createDiagram',
   'browser.answer',
   'browser.waiting',
   'browser.origin',
