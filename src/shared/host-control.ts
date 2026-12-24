@@ -170,6 +170,8 @@ export type MainToHost =
       clineHostPath: string
       // The MCP bridge among the helpers, where the build has one; absent from older mains.
       mcpBridgePath?: string | null
+      // The macOS addon that tells whether the system suspended main, this host's parent.
+      processControlPath?: string | null
       // The daemon's own `kettu`, which its entries in agents' files run; absent in the desktop app.
       mcpCommandPath?: string | null
       // The AppImage the desktop app runs from, whose own files move at every start.
