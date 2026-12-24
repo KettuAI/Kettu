@@ -1,12 +1,12 @@
 // Kettu's own session and thread model, shared by the agent host and the renderer.
 // It never imports ACP types; only the mapper in src/agent-host/acp/ does.
 
+import { isBotToolReceipt, type BotToolReceipt } from './bot-tools'
 import { isAgentId, type AgentId } from './agents'
 import type { PublishThemeCheckSummary } from './market-inspect'
 import { AGENT_INBOX_LIMITS, isAgentInboxKind, type AgentInboxKind } from './agent-inbox'
 import {
   normalizeBotAvatar,
-  isBotCardFields,
   isBotGrantLevel,
   isBotChangeFailReason,
   isBotProposerInfo,
@@ -24,6 +24,7 @@ import {
   type BotSshGrantLevel,
   type BotTargetAccessOutcome,
 } from './bots'
+import { isBotCardFields } from './bot-card-fields'
 import { parseBotDelivery, type BotDelivery } from './bot-delivery'
 import { isBotHandoffAsk, type BotHandoffAsk } from './bot-handoff-ask'
 import {
@@ -2395,6 +2396,8 @@ export interface McpChangeEntry {
   items: McpSwitchItem[]
   /** What the switches did, set once they are made, for Undo; else null. */
   restore: McpRestore[] | null
+  /** Set when the server is for this Bot alone. */
+  bot?: BotToolReceipt
   /** When an unanswered card counts as declined, in the host's milliseconds. */
   expiresAt: number
   outcome: McpChangeOutcome | null
@@ -2490,6 +2493,8 @@ export interface ExtensionChangeEntry {
   items: ExtensionSwitchItem[]
   /** Undo snapshot recorded once applied; else null. */
   restore: ExtensionRestore[] | null
+  /** Set when the skill is for this Bot alone. */
+  bot?: BotToolReceipt
   /** When an unanswered card counts as declined, in the host's milliseconds. */
   expiresAt: number
   outcome: ExtensionChangeOutcome | null
@@ -4752,6 +4757,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.server === null || isMcpAddServer(value.server)) &&
         isListOf(value.items, isMcpSwitchItem) &&
         (value.restore === null || isListOf(value.restore, isMcpRestore)) &&
+        (value.bot === undefined || isBotToolReceipt(value.bot)) &&
         typeof value.expiresAt === 'number' &&
         (value.outcome === null || isMcpChangeOutcome(value.outcome)) &&
         (value.after === null || typeof value.after === 'string')
@@ -4762,6 +4768,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.install === null || isExtensionInstallPreview(value.install)) &&
         isListOf(value.items, isExtensionSwitchItem) &&
         (value.restore === null || isListOf(value.restore, isExtensionRestore)) &&
+        (value.bot === undefined || isBotToolReceipt(value.bot)) &&
         typeof value.expiresAt === 'number' &&
         (value.outcome === null || isExtensionChangeOutcome(value.outcome)) &&
         (value.after === null || typeof value.after === 'string')

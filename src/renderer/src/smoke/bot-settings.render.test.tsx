@@ -143,6 +143,24 @@ describe('Bot settings', () => {
   })
 })
 
+describe('the skills and MCP page', () => {
+  const own: BotView['ownTools'] = [
+    { kind: 'skill', id: 'local:pdf', name: 'pdf', source: 'local' },
+    { kind: 'mcp', id: 'exa', name: 'exa', title: 'Exa', source: 'registry' },
+  ]
+  const cases: [string, Partial<BotView>][] = [
+    ['with nothing of its own', { ownTools: [] }],
+    ['with items the computer lacks', { ownTools: own, installedTools: false }],
+  ]
+  it.each(cases)('opens the add dialog %s', async (name, bot) => {
+    seedChannel({}, {}, bot)
+    await check(name, 'tools', async () => {
+      await press('Add')
+      expect(screen.getByRole('dialog')).toBeTruthy()
+    })
+  })
+})
+
 describe("a channel's page", () => {
   const cases: [string, Partial<BotChannelView>, Partial<BotChannelBinding>, Partial<BotView>][] = [
     ['with roles', {}, { access: { owner: 'act', 'same-team': 'act', colleague: 'ask' } }, {}],

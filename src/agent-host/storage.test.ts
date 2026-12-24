@@ -639,6 +639,17 @@ describe('the host files', () => {
     expect(parseSessionsFile({ sessions: {} })).toBe('sessions is not a list')
   })
 
+  it("keeps the skills and servers a Bot's work came with, and drops a set that does not read", () => {
+    const item = { kind: 'mcp', id: 'exa', name: 'exa', source: 'registry' } as const
+    const botTools = { items: [item], installed: false }
+    const work = { ...session, botTools, missingBotTools: ['Exa'] }
+    expect(parseSessionsFile({ sessions: [work] })).toEqual({ version: 1, sessions: [work] })
+    expect(parseSessionsFile({ sessions: [{ ...session, botTools: 'all' }] })).toEqual({
+      version: 1,
+      sessions: [session],
+    })
+  })
+
   it('keeps when a limit-stopped session is carried on, and its cancellation', () => {
     const lastTurn = {
       reason: 'limit' as const,

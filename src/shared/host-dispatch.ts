@@ -11,6 +11,7 @@ import type {
 } from './agent-host'
 import { supportsModelProviders } from './agent-providers'
 import { harnessOf, type AgentId, type HarnessId } from './agents'
+import type { BotToolSet } from './bot-tools'
 import type { BotGrantLevel, BotWorkVisibility } from './bots'
 import type { PermissionScope } from './routines'
 import type {
@@ -32,6 +33,8 @@ export interface RemoteStarterRef {
   hostId: string
   hostName?: string
   sessionId: string
+  /** The skills and servers of the Bot whose session it is; older computers ignore them. */
+  tools?: BotToolSet
 }
 
 /**

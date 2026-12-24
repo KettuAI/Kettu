@@ -5231,7 +5231,7 @@
       "serverToken": "Its sign-in",
       "serverTokenNote": "Undo within 10 minutes and you stay connected.",
       "skillFiles": "Its files",
-      "skillFilesNote": "Kettu's copy. Undo within 10 minutes brings it back as it was.",
+      "skillFilesNote": "Kettu's copy.",
       "undoNote": "You can undo it for 10 minutes and get everything back as it was.",
       "confirm": "Uninstall",
       "done": "Uninstalled {{name}}",
@@ -5239,7 +5239,11 @@
       "doneSettings": "settings",
       "doneNoteHeld": "Undo within 10 minutes brings it back as it was",
       "restored": "Restored {{name}}",
-      "restoreFailed": "Could not restore {{name}}: {{error}}"
+      "restoreFailed": "Could not restore {{name}}: {{error}}",
+      "botLoses": "“{{name}}” loses it",
+      "twoBotsLose": "“{{name}}” and “{{other}}” lose it",
+      "botsLose_one": "{{count}} Bot loses it",
+      "botsLose_other": "{{count}} Bots lose it"
     },
     "signOut": {
       "title": "Sign out of {{name}}?",

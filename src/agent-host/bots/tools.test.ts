@@ -2087,6 +2087,7 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
         timeLimitMinutes: 30,
       },
       showWorkInProjects: true,
+      ownTools: [],
       status: 'running',
       activeCount: 2,
       needsYouCount: 1,

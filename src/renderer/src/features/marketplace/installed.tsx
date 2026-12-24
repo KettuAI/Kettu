@@ -70,6 +70,8 @@ import { useAgentName, useKeptServers, useMcpState } from './hooks'
 import { HostInline } from './host-tile'
 import { formatSourceList } from './import-model'
 import { cardKeyDown, INSTALLED_PANEL_ID, installedTabId } from './installed-common'
+import { isForChosenBots } from '@shared/bot-tools'
+import { BotsWhoUse } from './bot-access'
 import { InstalledRow, InstalledTable, NoSwitch, RowStatus, WhoCanUse } from './installed-rows'
 import { InstalledSkillsTab } from './installed-skills'
 import { useEnrichedInstalledSkills } from './installed-skills-model'
@@ -1728,7 +1730,13 @@ function InstalledMcpRow({
       tile={<ItemTile subject={serverSubject({ ...listing, spec: server.spec })} />}
       name={server.title}
       author={listing.publisher}
-      middle={<WhoCanUse agents={server.agents} />}
+      middle={
+        isForChosenBots(server) ? (
+          <BotsWhoUse kind="mcp" item={server} />
+        ) : (
+          <WhoCanUse agents={server.agents} />
+        )
+      }
       status={status}
       step={step}
       end={
