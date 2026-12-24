@@ -561,7 +561,7 @@
       "wide": "16:9"
     },
     "arrange": {
-      "addFrame": "新建画框",
+      "addFrame": "画框",
       "tidy": "排整齐",
       "delete": "删除",
       "deletedOne": "已删除「{{name}}」",

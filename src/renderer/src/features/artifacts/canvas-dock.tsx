@@ -4,6 +4,7 @@
 import type { ReactNode } from 'react'
 import {
   AiMagicIcon,
+  ArrowDown01Icon,
   ArrowLeft01Icon,
   ArrowReloadHorizontalIcon,
   ArrowRight01Icon,
@@ -22,7 +23,7 @@ import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { artifactLink } from '@shared/artifact-links'
 import type { Box, CanvasPage } from '@shared/canvas-doc'
-import { Dropdown, type MenuItem } from '@renderer/components/affect/app-shell'
+import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Kbd } from '@renderer/components/ui/kbd'
 import { toast } from '@renderer/components/ui/toast'
 import { TurnDots } from '@renderer/features/session/turn-dots'
@@ -385,7 +386,12 @@ export function CanvasTools({
                     icon={PlusSignIcon}
                     items={addItems}
                   >
-                    {tier === 'wide' ? t('canvas.arrange.addFrame') : null}
+                    {tier === 'wide' ? (
+                      <>
+                        {t('canvas.arrange.addFrame')}
+                        <Icon icon={ArrowDown01Icon} size={12} />
+                      </>
+                    ) : null}
                   </DockMenu>
                 ),
                 compact: (
@@ -506,8 +512,22 @@ export function CanvasTools({
               icon={SlidersHorizontalIcon}
               pressed={tweaks.open}
               onClick={tweaks.toggle}
-            />
+            >
+              {arrange && tier === 'wide' ? propsLabel : null}
+            </DockButton>
           ),
+          ...(arrange
+            ? {
+                compact: (
+                  <DockButton
+                    label={propsLabel}
+                    icon={SlidersHorizontalIcon}
+                    pressed={tweaks.open}
+                    onClick={tweaks.toggle}
+                  />
+                ),
+              }
+            : {}),
           more: [
             {
               label: propsLabel,

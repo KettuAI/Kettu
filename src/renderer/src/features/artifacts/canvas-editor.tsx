@@ -211,6 +211,7 @@ type DragState =
       dx: number
       dy: number
       collapseTo?: string
+      toggleOff?: string
     }
   | {
       kind: 'marquee'
@@ -969,11 +970,15 @@ export const CanvasEditor = memo(function CanvasEditor({
 
   useEffect(() => {
     syncLive()
-    return () => {
-      glideTo.current?.stop()
-      cancelAnimationFrame(liveFrame.current)
-    }
+    return () => cancelAnimationFrame(liveFrame.current)
   }, [syncLive])
+
+  useEffect(
+    () => () => {
+      glideTo.current?.stop()
+    },
+    [],
+  )
 
   // The wheel pans, and zooms with Mod or a pinch; over an opened frame it scrolls a long one, and
   // a pinch leaves it for the page where the camera is.
@@ -1432,14 +1437,17 @@ export const CanvasEditor = memo(function CanvasEditor({
       const already = shownSelection.includes(page.id)
       let nextIds: string[]
       let collapseTo: string | undefined
+      let toggleOff: string | undefined
       if (event.shiftKey) {
         if (already) {
-          setSelection(shownSelection.filter((s) => s !== page.id))
-          drag.current = null
-          return
+          // Wait until pointerup to toggle off, so Shift-dragging an already-selected frame
+          // locks the drag axis instead of deselecting it first.
+          nextIds = [...shownSelection]
+          toggleOff = page.id
+        } else {
+          nextIds = [...shownSelection, page.id]
+          setSelection(nextIds)
         }
-        nextIds = [...shownSelection, page.id]
-        setSelection(nextIds)
       } else if (already) {
         nextIds = [...shownSelection]
         if (shownSelection.length > 1) collapseTo = page.id
@@ -1472,6 +1480,7 @@ export const CanvasEditor = memo(function CanvasEditor({
         dx: 0,
         dy: 0,
         collapseTo,
+        toggleOff,
       }
       return
     }
@@ -1618,6 +1627,8 @@ export const CanvasEditor = memo(function CanvasEditor({
           atFit.current = false
           canvas.apply(ops)
         }
+      } else if (held.toggleOff) {
+        setSelection(shownSelection.filter((id) => id !== held.toggleOff))
       } else if (held.collapseTo) {
         setSelection([held.collapseTo])
       }
