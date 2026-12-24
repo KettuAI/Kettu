@@ -3,47 +3,47 @@
 
 import { type ReactNode } from 'react'
 import { Alert02Icon, CheckmarkCircle02Icon, Undo02Icon } from '@hugeicons/core-free-icons'
-import type { IconSvgElement } from '@hugeicons/react'
 import { AnimatePresence, motion, useReducedMotionConfig } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { formatShortcut } from '@renderer/lib/platform'
 
-/** A right card's head: its icon on a tile, its title, a line under it, and its own actions. */
+/**
+ * A right card's head, the same row as the contents card's: its title, how much is in it, and its
+ * own actions before the shell's close. A card about one thing says which on a line of its own.
+ */
 export function CardHead({
-  icon,
   title,
-  sub,
+  count,
+  line,
   status,
   children,
 }: {
-  icon: IconSvgElement
   title: ReactNode
-  sub?: ReactNode
-  /** At the end of the line under the title: what an edit saved. */
+  /** Quietly after the title: "3 versions". */
+  count?: ReactNode
+  /** Under the head: what the card is about, such as the path to a picked element. */
+  line?: ReactNode
+  /** At the end of that line: what an edit saved. */
   status?: ReactNode
-  /** After the title, before the shell's close: a save chip, Undo. */
+  /** After the title, before the shell's close: Undo. */
   children?: ReactNode
 }) {
   return (
-    <div className="k-vt-head">
-      <span aria-hidden className="k-vt-head__tile">
-        <Icon icon={icon} size={16} />
-      </span>
-      <span className="k-vt-head__text">
-        <span className="k-vt-head__row">
-          <h2 className="k-vt-head__title">{title}</h2>
-          {children}
-        </span>
-        {(sub !== undefined || status) && (
-          <span className="k-vt-head__subrow">
-            <span className="k-vt-head__sub">{sub}</span>
-            {status}
-          </span>
-        )}
-      </span>
-    </div>
+    <>
+      <div className="k-vt-head">
+        <h2 className="k-vt-head__title">{title}</h2>
+        {count !== undefined && <small className="k-vt-head__count">{count}</small>}
+        {children}
+      </div>
+      {(line !== undefined || status) && (
+        <div className="k-vt-head__line">
+          <span className="k-vt-head__sub">{line}</span>
+          {status}
+        </div>
+      )}
+    </>
   )
 }
 
@@ -56,14 +56,23 @@ export type SaveState =
   | { state: 'failed'; error: string; text?: string; retry?: boolean }
 
 /** The chip in a card's head: "Editing…", then "Saved as v20 · 3 edits", or why it failed. */
-export function SaveChip({ save, onRetry }: { save: SaveState | null; onRetry: () => void }) {
+export function SaveChip({
+  save,
+  compact = false,
+  onRetry,
+}: {
+  save: SaveState | null
+  /** Only its mark, with the words in a tooltip. */
+  compact?: boolean
+  onRetry: () => void
+}) {
   const { t } = useTranslation('artifacts')
   const reduce = useReducedMotionConfig()
   if (!save) return null
   if (save.state === 'failed') {
     return (
       <span className="k-vt-save" data-state="failed" role="alert" title={save.error}>
-        <Icon icon={Alert02Icon} size={14} />
+        <Icon icon={Alert02Icon} size={16} />
         {save.text ?? t('edit.notSaved')}
         {save.retry !== false && (
           <Button variant="ghost" size="sm" onClick={onRetry}>
@@ -82,7 +91,13 @@ export function SaveChip({ save, onRetry }: { save: SaveState | null; onRetry: (
           ? t('edit.savedEdits', { version: save.version, count: save.edits })
           : t('edit.saved', { version: save.version })
   return (
-    <span className="k-vt-save" data-state={save.state} role="status">
+    <span
+      className="k-vt-save"
+      data-state={save.state}
+      data-compact={compact || undefined}
+      role="status"
+      title={compact ? text : undefined}
+    >
       <AnimatePresence mode="popLayout" initial={false}>
         <motion.span
           key={text}
@@ -94,9 +109,9 @@ export function SaveChip({ save, onRetry }: { save: SaveState | null; onRetry: (
           {save.state === 'pending' ? (
             <span aria-hidden className="k-vt-save__dot" />
           ) : (
-            <Icon icon={save.state === 'undone' ? Undo02Icon : CheckmarkCircle02Icon} size={14} />
+            <Icon icon={save.state === 'undone' ? Undo02Icon : CheckmarkCircle02Icon} size={16} />
           )}
-          {text}
+          {compact ? <span className="sr-only">{text}</span> : text}
         </motion.span>
       </AnimatePresence>
     </span>
@@ -123,7 +138,7 @@ export function UndoButton({ onUndo }: { onUndo: (() => void) | null }) {
       onClick={() => onUndo?.()}
       className="k-vt-icon"
     >
-      <Icon icon={Undo02Icon} size={15} />
+      <Icon icon={Undo02Icon} size={16} />
     </button>
   )
 }

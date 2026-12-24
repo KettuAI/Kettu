@@ -501,6 +501,8 @@ export class WebhookSessions {
             await this.enforce(botId, session)
             continue
           }
+          // Not taken while the app ends: it waits for the next start.
+          if (this.host.disposed()) return
         }
       }
       await this.open(bot, hook, session, request, call)

@@ -281,6 +281,22 @@ describe('WorkflowTools report_step and pick_step_agents response text (#7382)',
     expect(textOf(stuck)).toContain('waiting for the user; stop now')
   })
 
+  it('passes on what the step asks the user, and takes it only alone (#9780)', async () => {
+    const reports: unknown[] = []
+    const tools = makeTools({
+      report: async (_session, input) => {
+        reports.push(input)
+        return { accepted: true, checks: [], next: { kind: 'user' }, facts: null }
+      },
+    })
+    const asked = await tools.call(STEP_CALLER, REPORT_TOOL, { waiting_for_user: ' Publish? ' })
+    expect(asked.isError).toBeUndefined()
+    expect(textOf(asked)).toContain('End your turn now')
+    const both = { waiting_for_user: 'Publish?', outcome: 'Done' }
+    expect((await tools.call(STEP_CALLER, REPORT_TOOL, both)).isError).toBe(true)
+    expect(reports).toEqual([expect.objectContaining({ question: 'Publish?', outcome: null })])
+  })
+
   it('distinguishes start, wait, person, review, end, and partial pick in pick_step_agents', async () => {
     const callPick = async (answer: PickResult) => {
       const tools = makeTools({ pick: async () => answer })

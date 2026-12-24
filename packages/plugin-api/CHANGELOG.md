@@ -4,6 +4,11 @@ What a plugin's author may notice, by the version of Kettu that brings it.
 
 ## Kettu 0.1.103
 
+- **A file preview says where its file is.** `subject.file.at` is `{ session, path }` or
+  `{ project, path }`, as `files.read` and `files.write` take it, so a preview can read a large file
+  in parts or save it back also when it is in a session's own worktree, where `path` alone named the
+  project's copy. The other fields stay as they were and no permission is new. It is left out where
+  the plugin has no name for the folder, and by older versions of Kettu.
 - **The test harness refuses what Kettu refuses.** It let through options that the app does not
   take, so a plugin's tests passed and the call failed in Kettu. It now reads the options of
   `files.*`, `process.*`, `git.*`, `sessions.*`, `workspace.*` and `usage.buckets.list` with the

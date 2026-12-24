@@ -124,6 +124,7 @@ import {
 import { useSettingsStore } from '@renderer/stores/settings'
 import { refreshLimits } from '@renderer/stores/usage'
 import { useHostLabel } from '@renderer/features/sidebar/host-label'
+import { openProxySettings } from '@renderer/features/settings/proxy-action'
 import { openAgentSettings, openHarnessSettings } from '@renderer/stores/view'
 import {
   agentLists,
@@ -2013,6 +2014,7 @@ function UpdateNotice({
   onLeave: () => void
 }) {
   const { t } = useTranslation('session')
+  const { t: ts } = useTranslation('settings')
   if (hostId !== null) {
     return (
       <Notice
@@ -2030,30 +2032,44 @@ function UpdateNotice({
       text={failure ?? harnessProblem(status)?.text ?? ''}
       tone={failure ? 'danger' : 'warning'}
     >
-      <Button
-        variant="outline"
-        size="xs"
-        disabled={running}
-        onClick={() => {
-          if (update) {
-            void confirmCliUpdate(status)
-            return
-          }
-          onLeave()
-          openHarnessSettings(status.harnessId)
-        }}
-      >
-        {running ? (
-          <>
-            <Spinner className="size-3" />
-            {t('newSession.agentMenu.updating')}
-          </>
-        ) : update ? (
-          t('newSession.agentMenu.updateTo', { version: update.version })
-        ) : (
-          t('newSession.agentMenu.howToUpdate')
+      <span className="flex shrink-0 flex-col items-stretch gap-1">
+        <Button
+          variant="outline"
+          size="xs"
+          disabled={running}
+          onClick={() => {
+            if (update) {
+              void confirmCliUpdate(status)
+              return
+            }
+            onLeave()
+            openHarnessSettings(status.harnessId)
+          }}
+        >
+          {running ? (
+            <>
+              <Spinner className="size-3" />
+              {t('newSession.agentMenu.updating')}
+            </>
+          ) : update ? (
+            t('newSession.agentMenu.updateTo', { version: update.version })
+          ) : (
+            t('newSession.agentMenu.howToUpdate')
+          )}
+        </Button>
+        {failure && task?.network && (
+          <Button
+            variant="ghost"
+            size="xs"
+            onClick={() => {
+              onLeave()
+              openProxySettings()
+            }}
+          >
+            {ts('agents.task.proxySettings')}
+          </Button>
         )}
-      </Button>
+      </span>
     </Notice>
   )
 }

@@ -1,4 +1,4 @@
-// The one rule for what the viewer's change pill walks, the same for every kind of artifact: which
+// The one rule for what History walks and the dot by the version says is new, the same for every kind of artifact: which
 // two versions it compares, the places it steps through and the version that last changed each,
 // and where an open request lands.
 
@@ -67,7 +67,7 @@ export function resolveWebPageFile(
 }
 
 /**
- * Two versions the pill compares; `since` when it counts from one the user saw, not the one before;
+ * Two versions History compares; `since` when it counts from one the user saw, not the one before;
  * `later`, the newest version, when the range ends before it.
  */
 export interface WalkRange {
@@ -77,9 +77,43 @@ export interface WalkRange {
   later: number | null
 }
 
+/** A version as far as what is new to the user needs it; `author` null when they wrote it. */
+export interface AuthoredVersion {
+  version: number
+  author: string | null
+}
+
+/**
+ * The versions someone else wrote after `seen`, the last one the user has seen: from the version
+ * before the first of them to the last. The user's own versions are never new to them, so one that
+ * came last is left out, and null means nothing is new. Null too until the list has the newest
+ * version, as nothing says yet who wrote it.
+ */
+export function unseenRange(
+  versions: readonly AuthoredVersion[] | null,
+  seen: number,
+  head: number,
+): { from: number; to: number } | null {
+  if (!versions?.some((v) => v.version === head)) return null
+  const others = versions
+    .filter((v) => v.version > seen && v.version <= head && v.author !== null)
+    .map((v) => v.version)
+  if (others.length === 0) return null
+  return { from: Math.max(1, Math.min(...others) - 1), to: Math.max(...others) }
+}
+
+/**
+ * The version to count what is new from when a version arrives while viewing: the last one the user
+ * had looked at. Versions that arrive before they look count together.
+ */
+export function arrivedAfter(pending: number | null, looked: boolean, lastHead: number): number {
+  return pending !== null && !looked ? pending : lastHead
+}
+
 export interface WalkInput {
   /** The newest version. */
   head: number | null
+  versions: readonly AuthoredVersion[] | null
   /** The newest version when the viewer opened this artifact. */
   openedAt: number | null
   /**
@@ -91,33 +125,57 @@ export interface WalkInput {
   source: OpenSource | null
   /** The versions a card that opened the viewer said changed, as it compared them. */
   asked: { from: number; to: number } | null
-  /** The last version that arrived while the viewer was open, and the newest before it. */
-  arrived: { from: number; to: number } | null
-  /** Whether the user wrote the version that arrived, whose changes need no pill. */
-  arrivedOwn: boolean
+  /** The version the user had seen before the ones that arrived while the viewer was open. */
+  arrivedSince: number | null
 }
 
 /**
- * What the pill compares: a version that arrived while viewing against the one before it; else
- * what the card that opened it compared, which may end before the newest version; else, opened
- * from a list, what came since the version the user last saw. Nothing for a creation or a link,
- * nor for an artifact the user never saw.
+ * What is new to the user: the versions that arrived while viewing; else what the card that opened it
+ * compared, which may end before the newest version; else what came since the version the user
+ * last saw. The user's own versions count in none of them.
  */
 export function walkRange(input: WalkInput): WalkRange | null {
-  const { head, arrived, asked, seenAtOpen, openedAt, source } = input
+  const { head, versions, asked, arrivedSince, seenAtOpen, openedAt, source } = input
   if (head === null) return null
-  const range = (from: number, to: number): WalkRange | null =>
-    from >= 1 && from < to && to <= head
-      ? { from, to, since: to - from >= 2, later: to < head ? head : null }
+  const range = (found: { from: number; to: number } | null): WalkRange | null =>
+    found && found.from >= 1 && found.from < found.to && found.to <= head
+      ? { ...found, since: found.to - found.from >= 2, later: found.to < head ? head : null }
       : null
-  if (arrived) return input.arrivedOwn ? null : range(arrived.from, arrived.to)
-  if (asked) return range(asked.from, asked.to)
-  if (source !== null && source !== 'list') return null
-  if (seenAtOpen == null || openedAt === null || openedAt !== head) return null
-  return range(seenAtOpen, openedAt)
+  const arrived = arrivedSince === null ? null : range(unseenRange(versions, arrivedSince, head))
+  if (arrived) return arrived
+  if (asked) return range(asked)
+  if (arrivedSince === null && source !== 'created' && source !== 'updated') {
+    const known = seenAtOpen != null && openedAt === head
+    const missed = known ? range(unseenRange(versions, seenAtOpen, head)) : null
+    if (missed) return missed
+  }
+  return null
 }
 
-/** A changed place the pill steps to; `key` names it across versions. */
+/**
+ * What the newest version changed, which the contents still filter by and History walks when
+ * nothing is new; null when the user wrote it.
+ */
+export function lastRange(
+  versions: readonly AuthoredVersion[] | null,
+  head: number | null,
+): WalkRange | null {
+  const found = head === null || head < 2 ? null : unseenRange(versions, head - 1, head)
+  return found && { ...found, since: false, later: null }
+}
+
+/**
+ * The version the user had seen when an artifact opens: the one its host recorded, unless this
+ * device still keeps the version its dot counts from, which stays until the user has looked.
+ */
+export function seenAtOpening(
+  recorded: number | null | undefined,
+  dotSince: number,
+): number | null | undefined {
+  return dotSince > 0 && (recorded == null || dotSince < recorded) ? dotSince : recorded
+}
+
+/** A changed place History steps to; `key` names it across versions. */
 export type WalkPlace =
   | { kind: 'frame'; key: string; id: string; name: string }
   | {
@@ -150,7 +208,7 @@ function isValidArtifactPlace(place: ArtifactPlace): boolean {
 }
 
 /**
- * Whether `changes` has anything for the change pill to report, even when no HTML page place can
+ * Whether `changes` has anything to report, even when no HTML page place can
  * be stepped to (for example when only PNG, CSS, or JS assets changed).
  */
 export function hasWalkChanges(changes: ArtifactChanges): boolean {
@@ -307,18 +365,24 @@ export function startAt(places: readonly WalkPlace[], key: string | null): numbe
   return Math.max(0, at)
 }
 
-/** The next place, round from the last to the first and back. */
-export function stepFrom(at: number, count: number, direction: 1 | -1): number {
-  return count === 0 ? 0 : (at + direction + count) % count
+/**
+ * The next place, round from the last to the first and back; from none yet (`at` null), the first
+ * going on and the last going back.
+ */
+export function stepFrom(at: number | null, count: number, direction: 1 | -1): number {
+  if (count === 0) return 0
+  if (at === null) return direction > 0 ? 0 : count - 1
+  return (at + direction + count) % count
 }
 
-/** What a kind marks and walks: the two versions, what changed, the place at and each one's version. */
+/** What a kind marks: the two versions, what changed, and the version that last changed each place. */
 export interface SheetWalk {
   from: number
   to: number
   changes: ArtifactChanges
-  at: number
   marks: ReadonlyMap<string, number>
+  /** Whether they are marked: until the user has seen them, and while the history is open. */
+  marking: boolean
 }
 
 /** Where a place lies, as the kind that shows it is asked for it. */
@@ -431,7 +495,7 @@ export interface LandingInput {
   source: OpenSource | null
   /** The place the request names. */
   place: ArtifactPlace | null
-  /** What the pill walks. */
+  /** What History walks. */
   places: readonly WalkPlace[]
   range: WalkRange | null
   /** The range is a version that arrived while viewing. */
@@ -466,9 +530,10 @@ export function landingOf(input: LandingInput): Landing | null {
   if (input.arrived) return null
   if (source === 'created') return { kind: 'start' }
   const first = places.findIndex(isValidWalkPlace)
+  // A link says where to look, not that something is new, so what is new keeps its dot.
+  if (source === 'link') return null
   if (range && first >= 0) return { kind: 'change', index: first }
   if (source === 'updated') return { kind: 'start' }
-  if (source === 'link') return null
   if (!input.kept) return null
   if (!isValidArtifactPlace(input.kept)) return { kind: 'start' }
   return { kind: 'place', place: input.kept, index: -1 }
@@ -486,4 +551,17 @@ export function landingPlace(
   if (place.kind !== 'slide' || !outline) return place
   const found = resolvePlace(place, outline)
   return found?.kind === 'slide' ? { ...place, number: found.number } : place
+}
+
+/**
+ * The pages all of whose frames changed, by id: one is marked itself, in place of each of its
+ * frames.
+ */
+export function whollyChanged(
+  frames: readonly { id: string; canvas: string }[],
+  changed: ReadonlySet<string>,
+): Set<string> {
+  const whole = new Set(frames.map((frame) => frame.canvas))
+  for (const frame of frames) if (!changed.has(frame.id)) whole.delete(frame.canvas)
+  return whole
 }

@@ -2,6 +2,7 @@
 // Settings > About, the sidebar footer card, and the collapsed sidebar notice summary.
 
 import type { TFunction } from 'i18next'
+import { i18n } from '@renderer/lib/i18n'
 import {
   deriveBrowserExtensionUpdateOffer,
   type BrowserExtensionDownloadTarget,
@@ -93,6 +94,8 @@ export interface FleetTaskItem {
   primary?: boolean
   pendingKey?: string
   manualCommand?: string | null
+  /** Nothing came through the network, so the task offers the proxy's settings too. */
+  network?: boolean
   action: FleetTaskAction
   skipAction?: FleetTaskSkipAction
 }
@@ -347,6 +350,9 @@ function buildTasks(
     if (item.phase !== 'failed' || !item.failure) continue
     const host = hostLabelOf(item.isSelf, item.hostName, t)
     const id = `fail-harness:${item.key}`
+    const retry = item.failure.network
+      ? i18n.t('settings:agents.task.tryAgain')
+      : t('harness.retry')
     badTasks.push({
       id,
       tone: 'bad',
@@ -356,10 +362,11 @@ function buildTasks(
       sub: formatFailedSub(item.failure.error, item.from, t),
       cardTitle: t('fleet.cardSingleFailedHarnessTitle', { host, name: item.name }),
       cardSub: cleanCause(item.failure.error) || t('fleet.failedCauseGeneric'),
-      cardActionLabel: t('harness.retry'),
+      cardActionLabel: retry,
       directOnCard: true,
       focusRow: fleetTaskRowId(id),
-      actionLabel: t('harness.retry'),
+      actionLabel: retry,
+      network: item.failure.network === true,
       action: {
         kind: 'retry-harness',
         hostId: item.hostId,

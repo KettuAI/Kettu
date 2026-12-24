@@ -10,6 +10,8 @@ import { hasBypassRange } from '@shared/proxy-bypass'
 import { orderedEnabledOwnRelays, type ProxySettings, type SettingsFile } from '@shared/settings'
 import type { Env } from '../agent-host/find-command'
 import { proxyFetch } from '../agent-host/proxy-fetch'
+import { resolveProxyFromEnv } from '../agent-host/proxy-resolve'
+import { onRoute } from '../agent-host/request-route'
 import { applyProxy } from '../agent-host/shell-env'
 
 const PROXY_VARIABLES = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY'].flatMap((name) => [
@@ -129,7 +131,12 @@ export function proxiedFetch(
   return (url, init) => {
     const variables = applyDaemonProcessProxy(proxy(), env, ownRelayUrl?.() ?? null)
     const noProxy = variables['NO_PROXY'] || variables['no_proxy'] || ''
-    if (!hasBypassRange(noProxy)) return fetch(url, init)
+    if (!hasBypassRange(noProxy)) {
+      const at = URL.parse(url)
+      if (!at) return fetch(url, init)
+      const { resolved } = resolveProxyFromEnv(at, variables, daemonPlatform())
+      return onRoute(fetch(url, init), at, resolved.url)
+    }
     // A lookup of its own keeps a direct request off the process's fetch, which has the proxy.
     const send = proxyFetch(() => variables, daemonPlatform(), {
       lookup: lookup as LookupFunction,

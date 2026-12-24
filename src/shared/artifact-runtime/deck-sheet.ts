@@ -16,7 +16,7 @@ export const DECK_NOTES_CHARS = 5000
 export const DECK_MAX_SLIDE = 200
 
 /** The most texts a failed save carries, and how deep in the deck one may lie. */
-export const DECK_KEPT_TEXTS = 40
+export const DECK_KEPT_TEXTS = 1000
 const KEPT_PATH_DEPTH = 8
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
@@ -90,6 +90,8 @@ export type DeckReport =
 
 /** How the window wants the deck shown. */
 export interface DeckState {
+  /** The window, as it names itself to the host; older windows leave it out. */
+  client?: string
   /** The slide to show, from 1. */
   slide: number
   mode: 'view' | 'comment' | 'edit'

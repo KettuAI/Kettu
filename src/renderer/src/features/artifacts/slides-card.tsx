@@ -21,6 +21,7 @@ import {
 } from '@renderer/components/ui/context-menu'
 import { useHostHas } from '@renderer/lib/host-features'
 import { prefersReducedMotion } from '@renderer/stores/settings'
+import { RowMarks } from './row-marks'
 import { usePartThumbnail } from './thumbnails'
 import { slideName, type DeckOutline, type DeckSlide } from './use-deck'
 import { useInView } from './use-in-view'
@@ -76,32 +77,35 @@ export interface RailEditing {
 
 /**
  * A deck's slides, numbered, with their pictures, the one on screen picked out and the changed ones
- * dotted: a rail along the stage's left edge, or a strip under the slide where the viewer is
- * narrow. A slide goes to its slide. In Edit the slides are dragged into another order, and added,
+ * dotted, in the contents card. A slide goes to its slide. In Edit the slides are dragged into another order, and added,
  * copied and removed from a slide's menu, Delete or the button after the last one.
  */
-export function SlidesRail({
+export function SlidesCard({
   artifactId,
   deck,
   current,
   changed,
-  layout,
+  changedIn,
+  marks,
+  comments,
   onPick,
   writing,
   editing = null,
-  style,
 }: {
   artifactId: string
   deck: DeckOutline
   current: number
-  /** The slides the version that came in changed. */
+  /** The slides changed since the user last looked, and the version that did, by default. */
   changed: ReadonlySet<number>
-  layout: 'rail' | 'strip'
+  changedIn: number
+  /** The version that last changed each slide, when not `changedIn`. */
+  marks: ReadonlyMap<string, number> | undefined
+  /** The open comments on each slide. */
+  comments: ReadonlyMap<number, number>
   onPick: (slide: number) => void
   /** The slides an agent is writing, by number, and its mark. */
   writing?: { slides: readonly number[]; mark: ReactNode } | null
   editing?: RailEditing | null
-  style?: CSSProperties
 }) {
   const { t } = useTranslation('artifacts')
   const list = useRef<HTMLDivElement>(null)
@@ -114,27 +118,17 @@ export function SlidesRail({
 
   // Scrolls the list alone, never the stage it lies on.
   useEffect(() => {
-    const box = list.current
-    const item = box?.querySelector<HTMLElement>(`[data-slide="${current}"]`)
+    const item = list.current?.querySelector<HTMLElement>(`[data-slide="${current}"]`)
+    const box = item?.closest<HTMLElement>('.adk-card-rail')
     if (!box || !item) return
-    const across = layout === 'strip'
-    const start = across ? item.offsetLeft : item.offsetTop
-    const size = across ? item.offsetWidth : item.offsetHeight
-    const view = across ? box.clientWidth : box.clientHeight
-    const at = across ? box.scrollLeft : box.scrollTop
-    const pad = 12
-    const to =
-      start - pad < at
-        ? start - pad
-        : start + size + pad > at + view
-          ? start + size + pad - view
-          : at
-    if (to === at) return
-    box.scrollTo({
-      [across ? 'left' : 'top']: to,
-      behavior: prefersReducedMotion() ? 'auto' : 'smooth',
-    })
-  }, [current, layout])
+    const pad = 8
+    const by = item.getBoundingClientRect()
+    const view = box.getBoundingClientRect()
+    const over =
+      by.top - pad < view.top ? by.top - pad - view.top : Math.max(0, by.bottom + pad - view.bottom)
+    if (over === 0) return
+    box.scrollBy({ top: over, behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
+  }, [current])
 
   const dragEnded = (event: DragEndEvent) => {
     if (event.canceled || !editing) return
@@ -164,12 +158,11 @@ export function SlidesRail({
     <div
       ref={list}
       className="adk-rail"
-      data-layout={layout}
       data-editing={editing ? '' : undefined}
       role="listbox"
       aria-label={t('deck.slides')}
-      aria-orientation={layout === 'strip' ? 'horizontal' : 'vertical'}
-      style={{ '--adk-ratio': `${deck.width} / ${deck.height}`, ...style } as CSSProperties}
+      aria-orientation="vertical"
+      style={{ '--adk-ratio': `${deck.width} / ${deck.height}` } as CSSProperties}
     >
       <DragDropProvider key={drawn} sensors={tabSensors} onDragEnd={dragEnded}>
         {order.map((number, i) => {
@@ -185,9 +178,13 @@ export function SlidesRail({
               place={place}
               index={i}
               count={count}
-              layout={layout}
               on={place === current}
-              changed={changed.has(place)}
+              changed={
+                changed.has(place)
+                  ? t('pages.version', { version: marks?.get(`${place}`) ?? changedIn })
+                  : null
+              }
+              comments={comments.get(place) ?? 0}
               held={!!writing?.slides.includes(place)}
               mark={writing?.mark}
               editing={editing}
@@ -204,8 +201,8 @@ export function SlidesRail({
           aria-label={t('deck.edit.add')}
           onClick={() => editing.onAdd(count)}
         >
-          <HugeiconsIcon icon={Add01Icon} size={15} strokeWidth={1.9} />
-          {layout === 'rail' && <span>{t('deck.edit.addShort')}</span>}
+          <HugeiconsIcon icon={Add01Icon} size={16} strokeWidth={1.9} />
+          <span>{t('deck.edit.addShort')}</span>
         </button>
       )}
     </div>
@@ -219,9 +216,9 @@ function RailItem({
   place,
   index,
   count,
-  layout,
   on,
   changed,
+  comments,
   held,
   mark,
   editing,
@@ -234,9 +231,10 @@ function RailItem({
   place: number
   index: number
   count: number
-  layout: 'rail' | 'strip'
   on: boolean
-  changed: boolean
+  /** Which version changed it, in words. */
+  changed: string | null
+  comments: number
   held: boolean
   mark: ReactNode
   editing: RailEditing | null
@@ -257,7 +255,6 @@ function RailItem({
       title={slideName(slide)}
       className="adk-rail__item"
       data-slide={place}
-      data-changed={changed || undefined}
       data-dragging={isDragging || undefined}
       onClick={onPick}
       onKeyDown={(event) => {
@@ -267,15 +264,13 @@ function RailItem({
         editing.onRemove(place)
       }}
     >
-      {layout === 'rail' && <span className="adk-rail__n">{place}</span>}
-      <span className="adk-rail__th">
-        <SlideThumb artifactId={artifactId} deck={deck} slide={slide} />
-      </span>
-      {held && (
-        <span className="adk-rail__writer" aria-label={t('viewer.writing.row')}>
-          {mark}
+      <span className="adk-rail__n">{place}</span>
+      <span className="adk-rail__pic">
+        <span className="adk-rail__th">
+          <SlideThumb artifactId={artifactId} deck={deck} slide={slide} />
         </span>
-      )}
+        <RowMarks writer={held ? mark : null} comments={comments} changed={changed} />
+      </span>
     </button>
   )
   if (!editing) return button

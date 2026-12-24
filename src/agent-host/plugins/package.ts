@@ -31,6 +31,7 @@ import { frontmatter } from '../marketplace/frontmatter'
 import { isIgnoredSkillEntry } from '../marketplace/ignored-entries'
 import { SKILL_FILE, SKILL_MD_BYTES, skillFields } from '../marketplace/skill-catalog'
 import { parseWorkflow, problemText } from '../workflow/format'
+import { allowancesIn } from './allowances'
 import { ICON_FILES, iconDataUrl, iconType } from './icon'
 import { mergePluginLocales, parseManifest, refusal, type PluginManifest } from './manifest'
 import { parseServers, type PortableServer } from './mcp'
@@ -375,6 +376,7 @@ export function readPackage(files: readonly PackageFile[], appVersion: string): 
     (kettu?.native !== null && kettu?.native !== false && kettu?.native !== undefined)
   const category = listing?.category ?? kettu?.category ?? manifest.category
   const tags = listing?.tags ?? kettu?.tags ?? []
+  const commands = folder('commands')
   const contents: PluginContents = {
     name: manifest.name,
     title: manifest.displayName ?? manifest.name,
@@ -395,11 +397,12 @@ export function readPackage(files: readonly PackageFile[], appVersion: string): 
     icon: readIcon(files),
     skills,
     servers: servers.map(({ name, type, runs }) => ({ name, type, runs })),
-    commands: folder('commands'),
+    commands,
     roles: folder('roles'),
     workflows: folder('workflows'),
     themes: folder('themes'),
     templates: folder('templates'),
+    allows: allowancesIn({ skills, commands }, files),
     script: kettu?.script && kettu.api !== null ? { entry: kettu.script, api: kettu.api } : null,
     permissions: kettu?.permissions ?? [],
     events: kettu?.events ?? [],

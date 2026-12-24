@@ -8,17 +8,15 @@ import {
   useState,
   type CSSProperties,
   type ReactNode,
+  type Ref,
 } from 'react'
 import {
-  ArrowDown01Icon,
   ArrowLeft01Icon,
   ArrowRight01Icon,
   CircleIcon,
-  Comment01Icon,
   GridViewIcon,
   Image01Icon,
   LayoutTable01Icon,
-  MoreHorizontalIcon,
   Note01Icon,
   PlayIcon,
   ShapesIcon,
@@ -28,7 +26,7 @@ import {
   TextFontIcon,
   Undo02Icon,
 } from '@hugeicons/core-free-icons'
-import { HugeiconsIcon } from '@hugeicons/react'
+import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { CommentAnchor, CommentThread } from '@shared/artifact-comments'
 import { ARTIFACT_ENTRY } from '@shared/artifact-files'
@@ -47,11 +45,12 @@ import {
   type DeckTrack,
 } from '@shared/artifact-runtime/deck-sheet'
 import { RUNTIME_VERSION } from '@shared/artifact-runtime/page-messages'
-import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
+import type { MenuItem } from '@renderer/components/affect/app-shell'
 import { Kbd } from '@renderer/components/ui/kbd'
 import { toast } from '@renderer/components/ui/toast'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { ArtifactIframe } from './artifact-iframe'
+import { stepZoom } from './camera'
 import { jsonWords, jsonWordsSoFar, useFollowScroll, type AgentFollow } from './agent-follow-model'
 import {
   setDeckNotes,
@@ -64,45 +63,51 @@ import {
   dropUnsaved,
   keepPendingDeck,
   keepUnsaved,
+  unsavedAt,
   useArtifactUnsavedStore,
 } from '@renderer/stores/artifact-unsaved'
-import {
-  setViewerState,
-  useViewerState,
-  type FitMode,
-  type ViewerMode,
-} from '@renderer/stores/artifact-viewer'
+import { type ViewerMode } from '@renderer/stores/artifact-viewer'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import { matchingOpenThread, threadNumbers } from './comment-threads'
-import { CompareDock, type CompareSwitch } from './compare-dock'
+import { compareTool, type CompareSwitch } from './compare-dock'
 import type { PlaceAsk, SheetWalk } from './change-walk'
 import { sheetSave } from './sheet-save'
 import { useSheetUnsaved } from './unsaved'
+import { CLIENT } from './viewer-edits'
+import { RowMarks } from './row-marks'
 import { SaveChip } from './tool-parts'
-import { FitMenu } from './fit-menu'
 import { FrameLink } from './frame-link'
+import { useModeKeys } from './mode-keys'
 import { isEditable } from './keys'
 import { Waiting } from './page-frame'
 import type { SheetAgent } from './page-sheet'
-import { SlidesRail, SlideThumb, type RailEditing } from './slides-card'
+import { SlidesCard, SlideThumb, type RailEditing } from './slides-card'
 import { pageUrl, type ShownVersion } from './use-artifact'
 import { slideAnchor, slideName, type DeckOutline } from './use-deck'
-import { DockButton, DockRule, ViewerSlot } from './viewer-shell'
+import {
+  DockButton,
+  DockMenu,
+  ViewerDock,
+  ViewerZoom,
+  type DockAsk,
+  type DockTool,
+} from './viewer-dock'
+import { ViewerSlot } from './viewer-shell'
 import { useShell } from './viewer-shell-context'
+import { useCardGlide } from './card-room'
 import { WriterTag } from './viewer-states'
 import './document-sheet.css'
 import './deck-sheet.css'
 
-/** Room around the slide: at its sides, above it, above it under a pill, and the dock's below. */
+/** Room around the slide: at its sides, above it, and the tools' below. */
 const SIDE = 24
 const SIDE_NARROW = 12
 const TOP = 24
-const BAND = 56
 const DOCK = 66
-/** The slides' rail along the stage's left edge; narrow, their strip under the slide. */
-const RAIL_W = 172
-const STRIP_H = 54
-const STRIP_GAP = 14
+/** The sizes the zoom offers besides fitting the slide, and how far a step goes. */
+const ZOOMS = [0.5, 1, 2]
+const ZOOM_MIN = 0.1
+const ZOOM_MAX = 4
 /** The notes strip under the slide, and the gap above it. */
 const NOTES_H = 102
 /** How long a slide landed on flashes: two pulses. */
@@ -149,32 +154,28 @@ function slidePlace(
   deck: DeckOutline,
   room: { width: number; height: number },
   inset: { left: number; right: number },
-  fit: FitMode,
+  /** The scale asked for; null fits the slide in the room. */
+  zoom: number | null,
   narrow: boolean,
-  top: number,
-  /** The room the notes and the strip take under the slide. */
+  /** The room the notes take under the slide. */
   below: number,
 ): Place {
   const side = narrow ? SIDE_NARROW : SIDE
   const x0 = inset.left + side
   const w = Math.max(80, room.width - inset.left - inset.right - 2 * side)
-  const h = Math.max(60, room.height - top - DOCK - below)
-  let z: number
-  if (fit === 'screen') z = Math.min(w / deck.width, h / deck.height)
-  else if (fit === 'width') z = w / deck.width
-  else if (fit === 'actual') z = 1
-  else z = Math.min(1, w / deck.width, h / deck.height)
+  const h = Math.max(60, room.height - TOP - DOCK - below)
+  const z = zoom ?? Math.min(w / deck.width, h / deck.height)
   const shownH = deck.height * z
   return {
-    x: x0 + (w - deck.width * z) / 2,
-    y: top + Math.max(0, (h - shownH) / 2),
+    x: x0 + Math.max(0, (w - deck.width * z) / 2),
+    y: TOP + Math.max(0, (h - shownH) / 2),
     z,
   }
 }
 
 /**
- * A slides artifact in the viewer: one slide at reading size on a light gray stage, the slides in a
- * rail at its left or, narrow, a strip under it, its speaker notes under it, or every slide in a grid.
+ * A slides artifact in the viewer: one slide on a light gray stage, the slides in the contents card,
+ * its speaker notes under it, or every slide in a grid.
  * The slide itself is the deck's own viewer in a frame the window sizes and drives; it reports
  * where the elements pinned lie, an element picked and how a typed change saves, and nothing it
  * reports is more than data.
@@ -186,7 +187,6 @@ export function DeckSheet({
   title,
   reloads,
   since,
-  band,
   latest,
   mode: modeAsked,
   where,
@@ -194,6 +194,7 @@ export function DeckSheet({
   walk,
   comments,
   agent,
+  ask,
   onAsk,
   onPresent,
   asked,
@@ -209,16 +210,16 @@ export function DeckSheet({
   title: string
   reloads: number
   since: number
-  /** Whether a pill of the viewer's own sits above the slide. */
-  band: boolean
   latest: boolean
   mode: ViewerMode
   where: 'main' | 'panel'
   deck: DeckOutline | null
-  /** What changed, which the deck marks and the viewer's pill walks. */
+  /** What changed and is not seen yet, which the deck marks. */
   walk: SheetWalk | null
   comments: DeckComments
   agent: SheetAgent | null
+  /** Asking about the deck, last among the tools; they ask about the slide shown. */
+  ask: DockAsk | null
   /** Asks the agent about a slide, or an element on it. */
   onAsk: ((anchor: CommentAnchor) => void) | null
   onPresent: (slide: number) => void
@@ -237,15 +238,18 @@ export function DeckSheet({
   const { t } = useTranslation('artifacts')
   const { tier, insets: shellInsets, leftCard } = useShell()
   const narrow = tier === 'narrow'
-  const panel = where === 'panel'
-  const railW = panel || narrow ? 0 : RAIL_W
-  const insets = useMemo(
-    () => ({ left: shellInsets.left + railW, right: shellInsets.right }),
-    [shellInsets.left, shellInsets.right, railW],
-  )
   const root = useRef<HTMLDivElement>(null)
   const [room, setRoom] = useState({ width: 0, height: 0 })
-  const fit = useViewerState(id, (s) => s.fit)
+  const [zoomAsked, setZoomAsked] = useState<number | null>(null)
+  // The slide keeps clear of the contents card as it stood when the slide was last fitted, so
+  // opening or closing the card moves nothing; the right card it always makes room for.
+  const fittedFor = `${room.width}:${room.height}:${zoomAsked}:${leftCard !== null}`
+  const [fitted, setFitted] = useState({ for: fittedFor, left: shellInsets.left })
+  if (fitted.for !== fittedFor) setFitted({ for: fittedFor, left: shellInsets.left })
+  const insets = useMemo(
+    () => ({ left: fitted.left, right: shellInsets.right }),
+    [fitted.left, shellInsets.right],
+  )
   const notesOn = useDeckNotes(id)
   const kept = useDeckSlide(id)
   const count = deck?.slides.length ?? 0
@@ -301,7 +305,7 @@ export function DeckSheet({
   }, [])
 
   // What changed, marked on the slides that changed.
-  const marking = !!walk && latest && version === walk.to && walk.changes.kind === 'slides'
+  const marking = !!walk?.marking && latest && version === walk.to && walk.changes.kind === 'slides'
   const changed = useMemo(
     () =>
       new Set(
@@ -323,6 +327,7 @@ export function DeckSheet({
   const [src] = useState(() => pageUrl(url, shown.version))
   const frame = useRef<HTMLIFrameElement | null>(null)
   const link = useMemo(() => new FrameLink(origin, () => {}), [origin])
+  useModeKeys(link)
   const [loaded, setLoaded] = useState(false)
   const [linked, setLinked] = useState(false)
   const [prevReloads, setPrevReloads] = useState(reloads)
@@ -405,6 +410,7 @@ export function DeckSheet({
   useEffect(() => {
     if (!deck) return
     const state: DeckState = {
+      client: CLIENT,
       slide: current,
       mode: latest ? mode : 'view',
       version,
@@ -501,8 +507,14 @@ export function DeckSheet({
               })
             }
           } else if (report.kept !== undefined) {
-            pendingKeptRef.current = report.kept.length > 0 ? report.kept : null
-            if (report.kept.length === 0) dropUnsaved(id, 'slides')
+            if (report.kept.length > 0) pendingKeptRef.current = report.kept
+            // Typed on after a save failed: what is kept is the newest.
+            if (report.kept.length > 0 && unsavedAt(id, 'slides')) {
+              keepUnsaved(id, {
+                kind: 'slides',
+                kept: report.kept.map((item) => ({ ...item, autoSave: false })),
+              })
+            }
           }
           reportSaveState(report.state, Boolean(report.kept && report.kept.length > 0), report.held)
       }
@@ -539,6 +551,7 @@ export function DeckSheet({
 
   // Turning: the slide slides in from its side, as presenting does.
   const slideBox = useRef<HTMLDivElement>(null)
+  const notesBox = useRef<HTMLDivElement>(null)
   const go = useCallback(
     (next: number) => {
       if (!deck) return
@@ -827,17 +840,21 @@ export function DeckSheet({
     notesDraft && notesDraft.slide === current ? notesDraft.text : (slide?.notes ?? '')
 
   const ready = room.width > 0 && !!deck && !!slide
-  const top = band ? BAND : TOP
   const notesRoom = notesOn ? NOTES_GAP + NOTES_H : 0
-  const stripRoom = !panel && narrow ? STRIP_GAP + STRIP_H : 0
   const place = ready
-    ? slidePlace(deck, room, insets, fit, narrow, top, notesRoom + stripRoom)
+    ? slidePlace(deck, room, insets, zoomAsked, narrow, notesRoom)
     : { x: 0, y: 0, z: 1 }
+  useCardGlide(slideBox, insets.right, { left: place.x, top: place.y, size: place.z })
+  useCardGlide(notesBox, insets.right, {
+    left: place.x,
+    top: place.y + (deck?.height ?? 0) * place.z + NOTES_GAP,
+    size: 1,
+  })
   const shownW = (deck?.width ?? 0) * place.z
   const shownH = (deck?.height ?? 0) * place.z
   // A slide larger than the room, at its width or its own size, scrolls.
-  const contentW = Math.max(room.width, place.x + shownW + SIDE)
-  const contentH = Math.max(room.height, place.y + shownH + notesRoom + stripRoom + DOCK)
+  const contentW = Math.max(room.width, place.x + shownW + SIDE + insets.right)
+  const contentH = Math.max(room.height, place.y + shownH + notesRoom + DOCK)
   const railWriting =
     latest && writing
       ? {
@@ -877,19 +894,6 @@ export function DeckSheet({
         tabIndex={-1}
         data-grid={grid || undefined}
       >
-        {deck && !panel && !narrow && (
-          <SlidesRail
-            artifactId={id}
-            deck={deck}
-            current={current}
-            changed={changed}
-            layout="rail"
-            onPick={openSlide}
-            writing={railWriting}
-            editing={railEditing}
-            style={{ width: RAIL_W }}
-          />
-        )}
         <div className="adk-scroll" data-hidden={grid || undefined}>
           <div className="adk-content" style={{ width: contentW, height: contentH }}>
             {writesShown && writing && !agentBox && (
@@ -1011,6 +1015,7 @@ export function DeckSheet({
             </div>
             {ready && notesOn && (
               <Notes
+                box={notesBox}
                 slide={current}
                 text={notesText}
                 editable={notesEditable}
@@ -1033,24 +1038,6 @@ export function DeckSheet({
                   if (dirtyNotesRef.current?.slide === current || text !== (slide?.notes ?? '')) {
                     sendNotes(current, text, true)
                   }
-                }}
-              />
-            )}
-            {ready && !panel && narrow && (
-              <SlidesRail
-                artifactId={id}
-                deck={deck}
-                current={current}
-                changed={changed}
-                layout="strip"
-                onPick={openSlide}
-                writing={railWriting}
-                editing={railEditing}
-                style={{
-                  left: SIDE_NARROW,
-                  top: place.y + shownH + notesRoom + STRIP_GAP,
-                  width: Math.max(80, room.width - 2 * SIDE_NARROW),
-                  height: STRIP_H,
                 }}
               />
             )}
@@ -1099,16 +1086,18 @@ export function DeckSheet({
           }}
         />
       </div>
-      {panel && deck && (
+      {deck && (
         <ViewerSlot slot="left">
           <div className="k-pages">
             <div className="adk-card-rail">
-              <SlidesRail
+              <SlidesCard
                 artifactId={id}
                 deck={deck}
                 current={current}
                 changed={changed}
-                layout="rail"
+                changedIn={changedIn}
+                marks={marks}
+                comments={bySlide}
                 onPick={(slideNumber) => {
                   openSlide(slideNumber)
                   if (leftCard?.popped) leftCard.setShown(false)
@@ -1127,14 +1116,11 @@ export function DeckSheet({
         </ViewerSlot>
       )}
       {deck && (
-        <DeckDock
+        <DeckTools
           count={count}
           current={current}
-          tag={changed.has(current) ? (marks?.get(`${current}`) ?? changedIn) : null}
           grid={grid}
-          fit={fit}
           notes={notesOn}
-          agent={agent}
           save={
             // A save a later version has passed says nothing about the deck shown.
             save?.state === 'saved' && save.version !== null && save.version < version
@@ -1144,17 +1130,38 @@ export function DeckSheet({
                 : null
           }
           onStep={(d) => go(current + d)}
-          onFit={(next) => setViewerState(id, { fit: next })}
           onNotes={() => setDeckNotes(id, !notesOn)}
           onGrid={toggleGrid}
           inserting={
             editable ? { onInsert: insert, onPicture: () => picker.current?.click() } : null
           }
-          onAsk={onAsk ? () => onAsk(anchorOf(current, null)) : null}
+          ask={ask && (onAsk ? { ...ask, onAsk: () => onAsk(anchorOf(current, null)) } : ask)}
           onRetry={() => link.post({ v: RUNTIME_VERSION, kind: 'select-deck-do', do: 'retry' })}
           onUndo={() => link.post({ v: RUNTIME_VERSION, kind: 'select-deck-do', do: 'undo' })}
           linked={linked}
           compare={grid ? null : compare}
+        />
+      )}
+      {ready && !grid && (
+        <ViewerZoom
+          label={t('canvas.zoom', { percent: Math.round(place.z * 100) })}
+          name={t('tools.zoom')}
+          onStep={(direction) =>
+            setZoomAsked(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, stepZoom(place.z, direction))))
+          }
+          items={[
+            {
+              label: t('tools.fitSlide'),
+              checked: zoomAsked === null,
+              onSelect: () => setZoomAsked(null),
+            },
+            ...ZOOMS.map((z, i) => ({
+              label: t('canvas.zoom', { percent: z * 100 }),
+              divider: i === 0,
+              checked: zoomAsked === z,
+              onSelect: () => setZoomAsked(z),
+            })),
+          ]}
         />
       )}
     </>
@@ -1163,6 +1170,7 @@ export function DeckSheet({
 
 /** The speaker notes under the slide, as wide as it; typed in place in Edit. */
 function Notes({
+  box,
   slide,
   text,
   editable,
@@ -1170,6 +1178,7 @@ function Notes({
   onChange,
   onLeave,
 }: {
+  box: Ref<HTMLDivElement>
   slide: number
   text: string
   editable: boolean
@@ -1179,7 +1188,7 @@ function Notes({
 }) {
   const { t } = useTranslation('artifacts')
   return (
-    <div className="adk-notes" data-edit={editable || undefined} style={style}>
+    <div ref={box} className="adk-notes" data-edit={editable || undefined} style={style}>
       <span className="adk-notes__head">
         <b>{t('deck.notes')}</b>
         <span>{t('deck.slide', { number: slide })}</span>
@@ -1301,7 +1310,7 @@ function DeckGrid({
                     aria-label={t('canvas.presentFrom')}
                     onClick={() => onPresent(slide.number)}
                   >
-                    <HugeiconsIcon icon={PlayIcon} size={14} strokeWidth={1.9} />
+                    <HugeiconsIcon icon={PlayIcon} size={16} strokeWidth={1.9} />
                   </button>
                   {onAsk && agent && (
                     <button
@@ -1334,19 +1343,16 @@ function DeckGrid({
                 <span className="adk-grid__label">
                   <b>{slide.number}</b>
                   <span className="adk-grid__name">{slideName(slide)}</span>
-                  {changed.has(slide.number) && (
-                    <span className="k-pages__mark" data-changed="">
-                      {t('pages.version', {
-                        version: marks?.get(`${slide.number}`) ?? changedIn,
-                      })}
-                    </span>
-                  )}
-                  {count > 0 && (
-                    <span className="k-pages__mark">
-                      <HugeiconsIcon icon={Comment01Icon} size={11} strokeWidth={2} />
-                      {count}
-                    </span>
-                  )}
+                  <RowMarks
+                    comments={count}
+                    changed={
+                      changed.has(slide.number)
+                        ? t('pages.version', {
+                            version: marks?.get(`${slide.number}`) ?? changedIn,
+                          })
+                        : null
+                    }
+                  />
                 </span>
                 <span className="adk-grid__tile">
                   <SlideThumb artifactId={artifactId} deck={deck} slide={slide} />
@@ -1360,252 +1366,136 @@ function DeckGrid({
   )
 }
 
-/** The deck's dock: the pager, the fit, Notes, the grid, Ask, and the save. */
-function DeckDock({
+/** The deck's tools: undo and what Edit adds first, then the pager, the notes and the grid. */
+function DeckTools({
   count,
   current,
-  tag,
   grid,
-  fit,
   notes,
-  agent,
   save,
   linked,
   onStep,
-  onFit,
   onNotes,
   onGrid,
   inserting,
-  onAsk,
+  ask,
   onRetry,
   onUndo,
   compare,
 }: {
   count: number
   current: number
-  /** The version that changed the slide shown, for its tag. */
-  tag: number | null
   grid: boolean
-  fit: FitMode
   notes: boolean
-  agent: SheetAgent | null
   save: Save | null
   linked: boolean
   onStep: (direction: 1 | -1) => void
-  onFit: (fit: FitMode) => void
   onNotes: () => void
   onGrid: () => void
-  /** In Edit, what puts a new element on the slide, which the dock shows in place of the pager. */
+  /** In Edit, what puts a new element on the slide. */
   inserting: { onInsert: (what: DeckInsert) => void; onPicture: () => void } | null
-  onAsk: (() => void) | null
+  ask: DockAsk | null
   onRetry: () => void
   onUndo: () => void
   compare: CompareSwitch | null
 }) {
   const { t } = useTranslation('artifacts')
   const { tier } = useShell()
-  const narrow = tier === 'narrow'
-  const words = tier === 'wide'
-  const ask =
-    onAsk && agent ? { label: t('sheet.ask', { agent: agent.name }), mark: agent.mark } : null
-
-  const gridButton = (
-    <DockButton label={t('deck.gridKey')} icon={GridViewIcon} pressed={grid} onClick={onGrid} />
-  )
-  if (grid) {
-    return <ViewerSlot slot="dock">{gridButton}</ViewerSlot>
-  }
-
-  const pager = (
-    <>
-      <DockButton
-        label={t('deck.previous')}
-        icon={ArrowLeft01Icon}
-        disabled={current <= 1}
-        onClick={() => onStep(-1)}
-      />
-      <span className="avs-dock__count adk-where">
-        {t('canvas.counter', { number: current, count })}
-        {tag !== null && <span className="k-pages__mark" data-changed="">{`v${tag}`}</span>}
-      </span>
-      <DockButton
-        label={t('deck.next')}
-        icon={ArrowRight01Icon}
-        disabled={current >= count}
-        onClick={() => onStep(1)}
-      />
-    </>
-  )
-  const saveParts = save && (
-    <>
-      <DockRule />
-      <SaveChip save={sheetSave(save, t)} onRetry={onRetry} />
-      <DockButton
-        label={t('doc.undo')}
-        icon={Undo02Icon}
-        disabled={!save.undo || save.state === 'saving' || !linked}
-        onClick={onUndo}
-      />
-    </>
-  )
-
-  if (inserting) {
-    const shapes: MenuItem[] = (
-      [
-        ['rect', RectangularIcon],
-        ['round-rect', SquareIcon],
-        ['ellipse', CircleIcon],
-        ['line', SolidLine01Icon],
-      ] as const
-    ).map(([shape, icon]) => ({
-      label: t(`deck.edit.shapes.${shape}`),
-      icon,
-      onSelect: () => inserting.onInsert(shape),
-    }))
-    const askButton = ask && (
-      <button
-        type="button"
-        title={ask.label}
-        aria-label={ask.label}
-        onClick={onAsk!}
-        className="avs-dock__btn aps-ask"
-      >
-        <span className="aps-ask__mark" aria-hidden>
-          {ask.mark}
-        </span>
-      </button>
-    )
-    return (
-      <ViewerSlot slot="dock">
-        <DockButton
-          label={t('deck.edit.text')}
-          icon={TextFontIcon}
-          onClick={() => inserting.onInsert('text')}
-        />
-        <DockButton
-          label={t('deck.edit.picture')}
-          icon={Image01Icon}
-          onClick={inserting.onPicture}
-        />
-        <Dropdown
-          side="top"
-          align="start"
-          items={shapes}
-          trigger={({ open, toggle }) => (
-            <button
-              type="button"
-              aria-label={t('deck.edit.shape')}
-              title={t('deck.edit.shape')}
-              aria-expanded={open}
-              aria-haspopup="menu"
-              onClick={toggle}
-              className="avs-dock__btn adk-shape-btn"
-            >
-              <Icon icon={ShapesIcon} size={15} />
-              <span className="adk-chev" aria-hidden>
-                <Icon icon={ArrowDown01Icon} size={11} />
-              </span>
-            </button>
-          )}
-        />
-        <DockButton
-          label={t('deck.edit.table')}
-          icon={LayoutTable01Icon}
-          onClick={() => inserting.onInsert('table')}
-        />
-        <DockRule />
-        <DockButton
-          label={t('deck.notes')}
-          icon={words ? undefined : Note01Icon}
-          pressed={notes}
-          onClick={onNotes}
-        >
-          {words ? t('deck.notes') : undefined}
-        </DockButton>
-        {askButton && (
-          <>
-            <DockRule />
-            {askButton}
-          </>
-        )}
-        {saveParts}
-        {compare && <CompareDock compare={compare} />}
-      </ViewerSlot>
-    )
-  }
-
-  if (narrow) {
-    const more: MenuItem[] = [
-      { label: t('deck.notes'), checked: notes, onSelect: onNotes },
-      ...(['auto', 'screen', 'width', 'actual'] as const).map((mode, i) => ({
-        label: t(`reading.fit.${mode}`),
-        checked: fit === mode,
-        divider: i === 0,
-        onSelect: () => onFit(mode),
-      })),
-      ...(ask ? [{ label: ask.label, logo: ask.mark, divider: true, onSelect: onAsk! }] : []),
-    ]
-    return (
-      <ViewerSlot slot="dock">
-        {pager}
-        <DockRule />
-        {gridButton}
-        <Dropdown
-          side="top"
-          align="end"
-          items={more}
-          trigger={({ open, toggle }) => (
-            <button
-              type="button"
-              aria-label={t('viewer.more')}
-              title={t('viewer.more')}
-              aria-expanded={open}
-              aria-haspopup="menu"
-              onClick={toggle}
-              className="avs-dock__btn"
-            >
-              <Icon icon={MoreHorizontalIcon} size={15} />
-            </button>
-          )}
-        />
-        {saveParts}
-        {compare && <CompareDock compare={compare} />}
-      </ViewerSlot>
-    )
-  }
-
+  const undoOff = !save?.undo || save.state === 'saving' || !linked
+  const undoNow = { label: t('doc.undo'), icon: Undo02Icon, disabled: undoOff }
+  const shapes: MenuItem[] = (
+    [
+      ['rect', RectangularIcon],
+      ['round-rect', SquareIcon],
+      ['ellipse', CircleIcon],
+      ['line', SolidLine01Icon],
+    ] as const
+  ).map(([shape, icon]) => ({
+    label: t(`deck.edit.shapes.${shape}`),
+    icon,
+    onSelect: () => inserting?.onInsert(shape),
+  }))
+  const plain = (
+    id: string,
+    group: string,
+    label: string,
+    icon: IconSvgElement,
+    onClick: () => void,
+    pressed?: boolean,
+  ): DockTool => ({
+    id,
+    group,
+    node: <DockButton label={label} icon={icon} pressed={pressed} onClick={onClick} />,
+    more: [{ label, icon, checked: pressed || undefined, onSelect: onClick }],
+  })
+  const gridTool = plain('grid', 'look', t('deck.gridKey'), GridViewIcon, onGrid, grid)
+  if (grid) return <ViewerDock ask={ask} tools={[gridTool]} />
   return (
-    <ViewerSlot slot="dock">
-      {pager}
-      <DockRule />
-      <FitMenu value={fit} onChange={onFit} />
-      <DockButton
-        label={t('deck.notes')}
-        icon={words ? undefined : Note01Icon}
-        pressed={notes}
-        onClick={onNotes}
-      >
-        {words ? t('deck.notes') : undefined}
-      </DockButton>
-      {gridButton}
-      {ask && (
-        <>
-          <DockRule />
-          <button
-            type="button"
-            title={ask.label}
-            aria-label={ask.label}
-            onClick={onAsk!}
-            className="avs-dock__btn aps-ask"
-          >
-            <span className="aps-ask__mark" aria-hidden>
-              {ask.mark}
-            </span>
-          </button>
-        </>
-      )}
-      {saveParts}
-      {compare && <CompareDock compare={compare} />}
-    </ViewerSlot>
+    <ViewerDock
+      ask={ask}
+      tools={[
+        (inserting || save) && {
+          id: 'undo',
+          group: 'save',
+          node: <DockButton {...undoNow} onClick={onUndo} />,
+          more: [{ ...undoNow, onSelect: onUndo }],
+        },
+        save && {
+          id: 'save',
+          group: 'save',
+          node: (
+            <SaveChip
+              save={sheetSave(save, t)}
+              compact={tier !== 'wide' && save.state !== 'failed'}
+              onRetry={onRetry}
+            />
+          ),
+        },
+        ...(inserting
+          ? [
+              plain('text', 'insert', t('deck.edit.text'), TextFontIcon, () =>
+                inserting.onInsert('text'),
+              ),
+              plain('picture', 'insert', t('deck.edit.picture'), Image01Icon, inserting.onPicture),
+              {
+                id: 'shape',
+                group: 'insert',
+                node: <DockMenu label={t('deck.edit.shape')} icon={ShapesIcon} items={shapes} />,
+                more: [{ label: t('deck.edit.shape'), icon: ShapesIcon, submenu: shapes }],
+              },
+              plain('table', 'insert', t('deck.edit.table'), LayoutTable01Icon, () =>
+                inserting.onInsert('table'),
+              ),
+            ]
+          : [
+              {
+                id: 'pager',
+                group: 'pager',
+                node: (
+                  <>
+                    <DockButton
+                      label={t('deck.previous')}
+                      icon={ArrowLeft01Icon}
+                      disabled={current <= 1}
+                      onClick={() => onStep(-1)}
+                    />
+                    <span className="avs-dock__count">
+                      {t('canvas.counter', { number: current, count })}
+                    </span>
+                    <DockButton
+                      label={t('deck.next')}
+                      icon={ArrowRight01Icon}
+                      disabled={current >= count}
+                      onClick={() => onStep(1)}
+                    />
+                  </>
+                ),
+              },
+            ]),
+        plain('notes', 'look', t('deck.notes'), Note01Icon, onNotes, notes),
+        gridTool,
+        compare && compareTool(compare, t),
+      ]}
+    />
   )
 }

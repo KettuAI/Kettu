@@ -1,7 +1,7 @@
 // The git service: repository status, pull requests and git events for the agent host.
 
 import { homedir } from 'node:os'
-import { posix, win32 } from 'node:path'
+import { join, posix, win32 } from 'node:path'
 import type { AutoFixContext } from '@shared/autofix'
 import {
   GITHUB_ISSUE_URL,
@@ -134,6 +134,7 @@ import {
   type InferredUpstream,
   type RepoCache,
 } from './status'
+import { WatchedFolderGoneError, whenBack } from '../watch-until-gone'
 import { createGitDirWatchPool, type GitDirChange, type GitDirWatch, type WatchFn } from './watch'
 
 export interface GitServiceOptions {
@@ -1334,8 +1335,16 @@ export function createGitService(
         watch: options.watch,
         onDirty: (change) => applyWatcherDirty(state, change),
         onChange: () => scheduleWatcherRefresh(state),
-        onError: (error) =>
-          logChange(state, 'watch', 'warn', `Watching the git dir failed: ${error.message}`),
+        onError: (error) => {
+          logChange(state, 'watch', 'warn', `Watching the git dir failed: ${error.message}`)
+          if (!(error instanceof WatchedFolderGoneError)) return
+          // Git writes HEAD first, so with it there is a repository to read again.
+          whenBack(
+            join(gitDir, 'HEAD'),
+            () => !disposed && isLive(state) && state.watcher?.alive !== true,
+            () => scheduleWatcherRefresh(state),
+          )
+        },
       })
       .then((watcher) => {
         if (isLive(state) && watcher.alive) {

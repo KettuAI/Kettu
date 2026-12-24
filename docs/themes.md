@@ -571,6 +571,14 @@ In addition to `data-kettu-*`, these scoped attributes identify named sections a
 }
 ```
 
+## Measuring a Theme
+
+[`tools/theme-bench`](../tools/theme-bench/README.md) runs the same work in an installed Kettu with the built-in theme and with yours, and shows what yours adds at rest, while typing, opening sessions, streaming and scrolling. It names the slowest selectors and lists the usual causes. It is one file without dependencies:
+
+```sh
+node tools/theme-bench/run.mjs path/to/my-theme
+```
+
 ## Selector Renames and Changelog
 
 Any change to a documented `data-kettu-region`, `data-kettu-pane`, or `data-kettu-slot` name, or its state attribute values, must be recorded here alongside the release that changes it.

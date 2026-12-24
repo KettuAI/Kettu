@@ -43,6 +43,7 @@ import {
 } from '@shared/plugin-background'
 import { isAgentId, type AgentId } from '@shared/agents'
 import { SKILL_NAME } from '@shared/marketplace'
+import type { PluginAllowance } from '@shared/plugin-allowances'
 import type { ProgramFirstStart } from '@shared/plugin-native'
 import { isAbsolutePath } from '../paths'
 import { JsonFile, type LogFn, type Migration } from '../storage'
@@ -549,6 +550,7 @@ function contentsOf(value: unknown): PluginContents | null {
   const tools = toolsOf(value.tools)
   const views = viewsOf(value.views)
   const programs = programsOf(value.programs)
+  const allows = allowsOf(value.allows)
   return {
     name: value.name,
     title: text(value.title, 200) && value.title !== '' ? value.title : value.name,
@@ -586,6 +588,7 @@ function contentsOf(value: unknown): PluginContents | null {
           )
       : [],
     ...folders,
+    ...(allows ? { allows } : {}),
     script,
     permissions,
     events: Array.isArray(value.events)
@@ -700,6 +703,20 @@ function heldServersOf(value: unknown): PluginHeldServer[] {
   })
 }
 
+/** What a stored package or update allows; undefined when any of it does not read. */
+function allowsOf(value: unknown): PluginAllowance[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const allows = value.flatMap((raw: unknown): PluginAllowance[] => {
+    if (!isRecord(raw)) return []
+    const { item, name, kind, what, high, digest } = raw
+    if ((item !== 'skill' && item !== 'command') || !text(name) || !text(what)) return []
+    if (kind !== 'tool' && kind !== 'field' && kind !== 'runs' && kind !== 'unknown') return []
+    if (digest !== undefined && !(text(digest) && SHA256_HEX.test(digest))) return []
+    return [{ item, name, kind, what, high: high !== false, ...(digest ? { digest } : {}) }]
+  })
+  return allows.length === value.length ? allows : undefined
+}
+
 function accessDigestsOf(value: unknown): PluginAccessDigests | undefined {
   if (!isRecord(value) || !isRecord(value.servers)) return undefined
   const servers: Record<string, string> = {}
@@ -720,6 +737,7 @@ function heldOf(value: unknown): PluginHeldUpdate | null {
   }
   const servers = heldServersOf(value.servers)
   const native = value.native === true
+  const allows = allowsOf(value.allows)
   const nativeDigest =
     typeof value.nativeDigest === 'string' && SHA256_HEX.test(value.nativeDigest)
       ? value.nativeDigest
@@ -743,6 +761,7 @@ function heldOf(value: unknown): PluginHeldUpdate | null {
     ...(servers.length > 0 ? { servers } : {}),
     ...(native ? { native: true } : {}),
     ...(native && nativeDigest ? { nativeDigest } : {}),
+    ...(allows && allows.length > 0 ? { allows } : {}),
     foundAt: value.foundAt,
   }
 }

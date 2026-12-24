@@ -956,6 +956,11 @@
       "caution": "Caution",
       "high": "High"
     },
+    "allows": {
+      "in": "In {{items}}",
+      "addedIn": "Agents may use it without asking, in {{items}}",
+      "unknown": "Lets an agent do something Kettu can’t tell"
+    },
     "note": {
       "script": "A script can’t read your files, run commands or reach other sites than those listed. An update that asks for more waits for your answer.",
       "noScript": "It adds the items above and runs no code.",

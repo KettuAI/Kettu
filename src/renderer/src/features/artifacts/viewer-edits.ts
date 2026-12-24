@@ -21,7 +21,7 @@ import { useConnectionStore } from '@renderer/stores/connection'
 import { useHostsStore } from '@renderer/stores/hosts'
 
 /** This window, as the hosts tell it from the others on its connection. */
-const CLIENT = `w${randomId().replace(/-/g, '')}`
+export const CLIENT = `w${randomId().replace(/-/g, '')}`
 /** How often a frame's last save is looked for after the frame is gone. */
 const LANDED_EVERY_MS = 400
 /** The most versions after the one edited that are searched for it. */

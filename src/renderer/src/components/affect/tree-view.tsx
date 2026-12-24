@@ -23,6 +23,8 @@ export type TreeNode = {
   icon?: ReactNode;
   /** A glyph for while the branch is open, e.g. an open folder – falls back to icon */
   openIcon?: ReactNode;
+  /** Quiet words right after the name, cut off with it, e.g. a file's title */
+  note?: string;
   /** Quiet text at the end of the row, e.g. a count or a size */
   meta?: ReactNode;
   disabled?: boolean;
@@ -274,6 +276,7 @@ export function TreeView({
             )}
             <span className="ui-tvc__label" id={labelId} dir="auto" title={e.node.label}>
               {e.node.label}
+              {e.node.note && <span className="ui-tvc__note">{e.node.note}</span>}
             </span>
             {e.node.meta != null && (
               <span className="ui-tvc__meta" id={metaId} dir="auto">

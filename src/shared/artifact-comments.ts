@@ -81,6 +81,11 @@ export interface SentThreadScope {
   comments: SentCommentRef[]
 }
 
+/** Whether an open thread waits for the user: an agent changed something or asked, and spoke last. */
+export function waitsForUser(thread: CommentThread): boolean {
+  return thread.resolvedAt === null && thread.comments.at(-1)?.author.session != null
+}
+
 /** Whether the thread waits for the user to send it: open and not sent since their last word. */
 export function isPending(thread: CommentThread): boolean {
   return thread.resolvedAt === null && thread.sentAt === null

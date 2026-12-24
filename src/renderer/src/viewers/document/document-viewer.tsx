@@ -24,7 +24,6 @@ import { useTranslation } from 'react-i18next'
 import { blockTag, blockWords, plainWords } from '@shared/artifact-document-anchors'
 import { imagePathOf, isImagePath } from '@shared/artifact-document'
 import { documentSections } from '@shared/artifact-changes'
-import { MESSAGE_BYTES } from '@shared/artifact-runtime/page-messages'
 import {
   applyDocKept,
   DOC_DIAGRAM_CHARS,
@@ -48,6 +47,7 @@ import { kettuCodeTheme } from '@renderer/features/session/markdown/kettu-code-t
 import { cn } from '@renderer/lib/utils'
 import { markReady, readSection, settled } from '../common/boot'
 import { drawMark } from './agent-cursor'
+import { createSaveReports, REPORT_BYTES } from '../common/save-reports'
 import { useSource } from '../common/use-source'
 import { caretBlock, caretMarks, runCommand, type CommandUi } from './commands'
 import {
@@ -90,8 +90,13 @@ const RAW_HIDDEN = new Set([
 
 /** How long typing rests before it is saved as a version. */
 const SAVE_AFTER_MS = 1200
-/** What a report may take of a message, leaving room for the message around it. */
-const REPORT_BYTES = MESSAGE_BYTES - 2_048
+/** How many versions after the one an edit was made on are searched for it. */
+const LANDED_VERSIONS = 10
+
+const sendSave = createSaveReports<
+  { state: DocSaveState; version: number | null; undo: boolean },
+  DocKept
+>(report, (seq, kept) => report({ t: 'kept', seq, kept }))
 
 const SVG = 'http://www.w3.org/2000/svg'
 /** The room a section's thumbnail leaves above its heading, in CSS pixels. */
@@ -263,7 +268,8 @@ interface Run {
   pendingText: string | null
   pendingBase: Base | null
   queuedWrite: { text: string; base: Base } | null
-  hadReportedKept: boolean
+  /** What an earlier frame typed on a version that could not be read, so it is not shown. */
+  stranded: DocKept | null
   state: DocSaveState | null
   last: number | null
 }
@@ -345,7 +351,7 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
   const { t } = useTranslation('viewers')
   const asks = useRef<(ask: DocAsk) => void>(() => {})
   const state = useDrive((ask) => asks.current(ask))
-  const source = useSource(config, state?.version ?? null)
+  const source = useSource(config, state?.version ?? null, state?.client)
   const sourceRef = useRef(source)
   useEffect(() => {
     sourceRef.current = source
@@ -369,7 +375,7 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
     pendingText: null,
     pendingBase: null,
     queuedWrite: null,
-    hadReportedKept: false,
+    stranded: null,
     state: null,
     last: null,
   })
@@ -497,20 +503,19 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
   /** `kept` is what did not save, for the window to keep; null once nothing waits. */
   const tell = useCallback(
     (next: DocSaveState, saved: number | null = run.current.last, kept?: DocKept | null) => {
+      const { stranded } = run.current
+      if (stranded) {
+        kept = stranded
+        if (next === 'saved') next = 'conflict'
+      }
       run.current.state = next
-      if (kept !== undefined) run.current.hadReportedKept = kept !== null
       if (run.current.disposed) return
-      report({
-        t: 'save',
-        state: next,
-        version: saved,
-        undo: !!live.editor?.can().undo(),
-        ...(kept !== undefined && { kept }),
-      })
+      sendSave({ state: next, version: saved, undo: !!live.editor?.can().undo() }, kept)
     },
     [],
   )
 
+  const restoreRef = useRef<(retry: boolean) => void>(() => {})
   const saveRef = useRef<
     (options?: { urgent?: boolean; silent?: boolean; retry?: boolean }) => Promise<void>
   >(async () => {})
@@ -557,6 +562,7 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
       if (now.text === r.saved) {
         r.pendingText = null
         r.pendingBase = null
+        if (options.retry && r.stranded) return restoreRef.current(true)
         if (
           r.state === 'editing' ||
           r.state === 'failed' ||
@@ -568,8 +574,9 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
         return
       }
       const src = sourceRef.current
-      const kept = docKeptOf(r.saved, now.text, r.version, false)
-      if (src.head === null) return tell('failed', undefined, kept)
+      const keptOf = (text: string, autoSave: boolean) =>
+        docKeptOf(r.saved ?? '', text, r.version, autoSave, true) ?? undefined
+      if (src.head === null) return tell('failed', undefined, keptOf(now.text, false))
       r.busy = true
       r.inFlightText = now.text
       if (!options.silent) tell('saving')
@@ -605,7 +612,8 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
               ? 'conflict'
               : 'failed',
           undefined,
-          kept,
+          // Words typed while it was being written are newer than what it carried.
+          keptOf(readNow()?.text ?? now.text, false),
         )
       } else {
         if (editor && !r.disposed) setBase(r, editor, base)
@@ -617,6 +625,8 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
           r.pendingBase = null
         }
         tell('saved', result.version, null)
+        const typed = r.scheduled && editor && !r.disposed ? readNow() : null
+        if (typed && typed.text !== r.saved) tell('editing', r.last, keptOf(typed.text, true))
       }
       const followUp = r.queuedWrite
       if (result.ok && followUp) {
@@ -659,11 +669,8 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
       r.scheduled = true
       r.pendingText = current.text
       r.pendingBase = current.base
-      const pendingKept = docKeptOf(r.saved, current.text, r.version, true)
-      const nextKept = pendingKept !== null ? pendingKept : r.hadReportedKept ? null : undefined
-      if (r.state !== 'editing' || nextKept !== undefined) {
-        tell('editing', r.last, nextKept)
-      }
+      const kept = docKeptOf(r.saved, current.text, r.version, true, true)
+      if (r.state !== 'editing' || kept) tell('editing', r.last, kept ?? undefined)
       r.timer = window.setTimeout(() => void save(), SAVE_AFTER_MS)
     }
   }, [save, tell])
@@ -820,7 +827,9 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
     if (!keptAsked.autoSave && !typable) return
     restoredKey.current = key
     if (resolved.kind === 'conflict') {
-      tell('conflict', undefined, { ...keptAsked, autoSave: false })
+      r.stranded = { ...keptAsked, autoSave: false }
+      tell('conflict')
+      restoreRef.current(false)
       return
     }
     showText(editor, resolved.text)
@@ -830,6 +839,40 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
       tell('failed', undefined, { ...keptAsked, autoSave: false })
     }
   }, [keptAsked, editor, latest, typable, save, tell, tick])
+
+  // An edit made on a version before the one shown is merged into it, as one typed here would be,
+  // once that version is read; until then the window keeps it.
+  useEffect(() => {
+    restoreRef.current = (retry) => {
+      const r = run.current
+      const kept = r.stranded
+      if (!kept) return
+      const waits = (): boolean => r.stranded === kept && !r.busy && !r.scheduled
+      void (async () => {
+        const { textOf } = sourceRef.current
+        const from = kept.version
+        const base = from === undefined ? null : await textOf(from)
+        const mine = base === null ? null : applyDocKept({ version: from!, text: base }, kept)
+        const last = Math.min(r.version ?? 0, (from ?? 0) + LANDED_VERSIONS)
+        let landed = false
+        for (let v = (from ?? last) + 1; mine?.kind === 'patched' && v <= last && !landed; v++) {
+          landed = (await textOf(v)) === mine.text
+        }
+        const editor = live.editor
+        if (!editor || r.disposed || r.saved === null || !waits()) return
+        if (base === null || mine?.kind !== 'patched') {
+          if (retry) tell('conflict')
+          return
+        }
+        r.stranded = null
+        const text = landed ? r.saved : mergeText(base, mine.text, r.saved)
+        if (text === r.saved) return tell('saved', r.version, null)
+        setBase(r, editor, showText(editor, text))
+        if (retry) return void save({ urgent: true })
+        tell('failed', undefined, docKeptOf(r.saved, text, r.version, false, true) ?? undefined)
+      })()
+    }
+  }, [save, tell])
 
   // The text and where each node starts in it, for the window's marks and places.
   const now = useSyncExternalStore(subscribeShown, () => shown)
@@ -1177,7 +1220,12 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
         data-changes={showChanges || undefined}
         data-still={state?.still || undefined}
         aria-busy={!loaded}
-        style={{ '--doc-scale': (state?.size ?? 100) / 100 } as React.CSSProperties}
+        style={
+          {
+            '--doc-scale': (state?.size ?? 100) / 100,
+            ...(state && { '--doc-pad': `${state.pad}px` }),
+          } as React.CSSProperties
+        }
         onClick={onClick}
       >
         {!loaded && (

@@ -23,6 +23,7 @@ const plugin = (over: Partial<Extract<GetFacts, { kind: 'plugin' }>> = {}): GetF
   native: false,
   script: false,
   mcp: false,
+  allowances: 0,
   ...over,
 })
 
@@ -51,6 +52,7 @@ describe('asksBeforeGetting', () => {
     expect(asksBeforeGetting(plugin())).toBe(false)
     expect(asksBeforeGetting(plugin({ script: true }))).toBe(true)
     expect(asksBeforeGetting(plugin({ mcp: true }))).toBe(true)
+    expect(asksBeforeGetting(plugin({ allowances: 1 }))).toBe(true)
     expect(asksBeforeGetting(plugin({ source: 'github' }))).toBe(true)
     expect(asksBeforeGetting(plugin({ source: 'local' }))).toBe(true)
   })

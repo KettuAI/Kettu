@@ -9,6 +9,7 @@ import {
   type SelectMessage,
 } from '@shared/artifact-runtime/page-messages'
 import type { RuntimeAnswer } from '@shared/artifact-capabilities'
+import { artifactRef } from '@shared/artifacts'
 import type { ArtifactContentFile } from '@shared/host-control'
 import { ARTIFACT_CSP, ARTIFACT_STRICT_CSP } from './policy'
 import { respond, type ArtifactSource } from './protocol'
@@ -105,6 +106,108 @@ describe('the artifact protocol', () => {
     source.content = async () => ({ kind: 'not_found' })
     expect((await get(`${ORIGIN}/_kettu/v/2/index.html`)).status).toBe(404)
     expect((await get(`${ORIGIN}/styles/app.css`)).status).toBe(404)
+  })
+})
+
+describe('a request for part of a file', () => {
+  const part = (url: string, range = 'bytes=1-', more: Record<string, string> = {}) =>
+    respond(new Request(url, { headers: { Range: range, ...more } }), source)
+
+  it.each([
+    ['bytes=1-', 'bytes 1-2/3', [1, 2]],
+    ['bytes=0-0', 'bytes 0-0/3', [0]],
+    ['bytes=-1', 'bytes 2-2/3', [2]],
+    ['bytes=1-900', 'bytes 1-2/3', [1, 2]],
+  ])('answers %s with those bytes alone', async (range, named, bytes) => {
+    const response = await part(`${ORIGIN}/_kettu/v/2/data.bin`, range)
+    expect(response.status).toBe(206)
+    expect(response.headers.get('Content-Range')).toBe(named)
+    expect(response.headers.get('Content-Length')).toBe(String(bytes.length))
+    expect(response.headers.get('Accept-Ranges')).toBe('bytes')
+    expect(response.headers.get('Content-Security-Policy')).toBe(ARTIFACT_CSP)
+    expect(response.headers.get('X-Content-Type-Options')).toBe('nosniff')
+    expect([...new Uint8Array(await response.arrayBuffer())]).toEqual(bytes)
+  })
+
+  it('answers 416 with no bytes when the file has none of the part', async () => {
+    strict = true
+    const response = await part(`${ORIGIN}/data.bin`, 'bytes=3-')
+    expect(response.status).toBe(416)
+    expect(response.headers.get('Content-Range')).toBe('bytes */3')
+    expect(response.headers.get('Content-Security-Policy')).toBe(ARTIFACT_STRICT_CSP)
+    expect(await response.text()).toBe('')
+  })
+
+  it('sends the whole file, with its length, when no single part is asked for', async () => {
+    const whole = [await get(`${ORIGIN}/data.bin`)]
+    whole.push(await part(`${ORIGIN}/data.bin`, 'bytes=0-0,2-2'))
+    whole.push(await part(`${ORIGIN}/data.bin`, 'bytes=2-', { 'If-Range': '"x"' }))
+    for (const response of whole) {
+      expect(response.status).toBe(200)
+      expect(response.headers.get('Content-Length')).toBe('3')
+      expect(response.headers.get('Accept-Ranges')).toBe('bytes')
+      expect(response.headers.get('Content-Range')).toBeNull()
+      expect([...new Uint8Array(await response.arrayBuffer())]).toEqual([0, 1, 2])
+    }
+  })
+
+  it('always gets an HTML page whole', async () => {
+    const page = await part(`${ORIGIN}/index.html`, 'bytes=5-9')
+    expect(page.status).toBe(200)
+    expect(page.headers.get('Accept-Ranges')).toBeNull()
+    expect(await page.text()).toContain('data-page="A"')
+  })
+
+  it.each([
+    '/missing.css',
+    '/_kettu/v/0/data.bin',
+    '/styles/../../outside.txt',
+    '/%2e%2e/outside.txt',
+    '/..%2foutside.txt',
+    '/leak.txt',
+  ])('still answers %s with not found', async (pathname) => {
+    for (const range of ['bytes=0-', 'bytes=900-']) {
+      const response = await part(`${ORIGIN}${pathname}`, range)
+      expect(response.status).toBe(404)
+      expect(response.headers.get('Content-Range')).toBeNull()
+      expect(await response.text()).toBe('Not found')
+    }
+  })
+
+  it('is still refused on another origin, by another method and under another account', async () => {
+    const other = await part('kettu-artifact://ffffffffffffffffffffffffff/data.bin')
+    expect(other.status).toBe(404)
+    const headers = { Range: 'bytes=0-' }
+    const posted = new Request(`${ORIGIN}/data.bin`, { method: 'POST', headers })
+    expect((await respond(posted, source)).status).toBe(405)
+    source.content = async () => ({ kind: 'not_found' })
+    expect((await part(`${ORIGIN}/data.bin`)).status).toBe(404)
+  })
+
+  it('is answered alike for an artifact of another computer, from its own folder only', async () => {
+    const id = artifactRef('a'.repeat(32), ID)
+    const remoteDir = path.join(dir, 'remote')
+    mkdirSync(remoteDir)
+    const fetched = path.join(remoteDir, 'a.mp4')
+    const local = file('local.mp4', 'local')
+    source.remoteDir = remoteDir
+    source.artifactOf = (host) => (host === HOST ? id : undefined)
+    source.content = async () => ({
+      ...{ kind: 'found', version: 1, title: 'T', key: 'k', strict: false },
+      files: [{ path: 'a.mp4', file: fetched, size: 5 }, local],
+    })
+    source.ready = async (_id, _version, paths) => {
+      if (paths?.includes('a.mp4')) writeFileSync(fetched, 'movie')
+    }
+    const response = await part(`${ORIGIN}/a.mp4`, 'bytes=2-3')
+    expect(response.status).toBe(206)
+    expect(response.headers.get('Content-Range')).toBe('bytes 2-3/5')
+    expect(await response.text()).toBe('vi')
+    expect((await part(`${ORIGIN}/local.mp4`)).status).toBe(404)
+    source.ready = async () => {
+      throw new Error('offline')
+    }
+    expect((await part(`${ORIGIN}/a.mp4`)).status).toBe(503)
   })
 })
 

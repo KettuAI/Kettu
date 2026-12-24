@@ -672,6 +672,7 @@
       "noNpm": "检查更新需要 npm，但在 PATH 中找不到 npm。",
       "checkFailed": "无法检查更新。{{reason}}",
       "offline": "无法连接 npm 仓库。",
+      "lookupFailed": "查不到 {{name}} 的最新版本：{{reason}}",
       "timeout": "npm 没有在 {{seconds}} 秒内响应。",
       "noVersion": "npm 没有给出 {{package}} 的版本。",
       "registryOffline": "无法连接 ACP Registry。",
@@ -1974,6 +1975,7 @@
     "cannotPin": "这一步已经开始了，现在不能固定",
     "needsYou": "{{title}} 等你处理",
     "needsYouBody": "{{step}} · {{workflow}}",
+    "waitsBody": "{{step}} 在问：{{question}}",
     "done": "{{title}} 做完了",
     "dropped": "{{title}} 结束了，没有做",
     "cancelled": "{{title}} 已取消",
@@ -2227,7 +2229,7 @@
     "program": {
       "notFetched": "没能装好这个插件的程序：{{reason}}",
       "stalled": "下载停住了。检查网络后再试一次。",
-      "unreachable": "下载失败（{{reason}}）。检查网络，或在「设置 › 高级」里检查代理。",
+      "unreachable": "下载失败：{{reason}}检查网络，或在「设置 › 高级」里检查代理。",
       "missing": "{{url}} 已经没有这个文件了。请告诉插件的作者。",
       "status": "GitHub 返回了 {{status}}，请稍后再试。",
       "moved": "它的 GitHub 仓库改了名或搬了家，插件里写的地址不再算数。要由作者用新地址发布一个版本。",
@@ -2894,6 +2896,9 @@
   },
   "bot": {
     "mainChat": "主对话",
+    "handoff": {
+      "chatClosed": "{{name}} 的对话在消息送达前已关闭，消息没有发出。请重新发送。"
+    },
     "groups": {
       "tooMany": "每台电脑最多创建 {{max}} 个 Bot 分组",
       "missing": "未找到该 Bot 分组",

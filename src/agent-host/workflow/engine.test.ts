@@ -32,12 +32,12 @@ import { HostError } from '../errors'
 import { createExec } from '../git/exec'
 import { agentInboxFile, AgentInboxStore } from '../inbox/store'
 import { createWorktreeGit } from '../worktrees/git'
+import { needsYouBody, type PendingSessionRequest } from './ask-user'
 import { taskWorktreeRemoval } from './branch-worktrees'
 import { formatWorkflowCompletionReport } from './completion-report'
 import {
   ReportAbortError,
   TaskEngine,
-  type PendingSessionRequest,
   type StepSendOptions,
   type TaskEngineDeps,
   type TaskSessions,
@@ -12392,5 +12392,135 @@ describe('looking for missing roles before a start (#8623)', () => {
     await h.settle()
     expect(h.engine.get(task.id).status).toBe('running')
     expect(h.created).toHaveLength(1)
+  })
+})
+
+describe('a step that waits for the user whatever its outcomes (#9780)', () => {
+  const ONE = `format: 1
+name: One
+steps:
+  - id: ship
+    name: Ship
+    prompt: Ship it.
+    outcomes:
+      - name: Done
+        end: done
+`
+  const done = { outcome: 'Done', note: 'Shipped.', artifactId: null }
+  const ask = { outcome: null, note: null, artifactId: null, question: 'May I publish 1.2?' }
+
+  async function asked() {
+    const h = await harness({ workflows: { one: ONE } })
+    const task = await h.start('one')
+    const id = h.sessionOf(task.id, 'ship')
+    expect(await h.engine.report(id, ask)).toMatchObject({ accepted: true, next: { kind: 'user' } })
+    h.engine.turnEnded(id, { byUser: false })
+    await h.settle()
+    return { h, task, id }
+  }
+  const summary = (h: Awaited<ReturnType<typeof harness>>) => h.engine.list()[0]!
+
+  it('asks, waits through a restart, gets the answer once and finishes', async () => {
+    const { h, task, id } = await asked()
+    expect(h.sent).toEqual([])
+    expect(h.events.attention).toEqual(['Add an export button:needs-you'])
+    expect(summary(h)).toMatchObject({
+      needsYou: true,
+      needKinds: ['question'],
+      running: false,
+      steps: [{ state: 'needs_you', question: 'May I publish 1.2?' }],
+    })
+    // Nothing moves on while it waits, also when it says Done or a background task wakes it.
+    expect((await h.engine.report(id, done)).accepted).toBe(false)
+    expect(needsYouBody(summary(h), summary(h).steps[0])).toBe('Ship asks: May I publish 1.2?')
+    h.engine.turnStarted(id, { byUser: false })
+    h.engine.turnEnded(id, { byUser: false })
+    await h.settle()
+    expect(h.sent).toEqual([])
+
+    const again = await harness({
+      workflows: { one: ONE },
+      stored: [...h.store.values()],
+      live: [id],
+    })
+    await again.settle()
+    expect(again.sent).toEqual([])
+    expect(again.engine.get(task.id).needs).toEqual([
+      expect.objectContaining({ kind: 'asking', sessionId: id, question: 'May I publish 1.2?' }),
+    ])
+    again.engine.turnStarted(id, { byUser: true })
+    await again.settle()
+    expect(again.engine.get(task.id).needs).toEqual([])
+    expect(again.sent).toEqual([])
+    expect((await again.engine.report(id, done)).accepted).toBe(true)
+    await again.settle()
+    expect(again.engine.get(task.id)).toMatchObject({ status: 'done' })
+  })
+
+  it('reminds once when the turn with the answer ends without a report', async () => {
+    const { h, task, id } = await asked()
+    h.engine.turnStarted(id, { byUser: true })
+    h.engine.turnEnded(id, { byUser: true })
+    await h.settle()
+    expect(h.sent).toHaveLength(1)
+    expect(h.sent[0]!.text).toContain('waiting_for_user')
+    // It may ask again instead, and no second reminder comes.
+    await h.engine.report(id, ask)
+    h.engine.turnEnded(id, { byUser: false })
+    await h.settle()
+    expect(h.sent).toHaveLength(1)
+    expect(h.engine.get(task.id).needs).toHaveLength(1)
+  })
+
+  it('takes a message sent into the running turn as the answer', async () => {
+    const { h, task, id } = await asked()
+    h.engine.turnStarted(id, { byUser: false })
+    h.engine.userJoined(id)
+    await h.settle()
+    expect(h.engine.get(task.id).needs).toEqual([])
+    expect((await h.engine.report(id, done)).accepted).toBe(true)
+  })
+
+  it('says that going on without an answer is no approval', async () => {
+    const { h, task, id } = await asked()
+    const { roundId } = h.engine.get(task.id).needs[0] as { roundId: string }
+    await h.engine.clearAsking(task.id, roundId)
+    await h.settle()
+    expect(h.sent.map((message) => message.sessionId)).toEqual([id])
+    expect(h.sent[0]!.text).toContain('That is no approval')
+    expect(h.engine.get(task.id).needs).toEqual([])
+  })
+
+  it('gives its place to another task while it waits', async () => {
+    const h = await harness({ workflows: { one: ONE }, workingLimit: () => 1 })
+    const first = await h.start('one')
+    await h.start('one')
+    expect(h.created).toHaveLength(1)
+    await h.engine.report(h.sessionOf(first.id, 'ship'), ask)
+    await h.settle()
+    expect(h.created).toHaveLength(2)
+  })
+
+  it('asks in the reply of an agent without tools', async () => {
+    const h = await harness({ workflows: { one: ONE }, usesStructuredReport: () => true })
+    const task = await h.start('one')
+    const id = h.sessionOf(task.id, 'ship')
+    const reply = (fields: object) => '```kettu-step-report\n' + JSON.stringify(fields) + '\n```'
+    h.engine.turnEnded(id, {
+      byUser: false,
+      output: reply({ waiting_for_user: 'May I publish 1.2?' }),
+      structuredReport: true,
+    })
+    await h.settle()
+    expect(h.sent).toEqual([])
+    expect(summary(h).steps[0]).toMatchObject({ question: 'May I publish 1.2?' })
+    h.engine.turnStarted(id, { byUser: true })
+    h.engine.turnEnded(id, {
+      byUser: true,
+      output: reply({ outcome: 'Done', note: 'Shipped.' }),
+      structuredReport: true,
+    })
+    await h.settle()
+    expect(h.engine.get(task.id)).toMatchObject({ status: 'done' })
   })
 })

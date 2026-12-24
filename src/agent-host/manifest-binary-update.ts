@@ -13,8 +13,10 @@ import { pipeline } from 'node:stream/promises'
 import type { ReadableStream as WebReadableStream } from 'node:stream/web'
 import type { Platform } from '@shared/platform'
 import { renameWithRetry } from './adapter-install'
+import { lookupFailed } from './agent-updates'
 import { extractSingleTarGzEntry, type ArchiveExtractLimits } from './archive-install'
 import { getEnv, type Env } from './find-command'
+import { DownloadError, downloadError, downloadFailure } from './download-failure'
 import { t } from './i18n'
 import { fetchThrough, hostFetch, type Fetch } from './network'
 import { readLimited } from './registry'
@@ -188,27 +190,28 @@ function isTarGzUrl(url: string): boolean {
   }
 }
 
-function downloadFailure(
+function failedDownload(
   url: string,
   timeoutMs: number,
   signal: AbortSignal | undefined,
   timeout: AbortSignal,
   error: unknown,
+  answer?: Response,
 ): Error {
   if (signal?.aborted) return new Error(t('agent.installStopped'))
   if (timeout.aborted) {
-    return new Error(
+    return new DownloadError(
       t('agent.binaryInstall.downloadTimedOut', {
         name: downloadName(url),
         seconds: formatSeconds(timeoutMs),
       }),
     )
   }
-  return new Error(
-    t('agent.binaryInstall.downloadError', {
-      name: downloadName(url),
-      reason: (error as Error).message,
-    }),
+  const failure = downloadFailure(error, url, answer)
+  return downloadError(
+    t('agent.binaryInstall.downloadError', { name: downloadName(url), reason: failure.message }),
+    failure,
+    error,
   )
 }
 
@@ -230,11 +233,12 @@ export async function fetchManifestRelease(options: {
     let response: Response
     try {
       response = await (options.fetch ?? hostFetch)(url, { signal, redirect: 'follow' })
-    } catch {
-      if (options.signal?.aborted) throw new Error(t('agent.update.stopped'))
-      lastError = timeout.aborted
-        ? new Error(t('agent.update.timeout', { seconds: String(options.timeoutMs / 1000) }))
-        : new Error(t('agent.update.offline'))
+    } catch (error) {
+      if (options.signal?.aborted) {
+        throw new Error(t('agent.update.stopped'), { cause: error })
+      }
+      const reason: unknown = timeout.aborted ? timeout.reason : error
+      lastError = lookupFailed(options.name, reason, url)
       continue
     }
     if (!response.ok) {
@@ -247,11 +251,12 @@ export async function fetchManifestRelease(options: {
     let body: string | null
     try {
       body = await readLimited(response, MAX_MANIFEST_BYTES)
-    } catch {
-      if (options.signal?.aborted) throw new Error(t('agent.update.stopped'))
-      lastError = timeout.aborted
-        ? new Error(t('agent.update.timeout', { seconds: String(options.timeoutMs / 1000) }))
-        : new Error(t('agent.update.offline'))
+    } catch (error) {
+      if (options.signal?.aborted) {
+        throw new Error(t('agent.update.stopped'), { cause: error })
+      }
+      const reason: unknown = timeout.aborted ? timeout.reason : error
+      lastError = lookupFailed(options.name, reason, url, response)
       continue
     }
     const release = body === null ? null : options.parse(body)
@@ -303,7 +308,7 @@ export async function installManifestBinary(
     try {
       response = await net(release.url, { signal, redirect: 'follow' })
     } catch (error) {
-      throw downloadFailure(release.url, options.timeoutMs, options.signal, timeout, error)
+      throw failedDownload(release.url, options.timeoutMs, options.signal, timeout, error)
     }
     if (!response.ok || !response.body) {
       void response.body?.cancel()
@@ -329,7 +334,7 @@ export async function installManifestBinary(
     try {
       await pipeline(source, createWriteStream(downloadFile, { mode: 0o600 }))
     } catch (error) {
-      throw downloadFailure(release.url, options.timeoutMs, options.signal, timeout, error)
+      throw failedDownload(release.url, options.timeoutMs, options.signal, timeout, error, response)
     }
 
     const actualSha512 = hash.digest('hex')

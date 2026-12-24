@@ -2304,7 +2304,7 @@ The bar over an open artifact, in the main area and in the side panel.
 | `room` | text | `wide`, `medium` or `narrow` |
 | `version` | number | The version shown (may be missing) |
 | `versionText` | text | The version in words, with its age (may be missing) |
-| `versionTone` | text | `earlier` for an older version, `new` when a newer one came (may be missing) |
+| `versionTone` | text | `earlier` for an older version, `new` when it changed since the user last looked (may be missing) |
 | `history` | flag | Whether the list of versions is open |
 | `view` | text | `view`, `comment` or `edit`: what the user does with it |
 | `comments` | number | Open comments |
@@ -2322,12 +2322,12 @@ The bar over an open artifact, in the main area and in the side panel.
 
 | Part | What Kettu draws |
 | --- | --- |
-| `name` | Its mark and title, which switches artifacts; in the side panel, where in it you are |
-| `files` | The files of a web page |
-| `mode` | Switch between looking, commenting and editing |
+| `name` | Its mark and title, which switches artifacts, in the main area; the button of its contents, and where in it you are |
+| `files` | Always empty: the files of a web page are in `name` and in its contents |
+| `mode` | Switch between looking, commenting and editing, with the open comments |
 | `people` | Who is here |
-| `page` | Width and errors of a web page |
-| `ask` | Asks the agent about it |
+| `page` | Always empty: the width and errors of a web page are among the tools at its foot |
+| `ask` | Always empty: asking the agent is the last tool at its foot |
 | `share` | Share, with its dialog |
 | `export` | Export, with its menu |
 | `plugins` | The buttons plugins add here |

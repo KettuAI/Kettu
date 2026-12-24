@@ -421,6 +421,29 @@ describe('useCommandLog regressions (#7152, #7153, #7155)', () => {
     hook.unmount()
   })
 
+  it('shows a long command output from its end, a page more each time (#10506)', () => {
+    const run = makeRun({
+      taskId: undefined,
+      status: 'completed',
+      outputReadable: false,
+      entryOutput: makeNumberedLog(150),
+    })
+    const hook = mountHook(() => useCommandLog('s-1', run, true))
+    const shown = () => extractLineNumbers(hook.current.text)
+    expect([shown()[0], shown().at(-1)]).toEqual([87, 150])
+    expect(hook.current.shownBytes).toBe(64 * 1024)
+    expect(hook.current.totalBytes).toBe(150 * 1024)
+    expect(hook.current.hasEarlier).toBe(true)
+
+    hook.current.loadEarlier()
+    expect(shown()[0]).toBe(23)
+    hook.current.loadEarlier()
+    expect(shown()).toHaveLength(150)
+    expect(hook.current.hasEarlier).toBe(false)
+    expect(hostMock).not.toHaveBeenCalled()
+    hook.unmount()
+  })
+
   it('backfills a byte gap when an earlier response arrives with endOffset < current startOffset (#7152)', async () => {
     const log256 = makeNumberedLog(256)
     const log340 = makeNumberedLog(340)

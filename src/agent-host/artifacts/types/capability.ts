@@ -2,8 +2,14 @@
 // the user's edits to it as the user's versions. Every artifact made from a type has it, and only
 // those do, so the only page that can ask is the type's viewer, the one HTML page they serve.
 
+import { isEditsClient } from '@shared/artifact-edits'
 import { CONTENT_ENTRIES } from '@shared/artifact-types'
-import { CONTENT_CAPABILITY, CONTENT_OPS, type ContentRead } from '@shared/artifact-runtime/content'
+import {
+  CONTENT_CAPABILITY,
+  CONTENT_OPS,
+  CONTENT_WRITE_AS,
+  type ContentRead,
+} from '@shared/artifact-runtime/content'
 import {
   CapabilityError,
   registerCapability,
@@ -124,17 +130,26 @@ export function contentCapability(deps: ContentCapabilityDeps): CapabilityHandle
     }
   }
 
-  async function write(ctx: CapabilityContext, args: unknown): Promise<{ version: number }> {
-    const o = fields(args, ['baseVersion', 'text', 'files'])
+  async function write(
+    ctx: CapabilityContext,
+    args: unknown,
+    named: boolean,
+  ): Promise<{ version: number }> {
+    const o = fields(args, ['baseVersion', 'text', 'files', ...(named ? ['client'] : [])])
     const baseVersion = version(o.baseVersion, 'baseVersion')
     if (typeof o.text !== 'string') throw new ContentCapabilityError('invalid', 'text must be text')
     if (o.text.length > MAX_TEXT) throw new ContentCapabilityError('too_large', 'text is too long')
     const files = o.files === undefined ? undefined : pictures(o.files)
+    const { client } = o
+    if (client !== undefined && (typeof client !== 'string' || !isEditsClient(client))) {
+      throw new ContentCapabilityError('invalid', 'client must name a window')
+    }
     return writeContent(store, types, {
       id: ctx.artifactId,
       baseVersion,
       text: o.text,
       ...(files && { files }),
+      ...(client !== undefined && { client }),
     })
   }
 
@@ -142,11 +157,12 @@ export function contentCapability(deps: ContentCapabilityDeps): CapabilityHandle
     name: CONTENT_CAPABILITY,
     // It reaches only the artifact's own content, which the user may change anyway.
     consent: false,
-    ops: CONTENT_OPS,
+    ops: [...CONTENT_OPS, CONTENT_WRITE_AS],
     async call(ctx, op, args) {
       try {
         if (op === 'read') return await read(ctx, args)
-        if (op === 'write') return await write(ctx, args)
+        if (op === 'write') return await write(ctx, args, false)
+        if (op === CONTENT_WRITE_AS) return await write(ctx, args, true)
         throw new ContentCapabilityError('unsupported', `content has no operation ${op}`)
       } catch (error) {
         throw refusal(error)

@@ -2038,8 +2038,14 @@ export interface ViewSubject {
   /** For `file.preview`: the file as it is on disk now. */
   file?: {
     name: string
-    /** Relative to the project. */
+    /** Relative to the folder the user has open: the project, or a session's own worktree. */
     path: string
+    /**
+     * The same file as `files.*` take it: hand it to `files.read` or `files.write` as it is. Those
+     * calls need their permissions as ever. Since Kettu 0.1.103, and left out where no project or
+     * session the plugin may name holds the file, or where only `projects.paths` could name it.
+     */
+    at?: { project: string; path: string } | { session: string; path: string }
     /** In bytes. */
     size: number
     /** A text file's content. */

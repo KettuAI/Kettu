@@ -135,6 +135,22 @@ describe('what an .xlsx file hides', () => {
     expect(xml.match(/<row /g)).toHaveLength(14)
   })
 
+  it.each([
+    ['100:1048575', '100:1048576', 99],
+    ['20:500000', '20:1048576', 19],
+    ['500000:1000000', '10001:1048576', 10_000],
+    ['5:10000', '5:10000', 10_000],
+  ])('writes %s without a row for each line it hides', async (listed, back, most) => {
+    const cells = { A1: 'x', A3: 'y' }
+    const written = await workbookXlsx('Test', {
+      sheets: [{ name: 'Data', cells, hiddenRows: [listed] }],
+    })
+    const xml = await part(written, SHEET)
+    expect(xml.match(/<row /g)!.length).toBeLessThanOrEqual(most)
+    const { book } = await xlsxWorkbook(written)
+    expect(book.sheets[0]).toMatchObject({ cells, hiddenRows: [back] })
+  })
+
   it('tells rows hidden by hand from those a filter leaves out', async () => {
     const bytes = await made(
       (sheet) => {
