@@ -10,6 +10,9 @@ import { extractJobIdFromUrl, mapPullRequest } from './github'
 import {
   extractAnnotationOutput,
   extractCheckFailureOutput,
+  MAX_OUTPUT_CHARS,
+  MAX_OUTPUT_LINE_CHARS,
+  MAX_OUTPUT_LINES,
   readCheckFailures,
   readPullRequestFiles,
 } from './pull-request-details'
@@ -114,6 +117,99 @@ describe('pull request reviewers and check failure output extraction', () => {
     expect(out).toBe(
       'FAIL tests/refund.test.ts:18\nexpected 2 to have a length of 1 TOKEN=[REDACTED]',
     )
+  })
+
+  it('redacts Authorization headers, GitHub/GitLab tokens, and secrets in check failure output', () => {
+    const samples = [
+      {
+        input: 'Error: request failed with Authorization: Bearer secret-bearer-12345',
+        forbidden: ['secret-bearer-12345'],
+        expected: '[REDACTED]',
+      },
+      {
+        input: 'Error: Authorization: Basic dXNlcjpwYXNz failed with 401',
+        forbidden: ['dXNlcjpwYXNz'],
+        expected: '[REDACTED]',
+      },
+      {
+        input: 'Error: PRIVATE-TOKEN: my-gitlab-header-secret rejected',
+        forbidden: ['my-gitlab-header-secret'],
+        expected: '[REDACTED]',
+      },
+      {
+        input: 'Error: GitHub token ghp_1234567890abcdef1234 and gho_abcdef1234567890 leaked',
+        forbidden: ['ghp_1234567890abcdef1234', 'gho_abcdef1234567890'],
+        expected: '[REDACTED_TOKEN]',
+      },
+      {
+        input: 'Error: fine-grained github_pat_1234567890abcdef123456 rejected',
+        forbidden: ['github_pat_1234567890abcdef123456'],
+        expected: '[REDACTED_TOKEN]',
+      },
+      {
+        input: 'Error: GitLab token glpat-abcdef1234567890 and glrt-0987654321fedcba expired',
+        forbidden: ['glpat-abcdef1234567890', 'glrt-0987654321fedcba'],
+        expected: '[REDACTED_TOKEN]',
+      },
+      {
+        input: 'Error: clone https://ci:super-secret@git.example.com/team/app.git failed',
+        forbidden: ['super-secret'],
+        expected: '[REDACTED]',
+      },
+      {
+        input: 'Error: API_KEY="my-secret-api-key" failed verification',
+        forbidden: ['my-secret-api-key'],
+        expected: '[REDACTED]',
+      },
+    ]
+
+    for (const sample of samples) {
+      const fromLog = extractCheckFailureOutput(sample.input)
+      expect(fromLog).not.toBeNull()
+      expect(fromLog).toContain(sample.expected)
+      for (const secret of sample.forbidden) {
+        expect(fromLog).not.toContain(secret)
+      }
+
+      const fromAnnotation = extractAnnotationOutput([
+        { annotation_level: 'failure', path: '.github', start_line: 0, message: sample.input },
+      ])
+      expect(fromAnnotation).not.toBeNull()
+      expect(fromAnnotation).toContain(sample.expected)
+      for (const secret of sample.forbidden) {
+        expect(fromAnnotation).not.toContain(secret)
+      }
+    }
+  })
+
+  it('caps check failure output to at most two lines and bounded character lengths', () => {
+    const longSingle = `Error: ${'x'.repeat(400)}`
+    const singleOut = extractCheckFailureOutput(longSingle)!
+    expect(singleOut.length).toBeLessThanOrEqual(MAX_OUTPUT_LINE_CHARS)
+    expect(singleOut.endsWith('…')).toBe(true)
+
+    const longPaired = [
+      `FAIL ${'deep/'.repeat(40)}refund.test.ts:18`,
+      `AssertionError: ${'y'.repeat(400)}`,
+    ].join('\n')
+    const pairedOut = extractCheckFailureOutput(longPaired)!
+    const pairedLines = pairedOut.split('\n')
+    expect(pairedLines.length).toBeLessThanOrEqual(MAX_OUTPUT_LINES)
+    expect(pairedOut.length).toBeLessThanOrEqual(MAX_OUTPUT_CHARS)
+    for (const line of pairedLines) {
+      expect(line.length).toBeLessThanOrEqual(MAX_OUTPUT_LINE_CHARS)
+    }
+
+    const manyAnnotationLines = extractAnnotationOutput([
+      {
+        annotation_level: 'failure',
+        path: '.github',
+        start_line: 0,
+        message: Array.from({ length: 10 }, (_, i) => `line ${i}: ${'z'.repeat(200)}`).join('\n'),
+      },
+    ])!
+    expect(manyAnnotationLines.split('\n').length).toBeLessThanOrEqual(MAX_OUTPUT_LINES)
+    expect(manyAnnotationLines.length).toBeLessThanOrEqual(MAX_OUTPUT_CHARS)
   })
 
   it('reads GitHub check failure annotations and falls back to job logs', async () => {

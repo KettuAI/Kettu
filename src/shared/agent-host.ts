@@ -11,6 +11,7 @@ import type {
   MarketAvatarPackAsset,
   PackAvatarBundle,
 } from './avatar-packs'
+import type { GitSwitchContract } from './git-switch'
 import type { IdleArchiveDays } from './idle-archive'
 import type { KettuBuiltinGroup } from './kettu-builtin'
 import type { McpCheck, McpDiscovery, McpDiscoveryRow, McpImportChoice } from './mcp-discovery'
@@ -1582,40 +1583,14 @@ export interface EnvironmentInfo {
   npmPath: string | null
 }
 
-/** How a project or No project group orders its top-level sessions and tasks. */
-export const SESSION_SORT_MODES = ['activity', 'created', 'name', 'custom'] as const
-export type SessionSortMode = (typeof SESSION_SORT_MODES)[number]
-
-/** How the sidebar's Pinned group orders its pinned sessions and tasks. */
-export const PINNED_SESSION_SORT_MODES = ['pin', ...SESSION_SORT_MODES] as const
-export type PinnedSessionSortMode = (typeof PINNED_SESSION_SORT_MODES)[number]
-
-/** Where a pinned top-level session stays in the sidebar. */
-export const SESSION_PIN_SCOPES = ['global', 'project'] as const
-export type SessionPinScope = (typeof SESSION_PIN_SCOPES)[number]
-
-export function isSessionPinScope(value: unknown): value is SessionPinScope {
-  return value === 'global' || value === 'project'
-}
-
-/** Maximum number of row IDs kept in a single custom session order list. */
-export const MAX_SESSION_ORDER = 5000
-
-/** Maximum number of pinned folder keys kept in the custom pinned project order list. */
-export const MAX_PINNED_PROJECT_ORDER = 500
-
-/** Key representing the local host's No project group in `pinnedProjectOrder`. */
-export const PINNED_NO_PROJECT_KEY = 'no-project'
-
-export function isSessionSortMode(value: unknown): value is SessionSortMode {
-  return typeof value === 'string' && (SESSION_SORT_MODES as readonly string[]).includes(value)
-}
-
-export function isPinnedSessionSortMode(value: unknown): value is PinnedSessionSortMode {
-  return (
-    typeof value === 'string' && (PINNED_SESSION_SORT_MODES as readonly string[]).includes(value)
-  )
-}
+import type {
+  HostPinScope,
+  PinnedProjectSortMode,
+  PinnedSessionSortMode,
+  SessionPinScope,
+  SessionSortMode,
+} from './pin-types'
+export * from './pin-types'
 
 export interface Project {
   path: string
@@ -1636,6 +1611,8 @@ export interface Project {
   /** Most recent conversation or workflow task activity timestamp (ms), including archived items. */
   lastActivityAt?: number
   pinnedAt?: number | null // absent on hosts that do not support project pins
+  /** `'sidebar'` when pinned globally in Pinned; absent when unpinned or pinned on its computer. */
+  pinScope?: 'sidebar'
   archivedAt?: number | null // absent on hosts that do not support project archiving
   // Its place in the host's order: null until the user moves a project there, absent on hosts
   // that cannot reorder projects. `projects.list` already gives them in this order.
@@ -1813,7 +1790,7 @@ export interface SessionSummary {
   /** 会话选用的第三方模型服务商；为 null 或缺省表示走默认透传或官方登录。 */
   provider?: SessionProviderView | null
   pinnedAt: number | null // when the user pinned it; a top-level session only
-  pinScope?: SessionPinScope // 'project' keeps it at top of its project; omitted or 'global' means Pinned group
+  pinScope?: SessionPinScope // 'project' top of project/No project; omitted/'global' on its computer; 'sidebar' global Pinned
   archivedAt: number | null // when the user archived it; off the sidebar while set
   acpSessionId: string | null // the harness's own id for it, which its CLI resumes; null until known
   /** Set on untouched bot_main sessions that have no conversation content yet. */
@@ -2414,7 +2391,8 @@ export interface RetrySwitchAgentParams {
 export type SessionCreateWorktree =
   { base: string; branch?: string; repositories?: string[] } | { path: string }
 
-export interface HostContract extends PluginContract, ArtifactEditsContract, GitDiffContract {
+export interface HostContract
+  extends PluginContract, ArtifactEditsContract, GitDiffContract, GitSwitchContract {
   'agents.list': { params: void; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
   'agents.reloadEnvironment': { params: void; result: AgentStatus[] }
@@ -2937,8 +2915,13 @@ export interface HostContract extends PluginContract, ArtifactEditsContract, Git
   'projects.archive': { params: { path: string }; result: Project }
   'projects.unarchive': { params: { path: string }; result: Project }
   'projects.touch': { params: { path: string }; result: void }
-  // A null path pins the No project group.
-  'projects.pin': { params: { path: string | null; pinned: boolean }; result: void }
+  // A null path pins the No project group. `scope` defaults to `'global'` (on its computer).
+  'projects.pin': {
+    params: { path: string | null; pinned: boolean; scope?: HostPinScope }
+    result: void
+  }
+  // Pins or unpins a sidebar project group globally in the top Pinned section.
+  'projects.pinGroup': { params: { id: string; pinned: boolean }; result: ProjectGroup }
   // Puts a project just before another of the same host, or last with a null `before`,
   // optionally assigning or clearing its sidebar project group atomically.
   'projects.move': {
@@ -2954,6 +2937,13 @@ export interface HostContract extends PluginContract, ArtifactEditsContract, Git
   'projects.reorderGroups': { params: { ids: string[] }; result: ProjectGroup[] }
   // Saves the custom order of pinned projects and No project groups in the sidebar's Pinned group.
   'projects.setPinnedOrder': { params: { order: string[] }; result: void }
+  // Updates how the sidebar's Pinned section sorts its pinned projects, optionally saving order.
+  'projects.setPinnedProjectSort': {
+    params: { sort: PinnedProjectSortMode; order?: string[] }
+    result: void
+  }
+  // Saves the custom order of pinned Bots and Bot groups on the local host.
+  'projects.setPinnedBotOrder': { params: { order: string[] }; result: void }
   /**
    * Moves made on another host, with their folders as this computer names them, for the order of
    * pinned projects it keeps. Each is made once, whichever window or device tells of it.
@@ -3284,6 +3274,8 @@ export interface HostContract extends PluginContract, ArtifactEditsContract, Git
   'bots.deleteGroup': { params: { id: string }; result: void }
   'bots.reorderGroups': { params: { ids: string[] }; result: BotGroup[] }
   'bots.setGroup': { params: { botId: string; groupId: string | null }; result: void }
+  'bots.pin': { params: { botId: string; pinned: boolean; scope?: HostPinScope }; result: void }
+  'bots.pinGroup': { params: { id: string; pinned: boolean }; result: BotGroup }
   'bots.uploadAvatar': {
     params: {
       botId: string
@@ -3707,6 +3699,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract, Git
       taskId: string
       title?: string
       pinned?: boolean
+      pinScope?: SessionPinScope
       archived?: boolean
       unread?: boolean
       permissionMode?: WorkflowPermissionMode
@@ -4382,11 +4375,6 @@ export interface HostContract extends PluginContract, ArtifactEditsContract, Git
     params: { projectPath: string; limit?: number; skip?: number; head?: boolean }
     result: BranchGraphPage
   }
-  // Switches to a local branch, or creates it from HEAD and switches to it.
-  'git.switchBranch': {
-    params: { projectPath: string; branch: string; create: boolean }
-    result: GitOperation
-  }
   // Pushes the branch, which has no upstream yet, to one of the repository's remotes and tracks it.
   'git.publishBranch': {
     params: { projectPath: string; remote: string; tags?: string[] }
@@ -4397,10 +4385,9 @@ export interface HostContract extends PluginContract, ArtifactEditsContract, Git
     params: { projectPath: string; message: string; paths: string[] }
     result: GitOperation
   }
+  'git.init': { params: { projectPath: string }; result: GitOperation }
   // Puts the files back as HEAD has them; an untracked or added file is removed.
-  // `entries` identifies exact `(path, status)` records so same-path entries such as a staged
-  // deletion paired with an untracked file are never confused; `paths` alone is refused when
-  // ambiguous.
+  // `entries` names exact `(path, status)` records; `paths` alone is refused when ambiguous.
   'git.discardChanges': {
     params: { projectPath: string; paths?: string[]; entries?: ChangeSelection[] }
     result: GitOperation
@@ -5524,6 +5511,7 @@ export const HOST_METHODS = [
   'projects.unarchive',
   'projects.touch',
   'projects.pin',
+  'projects.pinGroup',
   'projects.move',
   'projects.groups',
   'projects.createGroup',
@@ -5531,6 +5519,8 @@ export const HOST_METHODS = [
   'projects.deleteGroup',
   'projects.reorderGroups',
   'projects.setPinnedOrder',
+  'projects.setPinnedProjectSort',
+  'projects.setPinnedBotOrder',
   'projects.followMoves',
   'projects.setSessionSort',
   'projects.noProject',
@@ -5728,6 +5718,8 @@ export const HOST_METHODS = [
   'bots.deleteGroup',
   'bots.reorderGroups',
   'bots.setGroup',
+  'bots.pin',
+  'bots.pinGroup',
   'bots.uploadAvatar',
   'bots.applyPackAvatar',
   'bots.readAvatar',
@@ -5845,8 +5837,10 @@ export const HOST_METHODS = [
   'git.branches',
   'git.graph',
   'git.switchBranch',
+  'git.createBranchWorktree',
   'git.publishBranch',
   'git.commitChanges',
+  'git.init',
   'git.discardChanges',
   'git.stashes',
   'git.stashPush',

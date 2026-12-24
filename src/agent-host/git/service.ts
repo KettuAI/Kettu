@@ -27,7 +27,6 @@ import {
   type GitTools,
   type IssueLookup,
   type LogCommit,
-  type MergeFailure,
   type PullRequest,
   type PullRequestStackLookup,
   type PullRequestState,
@@ -52,7 +51,7 @@ import { readBranches, readRemoteBranches, readRemotes, remotesFromConfigEntries
 import { createCoalescer, type Coalescer } from './coalesce'
 import { readCommitContext } from './commit-context'
 import { readPullRequestContext, resolvePullRequestBaseRef } from './pull-request-context'
-import { readCheckFailures, readPullRequestFiles } from './pull-request-details'
+import { createPullRequestActions } from './pull-request-actions'
 import { NO_CHOICE } from '../text-encoding/decode'
 import {
   readChanges,
@@ -107,27 +106,22 @@ import {
 } from './pull-request-target'
 import { isProjectOf, type GlabFailureReason } from './gitlab'
 import type { GithubRepo } from './parse'
-import {
-  MERGE_RECHECK_MS,
-  mergePullRequest,
-  readMergeSnapshot,
-  type MergeRequest,
-  type MergeTarget,
-} from './merge'
+import { MERGE_RECHECK_MS } from './merge'
 import {
   assertRenameOldPathsSafe,
   commitFiles,
   createdPullRequest,
   createPullRequest,
   discardFiles,
+  initRepository,
   logOf,
   publishRepository,
   pullRequestUrlIn,
   pull,
   push,
   resolveChangeTargets,
-  switchBranch,
 } from './operations'
+import { createBranchInWorktree, executeSwitchBranch } from './switch'
 import { readUnpushedTags } from './push-tags'
 import { readStashes, stashApply, stashDrop, stashPop, stashPush } from './stash'
 import { createReferenceWatcher, REFERENCE_REFRESH_MS } from './references'
@@ -2273,6 +2267,7 @@ export function createGitService(
     } = await readChanges(exec, status.projectPath, status.head.oid === null, {
       limit: null,
       lineCounts: options?.lineCounts ?? false,
+      repoRoot: status.repo?.root,
     })
     return {
       files: resolveChangeTargets(changes, submodules, targets),
@@ -2302,41 +2297,6 @@ export function createGitService(
     const tools = await getTools()
     if (tools.gh.state === 'not-installed') throw new Error(t('git.ghMissing'))
     if (tools.gh.state === 'signed-out') throw new Error(t('git.ghSignedOut'))
-  }
-
-  const merges = new Map<string, { request: MergeRequest; result: Promise<PullRequest> }>()
-
-  function sameMerge(a: MergeRequest, b: MergeRequest): boolean {
-    return (
-      a.headOid === b.headOid &&
-      a.base === b.base &&
-      a.method === b.method &&
-      Boolean(a.deleteBranch) === Boolean(b.deleteBranch)
-    )
-  }
-
-  /** The checked out branch's pull request, which must be the one at `url`. */
-  async function mergeTarget(
-    projectPath: string,
-    url: string,
-  ): Promise<{ branch: string; cwd: string; target: MergeTarget }> {
-    const pr = await api.currentPullRequest(projectPath)
-    const found = lookup(projectPath)
-    const status = found ? resolveState(found).status : null
-    const branch = status?.head.branch ?? null
-    const gitlab = pr?.provider === 'gitlab' ? (status?.remote?.gitlab ?? null) : null
-    if (
-      !pr ||
-      pr.url !== url ||
-      !status?.repo ||
-      branch === null ||
-      (pr.provider === 'gitlab' && !gitlab)
-    ) {
-      const data: MergeFailure = { reason: 'stale' }
-      throw new HostError('conflict', t('git.merge.stale'), data)
-    }
-    if (!gitlab) await requireGh()
-    return { branch, cwd: status.repo.root, target: { pr, gitlab, env: env ?? {} } }
   }
 
   /** Shows `pr` as `branch`'s, unless another branch or pull request took its place meanwhile. */
@@ -2377,20 +2337,31 @@ export function createGitService(
     await invalidateRefresh(state)
   }
 
-  async function runMerge(projectPath: string, request: MergeRequest): Promise<PullRequest> {
-    const { branch, cwd, target } = await mergeTarget(projectPath, request.url)
-    const outcome = await mergePullRequest(exec, cwd, target, request, recheckMs)
-    if (outcome.pr) showMergeState(projectPath, branch, outcome.pr)
-    if (!outcome.ok) throw outcome.error
-    const found = lookup(projectPath)
-    if (found) {
+  const prActions = createPullRequestActions({
+    exec,
+    env,
+    recheckMs,
+    currentPullRequest: (projectPath) => api.currentPullRequest(projectPath),
+    statusOf: (projectPath) => {
+      const found = lookup(projectPath)
+      return found ? resolveState(found).status : null
+    },
+    knownStatusOf: async (projectPath) => {
+      const found = lookup(projectPath)
+      return found ? knownStatus(found) : null
+    },
+    requireGh,
+    showMergeState,
+    onMerged: (projectPath, pr) => {
+      const found = lookup(projectPath)
+      if (!found) return
       const state = resolveState(found)
       invalidateBranchListFor(state)
-      background(fetchMergedBase(state, outcome.pr))
+      background(fetchMergedBase(state, pr))
       if (isLive(state)) background(requestPoll(state, true))
-    }
-    return outcome.pr
-  }
+    },
+    track,
+  })
 
   async function knownStatus(state: ProjectState): Promise<GitStatus> {
     const active = resolveState(state)
@@ -2748,11 +2719,44 @@ export function createGitService(
       })
     },
 
-    switchBranch(projectPath, branch, create) {
-      return exclusive(projectPath, (status) => {
-        checkWorkingTree(status)
-        return switchBranch(exec, status.projectPath, branch, create)
+    switchBranch(projectPath, branch, create, options) {
+      return exclusive(projectPath, async (status) => {
+        const root = checkWorkingTree(status)
+        const unborn = status.head.oid === null
+        const hasUntracked = status.changes.untracked > 0
+        const hasChanges =
+          status.changes.staged + status.changes.unstaged + status.changes.untracked > 0
+        const outcome = await executeSwitchBranch(exec, root, {
+          branch,
+          create,
+          ...(options ?? {}),
+          hasChanges,
+          hasUntracked,
+          unborn,
+          readChanges: () => readChanges(exec, root, unborn).then((res) => res.files),
+        })
+        return outcome.log
       })
+    },
+
+    createBranchWorktree(projectPath, params) {
+      return locked(projectPath, async (status) => {
+        const root = checkWorkingTree(status)
+        const unborn = status.head.oid === null
+        const hasUntracked = status.changes.untracked > 0
+        const hasChanges =
+          status.changes.staged + status.changes.unstaged + status.changes.untracked > 0
+        const base = !status.head.detached && status.head.branch ? status.head.branch : 'HEAD'
+        return createBranchInWorktree(exec, root, {
+          branch: params.branch,
+          bringChanges: params.bringChanges ?? false,
+          hasChanges,
+          hasUntracked,
+          unborn,
+          ...(params.stashMessage !== undefined ? { stashMessage: params.stashMessage } : {}),
+          createWorktree: (branch) => params.createWorktree(root, branch, base),
+        })
+      }).then(({ status, value }) => ({ status, ...value }))
     },
 
     publishBranch(projectPath, remote, tags) {
@@ -2781,6 +2785,8 @@ export function createGitService(
         return commitFiles(exec, root, message, files)
       })
     },
+
+    init: (projectPath) => exclusive(projectPath, (status) => initRepository(exec, status)),
 
     discardChanges(projectPath, targets) {
       return exclusive(projectPath, async (status) => {
@@ -2881,42 +2887,10 @@ export function createGitService(
       }
     },
 
-    async mergeOptions(projectPath, url) {
-      const { branch, cwd, target } = await mergeTarget(projectPath, url)
-      const { pr, options } = await readMergeSnapshot(exec, cwd, target, recheckMs)
-      showMergeState(projectPath, branch, pr)
-      return options
-    },
-
-    mergePullRequest(projectPath, request) {
-      const running = merges.get(request.url)
-      if (running) {
-        return sameMerge(running.request, request)
-          ? running.result
-          : Promise.reject(new HostError('busy', t('git.merge.running')))
-      }
-      const result = track(runMerge(projectPath, request)).finally(() => {
-        merges.delete(request.url)
-      })
-      merges.set(request.url, { request, result })
-      return result
-    },
-
-    async checkFailures(projectPath, url) {
-      const { cwd, target } = await mergeTarget(projectPath, url)
-      const pr = await api.currentPullRequest(projectPath)
-      if (!pr || pr.url !== url) return []
-      return readCheckFailures(exec, cwd, pr, target.gitlab, target.env)
-    },
-
-    async pullRequestFiles(projectPath, url) {
-      const { cwd, target } = await mergeTarget(projectPath, url)
-      const found = lookup(projectPath)
-      const status = found ? await knownStatus(found) : null
-      const pr = await api.currentPullRequest(projectPath)
-      if (!pr || pr.url !== url || !status) return { baseOid: null, headOid: null, files: [] }
-      return readPullRequestFiles(exec, cwd, pr, status, target.gitlab, target.env)
-    },
+    mergeOptions: (projectPath, url) => prActions.mergeOptions(projectPath, url),
+    mergePullRequest: (projectPath, request) => prActions.mergePullRequest(projectPath, request),
+    checkFailures: (projectPath, url) => prActions.checkFailures(projectPath, url),
+    pullRequestFiles: (projectPath, url) => prActions.pullRequestFiles(projectPath, url),
 
     async commit(projectPath, oid) {
       const state = await resolveProject(projectPath)
@@ -2957,7 +2931,11 @@ export function createGitService(
       }
       const loadKey = `${seq}\0${fingerprint}\0${refsEpoch}\0${worktreeEpoch}`
       return dedupeInFlight(active.changesLoads, loadKey, async () => {
-        const files = (await readChanges(exec, active.projectPath, status.head.oid === null)).files
+        const files = (
+          await readChanges(exec, active.projectPath, status.head.oid === null, {
+            repoRoot: status.repo?.root,
+          })
+        ).files
         if (
           active.seq === seq &&
           active.fingerprint === fingerprint &&
@@ -3130,8 +3108,15 @@ export function createGitService(
           const remotes = await readRemotes(exec, status.repo!.root, gitlabOptions)
           return { remotes, configSignature: active.cache.config?.signature ?? '' }
         }
+        const defaultBaseRef =
+          status.remote && status.defaultBranch
+            ? `refs/remotes/${status.remote.name}/${status.defaultBranch}`
+            : null
         const [branches, remoteBranches, remotesRead] = await Promise.all([
-          readBranches(exec, status.repo!.root),
+          readBranches(exec, status.repo!.root, {
+            defaultBranch: status.defaultBranch,
+            defaultBaseRef,
+          }),
           readRemoteBranches(exec, status.repo!.root),
           readRemotesFromCache(),
         ])

@@ -25,8 +25,9 @@ import { parseNameStatus, parseNumstat, withLineCounts } from './parse'
 import { resolvePullRequestBaseRef } from './pull-request-context'
 
 const MAX_FAILED_CHECKS = 5
-const MAX_OUTPUT_LINE_CHARS = 160
-const MAX_OUTPUT_LINES = 2
+export const MAX_OUTPUT_LINE_CHARS = 160
+export const MAX_OUTPUT_LINES = 2
+export const MAX_OUTPUT_CHARS = 280
 const TRACE_TAIL_BYTES = 128 * 1024
 
 // eslint-disable-next-line no-control-regex
@@ -64,6 +65,11 @@ function clipLine(line: string): string {
   return line.length > MAX_OUTPUT_LINE_CHARS ? `${line.slice(0, MAX_OUTPUT_LINE_CHARS - 1)}…` : line
 }
 
+function finalizeOutput(lines: readonly string[]): string {
+  const joined = lines.slice(0, MAX_OUTPUT_LINES).map(clipLine).join('\n')
+  return joined.length > MAX_OUTPUT_CHARS ? `${joined.slice(0, MAX_OUTPUT_CHARS - 1)}…` : joined
+}
+
 function cleanLogLine(raw: string): string {
   const stripped = raw
     .replace(ANSI_RE, '')
@@ -97,9 +103,9 @@ export function extractAnnotationOutput(rawAnnotations: unknown): string | null 
     const line = typeof entry.start_line === 'number' && entry.start_line > 0 ? entry.start_line : 0
     if (path && path !== '.github') {
       const loc = line > 0 ? `${shortPath(path)}:${line}` : shortPath(path)
-      return [clipLine(loc), clipLine(msgLines[0]!)].join('\n')
+      return finalizeOutput([loc, msgLines[0]!])
     }
-    return msgLines.slice(0, MAX_OUTPUT_LINES).map(clipLine).join('\n')
+    return finalizeOutput(msgLines)
   }
   return null
 }
@@ -123,17 +129,17 @@ export function extractCheckFailureOutput(rawLog: string): string | null {
     // Pair an assertion/error line with an immediately preceding file:line location when present.
     const prev = i > 0 ? pool[i - 1]! : null
     if (prev && FILE_LOCATION_RE.test(prev) && !FILE_LOCATION_RE.test(line)) {
-      return [clipLine(prev), clipLine(line)].join('\n')
+      return finalizeOutput([prev, line])
     }
     // Or pair a file:line header with the immediately following error description line.
     const next = i + 1 < pool.length ? pool[i + 1]! : null
     if (FILE_LOCATION_RE.test(line) && next && ERROR_SIGNAL_RE.test(next)) {
-      return [clipLine(line), clipLine(next)].join('\n')
+      return finalizeOutput([line, next])
     }
-    return clipLine(line)
+    return finalizeOutput([line])
   }
 
-  return clipLine(pool[pool.length - 1]!)
+  return finalizeOutput([pool[pool.length - 1]!])
 }
 
 async function readGithubCheckFailure(
@@ -146,7 +152,7 @@ async function readGithubCheckFailure(
   summary: string | null | undefined,
 ): Promise<CheckRunFailure | null> {
   if (summary && summary.trim() !== '') {
-    return { name, url, output: clipLine(redactSensitiveLog(summary.trim())) }
+    return { name, url, output: finalizeOutput([redactSensitiveLog(summary.trim())]) }
   }
   const jobId = extractJobIdFromUrl(url)
   if (jobId) {

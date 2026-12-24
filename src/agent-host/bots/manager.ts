@@ -972,6 +972,7 @@ export class BotManager {
     this.groups = new BotGroups({
       userDataPath: this.deps.userDataPath,
       log: this.deps.log,
+      now: () => this.now(),
       load: () => this.load(),
       hasBot: (botId) => this.bots.has(botId),
       changed: (state) => this.deps.emit({ type: 'bot.groupsChanged', state }),

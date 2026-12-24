@@ -14,6 +14,7 @@ import type { ChangedFile } from '@shared/git'
 import { conflictsFirst } from '@renderer/features/git/change-order'
 import { openChangeDiff } from '@renderer/features/git/open-change-diff'
 import { usePullRequestFilesByUrl } from '@renderer/features/git/pane/pr-data'
+import { buildGitFileTree, flattenGitFileTree } from '@renderer/features/git/parts/file-tree-model'
 import { useChanges, useCommit } from '@renderer/features/git/use-git-data'
 import { dialogOpen } from '@renderer/lib/overlay-layers'
 import { diffId, diffKey, type DiffTarget } from '@renderer/stores/files'
@@ -68,11 +69,16 @@ export function useDiffFiles(projectPath: string, diff: DiffTarget, steps: boole
     if (!listed) return null
     const byPath = new Map<string, ChangedFile>()
     // One path can be listed twice, taken out of the index and there untracked; its diff is one.
-    for (const file of ref === null ? conflictsFirst(listed) : listed) {
+    const ordered = isPrDiff
+      ? flattenGitFileTree(buildGitFileTree(listed))
+      : ref === null
+        ? conflictsFirst(listed)
+        : listed
+    for (const file of ordered) {
       if (!byPath.has(file.path)) byPath.set(file.path, file)
     }
     return [...byPath.values()]
-  }, [listed, ref])
+  }, [listed, ref, isPrDiff])
 
   return useMemo(() => {
     const at = files?.findIndex((file) => file.path === path) ?? -1

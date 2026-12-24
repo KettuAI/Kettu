@@ -99,7 +99,11 @@ export function PrMergeDock({
 
   const busy = merging
   const deleteBranch = chosenDelete?.url === pr.url ? chosenDelete.value : savedDeleteBranch(pr)
-  const canDeleteBranch = pr.crossRepository !== true && pr.head !== '' && pr.head !== pr.base
+  const canDeleteBranch =
+    pr.crossRepository !== true &&
+    pr.head !== '' &&
+    pr.head !== pr.base &&
+    pr.head !== status.defaultBranch
   const effectiveDelete = canDeleteBranch && deleteBranch
   const buttonLabel = method ? mergeMethodText(pr, method) : t('merge.action')
 

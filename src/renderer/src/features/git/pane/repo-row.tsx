@@ -26,7 +26,7 @@ export function RepoRow({
   item: MergedRepositoryItem
   selected?: boolean
   highlighted?: boolean
-  /** Shows the leading checkmark column for the Git pane switcher. */
+  /** Shows the trailing checkmark when selected in the Git pane switcher. */
   showCheck?: boolean
   id?: string
   role?: 'option'
@@ -65,18 +65,12 @@ export function RepoRow({
       }}
       title={item.root}
       className={cn(
-        'group/repo grid items-center gap-x-2 gap-y-0.5 rounded-lg px-2 py-1.5 text-left transition-colors duration-(--duration-fast) outline-none select-none',
-        showCheck ? 'grid-cols-[14px_minmax(0,1fr)_auto]' : 'grid-cols-[minmax(0,1fr)_auto]',
+        'group/repo grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5 rounded-lg px-2 py-1.5 text-left transition-colors duration-(--duration-fast) outline-none select-none',
         disabled
           ? 'cursor-not-allowed opacity-50'
           : 'cursor-pointer hover:bg-selected focus-visible:bg-selected data-highlighted:bg-selected',
       )}
     >
-      {showCheck && (
-        <span className="row-span-2 grid place-items-center text-primary">
-          {selected && <Glyph icon={Tick02Icon} size={13} />}
-        </span>
-      )}
       <span className="flex min-w-0 items-center gap-1.5 whitespace-nowrap">
         <span className="max-w-[58%] shrink-0 truncate text-control font-medium text-primary">
           {item.name}
@@ -95,12 +89,7 @@ export function RepoRow({
           </span>
         )}
       </span>
-      <span
-        className={cn(
-          'row-span-2 flex shrink-0 items-center gap-1.75 text-hint text-tertiary tabular',
-          showCheck ? 'col-start-3' : 'col-start-2',
-        )}
-      >
+      <span className="col-start-2 row-span-2 flex shrink-0 items-center gap-1.75 text-hint text-tertiary tabular">
         {!item.missing && item.ahead > 0 && (
           <span
             className="inline-flex items-center gap-px"
@@ -127,13 +116,11 @@ export function RepoRow({
             {item.changed}
           </span>
         )}
-      </span>
-      <span
-        className={cn(
-          'flex min-w-0 items-center gap-1 text-caption whitespace-nowrap text-tertiary',
-          showCheck ? 'col-start-2' : 'col-start-1',
+        {showCheck && selected && (
+          <Glyph icon={Tick02Icon} size={13} className="shrink-0 text-primary" />
         )}
-      >
+      </span>
+      <span className="col-start-1 flex min-w-0 items-center gap-1 text-caption whitespace-nowrap text-tertiary">
         <Glyph icon={GitBranchIcon} size={11} className="shrink-0 text-placeholder" />
         <span className="min-w-0 truncate font-mono">{branchText}</span>
       </span>

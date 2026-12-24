@@ -1291,11 +1291,22 @@ export async function pinSession(
   pinned: boolean,
   scope?: SessionPinScope,
 ): Promise<void> {
+  const summary = useSessionsStore.getState().byId[sessionId]
+  const hostId = summary ? hostOfSession(summary) : sessionHost(sessionId)
+  const supportsSidebar = useProjectsStore.getState().noProjects[hostId ?? '']?.sidebarPins === true
+  const wireScope =
+    pinned && scope !== undefined
+      ? scope === 'sidebar' && !supportsSidebar
+        ? undefined
+        : scope
+      : undefined
   await host(
     'sessions.pin',
-    pinned && scope !== undefined ? { sessionId, pinned, scope } : { sessionId, pinned },
+    pinned && wireScope !== undefined
+      ? { sessionId, pinned, scope: wireScope }
+      : { sessionId, pinned },
   )
-  if (pinned && scope !== 'project') {
+  if (pinned && wireScope !== 'project') {
     expandPinnedGroup()
   }
 }

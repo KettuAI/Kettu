@@ -95,23 +95,23 @@ export async function pushNow(
     /** The caller tells itself of a push the remote refused for having newer commits. */
     quietRefusal?: boolean
   },
-): Promise<void> {
+): Promise<boolean> {
   const state = useGitStore.getState()
   const status = state.status[projectPath]
-  if (!status || state.running[projectPath] || state.checkingPush[projectPath]) return
+  if (!status || state.running[projectPath] || state.checkingPush[projectPath]) return false
   if (status.push?.kind === 'noRemote') {
     options?.onBeforeDialog?.()
     openGitDialog(projectPath, { kind: 'publishRepo' })
-    return
+    return false
   }
   const target = pushTargetOf(status)
   if (target?.setUpstream) {
     options?.onBeforeDialog?.()
     openGitDialog(projectPath, { kind: 'publishBranch' })
-    return
+    return false
   }
   const request = pushRequest(status)
-  if (!request || request.kind !== 'push') return
+  if (!request || request.kind !== 'push') return false
 
   const toDefaultBranch = pushesToDefault(status, 'push')
   let tags: PushTag[]
@@ -127,10 +127,10 @@ export async function pushNow(
   }
 
   const after = useGitStore.getState()
-  if (after.running[projectPath]) return
+  if (after.running[projectPath]) return false
   const latest = after.status[projectPath]
   if (latest) {
-    if (latest.head.branch !== status.head.branch) return
+    if (latest.head.branch !== status.head.branch) return false
     const latestTarget = pushTargetOf(latest)
     if (
       !latestTarget ||
@@ -138,7 +138,7 @@ export async function pushNow(
       latestTarget.remote !== request.remote ||
       latestTarget.branch !== request.branch
     ) {
-      return
+      return false
     }
   }
 
@@ -151,14 +151,15 @@ export async function pushNow(
       toDefaultBranch,
       tags,
     })
-    return
+    return false
   }
   const quiet = options?.quietRefusal ?? false
-  if (await runStep(projectPath, request, { quietFailure: quiet })) return
+  if (await runStep(projectPath, request, { quietFailure: quiet })) return true
   const failed = useGitStore.getState().failed[projectPath]
   if (quiet && failed && (failed.busy || !refusedForNewCommits(failed.log))) {
     show(projectPath, failureNote(request, failed.log, failed.busy))
   }
+  return false
 }
 
 /**

@@ -241,6 +241,14 @@ export function summaryOf(task: TaskRecord): TaskSummary {
     worktreePath: main?.worktree?.path ?? null,
     agents,
     pinnedAt: task.pinnedAt,
+    ...(task.pinnedAt !== null
+      ? {
+          pinScope:
+            task.pinScope === 'project' || task.pinScope === 'sidebar'
+              ? task.pinScope
+              : ('global' as const),
+        }
+      : {}),
     archivedAt: task.archivedAt,
     unread: task.unread,
     ...(task.manualUnread ? { manualUnread: true as const } : {}),

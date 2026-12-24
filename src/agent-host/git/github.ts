@@ -957,11 +957,13 @@ export function redactSensitiveLog(text: string): string {
       /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
       '[REDACTED_PRIVATE_KEY]',
     )
-    .replace(/(Authorization:\s*(?:Bearer|Basic|token|Digest)\s+)[^\s"']+/gi, '$1[REDACTED]')
+    .replace(/(Authorization:\s*(?:Bearer|Basic|token|Digest|OAuth)\s+)[^\s"']+/gi, '$1[REDACTED]')
+    .replace(/((?:PRIVATE-TOKEN|JOB-TOKEN|X-Auth-Token):\s*)[^\s"']+/gi, '$1[REDACTED]')
     .replace(/((?:https?|git|ssh):\/\/[^/\s:@]+:)[^@\s/]+(@)/gi, '$1[REDACTED]$2')
     .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_JWT]')
     .replace(/\bgh[pousr]_[A-Za-z0-9_]{12,}\b/g, '[REDACTED_TOKEN]')
     .replace(/\bgithub_pat_[A-Za-z0-9_]{16,}\b/g, '[REDACTED_TOKEN]')
+    .replace(/\bgl(?:pat|rt|dt|cbt|ft|soat|as)-[A-Za-z0-9_-]{12,}\b/g, '[REDACTED_TOKEN]')
     .replace(/\bsk-[A-Za-z0-9_-]{16,}\b/g, '[REDACTED_KEY]')
     .replace(/\bAKIA[0-9A-Z]{16}\b/g, '[REDACTED_AWS_KEY]')
     .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, '[REDACTED_KEY]')

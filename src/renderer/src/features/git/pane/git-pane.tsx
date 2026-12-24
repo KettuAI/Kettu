@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import {
   Cancel01Icon,
   FolderAddIcon,
@@ -8,7 +8,7 @@ import {
   Search01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { changedFileCount, GIT_CHANGES_LIMIT } from '@shared/git'
+import { changedFileCount, GIT_CHANGES_LIMIT, type ChangedFile } from '@shared/git'
 import { emitAppEvent } from '@renderer/app/events'
 import { Button } from '@renderer/components/ui/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
@@ -21,6 +21,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { PaneBody, PaneEmpty, PaneIcon } from '@renderer/features/shell/panel-button'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
+import { isMod } from '@renderer/lib/platform'
 import {
   addProjectRepository,
   cancelProjectDeepScan,
@@ -64,19 +65,23 @@ import { HistoryPage } from '../history/history-page'
 import { useHistoryScope } from '../history/history-scope'
 import { useHistorySearch } from '../history/history-search'
 import { useHistoryGraph } from '../history/use-history-graph'
+import { openChangeDiff } from '../open-change-diff'
 import { GitBar, GitNotice } from '../parts/bar'
+import { GitIconButton } from '../parts/button'
 import { cappedCount } from '../parts/capped-count'
 import { pushRefused } from '../sync'
-import { useChanges } from '../use-git-data'
+import { useChanges, useStashes } from '../use-git-data'
+import { ChangesMoreItems } from './changes-more-menu'
 import { ChangesPage } from './changes-page'
-import { CommitBox } from './commit-box'
+import { useChangesViewPrefs } from './changes-view-prefs'
+import { CommitBox, type CommitBoxHandle } from './commit-box'
 import { committable, followChanges } from './commit-selection'
 import { PaneHeader, type PaneRepoContext } from './pane-header'
 import { RefusedPush, SyncButton } from './pane-sync'
 import { prPageHasPrimaryAction } from './pr-data'
 import { PrHeaderTools, PullRequestPage } from './pr-page'
 import { formatDeepScanProgress, notifyDeepScanResult } from './repo-discovery'
-import { StashSection } from './stash-section'
+import { useSessionTouchedPaths } from './session-changes'
 
 /**
  * The side panel's Git pane: a header with the branch and how it stands to its remote, and three
@@ -279,19 +284,26 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
   const isGitLab = !status?.remote?.github && !!status?.remote?.gitlab
   const tab = useGitStore((s) => s.paneTab[panel] ?? 'changes')
   const failed = useGitStore((s) => (activeRepoRoot ? (s.failed[activeRepoRoot] ?? null) : null))
-  const textarea = useRef<HTMLTextAreaElement>(null)
+  const commitBoxRef = useRef<CommitBoxHandle>(null)
+  const selectedFileRef = useRef<ChangedFile | null>(null)
   const [rescanning, setRescanning] = useState(false)
   const [deepScanPending, setDeepScanPending] = useState(false)
   const [cancellingDeepScan, setCancellingDeepScan] = useState(false)
   const [pickingFolder, setPickingFolder] = useState(false)
   const [browsingRemote, setBrowsingRemote] = useState(false)
-  const [stashTrigger, setStashTrigger] = useState(0)
   const deepScanProgress = useGitStore((s) => (ownerPath ? (s.deepScan[ownerPath] ?? null) : null))
   const isDeepScanning = deepScanPending || deepScanProgress !== null
   const ownerRemoteHostId = ownerPath ? hostOfPath(ownerPath) : null
   const repo = !!status?.repo
   const changesPath = status?.projectPath ?? activeRepoRoot ?? ''
   const changes = useChanges(changesPath, repo)
+  const stashes = useStashes(changesPath, repo && tab === 'changes')
+  const viewPrefs = useChangesViewPrefs()
+  const sessionTouchedPaths = useSessionTouchedPaths(
+    sessionId,
+    status?.repo?.root ?? changesPath,
+    projectPath,
+  )
   const [historyScope, setHistoryScope] = useHistoryScope()
   const historyGraph = useHistoryGraph({
     projectPath: changesPath,
@@ -332,6 +344,9 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
   }
   const files = changes.data
   const tickable = files ? committable(files).length : 0
+  const hasConflicts =
+    (status?.changes.conflicted ?? 0) > 0 ||
+    (files?.some((file) => file.status === 'conflicted') ?? false)
   // The list stops at its limit, so what lies past it is counted by the status.
   const count = status
     ? files && files.length < GIT_CHANGES_LIMIT
@@ -342,6 +357,34 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
   const askToRebase = (): void => {
     const text = status && handOffText('handOffRebase', status, pr, files, t)
     if (text) handOff(text)
+  }
+  const focusCommit = useCallback(() => {
+    commitBoxRef.current?.focus()
+  }, [])
+  const handleSelectFile = useCallback((file: ChangedFile | null) => {
+    selectedFileRef.current = file
+  }, [])
+  const handleCompareAll = (): void => {
+    if (!status || !files || files.length === 0) return
+    const current = selectedFileRef.current
+    const target =
+      (current &&
+        files.find((file) => file.path === current.path && file.status === current.status)) ??
+      files[0]!
+    const isSubRepo = !sameRepoPath(status.projectPath, projectPath)
+    openChangeDiff(status, target, null, {
+      preview: true,
+      fromPanel: true,
+      ...(isSubRepo ? { panelProjectPath: projectPath } : {}),
+    })
+  }
+  const handleChangesKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (tab !== 'changes' || hasConflicts || tickable === 0) return
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return
+    if (event.key === 'Enter' && isMod(event)) {
+      event.preventDefault()
+      commitBoxRef.current?.submit(event.shiftKey ? 'push' : 'commit')
+    }
   }
 
   const handleEmptyRescan = async (): Promise<void> => {
@@ -418,12 +461,6 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
       setPickingFolder(false)
     }
   }
-
-  const activeRepoName =
-    repoContext && activeRepoRoot
-      ? (repoItems.find((item) => sameRepoPath(item.root, activeRepoRoot))?.name ??
-        repoPathBasename(activeRepoRoot))
-      : null
 
   const emptyProgressText = deepScanProgress
     ? formatDeepScanProgress(t, deepScanProgress)
@@ -581,7 +618,16 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
                 )
               }
               tools={
-                tab === 'history' && !historySearchOpen && !historyEmpty ? (
+                tab === 'changes' ? (
+                  count > 0 && (
+                    <GitIconButton
+                      icon={GitCompareIcon}
+                      label={t('pane.changes.compareAll')}
+                      disabled={!files || files.length === 0}
+                      onClick={handleCompareAll}
+                    />
+                  )
+                ) : tab === 'history' && !historySearchOpen && !historyEmpty ? (
                   <div className="flex h-(--control-height) items-center gap-0.5">
                     <HistoryScopePicker scope={historyScope} onScopeChange={setHistoryScope} />
                     <HistorySearchButton onClick={historySearch.openSearch} />
@@ -590,19 +636,35 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
                   <PrHeaderTools status={status} pr={pr} gh={gh} />
                 ) : null
               }
+              more={
+                tab === 'changes' ? (
+                  <ChangesMoreItems
+                    status={status}
+                    files={files}
+                    changesError={changes.error}
+                    stashes={stashes.data ?? []}
+                    prefs={viewPrefs}
+                    onStashDone={stashes.refresh}
+                  />
+                ) : null
+              }
             />
             {refused && <RefusedPush status={status} onRebase={askToRebase} />}
             {status.stale && <GitNotice tone="warn">{t('pane.stale')}</GitNotice>}
-            <div className="flex min-h-0 flex-1 flex-col">
-              <TabsContent value="changes" className={PAGE}>
+            <div className="flex min-h-0 flex-1 flex-col" onKeyDown={handleChangesKeyDown}>
+              <TabsContent value="changes" className={CHANGES_PAGE}>
                 <ChangesPage
                   key={status.projectPath}
                   panel={panel}
                   panelProjectPath={projectPath}
+                  sessionId={sessionId}
                   status={status}
                   changes={changes}
-                  textarea={textarea}
-                  onRequestStash={() => setStashTrigger((n) => n + 1)}
+                  flat={viewPrefs.flat}
+                  groupBySession={viewPrefs.groupBySession}
+                  sessionTouchedPaths={sessionTouchedPaths}
+                  focusCommit={focusCommit}
+                  onSelectFile={handleSelectFile}
                   onHandOff={handOff}
                 />
               </TabsContent>
@@ -629,25 +691,14 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
                   onHandOff={handOff}
                 />
               </TabsContent>
-              {/* Siblings need distinct keys, or React loses track of one and leaves its bar behind. */}
-              {tab === 'changes' && (
-                <StashSection
-                  key={`stash:${status.projectPath}`}
-                  status={status}
-                  files={files}
-                  changesError={changes.error}
-                  saveTrigger={stashTrigger}
-                />
-              )}
-              {tab === 'changes' && tickable > 0 && (
+              {tab === 'changes' && !hasConflicts && tickable > 0 && (
                 <CommitBox
                   key={`commit:${status.projectPath}`}
+                  ref={commitBoxRef}
                   status={status}
                   files={files}
                   changesError={changes.error}
                   panel={panel}
-                  textarea={textarea}
-                  repoName={activeRepoName}
                 />
               )}
             </div>
@@ -671,7 +722,7 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
   )
 }
 
-const PAGE = 'flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain pt-2'
+const CHANGES_PAGE = 'flex min-h-0 flex-1 flex-col overflow-hidden'
 
 function Loading() {
   return (

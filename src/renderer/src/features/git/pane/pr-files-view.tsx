@@ -1,22 +1,21 @@
-import { useMemo } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { ArrowLeft01Icon, LinkSquare02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { isMergeRequest, type ChangedFile, type GitStatus, type PullRequest } from '@shared/git'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { openSessionLink, useLinkSessionId } from '@renderer/features/session/open-link'
 import { isMod } from '@renderer/lib/platform'
+import { diffId } from '@renderer/stores/files'
 import { sameRepoPath } from '@renderer/stores/project-repos'
+import { shownPanel, useViewStore } from '@renderer/stores/view'
 import { openChangeDiff } from '../open-change-diff'
 import { GitButton, GitIconButton } from '../parts/button'
-import { LineCounts } from '../parts/counts'
-import { GitFileLabel, GitRowEnd, GitRowMain } from '../parts/list'
-import { gitRowsGlide, moveInGitList } from '../parts/list-rows'
-import { useIsShownDiff } from '../shown-diff'
+import { GitFileTree } from '../parts/file-tree'
 import { usePullRequestFiles } from './pr-data'
 
 /**
- * The changed files of a pull/merge request, opened from the PR list row. Clicking a file opens
- * its two-ref diff (merge-base to head) with cross-file F7 stepping.
+ * The changed files of a pull/merge request, using the shared Changes folder tree without
+ * checkboxes. Single click opens a preview diff (merge-base to head) with cross-file F7 stepping.
  */
 export function PrFilesView({
   status,
@@ -42,24 +41,45 @@ export function PrFilesView({
     ? status.projectPath
     : undefined
 
+  const shown = useViewStore((s) => {
+    const activePanel = shownPanel(s)
+    return activePanel !== null ? (s.sideDoc[activePanel] ?? null) : null
+  })
+  const diffPrefix = useMemo(
+    () =>
+      `diff:${diffId({
+        path: '',
+        ref: headRef,
+        ...(baseRef ? { baseRef } : {}),
+        ...(repoPath ? { repoPath } : {}),
+      })}`,
+    [headRef, baseRef, repoPath],
+  )
+  const shownPath = shown && shown.startsWith(diffPrefix) ? shown.slice(diffPrefix.length) : null
+  const [picked, setPicked] = useState<{ key: string; shown: string | null } | null>(null)
+  const pickedKey = picked && picked.shown === shownPath ? picked.key : null
+
   const filesUrl = useMemo(() => {
     const clean = pr.url.replace(/\/+$/, '')
     return mr ? `${clean}/diffs` : `${clean}/files`
   }, [pr.url, mr])
 
-  const openFile = (file: ChangedFile): void => {
-    if (canOpenLocalDiff) {
-      openChangeDiff(status, file, headRef, {
-        preview: true,
-        fromPanel: true,
-        baseRef,
-        prUrl: pr.url,
-        panelProjectPath,
-      })
-      return
-    }
-    openSessionLink(filesUrl, sessionId)
-  }
+  const openFile = useCallback(
+    (file: ChangedFile, options: { preview: boolean }): void => {
+      if (canOpenLocalDiff) {
+        openChangeDiff(status, file, headRef, {
+          preview: options.preview,
+          fromPanel: true,
+          baseRef,
+          prUrl: pr.url,
+          panelProjectPath,
+        })
+        return
+      }
+      openSessionLink(filesUrl, sessionId)
+    },
+    [canOpenLocalDiff, status, headRef, baseRef, pr.url, panelProjectPath, filesUrl, sessionId],
+  )
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -77,7 +97,7 @@ export function PrFilesView({
           <span className="shrink-0 pr-1.5 text-small text-tertiary tabular">{count}</span>
         )}
       </header>
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      <div className="flex min-h-0 flex-1 flex-col">
         {loading ? (
           <div className="flex flex-col gap-2 px-3.5 py-3" aria-busy="true">
             <Skeleton className="h-4 w-3/4" />
@@ -99,56 +119,18 @@ export function PrFilesView({
             <b className="kg-pr-empty__title">{t('pane.pr.noChangedFiles')}</b>
           </div>
         ) : (
-          <div className="px-1.5 py-1">
-            <div ref={gitRowsGlide} className="kg-list" onKeyDown={moveInGitList}>
-              {files.map((file) => (
-                <PrFileRow
-                  key={`${file.oldPath ?? ''}:${file.path}`}
-                  file={file}
-                  refOid={headRef}
-                  baseRef={baseRef}
-                  repoPath={repoPath}
-                  onOpen={() => openFile(file)}
-                />
-              ))}
-            </div>
-          </div>
+          <GitFileTree
+            files={files}
+            mode="tree"
+            selectedKey={pickedKey}
+            selectedFilePath={shownPath}
+            onSelectKey={(key) => setPicked({ key, shown: shownPath })}
+            onOpenFile={openFile}
+            resetKey={`${status.projectPath}\0${pr.url}\0${headRef ?? ''}`}
+            aria-label={t('pane.pr.changedFiles')}
+          />
         )}
       </div>
-    </div>
-  )
-}
-
-function PrFileRow({
-  file,
-  refOid,
-  baseRef,
-  repoPath,
-  onOpen,
-}: {
-  file: ChangedFile
-  refOid: string | null
-  baseRef: string | null
-  repoPath: string | undefined
-  onOpen: () => void
-}) {
-  const { t } = useTranslation('git')
-  const shown = useIsShownDiff({
-    path: file.path,
-    ref: refOid,
-    baseRef,
-    ...(repoPath && { repoPath }),
-  })
-  return (
-    <div className="kg-row" data-selected={shown ? '' : undefined}>
-      <GitRowMain
-        onClick={onOpen}
-        title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
-        aria-label={t('timeline.openDiff', { name: file.path })}
-      >
-        <GitFileLabel path={file.path} status={file.status} />
-      </GitRowMain>
-      <GitRowEnd counts={<LineCounts insertions={file.insertions} deletions={file.deletions} />} />
     </div>
   )
 }

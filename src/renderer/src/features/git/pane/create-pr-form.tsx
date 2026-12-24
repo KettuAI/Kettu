@@ -729,6 +729,7 @@ function CreatePullRequestForm({
           <Checkbox
             checked={form.draft}
             onCheckedChange={(on) => updatePullRequestForm(projectPath, branchScope, { draft: on })}
+            className="kg-ck"
           />
           {t('pane.pr.draftToggle')}
         </label>

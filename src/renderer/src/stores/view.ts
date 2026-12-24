@@ -2898,14 +2898,17 @@ export function applyProjectSortFromSettings(settingsSort: ProjectSortMode): voi
   }
 }
 
-/** Expands the top-level Pinned group if it is currently collapsed. */
+/** Expands the top-level Pinned section (Classic and Activity bar) if it is currently collapsed. */
 export function expandPinnedGroup(): void {
-  useViewStore.setState((s) => {
-    if (!s.collapsedProjects[PINNED_GROUP]) return s
-    const collapsedProjects = { ...s.collapsedProjects }
-    delete collapsedProjects[PINNED_GROUP]
-    return { collapsedProjects }
-  })
+  const { collapsedProjects, activityViewCollapsed } = useViewStore.getState()
+  if (collapsedProjects[PINNED_GROUP]) {
+    const next = { ...collapsedProjects }
+    delete next[PINNED_GROUP]
+    useViewStore.setState({ collapsedProjects: next })
+  }
+  if (activityViewCollapsed.pinned) {
+    setActivityViewCollapsed('pinned', false)
+  }
 }
 
 function syncLoadedSettings(settingsSort: ProjectSortMode): void {
