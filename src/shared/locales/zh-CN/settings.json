@@ -3129,7 +3129,6 @@
     },
     "hostname": "主机名：{{hostname}}",
     "version": "Kettu {{version}}",
-    "versionOlder": "Kettu {{version}}（较旧）",
     "via": {
       "direct": "直连",
       "directAt": "直连 · {{address}}",
@@ -3156,7 +3155,6 @@
       "communityAt": "赞助中继池 · {{region}}",
       "communityShort": "赞助池 · {{region}}",
       "ownRelayShort": "自建 · {{name}}",
-      "multiRelayBadge": "{{count}} 个中继",
       "multiRelayCount": "已配置 {{count}} 个中继"
     },
     "relayNodes": {
@@ -3261,7 +3259,7 @@
         "stopped_externally": "已在外部停止"
       }
     },
-    "note": "要从手机或其他电脑连接这台电脑，请点击上方「连接手机…」或前往<link>远程控制</link>。「添加电脑…」仅用于粘贴配对链接或 SSH 添加。",
+    "note": "要从手机或其他电脑连接这台电脑，请前往<link>远程控制</link>。「添加电脑…」仅用于粘贴配对链接或 SSH 添加。",
     "plainTextKey": "这台电脑连别的电脑用的密钥存在只有当前用户能读的文件里，因为系统没有钥匙串。",
     "otherAccount": {
       "title_other": "另一个账号的 {{count}} 台电脑",
@@ -3439,7 +3437,6 @@
         "name": "中继偏好",
         "description": "该电脑同时配置了 Kettu 中继与自建中继，可按需指定默认连接方式",
         "auto": "自动择优",
-        "own": "优先自建",
         "official": "仅 Kettu 中继",
         "noteAuto": "直连优先；无直连时在 Kettu 中继与自建中继间按实测延迟自动择优并无缝热备。",
         "noteOwn": "优先使用 {{name}} 的自建中继；自建节点不可达时自动回退至 Kettu 中继（局域网直连始终优先）。",
@@ -3448,7 +3445,6 @@
         "follow": "跟随宿主机",
         "prefer": "指定偏好",
         "preferList": "为这台电脑选择偏好的中继",
-        "preferTarget": "优先 {{target}}",
         "noteFollow": "严格遵循 {{name}} 上设定的中继优先级与自动故障切换顺序（局域网直连始终优先）。",
         "notePrefer": "连接 {{name}} 时优先走「{{target}}」，不可用时自动故障切换到其他已配置中继（局域网直连始终优先）。"
       },

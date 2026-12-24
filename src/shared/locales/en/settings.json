@@ -3162,7 +3162,6 @@
     },
     "hostname": "Hostname: {{hostname}}",
     "version": "Kettu {{version}}",
-    "versionOlder": "Kettu {{version}} (older)",
     "via": {
       "direct": "Direct",
       "directAt": "Direct · {{address}}",
@@ -3189,7 +3188,6 @@
       "communityAt": "Sponsor Relay Pool · {{region}}",
       "communityShort": "Sponsor Pool · {{region}}",
       "ownRelayShort": "Self-hosted · {{name}}",
-      "multiRelayBadge": "{{count}} relays",
       "multiRelayCount": "{{count}} relays configured"
     },
     "relayNodes": {
@@ -3296,7 +3294,7 @@
         "stopped_externally": "Stopped externally"
       }
     },
-    "note": "To reach this computer from a phone or another computer, click “Connect phone…” above or open <link>Remote control</link>. “Add computer…” is for pairing links and SSH.",
+    "note": "To reach this computer from a phone or another computer, open <link>Remote control</link>. “Add computer…” is for pairing links and SSH.",
     "plainTextKey": "The key this computer connects to other hosts with is kept in a file only you can read, because the system has no keyring.",
     "otherAccount": {
       "title_one": "{{count}} computer of another account",
@@ -3476,7 +3474,6 @@
         "name": "Relay preference",
         "description": "This computer has both the Kettu relay and its own relay. Choose how to route connections.",
         "auto": "Auto",
-        "own": "Prefer own",
         "official": "Kettu relay only",
         "noteAuto": "Direct LAN is always tried first. Otherwise Kettu picks the fastest path between Kettu relay and own relays with automatic failover.",
         "noteOwn": "Prefer {{name}}’s own relay; automatically falls back to the Kettu relay if unreachable (direct LAN always comes first).",
@@ -3485,7 +3482,6 @@
         "follow": "Follow host",
         "prefer": "Prefer",
         "preferList": "Preferred relay for this computer",
-        "preferTarget": "Prefer {{target}}",
         "noteFollow": "Follows {{name}}’s configured relay priority and failover order (Direct LAN always comes first).",
         "notePrefer": "Prioritizes {{target}} when relaying to {{name}}, automatically failing over to other configured relays if unavailable (Direct LAN always comes first)."
       },
