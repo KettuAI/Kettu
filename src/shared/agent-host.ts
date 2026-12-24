@@ -464,6 +464,7 @@ import type {
   MemoryProvidersUpdate,
   MemoryScope,
 } from './memory'
+import { GIT_COMMIT_ACTION_METHODS } from './git'
 import type {
   BranchGraphPage,
   BranchList,
@@ -489,8 +490,9 @@ import type {
   RepositorySummary,
   RepositoryVisibility,
   SessionWorktree,
-  StashEntry,
   WorktreeInspection,
+  GitCommitActionContract,
+  GitStashContract,
 } from './git'
 import type { PortConnectionState } from './port-rpc'
 import type { PathCompletion, PathPlaces } from './remote/host-admin'
@@ -2393,7 +2395,13 @@ export type SessionCreateWorktree =
   { base: string; branch?: string; repositories?: string[] } | { path: string }
 
 export interface HostContract
-  extends PluginContract, ArtifactEditsContract, GitDiffContract, GitSwitchContract {
+  extends
+    PluginContract,
+    ArtifactEditsContract,
+    GitDiffContract,
+    GitSwitchContract,
+    GitStashContract,
+    GitCommitActionContract {
   'agents.list': { params: void; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
   'agents.reloadEnvironment': { params: void; result: AgentStatus[] }
@@ -4399,28 +4407,6 @@ export interface HostContract
     params: { projectPath: string; paths?: string[]; entries?: ChangeSelection[] }
     result: GitOperation
   }
-  // Lists stash entries, newest first (`stash@{0}` first).
-  'git.stashes': { params: { projectPath: string }; result: StashEntry[] }
-  // Saves working tree changes onto the stash stack.
-  'git.stashPush': {
-    params: { projectPath: string; message?: string; includeUntracked?: boolean }
-    result: GitOperation
-  }
-  // Applies a stash entry onto the working tree while keeping it on the stack.
-  'git.stashApply': {
-    params: { projectPath: string; ref: string; oid?: string }
-    result: GitOperation
-  }
-  // Applies a stash entry and removes it from the stack when it applies cleanly.
-  'git.stashPop': {
-    params: { projectPath: string; ref: string; oid?: string }
-    result: GitOperation
-  }
-  // Permanently removes a stash entry from the stack.
-  'git.stashDrop': {
-    params: { projectPath: string; ref: string; oid?: string }
-    result: GitOperation
-  }
   'git.pullRequest': { params: { url: string; fresh?: boolean }; result: PullRequest }
   // A github.com issue URL, which may turn out to be a pull request.
   'git.issue': { params: { url: string; fresh?: boolean }; result: IssueLookup }
@@ -5860,6 +5846,7 @@ export const HOST_METHODS = [
   'git.stashApply',
   'git.stashPop',
   'git.stashDrop',
+  ...GIT_COMMIT_ACTION_METHODS,
   'git.pullRequest',
   'git.issue',
   'git.stack',

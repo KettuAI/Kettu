@@ -11,7 +11,9 @@ import type {
   CommitDetails,
   DiffImages,
   FileDiff,
+  GitCommitActionResult,
   GitOperation,
+  GitResumableOperation,
   GitStatus,
   GitTools,
   IssueLookup,
@@ -111,6 +113,7 @@ export interface GitServiceApi {
     projectPath: string,
     params: {
       branch: string
+      from?: string
       bringChanges?: boolean
       stashMessage?: string
       createWorktree: (
@@ -159,6 +162,28 @@ export interface GitServiceApi {
   stashPop(projectPath: string, ref: string, oid?: string): Promise<GitOperation>
   /** Permanently removes a stash entry from the stack. */
   stashDrop(projectPath: string, ref: string, oid?: string): Promise<GitOperation>
+  /** Creates a local branch at commit `from`, switching to it unless `checkout` is false. */
+  createBranch(
+    projectPath: string,
+    branch: string,
+    from: string,
+    checkout?: boolean,
+  ): Promise<GitOperation>
+  /** Creates a local tag on commit `oid`, annotated when `message` is non-blank. */
+  createTag(projectPath: string, name: string, oid: string, message?: string): Promise<GitOperation>
+  /** Cherry-picks commit `oid` onto HEAD as a new commit, or stops cleanly on conflicts. */
+  cherryPick(projectPath: string, oid: string): Promise<GitCommitActionResult>
+  /** Reverts commit `oid` as a new commit, or stops cleanly on conflicts. */
+  revert(projectPath: string, oid: string): Promise<GitCommitActionResult>
+  /** Continues a stopped cherry-pick or revert once conflicts are resolved. */
+  continueOperation(
+    projectPath: string,
+    kind?: GitResumableOperation,
+  ): Promise<GitCommitActionResult>
+  /** Aborts a stopped cherry-pick or revert, restoring the state before it began. */
+  abortOperation(projectPath: string, kind?: GitResumableOperation): Promise<GitOperation>
+  /** Lists files differing between commit `oid` and the working tree (including untracked). */
+  compareWorkingTree(projectPath: string, oid: string): Promise<ChangedFile[]>
   /** Opens a pull request, or finds the open one that stands in its way, with `existing` set. */
   createPullRequest(
     projectPath: string,
@@ -200,6 +225,7 @@ export interface GitServiceApi {
     /** The encoding the user chose for a file, by its absolute path. */
     choiceOf?: (file: string) => Promise<EncodingChoice>,
     baseRef?: string | null,
+    toWorkingTree?: boolean,
   ): Promise<FileDiff>
   /** Both sides of a changed picture, or null when either cannot be shown. */
   diffImages(
@@ -208,6 +234,7 @@ export interface GitServiceApi {
     oldPath: string | null,
     ref: string | null,
     baseRef?: string | null,
+    toWorkingTree?: boolean,
   ): Promise<DiffImages | null>
   /** The root of the repository `projectPath` is in, or null outside one. */
   repositoryRoot(projectPath: string): Promise<string | null>

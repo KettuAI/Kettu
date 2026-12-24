@@ -89,6 +89,7 @@ import {
   type GitDialog,
   type GitOperationRequest,
 } from '@renderer/stores/git'
+import { CommitOverwriteView, CreateTagForm } from './commit-action-dialogs'
 import { CopyButton } from './copy-button'
 import { dialogReturn } from './dialog-focus'
 import { mergeMethodText } from './merge-method'
@@ -225,6 +226,32 @@ function GitDialogs({ status, returnFocus }: { status: GitStatus; returnFocus: R
         <DialogContent finalFocus={returnFocus} showCloseButton={false}>
           {dialog?.kind === 'publishBranch' && (
             <PublishBranchForm status={status} onClose={close} />
+          )}
+        </DialogContent>
+      </Dialog>
+      <Dialog open={shown('createTag')} onOpenChange={onOpenChange}>
+        <DialogContent finalFocus={returnFocus} showCloseButton={false}>
+          {dialog?.kind === 'createTag' && (
+            <CreateTagForm
+              status={status}
+              oid={dialog.oid}
+              shortOid={dialog.shortOid}
+              subject={dialog.subject}
+              onClose={close}
+            />
+          )}
+        </DialogContent>
+      </Dialog>
+      <Dialog open={shown('commitOverwrite')} onOpenChange={onOpenChange}>
+        <DialogContent finalFocus={returnFocus} showCloseButton={false}>
+          {dialog?.kind === 'commitOverwrite' && (
+            <CommitOverwriteView
+              status={status}
+              operation={dialog.operation}
+              files={dialog.files}
+              log={dialog.log}
+              onClose={close}
+            />
           )}
         </DialogContent>
       </Dialog>
@@ -1181,6 +1208,11 @@ const LOG_TITLE = {
   stashApply: 'failure.operation.stashApply',
   stashPop: 'failure.operation.stashPop',
   stashDrop: 'failure.operation.stashDrop',
+  createTag: 'failure.operation.createTag',
+  cherryPick: 'failure.operation.cherryPick',
+  revert: 'failure.operation.revert',
+  continueOperation: 'failure.operation.continueOperation',
+  abortOperation: 'failure.operation.abortOperation',
 } as const
 
 /** The failed operation's whole output, as git wrote it, with Copy. */

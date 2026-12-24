@@ -403,6 +403,8 @@ export type DocTarget =
       oldPath: string | null
       /** The commit, or null for the working tree against HEAD. */
       ref: string | null
+      /** When true with a non-null `ref`, compares `ref` against the working tree. */
+      toWorkingTree?: boolean
       /** Optional base commit when comparing two refs (e.g. a PR merge-base to head). */
       baseRef?: string | null
       /** Pull/merge request URL when this diff belongs to a PR's changed files list. */
@@ -1054,7 +1056,8 @@ function validDocTab(value: unknown): value is DocTab {
   if (tab.kind === 'diff') {
     return (
       typeof tab.path === 'string' &&
-      [tab.oldPath, tab.ref, tab.projectFile, tab.repoPath].every(optionalText)
+      [tab.oldPath, tab.ref, tab.projectFile, tab.repoPath].every(optionalText) &&
+      (tab.toWorkingTree == null || typeof tab.toWorkingTree === 'boolean')
     )
   }
   if (tab.kind !== 'plugin') return true

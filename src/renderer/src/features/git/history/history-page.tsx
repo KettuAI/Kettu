@@ -20,11 +20,23 @@ import {
 import { Button } from '@renderer/components/ui/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { toast } from '@renderer/components/ui/toast'
+import { copyOrTell } from '@renderer/lib/clipboard'
+import { errorMessage, host } from '@renderer/lib/host'
+import { isMod } from '@renderer/lib/platform'
 import { useUiScale } from '@renderer/lib/ui-scale'
+import { openGitDialog, useGitStore } from '@renderer/stores/git'
+import { executeCherryPick, executeRevert } from '@renderer/stores/git-commit-actions'
+import { openChangeDiff } from '../open-change-diff'
 import { GitButton } from '../parts/button'
+import { GitContextMenu } from '../parts/context-menu'
+import { pointAnchor, type GitContextMenuAnchor } from '../parts/context-menu-anchor'
 import { GIT_ROW_HEIGHT, gitVirtualRowsGlide } from '../parts/list-rows'
+import { BranchSwitcherPopover, type BranchFromCommit } from '../switcher'
+import { loadCommit } from '../use-git-data'
 import { CommitAuthors } from './commit-authors'
 import { commitPeople } from './commit-authors-model'
+import { CommitContextMenuItems } from './commit-menu'
 import { HistoryCommitDetails } from './history-commit-details'
 import { HistoryCommitRow, HistoryWipRow } from './history-commit-row'
 import { HistoryGraphColumn } from './history-graph-column'
@@ -140,6 +152,7 @@ export function HistoryPage({
   const { t, i18n } = useTranslation('git')
   const scale = useUiScale()
   const rowHeight = GIT_ROW_HEIGHT * scale
+  const running = useGitStore((s) => s.running[status.projectPath]?.kind ?? null)
 
   const viewKey = `${status.projectPath}\0${scope}`
   const [expandedState, setExpandedState] = useState<{ key: string; oid: string | null }>({
@@ -150,6 +163,17 @@ export function HistoryPage({
   const [viewportWidth, setViewportWidth] = useState(0)
   const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null)
   const expandedOid = expandedState.key === viewKey ? expandedState.oid : null
+
+  const [menuState, setMenuState] = useState<{
+    commit: BranchGraphCommit
+    anchor: GitContextMenuAnchor
+    fromPoint: boolean
+  } | null>(null)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [branchFromState, setBranchFromState] = useState<{
+    commit: BranchFromCommit
+    anchor: GitContextMenuAnchor
+  } | null>(null)
 
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const bindScrollRef = useCallback((el: HTMLDivElement | null) => {
@@ -371,6 +395,120 @@ export function HistoryPage({
     else rowRefs.current.delete(oid)
   }, [])
 
+  const openCommitDiff = useCallback(
+    (commit: BranchGraphCommit) => {
+      void loadCommit(status.projectPath, commit.oid).then(
+        (details) => {
+          const first = details.files[0]
+          if (!first) {
+            toast(t('pane.history.noChangedFiles'), undefined, { tone: 'info' })
+            return
+          }
+          openChangeDiff(status, first, commit.oid, {
+            preview: true,
+            fromPanel: true,
+            ...(panelProjectPath ? { panelProjectPath } : {}),
+          })
+        },
+        (error: unknown) => {
+          toast(errorMessage(error), undefined, { tone: 'warning' })
+        },
+      )
+    },
+    [panelProjectPath, status, t],
+  )
+
+  const compareCommitWithWorkingTree = useCallback(
+    (commit: BranchGraphCommit) => {
+      void host('git.compareWorkingTree', {
+        projectPath: status.projectPath,
+        oid: commit.oid,
+      }).then(
+        (files) => {
+          const first = files[0]
+          if (!first) {
+            toast(t('pane.history.noWorkingTreeDiff'), undefined, { tone: 'info' })
+            return
+          }
+          openChangeDiff(status, first, commit.oid, {
+            preview: true,
+            fromPanel: true,
+            toWorkingTree: true,
+            ...(panelProjectPath ? { panelProjectPath } : {}),
+          })
+        },
+        (error: unknown) => {
+          toast(errorMessage(error), undefined, { tone: 'warning' })
+        },
+      )
+    },
+    [panelProjectPath, status, t],
+  )
+
+  const handleOpenCommitContextMenu = useCallback(
+    (event: MouseEvent<HTMLElement>, commit: BranchGraphCommit) => {
+      if (onCommitContextMenu) {
+        onCommitContextMenu(event, commit)
+        return
+      }
+      event.preventDefault()
+      event.stopPropagation()
+      setMenuState({
+        commit,
+        anchor: pointAnchor(event.clientX, event.clientY),
+        fromPoint: true,
+      })
+      setMenuOpen(true)
+    },
+    [onCommitContextMenu],
+  )
+
+  const handleOpenCommitRowMenu = useCallback((anchor: HTMLElement, commit: BranchGraphCommit) => {
+    setMenuState({ commit, anchor, fromPoint: false })
+    setMenuOpen(true)
+  }, [])
+
+  const handleCreateBranchFromCommit = useCallback(
+    (commit: BranchGraphCommit) => {
+      const anchor = rowRefs.current.get(commit.oid) ?? menuState?.anchor ?? null
+      setBranchFromState({
+        commit: { oid: commit.oid, shortOid: commit.shortOid, subject: commit.subject },
+        anchor,
+      })
+    },
+    [menuState?.anchor],
+  )
+
+  const handleCreateTagOnCommit = useCallback(
+    (commit: BranchGraphCommit) => {
+      openGitDialog(status.projectPath, {
+        kind: 'createTag',
+        oid: commit.oid,
+        shortOid: commit.shortOid,
+        subject: commit.subject,
+      })
+    },
+    [status.projectPath],
+  )
+
+  const handleCherryPick = useCallback(
+    (commit: BranchGraphCommit) => {
+      void executeCherryPick(status, commit, { onConflict: onOpenChanges })
+    },
+    [onOpenChanges, status],
+  )
+
+  const handleRevert = useCallback(
+    (commit: BranchGraphCommit) => {
+      void executeRevert(status, commit, { onConflict: onOpenChanges })
+    },
+    [onOpenChanges, status],
+  )
+
+  const handleCopyCommitId = useCallback((commit: BranchGraphCommit) => {
+    void copyOrTell(commit.oid)
+  }, [])
+
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
       if (event.nativeEvent.isComposing || event.keyCode === 229) return
@@ -391,10 +529,47 @@ export function HistoryPage({
         }
         return
       }
+      const inDetails =
+        event.target instanceof Element && event.target.closest('[data-history-details]') !== null
+      if (!inDetails) {
+        const targetRow =
+          event.target instanceof Element ? event.target.closest('[data-history-row]') : null
+        const focusedOid = targetRow?.getAttribute('data-history-row') ?? null
+        const focusedCommit =
+          focusedOid && focusedOid !== HISTORY_WIP_OID
+            ? (graph.commitsByOid.get(focusedOid) ?? null)
+            : null
+        if (
+          focusedCommit &&
+          event.key === 'Enter' &&
+          !event.altKey &&
+          !event.metaKey &&
+          !event.ctrlKey &&
+          !event.shiftKey &&
+          event.target instanceof Element &&
+          !event.target.closest('[data-history-row-more]')
+        ) {
+          event.preventDefault()
+          openCommitDiff(focusedCommit)
+          return
+        }
+        if (
+          focusedCommit &&
+          isMod(event) &&
+          !event.shiftKey &&
+          !event.altKey &&
+          event.key.toLowerCase() === 'c' &&
+          !window.getSelection()?.toString()
+        ) {
+          event.preventDefault()
+          void copyOrTell(focusedCommit.oid)
+          return
+        }
+      }
       if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
       if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return
       // Let nested file rows inside expanded details move with their own list keys.
-      if (event.target instanceof Element && event.target.closest('[data-history-details]')) return
+      if (inDetails) return
       const targetRow =
         event.target instanceof Element ? event.target.closest('[data-history-row]') : null
       const currentOid = targetRow?.getAttribute('data-history-row') ?? null
@@ -409,7 +584,17 @@ export function HistoryPage({
         rowRefs.current.get(nextOid)?.focus({ preventScroll: true })
       })
     },
-    [activeExpandedOid, rowIndexByOid, rows, scrollRowIntoView, search, totalRows, viewKey],
+    [
+      activeExpandedOid,
+      graph.commitsByOid,
+      openCommitDiff,
+      rowIndexByOid,
+      rows,
+      scrollRowIntoView,
+      search,
+      totalRows,
+      viewKey,
+    ],
   )
 
   const isOnRemote = useCallback(
@@ -575,10 +760,13 @@ export function HistoryPage({
               activeMatch={isActiveMatch}
               language={i18n.language}
               authorSlot={rowAuthorSlot}
+              actionsOpen={menuOpen && menuState?.commit.oid === commit.oid}
+              moreLabel={t('pane.history.commitActions')}
               style={rowStyle}
               registerRowRef={registerRowRef}
               onSelect={handleSelectCommit}
-              onContextMenu={onCommitContextMenu}
+              onContextMenu={handleOpenCommitContextMenu}
+              onOpenMenu={onCommitContextMenu ? undefined : handleOpenCommitRowMenu}
             />
           )
         })}
@@ -623,6 +811,50 @@ export function HistoryPage({
           )}
         </div>
       )}
+
+      {menuState && (
+        <GitContextMenu
+          open={menuOpen}
+          anchor={menuState.anchor}
+          fromPoint={menuState.fromPoint}
+          align={menuState.fromPoint ? 'start' : 'end'}
+          className="w-60"
+          onOpenChange={setMenuOpen}
+          onClosed={() => setMenuState(null)}
+        >
+          <CommitContextMenuItems
+            commit={graph.commitsByOid.get(menuState.commit.oid) ?? menuState.commit}
+            status={status}
+            scope={scope}
+            headAncestors={graph.headAncestors}
+            running={running}
+            onOpenDiff={openCommitDiff}
+            onCompareWorkingTree={compareCommitWithWorkingTree}
+            onCreateBranch={handleCreateBranchFromCommit}
+            onCreateTag={handleCreateTagOnCommit}
+            onCherryPick={handleCherryPick}
+            onRevert={handleRevert}
+            onCopyId={handleCopyCommitId}
+          />
+        </GitContextMenu>
+      )}
+
+      <BranchSwitcherPopover
+        status={status}
+        open={branchFromState !== null}
+        anchor={branchFromState?.anchor ?? null}
+        initialMode={
+          branchFromState
+            ? { kind: 'create', fromCommit: branchFromState.commit, standalone: true }
+            : undefined
+        }
+        side="bottom"
+        align="start"
+        sideOffset={4}
+        onOpenChange={(next) => {
+          if (!next) setBranchFromState(null)
+        }}
+      />
     </div>
   )
 }

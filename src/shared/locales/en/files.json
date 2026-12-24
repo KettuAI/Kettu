@@ -284,6 +284,7 @@
     "previous": "Previous change",
     "next": "Next change",
     "position": "{{current}} / {{total}}",
+    "workingTree": "Working tree",
     "openFile": "Open file",
     "style": "Diff view",
     "unified": "Unified",

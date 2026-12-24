@@ -10,7 +10,11 @@ import {
 import { useTranslation } from 'react-i18next'
 import { changeEntryKey, type ChangedFile, type GitStatus } from '@shared/git'
 import { Button } from '@renderer/components/ui/button'
-import { DropdownMenuItem, DropdownMenuSeparator } from '@renderer/components/ui/dropdown-menu'
+import {
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuShortcut,
+} from '@renderer/components/ui/dropdown-menu'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { EncodingSubmenu } from '@renderer/features/files/encoding-menu'
 import {
@@ -448,7 +452,8 @@ export function ChangesPage({
         <>
           <DropdownMenuItem onClick={() => handleOpenFile(file, { preview: false })}>
             <Glyph icon={GitCompareIcon} size={14} />
-            {t('pane.changes.openDiff')}
+            <span className="min-w-0 flex-1 truncate">{t('pane.changes.openDiff')}</span>
+            <DropdownMenuShortcut>↩</DropdownMenuShortcut>
           </DropdownMenuItem>
           <DropdownMenuItem onClick={() => handleToggleInline(file)}>
             <Glyph icon={ArrowRight01Icon} size={14} className={cn(expanded && 'rotate-90')} />
