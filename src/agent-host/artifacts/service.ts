@@ -1492,6 +1492,17 @@ export class ArtifactService {
     return this.allTools(grant, sessionId).some((tool) => tool.name === name)
   }
 
+  /** The groups of the tools the session's agent has now; null for one that was given none. */
+  groupsOf(sessionId: string): McpToolGroup[] | null {
+    const key = this.sessions.get(sessionId)
+    const grant = key === undefined ? undefined : this.grants.get(key)
+    if (!grant) return null
+    const groups = this.allTools(grant, sessionId).map(({ name }) =>
+      this.deps.plugins?.has(name) ? 'plugins' : (TOOL_GROUPS.get(name) ?? 'sessions'),
+    )
+    return [...new Set(groups)].sort()
+  }
+
   /** Whether every built-in tool is off for the session, which is then told only `DIAGRAM_HINT`. */
   builtinsOff(sessionId: string): boolean {
     const key = this.sessions.get(sessionId)

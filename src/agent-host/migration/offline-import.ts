@@ -3,6 +3,7 @@
 // zip-bomb, and secret-scanning protection.
 // Designed for reuse by Settings › Import & Migration (#3451) and Unified Import Bot (#6809).
 
+import { append } from '@shared/append'
 import type { Dirent } from 'node:fs'
 import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
@@ -632,7 +633,7 @@ export async function extractBotWorkspaceFilesFromTarget(
   if (info.isFile() && resolved.toLowerCase().endsWith('.zip')) {
     const { entries, folders, read } = await openZip(resolved)
     const checked = checkZipEntries(entries)
-    skipped.push(...checked.rejected)
+    append(skipped, checked.rejected)
     const { spaceFolder } = await readBotPackage(zipPackageSource(checked.files, folders, read))
     for (const file of checked.files) {
       if (files.length >= MAX_SPACE_FILES) break
