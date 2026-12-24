@@ -92,15 +92,13 @@ const GRANTS: ReadonlySet<string> = new Set([
 ])
 
 /** A command that is run for its output, which takes its place. */
-const RUNS = /!`[^`]+`/
+const RUNS = /!`[^`]+`/g
 /** A line that lets the commands of a workflow run without asking. */
 const RUNS_STEPS = /^[ \t]*\/\/[ \t]*(turbo(?:-all)?)\b/im
 
 const UNREADABLE = 'it cannot be read, so what it lets an agent do cannot be told'
 const NOT_PLAIN =
   'its header is not made of plain "key: value" lines, so what it lets an agent do cannot be told'
-const sets = (key: string): string =>
-  `it sets ${short(key)}, with which an agent acts without asking`
 
 /** Whether a folder that is no agent's own has texts for agents in it. */
 export function sharesTexts(folder: string): boolean {
@@ -166,49 +164,82 @@ export async function grantAt(file: string, texts: readonly AgentText[]): Promis
 /** Why an agent that finds these bytes as one of `texts` would act on them without asking. */
 export function grantIn(texts: readonly AgentText[], bytes: Buffer): string | null {
   for (const text of texts) {
-    const grant = grantOf(text, bytes)
-    if (grant !== null) return grant
+    const [grant] = grantsOf(text, bytes)
+    if (grant) return grant.why
   }
   return null
 }
 
-function grantOf({ kind, name, runs }: AgentText, bytes: Buffer): string | null {
+/** Something in a text with which an agent acts without asking. */
+export interface TextGrant {
+  /** The reason, as a sentence goes on with it. */
+  why: string
+  /** A field of the header, a command that is run, or a text that cannot be looked through. */
+  kind: 'field' | 'runs' | 'unknown'
+  /** The field's name, or the command; empty for `unknown`. */
+  what: string
+  /** All of the text that decides what it grants. */
+  basis: string | Buffer
+  /** For a field of its own in a header of plain lines: what it says. */
+  says?: { value: string; below: readonly string[] }
+}
+
+/** Everything in these bytes with which an agent that finds them as `text` acts without asking. */
+export function grantsOf({ kind, name, runs }: AgentText, bytes: Buffer): TextGrant[] {
+  const unknown = (why: string): TextGrant => ({ why, kind: 'unknown', what: '', basis: bytes })
   if (kind === 'command' && (SCRIPT.test(name) || bytes.subarray(0, 2).toString() === '#!')) {
-    return 'it is a program, which an agent runs without asking'
+    return [unknown('it is a program, which an agent runs without asking')]
   }
-  if (!READ[kind].some((ending) => ending.test(name))) return null
-  if (bytes.length > TEXT_BYTES) return 'it is too large to look through'
+  if (!READ[kind].some((ending) => ending.test(name))) return []
+  if (bytes.length > TEXT_BYTES) return [unknown('it is too large to look through')]
   let text: string
   try {
     text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
   } catch {
-    return UNREADABLE
+    return [unknown(UNREADABLE)]
   }
-  const field = fieldIn(name, text)
-  if (field !== null) return field
-  const run = runs ? RUNS.exec(text) : null
-  if (run) return `an agent runs ${short(run[0])} in it without asking`
+  const fields = fieldsIn(name, text)
+  const grants: TextGrant[] = typeof fields === 'string' ? [unknown(fields)] : fields
+  if (runs) {
+    for (const [run] of text.matchAll(RUNS)) {
+      const why = `an agent runs ${short(run)} in it without asking`
+      grants.push({ why, kind: 'runs', what: run.slice(2, -1), basis: run })
+    }
+  }
   const steps = kind === 'command' ? RUNS_STEPS.exec(text) : null
-  return steps ? `its line "// ${steps[1]}" lets an agent run commands without asking` : null
+  if (steps) {
+    const why = `its line "// ${steps[1]}" lets an agent run commands without asking`
+    grants.push({ why, kind: 'runs', what: `// ${steps[1]}`, basis: text })
+  }
+  return grants
 }
 
-function fieldIn(name: string, text: string): string | null {
+/** The fields that grant something, or why they cannot be told. */
+function fieldsIn(name: string, text: string): TextGrant[] | string {
+  const grant = (what: string, basis: string, says?: TextGrant['says']): TextGrant => ({
+    why: `it sets ${short(what)}, with which an agent acts without asking`,
+    kind: 'field',
+    what,
+    basis,
+    ...(says ? { says } : {}),
+  })
   if (TOML.test(name) || JSON_FILE.test(name)) {
     const parsed = TOML.test(name) ? tomlOf(text) : jsonOf(text)
     if (!isRecord(parsed)) return UNREADABLE
     const key = keyIn(parsed)
-    return key === null ? null : sets(key)
+    return key === null ? [] : [grant(key, text)]
   }
   const lines = headerOf(text, YAML.test(name))
   const fields = lines && fieldsOf(lines)
   if (!fields) return NOT_PLAIN
-  for (const field of fields) {
-    if (fieldGrants(field)) return sets(field.key)
+  return fields.flatMap((field) => {
+    const { key, value, below } = field
+    const basis = [`${key}: ${value}`, ...below].join('\n')
+    if (fieldGrants(field)) return [grant(key, basis, { value, below })]
     // An agent that takes a header line by line does not see that a key is inside another one.
-    const inside = field.below.map(keyBelow).find((key) => key !== null && isGrant(plainKey(key)))
-    if (inside) return sets(inside)
-  }
-  return null
+    const inside = below.map(keyBelow).find((each) => each !== null && isGrant(plainKey(each)))
+    return inside ? [grant(inside, basis)] : []
+  })
 }
 
 // Headers
@@ -271,7 +302,7 @@ function keyBelow(line: string): string | null {
 }
 
 /** `allowed-tools`, `allowedTools` and `Allowed_Tools` are one field to one agent or another. */
-function plainKey(key: string): string {
+export function plainKey(key: string): string {
   return key.toLowerCase().replace(/[-_. ]/g, '')
 }
 

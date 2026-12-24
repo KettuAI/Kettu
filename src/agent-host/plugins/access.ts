@@ -2,7 +2,9 @@
 // and what a newer version asks for that the installed one does not.
 
 import { createHash } from 'node:crypto'
+import type { PluginAllowance } from '@shared/plugin-allowances'
 import type { PluginContents, PluginHeldServer } from '@shared/plugins'
+import { addedAllowances } from './allowances'
 import { packagePath } from './manifest'
 import type { PortableServer } from './mcp'
 import type { PluginPackage } from './package'
@@ -127,14 +129,16 @@ export interface AddedAccess {
   servers: PluginHeldServer[]
   native: boolean
   nativeDigest?: string
+  /** What an agent may newly do without asking; absent without any. */
+  allows?: PluginAllowance[]
 }
 
 /** What a newer version asks for or changes in privileged capabilities compared to the installed one. */
 export function addedAccess(
   before: Pick<PluginContents, 'script' | 'permissions'> &
-    Partial<Pick<PluginContents, 'servers' | 'native'>>,
+    Partial<Pick<PluginContents, 'servers' | 'native' | 'allows'>>,
   after: Pick<PluginContents, 'script' | 'permissions'> &
-    Partial<Pick<PluginContents, 'servers' | 'native'>>,
+    Partial<Pick<PluginContents, 'servers' | 'native' | 'allows'>>,
   digests?: {
     before?: PluginAccessDigests | null
     after?: PluginAccessDigests | null
@@ -173,6 +177,7 @@ export function addedAccess(
     }
   }
 
+  const allows = addedAllowances(before.allows ?? [], after.allows ?? [])
   const afterNativeDigest = digests?.after?.native ?? undefined
   const beforeNativeDigest = digests?.before?.native ?? undefined
   const beforeHasNative = before.native === true || beforeNativeDigest !== undefined
@@ -188,5 +193,6 @@ export function addedAccess(
     servers,
     native,
     ...(native && afterNativeDigest ? { nativeDigest: afterNativeDigest } : {}),
+    ...(allows.length > 0 ? { allows } : {}),
   }
 }
