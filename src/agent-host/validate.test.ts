@@ -3596,6 +3596,69 @@ describe('computer use requests', () => {
     rejects(() => posix['git.graph']({ projectPath: '/p', ref: 'refs/stash' }))
     rejects(() => posix['git.graph']({ projectPath: '/p', ref: 123 }))
     rejects(() => posix['git.graph']({ projectPath: '/p', stats: 'true' }))
+
+    // Structured commit filter and requestId validation boundaries.
+    expect(
+      posix['git.graph']({
+        projectPath: '/p',
+        requestId: 'req-1',
+        filter: {
+          messages: [' keep ', '-flag'],
+          authors: ['Mia Zhou'],
+          paths: ['src/orders/*.ts', ':(exclude)foo'],
+          text: '--all\tindented',
+          since: 1_735_000_000_000,
+          until: 1_736_000_000_000,
+          ignored: true,
+        },
+      }),
+    ).toEqual({
+      projectPath: '/p',
+      requestId: 'req-1',
+      filter: {
+        messages: ['keep', '-flag'],
+        authors: ['Mia Zhou'],
+        paths: ['src/orders/*.ts', ':(exclude)foo'],
+        text: '--all\tindented',
+        since: 1_735_000_000_000,
+        until: 1_736_000_000_000,
+      },
+    })
+    rejects(() => posix['git.graph']({ projectPath: '/p', filter: 'keep' }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', filter: { messages: [''] } }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', filter: { messages: ['   '] } }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', filter: { messages: ['a\nb'] } }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', filter: { messages: ['a\rb'] } }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', filter: { messages: ['a\0b'] } }))
+    rejects(() =>
+      posix['git.graph']({ projectPath: '/p', filter: { messages: ['x'.repeat(257)] } }),
+    )
+    rejects(() =>
+      posix['git.graph']({
+        projectPath: '/p',
+        filter: { messages: Array.from({ length: 9 }, (_, i) => `m${i}`) },
+      }),
+    )
+    rejects(() => posix['git.graph']({ projectPath: '/p', filter: { authors: ['a\nb'] } }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', filter: { paths: ['a\nb'] } }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', filter: { text: '' } }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', filter: { text: 'a\nb' } }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', filter: { text: 'a\0b' } }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', filter: { text: 'x'.repeat(257) } }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', filter: { since: -1 } }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', filter: { until: '2026-01-01' } }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', requestId: '' }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', requestId: '   ' }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', requestId: 'a\0b' }))
+
+    expect(posix['git.cancelGraph']({ projectPath: '/p', requestId: 'req-1' })).toEqual({
+      projectPath: '/p',
+      requestId: 'req-1',
+    })
+    rejects(() => posix['git.cancelGraph']({ projectPath: '/p' }))
+    rejects(() => posix['git.cancelGraph']({ projectPath: '/p', requestId: '' }))
+    rejects(() => posix['git.cancelGraph']({ projectPath: '/p', requestId: '   ' }))
+    rejects(() => posix['git.cancelGraph']({ projectPath: 'rel', requestId: 'req-1' }))
   })
 
   it('validates git.commitAuthorAvatars with bounded commits and non-empty emails', () => {

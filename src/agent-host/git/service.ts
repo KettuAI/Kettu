@@ -360,6 +360,20 @@ export function createGitService(
 
   const projects = new Map<string, ProjectState>()
   const revertUndoStore = new RevertUndoStore(now)
+  const activeGraphRequests = new Map<string, AbortController>()
+
+  function graphRequestKey(ownerId: string, requestId: string): string {
+    return `${ownerId}\0${requestId}`
+  }
+
+  function abortGraphRequestsForOwner(ownerId: string): void {
+    const prefix = `${ownerId}\0`
+    for (const [key, controller] of [...activeGraphRequests]) {
+      if (!key.startsWith(prefix)) continue
+      activeGraphRequests.delete(key)
+      controller.abort()
+    }
+  }
   /** Canonical state by normalized repository root (`--show-toplevel`), shared across subfolders. */
   const repoStates = new Map<string, ProjectState>()
   const rootVerifications = new Map<string, Promise<ProjectState>>()
@@ -2270,6 +2284,7 @@ export function createGitService(
     referenceWatchers: references.referenceWatchers,
 
     releaseAll(subscriberId) {
+      abortGraphRequestsForOwner(subscriberId)
       references.release(subscriberId)
       const prefix = `${subscriberId}\0`
       for (const state of uniqueStates()) {
@@ -2887,22 +2902,28 @@ export function createGitService(
       const active = resolveState(state)
       if (!status.repo) throw new Error(t('git.notRepository'))
       const normalized = normalizeBranchGraphOptions(options)
-      const scopeKey = normalized.ref ? `ref:${normalized.ref}` : normalized.head ? 'head' : 'all'
-      const pageKey = `${normalized.limit}:${normalized.skip}:${scopeKey}:${normalized.stats ? 'stats' : 'plain'}`
-      const epoch = active.refsEpoch
-      if (active.watcher?.alive === true && active.graphCache.refsEpoch === epoch) {
-        const cached = lruGet(active.graphCache.pages, pageKey)
-        if (cached) return cached
+      const requestId = options?.requestId
+      const ownerId = options?.ownerId
+      let controller: AbortController | null = null
+      let reqKey: string | null = null
+      if (requestId && ownerId) {
+        reqKey = graphRequestKey(ownerId, requestId)
+        activeGraphRequests.get(reqKey)?.abort()
+        controller = new AbortController()
+        activeGraphRequests.set(reqKey, controller)
       }
-      return dedupeInFlight(active.graphLoads, `${epoch}:${pageKey}`, async () => {
-        const repoRoot = status.repo!.root
-        const cachedRefs =
-          active.watcher?.alive === true && active.graphCache.refsEpoch === epoch
-            ? active.graphCache.refs
-            : null
-        const refs =
-          cachedRefs ??
-          (await dedupeInFlight(active.graphRefsLoads, String(epoch), async () => {
+      const signal = controller?.signal
+
+      try {
+        const repoRoot = status.repo.root
+        const epoch = active.refsEpoch
+        const loadRefs = (): Promise<BranchGraphRefsSnapshot> => {
+          const cachedRefs =
+            active.watcher?.alive === true && active.graphCache.refsEpoch === epoch
+              ? active.graphCache.refs
+              : null
+          if (cachedRefs) return Promise.resolve(cachedRefs)
+          return dedupeInFlight(active.graphRefsLoads, String(epoch), async () => {
             const snapshot = await readBranchGraphRefs(exec, repoRoot)
             if (active.refsEpoch === epoch) {
               if (active.graphCache.refsEpoch !== epoch) {
@@ -2912,19 +2933,66 @@ export function createGitService(
               active.graphCache.refs = snapshot
             }
             return snapshot
-          }))
-        const page = await readBranchGraph(exec, repoRoot, normalized, refs)
-        if (active.refsEpoch === epoch) {
-          if (active.graphCache.refsEpoch !== epoch) {
-            active.graphCache.pages.clear()
-            active.graphCache.refs = null
-            active.graphCache.refsEpoch = epoch
-          }
-          if (active.graphCache.refs === null) active.graphCache.refs = refs
-          lruSet(active.graphCache.pages, pageKey, page, GRAPH_CACHE_SIZE)
+          })
         }
-        return page
-      })
+
+        // Filtered or explicitly cancellable reads bypass page cache and run with the request's signal.
+        if (normalized.filter !== null || signal !== undefined) {
+          if (signal?.aborted) {
+            return {
+              commits: [],
+              headOid: null,
+              currentBranch: null,
+              detached: false,
+              hasMore: false,
+              nextSkip: normalized.skip,
+              remotes: [],
+              cancelled: true,
+            }
+          }
+          const refs = await loadRefs()
+          return await readBranchGraph(
+            exec,
+            repoRoot,
+            { ...normalized, ...(signal ? { signal } : {}) },
+            refs,
+          )
+        }
+
+        const scopeKey = normalized.ref ? `ref:${normalized.ref}` : normalized.head ? 'head' : 'all'
+        const pageKey = `${normalized.limit}:${normalized.skip}:${scopeKey}:${normalized.stats ? 'stats' : 'plain'}`
+        if (active.watcher?.alive === true && active.graphCache.refsEpoch === epoch) {
+          const cached = lruGet(active.graphCache.pages, pageKey)
+          if (cached) return cached
+        }
+        return await dedupeInFlight(active.graphLoads, `${epoch}:${pageKey}`, async () => {
+          const refs = await loadRefs()
+          const page = await readBranchGraph(exec, repoRoot, normalized, refs)
+          if (active.refsEpoch === epoch) {
+            if (active.graphCache.refsEpoch !== epoch) {
+              active.graphCache.pages.clear()
+              active.graphCache.refs = null
+              active.graphCache.refsEpoch = epoch
+            }
+            if (active.graphCache.refs === null) active.graphCache.refs = refs
+            lruSet(active.graphCache.pages, pageKey, page, GRAPH_CACHE_SIZE)
+          }
+          return page
+        })
+      } finally {
+        if (reqKey !== null && activeGraphRequests.get(reqKey) === controller) {
+          activeGraphRequests.delete(reqKey)
+        }
+      }
+    },
+
+    cancelGraph(ownerId, requestId) {
+      const reqKey = graphRequestKey(ownerId, requestId)
+      const controller = activeGraphRequests.get(reqKey)
+      if (!controller) return false
+      activeGraphRequests.delete(reqKey)
+      controller.abort()
+      return true
     },
 
     pullRequest: references.pullRequest,
@@ -3112,6 +3180,8 @@ export function createGitService(
 
     async dispose() {
       disposed = true
+      for (const controller of activeGraphRequests.values()) controller.abort()
+      activeGraphRequests.clear()
       revertUndoStore.clear()
       references.stop()
       for (const entry of autoFixWatches.values()) clearAutoFixTimer(entry)

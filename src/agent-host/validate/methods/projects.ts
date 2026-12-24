@@ -82,16 +82,22 @@ import { MAX_BRANCH_LENGTH } from '@shared/branch-name'
 import { switchBranchNameProblem } from '@shared/git-switch'
 import {
   isRepositoryName,
+  isValidGraphFilterValue,
   isValidGraphRef,
   GIT_COMMIT_AVATAR_MAX_EMAIL_CHARS,
   GIT_COMMIT_AVATAR_MAX_EMAILS_PER_ENTRY,
   GIT_COMMIT_AVATAR_MAX_ENTRIES,
+  GIT_GRAPH_FILTER_MAX_ITEMS,
+  GIT_GRAPH_FILTER_MAX_TIMESTAMP_MS,
+  GIT_GRAPH_FILTER_MAX_VALUE_LENGTH,
+  GIT_GRAPH_FILTER_MIN_TIMESTAMP_MS,
   GIT_GRAPH_MAX_LIMIT,
   GIT_GRAPH_MAX_SKIP,
   MAX_STASH_MESSAGE_LENGTH,
   GITHUB_PULL_REQUEST_URL,
   githubReferenceOf,
   GITHUB_LOGIN,
+  type BranchGraphFilter,
 } from '@shared/git'
 import { ATTACHMENT_BYTES } from '@shared/attachments'
 import { isValidDiffChangeRef, SHA256_HEX_RE, UNDO_TOKEN_RE } from '@shared/diff-change'
@@ -140,6 +146,64 @@ function validatePinnedProjectOrder(raw: unknown, platform: Platform): string[] 
     }
   }
   return order
+}
+
+function validateGraphFilterList(raw: unknown, key: string): string[] {
+  if (!Array.isArray(raw) || raw.length > GIT_GRAPH_FILTER_MAX_ITEMS) {
+    throw invalidParams(
+      `filter.${key} must be an array of at most ${GIT_GRAPH_FILTER_MAX_ITEMS} strings`,
+    )
+  }
+  const out: string[] = []
+  for (const item of raw) {
+    if (typeof item !== 'string' || !isValidGraphFilterValue(item)) {
+      throw invalidParams(
+        `filter.${key} items must be 1..${GIT_GRAPH_FILTER_MAX_VALUE_LENGTH} chars without control characters`,
+      )
+    }
+    out.push(item.trim())
+  }
+  return out
+}
+
+function validateGraphFilterTimestamp(raw: unknown, key: string): number {
+  if (
+    typeof raw !== 'number' ||
+    !Number.isSafeInteger(raw) ||
+    raw < GIT_GRAPH_FILTER_MIN_TIMESTAMP_MS ||
+    raw > GIT_GRAPH_FILTER_MAX_TIMESTAMP_MS
+  ) {
+    throw invalidParams(`filter.${key} must be a valid Unix millisecond timestamp`)
+  }
+  return raw
+}
+
+function validateGraphFilter(raw: unknown): BranchGraphFilter {
+  const o = fields(raw)
+  const messages =
+    o.messages === undefined ? undefined : validateGraphFilterList(o.messages, 'messages')
+  const authors =
+    o.authors === undefined ? undefined : validateGraphFilterList(o.authors, 'authors')
+  const paths = o.paths === undefined ? undefined : validateGraphFilterList(o.paths, 'paths')
+  let text: string | undefined
+  if (o.text !== undefined) {
+    if (typeof o.text !== 'string' || !isValidGraphFilterValue(o.text, { allowTab: true })) {
+      throw invalidParams(
+        `filter.text must be 1..${GIT_GRAPH_FILTER_MAX_VALUE_LENGTH} chars without newlines or NUL`,
+      )
+    }
+    text = o.text
+  }
+  const since = o.since === undefined ? undefined : validateGraphFilterTimestamp(o.since, 'since')
+  const until = o.until === undefined ? undefined : validateGraphFilterTimestamp(o.until, 'until')
+  return {
+    ...(messages === undefined ? {} : { messages }),
+    ...(authors === undefined ? {} : { authors }),
+    ...(paths === undefined ? {} : { paths }),
+    ...(text === undefined ? {} : { text }),
+    ...(since === undefined ? {} : { since }),
+    ...(until === undefined ? {} : { until }),
+  }
 }
 
 /** Checks the parameters of the `projects.*`, `paths.*`, `worktrees.*`, `links.*`, `git.*`, `media.*`, `attachments.*`, `files.*`, `fs.*`, `projectConfig.*`, `fileAccess.*` methods. */
@@ -788,6 +852,14 @@ export function projectsValidators(
         }
         stats = o.stats
       }
+      let filter: BranchGraphFilter | undefined
+      if (o.filter !== undefined) {
+        filter = validateGraphFilter(o.filter)
+      }
+      const requestId = optionalString(o, 'requestId', ID_CHARS)
+      if (requestId !== undefined && (!requestId.trim() || requestId.includes('\0'))) {
+        throw invalidParams('requestId must be a non-blank string without NUL')
+      }
       return {
         projectPath,
         ...(limit === undefined ? {} : { limit }),
@@ -795,6 +867,19 @@ export function projectsValidators(
         ...(head === undefined ? {} : { head }),
         ...(ref === undefined ? {} : { ref }),
         ...(stats === undefined ? {} : { stats }),
+        ...(filter === undefined ? {} : { filter }),
+        ...(requestId === undefined ? {} : { requestId }),
+      }
+    },
+    'git.cancelGraph': (params) => {
+      const o = fields(params)
+      const requestId = string(o, 'requestId', ID_CHARS)
+      if (!requestId.trim() || requestId.includes('\0')) {
+        throw invalidParams('requestId must be a non-blank string without NUL')
+      }
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        requestId,
       }
     },
     'git.switchBranch': (params) => {

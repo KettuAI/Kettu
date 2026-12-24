@@ -8,19 +8,10 @@ import {
   type CSSProperties,
   type KeyboardEvent,
   type MouseEvent,
-  type RefObject,
 } from 'react'
-import {
-  ArrowDown01Icon,
-  ArrowUp01Icon,
-  Cancel01Icon,
-  Search01Icon,
-} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { BranchGraphCommit, BranchList, GitStatus, StashEntry } from '@shared/git'
 import type { HistoryScope } from '@shared/git-history-graph'
-import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
-import { Glyph } from '@renderer/features/shell/glyph'
 import { useUiScale } from '@renderer/lib/ui-scale'
 import { cn } from '@renderer/lib/utils'
 import {
@@ -29,10 +20,8 @@ import {
   type HistoryTableSort,
   type MaximizedGitPrefs,
 } from '../pane/maximized-prefs'
-import { GitIconButton } from '../parts/button'
 import { GitSplitDivider } from '../parts/split-divider'
 import { HistoryDetailsPanel } from './history-details-panel'
-import type { HistorySearchController } from './history-search'
 import { HistorySourcesList } from './history-sources'
 import { historySourceKey, type HistorySource } from './history-sources-model'
 import { HistoryTable } from './history-table'
@@ -69,7 +58,8 @@ export interface MaximizedHistoryProps {
   panelProjectPath?: string
   scope: HistoryScope
   graph: HistoryGraphData
-  search: HistorySearchController
+  filterKey?: string
+  onClearFilter?: () => void
   prefs: MaximizedGitPrefs
   branchList: BranchList | null
   stashes: readonly StashEntry[]
@@ -99,7 +89,8 @@ export function MaximizedHistory({
   panelProjectPath,
   scope,
   graph,
-  search,
+  filterKey = '',
+  onClearFilter,
   prefs,
   branchList,
   stashes,
@@ -269,7 +260,7 @@ export function MaximizedHistory({
     '--kg-h-bottom': `${effectiveBottom * scale}px`,
   } as CSSProperties
 
-  const sourceKey = `${status.projectPath}\0${historySourceKey(source)}`
+  const sourceKey = `${status.projectPath}\0${historySourceKey(source)}\0${filterKey}`
 
   return (
     <div
@@ -317,7 +308,7 @@ export function MaximizedHistory({
         panelProjectPath={panelProjectPath}
         scope={scope}
         graph={graph}
-        search={search}
+        onClearFilter={onClearFilter}
         prefs={prefs}
         sort={sort}
         onSortChange={onSortChange}
@@ -361,141 +352,5 @@ export function MaximizedHistory({
         className={stackDetails ? 'kg-det--bottom shrink-0' : 'kg-det--side shrink-0'}
       />
     </div>
-  )
-}
-
-/**
- * Compact 232 px search input rendered inside the maximized toolbar on the History tab. Typing
- * dims non-matching rows, shows `1 / 3` match navigation inside the field, and steps on Enter.
- */
-export function MaximizedHistorySearchField({
-  inputRef,
-  search,
-  compact = false,
-}: {
-  inputRef: RefObject<HTMLInputElement | null>
-  search: HistorySearchController
-  /** Collapses to an icon trigger + popover on narrow maximized toolbars to avoid overflow. */
-  compact?: boolean
-}) {
-  const { t } = useTranslation('git')
-  const [popoverOpen, setPopoverOpen] = useState(false)
-  const hasQuery = search.query.trim().length > 0
-  const hasMatches = search.matches.length > 0
-  const counterText = hasQuery
-    ? `${hasMatches ? search.activeMatchPosition + 1 : 0} / ${search.matches.length}`
-    : null
-
-  const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return
-    if (event.key === 'Escape') {
-      event.preventDefault()
-      search.closeSearch()
-      setPopoverOpen(false)
-      event.currentTarget.blur()
-      return
-    }
-    if (event.key === 'Enter') {
-      event.preventDefault()
-      if (event.shiftKey) search.prevMatch()
-      else search.nextMatch()
-    }
-  }
-
-  const field = (
-    <label
-      data-git-maximized-search=""
-      className={cn('kg-field text-small', compact ? 'w-full' : 'kg-max-search')}
-    >
-      <Glyph icon={Search01Icon} size={13} className="shrink-0 text-tertiary" />
-      <input
-        ref={inputRef}
-        type="text"
-        value={search.query}
-        aria-label={t('pane.history.searchCommits')}
-        placeholder={t('pane.history.searchPlaceholder')}
-        onChange={(event) => {
-          const next = event.target.value
-          if (next === '') {
-            search.closeSearch()
-          } else {
-            if (!search.open) search.openSearch()
-            search.setQuery(next)
-          }
-        }}
-        onKeyDown={handleKeyDown}
-        className="min-w-0 flex-1 bg-transparent text-small text-primary outline-none placeholder:text-placeholder"
-      />
-      {counterText && (
-        <span
-          data-history-search-count=""
-          className="shrink-0 text-caption whitespace-nowrap text-tertiary tabular"
-        >
-          {counterText}
-        </span>
-      )}
-      {hasQuery && (
-        <span className="-mr-1 flex shrink-0 items-center">
-          <GitIconButton
-            inRow
-            icon={ArrowUp01Icon}
-            label={t('pane.history.previousMatch')}
-            disabled={!hasMatches}
-            onClick={search.prevMatch}
-            className="size-5"
-          />
-          <GitIconButton
-            inRow
-            icon={ArrowDown01Icon}
-            label={t('pane.history.nextMatch')}
-            disabled={!hasMatches}
-            onClick={search.nextMatch}
-            className="size-5"
-          />
-          <GitIconButton
-            inRow
-            icon={Cancel01Icon}
-            label={t('pane.history.closeSearch')}
-            onClick={() => {
-              search.closeSearch()
-              inputRef.current?.focus()
-            }}
-            className="size-5"
-          />
-        </span>
-      )}
-    </label>
-  )
-
-  if (!compact) return field
-
-  return (
-    <Popover
-      open={popoverOpen}
-      onOpenChange={(next) => {
-        setPopoverOpen(next)
-        if (next) requestAnimationFrame(() => inputRef.current?.focus())
-      }}
-    >
-      <PopoverTrigger
-        render={
-          <button
-            type="button"
-            data-git-maximized-search-btn=""
-            aria-label={t('pane.history.searchCommits')}
-            title={t('pane.history.searchCommits')}
-            className={cn(
-              'inline-flex size-(--control-height) shrink-0 items-center justify-center rounded-(--git-button-radius) text-tertiary transition-colors hover:bg-hover hover:text-primary focus-visible:focus-ring',
-              hasQuery && 'bg-(--git-select) text-primary',
-            )}
-          />
-        }
-      >
-        <Glyph icon={Search01Icon} size={15} />
-      </PopoverTrigger>
-      <PopoverContent align="end" sideOffset={6} className="w-64 p-1.5">
-        {field}
-      </PopoverContent>
-    </Popover>
   )
 }

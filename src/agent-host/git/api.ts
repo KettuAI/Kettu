@@ -3,6 +3,7 @@
 import type { AutoFixContext } from '@shared/autofix'
 import type { DiffRevertOutcome, DiffUndoRevertOutcome } from '@shared/diff-change'
 import type {
+  BranchGraphFilter,
   BranchGraphPage,
   BranchList,
   ChangedFile,
@@ -289,12 +290,23 @@ export interface GitServiceApi {
   branches(projectPath: string): Promise<BranchList>
   /**
    * Read-only paginated commit history graph across branches, tags, and HEAD; with `head`, only
-   * of what HEAD reaches.
+   * of what HEAD reaches. Optional `filter` runs on Git; `requestId` + `ownerId` allow cancellation.
    */
   graph(
     projectPath: string,
-    options?: { limit?: number; skip?: number; head?: boolean; ref?: string; stats?: boolean },
+    options?: {
+      limit?: number
+      skip?: number
+      head?: boolean
+      ref?: string
+      stats?: boolean
+      filter?: BranchGraphFilter
+      requestId?: string
+      ownerId?: string
+    },
   ): Promise<BranchGraphPage>
+  /** Aborts an in-flight `graph` read started by `ownerId` with `requestId`. */
+  cancelGraph(ownerId: string, requestId: string): boolean
   /** Details for a pull request chip; `url` matches GITHUB_PULL_REQUEST_URL. */
   pullRequest(url: string, fresh?: boolean): Promise<PullRequest>
   /** Details for an issue reference; `url` matches GITHUB_ISSUE_URL. */

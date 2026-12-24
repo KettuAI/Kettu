@@ -67,8 +67,8 @@ import { CommitAuthors } from './commit-authors'
 import { commitPeople } from './commit-authors-model'
 import { CommitContextMenuItems } from './commit-menu'
 import { HistoryCommitRow, HistoryWipRow } from './history-commit-row'
+import { HistoryFilterEmptyState } from './history-filter-field'
 import { HistoryGraphColumn } from './history-graph-column'
-import type { HistorySearchController } from './history-search'
 import type { HistoryGraphData } from './use-history-graph'
 
 const DEFAULT_VIEWPORT_HEIGHT = 480
@@ -154,7 +154,7 @@ export interface HistoryTableProps {
   panelProjectPath?: string
   scope: HistoryScope
   graph: HistoryGraphData
-  search: HistorySearchController
+  onClearFilter?: () => void
   prefs: MaximizedGitPrefs
   sort: HistoryTableSort
   onSortChange: (next: HistoryTableSort) => void
@@ -179,7 +179,7 @@ export function HistoryTable({
   panelProjectPath,
   scope,
   graph,
-  search,
+  onClearFilter,
   prefs,
   sort,
   onSortChange,
@@ -229,7 +229,7 @@ export function HistoryTable({
   } | null>(null)
 
   const isDefaultTimeSort = sort.column === 'time' && sort.direction === 'desc'
-  const showGraphNow = prefs.showGraph && isDefaultTimeSort
+  const showGraphNow = prefs.showGraph && isDefaultTimeSort && !graph.filtered
 
   const orderedColumns = useMemo(() => {
     const visible = new Set(prefs.visibleColumns)
@@ -438,19 +438,6 @@ export function HistoryTable({
     },
     [onScrollTopChange, rowHeight, syncRange, totalRows],
   )
-
-  // Scroll the active search hit into view whenever the user steps through matches.
-  useEffect(() => {
-    if (!search.open || !search.activeCommitOid) return
-    const idx = rowIndexByOid.get(search.activeCommitOid)
-    if (idx !== undefined) scrollRowIntoView(idx)
-  }, [
-    rowIndexByOid,
-    scrollRowIntoView,
-    search.activeCommitOid,
-    search.activeMatchPosition,
-    search.open,
-  ])
 
   const registerRowRef = useCallback((oid: string, el: HTMLButtonElement | null) => {
     if (el) rowRefs.current.set(oid, el)
@@ -720,16 +707,29 @@ export function HistoryTable({
     setDropTarget(null)
   }, [])
 
-  const searchActive = search.query.trim().length > 0
-  const matchedOidSet = useMemo(() => {
-    if (!searchActive) return null
-    const set = new Set<string>()
-    for (const commitIndex of search.matches) {
-      const oid = graph.commits[commitIndex]?.oid
-      if (oid) set.add(oid)
-    }
-    return set
-  }, [graph.commits, search.matches, searchActive])
+  if (graph.stopped) {
+    return (
+      <div data-git-col="commits" className="kg-table flex min-h-0 min-w-0 flex-1 flex-col">
+        <HistoryFilterEmptyState kind="stopped" onRetry={graph.refresh} onClear={onClearFilter} />
+      </div>
+    )
+  }
+
+  if (
+    graph.filtered &&
+    (graph.slowLoading || (graph.loading && graph.hasPickaxe)) &&
+    graph.commits.length === 0
+  ) {
+    return (
+      <div data-git-col="commits" className="kg-table flex min-h-0 min-w-0 flex-1 flex-col">
+        <HistoryFilterEmptyState
+          kind="searching"
+          hasPickaxe={graph.hasPickaxe}
+          onStop={graph.stop}
+        />
+      </div>
+    )
+  }
 
   if (graph.loading && graph.commits.length === 0) {
     return (
@@ -754,12 +754,24 @@ export function HistoryTable({
           {t('pane.history.loadFailed')}
         </span>
         <span className="max-w-72 text-small text-tertiary">{graph.error.split('\n')[0]}</span>
-        <GitButton inRow label={t('pane.changes.retry')} onClick={graph.refresh} className="mt-1" />
+        <div className="mt-1 flex items-center gap-2">
+          <GitButton inRow label={t('pane.changes.retry')} onClick={graph.refresh} />
+          {graph.filtered && onClearFilter && (
+            <GitButton inRow label={t('pane.history.filter.clear')} onClick={onClearFilter} />
+          )}
+        </div>
       </div>
     )
   }
 
   if (graph.loaded && graph.commits.length === 0) {
+    if (graph.filtered) {
+      return (
+        <div data-git-col="commits" className="kg-table flex min-h-0 min-w-0 flex-1 flex-col">
+          <HistoryFilterEmptyState kind="no-matches" onClear={onClearFilter} />
+        </div>
+      )
+    }
     return (
       <div
         data-git-col="commits"
@@ -1006,7 +1018,7 @@ export function HistoryTable({
                   label={t('pane.history.uncommittedChanges')}
                   graphWidth={graphWidth}
                   totalCount={totalRows}
-                  dimmed={searchActive}
+                  dimmed={false}
                   variant="table"
                   subjectOrder={subjectOrder}
                   tabIndex={focusableOid === HISTORY_WIP_OID ? 0 : -1}
@@ -1019,8 +1031,6 @@ export function HistoryTable({
 
             const commit = graph.commitsByOid.get(rowLayout.oid)
             if (!commit) return null
-            const isMatched = matchedOidSet === null || matchedOidSet.has(commit.oid)
-            const isActiveMatch = searchActive && search.activeCommitOid === commit.oid
             const isSelected = selectedOid === commit.oid
             const offBranch = graph.headAncestors !== null && !graph.headAncestors.has(commit.oid)
             const inView = index >= range.visibleStart && index < range.visibleEnd
@@ -1087,8 +1097,8 @@ export function HistoryTable({
                 remotes={graph.remotes}
                 selected={isSelected}
                 offBranch={offBranch}
-                dimmed={searchActive && !isMatched}
-                activeMatch={isActiveMatch}
+                dimmed={false}
+                activeMatch={false}
                 language={i18n.language}
                 variant="table"
                 refPlacement="before-subject"
@@ -1108,9 +1118,16 @@ export function HistoryTable({
         {(graph.loadingMore || graph.loadMoreError || graph.hasMore) && (
           <div className="flex items-center justify-center py-2 text-caption text-tertiary">
             {graph.loadingMore ? (
-              <span className="inline-flex items-center gap-1.5">
-                <Spinner className="size-3" />
-                <span>{t('pane.history.loadingMore')}</span>
+              <span className="inline-flex items-center gap-2">
+                <span className="inline-flex items-center gap-1.5">
+                  <Spinner className="size-3" />
+                  <span>{t('pane.history.loadingMore')}</span>
+                </span>
+                {graph.filtered && (
+                  <Button variant="quiet" size="xs" onClick={graph.stop}>
+                    {t('pane.history.filter.stop')}
+                  </Button>
+                )}
               </span>
             ) : graph.loadMoreError ? (
               <Button variant="quiet" size="xs" onClick={graph.loadMore}>

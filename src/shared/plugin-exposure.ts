@@ -669,6 +669,7 @@ export const HOST_METHODS_CLOSED = {
     'plugins.linkCard',
     'links.preview',
     'git.unwatch',
+    'git.cancelGraph',
     'git.watchReferences',
     'git.avatarUrl',
     'git.commitAuthorAvatars',

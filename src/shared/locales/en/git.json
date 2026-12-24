@@ -343,6 +343,29 @@
         "two": "{{first}} and {{second}}",
         "many": "{{first}} and {{others}} others",
         "separator": ", "
+      },
+      "filter": {
+        "sectionFilter": "Filter",
+        "sectionRecent": "Recently used",
+        "offerMessage": "Message contains “{{value}}”",
+        "offerPath": "Path contains “{{value}}”",
+        "offerText": "Commit added or removed “{{value}}”",
+        "tokenMessage": "Message: {{value}}",
+        "tokenAuthor": "Author: {{value}}",
+        "tokenPath": "Path: {{value}}",
+        "tokenText": "Change: {{value}}",
+        "date7d": "Last 7 days",
+        "date30d": "Last 30 days",
+        "date90d": "Last 90 days",
+        "dateSince": "Since {{date}}",
+        "removeToken": "Remove filter: {{label}}",
+        "clear": "Clear filters",
+        "noMatches": "No matching commits",
+        "searching": "Filtering commits…",
+        "searchingContent": "Searching commit contents…",
+        "stop": "Stop",
+        "stopped": "Search stopped",
+        "retry": "Retry"
       }
     },
     "maximized": {

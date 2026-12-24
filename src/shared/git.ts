@@ -511,11 +511,14 @@ export interface BranchGraphPage {
   nextSkip: number
   /** Configured remote names observed when reading this page; absent on older hosts. */
   remotes?: string[]
+  /** True when the read was aborted before completion by cancellation or a newer filter. */
+  cancelled?: boolean
 }
 
 export const GIT_GRAPH_DEFAULT_LIMIT = 80
 export const GIT_GRAPH_MAX_LIMIT = 200
 export const GIT_GRAPH_MAX_SKIP = 100_000
+export * from './git-graph-filter'
 
 /** Why a large file diff could not provide a bounded unified patch preview. */
 export type FileDiffTooLargeReason = 'file-too-large' | 'diff-too-large' | 'long-lines'

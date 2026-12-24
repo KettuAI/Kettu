@@ -12,6 +12,7 @@ import type {
   PackAvatarBundle,
 } from './avatar-packs'
 import type { GitSwitchContract } from './git-switch'
+import { GIT_GRAPH_METHODS, type GitGraphContract } from './git-graph-filter'
 import type { IdleArchiveDays } from './idle-archive'
 import type { KettuBuiltinGroup } from './kettu-builtin'
 import type { McpCheck, McpDiscovery, McpDiscoveryRow, McpImportChoice } from './mcp-discovery'
@@ -467,7 +468,6 @@ import type {
 import type { GitDiscussionsContract } from './git-discussions'
 import { GIT_COMMIT_ACTION_METHODS } from './git'
 import type {
-  BranchGraphPage,
   BranchList,
   ChangedFile,
   ChangeSelection,
@@ -2403,7 +2403,8 @@ export interface HostContract
     GitDiscussionsContract,
     GitSwitchContract,
     GitStashContract,
-    GitCommitActionContract {
+    GitCommitActionContract,
+    GitGraphContract {
   'agents.list': { params: void; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
   'agents.reloadEnvironment': { params: void; result: AgentStatus[] }
@@ -4381,18 +4382,6 @@ export interface HostContract
     result: LogCommit[]
   }
   'git.branches': { params: { projectPath: string }; result: BranchList }
-  // Read-only paginated commit graph across branches, tags, and HEAD (or HEAD first-parent when `head` is true).
-  'git.graph': {
-    params: {
-      projectPath: string
-      limit?: number
-      skip?: number
-      head?: boolean
-      ref?: string
-      stats?: boolean
-    }
-    result: BranchGraphPage
-  }
   // Pushes the branch, which has no upstream yet, to one of the repository's remotes and tracks it.
   'git.publishBranch': {
     params: { projectPath: string; remote: string; tags?: string[] }
@@ -5847,7 +5836,7 @@ export const HOST_METHODS = [
   'git.revertDiffChange',
   'git.undoRevertDiffChange',
   'git.branches',
-  'git.graph',
+  ...GIT_GRAPH_METHODS,
   'git.switchBranch',
   'git.createBranchWorktree',
   'git.publishBranch',

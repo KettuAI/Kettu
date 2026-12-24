@@ -39,8 +39,8 @@ import { commitPeople } from './commit-authors-model'
 import { CommitContextMenuItems } from './commit-menu'
 import { HistoryCommitDetails } from './history-commit-details'
 import { HistoryCommitRow, HistoryWipRow } from './history-commit-row'
+import { HistoryFilterEmptyState } from './history-filter-field'
 import { HistoryGraphColumn } from './history-graph-column'
-import type { HistorySearchController } from './history-search'
 import type { HistoryGraphData } from './use-history-graph'
 
 const DEFAULT_VIEWPORT_HEIGHT = 480
@@ -123,7 +123,21 @@ export interface HistoryPageProps {
   panelProjectPath?: string
   scope: HistoryScope
   graph: HistoryGraphData
-  search: HistorySearchController
+  searchOpen?: boolean
+  onOpenSearch?: () => void
+  onCloseSearch?: () => void
+  /** Fade mode: non-null OID set keeps matches lit and fades non-matching rows. */
+  fadeMatchOids?: ReadonlySet<string> | null
+  activeMatchOid?: string | null
+  activeMatchPosition?: number
+  /** Hides branch graph column (used when showing older Git-filtered matches directly). */
+  hideGraph?: boolean
+  /** Centered status override while searching slowly, stopped, or when filter has 0 matches. */
+  filterStatus?: 'searching' | 'stopped' | 'no-matches' | null
+  filterHasPickaxe?: boolean
+  onStopFilter?: () => void
+  onRetryFilter?: () => void
+  onClearFilter?: () => void
   onOpenChanges: () => void
   /** Controlled selected/expanded commit OID shared across narrow <-> maximized transitions. */
   selectedOid?: string | null
@@ -149,7 +163,18 @@ export function HistoryPage({
   panelProjectPath,
   scope,
   graph,
-  search,
+  searchOpen = false,
+  onOpenSearch,
+  onCloseSearch,
+  fadeMatchOids = null,
+  activeMatchOid = null,
+  activeMatchPosition = -1,
+  hideGraph = false,
+  filterStatus = null,
+  filterHasPickaxe = false,
+  onStopFilter,
+  onRetryFilter,
+  onClearFilter,
   onOpenChanges,
   selectedOid: controlledSelectedOid,
   onSelectOid,
@@ -407,16 +432,10 @@ export function HistoryPage({
 
   // Scroll the active search hit into view whenever the user steps through matches.
   useEffect(() => {
-    if (!search.open || !search.activeCommitOid) return
-    const idx = rowIndexByOid.get(search.activeCommitOid)
+    if (!searchOpen || !activeMatchOid) return
+    const idx = rowIndexByOid.get(activeMatchOid)
     if (idx !== undefined) scrollRowIntoView(idx)
-  }, [
-    rowIndexByOid,
-    scrollRowIntoView,
-    search.activeCommitOid,
-    search.activeMatchPosition,
-    search.open,
-  ])
+  }, [activeMatchOid, activeMatchPosition, rowIndexByOid, scrollRowIntoView, searchOpen])
 
   const handleSelectCommit = useCallback(
     (oid: string) => {
@@ -556,13 +575,13 @@ export function HistoryPage({
       if (event.nativeEvent.isComposing || event.keyCode === 229) return
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
         event.preventDefault()
-        search.openSearch()
+        onOpenSearch?.()
         return
       }
       if (event.key === 'Escape') {
-        if (search.open) {
+        if (searchOpen) {
           event.preventDefault()
-          search.closeSearch()
+          onCloseSearch?.()
           return
         }
         if (activeExpandedOid !== null) {
@@ -629,13 +648,15 @@ export function HistoryPage({
     },
     [
       activeExpandedOid,
+      onCloseSearch,
+      onOpenSearch,
       onSelectOid,
       graph.commitsByOid,
       openCommitDiff,
       rowIndexByOid,
       rows,
       scrollRowIntoView,
-      search,
+      searchOpen,
       totalRows,
       viewKey,
     ],
@@ -649,16 +670,17 @@ export function HistoryPage({
     [graph.commitsByOid],
   )
 
-  const searchActive = search.open && search.query.trim().length > 0
-  const matchedOidSet = useMemo(() => {
-    if (!searchActive) return null
-    const set = new Set<string>()
-    for (const commitIndex of search.matches) {
-      const oid = graph.commits[commitIndex]?.oid
-      if (oid) set.add(oid)
-    }
-    return set
-  }, [graph.commits, search.matches, searchActive])
+  if (filterStatus) {
+    return (
+      <HistoryFilterEmptyState
+        kind={filterStatus}
+        hasPickaxe={filterHasPickaxe}
+        onStop={onStopFilter}
+        onRetry={onRetryFilter}
+        onClear={onClearFilter}
+      />
+    )
+  }
 
   if (graph.loading && graph.commits.length === 0) {
     return (
@@ -677,13 +699,21 @@ export function HistoryPage({
           {t('pane.history.loadFailed')}
         </span>
         <span className="max-w-72 text-small text-tertiary">{graph.error.split('\n')[0]}</span>
-        <GitButton inRow label={t('pane.changes.retry')} onClick={graph.refresh} className="mt-1" />
+        <div className="mt-1 flex items-center gap-2">
+          <GitButton inRow label={t('pane.changes.retry')} onClick={graph.refresh} />
+          {graph.filtered && onClearFilter && (
+            <GitButton inRow label={t('pane.history.filter.clear')} onClick={onClearFilter} />
+          )}
+        </div>
       </div>
     )
   }
 
   // Empty repository: one line, without an empty graph.
   if (graph.loaded && graph.commits.length === 0) {
+    if (graph.filtered) {
+      return <HistoryFilterEmptyState kind="no-matches" onClear={onClearFilter} />
+    }
     return (
       <div
         data-history-empty=""
@@ -694,11 +724,12 @@ export function HistoryPage({
     )
   }
 
+  const fadeActive = fadeMatchOids !== null
   const laneCount =
     scope === 'branch'
       ? 1
       : Math.min(HISTORY_GRAPH_MAX_SIDE_LANES, Math.max(1, graph.layout.maxLanes))
-  const graphWidth = historyGraphColumnMetrics(laneCount).width * scale
+  const graphWidth = hideGraph ? 8 * scale : historyGraphColumnMetrics(laneCount).width * scale
   const totalHeight = totalRows * rowHeight + effectiveExpandedHeight
   const clampedStart = Math.min(range.start, totalRows)
   const clampedEnd = Math.min(range.end, totalRows)
@@ -726,18 +757,20 @@ export function HistoryPage({
         style={{ height: totalHeight }}
         className="kg-list w-full"
       >
-        <HistoryGraphColumn
-          rows={rows}
-          isOnRemote={isOnRemote}
-          laneCount={laneCount}
-          startIndex={clampedStart}
-          endIndex={clampedEnd}
-          headOid={graph.headOid}
-          hasMore={graph.hasMore}
-          baseRowHeight={GIT_ROW_HEIGHT}
-          expandedRowIndex={expandedRowIndex}
-          expandedHeight={effectiveExpandedHeight}
-        />
+        {!hideGraph && (
+          <HistoryGraphColumn
+            rows={rows}
+            isOnRemote={isOnRemote}
+            laneCount={laneCount}
+            startIndex={clampedStart}
+            endIndex={clampedEnd}
+            headOid={graph.headOid}
+            hasMore={graph.hasMore}
+            baseRowHeight={GIT_ROW_HEIGHT}
+            expandedRowIndex={expandedRowIndex}
+            expandedHeight={effectiveExpandedHeight}
+          />
+        )}
 
         {rows.slice(clampedStart, clampedEnd).map((rowLayout, offset) => {
           const index = clampedStart + offset
@@ -757,7 +790,7 @@ export function HistoryPage({
                 label={t('pane.history.uncommittedChanges')}
                 graphWidth={graphWidth}
                 totalCount={totalRows}
-                dimmed={searchActive}
+                dimmed={fadeActive}
                 style={rowStyle}
                 registerRowRef={registerRowRef}
                 onOpenChanges={onOpenChanges}
@@ -767,8 +800,8 @@ export function HistoryPage({
 
           const commit = graph.commitsByOid.get(rowLayout.oid)
           if (!commit) return null
-          const isMatched = matchedOidSet === null || matchedOidSet.has(commit.oid)
-          const isActiveMatch = searchActive && search.activeCommitOid === commit.oid
+          const isMatched = !fadeActive || fadeMatchOids.has(commit.oid)
+          const isActiveMatch = fadeActive && activeMatchOid === commit.oid
           const isSelected = activeExpandedOid === commit.oid || isActiveMatch
           const offBranch = graph.headAncestors !== null && !graph.headAncestors.has(commit.oid)
           const inView = index >= range.visibleStart && index < range.visibleEnd
@@ -800,7 +833,7 @@ export function HistoryPage({
               selected={isSelected}
               expanded={activeExpandedOid === commit.oid}
               offBranch={offBranch}
-              dimmed={searchActive && !isMatched}
+              dimmed={fadeActive && !isMatched}
               activeMatch={isActiveMatch}
               language={i18n.language}
               authorSlot={rowAuthorSlot}
@@ -840,9 +873,16 @@ export function HistoryPage({
       {(graph.loadingMore || graph.loadMoreError || graph.hasMore) && (
         <div className="flex items-center justify-center py-2 text-caption text-tertiary">
           {graph.loadingMore ? (
-            <span className="inline-flex items-center gap-1.5">
-              <Spinner className="size-3" />
-              <span>{t('pane.history.loadingMore')}</span>
+            <span className="inline-flex items-center gap-2">
+              <span className="inline-flex items-center gap-1.5">
+                <Spinner className="size-3" />
+                <span>{t('pane.history.loadingMore')}</span>
+              </span>
+              {graph.filtered && (
+                <Button variant="quiet" size="xs" onClick={graph.stop}>
+                  {t('pane.history.filter.stop')}
+                </Button>
+              )}
             </span>
           ) : graph.loadMoreError ? (
             <Button variant="quiet" size="xs" onClick={graph.loadMore}>
