@@ -1,3 +1,4 @@
+import { writeFileSync } from 'node:fs'
 import { mkdir, mkdtemp, realpath, rm, unlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -23,6 +24,14 @@ function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
+/**
+ * Writes settings in one go. An asynchronous write empties the file first, and a watcher that
+ * looks in between rightly counts the empty file as a change of its own.
+ */
+function writeSettings(file: string, content: string): void {
+  writeFileSync(file, content)
+}
+
 afterEach(async () => {
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!
@@ -40,7 +49,7 @@ describe('watchSettings', () => {
     const lockFile = path.join(piDir, 'settings.json.lock')
     await mkdir(path.join(home, '.pi', 'agent'), { recursive: true })
     await mkdir(piDir, { recursive: true })
-    await writeFile(settingsFile, '{"model":"a"}\n')
+    writeSettings(settingsFile, '{"model":"a"}\n')
 
     const targets = settingsTargets('pi', project, () => undefined, home, testPlatform())
     let changes = 0
@@ -63,12 +72,12 @@ describe('watchSettings', () => {
       expect(changes).toBe(0)
 
       // Rewriting identical settings content should also not trigger a rebuild.
-      await writeFile(settingsFile, '{"model":"a"}\n')
+      writeSettings(settingsFile, '{"model":"a"}\n')
       await wait(200)
       expect(changes).toBe(0)
 
       // A real settings modification must trigger.
-      await writeFile(settingsFile, '{"model":"b"}\n')
+      writeSettings(settingsFile, '{"model":"b"}\n')
       await vi.waitFor(() => expect(changes).toBe(1), { timeout: 10_000 })
 
       // Further lock file churn after the real change still must not trigger.
@@ -115,7 +124,7 @@ describe('watchSettings', () => {
       expect(changes).toBe(0)
 
       // Creating settings.json inside the newly watched .pi directory must now trigger.
-      await writeFile(settingsFile, '{"provider":"openai"}\n')
+      writeSettings(settingsFile, '{"provider":"openai"}\n')
       await vi.waitFor(() => expect(changes).toBe(1), { timeout: 10_000 })
     } finally {
       unwatch()
@@ -143,7 +152,7 @@ describe('watchSettings', () => {
 
     try {
       await mkdir(piDir, { recursive: true })
-      await writeFile(path.join(piDir, 'settings.json'), '{"enabled":true}\n')
+      writeSettings(path.join(piDir, 'settings.json'), '{"enabled":true}\n')
       await vi.waitFor(() => expect(changes).toBe(1), { timeout: 10_000 })
     } finally {
       unwatch()
@@ -201,7 +210,7 @@ describe('watchSettings', () => {
         await wait(200)
         expect(changes).toBe(0)
 
-        await writeFile(path.join(nested, tc.configFile), tc.content)
+        writeSettings(path.join(nested, tc.configFile), tc.content)
         await vi.waitFor(() => expect(changes).toBe(1), { timeout: 10_000 })
       } finally {
         unwatch()
@@ -230,7 +239,7 @@ describe('watchSettings', () => {
 
     unwatch()
     await mkdir(piDir, { recursive: true })
-    await writeFile(path.join(piDir, 'settings.json'), '{"provider":"openai"}\n')
+    writeSettings(path.join(piDir, 'settings.json'), '{"provider":"openai"}\n')
     await wait(250)
     expect(changes).toBe(0)
   })
