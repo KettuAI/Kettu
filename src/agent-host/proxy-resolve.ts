@@ -557,8 +557,7 @@ interface Socks5ConnectOptions {
   untrackSocket?: (socket: net.Socket) => void
 }
 
-/** A plain connection to a host through a SOCKS5 proxy, which looks its name up. */
-export function establishSocks5Tunnel(options: Socks5ConnectOptions): Promise<net.Socket> {
+function establishSocks5Tunnel(options: Socks5ConnectOptions): Promise<net.Socket> {
   const { proxyUrl, targetHost, targetPort, timeoutMs } = options
   const proxyHost = proxyUrl.hostname.replace(/^\[|\]$/g, '')
   const proxyPort = proxyUrl.port ? Number(proxyUrl.port) : 1080

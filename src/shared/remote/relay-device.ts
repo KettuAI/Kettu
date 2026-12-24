@@ -59,8 +59,7 @@ export interface RelayDialOptions {
    * relay the host's owner runs, which takes none.
    */
   token: string | null
-  /** `own` for a relay its owner runs, which is reached without a proxy. */
-  openSocket(url: string, pin?: string, own?: boolean): WebSocket
+  openSocket(url: string, pin?: string): WebSocket
   /** A relay's try ended: it joined, it could not be reached, or it answered without joining. */
   attempted?(relay: string, outcome: RelayAttempt): void
   /** The relay that joined says its region drains; the session should move. */
@@ -122,11 +121,7 @@ export function dialRelay(options: RelayDialOptions): Promise<RelayDialResult> {
       const relay = endpoint.url
       let socket: WebSocket
       try {
-        socket = openSocket(
-          relaySocketUrl(relay, connectSocketPath(id)),
-          endpoint.pin,
-          endpoint.own,
-        )
+        socket = openSocket(relaySocketUrl(relay, connectSocketPath(id)), endpoint.pin)
       } catch {
         options.attempted?.(relay, 'unreachable')
         unsettled--
