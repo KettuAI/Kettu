@@ -400,7 +400,9 @@ import {
   liveQuickOptions,
   permissionDiffCounts,
   replySummary,
+  requestParts,
   requestText,
+  turnEndedNotice,
   turnEndedSoundScenario,
   workRequestNotice,
 } from './attention'
@@ -8432,6 +8434,8 @@ export class SessionManager {
       this.titleOf(live),
       notice.body,
       notice.request,
+      undefined,
+      notice.parts ? { parts: notice.parts } : undefined,
     )
     return entryId
   }
@@ -32245,25 +32249,19 @@ export class SessionManager {
     const text = reply ?? turnEndText(stopReason)
     const soundScenario = turnEndedSoundScenario(live.record.origin, live.record.startedBy)
     const backgroundTasks = backgroundTaskCount(this.stillRunning(live))
-    const attentionMeta =
-      changed > 0 || backgroundTasks > 0 || soundScenario
-        ? {
-            ...(changed > 0 ? { changedFiles: changed } : {}),
-            ...(backgroundTasks > 0 ? { backgroundTasks } : {}),
-            ...(soundScenario ? { soundScenario } : {}),
-          }
-        : undefined
+    const { title, meta } = turnEndedNotice(this.titleOf(live), stopReason, reply, {
+      changed,
+      backgroundTasks,
+      soundScenario,
+    })
     this.deps.events.attention(
       live.id,
       'turn-ended',
-      // With work left in the background the session is not done, and every surface shows this title.
-      stopReason === 'end_turn' && backgroundTasks === 0
-        ? t('attention.done', { title: this.titleOf(live) })
-        : this.titleOf(live),
+      title,
       changed > 0 ? t('attention.withChanges', { text, count: changed }) : text,
       undefined,
       undefined,
-      attentionMeta,
+      meta,
     )
   }
 
@@ -38500,6 +38498,7 @@ export class SessionManager {
         const deny = options.find((option) => option.kind === 'reject_once')
         const quick = liveQuickOptions(tool, options, request.questions, risky, folder)
         const diff = permissionDiffCounts(tool)
+        const parts = requestParts(tool, folder, request.questions)
         this.deps.events.attention(
           live.id,
           'permission',
@@ -38515,6 +38514,7 @@ export class SessionManager {
             ...(diff.diffRemoved !== undefined ? { diffRemoved: diff.diffRemoved } : {}),
           },
           requestFacts(tool),
+          parts ? { parts } : undefined,
         )
       }
     })
