@@ -59,20 +59,22 @@ kettu.on('action.run', async ({ action }) => {
 
 Needs `sessions.start` for a session the plugin started, `sessions.control` for any other. Gives `{ id, delivered }`.
 
-| Option | Type      | Meaning                                                                                           |
-| ------ | --------- | ------------------------------------------------------------------------------------------------- |
-| `id`   | `string`  | The session.                                                                                      |
-| `text` | `string`  | The message, at most 100,000 characters.                                                          |
-| `now`  | `boolean` | Do not wait for the running turn. Left out, a session that works gets the message after its turn. |
+| Option | Type      | Meaning                                                                                            |
+| ------ | --------- | -------------------------------------------------------------------------------------------------- |
+| `id`   | `string`  | The session.                                                                                       |
+| `text` | `string`  | The message, at most 100,000 characters.                                                           |
+| `now`  | `boolean` | Do not wait for what the session does now, which may stop it. Left out, the message stops nothing. |
 
 | `delivered`   | Meaning                                                                              |
 | ------------- | ------------------------------------------------------------------------------------ |
 | `sent`        | It started a turn.                                                                   |
 | `queued`      | It waits: the session works, waits for the user, or its queue is paused.             |
-| `steered`     | With `now`: it joined the running turn.                                              |
+| `steered`     | It joined the running turn.                                                          |
 | `interrupted` | With `now`: the agent takes no message during a turn, so the turn was stopped first. |
 
 A message never answers what a session asks. One that waits for an approval, an answer to a question or a sign-in gets the message after the user has answered, `now` or not. To relay the user's own answer from a chat app, see `requests.answer`.
+
+Without `now`, a message never cuts short what the agent does. It also waits until a call the user has just allowed has ended. Then it joins the running turn between two steps, with an agent that can read it there (Claude Code, Codex, OpenCode and Pi), or goes after the turn. With `now`, it can stop the call that runs, one the user has just allowed too.
 
 ```js
 // Asks for a summary once a session has been idle for a while.

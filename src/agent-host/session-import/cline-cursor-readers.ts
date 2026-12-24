@@ -21,12 +21,12 @@ import {
   PREVIEW_SLICE_BYTES,
   readBoundedHeadTail,
   readJsonBounded,
-  readTextBounded,
   sanitizePreviewText,
   sanitizeSnippet,
   tailLines,
   toIsoTimestamp,
 } from './bounded-io'
+import { readNewestTurns } from './newest-lines'
 import { firstPromptText, takeNewestTurns, withOlderTurns, type NewestTurns } from './newest-turns'
 import type {
   DiskListResult,
@@ -450,6 +450,24 @@ async function readCursorStoreDb(
   }
 }
 
+function parseCursorLine(line: string): Omit<DiskReplicaTurn, 'olderOmitted'> | null {
+  let rec: unknown
+  try {
+    rec = JSON.parse(line)
+  } catch {
+    return null
+  }
+  if (!isRecord(rec)) return null
+  const role = nonEmptyString(rec.role)?.toLowerCase()
+  if (role !== 'user' && role !== 'assistant') return null
+  const text = extractBlockText(
+    rec.message && isRecord(rec.message) ? rec.message.content : (rec.content ?? rec.text),
+  )
+  if (!text) return null
+  const at = parseTimestampMs(rec.timestamp ?? rec.createdAt) ?? undefined
+  return { role, text, ...(at !== undefined ? { at } : {}) }
+}
+
 async function readCursorTranscriptJsonl(
   file: string,
   platform: Platform,
@@ -683,26 +701,6 @@ export const cursorDiskReader: DiskSessionReader = {
     if (file.endsWith('.db')) {
       return (await readCursorStoreTurns(file, ctx.platform)).turns
     }
-    const content = await readTextBounded(file)
-    if (!content) return []
-    const out: DiskReplicaTurn[] = []
-    for (const line of content.split(/\r?\n/)) {
-      if (!line.trim()) continue
-      try {
-        const rec = JSON.parse(line) as unknown
-        if (!isRecord(rec)) continue
-        const role = nonEmptyString(rec.role)?.toLowerCase()
-        if (role !== 'user' && role !== 'assistant') continue
-        const text = extractBlockText(
-          rec.message && isRecord(rec.message) ? rec.message.content : (rec.content ?? rec.text),
-        )
-        if (!text) continue
-        const at = parseTimestampMs(rec.timestamp ?? rec.createdAt) ?? undefined
-        out.push({ role, text, ...(at !== undefined ? { at } : {}) })
-      } catch {
-        continue
-      }
-    }
-    return out
+    return readNewestTurns(file, parseCursorLine)
   },
 }
