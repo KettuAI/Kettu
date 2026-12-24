@@ -1,9 +1,10 @@
 // 监听仓库的 git 目录，在引用或暂存区发生变化时按防抖窗口通知调用方。
 
 import type { FSWatcher } from 'node:fs'
-import { readdir } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { watchUntilGone } from '../watch-until-gone'
+import { isGone, REF_FOLDERS_MAX, RefFolders, tooMany } from './ref-folders'
+import { RefPoll } from './ref-poll'
 
 export type WatchFn = (
   path: string,
@@ -33,12 +34,21 @@ export interface GitDirWatchOptions {
   onChange(change?: GitDirChange): void
   onError(error: Error): void
   watch?: WatchFn
+  /** How often to look while nothing can be watched. */
+  pollMs?: number
+  /** How many folders of refs are watched one by one at most. */
+  maxRefFolders?: number
 }
 
 export interface GitDirWatch {
-  readonly mode: 'recursive' | 'fallback'
-  /** watcher 失败后变为 false，调用方应重新建立监听。 */
+  /** `polling` looks now and then, since the system cannot watch all that is needed. */
+  readonly mode: 'recursive' | 'fallback' | 'polling'
+  /** Whether a change is told at once, so that what was read before is still right. */
   readonly alive: boolean
+  /** Whether changes are told at all, if late; once false the caller starts a new watch. */
+  readonly open: boolean
+  /** Tries to watch again while it only polls. */
+  retry(): Promise<void>
   close(): void
 }
 
@@ -60,6 +70,13 @@ const REFS_ENTRIES: ReadonlySet<string> = new Set([
   'rebase-apply',
   'config',
 ])
+
+/** Where a git dir has its refs: a file for each, or the tables of a repository that uses them. */
+const REF_FOLDERS: readonly string[] = ['refs', 'reftable']
+const POLLED_FILES: readonly string[] = [
+  ...[...REFS_ENTRIES].filter((name) => name !== 'refs'),
+  'index',
+]
 
 const IGNORED_TOP_LEVEL: ReadonlySet<string> = new Set([
   'objects',
@@ -103,8 +120,17 @@ export async function watchGitDir(options: GitDirWatchOptions): Promise<GitDirWa
   const debounceMs = options.debounceMs ?? DEBOUNCE_MS
   const maxWaitMs = options.maxWaitMs ?? MAX_WAIT_MS
   const watchers: FSWatcher[] = []
+  const { gitDir, commonDir } = options
+  const dirs = [...new Set([gitDir, commonDir])]
+  // A linked worktree has refs of its own, such as the ones of a bisect.
+  const refRoots = dirs.flatMap((dir) => REF_FOLDERS.map((name) => join(dir, name)))
+  let folders: RefFolders | null = null
+  let poll: RefPoll | null = null
+  let retrying: Promise<void> | null = null
   let closed = false
-  let alive = true
+  let open = true
+  /** Counts the attempts to watch, so nothing of an earlier one is heard. */
+  let turn = 0
   let timer: ReturnType<typeof setTimeout> | null = null
   let burstStart = 0
   let pendingRefs = false
@@ -139,6 +165,9 @@ export async function watchGitDir(options: GitDirWatchOptions): Promise<GitDirWa
   }
 
   const closeAll = (): void => {
+    turn += 1
+    folders?.close()
+    folders = null
     for (const watcher of watchers.splice(0)) {
       try {
         watcher.close()
@@ -148,97 +177,142 @@ export async function watchGitDir(options: GitDirWatchOptions): Promise<GitDirWa
     }
   }
 
+  const startPoll = async (): Promise<void> => {
+    const next = new RefPoll({
+      roots: refRoots,
+      files: dirs.flatMap((dir) => POLLED_FILES.map((name) => join(dir, name))),
+      everyMs: options.pollMs,
+      onChange: ({ refs, files }) => {
+        const change: GitDirChange = { refs, worktree: false }
+        for (const file of files) {
+          const of = classifyGitDirChange(basename(file), false)
+          change.refs ||= of.refs
+          change.worktree ||= of.worktree
+        }
+        trigger(change)
+      },
+    })
+    poll?.close()
+    poll = next
+    await next.start()
+  }
+
+  /** What was watched failed while it was. */
+  const lost = (error: Error): void => {
+    closeAll()
+    if (isGone(error)) open = false
+    else {
+      const from = performance.now()
+      void startPoll().then(() => {
+        // The refresh below may have read before the first look.
+        if (performance.now() - from >= debounceMs) trigger({ refs: true, worktree: true })
+      })
+    }
+    options.onError(error)
+    trigger({ refs: true, worktree: true })
+  }
+
   const add = (path: string, recursive: boolean, isRefsDir: boolean): void => {
-    const watcher = watch(path, { recursive, persistent: false }, (_event, filename) => {
-      if (closed || !alive) return
+    const run = turn
+    const watcher = watch(path, { recursive, persistent: false }, (event, filename) => {
+      if (closed || run !== turn) return
       const name = filename === null ? null : filename.toString()
+      if (folders && event !== 'change') {
+        for (const root of REF_FOLDERS) {
+          if (!name || name === root) folders.look(join(path, root))
+        }
+      }
       if (!shouldIgnore(name)) trigger(classifyGitDirChange(name, isRefsDir))
     })
     watchers.push(watcher)
     watcher.on('error', (error) => {
-      if (closed || !alive) return
-      alive = false
-      closeAll()
-      options.onError(error)
-      trigger({ refs: true, worktree: true })
+      if (!closed && run === turn) lost(error)
     })
   }
 
-  let mode: GitDirWatch['mode'] = 'recursive'
-  try {
-    add(options.gitDir, true, false)
-    if (options.commonDir !== options.gitDir) {
-      add(join(options.commonDir, 'refs'), true, true)
-      add(options.commonDir, false, false)
-    }
-  } catch {
-    // Fall back to non-recursive per-directory watching when recursive watching fails.
-    closeAll()
-    clearTimer()
-    mode = 'fallback'
-    for (const target of await fallbackTargets(options.gitDir, options.commonDir)) {
-      try {
-        add(target.path, false, target.isRefsDir)
-      } catch (error) {
-        const err = error instanceof Error ? error : new Error(String(error))
-        if (target.optional && isEnoent(err)) continue
-        alive = false
-        closeAll()
-        clearTimer()
-        options.onError(err)
-        break
+  /** Watches everything; what keeps it from that is returned. */
+  const attach = async (): Promise<{ mode: 'recursive' | 'fallback'; error: Error | null }> => {
+    try {
+      add(gitDir, true, false)
+      if (commonDir !== gitDir) {
+        add(join(commonDir, 'refs'), true, true)
+        add(commonDir, false, false)
       }
+      return { mode: 'recursive', error: null }
+    } catch {
+      // Watch one folder at a time when watching a tree fails.
+      closeAll()
     }
-    if (watchers.length === 0) alive = false
+    const max = options.maxRefFolders ?? REF_FOLDERS_MAX
+    // Known without watching so many of them again.
+    if (poll && poll.size > max) return { mode: 'fallback', error: tooMany(max) }
+    const run = turn
+    try {
+      const next = new RefFolders({
+        watch,
+        roots: refRoots,
+        max,
+        onChange: () => trigger({ refs: true, worktree: false }),
+        onError: (error) => {
+          if (!closed && run === turn) lost(error)
+        },
+      })
+      folders = next
+      for (const dir of dirs) add(dir, false, false)
+      await next.open()
+    } catch (error) {
+      if (run === turn) closeAll()
+      return { mode: 'fallback', error: error instanceof Error ? error : new Error(String(error)) }
+    }
+    if (closed) closeAll()
+    return { mode: 'fallback', error: null }
+  }
+
+  const first = await attach()
+  const { error } = first
+  let mode: GitDirWatch['mode'] = first.mode
+  if (error) {
+    clearTimer()
+    if (isGone(error)) open = false
+    // Watching can have failed by itself meanwhile, which polls already.
+    else if (!poll) await startPoll()
+    options.onError(error)
+  }
+
+  const retry = async (): Promise<void> => {
+    const before = poll
+    if (!before || closed) return
+    const attached = await attach()
+    if (closed || attached.error || poll !== before) return
+    // What changed since the last look and before the watches were there.
+    await before.now()
+    if (poll !== before) return
+    before.close()
+    poll = null
+    mode = attached.mode
   }
 
   return {
-    mode,
+    get mode() {
+      return poll ? 'polling' : mode
+    },
     get alive() {
-      return !closed && alive
+      return !closed && open && poll === null
+    },
+    get open() {
+      return !closed && open
+    },
+    retry() {
+      retrying ??= retry().finally(() => (retrying = null))
+      return retrying
     },
     close() {
       closed = true
-      alive = false
       clearTimer()
       closeAll()
+      poll?.close()
     },
   }
-}
-
-interface FallbackTarget {
-  path: string
-  isRefsDir: boolean
-  optional?: boolean
-}
-
-function isEnoent(error: Error): boolean {
-  return (error as NodeJS.ErrnoException).code === 'ENOENT'
-}
-
-// Watches the git dir plus the shared branch and remote ref subdirectories, one level at a time.
-async function fallbackTargets(gitDir: string, commonDir: string): Promise<FallbackTarget[]> {
-  const targets: FallbackTarget[] = []
-  if (gitDir !== commonDir) {
-    targets.push({ path: gitDir, isRefsDir: false })
-  }
-  const remotesDir = join(commonDir, 'refs', 'remotes')
-  targets.push(
-    { path: commonDir, isRefsDir: false },
-    { path: join(commonDir, 'refs', 'heads'), isRefsDir: true },
-    { path: remotesDir, isRefsDir: true, optional: true },
-  )
-  try {
-    const remotes = await readdir(remotesDir, { withFileTypes: true })
-    for (const entry of remotes) {
-      if (entry.isDirectory()) {
-        targets.push({ path: join(remotesDir, entry.name), isRefsDir: true })
-      }
-    }
-  } catch {
-    // Directory may not exist yet before any remote has been fetched.
-  }
-  return targets
 }
 
 export type StartGitDirWatch = (options: GitDirWatchOptions) => Promise<GitDirWatch>
@@ -267,12 +341,13 @@ export function createGitDirWatchPool(
     async acquire(options) {
       const key = `${keyOf(options.gitDir)}\0${keyOf(options.commonDir)}`
       let entry = shared.get(key)
-      if (entry?.watch && !entry.watch.alive) entry = undefined
+      if (entry?.watch && !entry.watch.open) entry = undefined
       const owner: Owner = {
         onDirty: options.onDirty,
         onChange: options.onChange,
         onError: options.onError,
       }
+      const joined = entry !== undefined
       if (!entry) {
         const created: Shared = {
           watch: null,
@@ -288,7 +363,7 @@ export function createGitDirWatchPool(
             for (const item of [...created.owners]) item.onChange(change)
           },
           onError: (error) => {
-            if (created.watch && !created.watch.alive && shared.get(key) === created) {
+            if (created.watch && !created.watch.open && shared.get(key) === created) {
               shared.delete(key)
             }
             for (const item of [...created.owners]) item.onError(error)
@@ -296,7 +371,7 @@ export function createGitDirWatchPool(
         }).then(
           (watch) => {
             created.watch = watch
-            if (!watch.alive && shared.get(key) === created) shared.delete(key)
+            if (!watch.open && shared.get(key) === created) shared.delete(key)
             if (created.owners.size === 0) {
               watch.close()
               if (shared.get(key) === created) shared.delete(key)
@@ -321,12 +396,19 @@ export function createGitDirWatchPool(
         current.owners.delete(owner)
         throw error
       }
+      if (joined && watch.open && !watch.alive) await watch.retry()
       let closed = false
       return {
-        mode: watch.mode,
+        get mode() {
+          return watch.mode
+        },
         get alive() {
           return !closed && watch.alive
         },
+        get open() {
+          return !closed && watch.open
+        },
+        retry: () => watch.retry(),
         close() {
           if (closed) return
           closed = true

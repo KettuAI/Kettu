@@ -2015,6 +2015,11 @@
     "onHarness": "运行于 {{harness}}",
     "openHarness": "到 Harness 里打开 {{harness}}",
     "mcpServers": {
+      "limit": {
+        "copy": "{{agent}} 可能还会运行自己配置里的服务器，Kettu 关不掉：如果那里也有同一个服务器，你在市场里关掉的工具仍能从那一份用到。",
+        "alias": "如果 {{agent}} 自己的配置里用别的名字也配了同一个服务器，Kettu 关不掉那一份，你在市场里关掉的工具仍能从那里用到。",
+        "extension": "如果 {{agent}} 装了别的 MCP 扩展，Kettu 关不掉它自己配置里的服务器，你在市场里关掉的工具仍能从那一份用到。"
+      },
       "name": "MCP 服务器",
       "description": "Kettu 自带的服务器，以及你安装的服务器。在市场中管理。",
       "open": "打开市场"

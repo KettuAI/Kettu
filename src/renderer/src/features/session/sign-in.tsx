@@ -26,7 +26,7 @@ import {
   EmptyTitle,
 } from '@renderer/components/ui/empty'
 import { Spinner } from '@renderer/components/ui/spinner'
-import { CopyButton } from '@renderer/features/git/branch-popover'
+import { CopyButton } from '@renderer/features/git/copy-button'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
 import { errorMessage } from '@renderer/lib/host'

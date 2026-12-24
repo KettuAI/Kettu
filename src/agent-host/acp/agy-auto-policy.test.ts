@@ -21,9 +21,9 @@ import {
   matchesCommandGrant,
   normalizePath,
   parseAgyRule,
-  parseShellCommand,
   type AgyEvalContext,
 } from './agy-auto-policy'
+import { parseShellCommand } from './shell-command'
 
 const CWD = '/Users/dev/project'
 const HOME = '/Users/dev'
