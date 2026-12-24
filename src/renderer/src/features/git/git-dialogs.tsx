@@ -93,7 +93,9 @@ import { CommitOverwriteView, CreateTagForm } from './commit-action-dialogs'
 import { CopyButton } from './copy-button'
 import { dialogReturn } from './dialog-focus'
 import { mergeMethodText } from './merge-method'
+import { pointAnchor, type GitContextMenuAnchor } from './parts/context-menu-anchor'
 import { runMerge, runStep } from './steps'
+import { BranchSwitcherPopover } from './switcher'
 import { failureOf, lastLine, parseConflictFiles, pushTargetOf } from './sync'
 import { Glyph } from '@renderer/features/shell/glyph'
 
@@ -177,13 +179,51 @@ function InitGitDialog({
   )
 }
 
+function resolveBranchSwitcherAnchor(projectPath: string): {
+  anchor: GitContextMenuAnchor
+  side: 'top' | 'bottom'
+  align: 'start' | 'center'
+} {
+  if (typeof document !== 'undefined') {
+    for (const el of document.querySelectorAll<HTMLElement>('[data-git-pane-branch]')) {
+      if (el.dataset.gitPaneBranch === projectPath && el.checkVisibility()) {
+        return { anchor: el, side: 'bottom', align: 'start' }
+      }
+    }
+    for (const el of document.querySelectorAll<HTMLElement>('[data-git-branch-chip]')) {
+      if (el.dataset.gitBranchChip === projectPath && el.checkVisibility()) {
+        return { anchor: el, side: 'top', align: 'start' }
+      }
+    }
+  }
+  const x = typeof window !== 'undefined' ? Math.round(window.innerWidth / 2) : 480
+  return { anchor: pointAnchor(x, 68), side: 'bottom', align: 'center' }
+}
+
 function GitDialogs({ status, returnFocus }: { status: GitStatus; returnFocus: ReturnFocus }) {
   const dialog = useGitStore((s) => s.dialogs[status.projectPath] ?? null)
   const close = (): void => closeGitDialog(status.projectPath)
   const shown = (kind: GitDialog['kind']) => dialog?.kind === kind
   const onOpenChange = (open: boolean) => !open && close()
+  const switcherOpen = shown('switchBranch') || shown('newBranch')
+  const switcherAnchor = useMemo(
+    () => (switcherOpen ? resolveBranchSwitcherAnchor(status.projectPath) : null),
+    [switcherOpen, status.projectPath],
+  )
   return (
     <>
+      <BranchSwitcherPopover
+        status={status}
+        open={switcherOpen}
+        anchor={switcherAnchor?.anchor ?? null}
+        side={switcherAnchor?.side ?? 'bottom'}
+        align={switcherAnchor?.align ?? 'center'}
+        sideOffset={6}
+        initialMode={
+          dialog?.kind === 'newBranch' ? { kind: 'create', standalone: true } : { kind: 'list' }
+        }
+        onOpenChange={onOpenChange}
+      />
       <ConfirmPushDialog
         status={status}
         dialog={dialog}

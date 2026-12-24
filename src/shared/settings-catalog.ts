@@ -4217,6 +4217,10 @@ const ENTRIES = {
   'shortcuts.focusComposer': customShortcut('focusComposer'),
   'shortcuts.sideChat': customShortcut('sideChat'),
   'shortcuts.toggleTerminal': customShortcut('toggleTerminal'),
+  'shortcuts.gitCommit': customShortcut('gitCommit'),
+  'shortcuts.gitCommitAndPush': customShortcut('gitCommitAndPush'),
+  'shortcuts.gitNextChange': customShortcut('gitNextChange'),
+  'shortcuts.gitPreviousChange': customShortcut('gitPreviousChange'),
 } as const satisfies Record<string, CatalogEntry>
 
 export type SettingId = keyof typeof ENTRIES

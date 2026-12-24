@@ -14,6 +14,14 @@ export interface DiffRevertControl {
   onRevert: (changeIndex: number, scrollTop: number) => void
 }
 
+export interface DiffPartialControl {
+  /** 0-based change indices currently unticked (excluded from the next commit). */
+  excluded: ReadonlySet<number>
+  /** True while a single-change revert is in flight. */
+  busy: boolean
+  onToggle: (changeIndex: number) => void
+}
+
 export interface MeasuredMetrics {
   rowHeight: number
   foldHeight: number
@@ -150,21 +158,23 @@ export function sameMetrics(a: MeasuredMetrics, b: MeasuredMetrics): boolean {
   )
 }
 
-/** Positions and toggles visibility on mounted revert buttons without touching DOM layout. */
+/** Positions and toggles visibility on mounted revert buttons and commit checkboxes without touching DOM layout. */
 export function paintSplitGutterActions(
   container: HTMLElement | null,
   layout: SplitDiffLayout,
   offsetLeft: number,
+  offsetRight: number,
   actionSize: number,
   currentChange: number | null,
   hoveredChange: number | null,
   busyIndex: number | null,
+  excluded: ReadonlySet<number> | null,
 ): void {
   if (!container) return
   const halfBtn = Math.floor(actionSize / 2)
-  const buttons = container.querySelectorAll<HTMLButtonElement>('[data-split-revert-idx]')
-  for (let i = 0; i < buttons.length; i++) {
-    const button = buttons[i]!
+  const revertButtons = container.querySelectorAll<HTMLButtonElement>('[data-split-revert-idx]')
+  for (let i = 0; i < revertButtons.length; i++) {
+    const button = revertButtons[i]!
     const changeIndex = Number(button.dataset.splitRevertIdx)
     const seg = layout.changes[changeIndex]
     if (!seg) continue
@@ -172,6 +182,18 @@ export function paintSplitGutterActions(
     button.style.transform = `translate3d(0, ${y}px, 0)`
     const visible =
       changeIndex === currentChange || changeIndex === hoveredChange || changeIndex === busyIndex
+    button.toggleAttribute('data-visible', visible)
+  }
+  const checkButtons = container.querySelectorAll<HTMLButtonElement>('[data-split-check-idx]')
+  for (let i = 0; i < checkButtons.length; i++) {
+    const button = checkButtons[i]!
+    const changeIndex = Number(button.dataset.splitCheckIdx)
+    const seg = layout.changes[changeIndex]
+    if (!seg) continue
+    const y = Math.round(seg.yr - offsetRight + (seg.hr > 0 ? 1 : -halfBtn))
+    button.style.transform = `translate3d(0, ${y}px, 0)`
+    const isExcluded = excluded?.has(changeIndex) ?? false
+    const visible = changeIndex === currentChange || changeIndex === hoveredChange || isExcluded
     button.toggleAttribute('data-visible', visible)
   }
 }

@@ -63,6 +63,7 @@ import {
   measureMetrics,
   paintSplitGutterActions,
   sameMetrics,
+  type DiffPartialControl,
   type DiffRevertControl,
   type MeasuredMetrics,
 } from './split-diff-metrics'
@@ -77,7 +78,7 @@ import {
 } from './split-diff-rows'
 import './split-diff.css'
 
-export type { DiffRevertControl, SplitDiffNoteSpec }
+export type { DiffPartialControl, DiffRevertControl, SplitDiffNoteSpec }
 
 const RECENTER_MARGIN_PX = 160
 
@@ -350,6 +351,7 @@ function SplitDiffImpl({
   notes,
   renderNote,
   revert = null,
+  partial = null,
   bottomPadding = 24,
 }: {
   fileDiff: FileDiffMetadata
@@ -374,6 +376,8 @@ function SplitDiffImpl({
   renderNote?: (key: string) => ReactNode
   /** Single-change revert control for working-tree diffs, or null when read-only. */
   revert?: DiffRevertControl | null
+  /** Per-change commit selection control for working-tree diffs, or null when read-only. */
+  partial?: DiffPartialControl | null
   /** Extra space below the last line so bottom controls never crowd it. */
   bottomPadding?: number
 }) {
@@ -422,6 +426,7 @@ function SplitDiffImpl({
   const currentChangeRef = useRef(currentChange)
   const hoveredChangeRef = useRef<number | null>(null)
   const revertBusyRef = useRef<number | null>(revert?.busyIndex ?? null)
+  const excludedChangesRef = useRef<ReadonlySet<number> | null>(partial?.excluded ?? null)
   const activeSideRef = useRef<SplitSide>('right')
   const lineDragRef = useRef<{ side: SplitSide; anchor: number } | null>(null)
   const textDragRef = useRef<{
@@ -512,6 +517,7 @@ function SplitDiffImpl({
     textSelectionRef.current = textSelection
     onTextSelectionChangeRef.current = onTextSelectionChange
     revertBusyRef.current = revert?.busyIndex ?? null
+    excludedChangesRef.current = partial?.excluded ?? null
     windowOffsetsRef.current = windowOffsets
     viewportHeightRef.current = viewportSize.height
     paneWidthRef.current = viewportSize.paneWidth
@@ -521,15 +527,17 @@ function SplitDiffImpl({
     findResultRef.current = findResult
   })
 
-  const paintActions = useCallback((offsetLeft: number) => {
+  const paintActions = useCallback((offsetLeft: number, offsetRight: number) => {
     paintSplitGutterActions(
       actionsRef.current,
       layoutRef.current,
       offsetLeft,
+      offsetRight,
       metricsRef.current.actionSize,
       currentChangeRef.current,
       hoveredChangeRef.current,
       revertBusyRef.current,
+      excludedChangesRef.current,
     )
   }, [])
 
@@ -558,8 +566,9 @@ function SplitDiffImpl({
         curMetrics.gutterWidth,
         curMetrics.numberWidth,
         currentChangeRef.current,
+        excludedChangesRef.current,
       )
-      paintActions(offsetLeft)
+      paintActions(offsetLeft, offsetRight)
 
       if (allowRecenter) {
         const rendered = windowOffsetsRef.current
@@ -633,7 +642,15 @@ function SplitDiffImpl({
       windowOffsetsRef.current = next
       setWindowOffsets(next)
     }
-  }, [layout, viewportSize.height, currentChange, metrics, paintScroll, scrollerRef])
+  }, [
+    layout,
+    viewportSize.height,
+    currentChange,
+    partial?.excluded,
+    metrics,
+    paintScroll,
+    scrollerRef,
+  ])
 
   // Native scroll listener runs with zero layout work; rAF coalesces high-frequency events.
   useEffect(() => {
@@ -1103,7 +1120,7 @@ function SplitDiffImpl({
   )
 
   const visibleChanges = useMemo(() => {
-    if (!revert) return []
+    if (!revert && !partial) return []
     const bounds = visibleRibbonBounds(
       layout,
       windowOffsets.left,
@@ -1118,22 +1135,32 @@ function SplitDiffImpl({
       if (seg.kind === 'change') list.push(seg)
     }
     return list
-  }, [layout, revert, viewportSize.height, windowOffsets.left, windowOffsets.right])
+  }, [layout, revert, partial, viewportSize.height, windowOffsets.left, windowOffsets.right])
 
   // Position newly mounted gutter action buttons synchronously before browser paint.
   useLayoutEffect(() => {
-    if (!revert) return
-    paintActions(scrollOffsetsRef.current.left)
-  }, [paintActions, revert, visibleChanges, currentChange, revert?.busyIndex, metrics])
+    if (!revert && !partial) return
+    paintActions(scrollOffsetsRef.current.left, scrollOffsetsRef.current.right)
+  }, [
+    paintActions,
+    revert,
+    partial,
+    visibleChanges,
+    currentChange,
+    revert?.busyIndex,
+    partial?.excluded,
+    metrics,
+  ])
 
   const onViewportPointerMove = useCallback(
     (event: PointerEvent<HTMLDivElement>) => {
-      if (!revert) return
+      if (!revert && !partial) return
       const target = event.target instanceof Element ? event.target : null
-      const direct = target?.closest<HTMLElement>('[data-split-revert-idx]')
+      const direct = target?.closest<HTMLElement>('[data-split-revert-idx], [data-split-check-idx]')
       let next: number | null = null
       if (direct) {
-        const idx = Number(direct.dataset.splitRevertIdx)
+        const raw = direct.dataset.splitRevertIdx ?? direct.dataset.splitCheckIdx
+        const idx = Number(raw)
         if (Number.isInteger(idx)) next = idx
       } else {
         const viewport = scrollerRef.current
@@ -1156,16 +1183,16 @@ function SplitDiffImpl({
       }
       if (next !== hoveredChangeRef.current) {
         hoveredChangeRef.current = next
-        paintActions(scrollOffsetsRef.current.left)
+        paintActions(scrollOffsetsRef.current.left, scrollOffsetsRef.current.right)
       }
     },
-    [paintActions, revert, scrollerRef],
+    [paintActions, revert, partial, scrollerRef],
   )
 
   const onViewportPointerLeave = useCallback(() => {
     if (hoveredChangeRef.current === null) return
     hoveredChangeRef.current = null
-    paintActions(scrollOffsetsRef.current.left)
+    paintActions(scrollOffsetsRef.current.left, scrollOffsetsRef.current.right)
   }, [paintActions])
 
   const onRevertButtonClick = useCallback(
@@ -1174,6 +1201,14 @@ function SplitDiffImpl({
       revert.onRevert(changeIndex, scrollTop)
     },
     [revert],
+  )
+
+  const onTogglePartialClick = useCallback(
+    (changeIndex: number) => {
+      if (!partial || partial.busy) return
+      partial.onToggle(changeIndex)
+    },
+    [partial],
   )
 
   const leftVisible = useMemo(
@@ -1709,7 +1744,9 @@ function SplitDiffImpl({
                   actionsRef={actionsRef}
                   visibleChanges={visibleChanges}
                   revert={revert}
+                  partial={partial}
                   onRevertClick={onRevertButtonClick}
+                  onTogglePartial={onTogglePartialClick}
                 />
               </div>
 

@@ -172,6 +172,39 @@ describe('chats of a Bot saved before the database', () => {
   })
 })
 
+describe('an external Bot', () => {
+  const save = (dir: string, agentId: string, external?: object): void => {
+    writeOlderBot(dir, [chat(1), { ...chat(2), external: { id: 'talk-1' } } as BotChat])
+    const saved = JSON.parse(readFileSync(botFile(dir), 'utf8')) as object
+    writeFileSync(botFile(dir), JSON.stringify({ ...saved, agentId, external }))
+  }
+
+  it('keeps its account and which conversation each chat is', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    save(dir, 'external~muse-0123456789ab', { provider: 'muse', receiveOff: true })
+    const store = openStorage(dir)
+    const [stored] = await store.loadAllBots()
+    expect(stored!.bot.external).toEqual({ provider: 'muse', receiveOff: true })
+    const job = { id: 'ho-1', title: 'Hotel', sessionId: 's', at: 1 }
+    const chats = stored!.bot.chats!.map((one) =>
+      one.external ? { ...one, external: { ...one.external, job } } : one,
+    )
+    await store.saveBotConfig({ ...stored!.bot, chats })
+    const [again] = await openStorage(dir).loadAllBots()
+    expect(again!.bot.chats!.flatMap((one) => one.external ?? [])).toEqual([{ id: 'talk-1', job }])
+  })
+
+  it('is not read without its account, nor another Bot with one', async () => {
+    const dir = await tempFolder('kettu-bot-storage-')
+    save(dir, 'external~muse-0123456789ab')
+    expect(await openStorage(dir).loadAllBots()).toEqual([])
+    const other = await tempFolder('kettu-bot-storage-')
+    save(other, 'claude-code', { provider: 'muse' })
+    const [stored] = await openStorage(other).loadAllBots()
+    expect(stored!.bot.external).toBeUndefined()
+  })
+})
+
 describe('requests saved before the database', () => {
   it('move over and their file goes', async () => {
     const dir = await tempFolder('kettu-bot-storage-')

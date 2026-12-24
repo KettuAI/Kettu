@@ -783,14 +783,14 @@ export async function commitFiles(
   return [added, committed].filter(Boolean).join('\n')
 }
 
-interface RecasedPaths {
+export interface RecasedPaths {
   /** The old spellings, which on disk are the files of `to`. */
   from: string[]
   to: string[]
 }
 
 /** The paths to commit that are gone only in name: the disk finds a selected file under them. */
-async function findRecasedPaths(
+export async function findRecasedPaths(
   root: string,
   files: readonly ChangedFile[],
   paths: readonly string[],
@@ -811,7 +811,7 @@ async function findRecasedPaths(
 }
 
 /** Whether a merge or cherry-pick is under way, in which git refuses to commit only some files. */
-async function isPicking(exec: Exec, root: string): Promise<boolean> {
+export async function isPicking(exec: Exec, root: string): Promise<boolean> {
   for (const ref of ['MERGE_HEAD', 'CHERRY_PICK_HEAD']) {
     const args = ['rev-parse', '--quiet', '--verify', ref]
     const result = await exec('git', args, { cwd: root, timeoutMs: COMMIT_TIMEOUT_MS })

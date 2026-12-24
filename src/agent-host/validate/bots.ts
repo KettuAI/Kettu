@@ -1,5 +1,6 @@
 // Checks the parameters of the Bot calls.
 
+import { isAgentId, isExternalAgent } from '@shared/agents'
 import {
   MAX_BOT_TOOLS,
   normalizeBotTools,
@@ -169,6 +170,8 @@ export function botChatStart(value: unknown): BotChatStart {
       throw invalidParams(`Unknown chat start option "${key}"`)
     }
   }
+  // A client names the Bot's own account back; there is nothing to choose for one.
+  if (isAgentId(o.agentId) && isExternalAgent(o.agentId)) return {}
   return {
     ...(o.agentId === undefined ? {} : { agentId: agentId(o) }),
     ...(o.model === undefined ? {} : { model: o.model === null ? null : string(o, 'model', 200) }),

@@ -51,28 +51,21 @@ import {
 } from '@shared/bot-delivery'
 import { effectiveBotRequestLevel } from '@shared/bot-grants'
 import { aggregateBotNeedsYou, type BotNeedsYouAggregation } from '@shared/bot-needs-you'
-import {
-  resolveBotLiveSidebarState,
-  resolveBotPanelStatus,
-  resolveBotTasksEmptyState,
-} from '@shared/bot-sidebar-state'
+import { resolveBotPanelStatus, resolveBotTasksEmptyState } from '@shared/bot-sidebar-state'
 import {
   BOT_SPACE_ADD_MAX_BYTES,
   BOT_TERMINAL_STATUSES,
   botChatOfSession,
-  botChats,
   botQueueKey,
   botRequestChatSession,
   holdsBotSlot,
   type BotChat,
   type BotHostTarget,
   type BotRequest,
-  type BotStatus,
   type BotView,
   type BotWorkspaceEntry,
 } from '@shared/bots'
 import { hostReachable } from '@shared/host-reach'
-import type { TaskSummary } from '@shared/workflow'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Badge } from '@renderer/components/ui/badge'
@@ -113,15 +106,10 @@ import {
   type BotTaskFocus,
 } from '@renderer/stores/bot-panel'
 import { ensureBotChat, useBotChatOfSession, useBotRequest } from '@renderer/stores/bot-pages'
-import {
-  botSendPending,
-  requestsOfBot,
-  useBotsStore,
-  useBotWorkVisibility,
-} from '@renderer/stores/bots'
+import { requestsOfBot, useBotsStore, useBotWorkVisibility } from '@renderer/stores/bots'
 import { useResolvedHostLabel, useResolveHostLabel } from '@renderer/stores/hosts'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
-import { botWorkTrees, useSessionsStore } from '@renderer/stores/sessions'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { guardMainNavigation } from '@renderer/stores/unsaved-guard'
 import { openBotManage, openSession, openTask } from '@renderer/stores/view'
@@ -129,6 +117,7 @@ import { CancelTaskDialog } from '@renderer/features/tasks/task-menu'
 import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { pageGlide } from '@renderer/lib/row-glide'
 import { BotAvatar } from './bot-avatar'
+import { useBotAvatarStatus } from './bot-avatar-status'
 import { useBotLastSync } from './bot-last-sync'
 import { useBotChannels } from './bot-page-model'
 import {
@@ -255,28 +244,6 @@ function firstRoleSentence(role: string | null | undefined): string {
     return (match ? match[0] : clean).trim()
   }
   return ''
-}
-
-/** The live status the sidebar's avatar of `bot` shows, so the profile's avatars match it. */
-function useBotAvatarStatus(
-  bot: BotView,
-  workflowTasks: readonly TaskSummary[],
-  away: boolean,
-): BotStatus {
-  const openChats = useMemo(() => botChats(bot).filter((chat) => !chat.archived), [bot])
-  const hasPendingSend = useBotsStore((s) => botSendPending(s, bot, openChats))
-  return useSessionsStore(
-    (s) =>
-      resolveBotLiveSidebarState({
-        bot,
-        openChats,
-        chatSummaries: s.byId,
-        workSummaries: (botWorkTrees(s.byId).get(bot.id) ?? []).map((node) => node.summary),
-        workflowTasks,
-        hasPendingSend,
-        away,
-      }).effectiveStatus,
-  )
 }
 
 /**

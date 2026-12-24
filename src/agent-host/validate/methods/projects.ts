@@ -95,7 +95,15 @@ import {
   GITHUB_LOGIN,
 } from '@shared/git'
 import { ATTACHMENT_BYTES } from '@shared/attachments'
-import { isValidDiffChangeRef, SHA256_HEX_RE, UNDO_TOKEN_RE } from '@shared/diff-change'
+import {
+  isValidDiffChangeRef,
+  PARTIAL_COMMIT_MAX_CHANGES_PER_FILE,
+  PARTIAL_COMMIT_MAX_FILES,
+  PARTIAL_COMMIT_MAX_TOTAL_CHANGES,
+  SHA256_HEX_RE,
+  UNDO_TOKEN_RE,
+  type PartialFileCommit,
+} from '@shared/diff-change'
 import { thumbnail } from '../sessions'
 import type { ValidatorsOf } from './types'
 import { requestShapes } from './shapes'
@@ -141,6 +149,81 @@ function validatePinnedProjectOrder(raw: unknown, platform: Platform): string[] 
     }
   }
   return order
+}
+
+function optionalPartialVersion(o: Record<string, unknown>, key: string): string | null {
+  const value = o[key]
+  if (value === null) return null
+  if (typeof value !== 'string' || !SHA256_HEX_RE.test(value)) {
+    throw invalidParams(`${key} must be null or a 64-character lowercase hex SHA-256 digest`)
+  }
+  return value
+}
+
+function optionalPartialFiles(
+  o: Record<string, unknown>,
+  paths: readonly string[],
+): PartialFileCommit[] | undefined {
+  if (o.partialFiles === undefined) return undefined
+  if (!Array.isArray(o.partialFiles)) {
+    throw invalidParams('partialFiles must be an array')
+  }
+  if (o.partialFiles.length === 0) return undefined
+  if (o.partialFiles.length > PARTIAL_COMMIT_MAX_FILES) {
+    throw invalidParams(`partialFiles may contain at most ${PARTIAL_COMMIT_MAX_FILES} entries`)
+  }
+  const allowedPaths = new Set(paths)
+  const seen = new Set<string>()
+  const out: PartialFileCommit[] = []
+  let totalChanges = 0
+  for (const raw of o.partialFiles) {
+    const entry = fields(raw)
+    const path = gitPath(entry, 'path')
+    if (!allowedPaths.has(path)) {
+      throw invalidParams(`partialFiles path must also appear in paths: ${path}`)
+    }
+    if (seen.has(path)) {
+      throw invalidParams(`duplicate partialFiles entry for ${path}`)
+    }
+    seen.add(path)
+    const oldPath =
+      entry.oldPath === null || entry.oldPath === undefined ? null : gitPath(entry, 'oldPath')
+    const oldVersion = optionalPartialVersion(entry, 'oldVersion')
+    const newVersion = optionalPartialVersion(entry, 'newVersion')
+    if (oldVersion === null && newVersion === null) {
+      throw invalidParams(
+        'partialFiles entry must specify at least one of oldVersion or newVersion',
+      )
+    }
+    if (!Array.isArray(entry.changes) || entry.changes.length === 0) {
+      throw invalidParams('partialFiles entry must contain a non-empty changes array')
+    }
+    if (entry.changes.length > PARTIAL_COMMIT_MAX_CHANGES_PER_FILE) {
+      throw invalidParams(
+        `partialFiles entry may contain at most ${PARTIAL_COMMIT_MAX_CHANGES_PER_FILE} changes`,
+      )
+    }
+    totalChanges += entry.changes.length
+    if (totalChanges > PARTIAL_COMMIT_MAX_TOTAL_CHANGES) {
+      throw invalidParams(
+        `partialFiles may contain at most ${PARTIAL_COMMIT_MAX_TOTAL_CHANGES} changes in total`,
+      )
+    }
+    const changes = entry.changes.map((rawChange) => {
+      if (!isValidDiffChangeRef(rawChange)) {
+        throw invalidParams('partialFiles changes must contain valid diff change locators')
+      }
+      return {
+        oldStart: rawChange.oldStart,
+        oldCount: rawChange.oldCount,
+        newStart: rawChange.newStart,
+        newCount: rawChange.newCount,
+        contentHash: rawChange.contentHash,
+      }
+    })
+    out.push({ path, oldPath, oldVersion, newVersion, changes })
+  }
+  return out
 }
 
 /** Checks the parameters of the `projects.*`, `paths.*`, `worktrees.*`, `links.*`, `git.*`, `media.*`, `attachments.*`, `files.*`, `fs.*`, `projectConfig.*`, `fileAccess.*` methods. */
@@ -680,7 +763,13 @@ export function projectsValidators(
     'git.changes': project,
     'git.commitMessage': (params) => {
       const o = fields(params)
-      return { projectPath: absolutePath(o, 'projectPath', platform), paths: gitPaths(o, 'paths') }
+      const paths = gitPaths(o, 'paths')
+      const partialFiles = optionalPartialFiles(o, paths)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        paths,
+        ...(partialFiles !== undefined ? { partialFiles } : {}),
+      }
     },
     'git.pullRequestDraft': (params) => {
       const o = fields(params)
@@ -872,10 +961,13 @@ export function projectsValidators(
       const message = string(o, 'message', 65_536)
       if (message.trim() === '') throw invalidParams('message must not be blank')
       if (message.includes('\0')) throw invalidParams('message contains a NUL character')
+      const paths = gitPaths(o, 'paths')
+      const partialFiles = optionalPartialFiles(o, paths)
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
         message,
-        paths: gitPaths(o, 'paths'),
+        paths,
+        ...(partialFiles !== undefined ? { partialFiles } : {}),
       }
     },
     'git.amendCommit': (params) => {
@@ -883,11 +975,14 @@ export function projectsValidators(
       const message = string(o, 'message', 65_536)
       if (message.trim() === '') throw invalidParams('message must not be blank')
       if (message.includes('\0')) throw invalidParams('message contains a NUL character')
+      const paths = gitPaths(o, 'paths')
+      const partialFiles = optionalPartialFiles(o, paths)
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
         message,
-        paths: gitPaths(o, 'paths'),
+        paths,
         expectedHead: fullObjectId(o, 'expectedHead'),
+        ...(partialFiles !== undefined ? { partialFiles } : {}),
       }
     },
     'git.init': project,

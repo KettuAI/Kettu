@@ -251,10 +251,11 @@ export function paintSvgRibbons(
   gutterWidth: number,
   numberWidth: number,
   currentChange: number | null,
+  excluded: ReadonlySet<number> | null = null,
 ): void {
   if (!svg) return
   let used = 0
-  const emit = (className: string, kind: string, d: string) => {
+  const emit = (className: string, kind: string, d: string, isExcluded = false) => {
     let path = pool[used]
     if (!path) {
       path = document.createElementNS(SVG_NS, 'path')
@@ -264,6 +265,7 @@ export function paintSvgRibbons(
     if (path.style.display === 'none') path.style.display = ''
     if (path.getAttribute('class') !== className) path.setAttribute('class', className)
     if (path.dataset.kind !== kind) path.dataset.kind = kind
+    path.toggleAttribute('data-excluded', isExcluded)
     path.setAttribute('d', d)
     used++
   }
@@ -285,9 +287,10 @@ export function paintSvgRibbons(
         emit('ksd__ribbon', 'fold', geom.fillPath)
         continue
       }
-      emit('ksd__ribbon', seg.changeKind, geom.fillPath)
-      if (geom.leftCapPath) emit('ksd__cap', seg.changeKind, geom.leftCapPath)
-      if (geom.rightCapPath) emit('ksd__cap', seg.changeKind, geom.rightCapPath)
+      const isExcluded = excluded?.has(seg.changeIndex) ?? false
+      emit('ksd__ribbon', seg.changeKind, geom.fillPath, isExcluded)
+      if (geom.leftCapPath) emit('ksd__cap', seg.changeKind, geom.leftCapPath, isExcluded)
+      if (geom.rightCapPath) emit('ksd__cap', seg.changeKind, geom.rightCapPath, isExcluded)
       if (seg.changeIndex === currentChange) {
         activeGeom = {
           kind: seg.changeKind,

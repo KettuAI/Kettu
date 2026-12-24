@@ -33,6 +33,7 @@ import {
   type StackUnavailableReason,
   type StashEntry,
 } from '@shared/git'
+import type { PartialFileCommit } from '@shared/diff-change'
 import type { CommitAction } from '@shared/git-commit'
 import type { SwitchBranchOptions } from '@shared/git-switch'
 import { errorCode, errorMessage, host, hostAt } from '@renderer/lib/host'
@@ -92,8 +93,14 @@ export type GitOperationRequest =
   | { kind: 'publishBranch'; remote: string; tags?: string[] }
   | { kind: 'publishRepo'; name: string; visibility: RepositoryVisibility }
   | ({ kind: 'switch'; branch: string; create: boolean } & SwitchBranchOptions)
-  | { kind: 'commit'; message: string; paths: string[] }
-  | { kind: 'amend'; message: string; paths: string[]; expectedHead: string }
+  | { kind: 'commit'; message: string; paths: string[]; partialFiles?: PartialFileCommit[] }
+  | {
+      kind: 'amend'
+      message: string
+      paths: string[]
+      expectedHead: string
+      partialFiles?: PartialFileCommit[]
+    }
   | { kind: 'init' }
   | { kind: 'discard'; paths?: string[]; entries?: ChangeSelection[] }
   | {
@@ -162,6 +169,8 @@ export type GitDialog =
       log: string
     }
   | { kind: 'init' }
+  | { kind: 'switchBranch' }
+  | { kind: 'newBranch' }
   | { kind: 'log' }
 
 /** The Git pane's pages. */
@@ -1793,6 +1802,7 @@ function send(projectPath: string, request: GitOperationRequest): Promise<GitOpe
         projectPath,
         message: request.message,
         paths: request.paths,
+        ...(request.partialFiles?.length ? { partialFiles: request.partialFiles } : {}),
       })
     case 'amend':
       return host('git.amendCommit', {
@@ -1800,6 +1810,7 @@ function send(projectPath: string, request: GitOperationRequest): Promise<GitOpe
         message: request.message,
         paths: request.paths,
         expectedHead: request.expectedHead,
+        ...(request.partialFiles?.length ? { partialFiles: request.partialFiles } : {}),
       })
     case 'init':
       return host('git.init', { projectPath })

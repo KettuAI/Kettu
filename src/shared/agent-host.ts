@@ -11,6 +11,11 @@ import type {
   MarketAvatarPackAsset,
   PackAvatarBundle,
 } from './avatar-packs'
+import type {
+  GitAmendCommitParams,
+  GitCommitChangesParams,
+  GitCommitMessageParams,
+} from './diff-change'
 import type { GitSwitchContract } from './git-switch'
 import type { IdleArchiveDays } from './idle-archive'
 import type { KettuBuiltinGroup } from './kettu-builtin'
@@ -317,7 +322,14 @@ import type {
 import type { HostLoad, HostLoadWatch } from './host-load'
 import type { IdleReleaseState } from './idle-release'
 import type { ModeRank, WorkflowPermissionMode } from './permission-modes'
+import type { AgentProtocol } from './agent-protocol'
+export type { AgentProtocol } from './agent-protocol'
 import type { BotGroup, BotGroupsState } from './bot-groups'
+import {
+  EXTERNAL_BOT_METHODS,
+  type ExternalBotContract,
+  type ExternalConnectEvent,
+} from './external-bots'
 import type { BotHandoffPayload } from './bot-handoff'
 import type { ProjectGroup } from './project-groups'
 export {
@@ -1055,19 +1067,6 @@ export interface AgyIsolationInfo {
     cmd: string
   }
 }
-
-/** How Kettu talks to an agent; each protocol has its driver in `src/agent-host/drivers.ts`. */
-export type AgentProtocol =
-  | 'acp'
-  | 'acp-folders'
-  | 'acp-providers'
-  | 'claude-sdk'
-  | 'cline-sdk'
-  | 'codex-app-server'
-  | 'dsh-sdk'
-  | 'opencode-server'
-  | 'pi-rpc'
-  | 'zcode-cli'
 
 export interface AgentStatus {
   id: AgentId
@@ -2403,7 +2402,8 @@ export interface HostContract
     GitDiscussionsContract,
     GitSwitchContract,
     GitStashContract,
-    GitCommitActionContract {
+    GitCommitActionContract,
+    ExternalBotContract {
   'agents.list': { params: void; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
   'agents.reloadEnvironment': { params: void; result: AgentStatus[] }
@@ -4369,7 +4369,7 @@ export interface HostContract
   'git.changes': { params: { projectPath: string }; result: ChangedFile[] }
   // A commit message for the files' working tree changes, paths as `git.commitChanges` takes them,
   // written by the project's preferred agent from the diffs and the repository's recent commits.
-  'git.commitMessage': { params: { projectPath: string; paths: string[] }; result: string }
+  'git.commitMessage': { params: GitCommitMessageParams; result: string }
   // A pull request's title and description for the branch against `base`, written by the
   // project's preferred agent from the branch's commits and files.
   'git.pullRequestDraft': {
@@ -4399,16 +4399,10 @@ export interface HostContract
     result: GitOperation
   }
   // Commits the files' working tree changes, paths relative to the repository root, and nothing else.
-  'git.commitChanges': {
-    params: { projectPath: string; message: string; paths: string[] }
-    result: GitOperation
-  }
+  'git.commitChanges': { params: GitCommitChangesParams; result: GitOperation }
   // Amends HEAD with the selected files' working tree changes after re-verifying inside the git
   // lock that HEAD still matches `expectedHead`, is not pushed to any remote, and is not a merge commit.
-  'git.amendCommit': {
-    params: { projectPath: string; message: string; paths: string[]; expectedHead: string }
-    result: GitOperation
-  }
+  'git.amendCommit': { params: GitAmendCommitParams; result: GitOperation }
   'git.init': { params: { projectPath: string }; result: GitOperation }
   // Puts the files back as HEAD has them; an untracked or added file is removed.
   // `entries` names exact `(path, status)` records; `paths` alone is refused when ambiguous.
@@ -5694,6 +5688,7 @@ export const HOST_METHODS = [
   'bots.sendMain',
   'bots.resetMain',
   'bots.newChat',
+  ...EXTERNAL_BOT_METHODS,
   'bots.prepareChat',
   'bots.discardPrepared',
   'bots.listCommands',
@@ -6237,6 +6232,7 @@ export type HostEvent =
   | { type: 'bot.changed'; bot: BotView } // Bot definition, role, channels or aggregate status changed
   | { type: 'bot.removed'; botId: string }
   | { type: 'bot.groupsChanged'; state: BotGroupsState } // This host's Bot groups or who is in them changed
+  | ExternalConnectEvent
   | { type: 'bot.request'; request: BotRequest } // Dispatched work or offline pending item updated
   | { type: 'bot.requestsRemoved'; botId: string; requestIds: string[] }
   | { type: 'bot.memoryProposals'; botId: string; proposals: BotMemoryProposal[] } // Bot memories waiting for the user

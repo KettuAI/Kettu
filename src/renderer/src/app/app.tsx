@@ -110,6 +110,7 @@ import { useSshSignInStore } from '@renderer/stores/ssh-sign-in'
 import { usePathRequest } from '@renderer/web/host-path-request'
 import { useKeyboardShortcuts } from './shortcuts'
 import { useAttentionNotices } from './attention-notices'
+import { useGitMenuSync } from '@renderer/features/git/git-menu'
 import { useActionLog, useAppCommands } from './commands'
 import { QuitHint } from './quit-hint'
 import { ZoomHint } from './zoom-hint'
@@ -400,6 +401,7 @@ export function App() {
   }, [])
   useKeyboardShortcuts()
   useAppCommands()
+  useGitMenuSync()
   useAttentionNotices()
   useMarketInboxMonitor()
   useActionLog()

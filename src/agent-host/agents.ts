@@ -324,6 +324,7 @@ import {
   rememberedEntry,
   updateEntry,
 } from './agent-manager/slot'
+import { detectExternal, externalEnv, externalSlot } from './agent-manager/external'
 import { startSpec } from './agent-manager/start-check'
 import {
   type AgentTimings,
@@ -562,7 +563,7 @@ export class AgentManager {
   has(agentId: AgentId): boolean {
     const slot = this.slots.get(agentId)
     if (!slot) return false
-    if (slot.added || slot.def.plugin) return true
+    if (slot.added || slot.def.plugin || slot.def.external) return true
     return registeredByDefault(slot.def.id, this.deps.settings().agents)
   }
 
@@ -668,10 +669,17 @@ export class AgentManager {
     return this.status(agentId)
   }
 
-  /** Stops an agent a plugin brought and takes it off the list. */
+  addExternalAgent(agentId: AgentId, def: AgentDefinition): void {
+    if (this.slots.has(agentId)) return
+    const slot = externalSlot(agentId, def)
+    this.harnesses.set(agentId, slot.h)
+    this.slots.set(agentId, slot)
+  }
+
+  /** Stops an agent a plugin or an external account brought and takes it off the list. */
   async removePluginAgent(agentId: AgentId): Promise<void> {
     const slot = this.slots.get(agentId)
-    if (!slot?.def.plugin) return
+    if (!slot?.def.plugin && !slot?.def.external) return
     await slot.h.detecting?.catch(() => {})
     if (this.slots.get(agentId) !== slot) return
     this.slots.delete(agentId)
@@ -729,6 +737,7 @@ export class AgentManager {
   }
 
   private async runDetect(h: Harness): Promise<void> {
+    if (h.def.external) return detectExternal(h, this.agentsOf(h))
     const platform = this.deps.platform
     const harnessSettings = this.deps.settings().agents[h.def.id]
     const configuredBinaryPath = harnessSettings?.binaryPath ?? null
@@ -1505,6 +1514,7 @@ export class AgentManager {
 
   /** The environment the agent's process starts in. */
   private startEnv(slot: Slot): Env {
+    if (slot.def.external) return externalEnv(this.deps.env.agentEnv(slot.id))
     if (slot.def.plugin) {
       // As a program the plugin runs itself: without the user's credentials.
       const env = programEnv(this.deps.env.agentEnv(slot.id))
@@ -2769,7 +2779,7 @@ export class AgentManager {
    * The manifest in force: the newer of the one read from the download service and the bundled
    * one, or only the bundled one while the download service is not to be asked.
    */
-  private manifest(): HarnessManifest | null {
+  manifest(): HarnessManifest | null {
     const read = this.deps.settings().downloadService ? this.readManifest : null
     const bundled = this.bundledManifest
     if (!read || !bundled) return read ?? bundled
@@ -4892,7 +4902,7 @@ export class AgentManager {
     if (slot.def.id === 'antigravity' && !this.stopped) {
       this.flushPendingAntigravityOptions(slot)
     }
-    if (live > 0 || !slot.runtime) {
+    if (live > 0 || !slot.runtime || slot.def.external?.keepRunning()) {
       if (slot.idleTimer) {
         clearTimeout(slot.idleTimer)
         slot.idleTimer = null
@@ -9850,7 +9860,7 @@ export class AgentManager {
   }
 
   statuses(): AgentStatus[] {
-    return [...this.slots.keys()].map((agentId) => this.status(agentId))
+    return this.ids(true).map((agentId) => this.status(agentId))
   }
 
   /**
@@ -9975,8 +9985,10 @@ export class AgentManager {
     return this.slots.get(agentId)?.init?.raw ?? null
   }
 
-  ids(): AgentId[] {
-    return [...this.slots.keys()].filter((id) => this.has(id))
+  /** Without those of external accounts, which only their Bots know. */
+  ids(all = false): AgentId[] {
+    const shown = [...this.slots.values()].filter((slot) => !slot.def.external)
+    return shown.flatMap(({ id }) => (all || this.has(id) ? [id] : []))
   }
 
   /**
@@ -10074,6 +10086,7 @@ export class AgentManager {
    */
   private emit(slot: Slot): void {
     const { h } = slot
+    if (slot.def.external) return
     slot.agyAcceptedEmail ??= this.usageLimits.sharedAntigravityEmail(slot)
     if (h.task?.state === 'failed' && this.taskSettled(h)) h.task = null
     void this.refreshCliCommand(h)

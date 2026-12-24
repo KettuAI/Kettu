@@ -3,9 +3,9 @@
 import type { RunningSend } from './settings'
 
 /** 快捷键在设置页与快捷键清单中的分组名称。 */
-export type ShortcutGroupName = 'general' | 'sessions' | 'composer' | 'terminal'
+export type ShortcutGroupName = 'general' | 'sessions' | 'composer' | 'terminal' | 'git'
 
-/** 开放给用户自定义的 16 项核心快捷键标识。 */
+/** 开放给用户自定义的核心快捷键标识。 */
 export const CUSTOMIZABLE_SHORTCUT_IDS = [
   'newSession',
   'newSessionNoProject',
@@ -23,12 +23,19 @@ export const CUSTOMIZABLE_SHORTCUT_IDS = [
   'focusComposer',
   'sideChat',
   'toggleTerminal',
+  'gitCommit',
+  'gitCommitAndPush',
+  'gitNextChange',
+  'gitPreviousChange',
 ] as const
 
 export type CustomizableShortcutId = (typeof CUSTOMIZABLE_SHORTCUT_IDS)[number]
 
 /** 用户持久化的快捷键覆写表：仅存储偏离默认值的绑定。 */
 export type CustomShortcutOverrides = Partial<Record<CustomizableShortcutId, string>>
+
+/** Restricts a customizable shortcut to a specific focused region instead of global dispatch. */
+export type ShortcutFocusScope = 'git-pane' | 'diff'
 
 /** 单项可自定义快捷键的注册元信息。 */
 export interface CustomizableShortcutDef {
@@ -38,11 +45,13 @@ export interface CustomizableShortcutDef {
   defaultKeys: string
   /** 是否仅在桌面端有效（Web 客户端不展示、不参与冲突检测）。 */
   desktopOnly?: boolean
-  /** 是否在 macOS 原生应用菜单中存在对应菜单项。 */
+  /** 是否在 macOS 原生应用菜单中存在对应菜单项（true 时默认注册原生加速器）。 */
   macMenu?: boolean
+  /** Focus region that owns this shortcut; never registered globally on macOS menus. */
+  focusScope?: ShortcutFocusScope
 }
 
-/** 全部 16 项核心可自定义快捷键定义，按设置页展示顺序排列。 */
+/** 全部可自定义快捷键定义，按设置页展示顺序排列。 */
 export const CUSTOMIZABLE_SHORTCUTS: readonly CustomizableShortcutDef[] = [
   { id: 'newSession', group: 'general', defaultKeys: 'Mod+N', macMenu: true },
   { id: 'newSessionNoProject', group: 'general', defaultKeys: 'Mod+Shift+N', macMenu: true },
@@ -66,6 +75,15 @@ export const CUSTOMIZABLE_SHORTCUTS: readonly CustomizableShortcutDef[] = [
   { id: 'focusComposer', group: 'composer', defaultKeys: 'Mod+L' },
   { id: 'sideChat', group: 'composer', defaultKeys: 'Mod+J' },
   { id: 'toggleTerminal', group: 'terminal', defaultKeys: 'Ctrl+`' },
+  { id: 'gitCommit', group: 'git', defaultKeys: 'Mod+Enter', focusScope: 'git-pane' },
+  {
+    id: 'gitCommitAndPush',
+    group: 'git',
+    defaultKeys: 'Mod+Shift+Enter',
+    focusScope: 'git-pane',
+  },
+  { id: 'gitNextChange', group: 'git', defaultKeys: 'F7', focusScope: 'diff' },
+  { id: 'gitPreviousChange', group: 'git', defaultKeys: 'Shift+F7', focusScope: 'diff' },
 ] as const
 
 const CUSTOMIZABLE_SET: ReadonlySet<string> = new Set(CUSTOMIZABLE_SHORTCUT_IDS)
@@ -1032,6 +1050,8 @@ export interface ShortcutFocusContext {
   inTextInput: boolean
   /** 焦点是否位于会话主消息输入框 Composer（`.cm-content`）。 */
   inComposer: boolean
+  /** Focus is inside the Git pane (`[data-git-pane]`). */
+  inGitPane?: boolean
 }
 
 /**
@@ -1055,6 +1075,13 @@ export function shouldAllowShortcutInFocus(
   if (focus.recording) return false
   const parsed = parseShortcut(binding)
   if (!parsed) return false
+  const def = CUSTOMIZABLE_SHORTCUT_MAP[id]
+  if (def.focusScope === 'git-pane') {
+    return Boolean(focus.inGitPane) && !focus.inTerminal && !focus.inCodeEditor && !focus.inComposer
+  }
+  if (def.focusScope === 'diff') {
+    return !focus.inTerminal
+  }
   const mac = platform === 'darwin'
 
   if (focus.inTerminal) {
@@ -1131,7 +1158,7 @@ export function menuRegistersAcceleratorOnMac(
   overrides?: CustomShortcutOverrides | null,
 ): boolean {
   const def = CUSTOMIZABLE_SHORTCUT_MAP[id]
-  if (!def.macMenu) return false
+  if (!def.macMenu || def.focusScope) return false
   if (isCustomizedShortcut(id, overrides, 'darwin')) return false
   const parsed = parseShortcut(def.defaultKeys)
   return Boolean(parsed?.mod && !parsed.ctrl)
@@ -1255,6 +1282,10 @@ export type ShortcutAction =
   | 'toggleTerminal'
   | 'newTerminal'
   | 'askSelection'
+  | 'gitCommit'
+  | 'gitCommitAndPush'
+  | 'gitNextChange'
+  | 'gitPreviousChange'
 
 export interface Shortcut {
   group: ShortcutGroupName
@@ -1364,5 +1395,10 @@ export function buildShortcutList({
     ...customItem('toggleTerminal'),
     { group: 'terminal', action: 'newTerminal', keys: 'Ctrl+Shift+`' },
     { group: 'terminal', action: 'askSelection', keys: 'Mod+L' },
+    // Git: 4 editable.
+    ...customItem('gitCommit'),
+    ...customItem('gitCommitAndPush'),
+    ...customItem('gitNextChange'),
+    ...customItem('gitPreviousChange'),
   ]
 }

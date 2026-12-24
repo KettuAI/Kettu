@@ -4,8 +4,7 @@
 
 import { randomBytes } from 'node:crypto'
 import { constants, type BigIntStats } from 'node:fs'
-import { lstat, open, realpath, rename, unlink, type FileHandle } from 'node:fs/promises'
-import { basename, dirname, join } from 'node:path'
+import { open, rename, unlink } from 'node:fs/promises'
 import {
   revertChangeInLines,
   splitLinesKeepEol,
@@ -15,7 +14,6 @@ import {
   type DiffUndoRevertOutcome,
 } from '@shared/diff-change'
 import type { Platform } from '@shared/platform'
-import type { TextEncoding } from '@shared/text-encoding'
 import { HostError, invalidParams } from '../errors'
 import {
   atomicWriteTempPathFor,
@@ -25,7 +23,18 @@ import {
 } from '../files'
 import { t } from '../i18n'
 import { decodeSides, NO_CHOICE, type EncodingChoice } from '../text-encoding/decode'
-import { blobSide, DIFF_SIDE_LIMIT, insideRoot, sha256Hex, withinRoot } from './details'
+import {
+  assertRepoRelativePath,
+  EMPTY_BYTES,
+  readAllFromHandle,
+  readCheckedRegularFile,
+  resolveStrictRegularFile,
+  spliceSliceToTargetEncoding,
+  splitRawByteLines,
+  type ChangeByteErrors,
+  type CheckedRegularFile,
+} from './change-bytes'
+import { blobSide, DIFF_SIDE_LIMIT, sha256Hex } from './details'
 import type { Exec } from './exec'
 
 export type FileWriteLock = Pick<FilesService, 'exclusive' | 'replaceAllowed'>
@@ -69,8 +78,27 @@ interface UndoRecord {
 const UNDO_TTL_MS = 60_000
 const UNDO_MAX_ENTRIES = 24
 const UNDO_MAX_BYTES = 16 * 1024 * 1024
-const EMPTY = Buffer.alloc(0)
 const RENAME_REFUSED = new Set(['EPERM', 'EACCES', 'EBUSY'])
+
+function staleError(path: string, undo = false): HostError {
+  return new HostError(
+    'conflict',
+    t(undo ? 'git.revertChange.undoStale' : 'git.revertChange.stale', { path }),
+    { reason: 'stale' },
+  )
+}
+
+function revertByteErrors(undo = false): ChangeByteErrors {
+  return {
+    stale: (path) => staleError(path, undo),
+    invalidPath: (path) => invalidParams(t('git.revertChange.invalidPath', { path })),
+    symlink: (path) => invalidParams(t('git.revertChange.symlink', { path })),
+    notRegularFile: (path) => invalidParams(t('git.revertChange.notRegularFile', { path })),
+    tooLarge: (path) => invalidParams(t('git.revertChange.tooLarge', { path })),
+    binary: (path) => invalidParams(t('git.revertChange.binary', { path })),
+    encodingMismatch: (path) => invalidParams(t('git.revertChange.encodingMismatch', { path })),
+  }
+}
 
 /** Bounded, short-lived store holding exact pre-revert bytes for version-verified undo. */
 export class RevertUndoStore {
@@ -125,133 +153,6 @@ export class RevertUndoStore {
   }
 }
 
-function staleError(path: string, undo = false): HostError {
-  return new HostError(
-    'conflict',
-    t(undo ? 'git.revertChange.undoStale' : 'git.revertChange.stale', { path }),
-    { reason: 'stale' },
-  )
-}
-
-function assertRepoRelativePath(root: string, relPath: string): string[] {
-  insideRoot(root, relPath)
-  const segments = relPath.split('/')
-  if (segments.length === 0)
-    throw invalidParams(t('git.revertChange.invalidPath', { path: relPath }))
-  for (const seg of segments) {
-    if (seg === '' || seg === '.' || seg === '..' || seg.toLowerCase() === '.git') {
-      throw invalidParams(t('git.revertChange.invalidPath', { path: relPath }))
-    }
-  }
-  return segments
-}
-
-async function hasNestedGitMarker(dir: string): Promise<boolean> {
-  try {
-    await lstat(join(dir, '.git'))
-    return true
-  } catch {
-    return false
-  }
-}
-
-/**
- * Verifies that `relPath` lies inside `root` without crossing or ending at any symbolic link,
- * and resolves to a regular file inside `realpath(root)` (never a submodule or nested repo).
- */
-async function resolveStrictRegularFile(
-  root: string,
-  relPath: string,
-  undo = false,
-): Promise<{ realRoot: string; realFile: string }> {
-  const segments = assertRepoRelativePath(root, relPath)
-  const realRoot = await realpath(root)
-  let current = realRoot
-  for (let i = 0; i < segments.length; i++) {
-    current = join(current, segments[i]!)
-    let info
-    try {
-      info = await lstat(current)
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code
-      if (code === 'ENOENT' || code === 'ENOTDIR') throw staleError(relPath, undo)
-      throw error
-    }
-    if (info.isSymbolicLink()) {
-      throw invalidParams(t('git.revertChange.symlink', { path: relPath }))
-    }
-    if (i < segments.length - 1) {
-      if (!info.isDirectory()) {
-        throw invalidParams(t('git.revertChange.notRegularFile', { path: relPath }))
-      }
-      if (await hasNestedGitMarker(current)) {
-        throw invalidParams(t('git.nestedRepository', { path: segments.slice(0, i + 1).join('/') }))
-      }
-    } else if (!info.isFile()) {
-      if (info.isDirectory() && (await hasNestedGitMarker(current))) {
-        throw invalidParams(t('git.nestedRepository', { path: relPath }))
-      }
-      throw invalidParams(t('git.revertChange.notRegularFile', { path: relPath }))
-    }
-  }
-  const realFolder = await realpath(dirname(current))
-  if (!withinRoot(realRoot, realFolder)) {
-    throw invalidParams(t('git.revertChange.invalidPath', { path: relPath }))
-  }
-  return { realRoot, realFile: join(realFolder, basename(current)) }
-}
-
-interface CheckedRegularFile {
-  bytes: Buffer
-  version: string
-  info: BigIntStats
-}
-
-async function readAllFromHandle(handle: FileHandle, size: number): Promise<Buffer | null> {
-  const buffer = Buffer.allocUnsafe(size)
-  let offset = 0
-  while (offset < size) {
-    const { bytesRead } = await handle.read(buffer, offset, size - offset, offset)
-    if (bytesRead === 0) return null
-    offset += bytesRead
-  }
-  const probe = Buffer.allocUnsafe(1)
-  const { bytesRead: extra } = await handle.read(probe, 0, 1, size)
-  if (extra > 0) return null
-  return buffer
-}
-
-async function readCheckedRegularFile(
-  realFile: string,
-  relPath: string,
-  undo = false,
-): Promise<CheckedRegularFile> {
-  let handle: FileHandle
-  try {
-    handle = await open(realFile, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code
-    if (code === 'ELOOP') throw invalidParams(t('git.revertChange.symlink', { path: relPath }))
-    if (code === 'ENOENT' || code === 'ENOTDIR') throw staleError(relPath, undo)
-    throw error
-  }
-  try {
-    const info = await handle.stat({ bigint: true })
-    if (!info.isFile()) {
-      throw invalidParams(t('git.revertChange.notRegularFile', { path: relPath }))
-    }
-    const size = Number(info.size)
-    if (size > DIFF_SIDE_LIMIT) {
-      throw invalidParams(t('git.revertChange.tooLarge', { path: relPath }))
-    }
-    const bytes = await readAllFromHandle(handle, size)
-    if (bytes === null) throw staleError(relPath, undo)
-    return { bytes, version: sha256Hex(bytes), info }
-  } finally {
-    await handle.close().catch(() => {})
-  }
-}
-
 function sameFileIdentity(a: BigIntStats, b: BigIntStats): boolean {
   return a.dev === b.dev && a.ino === b.ino
 }
@@ -266,87 +167,6 @@ function sameFileSnapshot(a: BigIntStats, b: BigIntStats): boolean {
   )
 }
 
-interface RawByteLines {
-  bom: Buffer
-  lines: Buffer[]
-}
-
-const isUtf16 = (encoding: TextEncoding): boolean =>
-  encoding === 'utf-16le' || encoding === 'utf-16be'
-
-function splitRawByteLines(bytes: Buffer, encoding: TextEncoding): RawByteLines {
-  if (encoding === 'utf-16le' || encoding === 'utf-16be') {
-    const hasBom =
-      bytes.length >= 2 &&
-      (encoding === 'utf-16le'
-        ? bytes[0] === 0xff && bytes[1] === 0xfe
-        : bytes[0] === 0xfe && bytes[1] === 0xff)
-    const bom = hasBom ? bytes.subarray(0, 2) : EMPTY
-    const body = bytes.subarray(bom.length)
-    const lines: Buffer[] = []
-    let start = 0
-    for (let i = 0; i + 1 < body.length; i += 2) {
-      const isLf =
-        encoding === 'utf-16le'
-          ? body[i] === 0x0a && body[i + 1] === 0x00
-          : body[i] === 0x00 && body[i + 1] === 0x0a
-      if (isLf) {
-        lines.push(body.subarray(start, i + 2))
-        start = i + 2
-      }
-    }
-    if (start < body.length) lines.push(body.subarray(start))
-    return { bom, lines }
-  }
-
-  // decodeText uses ignoreBOM: true for UTF-8, so keeping any UTF-8 BOM attached to line 0
-  // keeps raw byte lines 1-to-1 with decoded text lines across BOM additions/removals/edits.
-  const lines: Buffer[] = []
-  let start = 0
-  while (start < bytes.length) {
-    const nl = bytes.indexOf(0x0a, start)
-    if (nl === -1) {
-      lines.push(bytes.subarray(start))
-      break
-    }
-    lines.push(bytes.subarray(start, nl + 1))
-    start = nl + 1
-  }
-  return { bom: EMPTY, lines }
-}
-
-function isPureAscii(buffers: readonly Buffer[]): boolean {
-  for (let i = 0; i < buffers.length; i++) {
-    const buf = buffers[i]!
-    for (let j = 0; j < buf.length; j++) {
-      if (buf[j]! >= 0x80) return false
-    }
-  }
-  return true
-}
-
-function isPureAsciiStrings(lines: readonly string[]): boolean {
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!
-    for (let j = 0; j < line.length; j++) {
-      if (line.charCodeAt(j) >= 0x80) return false
-    }
-  }
-  return true
-}
-
-function encodeDecodedLines(
-  lines: readonly string[],
-  encoding: 'utf-8' | 'utf-16le' | 'utf-16be',
-): Buffer[] {
-  return lines.map((line) => {
-    if (encoding === 'utf-8') return Buffer.from(line, 'utf8')
-    const le = Buffer.from(line, 'utf16le')
-    if (encoding === 'utf-16be') le.swap16()
-    return le
-  })
-}
-
 function buildRevertedBytes(
   oldBytes: Buffer,
   newBytes: Buffer,
@@ -354,15 +174,16 @@ function buildRevertedBytes(
   choice: EncodingChoice,
   relPath: string,
 ): Buffer {
+  const errors = revertByteErrors(false)
   const decoded = decodeSides(oldBytes, newBytes, choice)
   if (decoded.before === null || decoded.after === null) {
-    throw invalidParams(t('git.revertChange.binary', { path: relPath }))
+    throw errors.binary(relPath)
   }
 
   const oldDecodedLines = splitLinesKeepEol(decoded.before.text)
   const newDecodedLines = splitLinesKeepEol(decoded.after.text)
   if (!validateChangesAgainstLines(oldDecodedLines, newDecodedLines, [change])) {
-    throw staleError(relPath)
+    throw errors.stale(relPath)
   }
 
   const oldEncoding = decoded.before.encoding
@@ -373,7 +194,7 @@ function buildRevertedBytes(
     oldRaw.lines.length !== oldDecodedLines.length ||
     newRaw.lines.length !== newDecodedLines.length
   ) {
-    throw staleError(relPath)
+    throw errors.stale(relPath)
   }
 
   const oldSliceRaw = oldRaw.lines.slice(change.oldStart, change.oldStart + change.oldCount)
@@ -381,45 +202,18 @@ function buildRevertedBytes(
     ...newRaw.lines.slice(0, change.newStart),
     ...newRaw.lines.slice(change.newStart + change.newCount),
   ]
-
-  let replacementRaw: Buffer[]
-  if (oldEncoding === newEncoding) {
-    replacementRaw = oldSliceRaw
-  } else if (!isUtf16(oldEncoding) && !isUtf16(newEncoding)) {
-    if (isPureAscii(oldSliceRaw) || isPureAscii(keptNewRaw)) {
-      replacementRaw = oldSliceRaw
-    } else if (newEncoding === 'utf-8') {
-      const sliceText = oldDecodedLines.slice(change.oldStart, change.oldStart + change.oldCount)
-      replacementRaw = encodeDecodedLines(sliceText, 'utf-8')
-    } else {
-      throw invalidParams(t('git.revertChange.encodingMismatch', { path: relPath }))
-    }
-  } else {
-    const oldHasUtf8Bom =
-      oldEncoding === 'utf-8' &&
-      oldBytes.length >= 3 &&
-      oldBytes[0] === 0xef &&
-      oldBytes[1] === 0xbb &&
-      oldBytes[2] === 0xbf
-    const sliceText = oldDecodedLines
-      .slice(change.oldStart, change.oldStart + change.oldCount)
-      .map((line, idx) =>
-        change.oldStart === 0 &&
-        idx === 0 &&
-        oldHasUtf8Bom &&
-        isUtf16(newEncoding) &&
-        line.startsWith('\ufeff')
-          ? line.slice(1)
-          : line,
-      )
-    if (newEncoding === 'utf-8' || newEncoding === 'utf-16le' || newEncoding === 'utf-16be') {
-      replacementRaw = encodeDecodedLines(sliceText, newEncoding)
-    } else if (isPureAsciiStrings(sliceText)) {
-      replacementRaw = encodeDecodedLines(sliceText, 'utf-8')
-    } else {
-      throw invalidParams(t('git.revertChange.encodingMismatch', { path: relPath }))
-    }
-  }
+  const sliceText = oldDecodedLines.slice(change.oldStart, change.oldStart + change.oldCount)
+  const replacementRaw = spliceSliceToTargetEncoding({
+    sourceBytes: oldBytes,
+    sourceEncoding: oldEncoding,
+    targetEncoding: newEncoding,
+    sliceStart: change.oldStart,
+    sliceRaw: oldSliceRaw,
+    sliceText,
+    keptTargetRaw: keptNewRaw,
+    relPath,
+    errors,
+  })
 
   const nextLines = revertChangeInLines(replacementRaw, newRaw.lines, {
     oldStart: 0,
@@ -436,11 +230,11 @@ function buildRevertedBytes(
           change.oldStart === 0 &&
           change.oldCount === oldRaw.lines.length
         ? oldRaw.bom
-        : EMPTY
+        : EMPTY_BYTES
 
   const nextBytes = Buffer.concat([outBom, ...nextLines])
   if (nextBytes.byteLength > DIFF_SIDE_LIMIT) {
-    throw invalidParams(t('git.revertChange.tooLarge', { path: relPath }))
+    throw errors.tooLarge(relPath)
   }
   return nextBytes
 }
@@ -493,11 +287,12 @@ async function writeCheckedAtomic(
   options: RevertDiffChangeOptions,
 ): Promise<void> {
   const platform = options.platform ?? (process.platform as Platform)
+  const errors = revertByteErrors(undo)
   const verifyBeforeCommit = async (): Promise<void> => {
     await options.beforeCommit?.()
-    const currentLoc = await resolveStrictRegularFile(root, relPath, undo)
+    const currentLoc = await resolveStrictRegularFile(root, relPath, errors)
     if (currentLoc.realFile !== realFile) throw staleError(relPath, undo)
-    const live = await readCheckedRegularFile(realFile, relPath, undo)
+    const live = await readCheckedRegularFile(realFile, relPath, errors)
     if (!sameFileIdentity(live.info, before.info) || live.version !== expectedVersion) {
       throw staleError(relPath, undo)
     }
@@ -552,17 +347,18 @@ export async function revertDiffChange(
   undoStore: RevertUndoStore,
   options: RevertDiffChangeOptions = {},
 ): Promise<DiffRevertOutcome> {
-  if (req.oldPath !== null) assertRepoRelativePath(root, req.oldPath)
-  const { realRoot, realFile } = await resolveStrictRegularFile(root, req.path, false)
+  const errors = revertByteErrors(false)
+  if (req.oldPath !== null) assertRepoRelativePath(root, req.oldPath, errors)
+  const { realRoot, realFile } = await resolveStrictRegularFile(root, req.path, errors)
 
   const run = async (): Promise<DiffRevertOutcome> => {
-    const loc = await resolveStrictRegularFile(root, req.path, false)
+    const loc = await resolveStrictRegularFile(root, req.path, errors)
     if (loc.realFile !== realFile) throw staleError(req.path, false)
     if (unborn) throw staleError(req.path, false)
 
     const [oldSide, current] = await Promise.all([
       blobSide(exec, root, 'HEAD', req.oldPath ?? req.path, true),
-      readCheckedRegularFile(realFile, req.path, false),
+      readCheckedRegularFile(realFile, req.path, errors),
     ])
     if (!oldSide.present || !oldSide.bytes) throw staleError(req.path, false)
     const actualOldVersion = sha256Hex(oldSide.bytes)
@@ -615,8 +411,9 @@ export async function undoRevertDiffChange(
   undoStore: RevertUndoStore,
   options: RevertDiffChangeOptions = {},
 ): Promise<DiffUndoRevertOutcome> {
-  if (req.oldPath !== null) assertRepoRelativePath(root, req.oldPath)
-  const { realRoot, realFile } = await resolveStrictRegularFile(root, req.path, true)
+  const errors = revertByteErrors(true)
+  if (req.oldPath !== null) assertRepoRelativePath(root, req.oldPath, errors)
+  const { realRoot, realFile } = await resolveStrictRegularFile(root, req.path, errors)
 
   const entry = undoStore.get(req.undoToken)
   if (
@@ -631,13 +428,13 @@ export async function undoRevertDiffChange(
   }
 
   const run = async (): Promise<DiffUndoRevertOutcome> => {
-    const loc = await resolveStrictRegularFile(root, req.path, true)
+    const loc = await resolveStrictRegularFile(root, req.path, errors)
     if (loc.realFile !== realFile) throw staleError(req.path, true)
     if (unborn) throw staleError(req.path, true)
 
     const [oldSide, current] = await Promise.all([
       blobSide(exec, root, 'HEAD', req.oldPath ?? req.path, true),
-      readCheckedRegularFile(realFile, req.path, true),
+      readCheckedRegularFile(realFile, req.path, errors),
     ])
     if (!oldSide.present || !oldSide.bytes) throw staleError(req.path, true)
     if (sha256Hex(oldSide.bytes) !== entry.oldVersion || current.version !== entry.afterVersion) {

@@ -32,6 +32,7 @@ import {
   type BotLimits,
   type BotSyncMode,
 } from '@shared/bots'
+import type { ExternalProvider } from '@shared/external-bots'
 import { roleSummary } from '@shared/bot-role-summary'
 import { Dropdown, Icon, Popover } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -79,6 +80,7 @@ import { BotAvatar } from './bot-avatar'
 import { BotDescriptionField } from './bot-description-field'
 import { BotSettingsStyles } from './bot-settings-styles'
 import { mergeGrants, useBotAgentChoices, useBotTargets, useSshServers } from './bot-page-model'
+import { ExternalConnectPage, NewBotKind } from './external/connect-page'
 import { AddGrantRow, GrantRow, GrantsCard } from './grant-rows'
 import './bot-pages.css'
 
@@ -170,12 +172,7 @@ function notifyAvatarUploadFailure(
   showFailure(initialError, false)
 }
 
-export default function NewBotPage({
-  example,
-  prefill = null,
-  hostId: home = null,
-  groupName = null,
-}: {
+interface NewBotFormProps {
   example?: BotExampleId | null
   /** Draft fields filled in when opened from "Edit first" on a create_bot proposal card. */
   prefill?: BotPrefillDraft | null
@@ -183,7 +180,31 @@ export default function NewBotPage({
   hostId?: string | null
   /** The sidebar group the new Bot goes into, on whichever host it is made. */
   groupName?: string | null
-}) {
+}
+
+/** New Bot, or connecting an account at another service in its place. */
+export default function NewBotPage({
+  connect = null,
+  ...form
+}: {
+  connect?: 'choose' | ExternalProvider | null
+} & NewBotFormProps) {
+  if (!connect) return <NewBotForm {...form} />
+  return (
+    <ExternalConnectPage
+      step={connect}
+      hostId={form.hostId ?? null}
+      groupName={form.groupName ?? null}
+    />
+  )
+}
+
+function NewBotForm({
+  example,
+  prefill = null,
+  hostId: home = null,
+  groupName = null,
+}: NewBotFormProps) {
   const { t } = useTranslation('bots')
   const createBot = useBotsStore((s) => s.create)
   const uploadAvatar = useBotsStore((s) => s.uploadAvatar)
@@ -473,6 +494,20 @@ export default function NewBotPage({
           }}
         >
           <div className="kbn__eyebrow">{t('create.eyebrow')}</div>
+          {!prefill && (
+            <NewBotKind
+              value="own"
+              onChange={(kind) => {
+                if (kind !== 'external') return
+                openBotEditor(null, {
+                  replace: true,
+                  hostId: home,
+                  connect: 'choose',
+                  ...(groupName ? { groupName } : {}),
+                })
+              }}
+            />
+          )}
 
           <div className="kbn-ident">
             <span className="ui-as-anchor">
