@@ -188,14 +188,14 @@ describe('artifact Tweak parameter flush lifecycle (#6203)', () => {
     // Mounting a failed kept draft and unmounting untouched must not re-fire the request.
     const untouched = makeSession()
     untouched.dispose()
-    await vi.runAllTimersAsync()
+    await vi.advanceTimersByTimeAsync(TWEAK_PARAMS_SAVE_MS)
     expect(calls).toHaveLength(0)
 
     // Editing another param and unmounting flushes both the kept draft and the new param.
     const edited = makeSession()
     edited.change({ border: 2 })
     edited.dispose()
-    await vi.runAllTimersAsync()
+    await vi.advanceTimersByTimeAsync(TWEAK_PARAMS_SAVE_MS)
     expect(calls).toEqual([
       {
         id: 'art-4',
@@ -271,7 +271,7 @@ describe('artifact Tweak parameter flush lifecycle (#6203)', () => {
     ])
 
     pageAGate.resolve({ version: 2 })
-    await vi.runAllTimersAsync()
+    await vi.advanceTimersByTimeAsync(TWEAK_PARAMS_SAVE_MS)
     expect(calls).toEqual([
       {
         id: 'art-5',
@@ -332,7 +332,7 @@ describe('artifact Tweak parameter flush lifecycle (#6203)', () => {
     second.attach()
 
     firstWrite.reject(new Error('network'))
-    await vi.runAllTimersAsync()
+    await vi.advanceTimersByTimeAsync(TWEAK_PARAMS_SAVE_MS)
     expect(secondFailed).toHaveBeenCalledTimes(1)
 
     // Clicking Retry on the remounted card resends the failed values cleanly.
@@ -375,7 +375,7 @@ describe('artifact Tweak parameter flush lifecycle (#6203)', () => {
     session.cancel()
     session.noteRestored(3, { accent: '#0000ff' })
     session.dispose()
-    await vi.runAllTimersAsync()
+    await vi.advanceTimersByTimeAsync(TWEAK_PARAMS_SAVE_MS)
 
     expect(calls).toHaveLength(0)
     expect(coordinator.committedValues('art-7', 'params:p1', 3)).toEqual({ accent: '#0000ff' })
@@ -659,7 +659,7 @@ describe('artifact Tweak frame-scoped undo (#8080)', () => {
 
     // Unmounting must not flush the cancelled debounced radius edit.
     session.dispose()
-    await vi.runAllTimersAsync()
+    await vi.advanceTimersByTimeAsync(TWEAK_PARAMS_SAVE_MS)
     expect(calls).toHaveLength(2)
     expect(coordinator.committedValues('art-undo-serial', 'params:a', 3)).toEqual(baseline)
   })
@@ -864,7 +864,7 @@ describe('artifact Tweak frame-scoped undo (#8080)', () => {
 
     undoGate.resolve({ version: 3 })
     await expect(undoPromise).resolves.toEqual({ version: 3 })
-    await vi.runAllTimersAsync()
+    await vi.advanceTimersByTimeAsync(TWEAK_PARAMS_SAVE_MS)
 
     expect(onUndone).toHaveBeenCalledWith(3, baseline)
     expect(calls).toEqual([
