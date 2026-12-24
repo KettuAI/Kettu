@@ -89,7 +89,6 @@ import {
   BOT_EXPORT_MAX_BYTES,
   BOT_MOVE_MAX_BYTES,
   isWorkingSessionStatus,
-  lastTurnError,
   parseBotAccountContext,
   shouldExcludeArchivedBotWorkFromSearch,
   type BotRemoteAnswer,
@@ -373,6 +372,7 @@ import { WebhookConnector, webhookHostId } from './bots/webhooks'
 import { spaceHold } from './bots/temp-rounds'
 import { BotTools, HANDOFF_TO_BOT } from './bots/tools'
 import { BotWorkUserSends } from './bots/user-send'
+import { workStateOf } from './bots/work-state'
 import { memoryRowPatch } from './settings/memory-rows'
 import {
   SETTINGS_WAIT_MS,
@@ -4066,21 +4066,14 @@ export class AgentHost {
           this.scheduleActivity()
           void this.bots.onLocalSessionUpdate({
             sessionId: summary.id,
-            status: summary.status,
-            permissionCount: summary.permissionCount,
+            ...workStateOf(summary),
             ...(summary.directPermissionCount !== undefined
               ? { directPermissionCount: summary.directPermissionCount }
               : {}),
-            error: lastTurnError(summary.lastTurn) ?? summary.error ?? null,
             branch: summary.branch,
             archivedAt: summary.archivedAt,
             origin: summary.origin,
-            workPending: summary.workPending === true,
-            lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
-            lastTurnReason: summary.lastTurn?.reason ?? null,
             interrupted: summary.interrupted ?? null,
-            ...(summary.botDroppedCalls ? { droppedCalls: summary.botDroppedCalls } : {}),
-            outsideTurns: true as const,
             worker: workerOfSummary(summary),
           })
           this.syncBotWorking()
@@ -4478,16 +4471,9 @@ export class AgentHost {
           if (!this.sessions.has(sessionId)) return null
           const summary = this.sessions.summary(sessionId)
           return {
-            status: summary.status,
-            permissionCount: summary.permissionCount,
-            error: lastTurnError(summary.lastTurn) ?? summary.error ?? null,
-            lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
-            lastTurnReason: summary.lastTurn?.reason ?? null,
-            workPending: summary.workPending === true,
+            ...workStateOf(summary),
             ...workerOfSummary(summary),
             ...(summary.botOutsideOnly ? { outsideOnly: true as const } : {}),
-            outsideTurns: true as const,
-            ...(summary.botDroppedCalls ? { droppedCalls: summary.botDroppedCalls } : {}),
             ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
             ...(summary.pinnedAt !== null ? { pinnedAt: summary.pinnedAt } : {}),
             ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
