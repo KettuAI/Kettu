@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   createDrafts,
   DRAFT_MS,
+  DRAFT_STALE_MS,
   DRAFTS_CHARS,
   DRAFTS_MAX,
   type DraftRow,
@@ -35,11 +36,18 @@ function disk() {
       drafts.set(row.key, draft)
       return draft
     },
+    mark: async (keys, staleAt) => {
+      for (const row of rows.values()) {
+        if (!keys.includes(row.key)) continue
+        if (staleAt === null) delete row.staleAt
+        else row.staleAt = staleAt
+      }
+    },
   }
-  const window = (client: string) => {
+  const window = (client: string, live = async (): Promise<ReadonlySet<string>> => open) => {
     open.add(client)
     return {
-      ...createDrafts({ client, storage, live: async () => open, now: () => clock.now }),
+      ...createDrafts({ client, storage, live, now: () => clock.now }),
       close: () => open.delete(client),
     }
   }
@@ -99,25 +107,104 @@ describe('changes that did not save, kept on disk', () => {
     expect(await now.claim('a', [])).toEqual([{ slot: 'document', draft: 'old' }])
   })
 
-  it('have a limit in number, size and age, and never lose the newest to it', async () => {
+  it('have a limit in number and size once their window is gone, never the newest', async () => {
     const { rows, clock, window } = disk()
     const one = window('one')
     for (let i = 0; i <= DRAFTS_MAX; i++) {
       clock.now += 1
       await one.keep(`a${i}`, 'document', 'x')
     }
+    // Its window is open: none goes.
+    expect(rows.size).toBe(DRAFTS_MAX + 1)
+    one.close()
+    const two = window('two')
+    await two.prune()
     expect(rows.size).toBe(DRAFTS_MAX)
     expect([...rows.values()].some((row) => row.id === 'a0')).toBe(false)
 
     clock.now += 1
-    await one.keep('huge', 'document', 'x')
+    const three = window('three')
+    await three.keep('huge', 'document', 'x')
+    three.close()
     // Counted by its row, so that the test makes no text that long.
     for (const row of rows.values()) if (row.id === 'huge') row.size = DRAFTS_CHARS + 1
-    await one.prune()
+    await two.prune()
     expect([...rows.values()].map((row) => row.id)).toEqual(['huge'])
+  })
 
+  /** A draft a closed window left at the clock's time, and a window to prune it. */
+  async function left() {
+    const on = disk()
+    const gone = on.window('gone')
+    await gone.keep('a', 'document', 'x')
+    gone.close()
+    return { ...on, now: on.window('now') }
+  }
+
+  it('go when they are too old, the newest too', async () => {
+    const { rows, clock, now } = await left()
+    clock.now += DRAFT_MS
+    await now.prune()
+    clock.now += DRAFT_STALE_MS
+    await now.prune()
+    expect(rows.size).toBe(1)
+    clock.now += DRAFT_STALE_MS
+    await now.prune()
+    expect(rows.size).toBe(0)
+  })
+
+  it('stay however old while a window has them open', async () => {
+    const { rows, clock, window, now } = await left()
+    const other = window('other')
+    await other.keep('b', 'document', 'x')
+    expect(await now.claim('a', [])).toHaveLength(1)
+    for (let i = 0; i < 3; i++) {
+      clock.now += DRAFT_MS
+      await now.prune()
+    }
+    expect([...rows.values()].map((row) => row.id).sort()).toEqual(['a', 'b'])
+  })
+
+  it('stay when the clock was ahead for a while, or went back', async () => {
+    const { rows, clock, now } = await left()
+    const right = clock.now
+    clock.now = right + 100 * DRAFT_MS
+    await now.prune()
+    // Set right again, whether or not it was looked at then.
+    clock.now = right + 1
+    await now.prune()
+    clock.now = right + 100 * DRAFT_MS + DRAFT_STALE_MS
+    await now.prune()
+    clock.now = right + DRAFT_MS + 1
+    await now.prune()
+    clock.now = 0
+    await now.prune()
+    expect(rows.size).toBe(1)
+  })
+
+  it('stay when it cannot be told which windows are open', async () => {
+    for (const live of [
+      async () => new Set<string>(),
+      () => Promise.reject(new Error('no locks')),
+    ]) {
+      const { rows, clock, window } = await left()
+      const blind = window('blind', live)
+      for (let i = 0; i < 3; i++) {
+        clock.now += DRAFT_MS
+        await blind.prune().catch(() => {})
+      }
+      expect(rows.size).toBe(1)
+    }
+  })
+
+  it('start their wait again in the window that takes them', async () => {
+    const { rows, clock, window, now } = await left()
     clock.now += DRAFT_MS + 1
-    await one.keep('later', 'document', 'x')
-    expect([...rows.values()].map((row) => row.id)).toEqual(['later'])
+    await now.prune()
+    await now.claim('a', [])
+    now.close()
+    clock.now += DRAFT_STALE_MS
+    await window('next').prune()
+    expect(rows.size).toBe(1)
   })
 })
