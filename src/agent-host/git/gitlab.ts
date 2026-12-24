@@ -8,6 +8,8 @@ import {
   type GitLabRepository,
   type PullRequest,
   type PullRequestAuthor,
+  type PullRequestReviewer,
+  type PullRequestReviewerVerdict,
   type PullRequestState,
 } from '@shared/git'
 import { LocalizedError } from '../localized-error'
@@ -500,6 +502,67 @@ export interface MapMergeRequestOptions {
   crossProject?: boolean | null
 }
 
+const GITLAB_VERDICT_ORDER: Record<PullRequestReviewerVerdict, number> = {
+  changes_requested: 0,
+  pending: 1,
+  approved: 2,
+}
+
+function mergeRequestReviewers(raw: Json, authorLogin: string | null): PullRequestReviewer[] {
+  const authorKey = authorLogin?.toLowerCase() ?? null
+  const byKey = new Map<string, PullRequestReviewer>()
+
+  if (Array.isArray(raw.reviewers)) {
+    for (const item of raw.reviewers) {
+      if (!isObject(item)) continue
+      const login = text(item.username) || text(item.login)
+      if (!login) continue
+      const key = login.toLowerCase()
+      if (key === authorKey) continue
+      const interaction = isObject(item.merge_request_interaction)
+        ? text(item.merge_request_interaction.review_state).toUpperCase()
+        : ''
+      const verdict: PullRequestReviewerVerdict =
+        interaction === 'APPROVED'
+          ? 'approved'
+          : interaction === 'REQUESTED_CHANGES'
+            ? 'changes_requested'
+            : 'pending'
+      const avatarUrl = httpOrHttpsUrl(item.avatar_url)
+      byKey.set(key, {
+        login,
+        name: text(item.name) || null,
+        verdict,
+        ...(avatarUrl ? { avatarUrl } : {}),
+      })
+    }
+  }
+
+  if (Array.isArray(raw.approved_by)) {
+    for (const entry of raw.approved_by) {
+      if (!isObject(entry)) continue
+      const user = isObject(entry.user) ? entry.user : entry
+      const login = text(user.username) || text(user.login)
+      if (!login) continue
+      const key = login.toLowerCase()
+      if (key === authorKey) continue
+      const avatarUrl = httpOrHttpsUrl(user.avatar_url) ?? byKey.get(key)?.avatarUrl ?? null
+      byKey.set(key, {
+        login,
+        name: text(user.name) || byKey.get(key)?.name || null,
+        verdict: 'approved',
+        ...(avatarUrl ? { avatarUrl } : {}),
+      })
+    }
+  }
+
+  return [...byKey.values()].sort(
+    (a, b) =>
+      GITLAB_VERDICT_ORDER[a.verdict] - GITLAB_VERDICT_ORDER[b.verdict] ||
+      (a.name ?? a.login).localeCompare(b.name ?? b.login, 'en'),
+  )
+}
+
 /** Maps a GitLab REST/glab Merge Request JSON object to Kettu's shared PullRequest model. */
 export function mapMergeRequest(
   raw: unknown,
@@ -524,6 +587,10 @@ export function mapMergeRequest(
   const diffRefs = isObject(raw.diff_refs) ? raw.diff_refs : null
   const headOid = text(raw.sha) || (diffRefs ? text(diffRefs.head_sha) : '') || null
   const checks = summarizeMergeRequestChecks(raw, state, options?.pipelineConfirmed ?? true)
+  const author = mergeRequestAuthor(raw.author)
+  const reviewers = mergeRequestReviewers(raw, author?.login ?? null)
+  const pipeline = pickPipelinePayload(raw)
+  const pipelineId = pipeline ? positiveInt(pipeline.id) : null
 
   return {
     provider: 'gitlab',
@@ -538,9 +605,11 @@ export function mapMergeRequest(
     headOid,
     checks,
     review: mergeRequestReview(raw),
+    ...(reviewers.length > 0 ? { reviewers } : {}),
+    ...(pipelineId !== null ? { pipelineId } : {}),
     mergeable: mergeRequestMergeable(raw, checks.unknown === true),
     updatedAt: timeOf(raw.updated_at) ?? 0,
-    author: mergeRequestAuthor(raw.author),
+    author,
     createdAt: timeOf(raw.created_at) ?? 0,
     mergedAt: timeOf(raw.merged_at),
     closedAt: timeOf(raw.closed_at),

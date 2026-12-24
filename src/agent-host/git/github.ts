@@ -20,6 +20,8 @@ import {
   type IssueState,
   type PullRequest,
   type PullRequestAuthor,
+  type PullRequestReviewer,
+  type PullRequestReviewerVerdict,
   type PullRequestStack,
   type PullRequestStackItem,
   type PullRequestStackState,
@@ -30,7 +32,7 @@ import { LocalizedError } from '../localized-error'
 import type { BranchPullRequest } from './api'
 
 const PULL_REQUEST_FIELDS =
-  'number,title,state,isDraft,isCrossRepository,url,headRefName,baseRefName,headRefOid,reviewDecision,mergeStateStatus,statusCheckRollup,updatedAt,author,createdAt,mergedAt,closedAt,additions,deletions,changedFiles'
+  'number,title,state,isDraft,isCrossRepository,url,headRefName,baseRefName,headRefOid,reviewDecision,reviewRequests,latestReviews,mergeStateStatus,statusCheckRollup,updatedAt,author,createdAt,mergedAt,closedAt,additions,deletions,changedFiles'
 
 /** Arguments of `gh pr view` for the current branch, or for one pull request URL. */
 export function viewArgs(url?: string): string[] {
@@ -141,13 +143,22 @@ function timeOf(value: unknown): number | null {
   return Number.isNaN(time) || time <= 0 ? null : time
 }
 
+function checkSummary(item: Json): string | undefined {
+  if (!isStatusContext(item)) return undefined
+  const desc = redactSensitiveLog(text(item.description).replace(ANSI_ESCAPE, '')).trim()
+  if (!desc) return undefined
+  return desc.length > 200 ? `${desc.slice(0, 197)}...` : desc
+}
+
 function checkRun(item: Json): CheckRun {
+  const summary = checkSummary(item)
   return {
     name: checkName(item),
     outcome: checkOutcome(item),
     url: httpsUrl(isStatusContext(item) ? item.targetUrl : item.detailsUrl),
     startedAt: timeOf(item.startedAt ?? item.createdAt),
     completedAt: timeOf(item.completedAt),
+    ...(summary ? { summary } : {}),
   }
 }
 
@@ -213,6 +224,74 @@ function authorOf(value: unknown): PullRequestAuthor | null {
   return { login, name: text(value.name) || null, bot: app !== null || value.is_bot === true }
 }
 
+const VERDICT_ORDER: Record<PullRequestReviewerVerdict, number> = {
+  changes_requested: 0,
+  pending: 1,
+  approved: 2,
+}
+
+function mapReviewers(
+  latestReviews: unknown,
+  reviewRequests: unknown,
+  authorLogin: string | null,
+): PullRequestReviewer[] {
+  const authorKey = authorLogin?.toLowerCase() ?? null
+  const byKey = new Map<string, PullRequestReviewer>()
+  const requested = new Set<string>()
+
+  if (Array.isArray(reviewRequests)) {
+    for (const item of reviewRequests) {
+      if (!isObject(item)) continue
+      const typename = text(item.__typename)
+      const isTeam =
+        typename === 'Team' || (!('login' in item) && ('slug' in item || 'name' in item))
+      if (isTeam) {
+        const slug = text(item.slug) || text(item.name)
+        const name = text(item.name) || slug
+        if (!slug) continue
+        const key = `team:${slug.toLowerCase()}`
+        requested.add(key)
+        byKey.set(key, { login: slug, name: name || null, verdict: 'pending', team: true })
+        continue
+      }
+      const user = authorOf(item)
+      if (!user) continue
+      const key = user.login.toLowerCase()
+      if (key === authorKey) continue
+      requested.add(key)
+      byKey.set(key, { login: user.login, name: user.name, verdict: 'pending' })
+    }
+  }
+
+  if (Array.isArray(latestReviews)) {
+    for (const item of latestReviews) {
+      if (!isObject(item)) continue
+      const user = authorOf(item.author)
+      if (!user) continue
+      const key = user.login.toLowerCase()
+      if (key === authorKey) continue
+      const state = text(item.state).toUpperCase()
+      if (state === 'CHANGES_REQUESTED') {
+        byKey.set(key, { login: user.login, name: user.name, verdict: 'changes_requested' })
+      } else if (state === 'APPROVED') {
+        byKey.set(key, {
+          login: user.login,
+          name: user.name,
+          verdict: requested.has(key) ? 'pending' : 'approved',
+        })
+      } else if (requested.has(key) && !byKey.has(key)) {
+        byKey.set(key, { login: user.login, name: user.name, verdict: 'pending' })
+      }
+    }
+  }
+
+  return [...byKey.values()].sort(
+    (a, b) =>
+      VERDICT_ORDER[a.verdict] - VERDICT_ORDER[b.verdict] ||
+      (a.name ?? a.login).localeCompare(b.name ?? b.login, 'en'),
+  )
+}
+
 /** Maps the JSON of `gh pr view --json ...`; throws when it is not a pull request on github.com. */
 export function mapPullRequest(raw: unknown): PullRequest {
   if (!isObject(raw)) throw new LocalizedError({ key: 'git.unexpected.pullRequestObject' })
@@ -224,6 +303,8 @@ export function mapPullRequest(raw: unknown): PullRequest {
       params: { url: url || '(none)' },
     })
   const updatedAt = Date.parse(text(raw.updatedAt))
+  const author = authorOf(raw.author)
+  const reviewers = mapReviewers(raw.latestReviews, raw.reviewRequests, author?.login ?? null)
   return {
     url,
     owner: parts[1]!,
@@ -239,9 +320,10 @@ export function mapPullRequest(raw: unknown): PullRequest {
     headOid: text(raw.headRefOid) || null,
     checks: summarizeChecks(raw.statusCheckRollup),
     review: reviewOf(raw.reviewDecision),
+    ...(reviewers.length > 0 ? { reviewers } : {}),
     mergeable: mergeableOf(raw.mergeStateStatus),
     updatedAt: Number.isNaN(updatedAt) ? 0 : updatedAt,
-    author: authorOf(raw.author),
+    author,
     createdAt: timeOf(raw.createdAt) ?? 0,
     mergedAt: timeOf(raw.mergedAt),
     closedAt: timeOf(raw.closedAt),
@@ -778,6 +860,8 @@ export function mapRepositoryReferences(
 }
 
 const ACTIONS_RUN_ID_URL = /^https:\/\/github\.com\/[^/]+\/[^/]+\/actions\/runs\/(\d+)(?:\/|$|\?)/
+const ACTIONS_JOB_ID_URL =
+  /^https:\/\/github\.com\/[^/]+\/[^/]+\/(?:actions\/runs\/\d+\/job|runs)\/(\d+)(?:\/|$|\?)/
 const ANSI_ESCAPE = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;]*[A-Za-z]`, 'g')
 const FAILED_LOG_MAX_LINES = 80
 const FAILED_LOG_MAX_CHARS = 4000
@@ -790,6 +874,13 @@ export function extractRunIdFromUrl(url: string | null | undefined): string | nu
   return match?.[1] ?? null
 }
 
+/** Extracts the numeric GitHub Actions job/check-run ID from a check run URL, if any. */
+export function extractJobIdFromUrl(url: string | null | undefined): string | null {
+  if (!url) return null
+  const match = ACTIONS_JOB_ID_URL.exec(url.trim())
+  return match?.[1] ?? null
+}
+
 /** Arguments of `gh run view <runId> --log-failed` for a repository workflow run. */
 export function logFailedArgs(owner: string, repo: string, runId: string): string[] {
   assertRepo(owner, repo)
@@ -797,6 +888,43 @@ export function logFailedArgs(owner: string, repo: string, runId: string): strin
     throw new LocalizedError({ key: 'git.unexpected.pullRequestUrl' })
   }
   return ['run', 'view', runId, '--repo', `${owner}/${repo}`, '--log-failed']
+}
+
+/** Arguments of `gh run view --job <jobId> --log-failed` for a single failed job. */
+export function jobLogFailedArgs(owner: string, repo: string, jobId: string): string[] {
+  assertRepo(owner, repo)
+  if (!/^\d+$/.test(jobId)) {
+    throw new LocalizedError({ key: 'git.unexpected.pullRequestUrl' })
+  }
+  return ['run', 'view', '--job', jobId, '--repo', `${owner}/${repo}`, '--log-failed']
+}
+
+/** Arguments of `gh api` for a check run's annotations. */
+export function checkRunAnnotationsArgs(owner: string, repo: string, jobId: string): string[] {
+  assertRepo(owner, repo)
+  if (!/^\d+$/.test(jobId)) {
+    throw new LocalizedError({ key: 'git.unexpected.pullRequestUrl' })
+  }
+  return [
+    'api',
+    '--hostname',
+    'github.com',
+    `repos/${owner}/${repo}/check-runs/${jobId}/annotations?per_page=10`,
+  ]
+}
+
+/** Arguments of `gh api` listing changed files of a pull request (fallback when git objects are absent). */
+export function pullRequestFilesArgs(owner: string, repo: string, number: number): string[] {
+  assertRepo(owner, repo)
+  if (!Number.isSafeInteger(number) || number <= 0) {
+    throw new LocalizedError({ key: 'git.unexpected.pullRequestUrl' })
+  }
+  return [
+    'api',
+    '--hostname',
+    'github.com',
+    `repos/${owner}/${repo}/pulls/${number}/files?per_page=100`,
+  ]
 }
 
 /** Classifies a failed CI check from its check name and log excerpt. */

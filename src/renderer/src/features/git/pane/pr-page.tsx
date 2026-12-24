@@ -1,20 +1,19 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useState, type MouseEvent } from 'react'
 import {
   Alert02Icon,
+  ArrowDown01Icon,
+  ArrowRight01Icon,
   CancelCircleIcon,
   CheckmarkCircle02Icon,
-  Clock01Icon,
-  Copy01Icon,
-  GitMergeIcon,
-  GitPullRequestIcon,
+  GitCompareIcon,
+  GitPullRequestDraftIcon,
   LinkSquare02Icon,
-  MagicWand01Icon,
-  Tick02Icon,
-  UserCheck01Icon,
+  RefreshIcon,
+  UserIcon,
+  UserRemove01Icon,
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import { Trans } from '@renderer/components/trans'
 import {
   gitlabLoginCommand,
   isMergeRequest,
@@ -26,33 +25,85 @@ import {
   type GitTools,
   type PullRequest,
 } from '@shared/git'
-import { Button, buttonVariants } from '@renderer/components/ui/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
-import { Spinner } from '@renderer/components/ui/spinner'
-import { copyOrTell } from '@renderer/lib/clipboard'
-import { sessionLinkProps, useLinkSessionId } from '@renderer/features/session/open-link'
+import { toast } from '@renderer/components/ui/toast'
+import { openSessionLink, useLinkSessionId } from '@renderer/features/session/open-link'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { longAgo, shortDuration } from '@renderer/lib/format'
-import { useNow } from '@renderer/lib/use-now'
+import { copyOrTell } from '@renderer/lib/clipboard'
+import { shortDuration } from '@renderer/lib/format'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { isMod } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
-import { ghInvalidTokenOf, useGitStore } from '@renderer/stores/git'
-import { CopyButton } from '../copy-button'
+import {
+  ghInvalidTokenOf,
+  loadGitTools,
+  openGitDialog,
+  refreshGitProject,
+  useGitStore,
+} from '@renderer/stores/git'
+import { createTerminal } from '@renderer/stores/terminals'
+import { toggleTerminal } from '@renderer/stores/view'
 import { handOffText } from '../hand-off'
-import { MergeActions, MergeNote } from '../merge-actions'
-import { asksMergeOptions, nextStepOf, readyToMerge, waitingVariant } from '../next-step'
-import { PILL, Segment } from '../pr-part'
+import { asksMergeOptions } from '../next-step'
 import { PrIcon } from '../pr-icon'
-import { BADGE, prStateText, REVIEW_BADGE, REVIEW_KEY, waitingWords } from '../pr-text'
-import { GitButton } from '../parts/button'
-import { LineCounts } from '../parts/counts'
+import { GitButton, GitIconButton } from '../parts/button'
+import { GitRowMain } from '../parts/list'
+import { gitRowsGlide, moveInGitList } from '../parts/list-rows'
 import { useMergeState } from '../use-merge-state'
-import { CreatePullRequest } from './create-pr-form'
-import { Note, PAGE_PAD } from './pane-ui'
+import { CreatePullRequest, PrCreateHeaderTools } from './create-pr-form'
+import { prBlockerOf, useCheckFailures, type PrBlockerKind } from './pr-data'
+import { PrFilesView } from './pr-files-view'
+import { PrMergeDock } from './pr-merge-dock'
+import { ReviewerRow } from './pr-reviewer-row'
+
+const GH_CLI_URL = 'https://cli.github.com'
+const GLAB_CLI_URL = 'https://gitlab.com/gitlab-org/cli'
 
 /**
- * The branch's pull or merge request with its checks, review and merge state; with none, the form
- * that opens one (GitHub), a read-only empty state (GitLab), or what the CLI still needs.
+ * Right-of-tabs tools for the PR page: opens the PR/MR on GitHub or GitLab when one exists, or
+ * offers the base branch selector and re-draft button when creating a GitHub PR.
+ */
+export function PrHeaderTools({
+  status,
+  pr,
+  gh,
+}: {
+  status: GitStatus
+  pr: PullRequest | null
+  gh: GitTools['gh']['state'] | null
+}) {
+  const { t } = useTranslation('git')
+  const sessionId = useLinkSessionId()
+  if (pr) {
+    const mr = isMergeRequest(pr)
+    return (
+      <GitIconButton
+        icon={LinkSquare02Icon}
+        label={t(mr ? 'pr.openOnGitLab' : 'pr.openOnGitHub')}
+        onClick={(event) => openSessionLink(pr.url, sessionId, { other: isMod(event) })}
+        onAuxClick={(event) => {
+          if (event.button === 1) {
+            event.preventDefault()
+            openSessionLink(pr.url, sessionId)
+          }
+        }}
+      />
+    )
+  }
+  const remoteHost = remoteHostOf(status.remote)
+  if (
+    remoteHost?.provider === 'github' &&
+    gh === 'ready' &&
+    !(status.head.detached && !status.head.branch)
+  ) {
+    return <PrCreateHeaderTools status={status} />
+  }
+  return null
+}
+
+/**
+ * The branch's pull or merge request: one title, one list, and one bottom button when there is
+ * something to do; with none, the form to open one or a centered empty state with one action.
  */
 export function PullRequestPage({
   status,
@@ -62,6 +113,7 @@ export function PullRequestPage({
   files,
   changesError,
   panel,
+  panelProjectPath,
   onHandOff,
 }: {
   status: GitStatus
@@ -73,492 +125,458 @@ export function PullRequestPage({
   /** Non-null when the latest load of the changes failed. */
   changesError: string | null
   panel: string
+  panelProjectPath: string
   onHandOff: (text: string) => void
 }) {
   const { t } = useTranslation('git')
   const sessionId = useLinkSessionId()
-  const invalidToken = useGitStore((s) => ghInvalidTokenOf(s, hostOfPath(status.projectPath)))
+  const hostId = hostOfPath(status.projectPath)
+  const invalidToken = useGitStore((s) => ghInvalidTokenOf(s, hostId))
   const remoteHost = remoteHostOf(status.remote)
+
+  const openExternal = (url: string, event?: MouseEvent<HTMLElement>): void => {
+    openSessionLink(url, sessionId, { other: event ? isMod(event) : false })
+  }
+
+  const runLogin = async (command: string): Promise<void> => {
+    try {
+      toggleTerminal(panel, true)
+      const created = await createTerminal(status.projectPath, panel, undefined, {
+        text: command,
+        run: true,
+      })
+      if (created) return
+    } catch {
+      // Fall back to copying the command below.
+    }
+    void copyOrTell(command, () => {
+      toast(t('pane.pr.empty.copiedLoginCommand', { command }))
+    })
+  }
+
+  const recheck = (): void => {
+    void loadGitTools(hostId)
+    refreshGitProject(status.projectPath)
+  }
+
   if (!remoteHost) {
+    if (!status.remote) {
+      if (gh === 'not-installed') {
+        return (
+          <PrEmpty
+            title={t('pane.pr.empty.installGh')}
+            action={t('pane.pr.empty.installGhAction')}
+            onAction={(event) => openExternal(GH_CLI_URL, event)}
+            recheck={recheck}
+          />
+        )
+      }
+      if (gh === 'signed-out') {
+        return (
+          <PrEmpty
+            title={t('pane.pr.empty.signInGithub')}
+            action={t('pane.pr.empty.signInGithubAction')}
+            onAction={() => void runLogin('gh auth login')}
+            recheck={recheck}
+          />
+        )
+      }
+      return (
+        <PrEmpty
+          title={t('pane.pr.empty.noRemote')}
+          action={t('sync.publishRepo')}
+          onAction={() => openGitDialog(status.projectPath, { kind: 'publishRepo' })}
+        />
+      )
+    }
+    return <PrEmpty title={t('pane.pr.empty.unsupportedRemote')} />
+  }
+
+  if (pr) {
     return (
-      <div className={PAGE_PAD}>
-        <Note icon={Alert02Icon}>{t('pane.pr.notGitHub')}</Note>
-      </div>
+      <PullRequestView
+        key={pr.url}
+        status={status}
+        panelProjectPath={panelProjectPath}
+        pr={pr}
+        onHandOff={onHandOff}
+      />
     )
   }
-  if (pr) return <PullRequestView status={status} pr={pr} onHandOff={onHandOff} />
+
   if (remoteHost.provider === 'gitlab') {
     if (glab === null) return <Loading />
     if (glab === 'not-installed') {
       return (
-        <div className={PAGE_PAD}>
-          <Note icon={Alert02Icon} tone="warn">
-            <Trans
-              t={t}
-              i18nKey="mrPart.installGlab"
-              components={{
-                cli: (
-                  <a
-                    href="https://gitlab.com/gitlab-org/cli"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="underline decoration-border-strong underline-offset-2 hover:text-primary hover:decoration-current"
-                  />
-                ),
-              }}
-            />
-          </Note>
-        </div>
+        <PrEmpty
+          title={t('pane.pr.empty.installGlab')}
+          action={t('pane.pr.empty.installGlabAction')}
+          onAction={(event) => openExternal(GLAB_CLI_URL, event)}
+          recheck={recheck}
+        />
       )
     }
     if (glab === 'signed-out') {
       const loginCmd = gitlabLoginCommand(remoteHost)
       return (
-        <div className={PAGE_PAD}>
-          <Note
-            icon={Alert02Icon}
-            tone="warn"
-            actions={<CopyButton text={loginCmd} label={t('prPart.copyCommand')} />}
-          >
-            {t('mrPart.signInGlab')} <code className="font-mono text-code-sm">{loginCmd}</code>
-          </Note>
-        </div>
+        <PrEmpty
+          title={t('pane.pr.empty.signInGitlab')}
+          action={t('pane.pr.empty.signInGitlabAction')}
+          onAction={() => void runLogin(loginCmd)}
+          recheck={recheck}
+        />
       )
     }
     return (
-      <div className={cn(PAGE_PAD, 'flex flex-col gap-2.5')}>
-        <Note icon={GitPullRequestIcon}>{t('pane.mr.none')}</Note>
-        <div className="flex gap-1.5">
-          <a
-            {...sessionLinkProps(remoteHost.webUrl, sessionId)}
-            className={buttonVariants({ variant: 'outline', size: 'sm' })}
-          >
-            <Glyph icon={LinkSquare02Icon} size={14} />
-            {t('pane.openRepositoryGitLab')}
-          </a>
-        </div>
-      </div>
+      <PrEmpty
+        title={t('pane.pr.empty.noMr')}
+        action={t('pane.openRepositoryGitLab')}
+        onAction={(event) => openExternal(remoteHost.webUrl, event)}
+      />
     )
   }
+
   if (gh === null) return <Loading />
   if (gh === 'not-installed') {
     return (
-      <div className={PAGE_PAD}>
-        <Note icon={Alert02Icon} tone="warn">
-          <Trans
-            t={t}
-            i18nKey="prPart.installGh"
-            components={{
-              cli: (
-                <a
-                  href="https://cli.github.com"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="underline decoration-border-strong underline-offset-2 hover:text-primary hover:decoration-current"
-                />
-              ),
-            }}
-          />
-        </Note>
-      </div>
+      <PrEmpty
+        title={t('pane.pr.empty.installGh')}
+        action={t('pane.pr.empty.installGhAction')}
+        onAction={(event) => openExternal(GH_CLI_URL, event)}
+        recheck={recheck}
+      />
     )
   }
   if (gh === 'signed-out') {
     if (invalidToken) {
       return (
-        <div className={PAGE_PAD}>
-          <Note icon={Alert02Icon} tone="warn">
-            {t('prPart.invalidToken', { variable: invalidToken })}
-          </Note>
-        </div>
+        <PrEmpty
+          title={t('pane.pr.empty.invalidToken', { variable: invalidToken })}
+          action={t('pane.pr.empty.recheckAction')}
+          onAction={recheck}
+          recheck={recheck}
+        />
       )
     }
     return (
-      <div className={PAGE_PAD}>
-        <Note
-          icon={Alert02Icon}
-          tone="warn"
-          actions={<CopyButton text="gh auth login" label={t('prPart.copyCommand')} />}
-        >
-          {t('prPart.signInGh')} <code className="font-mono text-code-sm">gh auth login</code>
-        </Note>
-      </div>
+      <PrEmpty
+        title={t('pane.pr.empty.signInGithub')}
+        action={t('pane.pr.empty.signInGithubAction')}
+        onAction={() => void runLogin('gh auth login')}
+        recheck={recheck}
+      />
     )
+  }
+  if (status.head.detached && !status.head.branch) {
+    return <PrEmpty title={t('pane.pr.empty.noBranch')} />
   }
   return (
     <CreatePullRequest status={status} files={files} changesError={changesError} panel={panel} />
   )
 }
 
-function Loading() {
+function PrEmpty({
+  title,
+  action,
+  onAction,
+  recheck,
+}: {
+  title: string
+  action?: string
+  onAction?: (event: MouseEvent<HTMLButtonElement>) => void
+  /** Called when the window regains focus after the user signs in or installs the CLI. */
+  recheck?: () => void
+}) {
+  useEffect(() => {
+    if (!recheck) return
+    const onFocus = (): void => recheck()
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [recheck])
+
   return (
-    <div className="flex flex-col gap-2 px-1" aria-busy="true">
-      <Skeleton className="h-5 w-2/3" />
-      <Skeleton className="h-4 w-1/2" />
-      <Skeleton className="mt-2 h-24 w-full" />
+    <div className="kg-pr-empty">
+      <b className="kg-pr-empty__title">{title}</b>
+      {action && onAction && <GitButton primary label={action} onClick={onAction} />}
     </div>
   )
 }
 
-const ICON_TONE = {
-  neutral: 'bg-subtle text-secondary',
-  ok: 'bg-success/12 text-success',
-  bad: 'bg-danger/11 text-danger',
-  warn: 'bg-warning/13 text-warning',
-  merged: 'bg-merged/12 text-merged',
-} as const
-
-/** One card of the page: a glyph on a tile of its tone, a name, and a pill saying where it stands. */
-function Card({
-  icon,
-  tone,
-  title,
-  pill,
-  children,
-}: {
-  icon: IconSvgElement
-  tone: keyof typeof ICON_TONE
-  title: string
-  pill?: ReactNode
-  children?: ReactNode
-}) {
+function Loading() {
   return (
-    <section className="rounded-xl bg-card shadow-outline">
-      <div className="flex items-center gap-2.25 px-3 py-2.5 text-control">
-        <span className={cn('grid size-5.5 place-items-center rounded-md', ICON_TONE[tone])}>
-          <Glyph icon={icon} size={13} />
-        </span>
-        <b className="font-medium">{title}</b>
-        <span className="flex-1" />
-        {pill}
-      </div>
-      {children && <div className="px-3 pb-3">{children}</div>}
-    </section>
+    <div className="flex flex-col gap-2.5 px-3.5 py-3" aria-busy="true">
+      <Skeleton className="h-5 w-2/3" />
+      <Skeleton className="h-4 w-1/2" />
+      <Skeleton className="mt-1 h-4 w-3/5" />
+    </div>
   )
 }
 
+interface FailedCheckItem {
+  key: string
+  name: string
+  url: string | null
+  output: string | null
+}
+
+const BLOCKER_ICON: Record<PrBlockerKind, IconSvgElement> = {
+  draft: GitPullRequestDraftIcon,
+  draftMr: GitPullRequestDraftIcon,
+  conflicts: CancelCircleIcon,
+  behind: Alert02Icon,
+  discussions: Alert02Icon,
+  permission: Alert02Icon,
+  queue: Alert02Icon,
+  queued: Alert02Icon,
+  methods: Alert02Icon,
+  blocked: Alert02Icon,
+  checksUnknown: Alert02Icon,
+  reviewRequired: UserIcon,
+  changesRequested: UserRemove01Icon,
+}
+
+const BLOCKER_TONE = {
+  danger: 'text-danger',
+  warn: 'text-warning',
+  muted: 'text-tertiary',
+} as const
+
 function PullRequestView({
   status,
+  panelProjectPath,
   pr,
   onHandOff,
 }: {
   status: GitStatus
+  panelProjectPath: string
   pr: PullRequest
   onHandOff: (text: string) => void
 }) {
   const { t } = useTranslation('git')
   const sessionId = useLinkSessionId()
-  const now = useNow()
+  const hostId = hostOfPath(status.projectPath)
+  const [passedOpen, setPassedOpen] = useState(false)
+  const [viewingFiles, setViewingFiles] = useState(false)
+  const merge = useMergeState(status.projectPath, pr, asksMergeOptions(pr))
+  const failures = useCheckFailures(status.projectPath, pr)
+
   const mr = isMergeRequest(pr)
   const prefix = pullRequestNumberPrefix(pr)
   const done = pr.state === 'merged' || pr.state === 'closed'
-  const timestamp = done
-    ? (pr.mergedAt ?? pr.closedAt ?? pr.updatedAt)
-    : pr.createdAt || pr.updatedAt
-  const when =
-    timestamp > 0
-      ? done
-        ? t(pr.state === 'merged' ? 'prPart.mergedAgo' : 'prPart.closedAgo', {
-            when: longAgo(timestamp, now),
-          })
-        : t('prCard.opened', { when: longAgo(timestamp, now) })
-      : null
-  const showLineCounts = !mr || pr.additions > 0 || pr.deletions > 0
-  const showChangedFiles = !mr || pr.changedFiles > 0
-  const showMergeCard = !(
-    mr &&
-    pr.state === 'open' &&
-    (pr.mergeable === 'unknown' || (pr.mergeable === 'clean' && pr.checks.unknown === true)) &&
-    pr.checks.state === 'none' &&
-    pr.review === null
-  )
+
+  const openExternal = (url: string, event?: MouseEvent<HTMLElement>): void => {
+    openSessionLink(url, sessionId, { other: event ? isMod(event) : false })
+  }
+
+  if (viewingFiles) {
+    return (
+      <PrFilesView
+        status={status}
+        panelProjectPath={panelProjectPath}
+        pr={pr}
+        onBack={() => setViewingFiles(false)}
+      />
+    )
+  }
+
+  const failedRuns = done ? [] : pr.checks.runs.filter((run) => run.outcome === 'failed')
+  const pendingRuns = done ? [] : pr.checks.runs.filter((run) => run.outcome === 'pending')
+  const passedRuns = done ? [] : pr.checks.runs.filter((run) => run.outcome === 'passed')
+  const passedCount = done ? 0 : Math.max(pr.checks.passed, passedRuns.length)
+
+  const failedItems: FailedCheckItem[] =
+    !done && mr && failures.items.length > 0
+      ? failures.items.map((item, i) => ({
+          key: `job:${i}:${item.name}:${item.url ?? ''}`,
+          name: item.name,
+          url: item.url ?? pr.url,
+          output: item.output,
+        }))
+      : failedRuns.map((run, i) => {
+          const matched =
+            (run.url && failures.items.find((f) => f.url === run.url)) ||
+            failures.items.find((f) => f.name === run.name)
+          return {
+            key: `fail:${i}:${run.name}:${run.url ?? ''}`,
+            name: run.name,
+            url: run.url,
+            output: matched?.output ?? run.summary ?? null,
+          }
+        })
+
+  const reviewers = done ? [] : (pr.reviewers ?? [])
+  const blocker = prBlockerOf(pr, merge)
+
   const fix = (): void => {
     const text = handOffText('handOffFix', status, pr, null, t)
     if (text) onHandOff(text)
   }
+
   return (
-    <div className={cn(PAGE_PAD, 'flex flex-col gap-2.5')}>
-      <header className="px-0.5 pb-1">
-        <div className="flex items-start gap-2.25">
-          <PrIcon state={pr.state} kind={mr ? 'mr' : 'pr'} size={16} className="mt-0.75" />
-          <h3 className="min-w-0 text-row leading-snug font-semibold [overflow-wrap:anywhere]">
-            {pr.title}{' '}
-            <span className="font-normal text-tertiary">
-              {prefix}
-              {pr.number}
-            </span>
-          </h3>
-        </div>
-        <div className="mt-2 ml-6.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-small text-tertiary">
-          <span className={cn(PILL, BADGE[pr.state])}>{prStateText(pr.state)}</span>
-          {pr.author && <span>{pr.author.login}</span>}
-          {when && (
-            <>
-              <span aria-hidden>·</span>
-              <span>{when}</span>
-            </>
-          )}
-          {(showLineCounts || showChangedFiles) && (
-            <>
-              <span aria-hidden>·</span>
-              {showLineCounts && <LineCounts insertions={pr.additions} deletions={pr.deletions} />}
-              {showChangedFiles && <span>{t('timeline.files', { count: pr.changedFiles })}</span>}
-            </>
-          )}
-        </div>
-        {(pr.head || pr.base) && (
-          <div className="mt-2 ml-6.5 flex min-w-0 items-center gap-1.5 text-tertiary">
-            <code className="min-w-0 truncate rounded-md bg-subtle px-1.5 py-px font-mono text-code-sm text-secondary">
-              {pr.head}
-            </code>
-            <span aria-hidden>→</span>
-            <code className="min-w-0 truncate rounded-md bg-subtle px-1.5 py-px font-mono text-code-sm text-secondary">
-              {pr.base}
-            </code>
-          </div>
-        )}
+    <div className="flex min-h-0 flex-1 flex-col">
+      <header className="kg-pr-head">
+        <PrIcon state={pr.state} kind={mr ? 'mr' : 'pr'} size={16} className="mt-0.5" />
+        <h3 className="kg-pr-title">
+          {pr.title}{' '}
+          <span className="kg-pr-title__num">
+            {prefix}
+            {pr.number}
+          </span>
+        </h3>
       </header>
-      {!done && <ChecksCard pr={pr} onFix={fix} />}
-      {!done && <ReviewCard pr={pr} />}
-      {showMergeCard && <MergeCard status={status} pr={pr} />}
-      <div className="flex gap-1.5">
-        <a
-          {...sessionLinkProps(pr.url, sessionId)}
-          className={buttonVariants({ variant: 'outline', size: 'sm' })}
-        >
-          <Glyph icon={LinkSquare02Icon} size={14} />
-          {t(mr ? 'pr.openOnGitLab' : 'pr.openOnGitHub')}
-        </a>
-        <CopyLink key={pr.url} url={pr.url} />
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        <div className="kg-pr-list">
+          <div ref={gitRowsGlide} className="kg-list" onKeyDown={moveInGitList}>
+            {failedItems.map((item) => (
+              <Fragment key={item.key}>
+                <div className="kg-row">
+                  <GitRowMain
+                    onClick={(event) => openExternal(item.url ?? pr.url, event)}
+                    title={item.name}
+                  >
+                    <Glyph icon={CancelCircleIcon} size={16} className="shrink-0 text-danger" />
+                    <span className="min-w-0 flex-1 truncate text-ui text-primary">
+                      {item.name}
+                    </span>
+                  </GitRowMain>
+                  {item.url && (
+                    <button
+                      type="button"
+                      onClick={(event) => openExternal(item.url!, event)}
+                      className="h-6 shrink-0 rounded-md px-2 text-small font-medium text-secondary transition-colors hover:bg-hover hover:text-primary focus-visible:focus-ring"
+                    >
+                      {t('pane.pr.log')}
+                    </button>
+                  )}
+                </div>
+                {item.output && <pre className="kg-pr-err">{item.output}</pre>}
+              </Fragment>
+            ))}
+
+            {pendingRuns.map((run, i) => (
+              <div key={`pending:${i}:${run.name}`} className="kg-row">
+                <GitRowMain
+                  onClick={(event) => openExternal(run.url ?? pr.url, event)}
+                  title={run.name}
+                >
+                  <Glyph
+                    icon={RefreshIcon}
+                    size={15}
+                    className="shrink-0 animate-spin text-warning motion-reduce:animate-none"
+                  />
+                  <span className="min-w-0 flex-1 truncate text-ui text-primary">{run.name}</span>
+                </GitRowMain>
+              </div>
+            ))}
+
+            {passedCount > 0 && (
+              <>
+                <div className="kg-row">
+                  <GitRowMain
+                    aria-expanded={passedRuns.length > 0 ? passedOpen : undefined}
+                    onClick={() => {
+                      if (passedRuns.length > 0) setPassedOpen((open) => !open)
+                      else openExternal(pr.url)
+                    }}
+                  >
+                    <Glyph
+                      icon={CheckmarkCircle02Icon}
+                      size={16}
+                      className="shrink-0 text-success"
+                    />
+                    <span className="min-w-0 flex-1 truncate text-ui text-primary">
+                      {t('pane.pr.checksPassed', { count: passedCount })}
+                    </span>
+                    {passedRuns.length > 0 && (
+                      <Glyph
+                        icon={passedOpen ? ArrowDown01Icon : ArrowRight01Icon}
+                        size={12}
+                        className="shrink-0 text-placeholder"
+                      />
+                    )}
+                  </GitRowMain>
+                </div>
+                {passedOpen &&
+                  passedRuns.map((run, i) => (
+                    <PassedRunRow
+                      key={`passed:${i}:${run.name}`}
+                      run={run}
+                      fallbackUrl={pr.url}
+                      onOpen={openExternal}
+                    />
+                  ))}
+              </>
+            )}
+
+            {reviewers.map((reviewer) => (
+              <ReviewerRow
+                key={`${reviewer.team ? 'team:' : ''}${reviewer.login}`}
+                reviewer={reviewer}
+                hostId={hostId}
+                url={pr.url}
+                onOpen={openExternal}
+              />
+            ))}
+
+            {blocker && (
+              <div className="kg-row">
+                <GitRowMain onClick={(event) => openExternal(pr.url, event)}>
+                  <Glyph
+                    icon={BLOCKER_ICON[blocker.kind]}
+                    size={16}
+                    className={cn('shrink-0', BLOCKER_TONE[blocker.tone])}
+                  />
+                  <span className="min-w-0 flex-1 truncate text-ui text-primary">
+                    {t(`pane.pr.blocker.${blocker.kind}`, { base: pr.base })}
+                  </span>
+                </GitRowMain>
+              </div>
+            )}
+
+            {merge.problem && <pre className="kg-pr-err text-danger">{merge.problem}</pre>}
+
+            <div className="kg-row">
+              <GitRowMain onClick={() => setViewingFiles(true)}>
+                <Glyph icon={GitCompareIcon} size={16} className="shrink-0 text-tertiary" />
+                <span className="min-w-0 flex-1 truncate text-ui text-primary">
+                  {t('pane.pr.changedFiles')}
+                </span>
+                {pr.changedFiles > 0 && (
+                  <span className="shrink-0 text-small text-tertiary tabular">
+                    {pr.changedFiles}
+                  </span>
+                )}
+                <Glyph icon={ArrowRight01Icon} size={12} className="shrink-0 text-placeholder" />
+              </GitRowMain>
+            </div>
+          </div>
+        </div>
       </div>
+      <PrMergeDock status={status} pr={pr} merge={merge} onFix={fix} />
     </div>
   )
 }
 
-function CopyLink({ url }: { url: string }) {
-  const { t } = useTranslation(['git', 'common'])
-  const [copied, setCopied] = useState(false)
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
-
-  useEffect(() => {
-    return () => {
-      if (timer.current !== null) clearTimeout(timer.current)
-    }
-  }, [])
-
-  const copy = (): void => {
-    void copyOrTell(url, () => {
-      setCopied(true)
-      if (timer.current !== null) clearTimeout(timer.current)
-      timer.current = setTimeout(() => {
-        setCopied(false)
-        timer.current = null
-      }, 1500)
-    })
-  }
-
-  return (
-    <Button variant="outline" size="sm" onClick={copy}>
-      <Glyph
-        icon={copied ? Tick02Icon : Copy01Icon}
-        size={14}
-        className={
-          copied
-            ? 'animate-in text-success animation-duration-(--duration-fast) fade-in zoom-in-75 motion-reduce:animate-none'
-            : undefined
-        }
-      />
-      {copied ? t('common:actions.copied') : t('pane.pr.copyLink')}
-    </Button>
-  )
-}
-
-function ChecksCard({ pr, onFix }: { pr: PullRequest; onFix: () => void }) {
-  const { t } = useTranslation('git')
-  const sessionId = useLinkSessionId()
-  const { checks } = pr
-  const total = checks.passed + checks.failed + checks.pending
-  if (total === 0) return null
-  const failing = checks.runs.find((run) => run.outcome === 'failed')
-  const tone = checks.state === 'failing' ? 'bad' : checks.state === 'pending' ? 'warn' : 'ok'
-  const tally = [
-    t('prPart.tally', { passed: checks.passed, total }),
-    checks.failed > 0 && t('pr.checkCount.failed', { count: checks.failed }),
-    checks.pending > 0 && t('pr.checkCount.pending', { count: checks.pending }),
-  ]
-    .filter(Boolean)
-    .join(' · ')
-  return (
-    <Card
-      icon={
-        tone === 'bad' ? CancelCircleIcon : tone === 'warn' ? Clock01Icon : CheckmarkCircle02Icon
-      }
-      tone={tone}
-      title={t('pane.pr.checks')}
-      pill={
-        <span className={cn(PILL, ICON_TONE[tone])}>
-          {t(`pane.pr.checkState.${checks.state === 'none' ? 'passing' : checks.state}`)}
-        </span>
-      }
-    >
-      <div className="flex h-1.25 gap-0.5" aria-hidden>
-        {checks.runs.map((run, i) => (
-          <Segment key={`${i}:${run.name}`} run={run} />
-        ))}
-      </div>
-      <p className="mt-2 text-small text-tertiary tabular">{tally}</p>
-      <ul className="mt-1.5 flex flex-col">
-        {checks.runs.map((run, i) => (
-          <RunRow key={`${i}:${run.name}`} run={run} />
-        ))}
-      </ul>
-      {failing && pr.state === 'open' && (
-        <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-xl bg-danger-tint px-2.5 py-2 shadow-[inset_0_0_0_var(--hairline)_var(--danger-border)]">
-          <span className="min-w-0 flex-1 text-control [overflow-wrap:anywhere]">
-            <span className="font-medium">{failing.name}</span> {t('prPart.failedWord')}
-          </span>
-          {failing.url && (
-            <a
-              {...sessionLinkProps(failing.url, sessionId)}
-              className={buttonVariants({ variant: 'outline', size: 'sm' })}
-            >
-              <Glyph icon={LinkSquare02Icon} size={14} />
-              {t('pane.pr.openLog')}
-            </a>
-          )}
-          <GitButton
-            primary
-            icon={MagicWand01Icon}
-            label={t('next.action.handOffFix')}
-            onClick={onFix}
-          />
-        </div>
-      )}
-    </Card>
-  )
-}
-
-function RunRow({ run }: { run: CheckRun }) {
-  const sessionId = useLinkSessionId()
+function PassedRunRow({
+  run,
+  fallbackUrl,
+  onOpen,
+}: {
+  run: CheckRun
+  fallbackUrl: string
+  onOpen: (url: string, event?: MouseEvent<HTMLElement>) => void
+}) {
   const lasted =
     run.startedAt !== null && run.completedAt !== null
       ? shortDuration(run.completedAt - run.startedAt)
       : null
-  const name = <span className="min-w-0 flex-1 truncate">{run.name}</span>
   return (
-    <li
-      className={cn(
-        'flex h-7 items-center gap-2 text-control',
-        run.outcome === 'failed' && 'text-danger',
-      )}
-    >
-      {run.outcome === 'pending' ? (
-        <Spinner className="size-3.5 shrink-0 text-info" />
-      ) : (
-        <Glyph
-          icon={run.outcome === 'failed' ? CancelCircleIcon : CheckmarkCircle02Icon}
-          size={14}
-          className={cn('shrink-0', run.outcome === 'failed' ? 'text-danger' : 'text-success')}
-        />
-      )}
-      {run.url ? (
-        <a
-          {...sessionLinkProps(run.url, sessionId)}
-          className="flex min-w-0 flex-1 items-center rounded-sm outline-none hover:underline focus-visible:focus-ring"
-        >
-          {name}
-        </a>
-      ) : (
-        name
-      )}
-      {lasted && <span className="shrink-0 text-caption text-tertiary tabular">{lasted}</span>}
-      {run.url && <Glyph icon={LinkSquare02Icon} size={12} className="shrink-0 text-placeholder" />}
-    </li>
-  )
-}
-
-function ReviewCard({ pr }: { pr: PullRequest }) {
-  const { t } = useTranslation('git')
-  if (!pr.review) return null
-  return (
-    <Card
-      icon={UserCheck01Icon}
-      tone={pr.review === 'approved' ? 'ok' : pr.review === 'changes_requested' ? 'bad' : 'warn'}
-      title={t('pane.pr.review.title')}
-      pill={<span className={cn(PILL, REVIEW_BADGE[pr.review])}>{t(REVIEW_KEY[pr.review])}</span>}
-    >
-      <p className="text-small text-tertiary">{t(`pane.pr.review.${pr.review}`)}</p>
-    </Card>
-  )
-}
-
-function MergeCard({ status, pr }: { status: GitStatus; pr: PullRequest }) {
-  const { t } = useTranslation('git')
-  const now = useNow()
-  const merge = useMergeState(status.projectPath, pr, asksMergeOptions(pr))
-  // Work not pushed yet comes before the merge, as in the branch popover.
-  const offered = nextStepOf(status, pr, null, merge.blocker).kind === 'merge'
-  const mr = isMergeRequest(pr)
-  if (pr.state === 'merged') {
-    return (
-      <Card
-        icon={GitMergeIcon}
-        tone="merged"
-        title={t('next.merged.title', { base: pr.base })}
-        pill={<span className={cn(PILL, BADGE.merged)}>{prStateText('merged')}</span>}
-      >
-        <p className="text-small text-tertiary">
-          {t('prPart.mergedAgo', { when: longAgo(pr.mergedAt ?? pr.updatedAt, now) })}
-        </p>
-      </Card>
-    )
-  }
-  if (pr.state === 'closed') {
-    return (
-      <Card
-        icon={GitMergeIcon}
-        tone="neutral"
-        title={t(mr ? 'next.closed.titleMr' : 'next.closed.title')}
-        pill={<span className={cn(PILL, BADGE.closed)}>{prStateText('closed')}</span>}
-      >
-        <p className="text-small text-tertiary">{t('next.closed.note')}</p>
-      </Card>
-    )
-  }
-  if (readyToMerge(pr, merge.blocker)) {
-    return (
-      <Card
-        icon={GitMergeIcon}
-        tone="ok"
-        title={t('next.merge.title')}
-        pill={<span className={cn(PILL, BADGE.open)}>{t('pane.pr.mergeReady')}</span>}
-      >
-        <p className="text-small text-tertiary">{t('next.merge.clean', { base: pr.base })}</p>
-        <MergeNote state={merge} className="mt-1" />
-        {offered && <MergeActions projectPath={status.projectPath} pr={pr} state={merge} />}
-      </Card>
-    )
-  }
-  const variant = waitingVariant(pr, merge.blocker)
-  const { title, note } = waitingWords(pr, variant)
-  return (
-    <Card
-      icon={GitMergeIcon}
-      tone="warn"
-      title={title}
-      pill={
-        <span className={cn(PILL, REVIEW_BADGE.review_required)}>
-          {variant === 'queue' || variant === 'queued'
-            ? t(`journey.note.${variant}`)
-            : t('pane.pr.blocked')}
-        </span>
-      }
-    >
-      {merge.blocker || merge.problem ? (
-        <MergeNote state={merge} />
-      ) : (
-        <p className="text-small text-tertiary">{note}</p>
-      )}
-    </Card>
+    <div className="kg-row ps-7">
+      <GitRowMain onClick={(event) => onOpen(run.url ?? fallbackUrl, event)} title={run.name}>
+        <Glyph icon={CheckmarkCircle02Icon} size={14} className="shrink-0 text-success" />
+        <span className="min-w-0 flex-1 truncate text-small text-secondary">{run.name}</span>
+        {lasted && <span className="shrink-0 text-caption text-tertiary tabular">{lasted}</span>}
+      </GitRowMain>
+    </div>
   )
 }

@@ -37,6 +37,8 @@ export interface MergeRequest {
   headOid: string
   base: string
   method: MergeMethod
+  /** When true, deletes the remote head branch after the merge completes. */
+  deleteBranch?: boolean
 }
 
 export interface MergeSnapshot {
@@ -261,6 +263,42 @@ function githubMergeArgs(target: MergeTarget, request: MergeRequest): string[] {
   ]
 }
 
+function safeHeadBranchSegments(branch: string): string[] | null {
+  if (!branch || branch.startsWith('-') || branch.startsWith('/') || branch.endsWith('/')) {
+    return null
+  }
+  // eslint-disable-next-line no-control-regex
+  if (branch.includes('..') || /[\x00-\x20\x7f\\]/.test(branch)) return null
+  const segments = branch.split('/')
+  return segments.every((s) => s.length > 0 && s !== '.' && s !== '..') ? segments : null
+}
+
+/** Best-effort deletion of the remote head branch on GitHub after a confirmed merge. */
+async function deleteGithubHeadBranch(
+  exec: Exec,
+  cwd: string,
+  target: MergeTarget,
+  pr: PullRequest,
+): Promise<void> {
+  if (pr.crossRepository === true || !pr.head || pr.head === pr.base) return
+  const segments = safeHeadBranchSegments(pr.head)
+  if (!segments) return
+  const { owner, repo } = target.pr
+  const refPath = segments.map(encodeURIComponent).join('/')
+  await exec(
+    'gh',
+    [
+      'api',
+      '--hostname',
+      'github.com',
+      '--method',
+      'DELETE',
+      `repos/${owner}/${repo}/git/refs/heads/${refPath}`,
+    ],
+    { cwd, timeoutMs: GH_TIMEOUT_MS },
+  ).catch(() => {})
+}
+
 // GitLab
 
 const GITLAB_BLOCKERS: Partial<Record<string, MergeBlocker>> = {
@@ -334,7 +372,7 @@ async function readGitlab(
 }
 
 function gitlabMergeArgs(target: MergeTarget, request: MergeRequest): string[] {
-  // The source branch is left to the merge request's own setting, which applies when unnamed.
+  // The source branch is left to the merge request's own setting when unnamed.
   return [
     'api',
     '--method',
@@ -344,6 +382,9 @@ function gitlabMergeArgs(target: MergeTarget, request: MergeRequest): string[] {
     `sha=${request.headOid}`,
     '-F',
     `squash=${request.method === 'squash'}`,
+    ...(request.deleteBranch !== undefined
+      ? ['-F', `should_remove_source_branch=${request.deleteBranch}`]
+      : []),
   ]
 }
 
@@ -436,10 +477,18 @@ export async function mergePullRequest(
     : await exec('gh', githubMergeArgs(target, request), { cwd, timeoutMs: MERGE_TIMEOUT_MS })
   const body = objectOf(jsonOf(result.stdout))
   if (succeeded(result) && (body.merged === true || body.state === 'merged')) {
+    if (!target.gitlab && request.deleteBranch === true) {
+      await deleteGithubHeadBranch(exec, cwd, target, pr)
+    }
     return { ok: true, pr: { ...pr, state: 'merged', mergedAt: Date.now() } }
   }
   // It may have merged all the same, so the platform is asked and the merge is not sent again.
   const after = await readAgain(exec, cwd, target)
-  if (after?.state === 'merged') return { ok: true, pr: after }
+  if (after?.state === 'merged') {
+    if (!target.gitlab && request.deleteBranch === true) {
+      await deleteGithubHeadBranch(exec, cwd, target, after)
+    }
+    return { ok: true, pr: after }
+  }
   return { ...failedMerge(result), pr: after }
 }

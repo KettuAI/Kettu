@@ -71,6 +71,8 @@ interface GithubState {
   state: string
   draft: boolean
   head: string
+  headBranch: string
+  crossRepository: boolean
   base: string
   status: string
   review: string | null
@@ -88,6 +90,8 @@ function github(change: Partial<GithubState> = {}) {
     state: 'OPEN',
     draft: false,
     head: HEAD,
+    headBranch: 'work',
+    crossRepository: false,
     base: 'main',
     status: 'CLEAN',
     review: null,
@@ -102,12 +106,14 @@ function github(change: Partial<GithubState> = {}) {
   }
   const url = 'https://github.com/me/app/pull/39'
   const merges: (readonly string[])[] = []
+  const deletes: (readonly string[])[] = []
   const all: (readonly string[])[] = []
   const answer = {
     merge: (): ExecResult => {
       pr.state = 'MERGED'
       return result(0, JSON.stringify({ sha: PUSHED, merged: true }))
     },
+    deleteRef: (): ExecResult => result(0, ''),
   }
   const git = service('https://github.com/me/app.git', (file, args) => {
     if (file !== 'gh') return { ...result(1, ''), code: null, failure: 'not-found' }
@@ -126,8 +132,9 @@ function github(change: Partial<GithubState> = {}) {
           title: 'Work',
           state: pr.state,
           isDraft: pr.draft,
+          isCrossRepository: pr.crossRepository,
           url,
-          headRefName: 'work',
+          headRefName: pr.headBranch,
           baseRefName: pr.base,
           headRefOid: pr.head,
           reviewDecision: pr.review,
@@ -164,13 +171,17 @@ function github(change: Partial<GithubState> = {}) {
       merges.push(args)
       return answer.merge()
     }
+    if (args.includes('DELETE')) {
+      deletes.push(args)
+      return answer.deleteRef()
+    }
     return result(1, '', 'unexpected')
   })
   const merge = (
-    seen: { headOid?: string; base?: string; method?: MergeMethod } = {},
+    seen: { headOid?: string; base?: string; method?: MergeMethod; deleteBranch?: boolean } = {},
   ): Promise<PullRequest> =>
     git.mergePullRequest(ROOT, { url, headOid: HEAD, base: 'main', method: 'squash', ...seen })
-  return { git, pr, url, merges, all, answer, merge }
+  return { git, pr, url, merges, deletes, all, answer, merge }
 }
 
 describe('merging a pull request on GitHub', () => {
@@ -376,8 +387,14 @@ function gitlab(
     }
     return result(0, JSON.stringify(args.at(-1)!.includes('merge_requests') ? mr : project))
   })
-  const merge = (method: MergeMethod = 'merge') =>
-    git.mergePullRequest(ROOT, { url, headOid: HEAD, base: 'main', method })
+  const merge = (method: MergeMethod = 'merge', deleteBranch?: boolean) =>
+    git.mergePullRequest(ROOT, {
+      url,
+      headOid: HEAD,
+      base: 'main',
+      method,
+      ...(deleteBranch !== undefined ? { deleteBranch } : {}),
+    })
   return { git, url, mr, merges, servers, answer, merge }
 }
 
@@ -630,5 +647,43 @@ describe('merging a merge request of another project than the remote', () => {
     await expect(merge()).rejects.toMatchObject(refusal)
     expect(calls.filter((call) => call.startsWith('PUT'))).toHaveLength(1)
     expect(requests[own]!.state).toBe('opened')
+  })
+})
+
+describe('deleting the branch after merging', () => {
+  it('deletes the remote branch on GitHub when deleteBranch is true, tolerating 422', async () => {
+    const { deletes, answer, merge } = github({ headBranch: 'feat/refund' })
+    answer.deleteRef = () => http(422, 'Reference does not exist')
+    expect(await merge({ deleteBranch: true })).toMatchObject({ state: 'merged' })
+    expect(deletes).toEqual([
+      [
+        'api',
+        '--hostname',
+        'github.com',
+        '--method',
+        'DELETE',
+        'repos/me/app/git/refs/heads/feat/refund',
+      ],
+    ])
+  })
+
+  it('skips branch deletion on GitHub for cross-repository PRs or when deleteBranch is false', async () => {
+    const fork = github({ crossRepository: true })
+    expect(await fork.merge({ deleteBranch: true })).toMatchObject({ state: 'merged' })
+    expect(fork.deletes).toEqual([])
+
+    const keep = github()
+    expect(await keep.merge({ deleteBranch: false })).toMatchObject({ state: 'merged' })
+    expect(keep.deletes).toEqual([])
+  })
+
+  it('passes should_remove_source_branch on GitLab when deleteBranch is given', async () => {
+    const del = gitlab('git@gitlab.com:acme/sub/app.git', 'https://gitlab.com')
+    expect(await del.merge('squash', true)).toMatchObject({ state: 'merged' })
+    expect(del.merges[0]).toContain('should_remove_source_branch=true')
+
+    const keep = gitlab('git@gitlab.com:acme/sub/app.git', 'https://gitlab.com')
+    expect(await keep.merge('merge', false)).toMatchObject({ state: 'merged' })
+    expect(keep.merges[0]).toContain('should_remove_source_branch=false')
   })
 })

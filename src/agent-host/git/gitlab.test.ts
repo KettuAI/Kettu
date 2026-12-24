@@ -1371,4 +1371,49 @@ describe('resolvePushTarget and parseExactCommitRefOid without upstream tracking
       parseExactCommitRefOid('refs/remotes/origin/main\0\n', 'refs/remotes/origin/main'),
     ).toBeNull()
   })
+
+  it('maps GitLab MR reviewers, approved_by, and pipelineId cleanly', () => {
+    const mapped = mapMergeRequest({
+      iid: 9,
+      title: 'feat(refund): lock orders',
+      state: 'opened',
+      web_url: 'https://gitlab.example.com/team/app/-/merge_requests/9',
+      source_branch: 'feat/refund',
+      target_branch: 'main',
+      sha: 'c'.repeat(40),
+      author: { username: 'lin', name: 'Lin Chen' },
+      reviewers: [
+        {
+          username: 'mia',
+          name: 'Mia Zhou',
+          avatar_url: 'https://gitlab.example.com/uploads/mia.png',
+          merge_request_interaction: { review_state: 'UNREVIEWED' },
+        },
+        {
+          username: 'sam',
+          name: 'Sam Park',
+          merge_request_interaction: { review_state: 'REQUESTED_CHANGES' },
+        },
+        { username: 'lin', name: 'Lin Chen' },
+      ],
+      approved_by: [{ user: { username: 'alex', name: 'Alex Wu' } }],
+      head_pipeline: {
+        id: 7788,
+        status: 'failed',
+        web_url: 'https://gitlab.example.com/team/app/-/pipelines/7788',
+      },
+    })
+
+    expect(mapped.pipelineId).toBe(7788)
+    expect(mapped.reviewers).toEqual([
+      { login: 'sam', name: 'Sam Park', verdict: 'changes_requested' },
+      {
+        login: 'mia',
+        name: 'Mia Zhou',
+        verdict: 'pending',
+        avatarUrl: 'https://gitlab.example.com/uploads/mia.png',
+      },
+      { login: 'alex', name: 'Alex Wu', verdict: 'approved' },
+    ])
+  })
 })

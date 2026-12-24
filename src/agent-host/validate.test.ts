@@ -3517,8 +3517,24 @@ describe('computer use requests', () => {
       method: 'squash',
     }
     expect(posix['git.mergePullRequest']({ ...merge, admin: true })).toEqual(merge)
+    expect(posix['git.mergePullRequest']({ ...merge, deleteBranch: true })).toEqual({
+      ...merge,
+      deleteBranch: true,
+    })
+    expect(posix['git.mergePullRequest']({ ...merge, deleteBranch: false })).toEqual({
+      ...merge,
+      deleteBranch: false,
+    })
     expect(posix['git.mergePullRequest']({ ...merge, url: gitlab })).toMatchObject({ url: gitlab })
     expect(posix['git.mergeOptions']({ projectPath: '/p', url: gitlab, extra: 1 })).toEqual({
+      projectPath: '/p',
+      url: gitlab,
+    })
+    expect(posix['git.checkFailures']({ projectPath: '/p', url: github, extra: 1 })).toEqual({
+      projectPath: '/p',
+      url: github,
+    })
+    expect(posix['git.pullRequestFiles']({ projectPath: '/p', url: gitlab, extra: 1 })).toEqual({
       projectPath: '/p',
       url: gitlab,
     })
@@ -3528,6 +3544,7 @@ describe('computer use requests', () => {
       { base: '-main' },
       { method: 'admin' },
       { method: undefined },
+      { deleteBranch: 'yes' },
       { url: 'https://github.com/me/app/issues/39' },
       { url: 'https://github.com/me/app/pull/39/merge?admin=1' },
       { url: 'file:///acme/app/-/merge_requests/5' },
@@ -3535,6 +3552,57 @@ describe('computer use requests', () => {
     ]) {
       rejects(() => posix['git.mergePullRequest']({ ...merge, ...change }))
     }
+    for (const bad of [
+      { projectPath: 'relative', url: github },
+      { projectPath: '/p', url: 'https://github.com/me/app/issues/39' },
+      { projectPath: '/p', url: 'file:///etc/passwd' },
+    ]) {
+      rejects(() => posix['git.checkFailures'](bad))
+      rejects(() => posix['git.pullRequestFiles'](bad))
+    }
+    const baseOid = 'b'.repeat(40)
+    expect(
+      posix['git.fileDiff']({
+        projectPath: '/p',
+        path: 'src/a.ts',
+        oldPath: null,
+        ref: merge.headOid,
+        baseRef: baseOid,
+      }),
+    ).toEqual({
+      projectPath: '/p',
+      path: 'src/a.ts',
+      oldPath: null,
+      ref: merge.headOid,
+      baseRef: baseOid,
+    })
+    rejects(() =>
+      posix['git.fileDiff']({
+        projectPath: '/p',
+        path: 'src/a.ts',
+        oldPath: null,
+        ref: null,
+        baseRef: baseOid,
+      }),
+    )
+    rejects(() =>
+      posix['git.fileDiff']({
+        projectPath: '/p',
+        path: 'src/a.ts',
+        oldPath: null,
+        ref: merge.headOid,
+        baseRef: '--cached',
+      }),
+    )
+    rejects(() =>
+      posix['git.diffImages']({
+        projectPath: '/p',
+        path: 'a.png',
+        oldPath: null,
+        ref: null,
+        baseRef: baseOid,
+      }),
+    )
   })
 
   it('validates git.pushTags and optional tag names on git.push / git.publishBranch', () => {

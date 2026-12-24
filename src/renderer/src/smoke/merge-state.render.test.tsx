@@ -138,11 +138,12 @@ async function readyIn(shown: GitStatus, pr: PullRequest) {
     await settle()
     guard.expectNoCrash('merge state')
     const title = i18n.t('git:next.merge.title')
+    const mergeLabel = i18n.t('git:merge.method.squash')
     const steps = popover.container.querySelector('ol')!
     return {
       line: steps.lastElementChild!.textContent.includes(i18n.t('git:journey.note.ready')),
       card: steps.nextElementSibling!.textContent.includes(title),
-      pane: pane.container.textContent.includes(title),
+      pane: pane.container.textContent.includes(mergeLabel),
     }
   } finally {
     guard.restore()
@@ -200,7 +201,7 @@ describe.each(['github', 'gitlab'] as const)('a merge on %s', (provider) => {
     const { container } = render(pane)
     await settle()
     const says = (answer: 'queue' | 'queued'): boolean =>
-      container.textContent.includes(i18n.t(`git:merge.blocker.${answer}`))
+      container.textContent.includes(i18n.t(`git:pane.pr.blocker.${answer}`))
     expect(says('queue')).toBe(true)
 
     answers = false

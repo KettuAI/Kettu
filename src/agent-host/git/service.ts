@@ -52,6 +52,7 @@ import { readBranches, readRemoteBranches, readRemotes, remotesFromConfigEntries
 import { createCoalescer, type Coalescer } from './coalesce'
 import { readCommitContext } from './commit-context'
 import { readPullRequestContext, resolvePullRequestBaseRef } from './pull-request-context'
+import { readCheckFailures, readPullRequestFiles } from './pull-request-details'
 import { NO_CHOICE } from '../text-encoding/decode'
 import {
   readChanges,
@@ -2306,7 +2307,12 @@ export function createGitService(
   const merges = new Map<string, { request: MergeRequest; result: Promise<PullRequest> }>()
 
   function sameMerge(a: MergeRequest, b: MergeRequest): boolean {
-    return a.headOid === b.headOid && a.base === b.base && a.method === b.method
+    return (
+      a.headOid === b.headOid &&
+      a.base === b.base &&
+      a.method === b.method &&
+      Boolean(a.deleteBranch) === Boolean(b.deleteBranch)
+    )
   }
 
   /** The checked out branch's pull request, which must be the one at `url`. */
@@ -2896,6 +2902,22 @@ export function createGitService(
       return result
     },
 
+    async checkFailures(projectPath, url) {
+      const { cwd, target } = await mergeTarget(projectPath, url)
+      const pr = await api.currentPullRequest(projectPath)
+      if (!pr || pr.url !== url) return []
+      return readCheckFailures(exec, cwd, pr, target.gitlab, target.env)
+    },
+
+    async pullRequestFiles(projectPath, url) {
+      const { cwd, target } = await mergeTarget(projectPath, url)
+      const found = lookup(projectPath)
+      const status = found ? await knownStatus(found) : null
+      const pr = await api.currentPullRequest(projectPath)
+      if (!pr || pr.url !== url || !status) return { baseOid: null, headOid: null, files: [] }
+      return readPullRequestFiles(exec, cwd, pr, status, target.gitlab, target.env)
+    },
+
     async commit(projectPath, oid) {
       const state = await resolveProject(projectPath)
       await knownStatus(state)
@@ -3016,7 +3038,7 @@ export function createGitService(
       return (await knownStatus(await resolveProject(projectPath))).repo?.root ?? null
     },
 
-    async fileDiff(projectPath, path, oldPath, ref, choiceOf) {
+    async fileDiff(projectPath, path, oldPath, ref, choiceOf, baseRef = null) {
       const state = await resolveProject(projectPath)
       const status = await knownStatus(state)
       const active = resolveState(state)
@@ -3028,10 +3050,11 @@ export function createGitService(
         )) ?? NO_CHOICE
       const chosen = `${choice.file ?? ''}\0${choice.project ?? ''}`
       if (ref !== null) {
-        const immutable = HEX_40_RE.test(ref)
+        const immutable = HEX_40_RE.test(ref) && (baseRef === null || HEX_40_RE.test(baseRef))
+        const baseKey = baseRef ? baseRef.toLowerCase() : ''
         const cacheKey = immutable
-          ? `${ref.toLowerCase()}\0${path}\0${oldPath ?? ''}\0${chosen}`
-          : `ref:${active.refsEpoch}\0${ref}\0${path}\0${oldPath ?? ''}\0${chosen}`
+          ? `${baseKey}\0${ref.toLowerCase()}\0${path}\0${oldPath ?? ''}\0${chosen}`
+          : `ref:${active.refsEpoch}\0${baseKey}\0${ref}\0${path}\0${oldPath ?? ''}\0${chosen}`
         if (immutable || active.watcher?.alive === true) {
           const cached = lruGet(active.fileDiffCache, cacheKey)
           if (cached) return cached
@@ -3045,6 +3068,7 @@ export function createGitService(
             ref,
             unborn,
             choice,
+            baseRef,
           )
           if (immutable || active.watcher?.alive === true) {
             lruSet(active.fileDiffCache, cacheKey, diff, FILE_DIFF_CACHE_SIZE)
@@ -3058,10 +3082,18 @@ export function createGitService(
       )
     },
 
-    async diffImages(projectPath, path, oldPath, ref) {
+    async diffImages(projectPath, path, oldPath, ref, baseRef = null) {
       const status = await knownStatus(await resolveProject(projectPath))
       if (!status.repo) throw new Error(t('git.notRepository'))
-      return readDiffImages(exec, status.repo.root, path, oldPath, ref, status.head.oid === null)
+      return readDiffImages(
+        exec,
+        status.repo.root,
+        path,
+        oldPath,
+        ref,
+        status.head.oid === null,
+        baseRef,
+      )
     },
 
     async branches(projectPath) {

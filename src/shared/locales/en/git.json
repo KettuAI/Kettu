@@ -255,6 +255,56 @@
         "failing": "Failing",
         "pending": "Running"
       },
+      "checksPassed_one": "{{count}} passed",
+      "checksPassed_other": "{{count}} passed",
+      "log": "Log",
+      "verdict": {
+        "pending": "Waiting for review",
+        "approved": "Approved",
+        "changes_requested": "Changes requested"
+      },
+      "blocker": {
+        "draft": "Draft pull request",
+        "draftMr": "Draft merge request",
+        "conflicts": "Conflicts with {{base}}",
+        "behind": "Behind {{base}}, update first",
+        "discussions": "Unresolved discussions",
+        "permission": "No permission to merge",
+        "queue": "Merges through a merge queue",
+        "queued": "In the merge queue",
+        "methods": "No merge method allowed by repository rules",
+        "blocked": "Blocked by a repository rule",
+        "checksUnknown": "Check status unavailable",
+        "reviewRequired": "Waiting for review",
+        "changesRequested": "Changes requested"
+      },
+      "changedFiles": "Changed files",
+      "noChangedFiles": "No changed files",
+      "filesLoadFailed": "Couldn’t load changed files",
+      "letAgentFix": "Let the agent fix it",
+      "mergeInto": "Merge into",
+      "redraft": "Draft again",
+      "descriptionPlaceholder": "Description",
+      "draftToggle": "Draft",
+      "pushAndCreate": "Push and create PR",
+      "create": "Create PR",
+      "empty": {
+        "signInGithub": "Sign in to GitHub to view PRs",
+        "signInGithubAction": "Sign in to GitHub",
+        "installGh": "Install GitHub CLI to view PRs",
+        "installGhAction": "Install GitHub CLI",
+        "invalidToken": "The token in {{variable}} is invalid",
+        "recheckAction": "Check again",
+        "signInGitlab": "Sign in to GitLab to view MRs",
+        "signInGitlabAction": "Sign in to GitLab",
+        "installGlab": "Install GitLab CLI to view MRs",
+        "installGlabAction": "Install GitLab CLI",
+        "noMr": "No merge request for this branch",
+        "noRemote": "Publish repository to view PRs",
+        "unsupportedRemote": "This remote doesn’t support pull requests",
+        "noBranch": "Switch to a branch to view PRs",
+        "copiedLoginCommand": "Copied sign-in command: {{command}}"
+      },
       "review": {
         "title": "Review",
         "approved": "A reviewer approved it.",
@@ -789,8 +839,11 @@
     },
     "confirm": {
       "title": "Merge {{number}} into {{base}}?",
-      "description": "{{method}}, with the changes up to commit {{oid}}."
+      "description": "{{method}}, with the changes up to commit {{oid}}.",
+      "descriptionDeleteBranch": "{{method}}, with the changes up to commit {{oid}}, and delete the remote branch after merging."
     },
+    "deleteBranch": "Delete branch after merging",
+    "deleteBranchForkHint": "Fork branches are not deleted from here",
     "done": "Merged {{number}} into {{base}}",
     "failed": "Couldn't merge {{number}}: {{reason}}",
     "queueTitle": {

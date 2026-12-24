@@ -69,7 +69,8 @@ import { CommitsPage } from './commits-page'
 import { openBranchGraph } from './open-pane'
 import { PaneHeader, type PaneRepoContext } from './pane-header'
 import { RefusedPush, SyncButton } from './pane-sync'
-import { PullRequestPage } from './pr-page'
+import { prPageHasPrimaryAction } from './pr-data'
+import { PrHeaderTools, PullRequestPage } from './pr-page'
 import { formatDeepScanProgress, notifyDeepScanResult } from './repo-discovery'
 import { StashSection } from './stash-section'
 
@@ -522,7 +523,9 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
                     status={status}
                     gh={gh}
                     primary={
-                      tab === 'commits' || (tab === 'changes' && files !== null && count === 0)
+                      tab === 'commits' ||
+                      (tab === 'changes' && files !== null && count === 0) ||
+                      (tab === 'pr' && !prPageHasPrimaryAction(status, pr, gh, glab))
                     }
                     onRebase={askToRebase}
                   />
@@ -547,13 +550,15 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
                 </TabsList>
               }
               tools={
-                tab === 'commits' && (
+                tab === 'commits' ? (
                   <GitIconButton
                     icon={GitForkIcon}
                     label={t('pane.branchGraph')}
                     onClick={() => openBranchGraph(panel, status.projectPath)}
                   />
-                )
+                ) : tab === 'pr' ? (
+                  <PrHeaderTools status={status} pr={pr} gh={gh} />
+                ) : null
               }
             />
             {refused && <RefusedPush status={status} onRebase={askToRebase} />}
@@ -574,7 +579,7 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
               <TabsContent value="commits" className={cn(PAGE, 'px-3.5')}>
                 <CommitsPage status={status} panelProjectPath={projectPath} />
               </TabsContent>
-              <TabsContent value="pr" className={cn(PAGE, 'px-2.5')}>
+              <TabsContent value="pr" className="flex min-h-0 flex-1 flex-col overflow-hidden">
                 <PullRequestPage
                   status={status}
                   pr={pr}
@@ -583,6 +588,7 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
                   files={files}
                   changesError={changes.error}
                   panel={panel}
+                  panelProjectPath={projectPath}
                   onHandOff={handOff}
                 />
               </TabsContent>

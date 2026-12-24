@@ -324,7 +324,9 @@ function Bar({
       </PathCopy>
       {diff.ref && (
         <span className="kp-doc__ref">
-          {files.parent && <span>{files.parent.slice(0, 7)} → </span>}
+          {(diff.baseRef ?? files.parent) && (
+            <span>{(diff.baseRef ?? files.parent)!.slice(0, 7)} → </span>
+          )}
           {diff.ref.slice(0, 7)}
         </span>
       )}
