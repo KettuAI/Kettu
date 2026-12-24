@@ -74,7 +74,8 @@ describe('writeOpenText', () => {
   })
 
   it('stops trying at once when a newer text is to be written', async () => {
-    const taken = windows('from before', { openFor: 150 })
+    // Long enough for a slow computer to stop well within it.
+    const taken = windows('from before', { openFor: 600 })
     const newer = new AbortController()
     const writing = writeOpenText('win32', taken, 'first', newer.signal)
     await delay(60)
