@@ -479,6 +479,15 @@
   font-size: var(--text-small);
   direction: ltr;
 }
+.kp-doc[data-diff-tab] {
+  container: diff / inline-size;
+}
+/* The file's name comes before the version it is compared with. */
+@container diff (width < 560px) {
+  .kp-doc__ref > span {
+    display: none;
+  }
+}
 .kp-diff-name > :is(b, span) {
   overflow: hidden;
   text-overflow: ellipsis;
