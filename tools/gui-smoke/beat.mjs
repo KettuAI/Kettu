@@ -5,7 +5,10 @@
 // that goes by itself shows up here as extra frames, wherever it was added.
 import { mkdirSync } from 'node:fs'
 
-/** One beat is 60 ms, which makes 16.7 frames a second; what is above allows for a busy computer. */
+/**
+ * One beat is 60 ms, which makes 16.7 frames a second. What is above allows for the browser's own
+ * text caret, up to 2 frames a second where the system's blinking is not known to be the usual.
+ */
 const MOST_FRAMES = 19
 /** Fewer than this and the window was not drawing, so the count would prove nothing. */
 const LEAST_FRAMES = 4
