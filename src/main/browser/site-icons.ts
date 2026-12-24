@@ -99,7 +99,6 @@ export interface NetIconRequest {
   on(event: 'response', listener: (response: NetIconResponse) => void): unknown
   on(event: 'error', listener: (error: Error) => void): unknown
   on(event: 'abort', listener: () => void): unknown
-  on(event: 'close', listener: () => void): unknown
   followRedirect(): void
   abort(): void
   end(): unknown
@@ -716,20 +715,8 @@ function requestViaElectronNet(
       }
     })
 
-    activeReq.on('close', () => {
-      if (!settled) {
-        finishReject(
-          blocked
-            ? new RedirectBlockedError()
-            : signal?.aborted
-              ? abortError(signal)
-              : new Error('Request closed before receiving response'),
-        )
-      } else if (!streamClosed) {
-        closeStreamWithError(abortError(signal))
-      }
-    })
-
+    // No 'close' listener: Electron's ClientRequest is a Writable, and a GET ends its write side at
+    // once, so 'close' comes before the response and says nothing about the connection.
     try {
       activeReq.end()
     } catch (error) {
