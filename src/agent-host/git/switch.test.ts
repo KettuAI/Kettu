@@ -204,15 +204,15 @@ describe('executeSwitchBranch', () => {
       {
         path: 'src/orders/fresh.ts',
         status: 'untracked',
-        insertions: null,
-        deletions: null,
+        insertions: 1,
+        deletions: 0,
         untracked: true,
       },
       {
         path: 'src/orders/说明.ts',
         status: 'untracked',
-        insertions: null,
-        deletions: null,
+        insertions: 1,
+        deletions: 0,
         untracked: true,
       },
     ])

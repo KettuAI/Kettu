@@ -310,6 +310,10 @@
   --color-diff-add-word: var(--diff-add-word);
   --color-diff-del: var(--diff-del);
   --color-diff-del-word: var(--diff-del-word);
+  --color-diff-mod: var(--diff-mod);
+  --color-diff-mod-word: var(--diff-mod-word);
+  --color-diff-gone: var(--diff-gone);
+  --color-diff-gone-word: var(--diff-gone-word);
   --color-code-success: var(--code-success);
   --color-code-danger: var(--code-danger);
   --color-brand-claude: var(--brand-claude);

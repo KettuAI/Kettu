@@ -556,6 +556,8 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'git.createPullRequest': NONE,
   'git.mergeOptions': AGENT_MS,
   'git.mergePullRequest': NONE,
+  'git.checkFailures': AGENT_MS,
+  'git.pullRequestFiles': AGENT_MS,
   'git.commit': NONE,
   'git.changes': AGENT_MS,
   'git.commitMessage': AGENT_MS,

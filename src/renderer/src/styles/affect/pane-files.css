@@ -481,6 +481,21 @@
 }
 .kp-doc[data-diff-tab] {
   container: diff / inline-size;
+  background: var(--bg-app);
+}
+/* Git diffs share the Git pane's two surfaces: window gray for the toolbar with a hairline below,
+   and the pane's content surface for the code so switching between Git and Diff tabs never jumps. */
+.kp-doc[data-diff-tab] > .kp-ctx {
+  background: var(--git-bar);
+  border-bottom: var(--git-line-width) solid var(--git-line);
+}
+.kp-doc[data-diff-tab] .files-diff {
+  --diffs-light-bg: var(--bg-app);
+  --diffs-dark-bg: var(--bg-app);
+  --diffs-bg-separator-override: var(--git-bar);
+}
+.kp-doc[data-diff-tab] .kp-doc__hint {
+  background: linear-gradient(transparent, var(--bg-app) 40%);
 }
 /* The file's name comes before the version it is compared with. */
 @container diff (width < 560px) {
@@ -506,7 +521,8 @@
   position: relative;
   flex: none;
   width: calc(10px * var(--ui-scale));
-  border-left: var(--hairline) solid var(--border-subtle);
+  background: var(--bg-app);
+  border-left: var(--git-line-width) solid var(--git-line);
 }
 .kp-diff-overview > i {
   position: absolute;
@@ -515,12 +531,16 @@
   min-height: 3px;
   border-radius: 2px;
   background: var(--code-success);
+  opacity: 0.75;
 }
 .kp-diff-overview > i[data-tone='removed'] {
   background: var(--code-danger);
 }
+.kp-diff-overview > i[data-tone='mod'] {
+  background: var(--diff-mod-accent);
+}
 .kp-diff-overview > i[data-tone='gone'] {
-  background: var(--diff-gone);
+  background: var(--syntax-comment);
 }
 .kp-empty.kp-diff-notice {
   gap: var(--space-3);
