@@ -2368,6 +2368,11 @@ export class AgentHost {
         }
       },
       comments: (portIds, id) => this.hub.send(portIds, { type: 'artifacts.comments', id }),
+      commentBatch: (id, batch) =>
+        this.hub.broadcast({ type: 'artifacts.commentBatch', id, batch }),
+      cancelSession: (sessionId) => this.sessions.cancel(sessionId),
+      isSessionRunning: (sessionId) => this.sessions.runningTurn(sessionId) !== null,
+      hasQueuedMessages: (sessionId) => this.sessions.hasQueued(sessionId),
       seen: (id, version) => this.hub.broadcast({ type: 'artifacts.seen', id, version }),
       writing: (id, writing) => this.hub.broadcast({ type: 'artifacts.writing', id, writing }),
       canvas: (portIds, event) => this.hub.send(portIds, { type: 'artifacts.canvas', ...event }),
@@ -12824,6 +12829,13 @@ export class AgentHost {
       'artifacts.repin': ({ id, threadId, anchor }) => artifacts.repin(id, threadId, anchor),
       'artifacts.markSent': ({ id, threadIds, sessionId, sentComments }) =>
         artifacts.markSent(id, threadIds, sessionId, sentComments),
+      'artifacts.commentBatches': ({ id }) => artifacts.commentBatches(id),
+      'artifacts.startCommentBatch': (params) => artifacts.startCommentBatch(params),
+      'artifacts.stopCommentBatch': ({ id, batchId }) => artifacts.stopCommentBatch(id, batchId),
+      'artifacts.dismissCommentBatch': ({ id, batchId }) =>
+        artifacts.dismissCommentBatch(id, batchId),
+      'artifacts.editCommentMessage': ({ id, threadId, commentN, body }) =>
+        artifacts.editComment(id, threadId, commentN, body),
       'artifacts.editElement': ({ style, text, ...edit }) =>
         artifacts.editElement({ ...edit, change: { style, text } }),
       'artifacts.view': ({ id, page }, { portId }) => artifacts.view(id, portId, page),

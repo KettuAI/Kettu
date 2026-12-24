@@ -15,10 +15,12 @@ import {
 } from '../fields'
 import {
   artifactId,
+  batchId,
   commentAnchor,
   commentBody,
   threadId,
   commentIndex,
+  optionalBatchNote,
   SENT_THREADS,
   sentCommentsList,
   htmlPath,
@@ -214,6 +216,44 @@ export function artifactsValidators(platform: Platform): ValidatorsOf<'artifacts
         threadIds,
         sessionId: sessionId(o),
         ...(sentComments !== undefined ? { sentComments } : {}),
+      }
+    },
+    'artifacts.commentBatches': artifact,
+    'artifacts.startCommentBatch': (params) => {
+      const o = fields(params)
+      const ids = o.threadIds
+      if (!Array.isArray(ids) || ids.length === 0 || ids.length > SENT_THREADS) {
+        throw invalidParams(`threadIds must list 1 to ${SENT_THREADS} threads`)
+      }
+      const threadIds = ids.map((value: unknown) => threadId({ threadId: value }))
+      const sentComments =
+        o.sentComments === undefined ? undefined : sentCommentsList(o.sentComments, threadIds)
+      const note = optionalBatchNote(o)
+      const explicitBatchId = o.batchId === undefined ? undefined : batchId(o)
+      return {
+        id: artifactId(o),
+        threadIds,
+        sessionId: sessionId(o),
+        ...(sentComments !== undefined ? { sentComments } : {}),
+        ...(note !== null ? { note } : {}),
+        ...(explicitBatchId !== undefined ? { batchId: explicitBatchId } : {}),
+      }
+    },
+    'artifacts.stopCommentBatch': (params) => {
+      const o = fields(params)
+      return { id: artifactId(o), batchId: batchId(o) }
+    },
+    'artifacts.dismissCommentBatch': (params) => {
+      const o = fields(params)
+      return { id: artifactId(o), batchId: batchId(o) }
+    },
+    'artifacts.editCommentMessage': (params) => {
+      const o = fields(params)
+      return {
+        id: artifactId(o),
+        threadId: threadId(o),
+        commentN: commentIndex(o),
+        body: commentBody(o),
       }
     },
     'artifacts.editElement': (params) => {

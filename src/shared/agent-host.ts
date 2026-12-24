@@ -220,7 +220,11 @@ import type {
   ArtifactWritingPlace,
   VersionSummary,
 } from './artifacts'
-import type { CommentAnchor, CommentThread, SentThreadScope } from './artifact-comments'
+import {
+  ARTIFACT_COMMENT_BATCH_METHODS,
+  type ArtifactCommentsContract,
+  type CommentBatch,
+} from './artifact-comments'
 import type { CanvasEvent } from './artifact-canvas'
 import type { ArtifactEditsContract } from './artifact-edits'
 import type { ArtifactPosition } from './artifact-positions'
@@ -2413,7 +2417,8 @@ export interface RetrySwitchAgentParams {
 export type SessionCreateWorktree =
   { base: string; branch?: string; repositories?: string[] } | { path: string }
 
-export interface HostContract extends PluginContract, ArtifactEditsContract {
+export interface HostContract
+  extends PluginContract, ArtifactEditsContract, ArtifactCommentsContract {
   'agents.list': { params: void; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
   'agents.reloadEnvironment': { params: void; result: AgentStatus[] }
@@ -4732,47 +4737,6 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   // Each watch counts as a viewer, and brings `artifacts.version`.
   'artifacts.watch': { params: { id: string }; result: void }
   'artifacts.unwatch': { params: { id: string }; result: void }
-  // The artifact's comment threads, oldest first, anchored in its latest version.
-  'artifacts.comments': { params: { id: string }; result: CommentThread[] }
-  // The user's new thread; its anchor's text is what the page reported.
-  'artifacts.comment': {
-    params: { id: string; anchor: CommentAnchor; body: string }
-    result: CommentThread
-  }
-  'artifacts.reply': {
-    params: { id: string; threadId: string; body: string }
-    result: CommentThread
-  }
-  'artifacts.resolve': {
-    params: { id: string; threadId: string; resolved: boolean }
-    result: CommentThread
-  }
-  // Permanently deletes one comment thread and all comments in it.
-  'artifacts.deleteComment': {
-    params: { id: string; threadId: string }
-    result: void
-  }
-  // Permanently deletes one unsent user comment in a thread; deletes the thread if it becomes empty.
-  'artifacts.deleteCommentMessage': {
-    params: { id: string; threadId: string; commentN: number }
-    result: CommentThread | null
-  }
-  // Pins the user's thread, whose element is gone, to another place of the latest version.
-  'artifacts.repin': {
-    params: { id: string; threadId: string; anchor: CommentAnchor }
-    result: CommentThread
-  }
-  // The user sent the threads to a session.
-  'artifacts.markSent': {
-    params: {
-      id: string
-      threadIds: string[]
-      sessionId: string
-      /** Exact unsent user comments included in the sent prompt, so concurrent newer replies stay unsent. */
-      sentComments?: SentThreadScope[]
-    }
-    result: void
-  }
   // The canvas page this client shows the artifact at, for the others' faces and agents' reads.
   'artifacts.view': { params: { id: string; page: string | null }; result: void }
   // A viewer of the owner's, in the main area or a side panel, has `version` open; a card in a
@@ -5943,6 +5907,7 @@ export const HOST_METHODS = [
   'artifacts.deleteCommentMessage',
   'artifacts.markSent',
   'artifacts.repin',
+  ...ARTIFACT_COMMENT_BATCH_METHODS,
   'artifacts.editElement',
   'artifacts.view',
   'artifacts.seen',
@@ -6205,6 +6170,8 @@ export type HostEvent =
     }
   // To the ports watching the artifact: its comments changed, so they read them again.
   | { type: 'artifacts.comments'; id: string }
+  // To every port: a comment batch finished or stopped, so off-screen viewers can notify the user.
+  | { type: 'artifacts.commentBatch'; id: string; batch: CommentBatch }
   // To the ports watching a canvas: operations in the order they applied, or its document again.
   | ({ type: 'artifacts.canvas' } & CanvasEvent)
   // To a port one of whose windows, `client`, holds edits: it saves them now and answers.

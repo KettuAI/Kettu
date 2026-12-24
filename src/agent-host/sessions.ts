@@ -2406,6 +2406,12 @@ export class SessionManager {
     return turn && !turn.ended ? turn : null
   }
 
+  /** Whether the session currently has user or report messages queued for a follow-up turn. */
+  hasQueued(sessionId: string): boolean {
+    const live = this.live.get(sessionId)
+    return !!live && live.thread.session.queue.length > 0 && !live.thread.session.queuePaused
+  }
+
   /**
    * The session whose page a browser call drives: its own, or for a subagent the top-level
    * session it runs under, which has the page. Null for a session Kettu does not hold.
