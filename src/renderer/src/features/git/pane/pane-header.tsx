@@ -29,7 +29,7 @@ import { hostPath } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { openGitDialog, useGitStore } from '@renderer/stores/git'
 import type { MergedRepositoryItem } from '@renderer/stores/project-repos'
-import { BranchSwitcher } from '../branch-switcher'
+import { BranchSwitcherPopover } from '../switcher'
 import { continueCommand } from '../next-step'
 import { GitBar } from '../parts/bar'
 import { branchName, fetchedText, isLinkedWorktree } from '../popover-keys'
@@ -142,10 +142,12 @@ export function PaneHeader({
         {tools && <span className="flex-1" />}
         {tools}
       </div>
-      <BranchSwitcher
+      <BranchSwitcherPopover
         status={status}
         open={switching}
         anchor={anchor}
+        side="bottom"
+        sideOffset={6}
         onOpenChange={setSwitching}
       />
     </GitBar>
