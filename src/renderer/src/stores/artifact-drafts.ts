@@ -179,8 +179,22 @@ export function watchDrafts(): void {
   })
 }
 
-/** Takes the changes of the artifact that windows gone since left; whether there were any. */
-export async function claimDrafts(id: string): Promise<boolean> {
+const claiming = new Map<string, Promise<boolean>>()
+
+/**
+ * Takes the changes of the artifact that windows gone since left; whether there were any. A viewer
+ * that asks again while they are being taken hears of them too.
+ */
+export function claimDrafts(id: string): Promise<boolean> {
+  let claim = claiming.get(id)
+  if (!claim) {
+    claim = takeDrafts(id).finally(() => claiming.delete(id))
+    claiming.set(id, claim)
+  }
+  return claim
+}
+
+async function takeDrafts(id: string): Promise<boolean> {
   const ready = await opened()
   if (!ready) return false
   try {
