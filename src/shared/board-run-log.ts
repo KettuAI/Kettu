@@ -127,6 +127,20 @@ export function joinLogChunks(chunks: readonly LogChunk[]): string {
   return chunks.map((chunk) => chunk.text).join('')
 }
 
+/**
+ * The last `pages` pages of an output held whole, from a line's start where there is one, so a very
+ * long one is not drawn at once.
+ */
+export function lastLogPages(text: string, pages: number): string {
+  const from = text.length - LOG_PAGE_BYTES * pages
+  if (from <= 0) return text
+  const lineEnd = text.indexOf('\n', from - 1)
+  if (lineEnd >= 0 && lineEnd < text.length - 1) return text.slice(lineEnd + 1)
+  // Never between the two halves of a character.
+  const code = text.charCodeAt(from)
+  return text.slice(code >= 0xdc00 && code <= 0xdfff ? from + 1 : from)
+}
+
 /** Contiguous byte count currently loaded and displayed. */
 export function shownLogBytes(
   state: Pick<RemoteLogState, 'chunks' | 'startOffset' | 'endOffset'>,

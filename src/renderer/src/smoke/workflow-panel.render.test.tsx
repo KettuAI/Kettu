@@ -1,11 +1,16 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ToolEntry } from '@shared/thread'
 import type { RoundView, TaskView, WorkflowStep } from '@shared/workflow'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { CommandLogsDialog } from '@renderer/features/board/command-logs-dialog'
-import type { SessionCommandRun } from '@renderer/features/board/command-runs-model'
+import {
+  collectSessionCommandRuns,
+  type SessionCommandRun,
+} from '@renderer/features/board/command-runs-model'
 import { TaskInspector } from '@renderer/features/tasks/task-inspector'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { useThreadsStore, type Replica } from '@renderer/stores/threads'
 import { mountGuard, seedStores, settle } from './fixtures'
 
 const requests: {
@@ -16,10 +21,10 @@ const requests: {
 const copies: { text: string; end: (copied: boolean) => void }[] = []
 
 const { kettu } = window
-/** Takes the requests that complete a step; every other one stays unanswered, as in all of these. */
+/** Takes the requests that complete a step or read an entry whole; every other one stays unanswered, as in all of these. */
 function takeCompletions() {
   const request = (method: string, params: unknown) =>
-    method === 'tasks.completeStep'
+    method === 'tasks.completeStep' || method === 'sessions.entry'
       ? new Promise((resolve, reject) => requests.push({ params, resolve, reject }))
       : kettu.agents.request(method as never, params as never)
   const agents = new Proxy(kettu.agents, {
@@ -240,5 +245,71 @@ describe('copying from one of several command runs (#9824)', () => {
     await end(1, false)
     expect(screen.queryByText('Copied')).toBeNull()
     expect(copies.map((copy) => copy.text)).toEqual(['build A', 'build B'])
+  })
+})
+
+describe('the output of a command that came as a digest (#10506)', () => {
+  const SESSION = 'digested'
+  const digested = {
+    id: 'call-1',
+    kind: 'tool',
+    toolKind: 'execute',
+    title: 'pnpm test',
+    status: 'completed',
+    rawInput: 'pnpm test',
+    locations: [],
+    permission: null,
+    content: [{ type: 'digest', of: 'markdown', size: 4096, lines: 100 }],
+  } as unknown as ToolEntry
+  const whole = (markdown: string) => ({ ...digested, content: [{ type: 'markdown', markdown }] })
+
+  function Panel() {
+    const entry = useThreadsStore((s) => s.replicas[SESSION]?.state?.byId['call-1'])
+    const runs = collectSessionCommandRuns({
+      sessionId: SESSION,
+      backgroundTasks: [],
+      thread: { order: ['call-1'], byId: { 'call-1': entry! } },
+      projectPath: '/repo',
+      harness: 'claude-code',
+    })
+    return (
+      <TooltipProvider>
+        <CommandLogsDialog
+          sessionId={SESSION}
+          runs={runs}
+          openRunId="call-1"
+          onOpenChange={() => {}}
+          onSelectRun={() => {}}
+        />
+      </TooltipProvider>
+    )
+  }
+
+  beforeEach(() => {
+    const replica = { state: { session: {}, order: ['call-1'], byId: { 'call-1': digested } } }
+    useThreadsStore.setState({ replicas: { [SESSION]: replica as unknown as Replica } })
+  })
+
+  it('is read whole, says so meanwhile, and gives the reason when that fails', async () => {
+    render(<Panel />, guard.rootOptions)
+    await settle()
+    expect(requests.map((request) => request.params)).toEqual([
+      { sessionId: SESSION, entryId: 'call-1' },
+    ])
+    expect(screen.queryByText('Loading output...')).not.toBeNull()
+    expect(screen.queryByText(/has not produced any captured output/)).toBeNull()
+
+    await act(async () => requests[0]!.reject(new Error('computer is offline')))
+    expect(screen.queryByText(/computer is offline/)).not.toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await act(async () => requests[1]!.resolve(whole('149 tests passed')))
+    expect(screen.queryAllByText('149 tests passed')).not.toHaveLength(0)
+  })
+
+  it('is said to be missing only once the whole of it is empty', async () => {
+    render(<Panel />, guard.rootOptions)
+    await settle()
+    await act(async () => requests[0]!.resolve(whole('')))
+    expect(screen.queryByText(/has not produced any captured output/)).not.toBeNull()
   })
 })
