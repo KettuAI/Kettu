@@ -326,15 +326,14 @@ export class RunningTurns {
       back.some(({ id, unsentEntry }) => queued.id === id || queued.unsentEntry === unsentEntry),
     )
     // A report that went alone is no message of the user's either.
-    const report = item.from?.ended !== undefined && !item.from.channelMessage
-    if (botTurn || batch || report) {
+    if (botTurn || batch || (isReport(item) && !item.from?.channelMessage)) {
       record.pendingInterSession = [...back, ...(record.pendingInterSession ?? [])]
     } else record.queue = [...back, ...(record.queue ?? [])]
   }
 
   /** Whether reports that wait again may still have entries in the stored thread. */
   takesBack(record: SessionRecord): boolean {
-    return record.pendingInterSession?.some((item) => item.unsentEntry) === true
+    return record.pendingInterSession?.some((item) => item.unsentEntry && isReport(item)) === true
   }
 
   /** Takes messages that wait again out of the thread they were in. */
@@ -396,8 +395,14 @@ export class RunningTurns {
 
 function waitingAgain(record: SessionRecord): QueuedPrompt[] {
   // In the user's queue it may also be a first message whose entry stays, with a notice.
-  const queue = record.interrupted ? (record.queue ?? []) : []
-  return [...queue, ...(record.pendingInterSession ?? [])].filter((item) => item.unsentEntry)
+  return [...(record.queue ?? []), ...(record.pendingInterSession ?? [])].filter(
+    (item) => item.unsentEntry && (record.interrupted || isReport(item)),
+  )
+}
+
+/** Whether a sub-session's end is what the message tells. */
+function isReport(item: QueuedPrompt): boolean {
+  return item.from?.ended !== undefined
 }
 
 function dropItems(record: SessionRecord, drops: (item: QueuedPrompt) => boolean): void {
