@@ -599,3 +599,56 @@ describe('Outbox 按字节流控与高优插队调度', () => {
     ])
   })
 })
+
+describe('Outbox order of terminal messages', () => {
+  const data = (id: string, n: number) => ({
+    type: 'event',
+    event: { type: 'terminal.data', id, data: `${n}`.repeat(90 * 1024) },
+  })
+  const answer = (id: number, result: unknown = null) => ({ type: 'response', id, result })
+
+  /** What is written, in order, when each message is acknowledged only once the rest waits. */
+  async function written(messages: { value: unknown; method?: string; terminalId?: string }[]) {
+    const conn = fakeConnection()
+    const outbox = new Outbox({ acks: true, dropped: () => {}, overflowed: () => {} })
+    outbox.attach(conn.connection, 0)
+    for (const { value, method, terminalId } of messages) {
+      await outbox.push(
+        { kind: 'json', value },
+        method ? { kind: 'answer', method, terminalId, startedAt: 0 } : undefined,
+      )
+    }
+    for (let acked = 1; acked <= messages.length; acked++) outbox.ack(acked)
+    return conn.sent.map(({ message }) => messages.findIndex((m) => m.value === valueOf(message)))
+  }
+  const valueOf = (message: ChannelMessage) => (message.kind === 'json' ? message.value : null)
+  const backlog = (id: string) => Array.from({ length: 7 }, (_, n) => ({ value: data(id, n) }))
+  const replay = { replay: 'x', cols: 80, rows: 24 }
+
+  it('keeps the answer to terminals.attach behind the output before it', async () => {
+    const attach = { value: answer(1, replay), method: 'terminals.attach', terminalId: 'a' }
+    expect(await written([...backlog('a'), attach, { value: data('a', 8) }])).toEqual([
+      0, 1, 2, 3, 4, 5, 6, 7, 8,
+    ])
+  })
+
+  it('keeps failed answers, new terminals and lists behind the events they follow', async () => {
+    const failed = { type: 'error', id: 1, error: { code: 'not_found', message: 'Gone' } }
+    for (const late of [
+      { value: failed, method: 'terminals.attach', terminalId: 'a' },
+      { value: answer(1, { id: 'a' }), method: 'terminals.create' },
+      { value: answer(1, []), method: 'terminals.list' },
+    ]) {
+      expect(await written([...backlog('a'), late])).toEqual([0, 1, 2, 3, 4, 5, 6, 7])
+    }
+  })
+
+  it("lets answers about anything else pass a terminal's output", async () => {
+    for (const early of [
+      { value: answer(1, replay), method: 'terminals.attach', terminalId: 'b' },
+      { value: answer(1), method: 'sessions.send' },
+    ]) {
+      expect(await written([...backlog('a'), early])).toEqual([0, 1, 2, 3, 4, 7, 5, 6])
+    }
+  })
+})

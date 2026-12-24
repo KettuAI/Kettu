@@ -1390,7 +1390,7 @@ describe('sessions', () => {
     server.on('thread/delete', () => {
       throw new FakeRpcError(-32600, 'no rollout found for thread id thread-missing')
     })
-    await expect(connection.deleteSession('thread-missing')).resolves.toBeUndefined()
+    await expect(connection.deleteSession('thread-missing')).resolves.toBe('missing')
 
     // Transient closing state waits for thread/closed and retries.
     let closingRefused = false

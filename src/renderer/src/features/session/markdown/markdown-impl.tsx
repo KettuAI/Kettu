@@ -19,6 +19,7 @@ import {
 } from 'react'
 import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
+import { useChunkWindow } from './chunk-window'
 import { createCodePlugin } from './code-plugin'
 import { Tick02Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -670,6 +671,7 @@ function MarkdownImpl({
   hardBreaks = true,
   bareJson = false,
   progressive = false,
+  windowed = false,
 }: MarkdownProps) {
   const reducedMotion = usePrefersReducedMotion()
   // Smooth bursty streaming into ~31Hz increments to keep layout and reveal steady.
@@ -750,6 +752,7 @@ function MarkdownImpl({
     }
   }, [progressive, shouldProgressivelyMount, mountedChunks, chunks.length, preprocessed.output])
   const visibleChunks = mountedChunks < chunks.length ? chunks.slice(0, mountedChunks) : chunks
+  const away = useChunkWindow(rootRef, visibleChunks, windowed)
   const themes = useCodeThemes()
   const plugins = useMemo(() => pluginsFor(themes), [themes])
   const [named] = useState(() => new NamedMedia(undefined, projectPath))
@@ -764,7 +767,7 @@ function MarkdownImpl({
     const root = rootRef.current
     if (!root) return
     syncMarkdownChunkAttributes(root.children, containCutoff)
-  }, [containCutoff, visibleChunks.length])
+  }, [containCutoff, visibleChunks.length, away])
   return (
     <div
       ref={rootRef}
@@ -774,6 +777,17 @@ function MarkdownImpl({
       <NamedMediaContext value={named}>
         {visibleChunks.map((chunk, i) => {
           const isTail = i === chunks.length - 1
+          const space = away.get(i)
+          if (space !== undefined) {
+            return (
+              <div
+                key={`away-${i}`}
+                className="markdown-chunk"
+                data-chunk-away=""
+                style={{ height: space }}
+              />
+            )
+          }
           return (
             // By position: when the tail settles, the chunk in its place keeps its rendered blocks.
             // Disable per-word span wrapping at high TPS, with reduced motion, or during concurrent splits.
