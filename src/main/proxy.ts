@@ -4,7 +4,6 @@ import type {
   AuthenticationResponseDetails,
   Event as ElectronEvent,
   ProxyConfig,
-  Session,
   WebContents,
 } from 'electron'
 import {
@@ -14,15 +13,6 @@ import {
   type ProxySettings,
 } from '@shared/settings'
 import { withBypassRules } from './proxy-bypass'
-
-/** Asks Chromium for the system's proxy for an address: its answer is a PAC result. */
-export function systemProxyOf(session: Session): (url: string) => Promise<string | null> {
-  const ready = session.setProxy({ mode: 'system' })
-  return async (url) => {
-    await ready
-    return session.resolveProxy(url)
-  }
-}
 
 /**
  * Local dev-server and loopback hosts that Kettu's built-in browser always reaches directly so
@@ -691,7 +681,7 @@ export class CustomProxyAuthHandler {
           : 'Environment proxy'
     const hint =
       sourceKind === 'browser-custom'
-        ? 'check proxy credentials in Settings > Browser > Proxy.'
+        ? 'check proxy credentials in Settings > Advanced > Browser proxy.'
         : sourceKind === 'global-custom'
           ? 'check proxy credentials in Settings > Advanced > Proxy.'
           : 'check proxy credentials in your environment variables.'

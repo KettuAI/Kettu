@@ -97,7 +97,7 @@ import {
 import { isValidForwardPort } from '@shared/remote/user-forwards'
 import type { LogFn } from '../agent-host/storage'
 import { ActivityLog } from './activity'
-import { HostClient, type RelayClient } from './client'
+import { HostClient } from './client'
 import { DataLaneRouter, type OpenDataStreamOptions } from './data-lane'
 import {
   bridgeRemoteDesktopDataLane,
@@ -129,8 +129,6 @@ import type {
   RemoteDesktopBinaryViewerOpenParams,
   RemoteDesktopViewerInbound,
 } from '@shared/remote-desktop'
-import type { Platform } from '@shared/platform'
-import { RemoteNetwork, loginEnvironment } from './network'
 import { PairingCodes } from './pairing'
 import { loadPeers } from './peers'
 import {
@@ -140,7 +138,7 @@ import {
 } from './plugin-stream-bus'
 import { PluginRemoteBridge } from './plugin-remote'
 import { attachRemoteDesktopViewerPort } from './rd-viewer-bridge'
-import { jsonOf, readRelayInfo } from './relay-net'
+import { jsonOf, openRelaySocket, readRelayInfo, relayRequest } from './relay-net'
 import { RemoteRegions } from './relay-regions'
 import { RelaySwitch } from './relay-switch'
 import { RemoteServer } from './server'
@@ -165,6 +163,29 @@ const RELAY_INFO_TIMEOUT_MS = 15_000
 const RELAY_HOSTS_TIMEOUT_MS = 8_000
 /** How long a move waits for the devices on the old relay to have what was sent them. */
 const RELAY_MOVE_FLUSH_MS = 2_000
+
+async function fetchRelayInfo(url: string, pin?: string): Promise<unknown> {
+  const response = await relayRequest(url, {
+    ...(pin ? { pin } : {}),
+    timeoutMs: RELAY_INFO_TIMEOUT_MS,
+  })
+  if (response.status !== 200) throw new Error(`it answered ${response.status}`)
+  return jsonOf(response.text)
+}
+
+/** Reads JSON from a relay, with the relay's token as a bearer token and optional cert pin. */
+async function fetchRelayJson(
+  url: string,
+  token?: string,
+  pin?: string,
+): Promise<{ status: number; body: unknown }> {
+  const response = await relayRequest(url, {
+    headers: token ? { authorization: `Bearer ${token}` } : {},
+    ...(pin ? { pin } : {}),
+    timeoutMs: RELAY_HOSTS_TIMEOUT_MS,
+  })
+  return { status: response.status, body: jsonOf(response.text) }
+}
 
 export interface RemoteHostDeps {
   /** A port to the agent host for a device's session, or null while the agent host is down. */
@@ -374,36 +395,6 @@ export function startRemoteHost(
   const log: LogFn = (level, message) => writeLog(level, 'host', message)
   let running: Promise<void> | null = null
   let init: Init | null = null
-  const network = new RemoteNetwork({
-    platform: process.platform as Platform,
-    readEnv: async () => {
-      const runtime = init?.network?.nodeRuntime
-      return runtime ? loginEnvironment(process.platform as Platform, runtime) : null
-    },
-    askSystemProxy: (callId, url) => send({ type: 'remote-host:resolve-proxy', callId, url }),
-    log,
-  })
-  const readRelay =
-    (own: boolean) =>
-    async (url: string, pin?: string): Promise<unknown> => {
-      const response = await network.request(url, {
-        ...(pin ? { pin } : {}),
-        own,
-        timeoutMs: RELAY_INFO_TIMEOUT_MS,
-      })
-      if (response.status !== 200) throw new Error(`it answered ${response.status}`)
-      return jsonOf(response.text)
-    }
-  /** Reads JSON from a relay, with the relay's token as a bearer token and optional cert pin. */
-  const fetchRelayJson: NonNullable<RelayClient['fetchJson']> = async (url, token, pin, own) => {
-    const response = await network.request(url, {
-      headers: token ? { authorization: `Bearer ${token}` } : {},
-      ...(pin ? { pin } : {}),
-      ...(own ? { own } : {}),
-      timeoutMs: RELAY_HOSTS_TIMEOUT_MS,
-    })
-    return { status: response.status, body: jsonOf(response.text) }
-  }
   // Serving starts and stops in the order main asks, each after the one before.
   let serving: Promise<Serving | null> = Promise.resolve(null)
   let client: HostClient | null = null
@@ -1212,7 +1203,6 @@ export function startRemoteHost(
             foreground: (deviceId) => server.foreground(deviceId),
             focusedSessions: (deviceId) => server.focusedSessions(deviceId),
             tell: (deviceId, message) => server.withdrawn(deviceId, message),
-            fetch: network.fetch,
             storeKey: webPushStoreKey(Buffer.from(options.privateKey, 'base64')),
             log,
           })
@@ -1228,8 +1218,8 @@ export function startRemoteHost(
         noMain: true,
         id: relayId,
         key: relayKey,
-        openSocket: network.openSocket,
-        fetchInfo: readRelay(false),
+        openSocket: openRelaySocket,
+        fetchInfo: fetchRelayInfo,
         accepted: (socket, origin) => {
           if (stopped) {
             socket.close()
@@ -1281,8 +1271,8 @@ export function startRemoteHost(
         main: relayUrl,
         id: relayId,
         key: relayKey,
-        openSocket: network.openSocket,
-        fetchInfo: readRelay(false),
+        openSocket: openRelaySocket,
+        fetchInfo: fetchRelayInfo,
         accepted: (socket, origin) => {
           if (stopped) {
             socket.close()
@@ -1343,8 +1333,8 @@ export function startRemoteHost(
           own: { id: own.id ?? 'own', url: own.url, ...(own.pin ? { pin: own.pin } : {}) },
           id: relayId,
           key: relayKey,
-          openSocket: (url, pin) => network.openSocket(url, pin, true),
-          fetchInfo: readRelay(true),
+          openSocket: openRelaySocket,
+          fetchInfo: fetchRelayInfo,
           accepted: (socket) => {
             if (stopped) {
               socket.close()
@@ -1649,7 +1639,6 @@ export function startRemoteHost(
     const hosts = await HostStore.load(userDataPath, log)
     let ready = false
     const started: HostClient = new HostClient({
-      fetch: network.fetch,
       key,
       hosts,
       client: { kind: device.kind ?? 'desktop', version: appVersion, platform: device.platform },
@@ -1669,7 +1658,7 @@ export function startRemoteHost(
               token: relayCredential,
               ownRelay: () => orderedOwnRelays()[0] ?? null,
               ownRelays: () => orderedOwnRelays(),
-              openSocket: network.openSocket,
+              openSocket: openRelaySocket,
               fetchJson: fetchRelayJson,
               unauthorized: reportRelayUnauthorized,
               ...(regions ? { regions } : {}),
@@ -1740,7 +1729,6 @@ export function startRemoteHost(
 
   async function begin(message: Init): Promise<void> {
     init = message
-    if (message.network) network.setProxy(message.network.proxy)
     hostName = message.hostName
     systemName =
       typeof message.systemName === 'string' && message.systemName.length > 0
@@ -1856,7 +1844,6 @@ export function startRemoteHost(
         timesChanged: (prefer) => client?.regionsChanged(prefer),
         selectedRegions: relayRegions,
         relayPreference,
-        request: network.request,
         hostId: () => hostRelayId ?? live?.relayId ?? null,
         hostLegRtt: (url) => {
           if (!anyCloudActive()) return null
@@ -1925,15 +1912,6 @@ export function startRemoteHost(
     log('error', `Unhandled rejection: ${(reason as Error)?.stack ?? String(reason)}`)
   })
 
-  /** Tries the Kettu relays now, and with `own` the owner's too. */
-  const retryRelays = (own: boolean): void => {
-    withServing(({ officialSwitch, communitySwitch, ownSwitches }) => {
-      officialSwitch.current?.retry()
-      communitySwitch.current?.retry()
-      if (own) for (const active of ownSwitches.values()) active.switch.current?.retry()
-    })
-  }
-
   control.onMessage((message) => {
     switch (message?.type) {
       case 'remote-host:init':
@@ -1948,18 +1926,6 @@ export function startRemoteHost(
           console.error('Remote host failed to start:', (error as Error)?.message ?? error)
           process.exit(1)
         })
-        break
-      case 'remote-host:proxy':
-        if (!network.setProxy(message.proxy)) break
-        // What the old setting could not reach, or reached another way, is tried again now.
-        withRunning(() => {
-          regions?.update()
-          client?.retryOffline()
-        })
-        retryRelays(false)
-        break
-      case 'remote-host:proxy-result':
-        network.systemProxyResult(message.callId, message.proxy)
         break
       case 'remote-host:locale':
         if (isLocale(message.locale)) setLocale(message.locale)
@@ -2159,7 +2125,11 @@ export function startRemoteHost(
         break
       }
       case 'remote-host:relay-retry':
-        retryRelays(true)
+        withServing(({ officialSwitch, communitySwitch, ownSwitches }) => {
+          officialSwitch.current?.retry()
+          communitySwitch.current?.retry()
+          for (const active of ownSwitches.values()) active.switch.current?.retry()
+        })
         break
       case 'remote-host:relay-measure': {
         const { requestId } = message
@@ -2612,7 +2582,6 @@ export function startRemoteHost(
         break
       }
       case 'remote-host:resume':
-        network.forgetRoutes()
         withServing(({ direct, officialSwitch, communitySwitch, ownSwitches }) => {
           direct.checkAddresses()
           officialSwitch.current?.resume()

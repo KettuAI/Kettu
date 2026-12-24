@@ -18031,6 +18031,228 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
+  describe('a returned draft edited while its message is retried (#10791)', () => {
+    const ARTIFACT = {
+      id: 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2E1',
+      title: 'Drawing notes',
+      kind: 'document' as const,
+    }
+    const file = (name: string): Attachment => ({
+      id: `file-${name}`,
+      type: 'file',
+      name,
+      uri: null,
+      mimeType: 'text/plain',
+      size: 8,
+      sent: null,
+      thumb: null,
+      blob: null,
+    })
+    const annotation = (selector: string): import('@shared/browser').BrowserElementAnnotation => ({
+      id: `pick-${selector}`,
+      url: 'http://localhost:3000/page',
+      pageTitle: 'Page',
+      selector,
+      tag: 'button',
+      domId: null,
+      role: null,
+      accessibleName: null,
+      text: null,
+      attributes: {},
+      rect: { x: 0, y: 0, width: 80, height: 32 },
+      viewport: { width: 1280, height: 720 },
+    })
+
+    /** The failed message is back in the draft of a session of its own, and its retry is held. */
+    const setUp = async (sessionId: string) => {
+      const app = {
+        actions: await import('@renderer/app/actions'),
+        annotations: await import('@renderer/features/session/composer/browser-annotations'),
+        artifacts: await import('@renderer/features/session/composer/artifact-attachments'),
+        attachments: await import('@renderer/features/session/composer/attachments'),
+        comments: await import('@renderer/stores/reply-comments'),
+        delegation: await import('@renderer/features/session/composer/delegation'),
+        drafts: await import('@renderer/features/session/composer/drafts'),
+        quotes: await import('@renderer/features/session/composer/draft-quotes'),
+        tiles: await import('@renderer/stores/attachments'),
+      }
+      const text = app.artifacts.formatAttachedArtifactsPrompt(
+        app.annotations.formatBrowserAnnotationsPrompt('Please review the attached drawings', [
+          annotation('#save'),
+        ]),
+        [ARTIFACT],
+      )
+      const content: UserContent[] = [
+        { type: 'text', text },
+        ...['front.txt', 'side.txt'].map((name): UserContent => ({
+          type: 'ref',
+          ref: { kind: 'attachment', attachment: file(name) },
+        })),
+      ]
+      let finish = (): void => {}
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'sessions.takeReturned') return Promise.resolve([{ sessionId, content }])
+        if (method === 'sessions.retry') return new Promise<void>((resolve) => (finish = resolve))
+        return Promise.resolve(undefined)
+      })
+      await app.actions.takeReturnedMessages(sessionId)
+      const retried = app.actions.retryTurn(sessionId, content)
+      const names = () => app.tiles.draftAttachments(sessionId).map((item) => item.name)
+      const keep = (...kept: string[]) =>
+        app.tiles.setDraftAttachments(
+          sessionId,
+          app.tiles.draftAttachments(sessionId).filter((item) => kept.includes(item.name)),
+        )
+      const add = (name: string) =>
+        app.attachments.restoreAttachments(sessionId, [
+          { type: 'ref', ref: { kind: 'attachment', attachment: file(name) } },
+        ])
+      const snapshot = () => ({
+        text: app.drafts.readDraft(sessionId),
+        attachments: names(),
+        artifacts: app.artifacts.draftArtifactAttachments(sessionId).map((item) => item.id),
+        annotations: app.annotations
+          .draftBrowserAnnotations(sessionId)
+          .map((item) => item.selector),
+        quotes: app.quotes.draftQuotes(sessionId).map((item) => item.text),
+        comments: app.drafts.readDraftComments(sessionId).map((item) => item.comment),
+        delegate: app.delegation.draftDelegateTarget(sessionId)?.agentId ?? null,
+      })
+      const finishRetry = async () => {
+        finish()
+        await retried
+      }
+      return { ...app, sessionId, content, keep, add, snapshot, finishRetry }
+    }
+    type SetUp = Awaited<ReturnType<typeof setUp>>
+
+    const EMPTY = {
+      text: '',
+      attachments: [],
+      artifacts: [],
+      annotations: [],
+      quotes: [],
+      comments: [],
+      delegate: null,
+    }
+
+    it('goes when nothing was changed', async () => {
+      const app = await setUp('retry-untouched')
+      expect(app.snapshot()).toMatchObject({
+        text: 'Please review the attached drawings',
+        attachments: ['front.txt', 'side.txt'],
+        artifacts: [ARTIFACT.id],
+        annotations: ['#save'],
+      })
+      await app.finishRetry()
+      expect(app.snapshot()).toEqual(EMPTY)
+    })
+
+    it.each<[string, (app: SetUp) => void]>([
+      ['the text is edited', (a) => a.drafts.writeDraft(a.sessionId, 'Please review these')],
+      ['one attachment is removed', (a) => a.keep('front.txt')],
+      ['every attachment is removed', (a) => a.keep()],
+      [
+        'an attachment is replaced',
+        (a) => {
+          a.keep('front.txt')
+          a.add('top.txt')
+        },
+      ],
+      ['an attachment is added', (a) => void a.add('top.txt')],
+      [
+        'a quote is added',
+        (a) => {
+          a.quotes.setDraftQuotes(a.sessionId, [{ id: 'q1', text: 'A passage' }])
+          a.drafts.writeDraft(
+            a.sessionId,
+            `${a.drafts.readDraft(a.sessionId)} ${a.quotes.quoteToken('q1')}`,
+          )
+        },
+      ],
+      [
+        'an annotation is removed',
+        (a) => a.annotations.setDraftBrowserAnnotations(a.sessionId, []),
+      ],
+      [
+        'an annotation is added',
+        (a) => void a.annotations.addDraftBrowserAnnotation(a.sessionId, annotation('#open')),
+      ],
+      ['an artifact is removed', (a) => a.artifacts.setDraftArtifactAttachments(a.sessionId, [])],
+      [
+        'an artifact is added',
+        (a) =>
+          a.artifacts.setDraftArtifactAttachments(a.sessionId, [
+            ARTIFACT,
+            { ...ARTIFACT, id: 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2E2' },
+          ]),
+      ],
+      [
+        'a comment on a reply is added',
+        (a) =>
+          a.comments.addComment(a.sessionId, {
+            id: 'c1',
+            entryId: 'e1',
+            start: 0,
+            end: 4,
+            passage: 'Done',
+            comment: 'Not yet',
+          }),
+      ],
+      [
+        'a recipient is chosen',
+        (a) =>
+          a.delegation.setDraftDelegateTarget(a.sessionId, {
+            agentId: 'codex',
+            name: 'Codex',
+          }),
+      ],
+    ])('stays when %s', async (name, edit) => {
+      const app = await setUp(`retry-${name.replaceAll(' ', '-')}`)
+      edit(app)
+      const edited = app.snapshot()
+      await app.finishRetry()
+      expect(app.snapshot()).toEqual(edited)
+      // The host tells every client of the retry, this one too.
+      const [part] = app.content
+      app.actions.clearReturnedDraft(
+        app.sessionId,
+        part?.type === 'text' ? part.text : '',
+        app.attachments.contentAttachments(app.content).map((item) => item.id),
+      )
+      expect(app.snapshot()).toEqual(edited)
+    })
+
+    /** A draft as a restart leaves it: saved, with its composer not opened yet. */
+    const savedDraft = async (sessionId: string, names: string[]) => {
+      const drafts = await import('@renderer/features/session/composer/drafts')
+      const tiles = await import('@renderer/stores/attachments')
+      const actions = await import('@renderer/app/actions')
+      drafts.writeDraft(sessionId, 'Look')
+      drafts.writeDraftAttachments(
+        sessionId,
+        names.map((name) => ({ attachment: file(name), pixels: null, scaled: null })),
+      )
+      actions.clearReturnedDraft(sessionId, 'Look', ['file-front.txt', 'file-side.txt'])
+      return {
+        text: drafts.readDraft(sessionId),
+        attachments: tiles.draftAttachments(sessionId).map((item) => item.name),
+      }
+    }
+
+    it('is compared as it was saved when its composer has not been opened', async () => {
+      hostMock.mockResolvedValue(undefined)
+      expect(await savedDraft('retry-saved', ['front.txt', 'side.txt'])).toEqual({
+        text: '',
+        attachments: [],
+      })
+      expect(await savedDraft('retry-saved-edited', ['front.txt'])).toEqual({
+        text: 'Look',
+        attachments: ['front.txt'],
+      })
+    })
+  })
+
   describe('editFromMessage and putBackRewound draft quote & metadata restore (#7143)', () => {
     const ART_SPEC = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D8'
     const ART_OLD = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D9'

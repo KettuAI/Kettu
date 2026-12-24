@@ -503,7 +503,7 @@ test('options Kettu refuses are refused with its words', async () => {
   const text = 'must be non-blank text of at most'
   /** @type {[string, unknown, string][]} */
   const refused = [
-    ['files.list', { ...app, cursor: null }, `cursor ${text} 8192 characters`],
+    ['files.list', { ...app, cursor: '' }, `cursor ${text} 8192 characters`],
     ['files.list', { ...app, limit: null }, 'limit must be a whole number from 1 to 5000'],
     ['files.list', { ...app, recursive: 'yes' }, 'recursive must be true or false'],
     [
@@ -513,7 +513,8 @@ test('options Kettu refuses are refused with its words', async () => {
     ],
     ['files.write', { ...app, path: 'a', base64: '?' }, 'base64 is not valid base64'],
     ['process.run', { command: 'ls', env: { A: 1 } }, 'env.A must be text'],
-    ['git.log', { ...app, cursor: null }, `cursor ${text} 20 characters`],
+    ['git.log', { ...app, cursor: ' ' }, `cursor ${text} 20 characters`],
+    ['git.changes', { ...app, commit: null }, `commit ${text} 64 characters`],
     [
       'git.commit',
       { ...app, message: 'x', paths: ['../a'] },
@@ -534,7 +535,7 @@ test('options Kettu refuses are refused with its words', async () => {
       'toolOutput cuts the output of tool calls; ask for them with tools: true',
     ],
     ['sessions.stop', {}, `id ${text} 200 characters`],
-    ['workspace.tasks', { cursor: null }, `cursor ${text} 200 characters`],
+    ['workspace.tasks', { cursor: 1 }, `cursor ${text} 200 characters`],
     ['workspace.agents', { limit: 1 }, 'The options has no option limit'],
     ['usage.buckets.list', { from: 0 }, 'to is missing: give a time in milliseconds'],
   ]
@@ -558,6 +559,53 @@ test('options Kettu refuses are refused with its words', async () => {
     await plugin.call('files.list', { ...app, limit: 1, cursor: first.nextCursor })
   )
   assert.equal(entries[0].path, 'b.txt')
+})
+
+test('a loop that starts with a null cursor reads every page', async () => {
+  const plugin = loadPluginFromSource(
+    {
+      manifest: {
+        name: 'pages',
+        extensions: {
+          'sh.kettu': { permissions: ['files.read', 'git.read', 'workspace.read', 'usage.read'] },
+        },
+      },
+      source: '',
+    },
+    {
+      files: { projects: { app: { 'a.txt': 'hit', 'b.txt': 'hit', 'c.txt': 'hit' } } },
+      usageBuckets: [{ quarterMs: 900_000 }, { quarterMs: 1_800_000 }, { quarterMs: 2_700_000 }],
+      workspace: {
+        tasks: /** @type {any} */ ([{ id: 'a' }, { id: 'b' }, { id: 'c' }]),
+        artifacts: /** @type {any} */ ([{ id: 'a' }, { id: 'b' }, { id: 'c' }]),
+      },
+    },
+  )
+  const app = { project: 'app' }
+  /** @type {[string, Record<string, unknown>, string, number][]} */
+  const paged = [
+    ['files.list', app, 'entries', 3],
+    ['files.search', { ...app, query: 'txt', in: 'names' }, 'matches', 3],
+    ['files.search', { ...app, query: 'hit' }, 'matches', 3],
+    // The harness holds no repository, so these two have one empty page.
+    ['git.changes', app, 'files', 0],
+    ['git.log', app, 'commits', 0],
+    ['workspace.tasks', {}, 'tasks', 3],
+    ['workspace.artifacts', {}, 'artifacts', 3],
+    ['usage.buckets.list', { from: 0, to: 10_000_000 }, 'buckets', 3],
+  ]
+  for (const [call, options, key, count] of paged) {
+    const seen = []
+    let pages = 0
+    let cursor = null
+    do {
+      const page = /** @type {any} */ (await plugin.call(call, { ...options, limit: 1, cursor }))
+      seen.push(...page[key])
+      pages += 1
+      cursor = page.nextCursor
+    } while (cursor && pages < 10)
+    assert.deepEqual([seen.length, pages], [count, count || 1], call)
+  }
 })
 
 test('every call of the plugin API has a stand-in', async () => {

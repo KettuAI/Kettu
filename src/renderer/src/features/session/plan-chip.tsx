@@ -19,9 +19,9 @@ import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui
 import { StepRing, type RingStep } from '@renderer/components/ui/ring'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { useNoHover } from '@renderer/hooks/use-no-hover'
-import { shortDuration } from '@renderer/lib/format'
+import { longAgo, shortDuration } from '@renderer/lib/format'
 import { isWeb } from '@renderer/lib/platform'
-import { secondsTime, subscribeSeconds } from '@renderer/lib/use-now'
+import { secondsTime, subscribeSeconds, useNow } from '@renderer/lib/use-now'
 import { agentName } from '@renderer/stores/agents'
 import {
   childSummaries,
@@ -228,6 +228,7 @@ export function PlanChipPopoverContent({
   return (
     <PlanPopoverBody
       items={items}
+      updatedAt={plan.updatedAt}
       stepTimes={stepTimes}
       stepSessions={stepSessions}
       parentAgentId={parentAgentId}
@@ -378,6 +379,7 @@ function Chip({
 /** The plan's steps as one trail, inside the top-bar PlanChip popover/hover-card and the header overflow. */
 export function PlanPopoverBody({
   items,
+  updatedAt,
   stepTimes,
   stepSessions,
   parentAgentId,
@@ -387,6 +389,8 @@ export function PlanPopoverBody({
   onOpenSubagent,
 }: {
   items: readonly PlanItem[]
+  /** When the agent last set the plan; absent for one from before the host kept it. */
+  updatedAt?: number
   stepTimes: ReadonlyArray<{ startedAt?: number; durationMs?: number }>
   stepSessions: readonly (readonly SessionSummary[])[]
   parentAgentId: SessionSummary['agentId'] | null
@@ -440,6 +444,8 @@ export function PlanPopoverBody({
     })
   const getTime = ticking ? secondsTime : noTime
   const now = useSyncExternalStore(ticking ? subscribeSeconds : noSubscribe, getTime, getTime)
+
+  const minute = useNow()
 
   const fallbackSubagent = t('subagent.fallbackTitle')
 
@@ -497,6 +503,11 @@ export function PlanPopoverBody({
       <AgentTrail
         steps={steps}
         title={t('planChip.title')}
+        note={
+          updatedAt === undefined
+            ? undefined
+            : t('planChip.updated', { ago: longAgo(updatedAt, minute) })
+        }
         formatTime={shortDuration}
         className={flat ? 'ks-plan-trail ks-plan-trail--flat' : 'ks-plan-trail'}
         labels={{

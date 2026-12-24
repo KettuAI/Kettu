@@ -1045,6 +1045,7 @@
     "label": "计划：第 {{step}} 步，共 {{total}} 步，{{content}}",
     "labelDone": "计划：{{total}} 步都已完成",
     "title": "任务进度",
+    "updated": "{{ago}}更新",
     "count": "{{step}}/{{total}}",
     "openSubagent": "跳转到子会话 {{title}}",
     "subagentStatus": {

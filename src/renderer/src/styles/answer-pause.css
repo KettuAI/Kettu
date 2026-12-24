@@ -1,0 +1,75 @@
+/* Another request took the place of the one on screen by itself: for a moment its answers take
+   nothing (lib/answer-pause.ts), and come back as that ends. An animation, so that each control
+   keeps its own transitions. The id outranks a button's hover, which sets its opacity too: the one
+   under the pointer is the one that must show it. */
+[data-answer-pause]:not(#answers)
+  :is(
+    .ui-prc__btn,
+    .ui-apc__btn,
+    .ui-xcc__row,
+    .ui-xcc__action,
+    .ks-dec__opt,
+    .ks-dec__btn,
+    .k-ov-dock__buttons > *,
+    .k-ov-inline-extra > *,
+    [data-answer-enter],
+    [data-answer-option]
+  ) {
+  cursor: default;
+  opacity: 0.5;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-answer-pause]
+    :is(
+      .ui-prc__btn,
+      .ui-apc__btn,
+      .ui-xcc__row,
+      .ui-xcc__action,
+      .ks-dec__opt,
+      .ks-dec__btn,
+      .k-ov-dock__buttons > *,
+      .k-ov-inline-extra > *,
+      [data-answer-enter],
+      [data-answer-option]
+    ) {
+    animation: answer-pause-end 150ms 450ms var(--ease-out-quart);
+  }
+  .k-ov-stage[data-answer-pause] .k-ov-detail-title {
+    animation: answer-pause-title 220ms var(--ease-out-quart);
+  }
+}
+
+/* A protected surface carries both attributes on the root of its layer. */
+:is(
+    :root[data-reduce-motion='always'] [data-answer-pause],
+    :root[data-reduce-motion='always'][data-answer-pause]
+  )
+  :is(
+    .ui-prc__btn,
+    .ui-apc__btn,
+    .ui-xcc__row,
+    .ui-xcc__action,
+    .ks-dec__opt,
+    .ks-dec__btn,
+    .k-ov-dock__buttons > *,
+    .k-ov-inline-extra > *,
+    [data-answer-enter],
+    [data-answer-option]
+  ),
+:root[data-reduce-motion='always'] .k-ov-stage[data-answer-pause] .k-ov-detail-title {
+  animation: none;
+}
+
+@keyframes answer-pause-end {
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes answer-pause-title {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}

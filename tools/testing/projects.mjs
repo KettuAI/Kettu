@@ -10,6 +10,7 @@ export const INTEGRATION_TESTS = [
   'src/agent-host/integration/**/*.test.ts',
   'src/agent-host/sessions.test.ts',
   'src/agent-host/bots/resumed-work.test.ts',
+  'src/agent-host/git/identity.test.ts',
   'src/agent-host/git/nested-repo-rebind.test.ts',
   'src/agent-host/git/operations.test.ts',
   'src/agent-host/git/push-tags.test.ts',
@@ -66,6 +67,8 @@ export const INTEGRATION_TESTS = [
   'src/remote-host/ssh-install.test.ts',
   'src/remote-host/user-forwards.test.ts',
   'src/remote-host/web.test.ts',
+  // Builds a page with Vite and opens it in Chrome.
+  'src/renderer/src/smoke/find-marks.test.ts',
   // Changes the process's time zone, which only takes effect outside a worker thread.
   'src/renderer/src/stores/usage-isolation.test.ts',
   'src/terminal-host/shell.test.ts',
@@ -77,6 +80,7 @@ export const INTEGRATION_TESTS = [
  * (`isolate: false`) without cross-file state leaks.
  */
 export const ISOLATED_UNIT_TESTS = [
+  'src/agent-host/acp/agy-shell-variables.test.ts',
   'src/agent-host/bots/bot-chats.test.ts',
   'src/agent-host/bots/bots.test.ts',
   'src/agent-host/bots/webhooks.test.ts',

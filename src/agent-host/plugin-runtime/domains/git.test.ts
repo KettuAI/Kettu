@@ -127,6 +127,9 @@ describe('reading a repository', () => {
     })
     const page = await both('git.log', { ...app, all: true, limit: 1 })
     expect(await subjects({ all: true, limit: 1, cursor: page.nextCursor })).toHaveLength(1)
+    // A loop hands the last answer's cursor back, which is null before the first page.
+    expect(await subjects({ all: true, cursor: null })).toHaveLength(2)
+    expect(await both('git.changes', { ...app, cursor: null })).toMatchObject({ files })
   })
 
   it("shows no file that has not changed, nor Git's own", async () => {

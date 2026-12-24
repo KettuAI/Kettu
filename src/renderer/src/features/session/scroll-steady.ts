@@ -46,6 +46,16 @@ export function letSmoothScroll(viewport: HTMLElement): void {
   pauses.get(viewport)?.()
 }
 
+const drawings = new WeakMap<HTMLElement, (element: Element) => void>()
+
+/**
+ * Tells that `element`, an empty space of its size until now, has its contents. A mark on all of it, or
+ * on what holds it, would take one of them that opens on screen for a change above the reader.
+ */
+export function drewContents(viewport: HTMLElement, element: Element): void {
+  drawings.get(viewport)?.(element)
+}
+
 /** The first of the items, which stand one under another, that ends below `y`. */
 function firstBelow(items: readonly Element[], y: number): Element | undefined {
   let from = 0
@@ -189,6 +199,9 @@ export function attachScrollSteady({
     paused = true
     hold()
   })
+  drawings.set(viewport, (element) => {
+    if (markShown()?.element.contains(element)) pick()
+  })
   const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(settle)
   observer?.observe(content)
 
@@ -199,6 +212,7 @@ export function attachScrollSteady({
       observer?.disconnect()
       for (const name of READER) viewport.removeEventListener(name, resume)
       pauses.delete(viewport)
+      drawings.delete(viewport)
       viewport.style.overflowAnchor = ''
     },
   }

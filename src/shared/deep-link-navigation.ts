@@ -87,6 +87,8 @@ export interface DeepLinkHydrationSnapshot<
   isRemoteHostListsFailed(hostId: string): boolean
   /** Whether a paired remote host's task list has settled (loaded or failed) since launch. */
   isRemoteHostTasksSettled?(hostId: string): boolean
+  /** Whether a paired remote host's task list failed to load, so a task it lacks may still exist. */
+  isRemoteHostTasksFailed?(hostId: string): boolean
   /** Whether on-demand archived session summary lookup is supported for `hostId` (`null` = local). */
   canHydrateSession?(hostId: string | null): boolean
 }
@@ -162,6 +164,15 @@ function hasAnyPendingRemoteHosts<S extends DeepLinkSessionLike, P extends DeepL
     }
   }
   return false
+}
+
+function anyRemoteTasksFailed<S extends DeepLinkSessionLike, P extends DeepLinkProjectLike>(
+  snapshot: DeepLinkHydrationSnapshot<S, P>,
+): boolean {
+  if (snapshot.remoteHostsDisabled) return false
+  return (snapshot.remoteHosts ?? []).some(
+    (host) => !host.removed && snapshot.isRemoteHostTasksFailed?.(host.id) === true,
+  )
 }
 
 function projectFailureReason(
@@ -488,6 +499,10 @@ export function createDeepLinkNavigationCoordinator<
       snapshot.localHostFailed
     if (!localSettled) return 'wait'
     if (hasAnyPendingRemoteHosts(snapshot, 'tasks')) return 'wait'
+    // A list that failed says nothing about the task: its page says so and tries again.
+    if ((snapshot.tasksError ?? null) !== null || anyRemoteTasksFailed(snapshot)) {
+      return { kind: 'open-task', taskId: command.taskId }
+    }
     return { kind: 'failed', reason: 'session_not_found', notify: false }
   }
 
