@@ -606,6 +606,7 @@
     "others_other": "{{count}} others stay, since they are in use or could not be checked.",
     "deleteBoth": "Delete with worktrees",
     "removed": "Deleted with worktrees",
+    "partly": "Some worktrees were removed",
     "stopped": "Stopped before the task was deleted, so nothing more was removed: {{message}}"
   }
 }
