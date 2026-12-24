@@ -69,7 +69,6 @@ import type {
   ManagedSshServer,
   SshCredentialMeta,
   SshCredentialSecret,
-  SshHostKey,
   SshServerTier,
   SshSignInMode,
 } from '@shared/ssh-vault'
@@ -102,6 +101,7 @@ import {
 } from '@shared/theme-tweaks'
 import type { WorkflowDefaultStepAgent } from '@shared/workflow'
 import { keepSplitParts, splitSetting, withoutSplitParts } from './split-settings'
+import { portableHostKey, type PortableHostKey } from './ssh-bookmarks'
 
 /** 单个自定义 Skill 文件的体积上限（128 KB）。 */
 export const MAX_SKILL_FILE_BYTES = 128 * 1024
@@ -607,7 +607,7 @@ export interface PortableSshBookmarkItem {
   signIn?: SshSignInMode
   credentialId?: string
   jumpServerId?: string
-  hostKey?: SshHostKey
+  hostKey?: PortableHostKey
 }
 
 export interface PortableSshCredentialItem {
@@ -1818,8 +1818,9 @@ export function sanitizeSshCredential(cred: SshCredentialMeta): PortableSshCrede
 }
 
 /**
- * Exports SSH bookmark metadata (host/port/user/alias/hostKey plus portable `signIn` and
- * `credentialId` references), stripping private keys, passwords, and local config paths.
+ * Exports SSH bookmark metadata (host/port/user/alias/host key plus portable `signIn` and
+ * `credentialId` references), stripping private keys, passwords, local config paths, and when and
+ * where this computer verified the host key.
  */
 export function sanitizeSshBookmark(
   server: ManagedSshServer,
@@ -1840,6 +1841,7 @@ export function sanitizeSshBookmark(
       options.portableCredentialIds.has(rawCredentialId))
       ? rawCredentialId
       : undefined
+  const hostKey = portableHostKey(server.hostKey)
   return {
     kind: 'ssh_bookmark',
     id: server.id,
@@ -1853,7 +1855,7 @@ export function sanitizeSshBookmark(
     ...(signIn ? { signIn } : {}),
     ...(credentialId ? { credentialId } : {}),
     ...(server.jumpServerId ? { jumpServerId: server.jumpServerId } : {}),
-    ...(server.hostKey ? { hostKey: cloneJson(server.hostKey) } : {}),
+    ...(hostKey ? { hostKey } : {}),
   }
 }
 

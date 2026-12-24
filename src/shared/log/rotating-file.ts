@@ -3,6 +3,7 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
+import { makeFolder, makeFolderSync } from './make-folder'
 
 const FLUSH_DELAY_MS = 500
 // A buffer this large is written at once instead of waiting for the delay.
@@ -105,7 +106,7 @@ export class RotatingFile {
         fs.writeSync(this.handle!.fd, data)
         this.size += Buffer.byteLength(data)
       } else {
-        fs.mkdirSync(this.options.dir, { recursive: true })
+        makeFolderSync(this.options.dir)
         fs.appendFileSync(this.path, data)
       }
     } catch {
@@ -193,7 +194,7 @@ export class RotatingFile {
 
   private async open(): Promise<void> {
     this.registerActive()
-    await fs.promises.mkdir(this.options.dir, { recursive: true })
+    await makeFolder(this.options.dir)
     const realDir = await fs.promises.realpath(this.options.dir).catch(() => null)
     this.registerActive(realDir)
     const handle = await fs.promises.open(this.path, 'a')

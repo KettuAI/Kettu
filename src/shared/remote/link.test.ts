@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Channel } from './channel'
 import { generateKeyPair, Handshake } from './noise'
 import { hello, HostLink, type LinkState, type Opened } from './link'
@@ -248,5 +248,125 @@ describe('HostLink stop lifecycle (#5987)', () => {
     expect(channelClosed).toBe(1)
     expect(link.state.kind).toBe('connecting')
     expect(link.currentRoute).toBeNull()
+  })
+})
+
+describe('HostLink typing in a terminal while the host is away', () => {
+  beforeEach(() => void vi.useFakeTimers({ toFake: ['Date'] }))
+  afterEach(() => void vi.useRealTimers())
+
+  /** A host that keeps its session through drops and reads `read` requests of it. */
+  async function connected() {
+    const hostKey = await generateKeyPair()
+    const key = await generateKeyPair()
+    let requests: { method: string; params: unknown }[] = []
+    let read = 0
+    let drop = (): void => {}
+    let open: Promise<void> = Promise.resolve()
+    const dial = async (): Promise<Transport> => {
+      await open
+      const handshake = await Handshake.create({
+        role: 'responder',
+        pattern: 'IK',
+        staticKey: hostKey,
+        accept: () => true,
+      })
+      let toDevice: (data: Uint8Array) => void = () => {}
+      let closed: () => void = () => {}
+      let channel: Channel | null = null
+      drop = () => closed()
+      return {
+        send(frame) {
+          if (channel) return void channel.receive(frame)
+          void (async () => {
+            await handshake.readMessage(frame)
+            const reply = await handshake.writeMessage()
+            channel = new Channel(await handshake.split(), {
+              write: (out) => toDevice(out),
+              message: (message) => {
+                if (message.kind !== 'json') return
+                const value = message.value as {
+                  type: string
+                  resume?: unknown
+                } & (typeof requests)[0]
+                if (value.type === 'request') requests.push(value)
+                if (value.type !== 'hello') return
+                const resumed = value.resume ? { resumed: { request: read } } : {}
+                const welcome = { ...makeWelcome(), resume: 'token', ...resumed }
+                void channel?.send({ kind: 'json', value: welcome })
+              },
+              end: () => {},
+            })
+            toDevice(reply)
+          })()
+        },
+        onMessage: (listener) => void (toDevice = listener),
+        onClose: (listener) => void (closed = listener),
+        close: () => {},
+        buffered: () => 0,
+        drained: async () => {},
+        pause: () => {},
+        resume: () => {},
+      }
+    }
+    const link = new HostLink({
+      dial,
+      hostKey: hostKey.publicKey,
+      key,
+      hello: hello({ kind: 'web', version: '1.0.0-test', platform: 'linux' }),
+      retryDelay: () => 0,
+    })
+    link.start()
+    await expect.poll(() => link.state.kind).toBe('connected')
+    const type = (data: string) => {
+      const answer = link.request('terminals.input', { id: 't1', data })
+      answer.catch(() => {})
+      return answer
+    }
+    return {
+      link,
+      type,
+      typed: () => requests.map(({ params }) => (params as { data: string }).data),
+      /** The connection goes, the host having read `count` requests; returns what lets it back. */
+      away: async (count: number) => {
+        read = count
+        requests = []
+        let back = (): void => {}
+        open = new Promise((resolve) => (back = resolve))
+        drop()
+        await expect.poll(() => link.state.kind).toBe('reconnecting')
+        return async () => {
+          back()
+          await expect.poll(() => link.state.kind).toBe('connected')
+          // Goes last, so all that went before it is there.
+          void link.request('terminals.input', { id: 'end', data: 'end' }).catch(() => {})
+        }
+      },
+    }
+  }
+
+  it('sends it after a short drop', async () => {
+    const { link, type, typed, away } = await connected()
+    const back = await away(0)
+    void type('ls\r')
+    vi.advanceTimersByTime(1_000)
+    await back()
+    await expect.poll(typed).toEqual(['ls\r', 'end'])
+    link.stop()
+  })
+
+  it('never sends it late, whether it had gone unread or not at all', async () => {
+    const { link, type, typed, away } = await connected()
+    const unread = type('echo ')
+    await expect.poll(typed).toEqual(['echo '])
+    const back = await away(0)
+    const waiting = type('old\r')
+    vi.advanceTimersByTime(3_000)
+    void type('rm notes\r')
+    await back()
+    await expect.poll(typed).toEqual(['end'])
+    await expect(unread).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(waiting).rejects.toMatchObject({ code: 'unavailable' })
+    link.stop()
   })
 })
