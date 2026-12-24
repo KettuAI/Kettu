@@ -122,6 +122,8 @@ export interface RoundRecord {
   asking: boolean
   /** 仅 interactive 步骤：Agent 已正常结束本轮回复，正在等待用户在会话内继续多轮对话。 */
   awaitingUser?: boolean
+  /** What its agent asked the user; the round waits for the answer, also over a restart. */
+  question?: string
   /** True while this round is gracefully paused because the task's global circuit breaker tripped. */
   pausedByCircuitBreaker?: boolean
   /** Lanes still to merge into its folder at a join, the files in conflict, or why it failed. */
@@ -454,6 +456,7 @@ function isRound(value: unknown): value is RoundRecord {
       (isRecord(stuck) && isString(stuck.reason) && isNullableString(stuck.detail))) &&
     typeof value.asking === 'boolean' &&
     (value.awaitingUser === undefined || typeof value.awaitingUser === 'boolean') &&
+    (value.question === undefined || isString(value.question)) &&
     (value.pausedByCircuitBreaker === undefined ||
       typeof value.pausedByCircuitBreaker === 'boolean') &&
     (merge === null ||

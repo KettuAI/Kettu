@@ -2631,6 +2631,7 @@
     },
     "check": {
       "report": "报告 · {{outcome}}",
+      "asks": "等你回复",
       "reportPlain": "报告",
       "pick": "选择 · {{steps}}",
       "accepted": "已接受",
@@ -2667,6 +2668,7 @@
         "pick": "接下来由 {{agent}} 选择谁做{{steps}}。",
         "endDone": "需求完成了。",
         "endDropped": "需求以放弃结束。",
+        "user": "这一步在等你回答，在这里回复后它会接着做。",
         "retryReport": "{{agent}} 改好后会重新报告。",
         "retryPick": "{{agent}} 会重新选择。",
         "stop": "该步骤已关闭，已停止重复上报。",

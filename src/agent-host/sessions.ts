@@ -628,12 +628,8 @@ import {
   type TurnPrompt,
 } from './turn-origin'
 import type { RoutineSessionStart } from './routines/hooks'
-import type {
-  PendingSessionRequest,
-  StepSendDelivery,
-  StepSendOptions,
-  TaskStepStart,
-} from './workflow/engine'
+import type { PendingSessionRequest } from './workflow/ask-user'
+import type { StepSendDelivery, StepSendOptions, TaskStepStart } from './workflow/engine'
 import { workflowOptionsFromConfig } from './workflow/host-agents'
 import { recordStepFiles, stepFilesOutside } from './workflow/step-paths'
 import {
@@ -28795,7 +28791,7 @@ export class SessionManager {
           if (live.record.origin === 'task') {
             this.deps.task?.current?.turnStarted(live.id, { byUser: false })
           }
-        }
+        } else if (!item.from) this.deps.task?.current?.userJoined?.(live.id)
         this.decisions.settleWaitingDecisionsForPrompt(live, isUserMessage, { notify: false })
         this.settleBlockingGenUi(live, { notify: false })
         this.persist(live)

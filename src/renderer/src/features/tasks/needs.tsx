@@ -556,21 +556,29 @@ function AskingCard({
   return (
     <Card
       icon={HelpCircleIcon}
-      title={t('asking.title', { agent, step: stepTitle(view.workflow, need.stepId) })}
-      body={t('asking.body')}
+      title={
+        need.question
+          ? t('asking.waiting', { step: stepTitle(view.workflow, need.stepId) })
+          : t('asking.title', { agent, step: stepTitle(view.workflow, need.stepId) })
+      }
+      body={need.question ? <MarkdownNote text={need.question} /> : t('asking.body')}
       error={error}
       footer={
         <div className="flex flex-wrap justify-end gap-2">
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={busy}
-            onClick={() =>
-              void run(() => host('tasks.clearAsking', { taskId: view.id, roundId: need.roundId }))
-            }
-          >
-            {t('asking.clearAndResume')}
-          </Button>
+          {!need.question && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() =>
+                void run(() =>
+                  host('tasks.clearAsking', { taskId: view.id, roundId: need.roundId }),
+                )
+              }
+            >
+              {t('asking.clearAndResume')}
+            </Button>
+          )}
           <Button
             size="sm"
             disabled={!canOpen}
@@ -579,7 +587,7 @@ function AskingCard({
               openStepSession(need.sessionId, view.projectPath, stepHostId, stepProjectPath)
             }
           >
-            {t('asking.open')}
+            {t(need.question ? 'asking.reply' : 'asking.open')}
           </Button>
         </div>
       }

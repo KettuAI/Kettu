@@ -133,6 +133,8 @@
     "title": "{{agent}} in {{step}} is asking you",
     "body": "Its session waits for a permission or an answer.",
     "open": "Open session",
+    "waiting": "Waiting for you · {{step}}",
+    "reply": "Open session to reply",
     "clearAndResume": "Clear stale prompt & resume"
   },
   "blocked": {

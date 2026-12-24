@@ -33,6 +33,7 @@ import {
   workflowName,
   stepChain,
 } from '../new-session/workflow-picks'
+import { Markdown } from '../markdown'
 import { SuggestionCard } from './suggestion-card'
 import {
   cardIdOf,
@@ -265,9 +266,20 @@ function ReportCard({
     <CardShell tone={call.accepted ? 'good' : 'bad'}>
       <CardHead
         icon={WORKFLOW_ICON}
-        title={outcome ? t('workflow.check.report', { outcome }) : t('workflow.check.reportPlain')}
-        badge={call.accepted}
+        title={
+          call.question
+            ? t('workflow.check.asks')
+            : outcome
+              ? t('workflow.check.report', { outcome })
+              : t('workflow.check.reportPlain')
+        }
+        badge={call.question && call.accepted ? null : call.accepted}
       />
+      {call.question && (
+        <div className="min-w-0 text-small" data-selectable="">
+          <Markdown markdown={call.question} className="markdown-compact" />
+        </div>
+      )}
       <CheckList
         lines={call.checks
           ?.filter((line) => !(line.ok && line.check === 'step_open'))
@@ -563,6 +575,9 @@ function NextLine({
         break
       case 'retry':
         text = t(`workflow.check.next.${retry}`, { agent })
+        break
+      case 'user':
+        text = t('workflow.check.next.user')
         break
       case 'stop':
         text = t('workflow.check.next.stop')
