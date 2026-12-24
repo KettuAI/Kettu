@@ -44,6 +44,8 @@ export function CanvasCommentPins({
   commentMode,
   editorFrames,
   onMove,
+  canvas,
+  onShowCanvas,
 }: {
   pages: readonly CanvasPage[]
   /** All pages of the canvas document in reading order, for consistent 1..N numbering. */
@@ -54,6 +56,10 @@ export function CanvasCommentPins({
   commentMode: boolean
   editorFrames: React.RefObject<Map<string, EditorFrame>>
   onMove: (target: Camera, fitted?: boolean) => void
+  /** The canvas page on show, which a walk through comments can leave for another. */
+  canvas: string
+  /** Shows another canvas page with this camera. */
+  onShowCanvas: (canvas: string, at: Camera, fitted: boolean) => void
 }) {
   const surface = useCommentSurface()
   const { insets } = useShell()
@@ -171,6 +177,7 @@ export function CanvasCommentPins({
   const versionRef = useRef(version)
   const insetsRef = useRef(insets)
   const locatedBoxesRef = useRef(locatedBoxes)
+  const canvasRef = useRef({ shown: canvas, show: onShowCanvas })
   useEffect(() => {
     surfaceRef.current = surface
     pagesRef.current = pages
@@ -179,6 +186,7 @@ export function CanvasCommentPins({
     versionRef.current = version
     insetsRef.current = insets
     locatedBoxesRef.current = locatedBoxes
+    canvasRef.current = { shown: canvas, show: onShowCanvas }
   })
 
   // Register canvas reveal (pan/zoom without opening any frame) and walk-home camera restore.
@@ -318,10 +326,22 @@ export function CanvasCommentPins({
         y: camRef.current.y,
         z: camRef.current.z,
         fitted: controls.get().fitted,
+        canvas: canvasRef.current.shown,
       }),
       restore: (snap) => {
-        const saved = snap as { x: number; y: number; z: number; fitted: boolean } | null
+        const saved = snap as {
+          x: number
+          y: number
+          z: number
+          fitted: boolean
+          canvas: string
+        } | null
         if (!saved) return
+        // Each canvas page has a camera of its own, so the page the walk began on comes back first.
+        if (saved.canvas !== canvasRef.current.shown) {
+          canvasRef.current.show(saved.canvas, { x: saved.x, y: saved.y, z: saved.z }, saved.fitted)
+          return
+        }
         onMove({ x: saved.x, y: saved.y, z: saved.z }, saved.fitted)
       },
     })

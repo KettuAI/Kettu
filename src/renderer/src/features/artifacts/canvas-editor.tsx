@@ -2136,6 +2136,16 @@ export const CanvasEditor = memo(function CanvasEditor({
             commentMode={viewerMode === 'comment' && !readOnly}
             editorFrames={editorFrames}
             onMove={moveTo}
+            canvas={shownKey}
+            onShowCanvas={(page, at, fitted) => {
+              saveCamera(artifactId, page, {
+                ...at,
+                fitted,
+                cards: counted.current,
+                width: view.current.width,
+              })
+              setViewerState(artifactId, { page, selection: [], opened: null })
+            }}
           />
         )}
         {opened && openedPage && focused === opened.id && faultOf(openedPage) === null && (
