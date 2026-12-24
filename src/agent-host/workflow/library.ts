@@ -40,6 +40,7 @@ import {
 } from '@shared/workflow'
 import type { AgentId } from '@shared/thread'
 import { hostFetch } from '../network'
+import { downloadFailure, downloadHostError } from '../download-failure'
 import { HostError, invalidParams, notFound } from '../errors'
 import { t } from '../i18n'
 import {
@@ -1032,21 +1033,24 @@ export class WorkflowLibrary {
 
   private async download(url: string): Promise<string> {
     const signal = AbortSignal.timeout(FETCH_TIMEOUT_MS)
+    const failed = (error: unknown, answer?: Response): HostError => {
+      const failure = downloadFailure(error, url, answer)
+      return downloadHostError(t('workflow.downloadFailed', { error: failure.message }), failure)
+    }
     let response: Response
     try {
       response = await this.fetch(url, { signal, headers: { accept: 'text/plain' } })
     } catch (error) {
-      throw new HostError(
-        'unavailable',
-        t('workflow.downloadFailed', { error: (error as Error).message }),
-      )
+      throw failed(error)
     }
     if (!response.ok) {
       throw new HostError('not_found', t('workflow.downloadStatus', { status: response.status }))
     }
     const length = Number(response.headers.get('content-length') ?? 0)
     if (length > WORKFLOW_FILE_BYTES) throw invalidParams(t('workflow.tooLarge'))
-    const text = await response.text()
+    const text = await response.text().catch((error: unknown) => {
+      throw failed(error, response)
+    })
     if (Buffer.byteLength(text, 'utf8') > WORKFLOW_FILE_BYTES)
       throw invalidParams(t('workflow.tooLarge'))
     return text

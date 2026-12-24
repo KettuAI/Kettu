@@ -22,6 +22,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { rowGlide } from '@renderer/lib/row-glide'
 import { hasProgram, useAgentsStore } from '@renderer/stores/agents'
 import { useSettingsStore } from '@renderer/stores/settings'
+import { openProxySettings } from '@renderer/features/settings/proxy-action'
 import { openAgentSettings, openHarnessSettings } from '@renderer/stores/view'
 import type { GuideHarness } from './guide-statuses'
 
@@ -132,9 +133,20 @@ function GuideRow({ status }: { status: AgentStatus }) {
       ) : hasProgram(status) ? (
         <span className="kettu-guide__busy">{t('newSession.guide.found')}</span>
       ) : (
-        <Button variant="outline" size="xs" onClick={install}>
-          {reason ? ts('agents.install.failed') : ts('agents.install.button')}
-        </Button>
+        <>
+          {task?.state === 'failed' && task.network && (
+            <Button variant="ghost" size="xs" onClick={openProxySettings}>
+              {ts('agents.task.proxySettings')}
+            </Button>
+          )}
+          <Button variant="outline" size="xs" onClick={install}>
+            {task?.state === 'failed' && task.network
+              ? ts('agents.task.tryAgain')
+              : reason
+                ? ts('agents.install.failed')
+                : ts('agents.install.button')}
+          </Button>
+        </>
       )}
     </li>
   )

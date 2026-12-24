@@ -39,6 +39,7 @@ import {
 } from './adapter-install'
 import type { Env } from './find-command'
 import { staleInstalls } from './harness-versions'
+import { DownloadError, downloadError, downloadFailure } from './download-failure'
 import { t } from './i18n'
 import { fetchThrough, type Fetch } from './network'
 
@@ -1631,7 +1632,7 @@ async function download(
       },
     )
   } catch (error) {
-    throw downloadFailure(options, timeout, error)
+    throw failedDownload(options, timeout, error)
   }
   if (!response.ok || !response.body) {
     void response.body?.cancel()
@@ -1656,7 +1657,7 @@ async function download(
   try {
     await pipeline(source, createWriteStream(file, { mode: 0o600 }))
   } catch (error) {
-    throw downloadFailure(options, timeout, error)
+    throw failedDownload(options, timeout, error, response)
   }
   const sha256 = hash.digest('hex')
   const expected = options.sha256?.toLowerCase()
@@ -1667,14 +1668,15 @@ async function download(
 }
 
 /** Why a download stopped: the user cancelled it, it ran past the limit, or the network failed. */
-function downloadFailure(
+function failedDownload(
   options: ArchiveInstallOptions,
   timeout: AbortSignal,
   error: unknown,
+  answer?: Response,
 ): Error {
   if (options.signal?.aborted) return new Error(t('agent.installStopped'))
   if (timeout.aborted) {
-    return new Error(
+    return new DownloadError(
       t('agent.binaryInstall.downloadTimedOut', {
         name: downloadName(options.url),
         seconds: formatSeconds(options.timeoutMs),
@@ -1682,8 +1684,11 @@ function downloadFailure(
     )
   }
   const name = downloadName(options.url)
-  return new Error(
-    t('agent.binaryInstall.downloadError', { name, reason: (error as Error).message }),
+  const failure = downloadFailure(error, options.url, answer)
+  return downloadError(
+    t('agent.binaryInstall.downloadError', { name, reason: failure.message }),
+    failure,
+    error,
   )
 }
 
