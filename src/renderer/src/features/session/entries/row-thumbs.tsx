@@ -122,9 +122,10 @@ function FileThumb({
   if (shown.kind !== 'granted') {
     return (
       <span ref={near} className={cn(FRAME, 'block', THUMB)}>
-        {/* Shown only when the file takes a while, so a quick one never flashes. */}
+        {/* Shown only when the file takes a while, so a quick one never flashes. It does not pulse: the
+            rows of an opened turn wait for their pictures out of view, each at the cost of a frame. */}
         <span className="block size-full animate-in fade-in fill-mode-both delay-200 duration-(--duration-fast)">
-          <Skeleton render={<span />} className="block size-full rounded-none" />
+          <Skeleton render={<span />} className="block size-full animate-none rounded-none" />
         </span>
       </span>
     )
