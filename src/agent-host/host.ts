@@ -672,6 +672,7 @@ import {
   BY_USER,
 } from './host/helpers'
 import { McpProblems } from './host/mcp-problems'
+import { sessionMcpFiles } from './host/session-mcp-files'
 import { type HostOptions, harnessesFolder, moveHarnessInstalls } from './host/options'
 import {
   LIMIT_MERGE_MS,
@@ -3646,15 +3647,7 @@ export class AgentHost {
             (name, agent) => this.env.get(name, agent),
             true,
           )
-          const projectOwnFiles = folder
-            ? harness === 'codex'
-              ? codexProjectMcpPaths(await projectRoots(folder, platform), platform)
-              : harnessProjectMcpPaths(harness, folder, platform)
-            : []
-          const systemFiles: McpConfigFile[] =
-            harness === 'codex' && platform !== 'win32'
-              ? [{ path: '/etc/codex/config.toml', layout: 'codex' }]
-              : []
+          const { projectOwnFiles, systemFiles } = await sessionMcpFiles(harness, folder, platform)
           const [own, projectOwn, reservedNames] = await Promise.all([
             readOwnMcpServers(ownFiles),
             projectOwnFiles.length > 0 ? readOwnMcpServers(projectOwnFiles) : Promise.resolve([]),
