@@ -100,6 +100,12 @@
     0 0 0 1.5px var(--bg-sidebar),
     0 0 0 3px var(--shell-accent);
 }
+.kettu-bot-fold__av[data-viewing-work] > .kettu-bot-card__avatar {
+  border-radius: var(--bot-fold-radius);
+  box-shadow:
+    0 0 0 1.5px var(--bg-sidebar),
+    0 0 0 3px color-mix(in srgb, var(--shell-accent) 40%, transparent);
+}
 .kettu-bot-fold__av[data-off] {
   opacity: 0.45;
 }
@@ -206,6 +212,10 @@
   padding-right: 6px;
   background: var(--select);
   color: var(--ink);
+}
+/* A work session of the Bot is in front and has no row of its own to mark. */
+.ui-as.ui-as .ui-as-side__item.kettu-bot-row__item[data-viewing-work] {
+  background: color-mix(in srgb, var(--select) 55%, transparent);
 }
 /* The hover tools sit over the time and status at the top right without moving the text. */
 .kettu-bot-row > .ui-as-chat-row__tools {

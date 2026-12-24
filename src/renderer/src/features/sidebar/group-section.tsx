@@ -47,8 +47,8 @@ import {
   type GroupItem,
   type GroupSectionDrag,
 } from './group-drag'
+import { useGroupHead } from './shown-rows'
 import { SidebarFold } from './sidebar-fold'
-import { useIsGroupTabStop } from './tab-stop-store'
 import { useRenaming } from './use-renaming'
 
 export function DraggableSlot<T extends GroupItem>({
@@ -96,6 +96,7 @@ export function GroupSection<T extends GroupItem>({
   open,
   away,
   busy = false,
+  holdsShown = false,
   drag: {
     canDragGroup,
     canDragItems,
@@ -130,6 +131,8 @@ export function GroupSection<T extends GroupItem>({
   away: boolean
   /** A menu of `addButton` is open, which keeps the heading as on hover. */
   busy?: boolean
+  /** Folded, the group holds what is in front. */
+  holdsShown?: boolean
   drag: GroupSectionDrag
   /** The menu's first faint line. */
   what: ReactNode
@@ -215,7 +218,7 @@ export function GroupSection<T extends GroupItem>({
     [dragHandleRef],
   )
 
-  const isTabStop = useIsGroupTabStop(collapseKey)
+  const head = useGroupHead(collapseKey, holdsShown)
 
   const handleHeaderKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (event.defaultPrevented) return
@@ -275,7 +278,7 @@ export function GroupSection<T extends GroupItem>({
       type="button"
       data-sidebar-row=""
       data-sidebar-group={collapseKey}
-      tabIndex={isTabStop ? 0 : -1}
+      {...head}
       aria-expanded={open}
       onClick={(event) => {
         if (!event.defaultPrevented) onToggle()

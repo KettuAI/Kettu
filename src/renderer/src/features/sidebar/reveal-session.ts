@@ -6,6 +6,7 @@ import {
   pickPreferredRevealRowIndex,
   type SidebarRevealAvailability,
   type SidebarRevealPlan,
+  type SidebarRevealResult,
   type SidebarRevealUnavailableReason,
 } from '@shared/sidebar-reveal'
 import { allTaskStepSessionIds } from '@shared/workflow-step-rows'
@@ -175,6 +176,35 @@ function scheduleRowReveal(
   pendingRafId = requestAnimationFrame(tick)
 }
 
+/** What to open for the row of `sessionId` to show, or why the sidebar lists no such row. */
+function revealPlan(sessionId: string): SidebarRevealResult {
+  const projectsState = useProjectsStore.getState()
+  return computeSessionRevealPlan({
+    sessionId,
+    sessionsById: useSessionsStore.getState().byId,
+    projects: projectsState.projects,
+    tasks: useTasksStore.getState().summaries,
+    noProjects: projectsState.noProjects,
+    projectGroups: projectsState.projectGroups,
+    hosts: sidebarHosts(),
+    away: awayHosts(),
+    sessionStatusFilters: useViewStore.getState().sessionStatusFilters,
+    flat: useSettingsStore.getState().settings.appearance.sidebarArrangement === 'flat',
+    draftedIds: draftedIds(),
+    shownBotIds: parseShownProjectBotIds(shownProjectBotIdsKey(useBotsStore.getState().byId)),
+    fallbackTitle: i18n.t('app:newSession'),
+    locale: i18n.language || undefined,
+    hostOfPath,
+    keys: SIDEBAR_REVEAL_KEYS,
+  })
+}
+
+/** The headings, groups and folder around the row of `sessionId`, outermost first. */
+export function sessionContainerKeys(sessionId: string): readonly string[] {
+  const plan = revealPlan(sessionId)
+  return plan.ok ? plan.expandCollapsedKeys : []
+}
+
 /**
  * Reveals `sessionId` in the sidebar by expanding every collapsed ancestor container (Pinned,
  * multi-host computer and Projects headings, named project group, project/No-project folder),
@@ -186,31 +216,7 @@ export function revealSession(
   options?: RevealSessionOptions,
 ): RevealSessionOutcome {
   const source: RevealSessionSource = options?.source ?? 'manual'
-  const sessionsState = useSessionsStore.getState()
-  const projectsState = useProjectsStore.getState()
-  const tasksState = useTasksStore.getState()
-  const hosts = sidebarHosts()
-
-  const viewState = useViewStore.getState()
-  const plan = computeSessionRevealPlan({
-    sessionId,
-    sessionsById: sessionsState.byId,
-    projects: projectsState.projects,
-    tasks: tasksState.summaries,
-    noProjects: projectsState.noProjects,
-    projectGroups: projectsState.projectGroups,
-    hosts,
-    away: awayHosts(),
-    sessionStatusFilters: viewState.sessionStatusFilters,
-    flat: useSettingsStore.getState().settings.appearance.sidebarArrangement === 'flat',
-    draftedIds: draftedIds(),
-    shownBotIds: parseShownProjectBotIds(shownProjectBotIdsKey(useBotsStore.getState().byId)),
-    fallbackTitle: i18n.t('app:newSession'),
-    locale: i18n.language || undefined,
-    hostOfPath,
-    keys: SIDEBAR_REVEAL_KEYS,
-  })
-
+  const plan = revealPlan(sessionId)
   if (!plan.ok) return plan
 
   const seq = ++activeRevealSeq
