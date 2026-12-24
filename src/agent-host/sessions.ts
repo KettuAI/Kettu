@@ -175,6 +175,7 @@ import {
   modelOptionForValue,
 } from '@shared/plan-limits'
 import { reachedLimit } from '@shared/session-groups'
+import { allowedPinScope } from '@shared/session-pin'
 import { mentionedSkills } from '@shared/slash'
 import type { BrowserOriginAnswer, BrowserOriginDecision } from '@shared/browser'
 import { MAX_OUTSIDE_LISTED } from '@shared/workflow'
@@ -2851,12 +2852,7 @@ export class SessionManager {
       pinnedAt: record.pinnedAt ?? null,
       ...(record.pinnedAt !== undefined
         ? {
-            pinScope:
-              record.pinScope === 'project' && this.canProjectPin(record)
-                ? ('project' as const)
-                : record.pinScope === 'sidebar'
-                  ? ('sidebar' as const)
-                  : ('global' as const),
+            pinScope: allowedPinScope(record.pinScope, record.origin),
           }
         : {}),
       archivedAt: record.archivedAt ?? null,
@@ -40600,10 +40596,6 @@ export class SessionManager {
     }
   }
 
-  private canProjectPin(record: Pick<SessionRecord, 'origin'>): boolean {
-    return record.origin === 'user'
-  }
-
   pin(sessionId: string, pinned: boolean, scope: SessionPinScope = 'global'): void {
     const record = this.topLevel(sessionId)
     if (!pinned) {
@@ -40613,22 +40605,9 @@ export class SessionManager {
       this.saveRecord(sessionId)
       return
     }
-    const nextScope: SessionPinScope =
-      scope === 'project'
-        ? this.canProjectPin(record)
-          ? 'project'
-          : 'global'
-        : scope === 'sidebar'
-          ? 'sidebar'
-          : 'global'
-    const currentScope: SessionPinScope | null =
-      record.pinnedAt === undefined
-        ? null
-        : record.pinScope === 'project' && this.canProjectPin(record)
-          ? 'project'
-          : record.pinScope === 'sidebar'
-            ? 'sidebar'
-            : 'global'
+    const nextScope = allowedPinScope(scope, record.origin)
+    const currentScope =
+      record.pinnedAt === undefined ? null : allowedPinScope(record.pinScope, record.origin)
     if (currentScope === nextScope) return
     record.pinnedAt = this.now()
     if (nextScope === 'project' || nextScope === 'sidebar') record.pinScope = nextScope

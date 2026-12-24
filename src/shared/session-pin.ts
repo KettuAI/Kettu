@@ -46,6 +46,15 @@ export function sessionPinScope(summary: PinnableSession): SessionPinScope | nul
   return 'global'
 }
 
+/** The place a host stores for a session's pin: only the user's own sessions pin in a project. */
+export function allowedPinScope(
+  scope: SessionPinScope | undefined,
+  origin: SessionSummary['origin'],
+): SessionPinScope {
+  if (scope === 'sidebar') return 'sidebar'
+  return scope === 'project' && origin === 'user' ? 'project' : 'global'
+}
+
 /** Effective pin scope of a project, No project group, or Bot: `'sidebar'`, `'global'`, or `null`. */
 export function hostPinScope(item: {
   pinnedAt?: number | null
