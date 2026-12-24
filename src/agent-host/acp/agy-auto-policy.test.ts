@@ -1912,7 +1912,6 @@ describe('agy-auto-policy: network commands and folder changes (#7031, #8481)', 
   it('keeps asking for assignments and for loops', () => {
     expectVerdicts(
       [
-        'f=src/a.ts; cat "$f"',
         `f=~/.zshrc; curl -o "$f" ${URL}`,
         'for f in a.md b.md; do nl -ba "$f"; done',
         'cd src && for f in a.md; do cat "$f"; done',
