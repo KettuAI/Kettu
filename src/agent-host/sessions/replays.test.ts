@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { AgentId, ConfigOption, Patch, ThreadEntry, ToolEntry } from '@shared/thread'
+import { mapSessionUpdate } from '../acp/mapper'
 import type { AgentManager } from '../agents'
 import type { AgentConnection, PermissionAnswer, SessionSetup, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
@@ -290,6 +291,7 @@ async function setup(agentId: AgentId = 'pi') {
     ask,
     removed,
     watched,
+    stored: threads.stored,
     outsideTail,
     exit: () => agents.hooks!.agentExited(agentId, null as never),
     /** A thread as clients have it, without the counters every read moves on. */
@@ -444,8 +446,79 @@ describe.each(['pi', 'antigravity'] as const)('a branch switch of %s that fails'
     h.script.branch = async () => h.apply(ROOT, adds(user('u2', 'Other question')))
     await h.sessions.switchBranch(h.root, 'leaf')
     expect(await h.ids(h.root)).toEqual(['u2'])
-    // No call of the new branch names the subagent, so it is let go as before.
-    expect(h.targets.has(CHILD)).toBe(false)
+    // No call of the new branch names the subagent, so it is let go as before; agy may leave out
+    // one it still has, which stays while someone looks at it or it waits for an answer.
+    expect(h.targets.has(CHILD)).toBe(agentId === 'antigravity')
+  })
+
+  it('takes updates of a call that came meanwhile to its card', async () => {
+    const h = await setup(agentId)
+    const child = h.startChild()
+    const send = (update: object) => {
+      const context = h.target(CHILD).context()
+      h.target(CHILD).apply(
+        mapSessionUpdate(update as Parameters<typeof mapSessionUpdate>[0], context),
+      )
+    }
+    h.script.branch = async () => {
+      send({ sessionUpdate: 'tool_call', toolCallId: 'new', title: 'Run', status: 'completed' })
+      throw new Error('failed')
+    }
+    await expect(h.sessions.switchBranch(h.root, 'leaf')).rejects.toThrow('failed')
+    const ids = await h.ids(child)
+    expect(ids).toHaveLength(4)
+    // One that is over is found by the turn's scope alone.
+    send({ sessionUpdate: 'tool_call_update', toolCallId: 'new', title: 'Ran the checks' })
+    const { entries } = await h.view(child)
+    expect(entries.map((entry) => entry.id)).toEqual(ids)
+    expect(entries.at(-1)).toMatchObject({ status: 'completed', title: 'Ran the checks' })
+  })
+})
+
+describe('a replay that leaves out a subagent of Antigravity', () => {
+  const LAST = 'Not stored yet'
+  /** One at work with something new in its thread, and a switch that does not name it. */
+  const leftOut = async () => {
+    const h = await setup('antigravity')
+    const child = h.startChild()
+    h.apply(CHILD, adds(reply('c:n', LAST)))
+    h.script.branch = async () => h.apply(ROOT, adds(user('u2', 'Other question')))
+    const stored = () => JSON.stringify(h.stored.get(child)?.entries ?? [])
+    return { ...h, child, stored }
+  }
+
+  it('stores it, then lets it go once it is done and nobody looks', async () => {
+    const h = await leftOut()
+    h.apply(ROOT, [], [subagent(CHILD, { state: idle })])
+    await expect.poll(h.stored, POLL).toContain(LAST)
+    h.apply(CHILD, adds(reply('c:o', 'And more')))
+    h.sessions.unwatch(h.child, PORT)
+    expect(h.stored()).not.toContain('And more')
+    await h.sessions.switchBranch(h.root, 'leaf')
+    await expect.poll(() => h.targets.has(CHILD), POLL).toBe(false)
+    expect(h.stored()).toContain('And more')
+    expect((await h.ids(h.child)).slice(-2)).toContain('c:o')
+  })
+
+  it('keeps it while someone looks at it', async () => {
+    const h = await leftOut()
+    h.apply(ROOT, [], [subagent(CHILD, { state: idle })])
+    await h.sessions.switchBranch(h.root, 'leaf')
+    await expect.poll(h.stored, POLL).toContain(LAST)
+    h.watched.length = 0
+    h.apply(CHILD, adds(reply('c:o', 'More')))
+    await expect.poll(() => h.watched.some((b) => b.ports.includes(PORT)), POLL).toBe(true)
+  })
+
+  it('keeps it while a request waits for an answer', async () => {
+    const h = await leftOut()
+    const asked = h.ask('t1')
+    h.sessions.unwatch(h.child, PORT)
+    await h.sessions.switchBranch(h.root, 'leaf')
+    await expect.poll(h.stored, POLL).toContain(LAST)
+    const [request] = h.sessions.pendingRequests(h.child)
+    await h.sessions.respond(h.child, request!.id, { optionId: 'yes' })
+    await expect.poll(() => asked.answer, POLL).toEqual({ optionId: 'yes' })
   })
 })
 
