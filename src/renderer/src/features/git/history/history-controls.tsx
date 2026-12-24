@@ -7,18 +7,17 @@ import {
   Tick02Icon,
   UnfoldMoreIcon,
 } from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
 import type { HistoryScope } from '@shared/git-history-graph'
-import { Button } from '@renderer/components/ui/button'
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { cn } from '@renderer/lib/utils'
-import { useHistoryLabels } from './history-copy'
+import { GitIconButton } from '../parts/button'
 
 export interface HistoryScopePickerProps {
   scope: HistoryScope
@@ -28,8 +27,9 @@ export interface HistoryScopePickerProps {
 
 /** Compact scope switcher placed right of the pane tabs: "This branch" or "All branches". */
 export function HistoryScopePicker({ scope, onScopeChange, className }: HistoryScopePickerProps) {
-  const labels = useHistoryLabels()
-  const currentLabel = scope === 'branch' ? labels.thisBranch : labels.allBranches
+  const { t } = useTranslation('git')
+  const currentLabel =
+    scope === 'branch' ? t('pane.history.thisBranch') : t('pane.history.allBranches')
 
   return (
     <DropdownMenu>
@@ -38,9 +38,9 @@ export function HistoryScopePicker({ scope, onScopeChange, className }: HistoryS
           <button
             type="button"
             data-history-scope={scope}
-            aria-label={labels.scopeLabel}
+            aria-label={t('pane.history.scopeLabel')}
             className={cn(
-              'inline-flex h-6 shrink-0 items-center gap-1 rounded-md pr-1.25 pl-2 text-small whitespace-nowrap text-secondary outline-none transition-colors hover:bg-hover hover:text-primary focus-visible:focus-ring',
+              'inline-flex h-(--control-height-sm) shrink-0 items-center gap-1 rounded-(--git-button-radius) pr-1.25 pl-2 text-small whitespace-nowrap text-secondary outline-none transition-colors hover:bg-hover hover:text-primary aria-expanded:bg-hover aria-expanded:text-primary focus-visible:focus-ring',
               className,
             )}
           />
@@ -51,13 +51,13 @@ export function HistoryScopePicker({ scope, onScopeChange, className }: HistoryS
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-44">
         <DropdownMenuItem onClick={() => onScopeChange('branch')}>
-          <span className="flex-1">{labels.thisBranch}</span>
+          <span className="flex-1">{t('pane.history.thisBranch')}</span>
           {scope === 'branch' && (
             <Glyph icon={Tick02Icon} size={14} className="shrink-0 text-(--control-on)" />
           )}
         </DropdownMenuItem>
         <DropdownMenuItem onClick={() => onScopeChange('all')}>
-          <span className="flex-1">{labels.allBranches}</span>
+          <span className="flex-1">{t('pane.history.allBranches')}</span>
           {scope === 'all' && (
             <Glyph icon={Tick02Icon} size={14} className="shrink-0 text-(--control-on)" />
           )}
@@ -74,25 +74,16 @@ export interface HistorySearchButtonProps {
 
 /** Compact icon trigger that turns the tabs row into the History search field. */
 export function HistorySearchButton({ onClick, className }: HistorySearchButtonProps) {
-  const labels = useHistoryLabels()
+  const { t } = useTranslation('git')
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            variant="quiet"
-            size="icon-xs"
-            data-history-search-open=""
-            aria-label={labels.searchCommits}
-            onClick={onClick}
-            className={cn('text-tertiary', className)}
-          />
-        }
-      >
-        <Glyph icon={Search01Icon} size={14} />
-      </TooltipTrigger>
-      <TooltipContent>{labels.searchCommits}</TooltipContent>
-    </Tooltip>
+    <GitIconButton
+      inRow
+      icon={Search01Icon}
+      label={t('pane.history.searchCommits')}
+      data-history-search-open=""
+      onClick={onClick}
+      className={className}
+    />
   )
 }
 
@@ -122,7 +113,7 @@ export function HistorySearchBar({
   onClose,
   className,
 }: HistorySearchBarProps) {
-  const labels = useHistoryLabels()
+  const { t } = useTranslation('git')
   const inputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -151,16 +142,16 @@ export function HistorySearchBar({
   return (
     <div
       data-history-search-bar=""
-      className={cn('flex min-w-0 flex-1 items-center gap-1', className)}
+      className={cn('flex h-(--control-height) min-w-0 flex-1 items-center gap-0.5', className)}
     >
-      <label className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md bg-surface px-2 text-small ring-1 ring-inset ring-border-default focus-within:ring-(--control-on)">
-        <Glyph icon={Search01Icon} size={13} className="shrink-0 text-placeholder" />
+      <label className="kg-field mr-0.5 min-w-0 flex-1 text-small">
+        <Glyph icon={Search01Icon} size={13} className="shrink-0 text-tertiary" />
         <input
           ref={inputRef}
           type="text"
           value={query}
-          aria-label={labels.searchCommits}
-          placeholder={labels.searchPlaceholder}
+          aria-label={t('pane.history.searchCommits')}
+          placeholder={t('pane.history.searchPlaceholder')}
           onChange={(event) => onQueryChange(event.target.value)}
           onKeyDown={handleKeyDown}
           className="min-w-0 flex-1 bg-transparent text-small text-primary outline-none placeholder:text-placeholder"
@@ -174,56 +165,26 @@ export function HistorySearchBar({
           </span>
         )}
       </label>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <Button
-              variant="quiet"
-              size="icon-xs"
-              aria-label={labels.previousMatch}
-              disabled={!hasMatches}
-              onClick={onPrev}
-              className="text-tertiary"
-            />
-          }
-        >
-          <Glyph icon={ArrowUp01Icon} size={14} />
-        </TooltipTrigger>
-        <TooltipContent>{labels.previousMatch}</TooltipContent>
-      </Tooltip>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <Button
-              variant="quiet"
-              size="icon-xs"
-              aria-label={labels.nextMatch}
-              disabled={!hasMatches}
-              onClick={onNext}
-              className="text-tertiary"
-            />
-          }
-        >
-          <Glyph icon={ArrowDown01Icon} size={14} />
-        </TooltipTrigger>
-        <TooltipContent>{labels.nextMatch}</TooltipContent>
-      </Tooltip>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <Button
-              variant="quiet"
-              size="icon-xs"
-              aria-label={labels.closeSearch}
-              onClick={onClose}
-              className="text-tertiary"
-            />
-          }
-        >
-          <Glyph icon={Cancel01Icon} size={14} />
-        </TooltipTrigger>
-        <TooltipContent>{labels.closeSearch}</TooltipContent>
-      </Tooltip>
+      <GitIconButton
+        inRow
+        icon={ArrowUp01Icon}
+        label={t('pane.history.previousMatch')}
+        disabled={!hasMatches}
+        onClick={onPrev}
+      />
+      <GitIconButton
+        inRow
+        icon={ArrowDown01Icon}
+        label={t('pane.history.nextMatch')}
+        disabled={!hasMatches}
+        onClick={onNext}
+      />
+      <GitIconButton
+        inRow
+        icon={Cancel01Icon}
+        label={t('pane.history.closeSearch')}
+        onClick={onClose}
+      />
     </div>
   )
 }

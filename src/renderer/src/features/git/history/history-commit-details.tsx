@@ -7,22 +7,22 @@ import {
   useState,
   type ReactNode,
 } from 'react'
+import { useTranslation } from 'react-i18next'
 import type { BranchGraphCommit, ChangedFile, GitStatus } from '@shared/git'
-import { Button } from '@renderer/components/ui/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { fullTime } from '@renderer/lib/format'
-import { rowGlide } from '@renderer/lib/row-glide'
 import { cn } from '@renderer/lib/utils'
 import { CommitAuthorAvatar } from '../commit-author-avatar-view'
 import { openChangeDiff } from '../open-change-diff'
-import { ErrorRow, LineCounts } from '../rows'
+import { GitButton } from '../parts/button'
+import { LineCounts } from '../parts/counts'
+import { GitFileLabel, GitRowMain } from '../parts/list'
+import { gitRowsGlide, moveInGitList } from '../parts/list-rows'
+import { ErrorRow } from '../rows'
 import { retryCommit, useCommit } from '../use-git-data'
-import { useHistoryLabels } from './history-copy'
 
-const DETAILS_FILES_GLIDE = rowGlide('[data-history-file]', '[data-selected]')
 const KEPT = { fromPanel: true }
 
 export interface HistoryCommitDetailsProps {
@@ -48,8 +48,8 @@ export interface HistoryCommitDetailsProps {
 
 /**
  * Reusable commit details view: full message, author, clickable short commit id, and changed
- * files with their line counts. Unfolds inline below a History row or renders as a standalone
- * detail panel in wider layouts.
+ * files rendered with shared `.kg-row` / `GitFileLabel` / `LineCounts`. Unfolds inline below a
+ * History row or renders as a standalone detail panel in wider layouts.
  */
 export const HistoryCommitDetails = memo(function HistoryCommitDetails({
   projectPath,
@@ -65,14 +65,22 @@ export const HistoryCommitDetails = memo(function HistoryCommitDetails({
   style,
   className,
 }: HistoryCommitDetailsProps) {
-  const labels = useHistoryLabels()
+  const { t } = useTranslation('git')
   const details = useCommit(projectPath, commit.oid, true)
-  const rootRef = useRef<HTMLDivElement>(null)
-  const filesRef = useRef<HTMLDivElement>(null)
+  const rootRef = useRef<HTMLDivElement | null>(null)
   const [copied, setCopied] = useState(false)
   const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  useLayoutEffect(() => DETAILS_FILES_GLIDE(filesRef.current), [details.data?.files.length])
+  // Owns its own nested `.kg-list` hover glide so file rows glide independently and hovering
+  // commit text fades out the parent commit list's glide fill cleanly.
+  const setRoot = useCallback((el: HTMLDivElement | null) => {
+    rootRef.current = el
+    const detach = gitRowsGlide(el)
+    return () => {
+      rootRef.current = null
+      detach?.()
+    }
+  }, [])
 
   useEffect(() => {
     return () => {
@@ -129,17 +137,17 @@ export const HistoryCommitDetails = memo(function HistoryCommitDetails({
 
   return (
     <div
-      ref={rootRef}
+      ref={setRoot}
       data-history-details={commit.oid}
-      style={variant === 'inline' ? { ...style, paddingLeft: graphWidth } : style}
+      onKeyDown={moveInGitList}
+      style={variant === 'inline' ? { ...style, paddingInlineStart: graphWidth } : style}
       className={cn(
-        variant === 'inline'
-          ? 'w-full pr-2 pb-1.5 select-text'
-          : 'flex min-w-0 flex-col select-text',
+        'kg-list select-text',
+        variant === 'inline' ? 'w-full pb-1.5' : 'flex min-w-0 flex-col',
         className,
       )}
     >
-      <div className={cn(variant === 'inline' ? 'pt-0.5' : 'px-3.5 py-3')}>
+      <div className={cn(variant === 'inline' ? 'px-2 pt-0.5' : 'px-3.5 py-3')}>
         {showFullSubject && (
           <div
             data-selectable=""
@@ -165,7 +173,7 @@ export const HistoryCommitDetails = memo(function HistoryCommitDetails({
           </p>
         )}
 
-        <div className="mt-1 flex h-6 min-w-0 items-center gap-2 text-small text-tertiary">
+        <div className="mt-0.5 flex h-6 min-w-0 items-center gap-2 text-small text-tertiary">
           {authorSlot ?? (
             <span
               className="inline-flex min-w-0 items-center gap-1.5"
@@ -186,107 +194,65 @@ export const HistoryCommitDetails = memo(function HistoryCommitDetails({
                   type="button"
                   data-history-copy-id={commit.oid}
                   onClick={handleCopyId}
-                  className="shrink-0 rounded-sm px-1 font-mono text-code-sm text-tertiary tabular transition-colors hover:bg-hover hover:text-primary focus-visible:focus-ring"
+                  className="-mr-1 shrink-0 rounded-sm px-1 font-mono text-code-sm text-tertiary tabular transition-colors hover:bg-hover hover:text-primary focus-visible:focus-ring"
                 />
               }
             >
               {commit.shortOid}
             </TooltipTrigger>
-            <TooltipContent>{copied ? labels.copied : labels.copyCommitId}</TooltipContent>
+            <TooltipContent>{copied ? t('timeline.copied') : t('timeline.copyId')}</TooltipContent>
           </Tooltip>
         </div>
       </div>
 
-      <div className={cn(variant === 'inline' ? 'mt-0.5' : 'border-t border-subtle px-1.5 py-1')}>
+      <div
+        className={cn(variant === 'inline' ? 'mt-0.5' : 'border-t border-(--git-line) px-1.5 py-1')}
+      >
         {!details.data ? (
           details.error ? (
-            <div className="flex items-center gap-2 py-1">
+            <div className="flex items-center gap-2 px-2 py-1">
               <div className="min-w-0 flex-1">
                 <ErrorRow message={details.error} />
               </div>
-              <Button
-                variant="quiet"
-                size="xs"
+              <GitButton
+                inRow
+                label={t('pane.changes.retry')}
                 onClick={() => retryCommit(projectPath, commit.oid)}
-              >
-                {labels.retry}
-              </Button>
+              />
             </div>
           ) : (
-            <div className="flex flex-col gap-1 py-1" aria-busy="true">
-              <Skeleton className="h-[calc(26px*var(--ui-scale))] w-full rounded-[5px]" />
-              <Skeleton className="h-[calc(26px*var(--ui-scale))] w-4/5 rounded-[5px]" />
+            <div className="flex flex-col gap-1 px-2 py-1" aria-busy="true">
+              <Skeleton className="h-(--git-row-height) w-full rounded-(--git-row-radius)" />
+              <Skeleton className="h-(--git-row-height) w-4/5 rounded-(--git-row-radius)" />
             </div>
           )
         ) : details.data.files.length === 0 ? (
-          <p className="py-1 text-small text-tertiary">{labels.noChangedFiles}</p>
+          <p className="px-2 py-1 text-small text-tertiary">{t('pane.history.noChangedFiles')}</p>
         ) : (
-          <div
-            ref={filesRef}
-            className="relative isolate flex flex-col [--glide-fill-bg:var(--bg-hover)]"
-          >
-            {details.data.files.map((file) => (
-              <HistoryCommitFileRow
-                key={`${file.oldPath ?? ''}\0${file.path}`}
-                file={file}
-                selected={selectedFilePath === file.path}
-                newLabel={labels.newFile}
-                ariaLabel={labels.openDiff(file.path)}
-                onClick={() => handleOpenFile(file)}
-              />
-            ))}
+          <div className="flex flex-col">
+            {details.data.files.map((file) => {
+              const selected = selectedFilePath === file.path
+              return (
+                <div
+                  key={`${file.oldPath ?? ''}\0${file.path}`}
+                  data-history-file={file.path}
+                  data-selected={selected || undefined}
+                  className="kg-row"
+                >
+                  <GitRowMain
+                    aria-label={t('timeline.openDiff', { name: file.path })}
+                    title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
+                    onClick={() => handleOpenFile(file)}
+                  >
+                    <GitFileLabel path={file.path} status={file.status} />
+                  </GitRowMain>
+                  <LineCounts insertions={file.insertions} deletions={file.deletions} columns />
+                </div>
+              )
+            })}
           </div>
         )}
       </div>
     </div>
-  )
-})
-
-const HistoryCommitFileRow = memo(function HistoryCommitFileRow({
-  file,
-  selected,
-  newLabel,
-  ariaLabel,
-  onClick,
-}: {
-  file: ChangedFile
-  selected: boolean
-  newLabel: string
-  ariaLabel: string
-  onClick: () => void
-}) {
-  const slash = file.path.replace(/\/$/, '').lastIndexOf('/')
-  const name = file.path.slice(slash + 1)
-  const folder = slash < 0 ? '' : file.path.slice(0, slash).split('/').slice(-2).join('/')
-  const deleted = file.status === 'deleted'
-  const added = file.status === 'added' || file.status === 'untracked'
-
-  return (
-    <button
-      type="button"
-      data-history-file={file.path}
-      data-selected={selected || undefined}
-      aria-label={ariaLabel}
-      title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
-      onClick={onClick}
-      className={cn(
-        'flex h-[calc(26px*var(--ui-scale))] w-full min-w-0 items-center gap-2 rounded-[5px] px-2 text-left outline-none select-none focus-visible:bg-hover',
-        selected && 'bg-selected',
-      )}
-    >
-      <FileTypeIcon path={file.path} folder={file.path.endsWith('/')} className="size-4 shrink-0" />
-      <span
-        className={cn(
-          'min-w-0 shrink truncate text-ui text-primary',
-          deleted && 'text-tertiary line-through',
-        )}
-      >
-        {name}
-      </span>
-      {added && <span className="shrink-0 text-caption text-success">{newLabel}</span>}
-      {folder && <span className="min-w-0 flex-1 truncate text-small text-tertiary">{folder}</span>}
-      {!folder && <span className="flex-1" />}
-      <LineCounts insertions={file.insertions} deletions={file.deletions} />
-    </button>
   )
 })

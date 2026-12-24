@@ -7,6 +7,7 @@ import {
   appendHistoryGraphLayout,
   applyStatusRemoteState,
   buildHistoryGraphGeometry,
+  computeHeadAncestors,
   computeHistoryGraphLayout,
   createEmptyHistoryGraphLayout,
   matchHistoryCommits,
@@ -414,5 +415,27 @@ describe('matchHistoryCommits', () => {
     expect(matchHistoryCommits(commits, 'CART')).toEqual([1])
     expect(matchHistoryCommits(commits, 'mia')).toEqual([1])
     expect(matchHistoryCommits(commits, 'f479ce0')).toEqual([0])
+  })
+})
+
+describe('computeHeadAncestors', () => {
+  it('returns null when headOid is null or not loaded', () => {
+    const commits = [commit('a', [])]
+    expect(computeHeadAncestors(commits, null)).toBeNull()
+    expect(computeHeadAncestors(commits, 'missing')).toBeNull()
+  })
+
+  it('includes HEAD, direct parents, and merged-in commits while excluding unmerged branches', () => {
+    const commits = [
+      commit('head', ['m1']),
+      commit('other', ['base']),
+      commit('m1', ['base', 'side']),
+      commit('side', ['base']),
+      commit('base', []),
+    ]
+    const ancestors = computeHeadAncestors(commits, 'head')
+    expect(ancestors).not.toBeNull()
+    expect([...ancestors!].sort()).toEqual(['base', 'head', 'm1', 'side'])
+    expect(ancestors!.has('other')).toBe(false)
   })
 })

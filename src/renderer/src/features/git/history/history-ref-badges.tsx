@@ -22,8 +22,8 @@ export interface HistoryRefBadgesProps {
 /**
  * Compact branch and tag labels for a History row:
  * - Current branch: the only blue label (`--primary-hover-from` / `--primary-foreground`)
- * - Other local branches: neutral gray fill
- * - Remote-only branches: outlined with a small cloud icon
+ * - Other local branches: neutral gray fill (`--git-select-idle`)
+ * - Remote-only branches: outlined with a small cloud icon (`--git-button-line`)
  * - Tags: no fill, tag icon
  * - Overflow: current branch stays visible and remaining labels collapse into `+N`
  */
@@ -78,14 +78,14 @@ const HistoryRefBadge = memo(function HistoryRefBadge({ badge }: { badge: Visibl
       data-ref-current={badge.current || undefined}
       title={badge.title}
       className={cn(
-        'inline-flex h-4 max-w-34 min-w-0 shrink-0 items-center gap-1 rounded-sm text-caption leading-none font-medium whitespace-nowrap',
+        'inline-flex h-4 max-w-34 min-w-0 shrink-0 items-center gap-0.75 rounded-sm text-caption leading-none font-medium whitespace-nowrap',
         badge.current
           ? 'bg-(--primary-hover-from) pr-1.25 pl-1 text-(--primary-foreground)'
           : badge.kind === 'remote'
-            ? 'pr-1.25 pl-1 text-tertiary ring-1 ring-inset ring-border-default'
+            ? 'pr-1.25 pl-1 text-tertiary ring-1 ring-inset ring-(--git-button-line)'
             : badge.kind === 'tag'
               ? 'px-0.5 text-tertiary'
-              : 'bg-selected pr-1.25 pl-1 text-secondary',
+              : 'bg-(--git-select-idle) pr-1.25 pl-1 text-secondary',
       )}
     >
       <Glyph

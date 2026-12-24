@@ -10,6 +10,7 @@ import {
   HISTORY_GRAPH_MAX_SIDE_LANES,
   appendHistoryGraphLayout,
   applyStatusRemoteState,
+  computeHeadAncestors,
   computeHistoryGraphLayout,
   createEmptyHistoryGraphLayout,
   type HistoryGraphLayoutState,
@@ -163,6 +164,8 @@ export interface UseHistoryGraphOptions {
   projectPath: string
   scope: HistoryScope
   status: GitStatus | undefined
+  /** Skips host requests while false (e.g. when another Git pane tab is active). */
+  enabled?: boolean
   /** Maximum lanes in `'all'` scope. Defaults to 4 for the side panel; pass undefined for tables. */
   maxColumns?: number
 }
@@ -172,6 +175,8 @@ export interface HistoryGraphData {
   commitsByOid: ReadonlyMap<string, BranchGraphCommit>
   layout: HistoryGraphLayoutState
   headOid: string | null
+  /** Loaded OIDs reachable from HEAD in `'all'` scope (used to quiet off-branch rows). */
+  headAncestors: ReadonlySet<string> | null
   remotes: readonly string[]
   hasMore: boolean
   loaded: boolean
@@ -192,6 +197,7 @@ export function useHistoryGraph({
   projectPath,
   scope,
   status,
+  enabled = true,
   maxColumns = HISTORY_GRAPH_MAX_SIDE_LANES,
 }: UseHistoryGraphOptions): HistoryGraphData {
   const key = `${projectPath}\0${scope}\0${maxColumns ?? 'unbounded'}`
@@ -214,6 +220,7 @@ export function useHistoryGraph({
     scope === 'all' ? `${status?.lastFetchedAt ?? 0}:${status?.upstream?.behind ?? 0}` : ''
 
   useEffect(() => {
+    if (!enabled || !projectPath) return
     const seq = ++requestSeq.current
     loadingMoreRef.current = false
     let live = true
@@ -247,7 +254,17 @@ export function useHistoryGraph({
     return () => {
       live = false
     }
-  }, [branchSig, fetchedInAllSig, headOidSig, key, maxColumns, projectPath, reloadTick, scope])
+  }, [
+    branchSig,
+    enabled,
+    fetchedInAllSig,
+    headOidSig,
+    key,
+    maxColumns,
+    projectPath,
+    reloadTick,
+    scope,
+  ])
 
   const active = useMemo(
     () => (state.key === key ? state : emptyState(key, scope, maxColumns)),
@@ -264,6 +281,11 @@ export function useHistoryGraph({
   const commitsByOid = useMemo(
     () => (commits === active.commits ? active.commitsByOid : indexCommits(commits)),
     [active.commits, active.commitsByOid, commits],
+  )
+
+  const headAncestors = useMemo(
+    () => (scope === 'all' ? computeHeadAncestors(commits, active.headOid) : null),
+    [active.headOid, commits, scope],
   )
 
   // Keep the wip row in sync with working-tree changes without re-fetching commits.
@@ -288,7 +310,14 @@ export function useHistoryGraph({
   }, [key, maxColumns, scope])
 
   const loadMore = useCallback(() => {
-    if (loadingMoreRef.current || active.loading || !active.hasMore || active.key !== key) {
+    if (
+      !enabled ||
+      !projectPath ||
+      loadingMoreRef.current ||
+      active.loading ||
+      !active.hasMore ||
+      active.key !== key
+    ) {
       return
     }
     const seq = requestSeq.current
@@ -319,13 +348,23 @@ export function useHistoryGraph({
         )
       },
     )
-  }, [active.hasMore, active.key, active.loading, active.nextSkip, key, projectPath, scope])
+  }, [
+    active.hasMore,
+    active.key,
+    active.loading,
+    active.nextSkip,
+    enabled,
+    key,
+    projectPath,
+    scope,
+  ])
 
   return {
     commits,
     commitsByOid,
     layout,
     headOid: active.headOid,
+    headAncestors,
     remotes: active.remotes,
     hasMore: active.hasMore,
     loaded: active.loaded,

@@ -13,7 +13,6 @@ import { useTranslation } from 'react-i18next'
 import type { BranchGraphCommit, GitStatus } from '@shared/git'
 import {
   HISTORY_GRAPH_MAX_SIDE_LANES,
-  HISTORY_GRAPH_ROW_HEIGHT,
   HISTORY_WIP_OID,
   historyGraphColumnMetrics,
   type HistoryScope,
@@ -21,20 +20,14 @@ import {
 import { Button } from '@renderer/components/ui/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
-import { rowGlide, virtualGaps } from '@renderer/lib/row-glide'
 import { useUiScale } from '@renderer/lib/ui-scale'
+import { GitButton } from '../parts/button'
+import { GIT_ROW_HEIGHT, gitVirtualRowsGlide } from '../parts/list-rows'
 import { HistoryCommitDetails } from './history-commit-details'
 import { HistoryCommitRow, HistoryWipRow } from './history-commit-row'
-import { useHistoryLabels } from './history-copy'
 import { HistoryGraphColumn } from './history-graph-column'
 import type { HistorySearchController } from './history-search'
 import type { HistoryGraphData } from './use-history-graph'
-
-const HISTORY_LIST_GLIDE = rowGlide(
-  '[data-history-row]',
-  '[data-selected], :focus-visible',
-  virtualGaps,
-)
 
 const DEFAULT_VIEWPORT_HEIGHT = 480
 const OVERSCAN_ROWS = 18
@@ -118,13 +111,13 @@ export interface HistoryPageProps {
   /** Optional custom author renderer in details (for future co-author avatar stacks). */
   renderDetailsAuthor?: (commit: BranchGraphCommit) => ReactNode
   /** Optional commit context menu handler (for future commit actions). */
-  onCommitContextMenu?: (event: MouseEvent<HTMLButtonElement>, commit: BranchGraphCommit) => void
+  onCommitContextMenu?: (event: MouseEvent<HTMLElement>, commit: BranchGraphCommit) => void
 }
 
 /**
- * Unified History tab combining the branch graph on the left and commits on the right in 26 px
- * virtualized rows. Supports 5,000+ commits smoothly, single-commit inline expansion, search
- * dimming/navigation, and an uncommitted-changes row at the top.
+ * Unified History tab combining the branch graph on the left and commits on the right in shared
+ * 26 px virtualized `.kg-row` items. Supports 5,000+ commits smoothly, single-commit inline
+ * expansion, search dimming/navigation, and an uncommitted-changes row at the top.
  */
 export function HistoryPage({
   status,
@@ -137,10 +130,9 @@ export function HistoryPage({
   renderDetailsAuthor,
   onCommitContextMenu,
 }: HistoryPageProps) {
-  const { i18n } = useTranslation('git')
-  const labels = useHistoryLabels()
+  const { t, i18n } = useTranslation('git')
   const scale = useUiScale()
-  const rowHeight = HISTORY_GRAPH_ROW_HEIGHT * scale
+  const rowHeight = GIT_ROW_HEIGHT * scale
 
   const viewKey = `${status.projectPath}\0${scope}`
   const [expandedState, setExpandedState] = useState<{ key: string; oid: string | null }>({
@@ -207,7 +199,7 @@ export function HistoryPage({
     totalRows,
   ])
 
-  useLayoutEffect(() => HISTORY_LIST_GLIDE(listRef.current), [totalRows])
+  useLayoutEffect(() => gitVirtualRowsGlide(listRef.current), [totalRows])
 
   const syncRange = useCallback((scrollTop: number, viewportHeight: number, force = false) => {
     const cur = latestRef.current
@@ -379,6 +371,8 @@ export function HistoryPage({
       }
       if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
       if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return
+      // Let nested file rows inside expanded details move with their own list keys.
+      if (event.target instanceof Element && event.target.closest('[data-history-details]')) return
       const targetRow =
         event.target instanceof Element ? event.target.closest('[data-history-row]') : null
       const currentOid = targetRow?.getAttribute('data-history-row') ?? null
@@ -419,7 +413,7 @@ export function HistoryPage({
     return (
       <div className="flex flex-1 flex-col gap-1 px-2 py-1.5" aria-busy="true">
         {Array.from({ length: 12 }, (_, idx) => (
-          <Skeleton key={idx} className="h-[calc(26px*var(--ui-scale))] w-full rounded-[5px]" />
+          <Skeleton key={idx} className="h-(--git-row-height) w-full rounded-(--git-row-radius)" />
         ))}
       </div>
     )
@@ -428,11 +422,11 @@ export function HistoryPage({
   if (graph.error && graph.commits.length === 0) {
     return (
       <div className="grid flex-1 place-items-center content-center gap-2 px-6 py-10 text-center">
-        <span className="text-control font-medium text-secondary">{labels.loadFailed}</span>
+        <span className="text-control font-medium text-secondary">
+          {t('pane.history.loadFailed')}
+        </span>
         <span className="max-w-72 text-small text-tertiary">{graph.error.split('\n')[0]}</span>
-        <Button variant="outline" size="xs" onClick={graph.refresh} className="mt-1">
-          {labels.retry}
-        </Button>
+        <GitButton inRow label={t('pane.changes.retry')} onClick={graph.refresh} className="mt-1" />
       </div>
     )
   }
@@ -444,7 +438,7 @@ export function HistoryPage({
         data-history-empty=""
         className="grid flex-1 place-items-center content-center px-6 py-10 text-center"
       >
-        <span className="text-control font-medium text-secondary">{labels.empty}</span>
+        <span className="text-control font-medium text-secondary">{t('pane.history.empty')}</span>
       </div>
     )
   }
@@ -467,14 +461,14 @@ export function HistoryPage({
       onKeyDown={handleKeyDown}
       data-history-pane={status.projectPath}
       data-history-scope-view={scope}
-      className="group/history min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-1.5 py-1"
+      className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-1.5 py-1"
     >
       <div
         ref={listRef}
         role="listbox"
-        aria-label={labels.scopeLabel}
+        aria-label={t('pane.history.listLabel')}
         style={{ height: totalHeight }}
-        className="relative isolate w-full [--glide-fill-bg:var(--bg-hover)]"
+        className="kg-list w-full"
       >
         <HistoryGraphColumn
           rows={rows}
@@ -484,6 +478,7 @@ export function HistoryPage({
           endIndex={clampedEnd}
           headOid={graph.headOid}
           hasMore={graph.hasMore}
+          baseRowHeight={GIT_ROW_HEIGHT}
           expandedRowIndex={expandedRowIndex}
           expandedHeight={effectiveExpandedHeight}
         />
@@ -503,7 +498,7 @@ export function HistoryPage({
             return (
               <HistoryWipRow
                 key={HISTORY_WIP_OID}
-                label={labels.uncommittedChanges}
+                label={t('pane.history.uncommittedChanges')}
                 graphWidth={graphWidth}
                 totalCount={totalRows}
                 dimmed={searchActive}
@@ -519,6 +514,7 @@ export function HistoryPage({
           const isMatched = matchedOidSet === null || matchedOidSet.has(commit.oid)
           const isActiveMatch = searchActive && search.activeCommitOid === commit.oid
           const isSelected = activeExpandedOid === commit.oid || isActiveMatch
+          const offBranch = graph.headAncestors !== null && !graph.headAncestors.has(commit.oid)
 
           return (
             <HistoryCommitRow
@@ -531,6 +527,7 @@ export function HistoryPage({
               remotes={graph.remotes}
               selected={isSelected}
               expanded={activeExpandedOid === commit.oid}
+              offBranch={offBranch}
               dimmed={searchActive && !isMatched}
               activeMatch={isActiveMatch}
               language={i18n.language}
@@ -570,15 +567,15 @@ export function HistoryPage({
           {graph.loadingMore ? (
             <span className="inline-flex items-center gap-1.5">
               <Spinner className="size-3" />
-              <span>{labels.loadingMore}</span>
+              <span>{t('pane.history.loadingMore')}</span>
             </span>
           ) : graph.loadMoreError ? (
             <Button variant="quiet" size="xs" onClick={graph.loadMore}>
-              {labels.retry}
+              {t('pane.changes.retry')}
             </Button>
           ) : (
             <Button variant="quiet" size="xs" onClick={graph.loadMore}>
-              {labels.loadMore}
+              {t('pane.history.loadMore')}
             </Button>
           )}
         </div>

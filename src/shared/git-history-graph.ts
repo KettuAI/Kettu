@@ -1002,6 +1002,36 @@ export function applyStatusRemoteState(
   )
 }
 
+/**
+ * Returns the set of loaded commit OIDs reachable from `headOid` (including merged-in branches),
+ * or `null` when `headOid` is absent or not yet among `commits`. Used in the All Branches view
+ * so commits outside the current branch's ancestry read quieter.
+ */
+export function computeHeadAncestors(
+  commits: readonly HistoryGraphInputCommit[],
+  headOid: string | null,
+): ReadonlySet<string> | null {
+  if (!headOid || commits.length === 0) return null
+  const byOid = new Map<string, readonly string[]>()
+  for (const commit of commits) byOid.set(commit.oid, commit.parents)
+  if (!byOid.has(headOid)) return null
+
+  const reachable = new Set<string>([headOid])
+  const stack: string[] = [headOid]
+  while (stack.length > 0) {
+    const oid = stack.pop()!
+    const parents = byOid.get(oid)
+    if (!parents) continue
+    for (const parent of parents) {
+      if (!reachable.has(parent) && byOid.has(parent)) {
+        reachable.add(parent)
+        stack.push(parent)
+      }
+    }
+  }
+  return reachable
+}
+
 /** Returns indices into `commits` matching a case-insensitive search query. */
 export function matchHistoryCommits(
   commits: readonly BranchGraphCommit[],
