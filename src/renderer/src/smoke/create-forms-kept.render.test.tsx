@@ -4,10 +4,10 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_BOT_LIMITS } from '@shared/bots'
 import { Root } from '@renderer/app/root'
-import { openFilledRoutine } from '@renderer/features/routines/actions'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useBotsStore } from '@renderer/stores/bots'
 import { dropFormDrafts, dropHostFormDrafts } from '@renderer/stores/form-drafts'
+import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSettingsStore } from '@renderer/stores/settings'
 import {
   answerUnsavedGuard,
@@ -159,14 +159,18 @@ describe('New routine', () => {
   })
 
   it('takes an example anew each time it is chosen', async () => {
-    await go(() => openFilledRoutine({ example: 'review' }))
+    act(() => useRoutinesStore.setState({ byId: {}, order: [] }))
+    await away()
+    const choose = () => go(() => fireEvent.click(document.querySelector('.k-rex__card')!))
+    await choose()
     const own = field('Routine name').value
+    expect(own).not.toBe('')
     fill('Routine name', 'Changed')
     await away()
     await go(() => goBack(() => true))
     expect(field('Routine name').value).toBe('Changed')
     await away()
-    await go(() => openFilledRoutine({ example: 'review' }))
+    await choose()
     expect(field('Routine name').value).toBe(own)
   })
 })
@@ -210,7 +214,9 @@ describe('New workflow', () => {
         get: (own, key) =>
           key === 'request'
             ? (method: string) =>
-                method === 'workflows.save' ? save() : own.request(method as 'workflows.list', {})
+                method === 'workflows.save'
+                  ? save()
+                  : (own.request as (method: string, params: object) => unknown)(method, {})
             : Reflect.get(own, key),
       }),
     })
