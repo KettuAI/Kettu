@@ -307,7 +307,19 @@
     "imageOver": "Overlay",
     "imageBefore": "Before",
     "imageAfter": "After",
-    "imageDivider": "Divider between before and after"
+    "imageDivider": "Divider between before and after",
+    "parentCommit": "Parent",
+    "splitRegion": "Side-by-side diff",
+    "changesList": "Changes in this file",
+    "kindChanged": "Changed",
+    "kindAdded": "Added",
+    "kindDeleted": "Deleted",
+    "lineSpan_one": "line {{lines}}",
+    "lineSpan_other": "lines {{lines}}",
+    "changeSummaryChanged": "{{kind}}, old {{oldLines}}, new {{newLines}}",
+    "changeSummaryAdded": "{{kind}}, new {{lines}}",
+    "changeSummaryDeleted": "{{kind}}, old {{lines}}",
+    "activeChangeAnnouncement": "Change {{current}} of {{total}}: {{summary}}"
   },
   "floatingChat": {
     "label": "Fullscreen preview chat",

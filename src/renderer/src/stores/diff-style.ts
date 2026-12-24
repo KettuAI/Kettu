@@ -9,7 +9,7 @@ export type DiffStyle = 'unified' | 'split'
 const KEY = 'diff-style'
 
 export const useDiffStyle = create<{ style: DiffStyle }>(() => ({
-  style: readJson<unknown>(KEY, 'unified') === 'split' ? 'split' : 'unified',
+  style: readJson<unknown>(KEY, 'split') === 'unified' ? 'unified' : 'split',
 }))
 
 export function setDiffStyle(style: DiffStyle): void {
