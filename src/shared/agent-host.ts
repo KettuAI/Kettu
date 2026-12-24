@@ -1497,6 +1497,8 @@ export interface PublishPlan {
    * (`issues`) and the interface languages it leaves to machine translation.
    */
   listing?: PublishListingFacts
+  /** Whether a first publish takes screenshots; hosts before 0.1.105 leave it out. */
+  takesScreenshots?: boolean
   problems: MarketProblem[]
   /** The folder is a plugin of this harness, which converts into a Kettu plugin. */
   convertible?: ConvertFrom
@@ -6100,7 +6102,8 @@ export type SessionViewer = { kind: 'host' } | { kind: 'device'; id: string; nam
 export type HostEvent =
   | { type: 'session.patches'; batch: PatchBatch }
   | { type: 'session.summary'; summary: SessionSummary; rev?: number }
-  | { type: 'session.removed'; sessionId: string; rev?: number }
+  // prepared: discarded before its first message, so nothing that still comes for it lists it.
+  | { type: 'session.removed'; sessionId: string; rev?: number; prepared?: true }
   | { type: 'session.returned'; sessionId: string | null }
   | {
       type: 'session.returnedCleared'

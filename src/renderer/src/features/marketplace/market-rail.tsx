@@ -3,7 +3,7 @@
 // navigation styling (ui-as-side__item rows, badges, and search card) with compact icon-only mode
 // below 1320 px and an overlay drawer below 900 px.
 
-import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useCallback, useEffect, useRef, type ReactNode, type RefObject } from 'react'
 import {
   Cancel01Icon,
   Compass01Icon,
@@ -32,6 +32,7 @@ import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { attachGlideFill, supportsFineHover, type GlideFillOptions } from '@renderer/lib/glide-fill'
 import { formatShortcut, isMod } from '@renderer/lib/platform'
 import { useViewStore, type MarketplaceTab } from '@renderer/stores/view'
+import { useCompactSearch } from './compact-search'
 import { useMarketDrawerStore, useMarketRailContext } from './market-rail-context'
 
 const RAIL_GLIDE: GlideFillOptions = {
@@ -265,7 +266,7 @@ export function MarketRail({
   const listRef = useRef<HTMLDivElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const compactSearchInputRef = useRef<HTMLInputElement>(null)
-  const [compactSearchOpen, setCompactSearchOpen] = useState(false)
+  const [compactSearchOpen, setCompactSearchOpen] = useCompactSearch()
 
   useRailGlide(listRef, !compact)
 
@@ -298,7 +299,7 @@ export function MarketRail({
     } else {
       openDrawer({ focusSearch: true })
     }
-  }, [mode, openDrawer])
+  }, [mode, openDrawer, setCompactSearchOpen])
 
   useEffect(() => {
     if (overlay) return
@@ -483,6 +484,7 @@ export function MarketRail({
             onChange={onSearchChange}
             inputRef={searchInputRef}
             showShortcut={!overlay}
+            onEscapeEmpty={onCloseOverlay}
           />
         </>
       )}

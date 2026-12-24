@@ -8,6 +8,7 @@ import type {
   WorktreeSavedCommits,
 } from '@shared/git'
 import type { WorktreeRecord } from '../storage'
+import type { AgentDirCopy } from './agent-copies'
 
 /** What a new worktree is made from; every path canonical, every name unchecked. */
 export interface WorktreeRequest {
@@ -181,12 +182,15 @@ export interface WorktreeGit {
   ): Promise<RemoveWorktreeResult>
   /** Adds another source repository to an existing task-folder worktree on the same branch. */
   addRepository(request: AddRepositoryRequest): Promise<WorktreeRepositoryRecord>
-  /** Puts the worktree back at its path from its branch, after pruning git's stale entry. */
+  /**
+   * Puts the worktree back at its path from its branch, after pruning git's stale entry. Resolves to
+   * the agent config folders it copied again.
+   */
   recreate(
     projectPath: string,
     record: WorktreeRecord,
     options?: RecreateWorktreeOptions,
-  ): Promise<void>
+  ): Promise<AgentDirCopy[]>
   /**
    * Drops git's entries for worktrees whose folders are gone, not those on a drive that is not
    * there.
