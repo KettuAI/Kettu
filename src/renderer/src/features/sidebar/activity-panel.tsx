@@ -117,6 +117,7 @@ import { FilterChip, ProjectsHeadingMenuItems, ProjectsHeadingTools } from './pr
 import { SortableList } from './sortable-list'
 import { useSidebarStatusMatches } from './use-sidebar-status-matches'
 import { useViewFold } from './view-fold'
+import { UnreadHosts } from './unread-hosts'
 
 const EMPTY_PROJECT_GROUPS: readonly ProjectGroup[] = []
 
@@ -821,6 +822,7 @@ export function ActivityPanel() {
         </div>
       )}
       <HostSwitchBar />
+      {loaded && <UnreadHosts hosts={shownHostList} />}
 
       {!loaded && (loadError || sessionsError) ? (
         <div className="ui-as-side__empty mt-4 flex flex-col items-start gap-2">
@@ -1024,7 +1026,7 @@ export function ActivityPanel() {
                               (singleHostId === null ? (
                                 <span className="ui-as-side__empty">{t('nav.empty')}</span>
                               ) : (
-                                <HostEmpty />
+                                <HostEmpty hostId={singleHostId} />
                               ))}
                           <div data-row-host={hostGroup(singleHostId)}>
                             <ProjectList
