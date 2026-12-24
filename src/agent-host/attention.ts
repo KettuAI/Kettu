@@ -2,9 +2,9 @@
 // turn's reply says and changed.
 
 import path from 'node:path'
+import { commandOf, filesOf, howShown } from '@shared/asked-text'
 import { MAX_BODY } from '@shared/attention'
 import { diffHunkStats } from '@shared/diff-hunks'
-import { hidesText } from '@shared/hidden-text'
 import type { AttentionRequest } from '@shared/host-control'
 import { mcpCallOf } from '@shared/mcp-call'
 import type { NotificationSoundScenario } from '@shared/notification-sounds'
@@ -44,9 +44,8 @@ interface AskedLine {
 }
 
 function commandLine(tool: ToolEntry): AskedLine {
-  const command = tool.rawInput?.trim() ?? ''
-  // Input with nothing in it is what an agent sends that keeps the command to itself.
-  if (command === '' || command === '{}' || command === '[]') {
+  const command = commandOf(tool.rawInput)
+  if (command === null) {
     // The title is the agent's own words, which may be anything but the command.
     const title = cutText(tool.title.replace(/\s+/g, ' ').trim(), MAX_AGENT_WORDS)
     return {
@@ -64,7 +63,7 @@ function commandLine(tool: ToolEntry): AskedLine {
           ? t('attention.moreLines', { line: cutText(first, MAX_FIRST_LINE), count: more })
           : first,
     }),
-    whole: !previewsCommand(tool.rawInput!) && !hidesText(tool.rawInput!),
+    whole: howShown(command, !previewsCommand(command)) === 'whole',
   }
 }
 
@@ -73,15 +72,16 @@ function fileLine(
   key: 'attention.wantsToEdit' | 'attention.wantsToDelete' | 'attention.wantsToMove',
   projectPath: string,
 ): AskedLine {
-  const files = new Set(tool.locations.map((location) => location.path))
-  for (const item of tool.content) if (item.type === 'diff') files.add(item.path)
+  const files = filesOf(tool)
   const [first] = files
   if (first === undefined) return { text: t(key, { target: tool.title }), whole: false }
   const file = shown(first, projectPath)
-  const more = files.size - 1
+  const more = files.length - 1
   return {
     text: t(key, { target: more > 0 ? t('attention.moreFiles', { file, count: more }) : file }),
-    whole: more === 0 && textWidth(file) <= ONE_LINE_CELLS && !hidesText(file),
+    whole:
+      howShown(file, more === 0 && !file.includes('\n') && textWidth(file) <= ONE_LINE_CELLS) ===
+      'whole',
   }
 }
 
