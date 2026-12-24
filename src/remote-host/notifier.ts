@@ -8,6 +8,7 @@
 // Devices joining the host are notices of their own: a device of the account that asks to be
 // added, until it is answered, and a device that joined, to every device that is not in front.
 
+import type { AttentionParts } from '@shared/attention-parts'
 import type { HostActivityBackground, HostActivitySnapshot } from '@shared/host-control'
 import {
   supportsBackgroundActivity,
@@ -36,6 +37,7 @@ export type LiveActivityPayload =
       diffAdded?: number
       diffRemoved?: number
       quickOptions?: LiveQuickOptions
+      parts?: AttentionParts
     }
   | {
       kind: 'error'
@@ -99,6 +101,8 @@ export interface Attention {
   reminder?: boolean
   title: string
   body: string
+  /** What the title and body are made of. */
+  parts?: AttentionParts
   /** The request that waits, which the waiting list names until it is answered or withdrawn. */
   requestId?: string
   /** The one-time answers a notification may offer, when the request fits in one. */
@@ -324,6 +328,7 @@ function pushEvent(attention: Attention): PushEvent {
         ...(attention.actions ? { actions: attention.actions } : {}),
         ...(attention.actionKind ? { actionKind: attention.actionKind } : {}),
         ...(attention.quickOptions ? { quickOptions: attention.quickOptions } : {}),
+        ...(attention.parts ? { parts: attention.parts } : {}),
       }
     case 'turn-ended':
       return {
@@ -331,6 +336,7 @@ function pushEvent(attention: Attention): PushEvent {
         sessionId: attention.sessionId!,
         ...(attention.agentId ? { agentId: attention.agentId } : {}),
         ...(attention.changedFiles ? { changedFiles: attention.changedFiles } : {}),
+        ...(attention.parts ? { parts: attention.parts } : {}),
       }
     case 'error':
       return {
@@ -946,6 +952,7 @@ export class Notifier {
           ...(att?.diffAdded !== undefined ? { diffAdded: att.diffAdded } : {}),
           ...(att?.diffRemoved !== undefined ? { diffRemoved: att.diffRemoved } : {}),
           ...(att?.quickOptions ? { quickOptions: att.quickOptions } : {}),
+          ...(att?.parts ? { parts: att.parts } : {}),
         }
       }
     }

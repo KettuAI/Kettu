@@ -19,7 +19,7 @@ What was used in each quarter of an hour, by agent, model and project, oldest fi
 | `projectKey` | `string`           | One project, its worktrees included.                                                                     |
 | `source`     | `'kettu' \| 'log'` | Only what Kettu recorded, or only what the agents' own logs say. Both when left out.                     |
 | `limit`      | `number`           | Rows on a page: 500 when left out, at most 2,000.                                                        |
-| `cursor`     | `string`           | The last answer's `nextCursor`, with the other options unchanged.                                        |
+| `cursor`     | `string`           | The last answer's `nextCursor`, with the other options unchanged. Left out or null: the first page.      |
 
 It gives `{ hostId, buckets, nextCursor }`. A page never ends inside a quarter hour, so it can hold a few rows more than `limit`; read on until `nextCursor` is null.
 
