@@ -8,7 +8,12 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react'
-import { DIFFS_TAG_NAME, type FileDiffMetadata, type SelectedLineRange } from '@pierre/diffs'
+import {
+  DIFFS_TAG_NAME,
+  type DiffLineAnnotation,
+  type FileDiffMetadata,
+  type SelectedLineRange,
+} from '@pierre/diffs'
 import {
   ArrowDown01Icon,
   ArrowUp01Icon,
@@ -26,6 +31,8 @@ import {
   extractDiffChangeRefs,
   type DiffChangeRef,
 } from '@shared/diff-change'
+import type { ChangedFile, PullRequest } from '@shared/git'
+import type { PullRequestDiscussionThread } from '@shared/git-discussions'
 import { prepareDiffTabView } from '@shared/inline-diff-model'
 import { mediaKindOfName } from '@shared/media'
 import { buildSplitLayout } from '@shared/split-diff'
@@ -36,6 +43,7 @@ import {
   type SplitTextSelection,
 } from '@shared/split-diff-selection'
 import type { ShownDiffEncoding } from '@shared/text-encoding'
+import { emitAppEvent } from '@renderer/app/events'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Button } from '@renderer/components/ui/button'
 import {
@@ -46,12 +54,19 @@ import {
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { handOffDiscussionText } from '@renderer/features/git/hand-off'
+import { PrDiscussionThread } from '@renderer/features/git/pane/pr-discussion-thread'
+import {
+  discussionsForFile,
+  usePullRequestDiscussionsByUrl,
+} from '@renderer/features/git/pane/pr-discussions-data'
 import { GitNotice } from '@renderer/features/git/parts/bar'
 import { LineCounts } from '@renderer/features/git/parts/counts'
+import { LinkSessionContext } from '@renderer/features/session/open-link'
 import { useWideEnough } from '@renderer/features/session/markdown/use-wide-enough'
 import { PaneContext, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
-import { isMac } from '@renderer/lib/platform'
+import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { setFileDiffStyle, useFileDiffStyle, type DiffStyle } from '@renderer/stores/diff-style'
 import {
   diffId,
@@ -81,6 +96,13 @@ import { PathCopy } from './file-header'
 import { useNoteSendAvailability } from './file-note-send'
 import { DiffAskBar } from './diff-ask-bar'
 import { diffChanges, rowsOfChange } from './diff-changes'
+import {
+  anchorFileDiscussions,
+  discussionOverviewMarks,
+  hasDiscussionOutsideHunks,
+  toUnifiedLineAnnotations,
+  type DiffDiscussionMark,
+} from './diff-discussions'
 import { DiffFindBar } from './diff-find-bar'
 import { DiffImagesView, type ImageLayout } from './diff-images'
 import { onlyWhitespaceDiffers, useParsedDiffTab } from './diff-nav'
@@ -97,6 +119,7 @@ import {
   dropLanding,
   useChangeStepper,
   useDiffFiles,
+  useRegisterDiffStepper,
   useStepKeys,
   type ChangeStepper,
   type DiffFiles,
@@ -115,6 +138,7 @@ import {
   type DiffPartialControl,
   type DiffRevertControl,
   type SplitDiffHandle,
+  type SplitDiffNoteSpec,
 } from './split-diff'
 import { UnifiedDiffActions } from './unified-diff-actions'
 import { useDiffImages } from './use-diff-images'
@@ -127,7 +151,6 @@ const FROM_PANEL = { fromPanel: true }
 const NO_EXPANDED_FOLDS: ReadonlySet<string> = new Set()
 // Two columns of code need this much room; a narrower view has one, whatever was chosen.
 const SPLIT_MIN_WIDTH = 720
-const PREVIOUS_KEYS = isMac ? '\u21e7F7' : 'Shift+F7'
 const REVERT_UNDO_MS = 6_000
 
 interface RevertToastState {
@@ -189,15 +212,18 @@ export function DiffPreview({
   projectPath,
   panel,
   tab,
+  onNavigateFile,
   readOnly = false,
 }: {
   projectPath: string
   panel?: string
   tab: Extract<DocTab, { kind: 'diff' }>
+  /** Overrides cross-file F7 stepping when embedded inside a split Git pane instead of a tab. */
+  onNavigateFile?: (file: ChangedFile) => void
   readOnly?: boolean
 }) {
   const { t } = useTranslation('files')
-  const { path, oldPath, ref, baseRef, projectFile, repoPath, toWorkingTree } = tab
+  const { path, oldPath, ref, baseRef, prUrl, projectFile, repoPath, toWorkingTree } = tab
   const key = diffKey(projectPath, diffId(tab))
   const view = useFilesStore((s) => s.diffs[key] ?? UNREAD)
   const hasDirtyEditor = useFilesStore((s) => hasDirtyEditorForDiff(s.open, projectPath, tab))
@@ -208,11 +234,12 @@ export function DiffPreview({
       oldPath,
       ref,
       ...(baseRef && { baseRef }),
+      ...(prUrl && { prUrl }),
       projectFile,
       ...(repoPath && { repoPath }),
       ...(toWorkingTree && { toWorkingTree }),
     })
-  }, [projectPath, path, oldPath, ref, baseRef, projectFile, repoPath, toWorkingTree])
+  }, [projectPath, path, oldPath, ref, baseRef, prUrl, projectFile, repoPath, toWorkingTree])
   const { result, error } = view
   const tabView = useMemo(() => prepareDiffTabView(result, error), [result, error])
   const parsed = useParsedDiffTab(result?.path ?? path, oldPath, tabView)
@@ -427,7 +454,12 @@ export function DiffPreview({
 
   const root = useRef<HTMLDivElement>(null)
   const stepper = useRef<ChangeStepper | null>(null)
-  const files = useDiffFiles(projectPath, tab, panel !== undefined)
+  const files = useDiffFiles(
+    projectPath,
+    tab,
+    panel !== undefined || onNavigateFile !== undefined,
+    onNavigateFile,
+  )
   const step = useCallback(
     (direction: StepDirection) => {
       if (stepper.current?.step(direction)) return
@@ -481,6 +513,7 @@ export function DiffPreview({
           projectPath={projectPath}
           panel={panel}
           diff={tab}
+          viewRef={root}
           findTarget={findTarget}
           files={files}
           stepperRef={stepper}
@@ -503,6 +536,7 @@ export function DiffPreview({
           <Bar
             projectPath={projectPath}
             diff={tab}
+            viewRef={root}
             files={files}
             onStep={step}
             encoding={encoding}
@@ -593,6 +627,7 @@ function DiffFileName({ path, oldPath }: { path: string; oldPath: string | null 
 function Bar({
   projectPath,
   diff,
+  viewRef,
   files,
   encoding,
   counts,
@@ -607,6 +642,7 @@ function Bar({
 }: {
   projectPath: string
   diff: DiffTarget
+  viewRef: RefObject<HTMLDivElement | null>
   files: DiffFiles
   encoding?: ShownDiffEncoding
   counts?: ReactNode
@@ -623,9 +659,12 @@ function Bar({
   onToggleAsk?: () => void
 }) {
   const { t } = useTranslation('files')
+  const previousShortcut = useFormattedShortcut('gitPreviousChange')
+  const nextShortcut = useFormattedShortcut('gitNextChange')
   const inFile = (end: number) => changes > 0 && current !== end
   const back = inFile(0) || files.previous !== null
   const on = inFile(changes - 1) || files.next !== null
+  useRegisterDiffStepper(viewRef, back, on, onStep)
   const hasStepper = changes > 0 || back || on
   return (
     <PaneContext
@@ -643,7 +682,7 @@ function Bar({
               {/* Kept focusable at either end, so the keyboard's focus stays where it was. */}
               <PanelButton
                 label={t('diff.previous')}
-                shortcut={PREVIOUS_KEYS}
+                shortcut={previousShortcut}
                 unavailable={!back}
                 onClick={() => onStep(-1)}
               >
@@ -651,7 +690,7 @@ function Bar({
               </PanelButton>
               <PanelButton
                 label={t('diff.next')}
-                shortcut="F7"
+                shortcut={nextShortcut}
                 unavailable={!on}
                 onClick={() => onStep(1)}
               >
@@ -811,6 +850,7 @@ function Changes({
   projectPath,
   panel,
   diff,
+  viewRef,
   findTarget,
   files,
   stepperRef,
@@ -831,6 +871,7 @@ function Changes({
   projectPath: string
   panel?: string
   diff: DiffTarget
+  viewRef: RefObject<HTMLDivElement | null>
   findTarget: string
   files: DiffFiles
   /** Where the tab finds the way through this file's changes. */
@@ -855,12 +896,22 @@ function Changes({
   hasRevertToast: boolean
 }) {
   const { t } = useTranslation(['files', 'composer'])
+  const { t: tGit } = useTranslation('git')
   const bodyRef = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const splitRef = useRef<SplitDiffHandle | null>(null)
   const sessionId = panel ? panelSession(panel) : null
   const availability = useNoteSendAvailability(sessionId)
   const maximized = useViewStore((s) => s.sidePaneMaximized)
+  const repoPath = diff.repoPath ?? projectPath
+  const prUrl = diff.prUrl ?? null
+  const currentPr = useGitStore((s) => (prUrl ? (s.currentPr[repoPath] ?? null) : null))
+  const discussionsState = usePullRequestDiscussionsByUrl(
+    repoPath,
+    prUrl,
+    currentPr?.headOid ?? diff.ref ?? null,
+    prUrl !== null,
+  )
   const [selected, setSelected] = useState<SelectedLineRange | null>(null)
   const [splitTextSelection, setSplitTextSelection] = useState<SplitTextSelection | null>(null)
   const [domSelection, setDomSelection] = useState<DiffDomSelection | null>(null)
@@ -899,6 +950,146 @@ function Changes({
   // A file with one side has nothing to lay beside it.
   const oneSided = fileDiff.type === 'new' || fileDiff.type === 'deleted'
   const isSplit = wide && !oneSided && chosen === 'split'
+  const fileDiscussions = useMemo(() => {
+    const threads = discussionsState.data?.threads
+    if (!prUrl || !threads || threads.length === 0) return []
+    return discussionsForFile(threads, diff.path, diff.oldPath)
+  }, [discussionsState.data?.threads, prUrl, diff.path, diff.oldPath])
+  const anchoredDiscussions = useMemo(
+    () => anchorFileDiscussions(fileDiscussions, fileDiff),
+    [fileDiscussions, fileDiff],
+  )
+  const discussionById = useMemo(
+    () => new Map(anchoredDiscussions.map((item) => [item.thread.id, item.thread])),
+    [anchoredDiscussions],
+  )
+  const discussionMarks = useMemo(
+    () => discussionOverviewMarks(anchoredDiscussions, fileDiff, changes, isSplit),
+    [anchoredDiscussions, fileDiff, changes, isSplit],
+  )
+  const splitNotes = useMemo<SplitDiffNoteSpec[]>(
+    () =>
+      anchoredDiscussions.map((item) => ({
+        key: item.thread.id,
+        side: item.side,
+        lineNumber: item.lineNumber,
+        initialHeight: item.thread.resolved ? 27 : 136,
+      })),
+    [anchoredDiscussions],
+  )
+  const unifiedAnnotations = useMemo(
+    () => (isSplit ? undefined : toUnifiedLineAnnotations(anchoredDiscussions)),
+    [isSplit, anchoredDiscussions],
+  )
+  const expandUnchangedForDiscussions = useMemo(
+    () => !isSplit && hasDiscussionOutsideHunks(anchoredDiscussions, fileDiff),
+    [isSplit, anchoredDiscussions, fileDiff],
+  )
+
+  const prForHandOff = useMemo<PullRequest | null>(() => {
+    if (!prUrl) return null
+    if (currentPr && currentPr.url === prUrl) return currentPr
+    const numMatch = /\/(?:pull|merge_requests)\/(\d+)\/?$/.exec(prUrl)
+    if (!numMatch) return null
+    const provider =
+      discussionsState.data?.provider ?? (prUrl.includes('/merge_requests/') ? 'gitlab' : 'github')
+    return {
+      provider,
+      url: prUrl,
+      owner: '',
+      repo: '',
+      number: Number(numMatch[1]),
+      title: '',
+      state: 'open',
+      head: '',
+      base: '',
+      checks: { state: 'none', passed: 0, failed: 0, pending: 0, runs: [] },
+      review: null,
+      mergeable: 'unknown',
+      updatedAt: 0,
+      author: null,
+      createdAt: 0,
+      mergedAt: null,
+      closedAt: null,
+      additions: 0,
+      deletions: 0,
+      changedFiles: 0,
+    }
+  }, [prUrl, currentPr, discussionsState.data?.provider])
+
+  const handleDiscussionHandOff = useCallback(
+    (thread: PullRequestDiscussionThread) => {
+      if (!prForHandOff) return
+      const text = handOffDiscussionText(prForHandOff, thread, tGit)
+      if (text) emitAppEvent({ kind: 'insert-into-composer', sessionId, text })
+    },
+    [prForHandOff, sessionId, tGit],
+  )
+
+  const renderSplitNote = useCallback(
+    (key: string) => {
+      const thread = discussionById.get(key)
+      if (!thread || !prUrl) return null
+      return (
+        <LinkSessionContext value={sessionId}>
+          <PrDiscussionThread
+            projectPath={repoPath}
+            prUrl={prUrl}
+            thread={thread}
+            foldWhenResolved
+            onHandOff={prForHandOff ? handleDiscussionHandOff : undefined}
+          />
+        </LinkSessionContext>
+      )
+    },
+    [discussionById, prUrl, sessionId, repoPath, prForHandOff, handleDiscussionHandOff],
+  )
+
+  const renderUnifiedAnnotation = useCallback(
+    (annotation: DiffLineAnnotation<PullRequestDiscussionThread>) => {
+      const thread = annotation.metadata
+      if (!thread || !prUrl) return null
+      return (
+        <div className="ksd__note-unified">
+          <LinkSessionContext value={sessionId}>
+            <PrDiscussionThread
+              projectPath={repoPath}
+              prUrl={prUrl}
+              thread={thread}
+              foldWhenResolved
+              onHandOff={prForHandOff ? handleDiscussionHandOff : undefined}
+            />
+          </LinkSessionContext>
+        </div>
+      )
+    },
+    [prUrl, sessionId, repoPath, prForHandOff, handleDiscussionHandOff],
+  )
+
+  const handleGoToDiscussion = useCallback(
+    (mark: DiffDiscussionMark) => {
+      if (isSplit) {
+        splitRef.current?.scrollToLine(mark.side, mark.lineNumber)
+        return
+      }
+      const viewport = scroller.current
+      if (!viewport) return
+      const el = viewport.querySelector<HTMLElement>(`[data-thread-id="${CSS.escape(mark.id)}"]`)
+      if (el) {
+        const rect = el.getBoundingClientRect()
+        const bounds = viewport.getBoundingClientRect()
+        viewport.scrollTop = Math.max(
+          0,
+          viewport.scrollTop + rect.top - bounds.top - bounds.height / 3,
+        )
+        return
+      }
+      const ratio = mark.top / 100
+      viewport.scrollTop = Math.max(0, ratio * viewport.scrollHeight - viewport.clientHeight / 3)
+    },
+    [isSplit],
+  )
+
   const stepper = useChangeStepper(projectPath, diff, scroller, changes, splitRef, isSplit)
   useLayoutEffect(() => {
     stepperRef.current = stepper
@@ -1440,6 +1631,7 @@ function Changes({
       <Bar
         projectPath={projectPath}
         diff={diff}
+        viewRef={viewRef}
         files={files}
         encoding={encoding}
         layout={wide && !oneSided && <DiffStyleToggle />}
@@ -1498,9 +1690,20 @@ function Changes({
               onFindSummary={handleFindSummary}
               controllerRef={splitRef}
               scrollerRef={scroller}
+              notes={splitNotes.length > 0 ? splitNotes : undefined}
+              renderNote={splitNotes.length > 0 ? renderSplitNote : undefined}
               revert={revertControl}
               partial={partialControl}
-              overview={<DiffOverview changes={changes} split gone={false} onGoTo={stepper.goTo} />}
+              overview={
+                <DiffOverview
+                  changes={changes}
+                  split
+                  gone={false}
+                  onGoTo={stepper.goTo}
+                  discussions={discussionMarks.length > 0 ? discussionMarks : undefined}
+                  onGoToDiscussion={handleGoToDiscussion}
+                />
+              }
             />
           ) : (
             <>
@@ -1518,6 +1721,17 @@ function Changes({
                   selected={selected}
                   onSelect={onSelect}
                   onDrawn={handleUnifiedDrawn}
+                  lineAnnotations={
+                    unifiedAnnotations && unifiedAnnotations.length > 0
+                      ? unifiedAnnotations
+                      : undefined
+                  }
+                  renderAnnotation={
+                    unifiedAnnotations && unifiedAnnotations.length > 0
+                      ? renderUnifiedAnnotation
+                      : undefined
+                  }
+                  expandUnchanged={expandUnchangedForDiscussions}
                 />
                 {(revertControl || partialControl) && (
                   <UnifiedDiffActions
@@ -1535,6 +1749,8 @@ function Changes({
                 split={false}
                 gone={fileDiff.type === 'deleted'}
                 onGoTo={stepper.goTo}
+                discussions={discussionMarks.length > 0 ? discussionMarks : undefined}
+                onGoToDiscussion={handleGoToDiscussion}
               />
             </>
           )}

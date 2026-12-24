@@ -909,6 +909,12 @@
       "running": "这个 PR 正在合并",
       "notUser": "只有你本人能在 Kettu 窗口或已配对的设备上合并 PR"
     },
+    "discussions": {
+      "notUser": "只有你本人能在 Kettu 窗口或已配对的设备上回复或解决讨论",
+      "notFound": "这条讨论不属于当前 PR",
+      "stale": "PR 在你查看之后有变化，请刷新后再试",
+      "failed": "没能更新这条 PR 讨论"
+    },
     "failure": {
       "timeout": "超时",
       "notFound": "找不到命令",

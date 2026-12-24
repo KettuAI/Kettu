@@ -157,6 +157,8 @@ export type GitDialog =
       log: string
     }
   | { kind: 'init' }
+  | { kind: 'switchBranch' }
+  | { kind: 'newBranch' }
   | { kind: 'log' }
 
 /** The Git pane's pages. */

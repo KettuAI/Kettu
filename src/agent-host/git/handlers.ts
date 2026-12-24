@@ -148,6 +148,20 @@ export function gitHandlers(deps: GitHandlerDeps): Pick<Handlers, GitMethod> {
       gitProjectCall(projectPath, (g, p) => g.checkFailures(p, url)),
     'git.pullRequestFiles': ({ projectPath, url }) =>
       gitProjectCall(projectPath, (g, p) => g.pullRequestFiles(p, url)),
+    'git.pullRequestDiscussions': ({ projectPath, url }) =>
+      gitProjectCall(projectPath, (g, p) => g.pullRequestDiscussions(p, url)),
+    'git.replyPullRequestDiscussion': ({ projectPath, ...request }, { portId }) => {
+      if (!isUserPort(portId)) {
+        throw new HostError('forbidden', t('git.discussions.notUser'))
+      }
+      return gitProjectCall(projectPath, (g, p) => g.replyPullRequestDiscussion(p, request))
+    },
+    'git.resolvePullRequestDiscussion': ({ projectPath, ...request }, { portId }) => {
+      if (!isUserPort(portId)) {
+        throw new HostError('forbidden', t('git.discussions.notUser'))
+      }
+      return gitProjectCall(projectPath, (g, p) => g.resolvePullRequestDiscussion(p, request))
+    },
     'git.commit': ({ projectPath, oid }) => gitProjectCall(projectPath, (g, p) => g.commit(p, oid)),
     'git.changes': ({ projectPath }) => gitProjectCall(projectPath, (g, p) => g.changes(p)),
     'git.commitMessage': ({ projectPath, paths, partialFiles }) =>
@@ -172,8 +186,8 @@ export function gitHandlers(deps: GitHandlerDeps): Pick<Handlers, GitMethod> {
         g.diffImages(p, path, oldPath, ref, baseRef, toWorkingTree),
       ),
     'git.branches': ({ projectPath }) => gitProjectCall(projectPath, (g, p) => g.branches(p)),
-    'git.graph': ({ projectPath, limit, skip, head }) =>
-      gitProjectCall(projectPath, (g, p) => g.graph(p, { limit, skip, head })),
+    'git.graph': ({ projectPath, limit, skip, head, ref, stats }) =>
+      gitProjectCall(projectPath, (g, p) => g.graph(p, { limit, skip, head, ref, stats })),
     'git.switchBranch': ({ projectPath, branch, create, ...options }) =>
       gitProjectCall(projectPath, (g, p) => g.switchBranch(p, branch, create, options)),
     'git.createBranchWorktree': ({ projectPath, ...params }) =>

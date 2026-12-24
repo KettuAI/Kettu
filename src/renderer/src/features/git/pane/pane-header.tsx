@@ -113,6 +113,7 @@ export function PaneHeader({
                 <button
                   ref={anchor}
                   type="button"
+                  data-git-pane-branch={status.projectPath}
                   aria-haspopup="dialog"
                   aria-expanded={switching}
                   onClick={() => setSwitching(true)}
@@ -169,7 +170,7 @@ const fetchNow = (projectPath: string): void => {
 }
 
 /** Says that the last fetch failed, with git's reason in the tooltip; a click tries again. */
-function FetchFailed({ status }: { status: GitStatus }) {
+export function FetchFailed({ status }: { status: GitStatus }) {
   const { t } = useTranslation('git')
   const failed = useGitStore((s) => s.failed[status.projectPath] ?? null)
   if (failed?.kind !== 'fetch' || failed.busy) return null
@@ -201,7 +202,16 @@ function resumableKindOf(operation: GitStatus['operation']): GitResumableOperati
 }
 
 /** What is needed now and then: page actions, fetching, copying and opening elsewhere. */
-function MoreMenu({ status, more }: { status: GitStatus; more?: ReactNode }) {
+export function MoreMenu({
+  status,
+  more,
+  hideFetch = false,
+}: {
+  status: GitStatus
+  more?: ReactNode
+  /** Omits the Fetch item when a dedicated Fetch button sits beside the menu (maximized bar). */
+  hideFetch?: boolean
+}) {
   const { t } = useTranslation('git')
   const now = useNow()
   const sessionId = useLinkSessionId()
@@ -279,25 +289,29 @@ function MoreMenu({ status, more }: { status: GitStatus; more?: ReactNode }) {
             <DropdownMenuSeparator />
           </>
         )}
-        <Tooltip>
-          <TooltipTrigger render={<div />}>
-            <DropdownMenuItem
-              disabled={!remote || running !== null}
-              onClick={() => fetchNow(projectPath)}
-            >
-              <Glyph icon={RefreshIcon} />
-              {t('sync.fetch')}
-            </DropdownMenuItem>
-          </TooltipTrigger>
-          <TooltipContent side="left">
-            {!remote
-              ? t('reason.noRemote')
-              : running
-                ? t('sync.waiting')
-                : fetchedText(status, now, t)}
-          </TooltipContent>
-        </Tooltip>
-        <DropdownMenuSeparator />
+        {!hideFetch && (
+          <>
+            <Tooltip>
+              <TooltipTrigger render={<div />}>
+                <DropdownMenuItem
+                  disabled={!remote || running !== null}
+                  onClick={() => fetchNow(projectPath)}
+                >
+                  <Glyph icon={RefreshIcon} />
+                  {t('sync.fetch')}
+                </DropdownMenuItem>
+              </TooltipTrigger>
+              <TooltipContent side="left">
+                {!remote
+                  ? t('reason.noRemote')
+                  : running
+                    ? t('sync.waiting')
+                    : fetchedText(status, now, t)}
+              </TooltipContent>
+            </Tooltip>
+            <DropdownMenuSeparator />
+          </>
+        )}
         {command && (
           <DropdownMenuItem onClick={() => void copyOrTell(command)}>
             <Glyph icon={Copy01Icon} />

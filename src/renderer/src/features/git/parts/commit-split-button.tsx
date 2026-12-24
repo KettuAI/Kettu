@@ -17,7 +17,7 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { formatShortcut } from '@renderer/lib/platform'
+import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { cn } from '@renderer/lib/utils'
 import { setCommitAction, useCommitAction } from '@renderer/stores/git-commit-action'
 import { GitButton } from './button'
@@ -88,6 +88,8 @@ export function CommitSplitButton({
   className,
 }: CommitSplitButtonProps) {
   const { t } = useTranslation('git')
+  const commitShortcut = useFormattedShortcut('gitCommit')
+  const commitAndPushShortcut = useFormattedShortcut('gitCommitAndPush')
   const remembered = useCommitAction(projectPath)
   const plan = planCommitActions({ status, pr, gh, glab, remembered })
   const { active, prKind, items } = plan
@@ -113,8 +115,8 @@ export function CommitSplitButton({
 
   const shortcutFor = (action: CommitAction): string | null => {
     if (variant !== 'execute' || !items[action].enabled) return null
-    if (action === active) return formatShortcut('Mod+Enter')
-    if (action === 'push') return formatShortcut('Shift+Mod+Enter')
+    if (action === 'commit') return commitShortcut
+    if (action === 'push') return commitAndPushShortcut
     return null
   }
 

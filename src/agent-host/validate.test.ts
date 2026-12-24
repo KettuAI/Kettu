@@ -3555,6 +3555,26 @@ describe('computer use requests', () => {
       skip: 20,
       head: false,
     })
+    expect(
+      posix['git.graph']({ projectPath: '/p', ref: 'refs/heads/feat/refund', stats: true }),
+    ).toEqual({
+      projectPath: '/p',
+      ref: 'refs/heads/feat/refund',
+      stats: true,
+    })
+    expect(
+      posix['git.graph']({ projectPath: '/p', ref: 'refs/remotes/origin/feat/search' }),
+    ).toEqual({
+      projectPath: '/p',
+      ref: 'refs/remotes/origin/feat/search',
+    })
+    expect(
+      posix['git.graph']({ projectPath: '/p', ref: 'refs/tags/v1.1.0', stats: false }),
+    ).toEqual({
+      projectPath: '/p',
+      ref: 'refs/tags/v1.1.0',
+      stats: false,
+    })
     rejects(() => posix['git.graph']({}))
     rejects(() => posix['git.graph']({ projectPath: 'relative/path' }))
     rejects(() => posix['git.graph']({ projectPath: '/p', limit: 0 }))
@@ -3568,6 +3588,14 @@ describe('computer use requests', () => {
     rejects(() => posix['git.graph']({ projectPath: '/p', skip: '0' }))
     rejects(() => posix['git.graph']({ projectPath: '/p', head: 'true' }))
     rejects(() => posix['git.graph']({ projectPath: '/p', head: 1 }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', ref: '--all' }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', ref: 'HEAD' }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', ref: 'refs/heads/-flag' }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', ref: 'refs/heads/a..b' }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', ref: 'refs/remotes/origin' }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', ref: 'refs/stash' }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', ref: 123 }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', stats: 'true' }))
   })
 
   it('validates git.commitAuthorAvatars with bounded commits and non-empty emails', () => {
@@ -3646,6 +3674,40 @@ describe('computer use requests', () => {
       projectPath: '/p',
       url: gitlab,
     })
+    expect(
+      posix['git.pullRequestDiscussions']({ projectPath: '/p', url: github, extra: 1 }),
+    ).toEqual({
+      projectPath: '/p',
+      url: github,
+    })
+    expect(
+      posix['git.replyPullRequestDiscussion']({
+        projectPath: '/p',
+        url: github,
+        threadId: 'PRRT_kwDO_1==',
+        body: 'Fixed now.',
+        extra: 1,
+      }),
+    ).toEqual({
+      projectPath: '/p',
+      url: github,
+      threadId: 'PRRT_kwDO_1==',
+      body: 'Fixed now.',
+    })
+    expect(
+      posix['git.resolvePullRequestDiscussion']({
+        projectPath: '/p',
+        url: gitlab,
+        threadId: '6a9c1750b37d513a',
+        resolved: true,
+        extra: 1,
+      }),
+    ).toEqual({
+      projectPath: '/p',
+      url: gitlab,
+      threadId: '6a9c1750b37d513a',
+      resolved: true,
+    })
     for (const change of [
       { headOid: undefined },
       { headOid: 'abcdef1' },
@@ -3667,6 +3729,34 @@ describe('computer use requests', () => {
     ]) {
       rejects(() => posix['git.checkFailures'](bad))
       rejects(() => posix['git.pullRequestFiles'](bad))
+      rejects(() => posix['git.pullRequestDiscussions'](bad))
+    }
+    const reply = { projectPath: '/p', url: github, threadId: 'PRRT_1', body: 'ok' }
+    for (const bad of [
+      { projectPath: 'relative' },
+      { url: 'https://github.com/me/app/issues/39' },
+      { threadId: '' },
+      { threadId: '-f' },
+      { threadId: '../escape' },
+      { threadId: 'has space' },
+      { threadId: 'a'.repeat(129) },
+      { body: '' },
+      { body: '   \n\t ' },
+      { body: 'a\0b' },
+      { body: 'x'.repeat(65_537) },
+    ]) {
+      rejects(() => posix['git.replyPullRequestDiscussion']({ ...reply, ...bad }))
+    }
+    const resolve = { projectPath: '/p', url: github, threadId: 'PRRT_1', resolved: true }
+    for (const bad of [
+      { projectPath: 'relative' },
+      { url: 'https://github.com/me/app/issues/39' },
+      { threadId: '-bad' },
+      { threadId: 'a..b' },
+      { resolved: 'true' },
+      { resolved: undefined },
+    ]) {
+      rejects(() => posix['git.resolvePullRequestDiscussion']({ ...resolve, ...bad }))
     }
     const baseOid = 'b'.repeat(40)
     expect(

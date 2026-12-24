@@ -6590,6 +6590,7 @@
       "sessions": "Sessions",
       "composer": "Composer",
       "terminal": "Terminal",
+      "git": "Git",
       "inApp": "In app"
     },
     "global": {
@@ -6688,6 +6689,22 @@
       "toggleTerminal": {
         "name": "Show or hide terminal",
         "description": "Toggle the built-in terminal for the current workspace."
+      },
+      "gitCommit": {
+        "name": "Commit",
+        "description": "Commit ticked changes while the Git pane has focus."
+      },
+      "gitCommitAndPush": {
+        "name": "Commit and push",
+        "description": "Commit ticked changes and push while the Git pane has focus."
+      },
+      "gitNextChange": {
+        "name": "Next change",
+        "description": "Jump to the next change in the open diff tab, continuing to the next file at the end."
+      },
+      "gitPreviousChange": {
+        "name": "Previous change",
+        "description": "Jump to the previous change in the open diff tab, continuing to the previous file at the start."
       }
     },
     "builtin": {

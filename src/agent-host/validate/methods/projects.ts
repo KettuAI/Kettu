@@ -58,6 +58,8 @@ import {
   fullObjectId,
   mergeMethod,
   mergeUrl,
+  discussionThreadId,
+  discussionReplyBody,
   gitPaths,
   gitPath,
   gitChangeEntries,
@@ -80,6 +82,7 @@ import { MAX_BRANCH_LENGTH } from '@shared/branch-name'
 import { switchBranchNameProblem } from '@shared/git-switch'
 import {
   isRepositoryName,
+  isValidGraphRef,
   GIT_COMMIT_AVATAR_MAX_EMAIL_CHARS,
   GIT_COMMIT_AVATAR_MAX_EMAILS_PER_ENTRY,
   GIT_COMMIT_AVATAR_MAX_ENTRIES,
@@ -730,6 +733,28 @@ export function projectsValidators(
       const o = fields(params)
       return { projectPath: absolutePath(o, 'projectPath', platform), url: mergeUrl(o, 'url') }
     },
+    'git.pullRequestDiscussions': (params) => {
+      const o = fields(params)
+      return { projectPath: absolutePath(o, 'projectPath', platform), url: mergeUrl(o, 'url') }
+    },
+    'git.replyPullRequestDiscussion': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        url: mergeUrl(o, 'url'),
+        threadId: discussionThreadId(o, 'threadId'),
+        body: discussionReplyBody(o, 'body'),
+      }
+    },
+    'git.resolvePullRequestDiscussion': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        url: mergeUrl(o, 'url'),
+        threadId: discussionThreadId(o, 'threadId'),
+        resolved: flag(o, 'resolved'),
+      }
+    },
     'git.commit': (params) => {
       const o = fields(params)
       return { projectPath: absolutePath(o, 'projectPath', platform), oid: objectId(o, 'oid') }
@@ -836,11 +861,29 @@ export function projectsValidators(
         }
         head = o.head
       }
+      let ref: string | undefined
+      if (o.ref !== undefined) {
+        if (typeof o.ref !== 'string' || !isValidGraphRef(o.ref)) {
+          throw invalidParams(
+            'ref must be a valid refs/heads/*, refs/remotes/*, or refs/tags/* ref',
+          )
+        }
+        ref = o.ref
+      }
+      let stats: boolean | undefined
+      if (o.stats !== undefined) {
+        if (typeof o.stats !== 'boolean') {
+          throw invalidParams('stats must be a boolean')
+        }
+        stats = o.stats
+      }
       return {
         projectPath,
         ...(limit === undefined ? {} : { limit }),
         ...(skip === undefined ? {} : { skip }),
         ...(head === undefined ? {} : { head }),
+        ...(ref === undefined ? {} : { ref }),
+        ...(stats === undefined ? {} : { stats }),
       }
     },
     'git.switchBranch': (params) => {

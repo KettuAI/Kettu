@@ -469,6 +469,7 @@ import type {
   MemoryProvidersUpdate,
   MemoryScope,
 } from './memory'
+import type { GitDiscussionsContract } from './git-discussions'
 import { GIT_COMMIT_ACTION_METHODS } from './git'
 import type {
   BranchGraphPage,
@@ -2404,6 +2405,7 @@ export interface HostContract
     PluginContract,
     ArtifactEditsContract,
     GitDiffContract,
+    GitDiscussionsContract,
     GitSwitchContract,
     GitStashContract,
     GitCommitActionContract {
@@ -4386,7 +4388,14 @@ export interface HostContract
   'git.branches': { params: { projectPath: string }; result: BranchList }
   // Read-only paginated commit graph across branches, tags, and HEAD (or HEAD first-parent when `head` is true).
   'git.graph': {
-    params: { projectPath: string; limit?: number; skip?: number; head?: boolean }
+    params: {
+      projectPath: string
+      limit?: number
+      skip?: number
+      head?: boolean
+      ref?: string
+      stats?: boolean
+    }
     result: BranchGraphPage
   }
   // Pushes the branch, which has no upstream yet, to one of the repository's remotes and tracks it.
@@ -5824,6 +5833,9 @@ export const HOST_METHODS = [
   'git.mergePullRequest',
   'git.checkFailures',
   'git.pullRequestFiles',
+  'git.pullRequestDiscussions',
+  'git.replyPullRequestDiscussion',
+  'git.resolvePullRequestDiscussion',
   'git.commit',
   'git.changes',
   'git.commitMessage',

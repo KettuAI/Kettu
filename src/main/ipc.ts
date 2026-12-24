@@ -150,6 +150,7 @@ import { createLogger } from './log'
 import { parseActionBatch } from './action-records'
 import { clearVerboseRecords } from './app-log'
 import { registerCrashIpc } from './crash-ipc'
+import { registerGitMenuIpc } from './git-menu'
 import type { MediaGrants } from './media'
 import { copyImage, openExternalMedia, revealMedia, saveMediaAs } from './media-actions'
 import { requestQuitByShortcut } from './menu'
@@ -2660,6 +2661,7 @@ export function registerIpcHandlers({
   registerWindowReloadIpc((window) => {
     reloadMainWindow(window, (target) => browserViews.hideWindow(target))
   })
+  registerGitMenuIpc(on)
 
   on('app:quit-shortcut', (event) => {
     if (process.platform === 'darwin') return

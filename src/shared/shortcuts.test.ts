@@ -1218,3 +1218,111 @@ describe('area capture shortcut conflicts', () => {
     })
   })
 })
+
+describe('Git menu and diff shortcuts (#11102)', () => {
+  it('registers commit, commit-and-push, next change, and previous change in the git group', () => {
+    expect(CUSTOMIZABLE_SHORTCUT_IDS.slice(-4)).toEqual([
+      'gitCommit',
+      'gitCommitAndPush',
+      'gitNextChange',
+      'gitPreviousChange',
+    ])
+
+    for (const desktop of [true, false]) {
+      const list = buildShortcutList({ sendKey: 'enter', desktop })
+      expect(list.filter((row) => row.group === 'git')).toEqual([
+        { group: 'git', action: 'gitCommit', keys: 'Mod+Enter' },
+        { group: 'git', action: 'gitCommitAndPush', keys: 'Mod+Shift+Enter' },
+        { group: 'git', action: 'gitNextChange', keys: 'F7' },
+        { group: 'git', action: 'gitPreviousChange', keys: 'Shift+F7' },
+      ])
+    }
+
+    expect(formatShortcutForPlatform('Mod+Enter', 'darwin')).toBe('⌘↩')
+    expect(formatShortcutForPlatform('Mod+Shift+Enter', 'darwin')).toBe('⇧⌘↩')
+    expect(formatShortcutForPlatform('F7', 'darwin')).toBe('F7')
+    expect(formatShortcutForPlatform('Shift+F7', 'darwin')).toBe('⇧F7')
+    expect(formatShortcutForPlatform('Mod+Enter', 'win32')).toBe('Ctrl+Enter')
+    expect(formatShortcutForPlatform('Mod+Shift+Enter', 'win32')).toBe('Ctrl+Shift+Enter')
+    expect(toElectronAccelerator('Mod+Enter', 'darwin')).toBe('Cmd+Enter')
+    expect(toElectronAccelerator('Mod+Shift+Enter', 'darwin')).toBe('Shift+Cmd+Enter')
+  })
+
+  it('never registers macOS menu accelerators and stays isolated from the composer', () => {
+    const gitIds = ['gitCommit', 'gitCommitAndPush', 'gitNextChange', 'gitPreviousChange'] as const
+    for (const id of gitIds) {
+      expect(menuRegistersAcceleratorOnMac(id)).toBe(false)
+      expect(menuRegistersAcceleratorOnMac(id, { [id]: 'Mod+Alt+G' })).toBe(false)
+    }
+
+    const base = {
+      recording: false,
+      inTerminal: false,
+      inCodeEditor: false,
+      inTextInput: false,
+      inComposer: false,
+    }
+    for (const id of ['gitCommit', 'gitCommitAndPush'] as const) {
+      const keys = resolveShortcut(id)
+      expect(
+        shouldAllowShortcutInFocus(id, keys, { ...base, inComposer: true }, 'darwin', false),
+      ).toBe(false)
+      expect(
+        shouldAllowShortcutInFocus(id, keys, { ...base, inTerminal: true }, 'darwin', false),
+      ).toBe(false)
+      expect(
+        shouldAllowShortcutInFocus(id, keys, { ...base, inCodeEditor: true }, 'darwin', false),
+      ).toBe(false)
+      expect(
+        shouldAllowShortcutInFocus(id, keys, { ...base, inGitPane: false }, 'darwin', false),
+      ).toBe(false)
+      expect(
+        shouldAllowShortcutInFocus(id, keys, { ...base, inGitPane: true }, 'darwin', false),
+      ).toBe(true)
+      expect(
+        shouldAllowShortcutInFocus(
+          id,
+          keys,
+          { ...base, inGitPane: true, recording: true },
+          'darwin',
+          false,
+        ),
+      ).toBe(false)
+    }
+    for (const id of ['gitNextChange', 'gitPreviousChange'] as const) {
+      const keys = resolveShortcut(id)
+      expect(
+        shouldAllowShortcutInFocus(id, keys, { ...base, inTerminal: true }, 'darwin', false),
+      ).toBe(false)
+      expect(
+        shouldAllowShortcutInFocus(id, keys, { ...base, recording: true }, 'darwin', false),
+      ).toBe(false)
+      expect(shouldAllowShortcutInFocus(id, keys, base, 'darwin', false)).toBe(true)
+    }
+  })
+
+  it('registers all four Git shortcuts in settings catalog and en/zh-CN locales', () => {
+    for (const id of [
+      'gitCommit',
+      'gitCommitAndPush',
+      'gitNextChange',
+      'gitPreviousChange',
+    ] as const) {
+      expect(CATALOG[`shortcuts.${id}`]).toMatchObject({
+        section: 'shortcuts',
+        row: `shortcut-${id}`,
+        group: 'shortcuts.groups.git',
+        name: `shortcuts.items.${id}.name`,
+        description: `shortcuts.items.${id}.description`,
+      })
+      expect(enShell.shortcuts[id]).toBeTruthy()
+      expect(zhShell.shortcuts[id]).toBeTruthy()
+      expect(enSettings.shortcuts.items[id].name).toBeTruthy()
+      expect(zhSettings.shortcuts.items[id].name).toBeTruthy()
+    }
+    expect(enMain.menu.git).toBe('Git')
+    expect(zhMain.menu.git).toBe('Git')
+    expect(enMain.menu.gitInit).toBe('Initialize Git')
+    expect(zhMain.menu.gitInit).toBe('初始化 Git')
+  })
+})

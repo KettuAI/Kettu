@@ -104,3 +104,39 @@ it('keeps one commit box across tab, repository and status changes', async () =>
     guard.restore()
   }
 })
+
+it('renders the maximized Git pane with one toolbar, sync group, and one commit box', async () => {
+  seedStores()
+  useGitStore.setState({ status: { [APP]: status(APP) } })
+  const guard = mountGuard()
+  try {
+    const { container, rerender } = render(
+      <TooltipProvider delay={0}>
+        <GitPane projectPath={APP} panel="panel-max" maximized />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+    expect(container.querySelector('[data-git-maximized-toolbar]')).not.toBeNull()
+    expect(container.querySelectorAll('[data-git-sync]').length).toBe(3)
+    expect(container.querySelectorAll('[data-git-commit-box]').length).toBe(1)
+    expect(container.querySelector('[data-git-maximized-changes]')).not.toBeNull()
+
+    act(() => setGitPaneTab('panel-max', 'history'))
+    await settle()
+    expect(container.querySelector('[data-git-maximized-history]')).not.toBeNull()
+    expect(container.querySelectorAll('[data-git-commit-box]').length).toBe(0)
+
+    // Restoring keeps rendering cleanly without dropping into a crash.
+    rerender(
+      <TooltipProvider delay={0}>
+        <GitPane projectPath={APP} panel="panel-max" maximized={false} />
+      </TooltipProvider>,
+    )
+    await settle()
+    expect(container.querySelector('[data-git-maximized-toolbar]')).toBeNull()
+    guard.expectNoCrash('Maximized Git pane')
+  } finally {
+    guard.restore()
+  }
+})

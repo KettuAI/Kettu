@@ -12,13 +12,18 @@ import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
 import {
   Add01Icon,
   Archive03Icon,
+  ArrowDown01Icon,
   ArrowRight01Icon,
+  ArrowUp01Icon,
   BrowserIcon,
   Clock01Icon,
   ComputerIcon,
+  Download04Icon,
   File01Icon,
   FlashIcon,
   FolderOpenIcon,
+  GitBranchIcon,
+  GitCommitIcon,
   InboxDownloadIcon,
   KanbanIcon,
   KeyboardIcon,
@@ -34,6 +39,7 @@ import {
   StarIcon,
   Store01Icon,
   TimeScheduleIcon,
+  Upload04Icon,
   UserStar01Icon,
   RefreshIcon,
 } from '@hugeicons/core-free-icons'
@@ -210,8 +216,18 @@ function runAction(action: SearchAction): void {
     case 'starKettu':
       starFromPalette()
       break
-    // Its entry runs it, for the session it was listed for.
+    // Its entry runs it, for the session or repository it was listed for.
     case 'restartSession':
+    case 'gitCommit':
+    case 'gitCommitAndPush':
+    case 'gitFetch':
+    case 'gitPull':
+    case 'gitPush':
+    case 'gitSwitchBranch':
+    case 'gitNewBranch':
+    case 'gitNextChange':
+    case 'gitPreviousChange':
+    case 'gitInit':
       break
   }
 }
@@ -472,7 +488,9 @@ function SearchPalette() {
       logo,
       commands: [
         ...group.items.map((entry) => {
-          const command = commandOf(entry, isSearchEntryStale(entry, stale))
+          const disabled =
+            isSearchEntryStale(entry, stale) || (entry.kind === 'action' && entry.disabled === true)
+          const command = commandOf(entry, disabled)
           const parent = entry.kind === 'session' ? parentThatMatched(entry.parent, words) : null
           if (parent === null) return command
           const hint = [t('search.subSessionOf', { title: parent }), entry.meta]
@@ -784,7 +802,13 @@ function SearchPalette() {
           return
         }
         const entry = byKey.get(id)
-        if (!entry || isSearchEntryStale(entry, stale)) return
+        if (
+          !entry ||
+          isSearchEntryStale(entry, stale) ||
+          (entry.kind === 'action' && entry.disabled === true)
+        ) {
+          return
+        }
         showSearch(false)
         openEntry(entry)
       }}
@@ -811,6 +835,16 @@ const ACTION_ICON: Record<SearchAction, IconSvgElement> = {
   showShortcuts: KeyboardIcon,
   toggleSidebar: SidebarLeftIcon,
   starKettu: StarIcon,
+  gitCommit: GitCommitIcon,
+  gitCommitAndPush: Upload04Icon,
+  gitFetch: RefreshIcon,
+  gitPull: Download04Icon,
+  gitPush: Upload04Icon,
+  gitSwitchBranch: GitBranchIcon,
+  gitNewBranch: Add01Icon,
+  gitNextChange: ArrowDown01Icon,
+  gitPreviousChange: ArrowUp01Icon,
+  gitInit: GitBranchIcon,
 }
 
 const KIND_ICON: Record<ArtifactKind, IconSvgElement> = {

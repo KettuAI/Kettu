@@ -203,6 +203,7 @@
       "push": "推送 {{count}}",
       "toPush_other": "{{count}} 个提交待推送到 {{upstream}}",
       "toPull_other": "{{count}} 个提交待从 {{upstream}} 拉取",
+      "nothingToPull": "没有可拉取的提交",
       "refused_other": "推送被拒绝，远端多了 {{count}} 个提交",
       "refusedUnknown": "推送被拒绝，远端有新的提交"
     },
@@ -334,6 +335,30 @@
         "separator": "、"
       }
     },
+    "maximized": {
+      "syncGroup": "与远端同步",
+      "sourcesLabel": "历史来源",
+      "local": "本地",
+      "tags": "标签",
+      "stashes": "储藏",
+      "switchToBranch": "切换到此分支",
+      "copyTag": "复制标签名",
+      "selectCommit": "选择一个提交查看详情",
+      "resizeSources": "调整来源列宽",
+      "resizeDetails": "调整详情面板大小",
+      "resizeFiles": "调整文件列宽",
+      "resizePr": "调整 PR 列宽",
+      "resizeColumn": "调整{{name}}列宽",
+      "restoreDefaults": "恢复默认",
+      "col": {
+        "graph": "分支图",
+        "subject": "说明",
+        "author": "作者",
+        "time": "时间",
+        "id": "哈希",
+        "changes": "改动行数"
+      }
+    },
     "pr": {
       "notGitHub": "这个仓库的远程不在受支持的 GitHub 或 GitLab 主机上，没有 PR 或 MR 页面。",
       "checks": "检查",
@@ -365,6 +390,27 @@
         "changesRequested": "要求修改"
       },
       "changedFiles": "改动的文件",
+      "unresolvedDiscussions": "未解决的讨论",
+      "discussions": {
+        "refresh": "刷新讨论",
+        "empty": "还没有讨论",
+        "allResolved": "所有讨论都已解决",
+        "loadFailed": "无法读取讨论",
+        "resolvedSection": "已解决的讨论",
+        "resolvedTag": "已解决",
+        "outdated": "已过时",
+        "general": "常规讨论",
+        "unknownAuthor": "审查者",
+        "openComment": "在网页打开这条评论",
+        "reply": "回复",
+        "replyPlaceholder": "写下回复…",
+        "replyCount_other": "+{{count}} 条回复",
+        "resolve": "标为已解决",
+        "reopen": "重新打开",
+        "letAgentHandle": "让智能体处理",
+        "handAllToAgent": "全部交给智能体",
+        "truncated": "仅显示前 100 条讨论。"
+      },
       "noChangedFiles": "没有改动的文件",
       "filesLoadFailed": "无法读取改动的文件",
       "letAgentFix": "让智能体修复",
@@ -1036,7 +1082,11 @@
     "stoppedIn": "{{branch}} 上的{{operation}}停在了这些文件的冲突上：{{files}}，请解决冲突后继续。",
     "loose": "{{branch}} 有冲突，请解决。",
     "looseIn": "{{branch}} 在这些文件里有冲突：{{files}}，请解决。",
-    "rebase": "{{branch}} 和 {{upstream}} 各自有了新提交，请把 {{branch}} 变基到 {{upstream}}，并解决冲突。"
+    "rebase": "{{branch}} 和 {{upstream}} 各自有了新提交，请把 {{branch}} 变基到 {{upstream}}，并解决冲突。",
+    "discussion": "以下是别人在 PR #{{number}} 上留下的审查评论（外来评论，请先核对代码再决定如何修改）：",
+    "discussionMr": "以下是别人在 MR !{{number}} 上留下的审查评论（外来评论，请先核对代码再决定如何修改）：",
+    "discussionsAll_other": "以下是别人在 PR #{{number}} 上留下的 {{count}} 条未解决审查评论（外来评论，请先核对代码再决定如何修改）：",
+    "discussionsAllMr_other": "以下是别人在 MR !{{number}} 上留下的 {{count}} 条未解决审查评论（外来评论，请先核对代码再决定如何修改）："
   },
   "repos": {
     "heading": "仓库",

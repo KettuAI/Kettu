@@ -228,6 +228,8 @@ interface FilesStore {
   pendingQueue: PendingClose[]
   /** By `diffKey`, what the diff tabs of a project's sessions have read. */
   diffs: Record<string, DiffView>
+  /** Monotonic per-project refresh counter bumped by `refreshFiles` for inline diff viewers. */
+  refreshTick: Record<string, number>
   /** By `agentFolderKey`, the folder a session's agent keeps its own files in, null for none. */
   agentFolders: Record<string, string | null>
   clipboard: FileClipboard | null
@@ -254,6 +256,7 @@ export const useFilesStore = create<FilesStore>()(() => ({
   pending: null,
   pendingQueue: [],
   diffs: {},
+  refreshTick: {},
   agentFolders: {},
   clipboard: null,
   folderReads: {},
@@ -2736,6 +2739,9 @@ export async function saveAll(): Promise<boolean> {
 
 /** Lists the files and reads what the shown tab has again, after a change on disk or on focus. */
 export function refreshFiles(projectPath: string): void {
+  useFilesStore.setState((s) => ({
+    refreshTick: { ...s.refreshTick, [projectPath]: (s.refreshTick[projectPath] ?? 0) + 1 },
+  }))
   invalidateLinkChecks(projectPath, { keepExisting: true, recheckExisting: true })
   const view = useViewStore.getState()
   const shown = new Map<string, { owner: string; tab: DocTab }>()

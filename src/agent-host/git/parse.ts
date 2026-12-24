@@ -1096,20 +1096,30 @@ export interface GraphLogEntry {
   /** Seconds since the epoch. */
   time: number
   subject: string
+  /** Populated when the log format includes `--shortstat` after `\x1f`. */
+  insertions?: number
+  deletions?: number
 }
 
-/** Parses `git log --format=%H%x00%P%x00%an%x00%ae%x00%at%x00%s%x00%b%x1e` (or the 6-field form without `%b`). */
+/**
+ * Parses `git log --format=%H%x00%P%x00%an%x00%ae%x00%at%x00%s%x00%b%x1e` (or the 6-field form
+ * without `%b`, or the `%x1e...%x1f` form followed by `--shortstat`).
+ */
 export function parseBranchGraphLog(output: string): GraphLogEntry[] {
   const entries: GraphLogEntry[] = []
   for (const rawRecord of output.split('\x1e')) {
     const record = rawRecord.replace(/^\r?\n+|\r?\n+$/g, '')
     if (!record) continue
+    const statSep = record.lastIndexOf('\x1f')
+    const metaPart = statSep >= 0 ? record.slice(0, statSep) : record
+    const statPart = statSep >= 0 ? record.slice(statSep + 1) : null
     const [oid, parentsRaw, authorName, authorEmail, time, subject = '', ...bodyRest] =
-      record.split('\0')
+      metaPart.split('\0')
     if (!oid || !OID_RE.test(oid.trim()) || time === undefined) continue
     const trimmedEmail = (authorEmail ?? '').trim()
     const rawBody = bodyRest.length > 0 ? bodyRest.join('\0') : ''
     const { coAuthors } = rawBody ? parseCommitCoAuthors(rawBody, trimmedEmail) : { coAuthors: [] }
+    const stats = statPart !== null ? parseShortstat(statPart) : null
     entries.push({
       oid: oid.trim(),
       parents: parseParentOids(parentsRaw ?? ''),
@@ -1118,6 +1128,7 @@ export function parseBranchGraphLog(output: string): GraphLogEntry[] {
       coAuthors,
       time: Number(time) || 0,
       subject: subject.replace(/\r$/, ''),
+      ...(stats !== null ? { insertions: stats.insertions, deletions: stats.deletions } : {}),
     })
   }
   return entries

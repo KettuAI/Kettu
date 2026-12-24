@@ -648,3 +648,29 @@ button.ksd__fold:focus-visible {
 .ksd__xbar-inner {
   height: 1px;
 }
+
+/* Inline PR/MR review discussions anchored beneath their line inside the anchored pane. */
+.ksd__note {
+  position: absolute;
+  right: 0;
+  left: 0;
+  z-index: 3;
+  background: var(--bg-surface);
+  border-top: var(--git-line-width) solid var(--git-line);
+  font-family: var(--font-sans);
+  line-height: normal;
+  white-space: normal;
+}
+.ksd__note .kg-disc-folded {
+  border-top: 0;
+}
+.ksd__note-unified {
+  background: var(--bg-surface);
+  border-top: var(--git-line-width) solid var(--git-line);
+  font-family: var(--font-sans);
+  line-height: normal;
+  white-space: normal;
+}
+.ksd__note-unified .kg-disc-folded {
+  border-top: 0;
+}
