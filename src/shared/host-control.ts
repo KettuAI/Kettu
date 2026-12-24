@@ -1,4 +1,5 @@
 import type { AttentionReminder } from './attention'
+import type { AttentionParts } from './attention-parts'
 import type { McpInstallEntry } from './mcp-discovery'
 // Messages between main and the hosts: over `utilityProcess` messaging in the desktop app, or the
 // IPC of `child_process.fork` when a host runs under Node.js.
@@ -670,6 +671,8 @@ export type HostToMain =
       reminder?: AttentionReminder
       title: string
       body: string
+      /** What the title and body are made of, for a device that writes them in its own language. */
+      parts?: AttentionParts
       // A request the notification may allow once itself, without opening the session.
       allowOnce?: { requestId: string; optionId: string }
       request?: AttentionRequest

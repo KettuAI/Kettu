@@ -142,6 +142,7 @@ import { resolveBotMcpToolTarget } from '@shared/bot-mcp-grants'
 import { readStartValues } from '@shared/bot-read-agents'
 import { resolveHarnessCapabilities } from '@shared/harness-capabilities'
 import { PROMPT_BYTES, promptShare } from '@shared/attachments'
+import { clippedParts } from '@shared/attention-parts'
 import {
   classifyProtectedPath,
   extractProtectedEpermFromTurn,
@@ -401,6 +402,7 @@ import {
   liveQuickOptions,
   permissionDiffCounts,
   replySummary,
+  requestParts,
   requestText,
   turnEndedSoundScenario,
   workRequestNotice,
@@ -8404,6 +8406,8 @@ export class SessionManager {
       this.titleOf(live),
       notice.body,
       notice.request,
+      undefined,
+      notice.parts ? { parts: notice.parts } : undefined,
     )
     return entryId
   }
@@ -32242,25 +32246,31 @@ export class SessionManager {
     const text = reply ?? turnEndText(stopReason)
     const soundScenario = turnEndedSoundScenario(live.record.origin, live.record.startedBy)
     const backgroundTasks = backgroundTaskCount(this.stillRunning(live))
-    const attentionMeta =
-      changed > 0 || backgroundTasks > 0 || soundScenario
-        ? {
-            ...(changed > 0 ? { changedFiles: changed } : {}),
-            ...(backgroundTasks > 0 ? { backgroundTasks } : {}),
-            ...(soundScenario ? { soundScenario } : {}),
-          }
-        : undefined
+    // With work left in the background the session is not done, and every surface shows this title.
+    const done = stopReason === 'end_turn' && backgroundTasks === 0
+    const session = this.titleOf(live)
+    const counts = {
+      ...(changed > 0 ? { changedFiles: changed } : {}),
+      ...(backgroundTasks > 0 ? { backgroundTasks } : {}),
+    }
     this.deps.events.attention(
       live.id,
       'turn-ended',
-      // With work left in the background the session is not done, and every surface shows this title.
-      stopReason === 'end_turn' && backgroundTasks === 0
-        ? t('attention.done', { title: this.titleOf(live) })
-        : this.titleOf(live),
+      done ? t('attention.done', { title: session }) : session,
       changed > 0 ? t('attention.withChanges', { text, count: changed }) : text,
       undefined,
       undefined,
-      attentionMeta,
+      {
+        ...counts,
+        ...(soundScenario ? { soundScenario } : {}),
+        parts: clippedParts({
+          kind: 'turn-ended',
+          session,
+          ...(done ? { done } : {}),
+          ...(reply === null ? { reason: stopReason } : { reply }),
+          ...counts,
+        }),
+      },
     )
   }
 
@@ -38497,6 +38507,7 @@ export class SessionManager {
         const deny = options.find((option) => option.kind === 'reject_once')
         const quick = liveQuickOptions(tool, options, request.questions, risky, folder)
         const diff = permissionDiffCounts(tool)
+        const parts = requestParts(tool, folder, request.questions)
         this.deps.events.attention(
           live.id,
           'permission',
@@ -38512,6 +38523,7 @@ export class SessionManager {
             ...(diff.diffRemoved !== undefined ? { diffRemoved: diff.diffRemoved } : {}),
           },
           requestFacts(tool),
+          parts ? { parts } : undefined,
         )
       }
     })

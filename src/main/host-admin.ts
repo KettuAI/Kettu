@@ -704,6 +704,7 @@ export class HostAdmin {
         sessionId: message.sessionId,
         title,
         body,
+        ...(message.parts ? { parts: message.parts } : {}),
         ...(message.allowOnce ? { allowOnce: message.allowOnce } : {}),
         ...(message.reminder ? { reminder: message.reminder, soundScenario: 'approval' } : {}),
       }

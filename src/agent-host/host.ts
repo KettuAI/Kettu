@@ -4165,6 +4165,7 @@ export class AgentHost {
               ...(meta?.changedFiles ? { changedFiles: meta.changedFiles } : {}),
               ...(meta?.backgroundTasks ? { backgroundTasks: meta.backgroundTasks } : {}),
               ...(meta?.soundScenario ? { soundScenario: meta.soundScenario } : {}),
+              ...(meta?.parts ? { parts: meta.parts } : {}),
               title,
               body,
               ...(request?.allow

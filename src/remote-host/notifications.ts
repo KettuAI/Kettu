@@ -4,6 +4,7 @@
 // its Ed25519 key has them, since every push is signed.
 
 import { attentionBackgroundTasks } from '@shared/attention'
+import { parseAttentionParts } from '@shared/attention-parts'
 import { t } from '@shared/hosts-text'
 import type {
   HostActivityLimit,
@@ -147,6 +148,7 @@ export function parseAttention(value: unknown): Attention | null {
     request,
     front,
     reminder,
+    parts,
   } = value as Record<string, unknown>
   if (typeof kind !== 'string' || !KINDS.includes(kind)) return null
   if (typeof title !== 'string' || typeof body !== 'string') return null
@@ -183,6 +185,10 @@ export function parseAttention(value: unknown): Attention | null {
     }
     const background = attentionBackgroundTasks(value as HostAttention)
     if (background > 0) attention.body = t('push.stillRunning', { count: background, body })
+    const made = parseAttentionParts(parts)
+    if (made && (made.kind === 'turn-ended' ? kind === 'turn-ended' : kind === 'permission')) {
+      attention.parts = made
+    }
   }
   if (kind === 'permission' && typeof request === 'object' && request !== null) {
     const { id, allow, deny, actionKind, quickOptions, diffAdded, diffRemoved } = request as Record<
