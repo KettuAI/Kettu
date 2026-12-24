@@ -124,6 +124,7 @@ import {
 } from './permissions'
 import { mcpPreToolUseMatcher, writeOptionHook } from './pre-tool-use'
 import { leaveNote, noteHook } from './quiet-notes'
+import { followSteer, loseSteers, steersRead, withdrawSteers } from './unread-steers'
 import { findClaudeTranscript } from '../prompt-cache'
 import { ReplayGate } from '../replay-pace'
 import { claudeRequestError, isProviderKeyError } from './request-errors'
@@ -1185,6 +1186,7 @@ export class ClaudeConnection implements AgentConnection {
         logout: true,
         steering: true,
         quietSteering: true,
+        stepSteering: true,
         rewind: true,
         additionalDirectories: true,
         mcpHttp: true,
@@ -2316,8 +2318,8 @@ export class ClaudeConnection implements AgentConnection {
       this.scheduled(session, 0)
     }
     const turn = session.turn
-    if (!turn) return
-    if (!current && session.query) return
+    if (current || !session.query) loseSteers(session)
+    if (!turn || (!current && session.query)) return
     session.turn = null
     this.clearTurnTimers(turn)
     if (this.done) turn.reject(this.closedError())
@@ -2424,6 +2426,7 @@ export class ClaudeConnection implements AgentConnection {
       }
     } else if (message.type === 'user') {
       const user = message as UserMessage
+      if (user.isReplay) steersRead(session, [user.uuid])
       // 某些 CLI 路径在后台任务完成后可能跳过 init/running 直接回放 <task-notification> 唤醒新一轮。
       if (!turn && !session.options.hidden && isTaskNotificationUser(user)) {
         turn = this.agentTurn(session)
@@ -2845,6 +2848,7 @@ export class ClaudeConnection implements AgentConnection {
     const aborted =
       result.terminal_reason === 'aborted_streaming' || result.terminal_reason === 'aborted_tools'
     const resultUuids = resultMessageUuids(result)
+    steersRead(session, resultUuids)
     if (!aborted) {
       if (resultUuids.length > 0) {
         for (const uuid of resultUuids) turn.pendingSteers.delete(uuid)
@@ -3360,10 +3364,10 @@ export class ClaudeConnection implements AgentConnection {
     }
   }
 
-  private send(session: Session, blocks: readonly PromptBlock[], priority?: 'now'): string {
+  private send(session: Session, blocks: readonly PromptBlock[], at?: 'now' | 'next'): string {
     const content = promptContent(blocks)
     this.context.hooks.traffic('out', {
-      method: priority ? 'steer' : 'prompt',
+      method: at ? 'steer' : 'prompt',
       sessionId: session.id,
       blocks: content.map((block) => block.type),
     })
@@ -3379,7 +3383,7 @@ export class ClaudeConnection implements AgentConnection {
       parent_tool_use_id: null,
       uuid,
       session_id: session.id,
-      ...(priority ? { priority } : {}),
+      ...(at ? { priority: at } : {}),
     })
     return uuid
   }
@@ -3719,8 +3723,8 @@ export class ClaudeConnection implements AgentConnection {
       return 'promptRequired'
     }
     if (options?.quiet) return leaveNote(session.turn, prompt)
-    const uuid = this.send(session, prompt, 'now')
-    session.turn.pendingSteers.add(uuid)
+    const uuid = this.send(session, prompt, options?.betweenSteps ? 'next' : 'now')
+    session.turn.pendingSteers.add(followSteer(session, uuid, options))
     return 'injected'
   }
 
@@ -3747,6 +3751,7 @@ export class ClaudeConnection implements AgentConnection {
       return
     }
     this.context.hooks.traffic('out', { method: 'interrupt', sessionId })
+    withdrawSteers(session, session.query)
     await session.query.interrupt()
     if (session.turn === turn && !session.busy) {
       this.settle(session)
