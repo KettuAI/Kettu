@@ -1928,6 +1928,64 @@ describe('a turn', () => {
     await running
   })
 
+  it('gives a [1m] model 1M when the gateway answers with a dotted version (#10501)', async () => {
+    const custom = await setup()
+    custom.sdk.settings = {
+      model: 'copilot/claude-opus-5-5[1m]',
+      env: {
+        ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
+        CLAUDE_CODE_MAX_CONTEXT_TOKENS: '100000',
+      },
+    }
+    const sizeWith = async (selected: string, answered: string) => {
+      const localTarget = new Target()
+      const { sessionId: localId } = await custom.connection.newSession('/repo', {
+        model: selected,
+      })
+      custom.connection.register(localId, localTarget)
+      custom.sdk.script = (query) => {
+        query.running()
+        query.emit(
+          assistant(query, 'msg_1', [{ type: 'text', text: 'Done' }], {
+            message: {
+              id: 'msg_1',
+              model: answered,
+              content: [{ type: 'text', text: 'Done' }],
+              usage: { input_tokens: 90_000, output_tokens: 500 },
+            },
+          }),
+        )
+        query.finish({
+          usage: { input_tokens: 90_000, output_tokens: 500 },
+          modelUsage: {
+            [answered]: {
+              inputTokens: 90_000,
+              outputTokens: 500,
+              cacheReadInputTokens: 0,
+              cacheCreationInputTokens: 0,
+              contextWindow: 100_000,
+            },
+          },
+        })
+      }
+      await custom.connection.prompt(localId, [{ type: 'text', text: 'Hi' }])
+      custom.sdk.context = {
+        model: answered,
+        totalTokens: 90_500,
+        maxTokens: 100_000,
+        categories: [{ name: 'Messages', tokens: 90_500 }],
+      }
+      const breakdown = await custom.connection.readContext!(localId, '/repo', {})
+      return [localTarget.thread.session.usage?.size, breakdown?.size]
+    }
+    expect(await sizeWith('copilot/claude-opus-5-5[1m]', 'copilot/claude-opus-5.5')).toEqual([
+      1_000_000, 1_000_000,
+    ])
+    expect(await sizeWith('copilot/claude-haiku-5-5', 'copilot/claude-haiku-5.5')).toEqual([
+      100_000, 100_000,
+    ])
+  })
+
   it('separates CLAUDE_CODE_MAX_CONTEXT_TOKENS from autoCompactWindow across stream, result, and readContext (#7257)', async () => {
     const custom = await setup()
     custom.sdk.settings = {
@@ -7704,8 +7762,15 @@ describe('background tasks', () => {
     )
     await settle()
     expect(lists(target).at(-1)).toMatchObject([
-      { id: 'm1', kind: 'monitor', status: 'running' },
-      { id: 'w1', kind: 'workflow', status: 'running' },
+      { id: 'm1', kind: 'monitor', status: 'running', outputReadable: true },
+      // Claude Code refuses to give a workflow's output (#10507); stopping one still works.
+      {
+        id: 'w1',
+        kind: 'workflow',
+        status: 'running',
+        outputReadable: false,
+        stopCapability: 'native',
+      },
     ])
     // A task that left the set without a notification has ended.
     query.emit(

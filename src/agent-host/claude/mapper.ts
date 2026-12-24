@@ -76,6 +76,7 @@ import type {
 import { isClaudeRowlessCall, isClaudeRowWhenFailed } from '../plan-tool'
 import { SERVICE_NAME } from '../service-name'
 import { workflowToolStructured } from '../workflow/tools'
+import { backgroundKind, readsOutput } from './background-kind'
 import type { ResolvedContextWindow } from './compact-window'
 import { claudeModelName } from './model-rows'
 import { ThinkingTokens } from './thinking-tokens'
@@ -222,24 +223,6 @@ const FAILED_HOOKS_LIMIT = 100
 const TASK_TITLE_LIMIT = 300
 const TASK_SUMMARY_LIMIT = 1000
 const TASK_COMMAND_LIMIT = 2000
-
-/** 将 Claude Code 的任务类型映射到任务面板分类；原生子代理返回 null（走独立会话）。 */
-function backgroundKind(
-  taskType: unknown,
-  toolName?: string,
-  taskKind?: unknown,
-): BackgroundTaskView['kind'] | null {
-  const type = typeof taskType === 'string' ? taskType.toLowerCase() : ''
-  const explicitKind = typeof taskKind === 'string' ? taskKind.toLowerCase() : ''
-  if (type === 'local_agent' || type === 'subagent') return null
-  // 内置 Monitor 工具在线上发送 task_type: 'local_bash'，需结合工具名或 kind 映射为 monitor。
-  if (toolName === 'Monitor' || explicitKind === 'monitor' || type.includes('monitor')) {
-    return 'monitor'
-  }
-  if (type.includes('bash') || type.includes('shell')) return 'shell'
-  if (type.includes('workflow')) return 'workflow'
-  return 'other'
-}
 
 function clip(text: string, limit: number): string {
   return text.length > limit ? `${text.slice(0, limit - 1)}\u2026` : text
@@ -2019,7 +2002,7 @@ export class ClaudeMapper {
       // 若 background_tasks_changed 先于 task_started 到达且未带 tool_use_id，需在此补齐 monitor 类型、标题与命令。
       const next = {
         ...known,
-        ...(kind === 'monitor' && known.kind !== 'monitor' ? { kind } : {}),
+        ...(kind === 'monitor' && known.kind !== 'monitor' ? { kind, outputReadable: true } : {}),
         ...(title !== '' ? { title } : {}),
         ...(command !== undefined ? { command } : {}),
       }
@@ -2043,7 +2026,7 @@ export class ClaudeMapper {
       endedAt: null,
       summary: null,
       stopCapability: 'native',
-      outputReadable: true,
+      outputReadable: readsOutput(kind),
     }
     if (message.is_backgrounded === false) {
       this.foreground.set(taskId, view)
@@ -2105,7 +2088,7 @@ export class ClaudeMapper {
       const existing = this.background.get(id)
       if (existing) {
         if (existing.status === 'running' && kind === 'monitor' && existing.kind !== 'monitor') {
-          this.background.set(id, { ...existing, kind })
+          this.background.set(id, { ...existing, kind, outputReadable: true })
           changed = true
         }
         continue
@@ -2126,7 +2109,7 @@ export class ClaudeMapper {
           endedAt: null,
           summary: null,
           stopCapability: 'native',
-          outputReadable: true,
+          outputReadable: readsOutput(kind),
         },
       )
       changed = true
