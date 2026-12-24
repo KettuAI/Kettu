@@ -1653,7 +1653,7 @@
     "inbox": "你发来的",
     "inboxHint": "对话和渠道",
     "temp": "临时",
-    "tempHint": "7 天后清掉",
+    "tempHint": "7 天没改动后清掉",
     "items_other": "{{count}} 项",
     "empty": "还没有",
     "drop": "拖文件到这里，交给 {{name}} 保管",

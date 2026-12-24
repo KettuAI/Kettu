@@ -1187,7 +1187,7 @@ describe('内置浏览器独立三态代理 (#4579)', () => {
     ).toBe(false)
     expect(otherWindowCb).not.toHaveBeenCalled()
 
-    // 3. 浏览器独立代理 407 拒签告警应定位到 Settings > Browser > Proxy 且绝不泄露明文账密
+    // 3. 浏览器独立代理 407 拒签告警应定位到 Settings > Advanced > Browser proxy 且绝不泄露明文账密
     const rejectedCb = vi.fn()
     expect(
       handler.handleLogin(
@@ -1203,7 +1203,7 @@ describe('内置浏览器独立三态代理 (#4579)', () => {
       warnings.some(
         (w) =>
           w.includes('Browser custom proxy') &&
-          w.includes('Settings > Browser > Proxy') &&
+          w.includes('Settings > Advanced > Browser proxy') &&
           w.includes('http://127.0.0.1:8899'),
       ),
     ).toBe(true)

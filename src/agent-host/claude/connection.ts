@@ -34,6 +34,7 @@ import {
   type OwnTitles,
   type PermissionAnswer,
   type PromptBlock,
+  type PromptOptions,
   type PromptResult,
   type RewindPoint,
   type RewoundSession,
@@ -122,6 +123,7 @@ import {
   REJECTED,
 } from './permissions'
 import { mcpPreToolUseMatcher, writeOptionHook } from './pre-tool-use'
+import { leaveNote, noteHook } from './quiet-notes'
 import { findClaudeTranscript } from '../prompt-cache'
 import { ReplayGate } from '../replay-pace'
 import { claudeRequestError, isProviderKeyError } from './request-errors'
@@ -1182,6 +1184,7 @@ export class ClaudeConnection implements AgentConnection {
         ownTitles: 'sent',
         logout: true,
         steering: true,
+        quietSteering: true,
         rewind: true,
         additionalDirectories: true,
         mcpHttp: true,
@@ -2067,6 +2070,7 @@ export class ClaudeConnection implements AgentConnection {
         this.elicit(session, request, requestId, signal),
       hooks: {
         ...(preToolUseHooks.length > 0 ? { PreToolUse: preToolUseHooks } : {}),
+        ...(bare ? {} : { PostToolUse: [noteHook(() => session.turn)] }),
         PostModelSwitch: [
           {
             hooks: [
@@ -3695,6 +3699,7 @@ export class ClaudeConnection implements AgentConnection {
   async steer(
     sessionId: string,
     prompt: readonly PromptBlock[],
+    options?: PromptOptions,
   ): Promise<'injected' | 'promptRequired'> {
     const session = this.sessions.get(sessionId)
     if (
@@ -3713,6 +3718,7 @@ export class ClaudeConnection implements AgentConnection {
     ) {
       return 'promptRequired'
     }
+    if (options?.quiet) return leaveNote(session.turn, prompt)
     const uuid = this.send(session, prompt, 'now')
     session.turn.pendingSteers.add(uuid)
     return 'injected'

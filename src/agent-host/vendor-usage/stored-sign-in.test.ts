@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -9,6 +9,7 @@ import {
   readCodebuddyUsage,
   resolveCodebuddyOrigin,
 } from './codebuddy'
+import { readClineUsage } from './cline'
 import { codebuddyCredentialFile, codebuddyLogoutMarkerFile } from '../codebuddy/credentials'
 import {
   decodePowerShellSecretResponse,
@@ -19,7 +20,13 @@ import {
 } from './cursor'
 import { parseKiroUsage, readKiroUsage } from './kiro'
 import { storedSignInReader } from './readers'
-import { askVendor, readerOpen, UsageReadError, type SignInPlace } from './stored-sign-in'
+import {
+  askVendor,
+  readerOpen,
+  RenewalDueError,
+  UsageReadError,
+  type SignInPlace,
+} from './stored-sign-in'
 
 const SECRET = 'sk-stored-secret-123'
 
@@ -1099,6 +1106,77 @@ describe('Codebuddy Code stored sign-in usage reader (#7735)', () => {
 
     // 7. parseCodebuddyPackageExpiries rejects non-zero envelope codes cleanly.
     expect(parseCodebuddyPackageExpiries([{ code: 1, msg: 'err' }], NOW)).toBeNull()
+  })
+})
+
+// Every case uses a made-up sign-in in a temporary home.
+describe('a short-lived token past its time', () => {
+  const NOW = Date.UTC(2026, 11, 24)
+  const dirs: string[] = []
+  afterEach(async () => {
+    await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+  })
+
+  const harnesses = {
+    Cline: {
+      read: readClineUsage,
+      file: (home: string) => path.join(home, '.cline', 'data', 'settings', 'providers.json'),
+      stored: (auth: Record<string, unknown>) => ({ providers: { cline: { settings: { auth } } } }),
+    },
+    Codebuddy: {
+      read: readCodebuddyUsage,
+      file: (home: string) => codebuddyCredentialFile({}, home, 'linux'),
+      stored: (auth: Record<string, unknown>) => ({
+        auth: { domain: 'www.codebuddy.ai', ...auth },
+        account: { uid: 'u1' },
+      }),
+    },
+  }
+
+  async function failure(
+    name: keyof typeof harnesses,
+    auth: Record<string, unknown>,
+    fetch: typeof globalThis.fetch,
+  ): Promise<{ error: unknown; kept: boolean }> {
+    const { read, file, stored } = harnesses[name]
+    const home = await mkdtemp(path.join(os.tmpdir(), 'kettu-renewal-'))
+    dirs.push(home)
+    const text = JSON.stringify(stored({ accessToken: SECRET, ...auth }))
+    await mkdir(path.dirname(file(home)), { recursive: true })
+    await writeFile(file(home), text)
+    const error = await read({ env: {}, home, platform: 'linux', now: NOW, fetch }).catch(
+      (caught: unknown) => caught,
+    )
+    return { error, kept: (await readFile(file(home), 'utf8')) === text }
+  }
+
+  describe.each(['Cline', 'Codebuddy'] as const)('of %s', (name) => {
+    const refreshToken = 'fake-refresh'
+
+    it('waits for the next run, without asking the vendor or touching the sign-in', async () => {
+      const fetch = reply('{}')
+      const { error, kept } = await failure(name, { refreshToken, expiresAt: NOW - 1 }, fetch)
+      expect(error).toBeInstanceOf(RenewalDueError)
+      expect(fetch).not.toHaveBeenCalled()
+      expect(kept).toBe(true)
+    })
+
+    it.each([
+      ['no refresh token is left', { expiresAt: NOW - 1 }],
+      ['the vendor refuses one still in its time', { refreshToken, expiresAt: NOW + 60_000 }],
+    ])('has expired when %s', async (_case, auth) => {
+      const { error } = await failure(name, auth, reply('{}', 401))
+      expect(error).toBeInstanceOf(UsageReadError)
+      expect(error).not.toBeInstanceOf(RenewalDueError)
+      expect((error as Error).message).toMatch(/sign-in has expired/)
+    })
+  })
+
+  it('has expired when the refresh token of Codebuddy ran out too', async () => {
+    const auth = { refreshToken: 'fake', expiresAt: NOW - 2, refreshExpiresAt: NOW - 1 }
+    const { error } = await failure('Codebuddy', auth, reply('{}'))
+    expect(error).not.toBeInstanceOf(RenewalDueError)
+    expect((error as Error).message).toMatch(/sign-in has expired/)
   })
 })
 
