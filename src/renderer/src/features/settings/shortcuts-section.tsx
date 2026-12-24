@@ -14,11 +14,11 @@ import {
   type GlobalShortcutStatus,
 } from '@shared/shortcuts'
 import { errorMessage } from '@renderer/lib/host'
-import { isMac, isWeb, platform } from '@renderer/lib/platform'
+import { isWeb, platform } from '@renderer/lib/platform'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useViewStore } from '@renderer/stores/view'
 import { ControlError, SetButton, SettingSwitch } from './controls'
-import type { GroupDef, RowDef, SectionDef } from './model'
+import { systemHas, type GroupDef, type RowDef, type SectionDef } from './model'
 import { GroupNote } from './rows'
 import { GlobalShortcutControl, ShortcutsCheatSheet, ShortcutsFilterInput } from './shortcuts-rows'
 
@@ -54,7 +54,7 @@ export function useShortcutsSection(): SectionDef {
   const desktop = !isWeb
   const stopShortcut = desktop ? rawStopShortcut || defaultStopShortcut(platform) : undefined
   const activeToggleWindow = desktop && toggleWindow ? toggleWindow : undefined
-  const capturesArea = desktop && isMac
+  const capturesArea = desktop && systemHas('shortcuts.captureArea')
   const activeCaptureArea = capturesArea && captureArea ? captureArea : undefined
 
   const setStatus = useCallback(

@@ -23,6 +23,7 @@ const CONNECT_HEADER: &str = "kettu-mcp-bridge 1";
 const CONNECT_LIMIT: u64 = 4 * 1024;
 const NOT_RUNNING: &str = "Kettu is not running. Open Kettu, then reconnect this server.";
 const UPGRADE: &str = "kettu-mcp";
+const NOTE_HEADER: &str = "kettu-note";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const HEAD_LIMIT: usize = 16 * 1024;
 const BODY_LIMIT: usize = 4 * 1024;
@@ -252,6 +253,26 @@ fn encode(text: &str) -> String {
     out
 }
 
+/// What `encode` made, read back; on one line, whatever it holds.
+fn decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let hex = (bytes[at] == b'%')
+            .then(|| bytes.get(at + 1..at + 3))
+            .flatten()
+            .and_then(|pair| std::str::from_utf8(pair).ok())
+            .and_then(|pair| u8::from_str_radix(pair, 16).ok());
+        out.push(hex.unwrap_or(bytes[at]));
+        at += if hex.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&out)
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
 /// A header value without anything that could end the header.
 fn header_safe(text: &str) -> bool {
     !text
@@ -281,16 +302,19 @@ fn read_head(stream: &mut TcpStream) -> io::Result<String> {
     Ok(String::from_utf8_lossy(&head).into_owned())
 }
 
+fn header_of<'a>(head: &'a str, wanted: &str) -> Option<&'a str> {
+    head.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.trim()
+            .eq_ignore_ascii_case(wanted)
+            .then(|| value.trim())
+    })
+}
+
 /// The refusal's text, which Kettu keeps to one short line.
 fn read_reason(stream: &mut TcpStream, head: &str) -> String {
-    let length = head
-        .lines()
-        .find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            name.trim()
-                .eq_ignore_ascii_case("content-length")
-                .then(|| value.trim().parse().ok())?
-        })
+    let length = header_of(head, "content-length")
+        .and_then(|value| value.parse().ok())
         .unwrap_or(0usize)
         .min(BODY_LIMIT);
     let mut body = vec![0u8; length];
@@ -393,7 +417,13 @@ fn connect(args: &Args) -> Result<TcpStream, String> {
         .map_err(|error| format!("cannot reach Kettu: {error}"))?;
     let head = read_head(&mut stream).map_err(|error| format!("cannot reach Kettu: {error}"))?;
     match status_of(&head) {
-        Some(101) => Ok(stream),
+        Some(101) => {
+            // Connected, to a server without tools: Kettu says why.
+            if let Some(note) = header_of(&head, NOTE_HEADER) {
+                eprintln!("kettu-mcp-bridge: {}", decode(note));
+            }
+            Ok(stream)
+        }
         status => {
             let reason = read_reason(&mut stream, &head);
             let reason = if reason.is_empty() {
@@ -405,7 +435,7 @@ fn connect(args: &Args) -> Result<TcpStream, String> {
                 reason
             };
             Err(format!(
-                "Kettu refused the connection to {}: {reason}",
+                "Kettu refused the connection to {:?}: {reason}",
                 args.server
             ))
         }
@@ -754,6 +784,14 @@ mod tests {
         assert_eq!(cli.runtime, runtime);
         assert!(cli.script.starts_with(resources.join("app.asar")));
         fs::remove_dir_all(app.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn reads_why_a_server_has_no_tools() {
+        let head = "HTTP/1.1 101 Switching Protocols\r\nKettu-Note: No%20%22a%22%2C%20%E4%BD%A0%1b%0a!%4\r\n\r\n";
+        let note = header_of(head, NOTE_HEADER).unwrap();
+        assert_eq!(decode(note), "No \"a\", \u{4f60}  !%4");
+        assert!(header_of("HTTP/1.1 101 Switching Protocols\r\n\r\n", NOTE_HEADER).is_none());
     }
 
     #[test]

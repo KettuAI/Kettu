@@ -2,13 +2,16 @@
 // duplicating a routine into a prefilled new-routine draft.
 
 import type { SessionSummary } from '@shared/agent-host'
+import { newRoutineDraftKey } from '@shared/routine-new-draft'
 import type { RoutineRun, RoutineView } from '@shared/routines'
 import { host, routineHost } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
-import { useRoutinesStore } from '@renderer/stores/routines'
+import { clearNewRoutineDraft, useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openRoutine, openSession } from '@renderer/stores/view'
-import { duplicateRoutineDraft } from './model'
+import { windowHost } from '@renderer/stores/window-host'
+import type { RoutineExampleId } from './examples'
+import { duplicateRoutineDraft, type RoutineDuplicateDraft } from './model'
 
 /** Opens the session of one of the routine's runs, from the session list or the routine's runs. */
 export async function openRoutineRun(
@@ -51,11 +54,27 @@ export async function openLastRun(routine: RoutineView): Promise<void> {
 
 /** Opens New routine prefilled with a full copy of the given routine's configuration. */
 export function duplicateRoutine(routine: RoutineView): void {
-  openRoutine(null, {
+  openFilledRoutine({
     duplicate: {
       sourceId: routine.id,
       hostId: routineHost(routine.id),
       draft: duplicateRoutineDraft(routine),
     },
   })
+}
+
+/** Opens New routine with what an example or a copy brings, over what was left of it last time. */
+export function openFilledRoutine(
+  from: { example: RoutineExampleId } | { duplicate: RoutineDuplicateDraft },
+): void {
+  const window = windowHost()
+  clearNewRoutineDraft(
+    newRoutineDraftKey({
+      fixedHost: window.kind === 'one' ? window.hostId : undefined,
+      ...('example' in from
+        ? { example: from.example }
+        : { duplicateSourceId: from.duplicate.sourceId }),
+    }),
+  )
+  openRoutine(null, from)
 }

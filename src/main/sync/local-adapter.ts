@@ -986,6 +986,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       domain: 'optional' | 'hosts-network'
       itemId: string
       item: PortableSshBookmarkItem
+      replaces?: boolean
     }> = []
     const sshCredentialDeletes: Array<{
       domain: 'optional' | 'hosts-network'
@@ -1207,7 +1208,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         if (opt.kind === 'ssh_credential') {
           sshCredentialUpserts.push({ domain: 'optional', itemId: upsert.itemId, item: opt })
         } else if (opt.kind === 'ssh_bookmark') {
-          sshBookmarkUpserts.push({ domain: 'optional', itemId: upsert.itemId, item: opt })
+          sshBookmarkUpserts.push({ ...upsert, domain: 'optional', item: opt })
         } else if (opt.kind === 'bot_persona') {
           const item = structuredClone(opt) as HostSyncBotPersonaItem
           const localMatch = localBotMap?.get(item.id)
@@ -1386,7 +1387,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         if (item.kind === 'ssh_credential') {
           sshCredentialUpserts.push({ domain: 'hosts-network', itemId: upsert.itemId, item })
         } else if (item.kind === 'ssh_bookmark') {
-          sshBookmarkUpserts.push({ domain: 'hosts-network', itemId: upsert.itemId, item })
+          sshBookmarkUpserts.push({ ...upsert, domain: 'hosts-network', item })
         } else if (item.kind === 'own_relay') {
           ownRelayUpserts.push({ itemId: upsert.itemId, item })
         } else if (item.kind === 'relay_prefs') {
@@ -2301,7 +2302,16 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           }
         }
         const deletedCredIds = new Set(sshCredentialDeletes.map((entry) => entry.id))
-        for (const { domain, itemId, item } of orderedBookmarks) {
+        const applied = new Map<string, { checksum: string; outcome: SyncApplyItemOutcome }>()
+        for (const { domain, itemId, item, replaces } of orderedBookmarks) {
+          // A bookmark is synced in two domains. Written again, the change of its address would be
+          // past, and a host key that came along with it would be taken.
+          const checksum = computeSyncChecksum(item)
+          const same = applied.get(itemId)
+          if (same?.checksum === checksum) {
+            upsertOutcomes.push({ ...same.outcome, domain })
+            continue
+          }
           try {
             const snap = this.deps.sshVault.snapshot()
             const existingServer = snap.servers.find((s) => s.id === item.id)
@@ -2349,13 +2359,16 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
                   : {}),
                 jumpServerId: item.jumpServerId ?? null,
               },
-              { preserveId: true, ...(item.hostKey ? { hostKey: item.hostKey } : {}) },
+              {
+                preserveId: true,
+                ...(item.hostKey ? { hostKey: item.hostKey, replaceHostKey: replaces } : {}),
+              },
             )
-            upsertOutcomes.push(
-              missingCredential
-                ? { domain, itemId, status: 'deferred', reason: 'missing_ssh_credential' }
-                : { domain, itemId, status: 'applied' },
-            )
+            const outcome: SyncApplyItemOutcome = missingCredential
+              ? { domain, itemId, status: 'deferred', reason: 'missing_ssh_credential' }
+              : { domain, itemId, status: 'applied' }
+            applied.set(itemId, { checksum, outcome })
+            upsertOutcomes.push(outcome)
           } catch (error: unknown) {
             this.deps.log?.warn(
               `Failed to apply synced SSH bookmark "${item.id}": ${errorMessage(error)}`,
