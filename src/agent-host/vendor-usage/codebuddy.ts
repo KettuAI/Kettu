@@ -12,10 +12,11 @@ import { codebuddyCredentialFile, codebuddyLogoutMarkerFile } from '../codebuddy
 import { currentLocale, t } from '../i18n'
 import { amountLimit, balance, number, object, time, type VendorUsage } from './common'
 import {
-  askVendor,
+  askWithLiveToken,
   parseSignIn,
   readSignInFile,
   SignInMissingError,
+  tokenExpired,
   UsageReadError,
   variable,
   type SignInPlace,
@@ -82,6 +83,7 @@ const PAID_PACKAGE_SET = new Set<string>(PAID_PACKAGE_CODES)
 
 export interface CodebuddyCredentials {
   accessToken: string
+  refreshToken: string | null
   uid: string
   domain: string | null
   enterpriseId: string | null
@@ -187,6 +189,7 @@ export function parseCodebuddyCredentials(value: unknown): CodebuddyCredentialPa
     kind: 'ok',
     credentials: {
       accessToken,
+      refreshToken: nonEmptyString(auth.refreshToken),
       uid,
       domain: nonEmptyString(auth.domain),
       enterpriseId: nonEmptyString(account.enterpriseId),
@@ -569,11 +572,11 @@ export async function readCodebuddyUsage(place: SignInPlace): Promise<VendorUsag
   }
 
   const creds = parsedCreds.credentials
-  if (
-    (creds.refreshExpiresAt !== null && creds.refreshExpiresAt <= place.now) ||
-    (creds.accessExpiresAt !== null && creds.accessExpiresAt <= place.now)
-  ) {
-    throw new UsageReadError(t('usageRead.signInExpired', { vendor: VENDOR }))
+  if (creds.refreshExpiresAt !== null && creds.refreshExpiresAt <= place.now) {
+    throw tokenExpired(VENDOR, null)
+  }
+  if (creds.accessExpiresAt !== null && creds.accessExpiresAt <= place.now) {
+    throw tokenExpired(VENDOR, creds.refreshToken)
   }
 
   const origin = resolveCodebuddyOrigin(creds.domain)
@@ -584,7 +587,7 @@ export async function readCodebuddyUsage(place: SignInPlace): Promise<VendorUsag
   const accountId = accountIdOf(creds, origin)
   const headers = requestHeaders(creds)
   const post = (route: string, body: Record<string, unknown>) =>
-    askVendor(
+    askWithLiveToken(
       {
         vendor: VENDOR,
         origins: [origin],

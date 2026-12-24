@@ -33,8 +33,12 @@ const USAGE: &str =
 
 Connects an MCP client that speaks stdio to a server Kettu runs. Kettu writes this command into
 the client's configuration. Its own sessions start it with KETTU_MCP_URL and KETTU_MCP_TOKEN; a
-terminal finds where to connect in Kettu's data folder, which --data names when it is not the
-desktop app's own.
+terminal connects to the Kettu that runs, the desktop app before the daemon.
+
+Options of `mcp connect`:
+  --agent <agent>   The agent that connects, as Kettu names it
+  --data <folder>   Use only the Kettu that keeps its data in this folder
+  -h, --help        Show this help
 
 `agents` starts and follows agent sessions from a terminal, once Command line is on in Kettu; see
 `agents --help`.";
@@ -96,6 +100,66 @@ fn default_data() -> Option<PathBuf> {
     Some(config.join("Kettu"))
 }
 
+/// Names the daemon's data folder in place of the default.
+const DAEMON_DATA_ENV: &str = "KETTU_DAEMON_DATA";
+
+/// Where the daemon keeps its data, by the rules of `dataPath` in src/daemon/paths.ts; it does not
+/// run on Windows.
+fn daemon_data(
+    home: Option<PathBuf>,
+    xdg: Option<OsString>,
+    named: Option<OsString>,
+) -> Option<PathBuf> {
+    if cfg!(windows) {
+        return None;
+    }
+    if let Some(named) = named.filter(|dir| !dir.is_empty()) {
+        return Some(PathBuf::from(named));
+    }
+    if cfg!(target_os = "macos") {
+        return home.map(|home| {
+            home.join("Library")
+                .join("Application Support")
+                .join("Kettu Daemon")
+        });
+    }
+    let share = xdg
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .or_else(|| home.map(|home| home.join(".local").join("share")))?;
+    Some(share.join("kettu"))
+}
+
+/// The folders to look in, in order: the one the user named alone, else the desktop app's and then
+/// the daemon's, as `kettu agents` does.
+fn data_folders(named: Option<&Path>) -> Vec<PathBuf> {
+    if let Some(named) = named {
+        return vec![named.to_path_buf()];
+    }
+    let daemon = daemon_data(
+        env::var_os("HOME").map(PathBuf::from),
+        env::var_os("XDG_DATA_HOME"),
+        env::var_os(DAEMON_DATA_ENV),
+    );
+    default_data().into_iter().chain(daemon).collect()
+}
+
+fn not_running(folders: &[PathBuf]) -> String {
+    let names: Vec<String> = folders
+        .iter()
+        .map(|folder| folder.display().to_string())
+        .collect();
+    let start = if cfg!(windows) {
+        "Open Kettu"
+    } else {
+        "Open Kettu or start the daemon"
+    };
+    format!(
+        "No running Kettu was found in {}. {start}, then reconnect this server.",
+        names.join(" or ")
+    )
+}
+
 /// Where a terminal connects: the URL and key Kettu wrote at its start.
 struct Target {
     url: String,
@@ -135,12 +199,12 @@ fn private_file(_meta: &fs::Metadata) -> bool {
     true
 }
 
-/// The connect file, which is not there when Kettu has not started since it was installed.
-fn read_connect(folder: &Path) -> Result<Target, String> {
+/// The connect file, or none when Kettu has not started since it was installed.
+fn read_connect(folder: &Path) -> Result<Option<Target>, String> {
     let file = folder.join(CONNECT_FILE);
     let meta = match fs::symlink_metadata(&file) {
         Ok(meta) => meta,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(NOT_RUNNING.into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("cannot read {}: {error}", file.display())),
     };
     if !meta.is_file() || meta.len() > CONNECT_LIMIT {
@@ -154,7 +218,9 @@ fn read_connect(folder: &Path) -> Result<Target, String> {
     }
     let text = fs::read_to_string(&file)
         .map_err(|error| format!("cannot read {}: {error}", file.display()))?;
-    parse_connect(&text).ok_or_else(|| format!("{} is not Kettu's file", file.display()))
+    parse_connect(&text)
+        .map(Some)
+        .ok_or_else(|| format!("{} is not Kettu's file", file.display()))
 }
 
 /// The port of a loopback `http://` URL; the token never goes anywhere else.
@@ -236,40 +302,75 @@ fn status_of(head: &str) -> Option<u16> {
     head.split_whitespace().nth(1)?.parse().ok()
 }
 
-/// Where to connect and with which token: a session's environment, else the connect file.
-fn target(args: &Args) -> Result<(Target, bool), String> {
+/// An open connection to Kettu, and what the request on it needs.
+struct Dialed {
+    stream: TcpStream,
+    port: u16,
+    token: String,
+}
+
+/// Connects to the target, or gives none when nothing listens there.
+fn dial(Target { url, key: token }: Target) -> Result<Option<Dialed>, String> {
+    let port = loopback_port(&url)?;
+    if !header_safe(&token) || token.is_empty() {
+        return Err("Kettu's key is not a token".into());
+    }
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    match TcpStream::connect_timeout(&address, CONNECT_TIMEOUT) {
+        Ok(stream) => Ok(Some(Dialed {
+            stream,
+            port,
+            token,
+        })),
+        Err(error) => match error.kind() {
+            io::ErrorKind::ConnectionRefused | io::ErrorKind::TimedOut => Ok(None),
+            _ => Err(format!("cannot reach Kettu: {error}")),
+        },
+    }
+}
+
+/// Connects to the first folder's Kettu that runs. A file that cannot be used does not hide a Kettu
+/// that runs from another folder, and is what the user hears of when there is none.
+fn dial_folders(folders: &[PathBuf]) -> Result<Dialed, String> {
+    if folders.is_empty() {
+        return Err("cannot tell where Kettu keeps its data; pass --data".into());
+    }
+    let mut problem = None;
+    for folder in folders {
+        let dialed = read_connect(folder).and_then(|target| target.map_or(Ok(None), dial));
+        match dialed {
+            Ok(Some(dialed)) => return Ok(dialed),
+            Ok(None) => {}
+            Err(error) => problem = problem.or(Some(error)),
+        }
+    }
+    Err(problem.unwrap_or_else(|| not_running(folders)))
+}
+
+/// Connects with a session's environment, else through the data folders; true for the latter.
+fn reach(args: &Args) -> Result<(Dialed, bool), String> {
     match (env::var(URL_ENV), env::var(TOKEN_ENV)) {
-        (Ok(url), Ok(key)) => Ok((Target { url, key }, false)),
+        (Ok(url), Ok(key)) => {
+            let dialed = dial(Target { url, key })?.ok_or(NOT_RUNNING)?;
+            Ok((dialed, false))
+        }
         (Ok(_), Err(_)) => Err(format!(
             "{TOKEN_ENV} is not set; Kettu starts this command with it"
         )),
         (Err(_), Ok(_)) => Err(format!(
             "{URL_ENV} is not set; Kettu starts this command with it"
         )),
-        (Err(_), Err(_)) => {
-            let folder = args
-                .data
-                .clone()
-                .or_else(default_data)
-                .ok_or("cannot tell where Kettu keeps its data; pass --data")?;
-            Ok((read_connect(&folder)?, true))
-        }
+        (Err(_), Err(_)) => Ok((dial_folders(&data_folders(args.data.as_deref()))?, true)),
     }
 }
 
 fn connect(args: &Args) -> Result<TcpStream, String> {
-    let (Target { url, key: token }, terminal) = target(args)?;
-    let port = loopback_port(&url)?;
-    if !header_safe(&token) || token.is_empty() {
-        return Err("Kettu's key is not a token".into());
-    }
-    let address = SocketAddr::from(([127, 0, 0, 1], port));
-    let mut stream = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT).map_err(|error| {
-        match error.kind() {
-            io::ErrorKind::ConnectionRefused | io::ErrorKind::TimedOut => NOT_RUNNING.to_string(),
-            _ => format!("cannot reach Kettu: {error}"),
-        }
-    })?;
+    let (dialed, terminal) = reach(args)?;
+    let Dialed {
+        mut stream,
+        port,
+        token,
+    } = dialed;
     let _ = stream.set_nodelay(true);
     let cwd = env::current_dir()
         .map(|dir| dir.to_string_lossy().into_owned())
@@ -478,6 +579,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::TcpListener;
 
     fn strings(args: &[&str]) -> Vec<String> {
         args.iter().map(|arg| arg.to_string()).collect()
@@ -526,11 +628,86 @@ mod tests {
         dir
     }
 
+    /// Writes a folder's connect file as Kettu does.
+    fn write_connect(dir: &Path, port: u16, key: &str) {
+        let file = dir.join(CONNECT_FILE);
+        let text = format!("{CONNECT_HEADER}\nurl=http://127.0.0.1:{port}\nkey={key}\n");
+        fs::write(&file, text).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+
     #[test]
-    fn says_kettu_is_not_running_without_the_file() {
-        let dir = folder("missing");
-        assert_eq!(read_connect(&dir).err().as_deref(), Some(NOT_RUNNING));
-        fs::remove_dir_all(dir).unwrap();
+    fn finds_the_kettu_that_runs() {
+        let (app, daemon) = (folder("app-data"), folder("daemon-data"));
+        let both = [app.clone(), daemon.clone()];
+        let token = |folders: &[PathBuf]| dial_folders(folders).map(|dialed| dialed.token);
+
+        // Neither runs: the error names both folders.
+        let error = token(&both).unwrap_err();
+        for part in [
+            app.to_str().unwrap(),
+            daemon.to_str().unwrap(),
+            "Open Kettu",
+        ] {
+            assert!(error.contains(part), "{error}");
+        }
+
+        // The daemon alone, without the app's file and with one of an app that has quit.
+        let running = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = running.local_addr().unwrap().port();
+        write_connect(&daemon, port, "daemon");
+        assert_eq!(token(&both).unwrap(), "daemon");
+        let quit = TcpListener::bind("127.0.0.1:0").unwrap();
+        write_connect(&app, quit.local_addr().unwrap().port(), "app");
+        drop(quit);
+        assert_eq!(token(&both).unwrap(), "daemon");
+
+        // Both run: the app wins. A folder the user names is the only one looked in.
+        write_connect(&app, port, "app");
+        assert_eq!(token(&both).unwrap(), "app");
+        assert_eq!(data_folders(Some(&daemon)), vec![daemon.clone()]);
+
+        // A file that cannot be used is passed over, and told when nothing else runs.
+        fs::write(app.join(CONNECT_FILE), "x").unwrap();
+        assert_eq!(token(&both).unwrap(), "daemon");
+        fs::remove_file(daemon.join(CONNECT_FILE)).unwrap();
+        assert!(token(&both).unwrap_err().contains("is not Kettu's file"));
+        fs::remove_dir_all(app).unwrap();
+        fs::remove_dir_all(daemon).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn knows_the_daemons_folder() {
+        let at = |xdg: Option<&str>, named: Option<&str>| {
+            daemon_data(
+                Some("/home/lin".into()),
+                xdg.map(Into::into),
+                named.map(Into::into),
+            )
+            .unwrap()
+        };
+        assert_eq!(at(Some("/x"), Some("/named")), Path::new("/named"));
+        if cfg!(target_os = "macos") {
+            let folder = "/home/lin/Library/Application Support/Kettu Daemon";
+            assert_eq!(at(None, None), Path::new(folder));
+        } else {
+            assert_eq!(at(None, None), Path::new("/home/lin/.local/share/kettu"));
+            assert_eq!(at(Some("/x"), None), Path::new("/x/kettu"));
+            assert_eq!(
+                at(Some("x"), None),
+                Path::new("/home/lin/.local/share/kettu")
+            );
+        }
+    }
+
+    #[test]
+    fn lists_the_data_option() {
+        assert!(USAGE.contains("\n  --data <folder>"));
     }
 
     #[cfg(unix)]
@@ -547,7 +724,7 @@ mod tests {
         fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
         assert!(read_connect(&dir).is_err());
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
-        assert_eq!(read_connect(&dir).unwrap().key, "abc");
+        assert_eq!(read_connect(&dir).unwrap().unwrap().key, "abc");
         let other = folder("link");
         symlink(&file, other.join(CONNECT_FILE)).unwrap();
         assert!(read_connect(&other).is_err());

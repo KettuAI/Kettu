@@ -243,6 +243,8 @@ export class Slot {
   runEpoch = 0
   /** The limits of the account switched to were not read yet. */
   limitsPending = false
+  /** The harness's short-lived token ran out, which its next run renews; the limits stay. */
+  limitsAwaitRun = false
   /** The read in flight was for an account no longer used, so it is to be done again. */
   limitsReadVoid = false
   /** Kettu handed the harness an API key for this agent, which it never reads back. */

@@ -25,6 +25,7 @@ import type {
 import { hostDownReason, qualifyFolderAnswer, qualifyFolderChange } from './host-folder-change'
 import { hostOfPath, hostPath, onHost } from './host-paths'
 import { i18n } from './i18n'
+import { noteHostRequest } from './own-answers'
 import { readJson, writeJson } from './storage'
 
 // A request goes to the host its session or project is on: this computer's agent host, or another
@@ -548,14 +549,16 @@ export function hostAt<M extends HostMethod>(
       ? (params as { sessionId: string }).sessionId
       : undefined
   if (hostId === null) {
-    return window.kettu.agents.request(method, params).then((result) => {
+    const request = window.kettu.agents.request(method, params).then((result) => {
       fromLocalHost(method, result, contextSessionId)
       return result
     })
+    return noteHostRequest(method, given, request)
   }
-  return window.kettu.hosts
+  const request = window.kettu.hosts
     .request(hostId, method, toHost(method, params, 0))
     .then((result) => fromHost(hostId, method, result, contextSessionId) as HostResult<M>)
+  return noteHostRequest(method, given, request)
 }
 
 export interface ShowOnHostsDeps {

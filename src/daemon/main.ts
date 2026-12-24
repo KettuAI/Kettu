@@ -2,8 +2,7 @@
 
 import { logProcessFailures, openProcessLog } from '@shared/log/process-log'
 import { spawn } from 'node:child_process'
-import { constants } from 'node:fs'
-import { copyFile, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { mcpBridgeFile } from '@shared/mcp-bridge'
@@ -59,6 +58,7 @@ import { followLogs, parseTime, readLogs, type LogFilter } from './logs'
 import { forwardHost, pairDevice, sshTarget } from './pair'
 import { downloadVerifiedPackage, RESUME_CACHE_DIR_NAME } from './package-download'
 import { daemonPart, logsOnlyReport, reportsFolder, submitCliBundle } from './problem-report'
+import { ReportOutputError, checkReportOutput, isDiskRefusal, saveReport } from './report-output'
 import { runRequestCommand, watchRequests } from './requests'
 import { DaemonSignIn } from './sign-in'
 import { ownRelayBypassUrls, proxiedFetch, type OwnRelayBypassInput } from './proxy'
@@ -746,6 +746,8 @@ async function report(
   let built: ReportBuildResult | null = null
   let scratch: string | null = null
   try {
+    const output = path.resolve(command.output ?? `kettu-report-${stamp(new Date())}.zip`)
+    await checkReportOutput(output)
     let description = command.description
     if (description === null) {
       if (!questions) throw new Failure('Say what happened with --message', 2)
@@ -763,7 +765,6 @@ async function report(
     } catch (error) {
       throw new Failure((error as Error).message, 2)
     }
-    const output = path.resolve(command.output ?? `kettu-report-${stamp(new Date())}.zip`)
     let from: string
     try {
       // A bundle with recent messages or crash dumps takes a while to pack.
@@ -796,14 +797,7 @@ async function report(
     if (path.dirname(path.resolve(built.file)) !== path.resolve(from)) {
       throw new Failure('The daemon put the report somewhere else')
     }
-    try {
-      await copyFile(built.file, output, constants.COPYFILE_EXCL)
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-        throw new Failure(`${output} already exists; name another file with --output`)
-      }
-      throw error
-    }
+    await saveReport(built.file, output)
     const width = Math.max(...built.files.map((file) => file.path.length))
     out(
       `Saved the report to ${output} (${sizeText(built.size)}). It holds:\n` +
@@ -1481,9 +1475,11 @@ async function main(argv: string[]): Promise<number> {
   } catch (error) {
     const known =
       error instanceof Failure ||
+      error instanceof ReportOutputError ||
       error instanceof AlreadyRunning ||
       error instanceof ServiceError ||
-      error instanceof UpdateError
+      error instanceof UpdateError ||
+      isDiskRefusal(error)
     process.stderr.write(
       `kettu: ${known ? (error as Error).message : ((error as Error)?.stack ?? String(error))}\n`,
     )
