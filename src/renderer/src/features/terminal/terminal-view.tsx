@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   BubbleChatIcon,
   ClipboardIcon,
@@ -38,6 +38,7 @@ import {
 import { useViewStore } from '@renderer/stores/view'
 import { useTerminalReconnecting } from './reconnecting'
 import { terminalCopyShortcut, terminalFindShortcut, terminalPasteShortcut } from './terminal-keys'
+import { useTerminalLift } from './terminal-room'
 import { TerminalSearchBar } from './terminal-search-bar'
 import {
   askAboutSelection,
@@ -82,9 +83,12 @@ function isDraggingResizeHandle(element: Element | null): boolean {
 export function TerminalView({
   terminal,
   focused = true,
+  strip = false,
 }: {
   terminal: TerminalState
   focused?: boolean
+  /** Whether the password strip lies over its foot. */
+  strip?: boolean
 }) {
   const signIn = terminal.signIn === true
   const { t } = useTranslation(['terminal', 'common'])
@@ -207,24 +211,7 @@ export function TerminalView({
     }
   }, [instance])
 
-  // Under the window's notice a side panel cuts the terminal instead of resizing it: at its foot,
-  // or at its top once the line being typed on would be cut.
-  useLayoutEffect(() => {
-    const el = container.current
-    if (!el || !instance || noticeRoom === 0 || !el.closest('[data-side-panel]')) return
-    const { term } = instance
-    const lift = () => {
-      const line = ((term.buffer.active.cursorY + 1) * el.clientHeight) / term.rows
-      const over = Math.ceil(line - (el.clientHeight - noticeRoom))
-      el.style.transform = over > 0 ? `translateY(${-Math.min(over, noticeRoom)}px)` : ''
-    }
-    lift()
-    const moved = term.onCursorMove(lift)
-    return () => {
-      moved.dispose()
-      el.style.transform = ''
-    }
-  }, [instance, noticeRoom])
+  useTerminalLift(instance, container, strip)
 
   // Hide the mouse pointer while typing inside the terminal and reveal it once moved.
   useEffect(() => {

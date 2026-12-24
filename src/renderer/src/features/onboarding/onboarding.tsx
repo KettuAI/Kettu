@@ -44,6 +44,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { AgentGuide } from '@renderer/features/session/new-session/agent-guide'
 import { useGuideStatuses } from '@renderer/features/session/new-session/guide-statuses'
 import { agentLine } from '@renderer/features/session/new-session/picker'
+import { startAgain } from '@renderer/features/session/new-session/start-again'
 import { agentNeed } from '@renderer/features/session/new-session/start-options'
 import { SelfHostedMark } from '@renderer/features/settings/cloud-section'
 import { Language } from '@renderer/features/settings/general-controls'
@@ -612,7 +613,7 @@ function Agents({
     })),
   )
   const visibleAgents = useAgentsStore(useShallow(selectOnboardingAgents))
-  const { phase, agents, error, canSkip, canStart } = resolveOnboardingAgentsStep(
+  const { phase, agents, started, error, canSkip, canStart } = resolveOnboardingAgentsStep(
     loaded,
     loadStatus,
     loadError,
@@ -629,18 +630,24 @@ function Agents({
     void loadOnboardingAgents(useAgentsStore)
   }
 
+  const failed = agents.filter((agent) => agent.state === 'failed')
+  const only = agents.length === 1 ? agents[0] : null
   const title =
     phase === 'empty'
       ? t('agents.noneTitle')
       : phase === 'failed'
         ? t('agents.failedTitle')
-        : t('agents.title')
+        : phase === 'unstarted'
+          ? t(only ? 'agents.unstartedTitle' : 'agents.unstartedTitleAll', { agent: only?.name })
+          : t(started ? 'agents.title' : 'agents.foundTitle')
   const lead =
     phase === 'empty'
       ? t('agents.noneLead')
       : phase === 'failed'
         ? t('agents.failedLead')
-        : t('agents.lead')
+        : phase === 'unstarted'
+          ? t(only ? 'agents.unstartedLead' : 'agents.unstartedLeadAll')
+          : t('agents.lead')
 
   return (
     <Split
@@ -694,11 +701,43 @@ function Agents({
               <AgentRow key={status.id} status={status} />
             ))}
           </ul>
-          <p className="kob-fine">
-            <Icon icon={CheckmarkCircle02Icon} size={13} />
-            {t('agents.note')}
-          </p>
-          <OnboardingStar />
+          {phase === 'unstarted' ? (
+            <>
+              <div className="kob-notice" role="alert">
+                <Icon icon={Alert02Icon} size={16} />
+                <span>
+                  {failed.map((status) => (
+                    <p key={status.id} className="line-clamp-4" title={status.detail ?? undefined}>
+                      {!only && <b>{status.name}</b>}
+                      {status.detail ?? t('agents.unstartedHint')}
+                    </p>
+                  ))}
+                </span>
+              </div>
+              <div className="kob-cta">
+                <Button
+                  size="lg"
+                  onClick={() =>
+                    void startAgain(
+                      null,
+                      failed.map((agent) => agent.id),
+                    )
+                  }
+                >
+                  <Icon icon={RefreshIcon} size={14} />
+                  {t('agents.retry')}
+                </Button>
+              </div>
+            </>
+          ) : (
+            <>
+              <p className="kob-fine">
+                <Icon icon={CheckmarkCircle02Icon} size={13} />
+                {t('agents.note')}
+              </p>
+              <OnboardingStar />
+            </>
+          )}
         </>
       )}
     </Split>

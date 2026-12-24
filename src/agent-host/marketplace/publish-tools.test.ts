@@ -502,6 +502,16 @@ describe('a first publish’s listing text', () => {
     })
   })
 
+  it('sends the folder’s screenshots the page kept, and says why one is missing', async () => {
+    const dir = await skill()
+    const harness = createHarness({ mine: MINE, publishResult: makeListing() })
+    const screenshots = [{ path: 'SKILL.md' }, { type: 'image/png' as const, data: 'AAAA' }]
+    const sent = await harness.tools.publishFolder(dir, { ...answer, listing: { screenshots } })
+    expect(published(harness.calls)?.screenshots).toEqual(['SKILL.md'])
+    expect(sent.screenshotsError).toContain('is not a PNG')
+    expect(harness.calls.map((call) => call.kind)).not.toContain('screenshot')
+  })
+
   it('lists it with the text the publisher wrote, and leaves out an emptied about text', async () => {
     const dir = await skill()
     const harness = createHarness({ mine: MINE, publishResult: makeListing() })

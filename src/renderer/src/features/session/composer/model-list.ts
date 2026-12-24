@@ -19,6 +19,15 @@ export function shownChoice(choices: Choices, current: string | undefined): Choi
   return choices.find((c) => c.value === value)
 }
 
+/** The name an agent's own model option shows. */
+export function nameOfModel(
+  model: { value: unknown; choices: Choices } | undefined,
+): string | null {
+  if (!model) return null
+  const value = String(model.value)
+  return shownChoice(model.choices, value)?.name ?? value
+}
+
 /** The kept values, such as favorites, as the rows that stand for them now, each once. */
 export function shownValues(choices: Choices, values: readonly string[]): string[] {
   return [...new Set(values.map((value) => shownValue(choices, value) ?? value))]

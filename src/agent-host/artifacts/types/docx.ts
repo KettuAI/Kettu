@@ -1,6 +1,7 @@
 // A document artifact as a Word file: its Markdown read block by block into Word's headings,
 // paragraphs, lists, tables and pictures. Loaded with the first export.
 
+import { append } from '@shared/append'
 import {
   AlignmentType,
   BorderStyle,
@@ -115,7 +116,7 @@ class Converter {
       if (child.to <= from || child.from >= to) continue
       plain(at, child.from)
       at = child.to
-      out.push(...this.inline(child, style))
+      append(out, this.inline(child, style))
     }
     plain(at, to)
     return out
@@ -224,7 +225,7 @@ class Converter {
   blocks(node: SyntaxNode, depth = 0, quoted = false): Block[] {
     const out: Block[] = []
     for (let child = node.firstChild; child; child = child.nextSibling) {
-      out.push(...this.block(child, depth, quoted))
+      append(out, this.block(child, depth, quoted))
     }
     return out
   }
@@ -292,7 +293,7 @@ class Converter {
           continue
         }
         first = false
-        out.push(...this.block(child, depth + 1, false))
+        append(out, this.block(child, depth + 1, false))
       }
     }
     return out

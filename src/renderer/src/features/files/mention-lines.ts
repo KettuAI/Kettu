@@ -306,7 +306,7 @@ function editorInPane(paneId: string): EditorView | null {
 
 /** The editable composer editor of the target pane or session, or null when none is mounted. */
 function composerOf(target: ComposerDestination): EditorView | null {
-  const { layout } = useViewStore.getState()
+  const { layout, main } = useViewStore.getState()
   if (typeof target !== 'string') {
     const pane = findPane(layout, target.paneId)
     if (!pane) return null
@@ -325,7 +325,16 @@ function composerOf(target: ComposerDestination): EditorView | null {
     const view = editorInPane(candidate.id)
     if (view) return view
   }
-  return null
+  return main.kind === 'bot' ? editorOfDraft(target) : null
+}
+
+/** The composer of a Bot's page, which shows alone and lies in no pane. */
+function editorOfDraft(draft: string): EditorView | null {
+  const editor = document.querySelector<HTMLElement>(
+    `[data-composer-session="${CSS.escape(draft)}"] .cm-editor`,
+  )
+  const view = editor ? EditorView.findFromDOM(editor) : null
+  return view && !view.state.readOnly ? view : null
 }
 
 /** Types `text` at the caret, after a space when a word ends there, and focuses the composer. */

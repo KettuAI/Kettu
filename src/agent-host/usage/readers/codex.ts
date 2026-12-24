@@ -4,6 +4,7 @@
 // Ported from cc-switch, https://github.com/farion1231/cc-switch/blob/7da2553/src-tauri/src/services/session_usage_codex.rs
 // Copyright (c) 2025 Jason Young. MIT License.
 
+import { append } from '@shared/append'
 import type { Dirent } from 'node:fs'
 import { readdir, stat } from 'node:fs/promises'
 import path from 'node:path'
@@ -230,14 +231,14 @@ export function createCodexReader(agentId: AgentId = 'codex', open = openLog): L
         const listed = await listRollouts(h, ctx)
         if (listed) {
           foundAny = true
-          allFiles.push(...listed)
+          append(allFiles, listed)
         }
       }
       for (const dir of directDirs) {
         const listed = await listRolloutsInDir(dir, ctx)
         if (listed) {
           foundAny = true
-          allFiles.push(...listed)
+          append(allFiles, listed)
         }
       }
       if (!foundAny) return false

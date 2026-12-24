@@ -28,7 +28,63 @@ export type ClipboardText = { kind: 'text'; text: string } | { kind: 'none' | 'p
 /** This device's own clipboard, as a page that shows another computer's screen may use it. */
 export interface RemoteDesktopOwnClipboard {
   read(): Promise<ClipboardText>
-  write(text: string): Promise<void>
+  /**
+   * Rejects when the clipboard does not get the text. A write that waits for its turn, or for
+   * another program, gives up once `signal` is aborted.
+   */
+  write(text: string, signal?: AbortSignal): Promise<void>
+}
+
+/**
+ * Writes texts one after another. Of those that wait only the newest is written, and the one being
+ * written is told by its signal to stop trying, so that the newest stays on the clipboard.
+ */
+export function writesNewest(
+  write: (text: string, signal: AbortSignal) => Promise<void>,
+): (text: string) => Promise<void> {
+  let newest = new AbortController()
+  let last: Promise<void> | null = null
+  const writeAfter = async (
+    before: Promise<void> | null,
+    text: string,
+    signal: AbortSignal,
+  ): Promise<void> => {
+    // Without a wait when there is none: a browser asks for the user's click just before.
+    if (before) await before.catch(() => {})
+    if (signal.aborted) return
+    try {
+      await write(text, signal)
+    } catch (error) {
+      if (!signal.aborted) throw error
+    }
+  }
+  return async (text) => {
+    newest.abort()
+    newest = new AbortController()
+    const writing = writeAfter(last, text, newest.signal)
+    last = writing
+    try {
+      await writing
+    } finally {
+      if (last === writing) last = null
+    }
+  }
+}
+
+/**
+ * The writes of a page that asks another process to do them, which no signal reaches. It stops
+ * waiting instead, and the next write it asks for ends the one before it there.
+ */
+export function writesElsewhere(
+  write: (text: string) => Promise<void>,
+): (text: string, signal?: AbortSignal) => Promise<void> {
+  return (text, signal) =>
+    new Promise((resolve, reject) => {
+      signal?.addEventListener('abort', () => reject(new Error('A newer text came')), {
+        once: true,
+      })
+      write(text).then(resolve, reject)
+    })
 }
 
 /** Cuts text to pieces of `size` units at most, never inside a surrogate pair. */

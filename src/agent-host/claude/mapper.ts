@@ -632,7 +632,7 @@ export class ClaudeMapper {
     const used = counted === 0 && (previous?.used ?? 0) > 0 ? null : counted
     const counts = !ctx.cancelling
     if (used === null && !counts) return out
-    const size = window?.size ?? previous?.size ?? DEFAULT_CONTEXT_WINDOW
+    const size = window?.size ?? previous?.size ?? 0
     const autoCompactWindow = effectiveAutoCompact(window, previous, size)
     out.patches.push({
       op: 'session.update',
@@ -924,7 +924,7 @@ export class ClaudeMapper {
     // A provider that counts no request tokens sends zeros; that is no count, not an empty context.
     if (counted === 0 && ((previous?.used ?? 0) > 0 || previous?.pending)) return out
     const used = counted + (usage.output_tokens ?? 0)
-    const size = window?.size ?? previous?.size ?? DEFAULT_CONTEXT_WINDOW
+    const size = window?.size ?? previous?.size ?? 0
     const autoCompactWindow = effectiveAutoCompact(window, previous, size)
     if (
       previous?.used === used &&
@@ -2394,9 +2394,6 @@ function planning(ctx: MapperContext): boolean {
     (item) => item.id === MODE_OPTION_ID && item.value === 'plan',
   )
 }
-
-/** The context window Claude Code's models have unless it says otherwise. */
-export const DEFAULT_CONTEXT_WINDOW = 200_000
 
 function effectiveAutoCompact(
   window: ResolvedContextWindow | null,
