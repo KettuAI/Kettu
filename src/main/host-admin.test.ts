@@ -2109,6 +2109,20 @@ describe('host-admin-remote', () => {
       expect(refresh).toHaveBeenNthCalledWith(3, { rescan: true })
     })
 
+    it("sends devices what a notification's text is made of beside the text", async () => {
+      const settings = await SettingsStore.load(dir)
+      const { admin, events } = createAdmin(settings)
+      const attention = {
+        kind: 'permission' as const,
+        sessionId: 's1',
+        title: 'Build',
+        body: 'Wants to run ls',
+        parts: { kind: 'run' as const, command: 'ls' },
+      }
+      admin.attention({ type: 'host:attention', ...attention })
+      expect(events).toEqual([{ event: { type: 'attention', attention }, deviceId: null }])
+    })
+
     it('forwards custom access codes through sharing.publish, sharing.setAccess, and sharing.setCode', async () => {
       const settings = await SettingsStore.load(dir)
       const publish = vi.fn(async () => ({ status: {} as never }))

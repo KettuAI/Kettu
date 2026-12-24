@@ -1315,7 +1315,7 @@
       "allowedSites": "Always-allowed sites"
     },
     "proxy": {
-      "name": "Proxy",
+      "name": "Browser proxy",
       "description": "Applies only to Kettu’s built-in browser; agents, npx, and updates are unaffected.",
       "catalogDescription": "Configure a proxy for Kettu’s built-in browser independently from agents, npx, and updates. Accepts \"follow\" (follow global), \"direct\" (no proxy), or a custom proxy URL such as http://127.0.0.1:8899.",
       "keywords": "proxy http https socks5 network built-in browser direct bypass whistle charles mitmproxy",
@@ -1550,16 +1550,16 @@
       "wrongRanges": "These are not valid address ranges and have no effect: {{entries}}",
       "applyToBrowser": {
         "name": "Apply to built-in browser",
-        "description": "Route Kettu’s built-in browser through this proxy and its bypass list. Local dev servers stay direct. For a separate browser proxy, go to <link>Browser › Proxy</link>.",
-        "overriddenDirect": "The built-in browser is currently set to “No proxy”, so this toggle is overridden. Manage in <link>Browser › Proxy</link>.",
-        "overriddenCustom": "The built-in browser currently uses its own custom proxy ({{url}}), so this toggle is overridden. Manage in <link>Browser › Proxy</link>."
+        "description": "Route Kettu’s built-in browser through this proxy and its bypass list. Local dev servers stay direct. For a separate one, use <link>Browser proxy</link> below.",
+        "overriddenDirect": "The built-in browser is currently set to “No proxy”, so this toggle is overridden. Change it in <link>Browser proxy</link> below.",
+        "overriddenCustom": "The built-in browser currently uses its own custom proxy ({{url}}), so this toggle is overridden. Change it in <link>Browser proxy</link> below."
       },
       "invalid": "Enter a URL such as http://proxy.example.com:8080",
       "socksCredentials": "SOCKS proxies with a username or password are not supported by Electron and break account refresh and remote relay connections. Use Environment & system, an HTTP/HTTPS proxy, or a local unauthenticated SOCKS bridge instead.",
       "environmentNote": "Uses environment proxy variables first, falling back to the system proxy until a URL is in.",
-      "browserFollowNote": "The built-in browser follows the system proxy by default. To set or disable a proxy just for the browser, go to <link>Browser › Proxy</link>.",
-      "browserOverriddenDirectNote": "The built-in browser is currently set to “No proxy” and ignores both this setting and the system proxy. Manage in <link>Browser › Proxy</link>.",
-      "browserOverriddenCustomNote": "The built-in browser currently uses its own custom proxy ({{url}}) and ignores both this setting and the system proxy. Manage in <link>Browser › Proxy</link>.",
+      "browserFollowNote": "The built-in browser follows the system proxy by default. To set or disable a proxy just for the browser, use <link>Browser proxy</link> below.",
+      "browserOverriddenDirectNote": "The built-in browser is currently set to “No proxy” and ignores both this setting and the system proxy. Change it in <link>Browser proxy</link> below.",
+      "browserOverriddenCustomNote": "The built-in browser currently uses its own custom proxy ({{url}}) and ignores both this setting and the system proxy. Change it in <link>Browser proxy</link> below.",
       "test": {
         "button": "Test connection",
         "testing": "Testing proxy connection…",

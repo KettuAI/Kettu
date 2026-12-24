@@ -15,6 +15,14 @@ const MIN_SUBSTRING_SECRET_LEN = 4
 const MAX_PREFIX_CHARS = 256
 const REDACTED = '[redacted]'
 
+/** The longest line staged while echoes are held back: as much as an agent can read at once. */
+export const MAX_STAGED_CHARS = 64 * 1024
+/** What an agent reads in place of a line over the limit. */
+export const LINE_OMITTED = '[this line is too long and was left out]'
+const OSC_START = '\x1b]'
+// Ends an OSC sequence the output before it left open, and takes the place of the line's start.
+const OMIT_LINE = `\x1b\\\r${LINE_OMITTED}`
+
 /* eslint-disable no-control-regex */
 const BRACKETED_PASTE = /\x1b\[20[01]~/g
 const OSC = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?/g
@@ -57,6 +65,22 @@ function settlePlainLine(raw: string): string {
   let out = ''
   for (const char of shown) out = char === '\b' ? out.slice(0, -1) : out + char
   return out.replace(CONTROL, '').trimEnd()
+}
+
+/**
+ * The escape sequence still open after `text`: an OSC sequence, which can run over several lines,
+ * or an escape character that may start one. `open` is the one open before it.
+ */
+function openSequence(open: string, text: string): string {
+  if (text.length === 0) return open
+  const escapeAt = text.lastIndexOf('\x1b')
+  const tail = escapeAt === -1 ? text : text.slice(escapeAt)
+  if (tail === '\x1b') return tail
+  const inOsc =
+    escapeAt !== -1
+      ? tail.startsWith(OSC_START)
+      : open === OSC_START || (open === '\x1b' && text.startsWith(']'))
+  return inOsc && !tail.includes('\x07') ? OSC_START : ''
 }
 
 /** Strips any echoed secret trailing a password/passphrase prompt colon on a plain line. */
@@ -187,6 +211,12 @@ export class SensitiveOutputGuard {
   private echoGraceUntil = 0
   private lastLinePrefix = ''
   private stagedLine = ''
+  /** The current line went over the limit: nothing more of it is staged or passed on. */
+  private omittingLine = false
+  /** Whether that line would still be staged, were there no limit. */
+  private omittedIsStaged = false
+  /** The escape sequence the output so far leaves open. */
+  private openEscape = ''
 
   /** Line-edited printable text currently being typed during takeover or password entry. */
   private currentInput = ''
@@ -207,6 +237,9 @@ export class SensitiveOutputGuard {
     this.echoGraceUntil = 0
     this.lastLinePrefix = ''
     this.stagedLine = ''
+    this.omittingLine = false
+    this.omittedIsStaged = false
+    this.openEscape = ''
     this.currentInput = ''
     this.rawCurrent = ''
     this.rawFragments = []
@@ -290,46 +323,97 @@ export class SensitiveOutputGuard {
     if (rawChunk.length === 0) return ''
 
     const inWindow = this.inTakeover || this.inPasswordInput || now <= this.echoGraceUntil
-    const protecting = inWindow || this.hasAnySecrets() || this.stagedLine.length > 0
-
-    if (!protecting) {
-      const lastNewline = rawChunk.lastIndexOf('\n')
-      if (lastNewline === -1) {
-        this.lastLinePrefix = settlePlainLine(`${this.lastLinePrefix}${rawChunk}`).slice(
-          -MAX_PREFIX_CHARS,
-        )
-      } else {
-        this.lastLinePrefix = settlePlainLine(rawChunk.slice(lastNewline + 1)).slice(
-          -MAX_PREFIX_CHARS,
-        )
-      }
-      return rawChunk
-    }
-
-    const combined = this.stagedLine + rawChunk
-    this.stagedLine = ''
+    const protecting =
+      inWindow || this.hasAnySecrets() || this.stagedLine.length > 0 || this.omittedIsStaged
 
     let out = ''
     let cursor = 0
-    for (;;) {
-      const nl = combined.indexOf('\n', cursor)
-      if (nl === -1) break
-      const hasCr = nl > cursor && combined[nl - 1] === '\r'
-      const rawLine = combined.slice(cursor, hasCr ? nl - 1 : nl)
-      const lineEnding = hasCr ? '\r\n' : '\n'
-      out += this.scrubCompleteLine(rawLine, lineEnding, now)
+    if (this.omittingLine) {
+      const nl = rawChunk.indexOf('\n')
+      if (nl === -1) {
+        this.openEscape = openSequence(this.openEscape, rawChunk)
+        this.omittedIsStaged = inWindow
+        return ''
+      }
+      out = this.endOmittedLine(rawChunk.slice(0, nl + 1))
       cursor = nl + 1
     }
 
-    const rest = combined.slice(cursor)
-    if (rest.length > 0) {
-      if (inWindow) {
-        this.stagedLine = rest
+    if (!protecting) {
+      const passed = rawChunk.slice(cursor)
+      this.openEscape = openSequence(this.openEscape, passed)
+      const lastNewline = passed.lastIndexOf('\n')
+      if (lastNewline === -1) {
+        this.lastLinePrefix = settlePlainLine(`${this.lastLinePrefix}${passed}`).slice(
+          -MAX_PREFIX_CHARS,
+        )
       } else {
-        out += this.scrubIncompleteSegment(rest, now, true)
+        this.lastLinePrefix = settlePlainLine(passed.slice(lastNewline + 1)).slice(
+          -MAX_PREFIX_CHARS,
+        )
       }
+      return out + passed
+    }
+
+    // Only the new output is searched: reading the staged line would copy it on every chunk.
+    for (;;) {
+      const nl = rawChunk.indexOf('\n', cursor)
+      if (nl === -1) break
+      const segment = rawChunk.slice(cursor, nl + 1)
+      cursor = nl + 1
+      if (this.isOverLimit(segment.slice(0, -1), inWindow)) {
+        out += this.omitLine() + this.endOmittedLine(segment)
+        continue
+      }
+      this.openEscape = openSequence(this.openEscape, segment)
+      const line = this.stagedLine + segment
+      this.stagedLine = ''
+      const lineEnding = line.endsWith('\r\n') ? '\r\n' : '\n'
+      out += this.scrubCompleteLine(line.slice(0, -lineEnding.length), lineEnding, now)
+    }
+
+    const rest = rawChunk.slice(cursor)
+    this.openEscape = openSequence(this.openEscape, rest)
+    if (this.isOverLimit(rest, inWindow)) {
+      this.omittedIsStaged = inWindow
+      return out + this.omitLine()
+    }
+    this.stagedLine += rest
+    if (this.stagedLine.length > 0 && !inWindow) {
+      const line = this.stagedLine
+      this.stagedLine = ''
+      out += this.scrubIncompleteSegment(line, now, true)
     }
     return out
+  }
+
+  /**
+   * Whether the staged line gets too long with `added`, which has no line feed. Outside the window
+   * nothing more is staged, so only a line that already is counts. A carriage return at the end
+   * may belong to the line ending and does not count.
+   */
+  private isOverLimit(added: string, inWindow: boolean): boolean {
+    if (!inWindow && this.stagedLine.length === 0) return false
+    const length = this.stagedLine.length + added.length
+    if (length <= MAX_STAGED_CHARS) return false
+    return length > MAX_STAGED_CHARS + 1 || !(added || this.stagedLine).endsWith('\r')
+  }
+
+  /** Drops the current line, staged part included, up to its line feed; returns what stands in. */
+  private omitLine(): string {
+    this.stagedLine = ''
+    this.lastLinePrefix = ''
+    this.omittingLine = true
+    return OMIT_LINE
+  }
+
+  /** Ends the dropped line, whose last part is `segment`. */
+  private endOmittedLine(segment: string): string {
+    this.openEscape = openSequence(this.openEscape, segment)
+    this.omittingLine = false
+    this.omittedIsStaged = false
+    // An OSC sequence that goes on in the next lines stays one, so its text is not shown.
+    return this.openEscape === OSC_START ? `${OSC_START}\n` : '\n'
   }
 
   /**
@@ -339,8 +423,9 @@ export class SensitiveOutputGuard {
    * password echoes across `handBack` still coalesce and drop cleanly.
    */
   drainOrPreviewStaged(now: number): { append: string; preview: string } {
-    if (this.stagedLine.length === 0) return { append: '', preview: '' }
     const inWindow = this.inTakeover || this.inPasswordInput || now <= this.echoGraceUntil
+    if (!inWindow) this.omittedIsStaged = false
+    if (this.stagedLine.length === 0) return { append: '', preview: '' }
     if (!inWindow) {
       const rest = this.stagedLine
       this.stagedLine = ''
