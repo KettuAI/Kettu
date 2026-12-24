@@ -1,5 +1,15 @@
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  realpath,
+  rename,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -395,6 +405,56 @@ describe('work a worktree holds', { timeout: 60_000 }, () => {
     await rename(path.join(dir, 'unplugged'), drive)
     expect(await worktrees.inspect(project, record)).toMatchObject({ exists: true, checkout: oid })
     expect(git(record.path, 'status', '--porcelain')).toBe('')
+  })
+
+  it('checks a worktree recorded through a link as any other (#10650)', async () => {
+    const root = path.join(dir, 'worktrees')
+    const made = await create('linked', root)
+    await symlink(root, path.join(dir, 'link'), 'junction')
+    const record = { ...made, path: path.join(dir, 'link', path.basename(made.path)) }
+    await writeFile(path.join(made.path, 'draft.txt'), 'draft\n')
+    const state = await worktrees.inspect(project, record)
+    expect(state).toEqual(await worktrees.inspect(project, made))
+    expect(state).toMatchObject({ exists: true, uncommitted: 1 })
+    expect(state.unlisted).toBeUndefined()
+    await expect(
+      worktrees.remove(project, record, { branch: 'keep', expected: state }),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    expect(await isThere(path.join(made.path, 'draft.txt'))).toBe(true)
+
+    await worktrees.remove(project, record, { branch: 'keep', expected: state, confirmed: true })
+    expect(await isThere(made.path)).toBe(false)
+    expect(git(project, 'worktree', 'list', '--porcelain')).not.toContain(made.branch)
+  })
+
+  it('checks and removes a worktree that was moved, with a link in its place (#10650)', async () => {
+    const record = await create('moved')
+    const moved = path.join(dir, 'elsewhere')
+    await rename(record.path, moved)
+    await symlink(moved, record.path, 'junction')
+    await writeFile(path.join(moved, 'draft.txt'), 'draft\n')
+    const state = await worktrees.inspect(project, record)
+    expect(state).toMatchObject({ exists: true, uncommitted: 1 })
+    expect(state.unlisted).toBeUndefined()
+
+    await worktrees.remove(project, record, { branch: 'keep', expected: state, confirmed: true })
+    expect(await isThere(moved)).toBe(false)
+    await expect(lstat(record.path)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('never removes the project through a link to it (#10650)', async () => {
+    const own = await create('project itself')
+    const link = path.join(dir, 'link')
+    await symlink(own.path, link, 'junction')
+    const expected = await worktrees.inspect(own.path, { ...own, path: link })
+    await expect(
+      worktrees.remove(
+        own.path,
+        { ...own, path: link },
+        { branch: 'keep', expected, confirmed: true },
+      ),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    expect(await isThere(path.join(own.path, 'a.txt'))).toBe(true)
   })
 
   it('drops the refs after their 30 days, and no ref of anyone else', async () => {

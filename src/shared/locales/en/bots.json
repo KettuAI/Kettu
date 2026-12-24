@@ -1721,7 +1721,7 @@
     "inbox": "From you",
     "inboxHint": "chats and channels",
     "temp": "Temporary",
-    "tempHint": "cleared after 7 days",
+    "tempHint": "cleared once unchanged for 7 days",
     "items_one": "{{count}} item",
     "items_other": "{{count}} items",
     "empty": "Nothing here yet",

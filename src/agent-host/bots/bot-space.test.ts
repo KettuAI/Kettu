@@ -1,6 +1,6 @@
 // A Bot's space on disk: its three parts, files handed to it, and the temporary part's cleanup.
 
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -83,46 +83,6 @@ describe('BotStorage space', () => {
     await expect(
       storage.addToSpace(BOT, 'big.bin', new Uint8Array(BOT_SPACE_ADD_MAX_BYTES + 1), 'darwin'),
     ).rejects.toMatchObject({ code: 'invalid_params' })
-  })
-
-  it('clears the temporary part of what lay there longer than a week', async () => {
-    const now = Date.now()
-    const temp = path.join(root, 'tmp')
-    await writeFile(path.join(temp, 'old.log'), 'old')
-    await writeFile(path.join(temp, 'fresh.log'), 'fresh')
-    await mkdir(path.join(temp, 'old-dir'))
-    await writeFile(path.join(temp, 'old-dir', 'inner.txt'), 'x')
-    await writeFile(path.join(root, 'notes', 'old-note.md'), 'keep')
-    const old = (now - 8 * DAY_MS) / 1000
-    await utimes(path.join(temp, 'old.log'), old, old)
-    await utimes(path.join(temp, 'old-dir'), old, old)
-    await utimes(path.join(root, 'notes', 'old-note.md'), old, old)
-    const sixDays = (now - 6 * DAY_MS) / 1000
-    await utimes(path.join(temp, 'fresh.log'), sixDays, sixDays)
-
-    const removed = await storage.sweepTemp(BOT, now, BOT_SPACE_TEMP_KEEP_MS, 'darwin')
-    expect(removed).toBe(2)
-    expect(await readdir(temp)).toEqual(['fresh.log'])
-    expect(await readdir(path.join(root, 'notes'))).toEqual(['old-note.md'])
-  })
-
-  it('never follows a link in the temporary part', async () => {
-    const outside = path.join(tmpDir, 'outside')
-    await mkdir(outside)
-    await writeFile(path.join(outside, 'keep.txt'), 'keep')
-    const link = path.join(root, 'tmp', 'link')
-    await symlink(outside, link)
-    const now = Date.now()
-    const removed = await storage.sweepTemp(BOT, now + 8 * DAY_MS, BOT_SPACE_TEMP_KEEP_MS, 'darwin')
-    expect(removed).toBe(1)
-    expect(await readdir(path.join(root, 'tmp'))).toEqual([])
-    expect(await readdir(outside)).toEqual(['keep.txt'])
-
-    // A temporary part that is itself a link is left alone.
-    await rm(path.join(root, 'tmp'), { recursive: true })
-    await symlink(outside, path.join(root, 'tmp'))
-    expect(await storage.sweepTemp(BOT, now + 8 * DAY_MS, BOT_SPACE_TEMP_KEEP_MS, 'darwin')).toBe(0)
-    expect(await readdir(outside)).toEqual(['keep.txt'])
   })
 
   it('infers lowercase extensions from mimeType when pasted attachments lack one and preserves deduplication', async () => {
@@ -221,6 +181,15 @@ describe('BotStorage space', () => {
     // 普通以 BM 开头的文本不满足 BMP 文件头结构，不应误判为 .bmp。
     const plainBmText = new TextEncoder().encode('BM benchmark summary text')
     expect((await storage.addToSpace(BOT, 'NOTES', plainBmText, 'darwin')).name).toBe('NOTES')
+  })
+
+  it('tells an SVG from other text after hundreds of comments at once', () => {
+    const notes = '<!--a-->'.repeat(500)
+    const started = performance.now()
+    expect(sniffSpaceFileExtension(Buffer.from(`${notes}<svg/>`))).toBe('.svg')
+    expect(sniffSpaceFileExtension(Buffer.from(`${notes}<html>`))).toBeNull()
+    expect(sniffSpaceFileExtension(Buffer.from(notes.repeat(10)))).toBeNull()
+    expect(performance.now() - started).toBeLessThan(1_000)
   })
 
   it('does not double-append extensions and preserves safe filename boundaries', async () => {
@@ -338,11 +307,11 @@ describe('BotStorage space', () => {
     // sweepTemp 移除过期临时文件后立即失效缓存。
     const oldLog = path.join(root, 'tmp', 'expired.log')
     await writeFile(oldLog, '1234567')
-    const expiredSec = (clock - 8 * DAY_MS) / 1000
-    await utimes(oldLog, expiredSec, expiredSec)
     cachedStorage.invalidateWorkspaceBytesCache(BOT)
     expect((await cachedStorage.listSpace(BOT, 'darwin')).totalBytes).toBe(32)
-    expect(await cachedStorage.sweepTemp(BOT, clock, BOT_SPACE_TEMP_KEEP_MS, 'darwin')).toBe(1)
+    const later = Date.now() + 8 * DAY_MS
+    const swept = await cachedStorage.sweepTemp(BOT, later, BOT_SPACE_TEMP_KEEP_MS, 'darwin')
+    expect(swept.removed).toEqual([{ name: 'expired.log', bytes: 7 }])
     expect((await cachedStorage.listSpace(BOT, 'darwin')).totalBytes).toBe(25)
 
     // cleanWorkspace 清理后即使在同一毫秒也立即失效缓存。

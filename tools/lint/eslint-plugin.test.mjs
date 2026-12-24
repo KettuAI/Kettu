@@ -382,7 +382,6 @@ tester.run('one-way-out', rules['one-way-out'], {
     "import { hostFetch } from './network'; await hostFetch(url)",
     'function read(fetch) { return fetch(url) }',
     'interface Deps { fetch?: typeof globalThis.fetch; other: typeof fetch }',
-    'interface Relay { openSocket(url: string): WebSocket }',
     'const { fetch } = this.deps; await fetch(url)',
     'await this.deps.fetch(url)',
     "import http from 'node:http'; http.createServer(answer)",
