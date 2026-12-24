@@ -4,6 +4,7 @@
 import { createReadStream, promises as fs } from 'node:fs'
 import path from 'node:path'
 import { VERBOSE_PREFIX, type LogLevel } from '@shared/log/process-log'
+import { LogTail } from './log-tail'
 
 export const LOG_LEVELS: readonly LogLevel[] = ['debug', 'info', 'warn', 'error']
 
@@ -168,52 +169,43 @@ export function noRecordsText(filter: LogFilter): string | null {
   return `No records from ${filter.process}${narrowed ? ' match the other options' : ''}.`
 }
 
-/** Shows the records written to the current files from now on, until `signal` aborts. */
+/** Shows the records written from now on, until `signal` aborts. */
 export async function followLogs(
   dir: string,
   filter: LogFilter,
   write: (text: string) => void,
   signal: AbortSignal,
 ): Promise<void> {
-  const read = new Map<string, number>()
-  const partial = new Map<string, string>()
-  const current = async (): Promise<string[]> =>
-    (await logFiles(dir)).filter((entry) => entry.index === 0).map((entry) => entry.file)
-  for (const file of await current()) {
-    read.set(file, (await fs.stat(file).catch(() => null))?.size ?? 0)
+  const tails = new Map<string, LogTail>()
+  const follow = async (first: boolean): Promise<Map<string, number>> => {
+    const rotations = new Map<string, number>()
+    for (const { name, index } of await logFiles(dir)) {
+      rotations.set(name, Math.max(index, rotations.get(name) ?? 0))
+    }
+    for (const name of rotations.keys()) {
+      if (tails.has(name)) continue
+      const tail = new LogTail((index) => path.join(dir, `${name}${index ? `.${index}` : ''}.log`))
+      if (first) await tail.start()
+      tails.set(name, tail)
+    }
+    return rotations
   }
-  while (!signal.aborted) {
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, FOLLOW_MS)
-      signal.addEventListener('abort', () => (clearTimeout(timer), resolve()), { once: true })
-    })
-    if (signal.aborted) return
-    for (const file of await current()) {
-      const size = (await fs.stat(file).catch(() => null))?.size
-      if (size === undefined) continue
-      // A file smaller than what was read is a new one, after the old was rotated away.
-      let from = read.get(file) ?? 0
-      if (size < from) {
-        from = 0
-        partial.delete(file)
-      }
-      if (size === from) continue
-      const handle = await fs.open(file, 'r').catch(() => null)
-      if (!handle) continue
-      try {
-        const buffer = Buffer.alloc(size - from)
-        await handle.read(buffer, 0, buffer.length, from)
-        read.set(file, size)
-        const text = (partial.get(file) ?? '') + buffer.toString('utf8')
-        const end = text.lastIndexOf('\n')
-        partial.set(file, text.slice(end + 1))
-        for (const line of text.slice(0, end + 1).split('\n')) {
+  try {
+    await follow(true)
+    while (!signal.aborted) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, FOLLOW_MS)
+        signal.addEventListener('abort', () => (clearTimeout(timer), resolve()), { once: true })
+      })
+      if (signal.aborted) return
+      for (const [name, rotations] of await follow(false)) {
+        for (const line of await tails.get(name)!.read(rotations)) {
           const record = parseRecord(line)
           if (record && matches(record, filter)) write(formatRecord(record))
         }
-      } finally {
-        await handle.close()
       }
     }
+  } finally {
+    for (const tail of tails.values()) await tail.close()
   }
 }
