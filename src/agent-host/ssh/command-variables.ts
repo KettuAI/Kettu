@@ -2,21 +2,24 @@
 // used, or the list of a `for`. A variable that may have got its value otherwise stays as written.
 
 import { ENV_ASSIGN } from '../acp/agy-shell-variables'
-import type { ParsedClause } from '../acp/agy-auto-policy'
+import type { ParsedClause } from '../acp/shell-command'
 
 /** Commands that can set any variable, or change how a value is split into words. */
 const SETS_ANY =
-  /(?:^|[\s;&|(`{])(?:eval|source|\.|read|declare|typeset|local|mapfile|readarray|getopts|let|set|setopt|shopt|trap|alias|function)(?=$|[\s;&|)])|\bIFS\b|\(\s*\)|\(\(/
+  /(?:^|[\s;&|(`{])(?:eval|source|read|declare|typeset|local|mapfile|readarray|getopts|let|set|setopt|shopt|trap|alias|function)(?=$|[\s;&|)])|(?:^|[\n;&|({]|\b(?:do|then|else)\s)\s*\.\s|\b(?:IFS|esac)\b|\(\s*\)|\(\(/
 const REFERENCE = /\$(?:(\w+)|\{(\w+)\})/g
-const LEADS = new Set(['do', 'then', 'else'])
-const OPENS = /^(?:for|while|until|select|if|case)$/
-const CLOSES = /^(?:done|fi|esac)$/
+const LEADS = new Set(['do', 'then', 'else', '{'])
+const OPENS = /^(?:for|while|until|select|if)$/
+const CLOSES = /^(?:done|fi|\})$/
+/** A clause past the words that only begin a block. */
+const past = (words: readonly string[]): readonly string[] =>
+  words.slice(words.findIndex((word) => !LEADS.has(word)))
 /** The most words one word is filled in to. */
 const MAX_FILLED = 32
 
 /** The assignments of a clause that does nothing else. */
 function assignments({ words, pipedFromPrev, quotedAssignment }: ParsedClause): string[] {
-  const own = LEADS.has(words[0] ?? '') ? words.slice(1) : words
+  const own = past(words)
   const set = own[0] === 'export' ? own.slice(1) : own
   if (pipedFromPrev || quotedAssignment || !set.every((word) => ENV_ASSIGN.test(word))) return []
   return [...set]
@@ -24,18 +27,11 @@ function assignments({ words, pipedFromPrev, quotedAssignment }: ParsedClause): 
 
 /** The variable and the list of a `for`. */
 function loop({ words }: ParsedClause): { name: string; list: readonly string[] } | null {
-  const own = LEADS.has(words[0] ?? '') ? words.slice(1) : words
+  const own = past(words)
   return own[0] === 'for' && own[2] === 'in' && own.length > 3
     ? { name: own[1]!, list: own.slice(3) }
     : null
 }
-
-/** Whether a text gives a variable a value itself, or takes it away. */
-const changes = (text: string, name: string): boolean =>
-  new RegExp(
-    `(?<![\\w/.$-]|\\$\\{)${name}(?=\\+?=|\\[)|\\bfor\\s+${name}\\b|` +
-      `\\bunset\\b[^;\\n]*\\b${name}\\b|\\$\\{[!#]?${name}[^\\w}]`,
-  ).test(text)
 
 /** How often a text names a variable other than to use its value. */
 function mentions(text: string, name: string): number {
@@ -62,10 +58,16 @@ export class CommandVariables {
   private depth = 0
 
   constructor(
-    private readonly text: string,
+    text: string,
     private readonly clauses: readonly ParsedClause[],
+    inherited: ReadonlyMap<string, string[]> = new Map(),
   ) {
     if (SETS_ANY.test(text)) return
+    for (const [name, values] of inherited) {
+      if (mentions(text, name) > 0) continue
+      this.values.set(name, values)
+      this.set.set(name, 0)
+    }
     const given = new Map<string, { values: string[]; times: number }>()
     const give = (name: string, values: readonly string[]): void => {
       const known = given.get(name) ?? { values: [], times: 0 }
@@ -105,12 +107,9 @@ export class CommandVariables {
     if (lead === 'else' || lead === 'elif') this.leave(this.depth - 1)
   }
 
-  /** Whether a word uses a variable that the command sets somewhere, but not surely before it. */
-  doubts(word: string): boolean {
-    return [...word.matchAll(REFERENCE)].some(([, plain, braced]) => {
-      const name = (plain ?? braced)!
-      return !this.set.has(name) && changes(this.text, name)
-    })
+  /** What is set where the command is now. */
+  now(): ReadonlyMap<string, string[]> {
+    return new Map([...this.values].filter(([name]) => this.set.has(name)))
   }
 
   private leave(depth: number): void {
@@ -118,8 +117,11 @@ export class CommandVariables {
   }
 
   private give(clause: ParsedClause, next: ParsedClause): void {
-    const own = LEADS.has(clause.words[0] ?? '') ? clause.words[1] : clause.words[0]
-    if (OPENS.test(own ?? '')) this.depth++
+    for (const word of clause.words) {
+      if (!LEADS.has(word)) break
+      if (word === '{') this.depth++
+    }
+    if (OPENS.test(past(clause.words)[0] ?? '')) this.depth++
     const each = loop(clause)
     if (each && this.values.has(each.name)) this.set.set(each.name, this.depth)
     // In the background, or in a pipe, it is set for that step alone.

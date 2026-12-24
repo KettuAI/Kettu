@@ -12,6 +12,7 @@ import { bytesOf, findPlaces, isBinary, type Place } from '@shared/remote/places
 import { MAX_UPLOAD_BYTES } from '@shared/remote/streams'
 import { portError } from '@shared/hosts-text'
 import type { PortError } from '@shared/port-rpc'
+import { BEFORE_FIRST_CONNECTION, HeldInput, terminalInput } from '@shared/terminal-input'
 
 /** Bytes the transport may hold before an upload waits for them to leave. */
 const HIGH_WATER = 256 * 1024
@@ -33,6 +34,8 @@ interface Outgoing {
   /** Main's id, which the answer goes back under. */
   id: number
   message: Record<string, unknown>
+  /** When main sent it. */
+  at: number
   /** The id it went on the wire under; null until it went. */
   wire: number | null
   /** Counts its posts, so an upload for one that was posted again stops. */
@@ -86,7 +89,13 @@ export class LinkRequests {
   private readonly downloads = new Map<number, Download>()
   /** Uploads under way, for the host to give one up. */
   private readonly uploads = new Map<number, Outgoing>()
+  /** The typing in terminals that waits for a session. */
+  private readonly held = new HeldInput<Outgoing>((outgoing) => {
+    this.reject(outgoing, { code: 'unavailable', message: 'The host was not connected' })
+  })
   private wire: RequestWire | null = null
+  /** Whether there was a session before. */
+  private attached = false
   private nextWire = 1
   private lastWaiting = false
   /** The link's own requests, under negative ids main never uses, by id. */
@@ -127,10 +136,18 @@ export class LinkRequests {
   /** A request from main, which goes now if a session is up, or on the next. */
   request(message: Record<string, unknown>): void {
     const id = message.id as number
-    const outgoing: Outgoing = { id, message, wire: null, attempt: 0 }
+    const at = this.attached ? Date.now() : BEFORE_FIRST_CONNECTION
+    const outgoing: Outgoing = { id, message, at, wire: null, attempt: 0 }
     this.outgoing.set(id, outgoing)
     this.syncWaiting()
     if (this.wire) this.post(this.wire, outgoing)
+    else this.hold(outgoing)
+  }
+
+  /** Typing in a terminal waits only for a moment; anything else until there is a session. */
+  private hold(outgoing: Outgoing): void {
+    const input = terminalInput(outgoing.message.method, outgoing.message.params)
+    if (input) this.held.hold(outgoing, input, outgoing.at)
   }
 
   /**
@@ -139,7 +156,13 @@ export class LinkRequests {
    */
   attach(wire: RequestWire, read: number): void {
     this.wire = wire
+    this.attached = true
     this.syncWaiting()
+    // What went and was not read is as old as what never went.
+    for (const outgoing of [...this.outgoing.values()]) {
+      if (outgoing.wire !== null && outgoing.wire > read) this.hold(outgoing)
+    }
+    this.held.release()
     for (const outgoing of this.outgoing.values()) {
       if (outgoing.wire !== null && outgoing.wire <= read) continue
       this.post(wire, outgoing)
@@ -160,6 +183,7 @@ export class LinkRequests {
       own({ type: 'error', id, error: internal('The host is gone') })
     }
     this.outgoing.clear()
+    this.held.clear()
     this.byWire.clear()
     this.downloads.clear()
     this.uploads.clear()

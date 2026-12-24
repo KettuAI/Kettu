@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 import {
   PLUGIN_MESSAGE_LIMIT_CHARS,
   PLUGIN_SYNC_MESSAGE_LIMIT_CHARS,
@@ -623,8 +623,9 @@ describe('limits', () => {
        exports.regex = () => /^(a+)+$/.test('a'.repeat(40) + '!')`,
     )
     await manager.call('timer', 'arm', [], 'call')
-    await new Promise((resolve) => setTimeout(resolve, 200))
-    expect(state(manager, 'timer')).toMatchObject({ state: 'idle', crashes: 1 })
+    await vi.waitFor(() =>
+      expect(state(manager, 'timer')).toMatchObject({ state: 'idle', crashes: 1 }),
+    )
     await wake('timer', `exports.job = () => Promise.resolve().then(() => { for (;;) {} })`)
     expect(await code(manager.call('timer', 'job', [], 'call'))).toBe('crashed')
     expect(await code(wake('load', `for (;;) {}`))).toBe('crashed')
