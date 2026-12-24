@@ -2564,6 +2564,7 @@ export class AgentHost {
         skills: this.settings.marketplace.skills,
         mcp: this.settings.marketplace.mcp,
       }),
+      changed: () => this.pluginWorkspace.note('roles'),
       log,
     })
     this.commands = new CommandsService({
@@ -12332,9 +12333,7 @@ export class AgentHost {
         }
       },
       'roles.save': async (params) => ({ role: await this.roles.save(params) }),
-      'roles.delete': async ({ slug }) => {
-        await this.roles.delete(slug)
-      },
+      'roles.delete': ({ slug }) => this.roles.delete(slug),
       'workflows.list': () => this.workflowLibrary.list(),
       'workflows.read': ({ workflowId }) => this.workflowLibrary.read(workflowId),
       'workflows.add': (source) => this.workflowLibrary.add(source),

@@ -33,6 +33,7 @@ import { useConnectFlow, useConnection } from './hooks'
 import { glideListRows } from './list-glide'
 import { oauthFlow } from './model'
 import { onSignInRequest, signInRequested, takeSignInRequest } from './sign-in-request'
+import { clearBeat, setBeatInterval } from '@renderer/lib/beat'
 
 function serverHostOf(server: MarketServer): string {
   if (server.spec.type !== 'http') return ''
@@ -57,8 +58,8 @@ function useRemainingMs(expiresAt: number | undefined): number | null {
     if (!expiresAt) return
     const tick = (): void => setNow(Date.now())
     tick()
-    const timer = setInterval(tick, 1000)
-    return () => clearInterval(timer)
+    const timer = setBeatInterval(tick, 1000)
+    return () => clearBeat(timer)
   }, [expiresAt])
   if (!expiresAt) return null
   return Math.max(0, expiresAt - now)

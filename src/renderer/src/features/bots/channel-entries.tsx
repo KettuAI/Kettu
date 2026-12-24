@@ -98,6 +98,7 @@ import { isPrivateEntry, takesPrivateChats, usesChannel } from './channel-view'
 import { Fact, PlainRow, Section } from './entry-rows'
 import { HeldGrants } from './held-grants'
 import { StartAgentPicker } from './start-agent-picker'
+import { clearBeat, setBeatInterval } from '@renderer/lib/beat'
 
 type T = TFunction<'bots'>
 
@@ -1002,8 +1003,8 @@ function PairingCard({
   const { t } = useTranslation('bots')
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
+    const timer = setBeatInterval(() => setNow(Date.now()), 1000)
+    return () => clearBeat(timer)
   }, [])
   const left = code ? code.expiresAt - now : 0
   if (!code || left <= 0) {

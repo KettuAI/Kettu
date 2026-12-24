@@ -143,6 +143,13 @@ export default defineConfig([
     },
   },
   {
+    // Loops and clocks on frames of their own have the window drawn far more often than one beat does.
+    files: ['src/renderer/**/*.{ts,tsx}'],
+    ignores: ['**/*.test.{ts,tsx}', 'src/renderer/src/viewers/**'],
+    plugins: { kettu },
+    rules: { 'kettu/one-beat': 'error' },
+  },
+  {
     // A failed host request rejects with a plain object, so its text comes from errorMessage. The
     // files left out meet only errors of their own work: workers, which cannot load it, the diagram
     // and image renderers, and the smoke tests' console.

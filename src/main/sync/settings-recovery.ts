@@ -118,6 +118,12 @@ function planGroup<S extends State>(
       continue
     }
     if (!mergesSetting(key) || current === undefined || theirs.value === '') continue
+    // A text cleared here and changed in the cloud stays, as in any other merge.
+    const unchanged = group.base !== undefined && sameValue(theirs.value, applied?.value)
+    if (current === '' && !unchanged) {
+      plan.apply[key] = settingToApply(key, current, theirs.value)
+      continue
+    }
     // Edited without having seen the waiting value: a text keeps both for the user to choose.
     if (typeof current === 'string' && current !== '') {
       plan.records[key] = mergedRecord(current, theirs)

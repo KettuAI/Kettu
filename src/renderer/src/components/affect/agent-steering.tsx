@@ -3,6 +3,7 @@
 
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { isPageHidden, subscribePageVisibility } from "@renderer/lib/page-visibility";
+import { clearBeat, setBeatTimeout } from "@renderer/lib/beat";
 
 /*
  * Agent Steering – steer an agent while it works, without stopping it, in a single self-contained file.
@@ -110,14 +111,14 @@ const Elapsed = ({ from, live, format }: { from: number; live: boolean; format: 
     let timer: number | null = null;
     const stop = () => {
       if (timer !== null) {
-        window.clearTimeout(timer);
+        clearBeat(timer);
         timer = null;
       }
     };
     const schedule = () => {
       if (isPageHidden()) return;
       const elapsed = Math.max(0, Date.now() - from);
-      timer = window.setTimeout(() => {
+      timer = setBeatTimeout(() => {
         timer = null;
         setNow(Date.now());
         schedule();

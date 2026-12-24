@@ -2402,7 +2402,9 @@ export class ProviderLibrary implements ProviderLibraryService {
     }
 
     // A remote address that does not answer may be this computer's connection. A refused key counts
-    // only where the models were listed before, since some providers refuse everyone there.
+    // only where the models were listed before, since some providers refuse everyone there. One that
+    // was not running and now answers, though not with models, runs again.
+    const runsAgain = current.status.state === 'unreachable' && probe.outcome !== 'unreachable'
     const state =
       probe.outcome === 'unreachable' && isLocal
         ? 'unreachable'
@@ -2410,14 +2412,19 @@ export class ProviderLibrary implements ProviderLibraryService {
             this.secretKeysHydrated &&
             current.models.some((m) => m.source === 'synced')
           ? 'auth_error'
-          : null
+          : runsAgain
+            ? 'unknown'
+            : null
     if (state !== null && current.status.state !== state) {
       current.status = {
         state,
         checkedAt,
         latencyMs: probe.latencyMs,
-        error: probe.message,
-        errorKind: probe.errorKind ?? (state === 'unreachable' ? 'not_running' : null),
+        error: state === 'unknown' ? null : probe.message,
+        errorKind:
+          state === 'unknown'
+            ? null
+            : (probe.errorKind ?? (state === 'unreachable' ? 'not_running' : null)),
         httpStatus: state === 'unreachable' ? null : (probe.httpStatus ?? null),
         ...(current.status.protocols ? { protocols: current.status.protocols } : {}),
       }

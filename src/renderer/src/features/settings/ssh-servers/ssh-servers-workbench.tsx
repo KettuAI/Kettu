@@ -74,6 +74,7 @@ import {
 } from './ssh-format'
 import type { SshConfigDiscovery } from './ssh-import-tab'
 import { SshPasswordDialog } from './ssh-password-dialog'
+import { clearBeat, setBeatInterval } from '@renderer/lib/beat'
 import './ssh-servers.css'
 
 const CHECK_CONCURRENCY = 4
@@ -208,8 +209,8 @@ export function SshServersBody() {
 
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 30_000)
-    return () => window.clearInterval(timer)
+    const timer = setBeatInterval(() => setNow(Date.now()), 30_000)
+    return () => clearBeat(timer)
   }, [])
 
   const loadDiscovery = useCallback(() => {
