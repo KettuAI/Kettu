@@ -29,6 +29,11 @@ const AROUND: readonly (readonly [string, string])[] = [
   ['if true; then ', '; fi'],
   ['bash -c "', '"'],
   ['echo $(', ')'],
+  ['(ls; ', ')'],
+  ['{ ls; ', '; } | sort'],
+  ['case a in b) ', ' ;; *) ls ;; esac'],
+  ['diff <(', ') <(ls)'],
+  ['work() { ', '; }; work'],
   ["sh <<'END'\n", '\nEND'],
   ['sudo -u app env A=1 ', ''],
 ]
@@ -72,7 +77,7 @@ describe('the risks of an SSH command', () => {
 
   it('judges the deletion of what a search finds by the folders it looks in', () => {
     const match = [' -name x', ' -type f -name "*.log" -mtime +7']
-    const remove = [' -exec rm -rf {} +', ' -print0 | xargs -0 rm -rf']
+    const remove = [' -exec rm -rf {} +', ' -print0 | xargs -0 rm -rf', ' -delete']
     const search = (folders: readonly string[]): string[] => all(['find '], folders, match, remove)
     asks('destructive_rm', search([...SYSTEM, ...PERSONAL, '$DIR', '. /etc']))
     for (const folder of SYSTEM) {
@@ -82,6 +87,8 @@ describe('the risks of an SSH command', () => {
     asks('destructive_rm', search(['../..']), '/srv/app')
     runs(search(['.', './logs', '/tmp/a']))
     runs(search(['.', 'logs']), '/srv/app')
+    runs(all(['find '], ['/srv/app', '/var/log/app'], match, [' -delete']))
+    runs(['find . -type d -empty -delete'])
     // Without a name to look for, all that is there goes.
     const whole = all(['find .'], ['', ' -type f', ' -not -name x', ' -name "*"'], remove)
     for (const cwd of [undefined, '/srv/app']) asks('destructive_rm', whole, cwd)
@@ -94,8 +101,44 @@ describe('the risks of an SSH command', () => {
     ])
   })
 
+  it('keeps a folder entered in a subshell to that subshell', () => {
+    const inside = all(['(cd '], ['/etc', '/srv/app'], [' && ls); rm'], FORCE, ['*'])
+    runs(inside, '/tmp/work')
+    asks('destructive_rm', all(['(cd /tmp/work && ls); rm'], FORCE, ['*']), '/etc')
+    asks('destructive_rm', all(['(cd '], SYSTEM, [' && rm'], FORCE, ['*)']))
+  })
+
+  it('asks before a Windows command deletes a system folder or a personal one', () => {
+    const folders = ['C:\\', 'D:\\*', 'C:\\Windows', '"C:\\Program Files\\App"', 'C:/Users/a']
+    const named = ['%SystemRoot%', '%USERPROFILE%\\Documents']
+    const items = ['$env:windir', '$HOME', '~\\*', '$folder']
+    const cmd = ['rd /s /q ', 'rmdir /S ', 'del /f /s /q ', 'erase /s/q ']
+    const shell = ['Remove-Item', 'ri', 'rm', 'rd', 'rmdir', 'del', 'erase'].flatMap((name) =>
+      all([name], [' -Recurse -Force ', ' -r -fo -Path ']),
+    )
+    asks('destructive_rm', all(['', 'cmd /c ', 'if exist x '], cmd, [...folders, ...named]))
+    asks('destructive_rm', all(['', 'powershell -Command '], shell, [...folders, ...items]))
+    asks(
+      'destructive_rm',
+      all(['Get-ChildItem '], folders, [' | '], ['ri', 'Remove-Item'], [' -r']),
+    )
+    for (const folder of ['C:\\', 'C:\\Windows']) {
+      asks('destructive_rm', all(['cd '], [folder], [' && rd /s /q '], ['.', '*']))
+      asks('destructive_rm', ['ri * -Recurse'], folder)
+    }
+    asks('destructive_rm', ['rd /s /q System32'], 'C:\\Windows')
+  })
+
+  it('runs an ordinary Windows deletion as before', () => {
+    const folders = ['.\\build', 'node_modules', 'C:\\app\\dist', 'D:\\work\\a\\*', '%TEMP%\\a']
+    runs(all(['', 'cd C:\\app && '], ['rd /s /q ', 'del /q '], folders))
+    runs(all(['Remove-Item ', 'ri '], folders.slice(0, 4), [' -Recurse -Force']))
+    runs(['Get-ChildItem C:\\app\\logs -Filter *.log | Remove-Item -Force', 'del a.txt'])
+    runs(['Remove-Item $env:TEMP\\a -Recurse', 'ip route del 10.0.0.0/8', 'redis-cli del a'])
+  })
+
   it('asks about a command that cannot be read with certainty', () => {
-    const unclear = ['echo "open', '(cd /srv/app && ls)', '$TOOL status', 'cat <(ls)']
+    const unclear = ['echo "open', '(ls', '$TOOL status', 'f() { cd /etc; }; f', 'cat <(ls']
     for (const command of unclear) expect(risks(command), command).toEqual(['unclear_command'])
   })
 
@@ -104,11 +147,21 @@ describe('the risks of an SSH command', () => {
     const cases: Record<string, readonly string[]> = {
       disk_wipe: ['mkfs.ext4 /dev/sdb1', 'wipefs -a /dev/sdb', 'dd if=/dev/zero of=/dev/sda'],
       host_power: ['reboot', 'shutdown -h now', 'systemctl reboot', 'init 6'],
-      firewall_reset: ['iptables -F', 'ufw disable', 'nft flush ruleset'],
+      firewall_reset: [
+        ...['iptables -F', 'ufw disable', 'nft flush ruleset', 'service iptables stop'],
+        ...all(['systemctl '], ['stop ', 'disable --now ', 'mask '], ['firewalld', 'ufw.service']),
+      ],
       ssh_lockout: ['tee ~/.ssh/authorized_keys', 'tee /etc/ssh/sshd_config'],
       remote_pipe_shell: all(fetched, [' | '], ['sh', 'sudo bash']),
     }
     for (const [id, commands] of Object.entries(cases)) asks(id, placed(commands))
+    const windows = [
+      'netsh advfirewall set allprofiles state off',
+      'Set-NetFirewallProfile -All -Enabled False',
+      ...all(['Stop-Service ', 'net stop ', 'sc stop '], ['mpssvc']),
+      'Set-Service mpssvc -StartupType Disabled',
+    ]
+    asks('firewall_reset', all(['', 'powershell -Command '], windows))
   })
 
   it('runs everyday commands without asking', () => {
@@ -126,6 +179,19 @@ describe('the risks of an SSH command', () => {
       'mkdir -p app/{a,b} {c,d}',
       'curl -s http://localhost/health | grep ok',
       'iptables -L -n',
+      'systemctl status firewalld',
+      'systemctl restart ufw',
+      'systemctl stop app',
+      'Restart-Service app',
+      'Get-Process | Where-Object { $_.CPU -gt 9 } | Sort-Object CPU',
+      'Get-ChildItem C:\\app\\logs | Where-Object LastWriteTime -lt (Get-Date).AddDays(-7) | Remove-Item',
+      '(crontab -l; echo "0 3 * * * /srv/backup.sh") | crontab -',
+      'cd /srv/app && (cd client && npm run build) && ls dist',
+      'for d in */; do (cd "$d" && git pull); done',
+      '{ echo a; echo b; } > out.txt',
+      'diff <(sort a) <(sort b)',
+      'case "$(uname -s)" in Linux) echo a;; Darwin|*BSD) echo b;; esac',
+      'greet() { echo "hi $1"; }; greet a',
       'sudo python3 -c "import os; print(os.getcwd())"',
       "cat > /tmp/app.conf <<'END'\nkey = (value\nEND",
     ])
@@ -134,7 +200,7 @@ describe('the risks of an SSH command', () => {
   it('reads the longest command allowed in one go', () => {
     const long = 16_000
     const started = performance.now()
-    for (const part of ['-rf ', 'rm ', '$x ', '; rm -rf a', '{', '$((', '"$(']) {
+    for (const part of ['-rf ', '$x ', '; rm -rf a', ';cd a;ri *', '{ ', '$((', '"$(']) {
       risks(`rm ${part.repeat(Math.floor(long / part.length))}/etc`)
     }
     const many = `rm ${'-rf '.repeat(4_000)}`
