@@ -157,6 +157,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/remote-host/client-relay-preference.test.ts',
   'src/remote-host/relay-regions-rules.test.ts',
   'src/remote-host/start.test.ts',
+  'src/renderer/src/app/host-lists-retry.test.ts',
   'src/renderer/src/app/host-sessions.test.ts',
   'src/renderer/src/features/board/use-task-log.test.ts',
   'src/renderer/src/features/files/use-preview-chat-resize.test.ts',
