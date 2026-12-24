@@ -4080,15 +4080,15 @@ export class AgentHost {
           })
           this.syncBotWorking()
         },
-        removed: (sessionId, portIds, rev) => {
+        removed: (sessionId, rev, prepared) => {
+          if (prepared) {
+            this.hub.broadcast({ type: 'session.removed', sessionId, prepared: true })
+            return
+          }
           const event: HostEvent =
             rev !== undefined
               ? { type: 'session.removed', sessionId, rev }
               : { type: 'session.removed', sessionId }
-          if (portIds) {
-            this.hub.send(portIds, event)
-            return
-          }
           this.browserTabs.removeSessions([sessionId])
           this.browserRoutes.removeSessions([sessionId])
           this.bots.clearTemporaryGrantsForSession(sessionId)
