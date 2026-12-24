@@ -1017,6 +1017,13 @@
   color: var(--thread-muted);
   overflow-wrap: anywhere;
 }
+.mk4-themes--installed .mk4-tc__n,
+.mk4-themes--installed .mk4-tc__m {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .mk4-tc__act {
   flex: none;
   display: inline-flex;
