@@ -731,7 +731,12 @@ describe("a terminal's bridge", () => {
     id: 'manual:remote',
     name: 'remote',
     title: 'SECRET-title',
-    spec: { type: 'http', url: 'https://SECRET-host.example/mcp?key=SECRET', headers: [] },
+    spec: {
+      type: 'http',
+      transport: 'streamable-http',
+      url: 'https://SECRET-host.example/mcp?key=SECRET',
+      headers: [],
+    },
   }
   const off = { ...echo, id: 'manual:off', name: 'resting', on: false }
 
