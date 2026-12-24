@@ -80,7 +80,9 @@ function CommunityAction({
   if (item.kind === 'skill') return <SkillAction item={item} name={name} onOpen={onOpen} />
   if (item.kind === 'workflow') return <WorkflowAction item={item} name={name} onOpen={onOpen} />
   if (item.kind === 'agent-plugin') return <PluginRowAction item={item} onOpen={onOpen} />
-  if (item.kind === 'theme') return <ThemeRowAction item={item} name={name} />
+  if (item.kind === 'theme') {
+    return <ThemeRowAction item={item} name={name} onOpen={onOpen} />
+  }
   if (item.kind === 'mcp-server') return <ServerAction item={item} name={name} onOpen={onOpen} />
   return null
 }
