@@ -1005,6 +1005,7 @@ import { EmptyRetry } from './sessions/empty-retry'
 import { PluginRequests } from './sessions/plugin-requests'
 import { requestFacts, type PluginRoute } from './plugin-runtime/hooks'
 import { PluginRouting, type RoutedAccount } from './sessions/plugin-routing'
+import { PlanNotes, unfinishedPlan } from './sessions/plan-notes'
 import { PluginSteering } from './sessions/plugin-steering'
 import { FollowedBrowser } from './sessions/followed-browser'
 import type { StartFromToolParams } from './sessions/start-from-tool'
@@ -1475,6 +1476,14 @@ export class SessionManager {
   private readonly roundBreaks = new RoundBreaks({
     now: () => this.now(),
     nextId: (live) => this.nextId(live),
+  })
+  private readonly planNotes = new PlanNotes({
+    now: () => this.now(),
+    waits: (live) =>
+      live.thread.session.waitingBackground === true || this.blockingWaitingCount(live) > 0,
+    quiet: ({ record }) =>
+      this.deps.agents.runtime(record.agentId)?.init.capabilities.quietSteering === true,
+    log: (message) => this.deps.diagnostics.log('warn', message),
   })
   /** Which sessions of a routine's old runs stay. */
   readonly runRetention: RunRetention
@@ -4129,8 +4138,9 @@ export class SessionManager {
 
   /** Applies `patch` while maintaining step-to-child session links on plan entries. */
   private applyWithPlanLinks(live: Live, patch: Patch): { applied: boolean; changedPlan: boolean } {
-    const normalized = this.enrichPlanPatch(live, patch)
+    const normalized = this.planNotes.timed(live, this.enrichPlanPatch(live, patch))
     if (this.apply(live, normalized) === false) return { applied: false, changedPlan: false }
+    this.planNotes.applied(live, normalized)
     let changedPlan = changesPlan(live.thread, normalized)
     if (
       normalized.op === 'entry.add' &&
@@ -30915,7 +30925,8 @@ export class SessionManager {
           ? await this.botMentionGuidanceFor(live, mentionHandles)
           : null
         if (cancelledBeforePrompt()) return
-        let wire = carried
+        const plan = slash ? null : unfinishedPlan(live.thread, turn.entryId)
+        let wire = plan ? [{ type: 'text' as const, text: `${plan}\n\n` }, ...carried] : carried
         if (ahead) {
           live.record.memorySentTo = live.record.acpSessionId
           if (
@@ -30932,7 +30943,7 @@ export class SessionManager {
           this.dirtyBotContextSessions.delete(live.id)
           this.persist(live)
           const preamble = botMentionGuidance ? `${ahead}\n\n${botMentionGuidance}` : ahead
-          wire = [{ type: 'text', text: `${preamble}\n\n` }, ...carried]
+          wire = [{ type: 'text', text: `${preamble}\n\n` }, ...wire]
         } else {
           if (!slash && this.dirtyBotContextSessions.has(live.id)) {
             const botContext = await this.botMainContextFor(live.id, live.record)

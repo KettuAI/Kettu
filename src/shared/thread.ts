@@ -1431,7 +1431,8 @@ export type ThreadEntry =
   // A session the agent started through the session tools, kept across a replay as an artifact's entry is.
   | { kind: 'session_started'; id: string; sessionId: string; after: string | null }
   | { kind: 'session_message'; id: string; senderId: string | null; content: UserContent[] }
-  | { kind: 'plan'; id: string; items: PlanItem[] }
+  // `updatedAt`: when the agent last set it, for a plan the host saw it set.
+  | { kind: 'plan'; id: string; items: PlanItem[]; updatedAt?: number }
   | {
       kind: 'notice'
       id: string
@@ -4523,7 +4524,10 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.after === null || typeof value.after === 'string')
       )
     case 'plan':
-      return isListOf(value.items, isRecord)
+      return (
+        isListOf(value.items, isRecord) &&
+        (value.updatedAt === undefined || typeof value.updatedAt === 'number')
+      )
     case 'notice':
       return (
         typeof value.severity === 'string' &&

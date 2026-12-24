@@ -14,6 +14,7 @@ import {
 import { storageBytes } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { isMac, isWeb } from '@renderer/lib/platform'
+import { scopeOfHost } from '@renderer/stores/host-scope'
 import {
   clearMigrationCache,
   detectMigration,
@@ -57,7 +58,7 @@ export function WorkbenchRow({
     }
     setPicking(true)
     try {
-      const picked = await window.kettu.dialogs.chooseMigrationFolder(null)
+      const picked = await scopeOfHost(hostId).api.dialogs.chooseMigrationFolder(null)
       if (!picked) return
       openMigrationWizard(hostId, { kind: 'source', source, sourceDir: picked })
     } catch (error) {
@@ -122,7 +123,7 @@ export function OfflinePackageRow({ hostId }: { hostId: string | null }) {
   const openPicked = async (mode: 'auto' | 'file' | 'folder') => {
     setPicking(true)
     try {
-      const targetPath = await window.kettu.dialogs.chooseMigrationPackage(mode)
+      const targetPath = await scopeOfHost(hostId).api.dialogs.chooseMigrationPackage(mode)
       if (!targetPath) return
       const handledByHook = await dispatchOfflinePackageSelection({ hostId, targetPath })
       if (handledByHook) return
@@ -141,7 +142,8 @@ export function OfflinePackageRow({ hostId }: { hostId: string | null }) {
         description={t('migration.offline.description')}
       />
       <span className="ui-sg-control">
-        {isMac || isWeb ? (
+        {/* Only the macOS dialog takes a file or a folder in one; the picker by path takes either. */}
+        {isMac && !isWeb && hostId === null ? (
           <SetButton
             variant="secondary"
             loading={picking}

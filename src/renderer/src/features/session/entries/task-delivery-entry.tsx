@@ -22,8 +22,8 @@ import { tooOldForTask } from '@renderer/lib/older-host'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
+import { openTaskOn } from '@renderer/stores/task-absence'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { openTask } from '@renderer/stores/view'
 import { useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import type { EntryProps } from './basic'
@@ -68,7 +68,7 @@ export const TaskDeliveryEntry = memo(function TaskDeliveryEntry({
         <button
           type="button"
           className="shrink-0 text-link hover:underline"
-          onClick={() => openTask(entry.taskId)}
+          onClick={() => openTaskOn(entry.taskId, hostId)}
         >
           {t('workflow.delivery.openTask')}
         </button>
