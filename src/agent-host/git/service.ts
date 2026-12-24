@@ -123,6 +123,7 @@ import {
 } from './operations'
 import { readUnpushedTags } from './push-tags'
 import { readStashes, stashApply, stashDrop, stashPop, stashPush } from './stash'
+import { createCommitActions } from './commit-actions'
 import { createReferenceWatcher, REFERENCE_REFRESH_MS } from './references'
 import { checkStarred, starRepository } from './star'
 import { createRepositorySummaries, type RepositorySummaryGitPart } from './repositories'
@@ -2818,6 +2819,8 @@ export function createGitService(
         return stashDrop(exec, status.repo.root, ref, oid)
       })
     },
+
+    ...createCommitActions({ exec, locked, exclusive, checkWorkingTree }),
 
     async createPullRequest(projectPath, draft) {
       const { value } = await locked(projectPath, async (status) => {

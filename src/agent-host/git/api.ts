@@ -8,7 +8,9 @@ import type {
   ChangeTarget,
   CommitDetails,
   FileDiff,
+  GitCommitActionResult,
   GitOperation,
+  GitResumableOperation,
   GitStatus,
   GitTools,
   IssueLookup,
@@ -122,6 +124,26 @@ export interface GitServiceApi {
   stashPop(projectPath: string, ref: string, oid?: string): Promise<GitOperation>
   /** Permanently removes a stash entry from the stack. */
   stashDrop(projectPath: string, ref: string, oid?: string): Promise<GitOperation>
+  /** Creates a local branch at commit `from`, switching to it unless `checkout` is false. */
+  createBranch(
+    projectPath: string,
+    branch: string,
+    from: string,
+    checkout?: boolean,
+  ): Promise<GitOperation>
+  /** Creates a local tag on commit `oid`, annotated when `message` is non-blank. */
+  createTag(projectPath: string, name: string, oid: string, message?: string): Promise<GitOperation>
+  /** Cherry-picks commit `oid` onto HEAD as a new commit, or stops cleanly on conflicts. */
+  cherryPick(projectPath: string, oid: string): Promise<GitCommitActionResult>
+  /** Reverts commit `oid` as a new commit, or stops cleanly on conflicts. */
+  revert(projectPath: string, oid: string): Promise<GitCommitActionResult>
+  /** Continues a stopped cherry-pick or revert once conflicts are resolved. */
+  continueOperation(
+    projectPath: string,
+    kind?: GitResumableOperation,
+  ): Promise<GitCommitActionResult>
+  /** Aborts a stopped cherry-pick or revert, restoring the state before it began. */
+  abortOperation(projectPath: string, kind?: GitResumableOperation): Promise<GitOperation>
   /** Opens a pull request, or finds the open one that stands in its way, with `existing` set. */
   createPullRequest(
     projectPath: string,

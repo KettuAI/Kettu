@@ -12556,6 +12556,18 @@ export class AgentHost {
         this.gitProjectCall(projectPath, (g, p) => g.stashPop(p, ref, oid)),
       'git.stashDrop': ({ projectPath, ref, oid }) =>
         this.gitProjectCall(projectPath, (g, p) => g.stashDrop(p, ref, oid)),
+      'git.createBranch': ({ projectPath, branch, from, checkout }) =>
+        this.gitProjectCall(projectPath, (g, p) => g.createBranch(p, branch, from, checkout)),
+      'git.createTag': ({ projectPath, name, oid, message }) =>
+        this.gitProjectCall(projectPath, (g, p) => g.createTag(p, name, oid, message)),
+      'git.cherryPick': ({ projectPath, oid }) =>
+        this.gitProjectCall(projectPath, (g, p) => g.cherryPick(p, oid)),
+      'git.revert': ({ projectPath, oid }) =>
+        this.gitProjectCall(projectPath, (g, p) => g.revert(p, oid)),
+      'git.continueOperation': ({ projectPath, kind }) =>
+        this.gitProjectCall(projectPath, (g, p) => g.continueOperation(p, kind)),
+      'git.abortOperation': ({ projectPath, kind }) =>
+        this.gitProjectCall(projectPath, (g, p) => g.abortOperation(p, kind)),
       'git.pullRequest': ({ url, fresh }) => this.gitCall((g) => g.pullRequest(url, fresh)),
       'git.issue': ({ url, fresh }) => this.gitCall((g) => g.issue(url, fresh)),
       'git.stack': ({ url, fresh }) => this.gitCall((g) => g.stack(url, fresh)),

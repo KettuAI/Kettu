@@ -383,6 +383,12 @@ export const HOST_METHODS_OPEN = {
     'git.stashApply',
     'git.stashPop',
     'git.stashDrop',
+    'git.createBranch',
+    'git.createTag',
+    'git.cherryPick',
+    'git.revert',
+    'git.continueOperation',
+    'git.abortOperation',
   ],
   'bots.manage': [
     'sessions.deleteBotWork',

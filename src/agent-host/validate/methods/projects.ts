@@ -58,6 +58,10 @@ import {
   gitChangeEntries,
   optionalStashOid,
   stashRef,
+  branchName,
+  tagName,
+  optionalTagMessage,
+  optionalResumableOperation,
   WATCHED_REFERENCES,
 } from '../git'
 import { isTextEncoding } from '@shared/text-encoding'
@@ -718,6 +722,56 @@ export function projectsValidators(
         projectPath: absolutePath(o, 'projectPath', platform),
         ref: stashRef(o, 'ref'),
         ...(oid === undefined ? {} : { oid }),
+      }
+    },
+    'git.createBranch': (params) => {
+      const o = fields(params)
+      const checkout = optionalFlag(o, 'checkout')
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        branch: branchName(o, 'branch'),
+        from: objectId(o, 'from'),
+        ...(checkout === undefined ? {} : { checkout }),
+      }
+    },
+    'git.createTag': (params) => {
+      const o = fields(params)
+      const message = optionalTagMessage(o, 'message')
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        name: tagName(o, 'name'),
+        oid: objectId(o, 'oid'),
+        ...(message === undefined ? {} : { message }),
+      }
+    },
+    'git.cherryPick': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        oid: objectId(o, 'oid'),
+      }
+    },
+    'git.revert': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        oid: objectId(o, 'oid'),
+      }
+    },
+    'git.continueOperation': (params) => {
+      const o = fields(params)
+      const kind = optionalResumableOperation(o, 'kind')
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        ...(kind === undefined ? {} : { kind }),
+      }
+    },
+    'git.abortOperation': (params) => {
+      const o = fields(params)
+      const kind = optionalResumableOperation(o, 'kind')
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        ...(kind === undefined ? {} : { kind }),
       }
     },
     'git.pullRequest': (params) => {
