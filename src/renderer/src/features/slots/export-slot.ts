@@ -7,6 +7,7 @@ import { savedVersion, type VersionTaken } from '@renderer/features/artifacts/sa
 import { exportWith } from '@renderer/features/artifacts/menu-entries'
 import { openPluginPage } from '@renderer/features/marketplace/plugin-landing'
 import { artifactHost, hostAt } from '@renderer/lib/host'
+import { currentLocale } from '@renderer/lib/i18n'
 import { clickFailed } from './answer'
 import type { PluginEntry, SlotEntry } from './entry'
 import { usePluginEntries } from './use-entries'
@@ -53,6 +54,7 @@ export function exportInFormat(entry: PluginEntry, { of, title, type, text }: Ex
       title,
       ...(type === undefined ? {} : { type }),
       text: await text(),
+      locale: currentLocale(),
     })
     if (!made.ok) {
       clickFailed({ hostId, pluginId, label: entry.label }, made.error)

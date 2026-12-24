@@ -2892,6 +2892,73 @@ describe('a turn', () => {
     await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
   })
 
+  it('leaves a message that may stop nothing to the next step, and tells what became of it', async () => {
+    let query!: FakeQuery
+    const withdrawn: string[] = []
+    s.sdk.script = (q) => {
+      query = q
+      if (q.inputs.length > 1) return
+      q.running()
+      Object.assign(q, {
+        cancelAsyncMessage: async (uuid: string) => withdrawn.push(uuid) > 0,
+      })
+    }
+    const turn = s.connection.prompt(sessionId, [{ type: 'text', text: 'start' }])
+    await settle()
+    const read: Promise<boolean>[] = []
+    const steer = (text: string) =>
+      s.connection.steer(sessionId, [{ type: 'text', text }], {
+        betweenSteps: true,
+        read: (told) => void read.push(told),
+      })
+    expect(await steer('first')).toBe('injected')
+    expect(await steer('second')).toBe('injected')
+    await settle()
+    const [, first, second] = query.inputs
+    expect([first!.priority, second!.priority]).toEqual(['next', 'next'])
+    query.emit({ ...first!, isReplay: true, session_id: query.sessionId } as SdkMessage)
+    await expect(read[0]).resolves.toBe(true)
+
+    await s.connection.cancel(sessionId)
+    await expect(read[1]).resolves.toBe(false)
+    expect(withdrawn).toEqual([second!.uuid])
+    query.finish({ terminal_reason: 'aborted_streaming' })
+    await turn.catch(() => {})
+  })
+
+  it('counts a message as read once its turn ran to the end', async () => {
+    let query!: FakeQuery
+    s.sdk.script = (q) => {
+      query = q
+      if (q.inputs.length === 1) q.running()
+    }
+    const turn = s.connection.prompt(sessionId, [{ type: 'text', text: 'start' }])
+    await settle()
+    let read!: Promise<boolean>
+    await s.connection.steer(sessionId, [{ type: 'text', text: 'also' }], {
+      betweenSteps: true,
+      read: (told) => (read = told),
+    })
+    query.finish()
+    await turn
+    s.connection.close()
+    await expect(read).resolves.toBe(true)
+  })
+
+  it('tells that a message was not read when its process ends', async () => {
+    s.sdk.script = (q) => q.running()
+    const turn = s.connection.prompt(sessionId, [{ type: 'text', text: 'start' }])
+    turn.catch(() => {})
+    await settle()
+    let read!: Promise<boolean>
+    await s.connection.steer(sessionId, [{ type: 'text', text: 'also' }], {
+      betweenSteps: true,
+      read: (told) => (read = told),
+    })
+    s.connection.close()
+    await expect(read).resolves.toBe(false)
+  })
+
   it('gives a quiet note with the next tool result, and drops it with its turn', async () => {
     let query!: FakeQuery
     s.sdk.script = (q) => {

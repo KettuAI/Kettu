@@ -26,6 +26,7 @@ import {
   type ListingVisibility,
   type PublishListingText,
 } from '@shared/market-publish'
+import { isLocale } from '@shared/locale'
 import type { Platform } from '@shared/platform'
 import {
   isPluginLimit,
@@ -62,6 +63,7 @@ import {
   type PluginViewDataInput,
   type PluginViewParams,
   type PluginViewPlace,
+  type PluginAsker,
 } from '@shared/plugin-views'
 import { PLUGIN_REF_ID } from '@shared/plugin-refs'
 import { PLUGIN_BLOCK_ID } from '@shared/plugin-page'
@@ -323,6 +325,12 @@ function viewAbout(value: unknown, platform: Platform): PluginViewAbout {
   }
 }
 
+/** The language the app that asks shows. One Kettu does not speak counts as not said. */
+export function asker(params: unknown): PluginAsker {
+  const { locale } = fields(params)
+  return isLocale(locale) ? { locale } : {}
+}
+
 function viewPlace(o: Fields, platform: Platform): PluginViewPlace {
   const sessionId = optionalString(o, 'sessionId', ID_CHARS)
   return {
@@ -395,12 +403,13 @@ function slotEntry(params: unknown): { pluginId: string; entryId: string; sessio
 }
 
 export function pluginSlotRun(params: unknown, platform: Platform): HostParams<'plugins.slotRun'> {
-  return { ...slotEntry(params), subject: slotSubject(fields(params).subject, platform) }
+  const subject = slotSubject(fields(params).subject, platform)
+  return { ...slotEntry(params), subject, ...asker(params) }
 }
 
 export function pluginSlotItems(params: unknown): HostParams<'plugins.slotItems'> {
   const fresh = optionalFlag(fields(params), 'fresh')
-  return { ...slotEntry(params), ...(fresh === undefined ? {} : { fresh }) }
+  return { ...slotEntry(params), ...(fresh === undefined ? {} : { fresh }), ...asker(params) }
 }
 
 export function pluginsPlaced(params: unknown): HostParams<'plugins.placed'> {
@@ -413,7 +422,8 @@ export function pluginsPlaced(params: unknown): HostParams<'plugins.placed'> {
 
 export function pluginSlotSearch(params: unknown): HostParams<'plugins.slotSearch'> {
   const { pluginId, entryId } = slotEntry(params)
-  return { pluginId, entryId, query: string(fields(params), 'query', PLUGIN_SEARCH_LIMITS.query) }
+  const query = string(fields(params), 'query', PLUGIN_SEARCH_LIMITS.query)
+  return { pluginId, entryId, query, ...asker(params) }
 }
 
 export function pluginSlotExport(params: unknown): HostParams<'plugins.slotExport'> {
@@ -429,7 +439,15 @@ export function pluginSlotExport(params: unknown): HostParams<'plugins.slotExpor
   }
   const type = optionalString(o, 'type', 64)
   const title = typeof o.title === 'string' ? o.title.slice(0, PLUGIN_EXPORT_LIMITS.title) : ''
-  return { pluginId, entryId, of, title, ...(type === undefined ? {} : { type }), text }
+  return {
+    pluginId,
+    entryId,
+    of,
+    title,
+    ...(type === undefined ? {} : { type }),
+    text,
+    ...asker(params),
+  }
 }
 
 /** A field a view's own rules read, whose reason is the request's. */
@@ -459,7 +477,7 @@ export function pluginViewData(
     }
     input.known = known as string[]
   }
-  return { ...pluginView(params), params: viewParams(params), ...input }
+  return { ...pluginView(params), params: viewParams(params), ...input, ...asker(params) }
 }
 
 export function pluginActionRun(
@@ -470,7 +488,7 @@ export function pluginActionRun(
   const { pluginId } = installedPlugin(params)
   const actionId = string(o, 'actionId', 64)
   if (!PLUGIN_ACTION_ID.test(actionId)) throw invalidParams('actionId is not an id')
-  return { pluginId, actionId, ...viewPlace(o, platform) }
+  return { pluginId, actionId, ...viewPlace(o, platform), ...asker(params) }
 }
 
 export function viewParams(params: unknown): PluginViewParams {
@@ -503,6 +521,7 @@ export function pluginViewAction(
     ...(block === undefined ? {} : { block }),
     ...(row === undefined ? {} : { row }),
     ...(values === undefined ? {} : { values }),
+    ...asker(params),
   }
 }
 
@@ -538,7 +557,7 @@ export function pluginFrameSay(params: unknown): HostParams<'plugins.frameSay'> 
     throw invalidParams('message is not JSON')
   }
   if (clicked !== undefined && clicked !== true) throw invalidParams('clicked must be true')
-  return { frame: frameId(o), message, ...(clicked ? { clicked } : {}) }
+  return { frame: frameId(o), message, ...(clicked ? { clicked } : {}), ...asker(params) }
 }
 
 export function pluginSettingKey(o: Fields): string {

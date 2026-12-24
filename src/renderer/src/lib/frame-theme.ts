@@ -15,6 +15,8 @@ export const THEME_COLOR_TOKENS = [
   '--text-primary',
   '--text-secondary',
   '--text-tertiary',
+  '--link',
+  '--link-hover',
   '--focus',
   '--primary-from',
   '--primary-hover-from',

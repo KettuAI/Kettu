@@ -51,8 +51,8 @@
 }
 
 [data-variant='default'] .k-ov-kbd {
-  background: color-mix(in srgb, var(--primary-foreground) 14%, transparent);
-  color: var(--primary-foreground);
+  background: color-mix(in srgb, currentcolor 14%, transparent);
+  color: inherit;
 }
 
 [data-variant='destructive-outline'] .k-ov-kbd {
@@ -432,11 +432,12 @@
   background: transparent;
   font-size: calc(11px * var(--ui-scale));
   font-weight: 500;
-  color: var(--primary-foreground);
+  color: var(--link);
   cursor: pointer;
 }
 
 .k-ov-q-group__act:hover {
+  color: var(--link-hover);
   text-decoration: underline;
 }
 

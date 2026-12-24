@@ -177,6 +177,8 @@ export interface Turn {
   took?: string[]
   /** The inter-session items it sends as one, each with its entry in the thread. */
   batch?: HeldItem[]
+  /** Messages the agent took for its next step and has not read yet. */
+  unread?: HeldItem[]
   /** 取消请求发出后的阶段耗时追踪记录，在 endTurn/failTurn 收敛时消费并输出日志。 */
   cancelTrace?: TurnCancelTrace
   fallback: ReturnType<typeof setTimeout> | null
@@ -515,6 +517,8 @@ export interface Live {
   /** Patches for entries the window left in the store, held while each is read back. */
   lateLoads: Map<string, Patch[]>
   nextPos: number
+  /** The entries before this position came from the store or a replay, not from work seen live. */
+  historyTo: number
   /** Entries changed since the last checkpoint. */
   dirty: Set<string>
   /** The stored part of the session view, or the head, changed since the last checkpoint. */

@@ -19,6 +19,7 @@ import { findHolder, readLastRequest } from '../outside-sessions'
 import { normalizeLocalPath } from '../paths'
 import { piSessionsDir } from '../pi/session-files'
 import { parsePiSessionHeader, piModelName, sessionIdFromPiFile } from '../pi/usage'
+import { zstdSource } from '../usage/lines'
 import { readWorkspaceMap } from '../usage/readers/antigravity'
 import { ompSessionsFolder, opensWithOmpTitleSlot } from '../usage/readers/omp'
 import {
@@ -32,7 +33,6 @@ import {
   parseTimestampMs,
   PREVIEW_SLICE_BYTES,
   readBoundedHeadTail,
-  readTextBounded,
   sanitizePreviewText,
   sanitizeSnippet,
   tailLines,
@@ -45,10 +45,10 @@ import {
   newestRollout,
   readRolloutHead,
   readRolloutHeadTail,
-  readRolloutText,
 } from './codex-rollouts'
 import { codexPromptOfLine, readCodexFirstPrompt, readCodexThreadNames } from './codex-titles'
 import { groupClaudeTranscripts, type ClaudeTranscript } from './claude-versions'
+import { readNewestTurns, streamNewestTurns } from './newest-lines'
 import { firstPromptText, takeNewestTurns, withOlderTurns, type NewestTurns } from './newest-turns'
 import type {
   DiskListResult,
@@ -469,21 +469,7 @@ export const claudeDiskReader: DiskSessionReader = {
       )
     }
     if (!file) return []
-    const content = await readTextBounded(file)
-    if (!content) return []
-    const turns: DiskReplicaTurn[] = []
-    for (const line of content.split(/\r?\n/)) {
-      if (!line.trim()) continue
-      const parsed = parseClaudeTurnLine(line)
-      if (parsed?.role && parsed.text) {
-        turns.push({
-          role: parsed.role,
-          text: parsed.text,
-          ...(parsed.at !== undefined ? { at: parsed.at } : {}),
-        })
-      }
-    }
-    return turns
+    return readNewestTurns(file, parseClaudeTurnLine)
   },
 }
 
@@ -806,27 +792,14 @@ export const codexDiskReader: DiskSessionReader = {
   ): Promise<DiskReplicaTurn[]> {
     const file = await findCodexFile(ctx, nativeSessionId, hintFile)
     if (!file) return []
-    const content = await readRolloutText(file)
-    // An import without the history would look like a session that had none.
-    if (content === null && isCompressedRollout(file)) {
+    const options = { skipRepeats: true }
+    if (!isCompressedRollout(file)) return readNewestTurns(file, parseCodexLine, options)
+    try {
+      return await streamNewestTurns(zstdSource(file), parseCodexLine, options)
+    } catch {
+      // An import without the history would look like a session that had none.
       throw new HostError('internal', t('session.importUnreadable'))
     }
-    if (!content) return []
-    const turns: DiskReplicaTurn[] = []
-    for (const line of content.split(/\r?\n/)) {
-      if (!line.trim()) continue
-      const parsed = parseCodexLine(line)
-      if (parsed?.role && parsed.text) {
-        const prev = turns[turns.length - 1]
-        if (prev && prev.role === parsed.role && prev.text === parsed.text) continue
-        turns.push({
-          role: parsed.role,
-          text: parsed.text,
-          ...(parsed.at !== undefined ? { at: parsed.at } : {}),
-        })
-      }
-    }
-    return turns
   },
 }
 
@@ -1211,21 +1184,7 @@ function createPiLikeReader(harnessId: 'pi' | 'omp'): DiskSessionReader {
         )
       }
       if (!file) return []
-      const content = await readTextBounded(file)
-      if (!content) return []
-      const turns: DiskReplicaTurn[] = []
-      for (const line of content.split(/\r?\n/)) {
-        if (!line.trim()) continue
-        const parsed = parsePiLikeLine(line)
-        if (parsed?.role && parsed.text) {
-          turns.push({
-            role: parsed.role,
-            text: parsed.text,
-            ...(parsed.at !== undefined ? { at: parsed.at } : {}),
-          })
-        }
-      }
-      return turns
+      return readNewestTurns(file, parsePiLikeLine)
     },
   }
 }
@@ -1455,21 +1414,7 @@ export const antigravityDiskReader: DiskSessionReader = {
       file = items[0]?.file
     }
     if (!file) return []
-    const content = await readTextBounded(file)
-    if (!content) return []
-    const turns: DiskReplicaTurn[] = []
-    for (const line of content.split(/\r?\n/)) {
-      if (!line.trim()) continue
-      const parsed = parseAgyLine(line)
-      if (parsed?.role && parsed.text) {
-        turns.push({
-          role: parsed.role,
-          text: parsed.text,
-          ...(parsed.at !== undefined ? { at: parsed.at } : {}),
-        })
-      }
-    }
-    return turns
+    return readNewestTurns(file, parseAgyLine)
   },
 }
 

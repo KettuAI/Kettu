@@ -21,6 +21,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { readFrameTheme, THEME_COLOR_TOKENS } from '@renderer/lib/frame-theme'
 import { watchFrameTheme } from '@renderer/lib/watch-frame-theme'
 import { errorMessage, type HostRequest } from '@renderer/lib/host'
+import { currentLocale } from '@renderer/lib/i18n'
 import { connectFrame, type FrameLink, type FrameStop } from '@renderer/lib/plugin-frame/connect'
 import { frameDocument } from '@renderer/lib/plugin-frame/document'
 import { keepFocus } from '@renderer/lib/plugin-frame/keep-focus'
@@ -217,7 +218,8 @@ function OpenFrame({
           if (opened.current === opening) open()
           await opened.current
         }
-        const said = { frame: id, message, ...(clicked ? { clicked } : {}) } as const
+        const locale = currentLocale()
+        const said = { frame: id, message, locale, ...(clicked ? { clicked } : {}) } as const
         return requestRef.current('plugins.frameSay', said)
       }
       let result = await ask()
