@@ -16,7 +16,7 @@ import {
 import { createServer } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   callControl,
   ConnectionLost,
@@ -35,9 +35,24 @@ import {
   type ClaimedControlSocket,
 } from './control-socket'
 
+const disk = vi.hoisted(() => ({ hardLinks: true }))
+
+vi.mock('node:fs/promises', async (original) => {
+  const real = await original<typeof import('node:fs/promises')>()
+  return {
+    ...real,
+    link: async (from: string, to: string) => {
+      if (!disk.hardLinks) throw Object.assign(new Error('EPERM: link'), { code: 'EPERM' })
+      await real.link(from, to)
+    },
+  }
+})
+
 const cleanup: { claimed?: ClaimedControlSocket; server?: ControlServer; dir?: string }[] = []
 
 afterEach(async () => {
+  disk.hardLinks = true
+  vi.restoreAllMocks()
   while (cleanup.length > 0) {
     const entry = cleanup.pop()!
     if (entry.claimed) await entry.claimed.release().catch(() => undefined)
@@ -540,6 +555,102 @@ describe('claimControlSocket (POSIX)', () => {
         corruptLockGraceMs: 10,
       }),
     ).rejects.toMatchObject({ name: 'AlreadyRunning', pid: process.pid })
+  })
+
+  it.each(['', 'garbage!!!', '{"pid":4242,"owner":"cut', '{"pid":4242}'])(
+    'lets one of two starts take over a fresh lock that reads %j',
+    async (content) => {
+      const dir = await makeTempDir()
+      const socketPath = path.join(dir, 'control.sock')
+      await writeFile(controlLockPath(socketPath), content, { mode: 0o600 })
+      const written = Date.now()
+
+      const results = await Promise.allSettled(
+        ['one', 'two'].map((owner) =>
+          claimControlSocket(socketPath, serveReal(process.pid, dir), {
+            owner,
+            corruptLockGraceMs: 80,
+            contentionWaitMs: 400,
+            retryIntervalMs: 10,
+          }),
+        ),
+      )
+      expect(Date.now() - written).toBeGreaterThanOrEqual(75)
+      for (const result of results) {
+        if (result.status === 'fulfilled') cleanup.push({ claimed: result.value })
+      }
+      const refused = results.filter((result) => result.status === 'rejected')
+      expect(refused).toHaveLength(1)
+      expect(refused[0]!.reason).toMatchObject({ name: 'AlreadyRunning', pid: process.pid })
+      expect((await callControl(socketPath, 'status', undefined, 2000)).pid).toBe(process.pid)
+    },
+  )
+
+  it('keeps the process alive while it waits for a lock', async () => {
+    const dir = await makeTempDir()
+    const socketPath = path.join(dir, 'control.sock')
+    await writeFile(controlLockPath(socketPath), 'garbage!!!', { mode: 0o600 })
+    const retryIntervalMs = 13
+    const real = globalThis.setTimeout
+    const holds: boolean[] = []
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms?: number) => {
+      const timer = real(run, ms)
+      if (ms === retryIntervalMs) queueMicrotask(() => holds.push(timer.hasRef()))
+      return timer
+    }) as typeof setTimeout)
+
+    const claimed = await claimControlSocket(socketPath, serveReal(process.pid, dir), {
+      corruptLockGraceMs: 60,
+      retryIntervalMs,
+    })
+    cleanup.push({ claimed })
+    expect(holds.length).toBeGreaterThan(0)
+    expect(holds).not.toContain(false)
+  })
+
+  it('writes a complete lock and lets one start win where hard links do not work', async () => {
+    const dir = await makeTempDir()
+    const socketPath = path.join(dir, 'control.sock')
+    const lockPath = controlLockPath(socketPath)
+    disk.hardLinks = false
+
+    const results = await Promise.allSettled(
+      ['one', 'two', 'three'].map((owner) =>
+        claimControlSocket(socketPath, serveReal(process.pid, dir), {
+          owner,
+          contentionWaitMs: 300,
+          retryIntervalMs: 10,
+        }),
+      ),
+    )
+    const won = results.filter((result) => result.status === 'fulfilled')
+    expect(won).toHaveLength(1)
+    cleanup.push({ claimed: won[0]!.value })
+    expect(JSON.parse(await readFile(lockPath, 'utf8'))).toMatchObject({ pid: process.pid })
+    expect((await stat(lockPath)).mode & 0o777).toBe(0o600)
+    expect((await readdir(dir)).filter((name) => name.endsWith('.tmp'))).toEqual([])
+
+    await won[0]!.value.release()
+    expect(await lstat(lockPath).catch(() => null)).toBeNull()
+  })
+
+  it('starts over a leftover socket that still drops a connection or two', async () => {
+    const dir = await makeTempDir()
+    const socketPath = path.join(dir, 'control.sock')
+    await createStaleUnixSocket(socketPath)
+    let probes = 0
+    const claimed = await claimControlSocket(socketPath, serveReal(process.pid, dir), {
+      retryIntervalMs: 10,
+      probeStatus: async () => {
+        probes += 1
+        if (probes === 1) throw new ConnectionLost()
+        if (probes === 2) throw Object.assign(new Error('reset'), { code: 'ECONNRESET' })
+        throw new NotRunning()
+      },
+    })
+    cleanup.push({ claimed })
+    expect(probes).toBe(3)
+    expect((await callControl(socketPath, 'status', undefined, 2000)).pid).toBe(process.pid)
   })
 
   it('recovers when a previous reclaimer crashed holding the reclaim file and serializes concurrent reclaimers', async () => {

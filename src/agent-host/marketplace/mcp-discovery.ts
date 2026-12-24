@@ -88,7 +88,15 @@ export async function readOwnMcpServers(files: readonly McpConfigFile[]): Promis
     files.map((file) => ({ ...file, respectProjectDisabled: true })),
   )
   const entries = new Map<string, OwnServer>()
-  for (const { name, spec } of configured) entries.set(name, { name, endpoint: endpointOf(spec) })
+  for (const { name, spec, secrets } of configured) {
+    const values = Object.fromEntries(
+      (spec.type === 'http' ? spec.headers : spec.env).flatMap((item) => {
+        const value = 'input' in item ? secrets[item.name] : item.value
+        return value === undefined ? [] : [[item.name, value]]
+      }),
+    )
+    entries.set(name, { name, endpoint: endpointOf(spec), values })
+  }
   return [...entries.values()]
 }
 

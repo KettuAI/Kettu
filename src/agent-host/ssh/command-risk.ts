@@ -3,8 +3,10 @@
 // that cannot be read with certainty. A command is judged by its words, as a shell splits them.
 
 import type { HighRiskMatch } from '@shared/ssh-vault'
-import { parseShellCommand, type ParsedClause } from '../acp/agy-auto-policy'
 import { ENV_ASSIGN } from '../acp/agy-shell-variables'
+import { parseShellCommand, type ParsedClause } from '../acp/shell-command'
+import { CommandVariables } from './command-variables'
+import { windowsRisks } from './windows-risk'
 
 const LABELS = {
   destructive_rm: 'Recursive deletion (rm -rf)',
@@ -45,7 +47,10 @@ const TEXT_RULES: readonly (readonly [RiskId, RegExp])[] = [
 const SIGN_IN_FILES = TEXT_RULES.find(([id]) => id === 'ssh_lockout')![1]
 
 /** Words of the shell's own grammar that a command may follow. */
-const KEYWORDS = new Set(['!', 'if', 'then', 'elif', 'else', 'while', 'until', 'do', 'time'])
+const KEYWORDS = new Set('! if then elif else while until do time { }'.split(' '))
+/** Words that open and close a block, whose steps share what is piped into and out of it. */
+const OPENS = new Set('{ if while until for case select'.split(' '))
+const CLOSES = new Set('} fi done esac'.split(' '))
 /** Commands that run the one named after their own options. */
 const WRAPPERS = new Set(
   (
@@ -58,6 +63,11 @@ const WRAPPERS = new Set(
 const WRAPPER_VALUES = 3
 const SHELLS = new Set('sh bash zsh dash ash ksh mksh fish csh tcsh'.split(' '))
 const INTERPRETER = /^(?:python|perl|ruby|node|php)[\d.]*$/
+/** Commands that run what they are given to read. */
+const RUNS_INPUT = new Set([...SHELLS, '.', 'source'])
+const RUNS_IN_GROUP =
+  /(?:^|[\s;&|(/])(?:(?:ba|z|da|a|k|mk|fi|c|tc)?sh|source|\.|python[\d.]*|perl|ruby|node|php)(?=$|[\s;&|)<])/
+const FETCHES = /\b(?:curl|wget)\b|\bbase64\s+(?:-[a-z]*d|--d)/i
 const DELETES = new Set(['rm', 'grm', 'srm'])
 /** Tools whose own `rm` deletes something of theirs. */
 const OWN_RM = new Set(
@@ -74,6 +84,9 @@ const SYSTEM = new Set(
 /** Folders that hold the data of the system, its services and its users. */
 const SHARED = new Set('var root home opt srv snap users applications volumes'.split(' '))
 
+/** Folders of projects and services, where files of a given name are cleared as a matter of course. */
+const CLEARED = /^\/+(?:srv|opt|var\/(?:www|log|cache|tmp))\/+[^./*?[{$`][^*?[{$`]*$/
+
 /** An expansion or a pattern, whose result the text does not show. */
 const EXPANDS = /[$`*?[{]/
 /** Whether what a word stands for is not in the text; `[` is a command of its own. */
@@ -87,6 +100,10 @@ const everything = (name: string): boolean => {
 /** Tests and options of `find` that leave what it prints the plain paths it found. */
 const FIND_PLAIN =
   /^-(?:i?name|i?path|i?regex|type|size|empty|[acm](?:time|min)|newer|user|group|perm|(?:min|max)depth|depth|xdev|mount|prune|not|a|o|and|or|print0)$/
+
+/** `$((` before what is no sum, which some shells run as a command. */
+const NOT_ARITHMETIC = /\$\(\([^)]{0,200}?(?:[;\n"'\\]|\(\s*\)|[A-Za-z_]\s+[\w/~{(-][\w/~]|<\()/
+const NO_VARIABLES = new CommandVariables('', [])
 
 const MAX_DEPTH = 8
 const MAX_FOLDERS = 8
@@ -183,6 +200,7 @@ class Reading {
   private folders: Place[]
   /** Where it still runs if the last `cd` failed. */
   private fallback: Place[] = []
+  private variables = NO_VARIABLES
 
   constructor(cwd: string | undefined) {
     const home: Place = { from: '~', names: [] }
@@ -194,7 +212,12 @@ class Reading {
     return /^[$`]/.test(path) || to.names.length > MAX_NAMES ? { from: '?', names: [] } : to
   }
 
-  read(text: string, certainty: Certainty, depth = 0): void {
+  read(
+    text: string,
+    certainty: Certainty,
+    depth = 0,
+    inherited?: ReadonlyMap<string, string[]>,
+  ): void {
     if (depth > MAX_DEPTH) {
       this.unclear = true
       return
@@ -204,10 +227,17 @@ class Reading {
       .replace(/\\\r?\n/g, '')
       .replace(/\$(?:IFS\b|\{IFS[^}]*\})/g, ' ')
       .replace(/(^|\s)\{(?=[^\s{}]*\})/g, '$1\\{')
-    const { clauses, substitutions, unparseable, hasHiddenExpansion } = parseShellCommand(plain)
+    const grouped = parseShellCommand(plain, 'posix', { groups: true })
+    const { unparseable } = grouped
+    // What stops the reading of groups may still have steps that read on their own.
+    const { clauses, substitutions, hasHiddenExpansion, functions } = unparseable
+      ? parseShellCommand(plain)
+      : grouped
     if (
       certainty === 'sure' &&
-      (unparseable || (hasHiddenExpansion && substitutions.length === 0))
+      (unparseable ||
+        (hasHiddenExpansion && substitutions.length === 0) ||
+        NOT_ARITHMETIC.test(plain))
     ) {
       this.unclear = true
     }
@@ -215,21 +245,84 @@ class Reading {
       const at = commandsIn(words)
       return { at, names: at.map((i) => baseName(words[i]!)) }
     })
-    const shells = names.some((clause) => clause.names.some((name) => SHELLS.has(name)))
-    let fetched = false
+    const runsText = (clause: ParsedClause, own: readonly string[]): boolean =>
+      own.some((name) => RUNS_INPUT.has(name) || INTERPRETER.test(name)) ||
+      RUNS_IN_GROUP.test(clause.group ?? '')
+    const shells = names.some(
+      ({ names: own }, i) =>
+        own.some((name) => SHELLS.has(name)) || RUNS_IN_GROUP.test(clauses[i]!.group ?? ''),
+    )
+    this.pipes(clauses, names, runsText)
+    if (functions !== undefined) this.defined(functions, plain)
+    // Where a substitution runs is wherever the command has been.
+    let been = this.folders
+    let last = been
+    // A subshell has what is set around it. Another shell, or a substitution, may not.
+    const outer = this.variables
+    this.variables =
+      (depth === 0 || inherited !== undefined) && !unparseable
+        ? new CommandVariables(plain, clauses, inherited)
+        : NO_VARIABLES
     clauses.forEach((clause, i) => {
+      this.variables.at(i)
       const { at, names: named } = names[i]!
-      if (!clause.pipedFromPrev) fetched = false
-      if (fetched && named.some((name) => SHELLS.has(name) || INTERPRETER.test(name))) {
-        this.found.add('remote_pipe_shell')
-      }
-      fetched ||= fetches(named, clause.words)
       this.clause(clause, at, named, certainty, clauses[i - 1])
       this.nested(plain, clause, named, shells, depth)
+      if (clause.group !== undefined) {
+        // A subshell starts where the command is, and leaves it there.
+        const { folders, fallback } = this
+        this.read(clause.group, certainty, depth + 1, this.variables.now())
+        this.folders = folders
+        this.fallback = fallback
+      }
+      if (this.folders !== last && been.length <= MAX_FOLDERS) {
+        been = [...new Set([...been, ...this.folders])]
+      }
+      last = this.folders
     })
-    for (const inner of substitutions) this.read(inner, certainty, depth + 1)
-    if (shells && substitutions.some((inner) => /\b(?:curl|wget)\b/i.test(inner))) {
+    this.variables = NO_VARIABLES
+    const after = this.folders
+    for (const inner of substitutions) {
+      this.folders = been.slice(0, MAX_FOLDERS)
+      this.read(inner, certainty, depth + 1)
+    }
+    if (been.length > MAX_FOLDERS && substitutions.length > 0) this.unclear = true
+    this.folders = after
+    const run = clauses.some((clause, i) => runsText(clause, names[i]!.names))
+    if (run && substitutions.some((inner) => FETCHES.test(inner))) {
       this.found.add('remote_pipe_shell')
+    }
+    this.variables = outer
+  }
+
+  /** Whether something fetched is piped to what runs it, through a block or a subshell as well. */
+  private pipes(
+    clauses: readonly ParsedClause[],
+    names: readonly { names: string[] }[],
+    runsText: (clause: ParsedClause, own: readonly string[]) => boolean,
+  ): void {
+    const blocks: { given: boolean; gives: boolean }[] = []
+    let fetched = false
+    clauses.forEach((clause, i) => {
+      const own = names[i]!.names
+      if (!clause.pipedFromPrev) fetched = blocks.some((block) => block.given)
+      for (const word of clause.words) {
+        if (OPENS.has(word)) blocks.push({ given: fetched, gives: false })
+        else if (!KEYWORDS.has(word)) break
+      }
+      if (fetched && runsText(clause, own)) this.found.add('remote_pipe_shell')
+      if (fetches(own, clause.words) || FETCHES.test(clause.group ?? '')) fetched = true
+      if (fetched) for (const block of blocks) block.gives = true
+      if (CLOSES.has(clause.words[0] ?? '')) fetched = blocks.pop()?.gives ?? fetched
+    })
+  }
+
+  /** A function may stand for any command, and moves or feeds the ones after it. */
+  private defined(functions: readonly string[], text: string): void {
+    const moves = /\b(?:cd|pushd|popd|xargs)\b/.test(text)
+    const pipesFetched = FETCHES.test(text) && RUNS_IN_GROUP.test(text)
+    if (moves || pipesFetched || functions.some((name) => !/^[A-Za-z_]\w*$/.test(name))) {
+      this.unclear = true
     }
   }
 
@@ -291,6 +384,13 @@ class Reading {
     names: string[],
     feeding: readonly string[] | undefined,
   ): void {
+    const searches = words.findIndex((word, i) => at.includes(i) && baseName(word) === 'find')
+    if (searches >= 0) {
+      const search = words.slice(searches + 1).flatMap((word) => this.variables.fill(word))
+      if (search.includes('-delete') && this.protectsSearch(search)) {
+        this.found.add('destructive_rm')
+      }
+    }
     const bases = words.map(baseName)
     let index = bases.findIndex((name) => DELETES.has(name))
     const known = index >= 0
@@ -303,7 +403,7 @@ class Reading {
       (at.includes(index) || found >= 0) &&
       !(OWN_RM.has(bases[index - 1] ?? '') && !words[index - 2]?.startsWith('-'))
 
-    const args = words.slice(index + 1)
+    const args = words.slice(index + 1).flatMap((arg) => this.variables.fill(arg))
     const forced = args.some((arg) =>
       known
         ? /^(?:-[^-]*[rf]|--[rf])/i.test(arg)
@@ -312,9 +412,9 @@ class Reading {
     // A variable may hold the options, which matters for a folder that the text does name.
     const maybe = own && args.some((arg) => /^(?:\$\w+|\$\{\w+\}|\$\(.*|`.*|\{.+)$/s.test(arg))
     if (!forced && !maybe) return
-    const targets = args.filter((arg) => !arg.startsWith('-') && arg !== '+' && arg !== ';')
+    const targets = args.filter((arg) => !/^-[^/]*$/.test(arg) && arg !== '+' && arg !== ';')
     if (found >= 0 && targets.includes('{}')) {
-      const rest = words.slice(found + 1)
+      const rest = words.slice(found + 1).flatMap((word) => this.variables.fill(word))
       const others = targets.filter((arg) => arg !== '{}')
       if (others.some((path) => this.protects(path, true)) || this.protectsSearch(rest)) {
         this.found.add('destructive_rm')
@@ -332,21 +432,21 @@ class Reading {
     return (
       from[0] === 'find' &&
       from.includes('-print0') &&
-      to[0] === 'xargs' &&
-      to[1] === '-0' &&
-      to[2] === 'rm' &&
+      plainXargs(to) &&
       from.every((word) => !word.startsWith('-') || FIND_PLAIN.test(word)) &&
-      !this.protectsSearch(from.slice(1))
+      !this.protectsSearch(from.slice(1).flatMap((word) => this.variables.fill(word)))
     )
   }
 
   /** Whether what `find` finds, given the words after its name, must not be deleted unasked. */
   private protectsSearch(args: readonly string[]): boolean {
+    if (args.includes('-files0-from')) return true
     // Without a name to look for, it finds all there is, the folder itself included.
     const all = !findsByName(args)
-    return searched(args).some(
-      (path) => this.protectsFound(path) || (all && this.protects(path, true)),
-    )
+    return searched(args).some((path) => {
+      if (all) return this.protectsFound(path) || this.protects(path, true)
+      return !(CLEARED.test(path) && !path.includes('..')) && this.protectsFound(path)
+    })
   }
 
   /** Whether what lies in a folder that is searched must not be deleted without asking. */
@@ -380,9 +480,14 @@ class Reading {
       this.folders = [{ from: '?', names: [] }]
       return
     }
-    const to = path ?? '~'
-    const named = resolveNamed(to)
-    this.folders = named ? [named] : this.folders.map((folder) => this.from(folder, to))
+    this.folders = this.variables.fill(path ?? '~').flatMap((to) => {
+      const named = resolveNamed(to)
+      return named ? [named] : this.fallback.map((folder) => this.from(folder, to))
+    })
+    if (this.folders.length > MAX_FOLDERS) {
+      this.folders.length = MAX_FOLDERS
+      this.unclear = true
+    }
   }
 
   /** After a `cd` that may have failed, what follows also runs where it was. */
@@ -401,6 +506,18 @@ class Reading {
   }
 }
 
+/** Whether a clause gives `rm` whole paths that end in a null, and nothing else. */
+function plainXargs(words: readonly string[]): boolean {
+  const end = words.indexOf('rm')
+  const options = words.slice(1, end)
+  return (
+    words[0] === 'xargs' &&
+    end > 0 &&
+    options.some((word) => /^(?:-r?0r?|--null)$/.test(word)) &&
+    options.every((word) => /^(?:-r?0r?|--null|-r|--no-run-if-empty|-[nP]\d+)$/.test(word))
+  )
+}
+
 /** The folders `find` searches, given the words after its name. */
 function searched(args: readonly string[]): readonly string[] {
   const start = args.findIndex((word) => !/^-[HLP]$/.test(word))
@@ -412,12 +529,13 @@ function searched(args: readonly string[]): readonly string[] {
 
 /** Whether `find` acts only on what has a name it is given. */
 function findsByName(args: readonly string[]): boolean {
-  const act = args.findIndex((word) => /^-(?:exec|ok|print0)/.test(word))
+  const act = args.findIndex((word) => /^-(?:exec|ok|print0|delete)/.test(word))
   const tests = act < 0 ? args : args.slice(0, act)
   if (tests.includes('!') || tests.includes('-not')) return false
   let named = false
   for (const [i, word] of tests.entries()) {
-    if (word === '-o' || word === '-or' || word === ',') {
+    if (word === '-empty') named = true
+    else if (word === '-o' || word === '-or' || word === ',') {
       if (!named) return false
       named = false
     } else if (/^-i?(?:name|path)$/.test(word)) {
@@ -445,7 +563,7 @@ function commandRisk(name: string, args: readonly string[]): RiskId | null {
     return args.some((arg) => arg === '0' || arg === '6') ? 'host_power' : null
   }
   if (name === 'systemctl') {
-    return args.some((arg) => /^(?:reboot|poweroff|halt|kexec)$/i.test(arg)) ? 'host_power' : null
+    if (args.some((arg) => /^(?:reboot|poweroff|halt|kexec)$/i.test(arg))) return 'host_power'
   }
   if (/^ip6?tables(?:-legacy|-nft)?$/.test(name)) {
     return args.some((arg) => /^(?:-[FX]|--flush|--delete-chain)/.test(arg))
@@ -456,7 +574,25 @@ function commandRisk(name: string, args: readonly string[]): RiskId | null {
     return args.some((arg) => /^(?:disable|reset)$/i.test(arg)) ? 'firewall_reset' : null
   }
   if (name === 'nft') return /flush\s+ruleset/i.test(args.join(' ')) ? 'firewall_reset' : null
+  if (stopsFirewall(name, args)) return 'firewall_reset'
   return null
+}
+
+const FIREWALLS =
+  /^(?:firewalld|ufw|nftables|ip6?tables|netfilter-persistent|shorewall6?|ferm|csf|lfd|apf)(?:\.service)?$/i
+
+/** Whether a command stops the service of a firewall, or keeps it from starting. */
+function stopsFirewall(name: string, args: readonly string[]): boolean {
+  const service = [name, ...args].some((arg) => FIREWALLS.test(baseName(arg)) || expands(arg))
+  const does = (words: RegExp): boolean => args.some((arg) => words.test(arg))
+  if (name === 'systemctl') return service && does(/^(?:stop|disable|mask|kill)$/i)
+  if (name === 'service' || name === 'rc-service') return service && does(/^stop$/i)
+  if (name === 'chkconfig') return service && does(/^(?:off|--del)$/i)
+  if (name === 'rc-update') return service && does(/^del(?:ete)?$/i)
+  if (name === 'update-rc.d') return service && does(/^(?:disable|remove)$/i)
+  if (name === 'pfctl') return does(/^-[a-z]*[dF]/)
+  if (name === 'socketfilterfw') return does(/^off$/i)
+  return FIREWALLS.test(name) && does(/^stop$/i)
 }
 
 /**
@@ -470,6 +606,12 @@ export function detectHighRiskSshCommand(command: string, cwd?: string): HighRis
   } catch {
     // Nested deeper than can be followed.
     reading.unclear = true
+  }
+  const windows = windowsRisks(command, cwd)
+  if (windows.onlyPowerShell) reading.unclear = false
+  for (const id of windows.found) {
+    if (id === 'unclear_command') reading.unclear = true
+    else reading.found.add(id)
   }
   for (const [id, pattern] of TEXT_RULES) if (pattern.test(command)) reading.found.add(id)
   if (reading.unclear && reading.found.size === 0) reading.found.add('unclear_command')

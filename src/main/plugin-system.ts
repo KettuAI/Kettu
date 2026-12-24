@@ -148,7 +148,7 @@ export class PluginSystem {
     const key = `${pluginId}:${id}`
     this.close(key)
     const own = [...this.shown.keys()].filter((each) => each.startsWith(`${pluginId}:`))
-    for (const old of own.slice(0, own.length - MAX_SHOWN + 1)) this.close(old)
+    for (const old of own.slice(0, Math.max(0, own.length - MAX_SHOWN + 1))) this.close(old)
     let notice: ShownNotice | null = null
     const forget = (): void => {
       if (this.shown.get(key) === notice) this.shown.delete(key)

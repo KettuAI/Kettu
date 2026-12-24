@@ -415,7 +415,7 @@ describe('other events', () => {
         type: 'extension_ui_request',
         id: 'n1',
         method: 'notify',
-        message: 'MCP servers need attention:\n  docs: failed',
+        message: 'MCP servers need attention:\n  docs: failed: HTTP 500\nRun /mcp to fix.',
         notifyType: 'warning',
       },
       { type: 'session_info_changed', name: 'Refactor auth' },
@@ -425,8 +425,8 @@ describe('other events', () => {
       {
         kind: 'notice',
         severity: 'warning',
-        title: 'MCP servers need attention:',
-        description: 'docs: failed',
+        title: 'MCP servers need attention',
+        description: 'docs: failed: HTTP 500',
       },
     ])
     expect(thread.session.title).toBe('Refactor auth')
