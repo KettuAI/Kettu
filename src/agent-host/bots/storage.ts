@@ -98,6 +98,7 @@ import {
 } from '@shared/bots'
 import { isRequestCause } from '@shared/bot-webhook-answers'
 import { botChatCursor, botPageOf } from '@shared/bot-paging'
+import { startsWithSvg } from '@shared/leading-markup'
 import type { MediaFile, MediaGrant } from '@shared/media'
 import {
   grantLevelOfScope,
@@ -792,9 +793,6 @@ async function listWorkspaceDir(
 const SPACE_FILE_NAME_MAX_CHARS = 200
 /** 视为已包含有效文件扩展名的格式（至少含 1 个 ASCII 字母，避免将版本号 `.2` 或尾随 `.` 误判为后缀）。 */
 const VALID_FILE_EXTENSION_RE = /^\.[a-z0-9]*[a-z][a-z0-9]{0,15}$/i
-/** 前导 BOM / XML 声明 / 注释 / DOCTYPE 之后以 `<svg` 开头的矢量图识别正则。 */
-const SVG_MAGIC_RE =
-  /^\uFEFF?\s*(?:<\?xml[^>]*\?>\s*)?(?:(?:<!--[\s\S]*?-->|<!DOCTYPE[^>[]*(?:\[[\s\S]*?\])?\s*>)\s*)*<svg[\s/>]/i
 /** PDF 文件头 `%PDF-` 允许出现在前 1 KiB 内。 */
 const PDF_MAGIC_PROBE_BYTES = 1024
 /** SVG 魔数检测读取的最大前缀字节数。 */
@@ -942,7 +940,7 @@ export function sniffSpaceFileExtension(bytes: Uint8Array): string | null {
     bytes.byteOffset,
     Math.min(bytes.byteLength, SVG_MAGIC_PROBE_BYTES),
   )
-  if (!svgProbe.includes(0) && SVG_MAGIC_RE.test(svgProbe.toString('utf8'))) return '.svg'
+  if (!svgProbe.includes(0) && startsWithSvg(svgProbe.toString('utf8'))) return '.svg'
   return null
 }
 

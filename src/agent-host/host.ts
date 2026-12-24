@@ -5349,6 +5349,7 @@ export class AgentHost {
       host.agents.startOpenCodeConfigWatch()
       host.firstStart()
       startedUp.resolve()
+      void host.sessions.importTitles.fill()
     })
     if (pendingUpdateResume && interruptedIds.length > 0) {
       host.scheduleUpdateAutoResume(interruptedIds, worktreesChecked, agentsDetected)

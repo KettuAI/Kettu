@@ -183,6 +183,15 @@ describe('BotStorage space', () => {
     expect((await storage.addToSpace(BOT, 'NOTES', plainBmText, 'darwin')).name).toBe('NOTES')
   })
 
+  it('tells an SVG from other text after hundreds of comments at once', () => {
+    const notes = '<!--a-->'.repeat(500)
+    const started = performance.now()
+    expect(sniffSpaceFileExtension(Buffer.from(`${notes}<svg/>`))).toBe('.svg')
+    expect(sniffSpaceFileExtension(Buffer.from(`${notes}<html>`))).toBeNull()
+    expect(sniffSpaceFileExtension(Buffer.from(notes.repeat(10)))).toBeNull()
+    expect(performance.now() - started).toBeLessThan(1_000)
+  })
+
   it('does not double-append extensions and preserves safe filename boundaries', async () => {
     const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 
