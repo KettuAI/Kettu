@@ -88,7 +88,15 @@ function dataLine(anchor: CommentAnchor): string {
         : ` at offset ${anchor.offset}`
     parts.push(`<${anchor.tag}>${at}`)
   }
-  const text = snippet(anchor.text)
+  if (anchor.area) {
+    const { x, y, w, h } = anchor.area
+    parts.push(
+      `area (${Math.round(x * 100)}%, ${Math.round(y * 100)}%, ${Math.round(w * 100)}%×${Math.round(h * 100)}%)`,
+    )
+  } else if (anchor.point) {
+    parts.push(`point (${Math.round(anchor.point.x * 100)}%, ${Math.round(anchor.point.y * 100)}%)`)
+  }
+  const text = snippet(anchor.quote ?? anchor.text)
   return `${parts.join(', ')}${text ? `: "${text}"` : ''}`
 }
 
@@ -128,17 +136,19 @@ function formatThreadBody(thread: CommentThread): string {
   return `\n  Previous:\n${prior.join('\n')}\n  New follow-up:\n${followUps.join('\n')}`
 }
 
-/** The message that sends comment threads to a session. */
+/** The message that sends comment threads to a session, with an optional user note for the batch. */
 export function commentsPrompt(
   artifact: { id: string; title: string; version: number },
   threads: readonly CommentThread[],
+  note?: string,
 ): string {
   const bodies = threads.map(formatThreadBody)
+  const trimmedNote = note?.trim() ?? ''
   const data = [
     `artifact: "${snippet(artifact.title)}"`,
     ...threads.map((thread, i) => `${i + 1}. ${dataLine(thread.anchor)}`),
   ]
-  const mark = boundary([...bodies, ...data])
+  const mark = boundary([...(trimmedNote ? [trimmedNote] : []), ...bodies, ...data])
   const comments = threads.map((thread, i) => {
     const body = bodies[i]!
     const sep = body.startsWith('\n') ? '' : ' '
@@ -146,6 +156,7 @@ export function commentsPrompt(
   })
   return [
     i18n.t('artifacts:prompt.comments', { id: artifact.id, version: artifact.version }),
+    ...(trimmedNote ? [trimmedNote] : []),
     comments.join('\n'),
     i18n.t('artifacts:prompt.data', { mark }),
     block(mark, data),

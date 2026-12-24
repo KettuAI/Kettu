@@ -2,6 +2,7 @@
 // it, what the page sends back, and the checks a client makes of it. Everything a page sends is
 // untrusted: only the shapes below pass, each field capped.
 
+import type { CommentPinState } from '../artifact-comments'
 import {
   RUNTIME_MESSAGE_BYTES,
   RUNTIME_PATH,
@@ -205,10 +206,14 @@ export function isModeKey(key: string): key is ModeKey {
 export interface Pin {
   n: number
   src: number | null
-  /** The thread has an answer, so the pin goes grey. */
+  /** The thread has an answer, so the pin goes grey (kept for older runtimes). */
   answered: boolean
   /** `lost`: its element is gone, so it waits dashed on the page; `done`: resolved, a hollow check. */
   kind?: 'lost' | 'done'
+  /** Full 7-state comment pin look; optional for backward compatibility with older clients. */
+  state?: CommentPinState
+  /** Unsent draft currently excluded from the send selection (dashed muted look). */
+  held?: boolean
   /** Its thread is open beside it. */
   active?: boolean
 }
@@ -220,6 +225,10 @@ export interface PinColors {
   text: string
   ground: string
   done: string
+  /** Optional accent/status colors for newer comment states; older runtimes ignore them. */
+  attention?: string
+  muted?: string
+  border?: string
 }
 
 /** What a client posts into a frame. The page only receives these. */

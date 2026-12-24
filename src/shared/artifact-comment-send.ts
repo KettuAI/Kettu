@@ -1,7 +1,8 @@
 // Two-phase coordinator for sending artifact comment threads to a session.
 // Snapshots the exact prompt text and unsent comment indices at click time, tracks already-enqueued
-// operations across `artifacts.markSent` writeback failures so retries reconcile status without
-// enqueueing a duplicate message, and assigns a reusable operation id for transport-level dedupe.
+// operations across writeback failures so retries reconcile status without enqueueing duplicates,
+// and supports both comment-batch hosts (creating the batch before queueing with rollback on
+// definite send failure) and legacy hosts (`artifacts.markSent`).
 
 import { mayHaveArrived } from './pending-send'
 import { randomId } from './random-id'
@@ -16,13 +17,18 @@ export interface CommentSendArtifact {
 
 export interface CommentSendOperation {
   readonly opId: string
+  /** Optional batch id when targeting a host that supports comment batches (`bat_<ulid>`). */
+  readonly batchId: string | null
   readonly artifactId: string
   readonly project: string
   readonly target: string
+  readonly note: string | null
   readonly text: string
   readonly threadIds: readonly string[]
   readonly sentComments: readonly SentThreadScope[] | undefined
   readonly signature: string
+  /** Whether `startBatch` already succeeded for this operation. */
+  batchStarted: boolean
   /** Phase 1 outcome once `sendToSession` succeeded; retries skip Phase 1 while this is `'sent'`. */
   enqueued: 'sent' | 'drafted' | null
 }
@@ -40,8 +46,26 @@ export interface CommentSendTransport {
     sessionId: string
     sentComments?: SentThreadScope[]
   }) => Promise<void>
-  formatPrompt: (artifact: CommentSendArtifact, threads: readonly CommentThread[]) => string
+  /** When provided and `supportsBatches(artifactId, target)` is true, starts a batch before queueing. */
+  startBatch?: (params: {
+    id: string
+    threadIds: string[]
+    sessionId: string
+    sentComments?: SentThreadScope[]
+    note?: string | null
+    batchId?: string
+  }) => Promise<{ id: string }>
+  /** Rolls back a started batch when `sendToSession` fails definitely (`!mayHaveArrived`). */
+  stopBatch?: (params: { id: string; batchId: string }) => Promise<unknown>
+  /** Returns whether this `(artifactId, target)` should use comment batches rather than legacy markSent. */
+  supportsBatches?: (artifactId: string, target: string) => boolean
+  formatPrompt: (
+    artifact: CommentSendArtifact,
+    threads: readonly CommentThread[],
+    note?: string,
+  ) => string
   createOpId?: () => string
+  createBatchId?: () => string
 }
 
 export type CommentSendPhase = 'enqueue' | 'markSent'
@@ -74,12 +98,14 @@ export interface CommentSendCoordinator {
     artifact: CommentSendArtifact,
     threads: readonly CommentThread[],
     target: string,
+    note?: string,
   ): CommentSendOperation
   execute(operation: CommentSendOperation): Promise<'sent' | 'drafted'>
   send(
     artifact: CommentSendArtifact,
     threads: readonly CommentThread[],
     target: string,
+    note?: string,
   ): Promise<'sent' | 'drafted'>
   retry(
     operation: CommentSendOperation,
@@ -87,6 +113,7 @@ export interface CommentSendCoordinator {
       nextTarget?: string
       artifact?: CommentSendArtifact
       threads?: readonly CommentThread[]
+      note?: string
     },
   ): Promise<'sent' | 'drafted'>
   pendingSyncCount(): number
@@ -108,18 +135,20 @@ function dedupeThreads(threads: readonly CommentThread[]): CommentThread[] {
 function sendSignature(
   threadIds: readonly string[],
   sentComments: readonly SentThreadScope[] | undefined,
+  note: string | null,
 ): string {
-  if (sentComments === undefined) {
-    return `legacy:${threadIds.join(',')}`
-  }
-  return sentComments
-    .map(
-      (scope) =>
-        `${scope.threadId}:${scope.comments
-          .map((ref) => `${ref.n}@${ref.createdAt ?? ''}`)
-          .join(',')}`,
-    )
-    .join('|')
+  const base =
+    sentComments === undefined
+      ? `legacy:${threadIds.join(',')}`
+      : sentComments
+          .map(
+            (scope) =>
+              `${scope.threadId}:${scope.comments
+                .map((ref) => `${ref.n}@${ref.createdAt ?? ''}`)
+                .join(',')}`,
+          )
+          .join('|')
+  return note ? `${base}#${note}` : base
 }
 
 function syncKey(artifactId: string, target: string, signature: string): string {
@@ -165,27 +194,81 @@ export function createCommentSendCoordinator(
     artifact: CommentSendArtifact,
     threads: readonly CommentThread[],
     target: string,
+    note?: string,
   ): CommentSendOperation {
     const unique = dedupeThreads(threads)
     const threadIds = unique.map((thread) => thread.id)
     const sentComments = snapshotSentComments(unique)
-    const signature = sendSignature(threadIds, sentComments)
+    const cleanNote = note?.trim() ? note.trim() : null
+    const signature = sendSignature(threadIds, sentComments, cleanNote)
     const existing = pendingMarkSent.get(syncKey(artifact.id, target, signature))
     if (existing) return existing
+    const usesBatch =
+      !!transport.startBatch && (transport.supportsBatches?.(artifact.id, target) ?? false)
     return {
       opId: nextOpId(),
+      batchId: usesBatch ? (transport.createBatchId?.() ?? null) : null,
       artifactId: artifact.id,
       project: artifact.project,
       target,
-      text: transport.formatPrompt(artifact, unique),
+      note: cleanNote,
+      text: transport.formatPrompt(artifact, unique, cleanNote ?? undefined),
       threadIds,
       sentComments,
       signature,
+      batchStarted: false,
       enqueued: null,
     }
   }
 
   async function execute(operation: CommentSendOperation): Promise<'sent' | 'drafted'> {
+    const usesBatch =
+      !!transport.startBatch &&
+      (transport.supportsBatches?.(operation.artifactId, operation.target) ?? false)
+
+    if (usesBatch && transport.startBatch) {
+      let startedBatchId: string | null = operation.batchId
+      if (!operation.batchStarted) {
+        const scoped = cloneSentComments(operation.sentComments)
+        try {
+          const started = await transport.startBatch({
+            id: operation.artifactId,
+            threadIds: [...operation.threadIds],
+            sessionId: operation.target,
+            ...(scoped !== undefined ? { sentComments: scoped } : {}),
+            ...(operation.note !== null ? { note: operation.note } : {}),
+            ...(operation.batchId !== null ? { batchId: operation.batchId } : {}),
+          })
+          startedBatchId = started.id
+          operation.batchStarted = true
+        } catch (reason) {
+          throw new CommentSendError(operation, 'markSent', reason)
+        }
+      }
+      if (operation.enqueued === null) {
+        try {
+          operation.enqueued = await transport.sendToSession(
+            operation.project,
+            operation.target,
+            operation.text,
+            operation.opId,
+          )
+        } catch (reason) {
+          if (mayHaveArrived(reason)) {
+            rememberPendingSync(operation)
+          } else if (startedBatchId && transport.stopBatch) {
+            await transport
+              .stopBatch({ id: operation.artifactId, batchId: startedBatchId })
+              .catch(() => {})
+            operation.batchStarted = false
+          }
+          throw new CommentSendError(operation, 'enqueue', reason)
+        }
+      }
+      clearPendingSync(operation)
+      return operation.enqueued
+    }
+
     if (operation.enqueued === null) {
       try {
         operation.enqueued = await transport.sendToSession(
@@ -222,8 +305,9 @@ export function createCommentSendCoordinator(
     artifact: CommentSendArtifact,
     threads: readonly CommentThread[],
     target: string,
+    note?: string,
   ): Promise<'sent' | 'drafted'> {
-    const op = createOperation(artifact, threads, target)
+    const op = createOperation(artifact, threads, target, note)
     return execute(op)
   }
 
@@ -233,6 +317,7 @@ export function createCommentSendCoordinator(
       nextTarget?: string
       artifact?: CommentSendArtifact
       threads?: readonly CommentThread[]
+      note?: string
     },
   ): Promise<'sent' | 'drafted'> {
     // Once Phase 1 already enqueued into `operation.target`, retry only reconciles `markSent`.
@@ -242,17 +327,28 @@ export function createCommentSendCoordinator(
     // If Phase 1 failed and the user switched targets before retrying, start a fresh op on the new target.
     if (options?.nextTarget && options.nextTarget !== operation.target) {
       if (options.artifact && options.threads && options.threads.length > 0) {
-        return send(options.artifact, options.threads, options.nextTarget)
+        return send(
+          options.artifact,
+          options.threads,
+          options.nextTarget,
+          options.note ?? operation.note ?? undefined,
+        )
       }
+      const nextUsesBatch =
+        !!transport.startBatch &&
+        (transport.supportsBatches?.(operation.artifactId, options.nextTarget) ?? false)
       const nextOp: CommentSendOperation = {
         opId: nextOpId(),
+        batchId: nextUsesBatch ? (transport.createBatchId?.() ?? null) : null,
         artifactId: operation.artifactId,
         project: operation.project,
         target: options.nextTarget,
+        note: operation.note,
         text: operation.text,
         threadIds: [...operation.threadIds],
         sentComments: cloneSentComments(operation.sentComments),
         signature: operation.signature,
+        batchStarted: false,
         enqueued: null,
       }
       return execute(nextOp)

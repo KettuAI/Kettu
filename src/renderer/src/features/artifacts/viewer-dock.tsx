@@ -2,7 +2,15 @@
 // middle, how large it looks at the right. Neither moves for a card. A kind says which tools it
 // has; what does not fit goes into one menu at their end, and asking an agent is always the last.
 
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  Fragment,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import type { IconSvgElement } from '@hugeicons/react'
 import {
   MinusSignIcon,
@@ -14,7 +22,7 @@ import { useTranslation } from 'react-i18next'
 import { fitTools } from '@shared/artifact-dock-fit'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { ViewerSlot } from './viewer-shell'
-import { EDGE, useShell } from './viewer-shell-context'
+import { DockAfterContext, EDGE, useShell } from './viewer-shell-context'
 
 /** The gap kept between the tools and the zoom beside them. */
 const ZOOM_GAP = 8
@@ -56,6 +64,8 @@ export function ViewerDock({
   after?: ReactNode
 }) {
   const { t } = useTranslation('artifacts')
+  const ambientAfter = useContext(DockAfterContext)
+  const trailing = after ?? ambientAfter
   const { tier, width, targets } = useShell()
   const all = tools.filter((tool): tool is DockTool => !!tool)
   const row = useRef<HTMLDivElement>(null)
@@ -124,7 +134,7 @@ export function ViewerDock({
       at === 0 && i > 0 && less[i - 1]!.group !== tool.group ? { ...item, divider: true } : item,
     ),
   )
-  if (all.length === 0 && !ask && !after) return null
+  if (all.length === 0 && !ask && !trailing) return null
   const askLabel = ask?.agent ? t('sheet.ask', { agent: ask.agent }) : t('ask.whole')
   return (
     <ViewerSlot slot="dock">
@@ -184,9 +194,9 @@ export function ViewerDock({
             </span>
           </>
         )}
-        {after && (
+        {trailing && (
           <span data-fixed="" className="avs-dock__tool">
-            {after}
+            {trailing}
           </span>
         )}
       </div>

@@ -13,6 +13,7 @@ import {
 } from '@renderer/features/artifacts/model'
 import { artifactHost, errorMessage, host, hostAt, learnArtifactHost } from '@renderer/lib/host'
 import { readJson, writeJson } from '@renderer/lib/storage'
+import { notifyOffscreenCommentBatch } from '@renderer/features/artifacts/comment-stash'
 import { receiveWriting } from './artifact-writing'
 
 const OPENED_KEY = 'artifacts.opened'
@@ -376,6 +377,7 @@ export function receiveArtifactEvent(event: HostEvent, hostId: string | null): v
   if (!event.type.startsWith('artifacts.')) return
   if (event.type === 'artifacts.seen') markSeen(hostId, event.id, event.version)
   if (event.type === 'artifacts.writing') receiveWriting(hostId, event.id, event.writing)
+  if (event.type === 'artifacts.commentBatch') notifyOffscreenCommentBatch(event.id, event.batch)
   for (const listener of [...eventListeners]) listener(event as ArtifactEvent, hostId)
 }
 

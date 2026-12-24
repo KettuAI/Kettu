@@ -1,7 +1,13 @@
 // Where a comment thread stands, as its card, its pin and its popover say it, and the pins a page
 // shows for the threads.
 
-import { isPending, type CommentAnchor, type CommentThread } from '@shared/artifact-comments'
+import {
+  commentStatus,
+  isPending,
+  type CommentAnchor,
+  type CommentPinState,
+  type CommentThread,
+} from '@shared/artifact-comments'
 import { DOCUMENT_ENTRY } from '@shared/artifact-document-anchors'
 import { ARTIFACT_ENTRY } from '@shared/artifact-files'
 import type { Pin } from '@shared/artifact-runtime/page-messages'
@@ -12,8 +18,10 @@ import type { ShownVersion } from './use-artifact'
 /** Where a thread stands, in the order a person reads them. */
 export type ThreadState =
   | { kind: 'notSent' }
-  | { kind: 'sent' }
+  | { kind: 'waiting' }
+  | { kind: 'changing' }
   | { kind: 'needsReply' }
+  | { kind: 'changed' }
   | { kind: 'gone' }
   | { kind: 'resolved'; version: number | null }
 
@@ -30,15 +38,36 @@ export function versionAt(versions: readonly VersionSummary[] | null, at: number
 export function threadState(
   thread: CommentThread,
   versions: readonly VersionSummary[] | null,
+  activeThreadIds?: ReadonlySet<string> | null,
 ): ThreadState {
   if (thread.resolvedAt !== null) {
     return { kind: 'resolved', version: versionAt(versions, thread.resolvedAt) }
   }
   if (thread.anchor.missing) return { kind: 'gone' }
-  if (isPending(thread)) return { kind: 'notSent' }
-  // An agent wrote last, and did not resolve it: it asks something back.
-  if (thread.comments.at(-1)?.author.session != null) return { kind: 'needsReply' }
-  return { kind: 'sent' }
+  const status = commentStatus(thread, activeThreadIds)
+  switch (status) {
+    case 'changed':
+      return { kind: 'changed' }
+    case 'changing':
+      return { kind: 'changing' }
+    case 'asks':
+      return { kind: 'needsReply' }
+    case 'waiting':
+      return { kind: 'waiting' }
+    case 'draft':
+    default:
+      return { kind: 'notSent' }
+  }
+}
+
+/** Visual state for a pin on content (all 7 states). */
+export function commentPinState(
+  thread: CommentThread,
+  activeThreadIds?: ReadonlySet<string> | null,
+): CommentPinState {
+  if (thread.resolvedAt !== null) return 'resolved'
+  if (thread.anchor.missing) return 'gone'
+  return commentStatus(thread, activeThreadIds)
 }
 
 /** Each thread's number, the same on its pin and its card: its place among them, oldest first. */
@@ -46,13 +75,83 @@ export function threadNumbers(threads: readonly CommentThread[]): Map<string, nu
   return new Map(threads.map((thread, i) => [thread.id, i + 1]))
 }
 
-/** Open threads: the ones that ask something back first, then the newest. */
-export function openOrder(threads: readonly CommentThread[]): CommentThread[] {
-  const rank = (thread: CommentThread) => (threadState(thread, null).kind === 'needsReply' ? 0 : 1)
-  const last = (thread: CommentThread) => thread.comments.at(-1)?.createdAt ?? 0
+/** Open threads ordered by review urgency: asks -> changed -> changing/waiting -> draft, then oldest first by pin number. */
+export function openOrder(
+  threads: readonly CommentThread[],
+  activeThreadIds?: ReadonlySet<string> | null,
+): CommentThread[] {
+  const rank = (thread: CommentThread): number => {
+    const status = commentStatus(thread, activeThreadIds)
+    if (status === 'asks') return 0
+    if (status === 'changed') return 1
+    if (status === 'changing') return 2
+    if (status === 'waiting') return 3
+    return 4
+  }
+  const index = new Map(threads.map((thread, i) => [thread.id, i]))
   return threads
     .filter((thread) => thread.resolvedAt === null)
-    .toSorted((a, b) => rank(a) - rank(b) || last(b) - last(a))
+    .toSorted((a, b) => rank(a) - rank(b) || (index.get(a.id) ?? 0) - (index.get(b.id) ?? 0))
+}
+
+export type OpenCommentGroupKey = 'asks' | 'changed' | 'working' | 'draft'
+
+export interface OpenCommentGroup {
+  key: OpenCommentGroupKey
+  threads: CommentThread[]
+}
+
+/** Groups open threads into the 4 right-card sections, omitting empty groups. */
+export function groupOpenThreads(
+  threads: readonly CommentThread[],
+  activeThreadIds?: ReadonlySet<string> | null,
+): OpenCommentGroup[] {
+  const asks: CommentThread[] = []
+  const changed: CommentThread[] = []
+  const working: CommentThread[] = []
+  const draft: CommentThread[] = []
+  for (const thread of threads) {
+    if (thread.resolvedAt !== null) continue
+    const status = commentStatus(thread, activeThreadIds)
+    if (status === 'asks') asks.push(thread)
+    else if (status === 'changed') changed.push(thread)
+    else if (status === 'changing' || status === 'waiting') working.push(thread)
+    else draft.push(thread)
+  }
+  const groups: OpenCommentGroup[] = []
+  if (asks.length > 0) groups.push({ key: 'asks', threads: asks })
+  if (changed.length > 0) groups.push({ key: 'changed', threads: changed })
+  if (working.length > 0) groups.push({ key: 'working', threads: working })
+  if (draft.length > 0) groups.push({ key: 'draft', threads: draft })
+  return groups
+}
+
+export interface ResolvedCommentGroup {
+  version: number | null
+  threads: CommentThread[]
+}
+
+/** Groups resolved threads by the version they were resolved in, newest version first. */
+export function groupResolvedThreads(
+  threads: readonly CommentThread[],
+  versions: readonly VersionSummary[] | null,
+): ResolvedCommentGroup[] {
+  const byVersion = new Map<number | null, CommentThread[]>()
+  for (const thread of threads) {
+    if (thread.resolvedAt === null) continue
+    const ver = versionAt(versions, thread.resolvedAt)
+    const list = byVersion.get(ver)
+    if (list) list.push(thread)
+    else byVersion.set(ver, [thread])
+  }
+  return [...byVersion.entries()]
+    .sort(([a], [b]) => {
+      if (a === b) return 0
+      if (a === null) return 1
+      if (b === null) return -1
+      return b - a
+    })
+    .map(([version, list]) => ({ version, threads: list }))
 }
 
 /**
@@ -62,7 +161,12 @@ export function openOrder(threads: readonly CommentThread[]): CommentThread[] {
 export function pinsFor(
   threads: readonly CommentThread[] | null,
   shown: ShownVersion,
-  options: { resolved: boolean; active: string | null },
+  options: {
+    resolved: boolean
+    active: string | null
+    activeThreadIds?: ReadonlySet<string> | null
+    heldIds?: ReadonlySet<string> | null
+  },
 ): (page: number | null) => Pin[] {
   const all = threads ?? []
   const numbers = threadNumbers(all)
@@ -78,13 +182,16 @@ export function pinsFor(
       // another file pins its page.
       const file = canvasPage?.file ?? ARTIFACT_ENTRY
       const lost = anchor.missing || anchor.path !== file
+      const pinState = lost ? 'gone' : commentPinState(thread, options.activeThreadIds)
       const pin: Pin = {
         n: numbers.get(thread.id) ?? 0,
         src: lost ? null : anchor.offset,
-        answered: false,
+        answered: pinState === 'waiting',
+        state: pinState,
       }
       if (thread.resolvedAt !== null) pin.kind = 'done'
-      else if (anchor.missing) pin.kind = 'lost'
+      else if (lost) pin.kind = 'lost'
+      if (pinState === 'draft' && options.heldIds?.has(thread.id)) pin.held = true
       if (thread.id === options.active) pin.active = true
       return [pin]
     })
@@ -177,12 +284,13 @@ export function matchingOpenThread(
 /** Whether `DocumentSheet` renders a pin for `thread` and can open it inline under its block. */
 export function canInlineDocThread(
   thread: CommentThread,
-  options: { latest: boolean; commentsOpen: boolean },
+  options: { latest: boolean; commentsOpen: boolean; showResolved?: boolean },
 ): boolean {
+  const allowedResolved = options.showResolved ? true : thread.resolvedAt === null
   return (
     options.latest &&
     options.commentsOpen &&
-    thread.resolvedAt === null &&
+    allowedResolved &&
     thread.anchor.path === DOCUMENT_ENTRY &&
     thread.anchor.offset !== null &&
     !thread.anchor.missing
@@ -192,13 +300,14 @@ export function canInlineDocThread(
 /** Whether `DeckSheet` renders a pin for `thread` on its slide and can open it inline there. */
 export function canInlineDeckThread(
   thread: CommentThread,
-  options: { latest: boolean; commentsOpen: boolean; slideCount: number },
+  options: { latest: boolean; commentsOpen: boolean; slideCount: number; showResolved?: boolean },
 ): boolean {
   const slide = thread.anchor.page?.number ?? null
+  const allowedResolved = options.showResolved ? true : thread.resolvedAt === null
   return (
     options.latest &&
     options.commentsOpen &&
-    thread.resolvedAt === null &&
+    allowedResolved &&
     thread.anchor.path === ARTIFACT_ENTRY &&
     slide !== null &&
     slide >= 1 &&
@@ -209,12 +318,13 @@ export function canInlineDeckThread(
 /** Whether `DiagramSheet` renders a pin for `thread` on its nodes and can open it inline there. */
 export function canInlineDiagramThread(
   thread: CommentThread,
-  options: { latest: boolean; commentsOpen: boolean },
+  options: { latest: boolean; commentsOpen: boolean; showResolved?: boolean },
 ): boolean {
+  const allowedResolved = options.showResolved ? true : thread.resolvedAt === null
   return (
     options.latest &&
     options.commentsOpen &&
-    thread.resolvedAt === null &&
+    allowedResolved &&
     !!thread.anchor.nodes &&
     !thread.anchor.missing
   )

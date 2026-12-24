@@ -335,17 +335,32 @@ export function start(config: RuntimeConfig): void {
         'border:1.5px solid var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent)}' +
         '.label{position:fixed;display:none;padding:1px 6px;border-radius:4px;' +
         'background:var(--accent);color:white;font:500 11px/16px system-ui,sans-serif;white-space:nowrap}' +
-        '.pin{position:fixed;box-sizing:border-box;width:20px;height:20px;border-radius:50%;' +
+        '.pin{position:fixed;box-sizing:border-box;width:22px;height:22px;border-radius:50%;' +
         'background:var(--pin);color:var(--pin-text);font:600 11px/20px system-ui,sans-serif;' +
-        // A hairline keeps a light badge, as dark mode draws it, apart from a light page.
-        'text-align:center;box-shadow:0 0 0 1px rgb(0 0 0 / 14%),0 1px 3px rgb(0 0 0 / 30%)}' +
-        '.pin.active{background:var(--accent);color:white;' +
+        'border:1.5px solid var(--pin-ground);' +
+        'text-align:center;box-shadow:0 0 0 0.5px rgb(0 0 0 / 14%),0 1px 3px rgb(0 0 0 / 28%)}' +
+        '.pin.held{background:var(--pin-ground);color:var(--pin-muted);border:1.5px dashed var(--pin-border)}' +
+        '.pin.waiting{background:var(--pin-ground);color:var(--pin-muted);border-color:var(--pin-border)}' +
+        '.pin.changing{background:var(--pin);color:var(--pin-text);border-color:transparent}' +
+        '.pin.changing::before{content:"";position:absolute;inset:-4px;border-radius:50%;' +
+        'border:2px solid transparent;border-top-color:var(--pin-attention);border-right-color:var(--pin-attention);' +
+        'animation:kettu-pin-spin 900ms linear infinite}' +
+        '.pin.asks{background:var(--pin-ground);color:var(--pin);border-color:var(--pin-border)}' +
+        '.pin.asks::after{content:"";position:absolute;top:-2px;right:-2px;width:7px;height:7px;' +
+        'border-radius:50%;background:var(--pin-attention);box-shadow:0 0 0 1.5px var(--pin-ground)}' +
+        '.pin.changed{background:var(--pin-ground);color:var(--accent);border-color:var(--accent)}' +
+        '.pin.changed::after{content:"\\2713";position:absolute;right:-4px;bottom:-4px;width:12px;height:12px;' +
+        'border-radius:50%;background:var(--accent);color:white;font:700 8px/12px system-ui,sans-serif;' +
+        'box-shadow:0 0 0 1.5px var(--pin-ground)}' +
+        '.pin.active{background:var(--accent);color:white;border-color:var(--pin-ground);border-style:solid;' +
         'box-shadow:0 0 0 2px var(--pin-ground),0 6px 16px rgb(0 0 0 / 35%)}' +
         '.pin.lost{background:var(--pin-ground);color:var(--pin);' +
-        'outline:1.5px dashed var(--pin);outline-offset:-1.5px}' +
+        'border:1.5px dashed var(--pin)}' +
         '.pin.done{background:var(--pin-ground);color:var(--pin-done);' +
-        'box-shadow:inset 0 0 0 1.5px var(--pin-done),0 1px 3px rgb(0 0 0 / 20%);line-height:18px}' +
-        '.pin.lost.active,.pin.done.active{background:var(--accent);color:white;outline:none}'
+        'border-color:var(--pin-done);line-height:19px}' +
+        '.pin.lost.active,.pin.done.active{background:var(--accent);color:white;border-color:var(--pin-ground);border-style:solid}' +
+        '@keyframes kettu-pin-spin{to{transform:rotate(360deg)}}' +
+        '@media (prefers-reduced-motion:reduce){.pin.changing::before{animation:none;border-color:var(--pin-attention)}}'
       hoverBox = document.createElement('div')
       hoverBox.className = 'box hover'
       pickedBox = document.createElement('div')
@@ -374,6 +389,9 @@ export function start(config: RuntimeConfig): void {
     '--pin-text': '#ffffff',
     '--pin-ground': '#ffffff',
     '--pin-done': '#2e7550',
+    '--pin-attention': '#fa5615',
+    '--pin-muted': '#5c5c5c',
+    '--pin-border': 'rgba(0, 0, 0, 0.16)',
   }
   let hovered: Element | null = null
   let picked: Element | null = null
@@ -871,8 +889,16 @@ export function start(config: RuntimeConfig): void {
         pinLayer!.append(el)
       }
       const kind = pin.kind === 'lost' || pin.kind === 'done' ? ` ${pin.kind}` : ''
-      el.className = `pin${pin.answered ? ' answered' : ''}${kind}${pin.active ? ' active' : ''}`
-      el.textContent = pin.kind === 'done' ? '\u2713' : String(pin.n)
+      const stateCls =
+        pin.state === 'waiting' ||
+        pin.state === 'changing' ||
+        pin.state === 'asks' ||
+        pin.state === 'changed'
+          ? ` ${pin.state}`
+          : ''
+      const heldCls = pin.held ? ' held' : ''
+      el.className = `pin${pin.answered ? ' answered' : ''}${kind}${stateCls}${heldCls}${pin.active ? ' active' : ''}`
+      el.textContent = pin.kind === 'done' || pin.state === 'resolved' ? '\u2713' : String(pin.n)
       el.style.left = `${x}px`
       el.style.top = `${y}px`
     })
@@ -1252,6 +1278,9 @@ export function start(config: RuntimeConfig): void {
             ['text', '--pin-text'],
             ['ground', '--pin-ground'],
             ['done', '--pin-done'],
+            ['attention', '--pin-attention'],
+            ['muted', '--pin-muted'],
+            ['border', '--pin-border'],
           ] as const) {
             const value = sent[key]
             if (typeof value === 'string' && CSS.supports('color', value)) next[name] = value

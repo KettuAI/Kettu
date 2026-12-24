@@ -1,4 +1,4 @@
-import { createContext, useContext } from 'react'
+import { createContext, useContext, type ReactNode } from 'react'
 import type { SideCards, SideRoom } from '@shared/artifact-fit'
 import type { MenuItem } from '@renderer/components/affect/app-shell'
 
@@ -85,6 +85,9 @@ export const NO_SHELL: ShellValue = {
   foldedZoom: null,
   setFoldedZoom: () => {},
 }
+
+/** Ambient trailing content injected behind Ask in every viewer's dock (e.g. comment batch send). */
+export const DockAfterContext = createContext<ReactNode>(null)
 
 /** The shell around the content: its width tier, the room its cards take and its slots. */
 export function useShell(): ShellValue {

@@ -430,6 +430,32 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.k-vt-gh {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px 4px;
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  color: var(--muted);
+}
+.k-vt-gh small {
+  font-size: inherit;
+  font-variant-numeric: tabular-nums;
+}
+.k-vt-row[data-held] {
+  opacity: 0.6;
+}
+.k-vt-empty__go {
+  margin-top: 4px;
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  color: var(--control-on);
+}
+.k-vt-empty__go:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 .k-vt-row[data-compact] .k-vt-row__text {
   -webkit-line-clamp: 2;
 }
@@ -690,19 +716,62 @@
 .k-vt-thread__head {
   display: flex;
   align-items: center;
-  gap: calc(2px * var(--spacing-scale));
-  padding: 6px 6px 6px 14px;
+  gap: calc(4px * var(--spacing-scale));
+  padding: 6px 6px 6px 12px;
   box-shadow: inset 0 -0.5px 0 var(--line);
 }
-.k-vt-thread__head b {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
+.k-vt-thread__title {
+  flex: none;
   font-size: var(--ui-size);
   font-weight: var(--weight-medium);
   color: var(--ink);
   white-space: nowrap;
+}
+.k-vt-thread__spacer {
+  flex: 1;
+  min-width: 4px;
+}
+.k-vt-thread__where {
+  font-size: var(--text-caption);
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
   text-overflow: ellipsis;
+}
+.k-vt-msg__text[data-mine] {
+  border-radius: var(--radius);
+  cursor: text;
+  transition: background-color var(--duration-fast) ease;
+}
+.k-vt-msg__text[data-mine]:hover {
+  background: var(--hover);
+}
+.k-vt-msg__edit {
+  width: calc(100% - 20px);
+  margin: 0 0 0 20px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--subtle);
+  box-shadow: 0 0 0 1.5px var(--control-on);
+  font: inherit;
+  font-size: var(--ui-size);
+  line-height: calc(19px * var(--ui-scale));
+  color: var(--ink);
+  resize: none;
+  outline: none;
+  field-sizing: content;
+}
+.k-vt-ba {
+  padding: 6px 12px 8px;
+  box-shadow: inset 0 0.5px 0 var(--line);
+}
+.k-vt-yn {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  padding: 8px 12px 10px;
+  box-shadow: inset 0 0.5px 0 var(--line);
 }
 .k-vt-thread__list {
   display: grid;

@@ -16,7 +16,7 @@ import {
 } from '@shared/artifact-compare'
 import type { ArtifactPosition } from '@shared/artifact-positions'
 import type { ArtifactScrollTarget } from '@shared/artifact-scroll'
-import { waitsForUser } from '@shared/artifact-comments'
+import { isPending, waitsForUser } from '@shared/artifact-comments'
 import { NO_SESSION } from '@shared/artifacts'
 import { CANVAS_SPLIT_NOTE } from '@shared/artifact-canvas'
 import { slotArtifactType } from '@shared/plugin-slots'
@@ -49,7 +49,7 @@ import { sendErrorMessage } from '@renderer/lib/send-once'
 import { useHostHas, useHostHasRecord } from '@renderer/lib/host-features'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { basename } from '@renderer/lib/format'
-import { isWeb } from '@renderer/lib/platform'
+import { isMod, isWeb } from '@renderer/lib/platform'
 import {
   hasSavedArtifactScroll,
   savedCamera,
@@ -148,6 +148,9 @@ import {
   useListsRead,
 } from './use-artifact'
 import { useComments } from './use-comments'
+import { useArtifactAgentWork, useCommentBatches } from './use-agent-work'
+import { registerMountedArtifact } from './comment-stash'
+import { CommentBatchNotice } from './comment-notices'
 import { useDeck, slideName } from './use-deck'
 import { pageIndexOf, useDiagram } from './use-diagram'
 import { staticCanvas, useCanvasDoc } from './use-canvas-doc'
@@ -165,7 +168,7 @@ import { usePageTitles } from './page-titles'
 import { useSwitcher } from './use-switcher'
 import { ArtifactSurface, ViewerEmpty } from './viewer-parts'
 import { ArtifactShell, ViewerSlot, type LeftCard, type RightContent } from './viewer-shell'
-import { LEFT_W, tierOf } from './viewer-shell-context'
+import { DockAfterContext, LEFT_W, tierOf } from './viewer-shell-context'
 import { SkeletonRows, StageNote } from './viewer-states'
 import './viewer.css'
 
@@ -207,12 +210,20 @@ export default function ArtifactViewer(place: ViewerPlace) {
 
   const state = useViewerState(id, (s) => s)
   const picked = state.version
+  // Transient in-place before-version preview toggled inside a changed comment thread popover.
+  const [reviewBefore, setReviewBefore] = useState<{ id: string; version: number } | null>(null)
+  const reviewBeforeVersion = reviewBefore?.id === id ? reviewBefore.version : null
+  const onPreviewBefore = useCallback(
+    (version: number | null) => setReviewBefore(version === null ? null : { id, version }),
+    [id],
+  )
+  useEffect(() => registerMountedArtifact(id), [id])
   // What is presented, from: a document's frame by its id, or a page's place as a string.
   const [presenting, setPresenting] = useState<string | null>(null)
   const frame = useRef<HTMLDivElement>(null)
   const area = useRef<HTMLDivElement>(null)
   const [since] = useState(() => performance.now())
-  const artifact = useArtifact(id, picked)
+  const artifact = useArtifact(id, reviewBeforeVersion ?? picked)
   const listsRead = useListsRead(id)
   const controls = useMemo(() => new CanvasControls(), [])
   const canvasState = useCanvasState(controls)
@@ -323,6 +334,13 @@ export default function ArtifactViewer(place: ViewerPlace) {
   useEffect(() => editor?.restyle(), [editor, dark])
   const editing = useEditorState(editor)
   const { threads, error: commentsError } = useComments(id)
+  const commentBatches = useCommentBatches(id)
+  const agentWork = useArtifactAgentWork(
+    artifact.presence,
+    threads,
+    commentBatches,
+    states.inTrash || states.gone,
+  )
   // A version just written counts as the latest while it loads, so editing goes on across it.
   const latest = !!shown && earlier === null && !states.inTrash && !states.gone
   const viewerPanel = panel?.panel ?? MAIN_ARTIFACT_PANEL
@@ -441,7 +459,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const mode: ViewerMode =
     !latest || (state.mode === 'edit' && !editable)
       ? 'view'
-      : offline && state.mode === 'edit'
+      : (offline || reviewBeforeVersion !== null) && state.mode === 'edit'
         ? 'comment'
         : state.mode
   // Commenting on it or editing it keeps its tab, which a preview would give up to the next click;
@@ -453,10 +471,14 @@ export default function ArtifactViewer(place: ViewerPlace) {
   // A canvas document: the latest is edited live on the host, an earlier one only shown.
   const docShown = shown?.doc ?? null
   const legacyCanvas = !!shown?.canvas && !docShown
-  const liveCanvas = useCanvasDoc(id, latest && (!!docShown || legacyCanvas))
+  const liveCanvas = useCanvasDoc(
+    id,
+    latest && reviewBeforeVersion === null && (!!docShown || legacyCanvas),
+  )
   const shownCanvas = useMemo(
-    () => (latest || !docShown ? liveCanvas : staticCanvas(docShown)),
-    [latest, docShown, liveCanvas],
+    () =>
+      (latest && reviewBeforeVersion === null) || !docShown ? liveCanvas : staticCanvas(docShown),
+    [latest, reviewBeforeVersion, docShown, liveCanvas],
   )
   const doc = shownCanvas.doc
   const canvasUnsaved = useCanvasUnsaved(id)
@@ -712,7 +734,11 @@ export default function ArtifactViewer(place: ViewerPlace) {
     return out
   }, [doc, threads])
 
-  const commentsShown = state.right === 'comments' || mode === 'comment'
+  const commentsShown =
+    state.right === 'comments' ||
+    mode === 'comment' ||
+    !!agentWork.runningBatch ||
+    !!agentWork.reviewBatch
   const deckSlides = deck?.slides.length ?? 0
   const content = useMemo<ToolContent>(
     () =>
@@ -796,9 +822,14 @@ export default function ArtifactViewer(place: ViewerPlace) {
     editor,
     editing,
     threads,
+    batches: commentBatches,
+    agentWork,
     commentsError,
     versions,
     versionsError,
+    reviewBeforeVersion,
+    onPreviewBefore,
+    onEnterCommentMode: () => setViewerState(id, { mode: 'comment', right: 'comments' }),
     walk,
     onStep: (direction) => changeWalk.step(direction, state.opened !== null),
     presence: artifact.presence ?? null,
@@ -966,6 +997,32 @@ export default function ArtifactViewer(place: ViewerPlace) {
         if (takeMode(key)) event.preventDefault()
         return
       }
+      // Mod+Enter opens the comment-batch send popover when unsent drafts exist.
+      if (
+        event.key === 'Enter' &&
+        isMod(event) &&
+        !event.altKey &&
+        latest &&
+        !tools.hasOpenPopover &&
+        (threads ?? []).some(isPending)
+      ) {
+        event.preventDefault()
+        tools.openSendPopover()
+        return
+      }
+      // N / Shift+N steps through open comments (or the active review round).
+      if (
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        event.key.toLowerCase() === 'n' &&
+        (mode === 'comment' || state.right === 'comments' || tools.hasOpenPopover) &&
+        (threads ?? []).some((th) => th.resolvedAt === null)
+      ) {
+        event.preventDefault()
+        tools.stepThread(event.shiftKey ? -1 : 1)
+        return
+      }
       // Enter types the picked element's text in place.
       const pickedSelection = editor?.get().picked?.selection
       if (
@@ -1009,6 +1066,9 @@ export default function ArtifactViewer(place: ViewerPlace) {
     place.where,
     tools,
     mode,
+    latest,
+    state.right,
+    threads,
   ])
 
   // One restore at a time: a second click would restore over the version the first one wrote.
@@ -1033,6 +1093,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
   // the host comes back by itself, the pill says so in the notice's place.
   const noticeSays = useConnectionStore((s) => !isHostReturning(s.agentHost)) && remoteHost === null
   useSaysHostAway(saysOffline && remoteHost === null && !noticeSays)
+  const hasBatchNotice = showing && latest && (!!agentWork.runningBatch || !!agentWork.reviewBatch)
   if (saysOffline) {
     notice = noticeSays ? null : (
       <Notice
@@ -1149,6 +1210,19 @@ export default function ArtifactViewer(place: ViewerPlace) {
             },
           },
         ]}
+      />
+    )
+  } else if (hasBatchNotice) {
+    notice = (
+      <CommentBatchNotice
+        artifactId={id}
+        agentWork={agentWork}
+        followingSessionId={followingNow}
+        canFollowSession={(sid) => agents.some((a) => a.sessionId === sid)}
+        onToggleFollow={(sid) => (followingNow === sid ? setFollowing(null) : followWriter(sid))}
+        onRevealThread={(thread) => tools.focusThread(thread)}
+        onStartWalk={() => tools.startReviewWalk()}
+        onAllLooksGood={(list) => tools.allLooksGood(list)}
       />
     )
   } else if (showing && followed) {
@@ -1619,7 +1693,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             title={title}
             canvas={shownCanvas}
             files={shown.paths}
-            readOnly={!latest}
+            readOnly={!latest || reviewBeforeVersion !== null}
             mode={mode}
             controls={controls}
             editor={latest ? (editor ?? undefined) : undefined}
@@ -1679,7 +1753,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             walk={sheetWalk}
             comments={{
               threads,
-              shown: latest && (state.right === 'comments' || mode === 'comment'),
+              shown: latest && commentsShown,
               draft: tools.docDraft,
               thread: tools.docThread,
             }}
@@ -1722,7 +1796,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             walk={sheetWalk}
             comments={{
               threads,
-              shown: latest && (state.right === 'comments' || mode === 'comment'),
+              shown: latest && commentsShown,
               draft: tools.docDraft,
               thread: tools.docThread,
             }}
@@ -2306,33 +2380,37 @@ export default function ArtifactViewer(place: ViewerPlace) {
   }
   const bar = <ViewerBar {...barProps} />
 
+  const dockAfter = latest && !states.inTrash && !states.gone ? tools.sendControl : null
+
   const shell = (
     <ModeKeysContext.Provider value={pageModes}>
-      <ArtifactShell
-        where={place.where}
-        bar={bar}
-        frameYields={kind === 'web' || kind === 'sheet'}
-        ground={ground}
-        left={leftCard}
-        right={shellRight}
-        expanded={maximized}
-      >
-        <div ref={area} className="avs-stage" data-fault={states.gone ? 'deleted' : undefined}>
-          {showing && <AgentCursorStyles />}
-          {body}
-          {followLayer}
-          {showing && tools.overlay}
-        </div>
-        {notice && <ViewerSlot slot="pill">{notice}</ViewerSlot>}
-        {opening && (
-          <>
-            <ViewerSlot slot="left">
-              <SkeletonRows nested={kind === 'canvas' || kind === 'diagram'} />
-            </ViewerSlot>
-            <OpeningTools agent={targetName || null} off={askOff ?? t('ask.opening')} />
-          </>
-        )}
-      </ArtifactShell>
+      <DockAfterContext.Provider value={dockAfter}>
+        <ArtifactShell
+          where={place.where}
+          bar={bar}
+          frameYields={kind === 'web' || kind === 'sheet'}
+          ground={ground}
+          left={leftCard}
+          right={shellRight}
+          expanded={maximized}
+        >
+          <div ref={area} className="avs-stage" data-fault={states.gone ? 'deleted' : undefined}>
+            {showing && <AgentCursorStyles />}
+            {body}
+            {followLayer}
+            {showing && tools.overlay}
+          </div>
+          {notice && <ViewerSlot slot="pill">{notice}</ViewerSlot>}
+          {opening && (
+            <>
+              <ViewerSlot slot="left">
+                <SkeletonRows nested={kind === 'canvas' || kind === 'diagram'} />
+              </ViewerSlot>
+              <OpeningTools agent={targetName || null} off={askOff ?? t('ask.opening')} />
+            </>
+          )}
+        </ArtifactShell>
+      </DockAfterContext.Provider>
     </ModeKeysContext.Provider>
   )
 

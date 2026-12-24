@@ -326,3 +326,56 @@ describe('createCommentSendCoordinator', () => {
     expect(coordinator.pendingSyncCount()).toBe(0)
   })
 })
+
+describe('createCommentSendCoordinator with comment batches', () => {
+  it('starts a comment batch before queueing, passes optional note, and rolls back on definite send failure', async () => {
+    const events: string[] = []
+    let failSend: Error | null = null
+    const coordinator = createCommentSendCoordinator({
+      createOpId: () => 'op-batch-1',
+      createBatchId: () => 'bat_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
+      supportsBatches: (_id, target) => target !== 'new',
+      formatPrompt: (_artifact, threads, note) =>
+        `${note ?? ''}|${threads.map((t) => t.id).join(',')}`,
+      startBatch: async (params) => {
+        events.push(`start:${params.batchId}:${params.note ?? ''}`)
+        return { id: params.batchId ?? 'bat_fallback' }
+      },
+      stopBatch: async (params) => {
+        events.push(`stop:${params.batchId}`)
+      },
+      sendToSession: async (_project, target, text, requestId) => {
+        events.push(`send:${target}:${requestId}:${text}`)
+        if (failSend) throw failSend
+        return 'sent'
+      },
+      markSent: async () => {
+        events.push('legacy-markSent')
+      },
+    })
+
+    const t1 = makeThread(T1, [
+      { n: 0, author: { person: OWNER, session: null }, createdAt: 100, sentAt: null, body: 'Fix' },
+    ])
+
+    // Definite send error rolls back started batch so zero comments are stuck waiting.
+    failSend = Object.assign(new Error('Session not found'), { code: 'not_found' })
+    await expect(coordinator.send(ARTIFACT, [t1], 's1', 'Keep it concise')).rejects.toBeInstanceOf(
+      CommentSendError,
+    )
+    expect(events).toEqual([
+      'start:bat_01J9Z3K4V5W6X7Y8Z9A0B1C2D3:Keep it concise',
+      `send:s1:op-batch-1:Keep it concise|${T1}`,
+      'stop:bat_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
+    ])
+
+    // Succeeds cleanly once send succeeds; never calls legacy markSent.
+    events.length = 0
+    failSend = null
+    expect(await coordinator.send(ARTIFACT, [t1], 's1', 'Keep it concise')).toBe('sent')
+    expect(events).toEqual([
+      'start:bat_01J9Z3K4V5W6X7Y8Z9A0B1C2D3:Keep it concise',
+      `send:s1:op-batch-1:Keep it concise|${T1}`,
+    ])
+  })
+})

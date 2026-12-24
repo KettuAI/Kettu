@@ -119,10 +119,13 @@ export function accent(): string {
 /** Pins take the same look as the comments card's numbers. */
 function pinColors(): PinColors {
   return {
-    ink: themeColor('--text-primary'),
+    ink: themeColor('--fill-ink') || themeColor('--text-primary'),
     text: themeColor('--bg-surface'),
     ground: themeColor('--bg-surface'),
     done: themeColor('--success'),
+    attention: themeColor('--attention-dot'),
+    muted: themeColor('--text-secondary'),
+    border: themeColor('--border-strong'),
   }
 }
 

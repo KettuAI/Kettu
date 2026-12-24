@@ -52,6 +52,10 @@ export interface Writer {
   pieces: readonly ArtifactPiece[] | null
   /** Where its call writes now or wrote last this turn; null from a host that does not say. */
   writing: ArtifactWriting | null
+  /** Comment thread id this session is actively working on (inferred without guessing), or null. */
+  activeThreadId: string | null
+  /** Active comment batch id this session is working on, or null. */
+  activeBatchId: string | null
 }
 
 /**
@@ -75,6 +79,8 @@ export function useWriter(presence: Presence | null, deleted: boolean): Writer |
       hostId,
       pieces: editing.held ?? null,
       writing: editing.writing ?? null,
+      activeThreadId: editing.activeThreadId ?? null,
+      activeBatchId: editing.activeBatchId ?? null,
     }
   }, [editing, summary])
 }
