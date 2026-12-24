@@ -1240,7 +1240,7 @@
     "lostCommits_other": "<files>{{count}} commits</files> will be on no branch any more:",
     "moreCommits_one": "and {{count}} more",
     "moreCommits_other": "and {{count}} more",
-    "unknownState": "Part of it could not be read, so there may be more in it than this.",
+    "unknownState": "Part of it could not be checked. Uncommitted files and commits in it may be lost.",
     "recoverable": "They stay in the repository under {{refs}} for {{days}} days, so you can get them back.",
     "copyRecover": "Copy restore command",
     "savedToast_one": "{{count}} commit can be restored for {{days}} days",

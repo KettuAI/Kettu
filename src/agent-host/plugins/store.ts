@@ -394,6 +394,33 @@ function channelsOf(value: unknown): NonNullable<PluginContents['channels']> {
   }
 }
 
+/** A stored text by language, in the one field a manifest writes it in. */
+function manifestTexts(raw: Record<string, unknown>): Record<string, unknown> {
+  const { titles, descriptions, units, ...rest } = raw
+  return {
+    ...rest,
+    ...(titles === undefined ? {} : { title: titles }),
+    ...(descriptions === undefined ? {} : { description: descriptions }),
+    ...(units === undefined ? {} : { unit: units }),
+    ...(Array.isArray(raw.options)
+      ? {
+          options: raw.options.map((option: unknown) =>
+            isRecord(option) ? manifestTexts(option) : option,
+          ),
+        }
+      : {}),
+  }
+}
+
+/** A stored Bot channel as its manifest declared it, with every language of its fields. */
+function manifestBotChannel(raw: unknown): unknown {
+  if (!isRecord(raw) || !isRecord(raw.connection)) return raw
+  const { fields } = raw.connection
+  if (!Array.isArray(fields)) return raw
+  const declared = fields.map((field: unknown) => (isRecord(field) ? manifestTexts(field) : field))
+  return { ...raw, connection: { ...raw.connection, fields: declared } }
+}
+
 /** The Bot channels a stored package declares; ones that no longer read are left out. */
 function botChannelsOf(
   value: unknown,
@@ -401,7 +428,8 @@ function botChannelsOf(
 ): NonNullable<PluginContents['botChannels']> {
   if (!permissions.includes('bots.bridge')) return []
   try {
-    return parseBotChannels(value ?? undefined, 'botChannels', [])
+    const channels = Array.isArray(value) ? value.map(manifestBotChannel) : (value ?? undefined)
+    return parseBotChannels(channels, 'botChannels', [])
   } catch {
     return []
   }
