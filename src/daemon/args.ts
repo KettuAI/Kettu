@@ -17,6 +17,7 @@ import {
   parseIdentityFile,
   parseSshPort,
   parseSshTarget,
+  sshTargetProblem,
   type SshAddress,
 } from '@shared/remote/hosts'
 import { normalizeShortPairingCode, parsePairingLink } from '@shared/remote/pairing'
@@ -27,7 +28,7 @@ import type { ReportExtra, ReportRangeName } from '@shared/report'
 import { checkCustomProxyUrl, type ProxySettings } from '@shared/settings'
 import type { UpdateChannel } from '@shared/updates'
 import { ADDRESS_PROBLEM, LISTEN_PROBLEM, PORT_PROBLEM } from './control'
-import { LOG_LEVELS } from './logs'
+import { LOG_LEVELS, LOG_PROCESSES } from './logs'
 
 export type Command =
   | { kind: 'help' }
@@ -580,6 +581,11 @@ function reportCommand(given: Given): Command {
 
 function logsCommand(given: Given): Command {
   const value = (name: OptionName): string | null => given.get(name)?.value ?? null
+  const process = value('process')
+  if (process !== null && !LOG_PROCESSES.includes(process)) {
+    const names = `${LOG_PROCESSES.slice(0, -1).join(', ')} or ${LOG_PROCESSES.at(-1)}`
+    return { kind: 'usage', message: `The process is ${names}, not ${quote(process)}` }
+  }
   const level = value('level')
   if (level !== null && !LOG_LEVELS.includes(level as LogLevel)) {
     return {
@@ -593,7 +599,7 @@ function logsCommand(given: Given): Command {
   }
   return {
     kind: 'logs',
-    process: value('process'),
+    process,
     level: level as LogLevel | null,
     op: value('op'),
     since: value('since'),
@@ -1099,18 +1105,21 @@ function parseHosts(rest: string[]): Command {
     if (value === undefined) return { kind: 'usage', message: 'Name the SSH target, as user@host' }
     if (extra !== undefined)
       return { kind: 'usage', message: `Unexpected argument ${quote(extra)}` }
-    // `user@host:2222` names a port; an IPv6 address has more colons, and ssh reads a URI itself.
+    // `user@host:2222` names a port; an IPv6 address has more colons, and ssh splits a URI itself.
     let rawTarget = value
     let sshPort: number | undefined
     const colon = value.lastIndexOf(':')
     const single = colon !== -1 && value.indexOf(':') === colon && !/^ssh:\/\//i.test(value)
     if (single) rawTarget = value.slice(0, colon)
     const portText = single ? value.slice(colon + 1) : /\]:([^\]]*)$/.exec(value)?.[1]
+    const badPort: Command = {
+      kind: 'usage',
+      message: 'SSH port must be a number from 1 to 65535',
+    }
+    if (sshTargetProblem(rawTarget) === 'port') return badPort
     if (portText !== undefined && parseSshTarget(rawTarget)) {
       const port = /^\d+$/.test(portText) ? parseSshPort(Number(portText)) : null
-      if (port === null) {
-        return { kind: 'usage', message: 'SSH port must be a number from 1 to 65535' }
-      }
+      if (port === null) return badPort
       if (single) sshPort = port
     }
     const target = parseSshTarget(rawTarget)

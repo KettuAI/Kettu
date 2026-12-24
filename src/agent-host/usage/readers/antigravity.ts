@@ -32,6 +32,7 @@ import {
   isSafeAgySessionId,
 } from '../../acp/agy-store'
 import { normalizeLocalPath } from '../../paths'
+import { FailedReads } from '../failed-reads'
 import { eachLine, openLog, resumeOffset, tailHash, unchanged, type OpenedLog } from '../lines'
 import {
   normalizeModel,
@@ -1559,6 +1560,8 @@ export async function readAntigravitySessionUsage(
   return null
 }
 
+const failed = new FailedReads()
+
 export const antigravityReader: LogReader = {
   agentId: AGENT_ID,
 
@@ -1614,6 +1617,10 @@ export const antigravityReader: LogReader = {
             continue
           }
         }
+        if (failed.waits(file, info)) {
+          if (cursorHasSteps(effectiveCursor?.state)) dbSessionsWithUsage.add(sessionId)
+          continue
+        }
         pendingDbs.push({
           kind: 'db',
           agentId,
@@ -1667,8 +1674,9 @@ export const antigravityReader: LogReader = {
               tail: null,
               state: read.state,
             })
-          }
+          } else await failed.add(item.file, new Error('not readable'), item.stat)
         } catch (error) {
+          if (!context.signal.aborted) await failed.add(item.file, error, item.stat)
           if (!isMissing(error) && !context.signal.aborted) {
             context.log('warn', `Could not read ${item.file}: ${(error as Error).message}`)
           }
@@ -1719,6 +1727,7 @@ export const antigravityReader: LogReader = {
         const effectiveCursor = cursor && cursor.agentId === agentId ? cursor : null
         const prevState = parseTranscriptCursorState(effectiveCursor?.state)
         if (unchanged(effectiveCursor, size, info.mtimeNs) && prevState !== null) continue
+        if (failed.waits(file, info)) continue
         const bytes =
           effectiveCursor && effectiveCursor.offset <= size && prevState !== null
             ? size - effectiveCursor.offset
@@ -1756,6 +1765,7 @@ export const antigravityReader: LogReader = {
         const { rows, cursor } = await readTranscriptFallback(item, project, context.signal)
         if (!context.signal.aborted) context.commit(rows, cursor)
       } catch (error) {
+        if (!context.signal.aborted) await failed.add(item.file, error)
         if (!isMissing(error) && !context.signal.aborted) {
           context.log('warn', `Could not read ${item.file}: ${(error as Error).message}`)
         }

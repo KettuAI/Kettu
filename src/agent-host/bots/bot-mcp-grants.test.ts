@@ -1,4 +1,4 @@
-import { access, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { access, chmod, mkdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, HostEvent, Project } from '@shared/agent-host'
@@ -2067,8 +2067,8 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
     })
 
     // 1. Sidebar removal succeeds, then saveBotConfig fails -> project is gone, grant remains.
-    const botConfigTmp = path.join(tmpDir, 'user-data', 'bots', botA.id, 'bot.json.tmp')
-    await mkdir(botConfigTmp, { recursive: true })
+    const readOnly = path.join(tmpDir, 'user-data', 'bots', botA.id)
+    await chmod(readOnly, 0o555)
     try {
       const failedCall = tools.call({ sessionId: 's-retry', project: tmpDir }, UNREGISTER_PROJECT, {
         path: repoA,
@@ -2084,7 +2084,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       const failedRes = await failedCall
       expect(failedRes.isError).toBe(true)
     } finally {
-      await rm(botConfigTmp, { recursive: true, force: true })
+      await chmod(readOnly, 0o755)
     }
     expect(projectList.some((p) => p.path === repoA)).toBe(false)
     expect(

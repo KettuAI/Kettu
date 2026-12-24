@@ -13,6 +13,7 @@ import {
   type McpSpec,
   type McpValue,
 } from '@shared/marketplace'
+import { harnessOf } from '@shared/agents'
 import { mcpFingerprint, type McpEndpoint } from '@shared/mcp-fingerprint'
 import { servedInProject } from '@shared/mcp-insight'
 import type { NodeRuntime } from '@shared/host-control'
@@ -304,6 +305,19 @@ function direct(
   }
 }
 
+/** Why a server is not handed to a session: a value of it is not set, or it is not signed in to. */
+export type McpSkip = 'key' | 'sign-in'
+
+/** What an agent's tool names tell apart of a server's name: neither its case nor `-` from `_`. */
+function sameToolPrefix(name: string): string {
+  return name.replace(/-/g, '_').toLowerCase()
+}
+
+/** A server's name without an `mcp_` of its own. */
+function bareName(name: string): string {
+  return name.replace(/^(?:mcp[-_]+)+(?=[A-Za-z0-9])/i, '')
+}
+
 /** Whether a server can run with what the host has: its required inputs set, its runtime there. */
 function runnable(server: MarketServer, keys: MarketKeys, node: NodeRuntime | undefined): boolean {
   const { spec } = server
@@ -365,6 +379,8 @@ export function libraryServers(
     /** Servers a workflow step names, by name or id, which its session gets while they are on. */
     also?: readonly string[]
     fellBack?(server: MarketServer, why: string): void
+    /** A server the session should get was left out, for what the user has yet to give it. */
+    skipped?(server: MarketServer, why: McpSkip): void
     /**
      * The servers the agent's own configuration sets up, which an entry of the same name
      * replaces.
@@ -396,6 +412,7 @@ export function libraryServers(
   const ownNames = new Set(own.map((item) => item.name))
   const projectNames = new Set(projectOwn.map((item) => item.name))
   const reservedNames = new Set(options.reservedNames ?? [])
+  const libraryNames = servers.map((server) => server.name)
   const normalizeMergeName = (name: string): string => name.replace(/\s+/g, '_')
   const mergeTaken = new Set<string>()
   const markMergeTaken = (name: string): void => {
@@ -432,12 +449,18 @@ export function libraryServers(
       if (clash) options.conflict?.(server, clash.name)
       return replaces.length > 0 ? { name, replaces } : { name }
     }
+    // Pi says `mcp__` before each server's name, so `mcp_docs` is `docs` where no other server is.
+    const bare = harnessOf(agentId) === 'pi' ? bareName(server.name) : server.name
+    const free = ![...ownNames, ...projectNames, ...reservedNames, ...libraryNames].some(
+      (name) => sameToolPrefix(name) === sameToolPrefix(bare),
+    )
+    const listed = bare !== server.name && free && !used.has(bare) ? bare : server.name
     // The same server under another name in the agent's own file is handed under that name, so
     // the agent runs it once, as Kettu's. Prefer the library server's own name when both exist.
     const same =
       own.find((item) => item.name === server.name && isIt(item) && !used.has(item.name)) ??
       own.find((item) => isIt(item) && !used.has(item.name))
-    let name = same?.name ?? server.name
+    let name = same?.name ?? listed
     for (let n = 2; used.has(name); n++) name = `${server.name}-${n}`
     used.add(name)
     const clash = own.find((item) => item.name === name && !isIt(item))
@@ -466,8 +489,14 @@ export function libraryServers(
     )
       continue
     const { spec } = server
-    if (!runnable(server, keys, options.node)) continue
-    if (spec.type === 'http' && spec.oauth && options.oauth?.access(server) === null) continue
+    if (!runnable(server, keys, options.node)) {
+      if (filled(server, keys.get(server.id)) === null) options.skipped?.(server, 'key')
+      continue
+    }
+    if (spec.type === 'http' && spec.oauth && options.oauth?.access(server) === null) {
+      options.skipped?.(server, 'sign-in')
+      continue
+    }
     const keepsSecret = serverSecretKeys(server).length > 0
     const byAgent = spec.type === 'stdio' && runOf(server).mode === 'agent' && !keepsSecret
     if (byAgent || !router) {

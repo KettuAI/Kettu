@@ -73,6 +73,7 @@ import {
 } from './manager'
 import type { DesktopBotSyncContext } from './local-adapter'
 import type { LocalBotOwnerIdentity } from './provider'
+import { differingHostKeys } from './ssh-bookmarks'
 
 const CONFIG_FILE_VERSION = 1
 const CONFIG_FILE_MODE = 0o600
@@ -366,14 +367,22 @@ function extractConflictPreview(value: unknown): string {
   return value === null || value === undefined ? '' : String(value)
 }
 
-/** The name of an item, or the title of a memory. */
+/** The name of an item, the title of a memory, or the alias of an SSH server. */
 function nameIn(value: unknown): unknown {
   if (!value || typeof value !== 'object') return undefined
-  const { name, title } = value as Record<string, unknown>
-  return name ?? title
+  const { kind, name, title, alias } = value as Record<string, unknown>
+  return name ?? title ?? (kind === 'ssh_bookmark' ? alias : undefined)
 }
 
-function conflictTitleOf(conflict: SyncConflictCopy): string {
+function hostKeysOf(conflict: SyncConflictCopy): Pick<ConfigSyncConflictItem, 'hostKeys'> {
+  const keys = differingHostKeys(conflict.localValue, conflict.remoteValue)
+  if (!keys) return {}
+  return { hostKeys: { local: keys.local.fingerprint, remote: keys.remote.fingerprint } }
+}
+
+function conflictTitleOf(
+  conflict: Pick<SyncConflictCopy, 'domain' | 'itemId' | 'localValue' | 'remoteValue'>,
+): string {
   const candidate = nameIn(conflict.localValue) ?? nameIn(conflict.remoteValue)
   if (typeof candidate === 'string' && candidate.trim().length > 0) {
     if (conflict.domain === 'commands-roles') {
@@ -1741,6 +1750,7 @@ export class ConfigSyncService {
     }))
 
     const conflicts: ConfigSyncConflictItem[] = rawConflicts.map((c) => ({
+      ...hostKeysOf(c),
       id: c.id,
       domain: c.domain,
       itemId: c.itemId,
@@ -1816,6 +1826,14 @@ export class ConfigSyncService {
       requireExecutableGate: this.config.requireExecutableGate,
       pendingApprovals,
       conflicts,
+      pausedItems: [
+        ...new Map(
+          (summary?.pausedItems ?? []).map(({ domain, itemId, value }) => [
+            itemId,
+            conflictTitleOf({ domain, itemId, localValue: value, remoteValue: null }),
+          ]),
+        ).values(),
+      ],
       snapshots,
       maxSnapshots: SYNC_MAX_BACKUPS,
       handoff: this.activeHandoff ? { ...this.activeHandoff } : null,

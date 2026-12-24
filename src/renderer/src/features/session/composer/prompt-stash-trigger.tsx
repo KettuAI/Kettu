@@ -12,15 +12,19 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { Glyph } from '@renderer/features/shell/glyph'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { formatShortcut, platform } from '@renderer/lib/platform'
+import { useBoxText, type StashDraft } from './use-prompt-box'
 
 export const PromptStashTrigger = memo(function PromptStashTrigger({
-  visible,
+  draft,
+  disabled,
   onStash,
 }: {
-  visible: boolean
+  draft: StashDraft
+  disabled: boolean
   onStash: () => void
 }) {
   const { t } = useTranslation('composer')
+  const visible = useBoxText(draft, draft.holds) && !disabled
   const phone = usePhoneWindow()
   const shortcut = formatShortcut(PROMPT_STASH_SHORTCUT)
   const ariaShortcut = toAriaKeyShortcuts(PROMPT_STASH_SHORTCUT, platform)

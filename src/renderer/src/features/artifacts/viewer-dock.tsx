@@ -37,7 +37,8 @@ export interface DockTool {
 export interface DockAsk {
   /** The agent's name; null while none is known. */
   agent: string | null
-  disabled?: boolean
+  /** Why nothing can be asked now, which turns the button off; null or absent when it can. */
+  off?: string | null
   onAsk: () => void
 }
 
@@ -170,7 +171,8 @@ export function ViewerDock({
               <DockButton
                 label={askLabel}
                 icon={SparklesIcon}
-                disabled={ask.disabled}
+                hint={ask.off ?? undefined}
+                disabled={!!ask.off}
                 onClick={ask.onAsk}
               >
                 {tier === 'narrow'

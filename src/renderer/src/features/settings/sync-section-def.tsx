@@ -23,6 +23,7 @@ import {
   SyncMasterKeyRow,
   SyncMasterStatusRow,
   SyncOnboardingHeroCard,
+  SyncPausedItemsRow,
   SyncPendingConflictsRow,
   SyncPendingGateRow,
   SyncQuotaRow,
@@ -233,6 +234,7 @@ export function useSyncSection(): SectionDef {
   })
   const hasPendingGate = (state?.pendingApprovals.length ?? 0) > 0
   const hasConflicts = (state?.conflicts.length ?? 0) > 0
+  const hasPausedItems = (state?.pausedItems?.length ?? 0) > 0
   const hasIncomingHandoff =
     state?.handoff?.direction === 'incoming' && state.handoff.status === 'pending'
   const pendingGroup = group('pending', t('sync.pending.group'), {
@@ -279,14 +281,19 @@ export function useSyncSection(): SectionDef {
           } satisfies RowDef,
         ]
       : []),
-    ...(hasConflicts
+    ...(hasConflicts || hasPausedItems
       ? [
           {
             id: 'pending-conflicts',
             setting: 'sync.pending-conflicts',
             group: pendingGroup,
             layout: 'custom' as const,
-            render: () => <SyncPendingConflictsRow />,
+            render: () => (
+              <>
+                <SyncPendingConflictsRow />
+                <SyncPausedItemsRow />
+              </>
+            ),
           } satisfies RowDef,
         ]
       : []),
