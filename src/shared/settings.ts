@@ -408,6 +408,7 @@ export interface SettingsFile {
     turnEnded: boolean
     error: boolean
     routines: boolean // a routine's run ended, or its routines paused at a plan limit
+    subSessions: boolean // a session another session's agent started finished a turn or failed
     botWork: boolean // a Bot's background work session finished a turn or failed
     updates: boolean // Kettu's new version downloaded, or waiting for a step of the user's
     planLimits: boolean // a plan limit window at 90%, used up, or reset after it was used up
@@ -1392,6 +1393,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     turnEnded: true,
     error: true,
     routines: true,
+    subSessions: false,
     botWork: false,
     updates: true,
     planLimits: true,
@@ -1695,6 +1697,8 @@ export interface HostSettings {
   archiveInactiveConfirmedDays?: IdleArchiveDays | null
   /** Notify when a Bot's background work session (`bot_work`) finishes a turn or fails; off by default. */
   botWorkNotifications?: boolean
+  /** Notify when a session another session's agent started finishes a turn or fails; off by default. */
+  subSessionNotifications?: boolean
   agentPasswords: boolean // agents may type passwords and codes, at a terminal's password prompt too
   /** Require confirmation cards for non-dangerous guardrails; defaults to false when omitted. */
   strictPermissions?: boolean

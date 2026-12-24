@@ -975,6 +975,11 @@
       "name": "错误",
       "description": "会话出错或智能体停止。"
     },
+    "subSessions": {
+      "name": "子会话",
+      "description": "智能体派出的子会话结束一轮或出错时提醒。默认关闭，需要授权时仍会提醒。",
+      "keywords": "子会话 子智能体 主会话 静默 静音 subagent sub-session"
+    },
     "botWork": {
       "name": "Bot 工作会话",
       "description": "Bot 后台工作会话结束一轮或出错时提醒。默认关闭，不影响 Bot 主对话与普通会话通知。",
