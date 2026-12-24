@@ -18,6 +18,7 @@ import {
   type PluginMentionSearchRequest,
   type PluginRefSource,
 } from '@shared/plugin-refs'
+import type { Locale } from '@shared/locale'
 import type { PluginViewError } from '@shared/plugin-views'
 import type { PluginDeadline, PluginHookReply } from '@shared/plugin-host'
 import { validateDataImageUrl, type CardImageAuth, type CardImageProxy } from './card-images'
@@ -46,7 +47,8 @@ export interface PluginRefsDeps {
   customOrigins?(pluginId: string): readonly string[]
   /** Host-side image validator/proxy; when omitted, only validated `data:` images pass. */
   images?: Pick<CardImageProxy, 'resolve'>
-  locale(): string
+  /** The language set on this host, for an app that did not say its own. */
+  locale(): Locale
   log(level: 'info' | 'warn', message: string): void
   /** How long any answer is waited for, in place of the format's own deadlines; for tests. */
   deadlineMs?: number
@@ -62,15 +64,23 @@ export type PluginMentionContentResult =
 export class PluginRefs {
   constructor(private readonly deps: PluginRefsDeps) {}
 
-  /** The items a source of a plugin offers for what the user typed after the `@`. */
-  async search(pluginId: string, sourceId: string, query: string): Promise<PluginMentionResult> {
+  /**
+   * The items a source of a plugin offers for what the user typed after the `@`. Here and below,
+   * `locale` is the language of the app that asks, when it said one.
+   */
+  async search(
+    pluginId: string,
+    sourceId: string,
+    query: string,
+    locale: Locale = this.deps.locale(),
+  ): Promise<PluginMentionResult> {
     if (!this.deps.source(pluginId)?.mentions.some((source) => source.id === sourceId)) {
       return { ok: false, error: { code: 'not_found' } }
     }
     const request: PluginMentionSearchRequest = {
       source: sourceId,
       query: query.slice(0, PLUGIN_REF_LIMITS.query),
-      locale: this.deps.locale(),
+      locale,
     }
     const asked = await this.ask(
       pluginId,
@@ -93,6 +103,7 @@ export class PluginRefs {
     pluginId: string,
     sourceId: string,
     item: string,
+    locale: Locale = this.deps.locale(),
   ): Promise<PluginMentionContentResult> {
     if (!this.deps.source(pluginId)?.mentions.some((source) => source.id === sourceId)) {
       return { ok: false, error: { code: 'not_found' } }
@@ -100,7 +111,7 @@ export class PluginRefs {
     const request: PluginMentionContentRequest = {
       source: sourceId,
       item,
-      locale: this.deps.locale(),
+      locale,
     }
     const asked = await this.ask(
       pluginId,
@@ -121,7 +132,12 @@ export class PluginRefs {
    * The card of a link. The host works out for itself which kind of link of the plugin names the
    * address, whatever a window thinks, and tells the script what the pattern matched.
    */
-  async card(pluginId: string, linkId: string, url: string): Promise<PluginLinkResult> {
+  async card(
+    pluginId: string,
+    linkId: string,
+    url: string,
+    locale: Locale = this.deps.locale(),
+  ): Promise<PluginLinkResult> {
     const source = this.deps.source(pluginId)
     const link = source?.links.find((item) => item.id === linkId)
     const found = link ? matchLink([link], url) : null
@@ -130,7 +146,7 @@ export class PluginRefs {
       link: linkId,
       url,
       match: found.match,
-      locale: this.deps.locale(),
+      locale,
     }
     const asked = await this.ask(
       pluginId,

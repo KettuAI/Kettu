@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -74,7 +74,7 @@ describe('JsonFileWriter.flush() error propagation and retries (#7525)', () => {
     const { logger, errors } = makeLogger()
     const writer = new JsonFileWriter(file, logger, 500, 60_000)
 
-    await mkdir(`${file}.tmp`)
+    await chmod(dir, 0o555)
     writer.schedule({ theme: 'dark' })
 
     await expect(writer.flush()).rejects.toThrow()
@@ -82,7 +82,7 @@ describe('JsonFileWriter.flush() error propagation and retries (#7525)', () => {
     expect(writer.hasPending).toBe(true)
     expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ theme: 'light' })
 
-    await rm(`${file}.tmp`, { recursive: true, force: true })
+    await chmod(dir, 0o755)
     await writer.flush()
     expect(writer.hasPending).toBe(false)
     expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ theme: 'dark' })

@@ -32,7 +32,8 @@ import {
   type PluginSlotDecl,
   type PluginSlotId,
 } from '@shared/plugin-slots'
-import type { PluginViewDecl, PluginViewError } from '@shared/plugin-views'
+import type { Locale } from '@shared/locale'
+import type { PluginAsker, PluginViewDecl, PluginViewError } from '@shared/plugin-views'
 import type { PluginDeadline } from '@shared/plugin-host'
 import type { FoundVersion } from '../artifacts/store'
 import type { PluginSessionInfo } from './session-info'
@@ -105,12 +106,13 @@ export interface PluginSlotsDeps {
     payload: unknown,
     deadline?: PluginDeadline,
   ): Promise<Asked>
-  board: Pick<PluginItemBoard, 'get' | 'set'>
-  locale(): string
+  board: Pick<PluginItemBoard, 'get' | 'answered'>
+  /** The language set on this host, for an app that did not say its own. */
+  locale(): Locale
   log(level: 'info' | 'warn', message: string): void
 }
 
-export interface PluginSlotClick {
+export interface PluginSlotClick extends PluginAsker {
   pluginId: string
   entryId: string
   subject: PluginSlotSubject
@@ -136,6 +138,7 @@ export class PluginSlots {
     entryId,
     subject,
     sessionId,
+    locale = this.deps.locale(),
   }: PluginSlotClick): Promise<PluginSlotRunResult> {
     const { deps } = this
     const entry = this.entry(pluginId, entryId)
@@ -148,7 +151,7 @@ export class PluginSlots {
     const request: PluginSlotRunRequest = {
       slot: entry.slot,
       id: entry.id,
-      locale: deps.locale(),
+      locale,
       ...(menu === undefined ? {} : { in: menu }),
       ...about,
       ...(await this.session(sessionId, permissions)),
@@ -171,28 +174,29 @@ export class PluginSlots {
 
   /**
    * What an entry shows, in a session or everywhere: what its script said last, else what it says
-   * now. A script that gives none shows nothing, and stays asked for the next time.
+   * now in the language of the app that asks. A script that gives none shows nothing, and stays asked for the next time.
    */
   async items(
     pluginId: string,
     entryId: string,
     sessionId?: string,
     fresh = false,
+    locale: Locale = this.deps.locale(),
   ): Promise<PluginSlotItemsResult> {
     const { board } = this.deps
     const entry = this.entry(pluginId, entryId)
     if (!entry || slotHolds(entry.slot) !== 'item') return NOT_FOUND
-    const kept = board.get(pluginId, entryId, sessionId ?? null)
+    const kept = board.get(pluginId, entryId, sessionId ?? null, locale)
     if (kept && !fresh) return { ok: true, ...kept }
     const request: PluginSlotItemRequest = {
       slot: entry.slot,
       id: entry.id,
-      locale: this.deps.locale(),
+      locale,
       ...(await this.session(sessionId, this.deps.permissions(pluginId))),
     }
     const asked = await this.ask(pluginId, entry, PLUGIN_SLOT_EVENTS.item, request)
     if ('error' in asked) {
-      const said = board.get(pluginId, entryId, sessionId ?? null)
+      const said = board.get(pluginId, entryId, sessionId ?? null, locale)
       if (asked.silent) return { ok: true, ...(said ?? { items: [] }) }
       return { ok: false, error: asked.error }
     }
@@ -203,7 +207,7 @@ export class PluginSlots {
       }
       const refresh = Array.isArray(answer) ? undefined : answer?.refreshSeconds
       set(shows, 'refreshSeconds', parseRefresh(refresh))
-      board.set(pluginId, entryId, sessionId ?? null, shows, true)
+      board.answered(pluginId, entryId, sessionId ?? null, locale, shows)
       return { ok: true, ...shows }
     })
   }
@@ -226,10 +230,15 @@ export class PluginSlots {
     )
   }
 
-  async search(pluginId: string, entryId: string, query: string): Promise<PluginSlotSearchResult> {
+  async search(
+    pluginId: string,
+    entryId: string,
+    query: string,
+    locale: Locale = this.deps.locale(),
+  ): Promise<PluginSlotSearchResult> {
     const entry = this.entry(pluginId, entryId)
     if (entry?.slot !== 'search.source') return NOT_FOUND
-    const request: PluginSlotSearchRequest = { id: entry.id, query, locale: this.deps.locale() }
+    const request: PluginSlotSearchRequest = { id: entry.id, query, locale }
     const asked = await this.ask(pluginId, entry, PLUGIN_SLOT_EVENTS.search, request)
     if ('error' in asked) return { ok: false, error: asked.error }
     return this.read(pluginId, entry, () => ({
@@ -243,6 +252,7 @@ export class PluginSlots {
     pluginId: string,
     entryId: string,
     given: Pick<PluginSlotExportRequest, 'of' | 'title' | 'type' | 'text'>,
+    locale: Locale = this.deps.locale(),
   ): Promise<PluginSlotExportResult> {
     const entry = this.entry(pluginId, entryId)
     if (entry?.slot !== 'export.format') return NOT_FOUND
@@ -252,7 +262,7 @@ export class PluginSlots {
       const request: PluginSlotExportRequest = {
         ...given,
         id: entry.id,
-        locale: this.deps.locale(),
+        locale,
         text,
         part: i + 1,
         parts: parts.length,

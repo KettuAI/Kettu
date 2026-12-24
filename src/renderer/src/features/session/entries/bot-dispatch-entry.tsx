@@ -30,13 +30,15 @@ import { hydrateSessionSummary } from '@renderer/stores/archived-sessions'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useResolvedHostLabel } from '@renderer/stores/hosts'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { useThreadsStore } from '@renderer/stores/threads'
 import { useNamesHosts } from '@renderer/stores/window-host'
 import { openSession } from '@renderer/stores/view'
-import { useSessionLevelName } from '@renderer/features/session/composer/level-name'
+import { useRequestWorker, type RequestWorkerRef } from '@renderer/features/bots/request-worker'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { RequestStatusBadge } from './bot-job'
 import './bot-cards.css'
+
+/** Stands in while the card's entry is not there. */
+const NO_WORK: RequestWorkerRef = { agentId: 'claude-code', sessionId: null }
 
 export const BotDispatchEntry = memo(function BotDispatchEntry({
   sessionId,
@@ -59,13 +61,7 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
   const workSessionId = entry?.sessionId ?? null
   const workHostId = entry ? (entry.targetHostId ?? botHome) : null
   const workSummary = useSessionsStore((s) => (workSessionId ? s.byId[workSessionId] : undefined))
-  const workConfig = useThreadsStore((s) =>
-    workSessionId ? s.replicas[workSessionId]?.state?.session.config : undefined,
-  )
-  const effectiveEffort = useSessionLevelName({
-    summaryEffort: workSummary?.effort,
-    config: workConfig,
-  })
+  const worker = useRequestWorker(entry ?? NO_WORK, entry?.targetHostId ?? null)
   const [busy, setBusy] = useState(false)
   const [copyOpen, setCopyOpen] = useState(false)
 
@@ -124,7 +120,7 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
     >
       <div className="ks-botrow">
         <span className="ks-botrow__mk">
-          <AgentMark agent={entry.agentId} size={16} hostId={entry.targetHostId} />
+          <AgentMark agent={worker.agentId} size={16} hostId={entry.targetHostId} />
         </span>
         <div className="ks-botrow__main">
           <span className="ks-botrow__title">{entry.title}</span>
@@ -149,9 +145,9 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
             <span className="ks-botrow__shrink">{entry.projectName}</span>
             <span className="ks-botsep">·</span>
             <span className="ks-botrow__shrink">
-              {agentName(entry.agentId, entry.targetHostId)}
-              {entry.model ? ` · ${entry.model}` : ''}
-              {effectiveEffort ? ` · ${effectiveEffort}` : ''}
+              {[agentName(worker.agentId, entry.targetHostId), worker.model, worker.effort]
+                .filter(Boolean)
+                .join(' · ')}
             </span>
             {entry.branch && (
               <>

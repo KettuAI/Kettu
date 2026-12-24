@@ -91,7 +91,7 @@
     "importedResumableDescription": "Earlier messages are stored inside {{agent}}. Send a message to resume this conversation in place.",
     "importedReplicaTitle": "Imported transcript from {{agent}}",
     "importedReplicaDescription": "Earlier messages were imported as a read-only transcript replica. Send a message to continue with the selected agent.",
-    "importedOlderOmittedTitle": "Older messages were left out",
+    "importedOlderOmittedTitle": "Earlier content was not imported",
     "importedOlderOmittedDescription": "Only the latest {{count}} messages were imported. The full conversation is still in {{agent}}.",
     "untitled": "Untitled session",
     "title": {
@@ -423,6 +423,17 @@
       "isOn": "{{option}} is on instead of off.",
       "next": "You can change them in the composer.",
       "held": "Your message was not sent. It waits in the queue until you resume it."
+    },
+    "mcp": {
+      "missing": "{{server}} is not in this session",
+      "key": "A value it needs is not filled in. Fill it in on the server’s page in the Marketplace, then restart the session.",
+      "signIn": "It needs you to sign in. Sign in on the server’s page in the Marketplace, then restart the session.",
+      "failed": "{{server}} did not connect",
+      "held": {
+        "title_one": "{{server}}: 1 tool is held back",
+        "title_other": "{{server}}: {{count}} tools are held back",
+        "description": "The server changed or added {{names}} since you accepted its tools, so the agent does not get them yet. Look at the changes and accept them on the server’s page in the Marketplace."
+      }
     },
     "computerStopped": {
       "title": "Stopped using the computer",
@@ -1732,6 +1743,7 @@
       "script": "Run script"
     },
     "notice": {
+      "mcpServers": "MCP servers need attention",
       "extensionError": "An extension of Pi failed"
     },
     "auth": {
@@ -2150,6 +2162,7 @@
     }
   },
   "marketCommunity": {
+    "timeout": "The Kettu Marketplace did not answer in {{seconds}} s",
     "signedOut": "Sign in to a Kettu account, with Kettu’s services on, to install from the Kettu Marketplace.",
     "reportSignedOut": "Sign in to a Kettu account, with Kettu’s services on, to send a report.",
     "takenDown": "This was taken down from the Kettu Marketplace.",

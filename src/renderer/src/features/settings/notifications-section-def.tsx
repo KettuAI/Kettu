@@ -3,7 +3,7 @@
 import { Notification01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useHostContext } from '@renderer/lib/host-features'
-import { isMac, isWeb, platform } from '@renderer/lib/platform'
+import { isMac, isWeb } from '@renderer/lib/platform'
 import { IslandManageRow } from './island-row'
 import { NotificationSoundRow } from './notification-sound-row'
 import { usePluginChannelRows } from './plugin-channels'
@@ -134,8 +134,8 @@ export function useNotificationsSection(): SectionDef {
       render: (text) => <NotificationSoundRow text={text} />,
     },
   ]
-  // 灵动岛仅在 macOS 桌面端显示，统一收口为指向 Marketplace 单一家园的克制状态行。
-  if (isMac && !isWeb) {
+  // 灵动岛统一收口为指向 Marketplace 单一家园的克制状态行；哪些系统显示由设置目录决定。
+  if (!isWeb) {
     rows.push({
       id: 'island',
       setting: 'notifications.island',
@@ -145,17 +145,16 @@ export function useNotificationsSection(): SectionDef {
       render: () => <IslandManageRow />,
     })
   }
-  // Linux desktops differ in how they show a count, so the row is left out there.
-  if (platform !== 'linux') {
-    const name = isMac ? t('notifications.badge.nameDock') : t('notifications.badge.nameTaskbar')
-    rows.push({
+  const badge = isMac ? t('notifications.badge.nameDock') : t('notifications.badge.nameTaskbar')
+  rows.push(
+    {
       id: 'badge',
       setting: 'notifications.badge',
       group: how,
-      render: () => <NotificationSwitch field="badge" label={name} />,
-    })
-  }
-  rows.push(...channelRows)
+      render: () => <NotificationSwitch field="badge" label={badge} />,
+    },
+    ...channelRows,
+  )
   return {
     id: 'notifications',
     title: t('sections.notifications'),
