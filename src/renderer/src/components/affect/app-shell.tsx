@@ -1801,6 +1801,8 @@ export type MenuItem = {
   danger?: boolean;
   /** A keyboard shortcut on the right, e.g. "⌥⌘R" */
   shortcut?: string;
+  /** How what it opens stands now, on the right in words, e.g. "Public" */
+  value?: string;
   /** A line above this item, to group the ones after it */
   divider?: boolean;
   /** More choices that open to the side on hover or focus */
@@ -1963,12 +1965,13 @@ export function MenuList({
           const own = <button {...button} className="ui-as-menu__item">{face}</button>;
           if (!themed) return own;
           const check = item.checked === undefined ? undefined : item.checked && <Icon icon={Tick02Icon} size={14} />;
-          return <ThemedAnchoredItem of={themed} button={button} icon={mark} label={label} keys={item.shortcut} check={check} submenu={Boolean(item.submenu)} fallback={own} />;
+          return <ThemedAnchoredItem of={themed} button={button} icon={mark} label={label} keys={item.value ?? item.shortcut} check={check} submenu={Boolean(item.submenu)} fallback={own} />;
         };
         const face = (
           <>
             {mark}
             {label}
+            {item.value && <span className="ui-as-menu__value">{item.value}</span>}
             {item.shortcut && <kbd className="ui-as-menu__kbd">{item.shortcut}</kbd>}
             {item.submenu && <Icon icon={ArrowRight01Icon} size={14} />}
             {item.checked && <Icon icon={Tick02Icon} size={14} />}
@@ -3941,6 +3944,7 @@ a.ui-as-side__item { text-decoration: none; cursor: pointer; }
 .ui-as-menu__item:disabled { opacity: 0.45; cursor: default; background: none; }
 /* Shortcuts, dividers and menus that open to the side */
 .ui-as-menu__kbd { flex: none; margin-left: auto; padding-left: 16px; font: inherit; font-size: calc(12px * var(--ui-scale)); letter-spacing: 0.04em; color: var(--faint); }
+.ui-as-menu__value { flex: none; margin-left: auto; padding-left: 16px; font-size: calc(12px * var(--ui-scale)); color: var(--muted); }
 .ui-as-menu__item > .ui-as-menu__kbd + svg { margin-left: 8px; }
 .ui-as-menu__sep { display: block; height: 1px; margin: 4px 6px; background: var(--line); }
 .ui-as-menu__sub { position: relative; display: block; }

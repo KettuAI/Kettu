@@ -1,8 +1,10 @@
 export {
+  arrivedAfter,
   askedPlaceOf,
   cardPart,
   changeCount,
   hasWalkChanges,
+  lastRange,
   landingOf,
   landingPlace,
   markKeys,
@@ -12,6 +14,7 @@ export {
   placeOf,
   rangeKey,
   resolveWebPageFile,
+  seenAtOpening,
   startAt,
   stepFrom,
   walkPlaces,
