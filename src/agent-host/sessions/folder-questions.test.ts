@@ -1,7 +1,7 @@
 // A card about a folder that nobody answered (#10180): who shows it, that it outlives its session's
 // time in memory and the app, and that nothing but the user's own answer trusts the folder.
 
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -321,6 +321,33 @@ describe('a card about a folder that waits for an answer', () => {
     expect(await cards(next)).toEqual([])
     expect(asks(next, before.starter)).toEqual([false, false])
     expect(trusted.includes(true)).toBe(false)
+  })
+
+  it('no longer waits after a restart in an import that was never used', async () => {
+    const before = await launch()
+    const { id } = await before.sessions.create({ agentId: 'codex', projectPath: repo })
+    await before.sessions.prompt(id, [{ type: 'text', text: 'Go' }])
+    expect(before.sessions.summary(id).folderAsk).toBe('here')
+    await before.stop()
+    const file = path.join(dir, 'state', 'sessions.json')
+    const restart = async (change: (record: Record<string, unknown>) => void) => {
+      const index = JSON.parse(await readFile(file, 'utf8'))
+      change(index.sessions[0])
+      await writeFile(file, JSON.stringify(index))
+      const { sessions, stop } = await launch()
+      const { folderAsk, attention, updatedAt } = sessions.summary(id)
+      await stop()
+      return { folderAsk, attention, updatedAt, kept: index.sessions[0].updatedAt }
+    }
+    const used = await restart((record) => (record.imported = true))
+    expect(used.folderAsk).toBe('here')
+    const unused = await restart((record) => {
+      delete record.lastTurn
+      delete record.turnOrigin
+    })
+    expect(unused.folderAsk).toBeUndefined()
+    expect(unused.attention).not.toBe('permission')
+    expect(unused.updatedAt).toBe(unused.kept)
   })
 
   it('asks once for the sessions started in a folder, and in each one the user opens', async () => {

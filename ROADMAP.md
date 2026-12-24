@@ -25,17 +25,6 @@ In [v0.1.13](https://github.com/KettuAI/Kettu/releases/tag/v0.1.13):
 - [ ] Antigravity's teamwork sub-agents under their session, and its questions in the question card ([#1695](https://github.com/KettuAI/Kettu/issues/1695), [#1696](https://github.com/KettuAI/Kettu/issues/1696))
 - [ ] More of a computer's state on your other devices: whether its cloud and computer use are on, and its diagnostics ([#1584](https://github.com/KettuAI/Kettu/issues/1584), [#1596](https://github.com/KettuAI/Kettu/issues/1596), [#1597](https://github.com/KettuAI/Kettu/issues/1597))
 
-## Being considered
-
-Asked for and being weighed. A thumbs-up on the issue helps:
-
-- [ ] Side-by-side diffs ([#1916](https://github.com/KettuAI/Kettu/issues/1916)), and undoing the file changes of one turn ([#1789](https://github.com/KettuAI/Kettu/issues/1789))
-- [ ] Each turn's cost and tokens under its reply ([#1918](https://github.com/KettuAI/Kettu/issues/1918))
-- [ ] Handing a task to another agent straight from the composer ([#2058](https://github.com/KettuAI/Kettu/issues/2058))
-- [ ] Marking up a page in the built-in browser for the agent ([#1812](https://github.com/KettuAI/Kettu/issues/1812))
-- [ ] Exporting a conversation to a file ([#1836](https://github.com/KettuAI/Kettu/issues/1836)), uploading files into a project ([#1838](https://github.com/KettuAI/Kettu/issues/1838)) and previewing PDF and Word files ([#1839](https://github.com/KettuAI/Kettu/issues/1839))
-- [ ] Your own font, weight and size for the interface, replies and code ([#1841](https://github.com/KettuAI/Kettu/issues/1841))
-
 ## Later
 
 - [ ] A native Android app, after the iPhone and iPad app
