@@ -706,4 +706,75 @@ describe('Worktree baseBranch forwarding, base normalization, and resilient disc
     expect(inspectCount).toBe(2)
     expect(h.sessions.worktreeState(raceSess.sessionId)).toBe('removed')
   })
+
+  it('attaches sessions.create({ worktree: { path } }) to verified linked worktrees of the same project and rejects others', async () => {
+    const baseOid = 'b'.repeat(40)
+    let linkedPath = ''
+    let otherProjectWt = ''
+    const h = await createWorktreeAndBotRoleHarness({
+      resolveLinkedWorktree: async (target) => {
+        if (target === linkedPath) {
+          return {
+            kind: 'linked_worktree',
+            mainRepoPath: h.repoDir,
+            worktreePath: linkedPath,
+            requestedPath: linkedPath,
+            branch: 'fix/money',
+            headOid: baseOid,
+            base: 'main',
+            baseOid,
+            bareMain: false,
+          }
+        }
+        if (target === otherProjectWt) {
+          return {
+            kind: 'linked_worktree',
+            mainRepoPath: path.join(path.dirname(h.repoDir), 'other-repo'),
+            worktreePath: otherProjectWt,
+            requestedPath: otherProjectWt,
+            branch: 'fix/other',
+            headOid: baseOid,
+            base: 'main',
+            baseOid,
+            bareMain: false,
+          }
+        }
+        return { kind: 'not_linked_worktree' }
+      },
+    })
+
+    linkedPath = path.join(h.wtRoot, 'atlas-money')
+    otherProjectWt = path.join(h.wtRoot, 'other-wt')
+    const plainDir = path.join(h.wtRoot, 'not-a-wt')
+    await mkdir(linkedPath, { recursive: true })
+    await mkdir(otherProjectWt, { recursive: true })
+    await mkdir(plainDir, { recursive: true })
+
+    // Verified linked worktree owned by the project succeeds cleanly.
+    const created = await h.sessions.create({
+      agentId: 'codex',
+      projectPath: h.repoDir,
+      worktree: { path: linkedPath },
+    })
+    expect(created.worktree?.path).toBe(linkedPath)
+    expect(created.worktree?.branch).toBe('fix/money')
+
+    // Linked worktree belonging to another repository is rejected with invalid_params.
+    await expect(
+      h.sessions.create({
+        agentId: 'codex',
+        projectPath: h.repoDir,
+        worktree: { path: otherProjectWt },
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+
+    // Plain folder that is not a linked worktree is rejected with not_found.
+    await expect(
+      h.sessions.create({
+        agentId: 'codex',
+        projectPath: h.repoDir,
+        worktree: { path: plainDir },
+      }),
+    ).rejects.toMatchObject({ code: 'not_found' })
+  })
 })

@@ -19,7 +19,7 @@ import {
   type WorktreeKeptRepository,
   type WorktreeSavedCommits,
 } from '@shared/git'
-import { pathKey, samePath } from '../paths'
+import { isInside, pathKey, samePath } from '../paths'
 import type { HiddenRuntime } from '../reports'
 import type {
   RemoveWorktreeResult,
@@ -51,6 +51,8 @@ import { RECOVERED_CARRY_ID } from './fork'
 import { WorktreeWentOnError } from './turn-errors'
 import { canSend } from './agent-tasks'
 import { removedWhileStarting } from './start-cancelled'
+
+const LINKED_WORKTREE_OID_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i
 
 /** What it needs of the session manager. */
 export interface SessionWorktreesHost {
@@ -342,6 +344,8 @@ export class SessionWorktrees {
       }
     }
     if (users.length === 0) {
+      const linked = await this.resolveExternalLinkedWorktree(projectPath, rawPath)
+      if (linked) return linked
       throw notFound(t('session.worktreeNotFound'))
     }
     const targetOwner = this.host.projectOwnerOf(projectPath) ?? projectPath
@@ -385,6 +389,51 @@ export class SessionWorktrees {
       throw notFound(t('session.worktreeMissing'))
     }
     return cloneWorktreeRecord(source)
+  }
+
+  /**
+   * Resolves a linked Git worktree that has no Kettu session yet (such as one created via
+   * `git worktree add` or the branch switcher) after verifying via Git metadata that it is an
+   * intact linked worktree belonging to `projectPath`.
+   */
+  private async resolveExternalLinkedWorktree(
+    projectPath: string,
+    rawPath: string,
+  ): Promise<WorktreeRecord | null> {
+    const manager = this.host.deps.worktrees
+    if (!manager || typeof manager.resolveLinkedWorktree !== 'function') return null
+    const { platform } = this.host.deps
+    const canonical = await this.host.deps.projects.resolveDirectory(rawPath).catch(() => null)
+    if (!canonical || !(await isFolder(canonical))) return null
+    const resolution = await manager.resolveLinkedWorktree(canonical)
+    if (resolution.kind === 'not_linked_worktree') return null
+    if (resolution.kind === 'invalid') {
+      throw invalidParams(resolution.reason)
+    }
+    const targetOwner = this.host.projectOwnerOf(projectPath) ?? projectPath
+    const belongsToProject =
+      samePath(resolution.mainRepoPath, projectPath, platform) ||
+      samePath(resolution.mainRepoPath, targetOwner, platform) ||
+      isInside(targetOwner, resolution.mainRepoPath, platform)
+    if (!belongsToProject) {
+      throw invalidParams(t('worktree.notOfProject'))
+    }
+    const baseOid = resolution.baseOid ?? resolution.headOid ?? ''
+    const branch = resolution.branch ?? (resolution.headOid ? resolution.headOid.slice(0, 8) : '')
+    if (branch === '' || !LINKED_WORKTREE_OID_RE.test(baseOid)) {
+      throw invalidParams(t('worktree.repoUnborn', { path: resolution.worktreePath }))
+    }
+    const hasSubdirCwd = !samePath(resolution.requestedPath, resolution.worktreePath, platform)
+    return {
+      path: resolution.worktreePath,
+      ...(hasSubdirCwd ? { cwd: resolution.requestedPath } : {}),
+      branch,
+      base: resolution.base,
+      baseOid,
+      ...(samePath(resolution.mainRepoPath, projectPath, platform)
+        ? {}
+        : { repo: resolution.mainRepoPath }),
+    }
   }
 
   /**

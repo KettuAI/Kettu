@@ -1,7 +1,8 @@
 // The local and remote-tracking branches and the remotes, as the branch pickers list them.
 
 import { realpath } from 'node:fs/promises'
-import type { BranchInfo, GitRemote, RemoteBranchInfo } from '@shared/git'
+import type { GitRemote, RemoteBranchInfo } from '@shared/git'
+import type { DetailedBranchInfo } from '@shared/git-switch'
 import type { Platform } from '@shared/platform'
 import { canonicalizePath, samePath } from '../paths'
 import { expectOk, GIT_TIMEOUT_MS, type Exec, type ExecResult } from './exec'
@@ -15,12 +16,14 @@ import {
 const PLATFORM = process.platform as Platform
 const HEADS = 'refs/heads/'
 const REMOTES = 'refs/remotes/'
+const REFLOG_LIMIT = 200
+const CHECKOUT_REFLOG_RE = /^checkout: moving from (.+) to (.+)$/
 
 function git(exec: Exec, cwd: string, args: string[]): Promise<ExecResult> {
   return exec('git', args, { cwd, timeoutMs: GIT_TIMEOUT_MS })
 }
 
-/** 从已解析的 git config 条目中提取全部 remote 及其首个抓取 URL，保持配置顺序。 */
+/** Extracts all configured remotes and their first fetch URL from parsed git config entries. */
 export function remotesFromConfigEntries(
   entries: readonly (readonly [string, string])[],
   gitlabOptions?: ParseGitlabRemoteOptions,
@@ -28,7 +31,7 @@ export function remotesFromConfigEntries(
   const remotes = new Map<string, GitRemote>()
   for (const [key, url] of entries) {
     const name = /^remote\.(.+)\.url$/.exec(key)?.[1]
-    // 同一 remote 配置多个 URL 时，git 默认从首个 URL 拉取。
+    // When a remote declares multiple URLs, git fetches from the first one by default.
     if (name !== undefined && !remotes.has(name)) {
       remotes.set(name, {
         name,
@@ -41,14 +44,14 @@ export function remotesFromConfigEntries(
   return [...remotes.values()]
 }
 
-/** 读取仓库配置的所有 remote 及其抓取 URL，保持配置顺序。 */
+/** Reads all configured remotes and their fetch URLs in config order. */
 export async function readRemotes(
   exec: Exec,
   cwd: string,
   gitlabOptions?: ParseGitlabRemoteOptions,
 ): Promise<GitRemote[]> {
   const result = await git(exec, cwd, ['config', '-z', '--get-regexp', '^remote\\..+\\.url$'])
-  // 退出码 1 表示没有匹配到任何条目。
+  // Exit code 1 means no matching entries exist.
   if (result.failure === null && result.code === 1) return []
   return remotesFromConfigEntries(
     parseConfigEntries(expectOk('git config', result).stdout),
@@ -65,12 +68,97 @@ async function canonical(path: string): Promise<string> {
   }
 }
 
+function stripHeadsPrefix(ref: string): string {
+  return ref.startsWith(HEADS) ? ref.slice(HEADS.length) : ref
+}
+
 /**
- * The local branches, the most recently committed first, with an unborn current branch on top.
+ * Parses `git log -g --format=%ct%x00%gs` output into a map from branch name to last-used Unix
+ * ms timestamp. Entries within the same second receive decreasing sub-second offsets so recent
+ * back-to-back checkouts preserve exact MRU order.
+ */
+export function parseRecentBranchUsage(output: string): Map<string, number> {
+  const usage = new Map<string, number>()
+  const lines = output.split('\n').filter(Boolean)
+  const total = Math.min(lines.length, REFLOG_LIMIT)
+  for (let i = 0; i < total; i++) {
+    const line = lines[i]!
+    const sep = line.indexOf('\0')
+    if (sep <= 0) continue
+    const seconds = Number(line.slice(0, sep))
+    if (!Number.isFinite(seconds)) continue
+    const match = CHECKOUT_REFLOG_RE.exec(line.slice(sep + 1).trim())
+    if (!match) continue
+    // total <= 200 -> sub-second tie-breaker <= 400 ms, never crossing a whole-second boundary.
+    const baseMs = seconds * 1000 + (total - i) * 2
+    const to = stripHeadsPrefix(match[2]!.trim())
+    const from = stripHeadsPrefix(match[1]!.trim())
+    if (to !== '' && !usage.has(to)) usage.set(to, baseMs)
+    if (from !== '' && !usage.has(from)) usage.set(from, baseMs - 1)
+  }
+  return usage
+}
+
+/** Reads recent checkout timestamps from HEAD's reflog; returns empty on unborn or reflog-less repos. */
+export async function readRecentBranchUsage(
+  exec: Exec,
+  root: string,
+): Promise<Map<string, number>> {
+  const result = await git(exec, root, [
+    'log',
+    '-g',
+    '--format=%ct%x00%gs',
+    '-n',
+    String(REFLOG_LIMIT),
+    'HEAD',
+  ])
+  if (result.failure !== null || result.code !== 0) return new Map()
+  return parseRecentBranchUsage(result.stdout)
+}
+
+/**
+ * Returns local branch names whose tips are reachable from `targetRef` via a single read-only
+ * `git for-each-ref --merged=<targetRef>` call. Returns an empty set when the target is missing.
+ */
+export async function readMergedBranches(
+  exec: Exec,
+  root: string,
+  targetRef: string,
+): Promise<Set<string>> {
+  if (targetRef === '' || targetRef.startsWith('-')) return new Set()
+  const result = await git(exec, root, [
+    'for-each-ref',
+    `--merged=${targetRef}`,
+    '--format=%(refname)',
+    HEADS,
+  ])
+  if (result.failure !== null || result.code !== 0) return new Set()
+  const merged = new Set<string>()
+  for (const line of result.stdout.split('\n')) {
+    if (line.startsWith(HEADS)) merged.add(line.slice(HEADS.length))
+  }
+  return merged
+}
+
+export interface ReadBranchesOptions {
+  /** Default branch name (e.g. `main`), excluded from being marked as merged. */
+  defaultBranch?: string | null
+  /** Ref to check `--merged` against (defaults to `refs/heads/<defaultBranch>` when present). */
+  defaultBaseRef?: string | null
+}
+
+/**
+ * The local branches, the most recently committed first, with an unborn current branch on top,
+ * enriched with another worktree's path, merge state against the default branch, and recent
+ * checkout timestamps from HEAD's reflog.
  * `root` is the repository root of the project, whose own checkout is not another worktree.
  */
-export async function readBranches(exec: Exec, root: string): Promise<BranchInfo[]> {
-  const [head, refs] = await Promise.all([
+export async function readBranches(
+  exec: Exec,
+  root: string,
+  options?: ReadBranchesOptions,
+): Promise<DetailedBranchInfo[]> {
+  const [head, refs, recentUsage] = await Promise.all([
     git(exec, root, ['symbolic-ref', '--quiet', 'HEAD']),
     // Each record ends in NUL and newline: only the worktree's path, last, may hold a newline.
     git(exec, root, [
@@ -79,6 +167,7 @@ export async function readBranches(exec: Exec, root: string): Promise<BranchInfo
       '--format=%(refname)%00%(objectname)%00%(committerdate:unix)%00%(worktreepath)%00',
       HEADS,
     ]),
+    readRecentBranchUsage(exec, root),
   ])
   // Exit code 1 means HEAD is detached.
   const headRef =
@@ -90,20 +179,40 @@ export async function readBranches(exec: Exec, root: string): Promise<BranchInfo
     expectOk('git for-each-ref', refs)
       .stdout.split('\0\n')
       .filter((record) => record.startsWith(HEADS))
-      .map(async (record): Promise<BranchInfo> => {
+      .map(async (record): Promise<DetailedBranchInfo> => {
         const [refname = '', oid = '', time = '', path = ''] = record.split('\0')
         const name = refname.slice(HEADS.length)
         const seconds = time === '' ? Number.NaN : Number(time)
         const folder = path === '' ? null : await canonical(path)
+        const lastUsedAt = recentUsage.get(name) ?? null
         return {
           name,
           oid: oid || null,
           committedAt: Number.isFinite(seconds) ? seconds * 1000 : null,
           current: name === current,
           worktree: folder !== null && !samePath(folder, here, PLATFORM) ? folder : null,
+          ...(lastUsedAt !== null ? { lastUsedAt } : {}),
         }
       }),
   )
+
+  const branchNames = new Set(branches.map((branch) => branch.name))
+  const defaultBranch =
+    options?.defaultBranch ??
+    (branchNames.has('main') ? 'main' : branchNames.has('master') ? 'master' : null)
+  const mergedTarget =
+    options?.defaultBaseRef ??
+    (defaultBranch && branchNames.has(defaultBranch) ? `${HEADS}${defaultBranch}` : null)
+
+  if (mergedTarget !== null && branches.length > 0) {
+    const merged = await readMergedBranches(exec, root, mergedTarget)
+    for (const branch of branches) {
+      if (branch.oid !== null && branch.name !== defaultBranch && merged.has(branch.name)) {
+        branch.merged = true
+      }
+    }
+  }
+
   if (current !== null && !branches.some((branch) => branch.name === current)) {
     branches.unshift({ name: current, oid: null, committedAt: null, current: true, worktree: null })
   }
