@@ -4,12 +4,16 @@
 import { execFileSync } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { MarketServer } from '@shared/marketplace'
+import { ClaudeConnection } from '../claude/connection'
+import type { SdkMessage } from '../claude/sdk'
+import type { HostedDriver } from '../driver'
 import type { Env } from '../find-command'
 import { createGitService } from '../git/service'
+import { FakeChild, FakeClaudeSdk, type FakeQuery } from '../testing/fake-claude-sdk'
 import { inProcessLauncher, loadFakeAgent, startTestHost, type TestHost } from '../testing/harness'
 import { tempFolder } from '../testing/temp'
 
@@ -29,6 +33,54 @@ const NO_VARIABLES: Env = Object.fromEntries(
     [`${name}_PROXY`.toUpperCase(), ''],
   ]),
 )
+
+/** A session of Claude Code with a turn running, on a scripted SDK. */
+async function startClaude(
+  options: Parameters<typeof startTestHost>[0],
+): Promise<{ host: TestHost; query: FakeQuery }> {
+  const home = await tempFolder('kettu-system-proxy-claude-')
+  const configDir = path.join(home, 'claude')
+  const sdkDir = path.join(home, 'sdk')
+  for (const folder of [configDir, sdkDir]) await mkdir(folder)
+  await writeFile(path.join(sdkDir, 'package.json'), JSON.stringify({ version: '0.3.355' }))
+  const sdk = new FakeClaudeSdk()
+  sdk.script = (query) => query.running()
+  const driver: HostedDriver = {
+    kind: 'hosted',
+    connect: (context) =>
+      new ClaudeConnection(
+        {
+          ...context,
+          spec: { ...context.spec, command: path.join(sdkDir, 'sdk.mjs') },
+          env: { ...context.env, CLAUDE_CODE_EXECUTABLE: process.execPath },
+          claudeSettingsDir: path.join(home, 'flag-settings'),
+          spawn: () => new FakeChild() as never,
+        },
+        async () => sdk,
+      ),
+  }
+  const host = await startTestHost({
+    ...options,
+    fakeAs: ['claude-code'],
+    programVersions: { 'claude-code': '0.3.355' },
+    protocols: { 'claude-code': 'claude-sdk' },
+    drivers: { 'claude-sdk': driver },
+    agentEnv: { ...options?.agentEnv, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: configDir },
+  })
+  hosts.push(host)
+  const window = host.connect()
+  const { id } = await window.request('sessions.create', {
+    agentId: 'claude-code',
+    projectPath: host.project,
+  })
+  await window.open(id)
+  await window.untilStatus(id, 'ready', 'closed')
+  await window.request('sessions.queue', { sessionId: id, content: [{ type: 'text', text: 'Hi' }] })
+  await window.untilStatus(id, 'running')
+  const running = (): FakeQuery | undefined => sdk.queries.findLast((q) => q.inputs.length > 0)
+  await vi.waitFor(() => expect(running()).toBeDefined())
+  return { host, query: running()! }
+}
 
 async function fakeProxy(): Promise<{ pac: string; asked: string[] }> {
   const asked: string[] = []
@@ -106,4 +158,36 @@ it('reaches sessions, command MCP servers and git, each as it starts', async () 
   expect(second.asked.join()).toContain('http://git.example.test/a.git/')
   expect(first.asked.join()).not.toContain('git.example.test')
   expect(started.at(-1)).toMatchObject({ HTTPS_PROXY: proxy(first) })
+})
+
+it('says the proxy cannot be reached while the agent is still trying', async () => {
+  let pac = 'DIRECT'
+  const { host, query } = await startClaude({
+    agentEnv: NO_VARIABLES,
+    resolveSystemProxy: async () => pac,
+  })
+  const window = host.connect()
+  // Nothing listens on this port, as after the proxy program quits.
+  pac = 'PROXY 127.0.0.1:1'
+  expect(await window.request('proxy.status', undefined)).toMatchObject({ state: 'ok' })
+  // Claude Code names no cause of a request that never got an answer.
+  query.emit({
+    type: 'system',
+    subtype: 'api_retry',
+    attempt: 1,
+    max_retries: 10,
+    retry_delay_ms: 500,
+    error_status: null,
+    error: 'unknown',
+    session_id: query.sessionId,
+  } as unknown as SdkMessage)
+  await vi.waitFor(
+    async () => {
+      expect(await window.request('proxy.status', undefined)).toMatchObject({
+        state: 'unreachable',
+        proxyUrl: 'http://127.0.0.1:1',
+      })
+    },
+    { timeout: 5_000 },
+  )
 })

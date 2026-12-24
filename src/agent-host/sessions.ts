@@ -30573,6 +30573,8 @@ export class SessionManager {
     }
     this.disarmModelWait(turn)
     this.setModelWait(live, next)
+    // Behind a proxy that is gone an agent can retry for minutes, and rarely names the cause.
+    void this.deps.agents.checkProxyUnreachable?.(live.record.agentId, effect.error)
   }
 
   /** 记录当前回合已产生真实流式输出、工具调用或交互审批活动，并立即解除静默超时监控。 */
