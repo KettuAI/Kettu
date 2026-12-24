@@ -2,9 +2,9 @@
 // Commits are assembled in a temporary GIT_INDEX_FILE so the user's real index and working tree
 // stay untouched during preparation and on any failure (stale file, hook refusal, etc.).
 
-import { copyFile, lstat, mkdtemp, rm } from 'node:fs/promises'
+import { lstat, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import {
   applyChangesInLines,
   splitLinesKeepEol,
@@ -27,7 +27,7 @@ import {
   type ChangeByteErrors,
 } from './change-bytes'
 import { blobSide, DIFF_SIDE_LIMIT, sha256Hex } from './details'
-import { expectOk, failureText, type Exec } from './exec'
+import { failureText, type Exec } from './exec'
 import {
   assertRenameOldPathsSafe,
   COMMIT_TIMEOUT_MS,
@@ -476,15 +476,6 @@ export async function commitWithPartialFiles(
     ...new Set([...wholePaths, ...partialRemoveOldPaths, ...[...preparedMap.keys()]]),
   ]
 
-  const indexPathRaw = expectOk(
-    'git rev-parse',
-    await exec('git', ['rev-parse', '--git-path', 'index'], {
-      cwd: root,
-      timeoutMs: COMMIT_TIMEOUT_MS,
-    }),
-  ).stdout.replace(/\r?\n$/, '')
-  const realIndexPath = resolve(root, indexPathRaw)
-
   const folder = await mkdtemp(join(tmpdir(), 'kettu-commit-'))
   let committed: string
   try {
@@ -492,23 +483,10 @@ export async function commitWithPartialFiles(
     const indexEnv: NodeJS.ProcessEnv = { GIT_INDEX_FILE: tempIndex }
 
     if (!unborn) {
-      // Copying the existing index preserves stat caches for untouched files, then `read-tree`
-      // resets the temporary index's tree to HEAD without touching the real index.
-      let copied = false
-      try {
-        await copyFile(realIndexPath, tempIndex)
-        copied = true
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-      }
-      await runGit(
-        exec,
-        root,
-        copied ? ['read-tree', '--reset', '-i', 'HEAD'] : ['read-tree', 'HEAD'],
-        {
-          env: indexEnv,
-        },
-      )
+      // Populate the temporary index fresh from HEAD rather than copying `.git/index`: copying an
+      // index file gives the copy a newer mtime and breaks Git's racy-git stat detection, which
+      // can cause `git update-index` to skip re-hashing a same-size, same-tick edit.
+      await runGit(exec, root, ['read-tree', 'HEAD'], { env: indexEnv })
     }
 
     const toRemove = [...new Set([...wholeRemovePaths, ...partialRemoveOldPaths])]
