@@ -19,6 +19,7 @@
       "publish": "正在发布",
       "switch": "正在切换分支",
       "commit": "正在提交",
+      "amend": "正在并入提交",
       "init": "正在初始化 Git",
       "discard": "正在丢弃更改",
       "stashPush": "正在储藏更改",
@@ -486,6 +487,7 @@
       "publish": "发布",
       "switch": "切换",
       "commit": "提交",
+      "amend": "并入提交",
       "init": "初始化 Git",
       "discard": "丢弃",
       "stash": "储藏",
@@ -746,6 +748,8 @@
     "worktreeStashApplyFailed": "已在新的工作树里创建 {{branch}}，未提交的更改仍保存在储藏里",
     "committed_other": "已向 {{branch}} 提交 {{count}} 个文件",
     "committedDetached_other": "已提交 {{count}} 个文件",
+    "amended_other": "已将 {{count}} 个文件并入 {{branch}} 的上一次提交",
+    "amendedDetached_other": "已将 {{count}} 个文件并入上一次提交",
     "initialized": "已在 {{name}} 中初始化 Git",
     "discardedOne": "已丢弃 {{name}} 的更改",
     "discarded_other": "已丢弃 {{count}} 个文件的更改",
@@ -1070,5 +1074,45 @@
     "addedToWorktree": "已将 {{name}} 加入此会话的工作树",
     "emptyTitle": "未找到 Git 仓库",
     "emptyText": "{{name}} 及其子目录中都没有包含 Git 仓库。"
+  },
+  "commitAction": {
+    "menuLabel": "更多提交方式",
+    "label": {
+      "commit": "提交",
+      "push": "提交并推送",
+      "pr": "提交并创建 PR",
+      "mr": "提交并创建 MR",
+      "amend": "并入上一次提交"
+    },
+    "open": {
+      "commit": "提交…",
+      "push": "提交并推送…",
+      "pr": "提交并创建 PR…",
+      "mr": "提交并创建 MR…",
+      "amend": "并入上一次提交…"
+    },
+    "reason": {
+      "noRepo": "不是 Git 仓库",
+      "operation": "先完成正在进行的操作",
+      "noBranch": "当前不在任何分支上",
+      "noRemote": "此仓库没有远程仓库",
+      "unknownRemote": "未为此分支指定推送远端",
+      "localUpstream": "跟踪的是本地分支，无法推送",
+      "otherName": "跟踪的是不同名称的远端分支",
+      "diverged": "分支与上游已分叉",
+      "behind": "落后于上游，请先拉取",
+      "noPrHost": "远端不在 GitHub 或 GitLab 上",
+      "prExists": "此分支已有 PR",
+      "mrExists": "此分支已有 MR",
+      "ghMissing": "请先安装 GitHub CLI（gh）",
+      "ghSignedOut": "请先登录 GitHub CLI（gh）",
+      "glabMissing": "请先安装 GitLab CLI（glab）",
+      "glabSignedOut": "请先登录 GitLab CLI（glab）",
+      "loadingTools": "正在检查 CLI 登录状态…",
+      "defaultBranch": "当前在默认分支上",
+      "noCommit": "尚无提交",
+      "mergeCommit": "上一次是合并提交",
+      "pushed": "上一次提交已推送到远端"
+    }
   }
 }

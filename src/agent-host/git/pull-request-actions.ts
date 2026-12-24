@@ -13,6 +13,7 @@ import { t } from '../i18n'
 import type { Exec } from './exec'
 import { mergePullRequest, readMergeSnapshot, type MergeRequest, type MergeTarget } from './merge'
 import { readCheckFailures, readPullRequestFiles } from './pull-request-details'
+import { committedBranch } from './service-helpers'
 
 export interface PullRequestActionDeps {
   exec: Exec
@@ -53,7 +54,7 @@ export function createPullRequestActions(deps: PullRequestActionDeps): PullReque
   ): Promise<{ branch: string; cwd: string; target: MergeTarget; pr: PullRequest }> {
     const pr = await deps.currentPullRequest(projectPath)
     const status = deps.statusOf(projectPath)
-    const branch = status?.head.branch ?? null
+    const branch = committedBranch(status)
     const gitlab = pr?.provider === 'gitlab' ? (status?.remote?.gitlab ?? null) : null
     if (
       !pr ||

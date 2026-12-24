@@ -95,6 +95,7 @@ import type { GithubRepo } from './parse'
 import { MERGE_RECHECK_MS } from './merge'
 import {
   assertRenameOldPathsSafe,
+  checkAmendTarget,
   commitFiles,
   createdPullRequest,
   createPullRequest,
@@ -113,7 +114,17 @@ import { readStashes, stashApply, stashDrop, stashPop, stashPush } from './stash
 import { createCommitActions, resolveCommitOid } from './commit-actions'
 import { createReferenceStore, isLivePullRequest } from './reference-store'
 import { checkStarred, starRepository } from './star'
-import { createRepositorySummaries, type RepositorySummaryGitPart } from './repositories'
+import { createRepositorySummaries } from './repositories'
+import {
+  committedBranch,
+  createEmitter,
+  hasObservedRefsChange,
+  lruGet,
+  lruSet,
+  sameJson,
+  sameStatus,
+  summaryPartFromStatus,
+} from './service-helpers'
 import {
   createRepoCache,
   emptyStatus,
@@ -318,85 +329,6 @@ interface ProjectState {
   logged: Map<string, string>
 }
 
-function createEmitter<A extends unknown[]>(onError: (error: unknown) => void) {
-  const listeners = new Set<(...args: A) => void>()
-  return {
-    on(listener: (...args: A) => void): () => void {
-      listeners.add(listener)
-      return () => {
-        listeners.delete(listener)
-      }
-    },
-    emit(...args: A): void {
-      for (const listener of [...listeners]) {
-        try {
-          listener(...args)
-        } catch (error) {
-          onError(error)
-        }
-      }
-    },
-  }
-}
-
-function sameStatus(a: GitStatus, b: GitStatus): boolean {
-  return JSON.stringify({ ...a, updatedAt: 0 }) === JSON.stringify({ ...b, updatedAt: 0 })
-}
-
-function sameJson(a: unknown, b: unknown): boolean {
-  return JSON.stringify(a) === JSON.stringify(b)
-}
-
-function lruGet<K, V>(cache: Map<K, V>, key: K): V | undefined {
-  if (!cache.has(key)) return undefined
-  const value = cache.get(key)!
-  cache.delete(key)
-  cache.set(key, value)
-  return value
-}
-
-function lruSet<K, V>(cache: Map<K, V>, key: K, value: V, limit: number): void {
-  cache.delete(key)
-  cache.set(key, value)
-  while (cache.size > limit) {
-    const oldest = cache.keys().next().value
-    if (oldest === undefined) break
-    cache.delete(oldest)
-  }
-}
-
-function hasObservedRefsChange(previous: GitStatus | null, next: GitStatus): boolean {
-  if (previous === null) return false
-  return (
-    previous.head.oid !== next.head.oid ||
-    previous.head.branch !== next.head.branch ||
-    previous.head.detached !== next.head.detached ||
-    previous.upstream?.name !== next.upstream?.name ||
-    previous.upstream?.ahead !== next.upstream?.ahead ||
-    previous.upstream?.behind !== next.upstream?.behind ||
-    previous.lastFetchedAt !== next.lastFetchedAt ||
-    previous.remote?.name !== next.remote?.name ||
-    previous.remote?.url !== next.remote?.url ||
-    !sameJson(previous.operation, next.operation)
-  )
-}
-
-function summaryPartFromStatus(status: GitStatus, changedCount: number): RepositorySummaryGitPart {
-  const unborn = status.head.oid === null
-  const branch = unborn ? null : status.head.branch
-  return {
-    branch,
-    upstream: status.upstream ? status.upstream.name : null,
-    ahead: status.upstream ? status.upstream.ahead : 0,
-    behind: status.upstream ? status.upstream.behind : 0,
-    changed: changedCount,
-    github: status.remote?.github ?? null,
-    gitlab: status.remote?.gitlab ?? null,
-    ...(unborn ? { unborn: true as const } : {}),
-    ...(status.head.detached && status.head.oid !== null ? { detachedAt: status.head.oid } : {}),
-  }
-}
-
 const messageOf = logText
 
 export function createGitService(
@@ -556,11 +488,11 @@ export function createGitService(
           nextPr.crossRepository !== true &&
           isLivePullRequest(nextPr) &&
           !currentLive &&
-          state.status?.head.branch === nextPr.head)
+          committedBranch(state.status) === nextPr.head)
       if (matchesCurrentPr) {
         applyCurrentPullRequest(
           state,
-          state.pullRequest?.branch ?? state.status?.head.branch ?? nextPr.head,
+          state.pullRequest?.branch ?? committedBranch(state.status) ?? nextPr.head,
           nextPr,
         )
       }
@@ -1481,7 +1413,7 @@ export function createGitService(
     previous: GitStatus | null,
     next: GitStatus,
   ): void {
-    const branchChanged = previous !== null && previous.head.branch !== next.head.branch
+    const branchChanged = previous !== null && committedBranch(previous) !== committedBranch(next)
     const remoteHostChanged =
       previous !== null &&
       (!sameJson(previous.remote?.github ?? null, next.remote?.github ?? null) ||
@@ -1587,7 +1519,7 @@ export function createGitService(
     const tools = await getTools()
     if (tools.gh.state !== 'ready' || disposed) return
 
-    const branch = status.head.branch
+    const branch = committedBranch(status)
     const entries = await configEntries(state)
     const [found, list] = await Promise.all([
       branch === null
@@ -1601,7 +1533,7 @@ export function createGitService(
         : found
     if (disposed) return
 
-    const sameBranch = state.status?.head.branch === branch
+    const sameBranch = committedBranch(state.status) === branch
     if (branch === null) {
       applyCurrentPullRequest(state, null, null)
     } else if (view?.ok && sameBranch) {
@@ -1689,7 +1621,7 @@ export function createGitService(
       clearPullRequests(state)
       return
     }
-    const branch = status.head.branch
+    const branch = committedBranch(status)
     if (branch === null) {
       applyCurrentPullRequest(state, null, null)
       return
@@ -1706,7 +1638,7 @@ export function createGitService(
     )
     if (disposed) return
 
-    const sameBranch = state.status?.head.branch === branch
+    const sameBranch = committedBranch(state.status) === branch
     if (outcome.ok) {
       logChange(state, 'glab mr list', 'warn', null)
       updateGlabHostState(hostKey, 'ready')
@@ -1776,7 +1708,7 @@ export function createGitService(
     const state = resolveState(found)
     state.openedPullRequests.set(branch, pr.url)
     invalidateBranchListFor(state)
-    if (state.status?.head.branch === branch) applyCurrentPullRequest(state, branch, pr)
+    if (committedBranch(state.status) === branch) applyCurrentPullRequest(state, branch, pr)
   }
 
   /**
@@ -1953,7 +1885,9 @@ export function createGitService(
   function checkBranch(status: GitStatus): string {
     if (!status.repo) throw new Error(t('git.notRepository'))
     if (status.operation) throw new Error(t('git.operationInProgress'))
-    if (status.head.detached || status.head.branch === null) throw new Error(t('git.noBranch'))
+    if (status.head.detached || status.head.oid === null || status.head.branch === null) {
+      throw new Error(t('git.noBranch'))
+    }
     return status.head.branch
   }
 
@@ -2026,7 +1960,7 @@ export function createGitService(
     const state = resolveState(found)
     const shown = state.pullRequest
     if (
-      state.status?.head.branch !== branch ||
+      committedBranch(state.status) !== branch ||
       shown?.branch !== branch ||
       shown.value?.url !== pr.url
     ) {
@@ -2181,7 +2115,7 @@ export function createGitService(
     }
 
     // A pull request opened some other way shows up only once gh has been asked.
-    const branch = after.status.head.branch
+    const branch = committedBranch(after.status)
     if (branch !== null && knownNoPullRequest === branch && fresh.some((e) => e.event === 'push')) {
       await requestPoll(active, true)
       const settled = resolveState(active)
@@ -2495,6 +2429,15 @@ export function createGitService(
         const root = checkWorkingTree(status)
         const { files } = await selectChanges(status, paths)
         return commitFiles(exec, root, message, files)
+      })
+    },
+
+    amendCommit(projectPath, message, paths, expectedHead) {
+      return exclusive(projectPath, async (status) => {
+        const root = checkWorkingTree(status)
+        await checkAmendTarget(exec, root, expectedHead)
+        const { files } = await selectChanges(status, paths)
+        return commitFiles(exec, root, message, files, { amend: true })
       })
     },
 
@@ -2944,9 +2887,7 @@ export function createGitService(
       // Undefined while gh has not answered for the branch that is checked out.
       const known = (): PullRequest | null | undefined => {
         const known = state.pullRequest
-        return known && known.branch === (state.status?.head.branch ?? null)
-          ? known.value
-          : undefined
+        return known && known.branch === committedBranch(state.status) ? known.value : undefined
       }
       if (known() === undefined) await requestPoll(state, true)
       return known() ?? null

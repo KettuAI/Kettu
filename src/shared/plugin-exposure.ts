@@ -386,6 +386,7 @@ export const HOST_METHODS_OPEN = {
     'git.createBranchWorktree',
     'git.publishBranch',
     'git.commitChanges',
+    'git.amendCommit',
     'git.init',
     'git.discardChanges',
     'git.stashPush',

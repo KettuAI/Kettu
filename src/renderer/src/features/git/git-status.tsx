@@ -251,6 +251,7 @@ const RUNNING_KEY = {
   publishRepo: 'status.running.publish',
   switch: 'status.running.switch',
   commit: 'status.running.commit',
+  amend: 'status.running.amend',
   init: 'status.running.init',
   discard: 'status.running.discard',
   stashPush: 'status.running.stashPush',

@@ -182,6 +182,8 @@ export function gitHandlers(deps: GitHandlerDeps): Pick<Handlers, GitMethod> {
       gitProjectCall(projectPath, (g, p) => g.publishBranch(p, remote, tags)),
     'git.commitChanges': ({ projectPath, message, paths }) =>
       gitProjectCall(projectPath, (g, p) => g.commitChanges(p, message, paths)),
+    'git.amendCommit': ({ projectPath, expectedHead, message, paths }) =>
+      gitProjectCall(projectPath, (g, p) => g.amendCommit(p, message, paths, expectedHead)),
     'git.init': ({ projectPath }) =>
       gitProjectCall(projectPath, async (g, p) => {
         const done = await g.init(p)

@@ -130,6 +130,17 @@ export interface GitServiceApi {
    * root, with a rename's old path, and leaves every other change, staged or not, as it was.
    */
   commitChanges(projectPath: string, message: string, paths: string[]): Promise<GitOperation>
+  /**
+   * Amends HEAD with the working tree state of `paths`, after re-verifying inside the repository's
+   * exclusive lock that HEAD still matches `expectedHead`, is not pushed to any remote, and is not
+   * a merge commit. Refuses without touching any file if any check fails.
+   */
+  amendCommit(
+    projectPath: string,
+    message: string,
+    paths: string[],
+    expectedHead: string,
+  ): Promise<GitOperation>
   /** Runs `git init` in `projectPath` when it is not already inside a repository. */
   init(projectPath: string): Promise<GitOperation>
   /**
