@@ -221,7 +221,7 @@ import { useSharedAccount } from './use-shared-account'
 import { pickScopeKey, type Select } from './use-pick'
 import { useBlockedEnter } from './use-blocked-enter'
 import { useSlashCommands } from './use-slash-commands'
-import { useBoxText, usePromptBox, type Taken } from './use-prompt-box'
+import { BoxReads, useBoxText, usePromptBox, type BoxText, type Taken } from './use-prompt-box'
 import { useProviderDown } from './use-provider-down'
 import { useSessionFolder } from '@renderer/lib/session-folder'
 import { firstWaiting, pressWaitingCard } from '../waiting-card'
@@ -435,6 +435,28 @@ const SwarmWorkerModelSlot = memo(function SwarmWorkerModelSlot({
     />
   )
 })
+
+/** Attaches a closed session as a message is started, not as it opens with a draft in it. */
+function AttachOnMessage({
+  box,
+  read,
+  attaches,
+  sessionId,
+}: {
+  box: { source: BoxText }
+  read: (text: string) => boolean
+  attaches: boolean
+  sessionId: string
+}) {
+  const holds = useBoxText(box, read)
+  const held = useRef(holds)
+  useEffect(() => {
+    const began = holds && !held.current
+    held.current = holds
+    if (began && attaches) attachWhileTyping(sessionId)
+  }, [holds, attaches, sessionId])
+  return null
+}
 
 /**
  * The prompt cache notices, as the tray's bottom row: an expired cache once a message is started
@@ -1281,10 +1303,12 @@ function ComposerInner({
   })
   // Comments on passages go with the message, so with one, Send works on an empty box.
   const commented = useReplyComments(sessionId).length > 0
+  // Read by the parts it changes (BoxReads), so the first character renders those alone.
+  const holdsMessage = useCallback(
+    (text: string) => commented || hasMessage(text, attachments, artifacts, browserAnnotations),
+    [commented, attachments, artifacts, browserAnnotations],
+  )
   // Read as values, so typing renders the composer only when one of them changes.
-  const holdsMessage =
-    useBoxText(box, (text) => hasMessage(text, attachments, artifacts, browserAnnotations)) ||
-    commented
   const blockedBy = useBoxText(box, (text) => attachmentsBlock(attachments, text)?.message ?? null)
   const blocked = blockedBy === null ? null : attachmentsBlock(attachments, box.source.text)
   const leadingBotHandle = useBoxText(box, (text) =>
@@ -1295,33 +1319,13 @@ function ComposerInner({
       ? botByHandle(s.byId, leadingBotHandle, { homes: s.homes, preferredHostId: hostId })
       : null,
   )
-  const { canDelegateSend, canSend, canQueue } = can(holdsMessage, blocked)
-  // Starting a message, not opening the session with a draft in it, attaches a closed session.
-  const held = useRef(holdsMessage)
-  useEffect(() => {
-    const began = holdsMessage && !held.current
-    held.current = holdsMessage
-    if (
-      began &&
-      status === 'closed' &&
-      !isSwarmWorker &&
-      !heldOutside &&
-      !pending &&
-      !mustSwitch &&
-      !activeDelegate
-    ) {
-      attachWhileTyping(sessionId)
-    }
-  }, [
-    holdsMessage,
-    status,
-    isSwarmWorker,
-    heldOutside,
-    pending,
-    mustSwitch,
-    activeDelegate,
-    sessionId,
-  ])
+  const attaches =
+    status === 'closed' &&
+    !isSwarmWorker &&
+    !heldOutside &&
+    !pending &&
+    !mustSwitch &&
+    !activeDelegate
   // The message as a key comes, from the editor itself, which a render may not have caught up with.
   const live = () => {
     const text = box.editor.current?.text() ?? box.source.text
@@ -2650,7 +2654,7 @@ function ComposerInner({
   // Both go through the host's queue, which sends at once when the session is free; a message
   // with a selected delegation recipient spawns a child session directly; a message that hands the
   // session to another agent goes as that agent's first turn.
-  const send = (now = { canDelegateSend, canSend, canQueue }) => {
+  const send = (now = live()) => {
     continueHeld.current = false
     if (openSwarmBoardLocally()) return
     if (!activeDelegate && (askBeside() || handoffToBot())) return
@@ -2971,79 +2975,87 @@ function ComposerInner({
   // While a delegation recipient is selected, Send always spawns the delegated child session.
   // Otherwise, while a turn actively runs, Stop shows with nothing written and Queue/Steer once a
   // message is; while idle-waiting on background work, the composer matches the idle Send button.
-  const sendControl = activeDelegate ? (
-    blocked && holdsMessage ? (
+  const sendControlFor = (holds: boolean) => {
+    const { canDelegateSend, canSend, canQueue } = can(holds, blocked)
+    return activeDelegate ? (
+      blocked && holds ? (
+        <Tooltip>
+          <TooltipTrigger render={<span key="send" className="kettu-send-wrap" />}>
+            <SendButton
+              disabled
+              label={t('delegation.sendLabel', { agent: delegateName ?? activeDelegate.name })}
+            />
+          </TooltipTrigger>
+          <TooltipContent>{blocked.message}</TooltipContent>
+        </Tooltip>
+      ) : (
+        <SendButton
+          key="send"
+          disabled={!canDelegateSend}
+          label={t('delegation.sendLabel', { agent: delegateName ?? activeDelegate.name })}
+          onClick={() => delegateNow()}
+        />
+      )
+    ) : effectiveShowStopWhenEmpty && !holds ? (
+      <StopButton stopping={stopping} onStop={cancel} />
+    ) : activeRunning && canQueue ? (
+      <QueueButton
+        steering={steering && !hasPendingModelSwitch}
+        steerDefault={effectiveSteerDefault}
+        queueKey={queueKey}
+        steerKey={steerKey}
+        onQueue={() => {
+          if (providerSwitch?.mode === 'handoff') {
+            const targetLabel = providerSwitch.targetModel
+              ? `${providerSwitch.targetProviderName} · ${providerSwitch.targetModel}`
+              : providerSwitch.targetProviderName
+            showBlockedHandoffToast(providerSwitch.reason ?? 'official-boundary', targetLabel)
+            return
+          }
+          if (!openSwarmBoardLocally()) queue(false)
+        }}
+        onSteer={() => {
+          if (providerSwitch?.mode === 'handoff') {
+            const targetLabel = providerSwitch.targetModel
+              ? `${providerSwitch.targetProviderName} · ${providerSwitch.targetModel}`
+              : providerSwitch.targetProviderName
+            showBlockedHandoffToast(providerSwitch.reason ?? 'official-boundary', targetLabel)
+            return
+          }
+          if (!openSwarmBoardLocally()) queue(!hasPendingModelSwitch)
+        }}
+      />
+    ) : blocked && holds ? (
+      // A disabled button takes no pointer, so the tooltip says why from around it.
       <Tooltip>
         <TooltipTrigger render={<span key="send" className="kettu-send-wrap" />}>
-          <SendButton
-            disabled
-            label={t('delegation.sendLabel', { agent: delegateName ?? activeDelegate.name })}
-          />
+          <SendButton disabled label={t('prompt.send')} />
         </TooltipTrigger>
         <TooltipContent>{blocked.message}</TooltipContent>
       </Tooltip>
+    ) : stopped && !holds && !editingSuggestion ? (
+      <ContinueButton
+        busy={continuing}
+        label={
+          stopped.continuesAt === null
+            ? tSession('continueTurn.continue')
+            : tSession('continueTurn.nowPlanned', { time: resetTime(stopped.continuesAt) })
+        }
+        onClick={continueTurn}
+      />
     ) : (
       <SendButton
         key="send"
-        disabled={!canDelegateSend}
-        label={t('delegation.sendLabel', { agent: delegateName ?? activeDelegate.name })}
-        onClick={() => delegateNow()}
+        disabled={!(canSend || (waitingBackground && canQueue) || isSwarmBoardDraft)}
+        label={t('prompt.send')}
+        onClick={() => send()}
       />
     )
-  ) : effectiveShowStopWhenEmpty && !holdsMessage ? (
-    <StopButton stopping={stopping} onStop={cancel} />
-  ) : activeRunning && canQueue ? (
-    <QueueButton
-      steering={steering && !hasPendingModelSwitch}
-      steerDefault={effectiveSteerDefault}
-      queueKey={queueKey}
-      steerKey={steerKey}
-      onQueue={() => {
-        if (providerSwitch?.mode === 'handoff') {
-          const targetLabel = providerSwitch.targetModel
-            ? `${providerSwitch.targetProviderName} · ${providerSwitch.targetModel}`
-            : providerSwitch.targetProviderName
-          showBlockedHandoffToast(providerSwitch.reason ?? 'official-boundary', targetLabel)
-          return
-        }
-        if (!openSwarmBoardLocally()) queue(false)
-      }}
-      onSteer={() => {
-        if (providerSwitch?.mode === 'handoff') {
-          const targetLabel = providerSwitch.targetModel
-            ? `${providerSwitch.targetProviderName} · ${providerSwitch.targetModel}`
-            : providerSwitch.targetProviderName
-          showBlockedHandoffToast(providerSwitch.reason ?? 'official-boundary', targetLabel)
-          return
-        }
-        if (!openSwarmBoardLocally()) queue(!hasPendingModelSwitch)
-      }}
-    />
-  ) : blocked && holdsMessage ? (
-    // A disabled button takes no pointer, so the tooltip says why from around it.
-    <Tooltip>
-      <TooltipTrigger render={<span key="send" className="kettu-send-wrap" />}>
-        <SendButton disabled label={t('prompt.send')} />
-      </TooltipTrigger>
-      <TooltipContent>{blocked.message}</TooltipContent>
-    </Tooltip>
-  ) : stopped && !holdsMessage && !editingSuggestion ? (
-    <ContinueButton
-      busy={continuing}
-      label={
-        stopped.continuesAt === null
-          ? tSession('continueTurn.continue')
-          : tSession('continueTurn.nowPlanned', { time: resetTime(stopped.continuesAt) })
-      }
-      onClick={continueTurn}
-    />
-  ) : (
-    <SendButton
-      key="send"
-      disabled={!(canSend || (waitingBackground && canQueue) || isSwarmBoardDraft)}
-      label={t('prompt.send')}
-      onClick={() => send()}
-    />
+  }
+  const sendControl = (
+    <BoxReads box={box} read={holdsMessage}>
+      {sendControlFor}
+    </BoxReads>
   )
   const shownError =
     error ??
@@ -3224,7 +3236,7 @@ function ComposerInner({
   const trayStash = useMemo<ComposerTrayStashProps>(
     () => ({
       items: stash.items,
-      hasDraft: stash.canStash,
+      draft: stash.draft,
       disabled: stash.disabled,
       onRestore: stash.restoreEntry,
       onRemove: stash.removeEntry,
@@ -3232,7 +3244,7 @@ function ComposerInner({
     }),
     [
       stash.items,
-      stash.canStash,
+      stash.draft,
       stash.disabled,
       stash.restoreEntry,
       stash.removeEntry,
@@ -3253,22 +3265,27 @@ function ComposerInner({
     (geminiTrustPrompt !== null && harnessOf(session.agentId) === 'gemini') ||
     activeProviderDown !== null ||
     shownProviderSwitch !== null
+  const boxText = useMemo(() => ({ source: box.source }), [box.source])
   const cacheRow = useMemo(
     () => (
-      <ComposerCacheRow
-        sessionId={sessionId}
-        agentId={session.agentId}
-        isSwarmWorker={isSwarmWorker}
-        activeRunning={activeRunning}
-        starting={starting}
-        holdsMessage={holdsMessage}
-        hasPendingSwitch={pending !== null}
-        mustSwitch={mustSwitch}
-        activeDelegate={activeDelegate !== null}
-        config={session.config}
-        agentAccount={agentInfo.account}
-        blocked={otherNoticeShown}
-      />
+      <BoxReads box={boxText} read={holdsMessage}>
+        {(holds) => (
+          <ComposerCacheRow
+            sessionId={sessionId}
+            agentId={session.agentId}
+            isSwarmWorker={isSwarmWorker}
+            activeRunning={activeRunning}
+            starting={starting}
+            holdsMessage={holds}
+            hasPendingSwitch={pending !== null}
+            mustSwitch={mustSwitch}
+            activeDelegate={activeDelegate !== null}
+            config={session.config}
+            agentAccount={agentInfo.account}
+            blocked={otherNoticeShown}
+          />
+        )}
+      </BoxReads>
     ),
     [
       sessionId,
@@ -3276,6 +3293,7 @@ function ComposerInner({
       isSwarmWorker,
       activeRunning,
       starting,
+      boxText,
       holdsMessage,
       pending,
       mustSwitch,
@@ -3422,6 +3440,7 @@ function ComposerInner({
       data-editing-workflow={editingSuggestion ? '' : undefined}
     >
       <ThemeRegionBackground region="composer" />
+      <AttachOnMessage box={box} read={holdsMessage} attaches={attaches} sessionId={sessionId} />
       <ComposerNotices
         sharedAccount={sharedAccount.notice}
         sessionId={sessionId}
@@ -3497,7 +3516,8 @@ function ComposerInner({
           <>
             <ComposerSlot box={box} />
             <PromptStashTrigger
-              visible={stash.canStash && !stash.disabled}
+              draft={stash.draft}
+              disabled={stash.disabled}
               onStash={stash.stashCurrent}
             />
             {!starting && (
