@@ -61,8 +61,8 @@ export interface RequestWorkersHost {
   readonly requests: ReadonlyMap<string, BotRequest>
   /** The state of a local session; null when it is gone. */
   localState(sessionId: string): BotWorkSessionState | null
-  /** The state of a request's session on another computer; null when that did not answer. */
-  remoteState(request: BotRequest): Promise<BotWorkSessionState | null>
+  /** A request's session on another computer; 'gone' without one, null when that did not answer. */
+  remoteState(request: BotRequest): Promise<BotWorkSessionState | 'gone' | null>
   /** Saves and shows the requests that changed. */
   changed(requests: readonly BotRequest[]): void
 }
@@ -100,19 +100,23 @@ export class RequestWorkers {
     if (changed.length > 0) this.host.changed(changed)
   }
 
-  /** As `catchUp`, for requests on other computers, as far as those answer in time. */
-  async catchUpRemote(requests: readonly BotRequest[]): Promise<void> {
+  /** As `catchUp`, for requests on other computers, as far as those answer in time; null without. */
+  catchUpRemote(requests: readonly BotRequest[]): Promise<void> | null {
     const asked = requests
       .slice(0, MAX_ASKED)
       .filter((r) => r.targetHostId !== null && r.sessionId && !this.checked.has(r.id))
-    if (asked.length === 0) return
+    return asked.length > 0 ? this.askRemote(asked) : null
+  }
+
+  private async askRemote(asked: readonly BotRequest[]): Promise<void> {
     const answers = Promise.all(
       asked.map(async (request) => {
         const { sessionId } = request
         const state = await this.host.remoteState(request).catch(() => null)
         if (!state || request.sessionId !== sessionId) return
         this.checked.add(request.id)
-        if (this.host.requests.get(request.id) === request && noteWorker(request, state)) {
+        if (state === 'gone' || this.host.requests.get(request.id) !== request) return
+        if (noteWorker(request, state)) {
           this.host.changed([request])
         }
       }),

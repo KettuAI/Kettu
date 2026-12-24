@@ -892,7 +892,8 @@ export class BotManager {
       localState: (sessionId) => this.deps.sessions.workState?.(sessionId) ?? null,
       remoteState: async (request) => {
         const probe = await this.readWorkStateProbe(request)
-        return probe.kind === 'found' ? probe.state : null
+        if (probe.kind === 'found') return probe.state
+        return probe.kind === 'missing' ? 'gone' : null
       },
       changed: (requests) => {
         for (const request of requests) {
@@ -12820,9 +12821,10 @@ export class BotManager {
       [...this.requests.values()]
         .filter((r) => r.botId === botId)
         .sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt)
-    await this.workers.catchUpRemote(
+    const asking = this.workers.catchUpRemote(
       typeof requestId === 'string' ? list().filter((r) => r.id === requestId.trim()) : list(),
     )
+    if (asking) await asking
     return list()
   }
 

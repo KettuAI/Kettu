@@ -21,7 +21,7 @@ import type { SessionEvents } from '../sessions/deps'
 import { returnedFile, sessionsFile } from '../storage'
 import { BotManager } from './manager'
 import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
-import { noteWorker } from './request-worker'
+import { noteWorker, RequestWorkers } from './request-worker'
 import { BotStorage } from './storage'
 
 const MODELS: Partial<Record<AgentId, string[]>> = {
@@ -414,4 +414,23 @@ it('follows work on another computer, and asks it about older records', async ()
   })
   const asked = await online.bots.workOf(bot.id, 'req_asked')
   expect(asked.find((r) => r.id === 'req_asked')).toMatchObject(worker)
+})
+
+it('asks another computer once about a session it no longer has, and again when it was away', async () => {
+  const gone = stored({ id: 'req_gone', targetHostId: REMOTE })
+  const away = stored({ id: 'req_away', targetHostId: REMOTE })
+  const asked: string[] = []
+  const workers = new RequestWorkers({
+    requests: new Map([gone, away].map((request) => [request.id, request])),
+    localState: () => null,
+    remoteState: async (request) => {
+      asked.push(request.id)
+      return request === gone ? 'gone' : null
+    },
+    changed: () => {},
+  })
+  await workers.catchUpRemote([gone, away])
+  await workers.catchUpRemote([gone, away])
+  expect(asked).toEqual(['req_gone', 'req_away', 'req_away'])
+  expect(gone).toMatchObject({ agentId: 'claude-code', model: 'opus' })
 })
