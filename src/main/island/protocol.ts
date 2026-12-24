@@ -9,6 +9,13 @@ import type { ToolKind } from '@shared/thread'
 /** Raised whenever either side's messages change in a way the other must know. */
 export const ISLAND_PROTOCOL = 4
 
+/**
+ * What a helper may say in its `ready` that it can do. `wholeText`: it draws a request's whole text
+ * however long, and takes an answer that allows it only once all of the text was on screen. A
+ * helper that does not say so, as every one before this, is sent only what its card has room for.
+ */
+export const WHOLE_TEXT_FEATURE = 'wholeText'
+
 /** The longest line either side sends, in bytes of UTF-8, the newline excluded. */
 export const MAX_LINE_BYTES = 1024 * 1024
 
@@ -84,6 +91,11 @@ export interface IslandRequest {
   title: string
   /** A few lines: the command, the changed files, the question or the plan's start. */
   lines: string[]
+  /**
+   * Set when `lines` is all of the request's text, for a helper with `wholeText`: what an answer
+   * that allows it gives back as `seen` once the user had all of it on screen.
+   */
+  whole?: string
   /** Whether `lines` is code, as a command is. */
   code: boolean
   options: { id: string; label: string; style: IslandOptionStyle }[]
@@ -203,8 +215,8 @@ export type MainToIsland =
   | { type: 'quit' }
 
 export type IslandToMain =
-  | { type: 'ready'; protocol: number; version: string }
-  | { type: 'answer'; id: string; request: string; option: string }
+  | { type: 'ready'; protocol: number; version: string; features?: string[] }
+  | { type: 'answer'; id: string; request: string; option: string; seen?: string }
   /** A row's session, or Kettu itself without one. */
   | { type: 'open'; row: string | null }
   /** What a request belongs to, to answer it in Kettu: its session or its task. */
@@ -218,6 +230,7 @@ export type IslandToMain =
 
 export const MAX_ID_CHARS = 2_048
 const MAX_VERSION_CHARS = 64
+const MAX_FEATURES = 32
 
 function isId(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= MAX_ID_CHARS
@@ -260,10 +273,17 @@ export function parseIslandLineResult(line: string): ParseIslandLineResult {
           reason: `ready.version must be a string up to ${MAX_VERSION_CHARS} chars`,
         }
       }
-      return { ok: true, message: { type: 'ready', protocol, version } }
+      const { features } = message
+      // Nothing that is not a list of names says that the helper can do more.
+      const named =
+        Array.isArray(features) && features.length <= MAX_FEATURES && features.every(isId)
+      return {
+        ok: true,
+        message: { type: 'ready', protocol, version, ...(named ? { features } : {}) },
+      }
     }
     case 'answer': {
-      const { id, request, option } = message
+      const { id, request, option, seen } = message
       const answerId = isId(id) ? id : undefined
       if (!isId(id)) {
         return { ok: false, reason: `answer.${idFailure('id', id)}` }
@@ -274,7 +294,10 @@ export function parseIslandLineResult(line: string): ParseIslandLineResult {
       if (!isId(option)) {
         return { ok: false, reason: `answer.${idFailure('option', option)}`, answerId }
       }
-      return { ok: true, message: { type: 'answer', id, request, option } }
+      return {
+        ok: true,
+        message: { type: 'answer', id, request, option, ...(isId(seen) ? { seen } : {}) },
+      }
     }
     case 'open': {
       const { row } = message
