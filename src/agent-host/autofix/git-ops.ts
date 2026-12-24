@@ -10,6 +10,7 @@ import {
   type Exec,
   type ExecResult,
 } from '../git/exec'
+import { identityArgs } from '../git/identity'
 import { canonicalizePath, isAbsolutePath, isInside, samePath } from '../paths'
 import type { WorktreeRecord } from '../storage'
 import type { RemoveWorktreeOptions, RemoveWorktreeResult } from '../worktrees/api'
@@ -469,7 +470,13 @@ export async function commitAndPushAutoFix(params: {
   if (await readDirty(exec, workPath)) {
     const addRes = await git(exec, workPath, ['add', '-A'])
     if (!ok(addRes)) throw new Error(commandFailureText('git add', addRes))
-    const commitRes = await git(exec, workPath, ['commit', '-m', `fix: autofix PR #${prNumber}`])
+    const identity = await identityArgs(exec, workPath, { timeoutMs: GIT_TIMEOUT_MS })
+    const commitRes = await git(exec, workPath, [
+      ...identity,
+      'commit',
+      '-m',
+      `fix: autofix PR #${prNumber}`,
+    ])
     if (!ok(commitRes)) throw new Error(commandFailureText('git commit', commitRes))
   }
 
