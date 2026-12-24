@@ -200,6 +200,23 @@ describe('by age', () => {
   })
 })
 
+/** Commits and pushes a `.gitignore` with these lines. */
+async function ignore(repo: string, ...lines: string[]): Promise<void> {
+  await writeFile(path.join(repo, '.gitignore'), `${lines.join('\n')}\n`)
+  git(repo, 'add', '.gitignore')
+  git(repo, 'commit', '-q', '-m', 'ignore')
+  git(repo, 'push', '-q')
+}
+
+/** Writes files below `folder`, each with a line of text unless it comes with its own. */
+async function fill(folder: string, ...files: (string | [string, string])[]): Promise<void> {
+  for (const given of files) {
+    const [file, text] = typeof given === 'string' ? [given, 'only here\n'] : given
+    await mkdir(path.dirname(path.join(folder, file)), { recursive: true })
+    await writeFile(path.join(folder, file), text)
+  }
+}
+
 describe('Git repositories', () => {
   it(
     'removes one that is clean and pushed',
@@ -233,6 +250,56 @@ describe('Git repositories', () => {
       async (repo) => {
         git(repo, 'update-index', '--assume-unchanged', 'a.txt')
         await appendFile(path.join(repo, 'a.txt'), 'two\n')
+      },
+    ],
+    [
+      'an ignored file',
+      async (repo) => {
+        await ignore(repo, '.env')
+        await fill(repo, '.env')
+      },
+    ],
+    [
+      'an ignored file alone in a folder',
+      async (repo) => {
+        await ignore(repo, '*.local', 'node_modules/')
+        await fill(repo, 'node_modules/a/index.js', 'config/app/settings.local')
+      },
+    ],
+    [
+      'an ignored file only this clone ignores',
+      async (repo) => {
+        await appendFile(path.join(repo, '.git/info/exclude'), 'notes.txt\n')
+        await fill(repo, 'notes.txt')
+      },
+    ],
+    [
+      'an ignored file in a repository in an ignored folder',
+      async (repo) => {
+        await ignore(repo, 'vendor/')
+        const { repo: inner } = await clone('work/deep/repo/vendor/inner')
+        await ignore(inner, '.env')
+        await fill(inner, '.env')
+      },
+    ],
+    [
+      'an ignored file in a submodule',
+      async (repo) => {
+        const { repo: part, remote } = await clone('part')
+        await ignore(part, '.env')
+        git(repo, 'submodule', '--quiet', 'add', remote, 'part')
+        git(repo, 'commit', '-q', '-m', 'part')
+        git(repo, 'push', '-q')
+        await fill(path.join(repo, 'part'), '.env')
+      },
+    ],
+    [
+      'an ignored file next to one that is committed in a folder that ignores itself',
+      async (repo) => {
+        await fill(repo, ['local/.gitignore', '*\n'], 'local/shared.txt', 'local/mine.txt')
+        git(repo, 'add', '-f', 'local/shared.txt')
+        git(repo, 'commit', '-q', '-m', 'shared')
+        git(repo, 'push', '-q')
       },
     ],
     ['a commit not pushed', (repo) => void git(repo, 'commit', '-q', '--allow-empty', '-m', 'two')],
@@ -292,6 +359,36 @@ describe('Git repositories', () => {
       expect(existsSync(path.join(repo, '.git'))).toBe(true)
       expect(swept.kept.map(({ name }) => name)).toContain('work')
       expect(swept.removed.map(({ name }) => name)).not.toContain('work')
+    },
+    SLOW,
+  )
+
+  it(
+    'removes one whose ignored files are whole folders, links or made by the system',
+    async () => {
+      const { repo } = await clone('built')
+      await ignore(repo, 'node_modules', 'out/', '.DS_Store', '[Tt]humbs.db', '[Dd]esktop.ini')
+      await fill(repo, 'node_modules/a/index.js', 'out/app.js', 'src/out/.env')
+      await fill(repo, '.DS_Store', 'src/.DS_Store', 'src/Thumbs.db', 'Desktop.ini')
+      await fill(repo, ['.venv/.gitignore', '# Made by venv\n*\n'], '.venv/pyvenv.cfg')
+      await fill(repo, '.venv/lib/a/b.py')
+      await mkdir(path.join(repo, 'web'))
+      await symlink(path.join(repo, 'node_modules'), path.join(repo, 'web/node_modules'))
+      expect(git(repo, 'status', '--porcelain')).toBe('')
+      expect((await sweep()).kept).toEqual([])
+      expect(await readdir(temp)).toEqual([])
+    },
+    SLOW,
+  )
+
+  it(
+    'removes one with commits that only its reflog still has',
+    async () => {
+      const { repo } = await clone()
+      git(repo, 'commit', '-q', '--allow-empty', '-m', 'given up')
+      git(repo, 'reset', '-q', '--hard', 'HEAD~1')
+      expect((await sweep()).kept).toEqual([])
+      expect(await readdir(temp)).toEqual([])
     },
     SLOW,
   )

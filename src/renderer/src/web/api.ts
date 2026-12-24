@@ -926,8 +926,8 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       chooseExtensionFile: () => Promise.resolve(null),
       choosePublishZip: () => Promise.resolve(null),
       choosePath: (kind, current = null) => askPath(kind, current),
-      chooseMigrationFolder: (defaultPath = null) => askPath('agentFolder', defaultPath ?? null),
-      chooseMigrationPackage: () => askPath('agentFolder', null),
+      chooseMigrationFolder: (defaultPath = null) => askPath('folder', defaultPath ?? null),
+      chooseMigrationPackage: (mode) => askPath(mode === 'file' ? 'file' : 'folder', null),
       chooseAgentBinary: (harnessId) =>
         askPath(
           'agentProgram',
