@@ -235,7 +235,7 @@ export function browserInUse(
   }
   if (sender?.device?.browser) return { ...sender, followed: true }
   if (!bound) return null
-  const device = { id: bound.deviceId, name: '', browser: true }
+  const device: PortDevice = { id: bound.deviceId, name: '', browser: true }
   return { portId: bound.portId, device, followed: true }
 }
 
