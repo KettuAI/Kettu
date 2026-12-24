@@ -252,6 +252,8 @@ export interface ConfigSyncServiceDeps {
   getAccessToken: () => Promise<string | null>
   /** 账号服务基地址（默认 `https://www.kettu.sh`）。 */
   accountBaseUrl?: string
+  /** Why the official backend cannot be used in this run; absent when it can. */
+  officialUnavailable?: string
   /** 桌面端安全钥匙串加密器（未注入自定义 `keyStore` 时必填）。 */
   identityCipher?: IdentityCipher
   /** 可选自定义密钥存储（用于测试注入内存存储）。 */
@@ -818,7 +820,8 @@ export class ConfigSyncService {
       const plan = resolveConfigSyncPlan(this.deps.getAccountStatus(), this.deps.isCloudEnabled())
       if (this.config.backendId === OFFICIAL_BACKEND_ID && plan === 'signedOut') {
         throw new Error(
-          'Sign in to your Kettu account or choose a self-hosted / plugin sync backend',
+          this.deps.officialUnavailable ??
+            'Sign in to your Kettu account or choose a self-hosted / plugin sync backend',
         )
       }
       if (await this.keyStore.hasKey(this.storageAccountId())) {
@@ -1193,6 +1196,9 @@ export class ConfigSyncService {
     if (!target) {
       throw new Error(`Unknown sync storage backend: ${backendId}`)
     }
+    if (target.id === OFFICIAL_BACKEND_ID && this.deps.officialUnavailable !== undefined) {
+      throw new Error(this.deps.officialUnavailable)
+    }
     if (target.disabled) {
       throw new Error(unavailableBackendErrorMessage(target))
     }
@@ -1380,6 +1386,7 @@ export class ConfigSyncService {
       name: 'Kettu Cloud',
       kind: 'official',
       requiresPro: false,
+      ...(this.deps.officialUnavailable !== undefined ? { disabled: true } : {}),
     }
     const out: ConfigSyncBackendOption[] = [official]
     const seen = new Set<string>([official.id])
@@ -1508,7 +1515,7 @@ export class ConfigSyncService {
     availableBackends?: readonly ConfigSyncBackendOption[],
   ): string | null {
     const backendId = this.config.backendId
-    if (backendId === OFFICIAL_BACKEND_ID) return null
+    if (backendId === OFFICIAL_BACKEND_ID) return this.deps.officialUnavailable ?? null
     if (isOwnRelaySyncBackendId(backendId)) {
       if (!this.deps.listOwnRelaySyncConfigs && !this.deps.getOwnRelaySyncConfig) {
         return null
@@ -1841,6 +1848,7 @@ export class ConfigSyncService {
       managePlanUrl,
       error:
         (this.config.enabled ? backendUnavailableError : null) ??
+        (this.config.backendId === OFFICIAL_BACKEND_ID ? this.deps.officialUnavailable : null) ??
         this.lastError ??
         summary?.error ??
         backupListError ??

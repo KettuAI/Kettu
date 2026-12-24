@@ -186,6 +186,38 @@ describeUnix('startDaemon startup failure rollback', () => {
     activeClaims.push(reclaimed)
   })
 
+  it('goes on without an account when KETTU_ACCOUNT_URL is not valid, and says why', async () => {
+    const fixture = await createDaemonFixture()
+    const reason = 'KETTU_ACCOUNT_URL must be an http or https URL without a query'
+    const call = <M extends 'status' | 'sync.status' | 'account.reload'>(method: M) =>
+      callControl(fixture.controlSocket, method, undefined, 5000)
+    const answers: unknown[] = []
+
+    vi.spyOn(AgentFolders.prototype, 'moveCreatedAgents').mockImplementationOnce(async () => {
+      const status = await call('status')
+      answers.push(status.relay)
+      answers.push(await call('account.reload').catch((error: unknown) => error))
+      answers.push(await call('sync.status').catch((error: unknown) => error))
+      throw new Error('seen enough')
+    })
+
+    await expect(
+      startDaemon({
+        dataPath: fixture.dataPath,
+        controlSocket: fixture.controlSocket,
+        version: '0.1.0-test',
+        bundleDir: fixture.dataPath,
+        env: { XDG_RUNTIME_DIR: fixture.xdgRun, KETTU_ACCOUNT_URL: 'https://example.com/?x=1' },
+        debug: false,
+      }),
+    ).rejects.toThrow('seen enough')
+
+    const [relay, reload, state] = answers
+    expect(relay).toMatchObject({ state: 'signed_out', accountProblem: reason })
+    expect(reload).toMatchObject({ code: 'unavailable' })
+    expect(state).toMatchObject({ error: expect.stringContaining(reason) })
+  })
+
   it('still releases the control socket and rethrows the original error if a rollback step fails', async () => {
     const fixture = await createDaemonFixture()
 

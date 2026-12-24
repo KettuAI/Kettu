@@ -423,7 +423,7 @@
   },
   "daemon": {
     "noTrash": "这台电脑没有 Kettu 能用的回收站。",
-    "noAccount": "后台服务用不了 Kettu 账号。",
+    "noAccount": "后台服务用不了 Kettu 账号：KETTU_ACCOUNT_URL 无效。",
     "notSignedIn": "后台服务没有登录 Kettu 账号。"
   },
   "fileAccess": {
