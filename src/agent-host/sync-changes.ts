@@ -20,15 +20,14 @@ function syncedPart(event: HostEvent): { key: string; value: unknown } | null | 
       return {
         key: 'projects',
         value: [
-          event.projectGroups,
+          (event.projectGroups ?? []).map(({ id, name, order }) => [id, name, order]),
           event.projects.map(
             ({ path, name, icon, scripts, pinnedAt, pinScope, groupId, archivedAt }) => [
               path,
               name,
               icon,
               scripts,
-              pinnedAt,
-              pinScope,
+              pinScope === 'sidebar' ? undefined : pinnedAt,
               groupId,
               archivedAt,
             ],

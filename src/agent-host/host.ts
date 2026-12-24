@@ -5085,12 +5085,8 @@ export class AgentHost {
           ...(patch.scripts !== undefined ? { scripts: patch.scripts } : {}),
           ...(groupId !== undefined ? { groupId } : {}),
         })
-        if (patch.pinnedAt !== undefined) {
-          this.projects.pin(
-            record,
-            patch.pinnedAt !== null,
-            patch.pinScope === 'sidebar' ? 'sidebar' : 'global',
-          )
+        if (patch.pinnedAt !== undefined && record.pinScope !== 'sidebar') {
+          this.projects.pin(record, patch.pinnedAt !== null)
         }
       },
       moveProvider: (fromId, toId) =>

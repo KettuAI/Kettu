@@ -143,7 +143,7 @@ export class BotGroups {
     await this.change((state) => {
       const members = { ...state.members }
       for (const botId of botIds) if (this.host.hasBot(botId)) members[botId] = id
-      return { groups: withGroup(state.groups, id, name), members }
+      return { ...state, groups: withGroup(state.groups, id, name), members }
     })
     return { ...groupIn(this.state, id) }
   }
@@ -210,8 +210,9 @@ export class BotGroups {
         if (!current) return null
         const pins = { ...state.pins }
         delete pins[botId]
-        const next: BotGroupsState = { groups: state.groups, members: state.members }
+        const next: BotGroupsState = { ...state }
         if (Object.keys(pins).length > 0) next.pins = pins
+        else delete next.pins
         return next
       }
       const nextScope = scope === 'sidebar' ? ('sidebar' as const) : undefined
@@ -277,8 +278,9 @@ export class BotGroups {
       if (!hadPin) return base
       const pins = { ...base.pins }
       delete pins[botId]
-      const next: BotGroupsState = { groups: base.groups, members: base.members }
+      const next: BotGroupsState = { ...base }
       if (Object.keys(pins).length > 0) next.pins = pins
+      else delete next.pins
       return next
     })
   }

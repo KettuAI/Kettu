@@ -73,7 +73,6 @@ export interface AgentHostSyncBridgeDeps {
       icon?: ProjectIcon | null
       scripts?: ProjectScript[]
       pinnedAt?: number | null
-      pinScope?: 'sidebar'
       groupName?: string | null
     },
   ) => Promise<void> | void
@@ -306,6 +305,9 @@ export class AgentHostSyncBridge {
           ? (groupNameById.get(project.groupId) ?? null)
           : undefined
         : null
+      // Global ('sidebar') pins stay on this computer alone: omit `pinnedAt` so other computers
+      // keep whatever pin state they have; computer-level pins and unpinned state travel as before.
+      const isGlobalPin = project.pinnedAt != null && project.pinScope === 'sidebar'
       const scripts = project.scripts ? project.scripts.map((script) => ({ ...script })) : []
       projectMetas.push({
         kind: 'project_meta',
@@ -315,10 +317,7 @@ export class AgentHostSyncBridge {
         ...(identity.repoId ? { repoId: identity.repoId } : {}),
         ...(syncIcon !== undefined ? { icon: syncIcon } : {}),
         scripts,
-        ...(project.pinnedAt !== undefined ? { pinnedAt: project.pinnedAt } : {}),
-        ...(project.pinnedAt != null && project.pinScope === 'sidebar'
-          ? { pinScope: 'sidebar' as const }
-          : {}),
+        ...(!isGlobalPin && project.pinnedAt !== undefined ? { pinnedAt: project.pinnedAt } : {}),
         ...(resolvedGroupName !== undefined ? { groupName: resolvedGroupName } : {}),
       })
     }
@@ -736,13 +735,17 @@ export class AgentHostSyncBridge {
           try {
             const incomingIcon =
               meta.icon?.kind === 'image' && !meta.icon.dataUrl ? undefined : meta.icon
+            const localProject = projectIdentities.find(
+              (identity) => identity.project.path === matchedPath,
+            )?.project
+            const locallyGlobalPinned =
+              localProject?.pinnedAt != null && localProject.pinScope === 'sidebar'
             await this.deps.applyProjectMeta(matchedPath, {
               name: meta.name,
               ...(incomingIcon !== undefined ? { icon: incomingIcon } : {}),
               ...(meta.scripts !== undefined ? { scripts: meta.scripts } : {}),
-              ...(meta.pinnedAt !== undefined ? { pinnedAt: meta.pinnedAt } : {}),
-              ...(meta.pinnedAt != null && meta.pinScope === 'sidebar'
-                ? { pinScope: 'sidebar' as const }
+              ...(!locallyGlobalPinned && meta.pinnedAt !== undefined
+                ? { pinnedAt: meta.pinnedAt }
                 : {}),
               ...(meta.groupName !== undefined ? { groupName: meta.groupName } : {}),
             })
