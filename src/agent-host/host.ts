@@ -12535,6 +12535,8 @@ export class AgentHost {
         this.gitProjectCall(projectPath, (g, p) =>
           g.fileDiff(p, path, oldPath, ref, (file) => this.encodingChoice(p, file)),
         ),
+      'git.diffImages': ({ projectPath, path, oldPath, ref }) =>
+        this.gitProjectCall(projectPath, (g, p) => g.diffImages(p, path, oldPath, ref)),
       'git.branches': ({ projectPath }) =>
         this.gitProjectCall(projectPath, (g, p) => g.branches(p)),
       'git.graph': ({ projectPath, limit, skip }) =>

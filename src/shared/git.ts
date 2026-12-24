@@ -1,5 +1,6 @@
 // Repository status and pull requests, as the git service in the agent host reports them.
 
+import type { MediaImageType } from './media'
 import type { Platform } from './platform'
 import type { ShownDiffEncoding } from './text-encoding'
 import {
@@ -453,6 +454,19 @@ export interface FileDiff {
   tooLargeReason?: FileDiffTooLargeReason
   /** How the text was read; an older host leaves it out. */
   encoding?: ShownDiffEncoding
+}
+
+/** One side of a picture's change, its bytes in base64. */
+export interface DiffImage {
+  mimeType: MediaImageType
+  size: number
+  data: string
+}
+
+/** The two sides of a picture's change; a side is null where the file does not exist. */
+export interface DiffImages {
+  before: DiffImage | null
+  after: DiffImage | null
 }
 
 /** A local branch, as the branch switcher lists it. */
@@ -1596,4 +1610,18 @@ export function planDefaultBranchPrSteps(
       (status.push.setUpstream || (status.upstream?.ahead ?? 0) > 0))
   if (needsPush) steps.push('push')
   return steps
+}
+
+export interface GitDiffContract {
+  // ref null: the working tree against HEAD; otherwise the commit against its first parent.
+  'git.fileDiff': {
+    params: { projectPath: string; path: string; oldPath: string | null; ref: string | null }
+    result: FileDiff
+  }
+  // Both sides of a changed picture; null when either cannot be shown. A host up to
+  // 0.1.106 has no such method.
+  'git.diffImages': {
+    params: { projectPath: string; path: string; oldPath: string | null; ref: string | null }
+    result: DiffImages | null
+  }
 }

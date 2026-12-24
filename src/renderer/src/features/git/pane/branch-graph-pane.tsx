@@ -85,6 +85,7 @@ import {
 import { CommitAuthorAvatar } from '../commit-author-avatar-view'
 import { CopyButton } from '../copy-button'
 import { openChangeDiff, repoFileInProject } from '../open-change-diff'
+import { useIsShownDiff } from '../shown-diff'
 import { ErrorRow, LineCounts } from '../rows'
 import { projectRelative } from '../sync'
 import { useCommit, useCommitFileDiff } from '../use-git-data'
@@ -93,7 +94,7 @@ import { rowGlide, virtualGaps } from '@renderer/lib/row-glide'
 import { uiScale, useUiScale } from '@renderer/lib/ui-scale'
 
 const COMMITS_GLIDE = rowGlide('[data-graph-commit]', '[data-selected]', virtualGaps)
-const FILES_GLIDE = rowGlide('[data-graph-file]', '[data-expanded]')
+const FILES_GLIDE = rowGlide('[data-graph-file]', '[data-expanded], [aria-current]')
 
 const BASE_ROW_HEIGHT = 36
 const LIST_PADDING_Y = 4
@@ -1629,20 +1630,28 @@ function CommitFileEntry({
     inProject !== null ? () => openFile(targetFolder, inProject, null, KEPT) : undefined
   const openFullDiff = status
     ? () =>
-        openChangeDiff(
-          status,
-          file,
-          commitOid,
-          panelProjectPath ? { ...KEPT, panelProjectPath } : KEPT,
-        )
+        openChangeDiff(status, file, commitOid, {
+          ...KEPT,
+          preview: true,
+          ...(panelProjectPath && { panelProjectPath }),
+        })
     : undefined
+  const shown = useIsShownDiff({
+    path: file.path,
+    ref: commitOid,
+    ...(panelProjectPath && { repoPath: status?.projectPath ?? projectPath }),
+  })
 
   return (
     <div
       data-kettu-slot="git-change-row"
       data-graph-file={file.path}
       data-expanded={expanded || undefined}
-      className={cn('rounded-xl transition-colors', expanded && 'bg-card shadow-card')}
+      aria-current={shown || undefined}
+      className={cn(
+        'rounded-xl transition-colors',
+        expanded ? 'bg-card shadow-card' : shown && 'bg-selected',
+      )}
     >
       <div className="flex h-8 items-center gap-2 px-2">
         <button

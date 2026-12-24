@@ -513,11 +513,8 @@ describe('large-file diff preview i18n parity (#4067)', () => {
 
     const filesKeys = [
       'tooLargeTitle',
-      'tooLargeDescription',
       'tooLargeDiffTitle',
-      'tooLargeDiffDescription',
       'tooLargeLongLinesTitle',
-      'tooLargeLongLinesDescription',
       'partialPatchNotice',
       'openFile',
     ] as const

@@ -7,6 +7,7 @@ import type {
   ChangedFile,
   ChangeTarget,
   CommitDetails,
+  DiffImages,
   FileDiff,
   GitOperation,
   GitStatus,
@@ -159,6 +160,13 @@ export interface GitServiceApi {
     /** The encoding the user chose for a file, by its absolute path. */
     choiceOf?: (file: string) => Promise<EncodingChoice>,
   ): Promise<FileDiff>
+  /** Both sides of a changed picture, or null when either cannot be shown. */
+  diffImages(
+    projectPath: string,
+    path: string,
+    oldPath: string | null,
+    ref: string | null,
+  ): Promise<DiffImages | null>
   /** The root of the repository `projectPath` is in, or null outside one. */
   repositoryRoot(projectPath: string): Promise<string | null>
   /** The local branches and the remotes; rejects outside a repository. */

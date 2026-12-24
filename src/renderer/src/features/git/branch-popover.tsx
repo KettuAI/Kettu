@@ -24,6 +24,7 @@ import type { OpenGitPane } from './pane/open-pane'
 import { FetchButton } from './fetch-button'
 import { branchName, fetchedText, isLinkedWorktree } from './popover-keys'
 import { PullRequestPart } from './pr-part'
+import { conflictsFirst } from './change-order'
 import { ChangeRow, Count, ErrorRow, LineCounts, LoadingRows, PartHead, ROW } from './rows'
 import { useChanges } from './use-git-data'
 import { useMergeState } from './use-merge-state'
@@ -253,11 +254,7 @@ function ChangesPart({
   const { t } = useTranslation('git')
   const { changes } = status
   const { data, error } = loaded
-  const files = useMemo(
-    () =>
-      (data ?? []).toSorted((a, b) => +(b.status === 'conflicted') - +(a.status === 'conflicted')),
-    [data],
-  )
+  const files = useMemo(() => conflictsFirst(data ?? []), [data])
   if (count === 0) return null
   const more = files.length - CHANGES_SHOWN
   const conflicts = changes.conflicted > 0

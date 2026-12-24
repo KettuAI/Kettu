@@ -2809,9 +2809,11 @@ body > div[id^='dkettu-mermaid-'] {
   --diffs-gap-style: none;
   font-variant-ligatures: var(--code-ligatures);
 }
-.files-diff-hunk {
-  font-size: var(--code-size);
-  line-height: calc(21px + var(--code-line-height-offset));
+/* A deleted file is gray as a whole. */
+.files-diff--deleted {
+  --diffs-deletion-color-override: var(--syntax-comment);
+  --diffs-bg-deletion-override: color-mix(in srgb, var(--syntax-comment) 16%, transparent);
+  --diffs-bg-deletion-number-override: var(--diffs-bg-deletion-override);
 }
 
 /* Restrained plain-Markdown fallback typography inside the in-app Release Notes modal. */

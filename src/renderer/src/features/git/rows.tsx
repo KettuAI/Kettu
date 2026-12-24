@@ -6,6 +6,7 @@ import { ChangeBadge } from '@renderer/features/files/change-badge'
 import { cn } from '@renderer/lib/utils'
 import { openChangeDiff } from './open-change-diff'
 import { kidKeys } from './popover-keys'
+import { useIsShownDiff } from './shown-diff'
 
 /**
  * A row of the popover, bleeding into its padding. The popover's glide fill finds it by
@@ -109,6 +110,11 @@ export function ChangeRow({
   // The two folders nearest the file say enough; the tooltip has the whole path.
   const folder = slash < 0 ? '' : file.path.slice(0, slash).split('/').slice(-2).join('/')
   const conflicted = file.status === 'conflicted'
+  const shown = useIsShownDiff({
+    path: file.path,
+    ref: commit,
+    ...(panelProjectPath && { repoPath: status.projectPath }),
+  })
   const diffOptions = panelProjectPath ? { fromPanel, panelProjectPath } : { fromPanel }
   return (
     <button
@@ -117,7 +123,14 @@ export function ChangeRow({
       data-kettu-slot="git-change-row"
       data-git-row=""
       data-git-line=""
-      className={cn(ROW, 'h-7.5 gap-2.25', nested && 'pl-8', fromPanel && 'focus:bg-hover')}
+      className={cn(
+        ROW,
+        'h-7.5 gap-2.25',
+        nested && 'pl-8',
+        fromPanel && 'focus:bg-hover',
+        shown && 'bg-selected',
+      )}
+      aria-current={shown || undefined}
       title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
       aria-label={t('timeline.openDiff', { name })}
       onKeyDown={nested ? kidKeys : undefined}

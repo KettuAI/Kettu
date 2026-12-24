@@ -471,6 +471,103 @@
   --diffs-light-bg: var(--bg-surface);
   --diffs-dark-bg: var(--bg-surface);
 }
+.kp-diff-overview {
+  position: relative;
+  flex: none;
+  width: calc(10px * var(--ui-scale));
+  border-left: var(--hairline) solid var(--border-subtle);
+}
+.kp-diff-overview > i {
+  position: absolute;
+  right: 2px;
+  left: 2px;
+  min-height: 3px;
+  border-radius: 1px;
+  background: var(--code-success);
+}
+.kp-diff-overview > i[data-tone='removed'] {
+  background: var(--code-danger);
+}
+.kp-diff-overview > i[data-tone='gone'] {
+  background: var(--syntax-comment);
+}
+.kp-diff-images {
+  container-type: size;
+  display: flex;
+  gap: var(--space-4);
+  height: 100%;
+  padding: var(--space-4);
+}
+.kp-diff-images__side {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-2);
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  margin: 0;
+}
+.kp-diff-images__side > figcaption {
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+  text-align: center;
+}
+.kp-diff-images__side > .kp-diff-images__both {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-4);
+  justify-content: center;
+}
+/* Room is left for the caption below. */
+.kp-diff-images__side > img {
+  max-width: 100%;
+  max-height: calc(100cqh - 3rem);
+  border-radius: var(--radius);
+  background: var(--bg-subtle);
+}
+/* As large as both pictures need, within the view, and never over their own size. */
+.kp-diff-images__over {
+  position: relative;
+  width: min(
+    100%,
+    (100cqh - 3rem) * var(--image-width) / var(--image-height),
+    1px * var(--image-width)
+  );
+  aspect-ratio: var(--image-width) / var(--image-height);
+  background: var(--bg-subtle);
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+}
+.kp-diff-images__over:not([data-ready]) {
+  visibility: hidden;
+}
+.kp-diff-images__layer {
+  position: absolute;
+  inset: 0;
+}
+.kp-diff-images__layer > img {
+  max-width: none;
+}
+.kp-diff-images__divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 9px;
+  margin-left: -4.5px;
+  outline: none;
+}
+.kp-diff-images__divider::before {
+  position: absolute;
+  inset: 0 4px;
+  background: var(--accent);
+  content: '';
+}
+.kp-diff-images__divider:focus-visible::before {
+  inset: 0 3px;
+  background: var(--focus);
+}
 .kp-doc__note {
   display: flex;
   flex: none;
