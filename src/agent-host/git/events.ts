@@ -74,8 +74,9 @@ const GH_PR_CREATE_SHORT_VALUE_FLAGS: ReadonlySet<string> = new Set([
 ])
 
 const DIRECT_PR_TOOL_NAME = /^(?:create_pull_request|createPullRequest)$/i
+// A `__` between the first names is part of a name here, so that there is one way to read many.
 const NAMESPACED_PR_TOOL_NAME =
-  /^[A-Za-z0-9][A-Za-z0-9_-]*(?:(?:\s*[:：]\s*|\/|\.|__)[A-Za-z0-9][A-Za-z0-9_-]*)*?(?:\s*[:：]\s*|\/|\.|__)(?:create_pull_request|createPullRequest)$/i
+  /^[A-Za-z0-9][A-Za-z0-9_-]*(?:(?:\s*[:：]\s*|\/|\.)[A-Za-z0-9][A-Za-z0-9_-]*)*(?:\s*[:：]\s*|\/|\.|__)(?:create_pull_request|createPullRequest)$/i
 const UNDERSCORE_PR_TOOL_NAME = /^(?:mcp_)?[A-Za-z0-9][A-Za-z0-9_-]*_create_pull_request$/i
 
 const GH_PR_MUTATING_SUBCOMMANDS: ReadonlySet<string> = new Set([
@@ -152,7 +153,7 @@ const REF_MUTATION_TOOL_SUFFIX =
   '(?:(?:create|merge|update|close|reopen|review|comment)_(?:pull_request|issue)|(?:create|merge|update|close|reopen|review|comment)(?:PullRequest|Issue))'
 const DIRECT_REF_MUTATION_TOOL_NAME = new RegExp(`^${REF_MUTATION_TOOL_SUFFIX}$`, 'i')
 const NAMESPACED_REF_MUTATION_TOOL_NAME = new RegExp(
-  `^[A-Za-z0-9][A-Za-z0-9_-]*(?:(?:\\s*[:：]\\s*|\\/|\\.|__)[A-Za-z0-9][A-Za-z0-9_-]*)*?(?:\\s*[:：]\\s*|\\/|\\.|__)${REF_MUTATION_TOOL_SUFFIX}$`,
+  `^[A-Za-z0-9][A-Za-z0-9_-]*(?:(?:\\s*[:：]\\s*|\\/|\\.)[A-Za-z0-9][A-Za-z0-9_-]*)*(?:\\s*[:：]\\s*|\\/|\\.|__)${REF_MUTATION_TOOL_SUFFIX}$`,
   'i',
 )
 const UNDERSCORE_REF_MUTATION_TOOL_NAME = new RegExp(

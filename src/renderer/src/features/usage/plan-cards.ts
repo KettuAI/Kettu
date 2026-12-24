@@ -155,6 +155,8 @@ export interface UsageCard {
   limitsError?: string | null
   /** Structured recovery details paired with `limitsError` (e.g. account verification). */
   limitsErrorAction?: LimitsErrorAction | null
+  /** The agent whose next run renews its token, until when the readings stay as they are. */
+  awaitsRun?: string
   /** Contributing sources recorded by global N-to-1 deduplication. */
   provenance?: readonly MergedQuotaProvenance[]
   /** Number of external cards absorbed into this card by global deduplication. */
@@ -425,6 +427,9 @@ export function usageCards(
         showHostLabel: false,
         ...(limitsError ? { limitsError } : {}),
         ...(limitsErrorAction ? { limitsErrorAction } : {}),
+        ...(agent.limitsAwaitRun && (state === 'ready' || state === 'notYet')
+          ? { awaitsRun: agent.name }
+          : {}),
       }
       cards.push(card)
       if (account === null) unidentifiedGroups.push({ card, group: agent.harnessId })
@@ -439,6 +444,8 @@ export function usageCards(
       for (const sibling of agentsByAccount.get(account) ?? []) {
         card.resets = newerResets(card.resets, resetsOf(sibling.agent, sibling.hostId))
         if ((card.balances?.length ?? 0) === 0) card.balances = accountBalances(sibling.agent)
+        // Another agent of the account still reads it, so nothing waits.
+        if (!sibling.agent.limitsAwaitRun) delete card.awaitsRun
         if (card.state === 'failed') {
           if (!card.limitsError && sibling.agent.limitsError) {
             card.limitsError = sibling.agent.limitsError

@@ -1264,7 +1264,7 @@ export interface KettuCalls {
    * the cursor names is gone, and the list is then read again from its start.
    */
   'workspace.tasks': {
-    args: [options?: { includeArchived?: boolean; limit?: number; cursor?: string }]
+    args: [options?: { includeArchived?: boolean; limit?: number; cursor?: string | null }]
     result: { tasks: WorkspaceTask[]; nextCursor: string | null }
   }
   /** Needs `workspace.read`: the workflows of the library, without their steps or instructions. */
@@ -1276,7 +1276,7 @@ export interface KettuCalls {
    * `workspace.tasks` is.
    */
   'workspace.artifacts': {
-    args: [options?: { limit?: number; cursor?: string }]
+    args: [options?: { limit?: number; cursor?: string | null }]
     result: { artifacts: WorkspaceArtifact[]; nextCursor: string | null }
   }
   /** Needs `workspace.read`: the agents a new session offers, without their accounts. */
@@ -3944,7 +3944,7 @@ export interface UsageBucketsListOptions {
   source?: 'kettu' | 'log'
   /** Rows on a page, 500 by default and at most 2,000; more when one quarter hour has more. */
   limit?: number
-  cursor?: string
+  cursor?: string | null
 }
 
 /** What one agent used of one model in one project within a quarter of an hour. */
