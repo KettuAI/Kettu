@@ -344,11 +344,9 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       }
       // Windows 上 git worktree remove 可能已注销 Git 登记但因目录句柄占用而 rmdir 失败；
       // 若已不在 listWorktrees 中且目录仍在，改走安全残留目录清理（自带 EBUSY 重试）。
-      const stillListed = (await listWorktrees(repoPath))
-        .slice(1)
-        .some((entry) => samePath(entry.path, worktreePath, platform))
-      if (!stillListed) {
+      if (!(await entryOf(repoPath, worktreePath))) {
         await prune(repoPath)
+        if (await dropEmptiedLink(worktreePath)) return
         if (await isSafeLeftoverDir(repoPath, worktreePath, containerRoot)) {
           await removeContainerSafely(worktreePath, platform, {
             retryDelaysMs: removeRetryDelaysMs,
@@ -605,6 +603,26 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         path: await canonical(entry.path).catch(() => entry.path),
       })),
     )
+  }
+
+  /** Git's entry of the worktree recorded at `target`, which may lead there through a link. */
+  async function entryOf(repo: string, target: string): Promise<ListedWorktree | undefined> {
+    const real = await canonicalOrResolved(target)
+    return (await listWorktrees(repo))
+      .slice(1)
+      .find(({ path: at }) => samePath(at, real, platform) || samePath(at, target, platform))
+  }
+
+  /** Git empties a folder that a link leads to, but fails on the link: drops both once empty. */
+  async function dropEmptiedLink(target: string): Promise<boolean> {
+    try {
+      if (!(await lstat(target)).isSymbolicLink()) return false
+      await rmdir(await canonical(target))
+      await unlink(target)
+      return true
+    } catch {
+      return false
+    }
   }
 
   /**
@@ -2045,9 +2063,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       throw new HostError('git_error', `Repository directory does not exist: ${repoPath}`)
     }
     // Git still knows what a folder that is gone had checked out.
-    const own = (await listWorktrees(repoPath))
-      .slice(1)
-      .find((entry) => samePath(entry.path, worktreePath, platform))
+    const own = await entryOf(repoPath, worktreePath)
     const there = folderThere && own !== undefined
     // 若 Git 登记已移除但 Kettu 托管目录仍残留在磁盘（例如先前 Windows EBUSY 半完成态），
     // 保持 exists: true 以便用户看见并重试清理残留目录。
@@ -2243,9 +2259,8 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
 
     const saved = await keepCommits(projectPath, record, state, options.branch)
     if (state.exists) {
-      const listed = await listWorktrees(projectPath)
-      const own = listed.slice(1).some((entry) => samePath(entry.path, record.path, platform))
-      if (own && !samePath(record.path, projectPath, platform)) {
+      const own = await entryOf(projectPath, record.path)
+      if (own && !samePath(own.path, await canonicalOrResolved(projectPath), platform)) {
         // Changed files go only when the user was shown them and they are still what was shown; a
         // single --force still leaves a locked worktree alone.
         const force = state.uncommitted > 0 ? ['--force'] : []
@@ -2285,9 +2300,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     removal: RemoveWorktreeOptions['branch'],
   ): Promise<{ saved?: WorktreeSavedCommits[] }> {
     if (!(await isDirectory(repo))) return {}
-    const own = (await listWorktrees(repo))
-      .slice(1)
-      .find((entry) => samePath(entry.path, at.path, platform))
+    const own = await entryOf(repo, at.path)
     if ((own?.head ?? undefined) !== state.checkout) {
       throw new HostError('conflict', t('worktree.changedSinceInspected'))
     }
@@ -2352,12 +2365,11 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     for (const entry of going) {
       const repoState = currentByKey.get(pathKey(entry.path, platform))
       if (repoState?.exists) {
-        const listed = await listWorktrees(entry.repo)
-        const own = listed.slice(1).find((item) => samePath(item.path, entry.path, platform))
+        const own = await entryOf(entry.repo, entry.path)
         if ((own?.head ?? undefined) !== repoState.checkout) {
           throw new HostError('conflict', t('worktree.changedSinceInspected'))
         }
-        if (own && !samePath(entry.path, entry.repo, platform)) {
+        if (own && !samePath(own.path, await canonicalOrResolved(entry.repo), platform)) {
           await removeRegisteredWorktreeWithRetry(entry.repo, entry.path, [], record.path)
         } else if (await isSafeLeftoverDir(entry.repo, entry.path, record.path)) {
           await prune(entry.repo, undefined, entry.path)
@@ -2657,9 +2669,12 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       )
       return
     }
+    const folders = gone === undefined ? [] : [gone, await canonicalOrResolved(gone)]
     const asked = (entry: ListedWorktree): boolean =>
-      gone !== undefined &&
-      (isInside(entry.path, gone, platform) || samePath(entry.path, gone, platform))
+      folders.some(
+        (folder) =>
+          isInside(entry.path, folder, platform) || samePath(entry.path, folder, platform),
+      )
     await inTurn([projectPath], async () => {
       const stale = (await listWorktrees(projectPath)).slice(1).filter((entry) => entry.prunable)
       const going: ListedWorktree[] = []

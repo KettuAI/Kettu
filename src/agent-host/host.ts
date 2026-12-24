@@ -370,6 +370,7 @@ import { resultsSinceMessage } from './bots/routine-results'
 import type { BotRecordStore } from './bots/records/calls'
 import { pinnedConnect } from '../remote-host/relay-net'
 import { WebhookConnector, webhookHostId } from './bots/webhooks'
+import { spaceHold } from './bots/temp-rounds'
 import { BotTools, HANDOFF_TO_BOT } from './bots/tools'
 import { BotWorkUserSends } from './bots/user-send'
 import { memoryRowPatch } from './settings/memory-rows'
@@ -4269,6 +4270,7 @@ export class AgentHost {
         : {}),
       platform,
       homeDir: options.homeDir ?? os.homedir(),
+      git: this.execRunner.exec,
       hostName: () => this.localHostName(),
       locale: () => this.settings.locale,
       settings: () => this.settings,
@@ -4386,6 +4388,7 @@ export class AgentHost {
         },
         isWorkSessionActive: (sessionId) => this.sessions.isWorkSessionActive(sessionId),
         hasRunningWork: (sessionId) => this.sessions.runningWork([sessionId]).length > 0,
+        spaceHold: (botId, folders) => spaceHold(this.sessions, botId, folders, platform),
         syncBotIdentity: (botId, identity) => {
           this.sessions.syncBotIdentity(botId, identity)
         },
@@ -5348,6 +5351,7 @@ export class AgentHost {
       host.agents.startOpenCodeConfigWatch()
       host.firstStart()
       startedUp.resolve()
+      void host.sessions.importTitles.fill()
     })
     if (pendingUpdateResume && interruptedIds.length > 0) {
       host.scheduleUpdateAutoResume(interruptedIds, worktreesChecked, agentsDetected)

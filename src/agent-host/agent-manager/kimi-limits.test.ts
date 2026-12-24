@@ -92,14 +92,25 @@ describe('a weekly limit of Kimi Code kept from before', () => {
     for (const agents of managers.splice(0)) await agents.stopAll()
   })
 
-  async function restored(): Promise<AgentManager> {
-    const home = await tempFolder('kettu-kimi-limits-')
-    const kimiHome = path.join(home, '.kimi-code')
+  /** Writes a made-up sign-in as Kimi Code keeps it. */
+  async function signIn(kimiHome: string, token: Record<string, unknown>): Promise<void> {
     await mkdir(path.join(kimiHome, 'credentials'), { recursive: true })
     await writeFile(
       path.join(kimiHome, 'credentials', 'kimi-code.json'),
-      JSON.stringify({ access_token: 'fake', expires_at: Math.floor(Date.now() / 1000) + 3600 }),
+      JSON.stringify({
+        access_token: 'fake',
+        expires_at: Math.floor(Date.now() / 1000) + 3600,
+        ...token,
+      }),
     )
+  }
+
+  let kimiHome = ''
+
+  async function restored(token: Record<string, unknown> = {}): Promise<AgentManager> {
+    const home = await tempFolder('kettu-kimi-limits-')
+    kimiHome = path.join(home, '.kimi-code')
+    await signIn(kimiHome, token)
     const platform = process.platform
     const nodeRuntime = { command: process.execPath, env: {} }
     const agents = new AgentManager({
@@ -220,5 +231,42 @@ describe('a weekly limit of Kimi Code kept from before', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(reply)
     await expect(agents.refreshLimits('kimi', { force: true })).rejects.toThrow()
     expect(agents.status('kimi').limits).toEqual(before)
+  })
+
+  const expired = { expires_at: 1_000 }
+
+  it('stays without an error while only the short-lived token ran out', async () => {
+    const agents = await restored({ ...expired, refresh_token: 'fake-refresh' })
+    const before = agents.status('kimi').limits
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => answer(REPLY))
+    await agents.refreshLimits('kimi', { force: true })
+    const status = agents.status('kimi')
+    expect(status.limits).toEqual(before)
+    expect(status.limitsAwaitRun).toBe(true)
+    expect(status.limitsError).toBeUndefined()
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('reads again once Kimi Code renewed its token', async () => {
+    const agents = await restored({ ...expired, refresh_token: 'fake-refresh' })
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => answer(REPLY))
+    await agents.refreshLimits('kimi', { force: true })
+    await signIn(kimiHome, { refresh_token: 'fake-refresh-2' })
+    await agents.refreshLimits('kimi', { force: true })
+    const status = agents.status('kimi')
+    expect(status.limitsAwaitRun).toBeUndefined()
+    expect(status.limits.map((limit) => limit.window)).toEqual(['five_hour', 'monthly'])
+  })
+
+  it.each([
+    ['its token ran out and no refresh token is left', expired],
+    ['the server refuses a token still in its time', { refresh_token: 'fake-refresh' }],
+  ])('asks for a new sign-in when %s', async (_name, token) => {
+    const agents = await restored(token)
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => answer({}, 401))
+    await expect(agents.refreshLimits('kimi', { force: true })).rejects.toThrow(/has expired/)
+    const status = agents.status('kimi')
+    expect(status.limitsError).toMatch(/sign-in has expired/)
+    expect(status.limitsAwaitRun).toBeUndefined()
   })
 })

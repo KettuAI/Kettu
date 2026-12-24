@@ -4,9 +4,20 @@ import path from 'node:path'
 import JSZip from 'jszip'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { sameMediaGrant } from '@shared/media'
-import { MediaService } from './media'
+import { isSvg, MediaService } from './media'
 
 const PNG = Buffer.from('\x89PNG\r\n\x1a\n', 'latin1')
+
+describe('isSvg', () => {
+  it('reads past as many comments as fit in the start of a file at once', () => {
+    const notes = '<!--a-->'.repeat(500)
+    const started = performance.now()
+    expect(isSvg(Buffer.from(`${notes}<svg/>`))).toBe(true)
+    expect(isSvg(Buffer.from(`${notes}<html>`))).toBe(false)
+    expect(isSvg(Buffer.from(notes.repeat(10)))).toBe(false)
+    expect(performance.now() - started).toBeLessThan(1_000)
+  })
+})
 
 describe('MediaService.open', () => {
   let base: string

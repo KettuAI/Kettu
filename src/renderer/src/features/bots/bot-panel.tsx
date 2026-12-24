@@ -170,6 +170,7 @@ import {
   needsCleanupConfirm,
   type BotDeliveryOutcome,
 } from './bot-tasks'
+import { TaskUnlisted } from './task-unlisted'
 import { CopyWorkSessionDialog } from './copy-work-session-dialog'
 import { DeliveryMergeButton } from './delivery-merge-button'
 import { answerDelivery } from './discard-work'
@@ -3101,7 +3102,7 @@ function WorkflowDetail({
           </button>
         </div>
         <div className="kbp-scroll">
-          <div className="kbp-none">{t('tasks.gone')}</div>
+          <TaskUnlisted taskId={taskId} />
         </div>
       </div>
     )

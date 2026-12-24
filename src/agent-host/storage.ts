@@ -847,6 +847,8 @@ export interface SessionRecord {
   imported?: true
   /** Its time is its source's: no load counted as activity, or that was put right. */
   importTimeKept?: true
+  /** Its source was asked for a title already: no later start reads it for one again. */
+  importTitleChecked?: true
   /** Explicit marker persisted on imported external worktree sessions; never auto-cleaned. */
   externalWorktree?: true
   /** Session Import 2.0 metadata (tier, original tool history flag, source harness/id). */
@@ -2266,6 +2268,7 @@ export function parseSessionsFile(
         : {}),
       ...(item.imported === true ? { imported: true as const } : {}),
       ...(item.importTimeKept === true ? { importTimeKept: true as const } : {}),
+      ...(item.importTitleChecked === true ? { importTitleChecked: true as const } : {}),
       ...(item.externalWorktree === true ? { externalWorktree: true as const } : {}),
       ...importInfoOf(item.importInfo),
       ...waitingDecisionsOf(item.waitingDecisions),

@@ -59,7 +59,6 @@ import type {
   PreviewImportableParams,
   SessionImportBatchParams,
   SessionImportBatchResult,
-  SessionImportParams,
   SessionImportPreview,
 } from '@shared/session-import'
 import type { ImportedLookupMatch } from './session-import/discovery-service'
@@ -1006,6 +1005,7 @@ import { EmptyRetry } from './sessions/empty-retry'
 import { PluginRequests } from './sessions/plugin-requests'
 import { requestFacts, type PluginRoute } from './plugin-runtime/hooks'
 import { PluginRouting, type RoutedAccount } from './sessions/plugin-routing'
+import { PlanNotes, unfinishedPlan } from './sessions/plan-notes'
 import { PluginSteering } from './sessions/plugin-steering'
 import { FollowedBrowser } from './sessions/followed-browser'
 import type { StartFromToolParams } from './sessions/start-from-tool'
@@ -1040,13 +1040,14 @@ import { Sends } from './sends'
 import { SESSION_CREATE_SCOPE } from '@shared/pending-send'
 import { withoutIdleActivity } from './sessions/activity-time'
 import { ImportTimes } from './sessions/import-times'
+import { ImportTitles } from './sessions/import-titles'
 import { Replays, ReplayStopped, unlessStopped, type BeforeReplay } from './sessions/replays'
 import { SideQuestions } from './sessions/side-questions'
 import { BotLevels } from './sessions/bot-levels'
 import { droppedNotice, planBotTurn, type BotTurnPlan } from './sessions/bot-turn-plan'
 import { holdWithoutSession, pluginHold, routineHoldOfTurn } from './sessions/routine-holds'
 import { assertHeldToRead, assertReadHold, assertRunHold } from './sessions/read-hold'
-import { SessionImports } from './sessions/imports'
+import { SessionImports, type TitledImportParams } from './sessions/imports'
 import { MovedBotChats, refuseMovedChat, type LeavingBotChats } from './sessions/moved-bot-chats'
 import { DecisionCards } from './sessions/decision-cards'
 import {
@@ -1470,10 +1471,19 @@ export class SessionManager {
   private promptPrefixSweepPending = false
   private readonly sideQuestions: SideQuestions
   private readonly importTimes: ImportTimes
+  readonly importTitles: ImportTitles
   private readonly replays: Replays
   private readonly roundBreaks = new RoundBreaks({
     now: () => this.now(),
     nextId: (live) => this.nextId(live),
+  })
+  private readonly planNotes = new PlanNotes({
+    now: () => this.now(),
+    waits: (live) =>
+      live.thread.session.waitingBackground === true || this.blockingWaitingCount(live) > 0,
+    quiet: ({ record }) =>
+      this.deps.agents.runtime(record.agentId)?.init.capabilities.quietSteering === true,
+    log: (message) => this.deps.diagnostics.log('warn', message),
   })
   /** Which sessions of a routine's old runs stay. */
   readonly runRetention: RunRetention
@@ -1919,14 +1929,16 @@ export class SessionManager {
       workHold: (family) => this.familyWorkHold(family),
     })
     this.sends = new Sends(deps.sends ?? null, () => this.now())
-    this.importTimes = new ImportTimes({
+    const importedSessions = {
       deps: this.deps,
       records: this.records,
       live: this.live,
-      update: (live, changes) => this.update(live, changes),
-      saveIndex: (sessionId) => this.saveIndex(sessionId),
-      touch: (sessionId) => this.touch(sessionId),
-    })
+      update: (live: Live, changes: Partial<SessionView>) => this.update(live, changes),
+      saveIndex: (sessionId: string) => this.saveIndex(sessionId),
+      touch: (sessionId: string) => this.touch(sessionId),
+    }
+    this.importTimes = new ImportTimes(importedSessions)
+    this.importTitles = new ImportTitles({ ...importedSessions, stopped: () => this.stopped })
     this.replays = new Replays({
       deps: this.deps,
       records: this.records,
@@ -2260,7 +2272,7 @@ export class SessionManager {
   }
 
   /** Whether the list is known in part only, so what no session refers to may still be needed. */
-  private get listIncomplete(): boolean {
+  get listIncomplete(): boolean {
     return this.deps.file.readOnly || this.deps.file.unreadable?.any === true
   }
 
@@ -4126,8 +4138,9 @@ export class SessionManager {
 
   /** Applies `patch` while maintaining step-to-child session links on plan entries. */
   private applyWithPlanLinks(live: Live, patch: Patch): { applied: boolean; changedPlan: boolean } {
-    const normalized = this.enrichPlanPatch(live, patch)
+    const normalized = this.planNotes.timed(live, this.enrichPlanPatch(live, patch))
     if (this.apply(live, normalized) === false) return { applied: false, changedPlan: false }
+    this.planNotes.applied(live, normalized)
     let changedPlan = changesPlan(live.thread, normalized)
     if (
       normalized.op === 'entry.add' &&
@@ -30920,7 +30933,8 @@ export class SessionManager {
           ? await this.botMentionGuidanceFor(live, mentionHandles)
           : null
         if (cancelledBeforePrompt()) return
-        let wire = carried
+        const plan = slash ? null : unfinishedPlan(live.thread, turn.entryId)
+        let wire = plan ? [{ type: 'text' as const, text: `${plan}\n\n` }, ...carried] : carried
         if (ahead) {
           live.record.memorySentTo = live.record.acpSessionId
           if (
@@ -30937,7 +30951,7 @@ export class SessionManager {
           this.dirtyBotContextSessions.delete(live.id)
           this.persist(live)
           const preamble = botMentionGuidance ? `${ahead}\n\n${botMentionGuidance}` : ahead
-          wire = [{ type: 'text', text: `${preamble}\n\n` }, ...carried]
+          wire = [{ type: 'text', text: `${preamble}\n\n` }, ...wire]
         } else {
           if (!slash && this.dirtyBotContextSessions.has(live.id)) {
             const botContext = await this.botMainContextFor(live.id, live.record)
@@ -46435,7 +46449,7 @@ export class SessionManager {
     return this.imports.listImportable(agentId, projectPath, cursor, allFolders)
   }
 
-  importSession(params: SessionImportParams): Promise<SessionSummary> {
+  importSession(params: TitledImportParams): Promise<SessionSummary> {
     return this.imports.importSession(params)
   }
 
