@@ -120,6 +120,7 @@ import {
   useContextReading,
   useShownCacheHit,
 } from './context-reading'
+import { NamedModelMark } from './model-mark'
 import type { ThemedTrigger } from '@renderer/features/theme-components/active'
 import { LimitsPart } from '@renderer/features/usage/limits-part'
 import { agentName } from '@renderer/stores/agents'
@@ -1109,7 +1110,7 @@ function ContextPart({
           {model && (
             <span className="kettu-ctx__model" title={model}>
               <span className="kettu-ctx__model-icon">
-                <AgentMark agent={agentId} size={12} />
+                <NamedModelMark name={model} agentId={agentId} size={12} />
               </span>
               <span>{model}</span>
             </span>
