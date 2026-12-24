@@ -63,6 +63,7 @@ import {
   dropUnsaved,
   keepPendingDeck,
   keepUnsaved,
+  unsavedAt,
   useArtifactUnsavedStore,
 } from '@renderer/stores/artifact-unsaved'
 import { type ViewerMode } from '@renderer/stores/artifact-viewer'
@@ -72,6 +73,7 @@ import { compareTool, type CompareSwitch } from './compare-dock'
 import type { PlaceAsk, SheetWalk } from './change-walk'
 import { sheetSave } from './sheet-save'
 import { useSheetUnsaved } from './unsaved'
+import { CLIENT } from './viewer-edits'
 import { RowMarks } from './row-marks'
 import { SaveChip } from './tool-parts'
 import { FrameLink } from './frame-link'
@@ -408,6 +410,7 @@ export function DeckSheet({
   useEffect(() => {
     if (!deck) return
     const state: DeckState = {
+      client: CLIENT,
       slide: current,
       mode: latest ? mode : 'view',
       version,
@@ -504,8 +507,14 @@ export function DeckSheet({
               })
             }
           } else if (report.kept !== undefined) {
-            pendingKeptRef.current = report.kept.length > 0 ? report.kept : null
-            if (report.kept.length === 0) dropUnsaved(id, 'slides')
+            if (report.kept.length > 0) pendingKeptRef.current = report.kept
+            // Typed on after a save failed: what is kept is the newest.
+            if (report.kept.length > 0 && unsavedAt(id, 'slides')) {
+              keepUnsaved(id, {
+                kind: 'slides',
+                kept: report.kept.map((item) => ({ ...item, autoSave: false })),
+              })
+            }
           }
           reportSaveState(report.state, Boolean(report.kept && report.kept.length > 0), report.held)
       }

@@ -396,12 +396,12 @@ export class ArtifactStore {
       at: this.now(),
     })
     if (options.notify === 'if-active') {
-      if (this.accountEpoch === epoch) this.versioned(input.id, version, input.author)
+      if (this.accountEpoch === epoch) this.versioned(input.id, version)
     } else if (
       options.ownerAccountId === null ||
       this.currentAccountId === options.ownerAccountId
     ) {
-      this.versioned(input.id, version, input.author)
+      this.versioned(input.id, version)
     }
     return { version }
   }
@@ -659,7 +659,7 @@ export class ArtifactStore {
 
   /**
    * A new version from `baseVersion`, which must be the latest: its files with `changes` made, the
-   * others as they were. `author` null is the user.
+   * others as they were. `author` null is the user, whose window `client` names where it is known.
    */
   async write(
     input: {
@@ -672,10 +672,11 @@ export class ArtifactStore {
       declaration?: Declaration
       type?: ArtifactTypeInfo | null
       unchecked?: string[]
+      client?: string
     } & Reach &
       Editing,
   ): Promise<{ version: number }> {
-    const { project, editor, focus, doing, ...rest } = input
+    const { project, editor, focus, doing, client, ...rest } = input
     checkCanvasFileSize(input.changes, input.type)
     const accountId = this.currentAccountId
     const epoch = this.accountEpoch
@@ -695,7 +696,8 @@ export class ArtifactStore {
       focus ? { doing: doing ?? 'write', focus } : undefined,
       pieces,
     )
-    this.versioned(input.id, version, input.author)
+    if (client !== undefined) this.edits.landed(input.id, client)
+    this.versioned(input.id, version)
     return { version }
   }
 
@@ -730,12 +732,11 @@ export class ArtifactStore {
     const pieces = editor ? await this.written(input.id, version) : []
     if (this.accountEpoch !== epoch) return { version }
     this.used(input.id, editor, true, undefined, pieces)
-    this.versioned(input.id, version, input.author)
+    this.versioned(input.id, version)
     return { version }
   }
 
-  private versioned(id: string, version: number, author: string | null): void {
-    if (author === null) this.edits.versioned(id)
+  private versioned(id: string, version: number): void {
     this.deps.changed()
     const highest = this.notifiedVersion.get(id) ?? 0
     if (version <= highest) return
@@ -1050,6 +1051,7 @@ export class ArtifactStore {
     path: string
     offset: number
     change: ElementChange
+    client?: string
   }): Promise<{ version: number }> {
     const found = await this.get(input.id)
     this.refuseDeleted(found)
@@ -1088,6 +1090,7 @@ export class ArtifactStore {
       pages: input.path === ARTIFACT_ENTRY ? countPages(edited) : found.version.pages,
       author: null,
       note: null,
+      client: input.client,
     })
   }
 
@@ -1106,6 +1109,7 @@ export class ArtifactStore {
     baseVersion: number
     path: string
     values: Record<string, ParamValue>
+    client?: string
   }): Promise<{ version: number }> {
     const found = await this.get(input.id)
     this.refuseDeleted(found)
@@ -1130,6 +1134,7 @@ export class ArtifactStore {
       pages: found.version.pages,
       author: null,
       note: null,
+      client: input.client,
     })
   }
 

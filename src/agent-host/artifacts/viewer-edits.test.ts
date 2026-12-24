@@ -3,13 +3,17 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { CANVAS_FILE } from '@shared/canvas-doc'
+import { contentNamespace } from '@shared/artifact-runtime/content'
+import type { CapabilityTransport } from '@shared/artifact-runtime/capabilities'
 import type { ArtifactTypeName } from '@shared/artifact-types'
 import { startThreadService } from '../threads/service'
 import { ThreadStoreError, type ThreadStore } from '../threads/store'
 import { ArtifactStore } from './store'
 import { ArtifactTools } from './tools'
 import { ArtifactTypes } from './types/registry'
+import { contentCapability } from './types/capability'
 import { writeContent } from './types/writes'
+import type { CapabilityContext } from './runtime/dispatcher'
 import { saveFirst } from './viewer-edits'
 
 const closers: (() => Promise<void>)[] = []
@@ -117,8 +121,8 @@ async function fixture(waitMs = 2_000) {
     ).toString('utf8')
   }
   const types = new ArtifactTypes()
-  const write = (id: string, baseVersion: number, text: string) =>
-    writeContent(store, types, { id, baseVersion, text })
+  const write = (id: string, baseVersion: number, text: string, client?: string) =>
+    writeContent(store, types, { id, baseVersion, text, client })
   return { store, clock, asked, call, typed, holds, textAt, write }
 }
 
@@ -248,13 +252,71 @@ describe('an export right after an edit in an open viewer', () => {
     holds(id, 'window', null)
     const asked = saveFirst(store, id)
     store.portClosed('port-window')
-    await write(id, 1, 'As it closed\n')
+    await write(id, 1, 'As it closed\n', 'window')
     expect(await asked).toEqual({ version: 2, unsaved: null })
 
     holds(id, 'window', null)
     store.edits.report(id, 'port-window', 'window', 'left')
     expect(await saveFirst(store, id)).toEqual({ version: 2, unsaved: 'no_answer' })
     expect(await saveFirst(store, id)).toEqual({ version: 2, unsaved: null })
+  })
+})
+
+describe('a window that went away with edits', () => {
+  it("counts only its own save, not another window's or a version restored", async () => {
+    const { store, call, typed, holds, write } = await fixture(20)
+    const id = await typed('document', 'document.md', 'Start\n')
+    for (const client of ['gone', 'also-gone', 'open']) holds(id, client, null)
+    store.edits.report(id, 'port-gone', 'gone', 'left')
+    store.edits.report(id, 'port-also-gone', 'also-gone', 'left')
+
+    await write(id, 1, 'Of the open one\n', 'open')
+    store.edits.report(id, 'port-open', 'open', 'saved')
+    await write(id, 2, 'Of one not named\n')
+    await store.restore({ id, version: 1, baseVersion: 3, author: null })
+    await write(id, 4, 'Of one of the two\n', 'also-gone')
+    expect(await saveFirst(store, id)).toEqual({ version: 5, unsaved: 'no_answer' })
+
+    holds(id, 'gone', null)
+    store.edits.report(id, 'port-gone', 'gone', 'left')
+    await write(id, 5, 'Its own\n', 'gone')
+    expect(await saveFirst(store, id)).toEqual({ version: 6, unsaved: null })
+
+    const { id: page } = await call('create_artifact', { title: 'Page', html: PAGE })
+    holds(page, 'gone', null)
+    store.edits.report(page, 'port-gone', 'gone', 'left')
+    const change = { style: null, text: 'After' }
+    const edit = { id: page, path: 'index.html', offset: PAGE.indexOf('<h1>'), change }
+    await store.editElement({ ...edit, baseVersion: 1, client: 'open' })
+    expect(store.edits.has(page)).toBe(true)
+    await store.editElement({ ...edit, baseVersion: 2, client: 'gone' })
+    expect(store.edits.has(page)).toBe(false)
+  })
+
+  it('is named by the viewer that writes, where the host takes the name', async () => {
+    const { store, typed, holds } = await fixture()
+    const id = await typed('document', 'document.md', 'Start\n')
+    holds(id, 'gone', null)
+    store.edits.report(id, 'port-gone', 'gone', 'left')
+    const handler = contentCapability({ store, types: new ArtifactTypes() })
+    const ctx = { artifactId: id, version: 1 } as CapabilityContext
+    const calls: string[] = []
+    const viewer = (ops: readonly string[]) =>
+      contentNamespace(ops, {
+        call: (_: string, op: string, args: unknown) => {
+          calls.push(op)
+          return handler.call(ctx, op, args)
+        },
+      } as unknown as CapabilityTransport)!
+    // A host from before it takes the write as ever.
+    await viewer(['read', 'write']).write(1, 'One\n', undefined, 'gone')
+    expect(store.edits.has(id)).toBe(true)
+    await expect(
+      handler.call(ctx, 'writeAs', { baseVersion: 2, text: 'x', client: 'a b' }),
+    ).rejects.toMatchObject({ code: 'invalid' })
+    await viewer(handler.ops).write(2, 'Two\n', undefined, 'gone')
+    expect(store.edits.has(id)).toBe(false)
+    expect(calls).toEqual(['write', 'writeAs'])
   })
 })
 

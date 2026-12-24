@@ -171,7 +171,7 @@ export function DrivenDeck({
   asksRef: RefObject<(ask: DeckAsk) => void>
 }) {
   const { t } = useTranslation('viewers')
-  const source = useSource(config, state.version)
+  const source = useSource(config, state.version, state.client)
   const deck = useMemo(() => deckOf(source.loaded?.text), [source.loaded?.text])
   const version = source.loaded?.version ?? config.version
   const count = deck?.slides.length ?? 0

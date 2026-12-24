@@ -33,7 +33,7 @@ import { officeFileProblem } from '@shared/artifact-office-file'
 import { checkedStyle, EDIT_TEXT_CHARS } from '@shared/artifact-runtime/page-messages'
 import { parseArtifactPosition } from '@shared/artifact-positions'
 import { PARAMS_MAX, type ParamValue } from '@shared/artifact-params'
-import { EDITS_STATES } from '@shared/artifact-edits'
+import { EDITS_STATES, isEditsClient } from '@shared/artifact-edits'
 import { type CanvasOp, parseCanvasOps, CanvasError } from '@shared/canvas-doc'
 import { EXPORT_FORMATS, type ArtifactExportFormat } from '@shared/artifact-types'
 import { SHEET_LIMITS, type SheetResults } from '@shared/artifact-sheet'
@@ -53,6 +53,16 @@ function knownTypes(o: Fields): { types?: string[] } {
     throw invalidParams('types must be a list of artifact types')
   }
   return { types: types as string[] }
+}
+
+/** The window that saves, where it says. */
+function editsClient(o: Fields): { client?: string } {
+  const { client } = o
+  if (client === undefined) return {}
+  if (typeof client !== 'string' || !isEditsClient(client)) {
+    throw invalidParams('client must name a window')
+  }
+  return { client }
 }
 
 /** Checks the parameters of the `artifacts.*` methods. */
@@ -224,6 +234,7 @@ export function artifactsValidators(platform: Platform): ValidatorsOf<'artifacts
         offset: offset(o, 'offset'),
         style,
         text: text as string | null,
+        ...editsClient(o),
       }
     },
     'artifacts.view': (params) => {
@@ -273,6 +284,7 @@ export function artifactsValidators(platform: Platform): ValidatorsOf<'artifacts
         baseVersion: version(o, 'baseVersion'),
         path: htmlPath(o, 'path'),
         values: values as Record<string, ParamValue>,
+        ...editsClient(o),
       }
     },
     'artifacts.canvas': artifact,

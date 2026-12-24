@@ -118,6 +118,7 @@ export class Artifacts {
     pick: new ReportLimit(SELECT_RATES.pick),
     anchor: new ReportLimit(SELECT_RATES.anchor),
     save: new ReportLimit(SELECT_RATES.save),
+    kept: new ReportLimit(SELECT_RATES.kept),
   }
   private readonly errors = new ReportLimit(PAGE_ERRORS_PER_SECOND)
   /** The origin ids whose latest version declares what reads beyond the page, as last served. */

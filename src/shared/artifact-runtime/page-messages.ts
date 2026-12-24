@@ -147,25 +147,40 @@ export interface SelectMessage {
   scroll?: PageScrollReport
 }
 
-/** The most bytes `message` may be, still unchecked: more for copied cells than for the rest. */
+/**
+ * The most bytes `message` may be, still unchecked: more for copied cells and for what an editor
+ * could not save than for the rest.
+ */
 export function pageMessageLimit(message: unknown): number {
-  const book = isRecord(message) ? message.book : null
-  return isRecord(book) && book.t === 'copy' ? COPY_MESSAGE_BYTES : MESSAGE_BYTES
+  if (!isRecord(message)) return MESSAGE_BYTES
+  const { book, doc, deck } = message
+  const long =
+    (isRecord(book) && (book.t === 'copy' || book.t === 'kept')) ||
+    (isRecord(doc) && doc.t === 'kept') ||
+    // A deck reports each text that waits, whole.
+    (isRecord(deck) && deck.t === 'save')
+  return long ? COPY_MESSAGE_BYTES : MESSAGE_BYTES
 }
 
 /** How a frame's messages are counted, each kind on its own. */
-export type SelectRate = 'pick' | 'anchor' | 'save'
+export type SelectRate = 'pick' | 'anchor' | 'save' | 'kept'
 
 /**
  * The messages of each kind a frame may send in a second; more are dropped. An editor reports how
  * its changes save apart from the rest, which quick typing uses up: with a save's report dropped,
  * an export would wait for a save that is done, or take a version without the last changes.
  */
-export const SELECT_RATES: Record<SelectRate, number> = { pick: 20, anchor: 70, save: 70 }
+export const SELECT_RATES: Record<SelectRate, number> = {
+  pick: 20,
+  anchor: 70,
+  save: 70,
+  kept: 20,
+}
 
 export function selectRate({ anchor, scroll, doc, deck, book }: SelectMessage): SelectRate {
   if (anchor !== undefined || scroll !== undefined) return 'anchor'
-  return (doc ?? deck ?? book)?.t === 'save' ? 'save' : 'pick'
+  const t = (doc ?? deck ?? book)?.t
+  return t === 'save' || t === 'kept' ? t : 'pick'
 }
 
 /**

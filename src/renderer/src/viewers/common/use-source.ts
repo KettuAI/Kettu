@@ -28,7 +28,12 @@ export interface ContentSource {
   latest: () => Promise<Loaded | null>
 }
 
-export function useSource(config: ViewerConfig, wanted: number | null): ContentSource {
+/** `client` is the window that drives the viewer, which its writes name. */
+export function useSource(
+  config: ViewerConfig,
+  wanted: number | null,
+  client?: string,
+): ContentSource {
   const [loaded, setLoaded] = useState<Loaded | null>(null)
   const [failed, setFailed] = useState(false)
   const [head, setHead] = useState<number | null>(null)
@@ -62,7 +67,11 @@ export function useSource(config: ViewerConfig, wanted: number | null): ContentS
       if (!text) {
         text = content.read(version).then(
           (read) => read.text,
-          () => null,
+          () => {
+            // Asked for again, it is read again.
+            texts.current.delete(version)
+            return null
+          },
         )
         texts.current.set(version, text)
       }
@@ -97,7 +106,7 @@ export function useSource(config: ViewerConfig, wanted: number | null): ContentS
     async (base: number, text: string, files?: readonly ContentFile[]): Promise<WriteResult> => {
       if (!content) return { ok: false, code: 'failed' }
       try {
-        const { version } = await content.write(base, text, files)
+        const { version } = await content.write(base, text, files, client)
         texts.current.set(version, Promise.resolve(text))
         setLoaded({ version, text })
         setHead(version)
@@ -110,7 +119,7 @@ export function useSource(config: ViewerConfig, wanted: number | null): ContentS
         }
       }
     },
-    [content],
+    [content, client],
   )
 
   const latest = useCallback(async (): Promise<Loaded | null> => {
