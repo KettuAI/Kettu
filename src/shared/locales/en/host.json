@@ -971,6 +971,17 @@
       "tooLarge": "{{path}} is too large to revert one change at a time",
       "encodingMismatch": "Cannot revert one change because HEAD and the working tree use different encodings: {{path}}"
     },
+    "partialCommit": {
+      "stale": "{{path}} changed since you viewed the diff, so nothing was committed. Review it again and retry.",
+      "invalidPath": "Not a valid repository file path: {{path}}",
+      "symlink": "Cannot partially commit a symbolic link or a path through one: {{path}}",
+      "notRegularFile": "{{path}} is not a regular file and must be committed as a whole",
+      "tooLarge": "{{path}} is too large to commit in part",
+      "binary": "Binary files must be committed as a whole: {{path}}",
+      "encodingMismatch": "Cannot commit part of {{path}} because HEAD and the working tree use different encodings",
+      "noChanges": "Select at least one change in {{path}} to commit",
+      "duplicatePath": "Duplicate partial commit entry for {{path}}"
+    },
     "notRepositoryName": "Not a repository name: {{name}}",
     "noPullRequestUrl": "gh did not print the new pull request's URL",
     "notPullRequestUrl": "Not a GitHub pull request URL: {{url}}",

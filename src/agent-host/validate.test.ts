@@ -8663,4 +8663,150 @@ describe('static model provider requests', () => {
       amend({ projectPath: 'relative', message: 'ok', paths: ['a'], expectedHead: head }),
     )
   })
+
+  it('validates partialFiles strictly on git.commitChanges, git.amendCommit, and git.commitMessage (#11097)', () => {
+    const commit = posix['git.commitChanges']
+    const amend = posix['git.amendCommit']
+    const msg = posix['git.commitMessage']
+    const head = 'a'.repeat(40)
+    const oldVer = 'b'.repeat(64)
+    const newVer = 'c'.repeat(64)
+    const change = {
+      oldStart: 1,
+      oldCount: 1,
+      newStart: 1,
+      newCount: 2,
+      contentHash: 'd'.repeat(64),
+    }
+    const validPartial = {
+      path: 'src/app.ts',
+      oldPath: null,
+      oldVersion: oldVer,
+      newVersion: newVer,
+      changes: [change],
+      extra: 'stripped',
+    }
+    const expectedPartial = {
+      path: 'src/app.ts',
+      oldPath: null,
+      oldVersion: oldVer,
+      newVersion: newVer,
+      changes: [change],
+    }
+
+    expect(
+      commit({
+        projectPath: '/repo',
+        message: 'feat: partial',
+        paths: ['src/app.ts', 'other.ts'],
+        partialFiles: [validPartial],
+      }),
+    ).toEqual({
+      projectPath: '/repo',
+      message: 'feat: partial',
+      paths: ['src/app.ts', 'other.ts'],
+      partialFiles: [expectedPartial],
+    })
+    expect(
+      amend({
+        projectPath: '/repo',
+        message: 'feat: amend partial',
+        paths: ['src/app.ts'],
+        expectedHead: head,
+        partialFiles: [{ ...validPartial, oldVersion: null }],
+      }),
+    ).toEqual({
+      projectPath: '/repo',
+      message: 'feat: amend partial',
+      paths: ['src/app.ts'],
+      expectedHead: head,
+      partialFiles: [{ ...expectedPartial, oldVersion: null }],
+    })
+    expect(
+      msg({
+        projectPath: '/repo',
+        paths: ['src/app.ts'],
+        partialFiles: [validPartial],
+      }),
+    ).toEqual({
+      projectPath: '/repo',
+      paths: ['src/app.ts'],
+      partialFiles: [expectedPartial],
+    })
+    // Empty partialFiles array is omitted cleanly.
+    expect(
+      commit({ projectPath: '/repo', message: 'ok', paths: ['src/app.ts'], partialFiles: [] }),
+    ).toEqual({ projectPath: '/repo', message: 'ok', paths: ['src/app.ts'] })
+
+    // Partial file must appear in paths.
+    rejects(() =>
+      commit({
+        projectPath: '/repo',
+        message: 'ok',
+        paths: ['other.ts'],
+        partialFiles: [validPartial],
+      }),
+    )
+    // Duplicate partial paths rejected.
+    rejects(() =>
+      commit({
+        projectPath: '/repo',
+        message: 'ok',
+        paths: ['src/app.ts'],
+        partialFiles: [validPartial, validPartial],
+      }),
+    )
+    // Both versions null rejected.
+    rejects(() =>
+      commit({
+        projectPath: '/repo',
+        message: 'ok',
+        paths: ['src/app.ts'],
+        partialFiles: [{ ...validPartial, oldVersion: null, newVersion: null }],
+      }),
+    )
+    // Malformed SHA-256 version rejected.
+    rejects(() =>
+      commit({
+        projectPath: '/repo',
+        message: 'ok',
+        paths: ['src/app.ts'],
+        partialFiles: [{ ...validPartial, oldVersion: 'not-sha' }],
+      }),
+    )
+    // Empty or malformed changes rejected.
+    rejects(() =>
+      commit({
+        projectPath: '/repo',
+        message: 'ok',
+        paths: ['src/app.ts'],
+        partialFiles: [{ ...validPartial, changes: [] }],
+      }),
+    )
+    rejects(() =>
+      msg({
+        projectPath: '/repo',
+        paths: ['src/app.ts'],
+        partialFiles: [{ ...validPartial, changes: [{ ...change, oldCount: 0, newCount: 0 }] }],
+      }),
+    )
+    // Non-array partialFiles or path traversal rejected.
+    rejects(() =>
+      amend({
+        projectPath: '/repo',
+        message: 'ok',
+        paths: ['src/app.ts'],
+        expectedHead: head,
+        partialFiles: 'bad',
+      }),
+    )
+    rejects(() =>
+      commit({
+        projectPath: '/repo',
+        message: 'ok',
+        paths: ['src/app.ts'],
+        partialFiles: [{ ...validPartial, oldPath: '../escape.ts' }],
+      }),
+    )
+  })
 })

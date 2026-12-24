@@ -339,6 +339,7 @@
       "unavailable": "This session can't receive messages right now."
     },
     "revertChange": "Revert this change",
+    "includeInCommit": "Include in commit",
     "reverted": "Change reverted",
     "undoRevert": "Undo",
     "revertUnsaved": "Unsaved edits in the editor — save before reverting",

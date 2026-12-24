@@ -31,6 +31,43 @@ export interface DiffSideVersions {
   newVersion: string | null
 }
 
+/**
+ * Selects a non-empty subset of changes in a single working-tree file for partial commit, amend,
+ * or commit message generation, pinned to the exact raw-byte versions the user reviewed.
+ */
+export interface PartialFileCommit {
+  /** Repository-relative path of the file in the working tree. */
+  path: string
+  /** Previous repository-relative path when the file was renamed, else null. */
+  oldPath: string | null
+  /** Raw-byte SHA-256 of the old side (`HEAD`), or null for a new/untracked file. */
+  oldVersion: string | null
+  /** Raw-byte SHA-256 of the working-tree file, or null for a deleted file. */
+  newVersion: string | null
+  /** Ordered, non-overlapping ticked change blocks to include in the commit. */
+  changes: DiffChangeRef[]
+}
+
+/** Parameters for `git.commitMessage` with optional per-file partial change selections. */
+export interface GitCommitMessageParams {
+  projectPath: string
+  paths: string[]
+  partialFiles?: PartialFileCommit[]
+}
+
+/** Parameters for `git.commitChanges` with optional per-file partial change selections. */
+export interface GitCommitChangesParams {
+  projectPath: string
+  message: string
+  paths: string[]
+  partialFiles?: PartialFileCommit[]
+}
+
+/** Parameters for `git.amendCommit` with optional per-file partial change selections. */
+export interface GitAmendCommitParams extends GitCommitChangesParams {
+  expectedHead: string
+}
+
 /** Opaque identifier and post-revert file version returned after reverting one change. */
 export interface DiffRevertOutcome {
   /** SHA-256 hex digest of the working-tree file after reverting the change. */
@@ -47,6 +84,12 @@ export interface DiffUndoRevertOutcome {
 
 export const SHA256_HEX_RE = /^[0-9a-f]{64}$/
 export const UNDO_TOKEN_RE = /^[0-9a-f]{32}$/
+/** Maximum partial files accepted in a single commit or commit-message request. */
+export const PARTIAL_COMMIT_MAX_FILES = 500
+/** Maximum change locators accepted per partial file in a single request. */
+export const PARTIAL_COMMIT_MAX_CHANGES_PER_FILE = 10_000
+/** Maximum total change locators accepted across all partial files in a single request. */
+export const PARTIAL_COMMIT_MAX_TOTAL_CHANGES = 50_000
 
 const UTF8_ENCODER = new TextEncoder()
 const HASH_DOMAIN = 'kettu:diff-change:v1\0'
@@ -232,4 +275,42 @@ export function diffChangeIdentityKeys(
     counts.set(ch.contentHash, seen + 1)
     return `${ch.contentHash}:${seen}`
   })
+}
+
+export type ReconciledChangeSelection =
+  { kind: 'all' } | { kind: 'none' } | { kind: 'partial'; excludedKeys: string[] }
+
+/**
+ * Reconciles previously unticked change keys against a freshly parsed diff of the same file.
+ * Changes whose content-hash occurrence key is still present stay unticked; new or modified
+ * changes start ticked. When no unticked changes remain, returns `'all'`; when every remaining
+ * change is unticked (and at least one change exists), returns `'none'`.
+ */
+export function reconcileExcludedChanges(
+  nextKeys: readonly string[],
+  prevExcludedKeys: readonly string[],
+): ReconciledChangeSelection {
+  if (nextKeys.length === 0 || prevExcludedKeys.length === 0) return { kind: 'all' }
+  const prev = new Set(prevExcludedKeys)
+  const kept = nextKeys.filter((key) => prev.has(key))
+  if (kept.length === 0) return { kind: 'all' }
+  if (kept.length >= nextKeys.length) return { kind: 'none' }
+  return { kind: 'partial', excludedKeys: kept }
+}
+
+/**
+ * Returns the ordered subset of `changes` whose occurrence key is not in `excludedKeys`.
+ */
+export function selectIncludedChanges(
+  changes: readonly DiffChangeRef[],
+  keys: readonly string[],
+  excludedKeys: readonly string[],
+): DiffChangeRef[] {
+  if (excludedKeys.length === 0) return [...changes]
+  const excluded = new Set(excludedKeys)
+  const out: DiffChangeRef[] = []
+  for (let i = 0; i < changes.length; i++) {
+    if (!excluded.has(keys[i]!)) out.push(changes[i]!)
+  }
+  return out
 }
