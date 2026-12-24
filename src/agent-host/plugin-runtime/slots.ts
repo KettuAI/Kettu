@@ -122,8 +122,11 @@ type Failure = { ok: false; error: PluginViewError }
 
 const NOT_FOUND: Failure = { ok: false, error: { code: 'not_found' } }
 
-/** The bytes of a file a script gives, as it may write them. */
-const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
+/** Whether the window's `atob` can decode it; the `=` at its end may be left out. */
+function isBase64(text: string): boolean {
+  const bare = text.length % 4 === 0 ? text.replace(/={1,2}$/, '') : text
+  return bare.length % 4 !== 1 && /^[A-Za-z0-9+/]*$/.test(bare)
+}
 
 export class PluginSlots {
   constructor(private readonly deps: PluginSlotsDeps) {}
@@ -405,7 +408,7 @@ function parseFilePart(value: unknown): {
   if (plain !== undefined && plain !== '' && !/^\.+$/.test(plain)) out.name = plain
   if (typeof o.text === 'string') out.content = { text: o.text }
   else if (typeof o.base64 === 'string') {
-    if (!BASE64.test(o.base64)) return bad('base64', 'is not base64')
+    if (!isBase64(o.base64)) return bad('base64', 'is not base64')
     out.content = { base64: o.base64 }
   } else if (o.text !== undefined || o.base64 !== undefined) return bad('text', 'must be text')
   return out

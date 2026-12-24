@@ -85,6 +85,11 @@ export class PlaceFiles {
         bytes = offset >= size ? Buffer.alloc(0) : await readBytesAt(handle, offset, length)
       }
       const part = cut(bytes, as, offset + bytes.length >= size, spot.shown)
+      if (part.length === 0 && bytes.length > 0) {
+        throw new FileError(
+          'length is too short for the character at offset: pass 4 or more, the most bytes one takes',
+        )
+      }
       const end = offset + part.length
       return {
         path: spot.shown,
