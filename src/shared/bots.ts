@@ -54,7 +54,6 @@ import {
 import type { PluginSetting, PluginTexts } from './plugins'
 import {
   askingModeForScope,
-  isPermissionScope,
   isTimeLimit,
   type PermissionScope,
   type RoutineRequestSource,
@@ -70,6 +69,8 @@ import type {
 } from './thread'
 
 export { normalizeBotRelocation, type BotRelocationInfo } from './bot-relocation'
+export type { BotCardFields } from './bot-card-fields'
+import type { BotToolFields, BotToolsEdit, BotToolSet } from './bot-tools'
 import { cutText } from './whole-text'
 
 /** The twelve flat origami animals a preset avatar draws (never an agent vendor's logo). */
@@ -1754,7 +1755,7 @@ export function normalizeBotChats(
 }
 
 /** Bot configuration persisted in <userData>/bots/<botId>/bot.json. */
-export interface Bot {
+export interface Bot extends BotToolFields {
   id: string
   name: string
   /** Unique lowercase handle used for @mentions and external channel routing. */
@@ -1939,7 +1940,7 @@ export interface BotChannelReplyWait {
 }
 
 /** Payload for creating a new Bot. */
-export interface BotDraft {
+export interface BotDraft extends BotToolFields {
   name: string
   handle?: string
   description?: string
@@ -1969,6 +1970,10 @@ export interface BotDraft {
 
 /** Partial update payload for an existing Bot. */
 export interface BotChanges {
+  /** What it carries of its own, changed item by item. */
+  toolsEdit?: BotToolsEdit
+  /** Whether it also takes what is installed on the computer for all sessions. */
+  installedTools?: boolean
   name?: string
   handle?: string
   description?: string
@@ -2159,6 +2164,8 @@ export function appendIgnoredRemoteSessionId(
 /** Single work dispatch / offline pending item recorded in the Home Host ledger. */
 export interface BotRequest {
   id: string
+  /** The Bot's skills and servers the target computer does not have, so the work went without. */
+  missingTools?: string[]
   botId: string
   title: string
   prompt: string
@@ -2573,29 +2580,6 @@ export function botSessionTitle(
 /** Controlled MCP self-management actions (always require user confirmation card). */
 export type BotChangeAction = 'create' | 'update' | 'delete' | 'role_edit'
 
-/** Snapshot of Bot fields shown on a confirmation card. */
-export interface BotCardFields {
-  name: string
-  handle: string
-  description: string
-  avatar: BotAvatar
-  agentId: AgentId
-  model: string | null
-  effort: string | null
-  grants?: BotGrant[]
-  authorizedHosts?: BotAuthorizedHost[]
-  unassignedTargetPolicy?: BotUnassignedTargetPolicy
-  targetMode?: BotTargetMode
-  targets: BotTargetRef[]
-  scope: PermissionScope
-  limits: BotLimits
-  /** Whether this Bot's new project work sessions default to appearing in outer Projects. */
-  showWorkInProjects?: boolean
-  roleMarkdown?: string
-  /** Delete action only: keep historical work sessions as normal project sessions (default true). */
-  keepSessions?: boolean
-}
-
 /** Why the host refused a Bot change, when it is one a card can word itself. */
 export type BotChangeFailReason =
   | 'handle_taken'
@@ -2819,6 +2803,8 @@ export type BotRemoteCall =
       from?: FromSession
       /** How the work delivers its change, which the session there is told as on the home computer. */
       context?: string
+      /** The Bot's skills and servers; a computer too old to read it gives the session all of its own. */
+      tools?: BotToolSet
     }
   | { kind: 'check_folder'; hostId: string; path: string }
   | ({
@@ -2910,6 +2896,8 @@ export type BotRemoteAnswer =
       /** `unsure`: a message sent again did not go, since its computer cannot tell a repeat. */
       code: 'offline' | 'timeout' | 'not_found' | 'outdated' | 'unsure' | 'failed'
       message: string
+      /** No answer came because macOS paused the app that holds the connections. */
+      paused?: true
       /** The computer was not connected, so the call never left this one. */
       unsent?: true
     }
@@ -5051,42 +5039,6 @@ export function normalizeBotLimits(partial?: Partial<BotLimits>): BotLimits {
     ),
     ...(inactivityLimitMinutes !== null ? { inactivityLimitMinutes } : {}),
   }
-}
-
-/** Validates a BotCardFields snapshot used by thread entries and MCP tools. */
-export function isBotCardFields(value: unknown): value is BotCardFields {
-  if (typeof value !== 'object' || value === null) return false
-  const o = value as Record<string, unknown>
-  return (
-    typeof o.name === 'string' &&
-    o.name.length > 0 &&
-    o.name.length <= BOT_NAME_CHARS &&
-    isBotHandle(o.handle) &&
-    typeof o.description === 'string' &&
-    o.description.length <= BOT_DESCRIPTION_CHARS &&
-    isBotAvatar(o.avatar) &&
-    isAgentId(o.agentId) &&
-    (o.model === null || typeof o.model === 'string') &&
-    (o.effort === null || typeof o.effort === 'string') &&
-    (o.grants === undefined ||
-      (Array.isArray(o.grants) &&
-        o.grants.length <= BOT_MAX_GRANTS &&
-        o.grants.every(isBotGrant))) &&
-    (o.authorizedHosts === undefined ||
-      (Array.isArray(o.authorizedHosts) &&
-        o.authorizedHosts.length <= BOT_MAX_AUTHORIZED_HOSTS &&
-        o.authorizedHosts.every(isBotAuthorizedHost))) &&
-    (o.unassignedTargetPolicy === undefined ||
-      isBotUnassignedTargetPolicy(o.unassignedTargetPolicy)) &&
-    (o.targetMode === undefined || isBotTargetMode(o.targetMode)) &&
-    Array.isArray(o.targets) &&
-    o.targets.length <= BOT_MAX_TARGETS &&
-    o.targets.every(isBotTargetRef) &&
-    isPermissionScope(o.scope) &&
-    isBotLimits(o.limits) &&
-    (o.roleMarkdown === undefined || typeof o.roleMarkdown === 'string') &&
-    (o.keepSessions === undefined || typeof o.keepSessions === 'boolean')
-  )
 }
 
 /** Extracts the target Bot handle and remaining text from a leading `@handle` message. */

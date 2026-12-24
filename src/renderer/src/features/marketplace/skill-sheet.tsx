@@ -24,7 +24,7 @@ export function SkillSheetHost() {
   const head = useSkillAsks((s) => s.queue.entries[0] ?? null)
   if (!head) return null
   const done = () => useSkillAsks.setState((s) => ({ queue: settleGet(s.queue, head) }))
-  const scope = scopeOfHost(head.hostId)
+  const scope = { ...scopeOfHost(head.hostId), forBot: head.forBot }
   return (
     <HostScopeContext.Provider value={scope}>
       <SkillSheet key={keyOf(head)} skill={head} scope={scope} onDone={done} />
@@ -91,14 +91,16 @@ function SkillSheet({
           ) : (
             <Line icon={InformationCircleIcon} title={t('get.skillSheet.noTools')} />
           )}
-          <Group heading={`${t('get.skillSheet.agents')} · ${t('get.skillSheet.agentsWhen')}`}>
-            <AgentPicker
-              value={agents}
-              onChange={setAgents}
-              label={t('get.skillSheet.agents')}
-              forSkills
-            />
-          </Group>
+          {!scope.forBot && (
+            <Group heading={`${t('get.skillSheet.agents')} · ${t('get.skillSheet.agentsWhen')}`}>
+              <AgentPicker
+                value={agents}
+                onChange={setAgents}
+                label={t('get.skillSheet.agents')}
+                forSkills
+              />
+            </Group>
+          )}
         </div>
         <div className="mx-sheet-foot">
           <span className="mx-sheet-foot__note">

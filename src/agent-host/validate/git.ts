@@ -229,7 +229,11 @@ export function worktreeRequest(value: unknown, platform: Platform): SessionCrea
     if (o.base !== undefined || o.branch !== undefined || o.repositories !== undefined) {
       throw invalidParams('worktree.path cannot be combined with base, branch, or repositories')
     }
-    return { path: absolutePath(o, 'path', platform) }
+    const target = absolutePath(o, 'path', platform)
+    if (/(?:^|[\\/])\.\.(?:$|[\\/])/.test(target)) {
+      throw invalidParams('worktree.path must not contain ".." traversal segments')
+    }
+    return { path: target }
   }
   const branch = o.branch === undefined ? undefined : checkWorktreeBranch(string(o, 'branch', 100))
   const repositories =

@@ -745,9 +745,10 @@ A sub-agent at work for this session, which opens as a session of its own.
 | `name` | text | Its title |
 | `about` | text | What it was asked to do (may be missing) |
 | `model` | text | Its model (may be missing) |
+| `effort` | text | How hard its model thinks, such as `High` (may be missing) |
 | `tools` | number | Number of tool calls (may be missing) |
 | `seconds` | number | Seconds it has worked (may be missing) |
-| `meta` | text | The model, the tools and the time in one line, or that it waits for you |
+| `meta` | text | The model with its effort, then the tools and the time, or that it waits for you, in one line |
 
 | Action | What a press does |
 | --- | --- |

@@ -723,12 +723,58 @@ describe('sessions', () => {
     await connection.newSession('/project', { skillRoots: ['/kettu/skills/pdf-1'] })
     await connection.newSession('/project', { hidden: 'options' })
     await connection.newSession('/project', { skillRoots: [] })
-    expect(server.sent('skills/extraRoots/set')).toEqual([
-      { extraRoots: ['/kettu/skills/pdf-1'] },
-      { extraRoots: [] },
-    ])
+    expect(server.sent('skills/extraRoots/set')).toEqual([{ extraRoots: ['/kettu/skills/pdf-1'] }])
     const methods = server.requests.map((request) => request.method)
     expect(methods.indexOf('skills/extraRoots/set')).toBeLessThan(methods.indexOf('thread/start'))
+  })
+
+  it('loads an open thread again before its next turn once another got skills it must not see', async () => {
+    const { server, connection } = await connect()
+    server.on('skills/extraRoots/set', () => ({}))
+    server.on('thread/unsubscribe', () => ({}))
+    const { sessionId } = await connection.newSession('/project', { skillRoots: ['/kettu/a'] })
+    connection.register(sessionId, threadTarget().target)
+    let turns = 0
+    server.on('turn/start', () => {
+      const id = `turn-${++turns}`
+      queueMicrotask(() =>
+        server.notify('turn/completed', { threadId: sessionId, turn: turn(id, 'completed') }),
+      )
+      return { turn: turn(id, 'inProgress') }
+    })
+    await connection.prompt(sessionId, [{ type: 'text', text: 'one' }])
+    expect(server.sent('thread/resume')).toHaveLength(0)
+    server.on('thread/start', () => threadResponse('other'))
+    await connection.newSession('/project', { skillRoots: ['/kettu/b'] })
+    await connection.prompt(sessionId, [{ type: 'text', text: 'two' }])
+    await connection.prompt(sessionId, [{ type: 'text', text: 'three' }])
+    expect(server.sent('thread/unsubscribe')).toEqual([{ threadId: sessionId }])
+    expect(server.sent('thread/resume')).toHaveLength(1)
+  })
+
+  it('leaves the user’s own servers and plugins out of a thread that asks for it, not the project’s', async () => {
+    const { server, connection } = await connect()
+    server.on('config/read', () => ({
+      config: {
+        mcp_servers: { mine: { command: 'mine' }, repo: { command: 'repo' } },
+        plugins: { 'notes@team': { enabled: true } },
+      },
+      layers: [
+        { name: { type: 'project' }, config: { mcp_servers: { repo: { command: 'repo' } } } },
+        {
+          name: { type: 'user' },
+          config: {
+            mcp_servers: { mine: { command: 'mine' } },
+            plugins: { 'notes@team': { enabled: true } },
+          },
+        },
+      ],
+    }))
+    await connection.newSession('/project', { leaveOwnOut: true, projectTrusted: true })
+    const sent = server.sent('thread/start')[0] as { config: Record<string, unknown> }
+    expect(sent.config.mcp_servers).toEqual({ mine: { command: 'mine', enabled: false } })
+    expect(sent.config.plugins).toEqual({ 'notes@team': { enabled: false } })
+    expect(sent.config.features).toMatchObject({ apps: false })
   })
 
   it('passes the Marketplace’s servers in the thread config, leaving out SSE, which Codex lacks', async () => {
@@ -4165,6 +4211,9 @@ describe('side questions', () => {
   })
 })
 
+/** What the threads of `threadResponse` run on. */
+const RAN = { model: 'gpt-6.1-sol', effort: 'medium' }
+
 describe('limits and subagents', () => {
   it('reports a subagent thread to its parent, with its turns, and stops it on its own', async () => {
     const { server, connection } = await connect()
@@ -4215,7 +4264,7 @@ describe('limits and subagents', () => {
         title: 'Look around',
         description: 'Look around',
       },
-      { kind: 'subagent', sessionId: 'child-1', canCancel: true, title: 'Scout' },
+      { kind: 'subagent', sessionId: 'child-1', canCancel: true, title: 'Scout', ...RAN },
       { kind: 'subagent', sessionId: 'child-1', state: { kind: 'running' } },
       {
         kind: 'subagent',
@@ -4295,6 +4344,7 @@ describe('limits and subagents', () => {
         ...threadResponse('child-explicit').thread,
         parentThreadId: 'thread-parent',
         model: 'gpt-6.3-astra',
+        reasoningEffort: 'high',
         agentNickname: 'AstraWorker',
       },
     })
@@ -4341,6 +4391,10 @@ describe('limits and subagents', () => {
       () =>
         parent.effects.filter((e) => e.kind === 'subagent' && e.state?.kind === 'idle').length >= 2,
     )
+    // Its session shows them from its start on.
+    expect(
+      parent.effects.find((e) => e.kind === 'subagent' && e.sessionId === 'child-explicit'),
+    ).toMatchObject({ model: 'gpt-6.3-astra', effort: 'high' })
     const idleEffects = parent.effects.filter(
       (e) => e.kind === 'subagent' && e.state?.kind === 'idle',
     )
@@ -4374,7 +4428,7 @@ describe('limits and subagents', () => {
     const parent = threadTarget()
     connection.register('thread-1', parent.target)
     expect(parent.effects.filter((e) => e.kind === 'subagent')).toEqual([
-      { kind: 'subagent', sessionId: 'child-early', canCancel: true, title: 'EarlyScout' },
+      { kind: 'subagent', sessionId: 'child-early', canCancel: true, title: 'EarlyScout', ...RAN },
       { kind: 'subagent', sessionId: 'child-early', state: { kind: 'running' } },
     ])
 
@@ -4391,7 +4445,13 @@ describe('limits and subagents', () => {
     const reloaded = threadTarget()
     connection.register('thread-1', reloaded.target)
     expect(reloaded.effects.filter((e) => e.kind === 'subagent')).toEqual([
-      { kind: 'subagent', sessionId: 'child-after-unload', canCancel: true, title: 'reviewer' },
+      {
+        kind: 'subagent',
+        sessionId: 'child-after-unload',
+        canCancel: true,
+        title: 'reviewer',
+        ...RAN,
+      },
     ])
 
     // Explicitly closed parent drops subsequent child effects instead of leaking pending entries.
@@ -4439,7 +4499,7 @@ describe('limits and subagents', () => {
       const freshParent = threadTarget()
       connection.register('parent-later', freshParent.target)
       expect(freshParent.effects.filter((e) => e.kind === 'subagent')).toEqual([
-        { kind: 'subagent', sessionId: 'child-fresh', canCancel: true, title: 'Fresh' },
+        { kind: 'subagent', sessionId: 'child-fresh', canCancel: true, title: 'Fresh', ...RAN },
       ])
     } finally {
       spy.mockRestore()
@@ -4565,18 +4625,25 @@ describe('limits and subagents', () => {
 
     await until(() => parent.effects.filter((e) => e.kind === 'subagent').length >= 9)
     expect(parent.effects.filter((e) => e.kind === 'subagent')).toEqual([
-      { kind: 'subagent', sessionId: 'sub-name', canCancel: true, title: 'Audit OAuth' },
-      { kind: 'subagent', sessionId: 'sub-title', canCancel: true, title: 'Title field' },
-      { kind: 'subagent', sessionId: 'sub-spawn-nick', canCancel: true, title: 'Vega' },
-      { kind: 'subagent', sessionId: 'sub-spawn-role', canCancel: true, title: 'researcher' },
-      { kind: 'subagent', sessionId: 'sub-spawn-path', canCancel: true, title: 'checker' },
+      { kind: 'subagent', sessionId: 'sub-name', canCancel: true, title: 'Audit OAuth', ...RAN },
+      { kind: 'subagent', sessionId: 'sub-title', canCancel: true, title: 'Title field', ...RAN },
+      { kind: 'subagent', sessionId: 'sub-spawn-nick', canCancel: true, title: 'Vega', ...RAN },
+      {
+        kind: 'subagent',
+        sessionId: 'sub-spawn-role',
+        canCancel: true,
+        title: 'researcher',
+        ...RAN,
+      },
+      { kind: 'subagent', sessionId: 'sub-spawn-path', canCancel: true, title: 'checker', ...RAN },
       {
         kind: 'subagent',
         sessionId: 'sub-preview',
         canCancel: true,
         title: 'Check subagent title fallback',
+        ...RAN,
       },
-      { kind: 'subagent', sessionId: 'sub-kind', canCancel: true, title: 'review' },
+      { kind: 'subagent', sessionId: 'sub-kind', canCancel: true, title: 'review', ...RAN },
       {
         kind: 'subagent',
         sessionId: 'sub-name',
@@ -4722,12 +4789,14 @@ describe('limits and subagents', () => {
         sessionId: 'child-meta',
         canCancel: true,
         title: 'Scout',
+        ...RAN,
       },
       {
         kind: 'subagent',
         sessionId: 'child-user-msg',
         canCancel: true,
         title: 'Verify error boundaries',
+        ...RAN,
       },
     ])
 
@@ -4736,7 +4805,13 @@ describe('limits and subagents', () => {
       .effects.filter((e) => e.kind === 'subagent')
     expect(childMetaEffects).toEqual([
       { kind: 'subagent', sessionId: 'grandchild-1', canCancel: true, title: 'leaf' },
-      { kind: 'subagent', sessionId: 'grandchild-1', canCancel: true, title: 'Leaf Verifier' },
+      {
+        kind: 'subagent',
+        sessionId: 'grandchild-1',
+        canCancel: true,
+        title: 'Leaf Verifier',
+        ...RAN,
+      },
     ])
   })
 
@@ -4860,7 +4935,7 @@ describe('limits and subagents', () => {
 
     expect(parent.effects.filter((e) => e.kind === 'subagent')).toEqual([
       { kind: 'subagent', sessionId: 'child-legacy', canCancel: true },
-      { kind: 'subagent', sessionId: 'child-legacy', canCancel: true, title: 'debugger' },
+      { kind: 'subagent', sessionId: 'child-legacy', canCancel: true, title: 'debugger', ...RAN },
     ])
     // Only one thread/read (with includeTurns: true) was needed for child-legacy.
     expect(server.sent('thread/read').filter((r) => r.threadId === 'child-legacy')).toEqual([
@@ -4885,6 +4960,7 @@ describe('limits and subagents', () => {
         sessionId: 'child-direct',
         canCancel: true,
         title: 'Direct Resumed Child',
+        ...RAN,
       },
     ])
   })

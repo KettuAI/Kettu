@@ -37,6 +37,8 @@ import {
   formatSourceList,
   type ExternalSkillCandidate,
 } from './import-model'
+import { isForChosenBots } from '@shared/bot-tools'
+import { BotsWhoUse } from './bot-access'
 import { InstalledRow, InstalledTable, RowStatus, WhoCanUse } from './installed-rows'
 import {
   SKILL_USE_DOT_VAR,
@@ -174,7 +176,13 @@ function SkillRow({ item, now }: { item: EnrichedInstalledSkill; now: number }) 
           <PublisherField name={item.publisherName} verified={item.publisherVerified} size={11} />
         )
       }
-      middle={<WhoCanUse agents={item.skill.agents} />}
+      middle={
+        isForChosenBots(item.skill) ? (
+          <BotsWhoUse kind="skill" item={item.skill} />
+        ) : (
+          <WhoCanUse agents={item.skill.agents} />
+        )
+      }
       status={status}
       step={
         sourceChanged ? (

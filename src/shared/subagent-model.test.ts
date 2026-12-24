@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ConfigOption } from './thread'
-import { normalizeSubagentModel, subagentModelName } from './subagent-model'
+import { normalizeSubagentModel, subagentModelName, subagentRan } from './subagent-model'
 
 const PARENT_CONFIG: ConfigOption[] = [
   {
@@ -49,5 +49,30 @@ describe('subagent model resolution (#6162)', () => {
     expect(subagentModelName(PARENT_CONFIG, null)).toBeNull()
     expect(subagentModelName(PARENT_CONFIG, undefined)).toBeNull()
     expect(subagentModelName(PARENT_CONFIG, '  ')).toBeNull()
+  })
+})
+
+describe('what a subagent ran on (#7447)', () => {
+  it('takes the model and the effort its agent reported', () => {
+    expect(subagentRan({ model: 'claude-haiku-4-5', effort: 'high' })).toEqual({
+      model: 'claude-haiku-4-5',
+      effort: 'high',
+    })
+    expect(subagentRan({ model: 'claude-haiku-4-5' })).toEqual({
+      model: 'claude-haiku-4-5',
+      effort: null,
+    })
+    expect(subagentRan(undefined)).toEqual({ model: null, effort: null })
+  })
+
+  it('splits an effort named behind the model, and nothing else in parentheses', () => {
+    expect(subagentRan({ model: 'openai/gpt-5 (medium)' })).toEqual({
+      model: 'openai/gpt-5',
+      effort: 'medium',
+    })
+    expect(subagentRan({ model: 'local/qwen (8bit)' })).toEqual({
+      model: 'local/qwen (8bit)',
+      effort: null,
+    })
   })
 })

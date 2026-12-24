@@ -21,6 +21,7 @@ import {
   type Topology,
 } from '@shared/remote/topology'
 import { byRoundTrip, poolNodeId, poolNodes, poolOfNode } from '@shared/remote/topology-relays'
+import { isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { rowGlide } from '@renderer/lib/row-glide'
 import { Pill, SetButton, SettingSwitch } from '../settings/controls'
@@ -341,7 +342,7 @@ function EndInspector({
           <div className="topo-insp__sub">
             {end.kind === 'device'
               ? [kindLabel(t, end.type), end.system].filter(Boolean).join(' · ')
-              : end.self
+              : end.self && !isWeb
                 ? t('remote.topology.thisComputer')
                 : t(end.account ? 'remote.topology.accountComputer' : 'remote.topology.computer')}
           </div>

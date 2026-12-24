@@ -7,6 +7,7 @@ import type {
   ChangedFile,
   ChangeTarget,
   CommitDetails,
+  DiffImages,
   FileDiff,
   GitOperation,
   GitStatus,
@@ -24,6 +25,7 @@ import type {
   RepositoryVisibility,
   StashEntry,
 } from '@shared/git'
+import type { CreateBranchWorktreeResult, SwitchBranchOptions } from '@shared/git-switch'
 import type { GitEntry, ToolEntry, ToolKind } from '@shared/thread'
 import type { EncodingChoice } from '../text-encoding/decode'
 import type { CommitContext } from './commit-context'
@@ -94,8 +96,27 @@ export interface GitServiceApi {
     name: string,
     visibility: RepositoryVisibility,
   ): Promise<GitOperation>
-  /** `git switch` to a local branch, or a new one from HEAD; refused amid a merge or conflict. */
-  switchBranch(projectPath: string, branch: string, create: boolean): Promise<GitOperation>
+  /** `git switch` to a local branch, remote tracking branch, or a new one from HEAD; refused amid a merge or conflict. */
+  switchBranch(
+    projectPath: string,
+    branch: string,
+    create: boolean,
+    options?: SwitchBranchOptions,
+  ): Promise<GitOperation>
+  /** Creates a new branch in a fresh linked worktree, optionally moving uncommitted changes into it. */
+  createBranchWorktree(
+    projectPath: string,
+    params: {
+      branch: string
+      bringChanges?: boolean
+      stashMessage?: string
+      createWorktree: (
+        repoRoot: string,
+        branch: string,
+        base: string,
+      ) => Promise<{ path: string; branch: string }>
+    },
+  ): Promise<CreateBranchWorktreeResult>
   /** Pushes a branch that has no upstream to `remote` under its own name, and tracks it. */
   publishBranch(projectPath: string, remote: string, tags?: string[]): Promise<GitOperation>
   /**
@@ -103,6 +124,8 @@ export interface GitServiceApi {
    * root, with a rename's old path, and leaves every other change, staged or not, as it was.
    */
   commitChanges(projectPath: string, message: string, paths: string[]): Promise<GitOperation>
+  /** Runs `git init` in `projectPath` when it is not already inside a repository. */
+  init(projectPath: string): Promise<GitOperation>
   /**
    * Puts the changed files named by `targets` back as HEAD has them; new files are deleted.
    * Each target may be a repository-relative path (refused if multiple change records share it)
@@ -159,6 +182,13 @@ export interface GitServiceApi {
     /** The encoding the user chose for a file, by its absolute path. */
     choiceOf?: (file: string) => Promise<EncodingChoice>,
   ): Promise<FileDiff>
+  /** Both sides of a changed picture, or null when either cannot be shown. */
+  diffImages(
+    projectPath: string,
+    path: string,
+    oldPath: string | null,
+    ref: string | null,
+  ): Promise<DiffImages | null>
   /** The root of the repository `projectPath` is in, or null outside one. */
   repositoryRoot(projectPath: string): Promise<string | null>
   /** The local branches and the remotes; rejects outside a repository. */

@@ -1,12 +1,13 @@
 // The start of the web client a relay the owner runs serves. There is no account: the relay is the
-// page's own origin, which it reaches with no token, and every host paired through it is listed,
-// one shown at a time. The hosts are kept for this relay's origin alone.
+// page's own origin, which it reaches with no token, and every host paired through it is shown
+// together. The hosts are kept for this relay's origin alone.
 
 import { generateKeyPair } from '@shared/remote/noise'
 import { BROWSER_PAIRING_PATH, type PairingPayload } from '@shared/remote/pairing'
 import { relayOrigin, type HostRelay } from '@shared/remote/relay'
 import { dialRelay } from '@shared/remote/relay-device'
 import type { Hello } from '@shared/remote/protocol'
+import type { RelayProblem } from '@shared/remote/hosts'
 import type { Dial } from '@shared/remote/link'
 import type { Paired, PairProgress } from '@shared/remote/pair'
 import type { Transport } from '@shared/remote/transport'
@@ -24,11 +25,16 @@ import {
   type DiscoveryPairProgress,
   type HostedDiscoveredHost,
 } from '../hosted/discovery'
+import { HostPool } from '../host-pool'
+import { homeHost, homeReached, leaveHome } from '../hosted/home'
 import {
-  currentHost,
   loadHosts,
+  replacedHost,
+  sameHost,
   saveHosts,
+  updateHosts,
   withHost,
+  withoutHost,
   type AccountHosts,
   type HostedHost,
 } from '../hosted/hosts'
@@ -85,8 +91,14 @@ export function isRelayAtOrigin(relay: HostRelay, targetOrigin: string): boolean
 /** Whether a host's relay is this one, the only relay this page reaches. */
 const throughHere = (relay: HostRelay): boolean => isRelayAtOrigin(relay, pageOrigin())
 
+interface DialHere {
+  signal?: AbortSignal
+  /** Hears why a try did not join, and null once one did. */
+  missed?(problem: RelayProblem | null): void
+}
+
 /** Dials the host through this relay; a relay the owner runs takes no token. */
-function dialHere(relay: HostRelay, signal?: AbortSignal): Dial {
+function dialHere(relay: HostRelay, { signal, missed }: DialHere = {}): Dial {
   return async () => {
     if (signal?.aborted) throw new DOMException('The request was aborted', 'AbortError')
     const result = await dialRelay({
@@ -100,8 +112,11 @@ function dialHere(relay: HostRelay, signal?: AbortSignal): Dial {
     if (result.kind === 'aborted') {
       throw new DOMException('The request was aborted', 'AbortError')
     }
-    if (result.kind !== 'joined')
+    if (result.kind !== 'joined') {
+      missed?.(result.kind === 'offline' ? 'host_offline' : 'unreachable')
       throw new Error(`The relay did not reach the host: ${result.kind}`)
+    }
+    missed?.(null)
     const joined: Transport = await webSocketTransport(result.socket, true)
     return joined
   }
@@ -114,7 +129,7 @@ export async function startRelayPage(base: RelayPageBase): Promise<void> {
     loadDevice().catch(() => null),
     loadHosts(recordKey()).catch((): AccountHosts => ({ hosts: [], current: null })),
   ])
-  const host = currentHost(hosts)
+  const host = homeHost(hosts)
   if (!host || !device || location.pathname === BROWSER_PAIRING_PATH) {
     return showPairing(base, device, hosts)
   }
@@ -177,7 +192,7 @@ async function showPairing(
     history.replaceState(null, '', '/')
     stopTeardown()
     page.unmount()
-    await showApp(base, kept, next, added, paired)
+    await showApp(base, kept, next, homeHost(next)!, { host: added, paired })
   }
 
   const onPair = async (
@@ -194,7 +209,7 @@ async function showPairing(
     if (signal?.aborted) return false
     const paired = await pair(
       {
-        dial: dialHere(code.relay, signal),
+        dial: dialHere(code.relay, { signal }),
         payload: code,
         key,
         client: base.client,
@@ -212,7 +227,7 @@ async function showPairing(
   }
 
   let activeAccessKey: string | null = readSessionKey()
-  const canGoBack = device !== null && currentHost(hosts) !== null
+  const canGoBack = device !== null && homeHost(hosts) !== null
   const ownRelay: OwnRelayPairing | undefined = supportsHosts
     ? {
         hasKey: activeAccessKey !== null,
@@ -252,7 +267,7 @@ async function showPairing(
               const session = pairDiscoveredHost(
                 {
                   host,
-                  dial: (signal) => dialHere(targetRelay, signal)(),
+                  dial: (signal) => dialHere(targetRelay, { signal })(),
                   key,
                   client: base.client,
                   device: { name, model: base.browser.browser },
@@ -294,29 +309,56 @@ async function showPairing(
   )
 }
 
+/** A host pairing just added, and the connection it left open. */
+interface Added {
+  host: HostedHost
+  paired: Paired
+}
+
 async function showApp(
   base: RelayPageBase,
   device: WebDevice,
   hosts: AccountHosts,
   host: HostedHost,
-  paired: Paired | null,
+  added: Added | null,
 ): Promise<void> {
-  let kept = hosts
   let shown = host
-  const keep = (next: AccountHosts): void => {
-    kept = next
-    void saveHosts(recordKey(), next).catch((error: unknown) =>
+  const update = (change: (hosts: AccountHosts) => AccountHosts): Promise<void> =>
+    updateHosts(recordKey(), change).catch((error: unknown) =>
       console.error('Could not keep the hosts', error),
     )
+  // A host that moved to another relay is no longer reached from this page.
+  const relayOf = (next: HostRelay | undefined, last: HostRelay): HostRelay =>
+    next && throughHere(next) ? next : last
+  const pool = await HostPool.start(
+    {
+      hosts: hosts.hosts.filter((h) => !sameHost(h, shown)),
+      key: device.key,
+      client: base.client,
+      home: shown,
+      route: (end) => ({ dial: dialHere(end.host().relay, { missed: end.missed }) }),
+      direct: (other) => ({ dial: dialHere(other.relay), routeKind: 'own-relay' }),
+      relayOf: () => ({ relay: pageOrigin(), own: true }),
+      keep: (next) =>
+        void update((now) => {
+          const last = now.hosts.find((h) => sameHost(h, next))
+          return last ? replacedHost(now, { ...next, relay: relayOf(next.relay, last.relay) }) : now
+        }),
+      forget: (gone) => void update((now) => withoutHost(now, gone)),
+    },
+    added && !sameHost(added.host, shown)
+      ? { relayId: added.host.relay.id, paired: added.paired }
+      : undefined,
+  )
+  // Away as the page opened, the home leaves this tab to another computer that answers.
+  let reached = false
+  let away = false
+  const reconsider = (): void => {
+    if (!away || reached) return
+    const connected = pool.connected().map((entry) => entry.host)
+    if (leaveHome(shown, connected)) location.replace('/')
   }
-  const without = (): AccountHosts => {
-    const rest = kept.hosts.filter((h) => h.relay.id !== shown.relay.id)
-    return { hosts: rest, current: rest[0]?.relay.id ?? null }
-  }
-  const open = (id: string): void => {
-    keep({ ...kept, current: id })
-    location.replace('/')
-  }
+  pool.onChanged(reconsider)
   const { launchApp } = await import('../launch')
   await launchApp(
     {
@@ -324,12 +366,13 @@ async function showApp(
       key: device.key,
       hostKey: shown.hostKey,
       relayId: shown.relay.id,
-      others: {
-        has: (id) => id !== shown.relay.id && kept.hosts.some((h) => h.relay.id === id),
-        open,
+      pool,
+      onUnreached: () => {
+        away = true
+        reconsider()
       },
       known: { name: shown.name, deviceName: shown.deviceName },
-      paired,
+      paired: added && sameHost(added.host, shown) ? added.paired : null,
       client: base.client,
       settings: base.settings,
       address: null,
@@ -337,35 +380,40 @@ async function showApp(
       storage: localStore(),
       forget: async (link) => {
         link.stop()
-        keep(without())
+        await update((now) => withoutHost(now, shown))
         location.replace('/')
       },
       removed: () => {
-        keep(without())
         try {
           sessionStorage.setItem(NOTICE_KEY, 'removed')
         } catch {
           // The notice is only a courtesy.
         }
-        location.replace('/')
+        void update((now) => withoutHost(now, shown)).then(() => location.replace('/'))
       },
       remember: (names, welcome) => {
-        // A host that moved to another relay is no longer reached from this page.
-        const relay = welcome?.relay && throughHere(welcome.relay) ? welcome.relay : shown.relay
-        shown = { ...shown, ...names, relay }
-        keep({ ...kept, hosts: kept.hosts.map((h) => (h.relay.id === shown.relay.id ? shown : h)) })
-        useWebHostStore.setState({ others: othersOf(kept, shown) })
+        shown = { ...shown, ...names, relay: relayOf(welcome?.relay, shown.relay) }
+        if (welcome) {
+          shown.platform = welcome.host.platform
+          shown.version = welcome.host.version
+          shown.lastOnlineAt = Date.now()
+        }
+        const known = shown
+        void update((now) => replacedHost(now, known))
       },
       virtualFrames: true,
-      overrides: () => {
-        useWebHostStore.setState({ others: othersOf(kept, shown) })
+      overrides: (link) => {
+        link.onState((state) => {
+          if (state.kind !== 'connected') return
+          reached = true
+          homeReached()
+        })
         return {}
       },
       ready: () => {
         useWebHostStore.setState((state) => ({
           actions: state.actions && {
             ...state.actions,
-            open,
             add: () => location.assign(BROWSER_PAIRING_PATH),
           },
         }))
@@ -373,10 +421,4 @@ async function showApp(
     },
     base.root,
   )
-}
-
-function othersOf(hosts: AccountHosts, shown: HostedHost): { id: string; name: string }[] {
-  return hosts.hosts
-    .filter((h) => h.relay.id !== shown.relay.id)
-    .map((h) => ({ id: h.relay.id, name: h.name }))
 }

@@ -206,6 +206,7 @@
   display: inline-grid;
   flex: none;
   place-items: center;
+  margin-left: auto;
   width: 16px;
   height: 16px;
   color: var(--text-primary);

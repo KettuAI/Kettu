@@ -833,7 +833,6 @@
   line-height: calc(24px * var(--ui-scale));
   font-weight: 600;
   color: var(--fill-ink);
-  letter-spacing: -0.01em;
   font-variant-numeric: tabular-nums;
 }
 

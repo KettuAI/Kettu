@@ -1522,12 +1522,33 @@ describe('createValidators', () => {
   it('requires an absolute project path and an explicit boolean for pinning', () => {
     const pin = posix['projects.pin']
     expect(pin({ path: '/repo', pinned: false })).toEqual({ path: '/repo', pinned: false })
+    expect(pin({ path: '/repo', pinned: true, scope: 'global' })).toEqual({
+      path: '/repo',
+      pinned: true,
+      scope: 'global',
+    })
+    expect(pin({ path: '/repo', pinned: true, scope: 'sidebar' })).toEqual({
+      path: '/repo',
+      pinned: true,
+      scope: 'sidebar',
+    })
+    rejects(() => pin({ path: '/repo', pinned: true, scope: 'project' }))
+    rejects(() => pin({ path: '/repo', pinned: true, scope: 'invalid' }))
     rejects(() => pin({ path: 'repo', pinned: true }))
     rejects(() => pin({ path: '/repo', pinned: 'true' }))
     rejects(() => pin({ path: '/repo' }))
-    expect(pin({ path: null, pinned: true })).toEqual({ path: null, pinned: true })
+    expect(pin({ path: null, pinned: true, scope: 'sidebar' })).toEqual({
+      path: null,
+      pinned: true,
+      scope: 'sidebar',
+    })
     rejects(() => pin({ pinned: true }))
     rejects(() => pin({ path: null, pinned: 1 }))
+
+    const pinGroup = posix['projects.pinGroup']
+    expect(pinGroup({ id: 'grp-1', pinned: true })).toEqual({ id: 'grp-1', pinned: true })
+    rejects(() => pinGroup({ id: 'bad id', pinned: true }))
+    rejects(() => pinGroup({ id: 'grp-1', pinned: 'yes' }))
   })
 
   it('requires absolute project paths, or null for the end, to move a project', () => {
@@ -1558,6 +1579,24 @@ describe('createValidators', () => {
     ).toEqual({
       order: ['/b', 'no-project', `kettu-host:${remoteHost}:/srv/app`, `no-project:${remoteHost}`],
     })
+    expect(
+      setPinnedOrder({
+        order: ['project-group:grp-1', `project-group:${remoteHost}:grp-2`, '/b'],
+      }),
+    ).toEqual({
+      order: ['project-group:grp-1', `project-group:${remoteHost}:grp-2`, '/b'],
+    })
+    expect(
+      posix['projects.setPinnedProjectSort']({ sort: 'activity', order: ['/b', 'no-project'] }),
+    ).toEqual({ sort: 'activity', order: ['/b', 'no-project'] })
+    expect(posix['projects.setPinnedProjectSort']({ sort: 'name' })).toEqual({ sort: 'name' })
+    rejects(() => posix['projects.setPinnedProjectSort']({ sort: 'pin' }))
+    rejects(() => posix['projects.setPinnedProjectSort']({ sort: 'manual' }))
+    expect(
+      posix['projects.setPinnedBotOrder']({ order: ['bot-a', 'bot-group::g1', 'bot-a'] }),
+    ).toEqual({ order: ['bot-a', 'bot-group::g1'] })
+    rejects(() => posix['projects.setPinnedBotOrder']({ order: [''] }))
+    rejects(() => posix['projects.setPinnedBotOrder']({ order: ['a\0b'] }))
     expect(
       windows['projects.setPinnedOrder']({
         order: ['C:\\Work\\App', 'no-project', `kettu-host:${remoteHost}:/srv/app`],
@@ -1768,6 +1807,19 @@ describe('createValidators', () => {
     })
     rejects(() => posix['bots.setGroup']({ botId: 'bot-a' }))
     rejects(() => posix['bots.setGroup']({ botId: '', groupId: 'g1' }))
+    expect(posix['bots.pin']({ botId: 'bot-a', pinned: true })).toEqual({
+      botId: 'bot-a',
+      pinned: true,
+    })
+    expect(posix['bots.pin']({ botId: 'bot-a', pinned: true, scope: 'sidebar' })).toEqual({
+      botId: 'bot-a',
+      pinned: true,
+      scope: 'sidebar',
+    })
+    rejects(() => posix['bots.pin']({ botId: 'bot-a', pinned: true, scope: 'project' }))
+    rejects(() => posix['bots.pin']({ botId: '', pinned: true }))
+    expect(posix['bots.pinGroup']({ id: 'g1', pinned: true })).toEqual({ id: 'g1', pinned: true })
+    rejects(() => posix['bots.pinGroup']({ id: 'bad id', pinned: true }))
 
     rejects(() => update({ path: '/a', scripts: 'pnpm dev' }))
     rejects(() => update({ path: '/a', scripts: [{ id: 'bad id', name: 'A', command: 'ls' }] }))
@@ -3574,6 +3626,16 @@ describe('computer use requests', () => {
       limit: 200,
       skip: 100_000,
     })
+    expect(posix['git.graph']({ projectPath: '/p', head: true })).toEqual({
+      projectPath: '/p',
+      head: true,
+    })
+    expect(posix['git.graph']({ projectPath: '/p', limit: 40, skip: 20, head: false })).toEqual({
+      projectPath: '/p',
+      limit: 40,
+      skip: 20,
+      head: false,
+    })
     rejects(() => posix['git.graph']({}))
     rejects(() => posix['git.graph']({ projectPath: 'relative/path' }))
     rejects(() => posix['git.graph']({ projectPath: '/p', limit: 0 }))
@@ -3585,6 +3647,8 @@ describe('computer use requests', () => {
     rejects(() => posix['git.graph']({ projectPath: '/p', skip: 100_001 }))
     rejects(() => posix['git.graph']({ projectPath: '/p', skip: 1.5 }))
     rejects(() => posix['git.graph']({ projectPath: '/p', skip: '0' }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', head: 'true' }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', head: 1 }))
   })
 
   it('takes a merge only with the full commit, target branch and method the user saw', () => {
@@ -3759,6 +3823,107 @@ describe('computer use requests', () => {
       rejects(() => posix[method]({ projectPath: '/p', ref: 'stash@{0}..HEAD' }))
       rejects(() => posix[method]({ projectPath: 'relative', ref: 'stash@{0}' }))
     }
+  })
+
+  it('validates git.switchBranch options and git.createBranchWorktree parameters (#11087)', () => {
+    expect(
+      posix['git.switchBranch']({
+        projectPath: '/p',
+        branch: 'feat/search',
+        create: false,
+        remote: 'origin',
+        remoteBranch: 'feat/search',
+        stash: true,
+        includeUntracked: true,
+        stashMessage: '  before switch  ',
+      }),
+    ).toEqual({
+      projectPath: '/p',
+      branch: 'feat/search',
+      create: false,
+      remote: 'origin',
+      remoteBranch: 'feat/search',
+      stash: true,
+      includeUntracked: true,
+      stashMessage: 'before switch',
+    })
+    expect(
+      posix['git.switchBranch']({
+        projectPath: '/p',
+        branch: 'feat/new',
+        create: true,
+        bringChanges: false,
+      }),
+    ).toEqual({
+      projectPath: '/p',
+      branch: 'feat/new',
+      create: true,
+      bringChanges: false,
+    })
+    rejects(() =>
+      posix['git.switchBranch']({
+        projectPath: '/p',
+        branch: 'feat/bad',
+        create: true,
+        remote: 'origin',
+      }),
+    )
+    rejects(() =>
+      posix['git.switchBranch']({
+        projectPath: '/p',
+        branch: 'feat/bad',
+        create: false,
+        remoteBranch: 'feat/bad',
+      }),
+    )
+    rejects(() =>
+      posix['git.switchBranch']({
+        projectPath: '/p',
+        branch: 'feat/bad',
+        create: false,
+        remote: '--upload-pack=bad',
+      }),
+    )
+    rejects(() =>
+      posix['git.switchBranch']({
+        projectPath: '/p',
+        branch: 'feat/bad',
+        create: false,
+        stashMessage: 'line1\nline2',
+      }),
+    )
+
+    expect(
+      posix['git.createBranchWorktree']({
+        projectPath: '/p',
+        branch: 'feat/worktree-one',
+        bringChanges: true,
+        stashMessage: '  move to wt  ',
+      }),
+    ).toEqual({
+      projectPath: '/p',
+      branch: 'feat/worktree-one',
+      bringChanges: true,
+      stashMessage: 'move to wt',
+    })
+    rejects(() => posix['git.createBranchWorktree']({ projectPath: '/p', branch: '' }))
+    rejects(() => posix['git.createBranchWorktree']({ projectPath: '/p', branch: '-bad' }))
+    rejects(() => posix['git.createBranchWorktree']({ projectPath: '/p', branch: 'my branch' }))
+    rejects(() => posix['git.createBranchWorktree']({ projectPath: '/p', branch: 'a..b' }))
+    rejects(() => posix['git.createBranchWorktree']({ projectPath: '/p', branch: 'a'.repeat(101) }))
+    rejects(() =>
+      posix['git.createBranchWorktree']({
+        projectPath: 'relative',
+        branch: 'feat/ok',
+      }),
+    )
+    rejects(() =>
+      posix['git.createBranchWorktree']({
+        projectPath: '/p',
+        branch: 'feat/ok',
+        stashMessage: 'bad\0msg',
+      }),
+    )
   })
 
   it('takes what became of a drafted problem report', () => {
@@ -4941,6 +5106,19 @@ describe('worktree requests', () => {
         permissionMode: null,
       }),
     )
+    expect(
+      posix['tasks.update']({ taskId: 't-0123456789ab', pinned: true, pinScope: 'sidebar' }),
+    ).toEqual({ taskId: 't-0123456789ab', pinned: true, pinScope: 'sidebar' })
+    expect(
+      posix['tasks.update']({ taskId: 't-0123456789ab', pinned: true, pinScope: 'project' }),
+    ).toEqual({ taskId: 't-0123456789ab', pinned: true, pinScope: 'project' })
+    rejects(() => posix['tasks.update']({ taskId: 't-0123456789ab', pinScope: 'sidebar' }))
+    rejects(() =>
+      posix['tasks.update']({ taskId: 't-0123456789ab', pinned: false, pinScope: 'sidebar' }),
+    )
+    rejects(() =>
+      posix['tasks.update']({ taskId: 't-0123456789ab', pinned: true, pinScope: 'invalid' }),
+    )
   })
 
   it('validates optional stepModel on tasks.start and workflows.answerSuggestion (#4621)', () => {
@@ -5545,6 +5723,18 @@ describe('worktree requests', () => {
       botId: 'bot-aabbcc112233',
       changes: { targetMode: 'selected', targets: [{ hostId: null, projectPath: '/repo' }] },
     })
+    const pdf = { kind: 'skill', id: 'a/b:pdf', name: 'pdf', source: 'catalog' }
+    const edit = (toolsEdit: unknown) =>
+      posix['bots.update']({ botId: 'bot-aabbcc112233', changes: { toolsEdit } })
+    expect(edit({ put: [pdf], remove: [{ kind: 'mcp', id: 'exa' }], uninstall: true })).toEqual({
+      botId: 'bot-aabbcc112233',
+      changes: {
+        toolsEdit: { put: [pdf], remove: [{ kind: 'mcp', id: 'exa' }], uninstall: true },
+      },
+    })
+    rejects(() => edit({ put: [pdf, pdf] }))
+    rejects(() => edit({ put: [{ ...pdf, kind: 'plugin' }] }))
+    rejects(() => edit({ remove: [{ kind: 'plugin', id: 'x' }] }))
     rejects(() =>
       posix['bots.create']({
         name: 'Lead',
@@ -6993,6 +7183,11 @@ describe('static model provider requests', () => {
       sessionId: 's1',
       pinned: true,
       scope: 'global',
+    })
+    expect(posix['sessions.pin']({ sessionId: 's1', pinned: true, scope: 'sidebar' })).toEqual({
+      sessionId: 's1',
+      pinned: true,
+      scope: 'sidebar',
     })
     expect(posix['sessions.pin']({ sessionId: 's1', pinned: false, extra: 1 })).toEqual({
       sessionId: 's1',

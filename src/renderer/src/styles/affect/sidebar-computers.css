@@ -51,20 +51,6 @@
   font-weight: 400;
   color: var(--faint);
 }
-/* Pins with no heading: a hairline parts them from the projects. */
-.kettu-pins {
-  display: flex;
-  flex-direction: column;
-}
-.kettu-pins:not(:has(li, [data-project-row])) + .kettu-pins-rule {
-  display: none;
-}
-.kettu-pins-rule {
-  flex: none;
-  height: var(--hairline);
-  margin: 6px 6px 6px 8px;
-  background: var(--border-subtle);
-}
 
 /* The tag 8 px outside the sidebar, and the card it grows into after a rest. */
 .kettu-host-tag,

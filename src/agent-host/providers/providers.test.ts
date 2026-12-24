@@ -182,6 +182,11 @@ describe('provider preset manifest signing and merging', () => {
             endpointHint: '  Official dedicated API domain.  ',
             zhEndpointHint: '  官方专用 API 域名。  ',
             iconSvg: safeSvg,
+            banner: {
+              text: ' Leading models in one place ',
+              zhOffer: '最高省 80%',
+              facts: [{ value: '97%', label: 'Uptime' }, { value: '1:1' }],
+            },
           },
         ],
       }),
@@ -195,6 +200,11 @@ describe('provider preset manifest signing and merging', () => {
       expect(withSafeIcon.manifest.presets[0]?.endpointHint).toBe('Official dedicated API domain.')
       expect(withSafeIcon.manifest.presets[0]?.zhEndpointHint).toBe('官方专用 API 域名。')
       expect(withSafeIcon.manifest.presets[0]?.iconSvg).toBe(safeSvg)
+      expect(withSafeIcon.manifest.presets[0]?.banner).toEqual({
+        text: 'Leading models in one place',
+        zhOffer: '最高省 80%',
+        facts: [{ value: '97%', label: 'Uptime' }],
+      })
     }
 
     const withUnsafeIcon = verifyProviderManifest(
@@ -207,6 +217,7 @@ describe('provider preset manifest signing and merging', () => {
             endpointHint: 'x'.repeat(257),
             zhEndpointHint: '   ',
             iconSvg: '<svg onload="alert(1)"><rect width="64" height="64"/></svg>',
+            banner: { text: 'x'.repeat(97), offer: 'Save up to 80%' },
           },
         ],
       }),
@@ -216,6 +227,7 @@ describe('provider preset manifest signing and merging', () => {
     expect(withUnsafeIcon.ok).toBe(true)
     if (withUnsafeIcon.ok) {
       expect(withUnsafeIcon.manifest.presets[0]?.iconSvg).toBeUndefined()
+      expect(withUnsafeIcon.manifest.presets[0]?.banner).toBeUndefined()
       expect(withUnsafeIcon.manifest.presets[0]?.endpointHint).toBeUndefined()
       expect(withUnsafeIcon.manifest.presets[0]?.zhEndpointHint).toBeUndefined()
     }
@@ -1485,10 +1497,28 @@ describe('a saved key and the addresses it was entered for (#9003, #9080)', () =
   })
 })
 
-describe('bundled 48-provider catalog, single-address detection, and protocol error kinds', () => {
-  it('loads the bundled 48-entry catalog across all five groups including partner and local loopback presets', () => {
+describe('bundled 49-provider catalog, single-address detection, and protocol error kinds', () => {
+  it('loads the bundled 49-entry catalog across all five groups including partner and local loopback presets', () => {
     const manifest = loadBundledProviderManifest()
-    expect(manifest.presets.length).toBe(48)
+    expect(manifest.presets.length).toBe(49)
+    const packycode = manifest.presets.find((p) => p.id === 'packycode')
+    expect(packycode?.category).toBe('partner')
+    expect(packycode?.iconSvg).toBeTruthy()
+    expect(packycode?.balance).toEqual({ reader: 'new-api' })
+    expect(packycode?.keyUrl).toBe('https://www.kettu.sh/go/packycode/app-provider')
+    expect(packycode?.endpoints).toEqual({
+      anthropic: 'https://cf.api.fan',
+      chat: 'https://cf.api.fan/v1',
+      responses: 'https://cf.api.fan/v1',
+      gemini: 'https://cf.api.fan/v1beta',
+    })
+    expect(packycode?.routes?.map((r) => r.endpoints.anthropic)).toEqual([
+      'https://cf.api.fan',
+      'https://slb-v1.api.fan',
+      'https://www.packyapi.ai',
+    ])
+    expect(packycode?.banner).toMatchObject({ zhOffer: '最高省 80%', facts: [{}, {}] })
+    expect(manifest.presets.filter((p) => p.banner).map((p) => p.id)).toEqual(['packycode'])
     const yuyu = manifest.presets.find((p) => p.id === 'yuyu')
     expect(yuyu?.category).toBe('partner')
     expect(yuyu?.badge).toBe('Dual-route')

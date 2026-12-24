@@ -116,18 +116,19 @@ function blocked(): boolean {
 }
 
 /** Marks every row on `hostKey` with the accent line, and clears the line from every other row. */
-function markRail(container: HTMLElement, hostKey: string | null): void {
+function markRail(container: HTMLElement, hostKey: string | null, scope?: Element | null): void {
   for (const el of container.querySelectorAll('[data-same-host]')) {
     el.removeAttribute('data-same-host')
   }
   if (!hostKey) return
-  for (const el of container.querySelectorAll(`[data-row-host="${CSS.escape(hostKey)}"]`)) {
+  const root: ParentNode = scope ?? container
+  for (const el of root.querySelectorAll(`[data-row-host="${CSS.escape(hostKey)}"]`)) {
     el.setAttribute('data-same-host', '')
   }
   // Pinned sessions and tasks sit together whatever their computer, so each is looked up.
   const sessions = useSessionsStore.getState().byId
   const tasks = useTasksStore.getState().summaries
-  for (const el of container.querySelectorAll('[data-pinned-rows] > *')) {
+  for (const el of root.querySelectorAll('[data-pinned-rows] > *')) {
     const row = el.querySelector('[data-task-id], [data-session-id]')
     if (!row) continue
     const taskId = row.getAttribute('data-task-id')
@@ -145,12 +146,12 @@ function markRail(container: HTMLElement, hostKey: string | null): void {
   }
 }
 
-function useDupHosts(flat: boolean, hosts: readonly (string | null)[] | null) {
+function useDupHosts(hosts: readonly (string | null)[] | null) {
   const projects = useProjectsStore((s) => s.projects)
   const others = useOtherHosts()
   return useMemo(() => {
     const map = new Map<string, string>()
-    if (!flat || !hosts) return map
+    if (!hosts || hosts.length < 2) return map
     const names = new Map(others.map((host) => [host.id, host.name]))
     const shown = new Set(hosts)
     const byName = new Map<string, Project[]>()
@@ -170,7 +171,7 @@ function useDupHosts(flat: boolean, hosts: readonly (string | null)[] | null) {
       if (hostId !== null) map.set(noProjectGroup(hostId), names.get(hostId) ?? hostId)
     }
     return map
-  }, [flat, hosts, others, projects])
+  }, [hosts, others, projects])
 }
 
 /**
@@ -194,8 +195,9 @@ export function HostHover({
   const [rested, setRested] = useState(false)
   const restTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const dupHosts = useDupHosts(flat, hosts)
-  const context = useMemo(() => ({ flat, dupHosts }), [flat, dupHosts])
+  const multiHost = (hosts?.length ?? 0) > 1
+  const dupHosts = useDupHosts(hosts)
+  const context = useMemo(() => ({ flat, multiHost, dupHosts }), [flat, multiHost, dupHosts])
 
   const cancelClose = useCallback(() => {
     if (closeTimer.current) clearTimeout(closeTimer.current)
@@ -213,11 +215,19 @@ export function HostHover({
     closeTimer.current = setTimeout(clear, CLOSE_MS)
   }, [cancelClose, clear])
 
+  const hoveredInPins = Boolean(hovered && multiHost && hovered.row.closest('[data-pins]'))
+
   useEffect(() => clear, [clear])
   useEffect(() => {
     const container = ref.current
     if (!container) return
-    markRail(container, flat && hovered ? hostGroup(hovered.hostId) : null)
+    if (flat && hovered) {
+      markRail(container, hostGroup(hovered.hostId))
+    } else if (hoveredInPins && hovered) {
+      markRail(container, hostGroup(hovered.hostId), hovered.row.closest('[data-pins]'))
+    } else {
+      markRail(container, null)
+    }
   })
 
   const onPointerOver = (event: PointerEvent<HTMLDivElement>) => {
@@ -248,7 +258,7 @@ export function HostHover({
   const showCard = rested && hovered && (hovered.kind === 'bot' || hovered.kind === 'project')
   // A session's own hover card takes over from the tag once it has rested.
   const showTag =
-    flat &&
+    (flat || hoveredInPins) &&
     hovered &&
     !showCard &&
     !(rested && (hovered.kind === 'session' || hovered.kind === 'task'))

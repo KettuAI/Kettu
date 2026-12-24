@@ -1,6 +1,12 @@
 // Checks the parameters of the Bot calls.
 
 import {
+  MAX_BOT_TOOLS,
+  normalizeBotTools,
+  storedBotTools,
+  type BotToolsEdit,
+} from '@shared/bot-tools'
+import {
   BOT_DESCRIPTION_CHARS,
   BOT_MAX_AUTHORIZED_HOSTS,
   BOT_MAX_GRANTS,
@@ -256,6 +262,7 @@ export function botDraft(value: unknown): BotDraft {
     ...(o.showWorkInProjects === undefined
       ? {}
       : { showWorkInProjects: flag(o, 'showWorkInProjects') }),
+    ...storedBotTools(o),
     ...(o.syncMode === undefined
       ? {}
       : isBotSyncMode(o.syncMode)
@@ -276,6 +283,32 @@ export function botDraft(value: unknown): BotDraft {
     ...(roleMarkdown === undefined ? {} : { roleMarkdown }),
     ...(createdBy ? { createdBy } : {}),
   }
+}
+
+/** An edit of a Bot's own skills and servers; an entry that does not read refuses it whole. */
+function botToolsEdit(value: unknown): BotToolsEdit {
+  const o = fields(value)
+  const edit: BotToolsEdit = {}
+  if (o.put !== undefined) {
+    edit.put = normalizeBotTools(o.put)
+    if (!Array.isArray(o.put) || edit.put.length !== o.put.length) {
+      throw invalidParams('toolsEdit.put must be a list of different skills and MCP servers')
+    }
+  }
+  if (o.remove !== undefined) {
+    if (!Array.isArray(o.remove) || o.remove.length > MAX_BOT_TOOLS) {
+      throw invalidParams('toolsEdit.remove must be a list')
+    }
+    edit.remove = o.remove.map((item) => {
+      const ref = fields(item)
+      if (ref.kind !== 'skill' && ref.kind !== 'mcp') {
+        throw invalidParams('toolsEdit.remove must name a skill or an MCP server')
+      }
+      return { kind: ref.kind, id: string(ref, 'id', 512) }
+    })
+  }
+  if (o.uninstall !== undefined && flag(o, 'uninstall')) edit.uninstall = true
+  return edit
 }
 
 /** Validates partial update parameters for editing a Bot. */
@@ -305,6 +338,8 @@ export function botChanges(value: unknown): BotChanges {
     'collab',
     'showWorkInProjects',
     'syncMode',
+    'toolsEdit',
+    'installedTools',
   ])
   for (const key of Object.keys(o)) {
     if (!known.has(key)) throw invalidParams(`Unknown Bot change "${key}"`)
@@ -441,6 +476,8 @@ export function botChanges(value: unknown): BotChanges {
   if (o.showWorkInProjects !== undefined) {
     changes.showWorkInProjects = flag(o, 'showWorkInProjects')
   }
+  if (o.installedTools !== undefined) changes.installedTools = flag(o, 'installedTools')
+  if (o.toolsEdit !== undefined) changes.toolsEdit = botToolsEdit(o.toolsEdit)
   if (o.syncMode !== undefined) {
     if (!isBotSyncMode(o.syncMode)) {
       throw invalidParams('syncMode must be single_host or replica')

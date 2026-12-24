@@ -9,7 +9,7 @@ describe('resolveStandaloneMermaidFontFamily', () => {
     const raw =
       '"Inter Variable", "Platform Chinese", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif'
     expect(resolveStandaloneMermaidFontFamily(raw, ['Inter Variable', 'Platform Chinese'])).toBe(
-      "'SF Pro Text', 'Helvetica Neue', 'Segoe UI', 'Liberation Sans', 'DejaVu Sans', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', system-ui, sans-serif",
+      "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Liberation Sans', 'DejaVu Sans', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', system-ui, sans-serif",
     )
   })
 
@@ -17,7 +17,7 @@ describe('resolveStandaloneMermaidFontFamily', () => {
     const raw =
       '"Inter Variable", "Platform Chinese", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif'
     expect(resolveStandaloneMermaidFontFamily(raw)).toBe(
-      "'SF Pro Text', 'Helvetica Neue', 'Segoe UI', 'Liberation Sans', 'DejaVu Sans', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', system-ui, sans-serif",
+      "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Liberation Sans', 'DejaVu Sans', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', system-ui, sans-serif",
     )
   })
 
@@ -26,6 +26,14 @@ describe('resolveStandaloneMermaidFontFamily', () => {
       'system-ui, "Platform Chinese", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif'
     expect(resolveStandaloneMermaidFontFamily(raw, ['Platform Chinese'])).toBe(
       "system-ui, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif",
+    )
+  })
+
+  it('keeps the built-in interface stack in the platform font, as Chromium computes it', () => {
+    const raw =
+      '-apple-system, "system-ui", "Segoe UI", system-ui, "Platform Chinese", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif'
+    expect(resolveStandaloneMermaidFontFamily(raw, ['Platform Chinese'])).toBe(
+      "-apple-system, system-ui, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif",
     )
   })
 
@@ -61,14 +69,14 @@ describe('resolveStandaloneMermaidFontFamily', () => {
     const raw =
       '"Inter Variable", "LXGW WenKai", "Inter Variable", "Platform Chinese", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif'
     expect(resolveStandaloneMermaidFontFamily(raw, ['Inter Variable', 'Platform Chinese'])).toBe(
-      "'SF Pro Text', 'Helvetica Neue', 'Segoe UI', 'Liberation Sans', 'DejaVu Sans', 'LXGW WenKai', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', system-ui, sans-serif",
+      "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Liberation Sans', 'DejaVu Sans', 'LXGW WenKai', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', system-ui, sans-serif",
     )
   })
 
   it('strips custom theme @font-face entries reported via pageFontFamilies (with or without quotes)', () => {
     const raw = '"Geist Sans", "PingFang SC", "Microsoft YaHei", sans-serif'
     expect(resolveStandaloneMermaidFontFamily(raw, ['"Geist Sans"'])).toBe(
-      "'SF Pro Text', 'Helvetica Neue', 'Segoe UI', 'Liberation Sans', 'DejaVu Sans', 'PingFang SC', 'Microsoft YaHei', sans-serif",
+      "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Liberation Sans', 'DejaVu Sans', 'PingFang SC', 'Microsoft YaHei', sans-serif",
     )
   })
 
@@ -80,7 +88,7 @@ describe('resolveStandaloneMermaidFontFamily', () => {
   it('falls back cleanly when input is empty, only page-only fonts, or contains unsafe CSS tokens', () => {
     expect(resolveStandaloneMermaidFontFamily('')).toBe(DEFAULT_STANDALONE_MERMAID_FONT_FAMILY)
     expect(resolveStandaloneMermaidFontFamily('"Inter Variable"', ['Inter Variable'])).toBe(
-      "'SF Pro Text', 'Helvetica Neue', 'Segoe UI', 'Liberation Sans', 'DejaVu Sans', system-ui, sans-serif",
+      "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Liberation Sans', 'DejaVu Sans', system-ui, sans-serif",
     )
     expect(resolveStandaloneMermaidFontFamily('Bad;Font, "PingFang SC", sans-serif', [])).toBe(
       "'PingFang SC', sans-serif",

@@ -1,6 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react'
-import { Menu as MenuPrimitive } from '@base-ui/react/menu'
-import { ArrowDown01Icon, SlidersHorizontalIcon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { ArrowDown01Icon, SlidersHorizontalIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
   DropdownMenu,
@@ -17,7 +16,7 @@ import {
 import { cn } from '@renderer/lib/utils'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { splitName, type SelectOption } from './levels'
-import { CheckColumn, DESCRIBED_ROW, ItemText } from './menu-parts'
+import { DESCRIBED_ROW, ItemText } from './menu-parts'
 import { shownChoice } from './model-list'
 import { MODE_GLYPH } from './modes'
 import { useOptionFold } from './option-fold'
@@ -214,7 +213,7 @@ function OptionMenu({
   )
 }
 
-/** A choice with its check in a column that leads the row. */
+/** A choice with its trailing check at the row's end. */
 function CheckRow({
   value,
   described = false,
@@ -225,19 +224,7 @@ function CheckRow({
   children: ReactNode
 }) {
   return (
-    <DropdownMenuRadioItem
-      value={value}
-      closeOnClick
-      className={cn(
-        'pr-2 *:data-[slot=dropdown-menu-radio-item-indicator]:hidden',
-        described && DESCRIBED_ROW,
-      )}
-    >
-      <CheckColumn>
-        <MenuPrimitive.RadioItemIndicator className="flex">
-          <Glyph icon={Tick02Icon} size={14} />
-        </MenuPrimitive.RadioItemIndicator>
-      </CheckColumn>
+    <DropdownMenuRadioItem value={value} closeOnClick className={cn(described && DESCRIBED_ROW)}>
       {children}
     </DropdownMenuRadioItem>
   )

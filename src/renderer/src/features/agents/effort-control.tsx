@@ -20,7 +20,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
-  computeThumbGeometry,
+  computeThumbGeometryAt,
   hitTestSegments,
   normalizeSegmentBounds,
   type SegmentBound,
@@ -592,6 +592,9 @@ function writeCachedCompactWidth(label: string, width: number): void {
   }
 }
 
+/** How long the capsule's thumb slides to a chosen level, as `.k-ef-morph__thumb` has it. */
+const THUMB_GLIDE_MS = 230
+
 function MorphEffort({
   levels,
   activeIdx,
@@ -612,7 +615,10 @@ function MorphEffort({
   const lastThumbIdxRef = useRef<number | null>(null)
   const wasExpandedRef = useRef(false)
   const activeIdxRef = useRef(activeIdx)
-  const lastThumbStyleRef = useRef<{ x: string; w: string; snap: boolean } | null>(null)
+  const lastThumbStyleRef = useRef<{ x: string; w: string } | null>(null)
+  // When the thumb's slide ends, and whether a drag holds the thumb.
+  const glideEndRef = useRef(0)
+  const scrubbingRef = useRef(false)
   const lastTrackSizeRef = useRef<{ clientWidth: number; scrollWidth: number }>({
     clientWidth: -1,
     scrollWidth: -1,
@@ -641,8 +647,11 @@ function MorphEffort({
     return out
   }, [groupRef])
 
+  // `position` is a level's index, or a point between two while the thumb is dragged. Without
+  // `glide` the thumb is just there, as when the track itself changes size; a slide under way
+  // bends to the new place instead of being cut short.
   const syncThumb = useCallback(
-    (idx: number, snap: boolean) => {
+    (position: number, glide: boolean) => {
       const full = groupRef.current
       const thumb = thumbRef.current
       if (!full || !thumb) return
@@ -667,20 +676,20 @@ function MorphEffort({
             )
           : Array.from(btns, (btn) => ({ left: btn.offsetLeft, width: btn.offsetWidth }))
       lastTrackSizeRef.current = { clientWidth: fullClientWidth, scrollWidth: fullScrollWidth }
-      const geom = computeThumbGeometry(segments, idx)
+      const geom = computeThumbGeometryAt(segments, position)
       if (!geom) return
       // Phase 2: write style properties only when changed.
       const nextX = `${geom.x}px`
       const nextW = `${geom.width}px`
       const prevStyle = lastThumbStyleRef.current
-      if (prevStyle && prevStyle.x === nextX && prevStyle.w === nextW && prevStyle.snap === snap) {
-        return
-      }
-      lastThumbStyleRef.current = { x: nextX, w: nextW, snap }
-      if (snap) {
-        thumb.dataset.snap = ''
-      } else {
+      if (prevStyle && prevStyle.x === nextX && prevStyle.w === nextW) return
+      lastThumbStyleRef.current = { x: nextX, w: nextW }
+      const now = performance.now()
+      if (glide || now < glideEndRef.current) {
+        glideEndRef.current = now + THUMB_GLIDE_MS
         delete thumb.dataset.snap
+      } else {
+        thumb.dataset.snap = ''
       }
       full.style.setProperty('--ef-thumb-x', nextX)
       full.style.setProperty('--ef-thumb-w', nextW)
@@ -725,7 +734,8 @@ function MorphEffort({
     const isInitial = lastThumbIdxRef.current === null || !wasExpanded
     const idxChanged = lastThumbIdxRef.current !== activeIdx
     lastThumbIdxRef.current = activeIdx
-    syncThumb(activeIdx, isInitial || !idxChanged)
+    // A drag places the thumb itself, between the levels it passes.
+    if (!scrubbingRef.current) syncThumb(activeIdx, !isInitial && idxChanged)
 
     const full = groupRef.current
     const track = lastTrackSizeRef.current
@@ -751,25 +761,21 @@ function MorphEffort({
         if (full.clientWidth === prev.clientWidth && full.scrollWidth === prev.scrollWidth) return
       }
       if (typeof inlineSize === 'number') lastInlineWidth = inlineSize
-      syncThumb(activeIdxRef.current, true)
+      if (!scrubbingRef.current) syncThumb(activeIdxRef.current, false)
     }
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onResize) : null
     ro?.observe(full)
     const onTransitionEnd = (e: TransitionEvent) => {
-      if (e.propertyName === 'width') {
-        syncThumb(activeIdxRef.current, true)
-        if (thumbRef.current) {
-          delete thumbRef.current.dataset.snap
-          if (lastThumbStyleRef.current) lastThumbStyleRef.current.snap = false
-        }
-      }
+      // The thumb's own width slides too; only the capsule's says the track has opened.
+      if (e.target !== capsule || e.propertyName !== 'width' || scrubbingRef.current) return
+      syncThumb(activeIdxRef.current, false)
     }
     capsule?.addEventListener('transitionend', onTransitionEnd)
     return () => {
       ro?.disconnect()
       capsule?.removeEventListener('transitionend', onTransitionEnd)
     }
-  }, [expanded, levels, groupRef, syncThumb])
+  }, [expanded, groupRef, syncThumb])
 
   useEffect(
     () => () => {
@@ -792,8 +798,15 @@ function MorphEffort({
     count: n,
     enabled: !disabled && expanded,
     measureSegments: measureClientSegments,
-    onMove: (sample) => onChoose(sample.snapIdx),
+    onMove: (sample) => {
+      scrubbingRef.current = true
+      syncThumb(sample.floatPos, true)
+      onChoose(sample.snapIdx)
+    },
     onCommit: (sample) => {
+      // Settles on the level that is chosen; one chosen by the release itself follows in the effect.
+      scrubbingRef.current = false
+      syncThumb(activeIdxRef.current, true)
       onChoose(sample.snapIdx)
       scheduleTouchCollapse()
     },

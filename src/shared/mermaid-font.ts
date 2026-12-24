@@ -29,7 +29,8 @@ const GENERIC_FAMILIES = new Set([
 ])
 
 const LATIN_FALLBACK_BY_KIND = {
-  sans: ["'SF Pro Text'", "'Helvetica Neue'", "'Segoe UI'", "'Liberation Sans'", "'DejaVu Sans'"],
+  // SF Pro goes only by the first two names: it cannot be asked for as 'SF Pro Text'.
+  sans: ['-apple-system', 'BlinkMacSystemFont', "'Segoe UI'", "'Liberation Sans'", "'DejaVu Sans'"],
   serif: ['Georgia', "'Times New Roman'", "'Liberation Serif'", "'DejaVu Serif'"],
   mono: [
     "'SF Mono'",
@@ -47,7 +48,7 @@ const SAFE_UNQUOTED_IDENT_RE = /^[a-z0-9-]+$/i
 const UNSAFE_CSS_CHARS_RE = /[;{}\r\n]/
 
 export const DEFAULT_STANDALONE_MERMAID_FONT_FAMILY =
-  "'SF Pro Text', 'Helvetica Neue', 'Segoe UI', 'Liberation Sans', 'DejaVu Sans', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', system-ui, sans-serif"
+  "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Liberation Sans', 'DejaVu Sans', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', system-ui, sans-serif"
 
 function splitCssFontFamilies(input: string): string[] {
   const parts: string[] = []

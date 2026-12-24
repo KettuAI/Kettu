@@ -1,0 +1,429 @@
+/* The parts the Git pane, the branch popover and the history share (features/git/parts). Two
+   surfaces only: the page, and the window gray of a toolbar or a docked bar, with one line where
+   they meet. */
+
+/* Built from the theme's tokens, on every theme scope, so an installed theme colors them too. */
+:root,
+[data-theme] {
+  --git-bar: light-dark(var(--bg-subtle), color-mix(in srgb, var(--bg-surface) 77%, var(--bg-app)));
+  /* What a field or an outlined button is filled with on the gray. */
+  --git-well: var(--bg-raised);
+  --git-line: rgb(from var(--fill-ink) r g b / 9%);
+  --git-button-line: rgb(from var(--fill-ink) r g b / 15%);
+  /* The selected row while its list has the focus, and while it has not. */
+  --git-select: light-dark(
+    rgb(from var(--control-on) r g b / 14%),
+    rgb(from var(--control-on) r g b / 24%)
+  );
+  --git-select-idle: light-dark(
+    rgb(from var(--fill-ink) r g b / 7.5%),
+    rgb(from var(--fill-ink) r g b / 10%)
+  );
+  --git-pop-bg: light-dark(var(--bg-raised), var(--bg-surface));
+  --git-pop-head: light-dark(
+    var(--git-bar),
+    color-mix(in srgb, var(--fill-ink) 3.5%, var(--bg-surface))
+  );
+}
+
+.kg-bar {
+  flex: none;
+  background: var(--git-bar);
+}
+.kg-bar[data-dock='top'] {
+  border-bottom: var(--git-line-width) solid var(--git-line);
+}
+.kg-bar[data-dock='bottom'] {
+  border-top: var(--git-line-width) solid var(--git-line);
+}
+
+/* A list: its rows sit on one hover fill, and the selected one is blue only while the list has
+   the focus and the window is the one in front. */
+.kg-list {
+  --glide-fill-bg: var(--bg-hover);
+  position: relative;
+  isolation: isolate;
+}
+.kg-row {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: calc(8px * var(--spacing-scale));
+  min-width: 0;
+  height: var(--git-row-height);
+  padding-inline: calc(8px * var(--spacing-scale));
+  border-radius: var(--git-row-radius);
+  user-select: none;
+}
+.kg-row[data-selected] {
+  background: var(--git-select-idle);
+}
+.kg-list:focus-within .kg-row[data-selected] {
+  background: var(--git-select);
+}
+:root[data-window-unfocused] .kg-list .kg-row[data-selected] {
+  background: var(--git-select-idle);
+}
+.kg-row__main {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: calc(8px * var(--spacing-scale));
+  min-width: 0;
+  height: 100%;
+  text-align: start;
+  outline: none;
+}
+/* The row's selection is its focus mark, so the button in it draws no ring of its own. */
+.kg-row:has(> .kg-row__main:focus-visible):not([data-selected]) {
+  background: var(--bg-hover);
+}
+/* The counts and the actions share one cell as wide as the wider, so a hover moves no text. */
+.kg-row__end {
+  display: grid;
+  flex: none;
+  align-items: center;
+  justify-items: end;
+}
+.kg-row__end > * {
+  grid-area: 1 / 1;
+}
+.kg-row__actions {
+  display: flex;
+  min-width: calc(var(--kg-actions, 0) * var(--control-height-sm));
+  justify-content: flex-end;
+  opacity: 0;
+}
+.kg-row:is(:hover, :has(:focus-visible), [data-actions]) .kg-row__actions {
+  opacity: 1;
+}
+.kg-row:is(:hover, :has(:focus-visible), [data-actions])
+  .kg-row__actions:not(:empty)
+  + .kg-row__counts {
+  opacity: 0;
+}
+.kg-row__counts {
+  pointer-events: none;
+}
+
+/* A section's name over its rows. */
+.kg-section {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-height: calc(24px * var(--ui-scale));
+  padding-inline: calc(8px * var(--spacing-scale));
+  font-size: var(--text-caption);
+  font-weight: var(--weight-semibold);
+  color: var(--text-secondary);
+}
+
+/* The header: 44 px of branch and sync over 36 px of views, whatever state the branch is in. */
+.kg-head {
+  container: kg-head / inline-size;
+  height: calc(80px * var(--ui-scale));
+}
+.kg-head__top {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--spacing-scale));
+  height: calc(44px * var(--ui-scale));
+  padding-inline: calc(10px * var(--spacing-scale));
+}
+.kg-head__views {
+  display: flex;
+  align-items: flex-start;
+  gap: calc(4px * var(--spacing-scale));
+  height: calc(36px * var(--ui-scale) - var(--git-line-width));
+  padding-inline: calc(10px * var(--spacing-scale));
+}
+.kg-head__place {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: stretch;
+  min-width: 0;
+  height: calc(28px * var(--ui-scale));
+  border: var(--git-line-width) solid var(--git-button-line);
+  border-radius: var(--git-button-radius);
+  background: var(--git-well);
+  color: var(--text-primary);
+  overflow: clip;
+}
+.kg-head__place > * + * {
+  border-inline-start: var(--git-line-width) solid var(--git-button-line);
+}
+.kg-head__pick {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-width: 0;
+  padding-inline: calc(9px * var(--spacing-scale));
+  font-size: var(--text-control);
+  font-weight: var(--weight-semibold);
+  outline: none;
+}
+.kg-head__pick:is(button):is(:hover, [aria-expanded='true']) {
+  background: var(--bg-hover);
+}
+.kg-head__pick:focus-visible {
+  background: var(--bg-selected);
+}
+.kg-head__pick[data-part='repo'] {
+  max-width: 45%;
+  flex-shrink: 0.5;
+}
+/* Beside the progress of a rebase, a narrow pane keeps the button's icon and gives the branch's
+   name the room of its label. */
+@container kg-head (max-width: 420px) {
+  .kg-head__brief > span {
+    display: none;
+  }
+}
+.kg-head .kg-tabs[data-slot] {
+  height: calc(28px * var(--ui-scale));
+  background: var(--git-select-idle);
+}
+
+/* What stopped, in one line under the header, with the one button that gets past it. */
+.kg-notice {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--spacing-scale));
+  padding: calc(8px * var(--spacing-scale)) calc(10px * var(--spacing-scale))
+    calc(8px * var(--spacing-scale)) calc(14px * var(--spacing-scale));
+  font-size: var(--text-control);
+  color: var(--text-primary);
+}
+
+/* A compact field sitting on the window gray, such as History's search bar. */
+.kg-field {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  height: var(--control-height);
+  padding-inline: calc(8px * var(--spacing-scale));
+  border: var(--git-line-width) solid var(--git-button-line);
+  border-radius: var(--git-button-radius);
+  background: var(--git-well);
+  color: var(--text-primary);
+}
+.kg-field:focus-within {
+  border-color: var(--control-on);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--control-on) 22%, transparent);
+}
+
+/* Folder tree rows: 18 px indent per depth, 14 px chevron slot so root files align with folders. */
+.kg-tree {
+  --kg-depth: 0;
+}
+.kg-tree__row {
+  padding-inline-start: calc(
+    8px * var(--spacing-scale) + var(--kg-depth, 0) * 18px * var(--spacing-scale)
+  );
+}
+.kg-tree__car {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: calc(14px * var(--ui-scale));
+  height: calc(14px * var(--ui-scale));
+  margin-inline: calc(-1px * var(--spacing-scale)) calc(-3px * var(--spacing-scale));
+  color: var(--text-placeholder);
+}
+.kg-tree__folder {
+  color: var(--text-secondary);
+}
+
+/* Compact 14 px checkbox for Git rows and the commit dock footer. */
+.kg-ck[data-slot='checkbox'] {
+  width: calc(14px * var(--ui-scale));
+  height: calc(14px * var(--ui-scale));
+  border-radius: calc(var(--radius) * 2 / 3);
+}
+/* Keep the hit area generous vertically without overlapping the folder chevron or file icon. */
+.kg-ck[data-slot='checkbox']::after {
+  inset: calc(-4px * var(--spacing-scale)) calc(-3px * var(--spacing-scale));
+}
+.kg-ck[data-slot='checkbox']:not([data-checked], [data-indeterminate]) {
+  background: var(--git-well);
+  box-shadow: inset 0 0 0 var(--git-line-width) var(--border-strong);
+}
+
+/* Edge-to-edge bottom commit dock: well input with subject + body, draft button, select-all and split button. */
+.kg-commit {
+  padding: calc(10px * var(--spacing-scale));
+}
+.kg-commit__well {
+  position: relative;
+  min-height: calc(56px * var(--ui-scale));
+  padding: calc(7px * var(--spacing-scale)) calc(32px * var(--spacing-scale))
+    calc(7px * var(--spacing-scale)) calc(10px * var(--spacing-scale));
+  border: var(--git-line-width) solid var(--git-button-line);
+  border-radius: var(--git-button-radius);
+  background: var(--git-well);
+}
+.kg-commit__well:focus-within {
+  border-color: var(--control-on);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--control-on) 22%, transparent);
+}
+.kg-commit__subject {
+  display: block;
+  width: 100%;
+  background: transparent;
+  font-size: var(--text-ui);
+  line-height: calc(18px * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+  outline: none;
+}
+.kg-commit__subject::placeholder {
+  font-weight: var(--weight-normal);
+  color: var(--text-tertiary);
+}
+.kg-commit__body {
+  display: block;
+  width: 100%;
+  min-height: calc(18px * var(--ui-scale));
+  max-height: calc(120px * var(--ui-scale));
+  margin-top: calc(2px * var(--spacing-scale));
+  resize: none;
+  background: transparent;
+  font-size: var(--text-small);
+  line-height: calc(17px * var(--ui-scale));
+  color: var(--text-secondary);
+  outline: none;
+}
+.kg-commit__body::placeholder {
+  color: var(--text-placeholder);
+}
+.kg-commit__draft {
+  position: absolute;
+  top: calc(3px * var(--spacing-scale));
+  inset-inline-end: calc(3px * var(--spacing-scale));
+}
+.kg-commit__foot {
+  display: flex;
+  align-items: center;
+  gap: calc(7px * var(--spacing-scale));
+  padding: calc(9px * var(--spacing-scale)) 0 0 calc(4px * var(--spacing-scale));
+}
+
+/* The branch popover: 360 px wide, 38 px header, 36 px section titles, 26 px rows. */
+.kg-pop__head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: calc(2px * var(--spacing-scale));
+  height: calc(38px * var(--ui-scale));
+  padding: 0 calc(6px * var(--spacing-scale)) 0 calc(8px * var(--spacing-scale));
+  background: var(--git-pop-head);
+}
+.kg-pop__branch {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-width: 0;
+  max-width: 100%;
+  height: var(--git-row-height);
+  padding-inline: calc(6px * var(--spacing-scale));
+  border-radius: var(--git-button-radius);
+  font-size: var(--text-ui);
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+  outline: none;
+}
+.kg-pop__branch:is(:hover, :focus-visible) {
+  background: var(--bg-hover);
+}
+.kg-pop__sec {
+  border-top: var(--git-line-width) solid var(--git-line);
+}
+.kg-pop__sh {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  height: calc(36px * var(--ui-scale));
+  padding: 0 calc(10px * var(--spacing-scale)) 0 calc(14px * var(--spacing-scale));
+  font-size: var(--text-ui);
+}
+.kg-pop__body {
+  padding: 0 calc(6px * var(--spacing-scale)) calc(6px * var(--spacing-scale));
+}
+
+/* Commit rail inside the popover: hollow dot for local commits, filled dot for remote ones. */
+.kg-rail__cell {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  align-self: stretch;
+  width: calc(16px * var(--ui-scale));
+}
+.kg-rail__line {
+  position: absolute;
+  left: 50%;
+  width: 1.5px;
+  transform: translateX(-50%);
+  background: var(--git-graph-lane-0);
+}
+.kg-rail__line[data-part='top'] {
+  top: 0;
+  bottom: 50%;
+}
+.kg-rail__line[data-part='bottom'] {
+  top: 50%;
+  bottom: 0;
+}
+.kg-rail__dot {
+  position: relative;
+  z-index: 1;
+  border-radius: 9999px;
+}
+.kg-rail__dot[data-kind='remote'] {
+  width: calc(8.8px * var(--ui-scale));
+  height: calc(8.8px * var(--ui-scale));
+  background: var(--git-graph-lane-0);
+}
+.kg-rail__dot[data-kind='local'] {
+  width: calc(9.5px * var(--ui-scale));
+  height: calc(9.5px * var(--ui-scale));
+  background: var(--git-pop-bg);
+  box-shadow: inset 0 0 0 1.75px var(--git-graph-lane-0);
+}
+
+/* Split button in commit dock and popover section titles: action and method menu share one outline. */
+.kg-split {
+  display: inline-flex;
+  flex: none;
+  align-items: stretch;
+}
+.kg-split__caret {
+  position: relative;
+}
+.kg-split__caret::before {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: var(--git-line-width);
+  background: color-mix(in srgb, currentColor 22%, transparent);
+  pointer-events: none;
+}
+.kg-split__main {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  border-inline-end-width: 0;
+}
+.kg-split__menu {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-inline-start-width: var(--git-line-width);
+  padding-inline: calc(5px * var(--spacing-scale));
+}
+.kg-split__menu[data-primary] {
+  border-inline-start-color: color-mix(in srgb, currentColor 22%, transparent);
+}

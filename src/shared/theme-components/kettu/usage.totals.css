@@ -65,7 +65,6 @@ strong {
   font-size: calc(25px * var(--ui-scale));
   font-weight: 600;
   line-height: 1.28;
-  letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
 }
 strong[data-none='true'] {

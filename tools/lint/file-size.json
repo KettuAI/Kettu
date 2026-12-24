@@ -1,5 +1,5 @@
 {
-  "src/agent-host/acp/agy-auto-policy.ts": 5500,
+  "src/agent-host/acp/agy-auto-policy.ts": 4900,
   "src/agent-host/acp/connection.ts": 8050,
   "src/agent-host/acp/v2/connection.ts": 4150,
   "src/agent-host/agent-manager/limits.ts": 2900,
@@ -13,7 +13,7 @@
   "src/agent-host/bots/tools.ts": 3900,
   "src/agent-host/claude/connection.ts": 4950,
   "src/agent-host/claude/mapper.ts": 2450,
-  "src/agent-host/codex/connection.ts": 5500,
+  "src/agent-host/codex/connection.ts": 5450,
   "src/agent-host/dsh/connection.ts": 3100,
   "src/agent-host/files.ts": 3200,
   "src/agent-host/git/events.ts": 2250,

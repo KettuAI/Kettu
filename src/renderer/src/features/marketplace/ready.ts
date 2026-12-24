@@ -26,6 +26,8 @@ export interface ReadyAction {
 export function readyWho(hostId: string | null, agents: AgentChoice): string {
   const host = resolveHostLabel(hostId)
   if (agents === 'all') return t('get.ready.forAll', { host })
+  // Only chosen Bots have it, which their settings show.
+  if (agents.length === 0) return host
   const names = new Intl.ListFormat(currentLocale(), { type: 'conjunction' }).format(
     agents.map((id) => agentName(id, hostId)),
   )
