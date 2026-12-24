@@ -54,19 +54,48 @@
 .kdg-edge {
   --kdg-line: var(--diagram-edge);
 }
+.kdg-edge__hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 14;
+  pointer-events: stroke;
+  cursor: pointer;
+}
 .kdg-edge__line {
   fill: none;
   stroke: var(--kdg-line);
   stroke-width: 1.5;
+  pointer-events: none;
 }
 .kdg-edge[data-dashed] .kdg-edge__line {
   stroke-dasharray: 5 4;
 }
 .kdg-edge__head {
   fill: var(--kdg-line);
+  pointer-events: none;
 }
-.kdg-edge[data-lit] {
+.kdg-edge[data-lit],
+.kdg-edge[data-selected] {
   --kdg-line: var(--control-on);
+}
+.kdg-edge[data-selected] .kdg-edge__line {
+  stroke-width: 2.25;
+}
+.kdg-edge[data-hover] .kdg-edge__line {
+  stroke: color-mix(in srgb, var(--control-on) 70%, var(--kdg-line));
+  stroke-width: 2;
+}
+
+.kdg-preview__line {
+  fill: none;
+  stroke: var(--control-on);
+  stroke-width: 1.75;
+  stroke-dasharray: 5 4;
+  pointer-events: none;
+}
+.kdg-preview__head {
+  fill: var(--control-on);
+  pointer-events: none;
 }
 
 .kdg-node__box {
@@ -88,6 +117,10 @@
 .kdg-node[data-shape='text'][data-color] text {
   fill: var(--kdg-line);
 }
+.kdg-node[data-target] > :is(.kdg-node__box, .kdg-node__hit) {
+  stroke: var(--control-on);
+  stroke-width: 2.25;
+}
 
 .kdg-label path {
   fill: var(--kdg-ground);
@@ -95,6 +128,16 @@
 .kdg-label text {
   font-size: 12px;
   fill: var(--text-secondary);
+}
+.kdg[data-edit] .kdg-label {
+  cursor: pointer;
+}
+.kdg-label[data-selected] path {
+  stroke: var(--control-on);
+  stroke-width: 1.25;
+}
+.kdg-label[data-selected] text {
+  fill: var(--control-on);
 }
 
 /* What is not on the way of the node chosen steps back. */
@@ -108,6 +151,9 @@
 .kdg[data-live] :is(.kdg-node, .kdg-lane__head) {
   cursor: pointer;
   outline: none;
+}
+.kdg[data-edit] :is(.kdg-node, .kdg-lane__head) {
+  cursor: move;
 }
 .kdg[data-live] .kdg-node:hover :is(.kdg-node__box, .kdg-node__detail),
 .kdg[data-live] .kdg-lane__head:hover .kdg-lane__strip {
@@ -150,11 +196,18 @@
 .kdg-stage:focus-visible {
   box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--control-on) 45%, transparent);
 }
+.kdg-stage[data-edit] {
+  cursor: default;
+}
+.kdg-stage[data-hand] {
+  cursor: grab;
+}
 .kdg-stage[data-panning],
 .kdg-stage[data-panning] * {
   cursor: grabbing;
 }
-.kdg-stage[data-area] {
+.kdg-stage[data-area],
+.kdg-stage[data-draw] {
   cursor: crosshair;
 }
 .kdg-stage__svg {

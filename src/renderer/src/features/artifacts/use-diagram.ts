@@ -17,6 +17,13 @@ export interface ReadDiagram {
 const KEPT = 40
 const read = new Map<string, Promise<ReadDiagram | null>>()
 
+/** Seeds the version cache right after a user save so the viewer never blinks on the new version. */
+export function primeDiagram(id: string, version: number, diagram: Diagram): void {
+  const key = `${id}:${version}`
+  read.set(key, Promise.resolve({ version, diagram }))
+  if (read.size > KEPT) read.delete(read.keys().next().value!)
+}
+
 function readDiagram(id: string, version: number): Promise<ReadDiagram | null> {
   const key = `${id}:${version}`
   let found = read.get(key)

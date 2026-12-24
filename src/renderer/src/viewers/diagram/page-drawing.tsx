@@ -19,6 +19,11 @@ export interface NodeHandlers {
   onMove?: (id: string, key: string) => void
 }
 
+export interface EdgePreview {
+  line: string
+  heads: string
+}
+
 const NONE: ReadonlySet<string> = new Set()
 
 function Lines({ drawn }: { drawn: DrawnNode }) {
@@ -42,6 +47,14 @@ export const PageShapes = memo(function PageShapes({
   selected = NONE,
   tabbable = null,
   handlers,
+  interactiveEdges = false,
+  selectedEdge = null,
+  hoveredEdge = null,
+  targetNode = null,
+  hiddenTextId = null,
+  hiddenEdgeLabel = null,
+  preview = null,
+  editMode = false,
 }: {
   drawing: PageDrawing
   stream?: Stream | null
@@ -49,6 +62,20 @@ export const PageShapes = memo(function PageShapes({
   /** The node Tab goes to; the arrow keys go on from it. */
   tabbable?: string | null
   handlers?: NodeHandlers
+  /** Draws wide invisible hit paths on edges and marks selected/hovered edges for editing. */
+  interactiveEdges?: boolean
+  selectedEdge?: string | null
+  hoveredEdge?: string | null
+  /** Node highlighted as the drop target while dragging out a new connection. */
+  targetNode?: string | null
+  /** Node id whose SVG text is hidden while its inline text editor sits directly over it. */
+  hiddenTextId?: string | null
+  /** Edge key whose SVG label is hidden while its inline label editor sits directly over it. */
+  hiddenEdgeLabel?: string | null
+  /** Live connection preview line drawn while dragging from a port or rewiring an edge. */
+  preview?: EdgePreview | null
+  /** In Edit mode the parent stage owns pointer clicks/drags and keyboard shortcuts. */
+  editMode?: boolean
 }) {
   const act = (id: string, name: string) =>
     handlers
@@ -57,10 +84,15 @@ export const PageShapes = memo(function PageShapes({
           tabIndex: id === tabbable ? 0 : -1,
           'aria-label': name,
           'aria-pressed': selected.has(id),
-          onClick: (event: React.MouseEvent) =>
-            handlers.onPress(id, event as unknown as PointerEvent),
+          ...(editMode
+            ? {}
+            : {
+                onClick: (event: React.MouseEvent) =>
+                  handlers.onPress(id, event as unknown as PointerEvent),
+              }),
           onFocus: () => handlers.onFocus?.(id),
           onKeyDown: (event: KeyboardEvent) => {
+            if (editMode) return
             if (event.key === 'Enter' || event.key === ' ') {
               event.preventDefault()
               handlers.onPress(id, event)
@@ -74,7 +106,7 @@ export const PageShapes = memo(function PageShapes({
       : {}
   const back = (on: boolean): true | undefined => (stream && !on ? true : undefined)
   return (
-    <g className="kdg" data-live={handlers ? '' : undefined}>
+    <g className="kdg" data-live={handlers ? '' : undefined} data-edit={editMode ? '' : undefined}>
       {drawing.lanes.map(({ node, title, strip }) => (
         <g
           key={node.id}
@@ -86,18 +118,19 @@ export const PageShapes = memo(function PageShapes({
           <path className="kdg-lane__band" d={roundRect(node, 10)} />
           <g className="kdg-lane__head" {...act(node.id, nodeName(node))}>
             <path className="kdg-lane__strip" d={roundRect(strip, 10)} />
-            {title.map(({ text, x, y, turn }, i) => (
-              <text
-                key={i}
-                x={x}
-                y={y}
-                dy="0.35em"
-                textAnchor="middle"
-                transform={turn ? `rotate(${turn} ${x} ${y})` : undefined}
-              >
-                {text}
-              </text>
-            ))}
+            {hiddenTextId !== node.id &&
+              title.map(({ text, x, y, turn }, i) => (
+                <text
+                  key={i}
+                  x={x}
+                  y={y}
+                  dy="0.35em"
+                  textAnchor="middle"
+                  transform={turn ? `rotate(${turn} ${x} ${y})` : undefined}
+                >
+                  {text}
+                </text>
+              ))}
           </g>
         </g>
       ))}
@@ -105,11 +138,15 @@ export const PageShapes = memo(function PageShapes({
         <g
           key={edge.key}
           className="kdg-edge"
+          data-edge={edge.key}
           data-color={edge.edge.color}
           data-dashed={edge.edge.dashed || undefined}
           data-lit={stream?.edges.has(edge.key) || undefined}
+          data-selected={selectedEdge === edge.key || undefined}
+          data-hover={hoveredEdge === edge.key || undefined}
           data-back={back(!!stream?.edges.has(edge.key))}
         >
+          {interactiveEdges && <path className="kdg-edge__hit" d={edge.line} />}
           <path className="kdg-edge__line" d={edge.line} />
           {edge.heads && <path className="kdg-edge__head" d={edge.heads} />}
         </g>
@@ -124,6 +161,7 @@ export const PageShapes = memo(function PageShapes({
             data-shape={node.shape}
             data-color={node.color}
             data-selected={selected.has(node.id) || undefined}
+            data-target={targetNode === node.id || undefined}
             data-back={back(!!stream?.nodes.has(node.id))}
             {...act(node.id, nodeName(node))}
           >
@@ -140,13 +178,19 @@ export const PageShapes = memo(function PageShapes({
             )}
             {drawn.outline && <path className="kdg-node__box" d={drawn.outline} />}
             {drawn.detail && <path className="kdg-node__detail" d={drawn.detail} />}
-            <Lines drawn={drawn} />
+            {hiddenTextId !== node.id && <Lines drawn={drawn} />}
           </g>
         )
       })}
       {drawing.edges.map(({ key, label }) =>
-        label ? (
-          <g key={key} className="kdg-label" data-back={back(!!stream?.edges.has(key))}>
+        label && hiddenEdgeLabel !== key ? (
+          <g
+            key={key}
+            className="kdg-label"
+            data-edge={key}
+            data-selected={selectedEdge === key || undefined}
+            data-back={back(!!stream?.edges.has(key))}
+          >
             <path d={roundRect(label, 5)} />
             <text
               x={label.x + label.w / 2}
@@ -157,6 +201,12 @@ export const PageShapes = memo(function PageShapes({
             </text>
           </g>
         ) : null,
+      )}
+      {preview && (
+        <g className="kdg-preview" aria-hidden>
+          <path className="kdg-preview__line" d={preview.line} />
+          {preview.heads && <path className="kdg-preview__head" d={preview.heads} />}
+        </g>
       )}
     </g>
   )

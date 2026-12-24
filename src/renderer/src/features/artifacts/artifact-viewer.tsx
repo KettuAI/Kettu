@@ -149,7 +149,9 @@ import {
 } from './use-artifact'
 import { useComments } from './use-comments'
 import { useDeck, slideName } from './use-deck'
+import { nextPageId } from '@shared/diagram/ops'
 import { pageIndexOf, useDiagram } from './use-diagram'
+import { useDiagramEditor } from './use-diagram-editor'
 import { staticCanvas, useCanvasDoc } from './use-canvas-doc'
 import { clampSize, useDocActions } from './use-doc-actions'
 import { noteAuthor, usePresentAgents, useVisitors, useWriter } from './use-present-agents'
@@ -239,9 +241,6 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const deck = useDeck(id, isDeck && shown ? shown.version : null)
   const deckSlide = useDeckSlide(id)
   const diagram = useDiagram(id, isDiagram && shown ? shown.version : null)
-  const diagramPage = diagram ? pageIndexOf(diagram.diagram, state.page) : 0
-  const diagramPages = diagram ? diagram.diagram.pages.length : 0
-  const diagramPageId = diagram?.diagram.pages[diagramPage]?.id ?? null
   // An agent's newest version, which what it changed compares with the version before: a frame,
   // the web page, a slide.
   const lastWrite = versions?.[0] ?? null
@@ -459,6 +458,28 @@ export default function ArtifactViewer(place: ViewerPlace) {
     [latest, docShown, liveCanvas],
   )
   const doc = shownCanvas.doc
+  const diagramEditor = useDiagramEditor(
+    id,
+    diagram ?? null,
+    isDiagram && latest && !!diagram && !offline,
+  )
+  const activeDiagram = diagramEditor?.diagram ?? diagram?.diagram ?? null
+  const diagramPage = activeDiagram ? pageIndexOf(activeDiagram, state.page) : 0
+  const diagramPages = activeDiagram ? activeDiagram.pages.length : 0
+  const diagramPageId = activeDiagram?.pages[diagramPage]?.id ?? null
+  const addDiagramPage = useCallback(() => {
+    if (!diagramEditor) return
+    const nextId = nextPageId(diagramEditor.diagram)
+    const name = t('diagram.edit.newPageName', { number: diagramEditor.diagram.pages.length + 1 })
+    diagramEditor.commit(
+      {
+        ...diagramEditor.diagram,
+        pages: [...diagramEditor.diagram.pages, { id: nextId, name, nodes: [], edges: [] }],
+      },
+      { pageId: nextId },
+    )
+    setViewerState(id, { page: nextId })
+  }, [diagramEditor, id, t])
   const canvasUnsaved = useCanvasUnsaved(id)
   const [savingCanvas, setSavingCanvas] = useState(false)
   // A canvas in the earlier format of one HTML file turns into a canvas document the first time it
@@ -869,7 +890,9 @@ export default function ArtifactViewer(place: ViewerPlace) {
     heldRight ??
     (state.right === 'tweaks' && docShown
       ? { key: 'tweaks', body: null, onClose: () => setViewerState(id, { right: null }) }
-      : null)
+      : (state.right === 'mermaid' || state.right === 'props') && isDiagram && diagram
+        ? { key: state.right, body: null, onClose: () => setViewerState(id, { right: null }) }
+        : null)
   const rightKey = right?.key ?? null
 
   const setMode = useCallback(
@@ -963,6 +986,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
       if (!mine) return
       const key = modeKey(event)
       if (key) {
+        if (isDiagram && mode === 'edit' && key === 'view') return
         if (takeMode(key)) event.preventDefault()
         return
       }
@@ -1009,6 +1033,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
     place.where,
     tools,
     mode,
+    isDiagram,
   ])
 
   // One restore at a time: a second click would restore over the version the first one wrote.
@@ -1741,9 +1766,17 @@ export default function ArtifactViewer(place: ViewerPlace) {
             <DiagramSheet
               id={id}
               read={diagram}
+              editor={diagramEditor}
               pageId={state.page}
               latest={latest}
               mode={mode}
+              right={state.right}
+              onMode={setMode}
+              onAddPage={latest && mode === 'edit' && !offline ? addDiagramPage : null}
+              onOpenSession={(sessionId) => {
+                const session = useSessionsStore.getState().byId[sessionId]
+                if (session) openSessionWithArtifact(session.id, session.projectPath, id)
+              }}
               walk={sheetWalk}
               comments={{
                 threads,
@@ -1761,6 +1794,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
               }
               onAsked={askShown}
               focusThread={docFocus}
+              writer={writer}
               follow={agentFollow}
             />
           ) : (
@@ -1884,10 +1918,11 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const counted = (at: number, count: number) => t('sheet.changeAt', { number: at + 1, count })
   const diagramWhere = useDiagramPlace(
     id,
-    diagram ?? null,
+    activeDiagram,
     diagramPage,
     writer && writerMark ? { name: writer.name, mark: writerMark } : null,
     writing?.live && writing.place?.kind === 'node' ? writing.place.page : null,
+    latest && mode === 'edit' && !offline ? addDiagramPage : null,
   )
   let where: BarPlace | null = null
   if (showing && doc) {
@@ -2045,13 +2080,13 @@ export default function ArtifactViewer(place: ViewerPlace) {
                     frames: t('pages.frames', { count: doc.pages.length }),
                   }),
               }
-            : diagram
+            : activeDiagram
               ? {
                   title: contentsTitle(kind, t),
                   count: t('pages.heading', {
                     pages: t('pages.chipTotal', { count: diagramPages }),
                     frames: t('diagram.nodes', {
-                      count: diagram.diagram.pages.reduce((sum, p) => sum + p.nodes.length, 0),
+                      count: activeDiagram.pages.reduce((sum, p) => sum + p.nodes.length, 0),
                     }),
                   }),
                 }
@@ -2361,9 +2396,9 @@ export default function ArtifactViewer(place: ViewerPlace) {
           }}
         />
       )}
-      {presenting !== null && diagram && (
+      {presenting !== null && diagram && activeDiagram && (
         <DiagramPresent
-          read={diagram}
+          read={{ version: diagramEditor?.version ?? diagram.version, diagram: activeDiagram }}
           title={title}
           start={presenting}
           onExit={(last) => {

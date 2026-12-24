@@ -26,6 +26,7 @@ import {
   openCanvasFrame,
   setViewerState,
   viewerStateOf,
+  type RightCard,
   type ViewerMode,
 } from '@renderer/stores/artifact-viewer'
 import { setPaneSelection } from '@renderer/stores/artifacts'
@@ -122,7 +123,7 @@ export interface ToolsInput {
   latest: boolean
   editable: 'yes' | 'earlier' | 'deleted'
   mode: ViewerMode
-  right: 'comments' | 'history' | 'tweaks' | null
+  right: RightCard | null
   picked: number | null
   editor: ArtifactEditor | null
   editing: EditorState
