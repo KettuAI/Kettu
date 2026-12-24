@@ -2195,6 +2195,7 @@ export function parseSessionsFile(
       ...(isString(item.customTitle) ? { customTitle: item.customTitle } : {}),
       ...cacheOf(item.cache),
       ...(isString(item.model) ? { model: item.model } : {}),
+      ...(isString(item.effort) && item.effort !== '' ? { effort: item.effort } : {}),
       ...sessionProviderOf(item.provider),
       ...(Array.isArray(item.keptChoices)
         ? { keptChoices: item.keptChoices.filter(isString) }

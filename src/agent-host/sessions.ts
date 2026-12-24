@@ -9659,7 +9659,15 @@ export class SessionManager {
         next = { ...next, suggestionSkippedReason: null }
       }
     }
-    let effortChanged = false
+    let worksWithChanged = false
+    if (
+      Array.isArray(next.config) &&
+      !live.record.provider &&
+      !isSyntheticOnlyConfig(next.config)
+    ) {
+      const nextModel = modelOf(next.config)
+      worksWithChanged = nextModel !== null && nextModel !== live.record.model
+    }
     if (
       'config' in next &&
       Array.isArray(next.config) &&
@@ -9672,7 +9680,7 @@ export class SessionManager {
       if (nextEffort !== prevEffort) {
         if (nextEffort !== null) live.record.effort = nextEffort
         else delete live.record.effort
-        effortChanged = true
+        worksWithChanged = true
       }
     }
     this.emit(live, [{ op: 'session.update', changes: next }])
@@ -9693,7 +9701,7 @@ export class SessionManager {
     // New session shows a prepared session through its summary, not its patches.
     if (live.prepared && ('config' in next || 'status' in next || 'commands' in next))
       this.touch(live.id)
-    else if (effortChanged && live.saved && !live.replaying) {
+    else if (worksWithChanged && live.saved && !live.replaying) {
       this.persist(live)
       this.touch(live.id)
     }

@@ -84,6 +84,7 @@ import type { RuntimeAnswer } from '@shared/artifact-capabilities'
 import { ARTIFACT_ENTRY, artifactFileType, DISK_FILE_BYTES } from '@shared/artifact-files'
 import { type ArtifactImportResult, NO_SESSION } from '@shared/artifacts'
 import type { AttachmentGrant } from '@shared/attachments'
+import { workerOfSummary } from '@shared/bot-worker'
 import {
   BOT_EXPORT_MAX_BYTES,
   BOT_MOVE_MAX_BYTES,
@@ -1928,7 +1929,7 @@ export class AgentHost {
       applyTargetAccessGrant: (params) => this.bots.applyTargetAccessGrant(params),
       accessWaitMs: (sessionId) =>
         this.bots.accessWaitMs(this.sessions.botRefOf(sessionId), sessionId),
-      workOf: (botId) => this.bots.workOf(botId),
+      workOf: (botId, requestId) => this.bots.workOf(botId, requestId),
       readWorkReply: (botId, requestId) => this.bots.readRequestReply(botId, requestId),
       answerWorkRequest: (params) => this.bots.answerWorkRequestFromBot(params),
       escalateWorkRequest: (params) => this.bots.escalateWorkRequestFromBot(params),
@@ -4072,6 +4073,7 @@ export class AgentHost {
             interrupted: summary.interrupted ?? null,
             ...(summary.botDroppedCalls ? { droppedCalls: summary.botDroppedCalls } : {}),
             outsideTurns: true as const,
+            worker: workerOfSummary(summary),
           })
           this.syncBotWorking()
         },
@@ -4471,7 +4473,7 @@ export class AgentHost {
             lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
             lastTurnReason: summary.lastTurn?.reason ?? null,
             workPending: summary.workPending === true,
-            agentId: summary.agentId,
+            ...workerOfSummary(summary),
             ...(summary.botOutsideOnly ? { outsideOnly: true as const } : {}),
             outsideTurns: true as const,
             ...(summary.botDroppedCalls ? { droppedCalls: summary.botDroppedCalls } : {}),
