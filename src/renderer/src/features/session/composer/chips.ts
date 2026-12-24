@@ -19,7 +19,9 @@ import {
   type GitHubRepository,
 } from '@shared/git'
 import type { PluginMentionRef } from '@shared/plugin-refs'
+import type { PluginAsker } from '@shared/plugin-views'
 import { findSkillTokens } from '@shared/slash'
+import { currentLocale } from '@renderer/lib/i18n'
 import type { DraftQuote } from './drafts'
 import { findQuoteTokens } from './draft-quotes'
 import { findSortedSkillTokens, leadingCommands } from './slash'
@@ -437,18 +439,22 @@ export function surfaceRefs(
   return [...refs.values()]
 }
 
-/** The items of plugins the text mentions, as a prompt carries them, each once. */
+/**
+ * The items of plugins the text mentions, as a prompt carries them, each once, with the language
+ * their plugins are to answer in.
+ */
 export function pluginRefs(
   text: string,
   resolve: (token: string) => MentionTarget | null,
-): PluginMentionRef[] {
+): (PluginMentionRef & PluginAsker)[] {
   const refs = new Map<string, PluginMentionRef>()
   for (const chip of findChips(text, { commands: [], resolve })) {
     if (chip.kind !== 'plugin' || !chip.plugin) continue
     const { pluginId, source, item } = chip.plugin
     refs.set(`${pluginId}\n${source}\n${item}`, chip.plugin)
   }
-  return [...refs.values()]
+  const locale = currentLocale()
+  return [...refs.values()].map((ref) => ({ ...ref, locale }))
 }
 
 export type SurfaceRef =

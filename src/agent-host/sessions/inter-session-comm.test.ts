@@ -192,7 +192,13 @@ function createFakeConnection(
     setSteerError(error: Error | null) {
       steerError = error
     },
-    capabilities: { steering, listSessions: false, loadSession: false, resumeSession: true },
+    capabilities: {
+      steering,
+      stepSteering: steering,
+      listSessions: false,
+      loadSession: false,
+      resumeSession: true,
+    },
   }
 }
 
@@ -648,6 +654,8 @@ describe('independent inter-session communication channel', () => {
     async function waitingCaller(agentId: 'omp' | 'codex' = 'omp') {
       const host = setup(true)
       const { sessions, fake } = host
+      // OMP stops its waits for a steer, so it takes one only while it is idle.
+      fake.capabilities.stepSteering = agentId !== 'omp'
       await sessions.load()
       const caller = await sessions.create({ agentId, projectPath: '/repo' })
       await sessions.prompt(caller.id, [{ type: 'text', text: 'Run a long build' }])
@@ -689,8 +697,8 @@ describe('independent inter-session communication channel', () => {
     it('leaves a caller that still works alone until it starts waiting', async () => {
       const { sessions, fake, caller, setWaiting, report } = await waitingCaller()
       await report()
-      await vi.waitFor(() => expect(fake.steers).toHaveLength(1))
       await new Promise((resolve) => setTimeout(resolve, 120))
+      expect(fake.steers).toEqual([])
       expect(fake.cancels).toEqual([])
       expect(sessions.pendingInterSessionOf(caller.id)).toHaveLength(1)
 
@@ -2539,7 +2547,7 @@ describe('running sub-session follow-up and steering stall guards (#7651)', () =
       )
       expect(parentDelivery).toEqual({ delivered: 'steered' })
       await vi.waitFor(() => expect(activeQuery.inputs).toHaveLength(3))
-      expect(activeQuery.inputs[2]!.priority).toBe('now')
+      expect(activeQuery.inputs[2]!.priority).toBe('next')
 
       activeQuery.emit(
         {

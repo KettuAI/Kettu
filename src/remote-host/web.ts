@@ -295,6 +295,7 @@ export class WebServer {
       const headers = { ...PAGE_HEADERS, ...worker, 'Cache-Control': IMMUTABLE }
       return this.client(request, response, file, headers)
     }
+    if (!file && !isPageRoute(pathname)) return plain(response, 404, notFound(request))
     // The client's own routes, such as /pair, are its page too.
     const headers = { ...PAGE_HEADERS, 'Cache-Control': 'no-cache' }
     return this.client(request, response, file ?? index, headers)
@@ -478,6 +479,14 @@ function pathOf(url: string | undefined): string | null {
   } catch {
     return null
   }
+}
+
+/**
+ * Whether a path without a file may be one of the client's own routes, which its page answers. Its
+ * routes name no file: media and artifact frames, whose paths do, never get here from the page.
+ */
+function isPageRoute(pathname: string): boolean {
+  return !pathname.startsWith('/api/') && path.posix.extname(pathname).length <= 1
 }
 
 /** The files under `root` by their URL path, without symbolic links. */

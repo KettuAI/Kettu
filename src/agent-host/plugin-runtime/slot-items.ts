@@ -3,6 +3,7 @@
 // any time; the last word counts, in one session or everywhere. They are kept while the script is
 // loaded.
 
+import { LOCALES, type Locale } from '@shared/locale'
 import {
   PLUGIN_ITEM_LIMITS as LIMITS,
   type PluginSlotItem,
@@ -101,26 +102,24 @@ type Told = (
   sessionId: string | null,
   /** Null for one that is not known any more, which `again` has a window ask for at once. */
   shows: PluginSlotItems | null,
-  again?: true,
+  /** `locale` is the language of an answer, for the windows in that language alone. */
+  more?: { again?: true; locale?: Locale },
 ) => void
 
 interface Kept {
+  entryId: string
+  sessionId: string | null
   shows: PluginSlotItems
-  /** The script gave it when it was asked, and may give another now. */
-  answered: boolean
+  /** The language the script was asked in and gave it for; absent for what it set by itself. */
+  locale?: Locale
 }
 
 /**
- * Where an entry's lines are kept: for a session, for everywhere, or, as an answer to being asked
- * without a session, for no session alone.
+ * Where an entry's lines are kept: what the script set for a session or everywhere, and beside it
+ * what it answered in each language, in a session or in none.
  */
-function placeKey(entryId: string, sessionId: string | null, answered: boolean): string {
-  return sessionId === null && !answered ? entryId : `${entryId}/${sessionId ?? ''}`
-}
-
-function placeOf(key: string): { entryId: string; sessionId: string | null } {
-  const [entryId = '', sessionId = ''] = key.split('/')
-  return { entryId, sessionId: sessionId || null }
+function placeKey(entryId: string, sessionId: string | null, locale?: Locale): string {
+  return `${entryId}/${sessionId ?? ''}/${locale ?? ''}`
 }
 
 export class PluginItemBoard {
@@ -129,44 +128,70 @@ export class PluginItemBoard {
 
   constructor(private readonly told: Told) {}
 
-  /** What an entry shows in a session or in none: its own lines, else what was set everywhere. */
-  get(pluginId: string, entryId: string, sessionId: string | null): PluginSlotItems | null {
-    const kept = this.byPlugin.get(pluginId)
-    const own = kept?.get(placeKey(entryId, sessionId, true))
-    return (own ?? kept?.get(entryId))?.shows ?? null
-  }
-
-  set(
+  /**
+   * What an entry shows in a session or in none to an app in this language: what is known for that
+   * place, else what was set everywhere.
+   */
+  get(
     pluginId: string,
     entryId: string,
     sessionId: string | null,
-    shows: PluginSlotItems,
-    answered = false,
-  ): void {
-    const kept = this.byPlugin.get(pluginId) ?? new Map<string, Kept>()
-    this.byPlugin.set(pluginId, kept)
-    const key = placeKey(entryId, sessionId, answered)
-    // What is set everywhere takes the place of what was answered without a session.
-    const replaced = key === entryId && kept.delete(placeKey(entryId, null, true))
-    const same = !replaced && JSON.stringify(kept.get(key)?.shows) === JSON.stringify(shows)
-    kept.delete(key)
-    kept.set(key, { shows, answered })
-    if (same) return
-    for (const old of [...kept.keys()].slice(0, -KEPT)) kept.delete(old)
-    this.paced.run(`${pluginId}/${key}`, () =>
-      this.told(pluginId, entryId, sessionId, this.get(pluginId, entryId, sessionId)),
-    )
+    locale?: Locale,
+  ): PluginSlotItems | null {
+    const kept = this.byPlugin.get(pluginId)
+    const at = (session: string | null, language?: Locale) =>
+      kept?.get(placeKey(entryId, session, language))?.shows
+    const answered = locale && at(sessionId, locale)
+    return answered ?? at(sessionId) ?? at(null) ?? null
   }
 
-  /** The language changed: what scripts answered was in the one before. */
+  /** What a script says by itself, which apps in every language show. */
+  set(pluginId: string, entryId: string, sessionId: string | null, shows: PluginSlotItems): void {
+    // It takes the place of what was answered there before, in whatever language.
+    const kept = this.byPlugin.get(pluginId)
+    let replaced = false
+    for (const locale of LOCALES) {
+      if (kept?.delete(placeKey(entryId, sessionId, locale))) replaced = true
+    }
+    this.keep(pluginId, { entryId, sessionId, shows }, replaced)
+  }
+
+  /** What a script answered an app in this language, which only those in it show. */
+  answered(
+    pluginId: string,
+    entryId: string,
+    sessionId: string | null,
+    locale: Locale,
+    shows: PluginSlotItems,
+  ): void {
+    this.keep(pluginId, { entryId, sessionId, shows, locale }, false)
+  }
+
+  private keep(pluginId: string, next: Kept, replaced: boolean): void {
+    const { entryId, sessionId, shows, locale } = next
+    const kept = this.byPlugin.get(pluginId) ?? new Map<string, Kept>()
+    this.byPlugin.set(pluginId, kept)
+    const key = placeKey(entryId, sessionId, locale)
+    const same = !replaced && JSON.stringify(kept.get(key)?.shows) === JSON.stringify(shows)
+    kept.delete(key)
+    kept.set(key, next)
+    if (same) return
+    for (const old of [...kept.keys()].slice(0, -KEPT)) kept.delete(old)
+    this.paced.run(`${pluginId}/${key}`, () => {
+      const now = this.get(pluginId, entryId, sessionId, locale)
+      if (locale === undefined) this.told(pluginId, entryId, sessionId, now)
+      else this.told(pluginId, entryId, sessionId, now, { locale })
+    })
+  }
+
+  /** The host's language changed, which what an older app was answered was in: all ask again. */
   forgetAnswers(): void {
     for (const [pluginId, kept] of this.byPlugin) {
-      for (const [key, { answered }] of [...kept]) {
-        if (!answered) continue
+      for (const [key, { entryId, sessionId, locale }] of [...kept]) {
+        if (locale === undefined) continue
         kept.delete(key)
-        const { entryId, sessionId } = placeOf(key)
         this.paced.forget(`${pluginId}/${key}`)
-        this.told(pluginId, entryId, sessionId, null, true)
+        this.told(pluginId, entryId, sessionId, null, { again: true })
       }
     }
   }
@@ -176,8 +201,7 @@ export class PluginItemBoard {
     const kept = this.byPlugin.get(pluginId)
     if (!kept) return
     this.byPlugin.delete(pluginId)
-    for (const key of kept.keys()) {
-      const { entryId, sessionId } = placeOf(key)
+    for (const [key, { entryId, sessionId }] of kept) {
       this.paced.forget(`${pluginId}/${key}`)
       this.told(pluginId, entryId, sessionId, null)
     }

@@ -15,11 +15,12 @@ import {
 } from '@codemirror/view'
 import { GFM, parser } from '@lezer/markdown'
 import { HAN } from '@renderer/lib/han'
+import { FormulaParser } from './formulas'
 
 const data = defineLanguageFacet()
 const markdown = new Language(
   data,
-  parser.configure([GFM, { props: [languageDataProp.add({ Document: data })] }]),
+  new FormulaParser(parser.configure([GFM, { props: [languageDataProp.add({ Document: data })] }])),
   [],
   'markdown',
 )
