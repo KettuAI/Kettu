@@ -82,6 +82,7 @@ export type {
   SkippedItem,
   SkippedItemCategory,
 }
+import type { SessionChangeOutcome } from './session-change'
 import type { SessionFailureReason } from './session-failure'
 import type {
   DiscoverImportableParams,
@@ -4278,7 +4279,10 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
    * `subSessions: false` archives the session alone, its sub-sessions staying in the list on their
    * own until it is restored; without it, its whole tree is archived.
    */
-  'sessions.archive': { params: { sessionId: string; subSessions?: boolean }; result: void }
+  'sessions.archive': {
+    params: { sessionId: string; subSessions?: boolean }
+    result: SessionChangeOutcome | undefined
+  }
   /**
    * Archives all idle/completed direct sub-sessions started by `sessionId` without affecting
    * running sub-sessions or unrelated user sessions.
@@ -4290,12 +4294,12 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
       skipped: Array<{ id: string; title: string; reason: string }>
     }
   }
-  'sessions.unarchive': { params: { sessionId: string }; result: void }
+  'sessions.unarchive': { params: { sessionId: string }; result: SessionChangeOutcome | undefined }
   // unread false: seen, as showing it would mark it.
   'sessions.markUnread': { params: { sessionId: string; unread: boolean }; result: void }
   // Detaches a GitHub PR, issue or stack URL from the session's board and sidebar references.
   'sessions.dismissReference': { params: { sessionId: string; url: string }; result: void }
-  'sessions.delete': { params: { sessionId: string }; result: void }
+  'sessions.delete': { params: { sessionId: string }; result: SessionChangeOutcome | undefined }
   // Once per index: the sessions left with no message go, except `keep`, those with a draft.
   'sessions.removeEmpty': { params: { keep: string[] }; result: void }
   // The sessions this client holds an unsent draft for, all of them, which are not archived on

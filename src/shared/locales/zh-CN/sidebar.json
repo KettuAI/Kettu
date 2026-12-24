@@ -1,4 +1,18 @@
 {
+  "sessionChange": {
+    "archive": {
+      "running": "正在归档…",
+      "notFound": "{{agent}} 那边没有找到这个会话，只在 Kettu 里归档了。"
+    },
+    "unarchive": {
+      "running": "正在恢复…",
+      "notFound": "{{agent}} 那边没有找到这个会话，只在 Kettu 里恢复了。"
+    },
+    "delete": {
+      "running": "正在删除…",
+      "notFound": "{{agent}} 那边没有找到这个会话，只在 Kettu 里删除了。"
+    }
+  },
   "nav": {
     "label": "项目和会话",
     "newSession": "新建会话",
