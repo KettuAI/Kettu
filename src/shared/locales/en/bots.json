@@ -2163,8 +2163,8 @@
       "unreachable": "{{name}} cannot be reached. Check your network and try again.",
       "failed": "Not connected: {{message}}"
     },
-    "riskMuse": "<b>Muse does not provide this connection.</b> It may break when Muse changes, and your account may be restricted. By signing in with your browser you accept this.",
-    "riskDots": "<b>This is experimental, and OpenAI does not provide this connection.</b> It may stop working at any time, and your account may be restricted. By going on you accept this.",
+    "riskMuse": "<b>Muse does not provide this connection, and it may break Muse’s terms.</b> It may stop working when Muse changes, and your account may be restricted or disabled. By signing in with your browser you accept this.",
+    "riskDots": "<b>This is experimental. OpenAI does not provide this connection, and it may break OpenAI’s terms.</b> It may stop working at any time, and your account may be restricted or disabled. By going on you accept this.",
     "line": {
       "signed_out": "Sign in again",
       "unreachable": "Cannot be reached, trying again"
