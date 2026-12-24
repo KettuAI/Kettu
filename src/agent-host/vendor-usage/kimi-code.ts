@@ -175,8 +175,8 @@ async function hasOwnProvider(place: SignInPlace, home: string): Promise<boolean
 
 /**
  * Reads the plan usage with the OAuth token Kimi Code keeps in `credentials/` of its home
- * (`KIMI_CODE_HOME`, else `~/.kimi-code`). The token is never refreshed: an
- * expired one waits for Kimi Code's next run.
+ * (`KIMI_CODE_HOME`, else `~/.kimi-code`). The token is never refreshed: an expired one
+ * waits for Kimi Code's next run.
  */
 export async function readKimiCodeUsage(place: SignInPlace): Promise<VendorUsage> {
   const home = variable(place, 'KIMI_CODE_HOME') ?? path.join(place.home, '.kimi-code')
