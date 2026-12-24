@@ -553,7 +553,13 @@ export class SshVault {
 
   async upsertServer(
     input: SshServerUpsertInput,
-    options?: { preserveId?: boolean; hostKey?: SshHostKey },
+    options?: {
+      preserveId?: boolean
+      /** A host key another computer verified, taken where none is known for the address yet. */
+      hostKey?: Pick<SshHostKey, 'algorithm' | 'fingerprint'>
+      /** Takes `hostKey` in place of another one too: the user chose it. */
+      replaceHostKey?: boolean
+    },
   ): Promise<ManagedSshServer> {
     if (input.alias !== undefined && typeof input.alias !== 'string') {
       throw new TypeError('alias must be a string')
@@ -694,6 +700,25 @@ export class SshVault {
           ? this.servers.findIndex((s) => s.id === preservedId)
           : -1
 
+    const knownHostKey = existing && !endpointChanged ? existing.hostKey : undefined
+    const offeredHostKey =
+      endpointChanged && !options?.replaceHostKey ? undefined : options?.hostKey
+    const takesHostKey =
+      offeredHostKey !== undefined &&
+      offeredHostKey.fingerprint !== knownHostKey?.fingerprint &&
+      (!knownHostKey || options?.replaceHostKey === true)
+    const hostKey: SshHostKey | undefined = takesHostKey
+      ? {
+          algorithm: offeredHostKey.algorithm,
+          fingerprint: offeredHostKey.fingerprint,
+          verifiedAt: now,
+          trustSource: 'vault',
+        }
+      : knownHostKey
+    const checkedKey = existing?.lastCheck?.status
+    const checkIsPast =
+      takesHostKey && (checkedKey === 'new_host_key' || checkedKey === 'host_key_changed')
+
     const record: ManagedSshServer = {
       id: targetId,
       alias,
@@ -710,16 +735,12 @@ export class SshVault {
       ...(configFile ? { configFile } : {}),
       ...(jumpServerId ? { jumpServerId } : {}),
       ...(credentialId ? { credentialId } : {}),
-      ...(existing?.hostKey && !endpointChanged
-        ? { hostKey: { ...existing.hostKey } }
-        : !existing && options?.hostKey
-          ? { hostKey: { ...options.hostKey } }
-          : {}),
+      ...(hostKey ? { hostKey: { ...hostKey } } : {}),
       ...(existing?.remoteOs && !endpointChanged ? { remoteOs: existing.remoteOs } : {}),
       ...(existing?.remoteOsLabel && !endpointChanged
         ? { remoteOsLabel: existing.remoteOsLabel }
         : {}),
-      ...(existing?.lastCheck && !endpointChanged && !authChanged
+      ...(existing?.lastCheck && !endpointChanged && !authChanged && !checkIsPast
         ? { lastCheck: { ...existing.lastCheck } }
         : {}),
       updatedAt: now,
