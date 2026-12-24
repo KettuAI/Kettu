@@ -56,6 +56,7 @@ import {
   buildView,
   collapsedViewChanged,
   diffView,
+  mayStillAnswer,
   nextCollapsedStuckSyncAt,
   type BuiltView,
   type HostState,
@@ -972,9 +973,14 @@ export class IslandBridge {
     const host = this.hosts.get(sent.hostKey)
     const waiting = host?.feed.requests
       .get(sent.sessionId)
-      ?.requests.some((request) => request.entryId === sent.entryId)
+      ?.requests.find((request) => request.entryId === sent.entryId)
     if (!host || !waiting) {
       reply({ result: 'elsewhere' })
+      return
+    }
+    if (!mayStillAnswer(sent, optionId, waiting)) {
+      this.deps.log.warn('The island allowed a request that it did not show all of')
+      reply({ result: 'failed', message: t('island.openToAllow') })
       return
     }
     if (this.answering.has(requestKey) || this.answering.size >= MAX_ANSWERS) {

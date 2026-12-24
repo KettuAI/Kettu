@@ -4,6 +4,7 @@ import { currentPrimitives } from '@shared/remote/primitives'
 import {
   DEFAULT_CHOICES,
   LIVE_ACTIVITY_V2,
+  LIVE_ACTIVITY_V3,
   decodeSealed,
   encodeSealed,
   openPush,
@@ -21,6 +22,7 @@ import {
 } from '@shared/remote/relay'
 import type { PushJob } from './notifier'
 import {
+  ACTIVE_ACTIVITY_STALE_S,
   ENDED_ACTIVITY_STALE_S,
   ERROR_ACTIVITY_STALE_S,
   IMPORTANT_ALERT_TTL_S,
@@ -1207,7 +1209,7 @@ describe('sending a push', () => {
     expect(await openPush(decodeSealed(alertPush.sealed)!, dedicated)).toBeNull()
   })
 
-  it('preserves requestId, actions, and quickOptions under graduated compression when body is long', async () => {
+  it('keeps requestId and the options of a question when a long body is cut, but no Allow', async () => {
     const updateToken = 'c3'.repeat(32)
     const t = await setup([200], {
       target: {
@@ -1265,9 +1267,93 @@ describe('sending a push', () => {
     expect(content).toMatchObject({
       kind: 'waiting',
       requestId: 'req-cjk-1',
-      actions: { allow: { optionId: 'allow-1' }, deny: { optionId: 'deny-1' } },
       quickOptions: { target: 'question', total: 3 },
     })
+    // What it would allow is not all there to read.
+    expect(content).not.toHaveProperty('actions')
     expect((content as { quickOptions?: { items: unknown[] } }).quickOptions?.items).toHaveLength(3)
+  })
+
+  it('tells of background tasks only a phone app that knows them, with details off too', async () => {
+    const send = async (version: number, details: boolean) => {
+      const t = await setup([200], {
+        target: {
+          apns: { token: DEVICE_TOKEN, environment: 'sandbox' },
+          activity: { update: 'c3'.repeat(32), version },
+        },
+        choices: { ...DEFAULT_CHOICES, details },
+      })
+      t.sender.send({
+        deviceId: 'phone',
+        subject: 'activity',
+        type: 'activity',
+        action: 'update',
+        count: 0,
+        sessionId: 's-1',
+        title: 'Build it',
+        payload: {
+          kind: 'turn-ended',
+          sessionId: 's-1',
+          title: 'Build it',
+          body: 'Started the build',
+          waitsOnBackground: true,
+          backgroundTasks: 2,
+        },
+      })
+      return t
+    }
+    const shown = await send(LIVE_ACTIVITY_V3, true)
+    await shown.finished
+    expect(await opened(shown, shown.requests[0]!.body)).toMatchObject({
+      kind: 'turn-ended',
+      title: 'Build it',
+      body: 'Started the build',
+      waitsOnBackground: true,
+      backgroundTasks: 2,
+    })
+    expect(parsePushRequest(shown.requests[0]!.body)?.push).toMatchObject({
+      staleAfter: ACTIVE_ACTIVITY_STALE_S,
+    })
+
+    const hidden = await send(LIVE_ACTIVITY_V3, false)
+    await hidden.finished
+    const content = await opened(hidden, hidden.requests[0]!.body)
+    expect(content).toMatchObject({ redacted: true, waitsOnBackground: true, backgroundTasks: 2 })
+    expect(content).not.toHaveProperty('title')
+    expect(content).not.toHaveProperty('body')
+
+    const older = await send(LIVE_ACTIVITY_V2, true)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(older.requests).toEqual([])
+    for (const t of [shown, hidden, older]) t.sender.stop()
+  })
+
+  it('sends the answers that allow a request only with its whole text', async () => {
+    const quickOptions = {
+      target: 'permission' as const,
+      total: 3,
+      questionCount: 1,
+      multiSelect: false,
+      items: [{ id: 'allow', label: 'Allow', style: 'allow' as const }],
+    }
+    const actions = { allow: { optionId: 'allow', label: 'Allow' } }
+    const sent = async (body: string) => {
+      const t = await setup([200])
+      t.sender.send({
+        deviceId: 'phone',
+        subject: 's1',
+        type: 'alert',
+        title: 'Build',
+        body,
+        event: { kind: 'permission', sessionId: 's1', requestId: 'r1', actions, quickOptions },
+      })
+      await t.finished
+      return opened(t, t.requests[0]!.body)
+    }
+    expect(await sent('Wants to run ls')).toMatchObject({ requestId: 'r1', actions, quickOptions })
+    const cut = await sent(`Wants to run ${'x'.repeat(500)}`)
+    expect(cut).toMatchObject({ requestId: 'r1' })
+    expect(cut).not.toHaveProperty('actions')
+    expect(cut).not.toHaveProperty('quickOptions')
   })
 })

@@ -111,3 +111,9 @@ body {
   white-space: nowrap;
   pointer-events: none;
 }
+.sheet-too-long {
+  max-width: calc(100% - 32px);
+  width: max-content;
+  color: var(--warning);
+  white-space: normal;
+}

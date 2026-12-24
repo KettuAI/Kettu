@@ -647,6 +647,37 @@ it('routes notification answerPermission for bot_work through BotManager and sur
     formAttention && 'allowOnce' in formAttention ? formAttention.allowOnce : undefined,
   ).toBeUndefined()
 
+  // A command of the work session: the Bot's notice shows the command, not the title beside it.
+  const beforeCommand = host.sent.length
+  await sessions.addBotWorkRequestEntry(mainId, {
+    kind: 'bot_work_request',
+    workSessionId: workId,
+    workSessionTitle: 'Check PR',
+    workAgentId: 'fake-agent',
+    workHostId: null,
+    workHostName: 'Mac',
+    toolTitle: 'Clean up old files',
+    toolKind: 'execute',
+    locations: [],
+    rawInput: 'rm -r out',
+    permission: {
+      requestId: 'req-command-title',
+      options: [
+        { id: 'allow-once', name: 'Allow', kind: 'allow_once' },
+        { id: 'reject-once', name: 'Deny', kind: 'reject_once' },
+      ],
+    },
+    permissionResult: null,
+  })
+  expect(
+    host.sent
+      .slice(beforeCommand)
+      .find((m) => m.type === 'host:attention' && m.kind === 'permission'),
+  ).toMatchObject({
+    body: 'Wants to run rm -r out',
+    allowOnce: { requestId: 'req-command-title', optionId: 'allow-once' },
+  })
+
   // 4. bot_work 触发控制交接（control_ask）时，允许用户直接调用 control.answerAsk 放行，不再被 assertUserWritable 误拦。
   const controlSessions = (
     host.host as unknown as {

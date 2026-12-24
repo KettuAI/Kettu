@@ -10,12 +10,13 @@ const PROBE = 'plainvalue'
 
 /** A copy of some JSON with the secrets in its strings masked, by their shape or their name. */
 export function maskStrings<T>(value: T, mask: Mask): T {
+  // Only the value tells: the name itself may change too, such as a path in the home folder.
+  const hides = (name: string, v: string): boolean => !mask(`${name}=${v}`).endsWith(`=${v}`)
   const secretNames = new Map<string, boolean>()
   const secret = (name: string): boolean => {
     let known = secretNames.get(name)
     if (known === undefined) {
-      const probe = `${name}=${PROBE}`
-      known = mask(probe) !== probe
+      known = hides(name, PROBE)
       secretNames.set(name, known)
     }
     return known
@@ -24,8 +25,7 @@ export function maskStrings<T>(value: T, mask: Mask): T {
     if (name === null || !secret(name)) return mask(v)
     // Under a secret's name the whole value goes, not only the word the redactor would take; a
     // count or the like stays.
-    const named = `${name}=${v}`
-    return mask(named) === named ? mask(v) : REDACTED
+    return hides(name, v) ? REDACTED : mask(v)
   }
   const walk = (v: unknown, name: string | null): unknown => {
     if (typeof v === 'string') return text(v, name)

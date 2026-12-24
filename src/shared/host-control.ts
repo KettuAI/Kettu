@@ -584,6 +584,8 @@ export interface HostActivityRunning {
   activityKind?: string
   plan?: { done: number; total: number; current?: string; lastCompleted?: string }
   parentId?: string | null
+  /** The turn is only held open for background work: a device that can say so does not count it. */
+  waitsOnBackground?: true
 }
 
 export interface HostActivityRecent {
@@ -599,6 +601,14 @@ export interface HostActivityRecent {
   changedFiles?: number
   /** Exit code for a failed turn when available. */
   exitCode?: number
+}
+
+/** A session whose reply is in while background tasks it started still run. */
+export interface HostActivityBackground extends HostActivityRecent {
+  /** How many, without scheduled wake-ups; absent when the agent names none. */
+  backgroundTasks?: number
+  /** The agent holds its turn open meanwhile, so the session has not ended a turn yet. */
+  turnOpen?: true
 }
 
 export interface HostActivityLimit {
@@ -622,6 +632,7 @@ export interface HostActivitySnapshot {
   running: HostActivityRunning[]
   error: HostActivityRecent[]
   ended: HostActivityRecent[]
+  background?: HostActivityBackground[]
   limit: HostActivityLimit | null
   waitingMeta: Record<string, HostActivityWaitingMeta>
 }

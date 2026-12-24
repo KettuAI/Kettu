@@ -353,13 +353,13 @@ button.ks-tool-file:hover .ks-tool-file__name {
     no-repeat;
   animation-name: ks-step-glint;
   animation-duration: calc(1.4s * var(--motion-scale));
-  animation-timing-function: steps(28, end);
+  animation-timing-function: linear;
 }
 .ks-thread .ui-tcc[data-status='running'] .ui-tcc__main .ui-tcc__glint > span {
   color: color-mix(in srgb, var(--bg-app) 68%, transparent);
   animation-name: ks-step-glint-back;
   animation-duration: calc(1.4s * var(--motion-scale));
-  animation-timing-function: steps(28, end);
+  animation-timing-function: linear;
 }
 
 /* The chevron at a row's end shows on hover, on focus and while the row is open. */
@@ -736,8 +736,8 @@ button.ks-tool-file:hover .ks-tool-file__name {
 .ks-thread .ui-tcc-group__list > .ui-tcc[data-status='running'] > .ui-tcc__top::before {
   z-index: 1;
   contain: strict;
-  /* 时间轴脉冲限制在 20fps 步进，并由关键帧保持前快后慢衰减手感；折叠态自动暂停。 */
-  animation: ks-step-pulse calc(1.6s * var(--motion-scale)) steps(32, end) infinite;
+  /* 由共享节拍（lib/loop-beat.ts）逐帧推进，关键帧保持前快后慢衰减手感；折叠态自动暂停。 */
+  animation: ks-step-pulse calc(1.6s * var(--motion-scale)) linear infinite;
 }
 .ks-thread
   .ui-tcc-group:not([data-open])

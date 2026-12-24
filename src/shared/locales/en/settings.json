@@ -1751,6 +1751,7 @@
       "inherited": "Inherited from how Kettu was started.",
       "fallback": "Using a fallback PATH.",
       "reload": "Reload environment",
+      "reloaded": "Environment reloaded",
       "keywords": "PATH shell node npm environment variables"
     },
     "cli": {

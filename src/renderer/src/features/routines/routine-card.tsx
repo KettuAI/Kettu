@@ -564,11 +564,11 @@ export function RoutineCard({
                   <RunGlyph
                     run={last}
                     unseen={
-                      unseenKind === 'failed'
-                        ? 'error'
-                        : unseenKind === 'ended'
-                          ? 'unread'
-                          : undefined
+                      last.seen
+                        ? undefined
+                        : FAILED_RUN_STATUSES.includes(last.status)
+                          ? 'error'
+                          : 'unread'
                     }
                   />
                   <b data-tone={FAILED_RUN_STATUSES.includes(last.status) ? 'bad' : undefined}>

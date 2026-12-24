@@ -36,14 +36,30 @@ describe('RolesService CRUD & validation', () => {
     if (root) await rm(root, { recursive: true, force: true })
   })
 
-  function makeService(): RolesService {
+  function makeService(changed?: () => void): RolesService {
     return new RolesService({
+      ...(changed ? { changed } : {}),
       userDataPath: root,
       plugins: async () => pluginResources,
       kept: () => ({ skills: keptSkills, mcp: keptMcp }),
       log: () => {},
     })
   }
+
+  it('says that the roles changed once one is saved or deleted, and not when that failed', async () => {
+    let told = 0
+    const service = makeService(() => told++)
+    const role = { slug: 'writer', title: 'Writer', body: 'Write.' }
+    await service.save(role)
+    expect(told).toBe(1)
+    await expect(service.save(role)).rejects.toThrow()
+    await expect(service.delete('nobody')).rejects.toThrow()
+    expect(told).toBe(1)
+    await service.save({ ...role, slug: 'author', previousSlug: 'writer' })
+    expect(told).toBe(2)
+    await service.delete('author')
+    expect(told).toBe(3)
+  })
 
   it('saves, updates in place, renames, lists, and deletes custom user roles atomically', async () => {
     const service = makeService()

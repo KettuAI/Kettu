@@ -311,7 +311,7 @@ import { statOutsidePath } from './outside-path'
 import { FilesWatches } from './files-watch'
 import { HostFsService } from './host-fs'
 import { HtmlPreviews } from './html-preview'
-import { buildHostActivitySnapshot } from './live-activity'
+import { LiveActivityReport } from './live-activity'
 import { MediaService } from './media'
 import { MemoryService } from './memory/service'
 import { isMemoryToolName } from './memory/tools'
@@ -510,6 +510,7 @@ import {
 } from './attachments'
 import { RoutinesManager } from './routines/manager'
 import { routineBots } from './host/routine-bots'
+import { routineSessions, runViewed } from './host/routine-sessions'
 import { AutoFixService } from './autofix/service'
 import { taskWorktreeRemoval } from './workflow/branch-worktrees'
 import { TaskEngine, type TaskSessionHooksRef, type WrittenDocument } from './workflow/engine'
@@ -1350,7 +1351,7 @@ export class AgentHost {
   private lastProcesses = '[]'
   private sentFolders: string | null = null
   private activityTimer: NodeJS.Timeout | null = null
-  private lastActivityJson = ''
+  private readonly activityReport = new LiveActivityReport()
   private liveActivityEnabled: boolean
   private stopping: Promise<void> | null = null
   private readonly stopStorageWatch: () => void
@@ -1692,7 +1693,11 @@ export class AgentHost {
       create: (draft, by) => this.routines.create(draft, by),
       update: (routineId, changes, by) => this.routines.update(routineId, changes, by),
       delete: (routineId) => this.routines.delete(routineId),
-      runNow: (routineId, by) => this.routines.runNow(routineId, by),
+      runNow: async (routineId, by, sessionId) => {
+        const run = await this.routines.runNow(routineId, by)
+        this.sessions.followedBrowser.workStarted(run.id, { sessionId })
+        return run
+      },
       holdOf: (sessionId) => this.sessions.routineHold(sessionId),
       agents: () => this.agents.statuses(),
       agentOptions: (agentId) => this.toolAgentOptions(agentId),
@@ -2560,6 +2565,7 @@ export class AgentHost {
         skills: this.settings.marketplace.skills,
         mcp: this.settings.marketplace.mcp,
       }),
+      changed: () => this.pluginWorkspace.note('roles'),
       log,
     })
     this.commands = new CommandsService({
@@ -3527,6 +3533,7 @@ export class AgentHost {
       portDevice: (portId) => this.hub.deviceOf(portId),
       browserInUse: (id) =>
         browserInUse(this.sessions.browserSender(id), this.hub, this.browserRoutes.get(id)),
+      hasOwnBrowser: options.hasMainBrowser === true,
       hasLocalPort: () => this.hub.hasLocalWindowPort(),
       threads: this.threads,
       agentFile: (sessionId, file) =>
@@ -4179,7 +4186,10 @@ export class AgentHost {
           this.scheduleActivity()
           void this.bots.onSessionSeen(sessionId)
         },
-        viewed: (sessionId) => void this.bots.onSessionViewed(sessionId),
+        viewed: (sessionId) => {
+          void this.bots.onSessionViewed(sessionId)
+          void runViewed(this.routines, this.sessions, sessionId)
+        },
         busy: (counts) => options.send({ type: 'host:busy-changed', ...counts }),
         subagentEnded: () => options.send({ type: 'host:sound', scenario: 'subtask' }),
         completed: () => void this.star.turnCompleted(),
@@ -4196,20 +4206,7 @@ export class AgentHost {
       userDataPath: options.userDataPath,
       file: routinesFile(options.userDataPath, log),
       threads: this.threads,
-      sessions: {
-        createRun: async (params) => {
-          if (params.worktree || params.bot) await this.env.ready()
-          return this.sessions.createRun(params)
-        },
-        cancel: (sessionId) => this.sessions.cancel(sessionId),
-        delete: (sessionId) => this.sessions.delete(sessionId),
-        has: (sessionId) => this.sessions.has(sessionId),
-        runHold: (sessionId) => this.sessions.runRetention.hold(sessionId),
-        settledRunHold: (sessionId) => this.sessions.runRetention.settledHold(sessionId),
-        isUnreadable: (sessionId) => this.sessions.isUnreadable(sessionId),
-        summary: (sessionId) =>
-          this.sessions.has(sessionId) ? this.sessions.summary(sessionId) : null,
-      },
+      sessions: routineSessions(this.sessions, () => this.env.ready()),
       agents: {
         limits: (agentId) => this.agents.limitsOf(agentId),
         modelOption: (agentId) =>
@@ -4311,6 +4308,8 @@ export class AgentHost {
           if (params.worktree || params.level !== 'read') await this.env.ready()
           return this.sessions.createBotWorkSession(params)
         },
+        workAsked: (requestId, sessionId) =>
+          this.sessions.followedBrowser.workStarted(requestId, { sessionId }),
         sendMessage: async (sessionId, content, options) => {
           const { portId, device, ...queueOptions } = options ?? {}
           await this.sessions.queue(
@@ -4951,6 +4950,7 @@ export class AgentHost {
       },
       tasks: {
         start: (params, from, given) => this.tasks.start(params, from, given),
+        started: (taskId, portId) => this.sessions.followedBrowser.workStarted(taskId, { portId }),
         pastRuns: (workflowId) => this.tasks.pastRuns(workflowId),
         draftIds: () => this.tasks.draftIds(),
       },
@@ -10337,7 +10337,7 @@ export class AgentHost {
         clearTimeout(this.activityTimer)
         this.activityTimer = null
       }
-      this.lastActivityJson = ''
+      this.activityReport.reset()
       return
     }
     this.reportActivity()
@@ -10358,17 +10358,14 @@ export class AgentHost {
     const now = Date.now()
     // 保持 `sessions.activitySummaries()` 对 `origin === 'task'` 的过滤边界不变，
     // 在实时活动快照层按整个工作流任务聚合，并按需读取本机活跃步骤会话的实时摘要。
-    const activity = buildHostActivitySnapshot({
+    const activity = this.activityReport.next({
       now,
       sessions: this.sessions.activitySummaries(now),
       tasks: this.tasks.activityViews(now),
       stepSessionSummary: (sessionId) =>
         this.sessions.has(sessionId) ? this.sessions.summary(sessionId) : null,
     })
-    const json = JSON.stringify(activity)
-    if (json === this.lastActivityJson) return
-    this.lastActivityJson = json
-    this.options.send({ type: 'host:live-activity', activity })
+    if (activity) this.options.send({ type: 'host:live-activity', activity })
   }
 
   /** The state files, by what a quit's log calls them; writing one again when idle costs nothing. */
@@ -12007,7 +12004,11 @@ export class AgentHost {
       }),
       'routines.setDelivery': async ({ routineId, to }) =>
         routines.setDelivery(routineId, to && (await this.bots.routineResults.pick(to))),
-      'routines.runNow': ({ routineId }) => routines.runNow(routineId),
+      'routines.runNow': async ({ routineId }, { portId }) => {
+        const run = await routines.runNow(routineId)
+        sessions.followedBrowser.workStarted(run.id, { portId })
+        return run
+      },
       'routines.answerChange': ({ sessionId, entryId, decision }, { device }) =>
         this.sessions.answerRoutine(sessionId, entryId, decision, fromDevice(device)),
       'routines.cancelRun': ({ runId }) => routines.cancelRun(runId),
@@ -12320,9 +12321,7 @@ export class AgentHost {
         }
       },
       'roles.save': async (params) => ({ role: await this.roles.save(params) }),
-      'roles.delete': async ({ slug }) => {
-        await this.roles.delete(slug)
-      },
+      'roles.delete': ({ slug }) => this.roles.delete(slug),
       'workflows.list': () => this.workflowLibrary.list(),
       'workflows.read': ({ workflowId }) => this.workflowLibrary.read(workflowId),
       'workflows.add': (source) => this.workflowLibrary.add(source),
@@ -12341,35 +12340,17 @@ export class AgentHost {
         text: await this.workflowSuggestions.file(id),
       }),
       'workflows.answerSuggestion': async (
-        {
-          id,
-          answer,
-          reason,
-          agentId,
-          options,
-          permissionMode,
-          stepModel,
-          maxRounds,
-          maxDurationMinutes,
-          worktree,
-          language,
-        },
-        { device },
+        { id, answer, reason, ...first },
+        { device, portId },
       ) => {
         const from = fromDevice(device)
         switch (answer) {
           case 'start': {
-            const first = {
-              ...(agentId ? { agentId } : {}),
-              ...(options ? { options } : {}),
-              ...(permissionMode ? { permissionMode } : {}),
-              ...(stepModel ? { stepModel } : {}),
-              ...(maxRounds !== undefined ? { maxRounds } : {}),
-              ...(maxDurationMinutes !== undefined ? { maxDurationMinutes } : {}),
-              ...(worktree !== undefined ? { worktree } : {}),
-              ...(language ? { language } : {}),
-            }
-            const { view, done } = await this.workflowSuggestions.start(id, first, from)
+            const { view, done } = await this.workflowSuggestions.start(
+              id,
+              { ...first, portId },
+              from,
+            )
             void done.catch((error: unknown) =>
               this.diagnostics.log(
                 'warn',
@@ -12426,8 +12407,12 @@ export class AgentHost {
         return [...ids].flatMap((id) => (sessions.has(id) ? [sessions.summary(id)] : []))
       },
       'tasks.checkRoles': (params) => this.tasks.checkRoles(params),
-      'tasks.start': ({ from, requestId, ...params }) =>
-        startTaskOnce(sessions.sends, this.tasks, requestId, () => this.tasks.start(params, from)),
+      'tasks.start': ({ from, requestId, ...params }, { portId }) =>
+        startTaskOnce(sessions.sends, this.tasks, requestId, async () => {
+          const task = await this.tasks.start(params, from)
+          sessions.followedBrowser.workStarted(task.id, { portId })
+          return task
+        }),
       'tasks.review': ({ taskId, roundId, approve, note }) =>
         this.tasks.review(taskId, roundId, approve, note ?? null),
       'tasks.answer': ({ taskId, roundId, outcome, note }) =>

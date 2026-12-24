@@ -11,6 +11,7 @@ import {
   type SessionActivity,
   type SessionSummary,
 } from '@shared/agent-host'
+import { commandOf, filesOf, howShown } from '@shared/asked-text'
 import { botSessionTitle } from '@shared/bots'
 import type { BrowserOriginDecision } from '@shared/browser'
 import type { ComputerAppDecision } from '@shared/computer-use'
@@ -30,11 +31,13 @@ import {
   waitsForBackground,
 } from '@shared/session-groups'
 import type { AgentId, PermissionKind, ToolKind } from '@shared/thread'
+import { cutText } from '@shared/whole-text'
 import { modelWaitKind, type TurnPhase } from '@shared/turn-phase'
 import type { StepState } from '@shared/workflow'
 import { KETTU_SERVER, mcpCallOf } from '@shared/mcp-call'
 import type { UpdateStatus } from '@shared/updates'
 import { islandT, kettuToolT } from '../i18n'
+import { fitsCard } from './card-text'
 import { buildNotices, type NoticeAction } from './notices'
 import { limitLabel, limitPhrase } from './windows'
 import type {
@@ -113,6 +116,10 @@ export interface SentRequest {
   sessionId: string
   entryId: string
   answers: ReadonlyMap<string, HostAnswer>
+  /** What paths are shown relative to. */
+  projectPath: string
+  /** The text it was sent with, which an answer that allows it is about. */
+  lines: readonly string[]
 }
 
 export interface BuiltView {
@@ -152,6 +159,8 @@ const TOOL_KEY = {
 } as const satisfies Record<ToolKind, string>
 
 const FILE_KINDS = new Set<ToolKind>(['read', 'edit', 'delete', 'move'])
+/** The kinds that change files, which a request must name. */
+const CHANGE_KINDS = new Set<ToolKind>(['edit', 'delete', 'move'])
 
 const OPTION_STYLE: Record<PermissionKind, IslandOptionStyle> = {
   allow_once: 'allow_once',
@@ -201,6 +210,16 @@ const CARD_ORDER: Record<IslandOptionStyle, number> = {
 function clip(text: string): string {
   const line = text.replace(/\s+/g, ' ').trim()
   return line.length > MAX_LINE_CHARS ? `${line.slice(0, MAX_LINE_CHARS - 1)}…` : line
+}
+
+/** A command's lines as they are written, without the empty ones; a very long one is cut. */
+function commandLines(command: string): string[] {
+  return command
+    .split('\n')
+    .filter((line) => line.trim())
+    .map((line) =>
+      line.length > MAX_LINE_CHARS ? `${cutText(line, MAX_LINE_CHARS - 1)}…` : line.trimEnd(),
+    )
 }
 
 /** A file as the project names it, or as it is when it lies outside. */
@@ -259,6 +278,12 @@ function toolLine(
 }
 
 function pendingToolLine(tool: PendingTool, projectPath: string): string {
+  if (tool.toolKind === 'execute' && !mcpName(tool.title)) {
+    const lines = commandLines(commandOf(tool.rawInput) ?? '')
+    if (lines.length === 0) return islandT('line.runUnsaid')
+    const command = clip(lines[0]!)
+    return islandT('line.run', { command: lines.length > 1 ? `${command} …` : command })
+  }
   const detail =
     tool.toolKind === 'execute'
       ? (tool.rawInput?.split('\n').find((l) => l.trim()) ?? null)
@@ -273,6 +298,37 @@ function activityLine(activity: SessionActivity, projectPath: string): string {
 /** The option names agents write may hold `code` spans, which the island shows as plain text. */
 function plain(name: string): string {
   return name.replace(/`/g, '')
+}
+
+/** Whether an answer allows a permission. */
+function allows(
+  options: readonly { id: string; kind: PermissionKind }[],
+  answer: HostAnswer,
+): boolean {
+  if (answer.method !== 'permissions.respond') return false
+  const kind = options.find((option) => option.id === answer.params.optionId)?.kind
+  return kind === 'allow_once' || kind === 'allow_always'
+}
+
+/**
+ * Whether an answer to a request as it was sent may still allow what waits now: the request may
+ * have changed since the island drew it. An answer that allows nothing always may.
+ */
+export function mayStillAnswer(
+  sent: SentRequest,
+  optionId: string,
+  pending: PendingRequest,
+): boolean {
+  const answer = sent.answers.get(optionId)
+  if (!answer) return false
+  if (pending.kind !== 'tool' || pending.permission.plan) return true
+  if (!allows(pending.permission.options, answer)) return true
+  const now = buildRequest(pending, sent.sessionId, '', sent.projectPath, null)
+  return (
+    now.answers.has(optionId) &&
+    now.request.lines.length === sent.lines.length &&
+    now.request.lines.every((line, i) => line === sent.lines[i])
+  )
 }
 
 interface BuiltRequest {
@@ -360,27 +416,55 @@ function buildRequest(
         return make('plan', islandT('request.plan'), lines, false, options)
       }
       options.sort((a, b) => CARD_ORDER[a.style] - CARD_ORDER[b.style])
+      // The same rule as a notification's Allow once, for what this card draws: without all of
+      // the request to read, only its denial stays, beside the card's link to open it in Kettu.
+      const permit = (
+        title: string,
+        text: string | null,
+        lines: string[],
+        code: boolean,
+      ): BuiltRequest => {
+        const fits = lines.length <= MAX_REQUEST_LINES && fitsCard(lines, code)
+        const shown = howShown(text, fits)
+        if (shown === 'whole') return make('permission', title, lines, code, options)
+        for (const [key, answer] of answers) {
+          if (allows(permission.options, answer)) answers.delete(key)
+        }
+        return make(
+          'permission',
+          islandT(`request.notWhole.${shown}`, { title }),
+          lines,
+          code,
+          options.filter((option) => answers.has(option.id)),
+        )
+      }
+      /** A request that does not say what it is about: the title is the agent's own words. */
+      const unsaid = (title: string): BuiltRequest => {
+        const words = clip(tool.title)
+        const lines = words ? [islandT('request.agentSays', { words })] : []
+        return permit(title, null, lines, false)
+      }
       const mcp = mcpName(tool.title)
       if (mcp) {
         const command = mcpCommand(tool.rawInput)
-        const lines = command
-          ? command
-              .split('\n')
-              .filter((l) => l.trim())
-              .map(clip)
-          : []
-        return make('permission', mcp, lines, command !== null, options)
+        if (command === null) return make('permission', mcp, [], false, options)
+        return permit(mcp, command, commandLines(command), true)
       }
       const title = islandT(`request.tool.${TOOL_KEY[tool.toolKind]}`)
       if (tool.toolKind === 'execute') {
-        const command = tool.rawInput ?? tool.title.replace(/^run\s+/i, '')
-        const lines = command.split('\n').filter((l) => l.trim())
-        return make('permission', title, lines.map(clip), true, options)
+        const command = commandOf(tool.rawInput)
+        return command === null
+          ? unsaid(title)
+          : permit(title, command, commandLines(command), true)
       }
-      const files = FILE_KINDS.has(tool.toolKind)
-        ? tool.locations.map((l) => shownPath(l.path, projectPath))
-        : []
-      return make('permission', title, files.length ? files : [clip(tool.title)], false, options)
+      const files = FILE_KINDS.has(tool.toolKind) ? filesOf(tool) : []
+      if (files.length === 0) {
+        return CHANGE_KINDS.has(tool.toolKind)
+          ? unsaid(title)
+          : permit(title, tool.title, [clip(tool.title)], false)
+      }
+      const paths = files.map((file) => shownPath(file, projectPath))
+      return permit(title, paths.join('\n'), paths, false)
     }
     case 'origin': {
       const options = ORIGIN_DECISIONS.map((decision) => {
@@ -831,6 +915,8 @@ export function buildView(
         sessionId: summary.id,
         entryId: pending.entryId,
         answers: built.answers,
+        projectPath: requestProject,
+        lines: built.request.lines,
       })
       requestOwners.set(built.request.key, {
         hostKey: state.key,

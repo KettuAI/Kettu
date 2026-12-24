@@ -22,7 +22,7 @@ import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { agentName } from '@renderer/stores/agents'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { loadFullEntry } from '@renderer/stores/threads'
-import { useHostWorkflows } from '@renderer/stores/workflows'
+import { useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { openWorkflowMarketplace } from '../new-session/open-task'
@@ -157,9 +157,10 @@ function SavedCard({
   entry: ToolEntry
   agent: string
 }) {
-  const { t } = useTranslation('session')
+  const { t } = useTranslation(['session', 'common'])
   const { hostId } = useCaller(sessionId)
-  const { entries, loaded } = useHostWorkflows(hostId)
+  const { entries, loaded, error } = useHostWorkflows(hostId)
+  const [retrying, setRetrying] = useState(false)
   const saved = savedOf(entry)
   if (!saved) return null
   if (!saved.saved) {
@@ -181,15 +182,25 @@ function SavedCard({
   }
   const library = entries.find((e) => e.id === saved.workflowId)
   const name = library ? workflowName(library) : saved.name
+  // Only a library that was read can lack the workflow: after a failed read nothing is known.
   const state = !loaded
     ? 'pending'
     : !library
-      ? 'removed'
+      ? error
+        ? 'unknown'
+        : 'removed'
       : library.approval === 'approved' || library.approval === LEGACY_OFFICIAL
         ? 'approved'
         : library.approval === 'changed'
           ? 'changed'
           : 'pending'
+  const retry = () => {
+    setRetrying(true)
+    void useWorkflowsStore
+      .getState()
+      .load(hostId)
+      .finally(() => setRetrying(false))
+  }
   return (
     <CardShell tone={state === 'approved' ? 'good' : 'quiet'}>
       <CardHead
@@ -198,13 +209,25 @@ function SavedCard({
         badge={null}
         aside={
           state !== 'removed' && (
-            <button
-              type="button"
-              className="shrink-0 text-meta text-link hover:underline"
-              onClick={() => openWorkflowMarketplace(saved.workflowId)}
-            >
-              {t('workflow.saved.open')}
-            </button>
+            <span className="flex items-center gap-2.5">
+              {state === 'unknown' && (
+                <button
+                  type="button"
+                  disabled={retrying}
+                  className="shrink-0 text-meta text-link hover:underline disabled:opacity-50"
+                  onClick={retry}
+                >
+                  {t('common:actions.retry')}
+                </button>
+              )}
+              <button
+                type="button"
+                className="shrink-0 text-meta text-link hover:underline"
+                onClick={() => openWorkflowMarketplace(saved.workflowId)}
+              >
+                {t('workflow.saved.open')}
+              </button>
+            </span>
           )
         }
       />

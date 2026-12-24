@@ -15,7 +15,13 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { isMac, isWeb, platform } from '@renderer/lib/platform'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openSettings, showShortcuts, useViewStore } from '@renderer/stores/view'
-import { keyCaps, shortcutList, type Shortcut, type ShortcutGroupName } from './shortcuts'
+import {
+  keyCaps,
+  shortcutList,
+  shortcutMatches,
+  type Shortcut,
+  type ShortcutGroupName,
+} from './shortcuts'
 import { Glyph } from './glyph'
 
 /** The shortcut table over the screen, from the account menu or Mod+/ anywhere. */
@@ -31,12 +37,8 @@ export function ShortcutsDialog() {
   )
   const [query, setQuery] = useState('')
   const rows = useMemo(() => {
-    const needle = query.trim().toLowerCase()
     return shortcutList(sendKey, runningSend, !isWeb, overrides, toggleWindow, captureArea).filter(
-      (row) =>
-        needle === '' ||
-        t(`shortcuts.${row.action}`).toLowerCase().includes(needle) ||
-        keyCaps(row.keys).join(' ').toLowerCase().includes(needle),
+      (row) => shortcutMatches(query, row.keys, t(`shortcuts.${row.action}`)),
     )
   }, [captureArea, overrides, query, runningSend, sendKey, t, toggleWindow])
 
