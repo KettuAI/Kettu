@@ -417,8 +417,11 @@ import {
   checksPassed,
   CHECKS_FAILED_TEXT,
   deliveryFromReport,
+  DeliveryGoesOnError,
   deliveryNextText,
+  deliverySynced,
   isMissingWorktreeOrRepoError,
+  refusedDiscard,
   sanitizeLegacyBotWorkContext,
   type BotDeliveryReport,
 } from './bots/delivery'
@@ -1438,6 +1441,8 @@ export class SessionManager {
   private readonly nonLimitFailedTurns = new Set<string>()
   /** Each window's prepared sessions, by port. */
   private readonly preparedSlots = new Map<string, PreparedSlot>()
+  /** Prepared sessions on their way out, which no client but their own window ever hears of. */
+  private readonly droppedPrepared = new WeakSet<Live>()
   /** Each window's Bot blank-chat prepared sessions, by port (isolated from New session). */
   private readonly botPreparedSlots = new Map<string, BotPreparedSlot>()
   private emptyRemoval: Promise<void> | null = null
@@ -3708,9 +3713,10 @@ export class SessionManager {
   /** Sends the summary to every port if it changed, after the session's pending patches. */
   private touch(sessionId: string): void {
     if (!this.has(sessionId)) return
+    const live = this.live.get(sessionId)
+    if (live && this.droppedPrepared.has(live)) return
     if (this.records.has(sessionId)) this.dirtySerializedIds.add(sessionId)
     const summary = this.summary(sessionId)
-    const live = this.live.get(sessionId)
     if (live) live.stillShown = summary.stillRunning ?? null
     const prev = this.lastSummaries.get(sessionId)
     if (!prev || !sameSummaryValue(prev, summary)) {
@@ -7088,17 +7094,7 @@ export class SessionManager {
     if (op.op === 'read') return { delivery: record.botDelivery ?? null }
     if (op.op === 'sync') {
       // The home's answers win; what the session reported stays as it reported it.
-      const current = record.botDelivery
-      const next = current ? { ...current } : { ...op.delivery }
-      if (op.delivery.held) next.held = true
-      else delete next.held
-      if (op.delivery.choice) next.choice = op.delivery.choice
-      else delete next.choice
-      if (op.delivery.cleanedAt !== undefined) next.cleanedAt = op.delivery.cleanedAt
-      else delete next.cleanedAt
-      if (op.delivery.passedAt !== undefined) next.passedAt = op.delivery.passedAt
-      else delete next.passedAt
-      record.botDelivery = next
+      record.botDelivery = deliverySynced(record.botDelivery, op.delivery)
       this.saveRecord(sessionId)
       return {}
     }
@@ -7108,11 +7104,15 @@ export class SessionManager {
         .git()
         ?.fetch(record.projectPath)
         .catch(() => {})
+    else if (record.botDelivery?.passedAt !== undefined) {
+      return refusedDiscard(new DeliveryGoesOnError('reworked'))
+    }
     const outcome = await this.removeBotWorktree(sessionId, op.why, {
       ...(op.turnEndedAt !== undefined ? { turnEndedAt: op.turnEndedAt } : {}),
       ...(op.explain ? { explain: true } : {}),
       ...(op.expected ? { expected: op.expected } : {}),
-    })
+    }).catch(refusedDiscard)
+    if (typeof outcome === 'object') return outcome
     return outcome === 'merged_kept' ? { result: 'kept', merged: true } : { result: outcome }
   }
 
@@ -7251,7 +7251,8 @@ export class SessionManager {
   /**
    * Removes a Bot work session's worktree once its change is merged, or when the user discarded
    * it. Unless the user discarded it, it stays while it holds anything not kept elsewhere, when
-   * that cannot be told, and when the session went on after the turn it is cleaned up after.
+   * that cannot be told, and when the session went on after the turn it is cleaned up after. A
+   * discard is refused while the session works, which it never stops.
    */
   async removeBotWorktree(
     sessionId: string,
@@ -7274,6 +7275,10 @@ export class SessionManager {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
     const worktree = record?.worktree
     if (!worktree || worktree.path === '' || !this.deps.worktrees) return 'gone'
+    const mark = this.turnMark(sessionId)
+    const idle = () =>
+      !this.wentOnSince(sessionId, mark) && this.summary(sessionId).workPending !== true
+    if (why === 'discarded' && !idle()) throw new DeliveryGoesOnError('running')
     if (record.externalWorktree === true || worktree.externalWorktree === true) return 'kept'
     if (worktree.removed !== undefined) return 'gone'
     const key = pathKey(worktree.path, this.deps.platform)
@@ -7286,7 +7291,6 @@ export class SessionManager {
       await this.tellWorktreeKept(sessionId, worktree.path, reason).catch(() => {})
       return 'kept'
     }
-    const mark = this.turnMark(sessionId)
     if (why === 'merged' && this.turnIsLater(sessionId, options)) return keep('turn')
     let state: WorktreeInspection & { others: string[] }
     try {
@@ -7343,10 +7347,12 @@ export class SessionManager {
               this.turnMark(sessionId) === mark &&
               options.stillWanted?.() !== false &&
               this.worktreeActiveHold(worktree.path, sessionId) === null,
+        why === 'discarded' ? idle : undefined,
       )
       return left?.kept?.length ? 'kept' : 'removed'
     } catch (error) {
       if (error instanceof WorktreeWentOnError) {
+        if (why === 'discarded') throw new DeliveryGoesOnError('running')
         // Without a newer turn it was only held for the moment, such as while its context is read.
         const wentOn = this.turnMark(sessionId) !== mark || options.stillWanted?.() === false
         return wentOn ? keep('turn') : 'merged_kept'
@@ -7386,9 +7392,17 @@ export class SessionManager {
         const held = worktreeHeld(refreshed)
         if (held !== null) return keep(held)
         try {
-          await this.worktrees.removeWorktree(sessionId, 'discard', refreshed, 'bot-discarded')
+          await this.worktrees.removeWorktree(
+            sessionId,
+            'discard',
+            refreshed,
+            'bot-discarded',
+            undefined,
+            idle,
+          )
           return 'removed'
         } catch (retryError) {
+          if (retryError instanceof WorktreeWentOnError) throw new DeliveryGoesOnError('running')
           if (isMissingWorktreeOrRepoError(retryError)) {
             this.markBotWorktreeGone(worktree.path)
             return 'gone'
@@ -12562,6 +12576,7 @@ export class SessionManager {
   }
 
   private save(live: Live): void {
+    if (this.droppedPrepared.has(live)) return
     const added = !this.records.has(live.id)
     live.saved = true
     this.records.set(live.id, live.record)
@@ -16528,6 +16543,8 @@ export class SessionManager {
   private async dropPrepared(live: Live, { agentGone = false } = {}): Promise<void> {
     const prepared = live.prepared
     if (!prepared) return
+    // Before it stops counting as prepared: what its end settles would list it for every client.
+    this.droppedPrepared.add(live)
     live.prepared = null
     if (prepared.idleTimer) {
       clearTimeout(prepared.idleTimer)

@@ -26,6 +26,8 @@ interface SkillTerminalLedger {
 }
 
 export interface SkillTerminalDeps {
+  /** The settings could not be read, so what they do not name is not gone. */
+  settingsUnread?(): boolean
   log: LogFn
   ledger: JsonFile<SkillTerminalLedger>
   platform: Platform
@@ -245,6 +247,7 @@ export class SkillTerminalService {
    * 避免关闭其中一个 Agent 时误删另一个仍开启的 Agent 正在使用的软链。
    */
   private async reconcileAll(data: SkillTerminalLedger): Promise<void> {
+    if (this.deps.settingsUnread?.()) return
     const activeAgents = new Set(this.deps.agents())
     const allSkills = this.deps.skills()
 

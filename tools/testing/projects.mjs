@@ -140,6 +140,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/terminal-host.test.ts',
   'src/main/tray-panel.test.ts',
   'src/main/tray.test.ts',
+  'src/main/unread-files.test.ts',
   'src/main/updater-release-notes.test.ts',
   'src/main/update-provider.test.ts',
   'src/main/updater.test.ts',

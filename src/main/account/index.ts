@@ -56,6 +56,8 @@ import {
   writeAccount,
   type StoredAccount,
 } from './store'
+import { readJsonFile, UnreadFileError } from '../json-file'
+import { noteUnread } from '../unread-files'
 
 /** How long the browser has to come back before the loopback port closes. */
 export const SIGN_IN_TIMEOUT_MS = 10 * 60_000
@@ -281,13 +283,23 @@ export class Account {
 
   /** Reads the stored sign-in, without the network or decrypting its token. */
   static async load(options: AccountOptions): Promise<Account> {
+    let unread = false
     const stored = await readAccount(options.file, (message) => options.log.warn(message)).catch(
       (error: unknown) => {
         options.log.error(`Could not read ${options.file}`, error)
+        unread = error instanceof UnreadFileError
         return null
       },
     )
-    return new Account(options, stored)
+    const account = new Account(options, stored)
+    if (unread) {
+      noteUnread(options.file, async () => {
+        if ((await readJsonFile(options.file)).kind === 'failed') return false
+        await account.reload()
+        return true
+      })
+    }
+    return account
   }
 
   status(): AccountStatus {
@@ -808,8 +820,9 @@ export class Account {
         const generation = this.generation
         const stored = await readAccount(this.options.file, (message) =>
           this.options.log.warn(message),
-        ).catch(() => null)
-        if (generation !== this.generation) return
+        ).catch((error: unknown) => (error instanceof UnreadFileError ? 'unread' : null))
+        // A file that could not be read does not say the sign-in is gone.
+        if (stored === 'unread' || generation !== this.generation) return
         const same =
           stored?.profile.id === this.stored?.profile.id && stored?.token === this.stored?.token
         if (same && (!this.hasPendingPersist() || this.pendingPersist?.sealed)) {

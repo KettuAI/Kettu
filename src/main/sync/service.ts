@@ -53,7 +53,8 @@ import type {
 import { USER_COMMANDS_DIR } from '../../agent-host/commands/service'
 import { USER_ROLES_DIR } from '../../agent-host/roles/service'
 import { computeHandoffSasCode } from '../../remote-host/sync-relay'
-import { readJsonFile, writeFileAtomic } from '../json-file'
+import { readJsonFile, UnreadFileError, writeFileAtomic } from '../json-file'
+import { noteUnread } from '../unread-files'
 import type { IdentityCipher } from '../remote-identity'
 import { AutoSync, type AutoSyncEnvironment, type AutoSyncOutcome } from './auto-sync'
 import { KettuCloudSyncBackend } from './cloud-backend'
@@ -466,7 +467,13 @@ export class ConfigSyncService {
 
   /** 启动时加载持久化配置并初始化当前账号上下文的同步管理器（未登录/Free 均安全降级）。 */
   async start(): Promise<void> {
-    await this.ensureLoaded()
+    try {
+      await this.ensureLoaded()
+    } catch (error) {
+      if (!(error instanceof UnreadFileError)) throw error
+      this.deps.log?.warn(`Config sync waits for its settings: ${error.message}`)
+      return
+    }
     await this.reconcileManager()
     await this.emitChanged()
   }
@@ -1292,6 +1299,15 @@ export class ConfigSyncService {
 
   private async loadConfigInternal(): Promise<void> {
     const read = await readJsonFile(this.configPath)
+    if (read.kind === 'failed') {
+      noteUnread(this.configPath, async () => {
+        await this.ensureLoaded()
+        await this.start()
+        this.auto?.update()
+        return true
+      })
+      throw new UnreadFileError(this.configPath, read.reason)
+    }
     if (read.kind === 'ok' && read.value && typeof read.value === 'object') {
       const parsed = read.value as Partial<PersistedSyncConfig>
       if (parsed.version === CONFIG_FILE_VERSION) {

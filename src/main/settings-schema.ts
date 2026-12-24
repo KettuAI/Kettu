@@ -4092,6 +4092,7 @@ function readStartModes(raw: unknown, problems: string[]): SettingsFile['startMo
 export function hostSettings(settings: SettingsFile, systemLocale: Locale): HostSettings {
   const enabledOwnUrls = orderedEnabledOwnRelays(settings.remote).map((entry) => entry.url)
   return {
+    ...(settings.unread ? { unread: true } : {}),
     locale: resolveLocale(settings.general.language, systemLocale),
     hostName: settings.remote.name?.trim() || null,
     initialSetupDone: settings.initialSetup.done,

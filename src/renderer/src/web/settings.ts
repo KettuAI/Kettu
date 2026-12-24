@@ -57,6 +57,7 @@ export interface SettingsLink {
 type Section = Exclude<
   keyof SettingsFile,
   | 'version'
+  | 'unread'
   | 'agentRegistrationVersion'
   | 'remoteDirectVersion'
   | 'startedSessionsLimitsVersion'
@@ -69,6 +70,7 @@ const CLIENT_KEYS: Partial<Record<Section, readonly string[]>> = Object.fromEntr
   (Object.keys(DEFAULT_SETTINGS) as (keyof SettingsFile)[]).flatMap((section) => {
     if (
       section === 'version' ||
+      section === 'unread' ||
       section === 'agentRegistrationVersion' ||
       section === 'remoteDirectVersion' ||
       section === 'startedSessionsLimitsVersion' ||

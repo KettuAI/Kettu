@@ -9,6 +9,7 @@ import {
   type JsonFileFlushOptions,
 } from './json-file'
 import { createLogger } from './log'
+import { holdUnread } from './unread-files'
 import type { SignedSourceList } from './update-sources'
 
 const log = createLogger('app-state')
@@ -242,7 +243,17 @@ export class AppStateStore {
         log.error('Could not move the invalid app-state.json aside', error)
       }
     }
-    const store = new AppStateStore(state, new JsonFileWriter(path, log))
+    const writer = new JsonFileWriter(path, log)
+    const store = new AppStateStore(state, writer)
+    if (read.kind === 'failed') {
+      holdUnread(path, read.reason, {
+        writer,
+        log,
+        take: (value) => {
+          store.state = parseAppState(value) ?? store.state
+        },
+      })
+    }
     if (!state.rolloutSeed) {
       store.ensureRolloutSeed()
     }

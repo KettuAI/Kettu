@@ -105,6 +105,7 @@ vi.mock('@renderer/lib/host', () => ({
   learnArtifactHost: () => {},
   sessionHost: (id: string) => sessionHosts.get(id) ?? null,
   learnSessionHosts: () => {},
+  forgetSessionHost: (id: string) => sessionHosts.delete(id),
   routineHost: (id: string) => mockHostOfBotKey(id),
   learnAgentInboxHost: () => {},
   botHost: (id: string) => mockBotHost(id),
@@ -16767,6 +16768,104 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       } finally {
         revokeSpy.mockRestore()
       }
+    })
+
+    describe('a session its host no longer has (#10565)', () => {
+      const notFound = (data?: unknown) =>
+        Object.assign(new Error('Session not found.'), { code: 'not_found', data })
+      const REMOTE = 'b'.repeat(32)
+
+      async function setup(...sessions: SessionSummary[]) {
+        const actions = await import('../app/actions')
+        const { useSessionsStore } = await import('./sessions')
+        const { isGoneSession } = await import('../app/gone-sessions')
+        const drafts = await import('../features/session/composer/drafts')
+        useSessionsStore.getState().setAll(sessions.filter((s) => s.projectPath === '/project'))
+        useSessionsStore.getState().upsertMany(sessions)
+        await flushMicrotasks()
+        for (const { id } of sessions) drafts.writeDraft(id, `draft of ${id}`)
+        const listed = () => Object.keys(useSessionsStore.getState().byId).sort()
+        const byId = () => useSessionsStore.getState().byId
+        return { actions, drafts, listed, byId, isGoneSession }
+      }
+
+      it.each(['archiveSession', 'deleteSession'] as const)(
+        'leaves the list with its draft on %s, without an error',
+        async (how) => {
+          const app = await setup(makeSession('dead'), makeSession('child', { parentId: 'dead' }))
+          hostMock.mockRejectedValue(notFound())
+          await app.actions[how]('dead')
+          // Nothing was said of its sub-session, which stays with its draft.
+          expect(app.listed()).toEqual(['child'])
+          expect(app.byId()['child']?.archivedAt).toBeNull()
+          expect(app.drafts.readDraft('dead')).toBe('')
+          expect(app.drafts.readDraft('child')).toBe('draft of child')
+          expect(app.isGoneSession('dead')).toBe(true)
+        },
+      )
+
+      it('leaves the list on archiveMany, beside one that archives and one that fails', async () => {
+        const app = await setup(makeSession('dead'), makeSession('fine'), makeSession('fails'))
+        hostMock.mockImplementation((_method: string, params?: { sessionId?: string }) => {
+          if (params?.sessionId === 'dead') return Promise.reject(notFound())
+          if (params?.sessionId === 'fails') return Promise.reject(new Error('failed'))
+          return Promise.resolve(undefined)
+        })
+        const results = await app.actions.archiveMany(['dead', 'fine', 'fails'])
+        expect(results.map((r) => r.status)).toEqual(['fulfilled', 'fulfilled', 'rejected'])
+        expect(app.byId()['dead']).toBeUndefined()
+        expect(app.byId()['fails']?.archivedAt).toBeNull()
+        expect(app.drafts.readDraft('dead')).toBe('')
+        expect(app.isGoneSession('fine')).toBe(false)
+      })
+
+      it.each([
+        ['an offline host', Object.assign(new Error('Offline'), { code: 'host_offline' })],
+        ['a timeout', Object.assign(new Error('Timed out'), { code: 'timeout' })],
+        ['something of the session not found', notFound({ reason: 'already_answered' })],
+      ])('comes back after %s', async (_name, error) => {
+        const app = await setup(makeSession('kept'))
+        hostMock.mockRejectedValue(error)
+        await expect(app.actions.archiveSession('kept')).rejects.toBe(error)
+        await expect(app.actions.deleteSession('kept')).rejects.toBe(error)
+        const [result] = await app.actions.archiveMany(['kept'])
+        expect(result?.status).toBe('rejected')
+        expect(app.byId()['kept']?.archivedAt).toBeNull()
+        expect(app.drafts.readDraft('kept')).toBe('draft of kept')
+      })
+
+      it("counts only the answer of a paired computer's own session", async () => {
+        const { onHost } = await import('../lib/host-paths')
+        const projectPath = onHost(REMOTE, '/project')
+        const app = await setup(makeSession('remote', { projectPath }))
+        hostMock.mockRejectedValue(notFound())
+        // Asked of this computer, which never had it.
+        await expect(app.actions.deleteSession('remote')).rejects.toThrow()
+        expect(app.listed()).toEqual(['remote'])
+        sessionHosts.set('remote', REMOTE)
+        await app.actions.deleteSession('remote')
+        expect(app.listed()).toEqual([])
+        expect(sessionHosts.has('remote')).toBe(false)
+      })
+
+      it('leaves the list when opening it fails and the host confirms it has none', async () => {
+        const app = await setup(makeSession('dead'), makeSession('kept'))
+        const { openFailed } = await import('../app/open-failed')
+        const threads = await import('./threads')
+        const heard: Promise<void>[] = []
+        threads.registerOpenFailed((id, error) => heard.push(openFailed(id, error)))
+        hostMock.mockImplementation((method: string) =>
+          method === 'sessions.open' ? Promise.reject(notFound()) : Promise.resolve(undefined),
+        )
+        hostAtMock.mockImplementation((_host: unknown, _m: string, p: { sessionId: string }) =>
+          Promise.resolve({ summary: p.sessionId === 'kept' ? makeSession('kept') : null }),
+        )
+        await threads.focusSession('dead')
+        await threads.focusSession('kept')
+        await Promise.all(heard)
+        expect(heard).toHaveLength(2)
+        expect(app.listed()).toEqual(['kept'])
+      })
     })
 
     it('discards late thought translations, usage context reads, and in-flight side-chat image preparations after session cleanup', async () => {

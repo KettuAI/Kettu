@@ -2152,7 +2152,9 @@ export class AgentHost {
         void this.mcpTerminal.rows().catch(() => {})
       },
     })
+    const settingsUnread = (): boolean => this.settings.unread === true
     this.mcpTerminal = new McpTerminal({
+      settingsUnread,
       dataPath: options.userDataPath,
       log,
       ledger: terminalLedgerFile(options.userDataPath, log),
@@ -2246,11 +2248,13 @@ export class AgentHost {
           env: this.env.agentEnv() as Env,
           isExecutable: (file) => isExecutableFile(file, platform),
         }),
+      settingsUnread,
       servers: () => this.settings.marketplace.mcp,
       fetch: net,
     })
     void this.marketBundles.sweep()
     this.marketSkills = new MarketSkillsService({
+      settingsUnread,
       userDataPath: options.userDataPath,
       file: skillsCatalogFile(options.userDataPath, log),
       log,
@@ -2275,8 +2279,13 @@ export class AgentHost {
       progress: (id, done, total) =>
         this.hub.broadcast({ type: 'market.skillProgress', id, done, total }),
     })
-    this.skillUsage = new SkillUsageStore(skillUsageFile(options.userDataPath, log))
+    this.skillUsage = new SkillUsageStore(
+      skillUsageFile(options.userDataPath, log),
+      undefined,
+      settingsUnread,
+    )
     this.skillTerminal = new SkillTerminalService({
+      settingsUnread,
       log,
       ledger: skillTerminalLedgerFile(options.userDataPath, log),
       platform,
@@ -6033,7 +6042,7 @@ export class AgentHost {
         this.bots.markAllBotContextsDirty()
       }
     }
-    this.countCommunity(previous.marketplace, next.marketplace)
+    if (!previous.unread) this.countCommunity(previous.marketplace, next.marketplace)
     if (JSON.stringify(previous.webhookRoute) !== JSON.stringify(next.webhookRoute)) {
       this.webhookRoute = next.webhookRoute
       this.syncWebhookRoute()

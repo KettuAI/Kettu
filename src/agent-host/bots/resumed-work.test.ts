@@ -1006,3 +1006,90 @@ describe('a base without an upstream, with a git that ends with 128 (#10248)', (
     LONG,
   )
 })
+
+describe('discarding a delivery whose session goes on (#10555)', { timeout: 30_000 }, () => {
+  async function delivered(h: Host, repo: string) {
+    const work = await startWork(h, repo)
+    const folder = h.folder(work.sessionId)
+    const file = path.join(folder, 'new.txt')
+    await writeFile(file, 'work\n')
+    git(folder, 'add', '.')
+    git(folder, 'commit', '-q', '-m', 'work')
+    await h.bots.reportDelivery(work.sessionId, {
+      summary: 'Done',
+      checks: [],
+      checksMs: null,
+      rule: null,
+      steps: [],
+    })
+    h.end()
+    await vi.waitFor(() => expect(h.reports).toHaveLength(1), 10_000)
+    await settle()
+    const shown = await h.sessions.inspectWorktree(work.sessionId)
+    const branch = h.sessions.summary(work.sessionId).branch!
+    const untouched = async () => {
+      expect(existsSync(file)).toBe(true)
+      expect(git(repo, 'branch', '--list', branch)).not.toBe('')
+      expect((await h.request(work.botId, work.id)).delivery?.choice).toBeUndefined()
+    }
+    return { ...work, shown, untouched }
+  }
+
+  it('refuses while the rework runs and after it, and stops nothing', async () => {
+    const { dir, repo } = await makeRepo()
+    const h = await startHost(dir, repo)
+    const work = await delivered(h, repo)
+    await h.say(work.sessionId)
+    await h.running()
+    for (const shown of [work.shown, undefined]) {
+      await expect(h.bots.deliveryAction(work.id, 'discard', shown)).rejects.toMatchObject({
+        code: 'restricted',
+      })
+    }
+    expect(h.sessions.isSessionWorking(work.sessionId)).toBe(true)
+    expect((await h.request(work.botId, work.id)).status).toBe('running')
+    await work.untouched()
+
+    h.end()
+    await vi.waitFor(async () =>
+      expect((await h.request(work.botId, work.id)).status).toBe('delivered'),
+    )
+    for (const action of ['discard', 'push_pr', 'merge'] as const) {
+      await expect(h.bots.deliveryAction(work.id, action, work.shown)).rejects.toMatchObject({
+        why: 'reworked',
+      })
+    }
+    await work.untouched()
+  })
+
+  it('is refused by the computer the session is on, whatever its home knows', async () => {
+    const { dir, repo } = await makeRepo()
+    const h = await startHost(dir, repo)
+    const work = await delivered(h, repo)
+    const { record } = (
+      h.sessions as unknown as {
+        live: Map<string, { record: { bot: { homeHostId?: string }; botDelivery?: unknown } }>
+      }
+    ).live.get(work.sessionId)!
+    record.bot.homeHostId = 'home'
+    const discard = () =>
+      h.sessions.botWorkDelivery(
+        work.sessionId,
+        { op: 'clean', why: 'discarded', expected: work.shown },
+        'home',
+      )
+    record.botDelivery = { ...(await h.request(work.botId, work.id)).delivery, passedAt: 1 }
+    expect(await discard()).toEqual({ result: 'kept', refused: 'reworked' })
+    delete record.botDelivery
+
+    await h.sessions.queue(work.sessionId, [{ type: 'text', text: 'continue' }], 'port')
+    await h.running()
+    expect(await discard()).toEqual({ result: 'kept', refused: 'running' })
+    expect(h.sessions.isSessionWorking(work.sessionId)).toBe(true)
+    await work.untouched()
+
+    h.end()
+    await vi.waitFor(() => expect(h.sessions.isSessionWorking(work.sessionId)).toBe(false))
+    await vi.waitFor(async () => expect(await discard()).toEqual({ result: 'removed' }), 10_000)
+  })
+})

@@ -247,6 +247,7 @@
     "ended": "The connection to the host ended"
   },
   "hostAdmin": {
+    "settingsUnread": "Kettu couldn’t read its settings on this computer, so changes can’t be saved. Restart Kettu there to try again.",
     "starting": "Kettu is starting",
     "deviceNeedsName": "A device needs a name",
     "notProgram": "“{{path}}” is not a program that can be run",

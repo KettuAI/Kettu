@@ -1,6 +1,7 @@
 import type { TFunction } from 'i18next'
 import { rootSessionIds } from '@shared/session-archive'
 import { archiveMany, archiveSession, treeIds, unarchiveSession } from '@renderer/app/actions'
+import { isGoneSession } from '@renderer/app/gone-sessions'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage, sessionHost } from '@renderer/lib/host'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -188,8 +189,9 @@ export function archiveFinishedSessions(ids: readonly string[], t: TFunction<'si
       const done: string[] = []
       let firstError: string | null = null
       results.forEach((res, idx) => {
-        if (res.status === 'fulfilled') done.push(toArchive[idx]!)
-        else if (firstError === null) firstError = errorMessage(res.reason)
+        if (res.status === 'fulfilled') {
+          if (!isGoneSession(toArchive[idx]!)) done.push(toArchive[idx]!)
+        } else if (firstError === null) firstError = errorMessage(res.reason)
       })
       if (done.length === 0) {
         if (firstError) toast(firstError, undefined, { tone: 'warning' })
@@ -280,8 +282,10 @@ export async function archiveCompletedActivityBatch({
       checked.checkError !== null ? errorMessage(checked.checkError) : null
     results.forEach((result, index) => {
       if (result.status === 'fulfilled') {
-        if (index < toArchiveSessions.length) doneSessions.push(toArchiveSessions[index]!)
-        else doneTasks.push(uniqueTasks[index - toArchiveSessions.length]!)
+        if (index < toArchiveSessions.length) {
+          if (!isGoneSession(toArchiveSessions[index]!))
+            doneSessions.push(toArchiveSessions[index]!)
+        } else doneTasks.push(uniqueTasks[index - toArchiveSessions.length]!)
       } else if (firstError === null) {
         firstError = errorMessage(result.reason)
       }

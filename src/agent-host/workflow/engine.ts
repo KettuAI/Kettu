@@ -148,10 +148,12 @@ import {
   againPrompt,
   carryOnPrompt,
   collectPromptAttachments,
+  holdsWholeReport,
   localStructuredAgainPrompt,
   localStructuredStepPrompt,
   notePrompt,
   parseRemoteStepReport,
+  PICK_TOOL,
   reminderPrompt,
   remoteAgainPrompt,
   remoteReminderPrompt,
@@ -4263,12 +4265,8 @@ export class TaskEngine implements TaskSessionHooks {
     }
     const interactiveWorking = round.state === 'working' && isInteractiveStep(task, round.stepId)
     const structured = round.structuredReport === true || turn.structuredReport === true
-    // A reply that already holds the whole report still counts when its turn failed after it.
     const reported =
-      structured &&
-      round.state === 'working' &&
-      !interactiveWorking &&
-      parseRemoteStepReport(turn.output ?? '').ok
+      structured && round.state === 'working' && holdsWholeReport(turn.output, interactiveWorking)
     if (turn.error && !reported) {
       // The model call failed, so the agent did not forget to report: no reminder is sent or used
       // up, and the step waits for Retry with the error itself.
@@ -5465,7 +5463,7 @@ export class TaskEngine implements TaskSessionHooks {
 
         const remoteInteractive = isInteractiveStep(task, round.stepId)
         if (
-          (remoteInteractive || question || !parsed.ok) &&
+          !holdsWholeReport(inspect.lastReply, remoteInteractive) &&
           (summary.status === 'failed' || summary.lastTurn?.reason === 'failed')
         ) {
           // As for a local step, a failed turn is no missing report: it waits with its error.
@@ -6349,6 +6347,11 @@ export class TaskEngine implements TaskSessionHooks {
       const found = this.roundOfSession(sessionId)
       if (!found) throw new HostError('restricted', 'This session does not work on a workflow step')
       const { task, round } = found
+      const refuse = (detail: string): PickResult => ({
+        accepted: false,
+        checks: [{ step: round.stepId, lines: [{ check: 'step', ok: false, detail }] }],
+        next: { kind: 'retry' },
+      })
       if (
         task.status !== 'running' ||
         task.circuitBreaker?.tripped ||
@@ -6357,17 +6360,9 @@ export class TaskEngine implements TaskSessionHooks {
         !round.picks ||
         !round.by
       ) {
-        return {
-          accepted: false,
-          checks: [
-            {
-              step: round.stepId,
-              lines: [{ check: 'step', ok: false, detail: 'Nothing waits for your pick now.' }],
-            },
-          ],
-          next: { kind: 'retry' },
-        }
+        return refuse('Nothing waits for your pick now.')
       }
+      if (round.question) return refuse(formatAskingRejection([], PICK_TOOL, round.question))
       if (isPickStuck(round)) {
         round.state = 'picking'
         round.stuck = null
@@ -8249,8 +8244,11 @@ export class TaskEngine implements TaskSessionHooks {
       for (const round of task.rounds) {
         if (!round.pausedByCircuitBreaker) continue
         delete round.pausedByCircuitBreaker
-        if (text) round.retryNote = text
-        else if (round.question) continue
+        if (text) {
+          round.retryNote = text
+          // The note is the user's answer, as a reply in the step's session is.
+          takeAnswer(round)
+        } else if (round.question) continue
         if (round.state === 'working' || round.state === 'picking') {
           if (round.sessionId) {
             const interactive = round.state === 'working' && isInteractiveStep(task, round.stepId)
