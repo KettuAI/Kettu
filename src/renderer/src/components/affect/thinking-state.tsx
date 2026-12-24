@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { handleSessionLinkAuxClick, handleSessionLinkClick, useLinkSessionId } from "@renderer/features/session/open-link";
 import { isPageHidden, subscribePageVisibility } from "@renderer/lib/page-visibility";
+import { clearBeat, setBeatTimeout } from "@renderer/lib/beat";
 
 /*
  * Thinking State (Clean) – the "working…" panel of an AI chat, in a single self-contained file.
@@ -292,7 +293,7 @@ function Elapsed({ since }: { since: number }) {
     let timer: number | null = null;
     const stop = () => {
       if (timer !== null) {
-        window.clearTimeout(timer);
+        clearBeat(timer);
         timer = null;
       }
     };
@@ -305,7 +306,7 @@ function Elapsed({ since }: { since: number }) {
           : elapsed < 86_400_000
             ? 60_000 - (elapsed % 60_000) + 50
             : 3_600_000 - (elapsed % 3_600_000) + 500;
-      timer = window.setTimeout(() => {
+      timer = setBeatTimeout(() => {
         timer = null;
         setNow(Date.now());
         schedule();

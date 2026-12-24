@@ -305,7 +305,8 @@ export function usePromptBox({
   const activeDraft = useRef(draft)
   useEffect(() => {
     if (activeDraft.current === draft) return
-    flushDraft(activeDraft.current)
+    const previous = activeDraft.current
+    flushDraft(previous)
     activeDraft.current = draft
     hydrateDraftMentions(draft)
     hydrateDraftQuotes(draft)
@@ -317,10 +318,12 @@ export function usePromptBox({
     closeHistory()
     const next = readDraft(draft)
     const current = editor.current?.text() ?? source.text
-    // 同输入框切换发送目标并原地迁移草稿时，文本已一致则保留编辑器选区与撤销栈，避免闪烁。
-    if (next !== current) {
+    // A draft carried along to the new target left the old one, so the box goes on with its caret
+    // and undo history. Any other draft starts anew, even one with the same text.
+    const carried = next === current && readDraft(previous) !== current
+    if (!carried) {
       source.set(next, null)
-      editor.current?.setText(next)
+      editor.current?.openDraft(next)
     } else if (source.text !== next) {
       source.set(next, source.caret)
     }

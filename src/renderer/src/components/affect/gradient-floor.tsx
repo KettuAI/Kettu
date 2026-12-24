@@ -2,6 +2,7 @@
 "use client";
 
 import { useEffect, useId, useRef, type ReactNode } from "react";
+import { nextLoopFrame } from "@renderer/lib/beat";
 
 /*
  * Gradient Floor – a blurred colour gradient that glows up from the bottom edge, in a single self-contained file.
@@ -73,10 +74,10 @@ export function GradientFloor({
     const el = root.current;
     if (!el) return;
     const morph = speed > 0 && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    let frame = 0;
+    let cancel = () => {};
     let drawn = 0;
     const tick = (now: number) => {
-      frame = requestAnimationFrame(tick);
+      cancel = nextLoopFrame(tick);
       // The shapes move slowly and sit under a heavy blur – 30 redraws a second look the same as 60
       if (now - drawn < 32) return;
       drawn = now;
@@ -85,18 +86,18 @@ export function GradientFloor({
       light.current?.setAttribute("d", shapePath(LIGHT, t));
     };
     if (typeof IntersectionObserver === "undefined") {
-      if (morph) frame = requestAnimationFrame(tick);
-      return () => cancelAnimationFrame(frame);
+      if (morph) cancel = nextLoopFrame(tick);
+      return () => cancel();
     }
     const io = new IntersectionObserver(([e]) => {
-      cancelAnimationFrame(frame);
+      cancel();
       el.toggleAttribute("data-paused", !e.isIntersecting);
-      if (e.isIntersecting && morph) frame = requestAnimationFrame(tick);
+      if (e.isIntersecting && morph) cancel = nextLoopFrame(tick);
     });
     io.observe(el);
     return () => {
       io.disconnect();
-      cancelAnimationFrame(frame);
+      cancel();
     };
   }, [speed]);
 

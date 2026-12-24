@@ -78,6 +78,7 @@ import { PendingReminders } from './reminders'
 import { useReminders } from './use-reminders'
 import { OverviewCard, OverviewRow } from './overview-parts'
 import { matchesOverviewHostFilter, type LiveJobKind, type PanoramaLiveJob } from './use-overview'
+import { clearBeat, setBeatInterval } from '@renderer/lib/beat'
 
 const glideLive = pageGlide('.k-ov-live-row')
 const glideDeliveries = pageGlide('.k-ov-pr-row')
@@ -163,8 +164,8 @@ export function PanoramaView({
   const hasRunningJobs = liveJobs.some((j) => j.state === 'running' || j.state === 'needs-you')
   useEffect(() => {
     if (!hasRunningJobs) return
-    const timer = window.setInterval(() => setTickNow(Date.now()), 1000)
-    return () => window.clearInterval(timer)
+    const timer = setBeatInterval(() => setTickNow(Date.now()), 1000)
+    return () => clearBeat(timer)
   }, [hasRunningJobs])
 
   // Subscribe to artifact list updates while Panorama is mounted.
