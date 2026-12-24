@@ -67,7 +67,7 @@ import { toggleAlwaysOnTop } from './always-on-top'
 import { closeCurrent } from './close'
 import { emitAppEvent } from './events'
 import { back, forward, historyKey, navigateHistory, toggleHistory } from './history'
-import { usedPane } from './used-pane'
+import { sidePanelUsed, usedPane } from './used-pane'
 import { attachWheelZoom } from './wheel-zoom'
 
 /**
@@ -665,6 +665,11 @@ export function useKeyboardShortcuts(): void {
         const terminalId = terminalHost.getAttribute('data-terminal') || undefined
         return run(event, () => emitAppEvent({ kind: 'find-in-terminal', terminalId }))
       }
+      // Finding in a long text of a code block, by the focus in the block, or in the side panel.
+      if (key === 'f' && !event.shiftKey && !editing && !inTerminal && !view.settings.open) {
+        const target = longCodeInUse(event.target)
+        if (target) return run(event, () => emitAppEvent({ kind: 'find-in-code', target }))
+      }
       // Finding in the built-in browser when the browser panel was used last or holds focus.
       if (
         key === 'f' &&
@@ -916,6 +921,19 @@ function zoomBy(step: ZoomStep): void {
     () => showZoomHint(zoom),
     (error: unknown) => console.warn(`Could not change the zoom: ${errorMessage(error)}`),
   )
+}
+
+/** The long text Mod+F finds in: the focused block's, else the whole request the side panel shows. */
+function longCodeInUse(target: EventTarget | null): string | null {
+  const block =
+    closestElement(target, '[data-block-frame]') ??
+    closestElement(document.activeElement, '[data-block-frame]')
+  const code =
+    block?.querySelector<HTMLElement>('[data-long-code]') ??
+    (sidePanelUsed() && !layerOpen()
+      ? document.querySelector<HTMLElement>('[data-side-panel] .kr-raw [data-long-code]')
+      : null)
+  return code?.dataset.longCode ?? null
 }
 
 function closestElement(target: EventTarget | null, selector: string): Element | null {

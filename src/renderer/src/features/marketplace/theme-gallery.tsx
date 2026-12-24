@@ -21,8 +21,10 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { BUILTIN_COLORS, themeColors } from '@renderer/features/settings/theme-colors'
+import { toast } from '@renderer/components/ui/toast'
+import { errorMessage } from '@renderer/lib/host'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { useThemesStore } from '@renderer/stores/themes'
+import { chooseTheme, useThemesStore } from '@renderer/stores/themes'
 import { openMarketplace } from '@renderer/stores/view'
 import {
   buildThemesGalleryModel,
@@ -41,6 +43,7 @@ import { useMarketPagination } from './pagination-model'
 import { askAgent } from './published-model'
 import { SummaryContrastBadge } from './theme-cards'
 import { useMarketplaceThemeAction } from './theme-hooks'
+import { UseHerePill } from './theme-use-here'
 import { useColorMode, useFirstLoadable, useThemePreviewImages } from './theme-preview-image'
 
 interface MiniPalette {
@@ -204,8 +207,7 @@ function BuiltinThemeGalleryCard() {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const themesState = useThemesStore((s) => s.state)
-  const active =
-    scope.hostId === null && themesState.chosen === BUILTIN_THEME_ID && !themesState.failed
+  const active = themesState.chosen === BUILTIN_THEME_ID && !themesState.failed
   const effectiveTheme = resolveEffectiveTheme(themesState, BUILTIN_THEME_ID)
   const colorMode = useColorMode()
   const open = () =>
@@ -217,7 +219,22 @@ function BuiltinThemeGalleryCard() {
   const picture = (
     <ThemeGalleryPreview modes={['light', 'dark']} fullTheme={effectiveTheme} mode={colorMode} />
   )
-  const button = active ? (
+  const remote = scope.hostId !== null
+  const button = remote ? (
+    <UseHerePill
+      action={{
+        inUse: active,
+        canUseHere: true,
+        busy: null,
+        useTheme: () =>
+          chooseTheme(BUILTIN_THEME_ID).catch((error: unknown) => {
+            toast(errorMessage(error), undefined, { tone: 'warning' })
+          }),
+      }}
+      name="Kettu"
+      onOpen={open}
+    />
+  ) : active ? (
     <span className="mk4-inuse">
       <Icon icon={Tick02Icon} size={14} />
       <span>{t('themes.inUse')}</span>
@@ -283,7 +300,6 @@ function MarketplaceThemeGalleryCard({
   modes: readonly ('light' | 'dark')[]
 }) {
   const { t } = useTranslation('marketplace')
-  const scope = useHostScope()
   const { name } = useListingText(item)
   const publisher = formatPublisherLabel(item.handle, item.official)
   const installsLabel = useInstallsLabel()
@@ -309,13 +325,15 @@ function MarketplaceThemeGalleryCard({
   const hasLight = modes.includes('light')
   const hasDark = modes.includes('dark')
   const fact =
-    hasLight && !hasDark
-      ? t('themes.gallery.lightOnly')
-      : !hasLight && hasDark
-        ? t('themes.gallery.darkOnly')
-        : item.installs !== null && item.installs > 0
-          ? installsLabel(item.installs)
-          : t('themes.gallery.lightAndDarkFact')
+    action.hostName !== null && action.installed
+      ? t('themes.installedOnHost', { host: action.hostName })
+      : hasLight && !hasDark
+        ? t('themes.gallery.lightOnly')
+        : !hasLight && hasDark
+          ? t('themes.gallery.darkOnly')
+          : item.installs !== null && item.installs > 0
+            ? installsLabel(item.installs)
+            : t('themes.gallery.lightAndDarkFact')
 
   const picture = (
     <ThemeGalleryPreview
@@ -327,20 +345,22 @@ function MarketplaceThemeGalleryCard({
       mode={colorMode}
     />
   )
-  const button = action.inUse ? (
-    <span className="mk4-inuse">
-      <Icon icon={Tick02Icon} size={14} />
-      <span>{t('themes.inUse')}</span>
-    </span>
-  ) : action.updateVersion ? (
-    <GetPill
-      state={action.busy === 'update' ? 'busy' : 'update'}
-      label={action.busy === 'update' ? t('row.updating') : t('themes.update')}
-      ariaLabel={t('row.action', { action: t('themes.update'), name })}
-      onClick={() => void action.install({ update: true })}
-    />
-  ) : action.installed ? (
-    scope.hostId === null ? (
+  const button =
+    action.hostName !== null ? (
+      <UseHerePill action={action} name={name} onOpen={open} />
+    ) : action.inUse ? (
+      <span className="mk4-inuse">
+        <Icon icon={Tick02Icon} size={14} />
+        <span>{t('themes.inUse')}</span>
+      </span>
+    ) : action.updateVersion ? (
+      <GetPill
+        state={action.busy === 'update' ? 'busy' : 'update'}
+        label={action.busy === 'update' ? t('row.updating') : t('themes.update')}
+        ariaLabel={t('row.action', { action: t('themes.update'), name })}
+        onClick={() => void action.install({ update: true })}
+      />
+    ) : action.installed ? (
       <GetPill
         state={action.busy === 'use' ? 'busy' : 'install'}
         label={t('get.verb.use')}
@@ -349,20 +369,12 @@ function MarketplaceThemeGalleryCard({
       />
     ) : (
       <GetPill
-        state="done"
-        label={t('listing.installed')}
-        ariaLabel={t('mcp.openNamed', { name })}
-        onClick={open}
+        state={action.busy === 'install' ? 'busy' : 'install'}
+        label={action.busy === 'install' ? t('row.installing') : t('get.verb.use')}
+        ariaLabel={t('row.action', { action: t('get.verb.use'), name })}
+        onClick={() => void action.install()}
       />
     )
-  ) : (
-    <GetPill
-      state={action.busy === 'install' ? 'busy' : 'install'}
-      label={action.busy === 'install' ? t('row.installing') : t('get.verb.use')}
-      ariaLabel={t('row.action', { action: t('get.verb.use'), name })}
-      onClick={() => void action.install()}
-    />
-  )
 
   return (
     <>

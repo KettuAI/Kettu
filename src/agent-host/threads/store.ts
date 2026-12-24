@@ -685,9 +685,26 @@ export class ThreadStore {
     return this.readAll({ op: 'search', words: [...words] })
   }
 
-  /** The messages of one session that hold every word, oldest first, newest `limit` at most. */
-  find(sessionId: string, words: readonly string[], limit: number): Promise<FindAnswer> {
-    return this.read({ op: 'find', sessionId, words: [...words], limit }, sessionId)
+  /**
+   * The messages of one session that hold every word, oldest first, newest `limit` at most;
+   * `messagesOnly` leaves out tool calls, thoughts and cards before they are counted.
+   */
+  find(
+    sessionId: string,
+    words: readonly string[],
+    limit: number,
+    messagesOnly = false,
+  ): Promise<FindAnswer> {
+    return this.read(
+      {
+        op: 'find',
+        sessionId,
+        words: [...words],
+        limit,
+        ...(messagesOnly ? { messagesOnly } : {}),
+      },
+      sessionId,
+    )
   }
 
   /** The text around the first word in each message picked. */

@@ -3395,6 +3395,13 @@
   },
   "themes": {
     "inUse": "In use",
+    "useHere": "Use on this device",
+    "inUseHere": "In use on this device",
+    "installOnHost": "Install on {{host}}",
+    "installedOnHost": "Installed on {{host}}",
+    "listOnHost": "These themes are installed on {{host}}. A theme changes only the device in front of you, so using one also installs it on this device.",
+    "listHere": "These are the themes on this device, {{host}}. The one you use changes only this device.",
+    "listServed": "These are the themes on {{host}}. The one you use changes only the device in front of you.",
     "gallery": {
       "modeFilterLabel": "Filter themes by appearance mode",
       "filterBoth": "Light and dark",

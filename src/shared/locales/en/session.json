@@ -2127,6 +2127,15 @@
     "wrap": "Wrap lines",
     "showMore_one": "Show {{count}} more line",
     "showMore_other": "Show {{count}} more lines",
+    "lineCut_one": "{{chars}} more character in this line · Show",
+    "lineCut_other": "{{chars}} more characters in this line · Show",
+    "find": {
+      "label": "Find in this block",
+      "placeholder": "Find…",
+      "previous": "Previous match (Shift+Enter)",
+      "next": "Next match (Enter)",
+      "close": "Close (Esc)"
+    },
     "showLess": "Show fewer lines",
     "view": "View",
     "preview": "Preview",

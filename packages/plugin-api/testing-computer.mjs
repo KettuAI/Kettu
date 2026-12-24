@@ -397,8 +397,18 @@ function computerFiles({ permissions, need, now, later, emit, options, chosen })
       const { bytes } = fileAt(spot)
       let end = offset + length
       if (as === 'text') {
+        if ((bytes[offset] ?? 0) >> 6 === 2) {
+          throw new Error(
+            'offset is in the middle of a character: pass 0, or the nextOffset of the part before',
+          )
+        }
         // Only whole characters.
         while (end < bytes.length && end > offset && (bytes[end] ?? 0) >> 6 === 2) end--
+        if (end === offset) {
+          throw new Error(
+            'length is too short for the character at offset: pass 4 or more, the most bytes one takes',
+          )
+        }
       }
       const part = bytes.subarray(offset, end)
       let content

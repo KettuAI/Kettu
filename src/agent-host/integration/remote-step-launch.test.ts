@@ -59,12 +59,14 @@ async function setup() {
   const launches: Launch[] = []
   const fates: Fate[] = []
   let arrived = 0
+  let inspected = 0
   // The fake agent writes no report of its own.
   let report: object = { outcome: 'Built', note: 'Did it.' }
 
   const callHost = async (_id: string, method: string, params: unknown): Promise<unknown> => {
     const result = await far.request(method as HostMethod, params as HostParams<HostMethod>)
     if (method !== 'sessions.toolInspect') return result
+    inspected++
     const lastReply = '```kettu-step-report\n' + JSON.stringify(report) + '\n```'
     return { ...(result as RemoteSessionInspect), lastReply }
   }
@@ -132,6 +134,7 @@ async function setup() {
     reports: (next: object) => {
       report = next
     },
+    inspected: () => inspected,
     arrived: (count: number) => vi.waitFor(() => expect(arrived).toBe(count), WAIT),
     sessions: () => far.request('sessions.list', {}),
     /** The prompts the one session there was sent. */
@@ -286,5 +289,28 @@ describe('a step on a paired computer that waits for the user (#9780)', () => {
     })
     await h.asks(taskId)
     expect(await h.prompts()).toHaveLength(2)
+  })
+
+  it('does not take a note on the task for the answer (#10625)', async () => {
+    const h = await setup()
+    h.reports({ waiting_for_user: 'May I publish 1.2?' })
+    const taskId = await h.start()
+    const question = async () => (await h.view(taskId)).rounds[0]!.question
+    await vi.waitFor(async () => expect(await question()).toBe('May I publish 1.2?'), WAIT)
+    h.reports({ outcome: 'Built', note: 'Did it.' })
+    const heard = h.inspected()
+    await h.request().request('tasks.note', { taskId, text: 'Mind the changelog' })
+    await vi.waitFor(async () => expect(await h.prompts()).toHaveLength(2), WAIT)
+    await h.idleThere()
+    await vi.waitFor(() => expect(h.inspected()).toBeGreaterThan(heard), WAIT)
+    const [session] = await h.sessions()
+    expect(session!.userTurnAt ?? 0).toBeLessThan(session!.lastTurn!.endedAt)
+    expect(await question()).toBe('May I publish 1.2?')
+    await h.there.request('sessions.prompt', {
+      sessionId: session!.id,
+      content: [{ type: 'text', text: 'Yes, publish it.' }],
+    })
+    await h.asks(taskId)
+    expect(await question()).toBeUndefined()
   })
 })

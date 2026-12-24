@@ -712,6 +712,21 @@ describe('Indexer streaming deferral and crash recovery', () => {
       expect(
         reads.findIn('s-media-excluded', queryWords('FALLBACK_VIDEO_NAME_TOKEN'), 10).matches,
       ).toEqual([{ pos: 2, entryId: 'FALLBACK-t-media', role: 'agent', occurrences: 1 }])
+
+      // Messages alone: a later tool call takes no place under the limit, indexed or not.
+      for (const [id, prefix] of [
+        ['s-media-idx', 'REINDEX'],
+        ['s-media-excluded', 'FALLBACK'],
+      ] as const) {
+        const words = queryWords(prefix)
+        expect(reads.findIn(id, words, 1).matches.map((m) => m.pos)).toEqual([2])
+        const found = reads.findIn(id, words, 1, true)
+        expect(found).toMatchObject({ matches: [{ pos: 1 }], capped: true })
+        expect(reads.findIn(id, words, 2, true)).toMatchObject({
+          matches: [{ pos: 0 }, { pos: 1 }],
+          capped: false,
+        })
+      }
     } finally {
       reads.close()
       indexer.stop()

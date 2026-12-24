@@ -2,6 +2,7 @@
 
 import type { PluginSyncBackendAnswer, PluginSyncBackendCall } from '@shared/plugin-sync'
 import type { SyncStorageBackend } from '@shared/config-sync'
+import type { MarketServer } from '@shared/marketplace'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -25,17 +26,48 @@ afterEach(async () => {
   for (const dir of tempDirs.splice(0)) await rm(dir, { recursive: true, force: true })
 })
 
-/** Refuses the settings a test names, as a store that finds a value invalid does. */
+/**
+ * Refuses the settings a test names, as a store that finds a value invalid does, and deletions
+ * while files are locked. Also holds MCP servers, their values and the keys of providers.
+ */
 class PickyAdapter extends SettingsAdapter {
   refuses: string | null = null
+  locked = false
+  readonly servers = new Map<string, MarketServer>()
+  readonly serverValues: Record<string, Record<string, string>> = {}
+  readonly keys: Record<string, string> = {}
+
+  override async readLocalInput() {
+    return {
+      ...(await super.readLocalInput()),
+      mcp: { servers: [...this.servers.values()] },
+      secretsVault: { providerKeys: { ...this.keys }, mcpValues: { ...this.serverValues } },
+    }
+  }
 
   override async applyRemoteChanges(batch: SyncApplyBatch) {
     if (this.refuses && Object.hasOwn(batch.settings, this.refuses)) throw new Error('refused')
-    await super.applyRemoteChanges(batch)
+    const upserts = batch.upserts.filter(({ domain, value }) => {
+      if (domain === 'mcp') this.servers.set((value as MarketServer).id, value as MarketServer)
+      if (domain === 'secrets') {
+        const { providerId, apiKey } = value as { providerId: string; apiKey: string }
+        this.keys[providerId] = apiKey
+      }
+      return domain === 'commands-roles'
+    })
+    const deletes = this.locked ? [] : batch.deletes
+    for (const { itemId } of deletes) {
+      this.servers.delete(itemId.replace('server:', ''))
+      delete this.keys[itemId.replace('provider-key:', '')]
+    }
+    await super.applyRemoteChanges({ ...batch, upserts, deletes })
+    if (!this.locked) return
+    return { deletes: batch.deletes.map((item) => ({ ...item, status: 'failed' as const })) }
   }
 }
 
 interface StoredState {
+  items: Record<string, { pendingDeleteApply?: string; pendingLocalChecksum?: string | null }>
   settingsGroups: Record<
     string,
     {
@@ -63,7 +95,7 @@ function setup(backend: SyncStorageBackend) {
         keyStore,
         backend,
         adapter,
-        enabledDomains: ['settings', 'commands-roles'],
+        enabledDomains: ['settings', 'commands-roles', 'mcp', 'secrets'],
         requireExecutableGate: false,
         now: () => (clock += 100),
       })
@@ -85,6 +117,11 @@ function setup(backend: SyncStorageBackend) {
           await writeFile(path, JSON.stringify(state))
         }
         device.manager = open()
+      },
+      /** Puts a file where the folder of the snapshots belongs. */
+      breakSnapshots: async () => {
+        await rm(join(dataDir, 'backups'), { recursive: true, force: true })
+        await writeFile(join(dataDir, 'backups'), '')
       },
     }
     if (recoveryCode === null) recoveryCode = (await device.manager.initializeNewKey()).recoveryCode
@@ -326,6 +363,119 @@ describe('a deletion in the cloud (#9830)', () => {
   )
 })
 
+describe('a deletion that 0.1.94 could not apply (#10514)', () => {
+  type Device = Awaited<ReturnType<ReturnType<typeof setup>>>
+
+  /** Both devices with what `add` puts in, which `remove` deletes on one while the other fails to. */
+  async function waiting(add: (device: Device) => void, remove: (device: Device) => void) {
+    const device = setup(new FakeVault())
+    const a = await device('dev_a')
+    const b = await device('dev_b')
+    add(a)
+    for (const each of [a, b, a]) await each.sync()
+    remove(a)
+    await a.sync()
+    b.adapter.locked = true
+    expect((await b.sync()).conflicts).toEqual([])
+    // As that version stored it.
+    await b.restart((state) => {
+      const old = Object.values(state.items).filter((item) => item.pendingDeleteApply)
+      expect(old).toHaveLength(1)
+      delete old[0]!.pendingLocalChecksum
+    })
+    return b
+  }
+  const waitingCommand = () =>
+    waiting(
+      ({ adapter }) => void adapter.commands.set('cmd', 'v1'),
+      ({ adapter }) => void adapter.commands.delete('cmd'),
+    )
+
+  it.each(['v1', 'changed before the update'])(
+    'is tried again without a question, after a snapshot of "%s"',
+    async (text) => {
+      const b = await waitingCommand()
+      b.adapter.commands.set('cmd', text)
+      expect(await b.manager.pendingLocalChanges()).toBeNull()
+      for (let round = 0; round < 2; round++) {
+        await b.sync()
+        expect(await b.manager.listConflicts()).toEqual([])
+        expect(b.adapter.commands.get('cmd')).toBe(text)
+        await b.restart()
+      }
+      b.adapter.locked = false
+      await b.sync()
+      expect(b.adapter.commands.size).toBe(0)
+      expect(await b.manager.listConflicts()).toEqual([])
+      const [snapshot] = await b.manager.listBackups()
+      await b.manager.rollback(snapshot!.id)
+      expect(b.adapter.commands.get('cmd')).toBe(text)
+    },
+  )
+
+  it('deletes nothing when the snapshot cannot be taken', async () => {
+    const b = await waitingCommand()
+    b.adapter.commands.set('cmd', 'changed before the update')
+    b.adapter.locked = false
+    await b.breakSnapshots()
+    expect((await b.manager.sync()).status).toBe('error')
+    expect(b.adapter.commands.get('cmd')).toBe('changed before the update')
+  })
+
+  it('asks about what is changed after the update', async () => {
+    const b = await waitingCommand()
+    await b.sync()
+    b.adapter.commands.set('cmd', 'changed after the update')
+    b.adapter.locked = false
+    await b.sync()
+    expect(b.adapter.commands.get('cmd')).toBe('changed after the update')
+    expect(await b.manager.listConflicts()).toHaveLength(1)
+  })
+
+  it('waits while the item cannot be exported, so no snapshot would hold it', async () => {
+    const b = await waitingCommand()
+    const text = 'binary \0 text'
+    b.adapter.commands.set('cmd', text)
+    b.adapter.locked = false
+    await b.sync()
+    expect(b.adapter.commands.get('cmd')).toBe(text)
+  })
+
+  it('asks about a key, which no snapshot holds', async () => {
+    const b = await waiting(
+      ({ adapter }) => void (adapter.keys.example = 'fake-1'),
+      ({ adapter }) => void delete adapter.keys.example,
+    )
+    b.adapter.keys.example = 'fake-2'
+    b.adapter.locked = false
+    await b.sync()
+    expect(b.adapter.keys).toEqual({ example: 'fake-2' })
+    expect(await b.manager.listConflicts()).toMatchObject([{ domain: 'secrets' }])
+  })
+
+  it('asks about an item that would take a key along', async () => {
+    const server: MarketServer = {
+      id: 'manual:1',
+      name: 'example',
+      title: 'Example',
+      source: 'manual',
+      version: null,
+      on: true,
+      agents: 'all',
+      spec: { type: 'stdio', command: 'npx', args: [], env: [] },
+    }
+    const b = await waiting(
+      ({ adapter }) => void adapter.servers.set(server.id, server),
+      ({ adapter }) => void adapter.servers.delete(server.id),
+    )
+    b.adapter.serverValues[server.id] = { NAME: 'fake' }
+    b.adapter.locked = false
+    await b.sync()
+    expect([...b.adapter.servers.keys()]).toEqual([server.id])
+    expect(await b.manager.listConflicts()).toMatchObject([{ domain: 'mcp' }])
+  })
+})
+
 describe('a conflict whose item is changed again before it is settled', () => {
   async function conflicted() {
     const { a, b } = await pair(new FakeVault())
@@ -459,6 +609,74 @@ describe('settings that could not be applied (#9831)', () => {
       { codex: 'plan' },
       { codex: 'plan' },
     ])
+  })
+})
+
+describe('a setting changed here while the cloud value still waits', () => {
+  const TITLES = 'general.sessionTitleConstraints'
+  const titles = (text: string) => ({ general: { sessionTitleConstraints: text } })
+
+  /** `a` applied `seen`, and has not applied what `b` made of it, `inCloud`. */
+  async function waiting(
+    key: string,
+    seen: Record<string, unknown>,
+    inCloud: Record<string, unknown>,
+    edit?: (group: StoredState['settingsGroups'][string]) => void,
+  ) {
+    const device = setup(new FakeVault())
+    const a = await device('dev_a', seen)
+    const b = await device('dev_b', seen)
+    for (const each of [a, b, a]) await each.sync()
+    let old: SettingFields[string]
+    await a.restart((state) => {
+      old = Object.values(state.settingsGroups).find(({ fields }) => fields[key])!.fields[key]!
+    })
+    b.adapter.settings = inCloud
+    await b.sync()
+    await a.sync()
+    await a.restart((state) => {
+      const group = Object.values(state.settingsGroups).find(({ fields }) => fields[key])!
+      group.pendingApplyFields = { [key]: group.fields[key]! }
+      group.fields[key] = old
+      edit?.(group)
+    })
+    return { a, b }
+  }
+
+  it.each([
+    ['with', undefined],
+    ['without', (group: { base?: unknown }) => void delete group.base],
+  ])('keeps the new text over clearing the old one, %s a known base (#10515)', async (_, edit) => {
+    const { a, b } = await waiting(TITLES, titles('old rule'), titles('remote rule'), edit)
+    a.adapter.settings = titles('')
+    for (const each of [a, b, a]) expect((await each.sync()).conflicts).toEqual([])
+    expect([a, b].map(({ adapter }) => adapter.settings)).toEqual([
+      titles('remote rule'),
+      titles('remote rule'),
+    ])
+  })
+
+  it('still clears a text the cloud did not change (#10515)', async () => {
+    const { a, b } = await waiting(TITLES, titles('old rule'), titles('old rule'))
+    a.adapter.settings = titles('')
+    for (const each of [a, b, a]) await each.sync()
+    expect([a, b].map(({ adapter }) => adapter.settings)).toEqual([titles(''), titles('')])
+  })
+
+  it('is told apart from one without a value that can be synced (#10510)', async () => {
+    const agent = (id: string | null) => ({ general: { defaultAgent: id } })
+    const { a } = await waiting('general.defaultAgent', agent('codex'), agent('claude-code'))
+    a.adapter.settings = agent('codex')
+    expect(await a.manager.pendingLocalChanges()).toBeNull()
+    // An account the user added, whose id means nothing on another computer.
+    a.adapter.settings = agent('codex~work')
+    const added = await a.manager.pendingLocalChanges()
+    expect(added).toEqual(expect.any(String))
+    expect(await a.manager.pendingLocalChanges()).toBe(added)
+    a.adapter.settings = agent(null)
+    const none = await a.manager.pendingLocalChanges()
+    expect(none).toEqual(expect.any(String))
+    expect(none).not.toBe(added)
   })
 })
 

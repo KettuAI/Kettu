@@ -19,9 +19,11 @@ import {
   MODEL_MENTION_LIMIT,
   modelMentionToken,
   resolveTargetAgentModes as resolveSharedTargetAgentModes,
+  splitModelMentionsPrompt,
   type MatchedModelMentionCandidate,
   type ModelMentionCandidate,
   type ModelMentionRef,
+  type ParsedModelMentionsPrompt,
   type TargetAgentModes,
 } from '@shared/model-mentions'
 import { offeredProviderModels, type ModelProvider } from '@shared/providers'
@@ -95,6 +97,11 @@ function nextModelTokenId(used: ReadonlySet<string>): string {
   let n = 1
   while (used.has(`m${n}`)) n++
   return `m${n}`
+}
+
+/** Splits a sent message for editing, with ids no chip already in the draft has. */
+export function splitEditableModelMentions(text: string): ParsedModelMentionsPrompt | null {
+  return splitModelMentionsPrompt(text, `${nextModelTokenId(new Set())}_`)
 }
 
 export type AddModelMentionInput = Omit<ModelMentionRef, 'kind' | 'id'>

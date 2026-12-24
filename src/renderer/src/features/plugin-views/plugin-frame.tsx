@@ -18,7 +18,8 @@ import {
   EmptyTitle,
 } from '@renderer/components/ui/empty'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { readFrameTheme, THEME_COLOR_TOKENS, watchFrameTheme } from '@renderer/lib/frame-theme'
+import { readFrameTheme, THEME_COLOR_TOKENS } from '@renderer/lib/frame-theme'
+import { watchFrameTheme } from '@renderer/lib/watch-frame-theme'
 import { errorMessage, type HostRequest } from '@renderer/lib/host'
 import { connectFrame, type FrameLink, type FrameStop } from '@renderer/lib/plugin-frame/connect'
 import { frameDocument } from '@renderer/lib/plugin-frame/document'

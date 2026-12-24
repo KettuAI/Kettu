@@ -132,3 +132,24 @@ export function joinedOrigin(running: TurnOrigin, added: TurnOrigin): TurnOrigin
   if (running === 'outside' || added === 'outside') return 'outside'
   return added === 'owner_channel' ? added : running
 }
+
+/**
+ * Keeps on the record what `prompts`, of the origin `added`, make of the turn they start or, with
+ * `joins`, reach. True when the user wrote one of them in the session: only that answers what the
+ * session asked them, and `userTurnAt` tells a paired computer whose step runs here of it.
+ */
+export function keepTurnPrompts(
+  record: SessionRecord,
+  prompts: readonly TurnPrompt[],
+  added: TurnOrigin,
+  at: { now: number; joins: boolean },
+): boolean {
+  if (added === 'outside' && record.turnOrigin === undefined && startedByAnother(record)) {
+    record.startedOutside = true
+  }
+  record.turnOrigin = at.joins ? joinedOrigin(turnOriginOf(record), added) : added
+  if (!prompts.some((prompt) => prompt.own)) return false
+  // After the end of the turn before it, also when it waited in the queue and starts at that moment.
+  record.userTurnAt = Math.max(at.now, (record.lastTurn?.endedAt ?? 0) + 1)
+  return true
+}
