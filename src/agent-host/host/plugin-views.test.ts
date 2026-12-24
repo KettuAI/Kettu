@@ -80,7 +80,8 @@ it('says where a file is as the file calls take it, or not at all', async () => 
   const private_ = path.join(user.outside, 'private')
   const inside = path.join(project, 'packages', 'web')
   let permissions: string[] = []
-  const folders: Record<string, string> = { s1: worktree, scratch, private: private_ }
+  const task = path.join(user.outside, 'task-step')
+  const folders: Record<string, string> = { s1: worktree, step: task, scratch, private: private_ }
   Object.assign(parts.plugins, {
     slots: () => [
       { slot: 'file.preview', id: 'csv', title: 'CSV', view: 'v', when: { extensions: ['csv'] } },
@@ -91,10 +92,15 @@ it('says where a file is as the file calls take it, or not at all', async () => 
   Object.assign(parts.sessions, {
     sessionFolder: (id: string) => folders[id] ?? null,
     worktreeProject: (folder: string) =>
-      folder === worktree || folder === private_ ? project : null,
+      [worktree, task, private_].includes(folder) ? project : null,
+    // The list of the sidebar, which leaves out what a task or a routine started.
     list: (owner: string) =>
       (owner === scratch ? ['scratch'] : ['private', 's1']).map((id) => ({ id })),
-    pluginSessions: { knows: (id: string) => id !== 'private' && id in folders },
+    pluginSessions: {
+      knows: (id: string) => id !== 'private' && id in folders,
+      within: (owner: string) =>
+        (owner === scratch ? ['scratch'] : ['private', 'step', 's1']).map((id) => ({ id })),
+    },
   })
   Object.assign(parts, {
     activity: { record: () => {} },
@@ -133,6 +139,7 @@ it('says where a file is as the file calls take it, or not at all', async () => 
   expect(await at(project)).toEqual({ project: expect.any(String) as string, path: 'data/a.csv' })
   expect(await at(inside)).toMatchObject({ path: 'packages/web/data/a.csv' })
   expect(await at(worktree)).toEqual({ session: 's1', path: 'data/a.csv' })
+  expect(await at(task)).toEqual({ session: 'step', path: 'data/a.csv' })
   expect(await at(scratch)).toEqual({ session: 'scratch', path: 'data/a.csv' })
   // A session plugins may not know of is not named, and nor is a folder by a path they may not see.
   expect(await at(private_)).toBeUndefined()

@@ -825,11 +825,13 @@ export class ThreadPages {
 
   /**
    * The messages of one session that hold every word of `query`, oldest first. A live session
-   * writes its pending entries first, so a reply that has just ended is found.
+   * writes its pending entries first, so a reply that has just ended is found. `messagesOnly`
+   * leaves out tool calls, thoughts and cards.
    */
   async find(
     sessionId: string,
     query: string,
+    messagesOnly = false,
   ): Promise<{ matches: SessionFindMatch[]; capped: boolean; indexing: SearchIndexing | null }> {
     const words = queryWords(query)
     const threads = this.host.deps.threads
@@ -839,7 +841,12 @@ export class ThreadPages {
       return { matches: [], capped: false, indexing: null }
     }
     if (live) await this.host.flushed(live)
-    const { matches, capped, indexing } = await threads.find(sessionId, words, FIND_MESSAGES)
+    const { matches, capped, indexing } = await threads.find(
+      sessionId,
+      words,
+      FIND_MESSAGES,
+      messagesOnly,
+    )
     return { matches, capped, indexing }
   }
 

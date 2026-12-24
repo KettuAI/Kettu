@@ -110,7 +110,15 @@ export type ThreadRequest =
   | { id: number; op: 'outline'; sessionId: string }
   | { id: number; op: 'usages'; sessionIds: string[] }
   | { id: number; op: 'search'; words: string[] }
-  | { id: number; op: 'find'; sessionId: string; words: string[]; limit: number }
+  | {
+      id: number
+      op: 'find'
+      sessionId: string
+      words: string[]
+      limit: number
+      /** Only what the user and the agent wrote, without tool calls, thoughts and cards. */
+      messagesOnly?: boolean
+    }
   | { id: number; op: 'snippets'; words: string[]; picks: { sessionId: string; pos: number }[] }
   | { id: number; op: 'outputs'; sessionId: string; accountId?: string | null }
   | { id: number; op: 'setOutlineTitles'; sessionId: string; titles: OutlineTitle[] }
