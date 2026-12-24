@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -34,7 +34,7 @@ async function createWorktreeAndBotRoleHarness(options?: {
   botWorkContext?: (botId: string, sessionId: string) => Promise<string | null>
   roles?: Record<string, { ref: string; title: string; instructions: string }>
 }) {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-start-worktree-'))
+  const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-start-worktree-')))
   tempDirs.push(dir)
   const repoDir = path.join(dir, 'repo')
   const scratchDir = path.join(dir, 'scratch-1')

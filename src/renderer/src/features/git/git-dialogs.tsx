@@ -93,7 +93,6 @@ import { dialogReturn } from './dialog-focus'
 import { mergeMethodText } from './merge-method'
 import { runMerge, runStep } from './steps'
 import { failureOf, lastLine, parseConflictFiles, pushTargetOf } from './sync'
-import { isBranchName } from './switcher-model'
 import { Glyph } from '@renderer/features/shell/glyph'
 
 type ReturnFocus = () => HTMLElement | true
@@ -154,11 +153,6 @@ function GitDialogs({ status, returnFocus }: { status: GitStatus; returnFocus: R
           {dialog?.kind === 'publishBranch' && (
             <PublishBranchForm status={status} onClose={close} />
           )}
-        </DialogContent>
-      </Dialog>
-      <Dialog open={shown('newBranch')} onOpenChange={onOpenChange}>
-        <DialogContent finalFocus={returnFocus} showCloseButton={false}>
-          {dialog?.kind === 'newBranch' && <NewBranchForm status={status} onClose={close} />}
         </DialogContent>
       </Dialog>
       <Dialog open={shown('log')} onOpenChange={onOpenChange}>
@@ -827,68 +821,6 @@ function RemoteLabel({ remote }: { remote: GitRemote }) {
     <span className="min-w-0 truncate">
       {remote.name} <span className="text-tertiary">· {remoteWhere(remote)}</span>
     </span>
-  )
-}
-
-function NewBranchForm({ status, onClose }: { status: GitStatus; onClose: () => void }) {
-  const { t } = useTranslation(['git', 'common'])
-  const [name, setName] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const typed = name.trim()
-  const valid = isBranchName(typed)
-
-  const submit = async (event: FormEvent): Promise<void> => {
-    event.preventDefault()
-    if (!valid || busy) return
-    setBusy(true)
-    setError(null)
-    const done = await runStep(
-      status.projectPath,
-      { kind: 'switch', branch: typed, create: true },
-      { quietFailure: true },
-    )
-    setBusy(false)
-    if (done) onClose()
-    else setError(useGitStore.getState().failed[status.projectPath]?.log ?? '')
-  }
-
-  return (
-    <form className="contents" onSubmit={(event) => void submit(event)}>
-      <DialogHeader>
-        <DialogTitle className="truncate">{t('dialog.newBranch.title')}</DialogTitle>
-        <DialogDescription>
-          {status.head.detached
-            ? t('dialog.newBranch.fromCommit', { commit: status.head.oid?.slice(0, 7) ?? 'HEAD' })
-            : t('dialog.newBranch.from', { branch: status.head.branch ?? 'HEAD' })}
-        </DialogDescription>
-      </DialogHeader>
-      <div>
-        <Label htmlFor="new-branch">{t('dialog.newBranch.name')}</Label>
-        <Input
-          id="new-branch"
-          value={name}
-          autoFocus
-          spellCheck={false}
-          aria-invalid={(typed !== '' && !valid) || undefined}
-          className="h-8.5 text-control"
-          onChange={(event) => setName(event.target.value)}
-        />
-      </div>
-      {typed !== '' && !valid && (
-        <DialogNote tone="danger">{t('dialog.newBranch.invalid')}</DialogNote>
-      )}
-      {error !== null && <FailureText log={error} />}
-      <DialogFooter>
-        <DialogClose render={<Button variant="outline" size="md" />}>
-          {t('common:actions.cancel')}
-        </DialogClose>
-        <Button type="submit" size="md" disabled={!valid || busy}>
-          {busy && <Spinner data-icon="inline-start" />}
-          {t('dialog.newBranch.action')}
-        </Button>
-      </DialogFooter>
-    </form>
   )
 }
 

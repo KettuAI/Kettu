@@ -12539,8 +12539,44 @@ export class AgentHost {
         this.gitProjectCall(projectPath, (g, p) => g.branches(p)),
       'git.graph': ({ projectPath, limit, skip }) =>
         this.gitProjectCall(projectPath, (g, p) => g.graph(p, { limit, skip })),
-      'git.switchBranch': ({ projectPath, branch, create }) =>
-        this.gitProjectCall(projectPath, (g, p) => g.switchBranch(p, branch, create)),
+      'git.switchBranch': ({
+        projectPath,
+        branch,
+        create,
+        remote,
+        remoteBranch,
+        stash,
+        includeUntracked,
+        stashMessage,
+        bringChanges,
+      }) =>
+        this.gitProjectCall(projectPath, (g, p) =>
+          g.switchBranch(p, branch, create, {
+            ...(remote !== undefined ? { remote } : {}),
+            ...(remoteBranch !== undefined ? { remoteBranch } : {}),
+            ...(stash !== undefined ? { stash } : {}),
+            ...(includeUntracked !== undefined ? { includeUntracked } : {}),
+            ...(stashMessage !== undefined ? { stashMessage } : {}),
+            ...(bringChanges !== undefined ? { bringChanges } : {}),
+          }),
+        ),
+      'git.createBranchWorktree': ({ projectPath, branch, bringChanges, stashMessage }) =>
+        this.gitProjectCall(projectPath, (g, p) =>
+          g.createBranchWorktree(p, {
+            branch,
+            ...(bringChanges !== undefined ? { bringChanges } : {}),
+            ...(stashMessage !== undefined ? { stashMessage } : {}),
+            createWorktree: async (repoRoot, targetBranch, base) => {
+              const created = await this.worktrees.create(repoRoot, {
+                branch: targetBranch,
+                base,
+                singleRepository: true,
+                text: targetBranch,
+              })
+              return { path: created.path, branch: created.branch }
+            },
+          }),
+        ),
       'git.publishBranch': ({ projectPath, remote, tags }) =>
         this.gitProjectCall(projectPath, (g, p) => g.publishBranch(p, remote, tags)),
       'git.commitChanges': ({ projectPath, message, paths }) =>

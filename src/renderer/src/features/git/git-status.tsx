@@ -20,7 +20,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { LinkSessionContext } from '@renderer/features/session/open-link'
 import { emitAppEvent } from '@renderer/app/events'
 import { refreshGitProject, useGitStore } from '@renderer/stores/git'
-import { BranchSwitcher } from './branch-switcher'
+import { BranchSwitcherPopover } from './switcher'
 import { useDialogReturn } from './dialog-focus'
 import { openGitPane, type OpenGitPane } from './pane/open-pane'
 import { branchName, followPointer, popoverKeys } from './popover-keys'
@@ -151,7 +151,10 @@ export function BranchTrayLink({
                 status={status}
                 pr={pr}
                 onClose={() => setOpen(null)}
-                onSwitch={() => setOpen('switch')}
+                onSwitch={() => {
+                  handedOff.current = true
+                  setOpen('switch')
+                }}
                 onHandOff={handOff}
                 onOpenPane={openPane}
               />
@@ -159,10 +162,12 @@ export function BranchTrayLink({
           </LinkSessionContext>
         </PopoverContent>
       </Popover>
-      <BranchSwitcher
+      <BranchSwitcherPopover
         status={status}
         open={open === 'switch'}
         anchor={trigger}
+        side="top"
+        sideOffset={8}
         onOpenChange={(next) => setOpen(next ? 'switch' : null)}
       />
     </>

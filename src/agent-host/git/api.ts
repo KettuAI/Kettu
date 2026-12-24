@@ -24,6 +24,7 @@ import type {
   RepositoryVisibility,
   StashEntry,
 } from '@shared/git'
+import type { CreateBranchWorktreeResult, SwitchBranchOptions } from '@shared/git-switch'
 import type { GitEntry, ToolEntry, ToolKind } from '@shared/thread'
 import type { EncodingChoice } from '../text-encoding/decode'
 import type { CommitContext } from './commit-context'
@@ -94,8 +95,27 @@ export interface GitServiceApi {
     name: string,
     visibility: RepositoryVisibility,
   ): Promise<GitOperation>
-  /** `git switch` to a local branch, or a new one from HEAD; refused amid a merge or conflict. */
-  switchBranch(projectPath: string, branch: string, create: boolean): Promise<GitOperation>
+  /** `git switch` to a local branch, remote tracking branch, or a new one from HEAD; refused amid a merge or conflict. */
+  switchBranch(
+    projectPath: string,
+    branch: string,
+    create: boolean,
+    options?: SwitchBranchOptions,
+  ): Promise<GitOperation>
+  /** Creates a new branch in a fresh linked worktree, optionally moving uncommitted changes into it. */
+  createBranchWorktree(
+    projectPath: string,
+    params: {
+      branch: string
+      bringChanges?: boolean
+      stashMessage?: string
+      createWorktree: (
+        repoRoot: string,
+        branch: string,
+        base: string,
+      ) => Promise<{ path: string; branch: string }>
+    },
+  ): Promise<CreateBranchWorktreeResult>
   /** Pushes a branch that has no upstream to `remote` under its own name, and tracks it. */
   publishBranch(projectPath: string, remote: string, tags?: string[]): Promise<GitOperation>
   /**

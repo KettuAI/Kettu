@@ -470,6 +470,10 @@ export interface BranchInfo {
   current: boolean
   /** The folder of another worktree that has it checked out, or null. */
   worktree: string | null
+  /** True when the branch is merged into the default branch (absent on older hosts). */
+  merged?: boolean
+  /** Unix ms timestamp of the most recent checkout involving this branch from HEAD's reflog, if known. */
+  lastUsedAt?: number | null
 }
 
 export interface GitRemote {

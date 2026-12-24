@@ -375,10 +375,14 @@ export function stepSwitcherActiveId(
   return selectableIds[next]!
 }
 
-/** Shortens a path inside `homeDir` to `~/...` for display in the worktree subview header. */
+/** Shortens a path inside `homeDir` (or standard user home folders) to `~/...` for compact display. */
 export function formatWorktreeDisplayPath(rawPath: string, homeDir?: string | null): string {
   if (!rawPath) return ''
-  if (!homeDir) return rawPath
+  if (!homeDir) {
+    return rawPath
+      .replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, '~')
+      .replace(/^[A-Za-z]:\\Users\\[^\\]+(?=\\|$)/, '~')
+  }
   const windows =
     rawPath.includes('\\') ||
     homeDir.includes('\\') ||

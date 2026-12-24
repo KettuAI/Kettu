@@ -1,6 +1,6 @@
-// Host execution bridge for the unified branch switcher: runs switches, remote checkouts,
-// stash-and-switch recovery, and new-worktree branch creation while returning structured outcomes
-// that the switcher renders in place without opening dialogs on top of a popover.
+// Host execution bridge for the unified branch switcher: runs local switches, remote-tracking
+// checkouts, stash-and-switch recovery, and new-worktree branch creation while returning structured
+// outcomes rendered in place without opening dialogs on top of a popover.
 
 import type { ChangedFile, GitStatus } from '@shared/git'
 import {
@@ -8,8 +8,9 @@ import {
   type SwitchBranchFailure,
   type SwitchOverwriteFile,
 } from '@shared/git-switch'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { runGitOperation, useGitStore } from '@renderer/stores/git'
+import { runBranchSwitch, runCreateBranchWorktree } from '@renderer/stores/git-switch'
 import { failureOf, lastLine, parseConflictFiles } from '../sync'
 
 export interface SwitchRequestTarget {
@@ -115,13 +116,12 @@ async function classifyFailure(
   projectPath: string,
   branch: string,
   error: unknown,
-  fallbackLog?: string,
 ): Promise<SwitchExecutionOutcome> {
   const structured = errorDataOf(error)
   if (isSwitchBranchFailure(structured)) {
     return fromStructuredFailure(structured)
   }
-  const log = fallbackLog ?? errorMessage(error)
+  const log = errorMessage(error)
   if (failureOf(log) === 'localChanges') {
     const enriched = await enrichLegacyOverwriteFiles(projectPath, log)
     if (enriched.files.length > 0) {
@@ -141,9 +141,8 @@ async function classifyFailure(
 }
 
 /**
- * Executes a branch switch or creation without opening any external dialogs.
- * Step 2 extends this to pass `remote`, `bringChanges`, `stash`, and `newWorktree` directly to
- * the updated host RPCs once #11085 merges into `dev`.
+ * Executes a branch switch, remote-tracking checkout, stash-and-switch recovery, or new-worktree
+ * branch creation without opening dialogs on top of the popover.
  */
 export async function performBranchSwitch(
   status: GitStatus,
@@ -153,12 +152,59 @@ export async function performBranchSwitch(
   const { projectPath, changes } = status
   const hasChanges = changes.staged + changes.unstaged + changes.untracked > 0
   const hasUntracked = changes.untracked > 0
-  const shouldStash =
-    options?.stashFirst === true || (target.create && target.bringChanges === false && hasChanges)
 
-  let stashed = false
-  if (shouldStash) {
-    const includeUntracked = options?.includeUntracked ?? hasUntracked
+  if (target.create && target.newWorktree) {
+    const res = await runCreateBranchWorktree(projectPath, {
+      branch: target.branch,
+      bringChanges: target.bringChanges === true && hasChanges,
+    })
+    if (res.ok) {
+      return {
+        kind: 'worktreeCreated',
+        branch: res.result.worktree.branch,
+        worktreePath: res.result.worktree.path,
+        ...(res.result.stashApplyFailed !== undefined
+          ? { stashApplyFailed: res.result.stashApplyFailed }
+          : {}),
+        ...(res.result.stashRef !== undefined ? { stashRef: res.result.stashRef } : {}),
+      }
+    }
+    return classifyFailure(projectPath, target.branch, res.error)
+  }
+
+  const stashFirst = options?.stashFirst === true
+  const willStash = stashFirst || (target.create && target.bringChanges === false && hasChanges)
+  const includeUntracked = options?.includeUntracked ?? hasUntracked
+
+  const res = await runBranchSwitch(projectPath, {
+    kind: 'switch',
+    branch: target.branch,
+    create: target.create,
+    ...(target.remote !== undefined ? { remote: target.remote } : {}),
+    ...(target.remoteBranch !== undefined ? { remoteBranch: target.remoteBranch } : {}),
+    ...(stashFirst ? { stash: true } : {}),
+    ...(willStash && includeUntracked ? { includeUntracked: true } : {}),
+    ...(target.create && target.bringChanges !== undefined
+      ? { bringChanges: target.bringChanges }
+      : {}),
+  })
+
+  if (res.ok) {
+    return {
+      kind: 'switched',
+      branch: target.branch,
+      created: target.create,
+      stashed: willStash,
+    }
+  }
+
+  // Fallback for older hosts that reject the new optional fields on `git.switchBranch`.
+  if (
+    !res.busy &&
+    errorCode(res.error) === 'invalid_params' &&
+    target.remote === undefined &&
+    willStash
+  ) {
     const pushed = await runGitOperation(projectPath, {
       kind: 'stashPush',
       ...(includeUntracked ? { includeUntracked: true } : {}),
@@ -167,41 +213,22 @@ export async function performBranchSwitch(
       const log = useGitStore.getState().failed[projectPath]?.log ?? ''
       return { kind: 'failed', detail: lastLine(log) || log }
     }
-    stashed = true
-  }
-
-  try {
-    const done = await runGitOperation(projectPath, {
+    const retry = await runBranchSwitch(projectPath, {
       kind: 'switch',
       branch: target.branch,
       create: target.create,
     })
-    if (done) {
-      return { kind: 'switched', branch: target.branch, created: target.create, stashed }
+    if (retry.ok) {
+      return { kind: 'switched', branch: target.branch, created: target.create, stashed: true }
     }
-    const failed = useGitStore.getState().failed[projectPath]
-    const log = failed?.log ?? ''
-    if (stashed) {
-      return {
-        kind: 'stashedThenFailed',
-        branch: target.branch,
-        stashRef: 'stash@{0}',
-        detail: lastLine(log) || log,
-      }
+    const detail = errorMessage(retry.error)
+    return {
+      kind: 'stashedThenFailed',
+      branch: target.branch,
+      stashRef: 'stash@{0}',
+      detail: lastLine(detail) || detail,
     }
-    return classifyFailure(projectPath, target.branch, new Error(log), log)
-  } catch (error) {
-    if (stashed) {
-      const structured = errorDataOf(error)
-      if (isSwitchBranchFailure(structured)) return fromStructuredFailure(structured)
-      const detail = errorMessage(error)
-      return {
-        kind: 'stashedThenFailed',
-        branch: target.branch,
-        stashRef: 'stash@{0}',
-        detail: lastLine(detail) || detail,
-      }
-    }
-    return classifyFailure(projectPath, target.branch, error)
   }
+
+  return classifyFailure(projectPath, target.branch, res.error)
 }

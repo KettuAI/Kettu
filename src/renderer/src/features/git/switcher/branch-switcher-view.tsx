@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { useTranslation } from 'react-i18next'
 import {
   buildBranchSwitcherModel,
   resolveSwitcherWorktreeActions,
@@ -6,10 +7,11 @@ import {
   type SwitcherWorktreeActions,
 } from '@shared/branch-switcher-model'
 import type { GitStatus } from '@shared/git'
-import type { DetailedBranchInfo, SwitchOverwriteFile } from '@shared/git-switch'
+import type { SwitchOverwriteFile } from '@shared/git-switch'
 import { newSession, openNewSessionInWorktree } from '@renderer/app/actions'
 import { Popover, PopoverContent } from '@renderer/components/ui/popover'
 import { toast } from '@renderer/components/ui/toast'
+import { hostAt } from '@renderer/lib/host'
 import { hostOfPath, hostPath, onHost } from '@renderer/lib/host-paths'
 import { menuCollisionPadding } from '@renderer/lib/platform'
 import { useHostSupportsExistingWorktree } from '@renderer/stores/hosts'
@@ -19,7 +21,6 @@ import { openSession } from '@renderer/stores/view'
 import { chooseWhere } from '@renderer/stores/worktree-choice'
 import { currentRepoKey, useBranches } from '../use-git-data'
 import { performBranchSwitch, type SwitchRequestTarget } from './switcher-actions'
-import { useSwitcherCopy } from './switcher-copy'
 import { SwitcherListView } from './switcher-list'
 import {
   CreateBranchSubView,
@@ -44,6 +45,8 @@ type SwitcherStep =
       files: SwitchOverwriteFile[]
       hasUntracked: boolean
     }
+
+const hostHomeDirCache = new Map<string, string>()
 
 /** Resolves the owning project path for a repository folder or linked worktree. */
 function ownerProjectOf(projectPath: string): string | null {
@@ -81,7 +84,7 @@ export function BranchSwitcherPanel({
    */
   stepBackRef?: RefObject<(() => boolean) | null>
 }) {
-  const copy = useSwitcherCopy()
+  const { t } = useTranslation('git')
   const { projectPath } = status
   const { data: list, error: loadError, key: repoKey } = useBranches(projectPath, open)
   const loading = list === null && loadError === null
@@ -96,6 +99,25 @@ export function BranchSwitcherPanel({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [focusToken, setFocusToken] = useState(0)
+  const hostCacheKey = hostId ?? 'local'
+  const [loadedHome, setLoadedHome] = useState<{ key: string; dir: string } | null>(null)
+  const homeDir =
+    hostHomeDirCache.get(hostCacheKey) ?? (loadedHome?.key === hostCacheKey ? loadedHome.dir : null)
+
+  useEffect(() => {
+    if (!open || hostHomeDirCache.has(hostCacheKey)) return
+    let live = true
+    void hostAt(hostId, 'paths.places', undefined)
+      .then((places) => {
+        if (!places?.home) return
+        hostHomeDirCache.set(hostCacheKey, places.home)
+        if (live) setLoadedHome({ key: hostCacheKey, dir: places.home })
+      })
+      .catch(() => {})
+    return () => {
+      live = false
+    }
+  }, [hostCacheKey, hostId, open])
 
   const activeStep: SwitcherStep =
     (step.kind === 'worktree' || step.kind === 'overwrite') && step.repoKey !== repoKey
@@ -123,7 +145,7 @@ export function BranchSwitcherPanel({
   const model = useMemo(
     () =>
       buildBranchSwitcherModel({
-        branches: (list?.branches ?? []) as DetailedBranchInfo[],
+        branches: list?.branches ?? [],
         remoteBranches: list?.remoteBranches ?? [],
         remotes: list?.remotes ?? [],
         currentBranch,
@@ -171,10 +193,12 @@ export function BranchSwitcherPanel({
         case 'switched': {
           onClose()
           const msg = outcome.stashed
-            ? copy.text(outcome.created ? 'stashedAndCreated' : 'stashedAndSwitched', {
+            ? t(outcome.created ? 'result.stashedAndCreated' : 'result.stashedAndSwitched', {
                 branch: outcome.branch,
               })
-            : copy.text(outcome.created ? 'created' : 'switched', { branch: outcome.branch })
+            : t(outcome.created ? 'result.created' : 'result.switched', {
+                branch: outcome.branch,
+              })
           toast(msg, undefined, { tone: 'success' })
           return
         }
@@ -189,9 +213,12 @@ export function BranchSwitcherPanel({
             openNewSessionInWorktree(owner, { path: qualifiedPath, branch: outcome.branch })
           }
           toast(
-            outcome.stashApplyFailed
-              ? copy.text('worktreeStashApplyFailed', { branch: outcome.branch })
-              : copy.text('worktreeCreated', { branch: outcome.branch }),
+            t(
+              outcome.stashApplyFailed
+                ? 'result.worktreeStashApplyFailed'
+                : 'result.worktreeCreated',
+              { branch: outcome.branch },
+            ),
             undefined,
             { tone: outcome.stashApplyFailed ? 'warning' : 'success' },
           )
@@ -211,7 +238,7 @@ export function BranchSwitcherPanel({
           return
         case 'stashedThenFailed':
           setError(
-            copy.text('stashedThenFailed', {
+            t('switcher.stashedThenFailed', {
               branch: outcome.branch,
               detail: outcome.detail,
             }),
@@ -222,7 +249,7 @@ export function BranchSwitcherPanel({
           return
       }
     },
-    [busy, copy, hostId, onClose, openWorktreeSubView, projectPath, repoKey, status],
+    [busy, hostId, onClose, openWorktreeSubView, projectPath, repoKey, status, t],
   )
 
   const handleSelectItem = useCallback(
@@ -265,7 +292,6 @@ export function BranchSwitcherPanel({
           loadError={loadError}
           actionError={error}
           busy={busy}
-          copy={copy}
           focusToken={focusToken}
           onQueryChange={(next) => {
             setQuery(next)
@@ -285,7 +311,6 @@ export function BranchSwitcherPanel({
           canCreateWorktree={hostSupportsExistingWorktree}
           busy={busy}
           error={error}
-          copy={copy}
           onBack={goBackToList}
           onSubmit={({ branch, bringChanges, newWorktree }) =>
             void runSwitch({ branch, create: true, bringChanges, newWorktree })
@@ -297,8 +322,8 @@ export function BranchSwitcherPanel({
         <WorktreeBranchSubView
           branchName={activeStep.branchName}
           worktreePath={activeStep.worktreePath}
+          homeDir={homeDir}
           actions={activeStep.actions}
-          copy={copy}
           onBack={goBackToList}
           onOpenSession={() => {
             const target = activeStep.actions.openSession
@@ -328,7 +353,6 @@ export function BranchSwitcherPanel({
           files={activeStep.files}
           busy={busy}
           error={error}
-          copy={copy}
           onCancel={goBackToList}
           onStashAndSwitch={() =>
             void runSwitch(activeStep.target, {
@@ -351,13 +375,15 @@ export function BranchSwitcherPopover({
   open,
   anchor,
   side = 'bottom',
+  align = 'start',
   sideOffset = 6,
   onOpenChange,
 }: {
   status: GitStatus
   open: boolean
   anchor: RefObject<HTMLElement | null>
-  side?: 'top' | 'bottom'
+  side?: 'top' | 'bottom' | 'left' | 'right'
+  align?: 'start' | 'center' | 'end'
   sideOffset?: number
   onOpenChange: (open: boolean) => void
 }) {
@@ -377,10 +403,10 @@ export function BranchSwitcherPopover({
       <PopoverContent
         anchor={anchor}
         side={side}
-        align="start"
+        align={align}
         sideOffset={sideOffset}
         collisionPadding={menuCollisionPadding}
-        className="w-75 gap-0 rounded-[9px] p-0"
+        className="w-75 gap-0 rounded-[11px] p-0"
       >
         {open && (
           <BranchSwitcherPanel

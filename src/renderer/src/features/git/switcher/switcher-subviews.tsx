@@ -6,6 +6,7 @@ import {
   useState,
   type FormEvent,
   type KeyboardEvent,
+  type RefObject,
 } from 'react'
 import {
   ArchiveArrowDownIcon,
@@ -13,6 +14,7 @@ import {
   GitBranchIcon,
   PencilEdit02Icon,
 } from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
 import { MAX_BRANCH_LENGTH } from '@shared/branch-name'
 import {
   formatWorktreeDisplayPath,
@@ -22,18 +24,14 @@ import { MAX_BRANCH_NAME_LENGTH } from '@shared/git'
 import { validateNewBranchName, type SwitchOverwriteFile } from '@shared/git-switch'
 import { Button } from '@renderer/components/ui/button'
 import { Checkbox } from '@renderer/components/ui/checkbox'
-import { Spinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { rowGlide } from '@renderer/lib/row-glide'
 import { cn } from '@renderer/lib/utils'
-import type { SwitcherCopy } from './switcher-copy'
-
-const attachWorktreeRowsGlide = rowGlide(
-  '[data-worktree-row]:not(:disabled)',
-  '[data-active="true"]',
-)
+import { GitSection } from '../parts/bar'
+import { GitButton } from '../parts/button'
+import { LineCounts } from '../parts/counts'
+import { GitFileLabel, GitRowMain } from '../parts/list'
+import { gitRowsGlide, moveInGitList } from '../parts/list-rows'
 
 /** In-place Create branch form: name with live validation, two options, Back and Create and switch. */
 export function CreateBranchSubView({
@@ -44,7 +42,6 @@ export function CreateBranchSubView({
   canCreateWorktree,
   busy,
   error,
-  copy,
   onBack,
   onSubmit,
 }: {
@@ -55,10 +52,10 @@ export function CreateBranchSubView({
   canCreateWorktree: boolean
   busy: boolean
   error: string | null
-  copy: SwitcherCopy
   onBack: () => void
   onSubmit: (params: { branch: string; bringChanges: boolean; newWorktree: boolean }) => void
 }) {
+  const { t } = useTranslation('git')
   const inputId = useId()
   const bringId = useId()
   const worktreeId = useId()
@@ -83,6 +80,12 @@ export function CreateBranchSubView({
   const showValidation = typed !== '' && !check.ok
   const worktreeDisabled = unborn || !canCreateWorktree || busy
 
+  const validationText = !check.ok
+    ? check.problem === 'refConflict'
+      ? t('switcher.problem.refConflict', { conflict: check.conflictBranch })
+      : t(`switcher.problem.${check.problem}`, { max: maxLength })
+    : null
+
   const submitForm = (event: FormEvent): void => {
     event.preventDefault()
     if (!check.ok || busy) return
@@ -104,16 +107,14 @@ export function CreateBranchSubView({
 
   return (
     <form className="flex flex-col p-1.5" onSubmit={submitForm} onKeyDown={onKeyDown}>
-      <div className="flex h-6 items-center px-2 text-caption font-semibold text-tertiary select-none">
-        {copy.text('createTitle')}
-      </div>
+      <GitSection className="text-tertiary">{t('switcher.createTitle')}</GitSection>
       <div className="px-1 pb-1">
         <div
           className={cn(
-            'flex h-7.5 items-center gap-1.5 rounded-[7px] border bg-raised px-2',
+            'flex h-7.5 items-center gap-1.5 rounded-(--git-button-radius) border bg-(--git-well) px-2',
             showValidation
-              ? 'border-danger ring-2 ring-danger/20'
-              : 'border-subtle focus-within:border-control-on focus-within:ring-2 focus-within:ring-control-on/20',
+              ? 'border-danger ring-[3px] ring-danger/20'
+              : 'border-(--git-button-line) focus-within:border-control-on focus-within:ring-[3px] focus-within:ring-control-on/22',
           )}
         >
           <Glyph icon={GitBranchIcon} size={13} className="shrink-0 text-tertiary" />
@@ -125,8 +126,8 @@ export function CreateBranchSubView({
             disabled={busy}
             spellCheck={false}
             autoComplete="off"
-            placeholder={copy.text('branchNameLabel')}
-            aria-label={copy.text('branchNameLabel')}
+            placeholder={t('switcher.branchNameLabel')}
+            aria-label={t('switcher.branchNameLabel')}
             aria-invalid={showValidation || undefined}
             onChange={(event) => setName(event.target.value)}
             onKeyDown={(event) => {
@@ -141,12 +142,12 @@ export function CreateBranchSubView({
           />
         </div>
 
-        {showValidation && (
+        {showValidation && validationText && (
           <p
             role="alert"
             className="mt-1.5 px-1 text-caption leading-snug text-danger [overflow-wrap:anywhere]"
           >
-            {copy.branchProblemText(check, maxLength)}
+            {validationText}
           </p>
         )}
 
@@ -155,16 +156,16 @@ export function CreateBranchSubView({
             id={bringId}
             checked={hasChanges && bringChanges}
             disabled={!hasChanges || busy}
-            reason={!hasChanges ? copy.text('noChangesToBring') : null}
-            label={copy.text('bringChanges')}
+            reason={!hasChanges ? t('switcher.noChangesToBring') : null}
+            label={t('switcher.bringChanges')}
             onCheckedChange={setBringChanges}
           />
           <OptionCheckbox
             id={worktreeId}
             checked={!worktreeDisabled && newWorktree}
             disabled={worktreeDisabled}
-            reason={unborn ? copy.text('worktreeNeedsCommit') : null}
-            label={copy.text('putInNewWorktree')}
+            reason={unborn ? t('switcher.worktreeNeedsCommit') : null}
+            label={t('switcher.putInNewWorktree')}
             onCheckedChange={setNewWorktree}
           />
         </div>
@@ -179,13 +180,23 @@ export function CreateBranchSubView({
         )}
 
         <div className="mt-3 flex items-center justify-end gap-1.5">
-          <Button type="button" variant="quiet" size="sm" disabled={busy} onClick={onBack}>
-            {copy.text('back')}
+          <Button
+            type="button"
+            variant="quiet"
+            size="sm"
+            disabled={busy}
+            onClick={onBack}
+            className="rounded-(--git-button-radius) shadow-none hover:shadow-none"
+          >
+            {t('switcher.back')}
           </Button>
-          <Button type="submit" variant="default" size="sm" disabled={!check.ok || busy}>
-            {busy && <Spinner className="size-3.5" />}
-            {copy.text('createAndSwitch')}
-          </Button>
+          <GitButton
+            type="submit"
+            primary
+            busy={busy}
+            disabled={!check.ok || busy}
+            label={t('switcher.createAndSwitch')}
+          />
         </div>
       </div>
     </form>
@@ -238,34 +249,31 @@ function OptionCheckbox({
 export function WorktreeBranchSubView({
   branchName,
   worktreePath,
+  homeDir,
   actions,
-  copy,
   onBack,
   onOpenSession,
   onNewSession,
 }: {
   branchName: string
   worktreePath: string
+  homeDir?: string | null
   actions: SwitcherWorktreeActions
-  copy: SwitcherCopy
   onBack: () => void
   onOpenSession: () => void
   onNewSession: () => void
 }) {
+  const { t } = useTranslation('git')
+  const openRef = useRef<HTMLButtonElement>(null)
+  const newRef = useRef<HTMLButtonElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const canOpen = actions.openSession !== null
   const canNew = actions.newSession !== null
-  const enabledKeys = useMemo(() => {
-    const keys: ('open' | 'new')[] = []
-    if (canOpen) keys.push('open')
-    if (canNew) keys.push('new')
-    return keys
-  }, [canOpen, canNew])
-  const [active, setActive] = useState<'open' | 'new' | null>(() => enabledKeys[0] ?? null)
 
   useEffect(() => {
-    containerRef.current?.focus({ preventScroll: true })
-  }, [])
+    const target = canOpen ? openRef.current : canNew ? newRef.current : containerRef.current
+    target?.focus({ preventScroll: true })
+  }, [canOpen, canNew])
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return
@@ -275,22 +283,10 @@ export function WorktreeBranchSubView({
       onBack()
       return
     }
-    if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && enabledKeys.length > 0) {
-      event.preventDefault()
-      const idx = active ? enabledKeys.indexOf(active) : -1
-      const delta = event.key === 'ArrowDown' ? 1 : -1
-      const next = Math.max(0, Math.min(enabledKeys.length - 1, (idx === -1 ? 0 : idx) + delta))
-      setActive(enabledKeys[next]!)
-      return
-    }
-    if (event.key === 'Enter' && active !== null) {
-      event.preventDefault()
-      if (active === 'open' && canOpen) onOpenSession()
-      else if (active === 'new' && canNew) onNewSession()
-    }
+    moveInGitList(event)
   }
 
-  const displayFolder = formatWorktreeDisplayPath(worktreePath)
+  const displayFolder = formatWorktreeDisplayPath(worktreePath, homeDir)
 
   return (
     <div
@@ -304,30 +300,25 @@ export function WorktreeBranchSubView({
           {branchName}
         </div>
         <div className="truncate text-small text-tertiary" title={worktreePath}>
-          {copy.text('inFolder', { folder: displayFolder })}
+          {t('switcher.inFolder', { folder: displayFolder })}
         </div>
       </div>
 
-      <div
-        ref={attachWorktreeRowsGlide}
-        className="relative isolate flex flex-col [--glide-fill-bg:var(--bg-hover)]"
-      >
+      <div ref={gitRowsGlide} className="kg-list flex flex-col">
         <WorktreeActionRow
+          buttonRef={openRef}
           icon={Comment01Icon}
-          label={copy.text('openSession')}
+          label={t('switcher.openWorktreeSession')}
           disabled={!canOpen}
-          reason={!canOpen ? copy.text('noOpenSession') : null}
-          active={active === 'open' && canOpen}
-          onHover={() => canOpen && setActive('open')}
+          reason={!canOpen ? t('switcher.noOpenSession') : null}
           onClick={onOpenSession}
         />
         <WorktreeActionRow
+          buttonRef={newRef}
           icon={PencilEdit02Icon}
-          label={copy.text('newSessionThere')}
+          label={t('switcher.newSessionInWorktree')}
           disabled={!canNew}
-          reason={!canNew ? copy.text('newSessionUnavailable') : null}
-          active={active === 'new' && canNew}
-          onHover={() => canNew && setActive('new')}
+          reason={!canNew ? t('switcher.newSessionUnavailable') : null}
           onClick={onNewSession}
         />
       </div>
@@ -336,43 +327,37 @@ export function WorktreeBranchSubView({
 }
 
 function WorktreeActionRow({
+  buttonRef,
   icon,
   label,
   disabled,
   reason,
-  active,
-  onHover,
   onClick,
 }: {
+  buttonRef: RefObject<HTMLButtonElement | null>
   icon: typeof Comment01Icon
   label: string
   disabled: boolean
   reason: string | null
-  active: boolean
-  onHover: () => void
   onClick: () => void
 }) {
-  const button = (
-    <button
-      type="button"
-      data-worktree-row=""
-      data-active={active ? 'true' : undefined}
-      disabled={disabled}
-      onMouseEnter={onHover}
-      onClick={onClick}
-      className={cn(
-        'flex h-6.5 w-full min-w-0 cursor-default items-center gap-2 rounded-[5px] px-2 text-left text-ui text-primary outline-none select-none disabled:pointer-events-none disabled:opacity-45',
-        active && 'bg-hover',
-      )}
-    >
-      <Glyph icon={icon} size={14} className="shrink-0 text-icon" />
-      <span className="min-w-0 flex-1 truncate">{label}</span>
-    </button>
+  const row = (
+    <div className={cn('kg-row', disabled && 'opacity-45')}>
+      <GitRowMain
+        ref={buttonRef}
+        disabled={disabled}
+        onClick={onClick}
+        className="cursor-default text-ui text-primary disabled:pointer-events-none"
+      >
+        <Glyph icon={icon} size={14} className="shrink-0 text-icon" />
+        <span className="min-w-0 flex-1 truncate">{label}</span>
+      </GitRowMain>
+    </div>
   )
-  if (!disabled || !reason) return button
+  if (!disabled || !reason) return row
   return (
     <Tooltip>
-      <TooltipTrigger render={<div className="w-full" />}>{button}</TooltipTrigger>
+      <TooltipTrigger render={<div className="w-full" />}>{row}</TooltipTrigger>
       <TooltipContent>{reason}</TooltipContent>
     </Tooltip>
   )
@@ -384,7 +369,6 @@ export function OverwriteConflictSubView({
   files,
   busy,
   error,
-  copy,
   onCancel,
   onStashAndSwitch,
 }: {
@@ -392,14 +376,15 @@ export function OverwriteConflictSubView({
   files: readonly SwitchOverwriteFile[]
   busy: boolean
   error: string | null
-  copy: SwitcherCopy
   onCancel: () => void
   onStashAndSwitch: () => void
 }) {
-  const primaryRef = useRef<HTMLButtonElement>(null)
+  const { t } = useTranslation(['git', 'common'])
+  const actionsRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    primaryRef.current?.focus({ preventScroll: true })
+    const primary = actionsRef.current?.querySelector<HTMLButtonElement>('[data-stash-switch]')
+    primary?.focus({ preventScroll: true })
   }, [])
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
@@ -414,39 +399,16 @@ export function OverwriteConflictSubView({
   return (
     <div className="flex flex-col p-3.5" onKeyDown={onKeyDown}>
       <h3 className="text-ui font-semibold text-primary">
-        {copy.overwriteTitle(branch, files.length)}
+        {t('switcher.overwriteTitle', { branch, count: files.length })}
       </h3>
 
-      <div className="mt-2 flex max-h-52 flex-col overflow-y-auto">
-        {files.map((file) => {
-          const slash = file.path.replace(/\/$/, '').lastIndexOf('/')
-          const fileName = file.path.slice(slash + 1)
-          const folder = slash < 0 ? '' : file.path.slice(0, slash).split('/').slice(-2).join('/')
-          return (
-            <div
-              key={file.path}
-              title={file.path}
-              className="flex h-6.5 min-w-0 items-center gap-2 rounded-[5px] px-2 text-ui select-none"
-            >
-              <FileTypeIcon
-                path={file.path}
-                folder={file.path.endsWith('/')}
-                className="size-4 shrink-0"
-              />
-              <span className="min-w-0 shrink truncate text-primary">{fileName}</span>
-              {folder && (
-                <span className="min-w-0 flex-1 truncate text-small text-tertiary">{folder}</span>
-              )}
-              {!folder && <span className="flex-1" />}
-              {(!!file.insertions || !!file.deletions) && (
-                <span className="inline-flex shrink-0 gap-1.5 font-mono text-code-sm tabular">
-                  {!!file.insertions && <span className="text-success">+{file.insertions}</span>}
-                  {!!file.deletions && <span className="text-danger">-{file.deletions}</span>}
-                </span>
-              )}
-            </div>
-          )
-        })}
+      <div className="kg-list mt-2 flex max-h-52 flex-col overflow-y-auto">
+        {files.map((file) => (
+          <div key={file.path} title={file.path} className="kg-row">
+            <GitFileLabel path={file.path} status={file.status} />
+            <LineCounts insertions={file.insertions} deletions={file.deletions} columns />
+          </div>
+        ))}
       </div>
 
       {error && (
@@ -458,26 +420,26 @@ export function OverwriteConflictSubView({
         </p>
       )}
 
-      <div className="mt-3.5 flex items-center justify-end gap-1.5">
-        <Button type="button" variant="quiet" size="sm" disabled={busy} onClick={onCancel}>
-          {copy.text('cancel')}
-        </Button>
+      <div ref={actionsRef} className="mt-3.5 flex items-center justify-end gap-1.5">
         <Button
-          ref={primaryRef}
           type="button"
-          variant="default"
+          variant="quiet"
           size="sm"
           disabled={busy}
-          aria-busy={busy || undefined}
-          onClick={onStashAndSwitch}
+          onClick={onCancel}
+          className="rounded-(--git-button-radius) shadow-none hover:shadow-none"
         >
-          {busy ? (
-            <Spinner className="size-3.5" />
-          ) : (
-            <Glyph icon={ArchiveArrowDownIcon} size={14} />
-          )}
-          {copy.text('stashAndSwitch')}
+          {t('common:actions.cancel')}
         </Button>
+        <GitButton
+          primary
+          data-stash-switch=""
+          icon={ArchiveArrowDownIcon}
+          busy={busy}
+          disabled={busy}
+          label={t('switcher.stashAndSwitch')}
+          onClick={onStashAndSwitch}
+        />
       </div>
     </div>
   )

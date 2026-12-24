@@ -2,7 +2,13 @@
 // branch switcher and in-place branch creation flow.
 
 import { MAX_BRANCH_LENGTH } from './branch-name'
-import { MAX_BRANCH_NAME_LENGTH, type BranchInfo, type ChangeStatus, type GitStatus } from './git'
+import {
+  MAX_BRANCH_NAME_LENGTH,
+  type BranchInfo,
+  type ChangeStatus,
+  type GitOperation,
+  type GitStatus,
+} from './git'
 
 /** A local branch enriched with merge state and recent checkout time when the host provides them. */
 export interface DetailedBranchInfo extends BranchInfo {
@@ -59,6 +65,32 @@ export interface SwitchBranchOptions {
   stashMessage?: string
   /** When `create` is true, whether uncommitted changes follow to the new branch (defaults to true). */
   bringChanges?: boolean
+}
+
+/** RPC params for `git.switchBranch`. */
+export interface SwitchBranchParams extends SwitchBranchOptions {
+  projectPath: string
+  branch: string
+  create: boolean
+}
+
+/** RPC params for `git.createBranchWorktree`. */
+export interface CreateBranchWorktreeParams {
+  projectPath: string
+  branch: string
+  bringChanges?: boolean
+  stashMessage?: string
+}
+
+/** RPC contract entries for branch switching and new-worktree branch creation. */
+export interface GitSwitchContract {
+  // Switches to a local/remote branch or creates one from HEAD, optionally stashing first.
+  'git.switchBranch': { params: SwitchBranchParams; result: GitOperation }
+  // Creates a new branch inside a fresh linked Git worktree, optionally moving uncommitted changes.
+  'git.createBranchWorktree': {
+    params: CreateBranchWorktreeParams
+    result: CreateBranchWorktreeResult
+  }
 }
 
 /** Result of creating a new branch inside a fresh linked Git worktree. */

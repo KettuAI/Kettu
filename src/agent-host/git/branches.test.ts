@@ -28,10 +28,10 @@ function gitSync(cwd: string, ...args: string[]): string {
 describe('parseRecentBranchUsage', () => {
   it('orders back-to-back checkouts within the same second by exact recency', () => {
     const out = [
-      '1700000000\0checkout: moving from feat/cart to main',
-      '1700000000\0commit: WIP',
-      '1700000000\0checkout: moving from feat/refund to feat/cart',
-      '1699999000\0checkout: moving from main to feat/refund',
+      'HEAD@{1700000000}\0checkout: moving from feat/cart to main',
+      'HEAD@{1700000000}\0commit: WIP',
+      'HEAD@{1700000000}\0checkout: moving from feat/refund to feat/cart',
+      'HEAD@{1699999000}\0checkout: moving from main to feat/refund',
     ].join('\n')
 
     const usage = parseRecentBranchUsage(out)
@@ -151,5 +151,61 @@ describe('readBranches and readRemoteBranches', () => {
 
     const remotes = await readRemoteBranches(runner.exec, repo)
     expect(remotes.map((r) => r.name).sort()).toEqual(['origin/feat/search', 'origin/main'])
+  })
+
+  it('orders recent branch usage by reflog checkout time even when switching to an older commit', async () => {
+    const root = await realpath(await mkdtemp(path.join(tmpdir(), 'kettu-git-branches-mru-')))
+    cleanups.push(() => rm(root, { recursive: true, force: true }))
+    const repo = path.join(root, 'repo')
+
+    gitSync(root, 'init', '-q', '-b', 'main', repo)
+    await writeFile(path.join(repo, 'a.txt'), 'v1\n')
+    gitSync(repo, 'add', '.')
+    execFileSync('git', ['commit', '-q', '-m', 'old base'], {
+      cwd: repo,
+      env: {
+        ...ENV,
+        GIT_AUTHOR_DATE: '2025-01-01T00:00:00Z',
+        GIT_COMMITTER_DATE: '2025-01-01T00:00:00Z',
+      },
+    })
+    const oldBase = gitSync(repo, 'rev-parse', 'HEAD')
+
+    gitSync(repo, 'switch', '-q', '-c', 'feat/cart')
+    await writeFile(path.join(repo, 'cart.txt'), 'cart\n')
+    gitSync(repo, 'add', '.')
+    execFileSync('git', ['commit', '-q', '-m', 'newer cart'], {
+      cwd: repo,
+      env: {
+        ...ENV,
+        GIT_AUTHOR_DATE: '2026-06-01T00:00:00Z',
+        GIT_COMMITTER_DATE: '2026-06-01T00:00:00Z',
+      },
+    })
+
+    gitSync(repo, 'switch', '-q', 'main')
+    await writeFile(path.join(repo, 'a.txt'), 'v2\n')
+    gitSync(repo, 'add', '.')
+    execFileSync('git', ['commit', '-q', '-m', 'newest main'], {
+      cwd: repo,
+      env: {
+        ...ENV,
+        GIT_AUTHOR_DATE: '2026-12-01T00:00:00Z',
+        GIT_COMMITTER_DATE: '2026-12-01T00:00:00Z',
+      },
+    })
+
+    // Switch feat/cart -> main -> feat/refund (pointing at the old 2025 commit).
+    gitSync(repo, 'switch', '-q', 'feat/cart')
+    gitSync(repo, 'switch', '-q', 'main')
+    gitSync(repo, 'switch', '-q', '-c', 'feat/refund', oldBase)
+
+    const runner = createExec(() => ENV)
+    cleanups.push(() => runner.killAll())
+    const branches = await readBranches(runner.exec, repo, { defaultBranch: 'main' })
+    const byName = new Map(branches.map((b) => [b.name, b]))
+
+    expect(byName.get('feat/refund')!.lastUsedAt!).toBeGreaterThan(byName.get('main')!.lastUsedAt!)
+    expect(byName.get('main')!.lastUsedAt!).toBeGreaterThan(byName.get('feat/cart')!.lastUsedAt!)
   })
 })

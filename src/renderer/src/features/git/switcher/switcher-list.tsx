@@ -8,6 +8,7 @@ import {
   Search01Icon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
 import {
   initialSwitcherActiveId,
   stepSwitcherActiveId,
@@ -19,19 +20,16 @@ import {
   type SwitcherRemoteBranchItem,
   type SwitcherSelectableItem,
 } from '@shared/branch-switcher-model'
+import { Trans } from '@renderer/components/trans'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { VirtualRows } from '@renderer/features/files/virtual-rows'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { rowGlide, virtualGaps } from '@renderer/lib/row-glide'
 import { useUiScale } from '@renderer/lib/ui-scale'
 import { cn } from '@renderer/lib/utils'
-import type { SwitcherCopy } from './switcher-copy'
+import { GitSection } from '../parts/bar'
+import { GIT_ROW_HEIGHT, gitRowsGlide, gitVirtualRowsGlide } from '../parts/list-rows'
 
-const ROW_HEIGHT = 26
 const MAX_VISIBLE_ROWS = 11
-
-const attachBranchListGlide = rowGlide('[data-switcher-row]', '[data-active="true"]', virtualGaps)
-const attachFooterGlide = rowGlide('[data-switcher-footer]', '[data-active="true"]')
 
 function HighlightedText({
   text,
@@ -77,38 +75,33 @@ function HighlightedText({
 
 function LocalBranchRow({
   item,
-  active,
+  selected,
   busy,
   optionId,
-  copy,
   onHover,
   onSelect,
 }: {
   item: SwitcherLocalBranchItem
-  active: boolean
+  selected: boolean
   busy: boolean
   optionId: string
-  copy: SwitcherCopy
   onHover: () => void
   onSelect: () => void
 }) {
+  const { t } = useTranslation('git')
   return (
     <button
       id={optionId}
       type="button"
       role="option"
-      aria-selected={active}
-      data-switcher-row=""
-      data-active={active ? 'true' : undefined}
+      aria-selected={selected}
+      data-selected={selected ? '' : undefined}
       disabled={busy}
       title={item.worktree ?? item.name}
-      onMouseEnter={onHover}
+      onPointerMove={onHover}
       onMouseDown={(event) => event.preventDefault()}
       onClick={onSelect}
-      className={cn(
-        'flex h-6.5 w-full min-w-0 cursor-default items-center gap-2 rounded-[5px] px-2 text-left text-ui outline-none select-none disabled:opacity-50',
-        active && 'bg-hover',
-      )}
+      className="kg-row w-full cursor-default text-left text-ui outline-none disabled:opacity-50"
     >
       <Glyph icon={GitBranchIcon} size={14} className="shrink-0 text-icon" />
       <HighlightedText text={item.displayName} spans={item.highlights} bold={item.current} />
@@ -116,12 +109,12 @@ function LocalBranchRow({
       {item.current && <Glyph icon={Tick02Icon} size={14} className="shrink-0 text-control-on" />}
       {!item.current && item.worktree && (
         <>
-          <span className="shrink-0 text-small text-tertiary">{copy.text('inWorktree')}</span>
+          <span className="shrink-0 text-small text-tertiary">{t('switcher.inWorktree')}</span>
           <Glyph icon={ArrowRight01Icon} size={12} className="shrink-0 text-quaternary" />
         </>
       )}
       {!item.current && !item.worktree && item.merged && (
-        <span className="shrink-0 text-small text-tertiary">{copy.text('merged')}</span>
+        <span className="shrink-0 text-small text-tertiary">{t('switcher.merged')}</span>
       )}
     </button>
   )
@@ -129,14 +122,14 @@ function LocalBranchRow({
 
 function RemoteBranchRow({
   item,
-  active,
+  selected,
   busy,
   optionId,
   onHover,
   onSelect,
 }: {
   item: SwitcherRemoteBranchItem
-  active: boolean
+  selected: boolean
   busy: boolean
   optionId: string
   onHover: () => void
@@ -147,18 +140,14 @@ function RemoteBranchRow({
       id={optionId}
       type="button"
       role="option"
-      aria-selected={active}
-      data-switcher-row=""
-      data-active={active ? 'true' : undefined}
+      aria-selected={selected}
+      data-selected={selected ? '' : undefined}
       disabled={busy}
       title={item.fullName}
-      onMouseEnter={onHover}
+      onPointerMove={onHover}
       onMouseDown={(event) => event.preventDefault()}
       onClick={onSelect}
-      className={cn(
-        'flex h-6.5 w-full min-w-0 cursor-default items-center gap-2 rounded-[5px] px-2 text-left text-ui outline-none select-none disabled:opacity-50',
-        active && 'bg-hover',
-      )}
+      className="kg-row w-full cursor-default text-left text-ui outline-none disabled:opacity-50"
     >
       <Glyph icon={CloudIcon} size={14} className="shrink-0 text-icon" />
       <HighlightedText text={item.displayName} spans={item.highlights} />
@@ -169,47 +158,44 @@ function RemoteBranchRow({
 
 function CreateBranchFooterRow({
   row,
-  active,
+  selected,
   busy,
   optionId,
-  copy,
   onHover,
   onSelect,
 }: {
   row: SwitcherCreateRow
-  active: boolean
+  selected: boolean
   busy: boolean
   optionId: string
-  copy: SwitcherCopy
   onHover: () => void
   onSelect: () => void
 }) {
+  const { t } = useTranslation('git')
   return (
     <button
       id={optionId}
       type="button"
       role="option"
-      aria-selected={active}
-      data-switcher-footer=""
-      data-active={active ? 'true' : undefined}
+      aria-selected={selected}
+      data-selected={selected ? '' : undefined}
       disabled={busy}
-      onMouseEnter={onHover}
+      onPointerMove={onHover}
       onMouseDown={(event) => event.preventDefault()}
       onClick={onSelect}
-      className={cn(
-        'flex h-6.5 w-full min-w-0 cursor-default items-center gap-2 rounded-[5px] px-2 text-left text-ui text-primary outline-none select-none disabled:opacity-50',
-        active && 'bg-hover',
-      )}
+      className="kg-row w-full cursor-default text-left text-ui text-primary outline-none disabled:opacity-50"
     >
       <Glyph icon={Add01Icon} size={14} className="shrink-0 text-icon" />
       <span className="min-w-0 flex-1 truncate">
         {row.name !== null ? (
-          <>
-            {copy.text('createBranch')}{' '}
-            <strong className="font-semibold text-primary">&ldquo;{row.name}&rdquo;</strong>
-          </>
+          <Trans
+            t={t}
+            i18nKey="switcher.createBranch"
+            values={{ name: row.name }}
+            components={{ name: <strong className="font-semibold text-primary" /> }}
+          />
         ) : (
-          copy.text('newBranch')
+          t('switcher.newBranch')
         )}
       </span>
     </button>
@@ -217,8 +203,8 @@ function CreateBranchFooterRow({
 }
 
 /**
- * Searchable, virtualized branch list with keyboard navigation across hundreds of branches and an
- * always-available Create branch row at the bottom.
+ * Searchable, virtualized branch list using the shared Git list rows and gliding hover fill, with
+ * keyboard navigation across hundreds of branches and an always-available Create branch row.
  */
 export function SwitcherListView({
   model,
@@ -227,7 +213,6 @@ export function SwitcherListView({
   loadError,
   actionError,
   busy,
-  copy,
   focusToken,
   onQueryChange,
   onSelectItem,
@@ -239,19 +224,24 @@ export function SwitcherListView({
   loadError: string | null
   actionError: string | null
   busy: boolean
-  copy: SwitcherCopy
   /** Incremented whenever returning from a subview so focus returns to the search field. */
   focusToken: number
   onQueryChange: (next: string) => void
   onSelectItem: (item: SwitcherSelectableItem) => void
   onEscape: () => void
 }) {
+  const { t } = useTranslation('git')
   const listId = useId()
   const scale = useUiScale()
   const inputRef = useRef<HTMLInputElement>(null)
-  const [picked, setPicked] = useState<{ query: string; id: string | null }>({
+  const [picked, setPicked] = useState<{
+    query: string
+    id: string | null
+    mode: 'keyboard' | 'pointer'
+  }>({
     query,
     id: null,
+    mode: 'keyboard',
   })
   const [reveal, setReveal] = useState<{ query: string; index: number; token: number } | null>(null)
 
@@ -262,6 +252,7 @@ export function SwitcherListView({
     return initialSwitcherActiveId(model)
   }, [model, picked, query])
 
+  const showKeyboardSelection = picked.query !== query || picked.mode === 'keyboard'
   const activeReveal = reveal?.query === query ? reveal : null
 
   useEffect(() => {
@@ -279,13 +270,24 @@ export function SwitcherListView({
   const moveSelection = useCallback(
     (nextId: string | null) => {
       if (!nextId) return
-      setPicked({ query, id: nextId })
+      setPicked({ query, id: nextId, mode: 'keyboard' })
       const rowIndex = rowIndexById.get(nextId)
       if (rowIndex !== undefined) {
         setReveal((prev) => ({ query, index: rowIndex, token: (prev?.token ?? 0) + 1 }))
       }
     },
     [query, rowIndexById],
+  )
+
+  const hoverItem = useCallback(
+    (id: string) => {
+      setPicked((prev) =>
+        prev.query === query && prev.id === id && prev.mode === 'pointer'
+          ? prev
+          : { query, id, mode: 'pointer' },
+      )
+    },
+    [query],
   )
 
   const onInputKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
@@ -324,33 +326,28 @@ export function SwitcherListView({
     }
   }
 
-  const rowPx = Math.round(ROW_HEIGHT * scale)
+  const rowPx = Math.round(GIT_ROW_HEIGHT * scale)
   const listHeight = Math.min(model.rows.length, MAX_VISIBLE_ROWS) * rowPx
   const optionDomId = (id: string): string => `${listId}-${id}`
 
   const renderRow = (row: SwitcherListRow) => {
     if (row.kind === 'section') {
       return (
-        <div
-          key={row.id}
-          role="presentation"
-          className="flex h-6.5 items-center px-2 text-caption font-semibold text-tertiary select-none"
-        >
-          {copy.text('onlyOnRemote')}
-        </div>
+        <GitSection key={row.id} role="presentation" className="h-(--git-row-height) text-tertiary">
+          {t('switcher.onlyOnRemote')}
+        </GitSection>
       )
     }
-    const isActive = activeId === row.id
+    const isSelected = showKeyboardSelection && activeId === row.id
     if (row.kind === 'local') {
       return (
         <LocalBranchRow
           key={row.id}
           item={row}
-          active={isActive}
+          selected={isSelected}
           busy={busy}
           optionId={optionDomId(row.id)}
-          copy={copy}
-          onHover={() => setPicked({ query, id: row.id })}
+          onHover={() => hoverItem(row.id)}
           onSelect={() => onSelectItem(row)}
         />
       )
@@ -359,10 +356,10 @@ export function SwitcherListView({
       <RemoteBranchRow
         key={row.id}
         item={row}
-        active={isActive}
+        selected={isSelected}
         busy={busy}
         optionId={optionDomId(row.id)}
-        onHover={() => setPicked({ query, id: row.id })}
+        onHover={() => hoverItem(row.id)}
         onSelect={() => onSelectItem(row)}
       />
     )
@@ -370,7 +367,7 @@ export function SwitcherListView({
 
   return (
     <div className="flex flex-col p-1.5">
-      <div className="mb-1 flex h-7 items-center gap-1.5 rounded-[7px] border border-subtle bg-raised px-2 focus-within:border-control-on focus-within:ring-2 focus-within:ring-control-on/20">
+      <div className="mb-1 flex h-(--control-height) items-center gap-1.5 rounded-(--git-button-radius) border border-(--git-button-line) bg-(--git-well) px-2 focus-within:border-control-on focus-within:ring-[3px] focus-within:ring-control-on/22">
         <Glyph icon={Search01Icon} size={14} className="shrink-0 text-tertiary" />
         <input
           ref={inputRef}
@@ -379,8 +376,8 @@ export function SwitcherListView({
           aria-expanded="true"
           aria-controls={listId}
           aria-activedescendant={activeId ? optionDomId(activeId) : undefined}
-          aria-label={copy.text('searchPlaceholder')}
-          placeholder={copy.text('searchPlaceholder')}
+          aria-label={t('switcher.searchLabel')}
+          placeholder={t('switcher.search')}
           value={query}
           spellCheck={false}
           autoComplete="off"
@@ -392,7 +389,7 @@ export function SwitcherListView({
           <button
             type="button"
             tabIndex={-1}
-            aria-label={copy.text('clearSearch')}
+            aria-label={t('switcher.clearSearch')}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => {
               onQueryChange('')
@@ -412,16 +409,16 @@ export function SwitcherListView({
           <Skeleton className="h-3.5 w-44" />
         </div>
       ) : (
-        <div id={listId} role="listbox" aria-label={copy.text('searchPlaceholder')}>
+        <div id={listId} role="listbox" aria-label={t('switcher.searchLabel')}>
           {model.rows.length > 0 && (
             <div style={{ height: listHeight }} className="min-h-0">
               <VirtualRows
                 count={model.rows.length}
-                rowHeight={ROW_HEIGHT}
+                rowHeight={GIT_ROW_HEIGHT}
                 scrollTo={activeReveal?.index ?? null}
                 scrollKey={activeReveal?.token ?? null}
-                glide={attachBranchListGlide}
-                className="h-full [--glide-fill-bg:var(--bg-hover)]"
+                glide={gitVirtualRowsGlide}
+                className="kg-list h-full"
               >
                 {(index) => renderRow(model.rows[index]!)}
               </VirtualRows>
@@ -440,19 +437,15 @@ export function SwitcherListView({
             </p>
           )}
 
-          {model.rows.length > 0 && <div className="mx-2 my-1 h-px bg-border-subtle" />}
+          {model.rows.length > 0 && <div className="my-1 h-px bg-(--git-line)" />}
 
-          <div
-            ref={attachFooterGlide}
-            className="relative isolate [--glide-fill-bg:var(--bg-hover)]"
-          >
+          <div ref={gitRowsGlide} className="kg-list">
             <CreateBranchFooterRow
               row={model.createRow}
-              active={activeId === model.createRow.id}
+              selected={showKeyboardSelection && activeId === model.createRow.id}
               busy={busy}
               optionId={optionDomId(model.createRow.id)}
-              copy={copy}
-              onHover={() => setPicked({ query, id: model.createRow.id })}
+              onHover={() => hoverItem(model.createRow.id)}
               onSelect={() => onSelectItem(model.createRow)}
             />
           </div>

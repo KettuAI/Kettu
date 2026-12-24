@@ -157,13 +157,10 @@ export function enrichOverwriteFiles(
   })
 }
 
-type HostBranchProblemKey = `worktree.branchProblem.${Exclude<SwitchBranchSyntaxProblem, 'space'>}`
+type HostBranchProblemKey = `worktree.branchProblem.${SwitchBranchSyntaxProblem}`
 
 function problemKey(problem: SwitchBranchSyntaxProblem): HostBranchProblemKey {
-  // Reuse existing host worktree.branchProblem keys (`space` maps to `special` in host.json).
-  return problem === 'space'
-    ? 'worktree.branchProblem.special'
-    : `worktree.branchProblem.${problem}`
+  return `worktree.branchProblem.${problem}`
 }
 
 function invalidBranchError(
@@ -217,8 +214,11 @@ function stashedThenFailedError(
   const where = stashRef ?? 'stash'
   const summary =
     detail.split('\n').find((line) => /^(?:fatal|error):/i.test(line.trim())) ?? detail
-  const message =
-    `Your uncommitted changes were saved in the stash (${where}), but switching to ${branch} failed: ${summary}`.trim()
+  const message = t('git.switchStashedThenFailed', {
+    stash: where,
+    branch,
+    detail: summary.trim(),
+  })
   const data: SwitchBranchFailure = {
     reason: 'stashedThenFailed',
     branch,
@@ -275,7 +275,7 @@ export async function executeSwitchBranch(
 
   let remoteRef: string | null = null
   if (params.remote !== undefined) {
-    if (create) throw invalidParams('Cannot combine create with a remote branch')
+    if (create) throw invalidParams(t('git.createWithRemote'))
     const remote = checkRemoteName(params.remote)
     const remoteBranch = params.remoteBranch ?? branch
     const remoteBranchProblem = switchBranchNameProblem(remoteBranch, MAX_BRANCH_NAME_LENGTH)
@@ -292,7 +292,7 @@ export async function executeSwitchBranch(
       },
     )
     if (verify.failure !== null || verify.code !== 0) {
-      throw invalidParams(`Remote branch ${remote}/${remoteBranch} was not found`)
+      throw invalidParams(t('git.remoteBranchNotFound', { remote, branch: remoteBranch }))
     }
   }
 
@@ -403,6 +403,18 @@ export async function createBranchInWorktree(
   }
   if (params.unborn) {
     throw invalidParams(t('worktree.repoUnborn', { path: root }))
+  }
+  // Check whether the requested branch already exists before stashing so we never stash needlessly.
+  const existingBranch = await exec(
+    'git',
+    ['show-ref', '--verify', '--quiet', `refs/heads/${params.branch}`],
+    {
+      cwd: root,
+      timeoutMs: GIT_TIMEOUT_MS,
+    },
+  )
+  if (existingBranch.failure === null && existingBranch.code === 0) {
+    throw invalidParams(t('git.branchAlreadyExists', { branch: params.branch }))
   }
 
   let stashed = false

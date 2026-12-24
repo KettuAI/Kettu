@@ -18,6 +18,7 @@ const HEADS = 'refs/heads/'
 const REMOTES = 'refs/remotes/'
 const REFLOG_LIMIT = 200
 const CHECKOUT_REFLOG_RE = /^checkout: moving from (.+) to (.+)$/
+const REFLOG_UNIX_RE = /@\{(\d+)\}$/
 
 function git(exec: Exec, cwd: string, args: string[]): Promise<ExecResult> {
   return exec('git', args, { cwd, timeoutMs: GIT_TIMEOUT_MS })
@@ -73,9 +74,11 @@ function stripHeadsPrefix(ref: string): string {
 }
 
 /**
- * Parses `git log -g --format=%ct%x00%gs` output into a map from branch name to last-used Unix
- * ms timestamp. Entries within the same second receive decreasing sub-second offsets so recent
- * back-to-back checkouts preserve exact MRU order.
+ * Parses `git log -g --date=unix --format=%gd%x00%gs` output into a map from branch name to
+ * last-used Unix ms timestamp. Using `%gd` with `--date=unix` reads the actual reflog entry time
+ * (when the checkout occurred) rather than the target commit's committer date. Entries within the
+ * same second receive decreasing sub-second offsets so back-to-back checkouts preserve exact MRU
+ * order.
  */
 export function parseRecentBranchUsage(output: string): Map<string, number> {
   const usage = new Map<string, number>()
@@ -85,7 +88,9 @@ export function parseRecentBranchUsage(output: string): Map<string, number> {
     const line = lines[i]!
     const sep = line.indexOf('\0')
     if (sep <= 0) continue
-    const seconds = Number(line.slice(0, sep))
+    const rawTime = line.slice(0, sep).trim()
+    const timeMatch = REFLOG_UNIX_RE.exec(rawTime)
+    const seconds = Number(timeMatch ? timeMatch[1] : rawTime)
     if (!Number.isFinite(seconds)) continue
     const match = CHECKOUT_REFLOG_RE.exec(line.slice(sep + 1).trim())
     if (!match) continue
@@ -107,7 +112,8 @@ export async function readRecentBranchUsage(
   const result = await git(exec, root, [
     'log',
     '-g',
-    '--format=%ct%x00%gs',
+    '--date=unix',
+    '--format=%gd%x00%gs',
     '-n',
     String(REFLOG_LIMIT),
     'HEAD',
