@@ -13,6 +13,8 @@ import {
   takesStartMode,
 } from '@shared/agents'
 import { startingAgent } from '@shared/agent-availability'
+import { harnessOf } from '@shared/agents'
+import { ownMcpLimit } from '@shared/own-mcp'
 import { piPermissionModesEnabled } from '@shared/settings'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
@@ -194,6 +196,7 @@ export function RunGroup({ status }: { status: AgentStatus }) {
 export function FilesAndServersGroup({ status }: { status: AgentStatus }) {
   const { hostId, useAgentsStore } = useHostScope()
   const { t } = useTranslation('settings')
+  const limit = ownMcpLimit(harnessOf(status.id))
   const details = useAgentsStore((s) => s.details[status.id])
   return (
     <section className="k-group" aria-label={t('agents.filesAndServersGroup')}>
@@ -212,7 +215,10 @@ export function FilesAndServersGroup({ status }: { status: AgentStatus }) {
           text={
             <RowText
               name={t('agents.mcpServers.name')}
-              description={t('agents.mcpServers.description')}
+              description={
+                t('agents.mcpServers.description') +
+                (limit ? t(`agents.mcpServers.limit.${limit}`, { agent: status.name }) : '')
+              }
             />
           }
         >

@@ -14,10 +14,11 @@ import { readThemeMix } from '@shared/theme-mix'
 import { BUILTIN_THEME_ID } from '@shared/themes'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
-import { appIconUrl } from '@renderer/lib/app-icons'
-import { isMac, isWeb } from '@renderer/lib/platform'
+import { appIconUrl, syncsBundleIcon } from '@renderer/lib/app-icons'
+import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { ControlError, SetButton, SettingSwitch } from './controls'
+import { systemHas } from './model'
 import { RowGroup, RowLine, RowShell, RowText } from './rows'
 import { useApply } from './use-apply'
 
@@ -35,7 +36,7 @@ export function AppIconTiles() {
   const [dockStatus, setDockStatus] = useState<AppIconDockStatus>('unknown')
   const [bundleStatus, setBundleStatus] = useState<AppIconBundleStatus>('idle')
   const refresh = useRefresh()
-  const canCheckMacDock = isMac && !isWeb && !hostId
+  const canCheckMacDock = systemHas('appearance.mac-sync-app-bundle-icon') && !isWeb && !hostId
 
   const fetchDockStatus = useCallback(async () => {
     if (!canCheckMacDock) return
@@ -152,7 +153,7 @@ export function AppIconTiles() {
           </div>
         ))}
       </ToggleGroup>
-      {canCheckMacDock && chosen !== 'kettu' && (
+      {canCheckMacDock && syncsBundleIcon(chosen) && (
         <RowGroup label={t('appearance.groups.appIcon')}>
           <RowShell id="mac-sync-app-bundle-icon">
             <RowLine

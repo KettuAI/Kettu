@@ -10,6 +10,7 @@ import {
   type EntryText,
   type SettingId,
 } from '@shared/settings-catalog'
+import { onSystem } from '@shared/settings-systems'
 import { queryWords as words, wordStarts } from '@shared/word-match'
 import { platform } from '@renderer/lib/platform'
 
@@ -72,6 +73,13 @@ export interface RowDef {
   unsearched?: boolean
   /** This computer's own, in a host's section: it does not show while another host is chosen. */
   here?: boolean
+  /** Sets this window itself, whichever host the page is of, so this computer's system decides. */
+  ofWindow?: boolean
+}
+
+/** Whether a computer's system has a setting, this computer's unless another is named. */
+export function systemHas(setting: SettingId, system: string = platform): boolean {
+  return onSystem(CATALOG[setting], system as Platform)
 }
 
 /** A row's words: its name and description, the words search also finds, and its English name. */

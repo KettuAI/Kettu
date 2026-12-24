@@ -1,5 +1,5 @@
 // @ts-check
-/* global document, getComputedStyle, innerWidth, window */
+/* global document, getComputedStyle, innerWidth, requestAnimationFrame, window */
 // Measures what of the title bars drags the window, the way Electron works it out: every box with a
 // drag region of its own or from what it is in counts, in document order, and the later one wins.
 
@@ -144,6 +144,83 @@ export function measureTitleBars({ room }) {
   return { problems, bars }
 }
 
+/** What `measureTitleBars` goes by: the parts of the window, what has a drag region, the controls. */
+const TITLE_BAR_BOXES = [
+  '[data-kettu-region]',
+  '.app-region-drag',
+  '.app-region-no-drag',
+  '.ui-as-corner',
+  ':is([data-kettu-region="topbar"], .kp-head, .ui-as-corner) :is(a, button, input, [role="tab"])',
+].join(', ')
+
+/**
+ * Waits until the boxes of what `selector` finds have stood still for `quietMs`, which a fixed wait
+ * only guesses at: on a slow machine a panel still slides after it. Boxes that come or go count as
+ * moving. Fails at `limitMs`, saying what moved last.
+ * @param {import('playwright-core').Page} page
+ * @param {string} selector
+ * @param {string} where What was done before, for the error.
+ */
+async function waitUntilStill(page, selector, where) {
+  const moving = await page.evaluate(watchBoxes, { selector, quietMs: 150, limitMs: 5_000 })
+  if (moving) throw new Error(`still moving after 5 s at ${where}: ${moving}`)
+}
+
+/**
+ * Runs in the page. What still moved at the limit, or null once everything stands still.
+ * @param {{ selector: string, quietMs: number, limitMs: number }} options
+ * @returns {Promise<string | null>}
+ */
+export async function watchBoxes({ selector, quietMs, limitMs }) {
+  /** @param {Element} el */
+  const nameOf = (el) => {
+    const name =
+      el.getAttribute('data-kettu-region') ?? el.getAttribute('aria-label') ?? el.className
+    return `${el.tagName.toLowerCase()} "${String(name).trim().slice(0, 40)}"`
+  }
+  const read = () => {
+    /** @type {Map<Element, string>} */
+    const boxes = new Map()
+    for (const el of document.querySelectorAll(selector)) {
+      if (!el.checkVisibility()) continue
+      const { left, top, width, height } = el.getBoundingClientRect()
+      boxes.set(el, [left, top, width, height].map((side) => side.toFixed(1)).join(' '))
+    }
+    return boxes
+  }
+  /** @param {Map<Element, string>} from @param {Map<Element, string>} to */
+  const change = (from, to) => {
+    for (const [el, box] of to) {
+      const was = from.get(el)
+      if (was !== box) return `${nameOf(el)} went from ${was ?? 'nowhere'} to ${box}`
+    }
+    for (const [el, box] of from) if (!to.has(el)) return `${nameOf(el)} went away from ${box}`
+    return null
+  }
+  const started = performance.now()
+  let last = read()
+  let since = started
+  let frames = 0
+  let moved = 'nothing was drawn'
+  for (;;) {
+    await new Promise((done) => requestAnimationFrame(done))
+    const now = performance.now()
+    const boxes = read()
+    const changed = change(last, boxes)
+    if (changed) {
+      moved = changed
+      last = boxes
+      since = now
+      frames = 0
+    } else {
+      frames += 1
+    }
+    // One slow frame can take the whole quiet time, and says nothing about the next.
+    if (frames >= 4 && now - since >= quietMs) return null
+    if (now - started >= limitMs) return `${moved} (left, top, width, height)`
+  }
+}
+
 const TITLES = [
   'Fix it',
   'Work out why the window can hardly be dragged by its title bar while the title of its session is as long as this one and goes on well past the end of any window',
@@ -174,6 +251,8 @@ export async function checkTitleBars(page, { sessionId } = {}) {
         (params) => /** @type {any} */ (window).kettu.agents.request('sessions.rename', params),
         { sessionId, title },
       )
+      const bar = page.locator('[data-kettu-region="topbar"]', { hasText: title }).first()
+      await bar.waitFor({ state: 'attached', timeout: 5_000 })
     }
     for (const zoom of ZOOMS) {
       await setZoom(zoom)
@@ -181,13 +260,21 @@ export async function checkTitleBars(page, { sessionId } = {}) {
         await page.setViewportSize({ width, height: 800 })
         await page.waitForFunction((want) => Math.abs(innerWidth - want) <= 1, width / zoom)
         for (const shown of width / zoom >= 760 ? [true, false] : [false]) {
+          const at = `${width} px, ${zoom * 100}%, sidebar ${shown ? 'shown' : 'hidden'}${title ? `, ${title.length} letters` : ''}`
           const toggle = page.locator('[data-sidebar-toggle]').first()
-          if ((await toggle.getAttribute('aria-expanded')) !== String(shown)) await toggle.click()
-          // The sidebar slides, and the bar folds what has no room once it stands still.
-          await page.waitForTimeout(350)
+          // A new width can hide the sidebar by itself, so what the toggle says is read after that.
+          await waitUntilStill(page, TITLE_BAR_BOXES, at)
+          if ((await toggle.getAttribute('aria-expanded')) !== String(shown)) {
+            await toggle.click()
+            await page
+              .locator(`[data-sidebar-toggle][aria-expanded="${shown}"]`)
+              .first()
+              .waitFor({ state: 'attached', timeout: 5_000 })
+            // The sidebar slides, and the bar folds what has no room once it stands still.
+            await waitUntilStill(page, TITLE_BAR_BOXES, at)
+          }
           const { problems, bars } = await page.evaluate(measureTitleBars, { room: DRAG_ROOM })
           measured += bars.length
-          const at = `${width} px, ${zoom * 100}%, sidebar ${shown ? 'shown' : 'hidden'}${title ? `, ${title.length} letters` : ''}`
           for (const problem of problems) found.set(problem, [...(found.get(problem) ?? []), at])
         }
       }

@@ -18519,7 +18519,9 @@ export class BotManager {
         req &&
         req.archivedAt === null &&
         !req.supersededBy &&
-        !BOT_TERMINAL_STATUSES.has(req.status)
+        (!BOT_TERMINAL_STATUSES.has(req.status) ||
+          // Ended, but its reply is still being read: settling now would report without it.
+          (req.status !== 'cancelled' && this.readingWorkReply.has(id)))
       ) {
         return true
       }

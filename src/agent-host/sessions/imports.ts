@@ -1,3 +1,4 @@
+import { append } from '@shared/append'
 import {
   DEFAULT_IMPORT_BATCH_CONCURRENCY,
   MAX_IMPORT_BATCH_CONCURRENCY,
@@ -318,7 +319,7 @@ export class SessionImports {
         nextCursor = null
       }
       if (listAll) {
-        matched.push(...sessions)
+        append(matched, sessions)
         break
       }
       for (const item of sessions) {

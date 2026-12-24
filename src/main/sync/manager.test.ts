@@ -562,7 +562,7 @@ class InMemoryHostAdapter implements LocalSyncAdapter {
             tier: val.tier,
             note: val.note,
             ...(val.jumpServerId ? { jumpServerId: val.jumpServerId } : {}),
-            ...(val.hostKey ? { hostKey: structuredClone(val.hostKey) } : {}),
+            ...(val.hostKey ? { hostKey: { ...val.hostKey, verifiedAt: 2000 } } : {}),
             updatedAt: 2000,
           }
           const idx = list.findIndex((s) => s.id === next.id)
