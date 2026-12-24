@@ -32,6 +32,7 @@ import type { LogFn } from '../agent-host/storage'
 import { FRAME_PATH } from './frames'
 import { CLOSE_GRACE_MS, sourceOf, type HandshakeLimits } from './limits'
 import type { RemoteServer } from './server'
+import { acceptsGzip, GzipCache, isTextType } from './web-gzip'
 
 /** How long an HTTP connection has for its first request's headers. */
 const FIRST_REQUEST_TIMEOUT_MS = 5_000
@@ -187,6 +188,7 @@ export class WebServer {
   private readonly connectionsBySource = new Map<string, number>()
   private files: Promise<Map<string, WebFile> | null> | null = null
   private viewerFiles: Promise<Map<string, WebFile> | null> | null = null
+  private readonly gzipped = new GzipCache()
 
   constructor(private readonly options: WebServerOptions) {
     // Any other upgrade, such as curl's h2c, gets an HTTP/1.1 answer, where Node.js has the option.
@@ -290,14 +292,34 @@ export class WebServer {
       const worker: Record<string, string> = pathname.startsWith(MEDIA_WORKER_PREFIX)
         ? { 'Service-Worker-Allowed': '/' }
         : {}
-      return send(request, response, file, {
-        ...PAGE_HEADERS,
-        ...worker,
-        'Cache-Control': IMMUTABLE,
-      })
+      const headers = { ...PAGE_HEADERS, ...worker, 'Cache-Control': IMMUTABLE }
+      return this.client(request, response, file, headers)
     }
     // The client's own routes, such as /pair, are its page too.
-    return send(request, response, file ?? index, { ...PAGE_HEADERS, 'Cache-Control': 'no-cache' })
+    const headers = { ...PAGE_HEADERS, 'Cache-Control': 'no-cache' }
+    return this.client(request, response, file ?? index, headers)
+  }
+
+  /** A file of the web client, a text one compressed for a browser that takes it so. */
+  private async client(
+    request: IncomingMessage,
+    response: ServerResponse,
+    file: WebFile,
+    headers: Record<string, string>,
+  ): Promise<void> {
+    if (!isTextType(file.type)) return send(request, response, file, headers)
+    const varied = { ...headers, Vary: 'Accept-Encoding' }
+    const body = acceptsGzip(request.headers['accept-encoding'])
+      ? await this.gzipped.get(file.file, await stat(file.file))
+      : null
+    if (!body) return send(request, response, file, varied)
+    response.writeHead(200, {
+      ...varied,
+      'Content-Type': file.type,
+      'Content-Encoding': 'gzip',
+      'Content-Length': body.length,
+    })
+    response.end(request.method === 'HEAD' ? undefined : body)
   }
 
   /** A file of the artifact a frame's token names, under the frame's own policy. */

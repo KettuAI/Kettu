@@ -476,7 +476,7 @@ const FIELD_RE = /`([A-Za-z]+)`:\s*`([^`]*)`/g
 
 function parseModelMentionLine(
   line: string,
-  index: number,
+  id: string,
 ): { marker: string; ref: ModelMentionRef } | null {
   const match = MODEL_LINE_RE.exec(line)
   if (!match) return null
@@ -512,7 +512,7 @@ function parseModelMentionLine(
     marker,
     ref: {
       kind: 'model',
-      id: `m${index + 1}`,
+      id,
       agentId,
       agentName,
       harnessId,
@@ -535,9 +535,13 @@ function escapeRegExp(value: string): string {
  * Splits a prompt produced by `serializeModelMentionsPrompt` back into the user's message text
  * (with inline markers restored to `[[model:<id>]]` tokens so `SentText` renders them as inline
  * read-only chips) and the parsed `ModelMentionRef[]`. Returns null when the prompt does not end
- * with a valid assigned-model block.
+ * with a valid assigned-model block. The ids are `idPrefix` and a number from 1, so text that joins
+ * other chips needs a prefix of its own.
  */
-export function splitModelMentionsPrompt(text: string): ParsedModelMentionsPrompt | null {
+export function splitModelMentionsPrompt(
+  text: string,
+  idPrefix = 'm',
+): ParsedModelMentionsPrompt | null {
   const normalized = text.replace(/\r\n/g, '\n')
   const trimmedEnd = normalized.trimEnd()
   const lines = trimmedEnd.split('\n')
@@ -558,7 +562,7 @@ export function splitModelMentionsPrompt(text: string): ParsedModelMentionsPromp
 
   const parsed: { marker: string; ref: ModelMentionRef }[] = []
   for (let i = 0; i < itemLines.length; i++) {
-    const entry = parseModelMentionLine(itemLines[i]!, i)
+    const entry = parseModelMentionLine(itemLines[i]!, `${idPrefix}${i + 1}`)
     if (!entry) return null
     parsed.push(entry)
   }
