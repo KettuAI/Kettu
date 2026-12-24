@@ -2,6 +2,7 @@
 // It never imports ACP types; only the mapper in src/agent-host/acp/ does.
 
 import { isAgentId, type AgentId } from './agents'
+import type { CommentBatchMessage } from './artifact-comments'
 import type { PublishThemeCheckSummary } from './market-inspect'
 import { AGENT_INBOX_LIMITS, isAgentInboxKind, type AgentInboxKind } from './agent-inbox'
 import {
@@ -666,6 +667,8 @@ export interface QueuedPrompt {
   kettu?: true
   /** Set for a message built from comments on passages, for its row in the queue. */
   comments?: QueuedComments
+  /** Set for a message built from an artifact comment batch, binding it to the batch & card UI. */
+  commentBatch?: CommentBatchMessage
   /** Set for a message the owner sent from a Bot's chat channel. */
   channel?: FromChannel
   /**
@@ -1415,6 +1418,8 @@ export type ThreadEntry =
       attached?: PluginAttached[]
       /** Plugins changed the text before it went to the agent; `content` is what they made of it. */
       rewritten?: PluginRewritten
+      /** Structured metadata for a message that handed over an artifact comment batch. */
+      commentBatch?: CommentBatchMessage
       /**
        * Set for a message only shown to the user, which never went to the agent, such as a Bot's
        * report while reports are paused: the agent's replay never sends it, so the host keeps it.

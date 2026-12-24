@@ -59,7 +59,7 @@ import { StateTag, Writer } from './comments-card'
 import { threadState } from './comment-threads'
 import { sendKey, usePopPlace, type LiveAnchor, type OffscreenEdge } from './pop-place'
 
-const POP_W = 328
+const POP_W = 312
 
 type Box = { left: number; top: number; right: number; bottom: number }
 
@@ -631,7 +631,14 @@ export function ThreadPop({
 
           <div className="k-vt-thread__list">
             <div className="k-vt-thread__where" title={anchorLabel(thread.anchor)}>
-              {anchorLabel(thread.anchor)}
+              {thread.anchor.missing
+                ? status === 'changed' ||
+                  status === 'changing' ||
+                  status === 'asks' ||
+                  status === 'waiting'
+                  ? t('comments.spotChanged')
+                  : t('comments.state.gone')
+                : anchorLabel(thread.anchor)}
             </div>
             {thread.comments.map((comment, i) => {
               const unsent = isCommentUnsent(thread, comment, i)
@@ -642,7 +649,6 @@ export function ThreadPop({
                 <Message
                   key={comment.n ?? i}
                   comment={comment}
-                  unsent={unsent}
                   canEdit={canEdit}
                   deleting={deletingN === comment.n}
                   onEdit={
@@ -782,9 +788,9 @@ export function ThreadPop({
               >
                 {t('comments.notYet')}
               </Button>
-              <Button size="sm" onClick={() => resolve(true)}>
+              <button type="button" className="k-vt-yn__ok" onClick={() => resolve(true)}>
                 {t('comments.looksGood')}
-              </Button>
+              </button>
             </div>
           )}
         </>
@@ -853,14 +859,12 @@ export function DeleteCommentDialog({
 
 function Message({
   comment,
-  unsent,
   canEdit,
   deleting,
   onEdit,
   onDelete,
 }: {
   comment: CommentThread['comments'][number]
-  unsent: boolean
   canEdit: boolean
   deleting: boolean
   onEdit: ((body: string) => Promise<void>) | null
@@ -900,11 +904,6 @@ function Message({
       <span className="k-vt-msg__meta">
         <Writer comment={comment} />
         <time>{longAgo(comment.createdAt, now)}</time>
-        {unsent && (
-          <span className="k-vt-tag" data-tone="warning">
-            {t('comments.state.notSent')}
-          </span>
-        )}
         {onDelete && (
           <button
             type="button"

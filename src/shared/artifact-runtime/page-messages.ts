@@ -84,6 +84,8 @@ export interface PageSelection {
   ancestors?: string[]
   /** Viewport-relative bounding box of the picked element in iframe CSS pixels. */
   box?: PageBox
+  /** Normalized [0..1] click coordinate when clicking blank space in Comment mode. */
+  point?: { x: number; y: number }
   /** True when the page runtime observed a script modifying this element's text or children. */
   scriptedText?: boolean
   /** Newline-normalized DOM textContent summary for text-only elements, before any Kettu preview. */
@@ -448,6 +450,22 @@ function selection(value: unknown): PageSelection | null | undefined {
   if (value.box !== undefined) {
     const box = parseBox(value.box)
     if (box) picked.box = box
+  }
+  if (isRecord(value.point)) {
+    const px = value.point.x
+    const py = value.point.y
+    if (
+      typeof px === 'number' &&
+      Number.isFinite(px) &&
+      px >= 0 &&
+      px <= 1 &&
+      typeof py === 'number' &&
+      Number.isFinite(py) &&
+      py >= 0 &&
+      py <= 1
+    ) {
+      picked.point = { x: px, y: py }
+    }
   }
   if (value.scriptedText === true) picked.scriptedText = true
   if (value.domText !== undefined) {

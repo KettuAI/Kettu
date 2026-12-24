@@ -378,4 +378,36 @@ describe('createCommentSendCoordinator with comment batches', () => {
       `send:s1:op-batch-1:Keep it concise|${T1}`,
     ])
   })
+
+  it('reconciles a started batch when sessions.queue throws a mayHaveArrived transport error', async () => {
+    const reconciled: { id: string; batchId: string; requestId?: string }[] = []
+    const coordinator = createCommentSendCoordinator({
+      createOpId: () => 'op-ambiguous',
+      createBatchId: () => 'bat_01J9Z3K4V5W6X7Y8Z9A0B1C2D4',
+      supportsBatches: () => true,
+      formatPrompt: () => 'body',
+      startBatch: async (params) => ({ id: params.batchId ?? 'bat_fallback' }),
+      reconcileBatch: async (params) => {
+        reconciled.push(params)
+        return { status: 'stopped' }
+      },
+      sendToSession: async () => {
+        throw Object.assign(new Error('Request timed out'), { code: 'timeout' })
+      },
+      markSent: async () => {},
+    })
+
+    const t1 = makeThread(T1, [
+      { n: 0, author: { person: OWNER, session: null }, createdAt: 100, sentAt: null, body: 'Fix' },
+    ])
+
+    await expect(coordinator.send(ARTIFACT, [t1], 's1')).rejects.toBeInstanceOf(CommentSendError)
+    expect(reconciled).toEqual([
+      {
+        id: ARTIFACT.id,
+        batchId: 'bat_01J9Z3K4V5W6X7Y8Z9A0B1C2D4',
+        requestId: 'op-ambiguous',
+      },
+    ])
+  })
 })

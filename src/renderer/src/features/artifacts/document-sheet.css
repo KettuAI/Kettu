@@ -81,6 +81,9 @@
   z-index: 24;
   animation: ads-in var(--duration-fast) ease both;
 }
+.ads-pop > .k-vt-pop {
+  width: min(312px, calc(100vw - 24px));
+}
 
 /* The small bar over selected words. */
 .ads-selbar {

@@ -7,7 +7,6 @@ import { useEffect, useMemo, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
 import {
-  batchReviewThreads,
   commentStatus,
   isBatchActive,
   type CommentBatch,
@@ -54,14 +53,22 @@ export interface RunningCommentBatch {
   queuedCount: number
 }
 
-/** Finished un-dismissed comment batch awaiting user look-over. */
+/** Paused comment batches still sitting in a session's paused prompt queue. */
+export interface PausedCommentQueue {
+  count: number
+  sessionId: string
+  batches: CommentBatch[]
+}
+
+/** Finished un-dismissed comment review round aggregating ALL threads awaiting user look-over. */
 export interface ReviewCommentBatch {
+  /** Latest finished batch used for dismissal persistence. */
   batch: CommentBatch
-  /** Open threads from this batch waiting for user look-over (`changed` or `asks`), in batch order. */
+  /** All open threads across the artifact waiting for user look-over (`changed` or `asks`). */
   threads: CommentThread[]
   changedThreads: CommentThread[]
   asksThreads: CommentThread[]
-  /** Version produced by this batch, when one was written. */
+  /** Latest artifact version produced by any finished batch, when one was written. */
   version: number | null
 }
 
@@ -70,9 +77,11 @@ export interface ArtifactAgentWork {
   sessions: readonly AgentWorkSession[]
   /** Thread ids currently being modified by any active session (never guessed). */
   activeThreadIds: ReadonlySet<string>
-  /** Running (or earliest queued) comment batch for this artifact, or null when idle. */
+  /** Running (or unpaused queued) comment batch for this artifact, or null when idle or paused. */
   runningBatch: RunningCommentBatch | null
-  /** Latest finished un-dismissed batch that still has open `changed` or `asks` threads. */
+  /** Queued batches waiting in a paused session queue (shown with Resume when nothing is running). */
+  pausedQueue: PausedCommentQueue | null
+  /** Aggregated review summary for all open `changed` or `asks` threads when idle. */
   reviewBatch: ReviewCommentBatch | null
 }
 
@@ -217,8 +226,10 @@ export function useArtifactAgentWork(
     }
 
     const activeBatches = deleted ? [] : batches.filter(isBatchActive)
-    const primaryBatch =
-      activeBatches.find((b) => b.status === 'running') ?? activeBatches[0] ?? null
+    const runningCandidate = activeBatches.find((b) => b.status === 'running') ?? null
+    const unpausedQueued =
+      activeBatches.find((b) => b.status === 'queued' && !b.queuePaused) ?? null
+    const primaryBatch = runningCandidate ?? unpausedQueued
 
     let runningBatch: RunningCommentBatch | null = null
     if (primaryBatch) {
@@ -246,23 +257,48 @@ export function useArtifactAgentWork(
       }
     }
 
-    let reviewBatch: ReviewCommentBatch | null = null
+    let pausedQueue: PausedCommentQueue | null = null
     if (!deleted && !runningBatch) {
-      for (const batch of batches) {
-        if (batch.status !== 'completed' && batch.status !== 'stopped') continue
-        if (batch.reviewDismissedAt !== null) continue
-        const waiting = batchReviewThreads(batch, list)
-        if (waiting.length === 0) continue
-        const changedThreads = waiting.filter((t) => commentStatus(t) === 'changed')
-        const asksThreads = waiting.filter((t) => commentStatus(t) === 'asks')
-        reviewBatch = {
-          batch,
-          threads: waiting,
-          changedThreads,
-          asksThreads,
-          version: batch.afterVersion,
+      const paused = activeBatches.filter((b) => b.status === 'queued' && b.queuePaused)
+      if (paused.length > 0) {
+        pausedQueue = {
+          count: paused.length,
+          sessionId: paused[0]!.sessionId,
+          batches: paused,
         }
-        break
+      }
+    }
+
+    // Aggregate ALL open threads waiting for the user (`changed` + `asks`) across all batches so
+    // finishing a second batch never hides still-unreviewed items from an earlier batch.
+    let reviewBatch: ReviewCommentBatch | null = null
+    if (!deleted && !runningBatch && !pausedQueue) {
+      const finished = batches.filter((b) => b.status === 'completed' || b.status === 'stopped')
+      const latestFinished = finished[0] ?? null
+      if (latestFinished && latestFinished.reviewDismissedAt === null) {
+        const waiting = list.filter((t) => {
+          const s = commentStatus(t)
+          return s === 'changed' || s === 'asks'
+        })
+        if (waiting.length > 0) {
+          const changedThreads = waiting.filter((t) => commentStatus(t) === 'changed')
+          const asksThreads = waiting.filter((t) => commentStatus(t) === 'asks')
+          const latestVersion =
+            finished.reduce<number | null>(
+              (max, b) =>
+                b.afterVersion !== null && (max === null || b.afterVersion > max)
+                  ? b.afterVersion
+                  : max,
+              null,
+            ) ?? latestFinished.afterVersion
+          reviewBatch = {
+            batch: latestFinished,
+            threads: waiting,
+            changedThreads,
+            asksThreads,
+            version: latestVersion,
+          }
+        }
       }
     }
 
@@ -270,6 +306,7 @@ export function useArtifactAgentWork(
       sessions,
       activeThreadIds,
       runningBatch,
+      pausedQueue,
       reviewBatch,
     }
   }, [presenceSessions, summaries, threads, batches, deleted])

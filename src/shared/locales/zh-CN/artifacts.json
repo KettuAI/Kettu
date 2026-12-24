@@ -729,8 +729,11 @@
   },
   "anchor": {
     "element": "{{tag}}“{{text}}”",
-    "inPage": "{{page}} › {{element}}",
+    "inPage": "{{page}} · {{element}}",
     "page": "整个页面",
+    "area": "框出的一块",
+    "image": "图片",
+    "table": "表格",
     "node": "节点“{{text}}”",
     "nodes": "“{{text}}”和另外 {{count}} 个节点"
   },
@@ -898,6 +901,15 @@
     "batchWorkingProgress": "{{agent}} · 已改 {{done}} / {{total}}",
     "batchWorkingCount_other": "{{agent}} 在处理 {{count}} 条评论",
     "batchQueuedMore_other": "后面排着 {{count}} 批",
+    "batchPausedQueue_other": "还有 {{count}} 批排着，已暂停",
+    "resumeQueue": "继续",
+    "spotChanged": "原处已经改掉",
+    "dockHint": {
+      "default": "点一处，或拖出一块",
+      "document": "选中几个字，或点一段",
+      "sheet": "点一格，或拖出几格",
+      "diagram": "点一个节点，或拖出一块"
+    },
     "followingBatch": "正在跟着",
     "batchStopped": "停下了",
     "batchStoppedReturned_other": "停下了，剩 {{count}} 条放回没发的",

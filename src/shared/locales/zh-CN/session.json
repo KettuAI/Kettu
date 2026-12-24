@@ -1263,7 +1263,11 @@
     "removedWithAttachments_other": "含 {{count}} 个附件 · {{seconds}} 秒内撤销可原位恢复",
     "undo": "撤销",
     "comments_other": "{{count}} 条评论 · {{text}}",
+    "artifactComments_other": "{{count}} 条评论 · {{title}}",
     "count_other": "{{count}} 条排队"
+  },
+  "commentBatch": {
+    "count_other": "{{count}} 条评论"
   },
   "interSessionQueue": {
     "label": "等待执行的任务：{{count}} 项",

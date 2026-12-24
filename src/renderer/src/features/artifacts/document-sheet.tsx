@@ -417,11 +417,15 @@ export function DocumentSheet({
         surface.showResolved ? thread.resolvedAt !== null : thread.resolvedAt === null,
       )
       .map((thread) => ({ thread, n: numbers.get(thread.id) ?? 0 }))
-      .filter(
-        ({ thread: { anchor } }) =>
-          anchor.path === DOCUMENT_ENTRY && anchor.offset !== null && !anchor.missing,
-      )
-  }, [comments.shown, comments.threads, latest, surface.showResolved])
+      .filter(({ thread }) => {
+        const { anchor } = thread
+        if (anchor.path !== DOCUMENT_ENTRY || anchor.offset === null) return false
+        return !anchor.missing || commentPinState(thread, surface.activeThreadIds) !== 'gone'
+      })
+  }, [comments.shown, comments.threads, latest, surface.showResolved, surface.activeThreadIds])
+  const [lastPinPlaces, setLastPinPlaces] = useState<Record<string, { y: number; height: number }>>(
+    {},
+  )
   const open = pins.find((p) => p.thread.id === openThread) ?? null
   const [keptOpenPlace, setKeptOpenPlace] = useState<{
     id: string
@@ -595,8 +599,10 @@ export function DocumentSheet({
           setEmbedded(true)
           return
         case 'pick': {
-          // A double click picks words; their own bar offers the comment.
-          if (selectionRef.current) return
+          // A double click picks words; in View/Edit their bar offers commenting, while in
+          // Comment mode document-viewer already ignores non-collapsed selections synchronously.
+          if (mode !== 'comment' && selectionRef.current) return
+          selectionRef.current = null
           const existing = comments.blocks
             ? matchingOpenThread(
                 comments.threads ?? [],
@@ -634,6 +640,28 @@ export function DocumentSheet({
             )
           }
           const next = doc.at === null ? null : (doc as Selection)
+          if (
+            next &&
+            doc.at !== null &&
+            doc.final &&
+            mode === 'comment' &&
+            latest &&
+            comments.blocks
+          ) {
+            // Comment mode: releasing a text selection opens the comment box directly without
+            // needing an extra click on the selection bar, and does not block the next single click.
+            selectionRef.current = null
+            setSelection(null)
+            setOpenThread(null)
+            setDraft({
+              at: next.at,
+              tag: next.tag,
+              text: next.text || snippet(next.quote),
+              box: next.box,
+              quote: snippet(next.quote),
+            })
+            return
+          }
           selectionRef.current = next
           setSelection(next)
           if (next) setDraft((d) => (d && d.quote === null && !d.typed ? null : d))
@@ -1184,10 +1212,11 @@ export function DocumentSheet({
     setDraft({
       at: target.at,
       tag: target.tag,
-      // The words selected are what the comment is on, as for Ask.
-      text: (words && snippet(words)) || target.text,
+      // Keep the block's leading words in `text` so host re-anchoring across versions matches;
+      // keep the selected words in `quote` for display and prompt context.
+      text: target.text || (words ? snippet(words) : ''),
       box: target.box,
-      quote: words,
+      quote: words ? snippet(words) : null,
     })
   }
 
@@ -1202,6 +1231,31 @@ export function DocumentSheet({
     )
     return () => cancelAnimationFrame(frame)
   }, [shownAt, reduce])
+
+  const registerWalkHome = surface.registerWalkHome
+  const cancelWalkHome = surface.cancelWalkHome
+  useEffect(() => {
+    registerWalkHome({
+      capture: () => scroller.current?.scrollTop ?? 0,
+      restore: (snap) => {
+        if (typeof snap !== 'number') return
+        scroller.current?.scrollTo({ top: snap, behavior: reduce ? 'auto' : 'smooth' })
+      },
+    })
+    return () => registerWalkHome(null)
+  }, [registerWalkHome, reduce])
+
+  const pinPlaceSnapshot: Record<string, { y: number; height: number }> = {}
+  for (const { thread } of pins) {
+    const found = placeOf(thread.anchor.offset!)
+    if (found) pinPlaceSnapshot[thread.id] = { y: found.y, height: found.height }
+  }
+  const hasNewPinPlace = Object.entries(pinPlaceSnapshot).some(
+    ([tid, p]) => lastPinPlaces[tid]?.y !== p.y || lastPinPlaces[tid]?.height !== p.height,
+  )
+  if (hasNewPinPlace) {
+    setLastPinPlaces((prev) => ({ ...prev, ...pinPlaceSnapshot }))
+  }
 
   const sheetHeight = embedded && layout ? layout.height : null
   const pinLeft = compact ? textLeft + textWidth + 3 : textLeft + textWidth + 22
@@ -1237,12 +1291,15 @@ export function DocumentSheet({
           data-embedded={embedded || undefined}
           onScroll={onScroll}
           onWheel={() => {
+            cancelWalkHome()
             if (restoreRef.current) clearPendingRestore(true)
           }}
           onTouchStart={() => {
+            cancelWalkHome()
             if (restoreRef.current) clearPendingRestore(true)
           }}
           onPointerDown={() => {
+            cancelWalkHome()
             if (restoreRef.current) clearPendingRestore(true)
             if (compact && leftCard?.shown) leftCard.setShown(false)
           }}
@@ -1263,7 +1320,8 @@ export function DocumentSheet({
               dataLoaded={loaded}
             />
             {pins.map(({ thread, n }) => {
-              const place = placeOf(thread.anchor.offset!)
+              const livePlace = placeOf(thread.anchor.offset!)
+              const place = livePlace ?? lastPinPlaces[thread.id] ?? null
               if (!place) return null
               const before = pins.filter(
                 (p) => p.thread.anchor.offset === thread.anchor.offset && p.n < n,
@@ -1298,6 +1356,7 @@ export function DocumentSheet({
                       return false
                     }
                     const y = cy - rect.top
+                    const blockByAt = new Map((docParagraphs?.blocks ?? []).map((b) => [b.from, b]))
                     const candidates: {
                       at: number
                       y: number
@@ -1306,17 +1365,25 @@ export function DocumentSheet({
                       text: string
                     }[] = []
                     for (const h of layout?.headings ?? []) {
-                      candidates.push({ at: h.at, y: h.y, height: 28, tag: 'h2', text: h.text })
+                      const real = blockByAt.get(h.at)
+                      candidates.push({
+                        at: h.at,
+                        y: h.y,
+                        height: 28,
+                        tag: real?.tag ?? 'h2',
+                        text: real?.text || h.text,
+                      })
                     }
                     for (const p of layout?.places ?? []) {
                       if (candidates.some((c) => c.at === p.at)) continue
-                      const para = paragraphs?.find((item) => item.from === p.at)
+                      const real = blockByAt.get(p.at)
+                      if (!real) continue
                       candidates.push({
                         at: p.at,
                         y: p.y,
                         height: Math.max(20, p.height),
-                        tag: 'p',
-                        text: para?.slug?.replace(/-/g, ' ') || thread.anchor.text,
+                        tag: real.tag,
+                        text: real.text,
                       })
                     }
                     const best = candidates.reduce<(typeof candidates)[number] | null>(
@@ -1388,7 +1455,8 @@ export function DocumentSheet({
               })()}
             {draft &&
               (() => {
-                const anchor = anchorAt(draft.at, draft.tag, draft.text)
+                const base = anchorAt(draft.at, draft.tag, draft.text)
+                const anchor = draft.quote ? { ...base, quote: draft.quote } : base
                 const place = placeOf(draft.at) ?? {
                   y: draft.box.y,
                   height: draft.box.height,
@@ -1412,7 +1480,7 @@ export function DocumentSheet({
           {!loaded && <Waiting since={since} id={id} />}
         </div>
       )}
-      {room > 0 && selection && (
+      {room > 0 && selection && mode !== 'comment' && (
         <SelectionBar
           selection={selection}
           width={width}

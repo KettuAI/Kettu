@@ -111,6 +111,14 @@ export interface ArtifactStoreDeps {
   isSessionRunning?(sessionId: string): boolean
   /** Whether a session currently has queued messages waiting for a next turn. */
   hasQueuedMessages?(sessionId: string): boolean
+  /** Exact comment batch ids owned by the session's currently running turn. */
+  runningCommentBatchIds?(sessionId: string): ReadonlySet<string>
+  /** Exact comment batch ids waiting in the session's prompt queue (including when paused). */
+  queuedCommentBatchIds?(sessionId: string): ReadonlySet<string>
+  /** Whether the session's prompt queue is currently paused. */
+  isQueuePaused?(sessionId: string): boolean
+  /** Whether a `sessions.queue` request with `requestId` was already delivered to `sessionId`. */
+  wasRequestDelivered?(sessionId: string, requestId: string): Promise<boolean>
   /** The owner's seen version of it moved, for every port, since every device lists it. */
   seen?(id: string, version: number): void
   /**
@@ -260,6 +268,10 @@ export class ArtifactStore {
       cancelSession: deps.cancelSession,
       isSessionRunning: deps.isSessionRunning,
       hasQueuedMessages: deps.hasQueuedMessages,
+      runningCommentBatchIds: deps.runningCommentBatchIds,
+      queuedCommentBatchIds: deps.queuedCommentBatchIds,
+      isQueuePaused: deps.isQueuePaused,
+      wasRequestDelivered: deps.wasRequestDelivered,
     })
   }
 
@@ -910,6 +922,17 @@ export class ArtifactStore {
       const { anchor } = thread
       if (anchor.version === head) continue
       const text = await textOf(anchor.path)
+      // Whole-page HTML anchors (`body` / `html`) stay valid as long as their file still exists.
+      if (
+        text !== null &&
+        anchor.path !== DOCUMENT_ENTRY &&
+        (anchor.tag === 'body' || anchor.tag === 'html')
+      ) {
+        const next: CommentAnchor = { ...anchor, version: head, missing: false }
+        moved.push({ threadId: thread.id, anchor: next })
+        thread.anchor = next
+        continue
+      }
       const old = { offset: anchor.offset!, tag: anchor.tag ?? '', text: anchor.text }
       const offset =
         text === null
@@ -1055,6 +1078,7 @@ export class ArtifactStore {
     sentComments?: SentThreadScope[]
     note?: string | null
     batchId?: string
+    requestId?: string
   }): Promise<CommentBatch> {
     return this.commentBatchesTracker.start(input)
   }
@@ -1064,9 +1088,38 @@ export class ArtifactStore {
     return this.commentBatchesTracker.stop(id, batchId)
   }
 
+  /** Reconciles an ambiguous batch send (`mayHaveArrived`) against live session queue/turn state. */
+  reconcileCommentBatch(
+    id: string,
+    batchId: string,
+    requestId?: string,
+  ): Promise<CommentBatch | null> {
+    return this.commentBatchesTracker.reconcileBatch(id, batchId, requestId)
+  }
+
   /** Dismisses a finished comment batch's review banner so reload does not re-show it. */
   dismissCommentBatch(id: string, batchId: string): Promise<void> {
     return this.commentBatchesTracker.dismiss(id, batchId)
+  }
+
+  /** Notifies the tracker that a session opened or steered a turn carrying `batchId`. */
+  onCommentBatchTurnStarted(sessionId: string, batchId: string): void {
+    void this.commentBatchesTracker.onBatchTurnStarted(sessionId, batchId)
+  }
+
+  /** Notifies the tracker that a session turn carrying `batchIds` ended. */
+  onCommentBatchTurnEnded(sessionId: string, batchIds: readonly string[]): void {
+    void this.commentBatchesTracker.onTurnEnded(sessionId, batchIds)
+  }
+
+  /** Notifies the tracker that a queued prompt carrying `batchId` was removed from the queue. */
+  onCommentBatchDropped(sessionId: string, batchId: string): void {
+    void this.commentBatchesTracker.onBatchDropped(sessionId, batchId)
+  }
+
+  /** Notifies the tracker that a session's queue pause state changed. */
+  onCommentBatchQueueChanged(sessionId: string): void {
+    void this.commentBatchesTracker.onQueueChanged(sessionId)
   }
 
   async resolve(
@@ -1434,8 +1487,8 @@ export class ArtifactStore {
     )
   }
 
-  /** The session's turn ended, or the session went: it uses nothing now and settles running comment batches. */
-  stopUsing(sessionId: string): void {
+  /** The session's turn ended, or the session went: it uses nothing now. */
+  stopUsing(sessionId: string, endedBatchIds?: readonly string[]): void {
     let edited = false
     for (const [id, sessions] of [...this.users]) {
       const use = sessions.get(sessionId)
@@ -1447,7 +1500,11 @@ export class ArtifactStore {
     }
     // The page's cards show who edits from the list, which no new version refreshes now.
     if (edited) this.deps.changed()
-    void this.commentBatchesTracker.onTurnEnded(sessionId)
+    // When exact turn-ended batch ids are wired via `onCommentBatchTurnEnded`, only settle from
+    // `stopUsing` when explicitly passed `endedBatchIds` or when unbound (legacy tests / detach).
+    if (endedBatchIds !== undefined || !this.deps.runningCommentBatchIds) {
+      void this.commentBatchesTracker.onTurnEnded(sessionId, endedBatchIds)
+    }
   }
 
   /** Where agents write the artifact now: a live call's place first, else the last one placed. */

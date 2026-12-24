@@ -2219,4 +2219,173 @@ describe('comment batches, active thread tracking, stop, queueing, and reload re
     const threadsAfterRestart = await second.store.threads(id)
     expect(threadsAfterRestart.find((t) => t.id === t3.id)?.sentAt).toBeNull()
   })
+
+  it('keeps queued batch 2 paused when batch 1 is stopped, promotes on resume, returns on queue drop, ignores unrelated turns, reconciles unarrived sends, and preserves whole-page anchors', async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), 'kettu-comment-queue-bind-'))
+    dirs.push(folder)
+    const runningIds = new Set<string>()
+    const queuedIds = new Set<string>()
+    const delivered = new Set<string>()
+    let paused = false
+    const cancelled: string[] = []
+    const threads = threadsAt(folder)
+    const store = new ArtifactStore({
+      threads: threads.store,
+      contentDir: path.join(folder, 'content'),
+      log: () => {},
+      changed: () => {},
+      version: () => {},
+      activity: () => {},
+      cancelSession: async (sid) => {
+        cancelled.push(sid)
+        // Mirrors Sessions.cancel: stops the running turn and pauses the remaining queue.
+        runningIds.clear()
+        if (queuedIds.size > 0) paused = true
+      },
+      isSessionRunning: () => runningIds.size > 0,
+      hasQueuedMessages: () => queuedIds.size > 0,
+      runningCommentBatchIds: () => new Set(runningIds),
+      queuedCommentBatchIds: () => new Set(queuedIds),
+      isQueuePaused: () => paused,
+      wasRequestDelivered: async (_sid, reqId) => delivered.has(reqId),
+    })
+    closers.push(async () => {
+      store.stop()
+      await threads.close()
+    })
+
+    const { id } = await store.create({
+      project: folder,
+      sessionId: 's1',
+      title: 'Page',
+      files: [{ path: 'index.html', data: Buffer.from('<body><p>Alpha</p><p>Beta</p></body>') }],
+      pages: 1,
+      note: null,
+    })
+    const t1 = await store.addThread(id, {
+      anchor: anchor('Alpha', 6),
+      author: { person: 'owner', session: null },
+      body: 'Change alpha',
+    })
+    const t2 = await store.addThread(id, {
+      anchor: anchor('Beta', 18),
+      author: { person: 'owner', session: null },
+      body: 'Change beta',
+    })
+    const tWhole = await store.addThread(id, {
+      anchor: {
+        version: 1,
+        path: 'index.html',
+        page: null,
+        offset: 0,
+        tag: 'body',
+        text: 'Alpha Beta',
+        missing: false,
+      },
+      author: { person: 'owner', session: null },
+      body: 'Whole page note',
+    })
+
+    // 1. Start Batch 1 and begin its turn; queue Batch 2 while Batch 1 is running.
+    const b1 = await store.startCommentBatch({
+      id,
+      threadIds: [t1.id],
+      sessionId: 's1',
+      requestId: 'req-1',
+    })
+    delivered.add('req-1')
+    runningIds.add(b1.id)
+    store.onCommentBatchTurnStarted('s1', b1.id)
+    await new Promise((r) => setTimeout(r, 30))
+
+    const b2 = await store.startCommentBatch({
+      id,
+      threadIds: [t2.id],
+      sessionId: 's1',
+      requestId: 'req-2',
+    })
+    delivered.add('req-2')
+    queuedIds.add(b2.id)
+
+    // 2. An unrelated earlier turn ending must NOT settle b1 or b2.
+    store.onCommentBatchTurnEnded('s1', ['bat_01J9Z3K4V5W6X7Y8Z9A0B1C2D9'])
+    await new Promise((r) => setTimeout(r, 30))
+    const afterUnrelated = await store.commentBatches(id)
+    expect(afterUnrelated.find((b) => b.id === b1.id)?.status).toBe('running')
+    expect(afterUnrelated.find((b) => b.id === b2.id)?.status).toBe('queued')
+
+    // 3. Stopping Batch 1 stops ONLY Batch 1; Batch 2 remains queued with queuePaused = true.
+    await store.stopCommentBatch(id, b1.id)
+    expect(cancelled).toEqual(['s1'])
+    const afterStop1 = await store.commentBatches(id)
+    expect(afterStop1.find((b) => b.id === b1.id)?.status).toBe('stopped')
+    expect(afterStop1.find((b) => b.id === b2.id)).toMatchObject({
+      status: 'queued',
+      queuePaused: true,
+    })
+    const threadsAfterStop1 = await store.threads(id)
+    expect(threadsAfterStop1.find((t) => t.id === t1.id)?.sentAt).toBeNull()
+    expect(threadsAfterStop1.find((t) => t.id === t2.id)?.sentAt).not.toBeNull()
+
+    // 4. Resuming the queue starts Batch 2's turn and completes it cleanly.
+    paused = false
+    queuedIds.delete(b2.id)
+    runningIds.add(b2.id)
+    store.onCommentBatchQueueChanged('s1')
+    store.onCommentBatchTurnStarted('s1', b2.id)
+    await new Promise((r) => setTimeout(r, 30))
+    await store.write({
+      id,
+      baseVersion: 1,
+      changes: [
+        { path: 'index.html', data: Buffer.from('<body><p>Alpha</p><p>Beta v2</p></body>') },
+      ],
+      pages: 1,
+      author: 's1',
+      note: null,
+      editor: { session: 's1', current: () => true },
+    })
+    await store.markThreadChanged(id, t2.id, 's1')
+    runningIds.delete(b2.id)
+    store.onCommentBatchTurnEnded('s1', [b2.id])
+    await new Promise((r) => setTimeout(r, 40))
+
+    const afterB2 = await store.commentBatches(id)
+    expect(afterB2.find((b) => b.id === b2.id)).toMatchObject({
+      status: 'completed',
+      afterVersion: 2,
+    })
+
+    // 4b. Whole-page body anchor stays non-missing even after content inside body changed.
+    const threadsV2 = await store.threads(id)
+    expect(threadsV2.find((t) => t.id === tWhole.id)?.anchor.missing).toBe(false)
+
+    // 5. Removing a queued batch message drops the batch and returns its thread to draft.
+    const b3 = await store.startCommentBatch({
+      id,
+      threadIds: [t1.id],
+      sessionId: 's1',
+      requestId: 'req-3',
+    })
+    queuedIds.add(b3.id)
+    queuedIds.delete(b3.id)
+    store.onCommentBatchDropped('s1', b3.id)
+    await new Promise((r) => setTimeout(r, 30))
+    const afterDrop = await store.commentBatches(id)
+    expect(afterDrop.find((b) => b.id === b3.id)?.status).toBe('stopped')
+    const threadsAfterDrop = await store.threads(id)
+    expect(threadsAfterDrop.find((t) => t.id === t1.id)?.sentAt).toBeNull()
+
+    // 6. Reconciling an unarrived mayHaveArrived send rolls back to draft immediately.
+    const b4 = await store.startCommentBatch({
+      id,
+      threadIds: [t1.id],
+      sessionId: 's1',
+      requestId: 'req-never-arrived',
+    })
+    const reconciled = await store.reconcileCommentBatch(id, b4.id, 'req-never-arrived')
+    expect(reconciled?.status).toBe('stopped')
+    const threadsAfterReconcile = await store.threads(id)
+    expect(threadsAfterReconcile.find((t) => t.id === t1.id)?.sentAt).toBeNull()
+  })
 })

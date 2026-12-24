@@ -188,9 +188,10 @@ function readCardFootprint(
 }
 
 function place(el: HTMLElement, left: number, top: number, width: number): void {
-  el.style.setProperty('left', `${left}px`)
-  el.style.setProperty('top', `${top}px`)
-  el.style.setProperty('width', `${width}px`)
+  const evenW = Math.round(width) - (Math.round(width) % 2)
+  el.style.setProperty('left', `${Math.round(left)}px`)
+  el.style.setProperty('top', `${Math.round(top)}px`)
+  el.style.setProperty('width', `${evenW}px`)
   el.setAttribute('data-placed', '')
 }
 

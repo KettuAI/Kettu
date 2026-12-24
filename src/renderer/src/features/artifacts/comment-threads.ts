@@ -2,10 +2,10 @@
 // shows for the threads.
 
 import {
+  commentPinState,
   commentStatus,
   isPending,
   type CommentAnchor,
-  type CommentPinState,
   type CommentThread,
 } from '@shared/artifact-comments'
 import { DOCUMENT_ENTRY } from '@shared/artifact-document-anchors'
@@ -14,6 +14,8 @@ import type { Pin } from '@shared/artifact-runtime/page-messages'
 import type { VersionSummary } from '@shared/artifacts'
 import { errorMessage } from '@renderer/lib/host'
 import type { ShownVersion } from './use-artifact'
+
+export { commentPinState }
 
 /** Where a thread stands, in the order a person reads them. */
 export type ThreadState =
@@ -43,7 +45,6 @@ export function threadState(
   if (thread.resolvedAt !== null) {
     return { kind: 'resolved', version: versionAt(versions, thread.resolvedAt) }
   }
-  if (thread.anchor.missing) return { kind: 'gone' }
   const status = commentStatus(thread, activeThreadIds)
   switch (status) {
     case 'changed':
@@ -56,18 +57,8 @@ export function threadState(
       return { kind: 'waiting' }
     case 'draft':
     default:
-      return { kind: 'notSent' }
+      return thread.anchor.missing ? { kind: 'gone' } : { kind: 'notSent' }
   }
-}
-
-/** Visual state for a pin on content (all 7 states). */
-export function commentPinState(
-  thread: CommentThread,
-  activeThreadIds?: ReadonlySet<string> | null,
-): CommentPinState {
-  if (thread.resolvedAt !== null) return 'resolved'
-  if (thread.anchor.missing) return 'gone'
-  return commentStatus(thread, activeThreadIds)
 }
 
 /** Each thread's number, the same on its pin and its card: its place among them, oldest first. */
@@ -181,15 +172,16 @@ export function pinsFor(
       // A frame shows its page's own file, or the entry page of an old canvas; an element of
       // another file pins its page.
       const file = canvasPage?.file ?? ARTIFACT_ENTRY
-      const lost = anchor.missing || anchor.path !== file
-      const pinState = lost ? 'gone' : commentPinState(thread, options.activeThreadIds)
+      const wrongFile = anchor.path !== file
+      const pinState = wrongFile ? 'gone' : commentPinState(thread, options.activeThreadIds)
+      const lost = wrongFile || pinState === 'gone'
       const pin: Pin = {
         n: numbers.get(thread.id) ?? 0,
-        src: lost ? null : anchor.offset,
+        src: wrongFile || anchor.missing ? null : anchor.offset,
         answered: pinState === 'waiting',
         state: pinState,
       }
-      if (!lost && anchor.offset === null) {
+      if (!wrongFile && (anchor.offset === null || anchor.missing)) {
         if (anchor.point) pin.point = anchor.point
         else if (anchor.area) pin.point = { x: anchor.area.x + anchor.area.w, y: anchor.area.y }
       }
@@ -264,10 +256,13 @@ export function matchingOpenThread(
   anchor: CommentAnchor,
   preferredId: string | null = null,
 ): CommentThread | null {
+  // Blank-spot point clicks and area drags always create a fresh comment rather than reusing one.
+  if (anchor.point || anchor.area) return null
   const page = anchor.page?.number ?? null
   let fallback: CommentThread | null = null
   for (const thread of threads) {
     if (thread.resolvedAt !== null || thread.anchor.missing) continue
+    if (thread.anchor.point || thread.anchor.area) continue
     if (thread.anchor.path !== anchor.path) continue
     if ((thread.anchor.page?.number ?? null) !== page) continue
     const sameElement =
@@ -291,13 +286,15 @@ export function canInlineDocThread(
   options: { latest: boolean; commentsOpen: boolean; showResolved?: boolean },
 ): boolean {
   const allowedResolved = options.showResolved ? true : thread.resolvedAt === null
+  const status = commentStatus(thread)
+  const keepDespiteMissing = thread.resolvedAt === null && status !== 'draft'
   return (
     options.latest &&
     options.commentsOpen &&
     allowedResolved &&
     thread.anchor.path === DOCUMENT_ENTRY &&
     thread.anchor.offset !== null &&
-    !thread.anchor.missing
+    (!thread.anchor.missing || keepDespiteMissing)
   )
 }
 

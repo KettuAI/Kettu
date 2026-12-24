@@ -230,6 +230,7 @@ export function artifactsValidators(platform: Platform): ValidatorsOf<'artifacts
         o.sentComments === undefined ? undefined : sentCommentsList(o.sentComments, threadIds)
       const note = optionalBatchNote(o)
       const explicitBatchId = o.batchId === undefined ? undefined : batchId(o)
+      const requestId = o.requestId === undefined ? undefined : string(o, 'requestId', ID_CHARS)
       return {
         id: artifactId(o),
         threadIds,
@@ -237,11 +238,21 @@ export function artifactsValidators(platform: Platform): ValidatorsOf<'artifacts
         ...(sentComments !== undefined ? { sentComments } : {}),
         ...(note !== null ? { note } : {}),
         ...(explicitBatchId !== undefined ? { batchId: explicitBatchId } : {}),
+        ...(requestId !== undefined ? { requestId } : {}),
       }
     },
     'artifacts.stopCommentBatch': (params) => {
       const o = fields(params)
       return { id: artifactId(o), batchId: batchId(o) }
+    },
+    'artifacts.reconcileCommentBatch': (params) => {
+      const o = fields(params)
+      const requestId = o.requestId === undefined ? undefined : string(o, 'requestId', ID_CHARS)
+      return {
+        id: artifactId(o),
+        batchId: batchId(o),
+        ...(requestId !== undefined ? { requestId } : {}),
+      }
     },
     'artifacts.dismissCommentBatch': (params) => {
       const o = fields(params)

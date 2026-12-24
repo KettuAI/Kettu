@@ -105,16 +105,31 @@ export function DiagramSheet({
   const [stage, setStage] = useState<HTMLElement | null>(null)
   const insets: Insets = { top: 0, bottom: DOCK_ROOM, left: cards.left, right: cards.right }
   const followScroll = useFollowScroll(follow)
-  const view = useDiagramCamera(
-    stage,
-    page.id,
-    drawing.bounds,
-    insets,
-    followScroll.moved,
-    shell.open,
-  )
+  const cancelWalkHome = surface.cancelWalkHome
+  const onUserMove = useCallback(() => {
+    cancelWalkHome()
+    followScroll.moved()
+  }, [cancelWalkHome, followScroll])
+  const view = useDiagramCamera(stage, page.id, drawing.bounds, insets, onUserMove, shell.open)
   const { camera, size, show } = view
   const setPage = useCallback((next: string) => setViewerState(id, { page: next }), [id])
+  const walkHomeRef = useRef({ pageId: page.id, camera })
+  useEffect(() => {
+    walkHomeRef.current = { pageId: page.id, camera }
+  })
+  const registerWalkHome = surface.registerWalkHome
+  useEffect(() => {
+    registerWalkHome({
+      capture: () => ({ pageId: walkHomeRef.current.pageId }),
+      restore: (snap) => {
+        const saved = snap as { pageId: string } | null
+        if (!saved) return
+        setPage(saved.pageId)
+        view.fit()
+      },
+    })
+    return () => registerWalkHome(null)
+  }, [registerWalkHome, setPage, view])
 
   const commenting = mode === 'comment' && latest
   const [chosen, setChosen] = useState<{ page: string; id: string } | null>(null)
@@ -236,7 +251,15 @@ export function DiagramSheet({
       : []
   const openPin = pins.find(({ thread }) => thread.id === openThread) ?? null
   const [keptOpenBox, setKeptOpenBox] = useState<{ id: string; box: Box } | null>(null)
-  if (openPin && (keptOpenBox?.id !== openPin.thread.id || keptOpenBox.box !== openPin.box)) {
+  if (
+    openPin &&
+    (!keptOpenBox ||
+      keptOpenBox.id !== openPin.thread.id ||
+      keptOpenBox.box.x !== openPin.box.x ||
+      keptOpenBox.box.y !== openPin.box.y ||
+      keptOpenBox.box.w !== openPin.box.w ||
+      keptOpenBox.box.h !== openPin.box.h)
+  ) {
     setKeptOpenBox({ id: openPin.thread.id, box: openPin.box })
   }
   // Keep an open thread popover anchored while toggling Before/After even if its node moved/vanished.
@@ -400,16 +423,32 @@ export function DiagramSheet({
   )
   const selected = useMemo(() => new Set(picked ? picked.split('/') : []), [picked])
 
-  /** Under what it is about, and over it where there is no room below. */
+  /** Beside the pin (right -> left -> below -> above), avoiding covering the node or cards. */
   const popAt = (box: Box) => {
     if (!camera || !size) return {}
-    const { left, top, height } = onScreen(box, camera)
+    const { left, top, width: bw, height: bh } = onScreen(box, camera)
     const width = Math.min(POP_WIDTH, size.width - 32)
-    const x = Math.max(insets.left + 8, Math.min(left, size.width - insets.right - width - 8))
-    const below = top + height + 8
+    const minL = insets.left + 8
+    const maxL = Math.max(minL, size.width - insets.right - width - 8)
+    const pinRight = left + bw + 26
+    if (pinRight <= maxL) {
+      return {
+        left: Math.round(pinRight),
+        top: Math.round(Math.max(8, Math.min(top - 6, size.height - 220))),
+      }
+    }
+    const leftSide = left - width - 10
+    if (leftSide >= minL) {
+      return {
+        left: Math.round(leftSide),
+        top: Math.round(Math.max(8, Math.min(top - 6, size.height - 220))),
+      }
+    }
+    const x = Math.round(Math.max(minL, Math.min(left, maxL)))
+    const below = top + bh + 8
     return below < size.height * 0.62 || top < size.height * 0.4
-      ? { left: x, top: Math.max(8, Math.min(below, size.height - 180)) }
-      : { left: x, bottom: Math.max(56, size.height - top + 8) }
+      ? { left: x, top: Math.round(Math.max(8, Math.min(below, size.height - 180))) }
+      : { left: x, bottom: Math.round(Math.max(56, size.height - top + 8)) }
   }
   const draftBox = draftHere ? boundsOfIds(draftHere.ids) : null
 
@@ -563,7 +602,7 @@ export function DiagramSheet({
                     <ClusterPin
                       key={item.id}
                       count={item.pins.length}
-                      style={{ left: item.x - PIN / 2, top: item.y - PIN / 2 }}
+                      style={{ left: item.x - 3, top: item.y - PIN + 2 }}
                       onClick={() => {
                         const xs = item.pins.map((p) => p.data.worldX)
                         const ys = item.pins.map((p) => p.data.worldY)
@@ -594,7 +633,7 @@ export function DiagramSheet({
                     active={active}
                     hovered={surface.hoveredThreadId === thread.id}
                     draggable={surface.canRepin && latest}
-                    style={{ left: item.pin.x - PIN / 2, top: item.pin.y - PIN / 2 }}
+                    style={{ left: item.pin.x - 3, top: item.pin.y - PIN + 2 }}
                     onOpen={() => {
                       setDraft(null)
                       setOpenThread(active ? null : thread.id)

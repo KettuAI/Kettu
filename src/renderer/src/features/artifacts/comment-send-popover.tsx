@@ -8,7 +8,6 @@ import { Comment01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { BATCH_NOTE_CHARS, isPending, type CommentThread } from '@shared/artifact-comments'
 import { Icon } from '@renderer/components/affect/app-shell'
-import { Button } from '@renderer/components/affect/button'
 import { toast } from '@renderer/components/ui/toast'
 import { formatShortcut } from '@renderer/lib/platform'
 import { pageGlide } from '@renderer/lib/row-glide'
@@ -16,6 +15,7 @@ import { sendErrorMessage } from '@renderer/lib/send-once'
 import { agentName } from '@renderer/stores/agents'
 import { hostOfSession } from '@renderer/stores/sessions'
 import { useBackLayer } from '@renderer/stores/back-layers'
+import { useArtifactRecord } from './artifact-host'
 import { anchorLabel } from './anchors'
 import {
   CommentSendError,
@@ -71,11 +71,13 @@ export function CommentSendControl({
   onOpenSession?: (sessionId: string) => void
 }) {
   const { t } = useTranslation('artifacts')
-  const { tier } = useShell()
+  const { tier, insets, cards, body } = useShell()
+  const supportsBatches = useArtifactRecord(artifact?.id ?? '', 'commentBatches')
   const btnRef = useRef<HTMLButtonElement>(null)
   const popRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
-  const [pos, setPos] = useState<{ left: number; bottom: number } | null>(null)
+  const noteRef = useRef<HTMLTextAreaElement>(null)
+  const [pos, setPos] = useState<{ left: number; bottom: number; width: number } | null>(null)
   const [note, setNote] = useState('')
   const [sending, setSending] = useState(false)
   const [failed, setFailed] = useState<{ op: CommentSendOperation; error: string } | null>(null)
@@ -106,11 +108,36 @@ export function CommentSendControl({
     const btn = btnRef.current
     if (!btn) return
     const r = btn.getBoundingClientRect()
-    const w = Math.min(380, window.innerWidth - 24)
-    const left = Math.max(12, Math.min(r.left + r.width / 2 - w / 2, window.innerWidth - w - 12))
-    const bottom = Math.max(12, window.innerHeight - r.top + 8)
-    setPos({ left, bottom })
-  }, [])
+    const container = body
+    const cRect = container?.getBoundingClientRect() ?? {
+      left: 0,
+      top: 0,
+      right: window.innerWidth,
+      bottom: window.innerHeight,
+      width: window.innerWidth,
+      height: window.innerHeight,
+    }
+    const rightCardRect =
+      cards.right && cards.right.dataset.side === 'right'
+        ? cards.right.getBoundingClientRect()
+        : null
+    const rightLimit =
+      rightCardRect && rightCardRect.width > 0
+        ? Math.min(cRect.right - 8, rightCardRect.left - 8)
+        : cRect.right - insets.right - 8
+    const leftLimit = cRect.left + 8
+    const maxW = Math.max(200, Math.floor(rightLimit - leftLimit))
+    const w = Math.min(380, maxW)
+    // Round width to even pixels and position to whole pixels so no edge sits on half a pixel.
+    const evenW = w - (w % 2)
+    const desiredLeft = r.left + r.width / 2 - evenW / 2
+    const clampedLeft = Math.max(leftLimit, Math.min(desiredLeft, rightLimit - evenW))
+    const left = Math.round(clampedLeft - (container ? cRect.left : 0))
+    const bottom = Math.round(
+      Math.max(12, (container ? cRect.bottom : window.innerHeight) - r.top + 8),
+    )
+    setPos({ left, bottom, width: evenW })
+  }, [body, cards.right, insets.right])
 
   useLayoutEffect(() => {
     if (!open) return
@@ -119,29 +146,18 @@ export function CommentSendControl({
     return () => window.removeEventListener('resize', place)
   }, [open, place, drafts.length, note])
 
+  // Put focus directly into the note field once the popover portal mounts so typing or Mod+Enter works immediately.
+  const popMounted = open && pos !== null
   useEffect(() => {
-    if (!open) return
-    const onDown = (event: PointerEvent) => {
-      const targetEl = event.target as HTMLElement | null
-      if (!targetEl) return
-      if (popRef.current?.contains(targetEl) || btnRef.current?.contains(targetEl)) return
-      if (targetEl.closest('.ui-as-popover, .ui-as-menu, [role="menu"]')) return
-      onOpenChange(false)
-    }
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return
-      if (document.querySelector('.ui-as-menu, [role="menu"]')) return
-      event.preventDefault()
-      event.stopPropagation()
-      onOpenChange(false)
-    }
-    window.addEventListener('pointerdown', onDown, true)
-    window.addEventListener('keydown', onKey)
-    return () => {
-      window.removeEventListener('pointerdown', onDown, true)
-      window.removeEventListener('keydown', onKey)
-    }
-  }, [open, onOpenChange])
+    if (!popMounted) return
+    noteRef.current?.focus({ preventScroll: true })
+    const frame = requestAnimationFrame(() => {
+      if (noteRef.current && document.activeElement !== noteRef.current) {
+        noteRef.current.focus({ preventScroll: true })
+      }
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [popMounted])
 
   const submit = useCallback(() => {
     if (!artifact || chosen.length === 0 || sending) return
@@ -153,8 +169,9 @@ export function CommentSendControl({
           artifact,
           threads: chosen,
           note: note.trim() || undefined,
+          allThreads: all,
         })
-      : sendThreads(artifact, chosen, target, note.trim() || undefined)
+      : sendThreads(artifact, chosen, target, note.trim() || undefined, all)
     run
       .then(
         (outcome) => {
@@ -162,7 +179,9 @@ export function CommentSendControl({
           setFailed(null)
           onSetHoldAll(false, [])
           onOpenChange(false)
-          if (outcome === 'sent') {
+          // Suppress the toast when the viewer's own top progress notice is already visible so the
+          // toast never covers Stop/Follow; still announce when opening/targeting a brand-new session.
+          if (outcome === 'sent' && (target === NEW_SESSION || !supportsBatches)) {
             const label = targetName(targets, target)
             toast(
               t('comments.sent', { count: chosen.length, session: label }),
@@ -192,13 +211,59 @@ export function CommentSendControl({
     failed,
     target,
     note,
+    all,
     onSetHoldAll,
     onOpenChange,
+    supportsBatches,
     targetName,
     targets,
     t,
     onOpenSession,
   ])
+
+  const submitRef = useRef(submit)
+  useLayoutEffect(() => {
+    submitRef.current = submit
+  })
+
+  useEffect(() => {
+    if (!open) return
+    const onDown = (event: PointerEvent) => {
+      const targetEl = event.target as HTMLElement | null
+      if (!targetEl) return
+      if (popRef.current?.contains(targetEl) || btnRef.current?.contains(targetEl)) return
+      if (targetEl.closest('.ui-as-popover, .ui-as-menu, [role="menu"]')) return
+      onOpenChange(false)
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return
+      if (event.key === 'Escape') {
+        if (document.querySelector('.ui-as-menu, [role="menu"]')) return
+        event.preventDefault()
+        event.stopPropagation()
+        onOpenChange(false)
+        return
+      }
+      if (
+        event.key === 'Enter' &&
+        (event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
+        !event.isComposing &&
+        event.keyCode !== 229
+      ) {
+        if (document.querySelector('.ui-as-menu, [role="menu"]')) return
+        event.preventDefault()
+        event.stopPropagation()
+        submitRef.current()
+      }
+    }
+    window.addEventListener('pointerdown', onDown, true)
+    window.addEventListener('keydown', onKey, true)
+    return () => {
+      window.removeEventListener('pointerdown', onDown, true)
+      window.removeEventListener('keydown', onKey, true)
+    }
+  }, [open, onOpenChange])
 
   if (!artifact || drafts.length === 0) return null
 
@@ -247,7 +312,8 @@ export function CommentSendControl({
             role="dialog"
             aria-label={t('comments.handOverTitle', { agent: agentLabel })}
             className="k-csend-pop"
-            style={{ left: pos.left, bottom: pos.bottom }}
+            data-in-shell={body ? '' : undefined}
+            style={{ left: pos.left, bottom: pos.bottom, width: pos.width }}
             onPointerDown={(event) => event.stopPropagation()}
           >
             <div className="k-csend-pop__head">
@@ -299,6 +365,7 @@ export function CommentSendControl({
 
             <div className="k-csend-pop__note">
               <textarea
+                ref={noteRef}
                 rows={1}
                 maxLength={BATCH_NOTE_CHARS}
                 value={note}
@@ -323,13 +390,18 @@ export function CommentSendControl({
 
             <div className="k-csend-pop__foot">
               <ToMenu targets={targets} target={target} onPick={onTarget} compact />
-              <Button size="sm" disabled={chosen.length === 0} loading={sending} onClick={submit}>
+              <kbd className="k-vt-kbd">{formatShortcut('Mod+Enter')}</kbd>
+              <button
+                type="button"
+                className="k-csend-pop__go"
+                disabled={chosen.length === 0 || sending}
+                onClick={submit}
+              >
                 {failed ? t('viewer.retry') : t('comments.sendCount', { count: chosen.length })}
-                <kbd className="k-vt-kbd">{formatShortcut('Mod+Enter')}</kbd>
-              </Button>
+              </button>
             </div>
           </div>,
-          document.body,
+          body ?? document.body,
         )}
     </>
   )

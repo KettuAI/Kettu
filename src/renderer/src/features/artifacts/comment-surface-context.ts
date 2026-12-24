@@ -30,6 +30,8 @@ export interface CommentSurfaceValue {
   heldIds: ReadonlySet<string>
   /** True when the Comments card is on the Resolved tab (surfaces show resolved pins). */
   showResolved: boolean
+  /** True when the batch send popover is open (suppresses hover peeks on pins). */
+  sendOpen: boolean
   /** True when dragging pins to repin is allowed on this host & version. */
   canRepin: boolean
   /** Repins a thread to a new anchor; returns true if accepted. */
@@ -44,18 +46,31 @@ export interface CommentSurfaceValue {
   threads: readonly CommentThread[] | null
   /** Currently open / selected thread id. */
   activeThreadId: string | null
+  /** Active unsent comment draft anchor (keeps area outline visible while writing). */
+  draftAnchor: CommentAnchor | null
   /** Whether comment pins should be visible on content right now. */
   pinsVisible: boolean
   /** Opens a thread popover (or reveals it inline). */
   focusThread: (thread: CommentThread) => void
   /** Opens a new comment draft anchored at `anchor` beside `at`. */
   openDraft: (anchor: CommentAnchor, at: ViewportBox | null) => void
+  /** Registers the canvas overview reveal handler so clicking or walking never opens a frame. */
+  registerCanvasReveal: (
+    fn: ((thread: CommentThread) => Promise<ViewportBox | null>) | null,
+  ) => void
+  /** Registers a viewer's home-position capture/restore pair for returning after a review walk. */
+  registerWalkHome: (
+    handler: { capture: () => unknown; restore: (snapshot: unknown) => void } | null,
+  ) => void
+  /** Cancels returning to the pre-walk position once the user manually moves the view. */
+  cancelWalkHome: () => void
 }
 
 const NO_COMMENT_SURFACE: CommentSurfaceValue = {
   activeThreadIds: new Set(),
   heldIds: new Set(),
   showResolved: false,
+  sendOpen: false,
   canRepin: false,
   repin: async () => false,
   warnNowhereToPin: () => {},
@@ -63,9 +78,13 @@ const NO_COMMENT_SURFACE: CommentSurfaceValue = {
   onHoverThread: () => {},
   threads: null,
   activeThreadId: null,
+  draftAnchor: null,
   pinsVisible: false,
   focusThread: () => {},
   openDraft: () => {},
+  registerCanvasReveal: () => {},
+  registerWalkHome: () => {},
+  cancelWalkHome: () => {},
 }
 
 export const CommentSurfaceContext = createContext<CommentSurfaceValue>(NO_COMMENT_SURFACE)
@@ -82,6 +101,7 @@ export function viewerToolContent(input: {
   panel: string
   editor: ArtifactEditor | null
   focusLegacy: (index: number) => void
+  revealCanvasThread?: (thread: CommentThread) => Promise<ViewportBox | null>
   isDocument: boolean
   isDeck: boolean
   isBook: boolean
@@ -100,6 +120,7 @@ export function viewerToolContent(input: {
       panel: input.panel,
       editor: input.editor,
       focusLegacy: input.focusLegacy,
+      revealCanvasThread: input.revealCanvasThread,
     })
   }
   if (input.isDocument) {

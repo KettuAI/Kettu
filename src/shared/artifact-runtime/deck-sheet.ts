@@ -349,7 +349,8 @@ export function parseDeckReport(value: unknown): DeckReport | null {
       const words = text(value.text, DECK_TEXT_CHARS)
       const where = box(value.box)
       if (at === null || words === null || !where) return null
-      if (typeof value.tag !== 'string' || !TAG.test(value.tag)) return null
+      // Empty tag denotes a blank-spot point (0x0 box) or dragged area on the slide.
+      if (typeof value.tag !== 'string' || (value.tag !== '' && !TAG.test(value.tag))) return null
       return { t: 'pick', slide: at, tag: value.tag, text: words, box: where }
     }
     case 'save': {

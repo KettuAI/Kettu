@@ -132,6 +132,13 @@ describe('the host an artifact request goes to', () => {
       }),
     ).toBe(HOST_A)
     expect(
+      routeOf('artifacts.reconcileCommentBatch', {
+        id: id(1),
+        batchId: 'bat_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
+        requestId: 'req-1',
+      }),
+    ).toBe(HOST_A)
+    expect(
       routeOf('artifacts.dismissCommentBatch', {
         id: id(1),
         batchId: 'bat_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import { findDocumentAnchor } from './artifact-document-anchors'
 import {
   batchReviewThreads,
+  commentPinState,
   commentStatus,
   isBatchActive,
   isCommentChanged,
@@ -180,5 +182,113 @@ describe('comment statuses and batch helpers', () => {
     expect(
       batchReviewThreads(batch, [tChanged, tAsks, tReturned, tResolved]).map((t) => t.id),
     ).toEqual(['thr_2', 'thr_1'])
+  })
+
+  it('re-anchors document blocks by leading text and recovers legacy selected-word anchors', () => {
+    const md = [
+      '# Release Handbook',
+      '',
+      'First verify every build artifact before pushing a tag.',
+      '',
+      'Second notify the beta channel once checks pass.',
+    ].join('\n')
+    const p1From = md.indexOf('First verify')
+
+    // Normal anchor storing block leading text + quote finds the block even when offset shifts.
+    const matchedLead = findDocumentAnchor(md, {
+      offset: p1From - 5,
+      tag: 'p',
+      text: 'First verify every build artifact before pushing a tag.',
+    })
+    expect(matchedLead).toBe(p1From)
+
+    // Legacy saved anchor that stored only the selected substring inside text still recovers the
+    // nearest same-tag block containing those words.
+    const matchedSub = findDocumentAnchor(md, {
+      offset: p1From + 12,
+      tag: 'p',
+      text: 'build artifact',
+    })
+    expect(matchedSub).toBe(p1From)
+  })
+
+  it('keeps changed, changing, asks, and waiting pin states ahead of missing anchor', () => {
+    const missingAnchor = {
+      version: 1,
+      path: 'document.md',
+      page: null,
+      offset: 10,
+      tag: 'p',
+      text: 'Old words',
+      missing: true,
+    }
+    const changed = makeThread({
+      anchor: missingAnchor,
+      sentAt: 200,
+      sentTo: 's1',
+      changedAt: 300,
+      changedBy: 's1',
+      comments: [
+        {
+          n: 0,
+          author: { person: 'owner', session: null },
+          body: 'Replace old words',
+          createdAt: 100,
+          sentAt: 200,
+        },
+        {
+          n: 1,
+          author: { person: 'owner', session: 's1' },
+          body: 'Updated',
+          createdAt: 300,
+          sentAt: null,
+        },
+      ],
+    })
+    expect(commentPinState(changed)).toBe('changed')
+
+    const waiting = makeThread({
+      anchor: missingAnchor,
+      sentAt: 200,
+      sentTo: 's1',
+      comments: [
+        {
+          n: 0,
+          author: { person: 'owner', session: null },
+          body: 'Replace old words',
+          createdAt: 100,
+          sentAt: 200,
+        },
+      ],
+    })
+    expect(commentPinState(waiting)).toBe('waiting')
+    expect(commentPinState(waiting, new Set([waiting.id]))).toBe('changing')
+
+    const asks = makeThread({
+      anchor: missingAnchor,
+      sentAt: 200,
+      sentTo: 's1',
+      comments: [
+        {
+          n: 0,
+          author: { person: 'owner', session: null },
+          body: 'Replace old words',
+          createdAt: 100,
+          sentAt: 200,
+        },
+        {
+          n: 1,
+          author: { person: 'owner', session: 's1' },
+          body: 'Which wording?',
+          createdAt: 250,
+          sentAt: null,
+        },
+      ],
+    })
+    expect(commentPinState(asks)).toBe('asks')
+
+    // Only unsent drafts turn gone when missing; resolved stays resolved.
+    expect(commentPinState(makeThread({ anchor: missingAnchor }))).toBe('gone')
+    expect(commentPinState(makeThread({ anchor: missingAnchor, resolvedAt: 400 }))).toBe('resolved')
   })
 })

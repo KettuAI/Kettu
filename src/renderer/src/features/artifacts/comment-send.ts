@@ -8,9 +8,11 @@ import {
   type CommentSendOperation,
 } from '@shared/artifact-comment-send'
 import type { CommentThread } from '@shared/artifact-comments'
+import type { CommentBatchMessage } from '@shared/artifact-comments'
 import { host } from '@renderer/lib/host'
 import { hasArtifactRecordNow } from './artifact-host'
-import { commentsPrompt } from './anchors'
+import { anchorLabel, commentsPrompt } from './anchors'
+import { threadNumbers } from './comment-threads'
 import { NEW_SESSION, sendToSession } from './send-targets'
 
 export type CommentsArtifact = CommentSendArtifact
@@ -31,15 +33,50 @@ function newBatchId(): string {
   return `bat_${out}`
 }
 
+function lastUserBody(thread: CommentThread): string {
+  for (let i = thread.comments.length - 1; i >= 0; i--) {
+    const c = thread.comments[i]!
+    if (c.author.session === null) return c.body
+  }
+  return thread.comments[0]?.body ?? ''
+}
+
+function buildBatchMessage(
+  artifact: CommentsArtifact,
+  threads: readonly CommentThread[],
+  batchId: string,
+  note?: string,
+  allThreads?: readonly CommentThread[],
+): CommentBatchMessage {
+  const numbers = threadNumbers(allThreads ?? threads)
+  return {
+    batchId,
+    artifactId: artifact.id,
+    title: artifact.title,
+    ...(note?.trim() ? { note: note.trim() } : {}),
+    items: threads.map((thread, idx) => ({
+      threadId: thread.id,
+      n: numbers.get(thread.id) ?? idx + 1,
+      text: lastUserBody(thread),
+      where: anchorLabel(thread.anchor),
+    })),
+  }
+}
+
+let activeAllThreads: readonly CommentThread[] | undefined
+
 const coordinator = createCommentSendCoordinator({
-  sendToSession: (project, target, text, requestId) =>
-    sendToSession(project, target, text, [], { requestId }),
+  sendToSession: (project, target, text, requestId, commentBatch) =>
+    sendToSession(project, target, text, [], { requestId, commentBatch }),
   markSent: (params) => host('artifacts.markSent', params),
   startBatch: (params) => host('artifacts.startCommentBatch', params),
   stopBatch: (params) => host('artifacts.stopCommentBatch', params),
+  reconcileBatch: (params) => host('artifacts.reconcileCommentBatch', params),
   supportsBatches: (artifactId, target) =>
     target !== NEW_SESSION && hasArtifactRecordNow(artifactId, 'commentBatches'),
   createBatchId: newBatchId,
+  formatBatchMessage: (artifact, threads, batchId, note) =>
+    buildBatchMessage(artifact, threads, batchId, note, activeAllThreads),
   formatPrompt: commentsPrompt,
 })
 
@@ -53,8 +90,14 @@ export function sendThreads(
   threads: readonly CommentThread[],
   target: string,
   note?: string,
+  allThreads?: readonly CommentThread[],
 ): Promise<'sent' | 'drafted'> {
-  return coordinator.send(artifact, threads, target, note)
+  activeAllThreads = allThreads
+  try {
+    return coordinator.send(artifact, threads, target, note)
+  } finally {
+    activeAllThreads = undefined
+  }
 }
 
 /**
@@ -68,7 +111,13 @@ export function retrySendOperation(
     artifact?: CommentsArtifact
     threads?: readonly CommentThread[]
     note?: string
+    allThreads?: readonly CommentThread[]
   },
 ): Promise<'sent' | 'drafted'> {
-  return coordinator.retry(operation, options)
+  activeAllThreads = options?.allThreads
+  try {
+    return coordinator.retry(operation, options)
+  } finally {
+    activeAllThreads = undefined
+  }
 }

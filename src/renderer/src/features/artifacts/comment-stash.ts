@@ -2,7 +2,7 @@
 // next comment box) and off-screen batch-finished notification handler.
 // Kept free of static browser/store imports so store unit tests can import cleanly in Node.
 
-import type { CommentBatch } from '@shared/artifact-comments'
+import type { CommentBatch, CommentThread } from '@shared/artifact-comments'
 
 const stashedDrafts = new Map<string, string>()
 
@@ -24,6 +24,42 @@ export function clearStashedDraft(artifactId: string): void {
 }
 
 const mountedArtifacts = new Map<string, number>()
+
+const pendingThreadFocus = new Map<string, { threadId: string; expiresAt: number }>()
+
+/** Records a comment thread to focus once `artifactId` mounts or finishes loading threads. */
+export function requestArtifactThreadFocus(artifactId: string, threadId: string): void {
+  pendingThreadFocus.set(artifactId, { threadId, expiresAt: Date.now() + 8_000 })
+}
+
+/** Consumes any unexpired thread focus request for `artifactId`. */
+export function consumePendingThreadFocus(artifactId: string): string | null {
+  const entry = pendingThreadFocus.get(artifactId)
+  if (!entry) return null
+  pendingThreadFocus.delete(artifactId)
+  return Date.now() <= entry.expiresAt ? entry.threadId : null
+}
+
+type CanvasRevealFn = (
+  thread: CommentThread,
+) => Promise<{ left: number; top: number; right: number; bottom: number } | null>
+
+const canvasRevealHandlers = new Map<string, CanvasRevealFn>()
+
+/** Registers the active canvas overview reveal callback for `artifactId`. */
+export function registerCanvasRevealHandler(artifactId: string, fn: CanvasRevealFn | null): void {
+  if (fn) canvasRevealHandlers.set(artifactId, fn)
+  else canvasRevealHandlers.delete(artifactId)
+}
+
+/** Invokes the active canvas overview reveal callback for `artifactId`, if mounted. */
+export function invokeCanvasRevealHandler(
+  artifactId: string,
+  thread: CommentThread,
+): Promise<{ left: number; top: number; right: number; bottom: number } | null> {
+  const fn = canvasRevealHandlers.get(artifactId)
+  return fn ? fn(thread) : Promise.resolve(null)
+}
 
 /** Registers an artifact viewer as currently visible so off-screen batch completion toasts skip it. */
 export function registerMountedArtifact(id: string): () => void {

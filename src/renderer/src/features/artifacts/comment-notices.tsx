@@ -7,10 +7,16 @@ import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage, host } from '@renderer/lib/host'
 import { Notice } from './viewer-notice'
-import type { ArtifactAgentWork, ReviewCommentBatch, RunningCommentBatch } from './use-agent-work'
+import type {
+  ArtifactAgentWork,
+  PausedCommentQueue,
+  ReviewCommentBatch,
+  RunningCommentBatch,
+} from './use-agent-work'
+import { useShell } from './viewer-shell-context'
 import './comment-notices.css'
 
-/** Renders the running-batch or review-batch top notice when applicable, else null. */
+/** Renders the running-batch, paused-queue, or review-batch top notice when applicable, else null. */
 export function CommentBatchNotice(input: {
   artifactId: string
   agentWork: ArtifactAgentWork
@@ -37,6 +43,9 @@ export function CommentBatchNotice(input: {
       />
     )
   }
+  if (input.agentWork.pausedQueue) {
+    return <PausedQueueNotice paused={input.agentWork.pausedQueue} />
+  }
   if (input.agentWork.reviewBatch) {
     return (
       <ReviewBatchNotice
@@ -48,6 +57,38 @@ export function CommentBatchNotice(input: {
     )
   }
   return null
+}
+
+/** Shown when no batch is running and queued comment batch(es) remain paused in the session queue. */
+function PausedQueueNotice({ paused }: { paused: PausedCommentQueue }) {
+  const { t } = useTranslation('artifacts')
+  const [resuming, setResuming] = useState(false)
+  const resume = () => {
+    if (resuming) return
+    setResuming(true)
+    host('sessions.resumeQueue', { sessionId: paused.sessionId })
+      .catch((reason: unknown) =>
+        toast(t('comments.failed', { error: errorMessage(reason) }), undefined, {
+          tone: 'warning',
+        }),
+      )
+      .finally(() => setResuming(false))
+  }
+  return (
+    <Notice
+      lead={t('comments.batchPausedQueue', { count: paused.count })}
+      rest={null}
+      mark={null}
+      actions={[
+        {
+          label: t('comments.resumeQueue'),
+          busy: resuming,
+          primary: true,
+          run: resume,
+        },
+      ]}
+    />
+  )
 }
 
 function firstUserBody(thread: CommentThread): string {
@@ -110,9 +151,12 @@ export function RunningBatchNotice({
   const stop = () => {
     if (stopping) return
     setStopping(true)
+    const willKeepNotice = running.queuedCount > 0 || running.done > 0
     host('artifacts.stopCommentBatch', { id: artifactId, batchId: running.batch.id })
       .then(
         (stopped) => {
+          // Do not overlap a toast with the paused-queue or review notice that replaces this bar.
+          if (willKeepNotice) return
           const returned = stopped.items.filter((i) => i.outcome === 'returned').length
           toast(
             returned > 0
@@ -180,6 +224,7 @@ export function ReviewBatchNotice({
   onAllLooksGood: (threads: readonly CommentThread[]) => void
 }) {
   const { t } = useTranslation('artifacts')
+  const { tier } = useShell()
   const parts: string[] = []
   if (review.changedThreads.length > 0) {
     parts.push(t('comments.reviewChangedCount', { count: review.changedThreads.length }))
@@ -205,13 +250,15 @@ export function ReviewBatchNotice({
       rest={
         parts.length > 0 ? <span>{`\u00A0· ${parts.join(t('comments.reviewSep'))}`}</span> : null
       }
+      mark={null}
       keepRest
       actions={[
         {
           label: t('comments.oneByOne'),
+          primary: true,
           run: onStartWalk,
         },
-        ...(review.changedThreads.length > 0
+        ...(review.changedThreads.length > 0 && tier !== 'narrow'
           ? [
               {
                 label: t('comments.allLooksGood'),

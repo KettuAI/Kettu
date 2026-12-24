@@ -143,8 +143,92 @@ export interface CommentBatch {
   endedAt: number | null
   /** When the user dismissed the post-batch review banner, or null. */
   reviewDismissedAt: number | null
+  /** Derived live state: true while this queued batch waits in a paused session queue. */
+  queuePaused?: boolean
   /** Per-thread items in the order they were sent. */
   items: CommentBatchItem[]
+}
+
+/** One item shown inside a collapsed artifact comment-batch card in a session message. */
+export interface CommentBatchMessageItem {
+  threadId: string
+  n: number
+  text: string
+  where: string
+}
+
+/**
+ * Structured metadata attached to a session message that delivers an artifact comment batch:
+ * keeps the batch bound to its exact queue item / turn and lets the conversation render a folded
+ * batch card while keeping the prompt text sent to the agent unchanged.
+ */
+export interface CommentBatchMessage {
+  batchId: string
+  artifactId: string
+  title: string
+  note?: string
+  items: CommentBatchMessageItem[]
+}
+
+const COMMENT_BATCH_ID_RE = /^bat_[0-9A-HJKMNP-TV-Z]{26}$/
+const COMMENT_ARTIFACT_ID_RE = /^art_[0-9A-HJKMNP-TV-Z]{26}$/
+const COMMENT_THREAD_ID_RE = /^thr_[0-9A-HJKMNP-TV-Z]{26}$/
+const MAX_COMMENT_BATCH_MESSAGE_ITEMS = 200
+const MAX_COMMENT_BATCH_TITLE_CHARS = 240
+const MAX_COMMENT_BATCH_NOTE_CHARS = 4_000
+const MAX_COMMENT_BATCH_ITEM_TEXT_CHARS = 400
+const MAX_COMMENT_BATCH_ITEM_WHERE_CHARS = 200
+
+export function parseCommentBatchMessage(value: unknown): CommentBatchMessage | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const raw = value as Record<string, unknown>
+  if (
+    typeof raw.batchId !== 'string' ||
+    !COMMENT_BATCH_ID_RE.test(raw.batchId) ||
+    typeof raw.artifactId !== 'string' ||
+    !COMMENT_ARTIFACT_ID_RE.test(raw.artifactId) ||
+    typeof raw.title !== 'string' ||
+    !Array.isArray(raw.items) ||
+    raw.items.length === 0 ||
+    raw.items.length > MAX_COMMENT_BATCH_MESSAGE_ITEMS
+  ) {
+    return undefined
+  }
+  const title = raw.title.trim().slice(0, MAX_COMMENT_BATCH_TITLE_CHARS)
+  if (!title) return undefined
+  const note =
+    typeof raw.note === 'string' && raw.note.trim() !== ''
+      ? raw.note.trim().slice(0, MAX_COMMENT_BATCH_NOTE_CHARS)
+      : undefined
+  const items: CommentBatchMessageItem[] = []
+  for (const entry of raw.items) {
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return undefined
+    const item = entry as Record<string, unknown>
+    if (
+      typeof item.threadId !== 'string' ||
+      !COMMENT_THREAD_ID_RE.test(item.threadId) ||
+      typeof item.n !== 'number' ||
+      !Number.isSafeInteger(item.n) ||
+      item.n < 1 ||
+      typeof item.text !== 'string' ||
+      typeof item.where !== 'string'
+    ) {
+      return undefined
+    }
+    items.push({
+      threadId: item.threadId,
+      n: item.n,
+      text: item.text.slice(0, MAX_COMMENT_BATCH_ITEM_TEXT_CHARS),
+      where: item.where.slice(0, MAX_COMMENT_BATCH_ITEM_WHERE_CHARS),
+    })
+  }
+  return {
+    batchId: raw.batchId,
+    artifactId: raw.artifactId,
+    title,
+    ...(note !== undefined ? { note } : {}),
+    items,
+  }
 }
 
 export interface ArtifactCommentsContract {
@@ -191,12 +275,17 @@ export interface ArtifactCommentsContract {
       sentComments?: SentThreadScope[]
       note?: string | null
       batchId?: string
+      requestId?: string
     }
     result: CommentBatch
   }
   'artifacts.stopCommentBatch': {
     params: { id: string; batchId: string }
     result: CommentBatch
+  }
+  'artifacts.reconcileCommentBatch': {
+    params: { id: string; batchId: string; requestId?: string }
+    result: CommentBatch | null
   }
   'artifacts.dismissCommentBatch': {
     params: { id: string; batchId: string }
@@ -212,6 +301,7 @@ export const ARTIFACT_COMMENT_BATCH_METHODS = [
   'artifacts.commentBatches',
   'artifacts.startCommentBatch',
   'artifacts.stopCommentBatch',
+  'artifacts.reconcileCommentBatch',
   'artifacts.dismissCommentBatch',
   'artifacts.editCommentMessage',
 ] as const
@@ -349,4 +439,21 @@ export function hasThreadHistory(thread: CommentThread): boolean {
 /** Whether someone other than the person who opened it answered: an agent, today. */
 export function isAnswered(thread: CommentThread): boolean {
   return thread.comments.slice(1).some((comment) => comment.author.session !== null)
+}
+
+/**
+ * Visual pin state on artifact surfaces across all 7 states: active work (`changed`, `changing`,
+ * `asks`, `waiting`) and `resolved` always take priority over `anchor.missing` so an agent editing
+ * the commented text never hides a ready-to-review change behind "original spot gone".
+ */
+export function commentPinState(
+  thread: CommentThread,
+  activeThreadIds?: ReadonlySet<string> | null,
+): CommentPinState {
+  if (thread.resolvedAt !== null) return 'resolved'
+  const status = commentStatus(thread, activeThreadIds)
+  if (status === 'changed' || status === 'changing' || status === 'asks' || status === 'waiting') {
+    return status
+  }
+  return thread.anchor.missing ? 'gone' : status
 }

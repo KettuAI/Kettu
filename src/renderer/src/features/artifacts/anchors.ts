@@ -12,6 +12,18 @@ import type { ShownVersion } from './use-artifact'
 export function anchorOf(picked: Picked, shown: ShownVersion): CommentAnchor {
   const page = picked.page === null ? null : (shown.canvas?.pages[picked.page] ?? null)
   const { selection } = picked
+  if (selection.point) {
+    return {
+      version: shown.version,
+      path: selection.path,
+      page: page ? { number: page.number, name: page.name } : null,
+      offset: null,
+      tag: null,
+      text: '',
+      point: selection.point,
+      missing: false,
+    }
+  }
   return {
     version: shown.version,
     path: selection.path,
@@ -38,27 +50,35 @@ export function anchorsOfGroup(group: PickedGroup, shown: ShownVersion): Comment
   }))
 }
 
-/** "node “Refund”", or "“Refund” and 2 more" for several. */
+/** "“Refund” and 2 more" or the node's words, with no raw tag prefixes. */
 function nodesLabel({ nodes, text }: CommentAnchor): string {
   const more = nodes!.ids.length - 1
-  return more > 0
-    ? i18n.t('artifacts:anchor.nodes', { text: snippet(text), count: more })
-    : i18n.t('artifacts:anchor.node', { text: snippet(text) || nodes!.ids[0]! })
+  const label = snippet(text) || nodes!.ids[0]!
+  return more > 0 ? i18n.t('artifacts:anchor.nodes', { text: label, count: more }) : label
 }
 
-/** "General › button “Save changes”", or the page alone, or the element alone. */
+/** Human-readable place name without raw HTML/Markdown tags (e.g. "Frame · Save changes", "Selected area"). */
 export function anchorLabel(anchor: CommentAnchor): string {
   const page = anchor.page
     ? (anchor.page.name ?? i18n.t('artifacts:canvas.page', { number: anchor.page.number }))
     : null
-  const element =
-    anchor.tag === null
-      ? null
-      : anchor.nodes
-        ? nodesLabel(anchor)
-        : anchor.text
-          ? i18n.t('artifacts:anchor.element', { tag: anchor.tag, text: snippet(anchor.text) })
-          : anchor.tag
+  let element: string | null = null
+  if (anchor.area) {
+    element = i18n.t('artifacts:anchor.area')
+  } else if (anchor.nodes) {
+    element = nodesLabel(anchor)
+  } else if (anchor.tag === 'cells') {
+    element = anchor.text ? snippet(anchor.text) : null
+  } else {
+    const words = snippet(anchor.quote ?? anchor.text)
+    if (words) {
+      element = words
+    } else if (anchor.tag === 'img' || anchor.tag === 'svg' || anchor.tag === 'picture') {
+      element = i18n.t('artifacts:anchor.image')
+    } else if (anchor.tag === 'table') {
+      element = i18n.t('artifacts:anchor.table')
+    }
+  }
   if (page && element) return i18n.t('artifacts:anchor.inPage', { page, element })
   return element ?? page ?? i18n.t('artifacts:anchor.page')
 }

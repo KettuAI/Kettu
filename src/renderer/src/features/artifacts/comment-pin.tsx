@@ -14,6 +14,7 @@ import { useTranslation } from 'react-i18next'
 import type { CommentPinState, CommentThread } from '@shared/artifact-comments'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { anchorLabel } from './anchors'
+import { useCommentSurface } from './comment-surface-context'
 import './comment-pin.css'
 
 const PEEK_DELAY_MS = 140
@@ -118,6 +119,7 @@ export function CommentPin({
   onDragDrop?: (clientX: number, clientY: number) => Promise<boolean> | boolean
 }) {
   const { t } = useTranslation('artifacts')
+  const { sendOpen } = useCommentSurface()
   const btnRef = useRef<HTMLButtonElement>(null)
   const peekTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [peek, setPeek] = useState<{ left: number; top: number } | null>(null)
@@ -131,11 +133,11 @@ export function CommentPin({
     setPeek(null)
   }
 
-  useEffect(() => clearPeek, [active])
+  useEffect(() => clearPeek, [active, sendOpen])
 
   const handlePointerEnter = () => {
     onHover?.(true)
-    if (active || dragPos) return
+    if (active || dragPos || sendOpen) return
     clearPeek()
     peekTimer.current = setTimeout(() => {
       const rect = btnRef.current?.getBoundingClientRect()
@@ -156,12 +158,36 @@ export function CommentPin({
     if (event.button !== 0) return
     clearPeek()
     const canDrag = draggable && !!onDragDrop && state !== 'resolved'
+    const btn = event.currentTarget
+    const pointerId = event.pointerId
+    if (canDrag) {
+      document.documentElement.dataset.pinDragging = ''
+      try {
+        btn.setPointerCapture(pointerId)
+      } catch {
+        // Synthetic or detached pointer events may not support capture.
+      }
+    }
     const startX = event.clientX
     const startY = event.clientY
-    const rect = event.currentTarget.getBoundingClientRect()
+    const rect = btn.getBoundingClientRect()
     const offsetX = startX - rect.left
     const offsetY = startY - rect.top
     let moved = false
+
+    const release = () => {
+      if (canDrag) {
+        delete document.documentElement.dataset.pinDragging
+        try {
+          if (btn.hasPointerCapture(pointerId)) btn.releasePointerCapture(pointerId)
+        } catch {
+          // Ignore already-released capture.
+        }
+      }
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onCancel)
+    }
 
     const onMove = (moveEvent: PointerEvent) => {
       if (!canDrag) return
@@ -174,9 +200,7 @@ export function CommentPin({
     }
 
     const onUp = (upEvent: PointerEvent) => {
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-      window.removeEventListener('pointercancel', onCancel)
+      release()
       if (!moved) {
         onOpen()
         return
@@ -186,9 +210,7 @@ export function CommentPin({
     }
 
     const onCancel = () => {
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-      window.removeEventListener('pointercancel', onCancel)
+      release()
       setDragPos(null)
     }
 
@@ -247,6 +269,7 @@ export function CommentPin({
       {peek &&
         !active &&
         !dragPos &&
+        !sendOpen &&
         createPortal(
           <div className="k-cpeek" style={{ left: peek.left, top: peek.top }}>
             <span className="k-cpeek__where">{anchorLabel(thread.anchor)}</span>

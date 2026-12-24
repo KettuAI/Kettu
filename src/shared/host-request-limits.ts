@@ -655,6 +655,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'artifacts.commentBatches': HOST_MS,
   'artifacts.startCommentBatch': AGENT_MS,
   'artifacts.stopCommentBatch': AGENT_MS,
+  'artifacts.reconcileCommentBatch': HOST_MS,
   'artifacts.dismissCommentBatch': HOST_MS,
   'artifacts.editCommentMessage': HOST_MS,
   'artifacts.editElement': AGENT_MS,

@@ -767,8 +767,11 @@
   },
   "anchor": {
     "element": "{{tag}} “{{text}}”",
-    "inPage": "{{page}} › {{element}}",
+    "inPage": "{{page}} · {{element}}",
     "page": "The page",
+    "area": "Selected area",
+    "image": "Image",
+    "table": "Table",
     "node": "node “{{text}}”",
     "nodes": "“{{text}}” and {{count}} more"
   },
@@ -958,6 +961,16 @@
     "batchWorkingCount_other": "{{agent}} is on {{count}} comments",
     "batchQueuedMore_one": "+{{count}} batch queued",
     "batchQueuedMore_other": "+{{count}} batches queued",
+    "batchPausedQueue_one": "{{count}} batch queued, paused",
+    "batchPausedQueue_other": "{{count}} batches queued, paused",
+    "resumeQueue": "Resume",
+    "spotChanged": "Original text changed",
+    "dockHint": {
+      "default": "Click a spot, or drag an area",
+      "document": "Select words, or click a block",
+      "sheet": "Click a cell, or drag a range",
+      "diagram": "Click a node, or drag an area"
+    },
     "followingBatch": "Following",
     "batchStopped": "Stopped",
     "batchStoppedReturned_one": "Stopped · {{count}} comment back to not sent",

@@ -1325,8 +1325,14 @@
     "undo": "Undo",
     "comments_one": "{{count}} comment · {{text}}",
     "comments_other": "{{count}} comments · {{text}}",
+    "artifactComments_one": "{{count}} comment · {{title}}",
+    "artifactComments_other": "{{count}} comments · {{title}}",
     "count_one": "{{count}} queued",
     "count_other": "{{count}} queued"
+  },
+  "commentBatch": {
+    "count_one": "{{count}} comment",
+    "count_other": "{{count}} comments"
   },
   "interSessionQueue": {
     "label": "Waiting tasks: {{count}}",

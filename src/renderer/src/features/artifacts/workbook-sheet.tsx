@@ -74,7 +74,7 @@ import './workbook-sheet.css'
 
 /** The sizes the grid can be looked at in. */
 const ZOOMS = [0.5, 0.75, 1, 1.25, 1.5, 2]
-const PIN = 26
+const PIN = 22
 /** The keys the agent's cells, and the cell it is at, are tracked by. */
 const AGENT_RANGE = 'agent'
 const AGENT_CELL = 'agent-cell'
@@ -461,11 +461,34 @@ export function WorkbookSheet({
     (range: string) => setSelect((was) => ({ range, seq: (was?.seq ?? 0) + 1 })),
     [],
   )
-  const showSheet = useCallback((index: number) => {
-    setSheet(index)
-    setDraft(null)
-    setOpenThread(null)
-  }, [])
+  const walkHomeRef = useRef({ sheet, range: selectedRange })
+  useEffect(() => {
+    walkHomeRef.current = { sheet, range: selectedRange }
+  })
+  const registerWalkHome = surface.registerWalkHome
+  const cancelWalkHome = surface.cancelWalkHome
+  useEffect(() => {
+    registerWalkHome({
+      capture: () => ({ ...walkHomeRef.current }),
+      restore: (snap) => {
+        const saved = snap as { sheet: number; range: string | null } | null
+        if (!saved) return
+        setSheet(saved.sheet)
+        if (saved.range) goTo(saved.range)
+      },
+    })
+    return () => registerWalkHome(null)
+  }, [registerWalkHome, goTo])
+
+  const showSheet = useCallback(
+    (index: number) => {
+      cancelWalkHome()
+      setSheet(index)
+      setDraft(null)
+      setOpenThread(null)
+    },
+    [cancelWalkHome],
+  )
 
   const namesKey = JSON.stringify(sheets.flatMap((name, i) => (hidden.has(i) ? [] : [[i, name]])))
   useEffect(
@@ -718,7 +741,7 @@ export function WorkbookSheet({
                 active={active}
                 hovered={surface.hoveredThreadId === thread.id}
                 draggable={surface.canRepin && latest}
-                style={{ left: box.x + box.width - PIN / 2, top: Math.max(0, box.y - PIN / 2) }}
+                style={{ left: box.x + box.width - 3, top: Math.max(0, box.y - PIN + 2) }}
                 onOpen={() => {
                   setDraft(null)
                   setOpenThread(active ? null : thread.id)
@@ -731,10 +754,12 @@ export function WorkbookSheet({
           {open &&
             (() => {
               const box = placeOf(`p${pins.indexOf(open)}`)
+              const pinLeft = box ? box.x + box.width - 3 : 8
+              const pinTop = box ? Math.max(8, box.y - PIN + 2) : 40
               return (
                 <div
                   className="ads-pop"
-                  style={{ left: popLeft(box?.x ?? 8), top: box ? box.y + box.height + 8 : 40 }}
+                  style={{ left: popLeft(pinLeft + PIN + 10), top: Math.round(pinTop) }}
                 >
                   {comments.thread(
                     open.thread,
@@ -764,23 +789,25 @@ export function WorkbookSheet({
               writerOf={writerOf}
             />
           )}
-          {draft && draft.sheet === sheet && (
-            <div
-              key={`${draft.sheet}:${draft.range}`}
-              className="ads-pop"
-              style={{
-                left: popLeft((placeOf('draft') ?? draft.box).x),
-                top: (() => {
-                  const box = placeOf('draft') ?? draft.box
-                  return box.y + box.height + 8
-                })(),
-              }}
-            >
-              {comments.draft(rangeAnchor(version, sheet, sheetName, draft.range), () =>
-                setDraft(null),
-              )}
-            </div>
-          )}
+          {draft &&
+            draft.sheet === sheet &&
+            (() => {
+              const box = placeOf('draft') ?? draft.box
+              return (
+                <div
+                  key={`${draft.sheet}:${draft.range}`}
+                  className="ads-pop"
+                  style={{
+                    left: popLeft(box.x + box.width + 12),
+                    top: Math.round(Math.max(8, box.y)),
+                  }}
+                >
+                  {comments.draft(rangeAnchor(version, sheet, sheetName, draft.range), () =>
+                    setDraft(null),
+                  )}
+                </div>
+              )
+            })()}
           {follow &&
             (() => {
               const cells = placeOf(AGENT_RANGE)

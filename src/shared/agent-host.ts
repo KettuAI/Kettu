@@ -11,6 +11,7 @@ import type {
   PackAvatarBundle,
 } from './avatar-packs'
 import type { IdleArchiveDays } from './idle-archive'
+import type { CommentBatchMessage } from './artifact-comments'
 import type { KettuBuiltinGroup } from './kettu-builtin'
 import type { McpCheck, McpDiscovery, McpDiscoveryRow, McpImportChoice } from './mcp-discovery'
 import type {
@@ -4182,6 +4183,7 @@ export interface HostContract
       sessionId: string
       content: UserContent[]
       comments?: QueuedComments
+      commentBatch?: CommentBatchMessage
       language?: string
       /**
        * The client's id of this message, as on every other method that sends one: a retry with it

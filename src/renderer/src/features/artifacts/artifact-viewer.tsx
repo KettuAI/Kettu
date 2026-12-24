@@ -149,7 +149,7 @@ import {
 } from './use-artifact'
 import { useComments } from './use-comments'
 import { useArtifactAgentWork, useCommentBatches } from './use-agent-work'
-import { registerMountedArtifact } from './comment-stash'
+import { invokeCanvasRevealHandler, registerMountedArtifact } from './comment-stash'
 import { CommentBatchNotice } from './comment-notices'
 import { useDeck, slideName } from './use-deck'
 import { pageIndexOf, useDiagram } from './use-diagram'
@@ -749,6 +749,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
     state.right === 'comments' ||
     mode === 'comment' ||
     !!agentWork.runningBatch ||
+    !!agentWork.pausedQueue ||
     !!agentWork.reviewBatch
   const deckSlides = deck?.slides.length ?? 0
   const content = useMemo<ToolContent>(
@@ -760,6 +761,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
         panel: panel?.panel ?? MAIN_ARTIFACT_PANEL,
         editor,
         focusLegacy: (index) => controls.commands?.focus(index),
+        revealCanvasThread: (thread) => invokeCanvasRevealHandler(id, thread),
         isDocument,
         isDeck,
         isBook,
@@ -814,6 +816,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
     doc,
     page: state.page,
     opened: state.opened,
+    controls,
     beside: panel?.projectPath ? { panel: panel.panel, projectPath: panel.projectPath } : null,
     content,
     area,
@@ -1072,7 +1075,10 @@ export default function ArtifactViewer(place: ViewerPlace) {
   // the host comes back by itself, the pill says so in the notice's place.
   const noticeSays = useConnectionStore((s) => !isHostReturning(s.agentHost)) && remoteHost === null
   useSaysHostAway(saysOffline && remoteHost === null && !noticeSays)
-  const hasBatchNotice = showing && latest && (!!agentWork.runningBatch || !!agentWork.reviewBatch)
+  const hasBatchNotice =
+    showing &&
+    latest &&
+    (!!agentWork.runningBatch || !!agentWork.pausedQueue || !!agentWork.reviewBatch)
   if (saysOffline) {
     notice = noticeSays ? null : (
       <Notice
@@ -2359,7 +2365,18 @@ export default function ArtifactViewer(place: ViewerPlace) {
   }
   const bar = <ViewerBar {...barProps} />
 
-  const dockAfter = latest && !states.inTrash && !states.gone ? tools.sendControl : null
+  const dockAfter = useMemo(
+    () =>
+      latest && !states.inTrash && !states.gone
+        ? {
+            mode,
+            kind,
+            hasDrafts: (threads ?? []).some(isPending),
+            control: tools.sendControl,
+          }
+        : null,
+    [latest, states.inTrash, states.gone, mode, kind, threads, tools.sendControl],
+  )
 
   const shell = (
     <ModeKeysContext.Provider value={pageModes}>

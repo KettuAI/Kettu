@@ -335,7 +335,7 @@ export function start(config: RuntimeConfig): void {
         'border:1.5px solid var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent)}' +
         '.label{position:fixed;display:none;padding:1px 6px;border-radius:4px;' +
         'background:var(--accent);color:white;font:500 11px/16px system-ui,sans-serif;white-space:nowrap}' +
-        '.pin{position:fixed;box-sizing:border-box;width:22px;height:22px;border-radius:50%;' +
+        '.pin{position:fixed;box-sizing:border-box;width:22px;height:22px;border-radius:11px 11px 11px 3px;' +
         'background:var(--pin);color:var(--pin-text);font:600 11px/20px system-ui,sans-serif;' +
         'border:1.5px solid var(--pin-ground);' +
         'text-align:center;box-shadow:0 0 0 0.5px rgb(0 0 0 / 14%),0 1px 3px rgb(0 0 0 / 28%)}' +
@@ -346,11 +346,11 @@ export function start(config: RuntimeConfig): void {
         'border:2px solid transparent;border-top-color:var(--pin-attention);border-right-color:var(--pin-attention);' +
         'animation:kettu-pin-spin 900ms linear infinite}' +
         '.pin.asks{background:var(--pin);color:var(--pin-text);border-color:var(--pin-ground)}' +
-        '.pin.asks::after{content:"";position:absolute;top:-2px;right:-2px;width:7px;height:7px;' +
+        '.pin.asks::after{content:"";position:absolute;top:-3px;right:-3px;width:8px;height:8px;' +
         'border-radius:50%;background:var(--pin-attention);box-shadow:0 0 0 1.5px var(--pin-ground)}' +
         '.pin.changed{background:var(--pin-ground);color:var(--accent);border-color:var(--accent)}' +
-        '.pin.changed::after{content:"\\2713";position:absolute;right:-4px;bottom:-4px;width:12px;height:12px;' +
-        'border-radius:50%;background:var(--accent);color:white;font:700 8px/12px system-ui,sans-serif;' +
+        '.pin.changed::after{content:"\\2713";position:absolute;right:-6px;top:-6px;width:13px;height:13px;' +
+        'border-radius:50%;background:var(--accent);color:white;font:700 8px/13px system-ui,sans-serif;' +
         'box-shadow:0 0 0 1.5px var(--pin-ground)}' +
         '.pin.active{background:var(--accent);color:white;border-color:var(--pin-ground);border-style:solid;' +
         'box-shadow:0 0 0 2px var(--pin-ground),0 6px 16px rgb(0 0 0 / 35%)}' +
@@ -875,22 +875,15 @@ export function start(config: RuntimeConfig): void {
       const pt =
         !rect && pin.point
           ? {
-              x: Math.min(
-                window.innerWidth - 22,
-                Math.max(2, pin.point.x * window.innerWidth - 11),
-              ),
+              x: Math.min(window.innerWidth - 22, Math.max(2, pin.point.x * window.innerWidth - 3)),
               y: Math.min(
                 window.innerHeight - 22,
-                Math.max(2, pin.point.y * window.innerHeight - 11),
+                Math.max(2, pin.point.y * window.innerHeight - 20),
               ),
             }
           : null
-      const x = rect
-        ? Math.min(window.innerWidth - 22, Math.max(2, rect.right - 10))
-        : pt
-          ? pt.x
-          : 8
-      const y = rect ? Math.min(window.innerHeight - 22, Math.max(2, rect.top - 10)) : pt ? pt.y : 8
+      const x = rect ? Math.min(window.innerWidth - 22, Math.max(2, rect.right - 3)) : pt ? pt.x : 8
+      const y = rect ? Math.min(window.innerHeight - 22, Math.max(2, rect.top - 20)) : pt ? pt.y : 8
       const key = `${Math.round(x)},${Math.round(y)}`
       const stacked = at.get(key) ?? 0
       at.set(key, stacked + 1)
@@ -1262,6 +1255,46 @@ export function start(config: RuntimeConfig): void {
     marqueeHits = []
   }
 
+  function isBlankSpot(element: Element | null): boolean {
+    if (!element || element === document.body || element === document.documentElement) return true
+    if (element.childElementCount === 0) return false
+    const rect = element.getBoundingClientRect()
+    const vw = Math.max(1, document.documentElement.clientWidth || window.innerWidth)
+    const vh = Math.max(1, document.documentElement.clientHeight || window.innerHeight)
+    return rect.width >= vw * 0.8 && rect.height >= vh * 0.8
+  }
+
+  function describePoint(x: number, y: number): PageSelection {
+    const docEl = document.documentElement
+    const body = document.body
+    const pw = Math.max(1, docEl.scrollWidth, body?.scrollWidth ?? 0, window.innerWidth)
+    const ph = Math.max(1, docEl.scrollHeight, body?.scrollHeight ?? 0, window.innerHeight)
+    const clamp01 = (v: number): number => Math.max(0, Math.min(1, v))
+    const point = {
+      x: Math.round(clamp01((x + window.scrollX) / pw) * 1000) / 1000,
+      y: Math.round(clamp01((y + window.scrollY) / ph) * 1000) / 1000,
+    }
+    return {
+      path: config.path,
+      src: null,
+      tag: 'body',
+      text: '',
+      textOnly: false,
+      style: {
+        color: null,
+        background: null,
+        fontSize: null,
+        fontWeight: null,
+        textAlign: null,
+        padding: null,
+        radius: null,
+      },
+      box: { x, y, width: 1, height: 1 },
+      point,
+      ...(typeof config.version === 'number' ? { version: config.version } : {}),
+    }
+  }
+
   function pick(element: Element | null, tell: boolean): void {
     if (picked !== element) {
       stopTyping(false)
@@ -1359,13 +1392,18 @@ export function start(config: RuntimeConfig): void {
       case 'select-repin': {
         if (mode !== 'comment' || !Number.isSafeInteger(message.n)) return
         const element = elementAt(message.x, message.y)
+        const selection = isBlankSpot(element)
+          ? describePoint(message.x, message.y)
+          : element
+            ? describe(element)
+            : null
         const answer: Message = {
           v: RUNTIME_VERSION,
           id: nextId(),
           kind: 'select',
           channel,
           selection: null,
-          repinned: { n: message.n, selection: element ? describe(element) : null },
+          repinned: { n: message.n, selection },
         }
         if (config.transport === 'port') viaPort(answer)
         else void request(answer).catch(() => {})
@@ -1379,12 +1417,21 @@ export function start(config: RuntimeConfig): void {
           return
         }
         const element = elementAt(message.x, message.y)
-        if (mode === 'comment' && element) {
+        if (mode === 'comment' && element && !isBlankSpot(element)) {
           const openPin = openPinForSource(pins, sourceOffset(element))
           if (openPin !== null) {
             sendPin(openPin)
             return
           }
+        }
+        if (mode === 'comment' && isBlankSpot(element)) {
+          stopTyping(true)
+          clearMarquee()
+          pickedMany = []
+          picked = null
+          report(describePoint(message.x, message.y))
+          redraw()
+          return
         }
         if (typing && typing.element.contains(element)) return
         stopTyping(true)

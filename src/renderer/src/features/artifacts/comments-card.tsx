@@ -3,7 +3,6 @@ import {
   Comment01Icon,
   Copy01Icon,
   Delete02Icon,
-  FilterHorizontalIcon,
   Location01Icon,
   MoreHorizontalIcon,
   RotateLeft01Icon,
@@ -97,11 +96,17 @@ export function Writer({
     <>
       {mark &&
         (session ? (
-          <AgentMark agent={session.agentId} size={14} hostId={hostOfSession(session)} />
+          <span aria-hidden className="k-vt-av" data-agent="">
+            <AgentMark agent={session.agentId} size={13} hostId={hostOfSession(session)} />
+          </span>
         ) : comment.author.session === null ? (
-          <span aria-hidden className="k-vt-you" />
+          <span aria-hidden className="k-vt-av">
+            {label.slice(0, 1)}
+          </span>
         ) : (
-          <span aria-hidden className="k-vt-unknown" />
+          <span aria-hidden className="k-vt-av">
+            {label.slice(0, 1)}
+          </span>
         ))}
       {name && <b>{label}</b>}
     </>
@@ -239,9 +244,24 @@ export function CommentsCard({
   }
 
   const headerMenu: MenuItem[] = [
+    ...(pageFiles
+      ? [
+          {
+            label: t('comments.allPages'),
+            checked: !onlyPage,
+            onSelect: () => setOnlyPage(false),
+          },
+          {
+            label: t('comments.thisPage'),
+            checked: onlyPage,
+            onSelect: () => setOnlyPage(true),
+          },
+        ]
+      : []),
     {
       label: t('comments.copyAllOpen', { count: open.length }),
       icon: Copy01Icon,
+      divider: !!pageFiles,
       disabled: open.length === 0,
       onSelect: copyAllOpen,
     },
@@ -435,7 +455,7 @@ export function CommentsCard({
             variant="tray"
             size="sm"
             kind="tabs"
-            fullWidth={!pageFiles}
+            fullWidth
             value={tab}
             onChange={onTab}
             options={[
@@ -443,38 +463,6 @@ export function CommentsCard({
               { value: 'resolved', label: t('comments.resolvedTab'), count: resolved.length },
             ]}
           />
-          {pageFiles && (
-            <span className="k-vt-bar__acts">
-              <Dropdown
-                align="end"
-                items={[
-                  {
-                    label: t('comments.allPages'),
-                    checked: !onlyPage,
-                    onSelect: () => setOnlyPage(false),
-                  },
-                  {
-                    label: t('comments.thisPage'),
-                    checked: onlyPage,
-                    onSelect: () => setOnlyPage(true),
-                  },
-                ]}
-                trigger={({ open: menuOpen, toggle }) => (
-                  <button
-                    type="button"
-                    aria-label={t('comments.filter')}
-                    title={t('comments.filter')}
-                    aria-expanded={menuOpen}
-                    data-on={onlyPage || undefined}
-                    onClick={toggle}
-                    className="k-vt-icon k-vt-filter"
-                  >
-                    <Icon icon={FilterHorizontalIcon} size={15} />
-                  </button>
-                )}
-              />
-            </span>
-          )}
         </div>
       )}
       <div ref={box} role="list" className="k-vt-list">
@@ -517,8 +505,31 @@ function ThreadRow({
   const now = useNow()
   const first = thread.comments[0]
   const reply = thread.comments.length > 1 ? thread.comments.at(-1) : null
+  const replySession = useSessionsStore((s) =>
+    reply?.author.session ? (s.byId[reply.author.session] ?? null) : null,
+  )
+  const replyAuthor = reply
+    ? reply.author.session === null
+      ? t('comments.you')
+      : replySession
+        ? agentName(replySession.agentId, hostOfSession(replySession))
+        : t('comments.agent')
+    : null
   const when = thread.comments.at(-1)?.createdAt
-  const where = anchorLabel(thread.anchor)
+  // Drop repetitive "just now" labels on fresh comments; show time once at least a minute has passed.
+  const timeText = when !== undefined && now - when >= 60_000 ? longAgo(when, now) : ''
+  const rawWhere = anchorLabel(thread.anchor)
+  const spotChanged =
+    thread.anchor.missing &&
+    (state.kind === 'changed' ||
+      state.kind === 'changing' ||
+      state.kind === 'needsReply' ||
+      state.kind === 'waiting')
+  const where = spotChanged
+    ? t('comments.spotChanged')
+    : state.kind === 'gone' || thread.anchor.missing
+      ? t('comments.state.gone')
+      : rawWhere
 
   return (
     <div
@@ -540,80 +551,78 @@ function ThreadRow({
       }}
       className="k-vt-row"
     >
-      <span className="k-vt-row__meta">
-        <CommentPinChip n={n} state={pinState} held={held} />
-        {first && <Writer comment={first} mark={false} />}
-        {when !== undefined && <span className="k-vt-row__time">{longAgo(when, now)}</span>}
-        <span
-          className="k-vt-row__act"
-          onClick={(event) => event.stopPropagation()}
-          onKeyDown={(event) => event.stopPropagation()}
-        >
-          {onQuickResolve && (
-            <button
-              type="button"
-              aria-label={t('comments.looksGood')}
-              title={t('comments.looksGood')}
-              onClick={onQuickResolve}
-              className="k-vt-icon"
-            >
-              <Icon icon={Tick02Icon} size={14} />
-            </button>
-          )}
-          {onQuickDelete && (
-            <button
-              type="button"
-              aria-label={t('comments.delete')}
-              title={t('comments.delete')}
-              onClick={onQuickDelete}
-              className="k-vt-icon k-vt-icon--danger"
-            >
-              <Icon icon={Delete02Icon} size={14} />
-            </button>
-          )}
-          {onReopen && (
-            <button
-              type="button"
-              aria-label={t('comments.reopen')}
-              title={t('comments.reopen')}
-              onClick={onReopen}
-              className="k-vt-icon"
-            >
-              <Icon icon={RotateLeft01Icon} size={14} />
-            </button>
-          )}
-          {menuItems.length > 0 && (
-            <Dropdown
-              align="end"
-              items={menuItems}
-              trigger={({ open, toggle }) => (
-                <button
-                  type="button"
-                  aria-label={t('viewer.more')}
-                  title={t('viewer.more')}
-                  aria-expanded={open}
-                  onClick={toggle}
-                  className="k-vt-icon"
-                >
-                  <Icon icon={MoreHorizontalIcon} size={14} />
-                </button>
-              )}
-            />
-          )}
+      <CommentPinChip n={n} state={pinState} held={held} />
+      <div className="k-vt-row__body">
+        {first && <p className="k-vt-row__text">{first.body}</p>}
+        {reply && replyAuthor && (
+          <p className="k-vt-row__reply">
+            <b>{replyAuthor}：</b>
+            {reply.body}
+          </p>
+        )}
+        <span className="k-vt-row__foot">
+          <span className="k-vt-row__where" title={rawWhere}>
+            {where}
+          </span>
+          {timeText && <span className="k-vt-row__time">{timeText}</span>}
         </span>
-      </span>
-      {first && <p className="k-vt-row__text">{first.body}</p>}
-      {reply && (
-        <span className="k-vt-row__reply">
-          <Writer comment={reply} name={false} />
-          <span>{reply.body}</span>
-        </span>
-      )}
-      <span className="k-vt-row__foot">
-        <span className="k-vt-row__where" title={where}>
-          {where}
-        </span>
-        {state.kind === 'gone' && <StateTag state={state} />}
+      </div>
+      <span
+        className="k-vt-row__act"
+        onClick={(event) => event.stopPropagation()}
+        onKeyDown={(event) => event.stopPropagation()}
+      >
+        {onQuickResolve && (
+          <button
+            type="button"
+            aria-label={t('comments.looksGood')}
+            title={t('comments.looksGood')}
+            onClick={onQuickResolve}
+            className="k-vt-icon"
+          >
+            <Icon icon={Tick02Icon} size={14} />
+          </button>
+        )}
+        {onQuickDelete && (
+          <button
+            type="button"
+            aria-label={t('comments.delete')}
+            title={t('comments.delete')}
+            onClick={onQuickDelete}
+            className="k-vt-icon k-vt-icon--danger"
+          >
+            <Icon icon={Delete02Icon} size={14} />
+          </button>
+        )}
+        {onReopen && (
+          <button
+            type="button"
+            aria-label={t('comments.reopen')}
+            title={t('comments.reopen')}
+            onClick={onReopen}
+            className="k-vt-icon"
+          >
+            <Icon icon={RotateLeft01Icon} size={14} />
+          </button>
+        )}
+        {menuItems.length > 0 && (
+          <Dropdown
+            align="end"
+            items={menuItems}
+            trigger={({ open, toggle }) => (
+              <button
+                type="button"
+                aria-label={t('viewer.more')}
+                title={t('viewer.more')}
+                aria-expanded={open}
+                onClick={toggle}
+                className="k-vt-icon"
+              >
+                <Icon icon={MoreHorizontalIcon} size={14} />
+              </button>
+            )}
+          />
+        )}
       </span>
     </div>
   )

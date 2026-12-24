@@ -672,6 +672,7 @@ export const HOST_METHODS_CLOSED = {
     'artifacts.commentBatches',
     'artifacts.startCommentBatch',
     'artifacts.stopCommentBatch',
+    'artifacts.reconcileCommentBatch',
     'artifacts.dismissCommentBatch',
     'artifacts.view',
     'artifacts.seen',

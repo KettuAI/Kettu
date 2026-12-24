@@ -59,6 +59,7 @@ import {
   isBotHostProjectMode,
   BOT_MAX_TARGETS,
 } from '@shared/bots'
+import { parseCommentBatchMessage, type CommentBatchMessage } from '@shared/artifact-comments'
 import {
   type FromSession,
   parseFromSession,
@@ -1232,6 +1233,12 @@ export function sessionsValidators(
           `comments must be a count from 1 and a text of 1 to ${QUEUED_COMMENTS_TEXT} characters`,
         )
       }
+      let commentBatch: CommentBatchMessage | undefined
+      if (o.commentBatch !== undefined) {
+        const parsed = parseCommentBatchMessage(o.commentBatch)
+        if (!parsed) throw invalidParams('commentBatch must be a valid artifact comment batch')
+        commentBatch = parsed
+      }
       const language = optionalLanguageTag(o)
       return {
         sessionId: sessionId(o),
@@ -1239,6 +1246,7 @@ export function sessionsValidators(
         ...(o.comments === undefined
           ? {}
           : { comments: { count: o.comments.count, text: o.comments.text } }),
+        ...(commentBatch !== undefined ? { commentBatch } : {}),
         ...(language !== undefined ? { language } : {}),
         ...optionalRequestId(o),
       }

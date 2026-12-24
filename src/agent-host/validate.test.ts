@@ -3190,6 +3190,9 @@ describe('comment and direct edit requests', () => {
       }),
     )
     expect(posix['artifacts.stopCommentBatch']({ id, batchId: bat })).toEqual({ id, batchId: bat })
+    expect(
+      posix['artifacts.reconcileCommentBatch']({ id, batchId: bat, requestId: 'req-1' }),
+    ).toEqual({ id, batchId: bat, requestId: 'req-1' })
     expect(posix['artifacts.dismissCommentBatch']({ id, batchId: bat })).toEqual({
       id,
       batchId: bat,

@@ -1,3 +1,8 @@
+/* Prevent nested viewer iframes from swallowing pointermove/pointerup during pin repin drags. */
+html[data-pin-dragging] iframe {
+  pointer-events: none !important;
+}
+
 /* Shared 7-state comment pins, cluster badges, hover peek cards, and drag ghosts.
    Uses only Kettu design tokens (no raw color literals). */
 
@@ -10,7 +15,7 @@
   height: calc(22px * var(--ui-scale));
   padding: 0 5px;
   border: 1.5px solid var(--bg-surface);
-  border-radius: 999px;
+  border-radius: 11px 11px 11px 3px;
   background: var(--fill-ink);
   color: var(--bg-surface);
   font-size: calc(11px * var(--ui-scale));
@@ -81,30 +86,30 @@
 .k-cpin[data-state='asks']::after {
   content: '';
   position: absolute;
-  top: -2px;
-  right: -2px;
-  width: 7px;
-  height: 7px;
+  top: -3px;
+  right: -3px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   background: var(--attention-dot);
   box-shadow: 0 0 0 1.5px var(--bg-surface);
   pointer-events: none;
 }
 
-/* 5. Agent changed, ready to review — blue border + micro check badge */
+/* 5. Agent changed, ready to review — blue border + top-right micro check badge */
 .k-cpin[data-state='changed'] {
   background: var(--bg-surface);
-  color: var(--control-on);
+  color: var(--text-primary);
   border-color: var(--control-on);
 }
 .k-cpin__ok {
   position: absolute;
-  right: -4px;
-  bottom: -4px;
+  top: -6px;
+  right: -6px;
   display: inline-grid;
   place-items: center;
-  width: 12px;
-  height: 12px;
+  width: 13px;
+  height: 13px;
   border-radius: 50%;
   background: var(--control-on);
   color: var(--on-fill);
@@ -175,20 +180,27 @@
 
 /* Gathered cluster pin */
 .k-cpin--cluster {
-  padding: 0 7px;
-  background: var(--fill-ink);
-  color: var(--bg-surface);
-  border-color: var(--bg-surface);
+  width: auto;
+  padding: 0 8px;
+  border-radius: 11px 11px 11px 3px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+  box-shadow:
+    0 0 0 1px var(--border-subtle),
+    3px -3px 0 -1px var(--bg-surface),
+    3px -3px 0 0 var(--border-strong),
+    var(--elevation-float);
   font-size: calc(11px * var(--ui-scale));
   white-space: nowrap;
 }
 
-/* Inline chip variant for right card rows (static position, compact size) */
+/* Inline chip variant for right card rows (static position, matching droplet shape) */
 .k-cpin--chip {
   position: relative;
   flex: none;
-  min-width: calc(20px * var(--ui-scale));
-  height: calc(20px * var(--ui-scale));
+  min-width: calc(22px * var(--ui-scale));
+  height: calc(22px * var(--ui-scale));
   box-shadow: none;
   cursor: default;
 }
@@ -196,16 +208,16 @@
   transform: none;
 }
 
-/* Hover peek card */
+/* Hover peek card (uses global tokens so it renders identically when portaled to body) */
 .k-cpeek {
   position: fixed;
   z-index: var(--layer-menu);
-  max-width: 248px;
-  padding: 8px 10px;
+  max-width: 264px;
+  padding: 9px 12px 10px;
   border-radius: var(--radius-card);
-  background: var(--card);
+  background: var(--bg-surface);
   box-shadow:
-    0 0 0 0.5px var(--line-strong),
+    0 0 0 0.5px var(--border-strong),
     var(--elevation-popover);
   pointer-events: none;
   display: grid;
@@ -213,17 +225,17 @@
 }
 .k-cpeek__where {
   font-size: var(--text-caption);
-  color: var(--muted);
+  color: var(--text-tertiary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .k-cpeek__text {
   font-size: var(--text-small);
-  line-height: 1.4;
-  color: var(--ink);
+  line-height: 1.45;
+  color: var(--text-primary);
   display: -webkit-box;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
   overflow-wrap: anywhere;
@@ -231,10 +243,10 @@
 .k-cpeek__reply {
   margin-top: 2px;
   padding-top: 4px;
-  border-top: 0.5px solid var(--line);
+  border-top: 0.5px solid var(--border-subtle);
   font-size: var(--text-caption);
-  line-height: 1.35;
-  color: var(--muted);
+  line-height: 1.4;
+  color: var(--text-secondary);
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;

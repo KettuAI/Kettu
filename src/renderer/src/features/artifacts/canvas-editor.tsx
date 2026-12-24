@@ -1684,6 +1684,7 @@ export const CanvasEditor = memo(function CanvasEditor({
         {!focused && (
           <CanvasCommentPins
             pages={pages}
+            docPages={doc?.pages}
             controls={controls}
             stage={stage}
             version={version}

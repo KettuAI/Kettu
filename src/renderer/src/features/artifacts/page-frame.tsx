@@ -259,6 +259,50 @@ export function PageFrame({
           loaded && 'opacity-100',
         )}
       />
+      {(() => {
+        const pagePath = scrollTarget?.page
+          ? normalizeArtifactScrollPage(scrollTarget.page)
+          : ARTIFACT_ENTRY
+        const draftArea =
+          surface.draftAnchor?.area && surface.draftAnchor.path === pagePath
+            ? surface.draftAnchor.area
+            : null
+        const focusId = surface.activeThreadId ?? surface.hoveredThreadId
+        const focusThread = focusId
+          ? (surface.threads ?? []).find(
+              (th) => th.id === focusId && th.anchor.path === pagePath && th.anchor.area,
+            )
+          : null
+        const area = draftArea ?? focusThread?.anchor.area ?? null
+        if (!area) return null
+        return (
+          <>
+            <div
+              aria-hidden
+              className={draftArea ? 'k-carea k-carea--live' : 'k-carea'}
+              style={{
+                left: `${area.x * 100}%`,
+                top: `${area.y * 100}%`,
+                width: `${area.w * 100}%`,
+                height: `${area.h * 100}%`,
+              }}
+            />
+            {draftArea && (
+              <span
+                aria-hidden
+                className="k-cpin"
+                data-active=""
+                style={{
+                  left: `calc(${(area.x + area.w) * 100}% - 3px)`,
+                  top: `calc(${area.y * 100}% - 20px)`,
+                }}
+              >
+                {(surface.threads?.length ?? 0) + 1}
+              </span>
+            )}
+          </>
+        )
+      })()}
       {mode && driven.frame && (
         <PickLayer
           frame={driven.frame}
