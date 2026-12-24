@@ -71,6 +71,7 @@ import type { IdleRelease } from '../idle-release'
 import type { RoutineSessionHooksRef } from '../routines/hooks'
 import type { SessionStart } from '../turn-origin'
 import type { SendsFile } from '../sends'
+import type { TurnSender as LiveTurnSender } from './live'
 import type { TurnSender } from './outside-turns'
 import type { TaskSessionHooksRef } from '../workflow/engine'
 import type { StepPathsGit } from '../workflow/step-paths'
@@ -528,6 +529,8 @@ export interface SessionManagerDeps {
   computerUseEnabled?(): boolean
   /** The paired device an open port serves, null for a window's; without it every port is one. */
   portDevice?(portId: string): PortDevice | null
+  /** The paired desktop app whose browser a session uses now; null when it uses none. */
+  browserInUse?(sessionId: string): LiveTurnSender | null
   /** Whether at least one full local desktop window port is connected to this host. */
   hasLocalPort?(): boolean
   /** Where threads are stored; without it every session opens through its agent. */

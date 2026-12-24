@@ -264,8 +264,10 @@ import { MAIN_BROWSER_SOURCE, SessionBrowserTabs } from './browser-tabs'
 import {
   answerOf,
   BROWSER_GONE,
+  browserInUse,
   browserTarget,
   DeviceBrowserCalls,
+  routeOfTarget,
   SessionBrowserRoutes,
   shouldBindBrowserRoute,
   type BrowserRoute,
@@ -3514,6 +3516,8 @@ export class AgentHost {
       },
       portOpen: (portId) => this.hub.has(portId),
       portDevice: (portId) => this.hub.deviceOf(portId),
+      browserInUse: (id) =>
+        browserInUse(this.sessions.browserSender(id), this.hub, this.browserRoutes.get(id)),
       hasLocalPort: () => this.hub.hasLocalWindowPort(),
       threads: this.threads,
       agentFile: (sessionId, file) =>
@@ -9647,7 +9651,7 @@ export class AgentHost {
     if (target.kind === 'gone') {
       return { error: { code: 'unavailable', message: BROWSER_GONE } }
     }
-    const routeForCall = this.routeForBrowserTarget(target)
+    const routeForCall = routeOfTarget(target, this.hub, this.options.hasMainBrowser === true)
     const left = this.browserTurns.used(caller, page, target)
     if (left) this.tellTurnEnded(page, left)
     const asking = request.tool === 'browser_ask_user'
@@ -9808,17 +9812,6 @@ export class AgentHost {
       this.options.hasMainBrowser === true,
       this.browserRoutes.get(page),
     )
-  }
-
-  private routeForBrowserTarget(
-    target: Exclude<BrowserTarget, { kind: 'gone' }>,
-  ): BrowserRoute | null {
-    if (target.kind === 'main') {
-      return this.options.hasMainBrowser === true ? { kind: 'main' } : null
-    }
-    const device = this.hub.deviceOf(target.portId)
-    if (!device?.browser) return null
-    return { kind: 'device', deviceId: device.id, portId: target.portId }
   }
 
   private bindBrowserRouteFromSource(page: string, source: string): void {
