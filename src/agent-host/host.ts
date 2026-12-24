@@ -264,8 +264,10 @@ import { MAIN_BROWSER_SOURCE, SessionBrowserTabs } from './browser-tabs'
 import {
   answerOf,
   BROWSER_GONE,
+  browserInUse,
   browserTarget,
   DeviceBrowserCalls,
+  routeOfTarget,
   SessionBrowserRoutes,
   shouldBindBrowserRoute,
   type BrowserRoute,
@@ -362,6 +364,7 @@ import {
   ExtensionTools,
 } from './marketplace/extension-tools'
 import { BotManager } from './bots/manager'
+import { dropAddedWorkspaces } from './bots/own-workspace'
 import { resultsSinceMessage } from './bots/routine-results'
 import type { BotRecordStore } from './bots/records/calls'
 import { pinnedConnect } from '../remote-host/relay-net'
@@ -596,6 +599,7 @@ import {
   type AgentsFile,
   type AgentUpdatesFile,
   type JsonFile,
+  type ProjectRecord,
   type RegistryListingFile,
   type HarnessManifestFile,
   type LogFn,
@@ -3512,6 +3516,8 @@ export class AgentHost {
       },
       portOpen: (portId) => this.hub.has(portId),
       portDevice: (portId) => this.hub.deviceOf(portId),
+      browserInUse: (id) =>
+        browserInUse(this.sessions.browserSender(id), this.hub, this.browserRoutes.get(id)),
       hasLocalPort: () => this.hub.hasLocalWindowPort(),
       threads: this.threads,
       agentFile: (sessionId, file) =>
@@ -4263,14 +4269,8 @@ export class AgentHost {
       addProject: (folderPath) => this.projects.add(folderPath),
       removeProject: async (projectPath) => {
         const record = this.projects.findPrimary(projectPath)
-        if (!record) return false
-        const ownedExtraFolders = (record.folders ?? []).filter(
-          (folder) => this.projects.find(folder) === record,
-        )
-        await this.autofix.removeProject(record.path, ownedExtraFolders)
-        this.projects.remove(record)
-        this.options.send({ type: 'host:media-revoke', sessionId: null })
-        return true
+        if (record) await this.dropProject(record)
+        return record !== undefined
       },
       agents: () => this.agents.statuses(),
       agentOptions: (agentId) => this.agentOptions.get(agentId),
@@ -5190,6 +5190,8 @@ export class AgentHost {
       host.agentInbox.load(),
     ])
     host.sessionsLoaded = true
+    const { userDataPath, platform } = options
+    await dropAddedWorkspaces(host.projects, host.sessions, userDataPath, platform)
     host.agentProvidersData = loadedAgentProviders
     // Before anything starts a session, so the agents plugins added are there.
     const startedUp = Promise.withResolvers<void>()
@@ -9649,7 +9651,7 @@ export class AgentHost {
     if (target.kind === 'gone') {
       return { error: { code: 'unavailable', message: BROWSER_GONE } }
     }
-    const routeForCall = this.routeForBrowserTarget(target)
+    const routeForCall = routeOfTarget(target, this.hub, this.options.hasMainBrowser === true)
     const left = this.browserTurns.used(caller, page, target)
     if (left) this.tellTurnEnded(page, left)
     const asking = request.tool === 'browser_ask_user'
@@ -9810,17 +9812,6 @@ export class AgentHost {
       this.options.hasMainBrowser === true,
       this.browserRoutes.get(page),
     )
-  }
-
-  private routeForBrowserTarget(
-    target: Exclude<BrowserTarget, { kind: 'gone' }>,
-  ): BrowserRoute | null {
-    if (target.kind === 'main') {
-      return this.options.hasMainBrowser === true ? { kind: 'main' } : null
-    }
-    const device = this.hub.deviceOf(target.portId)
-    if (!device?.browser) return null
-    return { kind: 'device', deviceId: device.id, portId: target.portId }
   }
 
   private bindBrowserRouteFromSource(page: string, source: string): void {
@@ -10588,6 +10579,13 @@ export class AgentHost {
     return this.gitCall((g) => run(g, canonical))
   }
 
+  private async dropProject(record: ProjectRecord): Promise<void> {
+    const owned = (record.folders ?? []).filter((folder) => this.projects.find(folder) === record)
+    await this.autofix.removeProject(record.path, owned)
+    this.projects.remove(record)
+    this.options.send({ type: 'host:media-revoke', sessionId: null })
+  }
+
   /**
    * Refuses a canonical folder that is not a registered project folder, a repository found inside
    * one, a scratch folder or a worktree a session works in: files, git and media are read nowhere
@@ -11301,12 +11299,7 @@ export class AgentHost {
       'projects.remove': async ({ path }) => {
         const record = projects.matchPrimary(path)
         await sessions.removeProject(record.path, record.folders)
-        const ownedExtraFolders = (record.folders ?? []).filter(
-          (folder) => projects.find(folder) === record,
-        )
-        await this.autofix.removeProject(record.path, ownedExtraFolders)
-        projects.remove(record)
-        this.options.send({ type: 'host:media-revoke', sessionId: null })
+        await this.dropProject(record)
       },
       'projects.archive': async ({ path }) => {
         const record = projects.matchPrimary(path)

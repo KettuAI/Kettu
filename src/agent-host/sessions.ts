@@ -412,6 +412,7 @@ import type { RoutineAnswer, RoutineAsk } from './routines/tools'
 import type { McpAnswer, McpAsk } from './marketplace/mcp-tools'
 import type { ExtensionAnswer, ExtensionAsk } from './marketplace/extension-tools'
 import { chatTurnOf, channelDataBlocks, senderBlock, type ChatTurn } from './bots/channel-chats'
+import { isInBotWorkspace } from './bots/own-workspace'
 import {
   checksPassed,
   CHECKS_FAILED_TEXT,
@@ -1002,6 +1003,8 @@ import { PluginRequests } from './sessions/plugin-requests'
 import { requestFacts, type PluginRoute } from './plugin-runtime/hooks'
 import { PluginRouting, type RoutedAccount } from './sessions/plugin-routing'
 import { PluginSteering } from './sessions/plugin-steering'
+import { FollowedBrowser } from './sessions/followed-browser'
+import type { StartFromToolParams } from './sessions/start-from-tool'
 import {
   opensWithSlash,
   steerRequeueContent,
@@ -1471,6 +1474,7 @@ export class SessionManager {
   private readonly outsideTurns: OutsideTurns
   /** What plugins do with sessions. */
   readonly steering: PluginSteering
+  private readonly followedBrowser: FollowedBrowser
   private readonly pluginRequests: PluginRequests
   readonly pluginRouting: PluginRouting
   private toolPlugins = false
@@ -1991,6 +1995,14 @@ export class SessionManager {
           ],
         }),
     })
+    this.followedBrowser = new FollowedBrowser({
+      pageRecord: (id) => {
+        const page = this.browserSession(id)
+        return page === null ? null : this.recordOf(page)
+      },
+      cameThroughChannel: (id) => this.cameThroughChannel(id),
+      browserInUse: (id) => this.deps.browserInUse?.(id) ?? null,
+    })
     this.steering = new PluginSteering({
       deps: this.deps,
       hold: (id) => this.pluginHold(id),
@@ -2362,7 +2374,7 @@ export class SessionManager {
   /** Who sent the session's latest interactive turn, which its browser calls go to; null for none in memory. */
   browserSender(sessionId: string): TurnSender | null {
     const live = this.live.get(sessionId)
-    return live?.sender ?? live?.lastBrowserSender ?? null
+    return live?.sender ?? live?.lastBrowserSender ?? live?.followedBrowser ?? null
   }
 
   /** The project of the session whose page a browser call drives, or null when it has none. */
@@ -3668,7 +3680,7 @@ export class SessionManager {
     return false
   }
 
-  private *allRecords(): IterableIterator<SessionRecord> {
+  *allRecords(): IterableIterator<SessionRecord> {
     yield* this.records.values()
     for (const live of this.live.values()) yield live.record
   }
@@ -10802,6 +10814,7 @@ export class SessionManager {
       activity: new ToolActivity(),
       sender: null,
       lastBrowserSender: null,
+      followedBrowser: null,
       failure: null,
       signInNotices: [],
       unread: this.persistedUnread(record),
@@ -14149,6 +14162,8 @@ export class SessionManager {
       currentBranch?: boolean
       /** Set false to skip adding the folder to the main sidebar project list (used by Bot extra folders). */
       registerProject?: boolean
+      /** No project was named, so it works where its starter does. */
+      inStarterFolder?: boolean
       /**
        * Optional authorized grant roots that must contain the resolved `projectPath` via realpath
        * (enforced for remote Bot subdirectory dispatches to prevent symlink escapes).
@@ -14161,6 +14176,8 @@ export class SessionManager {
        * ceiling of a detached top-level session without persisting `startedBy`.
        */
       modeStarterId?: string
+      /** Internal: the desktop app its starter's browser is in, whose browser it uses too. */
+      followedBrowser?: TurnSender | null
       /** Internal: the session that starts it came through a channel, read when it asked. */
       startedOutside?: boolean
       /** The client's id of this start: a retry with it gets the same session. */
@@ -14398,7 +14415,9 @@ export class SessionManager {
         requestedExistingWorktree.path,
       )
     }
-    if (!isScratch && params.registerProject !== false) {
+    const staysOut =
+      params.inStarterFolder === true && (await isInBotWorkspace(projectPath, this.deps))
+    if (!isScratch && params.registerProject !== false && !staysOut) {
       await projects.add(projectPath)
     }
     const projectOwner =
@@ -14554,6 +14573,7 @@ export class SessionManager {
     const externalConfigChanged =
       (await agents.syncExternalConfig?.(params.agentId, projectPath)) === true
     const live = this.makeLive(record, false, 'starting')
+    live.followedBrowser = params.followedBrowser ?? null
     if (externalConfigChanged) live.externalConfigChanged = true
     if (Object.keys(options).length > 0) {
       live.explicitStartKeys = new Set(Object.keys(options))
@@ -18481,8 +18501,9 @@ export class SessionManager {
       return this.open(sessionId, images, digest)
     if (page) {
       if (!isEmptyStoredThread(record, page.entries, page.from, page.older)) {
-        // A program outside Kettu holds the session or wrote to it: it comes back through its revive.
-        if ((await this.outsideState(record)) === 'current') {
+        // Through its revive when a program outside Kettu has it, or entries are to be taken back.
+        const kept = !this.runningTurns.takesBack(record)
+        if (kept && (await this.outsideState(record)) === 'current') {
           const hydrated = await this.hydratePage(sessionId, page)
           await this.botTargets.persistStaleBotTargetCards(record, hydrated?.entries)
           if (this.live.has(sessionId) || !this.has(sessionId)) {
@@ -42264,33 +42285,7 @@ export class SessionManager {
    * Full access) unless a narrower mode is requested, and never escalates above it; across
    * projects or hosts, Full access is never carried over automatically.
    */
-  async startFromTool(
-    callerId: string,
-    params: {
-      prompt: string
-      title?: string
-      agentId?: AgentId
-      mode?: string
-      options: Record<string, string | boolean>
-      report: boolean
-      /** A role to start as, by its reference. */
-      role?: string
-      /** Optional target project path; null creates a no-project scratch session. */
-      projectPath?: string | null
-      /** Optional target host identity. */
-      targetHostId?: string
-      /** Optional: start the new session in an isolated git worktree (when not sharing parent worktree). */
-      worktree?: boolean
-      /** Optional explicit sub-repository paths or names selected for a multi-repo worktree. */
-      repositories?: string[]
-      /** Optional explicit base branch/ref for the new worktree. */
-      baseBranch?: string
-      /** Start an independent top-level session with no parent/startedBy or report chain. */
-      detach?: boolean
-      /** 外部 MCP 发起时的来源展示名（写入会话 `from.title`）。 */
-      externalTitle?: string
-    },
-  ): Promise<string> {
+  async startFromTool(callerId: string, params: StartFromToolParams): Promise<string> {
     if (isExternalStarter(callerId) || isPluginStarter(callerId)) {
       if (params.detach === true) {
         throw invalidParams('detach: true is not allowed for external MCP callers')
@@ -42392,6 +42387,7 @@ export class SessionManager {
       agentId,
       projectPath: resolvedTarget,
       ...(!detached && sameProject && sameHost ? { parentId: callerId } : {}),
+      inStarterFolder: params.projectPath === undefined,
       ...(existingWorktree ? { existingWorktree } : {}),
       options,
       prompt: [{ type: 'text', text: params.prompt }],
@@ -42402,6 +42398,7 @@ export class SessionManager {
       targetHostId,
       from,
       ...(inheritedScope ? { scope: inheritedScope } : {}),
+      ...(detached ? {} : { followedBrowser: this.followedBrowser.of(callerId) }),
       ...(params.worktree && !existingWorktree
         ? {
             worktree: {
@@ -42982,9 +42979,9 @@ export class SessionManager {
       batch.map((item) => ({ ...item, own: false })),
     )
     const now = this.now()
-    let lastEntryId: string | null = null
-    for (const item of batch) {
-      lastEntryId = this.addPrompt(
+    const sent = batch.map((item) => ({
+      item,
+      entryId: this.addPrompt(
         live,
         item.content,
         now,
@@ -42995,13 +42992,13 @@ export class SessionManager {
         undefined,
         undefined,
         { deferTouch: true },
-      )
-    }
+      ),
+    }))
     const wireContent = this.interSessionWireContent(batch)
     const interSessionKind = this.interSessionKindOfBatch(batch)
     this.persist(live)
-    this.startTurn(live, wireContent, now, lastEntryId, null, interSessionKind)
-    if (live.turn) live.turn.took = [...batchIds]
+    this.startTurn(live, wireContent, now, sent.at(-1)!.entryId, null, interSessionKind)
+    if (live.turn) Object.assign(live.turn, { took: [...batchIds], batch: sent })
     this.syncRunningSnapshot()
     return true
   }
@@ -43286,6 +43283,7 @@ export class SessionManager {
         ? this.botWorkFromSession(live.record.bot)
         : undefined)
     const effectiveFrom = givenFrom && this.withOrigin(givenFrom)
+    this.followedBrowser.refresh(live, givenFrom)
     if (canSend(live.thread.session.status)) await this.botLevels.capChat(sessionId)
     const { status } = live.thread.session
     const working = status === 'running' || status === 'awaiting_permission'
@@ -45336,6 +45334,11 @@ export class SessionManager {
     // The sidebar lists only active projects, so restore or re-add the owning project if needed.
     const { projectPath } = record
     const { projects, platform } = this.deps
+    // Never auto-register a Bot workspace or extra folder as a sidebar project on unarchive.
+    const isBotNonProject =
+      record.origin === 'bot_work' ||
+      (record.origin === 'routine' && record.bot !== undefined) ||
+      (await isInBotWorkspace(projectPath, this.deps))
     if (typeof projects.find === 'function') {
       const hasFindPrimary = typeof projects.findPrimary === 'function'
       const explicitOwner =
@@ -45349,9 +45352,6 @@ export class SessionManager {
           : undefined) ??
         projects.find(projectPath) ??
         explicitOwner
-      // Never auto-register a Bot workspace or extra folder as a sidebar project on unarchive.
-      const isBotNonProject =
-        record.origin === 'bot_work' || (record.origin === 'routine' && record.bot !== undefined)
       if (!owner && !this.isScratchRecord(record) && !isBotNonProject) {
         await this.deps.projects.add(projectPath)
       } else if (
@@ -45363,12 +45363,7 @@ export class SessionManager {
       }
     } else {
       const listed = this.owningProjectOf(record) !== undefined
-      if (
-        !listed &&
-        !this.isScratchRecord(record) &&
-        record.origin !== 'bot_work' &&
-        !(record.origin === 'routine' && record.bot !== undefined)
-      ) {
+      if (!listed && !this.isScratchRecord(record) && !isBotNonProject) {
         await this.deps.projects.add(projectPath)
       }
     }
@@ -46807,7 +46802,7 @@ export class SessionManager {
     if (this.stopped) return []
     const previous = this.previousRunning
     this.previousRunning = null
-    this.runningTurns.restore(previous)
+    const restored = this.runningTurns.restore(previous)
     const now = this.now()
 
     const candidates = new Map<string, SessionInterrupted>()
@@ -46876,9 +46871,9 @@ export class SessionManager {
     }
 
     // Before the snapshot goes: what it held is only in the index from here on.
-    if (marked.length > 0) {
+    if (marked.length > 0 || restored) {
       this.saveIndex()
-      await this.deps.file.flush()
+      await this.runningTurns.indexed()
       for (const sessionId of marked) {
         this.touch(sessionId)
       }

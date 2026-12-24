@@ -29,6 +29,8 @@ export interface HarnessFailure {
   /** The command that ran and its last lines; null when the request failed before running. */
   command: string | null
   output: string[]
+  /** Nothing came through the network, so the proxy may help. */
+  network?: boolean
 }
 
 /** The harnesses' updates, once each through the agent `updateAgents` names. */
@@ -90,7 +92,7 @@ export function offerRoute(offer: AgentUpdateOffer): AgentUpdateRoute {
 function failureOf(
   status: AgentStatus,
   error: AgentTaskErrors[AgentId],
-): Pick<HarnessFailure, 'error' | 'retry' | 'command' | 'output'> | null {
+): Pick<HarnessFailure, 'error' | 'retry' | 'command' | 'output' | 'network'> | null {
   const { task } = status
   if (task?.kind === 'update' && task.state === 'failed') {
     // An update with a route is the program's own.
@@ -99,6 +101,7 @@ function failureOf(
       retry: task.method ? 'cli' : 'package',
       command: task.command,
       output: task.progress,
+      ...(task.network ? { network: true } : {}),
     }
   }
   if (!task && error?.kind === 'update') {

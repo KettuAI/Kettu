@@ -603,3 +603,140 @@ describe('cross-device browser route stickiness (#6681)', () => {
     expect(mainBrowserCalls(host.sent)).toHaveLength(0)
   })
 })
+
+describe('the browser of a session start_session made (#10504)', () => {
+  const callOf = (host: TestHost, sessionId: string, callId: number): Promise<BrowserCallAnswer> =>
+    host.host.browserCall({
+      callId,
+      sessionId,
+      tool: 'browser_navigate',
+      args: { url: 'https://example.com/' },
+      projectPath: host.project,
+    })
+  const page = (text: string): BrowserCallAnswer => ({
+    result: { text, value: { url: 'https://example.com/' } },
+  })
+  const start = (
+    host: TestHost,
+    starter: string,
+    params: { detach?: true; projectPath?: null } = {},
+  ): Promise<string> =>
+    host.host.sessions.startFromTool(starter, {
+      prompt: 'Read the title of the page',
+      options: {},
+      report: false,
+      ...params,
+    })
+  /** A host with a session `device` wrote to; without a window, a call main gets has no browser. */
+  const withStarter = async (
+    device: PortDevice,
+    hasMainBrowser = false,
+  ): Promise<{ host: TestHost; port: TestPort; id: string }> => {
+    const host = await startTestHost({ hasMainBrowser })
+    hosts.push(host)
+    const port = host.connect(device)
+    const { id } = await port.request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath: host.project,
+      prompt: [{ type: 'text', text: 'Hand the page check to another session' }],
+    })
+    await port.open(id)
+    await port.untilStatus(id, 'ready')
+    return { host, port, id }
+  }
+  const answeredByMain = async (host: TestHost, sessionId: string, callId: number) => {
+    const call = callOf(host, sessionId, callId)
+    await waitForMainCall(host, callId)
+    answerMainCall(host, callId, {
+      error: { code: 'unavailable', message: BROWSER_UNAVAILABLE },
+    })
+    expect(await call).toMatchObject({ error: { message: BROWSER_UNAVAILABLE } })
+  }
+
+  it('opens in the desktop app its starter used, as a session of its own', async () => {
+    const { host, port: mac, id } = await withStarter(MAC_DEVICE)
+    const child = await start(host, id)
+
+    const call = callOf(host, child, 801)
+    await waitForDeviceCall(mac, 801)
+    const sent = mac.events.find(
+      (event) => event.type === 'browser.call' && event.call.callId === 801,
+    )
+    // Its tabs and allowed sites are kept by this id, and it is held to the same site checks.
+    expect(sent).toMatchObject({ call: { sessionId: child, strictOrigins: false } })
+    expect(sent).not.toHaveProperty('call.allowTab')
+    // The app may ask for the child's page, and another desktop app may not.
+    const linux = host.connect(LINUX_DEVICE)
+    const asked = { sessionId: child, requestId: 1, origin: 'https://example.com' }
+    await expect(linux.request('browser.origin', asked)).rejects.toMatchObject({
+      code: 'forbidden',
+    })
+    await mac.request('browser.origin', asked)
+    await mac.request('browser.answer', { callId: 801, answer: page('Example') })
+    expect(await call).toEqual(page('Example'))
+    expect(mainBrowserCalls(host.sent)).toHaveLength(0)
+  })
+
+  it('says the desktop app is offline, and opens on no other computer', async () => {
+    for (const hasMainBrowser of [false, true]) {
+      const { host, port: mac, id } = await withStarter(MAC_DEVICE, hasMainBrowser)
+      host.connect(LINUX_DEVICE)
+      const child = await start(host, id)
+      mac.disconnect()
+      expect(await callOf(host, child, 811)).toMatchObject({
+        error: { code: 'unavailable', message: expect.stringContaining('offline') },
+      })
+      // A session started while it is away says the same.
+      expect(await callOf(host, await start(host, id), 812)).toMatchObject({
+        error: { code: 'unavailable', message: expect.stringContaining('offline') },
+      })
+      expect(mainBrowserCalls(host.sent)).toHaveLength(0)
+      // Back on another port, it serves the session again.
+      const back = host.connect(MAC_DEVICE)
+      const call = callOf(host, child, 813)
+      await waitForDeviceCall(back, 813)
+      await back.request('browser.answer', { callId: 813, answer: page('Back') })
+      expect(await call).toEqual(page('Back'))
+    }
+  })
+
+  it('moves when its starter writes to it from another desktop app, before it used a browser', async () => {
+    const { host, port: mac, id } = await withStarter(MAC_DEVICE)
+    const child = await start(host, id)
+    const linux = host.connect(LINUX_DEVICE)
+    await linux.open(id)
+    await sendMessageAndWaitReady(linux, id, 'Ask it again')
+    await host.host.sessions.sendFromTool(
+      child,
+      'Read it again',
+      { sessionId: id, title: 'Starter', report: false },
+      false,
+    )
+    const call = callOf(host, child, 821)
+    await waitForDeviceCall(linux, 821)
+    await linux.request('browser.answer', { callId: 821, answer: page('Linux') })
+    expect(await call).toEqual(page('Linux'))
+    expect(mac.events.some((event) => event.type === 'browser.call')).toBe(false)
+  })
+
+  it("goes by the user's own message once they write to it", async () => {
+    const { host, id } = await withStarter(MAC_DEVICE)
+    const child = await start(host, id)
+    const phone = host.connect(PHONE_DEVICE)
+    await phone.open(child)
+    await phone.untilStatus(child, 'ready')
+    await sendMessageAndWaitReady(phone, child, 'Read it again')
+    await answeredByMain(host, child, 831)
+  })
+
+  it('hands no browser on from a phone, to an independent session or to a session further down', async () => {
+    const fromPhone = await withStarter(PHONE_DEVICE)
+    await answeredByMain(fromPhone.host, await start(fromPhone.host, fromPhone.id), 841)
+
+    const { host, port: mac, id } = await withStarter(MAC_DEVICE)
+    await answeredByMain(host, await start(host, id, { detach: true }), 842)
+    const elsewhere = await start(host, id, { projectPath: null })
+    await answeredByMain(host, await start(host, elsewhere), 843)
+    expect(mac.events.some((event) => event.type === 'browser.call')).toBe(false)
+  })
+})

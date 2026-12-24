@@ -4,6 +4,7 @@
 import { createHash } from 'node:crypto'
 import { open, rm } from 'node:fs/promises'
 import type { ReleasedProgram } from '@shared/plugin-native'
+import { downloadFailure } from '../download-failure'
 import { LocalizedError } from '../localized-error'
 
 /** Where GitHub sends the download of a release's file. */
@@ -46,17 +47,20 @@ export async function downloadProgram(
     timer = setTimeout(() => stall.abort(), stallMs)
   }
   const signals = AbortSignal.any([stall.signal, ...(signal ? [signal] : [])])
+  let answer: Response | undefined
   try {
     moved()
     const response = await ask(program.url, options.fetch, signals)
+    answer = response
     await receive(response, program, file, moved, signals)
   } catch (error) {
     await rm(file, { force: true }).catch(() => {})
     if (stall.signal.aborted) throw new LocalizedError({ key: 'plugins.program.stalled' })
     if (error instanceof LocalizedError) throw error
+    const { message, log } = downloadFailure(error, program.url, answer)
     throw new LocalizedError(
-      { key: 'plugins.program.unreachable', params: { reason: (error as Error).message } },
-      { cause: error },
+      { key: 'plugins.program.unreachable', params: { reason: message } },
+      { cause: error, logParams: { reason: log } },
     )
   } finally {
     clearTimeout(timer)

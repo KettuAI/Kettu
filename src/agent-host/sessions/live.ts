@@ -50,6 +50,7 @@ import type { ToolActivity } from '../session-activity'
 import type { TurnScope } from '../session-updates'
 import type { PositionedEntry, StoredBlob } from '../threads/model'
 import type { CacheSample } from '@shared/prompt-cache'
+import type { HeldItem } from './running-file'
 
 /** Bot 汇报/唤醒回合的保守型静默超时监测状态。 */
 export interface SilentStallState {
@@ -78,6 +79,8 @@ export type Failure = (
 export interface TurnSender {
   portId: string
   device: PortDevice | null
+  /** It sent its starter's turn, not one of this session's: only its browser is used. */
+  followed?: true
 }
 
 interface TurnCacheCheck {
@@ -172,6 +175,8 @@ export interface Turn {
   handover?: 'giving' | 'given'
   /** The queued items it took. */
   took?: string[]
+  /** The inter-session items it sends as one, each with its entry in the thread. */
+  batch?: HeldItem[]
   /** 取消请求发出后的阶段耗时追踪记录，在 endTurn/failTurn 收敛时消费并输出日志。 */
   cancelTrace?: TurnCancelTrace
   fallback: ReturnType<typeof setTimeout> | null
@@ -456,6 +461,8 @@ export interface Live {
   sender: TurnSender | null
   /** Last interactive turn sender preserved across internal turns (`portId === null`) for browser routing. */
   lastBrowserSender: TurnSender | null
+  /** The desktop app its starter's browser was in, for a session nobody at a desktop app wrote to. */
+  followedBrowser: TurnSender | null
   failure: Failure | null
   /** The user, or the agent having no such session, settled that the next attach opens a new one. */
   startOver?: boolean

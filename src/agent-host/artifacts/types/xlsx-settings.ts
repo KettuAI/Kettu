@@ -3,7 +3,7 @@
 
 import JSZip from 'jszip'
 import { readText } from '@shared/office-xml'
-import { EXCEL_LAST_ROW, type Workbook, type WorkbookSheet } from '@shared/artifact-sheet'
+import { SHEET_LIMITS, type Workbook, type WorkbookSheet } from '@shared/artifact-sheet'
 import {
   BOOK_PROTECTION,
   isProtection,
@@ -75,9 +75,14 @@ export async function readXlsxSettings(bytes: Uint8Array): Promise<XlsxSettings>
   }
 }
 
-/** The row, from 0, from which on a sheet hides every one Excel has; null when some show. */
+/**
+ * The row, from 0, from which on a sheet's file hides every one Excel has; null when some show. A
+ * sheet has no content past its limit of rows, so hiding any there hides all that follow: listing
+ * them one by one would take as many as a million.
+ */
 export function hiddenToEnd(sheet: WorkbookSheet): number | null {
-  return hiddenSpans(sheet, 'rows').find((span) => span.to === EXCEL_LAST_ROW)?.from ?? null
+  const past = hiddenSpans(sheet, 'rows').find((span) => span.to >= SHEET_LIMITS.rows)
+  return past ? Math.min(past.from, SHEET_LIMITS.rows) : null
 }
 
 export function hasXlsxSettings(book: Workbook): boolean {
