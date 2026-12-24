@@ -296,11 +296,13 @@ jobs:
             fi
             node tools/workflow/mac-stapler.mjs "$1"
           }
-          mount="$(mktemp -d)"
+          # In RUNNER_TEMP, which every job empties: a self-hosted Mac keeps what mktemp makes in its
+          # own folder.
+          mount="$(mktemp -d "$RUNNER_TEMP/dmg.XXXXXX")"
+          unzipped="$(mktemp -d "$RUNNER_TEMP/zip.XXXXXX")"
           hdiutil attach dist/*.dmg -nobrowse -readonly -mountpoint "$mount"
+          trap 'hdiutil detach "$mount" -force' EXIT
           check "$mount/Kettu.app"
-          hdiutil detach "$mount"
-          unzipped="$(mktemp -d)"
           ditto -x -k dist/*.zip "$unzipped"
           check "$unzipped/Kettu.app"
       # No build is released unless it opens and every page of it does: the packaged app is opened

@@ -41,6 +41,7 @@ import {
   type MapperContext,
   type MapperOutput,
 } from '../session-updates'
+import { DEFAULT_EFFORT } from './options'
 import { reportsBackground } from './protocol'
 import type {
   AssistantPart,
@@ -741,8 +742,12 @@ export class SessionMapper {
     const info = ctx.thread.session.subagent
     if (!info || !model) return
     const name = `${model.providerID}/${model.id}`
-    if (info.model === name) return
-    out.patches.push({ op: 'session.update', changes: { subagent: { ...info, model: name } } })
+    const effort = model.variant && model.variant !== DEFAULT_EFFORT ? model.variant : undefined
+    if (info.model === name && info.effort === effort) return
+    out.patches.push({
+      op: 'session.update',
+      changes: { subagent: { ...info, model: name, effort } },
+    })
   }
 
   private appendText(

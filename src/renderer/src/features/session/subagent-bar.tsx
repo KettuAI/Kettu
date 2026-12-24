@@ -4,28 +4,25 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import type { SessionSummary } from '@shared/agent-host'
-import type { SessionView } from '@shared/thread'
-import { AgentDotWrap, AgentMark } from '@renderer/components/agents/agent-mark'
-import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
-import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
+import type { ConfigOption, SessionView } from '@shared/thread'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { backToSession, botOfChatSession } from '@renderer/features/bots/open-bot-chat'
 import { errorMessage, host } from '@renderer/lib/host'
+import { sessionFolder } from '@renderer/lib/session-folder'
 import { agentName } from '@renderer/stores/agents'
 import { openBotSwarm } from '@renderer/stores/bot-panel'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { toggleSidePane, useViewStore } from '@renderer/stores/view'
-import { TrayStyles } from './composer/affect-styles'
-import { ContextButton } from './composer/usage'
-import { SUBAGENT_ICON } from './subagent/icon'
-import { normalizeSubagentModel, subagentModelName } from './subagent/model'
-import { useSessionView } from './use-thread'
-import { AgentWorktreeLine } from './worktree/worktree-tag'
+import { ComposerFoot } from './composer/composer-foot'
+import { subagentRan, useSubagentNames } from './subagent/model'
+
+const NO_CONFIG: ConfigOption[] = []
 
 /**
- * In place of the composer: the agent drives a sub-agent, so you can only stop it or go back. Its
- * context shows under it, where the composer's tray shows a session's.
+ * In place of the composer: the agent drives a sub-agent, so you can only stop it or go back. Under
+ * it is the composer's own tray, with the model the composer would name.
  */
 export function SubagentBar({
   summary,
@@ -36,18 +33,14 @@ export function SubagentBar({
 }) {
   const { t } = useTranslation('session')
   const parent = useSessionsStore((s) => (summary.parentId ? s.byId[summary.parentId] : undefined))
-  const parentConfig = useSessionView(summary.parentId ?? '')?.config
-  const ownModel = normalizeSubagentModel(session?.subagent?.model)
-  const model = subagentModelName(parentConfig, ownModel)
+  const ran = useSubagentNames(summary.parentId, subagentRan(session?.subagent))
   const [stopping, setStopping] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const running = summary.status === 'running' || summary.status === 'awaiting_permission'
   const canStop = running && !!session?.subagent?.canCancel
   const parentTitle = parent ? sessionTitle(parent) : ''
-  const usage = session?.usage && session.usage.size > 0 ? session.usage : null
   const hostId = hostOfSession(summary)
   const agent = agentName(summary.agentId, hostId)
-  const agentDot = useAgentDot(summary.agentId, hostId)
 
   const stop = async () => {
     setStopping(true)
@@ -62,17 +55,9 @@ export function SubagentBar({
   }
 
   return (
-    // The composer's frame and the row under it, so the bar sits where the composer would.
-    <div className="flex flex-col">
+    <div className="ks-bar-tray">
       <div className="ks-bar">
-        <AgentDotWrap color={agentDot} size={16}>
-          <HugeiconsIcon
-            icon={SUBAGENT_ICON}
-            strokeWidth={1.9}
-            aria-hidden
-            className="ks-bar__icon size-4 shrink-0"
-          />
-        </AgentDotWrap>
+        <AgentMark agent={summary.agentId} size={17} hostId={hostId} className="shrink-0" />
         <p className="min-w-0 flex-1 truncate">
           {parent ? (
             <Trans
@@ -137,46 +122,34 @@ export function SubagentBar({
           </Button>
         )}
       </div>
-      <div className="flex min-h-9 items-start gap-2">
-        <div className="flex min-w-0 flex-1 flex-col">
-          {summary.agentWorktree && <AgentWorktreeLine worktree={summary.agentWorktree} />}
-          {error && (
-            <p role="alert" className="animate-in truncate px-2 pt-1 text-xs text-danger fade-in">
-              {error}
-            </p>
-          )}
-        </div>
-        {(usage || model) && (
-          <span className="kettu-tray__group kettu-tray__group--end pt-1">
-            <TrayStyles />
-            {model && (
-              <span className="ui-as-tray-link" data-static="" title={ownModel ?? undefined}>
-                <AgentMark agent={summary.agentId} size={13} hostId={hostId} />
-                <span className="kettu-tray-link__text">{model}</span>
-              </span>
-            )}
-            {usage && (
-              <AgentMarkHost.Provider value={hostId}>
-                <ContextButton
-                  sessionId={summary.id}
-                  agentId={summary.agentId}
-                  idle={!running}
-                  closed={summary.status === 'closed'}
-                  reports={false}
-                  direct={false}
-                  live={false}
-                  usage={usage}
-                  limits={[]}
-                  holding={[]}
-                  account={null}
-                  model={model}
-                  subagent
-                />
-              </AgentMarkHost.Provider>
-            )}
-          </span>
-        )}
-      </div>
+      <ComposerFoot
+        sessionId={summary.id}
+        projectPath={summary.projectPath}
+        folder={sessionFolder(summary)}
+        isBotMain={false}
+        agentWorktree={summary.agentWorktree ?? null}
+        shownError={error}
+        agentId={summary.agentId}
+        limitAgentId={null}
+        agentName={agent}
+        hostId={hostId}
+        config={session?.config ?? NO_CONFIG}
+        agentAccount={null}
+        limitAgentAccount={null}
+        activeRunning={running}
+        starting={summary.status === 'starting'}
+        closed={summary.status === 'closed'}
+        reports={false}
+        direct={false}
+        live={false}
+        estimates={undefined}
+        limitModel={undefined}
+        activeProviderId={null}
+        providerLimitModel={undefined}
+        model={ran.model}
+        subagent
+        ran={ran}
+      />
     </div>
   )
 }

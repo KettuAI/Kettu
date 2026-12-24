@@ -82,8 +82,8 @@ function DeliveryCard({ entry, className }: { entry: Delivery; className?: strin
   const openWork = (pane?: 'git'): void => {
     if (!entry.sessionId) return
     openSession(entry.sessionId, projectPath)
-    // A delivered change is committed, so it shows on Commits rather than Changes.
-    if (pane) openGitPane(projectPath, { tab: 'commits', panel: entry.sessionId })
+    // A delivered change is committed, so it shows on History rather than Changes.
+    if (pane) openGitPane(projectPath, { tab: 'history', panel: entry.sessionId })
   }
 
   return (

@@ -2896,6 +2896,8 @@ export type BotRemoteAnswer =
       /** `unsure`: a message sent again did not go, since its computer cannot tell a repeat. */
       code: 'offline' | 'timeout' | 'not_found' | 'outdated' | 'unsure' | 'failed'
       message: string
+      /** No answer came because macOS paused the app that holds the connections. */
+      paused?: true
       /** The computer was not connected, so the call never left this one. */
       unsent?: true
     }

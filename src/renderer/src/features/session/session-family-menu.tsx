@@ -18,8 +18,7 @@ import type { SessionSummary } from '@shared/agent-host'
 import type { SessionUsage } from '@shared/thread'
 import { archiveCompletedSubsessions, unarchiveSession } from '@renderer/app/actions'
 import { Icon } from '@renderer/components/affect/app-shell'
-import { AgentDotWrap, AgentMark } from '@renderer/components/agents/agent-mark'
-import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Button } from '@renderer/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { Spinner } from '@renderer/components/ui/spinner'
@@ -35,12 +34,16 @@ import { hostOfSession, sessionTitle } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { setFamilyFinishedExpanded, useViewStore } from '@renderer/stores/view'
 import { useHeaderChip } from './header-chip'
-import { SUBAGENT_ICON } from './subagent/icon'
+import { SUBAGENTS_ICON } from './subagent/icon'
+import { useSubagentNames } from './subagent/model'
+import { useLoadSubagent, useSubagentDigest } from './subagent/progress'
+import { SubagentRanText } from './subagent/ran'
 import { BackgroundDots, TurnDots } from './turn-dots'
 import {
   FINISHED_FILTER_THRESHOLD,
   FINISHED_PAGE_SIZE,
   archivableFinishedCount,
+  contextShare,
   currentAndAncestorIds,
   familyCostRollupSubtitle,
   familyEstimatedCostNotes,
@@ -55,13 +58,13 @@ import {
   isFinishedSubagent,
   mergeFamilyUsageSources,
   paginateFinishedSubagents,
+  parentChipText,
   partitionFamilyMembers,
   rollupFamilyUsage,
+  runningText,
   selectFamilyMember,
   summarizeFamilyTrigger,
-  type FamilyActivity,
   type FamilyMemberStatus,
-  type FamilyTriggerSummary,
   type MemberUsageState,
   type SessionFamily,
   type SessionFamilyMember,
@@ -70,29 +73,12 @@ import {
 /** Max visual nesting depth for indentation inside the family list. */
 const MAX_INDENT_DEPTH = 3
 
-function parentChipText(t: TFunction<'session'>, summary: FamilyTriggerSummary): string {
-  switch (summary.tone) {
-    case 'waiting':
-      return t('sessionFamily.activity.waiting', { count: summary.primaryCount })
-    case 'running':
-      return t('sessionFamily.activity.running', { count: summary.primaryCount })
-    case 'background':
-      return t('sessionFamily.activity.active', { count: summary.primaryCount })
-    case 'error':
-      return t('sessionFamily.activity.error', { count: summary.primaryCount })
-    case 'subagents':
-      return t('sessionFamily.subagentCount', { count: summary.primaryCount })
-    case 'default':
-      return t('sessionFamily.subSessionCount', { count: summary.primaryCount })
-  }
-}
-
 /**
  * Header entry for a session family:
  * - `crumb` (when viewing a child/sub-session): replaces the parent crumb at the start of the top
  *   bar, keeping the parent icon and title with a chevron, followed by `/`; a back arrow when narrow.
- * - `chip` (when viewing the root/parent session with children): the sub-sessions' icon and count at
- *   the right of the bar, which open the same navigation and family usage rollup popover.
+ * - `chip` (when viewing the root/parent session with children): the sub-agents' icon and how many
+ *   run at the right of the bar, which open the same navigation and family usage rollup popover.
  */
 export function SessionFamilyMenu({
   family,
@@ -106,8 +92,6 @@ export function SessionFamilyMenu({
   const [open, setOpen] = useState(false)
 
   const parent = family.parent
-  const parentHostId = parent ? hostOfSession(parent) : null
-  const parentDot = useAgentDot(parent?.origin === 'subagent' ? parent.agentId : null, parentHostId)
   const parentTitle = parent ? sessionTitle(parent) : ''
   const triggerSummary = useMemo(() => summarizeFamilyTrigger(family), [family])
   const chipText = parentChipText(t, triggerSummary)
@@ -118,14 +102,17 @@ export function SessionFamilyMenu({
     triggerSummary.tone === 'error'
   // Only what asks for the user is written out; otherwise the dot says it beside the count.
   const asks = triggerSummary.tone === 'waiting' || triggerSummary.tone === 'error'
+  const { running, primaryCount } = triggerSummary
   const count = !asks
-    ? String(triggerSummary.totalCount)
-    : triggerSummary.showSubduedTotal
-      ? t('sessionFamily.memberCount', { count: triggerSummary.totalCount })
+    ? running > 0
+      ? String(running)
+      : undefined
+    : running > primaryCount
+      ? t('sessionFamily.activity.running', { count: running })
       : undefined
   const chipIcon = (size = 14) => (
     <span aria-hidden className="ks-chip__icon">
-      <Icon icon={SUBAGENT_ICON} size={size} />
+      <Icon icon={SUBAGENTS_ICON} size={size} />
       {hasActiveChipTone && (
         <span
           data-kettu-slot="status-dot"
@@ -139,7 +126,7 @@ export function SessionFamilyMenu({
   const triggerLabel = parent
     ? t('sessionFamily.triggerChild', { title: parentTitle, count: family.members.length })
     : hasActiveChipTone
-      ? t('sessionFamily.triggerParentActive', { status: chipText, count: family.childCount })
+      ? chipText
       : t('sessionFamily.triggerParent', { count: family.childCount })
 
   const trigger =
@@ -157,18 +144,12 @@ export function SessionFamilyMenu({
           <Glyph icon={ArrowLeft01Icon} size={14} />
         </span>
         <span className="ks-crumb__mark">
-          {parent.origin === 'subagent' ? (
-            <AgentDotWrap color={parentDot} size={14}>
-              <Glyph icon={SUBAGENT_ICON} size={14} className="shrink-0" />
-            </AgentDotWrap>
-          ) : (
-            <AgentMark
-              agent={parent.agentId}
-              size={14}
-              hostId={parentHostId}
-              className="shrink-0"
-            />
-          )}
+          <AgentMark
+            agent={parent.agentId}
+            size={14}
+            hostId={hostOfSession(parent)}
+            className="shrink-0"
+          />
         </span>
         <span className="ks-crumb__label min-w-0 max-w-40 truncate">{parentTitle}</span>
         <span aria-hidden className="ks-crumb__label inline-flex shrink-0 items-center">
@@ -199,9 +180,11 @@ export function SessionFamilyMenu({
               )}
             </>
           ) : (
-            <span aria-hidden className="ks-chip__num tabular">
-              {count}
-            </span>
+            count && (
+              <span aria-hidden className="ks-chip__num tabular">
+                {count}
+              </span>
+            )
           )}
         </button>,
         {
@@ -410,10 +393,7 @@ export function SessionFamilyPopoverContent({
       <div className="ks-family__head">
         <div className="ks-family__title-row">
           <span className="ks-family__title">{t('sessionFamily.title')}</span>
-          <span className="ks-family__count tabular">
-            {t('sessionFamily.memberCount', { count: family.members.length })}
-          </span>
-          <FamilyActivitySummary activity={family.activity} />
+          <FamilyActivitySummary family={family} />
         </div>
         <div className="ks-family__rollup" data-testid="session-family-rollup">
           <div className="ks-family__metric">
@@ -654,15 +634,16 @@ export function SessionFamilyPopoverContent({
   )
 }
 
-function FamilyActivitySummary({ activity }: { activity: FamilyActivity }) {
+function FamilyActivitySummary({ family }: { family: SessionFamily }) {
   const { t } = useTranslation('session')
+  const { activity } = family
+  const trigger = useMemo(() => summarizeFamilyTrigger(family), [family])
   const parts: string[] = []
   if (activity.waitingCount > 0) {
     parts.push(t('sessionFamily.activity.waiting', { count: activity.waitingCount }))
   }
-  const active = activity.runningCount + activity.startingCount
-  if (active > 0) {
-    parts.push(t('sessionFamily.activity.running', { count: active }))
+  if (trigger.running > 0) {
+    parts.push(runningText(t, trigger))
   } else if (activity.backgroundCount > 0) {
     parts.push(t('sessionFamily.activity.background', { count: activity.backgroundCount }))
   }
@@ -784,8 +765,10 @@ function FamilyMemberRow({
   const { summary, depth, isRoot, isCurrent, status } = member
   const title = sessionTitle(summary)
   const isSubagent = summary.origin === 'subagent'
-  const memberHostId = hostOfSession(summary)
-  const memberDot = useAgentDot(isSubagent ? summary.agentId : null, memberHostId)
+  // A finished row says only when it ended, so its thread is not read for a long history.
+  const working = isSubagent && !inFinishedSection ? summary : undefined
+  useLoadSubagent(working, true)
+  const names = useSubagentNames(summary.parentId, useSubagentDigest(working?.id)?.ran)
   const finishedSubagent = isFinishedSubagent(member)
   const statusText = finishedSubagent
     ? t('sessionFamily.status.done')
@@ -798,18 +781,29 @@ function FamilyMemberRow({
     summary.updatedAt > 0
       ? shortAgo(summary.updatedAt)
       : null
-  const subtitle = isSubagent
-    ? t('subagent.fallbackTitle')
-    : agentName(summary.agentId, hostOfSession(summary))
+  const subtitle = !isSubagent ? (
+    agentName(summary.agentId, hostOfSession(summary))
+  ) : names.model ? (
+    <SubagentRanText names={names} />
+  ) : (
+    t('subagent.fallbackTitle')
+  )
   const indent = inFinishedSection ? 0 : Math.min(depth, MAX_INDENT_DEPTH)
 
   const tokOk = usageState.loadState === 'ready' && hasKnownTokens(usageState.usage)
   const costOk = usageState.loadState === 'ready' && hasKnownCost(usageState.usage)
+  // What an agent does not count for a sub-agent, its context still tells in part.
+  const context =
+    usageState.loadState === 'ready' && !tokOk && !costOk ? contextShare(usageState.usage) : null
   const usageTitle = formatMemberUsageTooltip(t, usageState, { exactCount, money })
   // Omit repetitive "No data" labels on finished rows so long histories stay scannable
   // while keeping group-level token and cost rollups accurate across every member.
   const hideMissingUsage =
-    (finishedSubagent || inFinishedSection) && usageState.loadState === 'ready' && !tokOk && !costOk
+    (finishedSubagent || inFinishedSection) &&
+    usageState.loadState === 'ready' &&
+    !tokOk &&
+    !costOk &&
+    context === null
 
   return (
     <div role="listitem">
@@ -823,13 +817,7 @@ function FamilyMemberRow({
         className={cn('ks-family__row', inFinishedSection && 'ks-family__row--finished')}
       >
         <span className="ks-family__icon">
-          {isSubagent ? (
-            <AgentDotWrap color={memberDot} size={14}>
-              <Icon icon={SUBAGENT_ICON} size={14} />
-            </AgentDotWrap>
-          ) : (
-            <AgentMark agent={summary.agentId} size={14} hostId={memberHostId} />
-          )}
+          <AgentMark agent={summary.agentId} size={14} hostId={hostOfSession(summary)} />
         </span>
         <span className="ks-family__main">
           <span className="ks-family__row-top">
@@ -876,6 +864,15 @@ function FamilyMemberRow({
               <span className="ks-family__usage-missing">
                 {t('sessionFamily.usage.unavailableShort')}
               </span>
+            ) : context !== null && usageState.usage ? (
+              <>
+                <span className="ks-family__usage-primary">
+                  {tokens(usageState.usage.used, tokenUnit)}
+                </span>
+                <span className="ks-family__usage-secondary">
+                  {t('sessionFamily.usage.contextShort', { percent: Math.round(context * 100) })}
+                </span>
+              </>
             ) : !tokOk && !costOk ? (
               <span className="ks-family__usage-missing">
                 {t('sessionFamily.usage.unavailableShort')}

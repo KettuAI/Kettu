@@ -23,12 +23,10 @@ export function TimeItems({ ask, anchor }: { ask: TimeAsk; anchor?: MenuAnchor }
   const { current } = ask
   const set = current && current.at > now ? current : undefined
   const picked = set && presets.find((preset) => preset.wall && preset.at === set.at)?.id
-  const mark = <Glyph icon={Tick02Icon} size={14} className="text-icon" />
+  const mark = <Glyph icon={Tick02Icon} size={14} className="shrink-0 text-icon" />
   const time = (text: string) => (
     <span className="ml-auto pl-6 text-tertiary tabular-nums">{text}</span>
   )
-  const check = (on: boolean) =>
-    set && <span className="grid w-3.5 shrink-0 place-items-center">{on && mark}</span>
   return (
     <>
       {ask.changed && current && (
@@ -61,9 +59,9 @@ export function TimeItems({ ask, anchor }: { ask: TimeAsk; anchor?: MenuAnchor }
               )
             }}
           >
-            {check(picked === id)}
             {t(`remind.preset.${id}`)}
             {time(clockTime(at))}
+            {picked === id && mark}
           </DropdownMenuItem>
         ))}
         <DropdownMenuSeparator />
@@ -71,18 +69,19 @@ export function TimeItems({ ask, anchor }: { ask: TimeAsk; anchor?: MenuAnchor }
           aria-current={(set && !picked) || undefined}
           onClick={() => askCustomTime(ask)}
         >
-          {check(!picked)}
           {t('remind.preset.custom')}
-          {set && !picked && time(reminderTimeShort(set.at, now))}
+          {set && !picked && (
+            <>
+              {time(reminderTimeShort(set.at, now))}
+              {mark}
+            </>
+          )}
         </DropdownMenuItem>
       </DropdownMenuGroup>
       {ask.cancel && (
         <>
           <DropdownMenuSeparator />
-          <DropdownMenuItem onClick={ask.cancel}>
-            {check(false)}
-            {t('remind.cancel')}
-          </DropdownMenuItem>
+          <DropdownMenuItem onClick={ask.cancel}>{t('remind.cancel')}</DropdownMenuItem>
         </>
       )}
     </>
