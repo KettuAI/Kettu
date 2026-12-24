@@ -94,6 +94,7 @@ import { CopyButton } from './copy-button'
 import { dialogReturn } from './dialog-focus'
 import { mergeMethodText } from './merge-method'
 import { pointAnchor, type GitContextMenuAnchor } from './parts/context-menu-anchor'
+import { GIT_MENU_CLASS } from './parts/menu'
 import { runMerge, runStep } from './steps'
 import { BranchSwitcherPopover } from './switcher'
 import { failureOf, lastLine, parseConflictFiles, pushTargetOf } from './sync'
@@ -1045,7 +1046,7 @@ export function PublishBranchForm({ status, onClose }: { status: GitStatus; onCl
                 }}
               </SelectValue>
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent className={GIT_MENU_CLASS}>
               <SelectGroup>
                 {(remotes ?? []).map((r) => (
                   <SelectItem key={r.name} value={r.name} title={`${r.name} · ${remoteWhere(r)}`}>
