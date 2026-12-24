@@ -13,7 +13,7 @@ import type { UsageSource } from '@shared/usage'
 import type { CachedAgentUsageSnapshot } from '../agent-manager/deps'
 import type { BucketPage, BucketQuery } from '../usage/db'
 import { QUARTER_MS } from '../usage/model'
-import { oneOf, optionalText, options, whole } from './args'
+import { options, usageBuckets } from './args'
 import type { PluginApiCall } from './call'
 import type { PluginProjectRefs } from './project-refs'
 
@@ -317,12 +317,8 @@ export function agentAccountKey(
   return stableAccountKey(agentId, snapshot?.accountIdentity ?? snapshot?.account?.email ?? null)
 }
 
-const BUCKETS_DEFAULT = 500
-const BUCKETS_LIMIT = 2_000
 /** The most a page of quarter hours holds as JSON, well under what may cross at once. */
 const BUCKETS_PAGE_CHARS = 800_000
-const TIME_MAX = 8_640_000_000_000_000
-const CURSOR = /^[0-9]{1,12}$/
 
 interface BucketsQuery {
   query: BucketQuery
@@ -330,33 +326,21 @@ interface BucketsQuery {
 }
 
 function parseBucketsOptions(input: unknown): BucketsQuery {
-  const o = options(input, ['from', 'to', 'agentId', 'projectKey', 'source', 'limit', 'cursor'])
-  for (const key of ['from', 'to']) {
-    if (o[key] === undefined) throw new Error(`${key} is missing: give a time in milliseconds`)
-  }
-  const from = whole(o, 'from', 0, TIME_MAX, 0)
-  const to = whole(o, 'to', 0, TIME_MAX, 0)
-  if (to <= from) throw new Error('to must be later than from')
-  const { agentId } = o
+  const { from, to, agentId, cursor, source, limit, projectKey } = usageBuckets(input)
   if (agentId !== undefined && !isAgentId(agentId)) {
     throw new Error('agentId must be a valid agent id')
   }
-  const cursor = optionalText(o, 'cursor', 20)
-  if (cursor !== undefined && !CURSOR.test(cursor)) {
-    throw new Error('cursor must be the nextCursor of the page before')
-  }
-  const source = oneOf(o, 'source', ['kettu', 'log'])
   // A quarter hour belongs to the range it starts in, so ranges side by side share none.
   const first = Math.ceil(from / QUARTER_MS)
   return {
     query: {
-      from: Math.max(first, cursor === undefined ? 0 : Number(cursor)),
+      from: Math.max(first, cursor ?? 0),
       to: Math.ceil(to / QUARTER_MS),
       ...(agentId === undefined ? {} : { agentId }),
       ...(source === undefined ? {} : { source }),
-      limit: whole(o, 'limit', 1, BUCKETS_LIMIT, BUCKETS_DEFAULT),
+      limit,
     },
-    projectKey: optionalText(o, 'projectKey', 500),
+    projectKey,
   }
 }
 

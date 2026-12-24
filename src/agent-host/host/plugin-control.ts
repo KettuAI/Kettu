@@ -4,6 +4,7 @@
 import type { AgentId } from '@shared/thread'
 import type { AgentManager } from '../agents'
 import type { PluginActivitySink } from '../plugin-runtime/activity'
+import { notAProject } from '../plugin-runtime/args'
 import type { PluginHooksDeps } from '../plugin-runtime/hooks'
 import { SessionStarts } from '../plugin-runtime/session-starts'
 import type { PluginSessionsDeps } from '../plugin-runtime/sessions-api'
@@ -51,7 +52,7 @@ export function createPluginControl(from: () => PluginControlSources): PluginCon
         try {
           return from().projects.match(path).path
         } catch {
-          throw new Error(`${path.slice(0, 200)} is not a project of the user's`)
+          throw new Error(notAProject(path))
         }
       },
       start: (pluginId, params) => from().sessions.steering.start(pluginId, params),

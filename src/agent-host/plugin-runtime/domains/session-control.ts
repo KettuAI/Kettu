@@ -4,33 +4,38 @@
 import { isAgentId } from '@shared/agents'
 import type { AgentId } from '@shared/thread'
 import type { PluginHostParts } from '../../host/plugin-domains'
-import { ID_CHARS, OPTION_CHARS, TITLE_CHARS } from '../../session-tools/limits'
 import { toolAgentStatus } from '../../session-tools/status'
 import { pickedValues } from '../../started-options'
-import { flag, options, optionalText, text, texts, type Args } from '../args'
+import { sessions as checks } from '../args'
 import type { PluginApiCall, PluginCallContext, PluginDomain } from '../call'
 import type { PluginSessionInfo } from '../session-info'
 import { sessionTarget } from '../sessions-api'
 
 const CONTROL = 'sessions.control'
-/** How many queued messages one call may name. */
-const QUEUE_IDS = 200
+
+type ControlCall = Exclude<
+  keyof typeof checks,
+  `sessions.${'list' | 'get' | 'read' | 'search' | 'start' | 'send' | 'fork'}`
+>
+type Asked<K extends ControlCall> = ReturnType<(typeof checks)[K]>
 
 export function sessionControlDomain(parts: () => PluginHostParts): PluginDomain {
   /** A call on the one session its `id` names, which is in the plugin's activity afterwards. */
-  const onSession = (
-    allowed: readonly string[],
-    run: (id: string, o: Args, context: PluginCallContext) => unknown,
-  ): PluginApiCall => ({
-    permission: CONTROL,
-    run: async (context, [input]) => {
-      const o = options(input, ['id', ...allowed])
-      const id = text(o, 'id', ID_CHARS)
-      const { projectRefs, sessions } = parts()
-      const target = sessionTarget(sessions.steering.reach(id), projectRefs)
-      const result = await run(id, o, context)
-      context.record?.({ kind: 'session', target })
-      return result
+  const onSession = <K extends ControlCall>(
+    name: K,
+    run: (id: string, asked: Asked<K>, context: PluginCallContext) => unknown,
+  ): Record<string, PluginApiCall> => ({
+    [name]: {
+      permission: CONTROL,
+      run: async (context, [input]) => {
+        const asked = checks[name](input) as Asked<K>
+        const { id } = asked
+        const { projectRefs, sessions } = parts()
+        const target = sessionTarget(sessions.steering.reach(id), projectRefs)
+        const result = await run(id, asked, context)
+        context.record?.({ kind: 'session', target })
+        return result
+      },
     },
   })
   const info = (id: string, { permissions }: PluginCallContext): Promise<PluginSessionInfo> =>
@@ -38,15 +43,15 @@ export function sessionControlDomain(parts: () => PluginHostParts): PluginDomain
 
   return {
     calls: {
-      'sessions.stop': onSession([], async (id, _, { pluginId }) => ({
+      ...onSession('sessions.stop', async (id, _, { pluginId }) => ({
         id,
         stopped: await parts().sessions.steering.stop(pluginId, id),
       })),
-      'sessions.resume': onSession([], async (id) => ({
+      ...onSession('sessions.resume', async (id) => ({
         id,
         resumed: await parts().sessions.steering.resume(id),
       })),
-      'sessions.archive': onSession([], async (id, _, context) => {
+      ...onSession('sessions.archive', async (id, _, context) => {
         const { sessions } = parts()
         if (sessions.runningWork([id]).length > 0) {
           throw new Error('The session is working; stop it first with sessions.stop')
@@ -54,37 +59,31 @@ export function sessionControlDomain(parts: () => PluginHostParts): PluginDomain
         await sessions.archive(id)
         return info(id, context)
       }),
-      'sessions.unarchive': onSession([], async (id, _, context) => {
+      ...onSession('sessions.unarchive', async (id, _, context) => {
         await parts().sessions.unarchive(id)
         return info(id, context)
       }),
-      'sessions.rename': onSession(['title'], (id, o, context) => {
-        parts().sessions.rename(id, o.title === null ? null : text(o, 'title', TITLE_CHARS))
+      ...onSession('sessions.rename', (id, { title }, context) => {
+        parts().sessions.rename(id, title)
         return info(id, context)
       }),
-      'sessions.pin': onSession(['pinned'], (id, o, context) => {
+      ...onSession('sessions.pin', (id, { pinned }, context) => {
         const { sessions } = parts()
         if (sessions.summary(id).parentId !== null) {
           throw new Error('A sub-session cannot be pinned; pin the session it belongs to')
         }
-        sessions.pin(id, o.pinned === undefined || flag(o, 'pinned'))
+        sessions.pin(id, pinned)
         return info(id, context)
       }),
-      'sessions.setAgent': onSession(
-        ['agent', 'model', 'effort', 'mode'],
-        async (id, o, { pluginId, permissions }) => {
+      ...onSession(
+        'sessions.setAgent',
+        async (id, { agent, mode, model, effort }, { pluginId, permissions }) => {
           const { sessions, sessionInfos } = parts()
           const summary = sessions.summary(id)
           if (summary.archivedAt !== null) {
             throw new Error('The session is archived; bring it back with sessions.unarchive')
           }
-          const agentId = agentOf(o.agent, parts()) ?? summary.agentId
-          const mode = optionalText(o, 'mode', OPTION_CHARS)
-          const model = optionalText(o, 'model', OPTION_CHARS)
-          const effort = optionalText(o, 'effort', OPTION_CHARS)
-          if (![o.agent, mode, model, effort].some((value) => value !== undefined)) {
-            throw new Error('Name what to change: agent, model, effort or mode')
-          }
+          const agentId = agentOf(agent, parts()) ?? summary.agentId
           const changed = await sessions.steering.setAgent(pluginId, id, {
             agentId,
             ...(mode === undefined ? {} : { mode }),
@@ -112,16 +111,12 @@ export function sessionControlDomain(parts: () => PluginHostParts): PluginDomain
           }
         },
       ),
-      'sessions.queue': onSession([], (id, _, { pluginId, permissions }) =>
+      ...onSession('sessions.queue', (id, _, { pluginId, permissions }) =>
         parts().sessions.steering.queue(pluginId, id, permissions.includes('sessions.content')),
       ),
-      'sessions.clearQueue': onSession(['items'], async (id, o, { pluginId }) => ({
+      ...onSession('sessions.clearQueue', async (id, { items }, { pluginId }) => ({
         id,
-        cleared: await parts().sessions.steering.clearQueue(
-          pluginId,
-          id,
-          texts(o, 'items', QUEUE_IDS, ID_CHARS),
-        ),
+        cleared: await parts().sessions.steering.clearQueue(pluginId, id, items),
       })),
     },
   }

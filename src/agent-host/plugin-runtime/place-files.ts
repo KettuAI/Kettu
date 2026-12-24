@@ -18,8 +18,6 @@ import type { Spot } from './places'
 
 /** The most characters of JSON one answer's content takes, well inside what crosses at once. */
 export const CONTENT_JSON_CHARS = 960_000
-export const READ_MAX_BYTES = 512 * 1024
-export const READ_DEFAULT_BYTES = 256 * 1024
 
 export type ContentKind = 'text' | 'base64'
 

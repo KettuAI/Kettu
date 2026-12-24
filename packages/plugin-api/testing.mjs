@@ -1,6 +1,6 @@
 // @ts-check
 // Standalone zero-dependency sandbox harness for testing Kettu plugin scripts locally; copied
-// elsewhere it needs `testing-computer.mjs` and `testing-sessions.mjs` beside it.
+// elsewhere it needs `checks.mjs` and the other `testing-*.mjs` files beside it.
 // Runs a plugin's script in an isolated `node:vm` context with no Node or Web globals,
 // enforces manifest permissions and network allowlists, clones values across the boundary
 // as JSON text, and exposes deterministic clock and fake host handlers.
@@ -11,6 +11,14 @@ import { readFileSync } from 'node:fs'
 import net from 'node:net'
 import path from 'node:path'
 import vm from 'node:vm'
+import {
+  options as optionsOf,
+  sessions as sessionChecks,
+  text as textOf,
+  usageBuckets,
+  whole,
+  workspace,
+} from './checks.mjs'
 import { backgroundCalls } from './testing-background.mjs'
 import { testComputer } from './testing-computer.mjs'
 import { sessionStandIns } from './testing-sessions.mjs'
@@ -206,9 +214,9 @@ function sessionFor(given, permissions) {
  * A page of a list whose next one starts after the item the cursor names.
  *
  * @param {any[]} all
- * @param {{ limit?: number, cursor?: string }} opts
+ * @param {{ limit: number, cursor: string | undefined }} page
  */
-function pageAfter(all, { limit = 200, cursor }) {
+function pageAfter(all, { limit, cursor }) {
   const at = cursor === undefined ? -1 : all.findIndex((item) => item.id === cursor)
   if (cursor !== undefined && at < 0) {
     throw new Error('The list changed since; read it again without a cursor')
@@ -242,14 +250,13 @@ const EMPTY_BUCKET = {
  * The buckets of a range, in pages that end at a whole quarter hour.
  *
  * @param {Record<string, any>[]} given
- * @param {Record<string, any>} opts
+ * @param {unknown} asked
  */
-function bucketPage(given, opts) {
-  if (typeof opts?.from !== 'number' || typeof opts.to !== 'number' || opts.to <= opts.from) {
-    throw new Error('from and to must be times in milliseconds, to later than from')
-  }
+function bucketPage(given, asked) {
+  /** @type {Record<string, any> & { from: number, to: number, limit: number }} */
+  const opts = usageBuckets(asked)
   const from = Math.max(opts.from, opts.cursor === undefined ? 0 : opts.cursor * QUARTER_MS)
-  const limit = opts.limit ?? 500
+  const { limit } = opts
   const all = given
     .map((bucket) => /** @type {Record<string, any>} */ ({ ...EMPTY_BUCKET, ...bucket }))
     .filter(
@@ -1075,12 +1082,10 @@ export function loadPluginFromSource(input, options = {}) {
     },
     'network.listen': (input) => {
       need('network.listen')
-      const opts = requireOptions(input, ['name', 'port', 'origins', 'hosts'], 'The listener')
-      if (typeof opts.name !== 'string' || opts.name.trim() === '') {
-        throw new Error('name must be non-blank text of at most 60 characters')
-      }
-      const name = opts.name.trim()
-      const port = opts.port ?? 49_152 + listening.size
+      /** @type {Record<string, any>} */
+      const opts = optionsOf(input, ['name', 'port', 'origins', 'hosts'], 'The listener')
+      const name = textOf(opts, 'name', 60).trim()
+      const port = whole(opts, 'port', 1024, 65_535, 49_152 + listening.size)
       const url = `http://127.0.0.1:${port}/${'x'.repeat(32)}`
       const handle = hold({ close: () => void listening.delete(name) })
       const listener = { handle, name, url, port }
@@ -1268,6 +1273,7 @@ export function loadPluginFromSource(input, options = {}) {
     },
     'sessions.list': async (opts = {}) => {
       need('sessions.summary')
+      const { limit } = sessionChecks['sessions.list'](opts)
       const listed = options.sessionsList
         ? await options.sessionsList(opts)
         : knownSessions().filter(
@@ -1288,24 +1294,24 @@ export function loadPluginFromSource(input, options = {}) {
               (opts.includeArchived === true || !session.archived),
           )
       return json({
-        sessions: shown
-          .slice(0, opts.limit ?? 50)
-          .map((session) => sessionFor(session, permissions)),
+        sessions: shown.slice(0, limit).map((session) => sessionFor(session, permissions)),
       })
     },
     'sessions.get': (id) => {
       need('sessions.summary')
+      sessionChecks['sessions.get'](id)
       const session = knownSessions().find((item) => item.id === id)
       if (!session) throw new Error(`No session ${id}`)
       return json(sessionFor(session, permissions))
     },
     'sessions.read': async (opts) => {
       need('sessions.content')
+      const { limit } = sessionChecks['sessions.read'](opts)
       if (options.sessionsRead) return json(await options.sessionsRead(opts))
       const all = options.turns?.[opts?.id] ?? []
       const page = all
         .filter((turn) => opts.before === undefined || turn.number < opts.before)
-        .slice(-(opts?.limit ?? 5))
+        .slice(-limit)
       const first = page[0]?.number ?? null
       return json({
         total: all.length,
@@ -1318,14 +1324,11 @@ export function loadPluginFromSource(input, options = {}) {
     },
     'sessions.search': (opts) => {
       need('sessions.content')
-      const words = String(opts?.text ?? '')
-        .toLowerCase()
-        .split(/\s+/)
-        .filter(Boolean)
+      const { query, limit } = sessionChecks['sessions.search'](opts)
+      const words = query.toLowerCase().split(/\s+/).filter(Boolean)
       if (words.join('').length < 2) {
         throw new Error('text must hold at least 2 characters to look for')
       }
-      const limit = opts.limit ?? 20
       const found = (options.turns?.[opts.id] ?? [])
         .flatMap((turn) =>
           /** @type {const} */ (['user', 'assistant']).map((role) => ({
@@ -1509,30 +1512,33 @@ export function loadPluginFromSource(input, options = {}) {
         'bots',
       ]).map((list) => [
         `workspace.${list}`,
-        (/** @type {{ includeArchived?: boolean }} */ opts = {}) => {
+        (/** @type {unknown} */ opts) => {
           need('workspace.read')
+          const all =
+            list === 'projects' ? workspace.projects(opts).archived : (workspace.all(opts), true)
           const items = placed(options.workspace?.[list] ?? [])
           return json({
-            [list]:
-              list === 'projects' && opts.includeArchived !== true
-                ? items.filter((item) => !item.archived)
-                : items,
+            [list]: all ? items : items.filter((item) => !item.archived),
           })
         },
       ]),
     ),
     'workspace.tasks': (opts = {}) => {
       need('workspace.read')
+      const { archived, ...page } = workspace.tasks(opts)
       const all = placed(options.workspace?.tasks ?? [])
       const { items, nextCursor } = pageAfter(
-        opts.includeArchived === true ? all : all.filter((task) => !task.archived),
-        opts,
+        archived ? all : all.filter((task) => !task.archived),
+        page,
       )
       return json({ tasks: items, nextCursor })
     },
     'workspace.artifacts': (opts = {}) => {
       need('workspace.read')
-      const { items, nextCursor } = pageAfter(placed(options.workspace?.artifacts ?? []), opts)
+      const { items, nextCursor } = pageAfter(
+        placed(options.workspace?.artifacts ?? []),
+        workspace.artifacts(opts),
+      )
       return json({ artifacts: items, nextCursor })
     },
     'providers.list': () => {
