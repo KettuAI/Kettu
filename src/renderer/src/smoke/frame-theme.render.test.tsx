@@ -3,7 +3,8 @@
 import { act } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { BUILTIN_THEME_ID, type InstalledTheme } from '@shared/themes'
-import { readFrameTheme, watchFrameTheme } from '@renderer/lib/frame-theme'
+import { readFrameTheme } from '@renderer/lib/frame-theme'
+import { watchFrameTheme } from '@renderer/lib/watch-frame-theme'
 import { receiveThemes } from '@renderer/stores/themes'
 
 const dark = (id: string, color: string): InstalledTheme => ({

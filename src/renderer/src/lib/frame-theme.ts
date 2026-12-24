@@ -1,8 +1,6 @@
 // The theme as a document in a frame of its own gets it: the mode and the values of the tokens it
 // may use. A frame shares no style with the window, so it is told of every change.
 
-import { onColorsChange } from '@renderer/stores/themes'
-
 /** Kettu's colors, by what they are for. */
 export const THEME_COLOR_TOKENS = [
   '--bg-app',
@@ -56,19 +54,4 @@ export function readFrameTheme(names: readonly string[]): FrameThemeValues {
     if (value) tokens[name] = value
   }
   return { mode: dark ? 'dark' : 'light', tokens }
-}
-
-/** Calls `changed` whenever the window's theme may be another one, until it is taken back. */
-export function watchFrameTheme(changed: () => void): () => void {
-  if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') return () => {}
-  const observer = new MutationObserver(changed)
-  observer.observe(document.documentElement, {
-    attributes: true,
-    attributeFilter: ['class', 'style'],
-  })
-  const offColors = onColorsChange(changed)
-  return () => {
-    observer.disconnect()
-    offColors()
-  }
 }
