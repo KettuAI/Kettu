@@ -141,6 +141,7 @@ export interface LeftCard {
 export function ArtifactShell({
   where,
   bar,
+  version = null,
   frameYields,
   ground,
   left,
@@ -150,6 +151,8 @@ export function ArtifactShell({
 }: {
   where: 'main' | 'panel'
   bar: ReactNode
+  /** Current shown version number, used to filter no-op saves from the top-bar save slot. */
+  version?: number | null
   /**
    * The content's frame ends where the right card begins. The other kinds are told how much the card
    * covers and make room themselves.
@@ -421,6 +424,7 @@ export function ArtifactShell({
       leftCard: hasLeft ? { shown: leftShown, popped: leftPops, setShown: setLeft } : null,
       foldedZoom,
       setFoldedZoom,
+      version,
       barSave,
       setBarSave,
     }),
@@ -442,6 +446,7 @@ export function ArtifactShell({
       hasLeft,
       setLeft,
       foldedZoom,
+      version,
       barSave,
     ],
   )

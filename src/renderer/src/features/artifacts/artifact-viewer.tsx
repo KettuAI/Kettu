@@ -2347,6 +2347,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
       <ArtifactShell
         where={place.where}
         bar={bar}
+        version={barProps.version?.number ?? null}
         frameYields={kind === 'web' || kind === 'sheet'}
         ground={ground}
         left={leftCard}
