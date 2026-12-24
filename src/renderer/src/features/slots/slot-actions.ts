@@ -6,6 +6,7 @@ import type { PluginSlotRunResult, PluginSlotSubject } from '@shared/plugin-slot
 import { PLUGIN_SLOT_LIMITS, type PluginSlotFacts, type PluginSlotId } from '@shared/plugin-slots'
 import { openPluginPage } from '@renderer/features/marketplace/plugin-landing'
 import { hostAt } from '@renderer/lib/host'
+import { currentLocale } from '@renderer/lib/i18n'
 import { answerClick } from './answer'
 import type { PluginEntry, SlotEntry } from './entry'
 import { showPluginView } from './show-view'
@@ -76,6 +77,7 @@ export async function runEntry(
         entryId: decl.id,
         subject: clicked,
         ...(sessionId ? { sessionId } : {}),
+        locale: currentLocale(),
       }),
     answering?.(entry.label),
   )

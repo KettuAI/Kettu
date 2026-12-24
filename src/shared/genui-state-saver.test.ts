@@ -58,7 +58,7 @@ describe('GenUI state persistence and echo reconciliation (#6338)', () => {
     await Promise.resolve()
     expect(saved).toEqual([{ text: 'hello' }])
     saveGate.resolve()
-    await vi.runAllTimersAsync()
+    await vi.advanceTimersByTimeAsync(GENUI_STATE_SAVE_DEBOUNCE_MS)
     expect(coordinator.hasPendingOrInFlight('s1:e1')).toBe(false)
 
     // Matching host echo is absorbed cleanly without clobbering or re-triggering.
@@ -85,14 +85,14 @@ describe('GenUI state persistence and echo reconciliation (#6338)', () => {
     session.attach()
     session.dispose()
     session.attach()
-    await vi.runAllTimersAsync()
+    await vi.advanceTimersByTimeAsync(GENUI_STATE_SAVE_DEBOUNCE_MS)
     expect(saved).toHaveLength(0)
 
     // Edit once, then flush via pagehide and unmount: must only persist once.
     session.editField('count', 2)
     await session.flushIfScheduled()
     session.dispose()
-    await vi.runAllTimersAsync()
+    await vi.advanceTimersByTimeAsync(GENUI_STATE_SAVE_DEBOUNCE_MS)
     expect(saved).toEqual([{ count: 2 }])
   })
 

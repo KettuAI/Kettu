@@ -50,7 +50,7 @@ import {
   type ProjectScript,
 } from '@shared/project-scripts'
 import type { RoutineDraft, RoutineView } from '@shared/routines'
-import type { ImportReplicaTurn, SessionImportTier } from '@shared/session-import'
+import type { SessionImportTier } from '@shared/session-import'
 import type { Project, SessionSummary } from '@shared/agent-host'
 import { configLocations } from '../agent-details'
 import { notFound } from '../errors'
@@ -59,6 +59,7 @@ import { t } from '../i18n'
 import { cut, hasEntryHeader, parseEntry } from '../memory/entry-file'
 import { canonicalPath, normalizeLocalPath, pathKey } from '../paths'
 import { canonicalizeConfigDir, primaryConfigDirFor } from '../session-import/config-dirs'
+import type { DiskReplicaTurn } from '../session-import/reader-types'
 import type { TitledImportParams } from '../sessions/imports'
 import { detectExternalWorkbenches } from './detect'
 import { MigratorRunner } from './migrator-runner'
@@ -103,7 +104,7 @@ export interface MigrationServiceDeps {
     harnessId: HarnessId
     configDir: string | null
     nativeSessionId: string
-  }) => Promise<ImportReplicaTurn[]>
+  }) => Promise<DiskReplicaTurn[]>
   listBots: () => Promise<BotView[]>
   createBot: (draft: BotDraft) => Promise<BotView>
   writeBotWorkspaceFiles?: (botId: string, files: readonly BotMoveFile[]) => Promise<void>
@@ -736,7 +737,7 @@ export class MigrationService {
           ? 'replica'
           : mapTier(session.tier)
 
-        let turns: ImportReplicaTurn[] = (session.transcript ?? []).map((turn) => {
+        let turns: DiskReplicaTurn[] = (session.transcript ?? []).map((turn) => {
           const parsedTs = turn.timestamp ? Date.parse(turn.timestamp) : NaN
           return {
             role: turn.role,
@@ -776,6 +777,9 @@ export class MigrationService {
                   .catch(() => [])
               : undefined
           turns = (stored ?? []).filter((turn) => !scanMigrationTextForSecrets(turn.text))
+          if (stored?.[0]?.olderOmitted && turns[0]) {
+            turns = [{ ...turns[0], olderOmitted: true }, ...turns.slice(1)]
+          }
           if (turns.length === 0) {
             // An empty copy would only keep a later run from bringing the real session.
             failSession(t('migration.isolatedHistoryMissing', { path: target.sourceDir }))

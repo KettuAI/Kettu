@@ -729,6 +729,83 @@ describe('Session Import 2.0 host engine (#8559 + #8300)', () => {
     expect(crossed.importInfo).toMatchObject({ tier: 'replica', sourceConfigDir: work })
   })
 
+  it('imports the end of a session too large to read whole, once however often (#10807)', async () => {
+    const testHost = await startTestHost({ fakeAs: ['claude-code'] })
+    hosts.push(testHost)
+    const port = testHost.connect()
+    const home = await realpath(testHost.dir)
+    const project = path.join(home, 'project')
+    await mkdir(project, { recursive: true })
+    const startedAt = Date.parse('2026-12-01T10:00:00.000Z')
+    const file = await seedClaudeSession(
+      path.join(home, '.claude'),
+      'large',
+      'claude-large-1',
+      project,
+      'The oldest prompt',
+      'The oldest reply',
+      startedAt,
+    )
+    const line = (type: string, content: unknown, model?: string): string =>
+      JSON.stringify({
+        type,
+        sessionId: 'claude-large-1',
+        timestamp: '2026-12-02T10:00:00.000Z',
+        message: { role: type, content, ...(model ? { model } : {}) },
+      })
+    const result = line('user', [
+      { type: 'tool_result', tool_use_id: 'cut-off', content: 'x'.repeat(1024 * 1024) },
+    ])
+    await writeFile(
+      file,
+      [
+        '',
+        ...Array.from({ length: 17 }, () => result),
+        line('user', 'The newest prompt'),
+        line('assistant', [{ type: 'text', text: 'The newest reply' }], 'claude-sonnet-4-6'),
+      ].join('\n'),
+      { flag: 'a' },
+    )
+    const params = {
+      agentId: 'claude-code',
+      acpSessionId: 'claude-large-1',
+      projectPath: project,
+      continueWithAgentId: 'fake-agent',
+    } as const
+    const imported = await port.request('sessions.import', params)
+    expect(imported).toMatchObject({
+      title: 'The oldest prompt',
+      projectPath: project,
+      createdAt: startedAt - 5_000,
+      importInfo: { tier: 'replica' },
+    })
+    const shown = async (id: string): Promise<string[]> =>
+      (await port.open(id)).entries.flatMap((entry) =>
+        entry.kind === 'notice'
+          ? [entry.title]
+          : entry.kind === 'user'
+            ? entry.content.flatMap((block) => (block.type === 'text' ? [block.text] : []))
+            : entry.kind === 'agent'
+              ? [entry.markdown]
+              : [],
+      )
+    const newest = [
+      expect.any(String),
+      'Earlier content was not imported',
+      'The newest prompt',
+      'The newest reply',
+    ]
+    expect(await shown(imported.id)).toEqual(newest)
+
+    // Bringing it again leaves the one there is; only after that one is deleted is it read anew.
+    expect((await port.request('sessions.import', params)).id).toBe(imported.id)
+    await port.request('sessions.delete', { sessionId: imported.id })
+    const again = await port.request('sessions.import', params)
+    expect(await shown(again.id)).toEqual(newest)
+    const listed = await port.request('sessions.list', {})
+    expect(listed.map((session) => session.id)).toEqual([again.id])
+  })
+
   it('imports natively when the agent to continue with is the one that owns the config directory', async () => {
     const { port, project, main, work, workAgent } = await startWithTwoProfiles('own-1')
     for (const [agentId, configDir] of [

@@ -17,10 +17,13 @@ import {
 } from '@shared/config-sync'
 import { writeFileAtomic } from '../json-file'
 import { describeError } from '../log'
+import { differingHostKeys } from './ssh-bookmarks'
 
 const BACKUP_FILE_MODE = 0o600
 const BACKUP_INDEX_VERSION = 1
 const SNAPSHOT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
+/** The files `createBackup` makes. */
+const MADE_SNAPSHOT_RE = /^(snap_\d+_[0-9a-f]{8})\.json$/
 
 /** 对任意 JSON 可序列化值生成确定性的规范化字符串（键按字典序稳定排序），用于校验和比对。 */
 export function canonicalJson(value: unknown): string {
@@ -309,7 +312,10 @@ export function mergeCollectionItem<T = unknown>(
   const localModified = l.baseChecksum !== null ? l.checksum !== l.baseChecksum : true
   const remoteModified = l.baseChecksum !== null ? r.checksum !== l.baseChecksum : true
 
-  if (!localModified && remoteModified) {
+  // Only the user can tell which of two host keys is the right one.
+  const hostKeysDiffer = remoteModified && differingHostKeys(l.value, r.value) !== null
+
+  if (!localModified && remoteModified && !hostKeysDiffer) {
     return {
       winner: 'remote',
       record: {
@@ -706,13 +712,8 @@ export class SyncBackupStore<TState = Record<string, unknown>> {
 
       const existedBefore = existing.some((item) => item.id === id)
       const updated = [snapshot, ...existing.filter((item) => item.id !== id)]
-      const limit = Number.isFinite(this.maxBackups)
-        ? Math.max(1, Math.floor(this.maxBackups))
-        : this.maxBackups === Infinity
-          ? updated.length
-          : SYNC_MAX_BACKUPS
       const ofKind = updated.filter((item) => item.automatic === snapshot.automatic)
-      const evicted = new Set(ofKind.slice(limit))
+      const evicted = new Set(ofKind.slice(this.limit(updated.length)))
       const kept = updated.filter((item) => !evicted.has(item))
 
       try {
@@ -729,6 +730,39 @@ export class SyncBackupStore<TState = Record<string, unknown>> {
       }
       return snapshot
     })
+  }
+
+  /**
+   * Keeps the latest snapshots of each kind and deletes the files of all others, also of those the
+   * index lost sight of. Returns how many it deleted.
+   */
+  async prune(): Promise<number> {
+    return this.enqueueWrite(async () => {
+      const all = await this.readIndex()
+      const kept = [true, undefined].flatMap((automatic) =>
+        all.filter((item) => item.automatic === automatic).slice(0, this.limit(all.length)),
+      )
+      const keptIds = new Set(kept.map(({ id }) => id))
+      if (keptIds.size < all.length) {
+        await this.writeIndex(all.filter(({ id }) => keptIds.has(id)))
+      }
+      const names = await this.io.readdir(this.backupDir).catch(() => [])
+      let deleted = 0
+      for (const entry of names) {
+        const id = MADE_SNAPSHOT_RE.exec(entry.name)?.[1]
+        if (!id || !entry.isFile() || keptIds.has(id)) continue
+        await this.io.rm(this.snapshotPath(id), { force: true }).then(
+          () => (deleted += 1),
+          () => undefined,
+        )
+      }
+      return deleted
+    })
+  }
+
+  private limit(count: number): number {
+    if (Number.isFinite(this.maxBackups)) return Math.max(1, Math.floor(this.maxBackups))
+    return this.maxBackups === Infinity ? count : SYNC_MAX_BACKUPS
   }
 
   /** 按时间倒序列出所有可用的本地回滚快照。 */

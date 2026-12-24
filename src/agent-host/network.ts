@@ -1,31 +1,42 @@
 // The agent host's one way out to the internet. Which proxy a request takes is decided here: an
 // agent's own setting, the custom proxy from Settings › Advanced, the proxy variables of the
-// environment, and then the system's proxy. The programs that install and update command line
-// tools get the same decision in their variables. `kettu/one-way-out` in tools/lint refuses host
-// code that opens a connection past it.
+// environment, and then the system's proxy. The programs the host starts get the same decision in
+// their variables, from EnvironmentService with system-proxy-env.ts. In tools/lint
+// `kettu/one-way-out` refuses host code that opens a connection past this file, and
+// `kettu/child-env` a program started without that environment.
 
-import { readFile } from 'node:fs/promises'
 import type http from 'node:http'
-import path from 'node:path'
+import type { MarketServer } from '@shared/marketplace'
 import type { Platform } from '@shared/platform'
+import type { ProviderEndpoints } from '@shared/providers'
 import type { AgentId } from '@shared/thread'
-import { getEnv, type Env } from './find-command'
+import type { Env } from './find-command'
+import type { HostOptions } from './host/options'
 import { isLoopback, proxyFetch, type Fetch, type ProxyFetchOptions } from './proxy-fetch'
 import {
   createProxyAgent,
+  readOsProxyBypass,
   resolveProxyForUrl,
   type ResolvedProxy,
   type SystemProxyResolver,
 } from './proxy-resolve'
-import { mergeLoopbackNoProxy, type EnvironmentService } from './shell-env'
+import type { EnvironmentService } from './shell-env'
+import { SystemProxyEnv, type SystemBypassReader } from './system-proxy-env'
 
 export type { Fetch } from './proxy-fetch'
 
 export interface HostNetworkDeps {
-  env: Pick<EnvironmentService, 'agentEnv' | 'toolEnv' | 'followsSystemProxy'>
+  env: Pick<
+    EnvironmentService,
+    'ownEnv' | 'toolEnv' | 'ready' | 'followsSystemProxy' | 'followSystem'
+  >
   platform: Platform
   /** Asks for the system's proxy for an address; absent where none can be asked. */
   resolveSystemProxy?: SystemProxyResolver
+  /** What the system's proxy goes around, for the programs the host starts. */
+  systemBypass?: SystemBypassReader
+  /** Addresses of the services agents are handed; the local ones are reached without a proxy. */
+  services?: () => readonly string[]
 }
 
 /** What a transport of its own, such as a plugin's, needs to take the same way out. */
@@ -35,28 +46,30 @@ export interface NetworkRoute {
   resolveSystemProxy: SystemProxyResolver
 }
 
-/** Where the installers of command line tools download from, to ask the system's proxy about. */
-const TOOL_HOSTS = [
-  'https://registry.npmjs.org/',
-  'https://github.com/',
-  'https://chatgpt.com/',
-  'https://claude.ai/',
-]
-const PLAIN_HOST = 'http://example.com/'
-
 export class HostNetwork {
   /** Requests of the host itself. */
   readonly fetch: Fetch
 
   constructor(private readonly deps: HostNetworkDeps) {
     this.fetch = this.fetchFor()
+    const { env, platform, resolveSystemProxy, systemBypass, services } = deps
+    if (!resolveSystemProxy) return
+    env.followSystem(
+      new SystemProxyEnv({
+        platform,
+        resolve: resolveSystemProxy,
+        env: () => env.ownEnv(),
+        ...(systemBypass ? { bypass: systemBypass } : {}),
+        ...(services ? { services } : {}),
+      }),
+    )
   }
 
   /** The way out as it is at each request; an agent's own proxy applies when it is named. */
   route(agentId?: AgentId): NetworkRoute {
     const { env, platform } = this.deps
     return {
-      env: () => env.agentEnv(agentId),
+      env: () => env.ownEnv(agentId),
       platform,
       resolveSystemProxy: (url) => this.systemProxy(url, agentId),
     }
@@ -78,46 +91,37 @@ export class HostNetwork {
     return proxy.url ? createProxyAgent(proxy.url, url.protocol === 'wss:') : null
   }
 
-  /**
-   * The environment of a program that installs or updates an agent. Such programs read only the
-   * proxy variables, so the system's proxy is put into the ones nothing else set, and the hosts it
-   * is not used for, such as a company's own registry, go into NO_PROXY.
-   */
+  /** The environment of a program that installs or updates an agent. */
   async toolEnv(agentId?: AgentId): Promise<Env> {
-    const { platform } = this.deps
-    const env = this.deps.env.toolEnv(agentId)
-    if (!this.deps.resolveSystemProxy || !this.deps.env.followsSystemProxy(agentId)) return env
-    const ask = async (address: string): Promise<{ host: string; proxy: ResolvedProxy }> => {
-      const url = new URL(address)
-      const proxy = await resolveProxyForUrl(url, env, platform, (href) =>
-        this.systemProxy(href, agentId),
-      )
-      return { host: url.hostname.replace(/^\[|\]$/g, ''), proxy }
-    }
-    const [plain, ...secure] = await Promise.all(
-      [PLAIN_HOST, ...(await registries(env, platform)), ...TOOL_HOSTS].map(ask),
-    )
-    const system = secure.find(({ proxy }) => proxy.source === 'system')?.proxy.url
-    const found: [string, string][] = []
-    if (plain!.proxy.source === 'system') found.push(['HTTP_PROXY', plain!.proxy.url!])
-    if (system) found.push(['HTTPS_PROXY', system])
-    if (found.length === 0) return env
-    if (/^socks/i.test(system ?? '')) found.push(['ALL_PROXY', system!])
-    const direct = secure.filter(({ proxy }) => !proxy.url).map(({ host }) => host)
-    const kept = ['NO_PROXY', 'no_proxy'].map((name) => getEnv(env, name, platform) ?? '')
-    found.push(['NO_PROXY', mergeLoopbackNoProxy(kept, direct)])
-    const out = { ...env }
-    for (const [name, value] of found) {
-      out[name] = value
-      if (platform !== 'win32') out[name.toLowerCase()] = value
-    }
-    return out
+    await this.deps.env.ready()
+    return this.deps.env.toolEnv(agentId)
   }
 
   /** The system's proxy, unless the setting names another or none at all. */
   async systemProxy(url: string, agentId?: AgentId): Promise<string | null> {
     if (!this.deps.resolveSystemProxy || !this.deps.env.followsSystemProxy(agentId)) return null
     return this.deps.resolveSystemProxy(url)
+  }
+}
+
+/**
+ * What a host's programs go around the system's proxy for: the system's own list, read here since
+ * it is this computer's, and the services this host hands to its agents.
+ */
+export function systemProxySources(
+  options: Pick<HostOptions, 'platform' | 'canResolveSystemProxy' | 'systemProxyBypass'>,
+  providers: () => readonly { endpoints: ProviderEndpoints }[],
+  servers: () => readonly MarketServer[],
+): Pick<HostNetworkDeps, 'systemBypass' | 'services'> {
+  const systemBypass =
+    options.systemProxyBypass ??
+    (options.canResolveSystemProxy ? () => readOsProxyBypass(options.platform) : undefined)
+  return {
+    ...(systemBypass ? { systemBypass } : {}),
+    services: () => [
+      ...providers().flatMap(({ endpoints }) => Object.values(endpoints)),
+      ...servers().flatMap(({ spec }) => (spec.type === 'http' ? [spec.url] : [])),
+    ],
   }
 }
 
@@ -157,15 +161,3 @@ export const loopbackFetch: Fetch = (async (input: Parameters<Fetch>[0], init?: 
   if (!isLoopback(url.hostname)) throw new TypeError(`${url.host} is not on this computer`)
   return globalThis.fetch(input, init)
 }) as Fetch
-
-/** The https registries npm is told to use, by its variable or the user's own .npmrc. */
-async function registries(env: Env, platform: Platform): Promise<string[]> {
-  const home = getEnv(env, platform === 'win32' ? 'USERPROFILE' : 'HOME', platform)
-  const file = home ? await readFile(path.join(home, '.npmrc'), 'utf8').catch(() => '') : ''
-  const named = [...file.matchAll(/^\s*(?:@[^:\s]+:)?registry\s*=\s*["']?([^\s"']+)/gm)]
-  const values = [getEnv(env, 'npm_config_registry', platform), ...named.map((match) => match[1])]
-  const urls = values.map((value) => (value ? URL.parse(value) : null))
-  return urls.flatMap((url) =>
-    url?.protocol === 'https:' && !isLoopback(url.hostname) ? [`${url.origin}/`] : [],
-  )
-}

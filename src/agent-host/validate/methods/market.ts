@@ -53,6 +53,7 @@ import {
   pluginSlotSearch,
   pluginsPlaced,
   refId,
+  asker,
 } from '../marketplace'
 import { invalidParams } from '../../errors'
 import { terminalTarget } from '../sessions'
@@ -885,7 +886,12 @@ export function marketValidators(
       if (typeof query !== 'string' || query.length > PLUGIN_REF_LIMITS.query) {
         throw invalidParams(`query must be text of at most ${PLUGIN_REF_LIMITS.query} characters`)
       }
-      return { ...installedPlugin(params), source: refId(o, 'source'), query }
+      return {
+        ...installedPlugin(params),
+        source: refId(o, 'source'),
+        query,
+        ...asker(params),
+      }
     },
     'plugins.linkCard': (params) => {
       const o = fields(params)
@@ -893,6 +899,7 @@ export function marketValidators(
         ...installedPlugin(params),
         link: refId(o, 'link'),
         url: string(o, 'url', URL_CHARS),
+        ...asker(params),
       }
     },
     'plugins.resources': (params) => {

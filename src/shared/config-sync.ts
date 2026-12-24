@@ -330,6 +330,8 @@ export interface SyncStatusSummary {
   quotaBytes: number | null
   pendingApprovals: number
   unresolvedConflicts: number
+  /** Items automatic syncs leave out for having gone back and forth between computers. */
+  pausedItems: Array<{ domain: ConfigSyncDomain; itemId: string; value: unknown }>
   backupCount: number
   enabledDomains: ConfigSyncDomain[]
   optionalDomains: SyncOptionalDomains
@@ -596,6 +598,8 @@ export interface ConfigSyncConflictItem {
   remoteDeviceName: string
   localPreview: string
   remotePreview: string
+  /** The fingerprints, when it is an SSH bookmark with another host key on each side. */
+  hostKeys?: { local: string; remote: string }
 }
 
 /** 导出给用户备份的同步恢复码结果。 */
@@ -697,6 +701,11 @@ export interface ConfigSyncState {
   requireExecutableGate: boolean
   pendingApprovals: PendingExecutableApproval[]
   conflicts: ConfigSyncConflictItem[]
+  /**
+   * The names of the items automatic sync leaves out for having gone back and forth between
+   * computers; versions before 0.1.105 leave it out.
+   */
+  pausedItems?: string[]
   snapshots: SyncBackupSnapshot[]
   maxSnapshots: number
   handoff: ConfigSyncKeyHandoffRequest | null
