@@ -12,6 +12,7 @@ import { attachContextMenu } from './context-menu'
 import { JsonFileWriter, readJsonFile, type JsonFileFlushOptions } from './json-file'
 import { liveContents } from './live-contents'
 import { createLogger } from './log'
+import { holdUnread } from './unread-files'
 import type { StartMode } from './login-item'
 import { revivePage, watchPage } from './page-recovery'
 import { loadRenderer, rendererPage } from './renderer'
@@ -595,7 +596,18 @@ export class WindowStateStore {
     if (read.kind === 'unreadable' || (read.kind === 'ok' && !saved)) {
       log.warn('window-state.json is invalid; opening at the default size')
     }
-    return new WindowStateStore(saved, new JsonFileWriter(path, log))
+    const writer = new JsonFileWriter(path, log)
+    const store = new WindowStateStore(saved, writer)
+    if (read.kind === 'failed') {
+      holdUnread(path, read.reason, {
+        writer,
+        log,
+        take: (value) => {
+          store.saved = parseWindowState(value)
+        },
+      })
+    }
+    return store
   }
 
   placement(): ReturnType<typeof placeWindow> {

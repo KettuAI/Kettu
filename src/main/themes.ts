@@ -110,6 +110,8 @@ import {
 } from '../agent-host/replace-folder'
 import { readJsonFile, writeFileAtomic } from './json-file'
 import { createLogger, describeError } from './log'
+import { isUnread } from './unread-files'
+import { noteUnreadThemeSources } from './theme-sources-unread'
 import { readContents, type ThemeContents } from './theme-contents'
 
 const log = createLogger('themes')
@@ -1717,6 +1719,7 @@ export async function readThemeSources(path: string): Promise<ThemeSources> {
   const sources = emptyThemeSources()
   const read = await readJsonFile(path)
   if (read.kind === 'unreadable') log.warn(`theme-sources.json is unreadable: ${read.reason}`)
+  if (read.kind === 'failed') noteUnreadThemeSources(path, read.reason, sources, readThemeSources)
   if (read.kind !== 'ok') return sources
   const { value } = read
   if (!isRecord(value) || value['version'] !== 1) {
@@ -3582,11 +3585,12 @@ export class ThemeStore {
     const keptCatalog = [...this.sources.catalog].filter(([key]) => keepKey(key))
     const keptMarket = [...this.sources.marketplace].filter(([key]) => keepKey(key))
     const keptGithub = [...this.sources.github].filter(([key]) => keepKey(key))
-    this.sources = {
+    Object.assign(this.sources, {
       catalog: new Map(keptCatalog),
       marketplace: new Map(keptMarket),
       github: new Map(keptGithub),
-    }
+    })
+    if (isUnread(this.deps.sourcesFile)) return
     const data = {
       version: 1,
       catalog: Object.fromEntries(keptCatalog),

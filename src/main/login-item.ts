@@ -483,6 +483,10 @@ export class LoginItemManager {
     settings: LoginItemSettingsTarget,
     context?: LoginItemContext,
   ): Promise<LoginItemSyncResult> {
+    // Settings that could not be read do not say what the user chose.
+    if (settings.get().unread) {
+      return { ok: true, status: await this.status(context), error: null, failure: null }
+    }
     const pending = this.sync(settings.get().general.openAtLogin, context)
     const expectedGen = this.generation
     const result = await pending

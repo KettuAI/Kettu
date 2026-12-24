@@ -21,6 +21,7 @@ import {
 import { t, tEnglish } from './i18n'
 import { quarantineFile, readJsonFile, writeFileAtomic } from './json-file'
 import type { Logger } from './log'
+import { noteUnread } from './unread-files'
 import type { IdentityCipher } from './remote-identity'
 import { MAX_MARKET_SERVERS } from './settings-schema'
 
@@ -450,8 +451,8 @@ export interface MarketKeysOptions {
   cipher: IdentityCipher
   /** Keeps keys in the file alone where the system cannot encrypt them: the daemon's way. */
   plainTextAllowed: boolean
-  /** The servers the settings keep now. */
-  servers(): readonly MarketServer[]
+  /** The servers the settings keep now; null while the settings could not be read. */
+  servers(): readonly MarketServer[] | null
   /** The contents changed, for the agent host, which is sent them whole. */
   changed(contents: MarketKeysPush): void
   log: Logger
@@ -494,7 +495,7 @@ export class MarketKeys {
     private readonly options: MarketKeysOptions,
     private contents: Contents,
     /** Why the file is not written this run, as when this system cannot decrypt it now. */
-    private readonly readOnly: ReadOnly | null,
+    private readOnly: ReadOnly | null,
     private storedPlainText: boolean,
   ) {}
 
@@ -527,7 +528,10 @@ export class MarketKeys {
     }
     // The parser's message quotes the text, which holds keys.
     if (read.kind === 'unreadable') {
-      await quarantine(read.reason.startsWith('Invalid JSON') ? 'not JSON' : read.reason)
+      await quarantine('not JSON')
+    } else if (read.kind === 'failed') {
+      log.error(`Could not read ${file}: ${read.reason}; it stays as it is, its keys not used`)
+      readOnly = 'unreadable'
     } else if (read.kind === 'ok') {
       const raw = read.value
       const version = isRecord(raw) ? raw.version : undefined
@@ -583,8 +587,22 @@ export class MarketKeys {
           log.error(`Could not write ${file}`, error)
         })
     }
+    if (read.kind === 'failed') noteUnread(file, () => store.retry())
     store.prune()
     return store
+  }
+
+  /** Reads the file again after it could not be read, and uses its keys once it does. */
+  private async retry(): Promise<boolean> {
+    const read = await MarketKeys.load(this.options)
+    if (read.readOnly === 'unreadable') return false
+    await this.run(async () => {
+      this.contents = read.contents
+      this.readOnly = read.readOnly
+      this.storedPlainText = read.storedPlainText
+      this.options.changed(this.contentsForHost())
+    })
+    return true
   }
 
   /** Which inputs of each server have a value; never the values. */
@@ -796,14 +814,15 @@ export class MarketKeys {
     const patch = parsePatch(raw)
     return this.run(async () => {
       if (this.readOnly) throw new MarketKeysError('unavailable', readOnlyText(this.readOnly))
-      const server = this.options.servers().find((each) => each.id === patch.serverId)
-      if (!server) throw invalid(t('marketKeys.noServer'))
+      const servers = this.options.servers()
+      const server = servers?.find((each) => each.id === patch.serverId)
+      if (!servers || !server) throw invalid(t('marketKeys.noServer'))
       const inputs = changedInputs(server, this.contents.keys.get(server.id), patch.values)
       const keys: Keys = new Map(this.contents.keys)
       if (inputs.size > 0) keys.set(server.id, inputs)
       else keys.delete(server.id)
       const next = { ...this.contents, keys }
-      await this.commit(pruned(next, this.options.servers()), true)
+      await this.commit(pruned(next, servers), true)
       return this.state()
     })
   }
@@ -856,7 +875,7 @@ export class MarketKeys {
       if (typeof serverId !== 'string' || (state !== null && !isOAuthState(state))) {
         return refused('the message is not one')
       }
-      const server = this.options.servers().find((each) => each.id === serverId)
+      const server = this.options.servers()?.find((each) => each.id === serverId)
       if (!server || !signsIn(server)) {
         return refused(`"${serverId}" is no server that signs in with OAuth`)
       }
@@ -1100,6 +1119,7 @@ export class MarketKeys {
   prune(): void {
     void this.run(async () => {
       const servers = this.options.servers()
+      if (!servers) return
       const next = pruned(this.withHeld(servers), servers)
       this.hold(servers)
       if (!sameContents(next, this.contents)) await this.commit(next, false)

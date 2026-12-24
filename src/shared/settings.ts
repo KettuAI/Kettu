@@ -270,6 +270,8 @@ export type DefaultAgentUnset = (typeof DEFAULT_AGENT_UNSET)[number]
 
 export interface SettingsFile {
   version: 1
+  /** Never in the file: it is there but could not be read, and these stand in for its settings. */
+  unread?: true
   agentRegistrationVersion?: 1
   /** Set once direct connections were turned on for a host that already had remote access on. */
   remoteDirectVersion?: 1
@@ -1643,6 +1645,8 @@ export interface HostWebhookRouteInfo {
 
 /** The part of the settings the agent host receives. */
 export interface HostSettings {
+  /** The settings could not be read and these stand in, so nothing is cleaned up by them. */
+  unread?: true
   locale: Locale // the language of the text the host writes for the user
   hostName?: string | null // custom name for this computer (`remote.name`); null falls back to OS hostname
   /** Resolved Bot webhook ingress summary (official connectors vs self-hosted relay). */
