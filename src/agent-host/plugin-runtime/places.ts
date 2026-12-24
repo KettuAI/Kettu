@@ -13,15 +13,16 @@ import {
   readGitOriginRepoId,
   type PortableProjectIdentity,
 } from '../portable-project-key'
-import { optionalText, text, type Args } from './args'
+import {
+  checkAnywhere,
+  checkRelative,
+  pathOf,
+  placeOf,
+  segments as segmentsOf,
+  type Args,
+} from './args'
 import { chosenFolder, type ChosenTarget } from './chosen-place'
 
-export const ANYWHERE_PERMISSION = 'files.anywhere'
-export const PLACE_KEYS = ['project', 'session'] as const
-/** For the file calls, which also take what the user chose in a setting. */
-export const FILE_PLACE_KEYS = [...PLACE_KEYS, 'setting'] as const
-const NAME_CHARS = 4_096
-export const PATH_CHARS = 4_096
 /** A project's key follows its repository's address, which may change without a word to Kettu. */
 const FRESH_MS = 10_000
 /** Reading a project on a drive that does not answer never holds up the others. */
@@ -103,13 +104,9 @@ export class PluginPlaces {
 
   /** The place `o` names with `project` or `session`; null when it names none. */
   async named(o: Readonly<Args>): Promise<Place | null> {
-    const project = optionalText(o, 'project', NAME_CHARS)
-    const session = optionalText(o, 'session', NAME_CHARS)
-    if (project !== undefined && session !== undefined) {
-      throw new Error('Name a project or a session, not both')
-    }
-    if (project !== undefined) return this.project(project)
-    return session === undefined ? null : this.session(session)
+    const place = placeOf(o)
+    if (place === null || place.kind === 'setting') return null
+    return place.kind === 'project' ? this.project(place.name) : this.session(place.name)
   }
 
   /** The place `o` names, which must name one. */
@@ -146,23 +143,11 @@ export class PluginPlaces {
     { whole = false, pluginId = null as string | null } = {},
   ): Promise<Spot> {
     const { platform, homeDir } = this.parts()
-    const value = o.path
-    if (value !== undefined && (typeof value !== 'string' || value.length > PATH_CHARS)) {
-      throw new Error(`path must be text of at most ${PATH_CHARS} characters`)
-    }
-    const given = value ?? ''
-    if (given.includes('\0')) throw new Error('path must not contain a NUL character')
+    const given = pathOf(o)
     const place = (await this.setting(o, pluginId)) ?? (await this.named(o))
     const p = platform === 'win32' ? path.win32 : path.posix
     if (place) {
-      if (
-        (platform === 'win32' ? /^[\\/]/ : /^\//).test(given) ||
-        isAbsolutePath(given, platform)
-      ) {
-        throw new Error(
-          'path must be relative to the project, session or setting; leave those out for an absolute path',
-        )
-      }
+      checkRelative(given, platform === 'win32')
       const relative = segments(given, platform).join('/')
       const { only } = place
       if (only !== undefined) {
@@ -177,18 +162,7 @@ export class PluginPlaces {
     }
     const home = /^~(?:$|[\\/])/.test(given)
     const absolute = home ? p.join(homeDir, given.slice(1)) : given
-    if (!isAbsolutePath(absolute, platform)) {
-      throw new Error(
-        given === ''
-          ? 'Name a project or a session, and a path in it'
-          : 'Name the project or the session the path is in',
-      )
-    }
-    if (!permissions.includes(ANYWHERE_PERMISSION)) {
-      throw new Error(
-        `A path outside the projects needs the permission ${ANYWHERE_PERMISSION}; name a project or a session and a path in it`,
-      )
-    }
+    checkAnywhere(given, isAbsolutePath(absolute, platform), permissions)
     // `\\server\share` signs in to that server, and `\\?\` and `\\.\` reach past the checks.
     if (platform === 'win32' && /^[\\/]{2}/.test(absolute)) {
       throw new Error('path must start with a drive letter: a network or device path is not taken')
@@ -199,11 +173,8 @@ export class PluginPlaces {
   }
 
   private async setting(o: Readonly<Args>, pluginId: string | null): Promise<Place | null> {
-    if (o.setting === undefined || pluginId === null) return null
-    if (o.project !== undefined || o.session !== undefined) {
-      throw new Error('Name a project, a session or a setting, only one of them')
-    }
-    return this.chosen(pluginId, text(o, 'setting', NAME_CHARS))
+    const place = placeOf(o)
+    return place?.kind === 'setting' && pluginId !== null ? this.chosen(pluginId, place.name) : null
   }
 
   /** The key of the user's project whose folder, or added folder, is `folder`; null for none. */
@@ -363,27 +334,9 @@ export class PluginPlaces {
   }
 }
 
-const RESERVED =
-  /^(?:con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])(?:\.|$)/i
-
 /** A path's segments, or an error for one that the platform would read as something else. */
 export function segments(value: string, platform: Platform): string[] {
-  const windows = platform === 'win32'
-  const parts = value.split(windows ? /[\\/]/ : '/').filter((part) => part !== '' && part !== '.')
-  for (const part of parts) {
-    if (part === '..') throw new Error('path must not contain ..')
-    if (!windows) continue
-    // A colon names a drive or a stream of the file, and Windows drops a dot or space at the end.
-    if (/[<>:"|?*]/.test(part) || hasControl(part) || /[. ]$/.test(part) || RESERVED.test(part)) {
-      throw new Error(`path has a name Windows does not take: ${part.slice(0, 100)}`)
-    }
-  }
-  return parts
-}
-
-function hasControl(value: string): boolean {
-  for (let i = 0; i < value.length; i++) if (value.charCodeAt(i) < 0x20) return true
-  return false
+  return segmentsOf(value, platform === 'win32')
 }
 
 /** Whether the real path `real` is one of `folders` or inside one. */

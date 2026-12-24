@@ -5,15 +5,13 @@
 
 import type { PluginHostParts } from '../../host/plugin-domains'
 import { toolAgentStatus } from '../../session-tools/status'
-import { flag, optionalText, options, whole, type Args } from '../args'
+import { workspace as checks } from '../args'
 import type { PluginCallContext, PluginDomain } from '../call'
 import type { PluginProjectRef } from '../project-refs'
 import { PATHS_PERMISSION } from '../session-info'
 import { sanitizeOptionalText } from '../usage-api'
 
 const PERMISSION = 'workspace.read'
-const PAGE_DEFAULT = 200
-const PAGE_LIMIT = 1_000
 const NAME_CHARS = 200
 /** The most a page holds as JSON, well under what may cross to a plugin at once. */
 const PAGE_CHARS = 800_000
@@ -33,11 +31,9 @@ interface Page<T, S> {
  */
 export function pageOf<T extends { id: string }, S>(
   all: readonly T[],
-  o: Readonly<Args>,
+  { limit, cursor }: ReturnType<typeof checks.page>,
   show: (item: T) => S,
 ): Page<T, S> {
-  const limit = whole(o, 'limit', 1, PAGE_LIMIT, PAGE_DEFAULT)
-  const cursor = optionalText(o, 'cursor', NAME_CHARS)
   let from = 0
   if (cursor !== undefined) {
     const at = all.findIndex((item) => item.id === cursor)
@@ -80,7 +76,7 @@ export function workspaceDomain(parts: () => PluginHostParts): PluginDomain {
       'workspace.projects': {
         permission: PERMISSION,
         run: async (context, [input]) => {
-          const archived = flag(options(input, ['includeArchived']), 'includeArchived')
+          const { archived } = checks.projects(input)
           const projects = parts()
             .projects.list()
             .filter((project) => archived || !project.archivedAt)
@@ -103,12 +99,11 @@ export function workspaceDomain(parts: () => PluginHostParts): PluginDomain {
       'workspace.tasks': {
         permission: PERMISSION,
         run: async (context, [input]) => {
-          const o = options(input, ['includeArchived', 'limit', 'cursor'])
-          const archived = flag(o, 'includeArchived')
+          const { archived, ...page } = checks.tasks(input)
           const all = parts()
             .tasks.list()
             .filter((task) => archived || task.archivedAt === null)
-          const { items, shown, nextCursor } = pageOf(all, o, (task) => ({
+          const { items, shown, nextCursor } = pageOf(all, page, (task) => ({
             id: task.id,
             title: name(task.title),
             workflowId: task.workflowId,
@@ -141,7 +136,7 @@ export function workspaceDomain(parts: () => PluginHostParts): PluginDomain {
       'workspace.workflows': {
         permission: PERMISSION,
         run: async (_, [input]) => {
-          options(input, [])
+          checks.all(input)
           const workflows = await parts().workflows.list()
           return {
             workflows: workflows.map((entry) => ({
@@ -158,7 +153,7 @@ export function workspaceDomain(parts: () => PluginHostParts): PluginDomain {
       'workspace.routines': {
         permission: PERMISSION,
         run: async (context, [input]) => {
-          options(input, [])
+          checks.all(input)
           const { routines } = await parts().routines.list()
           const refs = await placed(
             context,
@@ -189,9 +184,9 @@ export function workspaceDomain(parts: () => PluginHostParts): PluginDomain {
       'workspace.artifacts': {
         permission: PERMISSION,
         run: async (context, [input]) => {
-          const o = options(input, ['limit', 'cursor'])
+          const page = checks.artifacts(input)
           const all = await parts().artifacts.list()
-          const { items, shown, nextCursor } = pageOf(all, o, (artifact) => ({
+          const { items, shown, nextCursor } = pageOf(all, page, (artifact) => ({
             id: artifact.id,
             title: name(artifact.title),
             type: artifact.type,
@@ -216,7 +211,7 @@ export function workspaceDomain(parts: () => PluginHostParts): PluginDomain {
       'workspace.agents': {
         permission: PERMISSION,
         run: (_, [input]) => {
-          options(input, [])
+          checks.all(input)
           const { agents, settings } = parts()
           return {
             agents: agents.statuses().flatMap((status) => {
@@ -240,7 +235,7 @@ export function workspaceDomain(parts: () => PluginHostParts): PluginDomain {
       'workspace.mcpServers': {
         permission: PERMISSION,
         run: (_, [input]) => {
-          options(input, [])
+          checks.all(input)
           return {
             mcpServers: parts().settings.marketplace.mcp.map((server) => ({
               id: server.id,
@@ -257,7 +252,7 @@ export function workspaceDomain(parts: () => PluginHostParts): PluginDomain {
       'workspace.commands': {
         permission: PERMISSION,
         run: async (_, [input]) => {
-          options(input, [])
+          checks.all(input)
           const commands = await parts().commands.listDetailed()
           return {
             commands: commands.map((command) => ({
@@ -271,7 +266,7 @@ export function workspaceDomain(parts: () => PluginHostParts): PluginDomain {
       'workspace.roles': {
         permission: PERMISSION,
         run: async (_, [input]) => {
-          options(input, [])
+          checks.all(input)
           const roles = await parts().roles.listDetailed()
           return {
             roles: roles.map((role) => ({
@@ -286,7 +281,7 @@ export function workspaceDomain(parts: () => PluginHostParts): PluginDomain {
       'workspace.bots': {
         permission: PERMISSION,
         run: async (_, [input]) => {
-          options(input, [])
+          checks.all(input)
           const { bots } = await parts().bots.list()
           return {
             bots: bots.map((bot) => ({
