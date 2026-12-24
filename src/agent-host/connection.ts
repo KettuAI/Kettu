@@ -264,6 +264,11 @@ export interface AgentInit {
     authStatus?: boolean
     /** Messages sent into a running turn. */
     steering: boolean
+    /**
+     * Takes `quiet` steers: the agent reads one at its next step, the running tool goes on, and one
+     * left unread when the turn ends or is stopped starts nothing.
+     */
+    quietSteering?: boolean
     /** Cuts a session's conversation before a turn, for an edit from a message. */
     rewind?: boolean
     /** The cut also takes back the files the agent changed since, staged as the edit goes back. */
@@ -693,6 +698,8 @@ export interface PromptOptions {
    * without collapsing attachments to plain text.
    */
   requeueContent?: readonly UserContent[]
+  /** A note for the agent alone, which no user sees; only with the `quietSteering` capability. */
+  quiet?: boolean
 }
 
 /** What Kettu opens a session no thread shows for. */

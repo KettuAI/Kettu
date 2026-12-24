@@ -824,7 +824,7 @@ export function UsageGroup({
     !(reading && status.capabilities.reports) &&
     !(status.signIn === 'required' && status.capabilities.reports) &&
     limitsReadable(status) &&
-    (!running || Boolean(readError))
+    (!running || Boolean(readError) || status.limitsAwaitRun === true)
   const showReadError = Boolean(readError) && (hasUsage || showCheckRow)
 
   return (
@@ -860,6 +860,9 @@ export function UsageGroup({
             {readError}
           </p>
         ))}
+      {status.limitsAwaitRun && !readError && !reading && (hasUsage || showCheckRow) && (
+        <p className="ui-sg-hint">{t('usage:limits.awaitsRun', { name: status.name })}</p>
+      )}
     </section>
   )
 }

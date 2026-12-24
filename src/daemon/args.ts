@@ -1099,17 +1099,19 @@ function parseHosts(rest: string[]): Command {
     if (value === undefined) return { kind: 'usage', message: 'Name the SSH target, as user@host' }
     if (extra !== undefined)
       return { kind: 'usage', message: `Unexpected argument ${quote(extra)}` }
-    // 支持 `user@host:2222` 写法，自动拆分非 IPv6 目标尾部端口。
+    // `user@host:2222` names a port; an IPv6 address has more colons, and ssh reads a URI itself.
     let rawTarget = value
     let sshPort: number | undefined
     const colon = value.lastIndexOf(':')
-    if (colon > 0 && value.indexOf(':') === colon && /^\d+$/.test(value.slice(colon + 1))) {
-      const parsedPort = parseSshPort(Number(value.slice(colon + 1)))
-      if (parsedPort === null) {
+    const single = colon !== -1 && value.indexOf(':') === colon && !/^ssh:\/\//i.test(value)
+    if (single) rawTarget = value.slice(0, colon)
+    const portText = single ? value.slice(colon + 1) : /\]:([^\]]*)$/.exec(value)?.[1]
+    if (portText !== undefined && parseSshTarget(rawTarget)) {
+      const port = /^\d+$/.test(portText) ? parseSshPort(Number(portText)) : null
+      if (port === null) {
         return { kind: 'usage', message: 'SSH port must be a number from 1 to 65535' }
       }
-      rawTarget = value.slice(0, colon)
-      sshPort = parsedPort
+      if (single) sshPort = port
     }
     const target = parseSshTarget(rawTarget)
     if (!target) {

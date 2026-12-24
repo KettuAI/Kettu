@@ -8,6 +8,7 @@ import { servedHtml, type CanvasPage } from '@shared/artifact-page'
 import { NO_LINK_LOOKUPS_META, SANDBOX_VIEWER_PREFIX } from '@shared/artifact-policy'
 import { VIEWER_PREFIX, viewerPage, type ArtifactTypeInfo } from '@shared/artifact-types'
 import { dirOf, inlineHtml, type InlineHtmlOptions } from '@shared/inline-html'
+import { doctypeEnd } from '@shared/leading-markup'
 import type { Locale } from '@shared/locale'
 import type { SandboxShimConfig } from './sandbox-shim'
 
@@ -20,7 +21,7 @@ export function withSandboxShim(html: string, config: SandboxShimConfig): string
   const script =
     `<script>(()=>{${sandboxShimScript};__kettuSandboxShim.start(${json});` +
     'document.currentScript?.remove()})()</script>'
-  const at = /^(?:\s|<!--[\s\S]*?-->)*<!doctype[^>]*>/i.exec(html)?.[0].length ?? 0
+  const at = doctypeEnd(html)
   return html.slice(0, at) + NO_LINK_LOOKUPS_META + script + html.slice(at)
 }
 

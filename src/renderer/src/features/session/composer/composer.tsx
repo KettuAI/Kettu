@@ -2819,7 +2819,7 @@ function ComposerInner({
       // A card waiting for the user takes Esc as its Deny, as its button shows, and the turn goes on;
       // with a message being written, Esc answers nothing, as Enter and the number keys do.
       if (firstWaiting(sessionId)) {
-        if (!live().holds) pressWaitingCard(sessionId, 'escape')
+        if (!live().holds) pressWaitingCard(sessionId, 'escape', event.repeat)
       } else cancel()
       return
     }
@@ -2836,7 +2836,7 @@ function ComposerInner({
       !event.altKey &&
       cardKey &&
       waitingCard &&
-      pressWaitingCard(sessionId, cardKey)
+      pressWaitingCard(sessionId, cardKey, event.repeat)
     ) {
       event.preventDefault()
       return
