@@ -12,6 +12,7 @@ import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
 import { configLocations } from '../../agent-details'
 import { getEnv } from '../../find-command'
+import { FailedReads } from '../failed-reads'
 import { unchanged } from '../lines'
 import {
   normalizeModel,
@@ -281,6 +282,7 @@ function readDatabase(
 }
 
 export function createMinimaxReader(agentId: AgentId = AGENT_ID): LogReader {
+  const failed = new FailedReads()
   return {
     agentId,
 
@@ -322,10 +324,12 @@ export function createMinimaxReader(agentId: AgentId = AGENT_ID): LogReader {
       for (const item of pending) {
         context.signal.throwIfAborted()
         try {
+          failed.recall(item.file, item.change)
           readDatabase(item.file, agentId, item.change, item.cursor, item.cursorId, context)
         } catch (error) {
+          if (!context.signal.aborted) await failed.add(item.file, error, item.change)
           if (!isBusy(error)) throw error
-          context.log('info', 'The database is busy; it is read again at the next scan')
+          context.log('info', `${item.file} is busy; it is read again later`)
         } finally {
           context.done(item.change.bytes)
         }

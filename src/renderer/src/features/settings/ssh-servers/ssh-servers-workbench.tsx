@@ -74,6 +74,7 @@ import {
 } from './ssh-format'
 import type { SshConfigDiscovery } from './ssh-import-tab'
 import { SshPasswordDialog } from './ssh-password-dialog'
+import { SshSyncedKeyNotice } from './ssh-synced-key'
 import { clearBeat, setBeatInterval } from '@renderer/lib/beat'
 import './ssh-servers.css'
 
@@ -1215,6 +1216,8 @@ function ServerRow({
           {rawPanel}
         </div>
       )}
+
+      <SshSyncedKeyNotice server={server} />
     </div>
   )
 }

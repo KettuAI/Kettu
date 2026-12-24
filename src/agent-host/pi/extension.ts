@@ -111,6 +111,14 @@ export const DIRECT_TOOLS: readonly string[] = [
 /** Tools marked alwaysLoad for other harnesses that Pi intentionally keeps deferred. */
 const PI_DEFERRED_ALWAYS_LOAD: ReadonlySet<string> = new Set(['browser_navigate'])
 
+/** The arguments that leave out the servers of pi's own `mcp.json` that Kettu's stand in for. */
+export function piLeftOut(servers: readonly McpServer[]): string[] {
+  const names = new Set(servers.flatMap((server) => server.replaces ?? []))
+  if (names.size === 0) return []
+  const tools = [...names].map((name) => `mcp__${name.replace(/[^A-Za-z0-9_]/g, '_')}__*`)
+  return ['--exclude-tools', tools.join(',')]
+}
+
 /** An MCP server as the extension registers it: pi's name for it and its `mcpServers` entry. */
 export interface PiServer {
   name: string
@@ -131,8 +139,9 @@ function serverName(name: string, taken: Set<string>): string {
 /**
  * The servers a session hands pi. Kettu's own service declares `DIRECT_TOOLS` and defers the rest;
  * another server keeps pi's own exposure. SSE servers are left out, which pi does not speak.
+ * An extension that connects them in pi's place, `byExtension`, knows no exposure.
  */
-export function piServers(servers: readonly McpServer[]): PiServer[] {
+export function piServers(servers: readonly McpServer[], byExtension = false): PiServer[] {
   const taken = new Set<string>()
   const list: PiServer[] = []
   for (const server of servers) {
@@ -152,7 +161,7 @@ export function piServers(servers: readonly McpServer[]): PiServer[] {
     }
     const headers = Object.fromEntries(server.headers.map((header) => [header.name, header.value]))
     const directTools =
-      server.name === SERVICE_NAME
+      server.name === SERVICE_NAME && !byExtension
         ? (server.directTools ?? DIRECT_TOOLS).filter(
             (tool) => tool !== '' && !PI_DEFERRED_ALWAYS_LOAD.has(tool),
           )

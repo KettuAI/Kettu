@@ -6,12 +6,13 @@
 //
 // An agent can be started in any folder of a project, so these names count at any depth.
 
-import { readdir, readlink, stat } from 'node:fs/promises'
+import { readdir, readlink } from 'node:fs/promises'
 import path from 'node:path'
 import { projectMcpConfigPaths } from '../marketplace/mcp-config-paths'
 import { NOTICE_PLACES } from '../project-settings'
 import { agentKeys, isSettings, runsByItself, WORKTREES_FOLDER } from './agent-keys'
 import { depthInTexts, sharesTexts, textAt } from './agent-texts'
+import { NamesByNumber, numberOf, type FileNumber } from './file-numbers'
 import { foldName } from './git-folder'
 
 /** The folders agents have in a project besides the ones named as in the home folder. */
@@ -154,7 +155,7 @@ async function entriesOf(folder: string, p: path.PlatformPath, own: boolean): Pr
  */
 export class AgentLinks {
   private readonly paths = new Map<string, Set<string>>()
-  private readonly ids = new Map<string, Set<string>>()
+  private readonly numbers = new NamesByNumber()
   private readonly looked = new Map<string, Promise<void>>()
 
   /** `real` gives a real path, also of what is not there yet. */
@@ -177,11 +178,14 @@ export class AgentLinks {
     return this.look(folder, true)
   }
 
-  /** The names under which an agent finds what is at `name`, which is the file or folder `id`. */
-  of(name: string, id: string | null = null): readonly string[] {
-    const byPath = this.paths.get(this.keyOf(name))
-    const byId = id === null ? undefined : this.ids.get(id)
-    return byPath || byId ? [...(byPath ?? []), ...(byId ?? [])] : []
+  /** The names under which an agent finds what is at `name`. */
+  of(name: string): readonly string[] {
+    return [...(this.paths.get(this.keyOf(name)) ?? [])]
+  }
+
+  /** The names under which an agent finds `file`. */
+  ofFile(file: FileNumber): Promise<readonly string[]> {
+    return this.numbers.of(file)
   }
 
   /** Whether a link leads an agent to something below `name`, also when nothing is there. */
@@ -194,9 +198,9 @@ export class AgentLinks {
   private async look(folder: string, own: boolean): Promise<void> {
     await Promise.all(
       (await entriesOf(folder, this.p, own)).map(async (entry) => {
-        const [target, id] = await Promise.all([this.targetOf(entry), idOf(entry)])
+        const [target, file] = await Promise.all([this.targetOf(entry), numberOf(entry)])
         put(this.paths, this.keyOf(target), entry)
-        if (id !== null) put(this.ids, id, entry)
+        if (file) this.numbers.add(file, entry)
       }),
     )
   }
@@ -215,15 +219,4 @@ export class AgentLinks {
 
 function put(map: Map<string, Set<string>>, key: string, name: string): void {
   map.set(key, (map.get(key) ?? new Set()).add(name))
-}
-
-/** Which file or folder a path leads to; null when nothing is there. */
-export async function idOf(target: string): Promise<string | null> {
-  try {
-    const info = await stat(target, { bigint: true })
-    // Some network drives give no inode.
-    return info.ino === 0n ? null : `${info.dev}:${info.ino}`
-  } catch {
-    return null
-  }
 }

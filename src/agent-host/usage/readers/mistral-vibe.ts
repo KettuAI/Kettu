@@ -11,6 +11,7 @@ import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
 import { configLocations } from '../../agent-details'
 import { getEnv } from '../../find-command'
+import { FailedReads } from '../failed-reads'
 import { unchanged } from '../lines'
 import {
   normalizeModel,
@@ -205,6 +206,7 @@ function cursorIdOf(agentId: AgentId, file: string): string {
 }
 
 export function createMistralVibeReader(agentId: AgentId = AGENT_ID): LogReader {
+  const failed = new FailedReads()
   return {
     agentId,
 
@@ -258,13 +260,14 @@ export function createMistralVibeReader(agentId: AgentId = AGENT_ID): LogReader 
           if (!info.isFile()) return
           const size = Number(info.size)
           if (size > MAX_FILE_BYTES) {
-            context.log('warn', `Skipping oversized Mistral Vibe session file ${file} (${size} B)`)
+            context.log('warn', `Skipping oversized Mistral Vibe session file ${file}`)
             return
           }
           const cursorId = cursorIdOf(agentId, file)
           const rawCursor = context.cursor(cursorId)
           const cursor = rawCursor && rawCursor.agentId === agentId ? rawCursor : null
           if (unchanged(cursor, size, info.mtimeNs)) return
+          if (failed.waits(file, info)) return
           pending.push({ file, folder, cursorId, cursor, size, mtimeNs: info.mtimeNs })
         }),
       )
@@ -292,6 +295,7 @@ export function createMistralVibeReader(agentId: AgentId = AGENT_ID): LogReader 
           })
         } catch (error) {
           if (context.signal.aborted) throw error
+          await failed.add(item.file, error)
           context.log('warn', `Could not read ${item.file}: ${(error as Error).message}`)
         }
         context.done(item.size)

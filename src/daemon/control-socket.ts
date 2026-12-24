@@ -8,7 +8,7 @@
 import { execFile } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { constants as fsConstants, type Stats } from 'node:fs'
-import { chmod, link, lstat, open, readFile, rm, type FileHandle } from 'node:fs/promises'
+import { chmod, link, lstat, open, readFile, rename, rm, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { callControl, ConnectionLost, NotRunning, type ControlServer } from './control'
@@ -23,6 +23,7 @@ const DEFAULT_STATUS_TIMEOUT_MS = 5000
 const DEFAULT_CONTENTION_WAIT_MS = 3000
 const DEFAULT_CORRUPT_LOCK_GRACE_MS = 2000
 const DEFAULT_RETRY_INTERVAL_MS = 25
+const DROPPED_RETRY_MS = 500
 const MAX_STALE_RECLAIMS = 16
 const MAX_STAGED_BIND_ATTEMPTS = 4
 const O_NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0
@@ -149,8 +150,8 @@ async function defaultProbeStatus(socketPath: string, timeoutMs: number): Promis
 
 function defaultSleep(ms: number): Promise<void> {
   return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms)
-    timer.unref?.()
+    // Keeps the process alive: a start that waits for the lock has nothing else that would.
+    setTimeout(resolve, ms)
   })
 }
 
@@ -368,8 +369,9 @@ async function releaseLockIfOwned(
 /**
  * Atomically creates `filePath` with the complete JSON lock record.
  * Prefers writing a private sibling temp file and placing it via `link(2)` so readers never
- * observe an empty or partially written lock file; falls back to `O_CREAT | O_EXCL | O_NOFOLLOW`
- * on filesystems that do not support hard links.
+ * observe an empty or partially written lock file. On filesystems that do not support hard links
+ * an empty file made with `O_CREAT | O_EXCL | O_NOFOLLOW` takes the place, and the temp file is
+ * renamed over it, so a lock is empty or complete and never cut short.
  */
 async function tryCreateLockFile(
   filePath: string,
@@ -395,36 +397,43 @@ async function tryCreateLockFile(
   }
   await tempHandle.close()
 
+  let placeholder: FileIdentity | null = null
   try {
-    await link(tempPath, filePath)
+    try {
+      await link(tempPath, filePath)
+      return { kind: 'acquired', ...tempIdentity }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'EEXIST') return { kind: 'exists' }
+      if (!code || !HARDLINK_UNSUPPORTED_CODES.has(code)) throw error
+    }
+
+    let handle: FileHandle
+    try {
+      handle = await open(
+        filePath,
+        fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | O_NOFOLLOW,
+        LOCK_FILE_MODE,
+      )
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return { kind: 'exists' }
+      throw error
+    }
+    try {
+      const info = await handle.stat()
+      placeholder = { dev: info.dev, ino: info.ino }
+    } finally {
+      await handle.close().catch(() => undefined)
+    }
+    // Another start took over the empty file, as when this process was suspended here.
+    if (!(await isSameInode(filePath, placeholder))) return { kind: 'exists' }
+    await rename(tempPath, filePath)
     return { kind: 'acquired', ...tempIdentity }
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code
-    if (code === 'EEXIST') return { kind: 'exists' }
-    if (!code || !HARDLINK_UNSUPPORTED_CODES.has(code)) throw error
-  } finally {
-    await rm(tempPath, { force: true }).catch(() => undefined)
-  }
-
-  let directHandle: FileHandle | null = null
-  let directIdentity: FileIdentity | null = null
-  try {
-    directHandle = await open(
-      filePath,
-      fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | O_NOFOLLOW,
-      LOCK_FILE_MODE,
-    )
-    const info = await directHandle.stat()
-    directIdentity = { dev: info.dev, ino: info.ino }
-    await directHandle.writeFile(payload, 'utf8')
-    return { kind: 'acquired', ...directIdentity }
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code
-    if (code === 'EEXIST') return { kind: 'exists' }
-    if (directIdentity) await removeFileIfSameInode(filePath, directIdentity)
+    if (placeholder) await removeFileIfSameInode(filePath, placeholder)
     throw error
   } finally {
-    await directHandle?.close().catch(() => undefined)
+    await rm(tempPath, { force: true }).catch(() => undefined)
   }
 }
 
@@ -484,15 +493,27 @@ async function probeSocketOrThrow(
   if (deps.platform !== 'win32' && !socketPath.startsWith('\\\\.\\pipe\\')) {
     await assertSafeSocketPath(socketPath)
   }
-  let pid: number | null = null
-  try {
-    pid = await deps.probeStatus(socketPath, deps.statusTimeoutMs)
-  } catch (error) {
-    if (options.waitForClosing && isConnectionLost(error)) return
-    // Anything else listens but does not answer as a daemon would, so it is left alone.
-    if (!isNotListeningError(error)) throw new AlreadyRunning(null)
+  const droppedDeadline = deps.now() + DROPPED_RETRY_MS
+  for (;;) {
+    let pid: number
+    try {
+      pid = await deps.probeStatus(socketPath, deps.statusTimeoutMs)
+    } catch (error) {
+      if (isNotListeningError(error)) return
+      if (isConnectionLost(error)) {
+        if (options.waitForClosing) return
+        // A killed daemon's socket still takes connections while a child process that is just
+        // starting holds a copy of it, and drops them a moment later.
+        if (deps.now() < droppedDeadline) {
+          await deps.sleep(deps.retryIntervalMs)
+          continue
+        }
+      }
+      // Anything else listens but does not answer as a daemon would, so it is left alone.
+      throw new AlreadyRunning(null)
+    }
+    throw new AlreadyRunning(pid)
   }
-  if (pid !== null) throw new AlreadyRunning(pid)
 }
 
 /**
@@ -620,7 +641,7 @@ async function acquireControlLock(
 
     // Unreadable or empty lock file: never override a live daemon, and give fallback writers a
     // short grace period to finish writing before treating it as corrupt/stale.
-    await probeSocketOrThrow(socketPath, deps)
+    await probeSocketOrThrow(socketPath, deps, { waitForClosing: true })
     const key = `${inspected.dev}:${inspected.ino}`
     const firstSeen = firstSeenCorrupt.get(key) ?? deps.now()
     if (!firstSeenCorrupt.has(key)) firstSeenCorrupt.set(key, firstSeen)
