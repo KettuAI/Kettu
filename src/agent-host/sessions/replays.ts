@@ -446,9 +446,11 @@ export class Replays {
         own,
       )
       this.refill(child, entries)
+      const since = child.scope
       restoreState(child, before, changed)
       if (added.length > 0) host.emit(child, entryAdds(added))
-      child.scope = joinScopes(before.state.scope, child.scope, child)
+      // Only now are the entries that came meanwhile there for what they are known by.
+      child.scope = joinScopes(before.state.scope, since, child)
     } else {
       child.scope = joinScopes(before.state.scope, child.scope, child)
       child.mentioned = before.state.mentioned
@@ -523,6 +525,13 @@ export class Replays {
         host.touch(child.id)
         host.checkpoint(child)
         // 回放结束后，所有 harness 已结束且无人观看的子代理立即排期从宿主内存卸载。
+        host.unloadSoon(child)
+        continue
+      }
+      if (whole && isAgy && host.records.has(child.id)) {
+        // agy may leave out one it still has: it stays until the usual rules let it go, once stored.
+        host.touch(child.id)
+        host.checkpoint(child)
         host.unloadSoon(child)
         continue
       }
