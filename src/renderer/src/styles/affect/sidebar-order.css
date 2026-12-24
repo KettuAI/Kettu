@@ -206,6 +206,10 @@ body[data-sidebar-sorting]
   background: var(--hover);
   color: var(--ink);
 }
+.kettu-pg-head-row > .kettu-pg-head[aria-current='page'] {
+  background: var(--select);
+  color: var(--ink);
+}
 .kettu-pg-head-row[data-drop='into'] > .kettu-pg-head {
   background: var(--hover);
   box-shadow: inset 0 0 0 1px var(--shell-accent);
