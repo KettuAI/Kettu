@@ -9734,6 +9734,9 @@ export class AgentManager {
       ...(!officialDisabled && slot.limitsError && slot.limitsErrorAction
         ? { limitsErrorAction: slot.limitsErrorAction }
         : {}),
+      ...(!officialDisabled && slot.limitsAwaitRun && slot.signIn !== 'required'
+        ? { limitsAwaitRun: true }
+        : {}),
       ...(!officialDisabled && slot.resets ? { resets: slot.resets } : {}),
       ...(!officialDisabled && slot.resetsError ? { resetsError: slot.resetsError } : {}),
       detail: slot.detail ?? h.adapterNote,

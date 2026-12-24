@@ -36,6 +36,7 @@ import {
 import { isBotReplyFile, type BotReplyFile } from './bot-reply-files'
 import { parseFromChannel, type FromChannel } from './from-channel'
 import type { Platform } from './platform'
+import type { PluginItemRef } from './plugin-item-ref'
 import {
   isPluginApproval,
   isPluginRewritten,
@@ -673,6 +674,10 @@ export interface QueuedPrompt {
    * `'directive'` for active follow-up task instructions (e.g. `send_message`).
    */
   interSessionKind?: InterSessionKind
+  /** Sent with `now`, so it may stop what the agent does. */
+  now?: true
+  /** The entry it had in a turn that was cut off before the agent read it. */
+  steeredEntry?: string
   /**
    * Set while the end of the app kept a message from its agent: the entry it had in the thread.
    * Continuing the session sends it instead of asking the agent to go on.
@@ -1430,7 +1435,8 @@ export type ThreadEntry =
   // A session the agent started through the session tools, kept across a replay as an artifact's entry is.
   | { kind: 'session_started'; id: string; sessionId: string; after: string | null }
   | { kind: 'session_message'; id: string; senderId: string | null; content: UserContent[] }
-  | { kind: 'plan'; id: string; items: PlanItem[] }
+  // `updatedAt`: when the agent last set it, for a plan the host saw it set.
+  | { kind: 'plan'; id: string; items: PlanItem[]; updatedAt?: number }
   | {
       kind: 'notice'
       id: string
@@ -3238,9 +3244,7 @@ export type ContentRef =
   | { kind: 'terminal'; terminalId: string; name: string }
   | { kind: 'page'; tabId: string; name: string }
   | { kind: 'device'; deviceId: string; name: string }
-  // An item a plugin's mention source offered that the user chose: the plugin adds its content to
-  // the message when it is sent. `word` is what the text names it by after the `@`.
-  | { kind: 'plugin'; pluginId: string; source: string; item: string; word: string; name: string }
+  | PluginItemRef
   | { kind: 'unsupported'; label: string }
 
 export interface Attachment {
@@ -4513,7 +4517,10 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.after === null || typeof value.after === 'string')
       )
     case 'plan':
-      return isListOf(value.items, isRecord)
+      return (
+        isListOf(value.items, isRecord) &&
+        (value.updatedAt === undefined || typeof value.updatedAt === 'number')
+      )
     case 'notice':
       return (
         typeof value.severity === 'string' &&

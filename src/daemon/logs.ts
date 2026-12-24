@@ -7,6 +7,16 @@ import { VERBOSE_PREFIX, type LogLevel } from '@shared/log/process-log'
 
 export const LOG_LEVELS: readonly LogLevel[] = ['debug', 'info', 'warn', 'error']
 
+/** The processes that log into the daemon's folder: itself and the hosts it runs. */
+export const LOG_PROCESSES: readonly string[] = [
+  'daemon',
+  'agent-host',
+  'remote-host',
+  'terminal-host',
+  'plugin-host',
+  'device-host',
+]
+
 export interface LogFilter {
   process: string | null
   /** This level and above. */
@@ -129,6 +139,14 @@ export async function readLogs(dir: string, filter: LogFilter): Promise<string[]
   }
   // Stable, so records of the same millisecond keep the order they were written in.
   return records.sort((a, b) => a.at - b.at).map(formatRecord)
+}
+
+/** What to say when the filter names a process and keeps none of its records, or null. */
+export function noRecordsText(filter: LogFilter): string | null {
+  if (filter.process === null) return null
+  const { level, op, since, until } = filter
+  const narrowed = [level, op, since, until].some((value) => value !== null)
+  return `No records from ${filter.process}${narrowed ? ' match the other options' : ''}.`
 }
 
 /** Shows the records written to the current files from now on, until `signal` aborts. */

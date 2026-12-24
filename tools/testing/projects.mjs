@@ -10,6 +10,7 @@ export const INTEGRATION_TESTS = [
   'src/agent-host/integration/**/*.test.ts',
   'src/agent-host/sessions.test.ts',
   'src/agent-host/bots/resumed-work.test.ts',
+  'src/agent-host/git/identity.test.ts',
   'src/agent-host/git/nested-repo-rebind.test.ts',
   'src/agent-host/git/operations.test.ts',
   'src/agent-host/git/push-tags.test.ts',
@@ -79,6 +80,7 @@ export const INTEGRATION_TESTS = [
  * (`isolate: false`) without cross-file state leaks.
  */
 export const ISOLATED_UNIT_TESTS = [
+  'src/agent-host/acp/agy-shell-variables.test.ts',
   'src/agent-host/bots/bot-chats.test.ts',
   'src/agent-host/bots/bots.test.ts',
   'src/agent-host/bots/webhooks.test.ts',
@@ -143,6 +145,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/tray-panel.test.ts',
   'src/main/tray.test.ts',
   'src/main/unread-files.test.ts',
+  'src/main/updater-channel.test.ts',
   'src/main/updater-release-notes.test.ts',
   'src/main/update-provider.test.ts',
   'src/main/updater.test.ts',

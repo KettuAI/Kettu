@@ -1590,6 +1590,7 @@ export class SshTools {
       unattended: sessionInfo.unattended,
       servers: matched,
       command,
+      cwd,
     })
     if (policy.decision === 'deny') {
       return failed(policy.reason ?? 'SSH execution is not allowed in this session mode.')

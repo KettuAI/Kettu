@@ -2892,6 +2892,114 @@ describe('a turn', () => {
     await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
   })
 
+  it('leaves a message that may stop nothing to the next step, and tells what became of it', async () => {
+    let query!: FakeQuery
+    const withdrawn: string[] = []
+    s.sdk.script = (q) => {
+      query = q
+      if (q.inputs.length > 1) return
+      q.running()
+      Object.assign(q, {
+        cancelAsyncMessage: async (uuid: string) => withdrawn.push(uuid) > 0,
+      })
+    }
+    const turn = s.connection.prompt(sessionId, [{ type: 'text', text: 'start' }])
+    await settle()
+    const read: Promise<boolean>[] = []
+    const steer = (text: string) =>
+      s.connection.steer(sessionId, [{ type: 'text', text }], {
+        betweenSteps: true,
+        read: (told) => void read.push(told),
+      })
+    expect(await steer('first')).toBe('injected')
+    expect(await steer('second')).toBe('injected')
+    await settle()
+    const [, first, second] = query.inputs
+    expect([first!.priority, second!.priority]).toEqual(['next', 'next'])
+    query.emit({ ...first!, isReplay: true, session_id: query.sessionId } as SdkMessage)
+    await expect(read[0]).resolves.toBe(true)
+
+    await s.connection.cancel(sessionId)
+    await expect(read[1]).resolves.toBe(false)
+    expect(withdrawn).toEqual([second!.uuid])
+    query.finish({ terminal_reason: 'aborted_streaming' })
+    await turn.catch(() => {})
+  })
+
+  it('counts a message as read once its turn ran to the end', async () => {
+    let query!: FakeQuery
+    s.sdk.script = (q) => {
+      query = q
+      if (q.inputs.length === 1) q.running()
+    }
+    const turn = s.connection.prompt(sessionId, [{ type: 'text', text: 'start' }])
+    await settle()
+    let read!: Promise<boolean>
+    await s.connection.steer(sessionId, [{ type: 'text', text: 'also' }], {
+      betweenSteps: true,
+      read: (told) => (read = told),
+    })
+    query.finish()
+    await turn
+    s.connection.close()
+    await expect(read).resolves.toBe(true)
+  })
+
+  it('tells that a message was not read when its process ends', async () => {
+    s.sdk.script = (q) => q.running()
+    const turn = s.connection.prompt(sessionId, [{ type: 'text', text: 'start' }])
+    turn.catch(() => {})
+    await settle()
+    let read!: Promise<boolean>
+    await s.connection.steer(sessionId, [{ type: 'text', text: 'also' }], {
+      betweenSteps: true,
+      read: (told) => (read = told),
+    })
+    s.connection.close()
+    await expect(read).resolves.toBe(false)
+  })
+
+  it('gives a quiet note with the next tool result, and drops it with its turn', async () => {
+    let query!: FakeQuery
+    s.sdk.script = (q) => {
+      query = q
+      q.running()
+    }
+    const note = [{ type: 'text' as const, text: '<kettu-plan>\nOld\n</kettu-plan>' }]
+    const quiet = { interSession: true, quiet: true }
+    const toolEnds = (agent?: string) =>
+      s.sdk.last.options.hooks!.PostToolUse![0]!.hooks[0]!(
+        {
+          hook_event_name: 'PostToolUse',
+          session_id: sessionId,
+          tool_name: 'Bash',
+          tool_use_id: 'tool-1',
+          ...(agent ? { agent_id: agent } : {}),
+        },
+        'tool-1',
+        { signal: new AbortController().signal },
+      )
+    const turn = s.connection.prompt(sessionId, [{ type: 'text', text: 'start' }])
+    await settle()
+    expect(await s.connection.steer(sessionId, note, quiet)).toBe('injected')
+    await settle()
+    // No message goes in, which would stop the tool.
+    expect(query.inputs).toHaveLength(1)
+    expect(await toolEnds('subagent-1')).toEqual({})
+    expect(await toolEnds()).toEqual({
+      hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: note[0]!.text },
+    })
+    expect(await toolEnds()).toEqual({})
+    await s.connection.steer(sessionId, note, quiet)
+    query.finish()
+    await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+    const next = s.connection.prompt(sessionId, [{ type: 'text', text: 'next' }])
+    await settle()
+    expect(await toolEnds()).toEqual({})
+    query.finish()
+    await next
+  })
+
   it('interrupts a turn that is stopped, which ends cancelled', async () => {
     s.sdk.script = (query) => query.running()
     s.sdk.onInterrupt = (query) => query.finish({ terminal_reason: 'aborted_streaming' })

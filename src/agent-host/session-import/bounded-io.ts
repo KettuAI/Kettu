@@ -104,27 +104,6 @@ export async function readJsonBounded(
   }
 }
 
-/** Reads a text file strictly read-only up to `maxBytes` (truncating cleanly from the start if larger). */
-export async function readTextBounded(
-  file: string,
-  maxBytes = MAX_REPLICA_FILE_BYTES,
-): Promise<string | null> {
-  let handle
-  try {
-    handle = await open(file, 'r')
-    const info = await handle.stat()
-    if (!info.isFile() || info.size === 0) return null
-    const len = Math.min(info.size, maxBytes)
-    const buf = Buffer.allocUnsafe(len)
-    const { bytesRead } = await handle.read(buf, 0, len, 0)
-    return buf.subarray(0, bytesRead).toString('utf8')
-  } catch {
-    return null
-  } finally {
-    await handle?.close().catch(() => {})
-  }
-}
-
 /** Collapses whitespace and truncates a string cleanly for single-line metadata display. */
 export function sanitizeSnippet(
   raw: string | null | undefined,

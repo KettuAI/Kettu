@@ -87,6 +87,23 @@ export type PreToolUseHook = (
   options: { signal: AbortSignal },
 ) => Promise<PreToolUseHookOutput>
 
+export interface PostToolUseHookInput {
+  hook_event_name: 'PostToolUse'
+  session_id: string
+  tool_name: string
+  tool_use_id: string
+  /** Set for a tool of a subagent. */
+  agent_id?: string
+}
+
+export type PostToolUseHook = (
+  input: PostToolUseHookInput,
+  toolUseId: string | undefined,
+  options: { signal: AbortSignal },
+) => Promise<{
+  hookSpecificOutput?: { hookEventName: 'PostToolUse'; additionalContext?: string }
+}>
+
 /** Claude Code switched the session's model. */
 export interface PostModelSwitchHookInput {
   hook_event_name: 'PostModelSwitch'
@@ -234,6 +251,7 @@ export interface QueryOptions {
   /** Callbacks Claude Code runs on its hook events, even with `disableAllHooks`. */
   hooks?: {
     PreToolUse?: { matcher?: string; hooks: PreToolUseHook[] }[]
+    PostToolUse?: { hooks: PostToolUseHook[] }[]
     PostModelSwitch?: { hooks: PostModelSwitchHook[] }[]
     Stop?: { hooks: StopHook[] }[]
   }
@@ -525,6 +543,8 @@ export interface Query extends AsyncIterable<SdkMessage> {
   getContextUsage(options?: { detail?: 'summary' | 'full' }): Promise<ContextUsageAnswer>
   accountInfo(): Promise<AccountInfo>
   stopTask(taskId: string): Promise<void>
+  /** Takes back a message Claude Code has not read, by its uuid; false when it is too late. */
+  cancelAsyncMessage?(uuid: string): Promise<boolean>
   /** Present in the SDK Kettu pins, though not in its published types. */
   getTaskOutput?(taskId: string): Promise<{
     output: string

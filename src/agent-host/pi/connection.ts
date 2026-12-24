@@ -47,12 +47,14 @@ import {
   type SessionOptions,
   type SessionSetup,
   type SessionTarget,
+  steersInEveryWay,
 } from '../connection'
 import type { HostedContext } from '../driver'
 import { t } from '../i18n'
 import { pathKey, samePath } from '../paths'
 import {
   addTokenTotals,
+  isAheadOnly,
   toolEntryId,
   type MapperContext,
   type MapperOutput,
@@ -725,7 +727,7 @@ export class PiConnection implements AgentConnection {
         branches: true,
         ownTitles: null,
         logout: false,
-        steering: this.since(STEERING_SINCE),
+        ...steersInEveryWay(this.since(STEERING_SINCE)),
         // Pi takes MCP servers through Kettu's extension, which registers them with its own MCP.
         mcpHttp: tools,
         mcpSse: false,
@@ -3023,7 +3025,7 @@ export class PiConnection implements AgentConnection {
     for (const text of followUp) {
       items.push({ text, images: [], acked: true })
     }
-    return items
+    return items.filter((item) => !isAheadOnly(item.text))
   }
 
   /**

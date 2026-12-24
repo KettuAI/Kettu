@@ -814,4 +814,11 @@ describe('createDeepLinkNavigationCoordinator', () => {
       notify: false,
     })
   })
+
+  it('opens the page of a task whose list failed to load, which tries again', () => {
+    const { state, coordinator, resolutions } = createHarness({ remoteHosts: [] })
+    state.tasksError = 'The list broke'
+    coordinator.submit({ kind: 'open-task', taskId: 'task-42' })
+    expect(resolutions).toEqual([{ kind: 'open-task', taskId: 'task-42' }])
+  })
 })

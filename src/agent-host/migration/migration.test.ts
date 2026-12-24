@@ -1390,6 +1390,33 @@ describe('migrated session accounts (#8739)', () => {
     expect(imported[0]).toMatchObject({ tier: 'replica', configDir: path.join(dir, '.claude') })
   })
 
+  it('still tells that older messages are missing when the first one read is dropped', async () => {
+    const dir = await realpath(await makeTempDir())
+    const imported: SessionImportParams[] = []
+    const { service } = testService(dir, {
+      listAgents: () => [
+        {
+          id: 'claude-code',
+          harnessId: 'claude-code',
+          disabled: false,
+          configDir: path.join(dir, 'elsewhere'),
+        },
+      ],
+      importSession: async (params) => {
+        imported.push(params)
+        return {} as SessionSummary
+      },
+      readSessionTurns: async () => [
+        { role: 'user', text: `Use sk-ant-api03-${'a'.repeat(95)}`, olderOmitted: true },
+        { role: 'assistant', text: 'Done' },
+      ],
+    })
+    await service.apply({ plan: sessionPlan(dir, [{}]), options: SESSIONS_ONLY })
+    expect(imported[0]?.replica?.turns).toEqual([
+      { role: 'assistant', text: 'Done', olderOmitted: true },
+    ])
+  })
+
   it('finds sessions of an unknown harness again after the default agent changed', async () => {
     const dir = await realpath(await makeTempDir())
     const imported: SessionImportParams[] = []

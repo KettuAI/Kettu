@@ -1,7 +1,7 @@
 // Whether a Git repository in a Bot's temporary folder holds work that is nowhere else. It only
 // reads, runs nothing the repository's own settings name, and takes any doubt for a yes.
 
-import { lstat, realpath } from 'node:fs/promises'
+import { lstat, readFile, realpath } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Platform } from '@shared/platform'
@@ -70,6 +70,23 @@ const UNFINISHED = [
   'REVERT_HEAD',
 ]
 
+const IGNORED = '!! '
+
+/** Files a system writes on its own, by their names in lower case. */
+const SYSTEM_FILES = new Set([
+  '.ds_store',
+  '.localized',
+  'icon\r',
+  'thumbs.db',
+  'ehthumbs.db',
+  'ehthumbs_vista.db',
+  'desktop.ini',
+  '.directory',
+])
+
+/** The most a `.gitignore` that only ignores its own folder has; tools write a line or two. */
+const OWN_IGNORE_BYTES = 4096
+
 class Unchecked extends Error {}
 
 const exists = (target: string): Promise<boolean> =>
@@ -97,6 +114,40 @@ async function isElsewhere(
   }
   const real = await realpath(path.resolve(base, local)).catch(() => null)
   return real !== null && !samePath(real, temp, platform) && !isInside(real, temp, platform)
+}
+
+/** Whether a folder's own `.gitignore` ignores all of it, as a Python environment's does. */
+async function ignoresItself(folder: string): Promise<boolean> {
+  const file = path.join(folder, '.gitignore')
+  const info = await lstat(file)
+  if (!info.isFile() || info.size > OWN_IGNORE_BYTES) return false
+  return /^\*\r?$/m.test(await readFile(file, 'utf8'))
+}
+
+/**
+ * Whether one of the ignored paths is a file that may be only here, such as `.env`. Ignored
+ * folders are dependencies and builds, and a link has no content of its own.
+ */
+async function holdsIgnoredFile(
+  tree: string,
+  ignored: string[],
+  tracked: string,
+): Promise<boolean> {
+  const files = ignored.filter((file) => !file.endsWith('/'))
+  const folders: string[] = []
+  for (const file of files) {
+    if (!file.endsWith('/.gitignore')) continue
+    const folder = file.slice(0, -'.gitignore'.length)
+    // With a committed file in it, the folder as a whole is not ignored.
+    if (tracked.includes(`\0H ${folder}`) || tracked.startsWith(`H ${folder}`)) continue
+    if (await ignoresItself(path.join(tree, folder))) folders.push(folder)
+  }
+  for (const file of files) {
+    if (SYSTEM_FILES.has(file.slice(file.lastIndexOf('/') + 1).toLowerCase())) continue
+    if (folders.some((folder) => file.startsWith(folder))) continue
+    if (!(await lstat(path.join(tree, file))).isSymbolicLink()) return true
+  }
+  return false
 }
 
 /** Why the repository has to stay, or null when all of it is also somewhere else. */
@@ -183,14 +234,19 @@ async function holdOf(
 
   if (tree !== null) {
     // A submodule is checked as the repository it is; git would read its settings to look inside.
+    // Matching names an ignored folder once and each ignored file outside of one by itself, also
+    // where a folder holds nothing else.
     const status = ['status', '--porcelain', '-z', '--untracked-files=normal']
-    if ((await read([...status, '--ignore-submodules=dirty'])) !== '') {
+    const found = await read([...status, '--ignored=matching', '--ignore-submodules=dirty'])
+    const changes = found.split('\0').filter(Boolean)
+    if (!changes.every((change) => change.startsWith(IGNORED))) {
       return 'a repository has uncommitted changes'
     }
     // Files marked as unchanged or left out are missing from the status.
-    if (/(?:^|\0)[a-zS] /.test(await read(['ls-files', '-v', '-z']))) {
-      return 'a repository has files Git does not compare'
-    }
+    const tracked = await read(['ls-files', '-v', '-z'])
+    if (/(?:^|\0)[a-zS] /.test(tracked)) return 'a repository has files Git does not compare'
+    const ignored = changes.map((change) => change.slice(IGNORED.length))
+    if (await holdsIgnoredFile(tree, ignored, tracked)) return 'a repository has ignored files'
   }
   if ((await run(['rev-parse', '--verify', '--quiet', 'refs/stash'], 1)) !== null) {
     return 'a repository has a stash'
