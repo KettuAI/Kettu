@@ -361,6 +361,7 @@ import {
   channelChatLines,
   chatLevelLabel,
   cleanText,
+  TEMP_FOLDER_LINE,
 } from './chat-text'
 import {
   RUNTIME_SAVE_MS,
