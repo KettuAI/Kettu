@@ -27,6 +27,12 @@ import type {
   RepositoryVisibility,
   StashEntry,
 } from '@shared/git'
+import type {
+  PullRequestDiscussionComment,
+  PullRequestDiscussions,
+  ReplyPullRequestDiscussionRequest,
+  ResolvePullRequestDiscussionRequest,
+} from '@shared/git-discussions'
 import type { CreateBranchWorktreeResult, SwitchBranchOptions } from '@shared/git-switch'
 import type { GitEntry, ToolEntry, ToolKind } from '@shared/thread'
 import type { EncodingChoice } from '../text-encoding/decode'
@@ -163,6 +169,18 @@ export interface GitServiceApi {
   checkFailures(projectPath: string, url: string): Promise<CheckRunFailure[]>
   /** Changed files and resolved base/head OIDs for the current PR at `url`. */
   pullRequestFiles(projectPath: string, url: string): Promise<PullRequestFiles>
+  /** Review discussion threads on the current PR/MR at `url`. */
+  pullRequestDiscussions(projectPath: string, url: string): Promise<PullRequestDiscussions>
+  /** Replies to one discussion thread on the current PR/MR. */
+  replyPullRequestDiscussion(
+    projectPath: string,
+    request: ReplyPullRequestDiscussionRequest,
+  ): Promise<PullRequestDiscussionComment>
+  /** Resolves or reopens one discussion thread on the current PR/MR. */
+  resolvePullRequestDiscussion(
+    projectPath: string,
+    request: ResolvePullRequestDiscussionRequest,
+  ): Promise<{ id: string; resolved: boolean }>
   commit(projectPath: string, oid: string): Promise<CommitDetails>
   changes(projectPath: string): Promise<ChangedFile[]>
   /**

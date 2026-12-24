@@ -464,6 +464,7 @@ import type {
   MemoryProvidersUpdate,
   MemoryScope,
 } from './memory'
+import type { GitDiscussionsContract } from './git-discussions'
 import type {
   BranchGraphPage,
   BranchList,
@@ -2392,7 +2393,12 @@ export type SessionCreateWorktree =
   { base: string; branch?: string; repositories?: string[] } | { path: string }
 
 export interface HostContract
-  extends PluginContract, ArtifactEditsContract, GitDiffContract, GitSwitchContract {
+  extends
+    PluginContract,
+    ArtifactEditsContract,
+    GitDiffContract,
+    GitDiscussionsContract,
+    GitSwitchContract {
   'agents.list': { params: void; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
   'agents.reloadEnvironment': { params: void; result: AgentStatus[] }
@@ -5827,6 +5833,9 @@ export const HOST_METHODS = [
   'git.mergePullRequest',
   'git.checkFailures',
   'git.pullRequestFiles',
+  'git.pullRequestDiscussions',
+  'git.replyPullRequestDiscussion',
+  'git.resolvePullRequestDiscussion',
   'git.commit',
   'git.changes',
   'git.commitMessage',

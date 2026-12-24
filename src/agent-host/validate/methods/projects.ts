@@ -58,6 +58,8 @@ import {
   fullObjectId,
   mergeMethod,
   mergeUrl,
+  discussionThreadId,
+  discussionReplyBody,
   gitPaths,
   gitPath,
   gitChangeEntries,
@@ -638,6 +640,28 @@ export function projectsValidators(
     'git.pullRequestFiles': (params) => {
       const o = fields(params)
       return { projectPath: absolutePath(o, 'projectPath', platform), url: mergeUrl(o, 'url') }
+    },
+    'git.pullRequestDiscussions': (params) => {
+      const o = fields(params)
+      return { projectPath: absolutePath(o, 'projectPath', platform), url: mergeUrl(o, 'url') }
+    },
+    'git.replyPullRequestDiscussion': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        url: mergeUrl(o, 'url'),
+        threadId: discussionThreadId(o, 'threadId'),
+        body: discussionReplyBody(o, 'body'),
+      }
+    },
+    'git.resolvePullRequestDiscussion': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        url: mergeUrl(o, 'url'),
+        threadId: discussionThreadId(o, 'threadId'),
+        resolved: flag(o, 'resolved'),
+      }
     },
     'git.commit': (params) => {
       const o = fields(params)

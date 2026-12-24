@@ -2,6 +2,10 @@
 
 import { MAX_PINNED_MODELS, type SessionCreateWorktree } from '@shared/agent-host'
 import {
+  MAX_DISCUSSION_REPLY_BODY_CHARS,
+  MAX_DISCUSSION_THREAD_ID_CHARS,
+} from '@shared/git-discussions'
+import {
   changeEntryKey,
   isChangeStatus,
   isProjectNewSessionWorkspace,
@@ -72,6 +76,28 @@ export function mergeUrl(o: Fields, key: string): string {
 export function mergeMethod(o: Fields, key: string): MergeMethod {
   const value = MERGE_METHODS.find((method) => method === o[key])
   if (!value) throw invalidParams(`${key} must be one of ${MERGE_METHODS.join(', ')}`)
+  return value
+}
+
+/** A GitHub GraphQL review thread id or GitLab discussion id; never a CLI flag or traversal. */
+export function discussionThreadId(o: Fields, key: string): string {
+  const value = string(o, key, MAX_DISCUSSION_THREAD_ID_CHARS)
+  if (
+    value === '' ||
+    value.startsWith('-') ||
+    value.includes('..') ||
+    !/^[A-Za-z0-9_+/=-]+$/.test(value)
+  ) {
+    throw invalidParams(`${key} is not a valid discussion id`)
+  }
+  return value
+}
+
+/** A non-blank reply body for a PR/MR review discussion, without NUL bytes. */
+export function discussionReplyBody(o: Fields, key: string): string {
+  const value = string(o, key, MAX_DISCUSSION_REPLY_BODY_CHARS)
+  if (value.includes('\0')) throw invalidParams(`${key} contains a NUL character`)
+  if (value.trim() === '') throw invalidParams(`${key} must not be blank`)
   return value
 }
 

@@ -71,6 +71,7 @@ const READS = new Set([
   'presets',
   'previewImportable',
   'pullRequest',
+  'pullRequestDiscussions',
   'pullRequestFiles',
   'read',
   'readFirstOptions',

@@ -352,6 +352,7 @@ export const HOST_METHODS_OPEN = {
     'git.mergeOptions',
     'git.checkFailures',
     'git.pullRequestFiles',
+    'git.pullRequestDiscussions',
     'git.changes',
     'git.commitMessage',
     'git.pullRequestDraft',
@@ -822,6 +823,8 @@ export const HOST_METHODS_CLOSED = {
     'sessions.answerSshRollout',
     'ssh.listLeases',
     'ssh.revokeLease',
+    'git.replyPullRequestDiscussion',
+    'git.resolvePullRequestDiscussion',
   ],
   safety: [
     'plugins.inspect',

@@ -2590,6 +2590,12 @@ export function createGitService(
     mergePullRequest: (projectPath, request) => prActions.mergePullRequest(projectPath, request),
     checkFailures: (projectPath, url) => prActions.checkFailures(projectPath, url),
     pullRequestFiles: (projectPath, url) => prActions.pullRequestFiles(projectPath, url),
+    pullRequestDiscussions: (projectPath, url) =>
+      prActions.pullRequestDiscussions(projectPath, url),
+    replyPullRequestDiscussion: (projectPath, request) =>
+      prActions.replyPullRequestDiscussion(projectPath, request),
+    resolvePullRequestDiscussion: (projectPath, request) =>
+      prActions.resolvePullRequestDiscussion(projectPath, request),
 
     async commit(projectPath, oid) {
       const state = await resolveProject(projectPath)
