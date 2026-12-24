@@ -1877,7 +1877,7 @@ export function buildGenUiBridgeScript(
   const safeTheme = safeInlineJson(theme)
   return `<meta http-equiv="Content-Security-Policy" content="${GENUI_SANDBOX_CSP}" />
 <style data-kettu-genui-base>
-  :root { color-scheme: light dark; font-family: -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif; }
+  :root { color-scheme: light dark; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; }
   html, body { margin: 0; padding: 0; background: transparent; color: var(--text-primary, inherit); font-size: 13px; line-height: 1.5; }
   *, *::before, *::after { box-sizing: border-box; }
 </style>
@@ -2012,7 +2012,7 @@ export function buildGenUiSandboxedSrcDoc(
 export function wrapDecisionSandboxedHtml(html: string): string {
   const csp =
     `<meta http-equiv="Content-Security-Policy" content="${GENUI_SANDBOX_CSP}">` +
-    '<style>:root{color-scheme:light}html,body{margin:0;padding:0;background:Canvas;color:CanvasText;font-family:-apple-system,BlinkMacSystemFont,"Inter","PingFang SC",sans-serif;overflow:hidden}*,*::before,*::after{box-sizing:border-box}</style>'
+    '<style>:root{color-scheme:light}html,body{margin:0;padding:0;background:Canvas;color:CanvasText;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;overflow:hidden}*,*::before,*::after{box-sizing:border-box}</style>'
   return injectSandboxedHtmlHead(html, csp, { fragmentHeadPrefix: '<meta charset="utf-8">' })
 }
 
@@ -2052,7 +2052,7 @@ export function buildGenUiStandaloneArtifactHtml(
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>${escapeHtmlText(title)}</title>
 <style>
-  :root { color-scheme: light dark; font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif; }
+  :root { color-scheme: light dark; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; }
   body { margin: 0; padding: 20px; background: #ffffff; color: #1f1f1f; }
   @media (prefers-color-scheme: dark) { body { background: #141416; color: #ececef; } }
 </style>
@@ -2071,7 +2071,7 @@ ${html}
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>${escapeHtmlText(title)}</title>
 <style>
-  :root { color-scheme: light dark; font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif; }
+  :root { color-scheme: light dark; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; }
   body { margin: 0 auto; max-width: 760px; padding: 28px 24px; line-height: 1.6; color: #242426; background: #ffffff; }
   pre { padding: 14px; border-radius: 10px; background: #f5f5f7; overflow: auto; font-size: 13px; }
   @media (prefers-color-scheme: dark) { body { background: #141416; color: #ececef; } pre { background: #1f1f23; } }

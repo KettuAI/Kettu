@@ -37,7 +37,7 @@ import {
   type HostScope,
 } from '@renderer/stores/host-scope'
 import { usableAgents } from '@renderer/stores/agents'
-import { isAway, useOtherHost } from '@renderer/stores/hosts'
+import { isAway, useOtherHost, useOtherHosts } from '@renderer/stores/hosts'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import { sortAgentsForSettingsList } from '@shared/agent-availability'
 import { FLEET_UPDATE_ROW } from '@shared/fleet-harness-updates'
@@ -208,7 +208,8 @@ function SettingsLayout({
       ),
     [groups, navLayout],
   )
-  const picker = !isWeb
+  const several = useOtherHosts().length > 0
+  const picker = !isWeb || several
   const [query, setQuery] = useState('')
   const needle = query.trim()
   const searching = needle.length > 0

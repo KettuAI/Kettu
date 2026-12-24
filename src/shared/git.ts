@@ -1,5 +1,6 @@
 // Repository status and pull requests, as the git service in the agent host reports them.
 
+import type { MediaImageType } from './media'
 import type { Platform } from './platform'
 import type { ShownDiffEncoding } from './text-encoding'
 import {
@@ -158,7 +159,12 @@ export interface GitStatus {
     insertions: number
     deletions: number
   }
-  operation: { kind: 'merge' | 'rebase' | 'cherry-pick' | 'revert'; step?: [number, number] } | null
+  operation: {
+    kind: 'merge' | 'rebase' | 'cherry-pick' | 'revert'
+    step?: [number, number]
+    /** The branch a rebase moves, which HEAD leaves until it is finished; absent on older hosts. */
+    branch?: string
+  } | null
   commits: CommitSummary[] // on HEAD but not on the base, newest first, at most GIT_STATUS_COMMIT_LIMIT
   remote: {
     name: string
@@ -220,6 +226,33 @@ export interface CheckRun {
   url: string | null // an https:// link to the run's page
   startedAt: number | null
   completedAt: number | null
+  /** Short status description already present on a status context, when any. */
+  summary?: string | null
+}
+
+export type PullRequestReviewerVerdict = 'pending' | 'approved' | 'changes_requested'
+
+export interface PullRequestReviewer {
+  login: string
+  name: string | null
+  verdict: PullRequestReviewerVerdict
+  /** True for a team review request, which has no personal GitHub avatar. */
+  team?: boolean
+  /** Safe HTTPS avatar URL when the host payload already carries one (e.g. GitLab). */
+  avatarUrl?: string | null
+}
+
+export interface CheckRunFailure {
+  name: string
+  url: string | null
+  /** Concise 1-2 line failure reason, ANSI-stripped and redacted. */
+  output: string
+}
+
+export interface PullRequestFiles {
+  baseOid: string | null
+  headOid: string | null
+  files: ChangedFile[]
 }
 
 export interface PullRequest {
@@ -245,6 +278,10 @@ export interface PullRequest {
     runs: CheckRun[] // failing first, then pending, then passed, each by name
   }
   review: 'approved' | 'changes_requested' | 'review_required' | null
+  /** Individual reviewers with their current verdicts; omitted by older hosts or when none. */
+  reviewers?: PullRequestReviewer[]
+  /** GitLab pipeline numeric ID when present, for fetching failed job logs on demand. */
+  pipelineId?: number | null
   mergeable: 'clean' | 'conflicting' | 'blocked' | 'unknown'
   updatedAt: number
   author: PullRequestAuthor | null // null for a deleted account
@@ -377,7 +414,7 @@ export interface ChangedFile {
   path: string
   oldPath: string | null // the path before a rename or copy
   status: ChangeStatus
-  insertions: number | null // null for a binary file or an untracked one
+  insertions: number | null // null for a binary file or an uncounted untracked file
   deletions: number | null
 }
 
@@ -401,6 +438,16 @@ export interface BranchGraphRef {
   kind: BranchGraphRefKind
   /** True for the currently checked-out local branch or detached HEAD. */
   current: boolean
+  /**
+   * For a `remote` ref: true when a local branch already covers it (same commit or strictly ahead),
+   * so compact history rows can omit the redundant remote badge. Absent on older hosts.
+   */
+  coveredByLocal?: boolean
+  /**
+   * For a `remote` ref: the remote name (e.g. `origin`), so single-remote rows can omit the prefix
+   * while multi-remote rows keep it. Absent on older hosts.
+   */
+  remote?: string
 }
 
 /** One commit node in a paginated repository branch graph. */
@@ -413,6 +460,11 @@ export interface BranchGraphCommit {
   authorEmail: string
   authoredAt: number
   refs: BranchGraphRef[]
+  /**
+   * True when reachable from at least one remote-tracking ref (`refs/remotes/*`).
+   * Absent on older hosts.
+   */
+  onRemote?: boolean
 }
 
 /** One page of repository commit history across branches, in topological order. */
@@ -428,6 +480,8 @@ export interface BranchGraphPage {
   hasMore: boolean
   /** Offset to pass as `skip` when loading the next page of older commits. */
   nextSkip: number
+  /** Configured remote names observed when reading this page; absent on older hosts. */
+  remotes?: string[]
 }
 
 export const GIT_GRAPH_DEFAULT_LIMIT = 80
@@ -455,6 +509,19 @@ export interface FileDiff {
   encoding?: ShownDiffEncoding
 }
 
+/** One side of a picture's change, its bytes in base64. */
+export interface DiffImage {
+  mimeType: MediaImageType
+  size: number
+  data: string
+}
+
+/** The two sides of a picture's change; a side is null where the file does not exist. */
+export interface DiffImages {
+  before: DiffImage | null
+  after: DiffImage | null
+}
+
 /** A local branch, as the branch switcher lists it. */
 export interface BranchInfo {
   name: string
@@ -465,6 +532,10 @@ export interface BranchInfo {
   current: boolean
   /** The folder of another worktree that has it checked out, or null. */
   worktree: string | null
+  /** True when the branch is merged into the default branch (absent on older hosts). */
+  merged?: boolean
+  /** Unix ms timestamp of the most recent checkout involving this branch from HEAD's reflog, if known. */
+  lastUsedAt?: number | null
 }
 
 export interface GitRemote {
@@ -1265,6 +1336,8 @@ export interface RepositorySummary {
   name: string
   source: ProjectRepositorySource
   branch: string | null // null when detached, unborn or unreadable
+  /** The commit a detached HEAD is at, which stands in for the branch's name; absent on older hosts. */
+  detachedAt?: string
   upstream: string | null // null: not published
   ahead: number
   behind: number
@@ -1596,4 +1669,53 @@ export function planDefaultBranchPrSteps(
       (status.push.setUpstream || (status.upstream?.ahead ?? 0) > 0))
   if (needsPush) steps.push('push')
   return steps
+}
+
+export interface GitDiffContract {
+  // ref null: the working tree against HEAD; otherwise ref against baseRef (or its first parent).
+  'git.fileDiff': {
+    params: {
+      projectPath: string
+      path: string
+      oldPath: string | null
+      ref: string | null
+      baseRef?: string | null
+    }
+    result: FileDiff
+  }
+  // Both sides of a changed picture; null when either cannot be shown. A host up to
+  // 0.1.106 has no such method.
+  'git.diffImages': {
+    params: {
+      projectPath: string
+      path: string
+      oldPath: string | null
+      ref: string | null
+      baseRef?: string | null
+    }
+    result: DiffImages | null
+  }
+  // Short redacted output explaining why each failing check of the current PR failed.
+  'git.checkFailures': {
+    params: { projectPath: string; url: string }
+    result: CheckRunFailure[]
+  }
+  // Files changed by the current branch's pull or merge request, with its resolved base/head OIDs.
+  'git.pullRequestFiles': {
+    params: { projectPath: string; url: string }
+    result: PullRequestFiles
+  }
+  // Merges it as the user saw it: another head or base refuses with a `MergeFailure`. Only a window
+  // of the app or a paired device may ask.
+  'git.mergePullRequest': {
+    params: {
+      projectPath: string
+      url: string
+      headOid: string
+      base: string
+      method: MergeMethod
+      deleteBranch?: boolean
+    }
+    result: PullRequest
+  }
 }

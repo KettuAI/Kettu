@@ -1,5 +1,4 @@
 import type { TFunction } from 'i18next'
-import { compareVersions } from '@shared/market-publish'
 import { platformName } from '@shared/platform'
 import { addressText, isLocalHost } from '@shared/remote/address'
 import {
@@ -9,7 +8,6 @@ import {
   normalizeHostDisplayName,
   type ClientRelayNodes,
   type HostChangeFailure,
-  type HostRelayRoute,
   type HostStatus,
 } from '@shared/remote/hosts'
 import type { DirectAddress } from '@shared/remote/protocol'
@@ -234,61 +232,15 @@ export function hostHasDualRelay(
   return hostHasMultiRelay(host, relayNodes, mainRelayUrl)
 }
 
-/** Localized label for a per-host relay route preference. */
-export function hostRelayRouteLabel(
-  t: TFunction<'settings'>,
-  route: HostRelayRoute,
-  host?: Pick<HostStatus, 'ssh' | 'relay' | 'connection'>,
-  relayNodes?: ClientRelayNodes | null,
-): string {
-  if (route === 'follow') return t('hosts.page.relayPreference.follow')
-  if (route === 'auto') return t('hosts.page.relayPreference.auto')
-  if (route === 'prefer:official' || route === 'official') {
-    return t('hosts.page.relayPreference.preferTarget', {
-      target: t('hosts.via.officialRelay'),
-    })
-  }
-  if (route === 'prefer:community') {
-    return t('hosts.page.relayPreference.preferTarget', {
-      target: t('hosts.via.communityRelay'),
-    })
-  }
-  if (route.startsWith('prefer:own:')) {
-    const origin = route.slice('prefer:own:'.length)
-    const chain = host ? buildHostRelayChain(host, relayNodes, mainRelayOrigin(relayNodes)) : []
-    const matched = chain.find((item) => item.origin === origin)
-    const label = matched?.name?.trim() || relayHostLabel(origin)
-    return t('hosts.page.relayPreference.preferTarget', { target: label })
-  }
-  return t('hosts.page.relayPreference.own')
-}
-
 const SEP = ' \u00b7 '
-
-/** Whether a remote host's reported Kettu/daemon version is strictly older than this computer's. */
-export function isOlderHostVersion(
-  hostVersion: string | null | undefined,
-  selfVersion: string | null | undefined,
-): boolean {
-  const remote = hostVersion?.trim() ?? ''
-  const local = selfVersion?.trim() ?? ''
-  if (!remote || !local) return false
-  return compareVersions(remote, local) < 0
-}
 
 /** Formatted Kettu version string for a host, or null when no version is known. */
 export function hostVersionText(
   t: TFunction<'settings'>,
   version: string | null | undefined,
-  selfVersion?: string | null,
-  stopped = false,
 ): string | null {
   const trimmed = version?.trim() ?? ''
-  if (!trimmed) return null
-  if (!stopped && isOlderHostVersion(trimmed, selfVersion)) {
-    return t('hosts.versionOlder', { version: trimmed })
-  }
-  return t('hosts.version', { version: trimmed })
+  return trimmed ? t('hosts.version', { version: trimmed }) : null
 }
 
 /**
@@ -345,30 +297,15 @@ export async function renameRemoteHost(
   }
 }
 
-/** The line under a host's name in Settings > Computers: route, version, and original hostname (if renamed). */
-export function hostRowLine(
-  t: TFunction<'settings'>,
-  host: Pick<
-    HostStatus,
-    | 'name'
-    | 'displayName'
-    | 'systemName'
-    | 'version'
-    | 'connection'
-    | 'ssh'
-    | 'wsl'
-    | 'relay'
-    | 'relayRoute'
-  >,
-  selfVersion: string | null | undefined,
-  mainRelayUrl: string | null | undefined,
-  relayNodes: ClientRelayNodes | null | undefined,
-): string {
-  const original = hostOriginalName(host)
-  const version = hostVersionText(t, host.version, selfVersion, host.connection.state === 'stopped')
-  return [routeText(t, host, mainRelayUrl, relayNodes), version, hostOriginalNameText(t, original)]
-    .filter((part): part is string => !!part)
-    .join(SEP)
+/** Where a host is reached, after its route in Settings > Computers: the address, target or distro. */
+export function hostRouteDetail(
+  host: Pick<HostStatus, 'connection' | 'ssh' | 'wsl'>,
+): string | null {
+  if (host.ssh) return host.ssh.target
+  if (host.wsl) return host.wsl.distro
+  const { connection } = host
+  if (connection.state !== 'online' || 'peer' in connection || 'relay' in connection) return null
+  return connection.address.host
 }
 
 /** The line under a host's name for search indexing: system, version, route, and original hostname (if renamed). */
@@ -412,12 +349,16 @@ export function connectionText(
       // Every relay saying the host is not signed in is as offline as no answer at all, and so
       // is any relay reason while this computer keeps off Kettu's cloud.
       if (connection.relay && connection.relay !== 'host_offline' && !cloudOff()) {
-        return t(`hosts.state.relay.${connection.relay}`)
+        return isRelayPage && connection.relay === 'unreachable'
+          ? t('hosts.web.relayAway')
+          : t(`hosts.state.relay.${connection.relay}`)
       }
       return host.lastOnlineAt === null
         ? t('hosts.state.offline')
         : t('hosts.state.offlineSince', { ago: mediumAgo(host.lastOnlineAt, now) })
     case 'stopped':
+      // A page is as new as its last load.
+      if (isWeb && connection.reason === 'update_client') return t('hosts.web.outdated.state')
       return t(`hosts.state.${connection.reason}`)
   }
 }

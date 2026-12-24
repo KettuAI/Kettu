@@ -1,51 +1,81 @@
 import { useMemo, useState } from 'react'
 import {
-  ArrowDown01Icon,
   ArrowExpand01Icon,
+  CancelCircleIcon,
+  CheckmarkCircle02Icon,
   FolderLinksIcon,
   GitBranchIcon,
   GitCommitIcon,
+  GitMergeIcon,
+  GitPullRequestClosedIcon,
+  GitPullRequestDraftIcon,
+  GitPullRequestIcon,
+  RefreshIcon,
+  UnfoldMoreIcon,
 } from '@hugeicons/core-free-icons'
-import { Glyph } from '@renderer/features/shell/glyph'
 import { useTranslation } from 'react-i18next'
-import { changedFileCount, type GitStatus, type PullRequest } from '@shared/git'
-import { Button } from '@renderer/components/ui/button'
+import {
+  changedFileCount,
+  isMergeRequest,
+  MERGE_METHODS,
+  pullRequestNumberPrefix,
+  type ChangedFile,
+  type GitStatus,
+  type MergeMethod,
+  type PullRequest,
+} from '@shared/git'
+import { resolveCommitListSummary } from '@shared/git-counts'
+import {
+  DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+} from '@renderer/components/ui/dropdown-menu'
+import { Spinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
+import { openSessionLink, useLinkSessionId } from '@renderer/features/session/open-link'
+import { Glyph } from '@renderer/features/shell/glyph'
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
-import { glideRef } from '@renderer/lib/row-glide'
 import { useNow } from '@renderer/lib/use-now'
-import { ghStateOf, glabStateOf, useGitStore } from '@renderer/stores/git'
-import { BranchTree } from './branch-tree'
+import { cn } from '@renderer/lib/utils'
+import { ghStateOf, openGitDialog, useGitStore } from '@renderer/stores/git'
 import { handOffText } from './hand-off'
-import { Journey, NextStepCard } from './next-step-card'
-import { asksMergeOptions } from './next-step'
+import { mergeMethodNote, mergeMethodText, savedMergeMethod, saveMergeMethod } from './merge-method'
+import {
+  asksMergeOptions,
+  compareUrl,
+  continueCommand,
+  nextStepOf,
+  type NextStep,
+} from './next-step'
+import { openChangeDiff } from './open-change-diff'
 import type { OpenGitPane } from './pane/open-pane'
-import { FetchButton } from './fetch-button'
-import { branchName, fetchedText, isLinkedWorktree } from './popover-keys'
-import { PullRequestPart } from './pr-part'
-import { ChangeRow, Count, ErrorRow, LineCounts, LoadingRows, PartHead, ROW } from './rows'
-import { useChanges } from './use-git-data'
-import { useMergeState } from './use-merge-state'
+import { GitButton, GitIconButton } from './parts/button'
+import { LineCounts } from './parts/counts'
+import { GitFileLabel, GitRowMain } from './parts/list'
+import { gitRowsGlide } from './parts/list-rows'
+import { branchName, fetchedText, isLinkedWorktree, popoverKeys } from './popover-keys'
+import {
+  groupByTopFolder,
+  POPOVER_COMMITS_SHOWN,
+  POPOVER_FILES_SHOWN,
+  popoverChangeCount,
+  popoverPrSummary,
+  shouldGroupByTopFolder,
+} from './popover-model'
+import { PopoverCommitRail, PopoverLoadingRows, PopoverSplitButton } from './popover-sections'
+import { ErrorRow } from './rows'
+import { pushFromPopover, pushNow, runStep } from './steps'
+import { lastLine, planSync, PUSHING, pushTargetOf, stepOf } from './sync'
+import { useChanges, useIncoming } from './use-git-data'
+import { useMergeState, type MergeState } from './use-merge-state'
 
 export { CopyButton } from './copy-button'
 
-/** Uncommitted files shown before "N more", which opens them in the Git pane. */
-const CHANGES_SHOWN = 4
-
-const attachRowsGlide = glideRef({
-  resolve: (target) => {
-    const row = target.closest('[data-git-line]')
-    if (!row) return null
-    // While the arrow keys lead, rows scrolling under a resting pointer do not take the fill.
-    return target.closest('[data-git-lines]')?.querySelector('[data-git-line]:focus-visible') ?? row
-  },
-  followFocus: true,
-})
-
 /**
- * The branch, how far it is from a merge, the one step to take next, then below, scrolling on
- * their own, the uncommitted work, the pull request with its checks and the branch's commits.
+ * The branch popover: 360 px wide, one section per thing there is to do, with each action in its
+ * section title. Which button is the light-blue primary one comes from `nextStepOf`.
  */
 export function BranchPopover({
   status,
@@ -58,6 +88,7 @@ export function BranchPopover({
   status: GitStatus
   pr: PullRequest | null
   onClose: () => void
+  /** Single entry point for the branch switcher. */
   onSwitch: () => void
   /** Puts a sentence in the session's composer, and closes the popover. */
   onHandOff: (text: string) => void
@@ -67,54 +98,130 @@ export function BranchPopover({
   const { t } = useTranslation('git')
   const hostId = hostOfPath(status.projectPath)
   const gh = useGitStore((s) => ghStateOf(s, hostId))
-  const glab = useGitStore((s) => glabStateOf(s, hostId, status.remote?.gitlab))
-  const count = changedFileCount(status.changes)
-  const changes = useChanges(status.projectPath, count > 0)
+  const dirty = changedFileCount(status.changes)
+  const conflicted = status.changes.conflicted
+  const behind = status.upstream?.behind ?? 0
+  const { local, unpushedCount } = resolveCommitListSummary(status)
+  const ahead = status.upstream ? status.upstream.ahead : unpushedCount
+  const diverged = ahead > 0 && behind > 0
+
+  const changes = useChanges(status.projectPath, dirty > 0)
+  const incoming = useIncoming(status.projectPath, conflicted === 0 && behind > 0)
   const merge = useMergeState(status.projectPath, pr, pr !== null && asksMergeOptions(pr))
-  const fixChecks = (): void => {
-    const text = handOffText('handOffFix', status, pr, changes.data, t)
+  const step = nextStepOf(status, pr, gh, merge.blocker)
+
+  const openPaneTab = (tab: OpenGitPane['tab'], commit?: OpenGitPane['commit']): void => {
+    onClose()
+    onOpenPane(commit ? { tab, commit } : { tab })
+  }
+
+  const sendHandOff = (action: 'handOffConflicts' | 'handOffRebase' | 'handOffFix'): void => {
+    const text = handOffText(action, status, pr, changes.data, t)
     if (text) onHandOff(text)
   }
+
+  const showChanges = conflicted === 0 && dirty > 0
+  const showPull = conflicted === 0 && behind > 0
+  const showPush =
+    conflicted === 0 && (unpushedCount > 0 || (step.kind === 'publishRepo' && dirty === 0))
+  const showPr = conflicted === 0 && (pr !== null || step.kind === 'createPr')
+  const showContinue = conflicted === 0 && step.kind === 'continue'
+  const showDetached = conflicted === 0 && status.head.detached && !status.operation
+  const showBlocked = conflicted === 0 && step.kind === 'blocked' && !showPush && !showPull
+  const hasAnySection =
+    conflicted > 0 ||
+    showChanges ||
+    showPull ||
+    showPush ||
+    showPr ||
+    showContinue ||
+    showDetached ||
+    showBlocked
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="shrink-0">
-        <Header
-          status={status}
-          onSwitch={onSwitch}
-          onExpand={() => {
-            onClose()
-            onOpenPane({ tab: 'changes' })
-          }}
-        />
-        <Journey status={status} pr={pr} gh={gh} glab={glab} merge={merge} />
-        <NextStepCard
-          status={status}
-          pr={pr}
-          gh={gh}
-          merge={merge}
-          files={changes.data}
-          onClose={onClose}
-          onHandOff={onHandOff}
-          onOpenPane={onOpenPane}
-        />
-      </div>
-      <div
-        ref={attachRowsGlide}
-        data-git-lines=""
-        className="relative isolate -mx-3.5 -mb-3.5 min-h-0 flex-1 overflow-y-auto px-3.5 pb-3.5 [--glide-fill-bg:var(--bg-hover)]"
-      >
-        <ChangesPart
-          status={status}
-          files={changes}
-          count={count}
-          onClose={onClose}
-          onViewAll={() => {
-            onClose()
-            onOpenPane({ tab: 'changes' })
-          }}
-        />
-        <PullRequestPart status={status} pr={pr} onClose={onClose} onFix={fixChecks} />
-        <BranchTree status={status} onClose={onClose} />
+    <div
+      className="flex min-h-0 flex-1 flex-col"
+      onKeyDown={(event) => popoverKeys(event, branchName(status))}
+    >
+      <Header
+        status={status}
+        onSwitch={onSwitch}
+        onExpand={() =>
+          openPaneTab(showPr && !showChanges && !showPush && !showPull ? 'pr' : 'changes')
+        }
+      />
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        {conflicted > 0 ? (
+          <ConflictsSection
+            status={status}
+            files={changes}
+            onClose={onClose}
+            onResolve={() => sendHandOff('handOffConflicts')}
+            onViewAll={() => openPaneTab('changes')}
+          />
+        ) : (
+          <>
+            {showChanges && (
+              <ChangesSection
+                status={status}
+                gh={gh}
+                pr={pr}
+                files={changes}
+                primary={step.kind === 'commit'}
+                onClose={onClose}
+                onOpenPane={openPaneTab}
+              />
+            )}
+            {showPull && (
+              <ToPullSection
+                status={status}
+                behind={behind}
+                diverged={diverged}
+                primary={step.kind === 'pull' || step.kind === 'diverged'}
+                incoming={incoming}
+                onRebase={() => sendHandOff('handOffRebase')}
+                onOpenCommits={() => openPaneTab('history')}
+              />
+            )}
+            {showPush && (
+              <NotPushedSection
+                status={status}
+                gh={gh}
+                pr={pr}
+                local={local}
+                unpushedCount={unpushedCount}
+                diverged={diverged}
+                step={step}
+                onClose={onClose}
+                onOpenPane={openPaneTab}
+              />
+            )}
+            {showPr && (
+              <PrSection
+                status={status}
+                pr={pr}
+                gh={gh}
+                step={step}
+                merge={merge}
+                onClose={onClose}
+                onFix={() => sendHandOff('handOffFix')}
+                onOpenPr={() => openPaneTab('pr')}
+              />
+            )}
+            {showContinue && <ContinueSection status={status} />}
+            {showDetached && (
+              <DetachedSection primary={step.kind === 'noBranch'} onSwitch={onSwitch} />
+            )}
+            {showBlocked && <BlockedSection status={status} step={step} />}
+            {!hasAnySection && (
+              <section className="kg-pop__sec">
+                <div className="kg-pop__sh">
+                  <span className="text-tertiary">{t('pane.changes.emptyTitle')}</span>
+                </div>
+              </section>
+            )}
+          </>
+        )}
       </div>
     </div>
   )
@@ -131,184 +238,829 @@ function Header({
 }) {
   const { t } = useTranslation('git')
   const now = useNow()
-  const running = useGitStore((s) => s.running[status.projectPath] ?? null)
-  const { head, defaultBranch, remote, operation, upstream } = status
-  const icon = head.detached ? GitCommitIcon : GitBranchIcon
-  const fromBase = defaultBranch && head.branch !== defaultBranch
-  const fetched = running?.kind === 'fetch' ? t('sync.fetching') : fetchedText(status, now, t)
+  const running = useGitStore((s) => s.running[status.projectPath]?.kind ?? null)
+  const failed = useGitStore((s) => s.failed[status.projectPath] ?? null)
+  const { head, operation, remote } = status
+  const detached = head.detached && !operation?.branch
   const linked = isLinkedWorktree(status)
-  const unpublished = !upstream && !head.detached && !!head.oid && !!remote
+  const icon = detached ? GitCommitIcon : linked ? FolderLinksIcon : GitBranchIcon
+  const fetching = running === 'fetch'
+  const fetchFailed = failed?.kind === 'fetch' && !failed.busy
+
+  const retryFetch = (): void => {
+    void runStep(status.projectPath, { kind: 'fetch' }, { quietFailure: true })
+  }
 
   return (
-    <div className="flex items-start gap-2.5">
-      <div className="min-w-0 flex-1">
+    <div className="kg-pop__head">
+      <Tooltip>
+        <TooltipTrigger
+          render={<button type="button" className="kg-pop__branch" onClick={onSwitch} />}
+        >
+          <Glyph icon={icon} size={15} className="shrink-0" />
+          <span className={cn('min-w-0 truncate', detached && 'font-mono text-code-sm')}>
+            {branchName(status)}
+          </span>
+          <Glyph icon={UnfoldMoreIcon} size={12} className="shrink-0 text-tertiary" />
+        </TooltipTrigger>
+        <TooltipContent>
+          {t('popover.switchBranch')}
+          {linked && status.repo && (
+            <>
+              <br />
+              <span className="font-mono text-code-sm">{hostPath(status.repo.root)}</span>
+            </>
+          )}
+        </TooltipContent>
+      </Tooltip>
+      <span className="flex-1" />
+      {operation && (
+        <span className="mr-1 shrink-0 text-small whitespace-nowrap text-tertiary tabular">
+          {t(`next.operation.${operation.kind}`)}
+          {operation.step && ` ${operation.step[0]} / ${operation.step[1]}`}
+        </span>
+      )}
+      {fetchFailed && (
         <Tooltip>
           <TooltipTrigger
             render={
               <button
                 type="button"
-                className="-mx-1 -my-0.5 flex max-w-full min-w-0 items-center gap-1.75 rounded-md px-1 py-0.5 text-left outline-none hover:bg-hover focus-ring"
-                onClick={onSwitch}
+                onClick={retryFetch}
+                className="mr-0.5 shrink-0 rounded-sm text-small whitespace-nowrap text-danger outline-none hover:underline focus-ring"
               />
             }
           >
-            <Glyph icon={icon} className="size-4 shrink-0 text-tertiary" />
-            <span className="min-w-0 truncate text-row font-semibold text-primary">
-              {branchName(status)}
-            </span>
-            <Glyph icon={ArrowDown01Icon} className="size-3.5 shrink-0 text-tertiary" />
+            {t('pane.fetchFailed')}
           </TooltipTrigger>
-          <TooltipContent>{t('popover.switchBranch')}</TooltipContent>
+          <TooltipContent>{lastLine(failed.log) || t('pane.fetchFailed')}</TooltipContent>
         </Tooltip>
-        <p className="mt-0.75 ml-5.25 flex min-w-0 items-center gap-1.5 text-small leading-snug whitespace-nowrap text-tertiary">
-          {linked && <WorktreeMark root={status.repo ? hostPath(status.repo.root) : ''} />}
-          <span className="min-w-0 truncate">
-            {operation ? (
-              <>
-                <span className="font-medium text-danger">
-                  {t(
-                    `status.operation.${operation.kind === 'cherry-pick' ? 'cherryPick' : operation.kind}`,
-                  )}
-                  {operation.step && ` ${operation.step[0]}/${operation.step[1]}`}
-                </span>
-                {' · '}
-                {fetched}
-              </>
-            ) : (
-              <>
-                {fromBase ? t('popover.fromBase', { base: defaultBranch, fetched }) : fetched}
-                {unpublished && ` · ${t('popover.notPublished')}`}
-              </>
-            )}
-          </span>
-        </p>
-      </div>
-      <FetchButton status={status} />
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <Button
-              variant="quiet"
-              size="icon-sm"
-              aria-label={t('popover.openInPane')}
-              onClick={onExpand}
-              className="text-tertiary"
-            />
+      )}
+      {remote !== null && (
+        <GitIconButton
+          inRow
+          icon={RefreshIcon}
+          label={
+            fetching
+              ? t('status.running.fetch')
+              : fetchFailed
+                ? `${t('pane.fetchFailed')} · ${t('pane.changes.retry')}`
+                : `${t('sync.fetch')} · ${fetchedText(status, now, t)}`
           }
-        >
-          <Glyph icon={ArrowExpand01Icon} size={14} />
-        </TooltipTrigger>
-        <TooltipContent>{t('popover.openInPane')}</TooltipContent>
-      </Tooltip>
+          busy={fetching}
+          disabled={running !== null && !fetching}
+          reason={running && !fetching ? t('sync.waiting') : null}
+          onClick={retryFetch}
+        />
+      )}
+      <GitIconButton
+        inRow
+        icon={ArrowExpand01Icon}
+        label={t('popover.openInPane')}
+        onClick={onExpand}
+      />
     </div>
   )
 }
 
-/** Marks a linked worktree; the folder shows on hover and a click copies it. */
-export function WorktreeMark({ root }: { root: string }) {
-  const { t } = useTranslation('git')
-  const [copied, setCopied] = useState(false)
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <button
-            type="button"
-            className="inline-flex h-4.5 shrink-0 items-center gap-1 rounded-full bg-selected px-1.75 text-caption font-medium text-secondary outline-none hover:bg-hover focus-ring"
-            onClick={() => {
-              void copyOrTell(root, () => {
-                setCopied(true)
-                setTimeout(() => setCopied(false), 1500)
-              })
-            }}
-          />
-        }
-      >
-        <Glyph icon={FolderLinksIcon} size={11} />
-        {t('popover.worktree')}
-      </TooltipTrigger>
-      <TooltipContent>
-        <span className="font-mono text-code-sm">{root}</span>
-        <br />
-        {copied ? t('timeline.copied') : t('popover.copyPath')}
-      </TooltipContent>
-    </Tooltip>
-  )
-}
-
-/** The working tree's changed files with their totals; the conflicted ones first. */
-function ChangesPart({
+function ConflictsSection({
   status,
   files: loaded,
-  count,
   onClose,
+  onResolve,
   onViewAll,
 }: {
   status: GitStatus
   files: ReturnType<typeof useChanges>
-  count: number
   onClose: () => void
+  onResolve: () => void
   onViewAll: () => void
 }) {
   const { t } = useTranslation('git')
-  const { changes } = status
-  const { data, error } = loaded
-  const files = useMemo(
-    () =>
-      (data ?? []).toSorted((a, b) => +(b.status === 'conflicted') - +(a.status === 'conflicted')),
-    [data],
+  const count = status.changes.conflicted
+  const conflicted = useMemo(
+    () => (loaded.data ?? []).filter((file) => file.status === 'conflicted'),
+    [loaded.data],
   )
-  if (count === 0) return null
-  const more = files.length - CHANGES_SHOWN
-  const conflicts = changes.conflicted > 0
+  const shown = conflicted.slice(0, POPOVER_FILES_SHOWN)
+  const more = Math.max(0, count - shown.length)
   return (
-    <section className="mt-4">
-      <PartHead>
-        <span>{conflicts ? t('popover.conflictsAndChanges') : t('popover.changes')}</span>
-        <Count>{count}</Count>
-        {!conflicts && <LineCounts insertions={changes.insertions} deletions={changes.deletions} />}
+    <section className="kg-pop__sec">
+      <div className="kg-pop__sh">
+        <b className="font-semibold text-primary">{t('pane.changes.conflicts')}</b>
+        <span className="text-tertiary tabular">{count}</span>
         <span className="flex-1" />
-        <button
-          type="button"
-          tabIndex={-1}
-          data-git-row=""
-          className="-mr-1.5 inline-flex h-5.5 items-center rounded-md px-1.5 font-normal text-tertiary outline-none hover:text-primary focus:bg-hover"
-          onClick={onViewAll}
-        >
-          {t('popover.viewAll')}
-        </button>
-      </PartHead>
-      <div className="mt-0.5">
-        {data ? (
-          <>
-            {error !== null && <ErrorRow message={error} />}
-            {files.slice(0, CHANGES_SHOWN).map((file) => (
-              <ChangeRow
+        <GitButton primary inRow label={t('popover.resolveConflicts')} onClick={onResolve} />
+      </div>
+      <div className="kg-pop__body">
+        {loaded.data ? (
+          <div ref={gitRowsGlide} className="kg-list">
+            {loaded.error !== null && <ErrorRow message={loaded.error} />}
+            {shown.map((file) => (
+              <PopoverFileRow
                 key={file.path}
                 status={status}
                 file={file}
-                commit={null}
+                showCounts={false}
                 onOpened={onClose}
               />
             ))}
-          </>
+            {more > 0 && (
+              <div className="kg-row">
+                <GitRowMain data-git-row="" tabIndex={-1} onClick={onViewAll}>
+                  <span aria-hidden className="size-4 shrink-0" />
+                  <span className="min-w-0 flex-1 truncate text-small text-tertiary">
+                    {t('popover.more', { count: more })}
+                  </span>
+                </GitRowMain>
+              </div>
+            )}
+          </div>
+        ) : loaded.error ? (
+          <ErrorRow message={loaded.error} />
+        ) : (
+          <PopoverLoadingRows
+            count={Math.min(count, POPOVER_FILES_SHOWN) + (count > POPOVER_FILES_SHOWN ? 1 : 0)}
+          />
+        )}
+      </div>
+    </section>
+  )
+}
+
+function ChangesSection({
+  status,
+  gh,
+  pr,
+  files: loaded,
+  primary,
+  onClose,
+  onOpenPane,
+}: {
+  status: GitStatus
+  gh: ReturnType<typeof ghStateOf>
+  pr: PullRequest | null
+  files: ReturnType<typeof useChanges>
+  primary: boolean
+  onClose: () => void
+  onOpenPane: (tab: OpenGitPane['tab'], commit?: OpenGitPane['commit']) => void
+}) {
+  const { t } = useTranslation('git')
+  const { data, error } = loaded
+  const { count, overLimit, label } = popoverChangeCount(status, data)
+  const plan = planSync(status, gh)
+  const pushable = pushTargetOf(status) !== null && plan.push.reason !== 'diverged'
+  const prOffer =
+    pushable &&
+    !pr &&
+    !!status.remote?.github &&
+    gh === 'ready' &&
+    status.defaultBranch !== null &&
+    status.head.branch !== status.defaultBranch
+
+  const grouped = useMemo(
+    () => (data && shouldGroupByTopFolder(status, data, overLimit) ? groupByTopFolder(data) : null),
+    [data, status, overLimit],
+  )
+
+  const openCommit = (mode: 'commit' | 'push' | 'pullRequest'): void => {
+    onOpenPane('changes', {
+      only: null,
+      andPush: mode !== 'commit',
+      ...(mode === 'pullRequest' ? { andPr: true } : {}),
+    })
+  }
+
+  const skeletonCount =
+    overLimit || (status.head.oid === null && count > POPOVER_FILES_SHOWN)
+      ? 5
+      : Math.min(count, POPOVER_FILES_SHOWN) + (count > POPOVER_FILES_SHOWN ? 1 : 0)
+
+  return (
+    <section className="kg-pop__sec">
+      <div className="kg-pop__sh">
+        <b className="font-semibold text-primary">{t('popover.changes')}</b>
+        <span className="text-tertiary tabular">{label}</span>
+        <span className="flex-1" />
+        <PopoverSplitButton
+          primary={primary}
+          label={t('popover.commit')}
+          menuLabel={t('pane.box.moreWays')}
+          onClick={() => openCommit('commit')}
+        >
+          <DropdownMenuItem onClick={() => openCommit('commit')}>
+            {t('popover.commit')}
+          </DropdownMenuItem>
+          <DropdownMenuItem disabled={!pushable} onClick={() => openCommit('push')}>
+            {t('dialog.commit.commitAndPush')}
+          </DropdownMenuItem>
+          {prOffer && (
+            <DropdownMenuItem onClick={() => openCommit('pullRequest')}>
+              {t('popover.commitAndCreatePr')}
+            </DropdownMenuItem>
+          )}
+        </PopoverSplitButton>
+      </div>
+      <div className="kg-pop__body">
+        {data ? (
+          <div ref={gitRowsGlide} className="kg-list">
+            {error !== null && <ErrorRow message={error} />}
+            {grouped ? (
+              <>
+                {grouped.slice(0, POPOVER_FILES_SHOWN).map((group) => (
+                  <div key={group.isRoot ? '\0root' : group.name} className="kg-row">
+                    <GitRowMain data-git-row="" tabIndex={-1} onClick={() => onOpenPane('changes')}>
+                      <FileTypeIcon
+                        path={group.isRoot ? 'root' : group.name}
+                        folder
+                        className="size-4 shrink-0"
+                      />
+                      <span className="min-w-0 flex-1 truncate text-ui text-primary">
+                        {group.isRoot ? t('popover.rootFolder') : group.name}
+                      </span>
+                      <span className="shrink-0 text-small text-placeholder tabular">
+                        {group.count}
+                      </span>
+                    </GitRowMain>
+                  </div>
+                ))}
+                {grouped.length > POPOVER_FILES_SHOWN && (
+                  <div className="kg-row">
+                    <GitRowMain data-git-row="" tabIndex={-1} onClick={() => onOpenPane('changes')}>
+                      <span aria-hidden className="size-4 shrink-0" />
+                      <span className="min-w-0 flex-1 truncate text-small text-tertiary">
+                        {t('popover.more', { count: grouped.length - POPOVER_FILES_SHOWN })}
+                      </span>
+                    </GitRowMain>
+                  </div>
+                )}
+              </>
+            ) : (
+              <>
+                {data.slice(0, POPOVER_FILES_SHOWN).map((file) => (
+                  <PopoverFileRow
+                    key={`${file.status}\0${file.path}`}
+                    status={status}
+                    file={file}
+                    showCounts
+                    onOpened={onClose}
+                  />
+                ))}
+                {count > POPOVER_FILES_SHOWN && (
+                  <div className="kg-row">
+                    <GitRowMain data-git-row="" tabIndex={-1} onClick={() => onOpenPane('changes')}>
+                      <span aria-hidden className="size-4 shrink-0" />
+                      <span className="min-w-0 flex-1 truncate text-small text-tertiary">
+                        {t('popover.more', { count: count - POPOVER_FILES_SHOWN })}
+                      </span>
+                    </GitRowMain>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
         ) : error ? (
           <ErrorRow message={error} />
         ) : (
-          <LoadingRows />
+          <PopoverLoadingRows count={skeletonCount} />
         )}
-        {more > 0 && (
-          <button
-            type="button"
-            tabIndex={-1}
-            data-git-row=""
-            data-git-line=""
-            className={`${ROW} h-6.5 text-small text-tertiary`}
-            onClick={onViewAll}
-          >
-            {t('timeline.more', { count: more })}
-          </button>
+      </div>
+    </section>
+  )
+}
+
+function PopoverFileRow({
+  status,
+  file,
+  showCounts,
+  onOpened,
+}: {
+  status: GitStatus
+  file: ChangedFile
+  showCounts: boolean
+  onOpened: () => void
+}) {
+  const { t } = useTranslation('git')
+  const name = file.path.slice(file.path.lastIndexOf('/') + 1)
+  return (
+    <div className="kg-row">
+      <GitRowMain
+        data-git-row=""
+        data-kettu-slot="git-change-row"
+        tabIndex={-1}
+        title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
+        aria-label={t('timeline.openDiff', { name })}
+        onClick={() => {
+          openChangeDiff(status, file, null, { preview: true })
+          onOpened()
+        }}
+        onDoubleClick={() => openChangeDiff(status, file, null)}
+      >
+        <GitFileLabel path={file.path} status={file.status} />
+        {showCounts && (
+          <LineCounts insertions={file.insertions} deletions={file.deletions} columns />
         )}
+      </GitRowMain>
+    </div>
+  )
+}
+
+function ToPullSection({
+  status,
+  behind,
+  diverged,
+  primary,
+  incoming,
+  onRebase,
+  onOpenCommits,
+}: {
+  status: GitStatus
+  behind: number
+  diverged: boolean
+  primary: boolean
+  incoming: ReturnType<typeof useIncoming>
+  onRebase: () => void
+  onOpenCommits: () => void
+}) {
+  const { t } = useTranslation('git')
+  const running = useGitStore((s) => s.running[status.projectPath]?.kind ?? null)
+  const plan = planSync(status, null)
+  const words = {
+    upstream: status.upstream?.name ?? '',
+    operation: t(`sync.step.${stepOf(status)}`),
+  }
+  const skeletonCount =
+    Math.min(behind, POPOVER_COMMITS_SHOWN) + (behind > POPOVER_COMMITS_SHOWN ? 1 : 0)
+
+  return (
+    <section className="kg-pop__sec">
+      <div className="kg-pop__sh">
+        <b className="font-semibold text-primary">{t('popover.toPull')}</b>
+        <span className="text-tertiary tabular">{behind}</span>
+        <span className="flex-1" />
+        {diverged ? (
+          <GitButton
+            inRow
+            primary={primary}
+            label={t('next.action.handOffRebase')}
+            onClick={onRebase}
+          />
+        ) : (
+          <GitButton
+            inRow
+            primary={primary}
+            label={t('sync.pull')}
+            busy={running === 'pull'}
+            disabled={!plan.pull.enabled || running !== null}
+            reason={plan.pull.reason ? t(`reason.${plan.pull.reason}`, words) : t('sync.waiting')}
+            onClick={() => void runStep(status.projectPath, { kind: 'pull' })}
+          />
+        )}
+      </div>
+      <div className="kg-pop__body">
+        {incoming.data ? (
+          <>
+            {incoming.error !== null && <ErrorRow message={incoming.error} />}
+            <PopoverCommitRail
+              commits={incoming.data}
+              totalCount={Math.max(behind, incoming.data.length)}
+              kind="remote"
+              onOpenCommits={onOpenCommits}
+            />
+          </>
+        ) : incoming.error ? (
+          <ErrorRow message={incoming.error} />
+        ) : (
+          <PopoverLoadingRows count={skeletonCount} circle />
+        )}
+      </div>
+    </section>
+  )
+}
+
+function NotPushedSection({
+  status,
+  gh,
+  pr,
+  local,
+  unpushedCount,
+  diverged,
+  step,
+  onClose,
+  onOpenPane,
+}: {
+  status: GitStatus
+  gh: ReturnType<typeof ghStateOf>
+  pr: PullRequest | null
+  local: ReturnType<typeof resolveCommitListSummary>['local']
+  unpushedCount: number
+  diverged: boolean
+  step: NextStep
+  onClose: () => void
+  onOpenPane: (tab: OpenGitPane['tab']) => void
+}) {
+  const { t } = useTranslation('git')
+  const running = useGitStore((s) => s.running[status.projectPath]?.kind ?? null)
+  const checkingPush = useGitStore((s) => !!s.checkingPush[status.projectPath])
+  const plan = planSync(status, gh)
+  const pushing = (running !== null && PUSHING.has(running)) || checkingPush
+  const primary =
+    step.kind === 'push' || step.kind === 'publishBranch' || step.kind === 'publishRepo'
+  const canCreatePr =
+    primary &&
+    !diverged &&
+    !pr &&
+    !!status.remote?.github &&
+    gh === 'ready' &&
+    status.defaultBranch !== null &&
+    status.head.branch !== status.defaultBranch &&
+    (plan.push.kind === 'push' || plan.push.kind === 'publishBranch')
+
+  const pushLabel =
+    plan.push.kind === 'publishRepo'
+      ? t('sync.publishRepo')
+      : plan.push.kind === 'publishBranch'
+        ? t('next.action.publishBranch')
+        : t('sync.push')
+
+  const pushKind =
+    plan.push.kind === 'publishRepo' || plan.push.kind === 'publishBranch' ? plan.push.kind : 'push'
+
+  const reasonWords = {
+    upstream: status.upstream?.name ?? status.remote?.name ?? '',
+    operation: t(`sync.step.${stepOf(status)}`),
+  }
+  const disabled = !plan.push.enabled || (running !== null && !pushing)
+  const reason = plan.push.reason ? t(`reason.${plan.push.reason}`, reasonWords) : t('sync.waiting')
+
+  const runPushAndPr = (): void => {
+    onClose()
+    if (pushKind === 'publishBranch') {
+      onOpenPane('pr')
+      return
+    }
+    void pushNow(status.projectPath).then((pushed) => {
+      if (pushed) onOpenPane('pr')
+    })
+  }
+
+  return (
+    <section className="kg-pop__sec">
+      <div className="kg-pop__sh">
+        <b className="font-semibold text-primary">{t('popover.notPushed')}</b>
+        {unpushedCount > 0 && <span className="text-tertiary tabular">{unpushedCount}</span>}
+        <span className="flex-1" />
+        {!diverged &&
+          (canCreatePr ? (
+            <PopoverSplitButton
+              primary={primary}
+              label={pushLabel}
+              menuLabel={t('popover.morePushWays')}
+              busy={pushing}
+              disabled={disabled}
+              reason={reason}
+              onClick={() => pushFromPopover(status, pushKind, onClose)}
+            >
+              <DropdownMenuItem onClick={() => pushFromPopover(status, pushKind, onClose)}>
+                {pushLabel}
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={runPushAndPr}>
+                {t('popover.pushAndCreatePr')}
+              </DropdownMenuItem>
+            </PopoverSplitButton>
+          ) : (
+            <GitButton
+              inRow
+              primary={primary}
+              label={pushLabel}
+              busy={pushing}
+              disabled={disabled}
+              reason={reason}
+              onClick={() => pushFromPopover(status, pushKind, onClose)}
+            />
+          ))}
+      </div>
+      {local.length > 0 && (
+        <div className="kg-pop__body">
+          <PopoverCommitRail
+            commits={local}
+            totalCount={Math.max(unpushedCount, local.length)}
+            kind="local"
+            onOpenCommits={() => onOpenPane('history')}
+          />
+        </div>
+      )}
+    </section>
+  )
+}
+
+function PrSection({
+  status,
+  pr,
+  gh,
+  step,
+  merge,
+  onClose,
+  onFix,
+  onOpenPr,
+}: {
+  status: GitStatus
+  pr: PullRequest | null
+  gh: ReturnType<typeof ghStateOf>
+  step: NextStep
+  merge: MergeState
+  onClose: () => void
+  onFix: () => void
+  onOpenPr: () => void
+}) {
+  const { t } = useTranslation('git')
+  const sessionId = useLinkSessionId()
+  const running = useGitStore((s) => s.running[status.projectPath]?.kind ?? null)
+  const [chosen, setChosen] = useState<MergeMethod | null>(null)
+
+  if (!pr) {
+    const compare = compareUrl(status)
+    const mr = !status.remote?.github && !!status.remote?.gitlab
+    return (
+      <section className="kg-pop__sec">
+        <div className="kg-pop__sh">
+          <Glyph icon={GitPullRequestIcon} size={16} className="shrink-0 text-tertiary" />
+          <span className="min-w-0 truncate text-primary">
+            {t(mr ? 'pane.mr.none' : 'popover.noPr')}
+          </span>
+          <span className="flex-1" />
+          {gh === 'ready' ? (
+            <GitButton
+              inRow
+              primary={step.kind === 'createPr'}
+              label={t('result.createPr')}
+              onClick={onOpenPr}
+            />
+          ) : (
+            compare && (
+              <GitButton
+                inRow
+                primary={step.kind === 'createPr'}
+                label={t('pr.openOnGitHub')}
+                onClick={() => {
+                  onClose()
+                  openSessionLink(compare, sessionId)
+                }}
+              />
+            )
+          )}
+        </div>
+      </section>
+    )
+  }
+
+  const prefix = pullRequestNumberPrefix(pr)
+  const number = `${prefix}${pr.number}`
+  const summary = popoverPrSummary(pr, merge.blocker)
+  const methods = merge.options?.methods ?? []
+  const preferred = [chosen, savedMergeMethod(pr), merge.options?.defaultMethod ?? null]
+  const method = preferred.find((one) => one !== null && methods.includes(one)) ?? null
+  const canMergeHere =
+    summary.kind === 'ready' &&
+    (merge.loading ||
+      merge.running ||
+      (merge.options !== null && merge.blocker === null && method !== null))
+
+  const askMerge = (): void => {
+    if (!merge.options || !method || !merge.options.headOid) return
+    onClose()
+    openGitDialog(status.projectPath, {
+      kind: 'merge',
+      pr,
+      request: {
+        url: merge.options.url,
+        headOid: merge.options.headOid,
+        base: merge.options.base,
+        method,
+      },
+    })
+  }
+
+  const label = (() => {
+    switch (summary.kind) {
+      case 'failing':
+        return summary.failingCheck
+          ? t('popover.pr.checkFailed', { number, check: summary.failingCheck })
+          : t('popover.pr.checksFailed', { number })
+      case 'ready':
+        return t('popover.pr.ready', { number })
+      case 'merged':
+        return t('popover.pr.merged', { number })
+      case 'closed':
+        return t('popover.pr.closed', { number })
+      case 'pending':
+        return t('popover.pr.checksPending', { number })
+      case 'draft':
+        return t('popover.pr.draft', { number })
+      case 'conflicts':
+        return t('popover.pr.conflicts', { number })
+      case 'changes':
+        return t('popover.pr.changesRequested', { number })
+      case 'review':
+        return t('popover.pr.reviewRequired', { number })
+      case 'queue':
+        return t('popover.pr.queue', { number })
+      case 'queued':
+        return t('popover.pr.queued', { number })
+      case 'open':
+        return t('popover.pr.open', { number })
+    }
+  })()
+
+  const icon = (() => {
+    switch (summary.kind) {
+      case 'failing':
+      case 'conflicts':
+        return <Glyph icon={CancelCircleIcon} size={16} className="shrink-0 text-danger" />
+      case 'ready':
+        return <Glyph icon={CheckmarkCircle02Icon} size={16} className="shrink-0 text-success" />
+      case 'merged':
+        return <Glyph icon={GitMergeIcon} size={16} className="shrink-0 text-merged" />
+      case 'closed':
+        return <Glyph icon={GitPullRequestClosedIcon} size={16} className="shrink-0 text-danger" />
+      case 'pending':
+        return <Spinner aria-hidden className="size-4 shrink-0 text-warning" />
+      case 'draft':
+        return <Glyph icon={GitPullRequestDraftIcon} size={16} className="shrink-0 text-tertiary" />
+      case 'changes':
+        return <Glyph icon={GitPullRequestIcon} size={16} className="shrink-0 text-danger" />
+      default:
+        return (
+          <Glyph
+            icon={GitPullRequestIcon}
+            size={16}
+            className={cn('shrink-0', summary.kind === 'open' ? 'text-success' : 'text-tertiary')}
+          />
+        )
+    }
+  })()
+
+  const showSwitchDefault =
+    summary.kind === 'merged' &&
+    status.defaultBranch !== null &&
+    status.head.branch !== status.defaultBranch
+
+  const mergeBusy = merge.loading || merge.running
+  const mergeLabel = method ? mergeMethodText(pr, method) : t('merge.action')
+
+  return (
+    <section className="kg-pop__sec">
+      <div className="kg-pop__sh">
+        <button
+          type="button"
+          data-git-row=""
+          tabIndex={-1}
+          onClick={onOpenPr}
+          className="group flex min-w-0 flex-1 items-center gap-1.5 rounded-sm text-left outline-none"
+        >
+          <span className="-ml-px inline-flex shrink-0">{icon}</span>
+          <span className="min-w-0 truncate text-primary group-hover:underline group-focus-visible:underline">
+            {label}
+          </span>
+        </button>
+        {summary.kind === 'failing' && (
+          <GitButton
+            inRow
+            primary={step.kind === 'fixChecks'}
+            label={t('popover.fixChecks')}
+            onClick={onFix}
+          />
+        )}
+        {canMergeHere &&
+          (methods.length > 1 && method ? (
+            <PopoverSplitButton
+              primary={step.kind === 'merge'}
+              label={mergeLabel}
+              menuLabel={t('merge.way', { method: mergeLabel })}
+              busy={mergeBusy}
+              menuWidth="w-64"
+              onClick={askMerge}
+            >
+              <DropdownMenuRadioGroup
+                aria-label={t('merge.choose')}
+                value={method}
+                onValueChange={(value: MergeMethod) => {
+                  setChosen(value)
+                  saveMergeMethod(pr, value)
+                }}
+              >
+                {MERGE_METHODS.filter((one) => methods.includes(one)).map((one) => (
+                  <DropdownMenuRadioItem key={one} value={one} closeOnClick>
+                    <span className="flex min-w-0 flex-col">
+                      <span>{mergeMethodText(pr, one)}</span>
+                      <span className="text-small text-tertiary">{mergeMethodNote(pr, one)}</span>
+                    </span>
+                  </DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
+            </PopoverSplitButton>
+          ) : (
+            <GitButton
+              inRow
+              primary={step.kind === 'merge'}
+              label={mergeLabel}
+              busy={mergeBusy}
+              onClick={askMerge}
+            />
+          ))}
+        {showSwitchDefault && (
+          <GitButton
+            inRow
+            primary={step.kind === 'merged'}
+            label={t('next.action.switchTo', { base: status.defaultBranch! })}
+            busy={running === 'switch'}
+            disabled={running !== null && running !== 'switch'}
+            reason={t('sync.waiting')}
+            onClick={() => {
+              onClose()
+              void runStep(status.projectPath, {
+                kind: 'switch',
+                branch: status.defaultBranch!,
+                create: false,
+              })
+            }}
+          />
+        )}
+        {summary.kind === 'closed' && (
+          <GitButton
+            inRow
+            primary={false}
+            label={t(isMergeRequest(pr) ? 'pr.openOnGitLab' : 'pr.openOnGitHub')}
+            onClick={() => {
+              onClose()
+              openSessionLink(pr.url, sessionId)
+            }}
+          />
+        )}
+      </div>
+    </section>
+  )
+}
+
+function ContinueSection({ status }: { status: GitStatus }) {
+  const { t } = useTranslation('git')
+  const [copied, setCopied] = useState(false)
+  const command = continueCommand(status)
+  if (!command || !status.operation) return null
+  return (
+    <section className="kg-pop__sec">
+      <div className="kg-pop__sh">
+        <span className="min-w-0 flex-1 truncate text-primary">
+          {t('next.continue.title', { operation: t(`next.operation.${status.operation.kind}`) })}
+        </span>
+        <GitButton
+          inRow
+          primary
+          label={copied ? t('timeline.copied') : t('pane.copyContinue')}
+          tip={t('pane.continueHint', { command })}
+          onClick={() =>
+            void copyOrTell(command, () => {
+              setCopied(true)
+              setTimeout(() => setCopied(false), 1500)
+            })
+          }
+        />
+      </div>
+    </section>
+  )
+}
+
+function DetachedSection({ primary, onSwitch }: { primary: boolean; onSwitch: () => void }) {
+  const { t } = useTranslation('git')
+  return (
+    <section className="kg-pop__sec">
+      <div className="kg-pop__sh">
+        <span className="min-w-0 flex-1 truncate text-primary">{t('reason.noBranch')}</span>
+        <GitButton inRow primary={primary} label={t('popover.newBranch')} onClick={onSwitch} />
+      </div>
+    </section>
+  )
+}
+
+const BLOCKED_REASON = {
+  unknownRemote: 'reason.unknownRemote',
+  localUpstream: 'reason.localUpstream',
+  otherName: 'reason.otherName',
+} as const
+
+function BlockedSection({ status, step }: { status: GitStatus; step: NextStep }) {
+  const { t } = useTranslation('git')
+  const key =
+    step.variant && step.variant in BLOCKED_REASON
+      ? BLOCKED_REASON[step.variant as keyof typeof BLOCKED_REASON]
+      : null
+  const reason = key ? t(key, { upstream: status.upstream?.name ?? '' }) : t('next.blocked.title')
+  return (
+    <section className="kg-pop__sec">
+      <div className="kg-pop__sh">
+        <span className="min-w-0 flex-1 truncate text-tertiary" title={reason}>
+          {reason}
+        </span>
       </div>
     </section>
   )

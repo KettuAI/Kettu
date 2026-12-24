@@ -4,6 +4,7 @@ import type { Paired } from '@shared/remote/pair'
 import { encodePairing, PAIRING_VERSION, type PairingPayload } from '@shared/remote/pairing'
 import { importRelayKey, newRelaySeed, relayHostId, type HostRelay } from '@shared/remote/relay'
 import { RelayHost } from '@shared/remote/relay-host'
+import type { HostPoolOptions } from '../host-pool'
 import type { LaunchOptions } from '../launch'
 import type { WebDevice } from '../storage'
 import type { AccountHosts, HostedHost } from '../hosted/hosts'
@@ -20,6 +21,7 @@ const page = vi.hoisted(() => ({
   records: new Map<string, unknown>(),
   rendered: null as unknown,
   launched: null as unknown,
+  pool: null as unknown,
   pair: null as unknown,
 }))
 
@@ -39,6 +41,14 @@ vi.mock('../storage', () => ({
 vi.mock('../launch', () => ({
   launchApp: async (options: unknown) => {
     page.launched = options
+  },
+}))
+vi.mock('../host-pool', () => ({
+  HostPool: {
+    start: async (options: unknown, paired: unknown) => {
+      page.pool = { options, paired }
+      return { onChanged: () => () => {}, connected: () => [] }
+    },
   },
 }))
 vi.mock('../pairing-page', () => ({ PairingPage: () => null }))
@@ -275,6 +285,8 @@ describe('self-hosted relay page start', () => {
   }
   const pairing = (): Shown | null => page.rendered as Shown | null
   const app = (): LaunchOptions | null => page.launched as LaunchOptions | null
+  const beside = () =>
+    page.pool as { options: HostPoolOptions; paired?: { relayId: string; paired: Paired } }
   const kept = (): AccountHosts | undefined => page.records.get(RECORD) as AccountHosts | undefined
 
   /** Opens the relay's page at `path`, as a load or a refresh does. */
@@ -348,17 +360,22 @@ describe('self-hosted relay page start', () => {
     },
   )
 
-  it('opens the computer just paired, keeps the earlier one, and does so after a refresh', async () => {
+  it('shows the computer just paired beside the earlier one, also after a refresh', async () => {
     keep(first)
     const { replaceState } = await open(`/pair#${encodePairing(codeFor(second))}`)
     expect(pairing()?.initial).toEqual(codeFor(second))
     page.pair = accept(second)
     expect(await pairing()!.onPair(codeFor(second), () => {})).toBe(true)
     expect(replaceState).toHaveBeenCalledWith(null, '', '/')
-    expect(app()?.relayId).toBe(IDS[1])
-    expect(app()?.others?.has(IDS[0])).toBe(true)
+    expect(app()?.relayId).toBe(IDS[0])
+    // The connection pairing opened is the new computer's, not the page's own.
+    expect(app()?.paired).toBeNull()
+    expect(beside().options.hosts.map((host) => host.name)).toEqual(['Second'])
+    expect(beside().paired?.relayId).toBe(IDS[1])
     await open('/')
-    expect(app()?.relayId).toBe(IDS[1])
+    expect(app()?.relayId).toBe(IDS[0])
+    expect(beside().options.hosts.map((host) => host.name)).toEqual(['Second'])
+    expect(beside().paired).toBeUndefined()
     expect(kept()?.hosts.map((host) => host.name)).toEqual(['First', 'Second'])
   })
 
@@ -378,7 +395,11 @@ describe('self-hosted relay page start', () => {
   it('keeps a computer another tab paired while this page was open', async () => {
     keep(first)
     await open('/pair')
-    const third = { ...computer(1, 'Other tab'), relay: { id: 'other-tab', urls: [ORIGIN] } }
+    const third: HostedHost = {
+      ...computer(1, 'Other tab'),
+      hostKey: new Uint8Array(32).fill(3),
+      relay: { id: 'other-tab', urls: [ORIGIN] },
+    }
     page.records.set(RECORD, { hosts: [first, third], current: third.relay.id })
     page.pair = accept(second)
     await pairing()!.onPair(codeFor(second), () => {})

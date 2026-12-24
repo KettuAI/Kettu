@@ -166,7 +166,6 @@
   font-size: calc(28px * var(--ui-scale));
   line-height: calc(32px * var(--ui-scale));
   font-weight: var(--weight-semibold);
-  letter-spacing: -0.5px;
   color: var(--text-secondary);
   white-space: nowrap;
 }
@@ -1856,7 +1855,6 @@ button.k-u-fig:focus-visible {
   font-size: calc(25px * var(--type-scale-display) * var(--ui-scale));
   line-height: max(32px, 1.25em);
   font-weight: var(--weight-semibold);
-  letter-spacing: -0.02em;
   white-space: nowrap;
   text-overflow: ellipsis;
   color: var(--strong);
@@ -2156,7 +2154,6 @@ button.k-u-legend__item:hover {
   font-size: calc(22px * var(--type-scale-display) * var(--ui-scale));
   line-height: calc(28px * var(--ui-scale));
   font-weight: var(--weight-semibold);
-  letter-spacing: -0.02em;
   color: var(--strong);
 }
 .k-u-bd__sum > span + span {

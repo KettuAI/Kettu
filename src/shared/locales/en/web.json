@@ -167,6 +167,7 @@
     "choose": "Choose"
   },
   "notifications": {
+    "onHost": "{{host}} · {{title}}",
     "stillRunning_one": "Replied, {{count}} background task still running · {{body}}",
     "stillRunning_other": "Replied, {{count}} background tasks still running · {{body}}",
     "testTitle": "Kettu",

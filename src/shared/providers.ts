@@ -51,6 +51,20 @@ export interface ModelPrice {
   cacheWrite?: number
 }
 
+/**
+ * What the company that makes a model says about it. The provider's own prices and limits may
+ * differ, so it is only shown, as a reference: nothing is counted or launched with it.
+ */
+export interface ModelMakerFacts {
+  /** The maker's list price. */
+  price?: ModelPrice
+  maxOutputTokens?: number
+  reasoning?: boolean
+  reasoningLevels?: readonly ModelReasoningLevel[]
+  /** Whether the model reads images. */
+  images?: boolean
+}
+
 export type ProviderModelSource = 'preset' | 'synced' | 'custom'
 
 /** What the user can edit of a model, apart from its tick. */
@@ -103,6 +117,8 @@ export interface ProviderModel {
   onlyTicked?: boolean
   /** The fields the user edited, kept by the host. Read it through `modelEdits`. */
   edits?: ModelEdits
+  /** Sent by the host from public model data and never stored; absent for a model it does not know. */
+  makerFacts?: ModelMakerFacts
   /** What the provider last said about the edited fields, kept by the host. */
   reported?: Partial<
     Pick<ProviderModel, 'name' | 'contextWindow' | 'price' | 'reasoning' | 'reasoningLevels'>
@@ -250,6 +266,26 @@ export interface ProviderPresetRoute {
   endpoints: ProviderEndpoints
 }
 
+/** A figure of a partner's strip, such as "97%" above "Uptime". */
+export interface ProviderPresetBannerFact {
+  value: string
+  label: string
+  zhLabel?: string
+}
+
+/** The strip across the partner cards that a partner can have in place of a card of its own. */
+export interface ProviderPresetBanner {
+  text: string
+  zhText?: string
+  /** A second, quieter line. */
+  note?: string
+  zhNote?: string
+  /** What the ticket at the end says, for example a discount. */
+  offer?: string
+  zhOffer?: string
+  facts?: readonly ProviderPresetBannerFact[]
+}
+
 export interface ProviderPreset {
   id: string
   name: string
@@ -267,6 +303,8 @@ export interface ProviderPreset {
   /** Short one-line description (shown on partner cards or catalog hints). */
   description?: string
   zhDescription?: string
+  /** Shown in place of the partner card; the card's own fields stay for clients that do not know it. */
+  banner?: ProviderPresetBanner
   /** Optional tooltip hint explaining the preset's API domain (shown beside the address). */
   endpointHint?: string
   zhEndpointHint?: string
@@ -487,6 +525,7 @@ export interface ProviderDiscoveredModel {
   protocols?: readonly ProviderProtocol[]
   /** What the provider charges, when its listing says so. */
   price?: ModelPrice
+  makerFacts?: ModelMakerFacts
 }
 
 export type ProviderTestOutcome =

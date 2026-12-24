@@ -14,10 +14,18 @@ export const BOT_GROUPS_SINCE = '0.1.99'
 
 export type BotGroup = ProjectGroup
 
-/** A computer's Bot groups, and which of its Bots are in one, by the ids it gives them itself. */
+/** A Bot's pin entry kept on its home host; omitted `pinScope` means pinned on its computer. */
+export interface BotPin {
+  pinnedAt: number
+  pinScope?: 'sidebar'
+}
+
+/** A computer's Bot groups, and which of its Bots are in one or pinned, by the ids it gives them. */
 export interface BotGroupsState {
   groups: BotGroup[]
   members: Record<string, string>
+  /** Bots pinned on this host, kept beside their definitions; omitted when none are pinned. */
+  pins?: Record<string, BotPin>
 }
 
 /** Reads kept groups leniently: a Bot whose group is gone is left out, so it shows ungrouped. */
@@ -32,7 +40,27 @@ export function parseBotGroups(raw: unknown): BotGroupsState {
       members[botId] = groupId
     }
   }
-  return { groups, members }
+  const pins: Record<string, BotPin> = {}
+  if (typeof record.pins === 'object' && record.pins !== null && !Array.isArray(record.pins)) {
+    for (const [botId, value] of Object.entries(record.pins as Record<string, unknown>)) {
+      if (botId === '' || typeof value !== 'object' || value === null || Array.isArray(value)) {
+        continue
+      }
+      const entry = value as { pinnedAt?: unknown; pinScope?: unknown }
+      if (
+        typeof entry.pinnedAt !== 'number' ||
+        !Number.isFinite(entry.pinnedAt) ||
+        entry.pinnedAt < 0
+      ) {
+        continue
+      }
+      pins[botId] =
+        entry.pinScope === 'sidebar'
+          ? { pinnedAt: entry.pinnedAt, pinScope: 'sidebar' }
+          : { pinnedAt: entry.pinnedAt }
+    }
+  }
+  return Object.keys(pins).length > 0 ? { groups, members, pins } : { groups, members }
 }
 
 /** One computer's group behind a row of the sidebar. */
@@ -75,9 +103,19 @@ export function botGroupRows(
       const same = merge ? byName.get(name) : undefined
       if (same) {
         same.parts.push(part)
+        if (group.pinnedAt !== undefined) {
+          same.pinnedAt =
+            same.pinnedAt === undefined ? group.pinnedAt : Math.min(same.pinnedAt, group.pinnedAt)
+        }
         continue
       }
-      const row = { id: botGroupKey(part), name: group.name, order: 0, parts: [part] }
+      const row: BotGroupRow = {
+        id: botGroupKey(part),
+        name: group.name,
+        order: 0,
+        ...(group.pinnedAt !== undefined ? { pinnedAt: group.pinnedAt } : {}),
+        parts: [part],
+      }
       rows.push(row)
       byName.set(name, row)
     }

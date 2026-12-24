@@ -109,10 +109,10 @@ When `blur-surface`, `blur-sidebar`, or `blur-overlay` is greater than `0px`, Ke
 | `line-height-heading`    | `number` | `1.05` .. `1.7`   | `1.4`    | Section and Markdown heading line height                              |
 | `line-height-title`      | `number` | `1.05` .. `1.6`   | `1.2`    | Display and page title line height                                    |
 | `line-height-tight`      | `number` | `1` .. `1.6`      | `1.35`   | Compact dialog and card title line height                             |
-| `letter-spacing-ui`      | `number` | `-0.04` .. `0.08` | `-0.003` | UI text tracking in `em`                                              |
+| `letter-spacing-ui`      | `number` | `-0.04` .. `0.08` | `0`      | UI text tracking in `em`                                              |
 | `letter-spacing-prose`   | `number` | `-0.04` .. `0.08` | `0`      | Prose tracking in `em`                                                |
-| `letter-spacing-heading` | `number` | `-0.05` .. `0.08` | `-0.008` | Heading tracking in `em`                                              |
-| `letter-spacing-title`   | `number` | `-0.06` .. `0.08` | `-0.015` | Page title tracking in `em`                                           |
+| `letter-spacing-heading` | `number` | `-0.05` .. `0.08` | `0`      | Heading tracking in `em`                                              |
+| `letter-spacing-title`   | `number` | `-0.06` .. `0.08` | `0`      | Page title tracking in `em`                                           |
 | `letter-spacing-code`    | `number` | `-0.04` .. `0.1`  | `0`      | Code tracking in `em`                                                 |
 | `weight-normal`          | `number` | `300` .. `500`    | `400`    | Normal font weight                                                    |
 | `weight-medium`          | `number` | `400` .. `650`    | `500`    | Medium font weight                                                    |

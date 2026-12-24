@@ -359,7 +359,6 @@ export type SidePane =
   | 'terminal'
   | 'files'
   | 'git'
-  | 'gitGraph'
   | 'browser'
   | 'devices'
   | 'surfaces'
@@ -404,6 +403,10 @@ export type DocTarget =
       oldPath: string | null
       /** The commit, or null for the working tree against HEAD. */
       ref: string | null
+      /** Optional base commit when comparing two refs (e.g. a PR merge-base to head). */
+      baseRef?: string | null
+      /** Pull/merge request URL when this diff belongs to a PR's changed files list. */
+      prUrl?: string
       /** The same file as the project names it, or null when it lies outside the project. */
       projectFile: string | null
       /** Repository root when viewing a diff from a sub-repository or added repository folder. */
@@ -439,12 +442,13 @@ const RETIRED_PANES: ReadonlySet<string> = new Set([
   'botTasks',
   'botMemory',
   'botWorkspace',
+  'gitGraph',
+  'gitGraph:',
 ])
 
 const SINGLE_TABS: readonly SidePane[] = [
   'files',
   'git',
-  'gitGraph',
   'board',
   'sideChat',
   'swarm',
@@ -921,7 +925,8 @@ function savedPanels(from: Partial<Persisted>): SidePanels {
   }
   const held = (panel: string, pane: SidePane) =>
     !isDocKind(pane) || sideDoc[panel]?.startsWith(`${pane}:`)
-  const migratePane = (pane: SidePane): SidePane => (pane === 'file' ? 'files' : pane)
+  const migratePane = (pane: SidePane): SidePane =>
+    pane === 'file' ? 'files' : (pane as string) === 'gitGraph' ? 'git' : pane
   // A Bot's work and memory moved from side panel tabs to the Bot page's own panel.
   const retired = (pane: string) => RETIRED_PANES.has(pane)
   for (const [panel, order] of Object.entries(sideOrder)) {
@@ -2893,14 +2898,17 @@ export function applyProjectSortFromSettings(settingsSort: ProjectSortMode): voi
   }
 }
 
-/** Expands the top-level Pinned group if it is currently collapsed. */
+/** Expands the top-level Pinned section (Classic and Activity bar) if it is currently collapsed. */
 export function expandPinnedGroup(): void {
-  useViewStore.setState((s) => {
-    if (!s.collapsedProjects[PINNED_GROUP]) return s
-    const collapsedProjects = { ...s.collapsedProjects }
-    delete collapsedProjects[PINNED_GROUP]
-    return { collapsedProjects }
-  })
+  const { collapsedProjects, activityViewCollapsed } = useViewStore.getState()
+  if (collapsedProjects[PINNED_GROUP]) {
+    const next = { ...collapsedProjects }
+    delete next[PINNED_GROUP]
+    useViewStore.setState({ collapsedProjects: next })
+  }
+  if (activityViewCollapsed.pinned) {
+    setActivityViewCollapsed('pinned', false)
+  }
 }
 
 function syncLoadedSettings(settingsSort: ProjectSortMode): void {

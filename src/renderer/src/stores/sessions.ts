@@ -30,6 +30,7 @@ import {
   compareSortableSidebarRows,
   isGloballyPinned,
   isProjectPinned,
+  isSidebarPinned,
   latestActivityOf,
   type SortableSidebarRow,
 } from '@shared/session-pin'
@@ -993,6 +994,18 @@ export function childSummaries(
   parentId: string,
 ): readonly SessionSummary[] {
   return indexOf(byId as Record<string, SessionSummary>).byParent.get(parentId) ?? EMPTY_SUMMARIES
+}
+
+/** A session's sub-agents with those they started, which belong to it too; no archived ones. */
+export function sessionSubagents(
+  childrenOf: (parentId: string) => readonly SessionSummary[],
+  sessionId: string,
+): SessionSummary[] {
+  return childrenOf(sessionId).flatMap((child) =>
+    child.origin === 'subagent' && !child.archivedAt
+      ? [child, ...sessionSubagents(childrenOf, child.id)]
+      : [],
+  )
 }
 
 /** O(1) 获取各主机当前运行中（非归档、非子 Agent）的会话计数映射。 */
@@ -2755,7 +2768,7 @@ export interface SessionNode {
    * too, by when they were created.
    */
   children: SessionNode[]
-  /** The agent's sub-agents of this session, which its row shows as a badge rather than as rows. */
+  /** The agent's sub-agents of this session, theirs included, shown as a badge, not as rows. */
   subagents: SessionSummary[]
   /** Pending permission requests here, in its sub-agents and in its sub-sessions. */
   permissionCount: number
@@ -3202,7 +3215,7 @@ function buildTree(
     return {
       summary,
       children: nested,
-      subagents: kids(summary.id).filter((child) => child.origin === 'subagent'),
+      subagents: sessionSubagents(kids, summary.id),
       permissionCount: own.permissionCount + nested.reduce((n, k) => n + k.permissionCount, 0),
       running: own.running || nested.some((k) => k.running),
       own,
@@ -3374,7 +3387,12 @@ function foldBotWork(rows: SidebarRow[], projectKey: string): SidebarRow[] {
 function toSortableRow(row: SidebarRow, needTitle = true): SortableSidebarRow {
   return {
     id: row.id,
-    projectPinned: row.kind === 'session' && isProjectPinned(row.node.summary),
+    projectPinned:
+      (row.kind === 'session' && isProjectPinned(row.node.summary)) ||
+      (row.kind === 'task' && isProjectPinned(row.task)),
+    sidebarPinned:
+      (row.kind === 'session' && isSidebarPinned(row.node.summary)) ||
+      (row.kind === 'task' && isSidebarPinned(row.task)),
     pinnedAt: rowPinnedAt(row),
     updatedAt: rowUpdatedAt(row),
     createdAt: rowCreatedAt(row),

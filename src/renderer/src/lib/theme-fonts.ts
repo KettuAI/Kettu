@@ -141,8 +141,14 @@ function buildFontStyleCss(
     const quoted = quoteCssFont(scoped)
     lines.push(`  --theme-${role}-face: ${quoted}, ${fallbackStackForRole(role)};`)
     lines.push(`  --theme-${role}-latin: ${quoted};`)
-    if (role === 'ui') lines.push('  --ui-features: normal;')
-    if (role === 'prose') lines.push('  --prose-features: normal;')
+    if (role === 'ui') {
+      lines.push('  --ui-features: normal;')
+      lines.push('  --theme-reader-label-face: var(--theme-ui-face);')
+    }
+    if (role === 'prose') {
+      lines.push('  --prose-features: normal;')
+      lines.push('  --theme-reader-face: var(--theme-prose-face);')
+    }
   }
 
   applyRole('ui', fonts.ui)

@@ -11,6 +11,7 @@ import {
   isReferenceCacheStale,
   isReferenceErrorKind,
   REFERENCE_NETWORK_ERROR_RETRY_MS,
+  type ChangedFile,
   type ChangeSelection,
   type GitLabRepository,
   type GitOperation,
@@ -32,6 +33,7 @@ import {
   type StackUnavailableReason,
   type StashEntry,
 } from '@shared/git'
+import type { SwitchBranchOptions } from '@shared/git-switch'
 import { errorCode, errorMessage, host, hostAt } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { KeepTrying, timedOut } from '@renderer/lib/keep-trying'
@@ -54,6 +56,7 @@ export type GitOperationKind =
   | 'publishRepo'
   | 'switch'
   | 'commit'
+  | 'init'
   | 'discard'
   | 'stashPush'
   | 'stashApply'
@@ -70,6 +73,8 @@ export interface FailedOperation {
   /** git's or gh's output, or the host's message. */
   log: string
   busy: boolean
+  /** The commit the branch was at, so a refused push is not told of once the branch has moved. */
+  head?: string | null
 }
 
 /** A write to the repository, with what the host needs to run it. */
@@ -79,8 +84,9 @@ export type GitOperationRequest =
   | { kind: 'push'; remote: string; branch: string; tags?: string[] }
   | { kind: 'publishBranch'; remote: string; tags?: string[] }
   | { kind: 'publishRepo'; name: string; visibility: RepositoryVisibility }
-  | { kind: 'switch'; branch: string; create: boolean }
+  | ({ kind: 'switch'; branch: string; create: boolean } & SwitchBranchOptions)
   | { kind: 'commit'; message: string; paths: string[] }
+  | { kind: 'init' }
   | { kind: 'discard'; paths?: string[]; entries?: ChangeSelection[] }
   | { kind: 'stashPush'; message?: string; includeUntracked?: boolean }
   | { kind: 'stashApply'; ref: string; oid?: string }
@@ -93,6 +99,7 @@ export interface MergeRequest {
   headOid: string
   base: string
   method: MergeMethod
+  deleteBranch?: boolean
 }
 
 /** The last merge the user asked for in a project: running, or why it failed. */
@@ -118,6 +125,7 @@ export type GitDialog =
       tags: PushTag[]
     }
   | { kind: 'discard'; paths?: string[]; entries?: ChangeSelection[] }
+  | { kind: 'saveStash'; files?: readonly ChangedFile[] | null; changesError?: string | null }
   | { kind: 'dropStash'; entry: StashEntry }
   | { kind: 'merge'; pr: PullRequest; request: MergeRequest }
   | {
@@ -125,11 +133,11 @@ export type GitDialog =
       operation: Extract<GitOperationRequest, { kind: 'switch' | 'pull' }>
       log: string
     }
-  | { kind: 'newBranch' }
+  | { kind: 'init' }
   | { kind: 'log' }
 
 /** The Git pane's pages. */
-export type GitPaneTab = 'changes' | 'commits' | 'pr'
+export type GitPaneTab = 'changes' | 'history' | 'pr'
 
 /** A project's commit box, which keeps what is typed while the pane shows another page. */
 export interface CommitBox {
@@ -140,6 +148,8 @@ export interface CommitBox {
   drafted: boolean
   /** Mod+Enter commits and pushes, as the box was opened by Commit and push. */
   andPush: boolean
+  /** Mod+Enter also opens the pull request page after pushing. */
+  andPr: boolean
   /** A message is being written, which the box shows whichever page the pane is on. */
   writing: boolean
   /** Why the last draft or commit failed. */
@@ -151,6 +161,7 @@ export const EMPTY_BOX: CommitBox = {
   edited: false,
   drafted: false,
   andPush: false,
+  andPr: false,
   writing: false,
   problem: null,
 }
@@ -159,6 +170,7 @@ export const EMPTY_BOX: CommitBox = {
 export interface CommitAsk {
   only: string[] | null
   andPush: boolean
+  andPr?: boolean
 }
 
 /** A branch's new pull request, which keeps what is typed while the pane shows another page. */
@@ -273,8 +285,6 @@ export interface GitStore {
   deepScan: Record<string, ProjectDeepScanProgress>
   /** By project primary path, the repository root explicitly selected in the Git pane. */
   selectedRepo: Record<string, string>
-  /** By panel, the repository root targeted by the Branch Graph tab. */
-  paneGraphRepo: Record<string, string>
   /** By project, monotonically incremented after stash writes so open views reload the stash stack. */
   stashRevision: Record<string, number>
 }
@@ -299,7 +309,6 @@ export const useGitStore = create<GitStore>()(() => ({
   repositoriesError: {},
   deepScan: {},
   selectedRepo: {},
-  paneGraphRepo: {},
   stashRevision: {},
 }))
 
@@ -1023,15 +1032,6 @@ export async function addProjectRepository(
   return result
 }
 
-/** Records which repository root a panel's Branch Graph tab should display. */
-export function setPaneGraphRepo(panel: string, repoRoot: string | null): void {
-  useGitStore.setState((s) => ({
-    paneGraphRepo: repoRoot
-      ? { ...s.paneGraphRepo, [panel]: repoRoot }
-      : without(s.paneGraphRepo, panel),
-  }))
-}
-
 const RETRY_MS = 60_000
 // Hovering a live card refreshes after 15s; active board cards check at 30s; background links stay cached for 5m.
 export const HOVER_STALE_MS = 15_000
@@ -1686,7 +1686,12 @@ export async function runGitOperation(
     useGitStore.setState((s) => ({
       failed: {
         ...s.failed,
-        [projectPath]: { kind, log: errorMessage(error), busy: errorCode(error) === 'busy' },
+        [projectPath]: {
+          kind,
+          log: errorMessage(error),
+          busy: errorCode(error) === 'busy',
+          head: s.status[projectPath]?.head.oid ?? null,
+        },
       },
     }))
     return null
@@ -1747,6 +1752,14 @@ function send(projectPath: string, request: GitOperationRequest): Promise<GitOpe
         projectPath,
         branch: request.branch,
         create: request.create,
+        ...(request.remote !== undefined ? { remote: request.remote } : {}),
+        ...(request.remoteBranch !== undefined ? { remoteBranch: request.remoteBranch } : {}),
+        ...(request.stash !== undefined ? { stash: request.stash } : {}),
+        ...(request.includeUntracked !== undefined
+          ? { includeUntracked: request.includeUntracked }
+          : {}),
+        ...(request.stashMessage !== undefined ? { stashMessage: request.stashMessage } : {}),
+        ...(request.bringChanges !== undefined ? { bringChanges: request.bringChanges } : {}),
       })
     case 'commit':
       return host('git.commitChanges', {
@@ -1754,6 +1767,8 @@ function send(projectPath: string, request: GitOperationRequest): Promise<GitOpe
         message: request.message,
         paths: request.paths,
       })
+    case 'init':
+      return host('git.init', { projectPath })
     case 'discard':
       return host('git.discardChanges', {
         projectPath,
@@ -2056,6 +2071,7 @@ export async function requestPullRequestDraft(
   projectPath: string,
   headBranch: string,
   base: string,
+  options?: { force?: boolean },
 ): Promise<boolean> {
   const trimmedBase = base.trim()
   if (headBranch.trim() === '' || trimmedBase === '') return false
@@ -2064,13 +2080,14 @@ export async function requestPullRequestDraft(
   const formKey = pullRequestFormKey(projectPath, headBranch)
   const draftTarget = pullRequestDraftTarget(headBranch, trimmedBase)
   const now = useGitStore.getState().pullRequestForm[formKey] ?? EMPTY_PULL_REQUEST_FORM
-  if (now.draftedFor === draftTarget) return false
+  if (!options?.force && now.draftedFor === draftTarget) return false
 
   invalidateInFlightPullRequestDraft(repoKey, formKey)
 
   const seq = ++pullRequestDraftSeq
   activePullRequestDrafts.set(repoKey, { seq, formKey, headBranch, draftTarget })
   updatePullRequestForm(projectPath, headBranch, {
+    ...(options?.force ? { titleEdited: false, bodyEdited: false } : {}),
     draftedFor: draftTarget,
     drafting: true,
     draftError: null,

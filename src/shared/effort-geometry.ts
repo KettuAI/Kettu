@@ -91,6 +91,25 @@ export function computeThumbGeometry(
 }
 
 /**
+ * Thumb geometry at a continuous position between segment centers, such as `floatPos` of a drag:
+ * its center and width run evenly from one segment's to the next one's.
+ */
+export function computeThumbGeometryAt(
+  segments: readonly SegmentBound[],
+  position: number,
+): ThumbGeometry | null {
+  const pos = Math.max(0, Math.min(segments.length - 1, Number.isFinite(position) ? position : 0))
+  const from = computeThumbGeometry(segments, Math.floor(pos))
+  const to = computeThumbGeometry(segments, Math.ceil(pos))
+  if (!from || !to) return null
+  const part = pos - Math.floor(pos)
+  return {
+    x: from.x + (to.x - from.x) * part,
+    width: from.width + (to.width - from.width) * part,
+  }
+}
+
+/**
  * Resolves the active segment index and continuous track metrics for a pointer X coordinate
  * against real (potentially uneven) segment bounds. Both `pointermove` and `pointerup` call
  * this synchronously so highlighted and committed tiers always match button edges 1:1.

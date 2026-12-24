@@ -50,6 +50,7 @@ import type { PortConnectionState } from '@shared/port-rpc'
 import type { Platform } from '@shared/platform'
 import { randomId } from '@shared/random-id'
 import { normalizeDeviceName } from '@shared/remote/device'
+import type { HostAttention } from '@shared/remote/host-admin'
 import type { RemoteStatus } from '@shared/remote/status'
 import { parseHostRenamed, type DirectAddress } from '@shared/remote/protocol'
 import {
@@ -70,13 +71,20 @@ import { copyPath } from '@renderer/lib/copy-path'
 import { blobOf } from '@renderer/lib/media-blobs'
 import { copyText } from '@renderer/lib/copy-text'
 import { onFrameKey } from '@renderer/lib/frame-keys'
-import { reduceWebHost, useWebHostStore, type WebHost } from '@renderer/stores/web-host'
+import {
+  reduceWebHost,
+  useWebHostStore,
+  type WebHost,
+  type WebHostRelay,
+} from '@renderer/stores/web-host'
 import { devicePlatform, pageAddress } from './browser-env'
 import { exportAs } from './exports'
 import { closeFrame, exportFiles, openFrame } from './frames'
+import type { HostPool } from './host-pool'
 import { folderOf, homeStart } from './host-path'
 import { askHostPath, type HostPathPurpose } from './host-path-request'
-import type { HostLink, LinkError, LinkState } from '@shared/remote/link'
+import type { HostLink, LinkState } from '@shared/remote/link'
+import { artifactAt, otherLink, type OtherLink } from './links'
 import { HOSTED, accountUrl, relayUrl } from './hosted/config'
 import {
   createShortPairingCode,
@@ -107,18 +115,10 @@ import { resolveEffectiveTheme } from '@shared/theme-tweaks'
 import { pushProblem, type WebPush } from './push'
 import type { WebSettings } from './settings'
 import { followTabFront, noteTabAttention } from './tab-attention'
+import { REFUSED_HOSTS, refused as unsupported } from './refused-hosts'
 import { webReports } from './report'
 import { pickThemeFile, webThemes, type AdminCall } from './themes'
 import { createWebUpdateController } from './update-restart'
-
-function unsupported(what: string): Promise<never> {
-  const error: LinkError = {
-    name: 'PortRequestError',
-    code: 'unknown_method',
-    message: `The web client cannot ${what}`,
-  }
-  return Promise.reject(error)
-}
 
 const never = (): (() => void) => () => {}
 
@@ -252,6 +252,11 @@ async function done(call: Promise<unknown>): Promise<void> {
   await call
 }
 
+/** What a notification opens, on the other computer it came from. */
+export function commandOn(hostId: string, command: AppCommand): AppCommand {
+  return command.kind === 'open-session' ? { ...command, hostId } : command
+}
+
 /** A host's connection state as a window's port reports it. */
 function portState(link: HostLink): PortConnectionState {
   const { state } = link
@@ -278,11 +283,20 @@ export interface WebHostContext {
   dataLane?: WebDataLane
   /** True when the page reaches the host through an official relay (never fallback RD to RPC). */
   officialRelayOnly?: boolean
+  /** The other computers the page connects to. */
+  pool?: HostPool
+  /** Whether one of them has this browser's push subscription. */
+  pushedBy?(hostId: string): boolean
 }
 
 /** The host as Settings shows it, once the link's state changed to `state` at `now`. */
-export function webHost(previous: WebHost, state: LinkState, now: number): WebHost {
-  return reduceWebHost(previous, state, now, relayUrl)
+export function webHost(
+  previous: WebHost,
+  state: LinkState,
+  now: number,
+  relay: WebHostRelay = { relay: relayUrl },
+): WebHost {
+  return reduceWebHost(previous, state, now, relay)
 }
 
 function askPath(
@@ -312,10 +326,23 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     lastRemoteStatus = status
     for (const listener of remoteChangedListeners) listener(status)
   }
-  const admin: AdminCall = <M extends HostAdminMethod>(
-    method: M,
-    ...params: HostAdminArgs<M>
-  ): Promise<HostAdminResult<M>> => link.request(method, params[0]) as Promise<HostAdminResult<M>>
+  const adminAt =
+    (at: HostLink): AdminCall =>
+    <M extends HostAdminMethod>(
+      method: M,
+      ...params: HostAdminArgs<M>
+    ): Promise<HostAdminResult<M>> =>
+      at.request(method, params[0]) as Promise<HostAdminResult<M>>
+  const admin = adminAt(link)
+  const { pool } = context
+  const others: OtherLink | undefined = pool && ((hostId) => pool.linkOf(hostId))
+  const keeps = (ref: string): { link: HostLink; id: string } => artifactAt(link, others, ref)
+  /**
+   * The link to the host a transfer names. One the page no longer knows fails: its path must never
+   * be read on the page's own computer instead.
+   */
+  const transferLink = (hostId: string): HostLink =>
+    !pool || hostId === context.id || hostId === 'web' ? link : otherLink(others, hostId)
   const adminEvent = <T extends HostAdminEvent['type']>(
     type: T,
     listener: (event: Extract<HostAdminEvent, { type: T }>) => void,
@@ -382,7 +409,10 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
   link.onState((state) => {
     if (state.kind === 'connected') hostSystem = state.welcome.host.platform
     const { host } = useWebHostStore.getState()
-    if (host) useWebHostStore.setState({ host: webHost(host, state, Date.now()) })
+    if (host) {
+      const relay = context.pool?.relayOf(link)
+      useWebHostStore.setState({ host: webHost(host, state, Date.now(), relay) })
+    }
     if (state.kind === 'connected') {
       info = null
       hostInfo().catch((error: unknown) => console.error('Could not read the host', error))
@@ -468,18 +498,19 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       return false
     }
   }
-  adminEvent('attention', ({ attention }) => {
+  /** Tells the user what needs them, on the page's own host or on the other `hostId` names. */
+  const tell = (attention: HostAttention, hostId: string | null): void => {
     const currentSettings = settings.current()
     const isPushed =
       document.visibilityState === 'hidden' &&
-      context.push?.active === true &&
+      (hostId === null ? context.push?.active : context.pushedBy?.(hostId)) === true &&
       pushedAttention({ type: 'host:attention', ...attention } as AttentionMessage) !== null
     noteTabAttention(attention, { settings: () => currentSettings, inFront })
     const deps: WebNotifyDeps = {
       notifications: browserNotifications(),
       settings: () => currentSettings,
       inFront,
-      open,
+      open: (command) => open(hostId === null ? command : commandOn(hostId, command)),
       // The host pushes a page out of view what it pushes any device.
       pushed: () => isPushed,
     }
@@ -510,6 +541,17 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     if (notice && currentSettings.notifications[attentionSetting(attention)]) {
       for (const listener of notices) listener(notice)
     }
+  }
+  adminEvent('attention', ({ attention }) => tell(attention, null))
+  pool?.onAttention((hostId, attention) => {
+    // Named, as main names another computer's.
+    void import('@renderer/lib/i18n').then(({ i18n }) => {
+      const title = i18n.t('web:notifications.onHost', {
+        host: pool.nameOf(hostId),
+        title: attention.title,
+      })
+      tell(typeof attention.title === 'string' ? { ...attention, title } : attention, hostId)
+    })
   })
   context.push?.onOpen(open)
 
@@ -563,29 +605,34 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       open: (id) => openFrame(link, id),
       close: (url) => closeFrame(link, url),
       // Only a desktop host captures previews; the daemon's artifacts show none.
-      thumbnail: async (id, version, layout) => {
-        const known = useWebHostStore.getState().info
+      thumbnail: async (ref, version, layout) => {
+        const { link: at, id } = keeps(ref)
+        const known = at === link ? useWebHostStore.getState().info : null
         if (known && !known.thumbnails) return null
-        return admin('artifacts.thumbnail', { id, version, layout }).catch(() => null)
+        return adminAt(at)('artifacts.thumbnail', { id, version, layout }).catch(() => null)
       },
-      partThumbnail: async (id, version, part) => {
-        if (!useWebHostStore.getState().info?.partThumbnails) return null
-        return admin('artifacts.partThumbnail', { id, version, part }).catch(() => null)
+      partThumbnail: async (ref, version, part) => {
+        const { link: at, id } = keeps(ref)
+        if (at === link && !useWebHostStore.getState().info?.partThumbnails) return null
+        return adminAt(at)('artifacts.partThumbnail', { id, version, part }).catch(() => null)
       },
       openExternal: () => unsupported('open an artifact outside the app'),
       reveal: () => unsupported('show an artifact in the file manager'),
-      export: async (id, version) => {
-        const read = (await link.request('artifacts.read', { id, version })) as ArtifactContent
+      export: async (ref, version) => {
+        const { link: at, id } = keeps(ref)
+        const read = (await at.request('artifacts.read', { id, version })) as ArtifactContent
         if (read.files.length > 1 || read.files.some((f) => f.path === CANVAS_FILE)) {
-          return exportFiles(link, id, read)
+          return exportFiles(at, id, read)
         }
         downloadFile(new Blob([read.html], { type: 'text/html' }), `${read.title || id}.html`)
         return true
       },
-      exportAs: (id, version, format, sheet) =>
-        exportAs(link, id, version, format, sheet, () =>
-          admin('artifacts.printPdf', { id, version }),
-        ),
+      exportAs: async (ref, version, format, sheet) => {
+        const { link: at, id } = keeps(ref)
+        return exportAs(at, id, version, format, sheet, () =>
+          adminAt(at)('artifacts.printPdf', { id, version }),
+        )
+      },
       import: () => unsupported('import an artifact'),
       onBlocked: never,
       onStopped: never,
@@ -595,15 +642,17 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       onSelected: never,
       // A frame's errors come over its port too.
       onPageError: never,
-      png: async (id, version, page, size, name) => {
-        const url = await admin('artifacts.png', { id, version, page, size })
+      png: async (ref, version, page, size, name) => {
+        const { link: at, id } = keeps(ref)
+        const url = await adminAt(at)('artifacts.png', { id, version, page, size })
         if (!url) throw new Error('The host could not render the page')
         const bytes = Uint8Array.from(atob(url.slice(url.indexOf(',') + 1)), (c) => c.charCodeAt(0))
         downloadFile(new Blob([bytes], { type: 'image/png' }), `${safeName(name, 'page')}.png`)
         return true
       },
-      pageImage: async (id, version, page, size) => {
-        const url = await admin('artifacts.png', { id, version, page, size })
+      pageImage: async (ref, version, page, size) => {
+        const { link: at, id } = keeps(ref)
+        const url = await adminAt(at)('artifacts.png', { id, version, page, size })
         return url ? url.slice(url.indexOf(',') + 1) : null
       },
     },
@@ -780,8 +829,10 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       pendingInboxAsks: () => Promise.resolve([]),
       answerInboxAsk: () => Promise.reject(new Error('Answered on the host itself')),
       listHostPorts: () => admin('forwards.listPorts').catch(() => []),
-      downloadFile: (input) => downloadRemoteFileWeb(link, input, emitWebTransfer),
-      downloadArchive: (input) => downloadRemoteArchiveWeb(link, input, emitWebTransfer),
+      downloadFile: async (input) =>
+        downloadRemoteFileWeb(transferLink(input.hostId), input, emitWebTransfer),
+      downloadArchive: async (input) =>
+        downloadRemoteArchiveWeb(transferLink(input.hostId), input, emitWebTransfer),
       uploadFile: () => unsupported('stream binary files to host inbox from the browser'),
       cancelTransfer: async (transferId) => cancelWebTransfer(transferId),
       openTunnel: () => unsupported('open local TCP port tunnels from the browser'),
@@ -834,42 +885,9 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       resetCloudVault: () => unsupported('reset E2EE sync vault from the browser'),
       onChange: (listener) => adminEvent('sync.changed', (event) => listener(event.state)),
     },
-    // This page reaches only the host that served it, which Settings > Hosts shows from the
+    // The page a computer serves reaches that computer alone, which Settings > Hosts shows from the
     // connection itself.
-    hosts: {
-      status: () => unsupported('connect to other hosts'),
-      pair: () => unsupported('connect to other hosts'),
-      sshConfig: () => unsupported('connect to other hosts'),
-      addSsh: () => unsupported('connect to other hosts'),
-      chooseKeyFile: () => unsupported('connect to other hosts'),
-      closePairing: () => unsupported('connect to other hosts'),
-      discover: () => unsupported('connect to other hosts'),
-      pairDiscovered: () => unsupported('connect to other hosts'),
-      matchPairing: () => unsupported('connect to other hosts'),
-      rename: () => unsupported('connect to other hosts'),
-      setDisplayName: () => unsupported('connect to other hosts'),
-      setAddresses: () => unsupported('connect to other hosts'),
-      setRelayRoute: () => unsupported('connect to other hosts'),
-      remove: () => unsupported('connect to other hosts'),
-      disconnect: () => unsupported('connect to other hosts'),
-      retry: () => unsupported('connect to other hosts'),
-      measureRelays: () => unsupported('connect to other hosts'),
-      updateSsh: () => unsupported('connect to other hosts'),
-      changeSsh: () => unsupported('connect to other hosts'),
-      reconnect: () => unsupported('connect to other hosts'),
-      uninstall: () => unsupported('connect to other hosts'),
-      wslDistros: () => unsupported('connect to other hosts'),
-      addWsl: () => unsupported('connect to other hosts'),
-      updateWsl: () => unsupported('connect to other hosts'),
-      wakeWsl: () => unsupported('connect to other hosts'),
-      disconnectWsl: () => unsupported('connect to other hosts'),
-      setWslStartup: () => unsupported('connect to other hosts'),
-      uninstallWsl: () => unsupported('connect to other hosts'),
-      onChanged: never,
-      onPairing: never,
-      request: () => unsupported('connect to other hosts'),
-      onSession: never,
-    },
+    hosts: context.pool?.api ?? REFUSED_HOSTS,
     settings: {
       get: () => settings.get(),
       update: (patch) => settings.update(patch),
@@ -1054,7 +1072,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       },
       saveAs: async (source) => {
         if (typeof source === 'string') {
-          const saved = await saveMedia(link, source, saveProgress)
+          const saved = await saveMedia(source, saveProgress)
           if (saved !== null) return saved
           downloadFile(blobOf(source) ?? (await (await fetch(source)).blob()), '')
         } else {
@@ -1537,16 +1555,38 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       onConnection: connectionListener,
       ...(context.dataLane
         ? {
-            openBinaryViewer: (_hostId, params) =>
-              openWebRemoteDesktopBinaryViewer(
-                link,
-                context.dataLane!,
+            openBinaryViewer: (hostId, params) => {
+              const at = hostId === null ? link : pool?.linkOf(hostId)
+              const lane = hostId === null ? context.dataLane : pool?.dataLaneOf(hostId)
+              // Another computer that is gone is never swapped for the page's own.
+              if (!at || !lane) return goneViewer()
+              return openWebRemoteDesktopBinaryViewer(
+                at,
+                lane,
                 context.officialRelayOnly === true,
                 params,
-              ),
+              )
+            },
           }
         : {}),
     },
+  }
+}
+
+/** The viewer of a computer the page no longer knows, which says so and shows nothing. */
+function goneViewer(): RemoteDesktopBinaryViewerHandle {
+  return {
+    send: () => {},
+    onMessage: (listener) => {
+      const timer = setTimeout(() =>
+        listener({
+          type: 'error',
+          error: { code: 'host_offline', message: 'The host is not connected' },
+        }),
+      )
+      return () => clearTimeout(timer)
+    },
+    close: () => {},
   }
 }
 

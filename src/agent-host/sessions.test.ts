@@ -1342,24 +1342,42 @@ describe('archiving a session without its sub-sessions', () => {
     expect(savedProj?.pinnedAt).toBeUndefined()
     expect(savedProj?.pinScope).toBeUndefined()
 
-    // Scratch sessions normalize project pin requests to global pin.
+    // Scratch (No project) user sessions can be pinned inside No project or globally in sidebar.
     reloaded.pin('scratch', true, 'project')
     expect(reloaded.summary('scratch')).toMatchObject({
       pinnedAt: expect.any(Number),
-      pinScope: 'global',
+      pinScope: 'project',
     })
     await reloaded.flush()
-    expect(
-      (await index())?.sessions.find((item) => item.id === 'scratch')?.pinScope,
-    ).toBeUndefined()
+    expect((await index())?.sessions.find((item) => item.id === 'scratch')?.pinScope).toBe(
+      'project',
+    )
 
-    // Archiving a project-pinned session clears both pinnedAt and pinScope.
-    reloaded.pin('proj', true, 'project')
-    await reloaded.archive('proj')
-    expect(reloaded.summary('proj').pinnedAt).toBeNull()
-    expect(reloaded.sessionInfo('proj')).toMatchObject({ archived: true, pinned: false })
-    expect(reloaded.summary('proj').pinScope).toBeUndefined()
+    reloaded.pin('scratch', true, 'sidebar')
+    expect(reloaded.summary('scratch')).toMatchObject({
+      pinnedAt: expect.any(Number),
+      pinScope: 'sidebar',
+    })
     await reloaded.flush()
+    expect((await index())?.sessions.find((item) => item.id === 'scratch')?.pinScope).toBe(
+      'sidebar',
+    )
+
+    // Reloading preserves sidebar pinScope, and archiving clears both pinnedAt and pinScope.
+    const { sessions: reloaded2 } = manager()
+    await reloaded2.load()
+    expect(reloaded2.summary('scratch')).toMatchObject({
+      pinnedAt: expect.any(Number),
+      pinScope: 'sidebar',
+    })
+
+    // Archiving a project-pinned or sidebar-pinned session clears both pinnedAt and pinScope.
+    reloaded2.pin('proj', true, 'sidebar')
+    await reloaded2.archive('proj')
+    expect(reloaded2.summary('proj').pinnedAt).toBeNull()
+    expect(reloaded2.sessionInfo('proj')).toMatchObject({ archived: true, pinned: false })
+    expect(reloaded2.summary('proj').pinScope).toBeUndefined()
+    await reloaded2.flush()
     const archivedProj = (await index())?.sessions.find((item) => item.id === 'proj')
     expect(archivedProj?.pinnedAt).toBeUndefined()
     expect(archivedProj?.pinScope).toBeUndefined()
@@ -1702,6 +1720,41 @@ describe('storing a thread again', () => {
   }
 
   const storedIds = (db: ThreadDb) => db.load('s1')?.entries.map(({ entry }) => entry.id)
+
+  it('finds the install a Bot can undo in a session that left memory', async () => {
+    const { sessions, db } = await stored(() => null)
+    const line: ThreadEntry = {
+      kind: 'extension_change',
+      id: 'e:5',
+      action: 'install',
+      install: {
+        kind: 'skill',
+        installedId: 'notes',
+        listingId: null,
+        name: 'notes',
+        title: 'Notes',
+        publisher: null,
+        trust: 'official',
+        sourceKind: 'catalog',
+        sourceLabel: 'skills',
+        risk: 'low',
+        agents: [],
+      },
+      items: [],
+      bot: { id: 'bot-1', name: 'Ops' },
+      restore: null,
+      expiresAt: 0,
+      outcome: { kind: 'done' },
+      after: null,
+    }
+    db.write('s1', { head, entries: [{ pos: 4, entry: line }] })
+    expect(await sessions.botToolOn('s1', 'e:5')).toEqual({
+      bot: { id: 'bot-1', name: 'Ops' },
+      tool: { kind: 'skill', id: 'notes' },
+    })
+    expect(await sessions.botToolOn('s1', 'e:4')).toBeNull()
+    db.close()
+  })
 
   it('stores the head of a session its agent renewed, not its whole thread again', async () => {
     const newSession = vi.fn(async () => ({ sessionId: 'acp-2', config: [] }))

@@ -38,7 +38,7 @@ export function BotDiffDialog({ botId }: { botId: string }) {
         </DialogHeader>
         <div className="kp-pane kbp-diff-dialog__body">
           <PartBoundary fallback={<div className="min-h-0 flex-1" />}>
-            <DiffPreview projectPath={target.projectPath} tab={target.tab} />
+            <DiffPreview key={target.tab.id} projectPath={target.projectPath} tab={target.tab} />
           </PartBoundary>
         </div>
       </DialogContent>

@@ -14,6 +14,7 @@ import {
 import { toast } from '@renderer/components/ui/toast'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useAgentName } from './hooks'
+import { giveToBot } from './for-bot'
 import { AgentPicker } from './install'
 import { homeShort } from './model'
 import { McpConfirmation, McpRunPreview } from './mcp-confirmation'
@@ -83,6 +84,7 @@ function ReviewRow({
 }) {
   const { t } = useTranslation('marketplace')
   const agentName = useAgentName()
+  const { forBot } = useHostScope()
   const conflict = row.differentKeys.length > 0
   const chosen = row.sources.find((source) => source.id === choice.sourceId)
   const keyCount = row.sources.length
@@ -164,19 +166,21 @@ function ReviewRow({
       {row.nameConflict && !add && !choice.copy && (
         <p className="k-mcp-warning">{t('mcp.renameConflict')}</p>
       )}
-      <details className="k-mcp-agent-picker">
-        <summary className="focus-ring">
-          {t('install.useIn')} ·{' '}
-          {choice.agents === 'all'
-            ? t('install.allAgents')
-            : choice.agents.map(agentName).join(', ')}
-        </summary>
-        <AgentPicker
-          value={choice.agents}
-          onChange={(agents) => change({ agents })}
-          label={t('install.useIn')}
-        />
-      </details>
+      {!forBot && (
+        <details className="k-mcp-agent-picker">
+          <summary className="focus-ring">
+            {t('install.useIn')} ·{' '}
+            {choice.agents === 'all'
+              ? t('install.allAgents')
+              : choice.agents.map(agentName).join(', ')}
+          </summary>
+          <AgentPicker
+            value={choice.agents}
+            onChange={(agents) => change({ agents })}
+            label={t('install.useIn')}
+          />
+        </details>
+      )}
     </section>
   )
 }
@@ -222,15 +226,19 @@ function ReviewChoices({
     setBusy(true)
     setFailed(false)
     try {
-      await scope.request(add ? 'market.addMcp' : 'market.importMcp', {
+      const ids = await scope.request(add ? 'market.addMcp' : 'market.importMcp', {
         choices: selected.map(({ id, name, agents, sourceId, another }) => ({
           id,
           name,
-          agents,
+          agents: scope.forBot ? [] : agents,
           sourceId,
           another,
         })),
       })
+      await giveToBot(
+        scope,
+        ids.map((id, i) => ({ kind: 'mcp', id, name: selected[i]!.name, source: 'manual' })),
+      )
       toast(t('mcp.addedChecking', { count: selected.length }))
       onDone()
     } catch {

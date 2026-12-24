@@ -23,6 +23,7 @@ import {
   type BotGrant,
   type BotLimits,
 } from '@shared/bots'
+import { botToolTitle } from '@shared/bot-tools'
 import type { BotChangeEntry as Entry } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { PermissionRequest } from '@renderer/components/affect/permission-request'
@@ -268,6 +269,40 @@ function BotChangeCard({
             ? t('bots:changeCard.showWorkInProjectsOn')
             : t('bots:changeCard.showWorkInProjectsOff'),
         ),
+      )
+    }
+    const toolKeys = (from: typeof before) =>
+      new Set((from.ownTools ?? []).map((item) => `${item.kind}:${item.id}`))
+    const [had, has] = [toolKeys(before), toolKeys(after)]
+    const added = (after.ownTools ?? []).filter((item) => !had.has(`${item.kind}:${item.id}`))
+    const gone = (before.ownTools ?? []).filter((item) => !has.has(`${item.kind}:${item.id}`))
+    if (added.length + gone.length > 0) {
+      row(
+        'tools',
+        t('bots:tools.card.field'),
+        <span className="kbh-facts__lines">
+          {added.map((item) => (
+            <span key={`+${item.kind}:${item.id}`}>
+              <ins>{botToolTitle(item)}</ins>
+            </span>
+          ))}
+          {gone.map((item) => (
+            <span key={`-${item.kind}:${item.id}`}>
+              <del>{botToolTitle(item)}</del>
+            </span>
+          ))}
+        </span>,
+      )
+    }
+    const usedInstalled = before.installedTools !== false
+    const usesInstalled = after.installedTools !== false
+    if (usedInstalled !== usesInstalled) {
+      const words = (on: boolean) =>
+        on ? t('bots:tools.card.installedOn') : t('bots:tools.card.installedOff')
+      row(
+        'installedTools',
+        t('bots:tools.card.installed'),
+        diff(words(usedInstalled), words(usesInstalled)),
       )
     }
     if ((before.roleMarkdown ?? '') !== (after.roleMarkdown ?? '')) {

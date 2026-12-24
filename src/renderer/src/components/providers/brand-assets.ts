@@ -127,6 +127,7 @@ import zenmuxSvg from '@lobehub/icons-static-svg/icons/zenmux.svg?raw'
 import yiSvg from '@lobehub/icons-static-svg/icons/zeroone-color.svg?raw'
 import zhipuUrl from '@lobehub/icons-static-svg/icons/zhipu-color.svg'
 import apophiscodeUrl from '@renderer/assets/providers/apophiscode.svg'
+import packycodeUrl from '@renderer/assets/providers/packycode.svg'
 import codecatUrl from '@renderer/assets/providers/codecat.svg'
 import hrouterUrl from '@renderer/assets/providers/hrouter.svg'
 import infistarUrl from '@renderer/assets/providers/infistar.svg'
@@ -227,6 +228,7 @@ export const BRAND_ASSETS: Readonly<Record<BrandIconKey, BrandAsset>> = {
   openai: { kind: 'inline', svg: openaiSvg },
   openchat: { kind: 'img', src: openchatUrl },
   openrouter: { kind: 'inline', svg: openrouterSvg },
+  packycode: { kind: 'img', src: packycodeUrl, tile: true },
   perplexity: { kind: 'img', src: perplexityUrl },
   phind: { kind: 'inline', svg: phindSvg },
   pika: { kind: 'inline', svg: pikaSvg },

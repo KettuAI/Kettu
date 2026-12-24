@@ -1,55 +1,7 @@
 import type { ReactNode } from 'react'
 import type { IconSvgElement } from '@hugeicons/react'
-import { Button } from '@renderer/components/ui/button'
-import { Spinner } from '@renderer/components/ui/spinner'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { cn } from '@renderer/lib/utils'
-
-/** A pane button with its glyph; it spins while its own write runs and says why it cannot run. */
-export function ActionBtn({
-  icon,
-  label,
-  primary = false,
-  busy = false,
-  disabled = false,
-  reason,
-  className,
-  onClick,
-}: {
-  icon?: IconSvgElement
-  label: ReactNode
-  primary?: boolean
-  /** Its own write is running. */
-  busy?: boolean
-  disabled?: boolean
-  /** Why it cannot run, shown on hover while it is disabled. */
-  reason?: string | null
-  className?: string
-  onClick: () => void
-}) {
-  const button = (
-    <Button
-      variant={primary ? 'default' : 'outline'}
-      size="sm"
-      disabled={disabled || busy}
-      aria-busy={busy || undefined}
-      onClick={onClick}
-      className={cn(busy && 'disabled:opacity-100', className)}
-    >
-      {busy ? <Spinner className="size-3.5" /> : icon && <Glyph icon={icon} size={14} />}
-      <span className="truncate">{label}</span>
-    </Button>
-  )
-  if (!reason || !disabled) return button
-  return (
-    <Tooltip>
-      {/* A disabled button gets no pointer events, so a wrapper holds the tooltip. */}
-      <TooltipTrigger render={<span className="inline-flex" />}>{button}</TooltipTrigger>
-      <TooltipContent>{reason}</TooltipContent>
-    </Tooltip>
-  )
-}
 
 const TONE = {
   neutral: 'text-tertiary',
