@@ -8,9 +8,19 @@ export function quoteFontFamily(family: string): string {
   return `"${family.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
 }
 
+/** The name Settings offers for the Inter that Kettu ships, and the family its files load under. */
+export const BUNDLED_INTER = 'Inter'
+const BUNDLED_INTER_FAMILY = 'Inter Variable'
+
+/** The chosen face in quotes; Inter falls back to Kettu's own copy where it is not installed. */
+function chosenFace(family: string): string {
+  const quoted = quoteFontFamily(family)
+  return family === BUNDLED_INTER ? `${quoted}, ${quoteFontFamily(BUNDLED_INTER_FAMILY)}` : quoted
+}
+
 /** Places a single user-chosen face ahead of a fallback stack, or returns the fallback as-is. */
 export function fontStack(family: string | undefined, fallback: string): string {
-  return family ? `${quoteFontFamily(family)}, ${fallback}` : fallback
+  return family ? `${chosenFace(family)}, ${fallback}` : fallback
 }
 
 /**
@@ -34,10 +44,10 @@ export function userFontStack(role: UserFontRole, fonts: UserFonts): string | nu
   const cjk = rawCjk && isFontFamilyName(rawCjk) ? rawCjk : undefined
   if (!primary && !cjk) return null
   if (primary && cjk) {
-    return `${quoteFontFamily(primary)}, ${quoteFontFamily(cjk)}, var(--user-${role}-fallback)`
+    return `${chosenFace(primary)}, ${quoteFontFamily(cjk)}, var(--user-${role}-fallback)`
   }
   if (primary) {
-    return `${quoteFontFamily(primary)}, var(--user-${role}-fallback)`
+    return `${chosenFace(primary)}, var(--user-${role}-fallback)`
   }
   return `var(--theme-${role}-latin), ${quoteFontFamily(cjk!)}, var(--theme-${role}-face)`
 }

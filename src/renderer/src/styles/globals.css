@@ -1198,7 +1198,6 @@ span[data-slot='spinner'] {
     font-size: calc(var(--type-ratio-h1) * 1em);
     font-weight: var(--weight-bold);
     line-height: var(--line-height-tight);
-    letter-spacing: -0.012em;
   }
   & [data-streamdown='heading-2'] {
     margin: 1.3333em 0 0.4848em;

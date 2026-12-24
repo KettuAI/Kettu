@@ -48,7 +48,6 @@
   font-size: calc(22px * var(--type-scale-display) * var(--ui-scale));
   line-height: calc(30px * var(--ui-scale));
   font-weight: var(--weight-semibold);
-  letter-spacing: -0.2px;
   color: var(--strong);
   text-wrap: balance;
   overflow-wrap: anywhere;

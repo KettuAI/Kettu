@@ -15,10 +15,11 @@
   --wide: 920px;
   --mark-x: -22px;
   --mark-room: 24px;
+  --font-sans: var(--reader-label-face);
   max-width: calc(var(--col) + 2 * var(--doc-pad));
   margin: 0 auto;
   padding: 64px var(--doc-pad) 140px;
-  font-family: var(--font-prose);
+  font-family: var(--reader-face);
   font-feature-settings: var(--prose-features);
   font-size: calc(16px * var(--doc-scale, 1));
   line-height: 1.75;

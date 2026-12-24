@@ -144,7 +144,6 @@
   font-size: var(--text-label);
   font-weight: var(--weight-medium);
   color: var(--fill-ink);
-  letter-spacing: -0.01em;
   white-space: nowrap;
 }
 
@@ -2180,7 +2179,6 @@
   font-weight: 600;
   line-height: 1.2;
   color: var(--fill-ink);
-  letter-spacing: -0.02em;
 }
 
 .k-ov-pulse-card__unit {
