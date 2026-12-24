@@ -61,12 +61,13 @@
   background: none;
   font: inherit;
   font-weight: 500;
-  color: var(--primary-foreground);
+  color: var(--link);
   text-decoration: none;
   cursor: pointer;
 }
 
 .pf-link:hover {
+  color: var(--link-hover);
   text-decoration: underline;
   text-underline-offset: 3px;
 }

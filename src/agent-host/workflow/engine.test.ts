@@ -9571,6 +9571,8 @@ steps:
     const ac = new AbortController()
     const git = createTaskGit(async (_file, args, options) => {
       calls.push({ args, signal: options.signal })
+      // Git knows who commits.
+      if (args[0] === 'var') return { code: 0, stdout: '', stderr: '', failure: null, message: '' }
       if (args[0] === 'merge') {
         ac.abort()
         return {
@@ -9593,14 +9595,14 @@ steps:
     const mergeRes = await git.merge('/wt/task', 'kettu/task-a', 'Merge a', { signal: ac.signal })
     expect(mergeRes.merged).toBe(false)
     expect(mergeRes.conflicts).toEqual([])
-    expect(calls).toHaveLength(1)
-    expect(calls[0]!.signal).toBe(ac.signal)
+    expect(calls.map(({ args }) => args[0])).toEqual(['var', 'var', 'merge'])
+    expect(calls.every(({ signal }) => signal === ac.signal)).toBe(true)
 
     const ac2 = new AbortController()
     await expect(git.uncommitted('/wt/task', { signal: ac2.signal })).rejects.toThrow(
       '.git/index.lock',
     )
-    expect(calls[1]!.signal).toBe(ac2.signal)
+    expect(calls[3]!.signal).toBe(ac2.signal)
   })
 
   it('#7595: sticks remote round and releases concurrency slot when reminder send_session fails or throws', async () => {

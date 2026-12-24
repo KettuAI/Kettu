@@ -1543,3 +1543,41 @@ describe('one-off work sessions and what set a compaction off (#8550)', () => {
     await vi.waitFor(async () => expect(await triggers()).toEqual(['idle', 'user', undefined]))
   })
 })
+
+describe('a session whose agent has no breakdown yet (#10819)', () => {
+  it('marks the empty answer with the count it was read for, and asks again only after a pause', async () => {
+    const readContext = vi.fn(async (): Promise<ContextBreakdown | null> => null)
+    const h = setupHarness({
+      hasContext: true,
+      readContext,
+      onPrompt: async ({ target }) => {
+        emitReply(target)
+        emitUsage(target, 63_000, 256_000)
+        return { stopReason: 'end_turn', tokens: null, models: [] }
+      },
+    })
+    await h.sessions.load()
+    const { id } = await h.sessions.create({ agentId: 'antigravity', projectPath: repo })
+    await h.sessions.prompt(id, [{ type: 'text', text: 'hello' }])
+    const context = async () => (await h.sessions.open(id)).session.context
+    await vi.waitFor(async () =>
+      expect(await context()).toEqual({
+        key: '63000/256000',
+        breakdown: null,
+        loading: false,
+        error: null,
+      }),
+    )
+
+    // Past the pause it is read again; every other viewer who asks within the next one is not.
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    readContext.mockClear()
+    expect(await h.sessions.context(id)).toBeNull()
+    expect(await h.sessions.context(id)).toBeNull()
+    expect(await h.sessions.context(id)).toBeNull()
+    expect(readContext).toHaveBeenCalledTimes(1)
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    await h.sessions.context(id)
+    expect(readContext).toHaveBeenCalledTimes(2)
+  })
+})

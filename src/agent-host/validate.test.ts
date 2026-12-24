@@ -812,6 +812,12 @@ describe('createValidators', () => {
       known: ['ab12'],
     }
     expect(posix['plugins.viewData']({ ...asked, junk: 1 })).toEqual(asked)
+    // The language of the app that asks; one Kettu does not speak is as if it were left out.
+    const zh = { ...asked, locale: 'zh-CN' }
+    expect(posix['plugins.viewData'](zh)).toEqual(zh)
+    for (const locale of ['fr', '', 1, null, {}, 'zh-CN\n']) {
+      expect(posix['plugins.viewData']({ ...asked, locale })).toEqual(asked)
+    }
     rejects(() => posix['plugins.viewData']({ ...asked, projectPath: 'app' }))
     rejects(() => posix['plugins.viewData']({ ...asked, tables: { runs: { page: '2' } } }))
     rejects(() => posix['plugins.viewData']({ ...asked, known: [1] }))

@@ -84,11 +84,11 @@ import type { RuntimeAnswer } from '@shared/artifact-capabilities'
 import { ARTIFACT_ENTRY, artifactFileType, DISK_FILE_BYTES } from '@shared/artifact-files'
 import { type ArtifactImportResult, NO_SESSION } from '@shared/artifacts'
 import type { AttachmentGrant } from '@shared/attachments'
+import { workerOfSummary } from '@shared/bot-worker'
 import {
   BOT_EXPORT_MAX_BYTES,
   BOT_MOVE_MAX_BYTES,
   isWorkingSessionStatus,
-  lastTurnError,
   parseBotAccountContext,
   shouldExcludeArchivedBotWorkFromSearch,
   type BotRemoteAnswer,
@@ -372,6 +372,7 @@ import { WebhookConnector, webhookHostId } from './bots/webhooks'
 import { spaceHold } from './bots/temp-rounds'
 import { BotTools, HANDOFF_TO_BOT } from './bots/tools'
 import { BotWorkUserSends } from './bots/user-send'
+import { workStateOf } from './bots/work-state'
 import { memoryRowPatch } from './settings/memory-rows'
 import {
   SETTINGS_WAIT_MS,
@@ -475,6 +476,7 @@ import {
   type FolderServer,
 } from './project-settings'
 import { ProjectMcpAnswers } from './project-mcp'
+import { shownOptions } from './host/shown-options'
 import { beginFolderChange, HostFolderChange } from './host/folder-change'
 import { TerminalRuns } from './host/terminal-runs'
 import { stopForPairedHost } from './host/tool-stop'
@@ -484,7 +486,7 @@ import type { ProjectFolderChangeResult, ProjectFolderMove } from '@shared/proje
 import { stopAgyWorker } from './acp/agy-worker-client'
 import { claudeOutside } from './outside-sessions'
 import { claudeCacheTtl, createClaudeTranscriptPathCache } from './prompt-cache'
-import { HostNetwork, installNetwork } from './network'
+import { HostNetwork, installNetwork, systemProxySources } from './network'
 import { ProxyHealthMonitor } from './proxy-health'
 import { QUIT_LIMITS, runQuitStage, type QuitStep } from './quit'
 import type { SystemProxyResolver } from './proxy-resolve'
@@ -1415,7 +1417,8 @@ export class AgentHost {
         (error: unknown) =>
           log('warn', `Cannot look for device tools: ${(error as Error).message}`),
       )
-    this.execRunner = createExec(() => this.env.agentEnv() as NodeJS.ProcessEnv)
+    const ready = (): Promise<void> => this.env.ready()
+    this.execRunner = createExec(() => this.env.agentEnv() as NodeJS.ProcessEnv, { ready })
     const resolveSystemProxy: SystemProxyResolver | undefined =
       options.resolveSystemProxy || options.canResolveSystemProxy
         ? (url) => this.resolveSystemProxy(url)
@@ -1424,11 +1427,16 @@ export class AgentHost {
       env: this.env,
       platform,
       ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
+      ...systemProxySources(
+        options,
+        () => this.providerLibrary.list(),
+        () => this.settings.marketplace.mcp,
+      ),
     })
     this.releaseNetwork = installNetwork(network)
     this.proxyHealth = new ProxyHealthMonitor({
       settings: () => this.settings,
-      env: (agentId) => this.env.agentEnv(agentId),
+      env: (agentId) => network.route(agentId).env(),
       platform,
       ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
       agentIds: () => this.agents?.ids() ?? [],
@@ -1929,7 +1937,7 @@ export class AgentHost {
       applyTargetAccessGrant: (params) => this.bots.applyTargetAccessGrant(params),
       accessWaitMs: (sessionId) =>
         this.bots.accessWaitMs(this.sessions.botRefOf(sessionId), sessionId),
-      workOf: (botId) => this.bots.workOf(botId),
+      workOf: (botId, requestId) => this.bots.workOf(botId, requestId),
       readWorkReply: (botId, requestId) => this.bots.readRequestReply(botId, requestId),
       answerWorkRequest: (params) => this.bots.answerWorkRequestFromBot(params),
       escalateWorkRequest: (params) => this.bots.escalateWorkRequestFromBot(params),
@@ -2059,8 +2067,7 @@ export class AgentHost {
     })
     this.agentOptions = new AgentOptionsStore({
       file: agentOptionsFile(options.userDataPath, log),
-      changed: (changed) =>
-        this.hub.broadcast({ type: 'agent.options', options: this.withStartMode(changed) }),
+      changed: (changed) => this.sendOptions(changed.agentId, changed),
     })
     this.preparedRecords = new PreparedRecords(preparedFile(options.userDataPath, log))
     this.marketCatalog = new MarketCatalogService({
@@ -2098,6 +2105,7 @@ export class AgentHost {
       log,
     })
     this.mcpRouter = new McpRouter({
+      ready,
       servers: () => this.routedServers(),
       command: (server) =>
         serverCommand(
@@ -4058,21 +4066,15 @@ export class AgentHost {
           this.scheduleActivity()
           void this.bots.onLocalSessionUpdate({
             sessionId: summary.id,
-            status: summary.status,
-            permissionCount: summary.permissionCount,
+            ...workStateOf(summary),
             ...(summary.directPermissionCount !== undefined
               ? { directPermissionCount: summary.directPermissionCount }
               : {}),
-            error: lastTurnError(summary.lastTurn) ?? summary.error ?? null,
             branch: summary.branch,
             archivedAt: summary.archivedAt,
             origin: summary.origin,
-            workPending: summary.workPending === true,
-            lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
-            lastTurnReason: summary.lastTurn?.reason ?? null,
             interrupted: summary.interrupted ?? null,
-            ...(summary.botDroppedCalls ? { droppedCalls: summary.botDroppedCalls } : {}),
-            outsideTurns: true as const,
+            worker: workerOfSummary(summary),
           })
           this.syncBotWorking()
         },
@@ -4166,6 +4168,7 @@ export class AgentHost {
               ...(meta?.changedFiles ? { changedFiles: meta.changedFiles } : {}),
               ...(meta?.backgroundTasks ? { backgroundTasks: meta.backgroundTasks } : {}),
               ...(meta?.soundScenario ? { soundScenario: meta.soundScenario } : {}),
+              ...(meta?.parts ? { parts: meta.parts } : {}),
               title,
               body,
               ...(request?.allow
@@ -4468,16 +4471,9 @@ export class AgentHost {
           if (!this.sessions.has(sessionId)) return null
           const summary = this.sessions.summary(sessionId)
           return {
-            status: summary.status,
-            permissionCount: summary.permissionCount,
-            error: lastTurnError(summary.lastTurn) ?? summary.error ?? null,
-            lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
-            lastTurnReason: summary.lastTurn?.reason ?? null,
-            workPending: summary.workPending === true,
-            agentId: summary.agentId,
+            ...workStateOf(summary),
+            ...workerOfSummary(summary),
             ...(summary.botOutsideOnly ? { outsideOnly: true as const } : {}),
-            outsideTurns: true as const,
-            ...(summary.botDroppedCalls ? { droppedCalls: summary.botDroppedCalls } : {}),
             ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
             ...(summary.pinnedAt !== null ? { pinnedAt: summary.pinnedAt } : {}),
             ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
@@ -5042,6 +5038,7 @@ export class AgentHost {
       this.broadcast({ type: 'environment.changed', info })
       this.git?.setEnvironment(this.env.agentEnv() as NodeJS.ProcessEnv)
     })
+    this.env.onSystemProxy(() => this.git?.setEnvironment(this.env.agentEnv() as NodeJS.ProcessEnv))
     // As Reload does: the fallback's PATH may have missed programs the login shell's finds. Git's
     // tools are probed again by setEnvironment above.
     this.env.onRecovered(() => {
@@ -5056,6 +5053,7 @@ export class AgentHost {
       typeof options.git === 'function'
         ? options.git({
             env: this.env.agentEnv() as NodeJS.ProcessEnv,
+            ready,
             log: (level, message) => log(level, `git: ${message}`),
           })
         : (options.git ?? null)
@@ -5962,6 +5960,8 @@ export class AgentHost {
         [...refreshIds],
       )
     }
+    const had = new Set(previous.addedAgents.map((agent) => agent.id))
+    for (const { id } of next.addedAgents) if (!had.has(id)) this.sendOptions(id)
     this.startModesChanged(previous, next)
     if (piPermissionModesEnabled(previous) !== piPermissionModesEnabled(next)) {
       this.piPermissionModesChanged(piPermissionModesEnabled(next))
@@ -6925,9 +6925,9 @@ export class AgentHost {
         takesStartMode(status.id) &&
         (!takesOptionalPermissionModes(status.id) || piPermissionModesEnabled(this.settings))
       ) {
-        const option = this.agentOptions
-          .get(status.id)
-          ?.config.find((o) => o.category === 'mode' && o.type === 'select' && !!o.choices?.length)
+        const option = this.optionsShown(status.id)?.config.find(
+          (o) => o.category === 'mode' && o.type === 'select' && !!o.choices?.length,
+        )
         if (option?.choices) {
           modes[status.id] = option.choices.map((choice) => ({
             value: choice.value,
@@ -7525,15 +7525,14 @@ export class AgentHost {
       return check
     }
     changed({ state: 'checking' })
-    const env = this.env.agentEnv()
     const token =
       server.spec.type === 'http' && server.spec.oauth
         ? this.marketConnections.token(server.id)
         : null
-    const checked = Promise.all([token, import('./marketplace/mcp-check')])
+    const checked = Promise.all([token, import('./marketplace/mcp-check'), this.env.ready()])
       .then(([bearer, { checkMcp }]) =>
         checkMcp(server, keys, {
-          env,
+          env: this.env.agentEnv(),
           home: this.options.homeDir ?? os.homedir(),
           platform: this.options.platform,
           project: project ?? server.importedWith?.project ?? server.importedFrom?.[0]?.project,
@@ -8170,9 +8169,18 @@ export class AgentHost {
   }
 
   /** The options as New session takes them, with the start mode the settings name for the agent. */
-  private withStartMode(options: AgentOptions): AgentOptions {
-    const startMode = startModeIn(this.settings, options.agentId)
-    return startMode === undefined ? options : { ...options, startMode }
+  private optionsShown(
+    agentId: AgentId,
+    kept: AgentOptions | null = this.agentOptions.get(agentId),
+  ): AgentOptions | null {
+    const options = shownOptions(agentId, kept)
+    const startMode = startModeIn(this.settings, agentId)
+    return !options || startMode === undefined ? options : { ...options, startMode }
+  }
+
+  private sendOptions(agentId: AgentId, kept?: AgentOptions): void {
+    const options = this.optionsShown(agentId, kept)
+    if (options) this.hub.broadcast({ type: 'agent.options', options })
   }
 
   /**
@@ -8185,10 +8193,7 @@ export class AgentHost {
       if (startModeIn(previous, agentId) === startModeIn(next, agentId)) continue
       this.sessions.startModeChanged(agentId)
       const forgot = this.agentOptions.forgetMode(agentId)
-      const entry = this.agentOptions.get(agentId)
-      if (entry && !forgot) {
-        this.hub.broadcast({ type: 'agent.options', options: this.withStartMode(entry) })
-      }
+      if (!forgot) this.sendOptions(agentId)
     }
   }
 
@@ -8200,17 +8205,11 @@ export class AgentHost {
     this.sessions.piPermissionModesChanged(enabled)
     if (!enabled) {
       const dropped = this.agentOptions.dropModeOption('pi')
-      const entry = this.agentOptions.get('pi')
-      if (entry && !dropped) {
-        this.hub.broadcast({ type: 'agent.options', options: this.withStartMode(entry) })
-      }
+      if (!dropped) this.sendOptions('pi')
       return
     }
     const forgot = this.agentOptions.forgetMode('pi')
-    const entry = this.agentOptions.get('pi')
-    if (entry && !forgot) {
-      this.hub.broadcast({ type: 'agent.options', options: this.withStartMode(entry) })
-    }
+    if (!forgot) this.sendOptions('pi')
     if (this.agents.has('pi') && !this.agents.isDisabled('pi')) {
       const status = this.agents.status('pi')
       if (
@@ -10871,7 +10870,9 @@ export class AgentHost {
         agents.refreshAccount(agentId, { force, afterSignIn }),
       'agents.options': () => {
         void agents.refreshStaleConfigOptions()
-        return this.agentOptions.list().map((o) => this.withStartMode(o))
+        const kept = this.agentOptions.list().map((entry) => entry.agentId)
+        const ids = new Set([...kept, ...this.agents.statuses().map((status) => status.id)])
+        return [...ids].flatMap((agentId) => this.optionsShown(agentId) ?? [])
       },
       'agents.pinModel': ({ agentId, model, pinned }) =>
         this.agentOptions.pin(agentId, model, pinned),
@@ -12270,9 +12271,10 @@ export class AgentHost {
       },
       ...this.pluginInterface.handlers,
       'plugins.refs': () => ({ plugins: this.plugins.refSources() }),
-      'plugins.mentionSearch': ({ pluginId, source, query }) =>
-        this.pluginRefs.search(pluginId, source, query),
-      'plugins.linkCard': ({ pluginId, link, url }) => this.pluginRefs.card(pluginId, link, url),
+      'plugins.mentionSearch': ({ pluginId, source, query, locale }) =>
+        this.pluginRefs.search(pluginId, source, query, locale),
+      'plugins.linkCard': ({ pluginId, link, url, locale }) =>
+        this.pluginRefs.card(pluginId, link, url, locale),
       'links.preview': ({ url }) => this.webPreviews.preview(url),
       'plugins.resources': async ({ kind }) => ({ items: await this.plugins.resources(kind) }),
       'plugins.templates': async () => ({
