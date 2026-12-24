@@ -75,22 +75,30 @@ export class LogTail {
    */
   private async newer(rotations: number): Promise<OpenFile[]> {
     const own = (await this.handle?.stat({ bigint: true }).catch(() => null)) ?? null
-    const found: OpenFile[] = []
+    const found: (OpenFile & { index: number })[] = []
     // One more than was listed, as another rotation may have happened since.
     for (let index = 0; index <= rotations + 1; index++) {
       const file = await this.open(index)
       if (!file) continue
-      const isOwn = own !== null && same(file.stat, own)
-      // Without the open file in sight, its rotations being gone, older ones are told by time.
-      const older = index > 0 && file.stat.mtimeNs <= (own?.mtimeNs ?? this.since)
-      if (isOwn || older || found.some(({ stat }) => same(stat, file.stat))) {
+      if (own !== null && same(file.stat, own)) {
         await file.handle.close().catch(() => undefined)
-        if (isOwn) break
+        return found
+      }
+      if (found.some(({ stat }) => same(stat, file.stat))) {
+        await file.handle.close().catch(() => undefined)
       } else {
-        found.push(file)
+        found.push({ ...file, index })
       }
     }
-    return found
+    // Without the open file in sight, its rotations being gone, older ones are told by time. Files
+    // written at once may have the same one, which leaves none out.
+    const since = own?.mtimeNs ?? this.since
+    const newer: OpenFile[] = []
+    for (const file of found) {
+      if (file.index === 0 || file.stat.mtimeNs >= since) newer.push(file)
+      else await file.handle.close().catch(() => undefined)
+    }
+    return newer
   }
 
   /** Reads the open file to its end. */

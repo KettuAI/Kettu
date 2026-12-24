@@ -1,4 +1,4 @@
-import { appendFile, mkdtemp, rename, rm, truncate, writeFile } from 'node:fs/promises'
+import { appendFile, mkdtemp, rename, rm, truncate, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -11,6 +11,8 @@ afterEach(async () => {
 })
 
 const ROTATIONS = 3
+// Every rotated file has it, as those written at once do where a file's time is coarse.
+const WRITTEN = new Date()
 
 async function setup(text?: string): Promise<{
   fileAt: (index: number) => string
@@ -25,11 +27,13 @@ async function setup(text?: string): Promise<{
   cleanup.push(() => tail.close())
   await tail.start()
   const rotate = async (next: string): Promise<void> => {
+    await utimes(fileAt(0), WRITTEN, WRITTEN)
     await rm(fileAt(ROTATIONS), { force: true })
     for (let index = ROTATIONS - 1; index >= 0; index--) {
       await rename(fileAt(index), fileAt(index + 1)).catch(() => undefined)
     }
     await writeFile(fileAt(0), next)
+    await utimes(fileAt(0), WRITTEN, WRITTEN)
   }
   return { fileAt, tail, rotate }
 }
