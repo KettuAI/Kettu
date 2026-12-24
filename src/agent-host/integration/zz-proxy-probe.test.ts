@@ -27,15 +27,16 @@ describe.skipIf(agents.length === 0)('with a dead proxy', () => {
     let pac = 'DIRECT'
     const none = Object.fromEntries(['http', 'https', 'all', 'no'].flatMap((n) => [[`${n}_proxy`, ''], [`${n}_PROXY`.toUpperCase(), '']]))
     const defaults = structuredClone(DEFAULT_SETTINGS)
-    host = await startTestHost({
+    const start = () => startTestHost({
       userDataPath: dir,
       launcher: processLauncher(process.platform as 'darwin'),
       resolveSystemProxy: async () => pac,
       agentEnv: { ...none, CODEX_HOME: codex, CLAUDE_CONFIG_DIR: claude, ANTHROPIC_API_KEY: 'sk-ant-fake', OPENAI_API_KEY: 'sk-fake' },
       settings: { ...(defaults as unknown as Parameters<TestHost['host']['updateSettings']>[0]), locale: 'en', checkAgentUpdates: false, agents: { [agentId]: { enabled: true } }, usage: { fromComputer: false }, initialSetupDone: true, downloadService: false } as never,
     })
-    const window = host.connect()
-    const { path: projectPath } = await window.request('projects.add', { path: host.project })
+    host = await start()
+    let window = host.connect()
+    let { path: projectPath } = await window.request('projects.add', { path: host.project })
     execFileSync('git', ['init', '-q', host.project])
     if (agentId === 'claude-code') {
       // Its SDK comes from npm the first time, before the proxy is gone.
@@ -43,9 +44,15 @@ describe.skipIf(agents.length === 0)('with a dead proxy', () => {
       await window.open(warm.id)
       await window.until(() => ['ready', 'error'].includes(window.summary(warm.id)?.status ?? ''), 180_000 as never)
       say(`${agentId}: first start without a proxy: ${window.summary(warm.id)?.status}`)
-      await window.request('sessions.archive', { sessionId: warm.id } as never).catch(() => {})
     }
     pac = 'PROXY 127.0.0.1:1'
+    if (agentId === 'claude-code') {
+      // A new host, so that no process from before is used again.
+      await host.stop()
+      host = await start()
+      window = host.connect()
+      projectPath = (await window.request('projects.add', { path: host.project })).path
+    }
     await new Promise((r) => setTimeout(r, 1_200))
     const from = Date.now()
     const { id } = await window.request('sessions.create', { agentId: agentId as 'codex', projectPath })
@@ -64,8 +71,8 @@ describe.skipIf(agents.length === 0)('with a dead proxy', () => {
       const entries = window.entries(id)
       for (const entry of entries.slice(seen)) if (entry.kind !== 'user') say(`${agentId} ${at} s entry ${JSON.stringify(entry).slice(0, 500)}`)
       seen = entries.length
-      const idle = ['ready', 'error', 'idle'].includes(String(s?.status))
-      if ((idle && Date.now() - from > 8_000 && entries.length > 1) || Date.now() - from > 200_000) break
+      const idle = ['ready', 'error', 'idle', 'auth_required'].includes(String(s?.status))
+      if ((idle && Date.now() - from > 8_000 && entries.length > 1) || Date.now() - from > (agentId === 'codex' ? 60_000 : 280_000)) break
       await new Promise((r) => setTimeout(r, 250))
     }
     say(`${agentId}: over after ${((Date.now() - from) / 1000).toFixed(1)} s`)

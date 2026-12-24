@@ -184,7 +184,7 @@ async function time(label: string, n: number): Promise<void> {
 }
 
 function names(): void {
-  const lines = ['box.example.test', 'solo.outside.test', 'other.outside.test', 'intranetbox'].map((n) => `127.0.0.1 ${n}`).join('\n')
+  const lines = ['box.example.test', 'solo.outside.test', 'other.outside.test', 'intranetbox', 'knownbox'].map((n) => `127.0.0.1 ${n}`).join('\n')
   if (win) appendFileSync('C:\\Windows\\System32\\drivers\\etc\\hosts', `\r\n${lines.replaceAll('\n', '\r\n')}\r\n`)
   else execFileSync('sudo', ['tee', '-a', '/etc/hosts'], { input: `\n${lines}\n`, stdio: ['pipe', 'ignore', 'inherit'] })
 }
@@ -232,7 +232,7 @@ async function go(): Promise<void> {
   const local = http.createServer((req, res) => { hits.push(req.url!); res.writeHead(400, { 'content-type': 'application/json' }).end('{"error":{"type":"invalid_request_error","message":"no"}}') })
   await new Promise<void>((done) => local.listen(0, '0.0.0.0', done))
   const localPort = (local.address() as AddressInfo).port
-  services.push(`http://${lan}:${localPort}`)
+  services.push(`http://${lan}:${localPort}`, `http://knownbox:${localPort}`)
   for (const host of ['127.0.0.1', lan]) {
     const place = host === lan ? 'the local network' : 'this computer'
     for (const [name, start] of Object.entries(clients)) {
@@ -245,7 +245,7 @@ async function go(): Promise<void> {
   }
 
   // These names are in the hosts file of the runner, so each reaches this computer once asked.
-  for (const [name, direct] of [['box.example.test', true], ['solo.outside.test', true], ['other.outside.test', false], ['intranetbox', null]] as const) {
+  for (const [name, direct] of [['box.example.test', true], ['solo.outside.test', true], ['other.outside.test', false], ['intranetbox', null], ['knownbox', true]] as const) {
     for (const [client, start] of Object.entries(clients)) {
       first.asked.length = 0
       hits.length = 0
