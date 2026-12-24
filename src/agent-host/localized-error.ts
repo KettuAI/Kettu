@@ -16,11 +16,12 @@ export class LocalizedError extends Error {
   readonly key: HostKey
   readonly log: string
 
-  constructor(message: HostMessage, options?: ErrorOptions) {
+  /** `logParams` stand in for the params that are words themselves, which the log has in English. */
+  constructor(message: HostMessage, options?: ErrorOptions & { logParams?: Params }) {
     super(translate(message), options)
     this.name = 'LocalizedError'
     this.key = message.key
-    this.log = english(message.key, message.params)
+    this.log = english(message.key, { ...message.params, ...options?.logParams })
   }
 }
 
