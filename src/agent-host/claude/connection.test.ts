@@ -1930,18 +1930,16 @@ describe('a turn', () => {
 
   it('gives a [1m] model 1M when the gateway answers with a dotted version (#10501)', async () => {
     const custom = await setup()
-    custom.sdk.settings = {
-      model: 'copilot/claude-opus-5-5[1m]',
-      env: {
-        ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
-        CLAUDE_CODE_MAX_CONTEXT_TOKENS: '100000',
-      },
-    }
     const sizeWith = async (selected: string, answered: string) => {
-      const localTarget = new Target()
-      const { sessionId: localId } = await custom.connection.newSession('/repo', {
+      custom.sdk.settings = {
         model: selected,
-      })
+        env: {
+          ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
+          CLAUDE_CODE_MAX_CONTEXT_TOKENS: '100000',
+        },
+      }
+      const localTarget = new Target()
+      const { sessionId: localId } = await custom.connection.newSession('/repo', {})
       custom.connection.register(localId, localTarget)
       custom.sdk.script = (query) => {
         query.running()
