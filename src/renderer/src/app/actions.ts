@@ -229,6 +229,7 @@ import {
 import { emitAppEvent } from './events'
 import { goneHosts, hostListed } from './host-sessions'
 import { withAutomaticNavigation } from './navigation-context'
+import { followSessionChange } from './session-changes'
 import {
   clearExistingWorktree,
   clearManualWhere,
@@ -1313,7 +1314,8 @@ export async function archiveSession(sessionId: string, subSessions = true): Pro
   // it back.
   const settle = useSessionsStore.getState().archiveNow(sessionId, left)
   try {
-    await host('sessions.archive', subSessions ? { sessionId } : { sessionId, subSessions })
+    const params = subSessions ? { sessionId } : { sessionId, subSessions }
+    await followSessionChange('archive', host('sessions.archive', params))
   } catch (error) {
     settle(false)
     if (saysGone(error, summary, askedHost)) return removeGone(sessionId)
@@ -1370,7 +1372,10 @@ export async function archiveMany(
     const askedHost = sessionHost(sessionId)
     promiseById.set(
       sessionId,
-      host('sessions.archive', subSessions ? { sessionId } : { sessionId, subSessions }).then(
+      followSessionChange(
+        'archive',
+        host('sessions.archive', subSessions ? { sessionId } : { sessionId, subSessions }),
+      ).then(
         () => undefined,
         (error: unknown) => {
           if (!saysGone(error, summary, askedHost)) throw error
@@ -1423,7 +1428,7 @@ export async function archiveMany(
 
 export async function unarchiveSession(sessionId: string): Promise<void> {
   const targetHost = sessionHost(sessionId)
-  await host('sessions.unarchive', { sessionId })
+  await followSessionChange('unarchive', host('sessions.unarchive', { sessionId }))
   scheduleArchivedStatsRefresh(targetHost)
 }
 
@@ -1692,7 +1697,7 @@ export async function deleteSession(
   const removed = treeIds(sessionId)
   const settle = useSessionsStore.getState().deleteNow(sessionId)
   try {
-    await host('sessions.delete', { sessionId })
+    await followSessionChange('delete', host('sessions.delete', { sessionId }))
   } catch (error) {
     options?.onRestore?.()
     settle(false)

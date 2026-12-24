@@ -29,6 +29,7 @@ import {
   type TerminalOwner,
   type TerminalState,
 } from '@renderer/stores/terminals'
+import { usePillSide } from './terminal-room'
 import { onHeld } from './xterm-registry'
 
 /** Over a terminal an agent started: who started it and when, with its address and Stop. */
@@ -138,6 +139,7 @@ export function TerminalControl({
   const bubble = useHeldBubble()
   const { held, clear: clearBubble } = bubble
   const holds = control?.kind === 'agent'
+  const side = usePillSide(terminal.id, box, control !== null)
   const blocksInput = (holds && terminal.waiting !== 'password') || readOnly
 
   useEffect(() => {
@@ -175,7 +177,7 @@ export function TerminalControl({
           onDismiss={bubble.dismiss}
         />
       )}
-      <PillDock kind="terminal" className="kp-tbox__pill">
+      <PillDock kind="terminal" side={side} className="kp-tbox__pill">
         <AnimatePresence>
           {control && (
             <SurfacePill

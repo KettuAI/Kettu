@@ -1,26 +1,18 @@
 // The publish page's blocks beyond the name, the one line and the README: the categories, the
-// example requests, the license and homepage, and the screenshots. A service that does not keep
-// them yet never gets here; the page leaves these blocks out for it.
+// example requests, and the license and homepage. The page leaves these blocks out for a service
+// that says it does not keep them.
 
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Alert02Icon, Cancel01Icon, ImageUploadIcon } from '@hugeicons/core-free-icons'
+import { useState, type ReactNode } from 'react'
+import { Alert02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { authorLink } from '@shared/listing-links'
 import { CATEGORIES } from '@shared/market-categories'
-import {
-  LICENSE_ID,
-  LISTING_EXAMPLES_MAX,
-  LISTING_SCREENSHOTS,
-  MARKET_ICON_TYPES,
-  type ListingScreenshot,
-  type MarketIconType,
-} from '@shared/market-publish'
+import { LICENSE_ID, LISTING_EXAMPLES_MAX } from '@shared/market-publish'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { sessionLinkProps } from '@renderer/features/session/open-link'
 import { pageGlide } from '@renderer/lib/row-glide'
-import { useHostScope } from '@renderer/stores/host-scope'
 import { Editable, type PublishMode } from './publish-page'
 
 const glideOptions = pageGlide('.pp-pop__r:not(:disabled)', '[data-on], :focus-visible')
@@ -332,144 +324,6 @@ export function LinksBlock({
           )
         }}
       />
-    </div>
-  )
-}
-
-/** A listing's screenshot as a checked data URL, fetched once through the host. */
-function useScreenshot({ url: at, sha256, type }: ListingScreenshot): string | null {
-  const { request } = useHostScope()
-  const [url, setUrl] = useState<string | null>(null)
-  useEffect(() => {
-    let live = true
-    request('market.screenshot', { shot: { url: at, sha256, type } }).then(
-      (data) => {
-        if (live) setUrl(data)
-      },
-      () => {},
-    )
-    return () => {
-      live = false
-    }
-  }, [request, at, sha256, type])
-  return url
-}
-
-function Shot({
-  shot,
-  mode,
-  onRemove,
-}: {
-  shot: ListingScreenshot
-  mode: PublishMode
-  onRemove: (() => void) | null
-}) {
-  const { t } = useTranslation('marketplace')
-  const url = useScreenshot(shot)
-  return (
-    <figure className="pp-shot">
-      {url ? <img src={url} alt="" draggable={false} /> : <span className="pp-shot__wait" />}
-      {mode === 'edit' && onRemove && (
-        <button
-          type="button"
-          className="pp-shot__x"
-          aria-label={t('publishPage.shots.remove')}
-          onClick={onRemove}
-        >
-          <Icon icon={Cancel01Icon} size={12} />
-        </button>
-      )}
-    </figure>
-  )
-}
-
-/**
- * The screenshots: a listing's own, which can be added to and removed at once, or the ones a
- * folder names, which go up with its first version.
- */
-export function ScreenshotsBlock({
-  mode,
-  shots,
-  folderShots,
-  uploading,
-  onUpload,
-  onRemove,
-}: {
-  mode: PublishMode
-  /** The listing's screenshots; null before it exists. */
-  shots: ListingScreenshot[] | null
-  /** What the folder names, for a first publish. */
-  folderShots: string[]
-  uploading: boolean
-  onUpload: ((type: MarketIconType, data: string) => void) | null
-  onRemove: ((sha256: string) => void) | null
-}) {
-  const { t } = useTranslation('marketplace')
-  const input = useRef<HTMLInputElement>(null)
-  const [tooBig, setTooBig] = useState(false)
-  const count = shots?.length ?? folderShots.length
-  const pick = (file: File) => {
-    const type = MARKET_ICON_TYPES.find((each) => each === file.type)
-    if (!type || file.size > LISTING_SCREENSHOTS.bytes) {
-      setTooBig(true)
-      return
-    }
-    setTooBig(false)
-    const reader = new FileReader()
-    reader.onload = () => {
-      const text = typeof reader.result === 'string' ? reader.result : ''
-      const data = text.slice(text.indexOf(',') + 1)
-      if (data) onUpload?.(type, data)
-    }
-    reader.readAsDataURL(file)
-  }
-  if (count === 0 && mode === 'preview') {
-    return <p className="pp-quiet">{t('publishPage.shots.none')}</p>
-  }
-  return (
-    <div className="pp-shots">
-      {shots
-        ? shots.map((shot) => (
-            <Shot
-              key={shot.sha256}
-              shot={shot}
-              mode={mode}
-              onRemove={onRemove ? () => onRemove(shot.sha256) : null}
-            />
-          ))
-        : folderShots.map((path) => (
-            <figure key={path} className="pp-shot" data-file="">
-              <span data-selectable="">{path}</span>
-            </figure>
-          ))}
-      {mode === 'edit' && onUpload && count < LISTING_SCREENSHOTS.max && (
-        <>
-          <Button
-            size="sm"
-            variant="secondary"
-            loading={uploading}
-            icon={<Icon icon={ImageUploadIcon} size={14} />}
-            onClick={() => input.current?.click()}
-          >
-            {t('publishPage.shots.add')}
-          </Button>
-          <input
-            ref={input}
-            type="file"
-            hidden
-            accept={MARKET_ICON_TYPES.join(',')}
-            onChange={(event) => {
-              const file = event.target.files?.[0]
-              event.target.value = ''
-              if (file) pick(file)
-            }}
-          />
-        </>
-      )}
-      {mode === 'edit' && !shots && folderShots.length === 0 && (
-        <p className="pp-ph">{t('publishPage.shots.fromFolder')}</p>
-      )}
-      {tooBig && <p className="pp-link__bad">{t('publishPage.shots.bad')}</p>}
     </div>
   )
 }

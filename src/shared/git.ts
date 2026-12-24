@@ -35,8 +35,23 @@ export interface GitLabRepository {
   namespace: string
   /** Leaf repository name (e.g. "repo"). */
   repo: string
-  /** Full GitLab project path: `${namespace}/${repo}` (e.g. "org/sub1/sub2/repo"). */
-  projectPath: string
+  /**
+   * Full GitLab project path: `${namespace}/${repo}` (e.g. "org/sub1/sub2/repo"). Absent on older
+   * hosts; read it through `gitlabFullPath`.
+   */
+  fullPath?: string
+  /**
+   * The old name of `fullPath`, sent for older windows only. A window takes every `projectPath`
+   * for a folder and puts the host's prefix on it, so never read this one.
+   */
+  projectPath?: string
+}
+
+/** The project's full path, also from an older host, which names only its two parts reliably. */
+export function gitlabFullPath(
+  gitlab: Pick<GitLabRepository, 'fullPath' | 'namespace' | 'repo'>,
+): string {
+  return gitlab.fullPath ?? `${gitlab.namespace}/${gitlab.repo}`
 }
 
 /** Normalized hosting-provider metadata for a recognized GitHub or GitLab remote. */
@@ -74,7 +89,7 @@ export function remoteHostOf(
     return {
       provider: 'gitlab',
       ...remote.gitlab,
-      webUrl: `${remote.gitlab.webOrigin}/${remote.gitlab.projectPath}`,
+      webUrl: `${remote.gitlab.webOrigin}/${gitlabFullPath(remote.gitlab)}`,
     }
   }
   return null
@@ -1295,7 +1310,7 @@ export function sameGithubRepository(a: GithubRepository, b: GithubRepository): 
 
 /** Whether two remotes name one GitLab project. */
 export function sameGitlabProject(a: GitLabRepository, b: GitLabRepository): boolean {
-  return a.host === b.host && a.projectPath.toLowerCase() === b.projectPath.toLowerCase()
+  return a.host === b.host && gitlabFullPath(a).toLowerCase() === gitlabFullPath(b).toLowerCase()
 }
 
 /** Where the branch is on its remote, also when a plain push would refuse its other name. */

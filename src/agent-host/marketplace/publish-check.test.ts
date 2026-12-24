@@ -1171,6 +1171,23 @@ steps:
     expect(check.listing?.missingLanguages).toEqual(['en'])
   })
 
+  it('finds the screenshots the service will: the ones named, else .kettu/screenshots', async () => {
+    const files = {
+      'SKILL.md': SKILL,
+      'a.png': 'x',
+      '.kettu/screenshots/10.png': 'x',
+      '.kettu/screenshots/2.webp': 'x',
+      '.kettu/screenshots/notes.txt': 'x',
+    }
+    await put(files)
+    const own = (await checkFolder(root, APP)).listing?.screenshots
+    expect(own).toEqual(['.kettu/screenshots/2.webp', '.kettu/screenshots/10.png'])
+    const screenshots = ['screenshots/10.png', 'a.png']
+    await put({ ...files, '.kettu/listing.json': JSON.stringify({ screenshots }) })
+    const named = (await checkFolder(root, APP)).listing?.screenshots
+    expect(named).toEqual(['.kettu/screenshots/10.png', 'a.png'])
+  })
+
   it('names each field of .kettu/listing.json that does not read', async () => {
     await put({
       'SKILL.md': SKILL,

@@ -1,16 +1,7 @@
 // 侧边栏 Bots 分区：单机视图中独立置于项目列表上方，多机视图中置于每台电脑项目上方。
 // 每条 Bot 为与会话行一致的平铺两行结构，右键与 `...` 菜单完全对齐 ProjectMenuItems 视觉规范。
 
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-} from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Add01Icon,
   Archive03Icon,
@@ -137,6 +128,7 @@ import {
   type BotUnreadState,
 } from './bot-row-line'
 import { botWorkStatus, hasSessionIndicator, joinBackground, pendingBackground } from './row-status'
+import { useOpenWorkMark } from './open-work-mark'
 import { SubagentBadge } from './subagent-badge'
 import { useBadgeSubagents, waitsOf } from './use-badge-subagents'
 import { ThemedRowMenu } from './themed-row-menu'
@@ -397,15 +389,6 @@ const EMPTY_BOT_TREES: SessionNode[] = []
 
 const noop = () => {}
 
-function subscribeViewAndSessions(listener: () => void): () => void {
-  const unsubView = useViewStore.subscribe(listener)
-  const unsubSessions = useSessionsStore.subscribe(listener)
-  return () => {
-    unsubView()
-    unsubSessions()
-  }
-}
-
 /** 独立时间叶子组件，避免每 30 秒时钟刷新带动整张 Bot 卡片重渲染。 */
 const BotRowTime = memo(function BotRowTime({
   away,
@@ -437,15 +420,14 @@ const BotRow = memo(function BotRow({
   handleRef: (element: Element | null) => void
 }) {
   const { t } = useTranslation(['bots', 'sidebar'])
-  const getCurrent = useCallback((): boolean => {
-    const view = useViewStore.getState()
-    if (view.settings.open) return false
-    if (view.main.kind === 'bot' || view.main.kind === 'bot-edit') return view.main.botId === bot.id
-    if (view.main.kind !== 'session') return false
-    const active = useSessionsStore.getState().byId[view.main.sessionId]
-    return active?.origin === 'bot_work' && active.bot?.botId === bot.id
-  }, [bot.id])
-  const current = useSyncExternalStore(subscribeViewAndSessions, getCurrent, getCurrent)
+  const chatCurrent = useViewStore(
+    (s) =>
+      !s.settings.open &&
+      (s.main.kind === 'bot' || s.main.kind === 'bot-edit') &&
+      s.main.botId === bot.id,
+  )
+  // The Bot's work session is in front, and neither its own row nor a folded one shows it.
+  const standsForWork = useOpenWorkMark((s) => s.botId === bot.id)
   const viewing = useViewStore(
     (s) => !s.settings.open && s.main.kind === 'bot' && s.main.botId === bot.id,
   )
@@ -677,12 +659,14 @@ const BotRow = memo(function BotRow({
   }, [headerRunning.hasUnshownRunning, headerRunning.suppressRunningIndicator, status])
   const shownStatus = !away && status.waiting > 0 ? status : headerIndicatorStatus
   // 展开子对话时选中高亮落在当前打开的子对话上，与项目会话行一致。
-  const openSessionId = useViewStore((s) =>
-    !s.settings.open && s.main.kind === 'session' ? s.main.sessionId : null,
+  const childSelected = viewing && visibleChats.some((chat) => chat.id === activeChatId)
+  const holdsWork = useViewStore(
+    ({ main }) =>
+      standsForWork &&
+      main.kind === 'session' &&
+      openWork.some((work) => work.id === main.sessionId),
   )
-  const childSelected =
-    (viewing && visibleChats.some((chat) => chat.id === activeChatId)) ||
-    (showSubchats && openWork.some((work) => work.id === openSessionId))
+  const current = (chatCurrent && !childSelected) || holdsWork
 
   const menuItems =
     menuMounted || moreMounted ? (
@@ -725,7 +709,9 @@ const BotRow = memo(function BotRow({
       data-sidebar-row=""
       tabIndex={-1}
       title={bot.name}
-      aria-current={current && !childSelected ? 'page' : undefined}
+      data-bot-row=""
+      aria-current={current ? 'page' : undefined}
+      data-viewing-work={(standsForWork && !holdsWork) || undefined}
       onClick={(event) => {
         // 拖拽结束在行上时会触发一次带 defaultPrevented 的点击，交由 SortableList 判定。
         if (!event.defaultPrevented) openBotSmart(bot.id, unreadState, viewing)
@@ -763,7 +749,7 @@ const BotRow = memo(function BotRow({
             <SubagentBadge subagents={subagents} onOpen={noop} onPopupOpenChange={setBadgeOpen} />
           )}
           <span className="kettu-bot-row__top-end">
-            {hasDraft && <DraftTag selected={current && !childSelected} />}
+            {hasDraft && <DraftTag selected={current} />}
             {remoteHostPill && <RemoteHostPill host={remoteHostPill} />}
             {!headerRunning.hideTimeText && (
               <BotRowTime away={away} lastActivityAt={lastActivityAt} />
@@ -810,7 +796,7 @@ const BotRow = memo(function BotRow({
         agent: bot.agentId,
         model: modelShort,
         ...statusFields(ts, away ? null : shownStatus),
-        current: current && !childSelected,
+        current,
         away,
         host: remoteHostPill?.name,
         paused: bot.paused,

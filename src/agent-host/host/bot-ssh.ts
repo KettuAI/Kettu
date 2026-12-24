@@ -1,10 +1,13 @@
 // How managed SSH reaches the Bots: whose session calls, what its Bot may use, and the cards that
 // ask the user for more. The managers are read at each call, since they are made after the tools.
 
+import type { SshVaultSnapshot } from '@shared/ssh-vault'
 import type { BotManager } from '../bots/manager'
+import type { ArtifactService } from '../artifacts/service'
 import { HostError } from '../errors'
 import type { SessionManager } from '../sessions'
-import type { SshToolsDeps } from '../ssh/tools'
+import type { GivenTools } from '../sessions/tool-reminders'
+import { SSH_LIST_SERVERS, type SshToolsDeps } from '../ssh/tools'
 
 export interface BotSshParts {
   readonly sessions: Pick<
@@ -44,4 +47,22 @@ export function botSshDeps(
       await bots.grantSsh(ref, sessionId, grant)
     },
   }
+}
+
+/** Kettu's tools as a session's agent has them, and whether they reach a server for it. */
+export function givenTools(
+  service: Pick<ArtifactService, 'groupsOf' | 'offersTool'>,
+  vault: Pick<SshVaultSnapshot, 'enabled' | 'servers'>,
+  parts: BotSshParts,
+  sessionId: string,
+): GivenTools | null {
+  const groups = service.groupsOf(sessionId)
+  if (!groups) return null
+  // A Bot sees only the servers it was granted.
+  const bot = botSshDeps(() => parts).botGrants(sessionId)
+  const servers =
+    vault.enabled &&
+    vault.servers.some(({ id }) => !bot || bot.servers.some(({ serverId }) => serverId === id)) &&
+    service.offersTool(sessionId, SSH_LIST_SERVERS)
+  return { groups, servers }
 }

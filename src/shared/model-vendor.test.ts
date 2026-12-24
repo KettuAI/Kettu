@@ -167,7 +167,7 @@ describe('resolveModelMark — OpenCode Zen confirmed free models', () => {
         },
         'opencode',
       ),
-    ).toEqual({ kind: 'harness', harness: 'antigravity' })
+    ).toEqual({ kind: 'brand', brand: 'gemini' })
 
     expect(
       resolveModelMark(
@@ -227,68 +227,39 @@ describe('resolveModelMark — stealth and unknown models fallback', () => {
 })
 
 describe('resolveModelMark — existing vendors and false-positive guards', () => {
-  it('preserves existing harness vendor mappings and own-harness preference for Google', () => {
-    expect(
-      resolveModelMark(
-        { value: 'opencode/deepseek-v4.1-flash-free', name: 'DeepSeek V4.1 Flash Free · Codex' },
-        'opencode',
-      ),
-    ).toEqual({ kind: 'harness', harness: 'deepseek' })
-
-    expect(resolveModelMark({ value: 'opencode/glm-5.3', name: 'GLM-5.3' }, 'opencode')).toEqual({
-      kind: 'harness',
-      harness: 'glm',
-    })
-
-    expect(resolveModelMark({ value: 'opencode/kimi-k3', name: 'Kimi K3' }, 'opencode')).toEqual({
-      kind: 'harness',
-      harness: 'kimi',
-    })
-
-    expect(
-      resolveModelMark({ value: 'opencode/mistral-large-4', name: 'Mistral Large 4' }, 'opencode'),
-    ).toEqual({ kind: 'harness', harness: 'mistral-vibe' })
-
-    expect(
-      resolveModelMark(
-        { value: 'opencode/muse-ember-1.1-free', name: 'Muse Ember 1.1 Free' },
-        'opencode',
-      ),
-    ).toEqual({ kind: 'harness', harness: 'muse' })
-
-    expect(resolveModelMark({ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }, 'gemini')).toEqual({
-      kind: 'harness',
-      harness: 'gemini',
-    })
-
-    expect(
-      resolveModelMark({ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }, 'antigravity'),
-    ).toEqual({ kind: 'harness', harness: 'antigravity' })
-
-    expect(
-      resolveModelMark(
-        { value: 'opencode/gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
-        'opencode',
-      ),
-    ).toEqual({ kind: 'harness', harness: 'antigravity' })
+  it("gives a model its maker's icon, never an agent's, whichever agent runs it (#10926)", () => {
+    const cases = {
+      gemini: ['gemini-4-neon', 'gemma-3-27b-it', 'imagen-4', 'learnlm-2.0-flash', 'veo-3.1'],
+      claude: ['claude-opus-5-5'],
+      openai: ['gpt-5.5-codex'],
+      deepseek: ['deepseek-v4.1-flash'],
+      zhipu: ['glm-5.3'],
+      kimi: ['kimi-k3'],
+      grok: ['grok-5'],
+      minimax: ['minimax-m3'],
+      qwen: ['qwen3-coder'],
+      mistral: ['mistral-large-4'],
+      muse: ['muse-ember-1.1-free'],
+    }
+    for (const [brand, ids] of Object.entries(cases)) {
+      for (const id of ids) {
+        const mark = { kind: 'brand', brand }
+        expect(matchModelVendor({ value: id, name: id }), id).toEqual(mark)
+        for (const agent of ['opencode', 'antigravity', 'gemini', 'codex', 'claude-code'] as const)
+          expect(resolveModelMark({ value: `opencode/${id}`, name: id }, agent), id).toEqual(mark)
+      }
+    }
+    // A route's name can end in another maker's.
+    const routed = { value: 'opencode/deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash · Codex' }
+    expect(resolveModelMark(routed, 'opencode')).toEqual({ kind: 'brand', brand: 'deepseek' })
   })
 
   it('does not misclassify hy-prefix lookalikes or unrelated words as Tencent or Xiaomi', () => {
-    expect(
-      matchModelVendor({ value: 'opencode/hybrid-alpha', name: 'Hybrid Alpha' }, 'opencode'),
-    ).toBeNull()
-    expect(matchModelVendor({ value: 'opencode/hyper-1', name: 'Hyper 1' }, 'opencode')).toBeNull()
-    expect(
-      matchModelVendor({ value: 'opencode/python-coder', name: 'Python Coder' }, 'opencode'),
-    ).toBeNull()
-    expect(
-      matchModelVendor({ value: 'opencode/mimosa-1', name: 'Mimosa 1' }, 'opencode'),
-    ).toBeNull()
-    expect(
-      matchModelVendor({ value: 'opencode/flintstone-1', name: 'Flintstone 1' }, 'opencode'),
-    ).toBeNull()
-    expect(
-      matchModelVendor({ value: 'meta/llama-3.3-70b', name: 'Llama 3.3 70B' }, 'opencode'),
-    ).toBeNull()
+    expect(matchModelVendor({ value: 'opencode/hybrid-alpha', name: 'Hybrid Alpha' })).toBeNull()
+    expect(matchModelVendor({ value: 'opencode/hyper-1', name: 'Hyper 1' })).toBeNull()
+    expect(matchModelVendor({ value: 'opencode/python-coder', name: 'Python Coder' })).toBeNull()
+    expect(matchModelVendor({ value: 'opencode/mimosa-1', name: 'Mimosa 1' })).toBeNull()
+    expect(matchModelVendor({ value: 'opencode/flintstone-1', name: 'Flintstone 1' })).toBeNull()
+    expect(matchModelVendor({ value: 'meta/llama-3.3-70b', name: 'Llama 3.3 70B' })).toBeNull()
   })
 })
