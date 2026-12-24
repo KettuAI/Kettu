@@ -953,6 +953,9 @@ function prepareAll(db: DatabaseSync) {
       WHERE session_id = ? AND pos >= ? AND pos < ?
         AND kind IN ('user', 'agent', 'tool', 'thought', 'genui', 'decision')
       ORDER BY pos`),
+    writtenAt: sql(
+      "SELECT pos FROM entries INDEXED BY entries_by_kind WHERE session_id = ? AND kind IN ('user', 'agent')",
+    ),
     threadState: sql('SELECT next_pos, updated_at FROM threads WHERE session_id = ?'),
     threadMarks: sql('SELECT session_id, updated_at FROM threads'),
     storedThreads: sql('SELECT count(*) AS n FROM threads'),
@@ -1977,6 +1980,14 @@ export class ThreadDb {
       }
       return out
     }, [])
+  }
+
+  /** Where the messages of the user and the agent lie in a stored thread. */
+  writtenAt(sessionId: string): Set<number> {
+    return this.guard(
+      (sql) => new Set(sql.writtenAt.all(sessionId).map((row) => Number(row.pos))),
+      new Set<number>(),
+    )
   }
 
   /** What the session made, from its stored thread; null without one. */

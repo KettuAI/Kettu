@@ -77,9 +77,12 @@ export interface PlacesParts {
     sessionFolder(sessionId: string): string | null
     /** The project of the session worktree at `folder`. */
     worktreeProject?(folder: string): string | null
-    list?(projectPath: string): readonly { id: string }[]
-    /** Which sessions plugins may know of: a Bot's private work is no place for them. */
-    pluginSessions: { knows(sessionId: string): boolean }
+    pluginSessions: {
+      /** Which sessions plugins may know of: a Bot's private work is no place for them. */
+      knows(sessionId: string): boolean
+      /** The sessions of a project, a task's steps and a routine's runs too, and unknown ones. */
+      within?(projectPath: string): readonly { id: string }[]
+    }
   }
   /**
    * What a `folder` or `file` setting of a plugin holds; throws for any other key. Only the file
@@ -199,13 +202,14 @@ export class PluginPlaces {
     const p = platform === 'win32' ? path.win32 : path.posix
     const own = sessions.worktreeProject?.(folder)
     if (own) {
-      const session = sessions.list?.(own).find(({ id }) => {
+      const { pluginSessions } = sessions
+      const here = (pluginSessions.within?.(own) ?? []).filter(({ id }) => {
         const at = sessions.sessionFolder(id)
         return at !== null && pathKey(at, platform) === pathKey(folder, platform)
       })
-      if (session) {
-        return sessions.pluginSessions.knows(session.id) ? { session: session.id, path: '' } : null
-      }
+      const session = here.find(({ id }) => pluginSessions.knows(id))
+      if (session) return { session: session.id, path: '' }
+      if (here.length > 0) return null
     }
     const holder = this.holderOf(folder)
     const project = projects.find(folder)?.path ?? holder?.path
@@ -242,7 +246,7 @@ export class PluginPlaces {
       return { ...name, path: inner === '' ? file : `${inner}/${file}` }
     }
     const inSession = async (owner: string): Promise<PluginFilePlace | null> => {
-      const ids = sessions.list?.(owner).map(({ id }) => id) ?? []
+      const ids = sessions.pluginSessions.within?.(owner).map(({ id }) => id) ?? []
       for (const id of sessionId === undefined ? ids : [sessionId, ...ids]) {
         const at = sessions.pluginSessions.knows(id) ? sessions.sessionFolder(id) : null
         if (at === null || !within(folder, [at], platform)) continue

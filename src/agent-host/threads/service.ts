@@ -292,7 +292,7 @@ function runPlain(
         throw new ThreadDbError('The search index is not open', 'unavailable', undefined, {
           key: 'threadDb.searchNotOpen',
         })
-      return reads.findIn(request.sessionId, request.words, request.limit)
+      return reads.findIn(request.sessionId, request.words, request.limit, request.messagesOnly)
     case 'snippets':
       if (!reads)
         throw new ThreadDbError('The search index is not open', 'unavailable', undefined, {
