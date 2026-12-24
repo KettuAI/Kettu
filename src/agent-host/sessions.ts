@@ -1088,6 +1088,8 @@ import { ArchivedList } from './sessions/archived-list'
 import { noteMissingUpstream } from './sessions/missing-upstream'
 import { CommandLists } from './sessions/command-lists'
 import { StreamedText } from './sessions/streamed-text'
+import { SubagentRecords } from './sessions/subagent-records'
+import { subagentTurnUsage } from './sessions/subagent-turn-usage'
 import { tellOwnPlan } from './sessions/own-plan'
 import { UserActions } from './sessions/user-actions'
 import { keepChoice, refusedChoices, waitsForMessage } from './sessions/kept-choices'
@@ -1402,6 +1404,7 @@ export class SessionManager {
   private readonly idleCompactChecks = new Set<string>()
   /** Transcript reads waiting to run, by session id. */
   private readonly cacheReads = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly subagentRecords: SubagentRecords
   /** Looks at the shown sessions for a program outside Kettu that holds or wrote to one. */
   private readonly unfocusedPorts = new Set<string>()
   private readonly outsideSyncing = new Map<string, Promise<Live | null>>()
@@ -1794,6 +1797,7 @@ export class SessionManager {
       hydratePage: (...args) => this.hydratePage(...args),
       isCurrent: (record, head) => this.isCurrent(record, head),
       refreshLocalizedOmpConfig: (live) => this.refreshLocalizedOmpConfig(live),
+      applySubagentRecord: (live, read) => this.subagentRecords.apply(live, read),
       closedView: (record) => this.closedView(record),
       saveIndex: (dirtyIds, options) => this.saveIndex(dirtyIds, options),
       recordCachedCommands: (agentId, commands, folderKey, options) =>
@@ -1802,6 +1806,13 @@ export class SessionManager {
       runLightTask: (...args) => this.runLightTask(...args),
       isArchived: (record) => this.isArchived(record),
       isProjectArchived: (record) => this.isProjectArchived(record),
+    })
+    this.subagentRecords = new SubagentRecords({
+      deps: this.deps,
+      live: this.live,
+      delayMs: this.timings.cacheReadMs,
+      requestsTarget: (sessionId) => this.threadPages.requestsTarget(sessionId),
+      update: (live, changes) => this.update(live, changes),
     })
     this.titles = new SessionTitles({
       deps: this.deps,
@@ -12612,7 +12623,9 @@ export class SessionManager {
       delete live.record.pendingInterSession
     }
     // Until the stored thread is read, the view has neither, and the record keeps what it had.
-    if (session.usage?.cache) live.record.cache = session.usage.cache
+    // A subagent's cache is only shown.
+    if (live.record.origin === 'subagent') delete live.record.cache
+    else if (session.usage?.cache) live.record.cache = session.usage.cache
     else if (session.usage?.pending) delete live.record.cache
     if (live.record.provider) {
       live.record.model = live.record.provider.model
@@ -13218,6 +13231,9 @@ export class SessionManager {
           this.scheduleCacheRead(live)
         }
         break
+      case 'subagentRequest':
+        this.subagentRecords.schedule(live)
+        break
       case 'contextRefresh':
         if (this.contextCurrent(live)) this.refreshContext(live, 0, true)
         break
@@ -13452,6 +13468,8 @@ export class SessionManager {
       child.record.description = effect.description
     }
     if (effect.canCancel !== undefined) nextInfo.canCancel = effect.canCancel
+    if (effect.model !== undefined) nextInfo.model = effect.model
+    if (effect.effort !== undefined) nextInfo.effort = effect.effort
     if (effect.swarmMember !== undefined) {
       nextInfo.swarmMember = effect.swarmMember
     }
@@ -13500,6 +13518,7 @@ export class SessionManager {
         info.stopReason = state.stopReason
         if (!child.replaying) changes.updatedAt = now
         this.helperEnded(child)
+        this.subagentRecords.schedule(child, true)
         if (state.error) {
           changes.status = 'failed'
           changes.error = state.error
@@ -13517,33 +13536,7 @@ export class SessionManager {
             cost: usage?.cost ?? null,
             tokens: addTokenTotals(usage?.tokens ?? null, state.tokens),
           }
-          const model =
-            state.model?.trim() ||
-            usageModelOf(child.thread.session.config) ||
-            child.record.model ||
-            null
-          if (model) {
-            const agentStatus = this.deps.agents.has(child.record.agentId)
-              ? this.deps.agents.status(child.record.agentId)
-              : null
-            const subscription = isSubscriptionAccount(
-              child.record.agentId,
-              agentStatus?.account ?? null,
-              agentStatus?.limits ?? null,
-            )
-            const previewRows = recordRows({
-              sessionId: child.id,
-              acpSessionId: child.record.acpSessionId,
-              agentId: child.record.agentId,
-              project: child.record.projectPath,
-              turnEntryId: '_',
-              at: now,
-              tokens: state.tokens,
-              models: [{ model, tokens: state.tokens }],
-              model,
-            })
-            turnUsage = buildTurnUsage(previewRows, { subscription })
-          }
+          turnUsage = subagentTurnUsage(this.deps.agents, child, state, now)
         }
         if (!child.replaying) {
           this.closeOpenEntries(child)
@@ -47473,6 +47466,7 @@ export class SessionManager {
     this.idleCompacts.clear()
     for (const timer of this.cacheReads.values()) clearTimeout(timer)
     this.cacheReads.clear()
+    this.subagentRecords.clear()
     for (const timer of this.continues.values()) clearTimeout(timer)
     this.continues.clear()
     this.continueDue.clear()

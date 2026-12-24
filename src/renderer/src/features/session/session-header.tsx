@@ -8,8 +8,7 @@ import { useBotWorkReadOnly } from '@renderer/stores/bots'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { GlideHighlight } from '@renderer/components/glide-highlight'
 import { useGlideRows } from '@renderer/components/glide-rows'
-import { AgentDotWrap, AgentMark } from '@renderer/components/agents/agent-mark'
-import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Button } from '@renderer/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { usePane } from '@renderer/features/split/pane-context'
@@ -41,11 +40,9 @@ import {
 } from './session-header-layout'
 import { SessionHeaderOverflow } from './session-header-overflow'
 import { SessionWorkspaceChip, SessionWorkspacePopover } from './session-workspace-chip'
-import { SUBAGENT_ICON } from './subagent/icon'
-import { normalizeSubagentModel, subagentModelName } from './subagent/model'
+import { subagentRan, useSubagentNames } from './subagent/model'
 import { useSubagentDigest } from './subagent/progress'
 import { TurnDots } from './turn-dots'
-import { useSessionView } from './use-thread'
 import { useSessionViewers } from './use-session-viewers'
 import { ViewersChip } from './viewers-chip'
 import { TITLE_FIELD, TITLE_NAME } from '@renderer/features/shell/title-name'
@@ -83,8 +80,6 @@ const BAR_GLIDE = 'rounded-[7px] bg-hover'
 /** A sub-session's parent at the start of the top bar, then a slash: back to the parent. */
 export function ParentLink({ parent }: { parent: SessionSummary }) {
   const { t } = useTranslation('session')
-  const parentHostId = hostOfSession(parent)
-  const parentDot = useAgentDot(parent.origin === 'subagent' ? parent.agentId : null, parentHostId)
   const title = sessionTitle(parent)
   const label = t('subSession.back', { title })
   return (
@@ -102,18 +97,12 @@ export function ParentLink({ parent }: { parent: SessionSummary }) {
           }
         >
           <Glyph icon={ArrowLeft01Icon} size={13} className="shrink-0" />
-          {parent.origin === 'subagent' ? (
-            <AgentDotWrap color={parentDot} size={14}>
-              <Glyph icon={SUBAGENT_ICON} size={14} className="shrink-0" />
-            </AgentDotWrap>
-          ) : (
-            <AgentMark
-              agent={parent.agentId}
-              size={14}
-              hostId={parentHostId}
-              className="shrink-0"
-            />
-          )}
+          <AgentMark
+            agent={parent.agentId}
+            size={14}
+            hostId={hostOfSession(parent)}
+            className="shrink-0"
+          />
           <span className="ks-crumb__label min-w-0 max-w-24 truncate">{title}</span>
         </TooltipTrigger>
         <TooltipContent>{label}</TooltipContent>
@@ -191,23 +180,14 @@ export const SessionHeader = memo(function SessionHeader({
       away: isAway(sessionRemoteHost.connection),
     }
   }, [activeWorkspace, windowHostList, sessionHostId, localHostName, sessionRemoteHost])
-  const subagentDot = useAgentDot(
-    summary.origin === 'subagent' ? summary.agentId : null,
-    sessionHostId,
+  const isSubagent = summary.origin === 'subagent'
+  const ownRan = isSubagent ? subagentRan(session?.subagent) : null
+  const subagentDigest = useSubagentDigest(isSubagent && !ownRan?.model ? summary.id : undefined)
+  const ranOn = useSubagentNames(
+    isSubagent ? summary.parentId : null,
+    ownRan?.model ? ownRan : subagentDigest?.ran,
   )
-  const parentConfig = useSessionView(
-    summary.origin === 'subagent' ? (summary.parentId ?? '') : '',
-  )?.config
-  const ownSubagentModel =
-    summary.origin === 'subagent' ? normalizeSubagentModel(session?.subagent?.model) : null
-  const subagentDigest = useSubagentDigest(
-    summary.origin === 'subagent' && !ownSubagentModel ? summary.id : undefined,
-  )
-  const subagentModel =
-    summary.origin === 'subagent'
-      ? subagentModelName(parentConfig, ownSubagentModel ?? subagentDigest?.model)
-      : null
-  const titleDescription = [agentName(summary.agentId, sessionHostId), subagentModel]
+  const titleDescription = [agentName(summary.agentId, sessionHostId), ranOn.label]
     .filter(Boolean)
     .join(' · ')
   const family = useSessionFamily(summary.id)
@@ -336,8 +316,14 @@ export const SessionHeader = memo(function SessionHeader({
       list.push({
         id: 'family',
         priority,
-        fullWidth: alert ? (trig.showSubduedTotal ? 124 : 96) : 44,
-        compactWidth: alert ? 96 : 44,
+        fullWidth: alert
+          ? trig.running > trig.primaryCount
+            ? 148
+            : 96
+          : trig.running > 0
+            ? 44
+            : 30,
+        compactWidth: alert ? 96 : trig.running > 0 ? 44 : 30,
       })
     }
     if (pr) {
@@ -451,10 +437,6 @@ export const SessionHeader = memo(function SessionHeader({
         <span className="grid w-4 shrink-0 place-items-center">
           {originTask ? (
             <Icon icon={BubbleChatIcon} size={16} />
-          ) : summary.origin === 'subagent' ? (
-            <AgentDotWrap color={subagentDot} size={16}>
-              <Icon icon={SUBAGENT_ICON} size={16} />
-            </AgentDotWrap>
           ) : (
             <AgentMark agent={summary.agentId} size={16} hostId={sessionHostId} />
           )}

@@ -14,6 +14,14 @@
   font-size: var(--ui-size);
   color: var(--thread-text);
 }
+.ks-bar-tray {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-radius: calc(var(--radius) * 8 / 3);
+  background: var(--composer-tray-bg);
+  box-shadow: var(--composer-shadow);
+}
 .ks-bar[data-overflow-mode='badge-in-menu'] {
   gap: calc(6px * var(--spacing-scale));
 }
