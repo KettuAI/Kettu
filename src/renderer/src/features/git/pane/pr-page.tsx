@@ -44,10 +44,11 @@ import { asksMergeOptions, nextStepOf, readyToMerge, waitingVariant } from '../n
 import { PILL, Segment } from '../pr-part'
 import { PrIcon } from '../pr-icon'
 import { BADGE, prStateText, REVIEW_BADGE, REVIEW_KEY, waitingWords } from '../pr-text'
-import { LineCounts } from '../rows'
+import { GitButton } from '../parts/button'
+import { LineCounts } from '../parts/counts'
 import { useMergeState } from '../use-merge-state'
 import { CreatePullRequest } from './create-pr-form'
-import { ActionBtn, Note, PAGE_PAD } from './pane-ui'
+import { Note, PAGE_PAD } from './pane-ui'
 
 /**
  * The branch's pull or merge request with its checks, review and merge state; with none, the form
@@ -425,7 +426,7 @@ function ChecksCard({ pr, onFix }: { pr: PullRequest; onFix: () => void }) {
               {t('pane.pr.openLog')}
             </a>
           )}
-          <ActionBtn
+          <GitButton
             primary
             icon={MagicWand01Icon}
             label={t('next.action.handOffFix')}

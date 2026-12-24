@@ -13,6 +13,7 @@ import {
 import {
   ArrowRight01Icon,
   CheckmarkCircle02Icon,
+  ArchiveArrowDownIcon,
   Delete02Icon,
   File01Icon,
   LinkSquare02Icon,
@@ -28,8 +29,6 @@ import {
   DropdownMenuSeparator,
 } from '@renderer/components/ui/dropdown-menu'
 import { Skeleton } from '@renderer/components/ui/skeleton'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { ChangeBadge } from '@renderer/features/files/change-badge'
 import { EncodingSubmenu } from '@renderer/features/files/encoding-menu'
 import { VirtualRows } from '@renderer/features/files/virtual-rows'
 import { Diff } from '@renderer/features/session/markdown'
@@ -45,7 +44,18 @@ import {
 import { diffId, openFile } from '@renderer/stores/files'
 import { useViewStore } from '@renderer/stores/view'
 import { openChangeDiff, repoFileInProject } from '../open-change-diff'
-import { ErrorRow, LineBar, LineCounts, PartHead, Count } from '../rows'
+import { handOffText } from '../hand-off'
+import { GitSection } from '../parts/bar'
+import { GitButton, GitIconButton } from '../parts/button'
+import { LineCounts } from '../parts/counts'
+import { GitFileLabel, GitRowEnd, GitRowMain } from '../parts/list'
+import {
+  GIT_ROW_HEIGHT,
+  gitRowsGlide,
+  gitVirtualRowsGlide,
+  moveInGitList,
+} from '../parts/list-rows'
+import { ErrorRow } from '../rows'
 import { lastLine, projectRelative } from '../sync'
 import { sameRepoPath } from '@renderer/stores/project-repos'
 import { type Loaded, peekFileDiff, useFileDiff } from '../use-git-data'
@@ -58,12 +68,6 @@ import {
   type TickState,
 } from './commit-selection'
 import { prepareInlineDiff, pruneExpandedPaths, toggleExpandedPath } from './inline-diff-model'
-import { rowGlide, virtualGaps } from '@renderer/lib/row-glide'
-
-const FILE_ROW = '[data-file-entry]'
-const OWN_FILL = '[data-expanded], [aria-current], :has(:focus-visible)'
-const FILES_GLIDE = rowGlide(FILE_ROW, OWN_FILL)
-const VIRTUAL_FILES_GLIDE = rowGlide(FILE_ROW, OWN_FILL, virtualGaps)
 
 const NO_PATHS: readonly string[] = []
 const EMPTY_OPEN: ReadonlySet<string> = new Set()
@@ -71,12 +75,6 @@ const NO_OP_TICK = (): void => {}
 
 // Switch the flat clean list to VirtualRows once it grows past a small working tree.
 const VIRTUALIZE_THRESHOLD = 40
-
-// Collapsed row height (`h-8`) plus `gap-0.5` / `pb-0.5` spacing (`2.125rem` = 34 px at 16 px root).
-const FILE_ROW_HEIGHT =
-  (typeof document !== 'undefined'
-    ? parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
-    : 16) * 2.125
 
 type VirtualAnchor = { getBoundingClientRect: () => DOMRect }
 
@@ -97,6 +95,7 @@ export function ChangesPage({
   changes,
   textarea,
   onRequestStash,
+  onHandOff,
 }: {
   /** The side panel the pane shows in, whose row the diffs open in. */
   panel: string
@@ -108,6 +107,8 @@ export function ChangesPage({
   textarea: RefObject<HTMLTextAreaElement | null>
   /** Opens the inline Stash save composer in the Changes tab. */
   onRequestStash?: () => void
+  /** Puts a sentence in the session's composer. */
+  onHandOff: (text: string) => void
 }) {
   const { t } = useTranslation('git')
   const { projectPath } = status
@@ -181,6 +182,12 @@ export function ChangesPage({
   )
   const shownPath = shown && shown.startsWith(diffPrefix) ? shown.slice(diffPrefix.length) : null
   const rowPanelProjectPath = isSubRepo ? ownerFolder : undefined
+  // The row last used is the selected one, until the panel shows another file's change.
+  const [picked, setPicked] = useState<{ key: string; shown: string | null } | null>(null)
+  const pickedKey = picked && picked.shown === shownPath ? picked.key : null
+  const isSelected = (file: ChangedFile): boolean =>
+    pickedKey !== null ? pickedKey === changeEntryKey(file) : shownPath === file.path
+  const handlePick = useCallback((key: string) => setPicked({ key, shown: shownPath }), [shownPath])
 
   const cleanScrollRef = useRef(0)
   const plainListRef = useRef<HTMLDivElement>(null)
@@ -203,7 +210,7 @@ export function ChangesPage({
 
   const setPlainList = useCallback((list: HTMLDivElement | null) => {
     plainListRef.current = list
-    const detach = FILES_GLIDE(list)
+    const detach = gitRowsGlide(list)
     return () => {
       plainListRef.current = null
       detach?.()
@@ -264,20 +271,18 @@ export function ChangesPage({
   }
 
   const discardBlocked = blocked || display.listActionsPaused
-  const discardTooltip = blocked
+  const discardReason = blocked
     ? t('pane.changes.discardBlocked')
     : display.error !== null
       ? lastLine(display.error) || display.error
-      : t('pane.changes.discardTicked')
+      : t('pane.box.tickFiles')
 
   return (
     <div
       // A list that scrolls on its own has its own fill.
-      ref={useSplitScroll ? undefined : FILES_GLIDE}
-      className={cn(
-        'relative isolate [--glide-fill-bg:var(--bg-hover)] flex flex-col gap-0.5',
-        useSplitScroll && 'min-h-0 flex-1',
-      )}
+      ref={useSplitScroll ? undefined : gitRowsGlide}
+      className={cn('kg-list flex flex-col px-1.5 pb-1.5', useSplitScroll && 'min-h-0 flex-1 pb-0')}
+      onKeyDown={moveInGitList}
     >
       {display.error !== null && (
         <div className="shrink-0 px-1 pb-1">
@@ -286,10 +291,20 @@ export function ChangesPage({
       )}
       {conflicted.length > 0 && (
         <>
-          <PartHead>
-            <span className="text-danger">{t('pane.changes.conflicts')}</span>
-            <Count>{conflicted.length}</Count>
-          </PartHead>
+          <GitSection>
+            <span>{t('pane.changes.conflicts')}</span>
+            {clean.length > 0 && <span className="text-tertiary tabular">{conflicted.length}</span>}
+            <span className="flex-1" />
+            <GitButton
+              primary
+              inRow
+              label={t('next.action.handOffConflicts')}
+              onClick={() => {
+                const text = handOffText('handOffConflicts', status, null, files, t)
+                if (text) onHandOff(text)
+              }}
+            />
+          </GitSection>
           {conflicted.map((file) => {
             const entryKey = changeEntryKey(file)
             return (
@@ -300,7 +315,8 @@ export function ChangesPage({
                 file={file}
                 ticked={false}
                 expanded={expandedPaths.has(entryKey)}
-                shown={shownPath === file.path}
+                selected={isSelected(file)}
+                onPick={handlePick}
                 ambiguousPath={duplicatePaths.has(file.path)}
                 onTick={NO_OP_TICK}
                 onToggle={handleToggle}
@@ -313,7 +329,7 @@ export function ChangesPage({
       )}
       {clean.length > 0 && (
         <>
-          <div className="mt-1 mb-0.5 flex h-7 shrink-0 items-center gap-2 px-2 text-small text-tertiary">
+          <div className="flex h-7 shrink-0 items-center gap-2 px-2 text-small text-tertiary">
             <Checkbox
               checked={state === 'all'}
               indeterminate={state === 'some'}
@@ -322,86 +338,72 @@ export function ChangesPage({
                 setLeftOut(projectPath, leftOutExcept(files, state === 'all' ? [] : null))
               }
             />
-            <span className="font-medium text-primary">
-              {t('timeline.files', { count: clean.length })}
+            <span aria-hidden className="text-secondary">
+              {t('pane.changes.selectAll')}
             </span>
             <LineCounts insertions={insertions} deletions={deletions} />
             <span className="flex-1" />
             {onRequestStash && (
-              <Tooltip>
-                <TooltipTrigger render={<span className="inline-flex" />}>
-                  <Button
-                    variant="quiet"
-                    size="xs"
-                    disabled={blocked || status.head.oid === null || running !== null}
-                    onClick={onRequestStash}
-                    className="text-secondary hover:text-primary"
-                  >
-                    {t('pane.stash.save')}
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>
-                  {blocked
+              <GitIconButton
+                inRow
+                icon={ArchiveArrowDownIcon}
+                label={t('pane.stash.saveTooltip')}
+                disabled={blocked || status.head.oid === null || running !== null}
+                reason={
+                  blocked
                     ? t('pane.changes.discardBlocked')
                     : status.head.oid === null
                       ? t('pane.stash.noCommits')
-                      : running !== null
-                        ? t('sync.waiting')
-                        : t('pane.stash.saveTooltip')}
-                </TooltipContent>
-              </Tooltip>
+                      : t('sync.waiting')
+                }
+                onClick={onRequestStash}
+              />
             )}
-            <Tooltip>
-              <TooltipTrigger render={<span className="inline-flex" />}>
-                <Button
-                  variant="quiet"
-                  size="xs"
-                  disabled={ticked.length === 0 || discardBlocked}
-                  onClick={() => {
-                    const entries = ticked.map((f) => ({ path: f.path, status: f.status }))
-                    const hasAmbiguous = entries.some((entry) => duplicatePaths.has(entry.path))
-                    openGitDialog(projectPath, {
-                      kind: 'discard',
-                      entries,
-                      ...(hasAmbiguous ? {} : { paths: entries.map((entry) => entry.path) }),
-                    })
-                  }}
-                  className="text-danger hover:text-danger"
-                >
-                  {t('pane.changes.discard')}
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>{discardTooltip}</TooltipContent>
-            </Tooltip>
+            <GitIconButton
+              inRow
+              icon={Delete02Icon}
+              label={t('pane.changes.discardTicked')}
+              disabled={ticked.length === 0 || discardBlocked}
+              reason={discardReason}
+              onClick={() => {
+                const entries = ticked.map((f) => ({ path: f.path, status: f.status }))
+                const hasAmbiguous = entries.some((entry) => duplicatePaths.has(entry.path))
+                openGitDialog(projectPath, {
+                  kind: 'discard',
+                  entries,
+                  ...(hasAmbiguous ? {} : { paths: entries.map((entry) => entry.path) }),
+                })
+              }}
+            />
           </div>
           {useVirtual ? (
             <VirtualRows
               key={projectPath}
               count={clean.length}
-              rowHeight={FILE_ROW_HEIGHT}
+              rowHeight={GIT_ROW_HEIGHT}
               initialScroll={savedScroll}
               onScrollTop={handleVirtualScroll}
-              glide={VIRTUAL_FILES_GLIDE}
-              className="flex-1 [--glide-fill-bg:var(--bg-hover)]"
+              glide={gitVirtualRowsGlide}
+              className="flex-1"
             >
               {(index) => {
                 const file = clean[index]!
                 const entryKey = changeEntryKey(file)
                 return (
-                  <div key={entryKey} className="pb-0.5">
-                    <FileEntry
-                      status={status}
-                      panelProjectPath={rowPanelProjectPath}
-                      file={file}
-                      ticked={!leftOutSet.has(file)}
-                      expanded={false}
-                      shown={shownPath === file.path}
-                      ambiguousPath={duplicatePaths.has(file.path)}
-                      onTick={handleTick}
-                      onToggle={handleToggle}
-                      blocked={discardBlocked}
-                    />
-                  </div>
+                  <FileEntry
+                    key={entryKey}
+                    status={status}
+                    panelProjectPath={rowPanelProjectPath}
+                    file={file}
+                    ticked={!leftOutSet.has(file)}
+                    expanded={false}
+                    selected={isSelected(file)}
+                    onPick={handlePick}
+                    ambiguousPath={duplicatePaths.has(file.path)}
+                    onTick={handleTick}
+                    onToggle={handleToggle}
+                    blocked={discardBlocked}
+                  />
                 )
               }}
             </VirtualRows>
@@ -409,7 +411,7 @@ export function ChangesPage({
             <div
               ref={setPlainList}
               onScroll={handlePlainScroll}
-              className="relative isolate [--glide-fill-bg:var(--bg-hover)] flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain"
+              className="relative isolate flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain"
             >
               {clean.map((file) => {
                 const entryKey = changeEntryKey(file)
@@ -421,7 +423,8 @@ export function ChangesPage({
                     file={file}
                     ticked={!leftOutSet.has(file)}
                     expanded={expandedPaths.has(entryKey)}
-                    shown={shownPath === file.path}
+                    selected={isSelected(file)}
+                    onPick={handlePick}
                     ambiguousPath={duplicatePaths.has(file.path)}
                     onTick={handleTick}
                     onToggle={handleToggle}
@@ -442,7 +445,8 @@ export function ChangesPage({
                   file={file}
                   ticked={!leftOutSet.has(file)}
                   expanded={expandedPaths.has(entryKey)}
-                  shown={shownPath === file.path}
+                  selected={isSelected(file)}
+                  onPick={handlePick}
                   ambiguousPath={duplicatePaths.has(file.path)}
                   onTick={handleTick}
                   onToggle={handleToggle}
@@ -460,9 +464,9 @@ export function ChangesPage({
 
 function Loading() {
   return (
-    <div className="flex flex-col gap-1.5 px-2" aria-busy="true">
+    <div className="flex flex-col px-3.5" aria-busy="true">
       {Array.from({ length: 5 }, (_, i) => (
-        <div key={i} className="flex h-8 items-center gap-2.5">
+        <div key={i} className="flex h-(--git-row-height) items-center gap-2">
           <Skeleton className="size-4" />
           <Skeleton className="h-3 flex-1" style={{ maxWidth: `${72 - i * 9}%` }} />
         </div>
@@ -471,14 +475,15 @@ function Loading() {
   )
 }
 
-/** One changed file: its tick, name and line counts, with an inline diff below while expanded. */
+/** One changed file: its tick, name and line counts, with its diff in place while expanded. */
 const FileEntry = memo(function FileEntry({
   status,
   panelProjectPath,
   file,
   ticked,
   expanded,
-  shown,
+  selected,
+  onPick,
   ambiguousPath,
   onTick,
   onToggle,
@@ -490,8 +495,9 @@ const FileEntry = memo(function FileEntry({
   file: ChangedFile
   ticked: boolean
   expanded: boolean
-  /** The panel's diff tab shows this file's change. */
-  shown: boolean
+  /** The row last used, or the one whose change the panel's diff tab shows. */
+  selected: boolean
+  onPick: (key: string) => void
   /** True when another change row shares `file.path` (e.g. staged deletion + untracked file). */
   ambiguousPath: boolean
   onTick: (file: ChangedFile, on: boolean) => void
@@ -509,10 +515,7 @@ const FileEntry = memo(function FileEntry({
   const [contextAnchor, setContextAnchor] = useState<VirtualAnchor | null>(null)
   if (menuOpen && !menuMounted) setMenuMounted(true)
 
-  const slash = file.path.lastIndexOf('/')
-  const name = file.path.slice(slash + 1)
-  // The two folders nearest the file say enough; the tooltip has the whole path.
-  const folder = slash < 0 ? '' : file.path.slice(0, slash).split('/').slice(-2).join('/')
+  const name = file.path.slice(file.path.lastIndexOf('/') + 1)
   const conflicted = file.status === 'conflicted'
   const root = status.repo?.root ?? status.projectPath
   const targetFolder = panelProjectPath ?? status.projectPath
@@ -548,18 +551,19 @@ const FileEntry = memo(function FileEntry({
       data-kettu-slot="git-change-row"
       data-file-entry={file.path}
       data-expanded={expanded || undefined}
-      aria-current={shown || undefined}
       className={cn(
-        'group/file shrink-0 rounded-xl transition-colors',
-        expanded && 'my-1 bg-card shadow-card',
+        'shrink-0',
         deferPaint &&
           !expanded &&
           !menuOpen &&
           !menuMounted &&
-          '[contain-intrinsic-size:auto_2rem] [content-visibility:auto] focus-within:[content-visibility:visible] hover:[content-visibility:visible]',
+          '[contain-intrinsic-size:auto_var(--git-row-height)] [content-visibility:auto] focus-within:[content-visibility:visible] hover:[content-visibility:visible]',
       )}
     >
       <div
+        aria-current={selected || undefined}
+        data-selected={selected || undefined}
+        data-actions={menuOpen || undefined}
         onPointerEnter={armActions}
         onPointerDown={armActions}
         onFocus={armActions}
@@ -569,84 +573,65 @@ const FileEntry = memo(function FileEntry({
           setContextAnchor(pointAnchor(event.clientX, event.clientY))
           setMenuOpen(true)
         }}
-        className={cn(
-          'flex h-8 items-center gap-2 rounded-xl px-2 transition-colors select-none',
-          !expanded && 'has-[:focus-visible]:bg-hover',
-          shown && !expanded && 'bg-selected',
-        )}
+        className="kg-row"
       >
-        <Checkbox
-          checked={ticked}
-          disabled={conflicted}
-          aria-label={t('pane.changes.tick', { name })}
-          onCheckedChange={(on) => onTick(file, on)}
-        />
-        <button
-          type="button"
+        {!conflicted && (
+          <Checkbox
+            checked={ticked}
+            aria-label={t('pane.changes.tick', { name })}
+            onCheckedChange={(on) => onTick(file, on)}
+          />
+        )}
+        <GitRowMain
           aria-expanded={expanded}
           aria-controls={panelId}
           aria-label={t(expanded ? 'pane.changes.collapseDiff' : 'pane.changes.expandDiff', {
             name,
           })}
           title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
+          onFocus={() => onPick(entryKey)}
           onClick={handleToggleSelf}
-          className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md text-left outline-none focus-visible:focus-ring"
         >
-          <Glyph
-            icon={ArrowRight01Icon}
-            size={12}
-            className={cn(
-              'shrink-0 text-placeholder transition-transform duration-(--duration-fast) motion-reduce:transition-none',
-              expanded && 'rotate-90 text-secondary',
-            )}
-          />
-          <ChangeBadge status={file.status} />
-          <span className="min-w-0 shrink truncate text-ui text-primary">{name}</span>
-          <span className="min-w-0 flex-1 truncate text-small text-tertiary">{folder}</span>
-        </button>
-        {actionsMounted && (
-          <span
-            className={cn(
-              'hidden shrink-0 items-center group-focus-within/file:flex group-hover/file:flex',
-              expanded && 'flex',
-            )}
-          >
-            <RowAction
-              label={t('pane.changes.openDiffTab')}
-              icon={LinkSquare02Icon}
-              onClick={openDiffTab}
-            />
-            {inProject !== null && (
-              <RowAction
-                label={t('pane.changes.openInFiles')}
-                icon={File01Icon}
-                onClick={openProjectFile}
-              />
-            )}
-            {!conflicted && (
-              <RowAction
-                label={t('pane.changes.discardFile')}
-                icon={Delete02Icon}
-                disabled={blocked}
-                onClick={discardFile}
-              />
-            )}
-          </span>
-        )}
-        {conflicted ? (
-          <span className="inline-flex h-4.5 shrink-0 items-center rounded-full bg-danger/11 px-1.75 text-caption font-medium text-danger">
-            {t('popover.conflict')}
-          </span>
-        ) : (
-          <>
-            <LineCounts insertions={file.insertions} deletions={file.deletions} />
-            {!expanded && file.insertions !== null && file.deletions !== null && (
-              <span className="group-focus-within/file:hidden group-hover/file:hidden">
-                <LineBar insertions={file.insertions} deletions={file.deletions} />
-              </span>
-            )}
-          </>
-        )}
+          <GitFileLabel path={file.path} status={file.status} />
+        </GitRowMain>
+        <GitRowEnd
+          slots={3}
+          counts={
+            !conflicted && (
+              <LineCounts insertions={file.insertions} deletions={file.deletions} columns />
+            )
+          }
+          actions={
+            actionsMounted && (
+              <>
+                <GitIconButton
+                  inRow
+                  icon={LinkSquare02Icon}
+                  label={t('pane.changes.openDiffTab')}
+                  onClick={openDiffTab}
+                />
+                {inProject !== null && (
+                  <GitIconButton
+                    inRow
+                    icon={File01Icon}
+                    label={t('pane.changes.openInFiles')}
+                    onClick={openProjectFile}
+                  />
+                )}
+                {!conflicted && (
+                  <GitIconButton
+                    inRow
+                    icon={Delete02Icon}
+                    label={t('pane.changes.discardFile')}
+                    disabled={blocked}
+                    reason={t('pane.changes.discardBlocked')}
+                    onClick={discardFile}
+                  />
+                )}
+              </>
+            )
+          }
+        />
       </div>
       {menuMounted && contextAnchor && (
         <DropdownMenu
@@ -711,41 +696,6 @@ const FileEntry = memo(function FileEntry({
     </div>
   )
 })
-
-function RowAction({
-  label,
-  icon,
-  disabled,
-  onClick,
-}: {
-  label: string
-  icon: typeof Delete02Icon
-  disabled?: boolean
-  onClick: () => void
-}) {
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            variant="quiet"
-            size="icon-xs"
-            aria-label={label}
-            disabled={disabled}
-            onClick={(event) => {
-              event.stopPropagation()
-              onClick()
-            }}
-            className="text-tertiary"
-          />
-        }
-      >
-        <Glyph icon={icon} size={13} />
-      </TooltipTrigger>
-      <TooltipContent>{label}</TooltipContent>
-    </Tooltip>
-  )
-}
 
 /** Lazily loaded, height-capped scrollable inline diff preview shown directly below a file row. */
 function InlineDiff({
@@ -893,7 +843,7 @@ function InlineDiff({
       role="region"
       aria-label={t('pane.changes.inlineDiffRegion', { name })}
       data-inline-diff={file.path}
-      className="overflow-hidden rounded-b-xl border-t border-subtle"
+      className="-mx-1.5 overflow-hidden border-y border-(--git-line)"
     >
       {body}
     </div>

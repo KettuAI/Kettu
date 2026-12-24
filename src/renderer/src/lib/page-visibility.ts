@@ -88,6 +88,7 @@ export function subscribeWindowBlurred(listener: (blurred: boolean) => void): ()
  * Mirrors the window's system focus onto `<html data-window-blurred="">`, which pauses the same
  * decorative loops but the small marks of a running task: while any CSS loop runs the compositor
  * draws every vsync, even at a lower rate. With `backgroundMotion` on the attribute stays off.
+ * `data-window-unfocused` tells the focus alone, for what is drawn gray in a window at the back.
  */
 export function setWindowBlurred(blurred: boolean): void {
   syncWindowBlurred(blurred, backgroundMotion)
@@ -107,6 +108,7 @@ function syncWindowBlurred(unfocused: boolean, keepMotion: boolean): void {
   backgroundMotion = keepMotion
   if (!changed) return
   document.documentElement.toggleAttribute('data-window-blurred', paused)
+  document.documentElement.toggleAttribute('data-window-unfocused', unfocused)
   for (const listener of blurListeners) listener(paused)
 }
 

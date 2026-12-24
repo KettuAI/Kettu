@@ -1,15 +1,17 @@
-import { Download04Icon, Upload04Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { GitStatus } from '@shared/git'
 import { resolveCommitListSummary } from '@shared/git-counts'
 import { CommitRow, PushLine, TreeLine } from '../branch-tree'
 import { useCommitCards } from '../commit-cards'
 import { Count, PartHead } from '../rows'
-import { pushNow, runStep } from '../steps'
-import { planSync, pushTargetOf, PUSH_LABEL, PUSHING } from '../sync'
-import { hostOfPath } from '@renderer/lib/host-paths'
-import { ghStateOf, useGitStore } from '@renderer/stores/git'
-import { ActionBtn } from './pane-ui'
+import { pushTargetOf } from '../sync'
+import { branchName, popoverKeys } from '../popover-keys'
+import { glideRef } from '@renderer/lib/row-glide'
+
+const attachRowsGlide = glideRef({
+  resolve: (target) => target.closest('[data-git-line]'),
+  ownsFill: (row) => row.matches(':focus'),
+})
 
 /** The branch's commits as a tree: those only this computer has, the push line, the pushed ones. */
 export function CommitsPage({
@@ -20,34 +22,13 @@ export function CommitsPage({
   panelProjectPath?: string
 }) {
   const { t } = useTranslation('git')
-  const { projectPath, upstream, defaultBranch, head, commits } = status
-  const gh = useGitStore((s) => ghStateOf(s, hostOfPath(projectPath)))
-  const running = useGitStore((s) => s.running[projectPath] ?? null)
-  const checkingPush = useGitStore((s) => !!s.checkingPush?.[projectPath])
+  const { upstream, defaultBranch, head, commits } = status
   const cards = useCommitCards()
   const behind = upstream?.behind ?? 0
-  const {
-    local,
-    pushed,
-    unpushedCount,
-    pushCount,
-    hiddenLocalCount,
-    hiddenPushedCount,
-    recentLimitReached,
-  } = resolveCommitListSummary(status)
-  const plan = planSync(status, gh)
+  const { local, pushed, unpushedCount, hiddenLocalCount, hiddenPushedCount, recentLimitReached } =
+    resolveCommitListSummary(status)
   const remote = pushTargetOf(status)?.remote ?? status.remote?.name ?? ''
   const onDefault = head.branch !== null && head.branch === defaultBranch
-  // Nothing to push to from a diverged branch, a stopped operation or without a way to push.
-  const kind = plan.push.kind
-  const action =
-    plan.push.enabled &&
-    behind === 0 &&
-    !status.operation &&
-    (kind === 'push' || kind === 'publishBranch' || kind === 'publishRepo')
-      ? kind
-      : null
-  const pushing = (running !== null && PUSHING.has(running.kind)) || checkingPush
   const nothing = () => {}
 
   if (commits.length === 0 && behind === 0 && unpushedCount === 0) {
@@ -64,26 +45,19 @@ export function CommitsPage({
   }
 
   return (
-    <div className="flex flex-col pb-2">
+    <div
+      ref={attachRowsGlide}
+      onKeyDown={(event) => popoverKeys(event, branchName(status))}
+      className="relative isolate flex flex-col pb-2 [--glide-fill-bg:var(--bg-hover)]"
+    >
       {behind > 0 && (
         <>
           <PartHead>
             <span className="text-warning">{t('pane.commits.toPull')}</span>
-            <Count>{behind}</Count>
-            <span className="flex-1" />
-            <ActionBtn
-              icon={Download04Icon}
-              label={t('sync.pull')}
-              busy={running?.kind === 'pull'}
-              disabled={!plan.pull.enabled || running !== null}
-              onClick={() => void runStep(projectPath, { kind: 'pull' })}
-            />
           </PartHead>
           <div className="relative">
             <TreeLine kind="pull" end={t('tree.notPulled')}>
-              <span className="text-tertiary">
-                {t('tree.newOnRemote', { count: behind, remote })}
-              </span>
+              <span className="font-mono text-code-sm text-tertiary">{remote}</span>
             </TreeLine>
           </div>
         </>
@@ -96,24 +70,6 @@ export function CommitsPage({
         {unpushedCount > 0 && (
           <PartHead>
             <span>{t('pane.commits.notPushed')}</span>
-            <Count>{unpushedCount}</Count>
-            <span className="flex-1" />
-            {action && (
-              <ActionBtn
-                primary
-                icon={Upload04Icon}
-                label={
-                  action === 'push'
-                    ? pushCount !== null
-                      ? t('next.action.push', { count: pushCount })
-                      : t(PUSH_LABEL.push)
-                    : t(PUSH_LABEL[action])
-                }
-                busy={pushing}
-                disabled={running !== null && !pushing}
-                onClick={() => void pushNow(projectPath)}
-              />
-            )}
           </PartHead>
         )}
         {local.map((commit) => (
@@ -152,6 +108,7 @@ export function CommitsPage({
             action={null}
             busy={false}
             label=""
+            counted={false}
             onPush={nothing}
           />
         )}

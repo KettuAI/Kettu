@@ -674,6 +674,10 @@
   --button-radius-sm: calc(var(--radius) * 7 / 6);
   --button-font-weight: var(--weight-medium);
   --button-shadow: none;
+  --git-row-height: calc(26px * var(--ui-scale));
+  --git-row-radius: calc(var(--radius) * 5 / 6);
+  --git-button-radius: calc(var(--radius) * 7 / 6);
+  --git-line-width: 1px;
   --switch-width: 32px;
   --switch-height: 20px;
   --switch-radius: var(--radius);

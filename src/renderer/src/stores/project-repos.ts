@@ -178,7 +178,8 @@ export function taskRepositoryBranch(
   summary: RepositorySummary | undefined,
   taskBranch: string,
 ): string | null {
-  return summary && !summary.failed ? summary.branch : taskBranch
+  if (!summary || summary.failed) return taskBranch
+  return summary.branch ?? summary.detachedAt?.slice(0, 7) ?? null
 }
 
 export interface ResolveActiveRepositoryInput {
@@ -353,7 +354,7 @@ export function mergeRepositoryItems(
     const liveReady = !!live?.repo
     const branch = liveReady
       ? (live.head.branch ?? (live.head.detached ? (live.head.oid?.slice(0, 7) ?? null) : null))
-      : (summary?.branch ?? null)
+      : (summary?.branch ?? summary?.detachedAt?.slice(0, 7) ?? null)
     const upstream = liveReady ? (live.upstream?.name ?? null) : (summary?.upstream ?? null)
     const ahead = liveReady ? (live.upstream?.ahead ?? 0) : (summary?.ahead ?? 0)
     const behind = liveReady ? (live.upstream?.behind ?? 0) : (summary?.behind ?? 0)

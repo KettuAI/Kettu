@@ -5,9 +5,10 @@ import { copyOrTell } from '@renderer/lib/clipboard'
 import { longAgo } from '@renderer/lib/format'
 import { isMod } from '@renderer/lib/platform'
 
-/** The branch as the popover names it: the short id when detached. */
+/** The branch's name, also while it is rebased; the short commit id when detached. */
 export function branchName(status: GitStatus): string {
-  const { head } = status
+  const { head, operation } = status
+  if (head.detached && operation?.branch) return operation.branch
   return head.detached ? (head.oid?.slice(0, 7) ?? 'HEAD') : (head.branch ?? 'HEAD')
 }
 

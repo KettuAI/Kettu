@@ -42,7 +42,6 @@ import {
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { ChangeBadge } from '@renderer/features/files/change-badge'
 import { Diff } from '@renderer/features/session/markdown'
 import {
   LinkSessionContext,
@@ -85,7 +84,9 @@ import {
 import { CommitAuthorAvatar } from '../commit-author-avatar-view'
 import { CopyButton } from '../copy-button'
 import { openChangeDiff, repoFileInProject } from '../open-change-diff'
-import { ErrorRow, LineCounts } from '../rows'
+import { LineCounts } from '../parts/counts'
+import { GitFileLabel } from '../parts/list'
+import { ErrorRow } from '../rows'
 import { projectRelative } from '../sync'
 import { useCommit, useCommitFileDiff } from '../use-git-data'
 import { prepareInlineDiff, toggleExpandedPath } from './inline-diff-model'
@@ -472,7 +473,7 @@ export default function BranchGraphPane({
   const headerBranchLabel = activeGraph.currentBranch
     ? activeGraph.currentBranch
     : activeGraph.detached && activeGraph.headOid
-      ? `${t('popover.detached')} · ${activeGraph.headOid.slice(0, 7)}`
+      ? activeGraph.headOid.slice(0, 7)
       : statusHeadBranch
 
   const countLabel = activeGraph.loaded
@@ -1614,9 +1615,7 @@ function CommitFileEntry({
 }) {
   const { t } = useTranslation('git')
   const regionId = useId()
-  const slash = file.path.lastIndexOf('/')
-  const name = file.path.slice(slash + 1)
-  const folder = slash < 0 ? '' : file.path.slice(0, slash).split('/').slice(-2).join('/')
+  const name = file.path.slice(file.path.lastIndexOf('/') + 1)
   const root = status?.repo?.root ?? status?.projectPath ?? projectPath
   const targetFolder = panelProjectPath ?? status?.projectPath ?? projectPath
   const inProject =
@@ -1642,9 +1641,9 @@ function CommitFileEntry({
       data-kettu-slot="git-change-row"
       data-graph-file={file.path}
       data-expanded={expanded || undefined}
-      className={cn('rounded-xl transition-colors', expanded && 'bg-card shadow-card')}
+      className={'rounded-(--git-row-radius)'}
     >
-      <div className="flex h-8 items-center gap-2 px-2">
+      <div className="flex h-(--git-row-height) items-center gap-2 px-2">
         <button
           type="button"
           aria-expanded={expanded}
@@ -1664,9 +1663,7 @@ function CommitFileEntry({
               expanded && 'rotate-90 text-secondary',
             )}
           />
-          <ChangeBadge status={file.status} />
-          <span className="min-w-0 shrink truncate text-ui text-primary">{name}</span>
-          <span className="min-w-0 flex-1 truncate text-small text-tertiary">{folder}</span>
+          <GitFileLabel path={file.path} status={file.status} />
         </button>
         {openFullDiff && (
           <Tooltip>
@@ -1689,7 +1686,7 @@ function CommitFileEntry({
             <TooltipContent>{t('pane.changes.openDiffTab')}</TooltipContent>
           </Tooltip>
         )}
-        <LineCounts insertions={file.insertions} deletions={file.deletions} />
+        <LineCounts insertions={file.insertions} deletions={file.deletions} columns />
       </div>
       {expanded && (
         <CommitFileDiff
