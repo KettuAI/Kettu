@@ -105,12 +105,20 @@ export function DiffPreview({
   tab: Extract<DocTab, { kind: 'diff' }>
 }) {
   const { t } = useTranslation('files')
-  const { path, oldPath, ref, projectFile, repoPath } = tab
+  const { path, oldPath, ref, baseRef, projectFile, repoPath, toWorkingTree } = tab
   const view = useFilesStore((s) => s.diffs[diffKey(projectPath, diffId(tab))] ?? UNREAD)
   // Read as the tab shows: again after it was left, and after a restart brought it back.
   useEffect(() => {
-    showOpenDiff(projectPath, { path, oldPath, ref, projectFile, ...(repoPath && { repoPath }) })
-  }, [projectPath, path, oldPath, ref, projectFile, repoPath])
+    showOpenDiff(projectPath, {
+      path,
+      oldPath,
+      ref,
+      ...(baseRef && { baseRef }),
+      projectFile,
+      ...(repoPath && { repoPath }),
+      ...(toWorkingTree && { toWorkingTree }),
+    })
+  }, [projectPath, path, oldPath, ref, baseRef, projectFile, repoPath, toWorkingTree])
   const { result, error } = view
   const tabView = useMemo(() => prepareDiffTabView(result, error), [result, error])
   const parsed = useParsedDiffTab(result?.path ?? path, oldPath, tabView)
@@ -157,8 +165,18 @@ export function DiffPreview({
   useStepKeys(root, step)
   const settled = notice !== null && notice.kind !== 'loading'
   useEffect(() => {
-    if (settled) dropLanding(projectPath, { path, oldPath, ref, projectFile, repoPath })
-  }, [settled, projectPath, path, oldPath, ref, projectFile, repoPath])
+    if (settled) {
+      dropLanding(projectPath, {
+        path,
+        oldPath,
+        ref,
+        ...(baseRef && { baseRef }),
+        projectFile,
+        repoPath,
+        ...(toWorkingTree && { toWorkingTree }),
+      })
+    }
+  }, [settled, projectPath, path, oldPath, ref, baseRef, projectFile, repoPath, toWorkingTree])
 
   const findTarget = diffKey(projectPath, diffId(tab))
 
@@ -172,7 +190,7 @@ export function DiffPreview({
     >
       {parsed && !notice ? (
         <Changes
-          key={`${result?.path ?? path}\0${ref ?? ''}`}
+          key={`${result?.path ?? path}\0${baseRef ?? ''}\0${ref ?? ''}\0${toWorkingTree ? 'wt' : ''}`}
           projectPath={projectPath}
           panel={panel}
           diff={tab}
@@ -344,10 +362,16 @@ function Bar({
       </PathCopy>
       {diff.ref && !hideRef && (
         <span className="kp-doc__ref">
-          {(diff.baseRef ?? files.parent) && (
-            <span>{(diff.baseRef ?? files.parent)!.slice(0, 7)} → </span>
+          {diff.toWorkingTree ? (
+            `${diff.ref.slice(0, 7)} → ${t('diff.workingTree')}`
+          ) : (
+            <>
+              {(diff.baseRef ?? files.parent) && (
+                <span>{(diff.baseRef ?? files.parent)!.slice(0, 7)} → </span>
+              )}
+              {diff.ref.slice(0, 7)}
+            </>
           )}
-          {diff.ref.slice(0, 7)}
         </span>
       )}
       {counts}

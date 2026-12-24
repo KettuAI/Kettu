@@ -650,6 +650,115 @@ export function isValidTagName(name: string): boolean {
   return true
 }
 
+export const MAX_TAG_MESSAGE_LENGTH = 65_536
+
+/** Operations in progress that can be continued or aborted from Kettu. */
+export const GIT_RESUMABLE_OPERATIONS = ['cherry-pick', 'revert'] as const
+export type GitResumableOperation = (typeof GIT_RESUMABLE_OPERATIONS)[number]
+
+/** Result of a cherry-pick, revert, or continue that may stop on merge conflicts. */
+export interface GitCommitActionResult extends GitOperation {
+  conflicted: boolean
+  /** Repository-relative paths that still have unresolved merge conflicts. */
+  conflicts: string[]
+}
+
+/** Structured `data` on a HostError when a commit action or branch/tag write is refused. */
+export interface GitCommitActionFailure {
+  reason:
+    | 'commit-not-found'
+    | 'merge-commit'
+    | 'already-on-branch'
+    | 'branch-exists'
+    | 'tag-exists'
+    | 'would-overwrite'
+    | 'empty'
+    | 'no-commits'
+    | 'no-operation'
+    | 'unsupported-operation'
+    | 'operation-changed'
+    | 'conflicts-remaining'
+  /** Repository-relative files that would be overwritten or still have conflicts. */
+  files?: string[]
+  oid?: string
+  branch?: string
+  tag?: string
+  log?: string
+}
+
+export const GIT_COMMIT_ACTION_METHODS = [
+  'git.createBranch',
+  'git.createTag',
+  'git.cherryPick',
+  'git.revert',
+  'git.continueOperation',
+  'git.abortOperation',
+  'git.compareWorkingTree',
+] as const
+
+export interface GitStashContract {
+  // Lists stash entries, newest first (`stash@{0}` first).
+  'git.stashes': { params: { projectPath: string }; result: StashEntry[] }
+  // Saves working tree changes onto the stash stack.
+  'git.stashPush': {
+    params: { projectPath: string; message?: string; includeUntracked?: boolean }
+    result: GitOperation
+  }
+  // Applies a stash entry onto the working tree while keeping it on the stack.
+  'git.stashApply': {
+    params: { projectPath: string; ref: string; oid?: string }
+    result: GitOperation
+  }
+  // Applies a stash entry and removes it from the stack when it applies cleanly.
+  'git.stashPop': {
+    params: { projectPath: string; ref: string; oid?: string }
+    result: GitOperation
+  }
+  // Permanently removes a stash entry from the stack.
+  'git.stashDrop': {
+    params: { projectPath: string; ref: string; oid?: string }
+    result: GitOperation
+  }
+}
+
+export interface GitCommitActionContract {
+  // Creates a local branch at commit `from`, switching to it unless `checkout` is false.
+  'git.createBranch': {
+    params: { projectPath: string; branch: string; from: string; checkout?: boolean }
+    result: GitOperation
+  }
+  // Creates a local tag on commit `oid`, annotated when `message` is non-blank.
+  'git.createTag': {
+    params: { projectPath: string; name: string; oid: string; message?: string }
+    result: GitOperation
+  }
+  // Cherry-picks commit `oid` onto HEAD as a new commit, or stops on conflicts.
+  'git.cherryPick': {
+    params: { projectPath: string; oid: string }
+    result: GitCommitActionResult
+  }
+  // Reverts commit `oid` as a new commit, or stops on conflicts.
+  'git.revert': {
+    params: { projectPath: string; oid: string }
+    result: GitCommitActionResult
+  }
+  // Continues an in-progress cherry-pick or revert once conflicts are resolved.
+  'git.continueOperation': {
+    params: { projectPath: string; kind?: GitResumableOperation }
+    result: GitCommitActionResult
+  }
+  // Aborts an in-progress cherry-pick or revert, restoring the state before it began.
+  'git.abortOperation': {
+    params: { projectPath: string; kind?: GitResumableOperation }
+    result: GitOperation
+  }
+  // Lists files differing between commit `oid` and the working tree (including untracked files).
+  'git.compareWorkingTree': {
+    params: { projectPath: string; oid: string }
+    result: ChangedFile[]
+  }
+}
+
 export type RepositoryVisibility = 'private' | 'public'
 
 /** Per-host authentication state observed for the GitLab CLI (`glab`). */
@@ -1692,7 +1801,8 @@ export function planDefaultBranchPrSteps(
 }
 
 export interface GitDiffContract {
-  // ref null: the working tree against HEAD; otherwise ref against baseRef (or its first parent).
+  // ref null: the working tree against HEAD; otherwise ref against baseRef (or its first parent),
+  // or ref against the working tree when `toWorkingTree` is true.
   'git.fileDiff': {
     params: {
       projectPath: string
@@ -1700,6 +1810,7 @@ export interface GitDiffContract {
       oldPath: string | null
       ref: string | null
       baseRef?: string | null
+      toWorkingTree?: boolean
     }
     result: FileDiff
   }
@@ -1712,6 +1823,7 @@ export interface GitDiffContract {
       oldPath: string | null
       ref: string | null
       baseRef?: string | null
+      toWorkingTree?: boolean
     }
     result: DiffImages | null
   }

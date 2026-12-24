@@ -3856,6 +3856,174 @@ describe('computer use requests', () => {
     }
   })
 
+  it('validates commit action RPCs and rejects invalid commit ids, names, messages, and operation kinds', () => {
+    const oid = 'a'.repeat(40)
+    expect(
+      posix['git.createBranch']({
+        projectPath: '/p',
+        branch: 'feat/from-commit',
+        from: oid.slice(0, 7),
+        extra: 1,
+      }),
+    ).toEqual({
+      projectPath: '/p',
+      branch: 'feat/from-commit',
+      from: oid.slice(0, 7),
+    })
+    expect(
+      posix['git.createBranch']({
+        projectPath: '/p',
+        branch: 'feat/no-switch',
+        from: oid,
+        checkout: false,
+      }),
+    ).toEqual({
+      projectPath: '/p',
+      branch: 'feat/no-switch',
+      from: oid,
+      checkout: false,
+    })
+    rejects(() => posix['git.createBranch']({ projectPath: 'relative', branch: 'ok', from: oid }))
+    rejects(() => posix['git.createBranch']({ projectPath: '/p', branch: '-flag', from: oid }))
+    rejects(() => posix['git.createBranch']({ projectPath: '/p', branch: 'HEAD', from: oid }))
+    rejects(() => posix['git.createBranch']({ projectPath: '/p', branch: 'a..b', from: oid }))
+    rejects(() => posix['git.createBranch']({ projectPath: '/p', branch: 'ok', from: 'HEAD' }))
+    rejects(() => posix['git.createBranch']({ projectPath: '/p', branch: 'ok', from: '--all' }))
+    rejects(() => posix['git.createBranch']({ projectPath: '/p', branch: 'ok', from: 'abc' }))
+    rejects(() =>
+      posix['git.createBranch']({ projectPath: '/p', branch: 'ok', from: oid, checkout: 'no' }),
+    )
+
+    expect(posix['git.createTag']({ projectPath: '/p', name: 'v1.2.0', oid })).toEqual({
+      projectPath: '/p',
+      name: 'v1.2.0',
+      oid,
+    })
+    expect(
+      posix['git.createTag']({
+        projectPath: '/p',
+        name: 'release/v1.2.0',
+        oid: oid.slice(0, 8),
+        message: '#123 Release\n- line 2',
+      }),
+    ).toEqual({
+      projectPath: '/p',
+      name: 'release/v1.2.0',
+      oid: oid.slice(0, 8),
+      message: '#123 Release\n- line 2',
+    })
+    expect(posix['git.createTag']({ projectPath: '/p', name: 'v1.2.0', oid, message: '' })).toEqual(
+      { projectPath: '/p', name: 'v1.2.0', oid },
+    )
+    expect(
+      posix['git.createTag']({ projectPath: '/p', name: 'v1.2.0', oid, message: '   \n ' }),
+    ).toEqual({ projectPath: '/p', name: 'v1.2.0', oid })
+    rejects(() => posix['git.createTag']({ projectPath: '/p', name: '-a', oid }))
+    rejects(() => posix['git.createTag']({ projectPath: '/p', name: 'v1..2', oid }))
+    rejects(() => posix['git.createTag']({ projectPath: '/p', name: 'v1.0.lock', oid }))
+    rejects(() => posix['git.createTag']({ projectPath: '/p', name: 'v1.0', oid: 'main' }))
+    rejects(() =>
+      posix['git.createTag']({ projectPath: '/p', name: 'v1.0', oid, message: 'bad\0nul' }),
+    )
+    rejects(() =>
+      posix['git.createTag']({ projectPath: '/p', name: 'v1.0', oid, message: 'x'.repeat(65_537) }),
+    )
+    rejects(() => posix['git.createTag']({ projectPath: '/p', name: 'v1.0', oid, message: 123 }))
+
+    for (const method of ['git.cherryPick', 'git.revert'] as const) {
+      expect(posix[method]({ projectPath: '/p', oid: oid.slice(0, 7), extra: true })).toEqual({
+        projectPath: '/p',
+        oid: oid.slice(0, 7),
+      })
+      rejects(() => posix[method]({ projectPath: 'relative', oid }))
+      rejects(() => posix[method]({ projectPath: '/p', oid: '' }))
+      rejects(() => posix[method]({ projectPath: '/p', oid: '--abort' }))
+      rejects(() => posix[method]({ projectPath: '/p', oid: 'HEAD' }))
+      rejects(() => posix[method]({ projectPath: '/p', oid: `${oid}..${oid}` }))
+    }
+
+    for (const method of ['git.continueOperation', 'git.abortOperation'] as const) {
+      expect(posix[method]({ projectPath: '/p', extra: 1 })).toEqual({ projectPath: '/p' })
+      expect(posix[method]({ projectPath: '/p', kind: 'cherry-pick' })).toEqual({
+        projectPath: '/p',
+        kind: 'cherry-pick',
+      })
+      expect(posix[method]({ projectPath: '/p', kind: 'revert' })).toEqual({
+        projectPath: '/p',
+        kind: 'revert',
+      })
+      rejects(() => posix[method]({ projectPath: 'relative' }))
+      rejects(() => posix[method]({ projectPath: '/p', kind: 'rebase' }))
+      rejects(() => posix[method]({ projectPath: '/p', kind: 'merge' }))
+      rejects(() => posix[method]({ projectPath: '/p', kind: '' }))
+      rejects(() => posix[method]({ projectPath: '/p', kind: 1 }))
+    }
+
+    expect(posix['git.compareWorkingTree']({ projectPath: '/p', oid: oid.slice(0, 7) })).toEqual({
+      projectPath: '/p',
+      oid: oid.slice(0, 7),
+    })
+    rejects(() => posix['git.compareWorkingTree']({ projectPath: 'relative', oid }))
+    rejects(() => posix['git.compareWorkingTree']({ projectPath: '/p', oid: 'HEAD' }))
+    rejects(() => posix['git.compareWorkingTree']({ projectPath: '/p', oid: '--stat' }))
+
+    for (const method of ['git.fileDiff', 'git.diffImages'] as const) {
+      expect(
+        posix[method]({
+          projectPath: '/p',
+          path: 'a.txt',
+          oldPath: null,
+          ref: oid,
+          toWorkingTree: true,
+        }),
+      ).toEqual({
+        projectPath: '/p',
+        path: 'a.txt',
+        oldPath: null,
+        ref: oid,
+        toWorkingTree: true,
+      })
+      rejects(() =>
+        posix[method]({
+          projectPath: '/p',
+          path: 'a.txt',
+          oldPath: null,
+          ref: null,
+          toWorkingTree: true,
+        }),
+      )
+      rejects(() =>
+        posix[method]({
+          projectPath: '/p',
+          path: 'a.txt',
+          oldPath: null,
+          ref: oid,
+          baseRef: oid,
+          toWorkingTree: true,
+        }),
+      )
+    }
+
+    expect(
+      posix['git.createBranchWorktree']({
+        projectPath: '/p',
+        branch: 'feat/from-commit',
+        from: oid.slice(0, 7),
+      }),
+    ).toEqual({
+      projectPath: '/p',
+      branch: 'feat/from-commit',
+      from: oid.slice(0, 7),
+    })
+    rejects(() =>
+      posix['git.createBranchWorktree']({
+        projectPath: '/p',
+        branch: 'feat/from-commit',
+        from: '--all',
+      }),
+    )
+  })
+
   it('validates git.switchBranch options and git.createBranchWorktree parameters (#11087)', () => {
     expect(
       posix['git.switchBranch']({

@@ -62,6 +62,11 @@ export type GitOperationKind =
   | 'stashApply'
   | 'stashPop'
   | 'stashDrop'
+  | 'createTag'
+  | 'cherryPick'
+  | 'revert'
+  | 'continueOperation'
+  | 'abortOperation'
 
 export interface RunningOperation {
   kind: GitOperationKind
@@ -131,6 +136,14 @@ export type GitDialog =
   | {
       kind: 'dirtyConflict'
       operation: Extract<GitOperationRequest, { kind: 'switch' | 'pull' }>
+      log: string
+    }
+  | { kind: 'createTag'; oid: string; shortOid: string; subject: string }
+  | {
+      kind: 'commitOverwrite'
+      operation: 'cherryPick' | 'revert' | 'abortOperation'
+      shortOid?: string
+      files: string[]
       log: string
     }
   | { kind: 'init' }
@@ -287,6 +300,8 @@ export interface GitStore {
   selectedRepo: Record<string, string>
   /** By project, monotonically incremented after stash writes so open views reload the stash stack. */
   stashRevision: Record<string, number>
+  /** By project, monotonically incremented after commit actions so History refreshes refs/tags. */
+  graphRevision: Record<string, number>
 }
 
 export const useGitStore = create<GitStore>()(() => ({
@@ -310,6 +325,7 @@ export const useGitStore = create<GitStore>()(() => ({
   deepScan: {},
   selectedRepo: {},
   stashRevision: {},
+  graphRevision: {},
 }))
 
 /** The GitHub reference cache and tool status of `hostId` (null for this computer). */
