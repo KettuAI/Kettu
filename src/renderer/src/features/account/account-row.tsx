@@ -1,3 +1,5 @@
+import { lazySoon } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { useEffect } from 'react'
 import { Settings01Icon, UserIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -12,12 +14,15 @@ import { useAccountStore } from '@renderer/stores/account'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { setSettingsDot } from '@renderer/stores/updates'
 import { openSettings, useViewStore } from '@renderer/stores/view'
-import { AccountMenu } from './account-menu'
 import { LockButton } from './lock-button'
 import { RemoteButton } from './remote-button'
 import { identityOf } from './model'
 import { PlanRing } from './plan-ring'
 import { useSettingsAttention, useThisComputerName } from './use-account'
+
+const AccountMenu = lazySoon(() =>
+  import('./account-menu').then((module) => ({ default: module.AccountMenu })),
+)
 
 /**
  * The sidebar's account row for App Shell: who you are on one line, which opens the account menu,
@@ -94,7 +99,11 @@ export function useAccountShell(): Pick<
           )
         : undefined,
     },
-    userMenu: (close) => <AccountMenu identity={identity} close={close} />,
+    userMenu: (close) => (
+      <PartBoundary>
+        <AccountMenu identity={identity} close={close} />
+      </PartBoundary>
+    ),
     userAction: {
       icon: Settings01Icon,
       label: attention ? t('account.settingsAttention') : t('account.settings'),

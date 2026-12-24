@@ -25,6 +25,7 @@ import {
   mcpCallQuery,
   skillSource,
   publishListingText,
+  screenshotUpload,
   listingId,
   listingVersion,
   publisherHandle,
@@ -78,7 +79,6 @@ import {
   type MarketRuntimeTier,
   MARKET_ICON_TYPES,
   type MarketIconType,
-  LISTING_SCREENSHOTS,
   LOCALE_CODE,
   PIN_PATH,
   CATEGORY_SLUG,
@@ -576,12 +576,7 @@ export function marketValidators(
     },
     'market.uploadScreenshot': (params) => {
       const o = fields(params)
-      if (!MARKET_ICON_TYPES.includes(o.type as MarketIconType)) {
-        throw invalidParams('type must be image/png, image/jpeg or image/webp')
-      }
-      const data = string(o, 'data', Math.ceil((LISTING_SCREENSHOTS.bytes * 4) / 3) + 4)
-      if (!/^[A-Za-z0-9+/]+={0,2}$/.test(data)) throw invalidParams('data must be base64')
-      return { id: listingId(o), type: o.type as MarketIconType, data }
+      return { id: listingId(o), ...screenshotUpload(o) }
     },
     'market.screenshot': (params) => {
       const shot = fields(fields(params).shot)

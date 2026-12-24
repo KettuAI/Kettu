@@ -1,6 +1,13 @@
+import { lazySoon } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { useState, type ReactNode } from 'react'
 import { newSession, openProjectDialog } from '@renderer/app/actions'
-import { HostFolderDialog } from '@renderer/features/session/new-session/host-folder-dialog'
+
+const HostFolderDialog = lazySoon(() =>
+  import('@renderer/features/session/new-session/host-folder-dialog').then((module) => ({
+    default: module.HostFolderDialog,
+  })),
+)
 
 /**
  * Open project for `hostId`: this computer's asks for a folder in the system's dialog, as the menu
@@ -14,19 +21,21 @@ export function useOpenProject(hostId: string | null): { open: () => void; dialo
     open: () => (hostId === null ? void openProjectDialog() : setBrowsing(true)),
     dialog:
       hostId !== null && browsing !== null ? (
-        <HostFolderDialog
-          hostId={hostId}
-          open={browsing}
-          onOpenChange={setBrowsing}
-          onOpened={(path) => {
-            setBrowsing(false)
-            newSession(path)
-          }}
-          onNoProject={() => {
-            setBrowsing(false)
-            newSession(null, true, hostId)
-          }}
-        />
+        <PartBoundary>
+          <HostFolderDialog
+            hostId={hostId}
+            open={browsing}
+            onOpenChange={setBrowsing}
+            onOpened={(path) => {
+              setBrowsing(false)
+              newSession(path)
+            }}
+            onNoProject={() => {
+              setBrowsing(false)
+              newSession(null, true, hostId)
+            }}
+          />
+        </PartBoundary>
       ) : null,
   }
 }

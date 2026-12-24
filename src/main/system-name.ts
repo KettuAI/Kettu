@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import os from 'node:os'
-import { platformName, type Platform } from '@shared/platform'
+import { platformName, WINDOWS_11_MIN_BUILD, type Platform } from '@shared/platform'
 import { MAX_DEVICE_FIELD } from '@shared/remote/device'
 
 /** A `PRETTY_NAME` line's value, quoted or bare. */
@@ -11,16 +11,28 @@ function prettyName(text: string): string | null {
   return (quoted?.[2] ?? line) || null
 }
 
-/** The system and its version, as a host lists this computer among its devices. */
-export function systemRelease(
-  platform: Platform,
-  version: string,
-  osRelease: string | null,
-): string {
+/**
+ * Windows as its own product name says it, without the edition: the build alone does not tell a
+ * server from the Windows of the same build.
+ */
+function windowsRelease(version: string, product: string | null): string {
+  const build = Number(/^\d+\.\d+\.(\d+)/.exec(version)?.[1] ?? 0)
+  const named = /^(?:Microsoft )?Windows (Server(?: \d{4})?(?: R2)?|\d+(?:\.\d+)?)(?![\w.])/i
+  let name = named.exec(product?.trim() ?? '')?.[1] ?? ''
+  // Windows 11 can still call itself Windows 10 there.
+  if (name === '10' && build >= WINDOWS_11_MIN_BUILD) name = '11'
+  return ['Windows', name, build > 0 ? `(${build})` : ''].filter(Boolean).join(' ')
+}
+
+/**
+ * The system and its version, as a host lists this computer among its devices. `product` is what
+ * the system calls itself: the text of a Linux os-release, or the product name of Windows.
+ */
+export function systemRelease(platform: Platform, version: string, product: string | null): string {
   const trimmed = version.trim()
   if (platform === 'darwin') return trimmed ? `macOS ${trimmed}` : 'macOS'
-  if (platform === 'win32') return platformName(trimmed ? `Windows ${trimmed}` : 'Windows')
-  const release = platform === 'linux' && osRelease ? prettyName(osRelease) : null
+  if (platform === 'win32') return windowsRelease(trimmed, product)
+  const release = platform === 'linux' && product ? prettyName(product) : null
   // A distribution's name carries its version; the kernel stands in when there is none.
   if (release) return release
   const name = platform === 'linux' ? 'Linux' : platform
@@ -34,9 +46,9 @@ export function systemRelease(
 export function devicePlatform(
   platform: Platform,
   version: string,
-  osRelease: string | null,
+  product: string | null,
 ): string {
-  const formatted = platformName(systemRelease(platform, version, osRelease))
+  const formatted = platformName(systemRelease(platform, version, product))
   const capped = formatted.slice(0, MAX_DEVICE_FIELD).trim()
   return capped || platformName(platform) || platform
 }
@@ -46,42 +58,36 @@ export function systemName(
   platform: Platform,
   version: string,
   arch: string,
-  osRelease: string | null,
+  product: string | null,
 ): string {
-  const release = systemRelease(platform, version, osRelease)
+  const release = systemRelease(platform, version, product)
   const trimmedArch = arch.trim()
   if (!trimmedArch) return release
-  // Merge arch into a trailing "(<build>)" group for Windows 10/11 releases, e.g.
-  // "Windows 11 (26300, x64)", matching `platformName("Windows 10.0.26300 (x64)")`.
+  // Merge arch into a trailing "(<build>)" group on Windows, e.g. "Windows 11 (26300, x64)".
   if (platform === 'win32' && /\([^()]+\)$/.test(release)) {
     return `${release.slice(0, -1)}, ${trimmedArch})`
   }
   return `${release} (${trimmedArch})`
 }
 
-let osReleaseForRun: Promise<string | null> | null = null
+let productForRun: Promise<string | null> | null = null
 
-/** The system's name, read once per run: a Linux distribution's name comes from its os-release. */
+/** The system's name; what the system calls itself is read once per run. */
 export async function systemNameForRun(): Promise<string> {
-  osReleaseForRun ??= readOsRelease()
-  return systemName(
-    process.platform,
-    process.getSystemVersion(),
-    process.arch,
-    await osReleaseForRun,
-  )
+  productForRun ??= readProduct()
+  return systemName(process.platform, process.getSystemVersion(), process.arch, await productForRun)
 }
 
 /** The system and its version, read once per run like `systemNameForRun`. */
 export async function systemReleaseForRun(): Promise<string> {
-  osReleaseForRun ??= readOsRelease()
-  return systemRelease(process.platform, process.getSystemVersion(), await osReleaseForRun)
+  productForRun ??= readProduct()
+  return systemRelease(process.platform, process.getSystemVersion(), await productForRun)
 }
 
 /** The canonical device platform for this run, read once per run like `systemReleaseForRun`. */
 export async function devicePlatformForRun(): Promise<string> {
-  osReleaseForRun ??= readOsRelease()
-  return devicePlatform(process.platform, process.getSystemVersion(), await osReleaseForRun)
+  productForRun ??= readProduct()
+  return devicePlatform(process.platform, process.getSystemVersion(), await productForRun)
 }
 
 /** The macOS version in a SystemVersion.plist, or null when it names none. */
@@ -94,19 +100,14 @@ export function productVersion(plist: string): string | null {
  * its SystemVersion.plist, and the kernel's elsewhere, where a distribution names its own.
  */
 export async function nodeSystemNameForRun(): Promise<string> {
-  osReleaseForRun ??= readOsRelease()
-  return systemName(
-    process.platform,
-    await nodeSystemVersion(),
-    process.arch,
-    await osReleaseForRun,
-  )
+  productForRun ??= readProduct()
+  return systemName(process.platform, await nodeSystemVersion(), process.arch, await productForRun)
 }
 
 /** `systemReleaseForRun` under Node.js, read the same way as `nodeSystemNameForRun`. */
 export async function nodeSystemReleaseForRun(): Promise<string> {
-  osReleaseForRun ??= readOsRelease()
-  return systemRelease(process.platform, await nodeSystemVersion(), await osReleaseForRun)
+  productForRun ??= readProduct()
+  return systemRelease(process.platform, await nodeSystemVersion(), await productForRun)
 }
 
 async function nodeSystemVersion(): Promise<string> {
@@ -117,7 +118,15 @@ async function nodeSystemVersion(): Promise<string> {
   return productVersion(plist) ?? os.release()
 }
 
-async function readOsRelease(): Promise<string | null> {
+async function readProduct(): Promise<string | null> {
+  // Node.js reads it from the registry, as in "Windows Server 2022 Datacenter".
+  if (process.platform === 'win32') {
+    try {
+      return os.version()
+    } catch {
+      return null
+    }
+  }
   let osRelease: string | null = null
   if (process.platform === 'linux') {
     for (const path of ['/etc/os-release', '/usr/lib/os-release']) {

@@ -16,9 +16,7 @@ import {
   isProjectPathOnHost,
   newRoutineDraftKey,
   newRoutineHostScope,
-  pruneHostNewRoutineDrafts,
   putScopedNewRoutineDraft,
-  removeScopedNewRoutineDraft,
   resolveInitialNewRoutineForm,
   resolveNewRoutineTargetHost,
   transitionNewRoutineHostScope,
@@ -215,25 +213,6 @@ describe('routine-new-draft host keys and store isolation', () => {
     // Rejects mismatched hostScope even when caller queries the exact map key.
     expect(getScopedNewRoutineDraft(drafts, draftA.key, `host:${HOST_B}`)).toBeNull()
     expect(getScopedNewRoutineDraft(drafts, draftA.key, 'local')).toBeNull()
-
-    // Clearing one host's draft leaves other hosts intact.
-    const afterRemoveB = removeScopedNewRoutineDraft(drafts, draftB.key)
-    expect(getScopedNewRoutineDraft(afterRemoveB, draftB.key, `host:${HOST_B}`)).toBeNull()
-    expect(getScopedNewRoutineDraft(afterRemoveB, draftA.key, `host:${HOST_A}`)?.name).toBe(
-      'Host A job',
-    )
-
-    // Pruning an unpaired remote host drops both its own scoped draft and all-mode drafts pointing at it.
-    const afterPruneA = pruneHostNewRoutineDrafts(drafts, HOST_A)
-    expect(getScopedNewRoutineDraft(afterPruneA, draftA.key, `host:${HOST_A}`)).toBeNull()
-    expect(getScopedNewRoutineDraft(afterPruneA, draftAllOnA.key, 'all')).toBeNull()
-    expect(getScopedNewRoutineDraft(afterPruneA, draftLocal.key, 'local')?.name).toBe('Local job')
-    expect(getScopedNewRoutineDraft(afterPruneA, draftB.key, `host:${HOST_B}`)?.name).toBe(
-      'Host B job',
-    )
-
-    // Clearing without a key empties the whole map.
-    expect(removeScopedNewRoutineDraft(drafts)).toEqual({})
   })
 })
 

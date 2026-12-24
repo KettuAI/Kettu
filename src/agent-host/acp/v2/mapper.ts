@@ -73,6 +73,7 @@ import {
   normalizeUsageCost,
 } from '../mapper'
 import { parseAcpRetryUpdate } from '../agy-stream-retry'
+import { withoutRepeatedReply } from '../repeated-replies'
 import type { V2TerminalTracker } from './terminals'
 
 class Output implements MapperOutput {
@@ -391,11 +392,15 @@ function mapMessageChunk(
 ): void {
   const existingId = findMessageEntryId(ctx, kind, chunk.messageId)
   const existing = existingId ? ctx.thread.byId[existingId] : undefined
-  const text = acp.ContentBlock.isText(chunk.content) ? chunk.content.text : null
-  const isText = text !== null
+  let text = acp.ContentBlock.isText(chunk.content) ? chunk.content.text : null
+  if (text !== null && kind === 'agent' && !ctx.replaying) {
+    const shown = existing?.kind === 'agent' ? existing : null
+    text = withoutRepeatedReply(text, shown, chunk.messageId, ctx.scope)
+    if (text === null) return
+  }
 
   if (existing && existing.kind === kind) {
-    if (isText) {
+    if (text !== null) {
       if (text !== '') {
         out.patches.push({ op: 'entry.appendText', id: existing.id, text })
       }
@@ -415,7 +420,7 @@ function mapMessageChunk(
     return
   }
 
-  if (kind === 'thought' && !isText) {
+  if (kind === 'thought' && text === null) {
     out.effects.push({
       kind: 'ignored',
       variant: 'agent_thought_chunk',
@@ -431,7 +436,7 @@ function mapMessageChunk(
       kind: 'agent',
       id,
       markdown: text ?? '',
-      attachments: isText ? [] : [mapV2ContentRef(chunk.content)],
+      attachments: text === null ? [mapV2ContentRef(chunk.content)] : [],
       streaming,
       ...(streaming ? { at: ctx.now } : {}),
     })
