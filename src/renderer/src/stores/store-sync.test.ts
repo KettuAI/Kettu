@@ -17934,6 +17934,103 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
+  describe('model chips of a message that comes back (#10629)', () => {
+    type Ref = import('@shared/model-mentions').ModelMentionRef
+    const ref = (id: string, modelId: string): Ref => ({
+      kind: 'model',
+      id,
+      agentId: 'claude-code',
+      agentName: 'Claude Code',
+      harnessId: 'claude-code',
+      modelId,
+      modelName: modelId.toUpperCase(),
+      effort: 'high',
+      effortLabel: 'High',
+      mode: 'default',
+      modeLabel: 'Ask',
+    })
+
+    const setUp = async (sessionId: string) => {
+      const actions = await import('@renderer/app/actions')
+      const drafts = await import('@renderer/features/session/composer/drafts')
+      const chips = await import('@renderer/features/session/composer/model-mentions')
+      const shared = await import('@shared/model-mentions')
+      const message = (modelId: string): UserContent[] => [
+        {
+          type: 'text',
+          text: shared.serializeModelMentionsPrompt(`请让 [[model:x]] 检查 ${modelId}`, [
+            ref('x', modelId),
+          ]),
+        },
+      ]
+      /** The draft with each chip as the model it stands for. */
+      const read = (draft = sessionId) =>
+        drafts
+          .readDraft(draft)
+          .replace(
+            /\[\[model:([^\]]+)\]\]/g,
+            (_, id) =>
+              `<${chips.draftModelMentions(draft).find((item) => item.id === id)?.modelId}>`,
+          )
+      return { actions, drafts, chips, message, read }
+    }
+
+    it('come back from the queue, each with its own model', async () => {
+      const h = await setUp('chips-queue')
+      hostMock.mockResolvedValue(undefined)
+      for (const model of ['one', 'two']) {
+        const content = h.message(model)
+        await h.actions.editQueuedMessage('chips-queue', { id: model, content }, null)
+      }
+      expect(h.read()).toBe('请让 <one> 检查 one\n\n请让 <two> 检查 two')
+      expect(h.chips.draftModelMentions('chips-queue')).toHaveLength(2)
+      expect(h.chips.draftModelMentions('chips-queue')).toContainEqual(
+        expect.objectContaining({ ...ref('x', 'two'), id: expect.any(String) }),
+      )
+      expect(h.drafts.readDraftModelMentions('chips-queue')).toHaveLength(2)
+    })
+
+    it('come back when a sent message is edited, beside those of the draft', async () => {
+      const h = await setUp('chips-edit')
+      h.chips.setDraftModelMentions('chips-edit', [ref('m1', 'own')])
+      h.drafts.writeDraft('chips-edit', 'and [[model:m1]]')
+      hostMock.mockResolvedValue({ content: h.message('sent') })
+      await h.actions.editFromMessage('chips-edit', 'u1')
+      expect(h.read()).toBe('请让 <sent> 检查 sent\n\nand <own>')
+    })
+
+    it('come back when the host returns a message, which a retry still clears', async () => {
+      const h = await setUp('chips-returned')
+      const content = h.message('back')
+      hostMock.mockImplementation((method: string) =>
+        Promise.resolve(
+          method === 'sessions.takeReturned'
+            ? [{ sessionId: 'chips-returned', content }]
+            : undefined,
+        ),
+      )
+      await h.actions.takeReturnedMessages('chips-returned')
+      expect(h.read()).toBe('请让 <back> 检查 back')
+
+      const [part] = content
+      h.actions.clearReturnedDraft('chips-returned', part?.type === 'text' ? part.text : '', [])
+      expect(h.drafts.readDraft('chips-returned')).toBe('')
+      expect(h.chips.draftModelMentions('chips-returned')).toEqual([])
+    })
+
+    it('come back when a new session does not start', async () => {
+      const h = await setUp('unused')
+      hostMock.mockImplementation((method: string) =>
+        method === 'sessions.create'
+          ? Promise.reject(new Error('start failed'))
+          : Promise.resolve(undefined),
+      )
+      await h.actions.createSession('claude-code', '/code/chips', null, h.message('new'))
+      const draft = h.drafts.newSessionDraftId({ projectPath: '/code/chips' })
+      expect(h.read(draft)).toBe('请让 <new> 检查 new')
+    })
+  })
+
   describe('editFromMessage and putBackRewound draft quote & metadata restore (#7143)', () => {
     const ART_SPEC = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D8'
     const ART_OLD = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D9'

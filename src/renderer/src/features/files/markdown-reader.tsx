@@ -66,6 +66,7 @@ import {
 import { host } from '@renderer/lib/host'
 import { onThemeStyleChange } from '@renderer/lib/theme-style'
 import { resetTocWidth, setTocWidth, useTocWidth } from '@renderer/stores/toc-width'
+import { blockElement, shownBlockElements } from '@renderer/viewers/document/block-elements'
 import {
   codeBlockHeads,
   codeHighlight,
@@ -425,14 +426,15 @@ export default function MarkdownReader({
     measureBlockMetrics.current = () => {
       const scroller = box.current
       if (!scroller || editor.isDestroyed) return []
-      const children = editor.view.dom.children
-      const count = Math.min(children.length, lineRanges.length)
+      const elements = shownBlockElements(editor.view)
+      const count = Math.min(elements.length, lineRanges.length)
       if (count === 0) return []
       const scrollerRect = scroller.getBoundingClientRect()
       const scrollTop = scroller.scrollTop
       const metrics: PreviewBlockMetric[] = []
       for (let i = 0; i < count; i++) {
-        const el = children[i] as HTMLElement
+        const el = elements[i]
+        if (!el) continue
         const rect = el.getBoundingClientRect()
         const [startLine, endLine] = lineRanges[i]!
         metrics.push({
@@ -577,10 +579,9 @@ export default function MarkdownReader({
   const resolveHeadingElement = useCallback(
     (heading: MarkdownHeading): HTMLElement | null => {
       if (editor.isDestroyed) return null
-      const childIdx = blockIndexByOffset.get(heading.from)
-      if (childIdx === undefined) return null
-      const el = editor.view.dom.children[childIdx]
-      return el instanceof HTMLElement ? el : null
+      const blockIndex = blockIndexByOffset.get(heading.from)
+      if (blockIndex === undefined) return null
+      return blockElement(editor.view, blockIndex)
     },
     [editor, blockIndexByOffset],
   )
