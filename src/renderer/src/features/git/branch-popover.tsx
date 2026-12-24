@@ -599,7 +599,7 @@ function ToPullSection({
   return (
     <section className="kg-pop__sec">
       <div className="kg-pop__sh">
-        <b className="font-semibold text-primary">{t('pane.commits.toPull')}</b>
+        <b className="font-semibold text-primary">{t('popover.toPull')}</b>
         <span className="text-tertiary tabular">{behind}</span>
         <span className="flex-1" />
         {diverged ? (
@@ -711,7 +711,7 @@ function NotPushedSection({
   return (
     <section className="kg-pop__sec">
       <div className="kg-pop__sh">
-        <b className="font-semibold text-primary">{t('pane.commits.notPushed')}</b>
+        <b className="font-semibold text-primary">{t('popover.notPushed')}</b>
         {unpushedCount > 0 && <span className="text-tertiary tabular">{unpushedCount}</span>}
         <span className="flex-1" />
         {!diverged &&

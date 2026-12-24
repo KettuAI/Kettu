@@ -53,6 +53,7 @@ const BranchPopover = lazySoon(() =>
 export function BranchTrayTag({ projectPath }: { projectPath: string }) {
   const { t } = useTranslation('git')
   const status = useGitStore((s) => s.status[projectPath])
+  const pr = useGitStore((s) => s.currentPr[projectPath] ?? null)
   if (!status?.repo) return null
   return (
     <span
@@ -61,7 +62,7 @@ export function BranchTrayTag({ projectPath }: { projectPath: string }) {
       role="img"
       aria-label={branchLabel(status, t)}
     >
-      <BranchSummary status={status} />
+      <BranchSummary status={status} pr={pr} />
     </span>
   )
 }

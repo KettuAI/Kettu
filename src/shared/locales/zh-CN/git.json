@@ -130,6 +130,8 @@
     "switchBranch": "切换分支",
     "fromBase": "从 {{base}} 分出",
     "changes": "更改",
+    "toPull": "待拉取",
+    "notPushed": "未推送",
     "commit": "提交…",
     "onBranch": "此分支上",
     "copyPath": "复制路径",

@@ -137,6 +137,8 @@
     "switchBranch": "Switch branch",
     "fromBase": "from {{base}}",
     "changes": "Changes",
+    "toPull": "To pull",
+    "notPushed": "Not pushed",
     "commit": "Commit…",
     "onBranch": "On this branch",
     "copyPath": "Copy path",
