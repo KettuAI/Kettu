@@ -412,6 +412,10 @@ export type DocTarget =
       baseRef?: string | null
       /** Pull/merge request URL when this diff belongs to a PR's changed files list. */
       prUrl?: string
+      /** Target branch name of the PR/MR shown on the left side of split diffs. */
+      prBase?: string
+      /** Source branch name of the PR/MR shown on the right side of split diffs. */
+      prHead?: string
       /** The same file as the project names it, or null when it lies outside the project. */
       projectFile: string | null
       /** Repository root when viewing a diff from a sub-repository or added repository folder. */

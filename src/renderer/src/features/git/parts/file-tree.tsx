@@ -23,6 +23,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { isMod } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { GitSection } from './bar'
+import { GIT_MENU_CLASS } from './menu'
 import { LineCounts } from './counts'
 import {
   buildVisibleRows,
@@ -820,6 +821,7 @@ export function GitFileTree({
             sideOffset={0}
             align="start"
             alignOffset={4}
+            className={GIT_MENU_CLASS}
           >
             {menuState.multiFiles && renderMultiContextMenu
               ? renderMultiContextMenu(menuState.multiFiles, () => setMenuOpen(false))

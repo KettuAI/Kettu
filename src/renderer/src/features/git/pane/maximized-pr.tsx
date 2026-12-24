@@ -112,7 +112,7 @@ function focusPrColumn(container: HTMLElement | null, col: 'pr-list' | 'pr-detai
     col === 'pr-list'
       ? (region.querySelector<HTMLElement>('.kg-row[data-selected] .kg-row__main') ??
         region.querySelector<HTMLElement>('.kg-row__main'))
-      : (region.querySelector<HTMLElement>('[data-diff-scroller], .ksd-viewport') ??
+      : (region.querySelector<HTMLElement>('[data-diff-scroller], .ksd__viewport') ??
         region.querySelector<HTMLElement>('button, [tabindex]') ??
         region)
   target?.focus({ preventScroll: true })
@@ -302,6 +302,8 @@ function MaximizedPrSplit({
       ref: headRef,
       baseRef,
       prUrl: pr.url,
+      prBase: pr.base,
+      prHead: pr.head,
       projectFile,
       preview: true,
       ...(repoPath ? { repoPath } : {}),
@@ -314,6 +316,8 @@ function MaximizedPrSplit({
     headRef,
     isSubRepo,
     pr.url,
+    pr.base,
+    pr.head,
     repoRoot,
     status.projectPath,
   ])
@@ -384,11 +388,13 @@ function MaximizedPrSplit({
           fromPanel: true,
           baseRef,
           prUrl: pr.url,
+          prBase: pr.base,
+          prHead: pr.head,
           panelProjectPath,
         })
       }
     },
-    [baseRef, canOpenLocalDiff, headRef, panelProjectPath, pr.url, status],
+    [baseRef, canOpenLocalDiff, headRef, panelProjectPath, pr.url, pr.base, pr.head, status],
   )
 
   const handleContainerKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
@@ -632,16 +638,14 @@ function MaximizedPrSplit({
             status={status}
             panelProjectPath={panelProjectPath}
             pr={pr}
-            onBack={() =>
-              setSelection(orderedFiles[0] ? { kind: 'file', file: orderedFiles[0] } : null)
-            }
+            onSelectFile={(file) => setSelection({ kind: 'file', file })}
             onHandOff={onHandOff}
           />
         ) : activeSelection?.kind === 'check' ? (
-          <div className="flex min-h-0 flex-1 flex-col overflow-auto p-5">
-            <div className="flex items-center gap-2">
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <header className="flex h-9 shrink-0 items-center gap-2 border-b border-(--git-line) px-3">
               <Glyph icon={CancelCircleIcon} size={16} className="shrink-0 text-danger" />
-              <h4 className="min-w-0 flex-1 truncate text-ui font-semibold text-primary">
+              <h4 className="min-w-0 flex-1 truncate text-control font-medium text-primary">
                 {activeSelection.item.name}
               </h4>
               {activeSelection.item.url && (
@@ -652,14 +656,16 @@ function MaximizedPrSplit({
                   onClick={(event) => openExternal(activeSelection.item.url!, event)}
                 />
               )}
+            </header>
+            <div className="min-h-0 flex-1 overflow-auto p-4">
+              {activeSelection.item.output ? (
+                <pre className="overflow-auto rounded-md border border-(--git-line) bg-(--bg-code-block) p-3 font-mono text-code-sm leading-relaxed whitespace-pre-wrap text-secondary">
+                  {activeSelection.item.output}
+                </pre>
+              ) : (
+                <p className="text-small text-tertiary">{t('pane.pr.checkState.failing')}</p>
+              )}
             </div>
-            {activeSelection.item.output ? (
-              <pre className="mt-3 overflow-auto rounded-md border border-(--git-line) bg-(--bg-code-block) p-3 font-mono text-code-sm leading-relaxed whitespace-pre-wrap text-secondary">
-                {activeSelection.item.output}
-              </pre>
-            ) : (
-              <p className="mt-3 text-small text-tertiary">{t('pane.pr.checkState.failing')}</p>
-            )}
           </div>
         ) : diffTab ? (
           <DiffPreview

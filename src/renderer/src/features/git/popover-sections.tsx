@@ -27,6 +27,7 @@ import { GitContextMenu } from './parts/context-menu'
 import { pointAnchor, type PointAnchor } from './parts/context-menu-anchor'
 import { GitRowMain } from './parts/list'
 import { gitRowsGlide } from './parts/list-rows'
+import { GIT_MENU_CLASS } from './parts/menu'
 import { POPOVER_COMMITS_SHOWN } from './popover-model'
 
 /** Compact 24 px split button for a popover section header (action + dropdown menu). */
@@ -78,7 +79,7 @@ export function PopoverSplitButton({
         >
           <Glyph icon={ArrowDown01Icon} size={12} />
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className={menuWidth}>
+        <DropdownMenuContent align="end" className={cn(GIT_MENU_CLASS, menuWidth)}>
           {children}
         </DropdownMenuContent>
       </DropdownMenu>

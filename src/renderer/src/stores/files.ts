@@ -180,6 +180,10 @@ export interface DiffTarget {
   baseRef?: string | null
   /** Pull/merge request URL when this diff belongs to a PR's changed files list. */
   prUrl?: string
+  /** Target branch name of the PR/MR shown on the left side of split diffs. */
+  prBase?: string
+  /** Source branch name of the PR/MR shown on the right side of split diffs. */
+  prHead?: string
   /** The same file as the Files pane names it, or null when it lies outside the project. */
   projectFile: string | null
   /** Repository root when viewing a diff from a sub-repository or added repository folder. */
@@ -2828,7 +2832,18 @@ export function reloadOpenDiff(projectPath: string, target: DiffTarget): Promise
  * `preview` open the preview tab's place, else a new tab.
  */
 export function openDiff(projectPath: string, target: DiffTarget, options?: OpenDocOptions): void {
-  const { path, oldPath, ref, baseRef, prUrl, projectFile, repoPath, toWorkingTree } = target
+  const {
+    path,
+    oldPath,
+    ref,
+    baseRef,
+    prUrl,
+    prBase,
+    prHead,
+    projectFile,
+    repoPath,
+    toWorkingTree,
+  } = target
   const tab: Extract<DocTab, { kind: 'diff' }> = {
     kind: 'diff',
     id: diffId(target),
@@ -2838,6 +2853,8 @@ export function openDiff(projectPath: string, target: DiffTarget, options?: Open
     ...(toWorkingTree ? { toWorkingTree: true } : {}),
     ...(baseRef && { baseRef }),
     ...(prUrl && { prUrl }),
+    ...(prBase && { prBase }),
+    ...(prHead && { prHead }),
     projectFile,
     ...(repoPath && { repoPath }),
     preview: options?.preview ?? false,

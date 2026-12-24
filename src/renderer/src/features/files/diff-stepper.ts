@@ -66,7 +66,7 @@ export function useDiffFiles(
   steps: boolean,
   onNavigateFile?: (file: ChangedFile) => void,
 ): DiffFiles {
-  const { path, ref, baseRef, prUrl, repoPath, toWorkingTree } = diff
+  const { path, ref, baseRef, prUrl, prBase, prHead, repoPath, toWorkingTree } = diff
   const repository = repoPath ?? projectPath
   const isPrDiff = !!prUrl && !!baseRef && ref !== null
   const status = useGitStore((s) => s.status[repository])
@@ -158,6 +158,8 @@ export function useDiffFiles(
           fromPanel: true,
           ...(baseRef && { baseRef }),
           ...(prUrl && { prUrl }),
+          ...(prBase && { prBase }),
+          ...(prHead && { prHead }),
           ...(comparingWorkingTree && { toWorkingTree: true }),
           ...(repoPath && { panelProjectPath: projectPath }),
         })
@@ -185,6 +187,8 @@ export function useDiffFiles(
     ref,
     baseRef,
     prUrl,
+    prBase,
+    prHead,
     isPrDiff,
     repoPath,
     projectPath,

@@ -72,13 +72,26 @@ export function PrFilesView({
           fromPanel: true,
           baseRef,
           prUrl: pr.url,
+          prBase: pr.base,
+          prHead: pr.head,
           panelProjectPath,
         })
         return
       }
       openSessionLink(filesUrl, sessionId)
     },
-    [canOpenLocalDiff, status, headRef, baseRef, pr.url, panelProjectPath, filesUrl, sessionId],
+    [
+      canOpenLocalDiff,
+      status,
+      headRef,
+      baseRef,
+      pr.url,
+      pr.base,
+      pr.head,
+      panelProjectPath,
+      filesUrl,
+      sessionId,
+    ],
   )
 
   return (

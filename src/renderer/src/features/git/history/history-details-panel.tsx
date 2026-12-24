@@ -1,9 +1,12 @@
 import { memo, useCallback, useMemo, useState } from 'react'
+import { parseDiffFromFile } from '@pierre/diffs'
 import { useTranslation } from 'react-i18next'
+import { customCodeLanguageFromFilePath } from '@shared/code-language'
 import type { BranchGraphCommit, ChangedFile, GitStatus } from '@shared/git'
 import { Button } from '@renderer/components/ui/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
-import { Diff } from '@renderer/features/session/markdown'
+import { FilesDiff } from '@renderer/features/files/files-diff'
+import { parseUnifiedFileDiff } from '@renderer/features/session/markdown/structured-diff'
 import { cn } from '@renderer/lib/utils'
 import { openChangeDiff } from '../open-change-diff'
 import { prepareInlineDiff } from '../pane/inline-diff-model'
@@ -239,6 +242,31 @@ function CommitFilePreview({
   const { t } = useTranslation('git')
   const { data, error, retry } = useCommitFileDiff(projectPath, oid, file, true, baseRef)
   const view = useMemo(() => prepareInlineDiff(file, data, error), [file, data, error])
+  const fileDiff = useMemo(() => {
+    if (view.kind !== 'diff') return null
+    if (view.patch) {
+      return parseUnifiedFileDiff(file.path, view.patch, file.oldPath)
+    }
+    const lang = customCodeLanguageFromFilePath(file.path)
+    const isDeleted = file.status === 'deleted' || data?.newText === null
+    if (isDeleted) {
+      return parseDiffFromFile(
+        { name: file.path, contents: view.oldText ?? '', ...(lang ? { lang } : {}) },
+        null,
+      )
+    }
+    if (view.oldText === null) {
+      return parseDiffFromFile(null, {
+        name: file.path,
+        contents: view.newText,
+        ...(lang ? { lang } : {}),
+      })
+    }
+    return parseDiffFromFile(
+      { name: file.path, contents: view.oldText, ...(lang ? { lang } : {}) },
+      { name: file.path, contents: view.newText, ...(lang ? { lang } : {}) },
+    )
+  }, [data?.newText, file.oldPath, file.path, file.status, view])
 
   if (view.kind === 'loading') {
     return (
@@ -266,7 +294,7 @@ function CommitFilePreview({
     )
   }
 
-  if (view.kind !== 'diff') {
+  if (view.kind !== 'diff' || !fileDiff) {
     const message =
       view.kind === 'binary'
         ? t('pane.changes.binary')
@@ -303,15 +331,12 @@ function CommitFilePreview({
       tabIndex={-1}
       className="min-h-0 flex-1 overflow-auto overscroll-contain outline-none"
     >
-      <Diff
-        path={file.path}
-        oldPath={file.oldPath}
-        oldText={view.oldText}
-        newText={view.newText}
-        patch={view.patch}
-        overflow="scroll"
-        layout="unified"
-        className="git-inline-diff kg-det__diff"
+      <FilesDiff
+        fileDiff={fileDiff}
+        diffStyle="unified"
+        selectable={false}
+        twoNumbers={false}
+        className="kg-det__diff"
       />
       {(view.partial || view.truncated) && (
         <div className="flex items-center justify-between gap-2 border-t border-(--git-line) bg-(--git-bar) px-3 py-1.5 text-small text-tertiary">

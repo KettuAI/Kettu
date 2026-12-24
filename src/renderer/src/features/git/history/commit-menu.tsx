@@ -130,6 +130,7 @@ export function CommitContextMenuItems({
       <DropdownMenuItem
         disabled={!availability.createBranch.enabled}
         title={branchTitle}
+        data-multiline={branchReason ? '' : undefined}
         onClick={() => onCreateBranch(primary)}
       >
         <Glyph icon={GitBranchIcon} size={14} />
@@ -153,6 +154,7 @@ export function CommitContextMenuItems({
         disabled={!availability.cherryPick.enabled}
         title={cherryPickReason ?? undefined}
         data-commit-action="cherry-pick"
+        data-multiline={cherryPickReason ? '' : undefined}
         onClick={() => onCherryPick(commits)}
       >
         <Glyph
@@ -171,6 +173,7 @@ export function CommitContextMenuItems({
         disabled={!availability.revert.enabled}
         title={revertReason ?? undefined}
         data-commit-action="revert"
+        data-multiline={revertReason ? '' : undefined}
         onClick={() => onRevert(commits)}
       >
         <Glyph

@@ -10,6 +10,7 @@ import {
 import { Glyph } from '@renderer/features/shell/glyph'
 import { cn } from '@renderer/lib/utils'
 import { GitIconButton } from '../parts/button'
+import { GIT_MENU_CLASS } from '../parts/menu'
 
 export interface HistoryScopePickerProps {
   scope: HistoryScope
@@ -41,7 +42,7 @@ export function HistoryScopePicker({ scope, onScopeChange, className }: HistoryS
         <span>{currentLabel}</span>
         <Glyph icon={UnfoldMoreIcon} size={12} className="shrink-0 text-tertiary" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-44">
+      <DropdownMenuContent align="end" className={cn(GIT_MENU_CLASS, 'w-44')}>
         <DropdownMenuItem onClick={() => onScopeChange('branch')}>
           <span className="flex-1">{t('pane.history.thisBranch')}</span>
           {scope === 'branch' && (

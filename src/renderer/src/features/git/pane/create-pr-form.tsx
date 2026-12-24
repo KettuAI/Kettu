@@ -51,6 +51,7 @@ import { normalizeRepoPathKey } from '@renderer/stores/project-repos'
 import { panelSession } from '@renderer/stores/view'
 import { GitBar } from '../parts/bar'
 import { GitButton, GitIconButton } from '../parts/button'
+import { GIT_MENU_CLASS } from '../parts/menu'
 import { showCreatedPr } from '../steps'
 import { lastLine, pullRequestHead, pushRequest, pushTargetOf } from '../sync'
 import { checkSelection, notIncluded, tickedFiles, type CommitSelection } from './commit-selection'
@@ -137,7 +138,7 @@ export function PrCreateHeaderTools({ status }: { status: GitStatus }) {
           </span>
           <Glyph icon={UnfoldMoreIcon} size={12} className="shrink-0 text-tertiary" />
         </SelectTrigger>
-        <SelectContent>
+        <SelectContent className={GIT_MENU_CLASS}>
           <SelectGroup>
             {choices.map((name) => (
               <SelectItem key={name} value={name}>

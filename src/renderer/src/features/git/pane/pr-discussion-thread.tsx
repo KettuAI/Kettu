@@ -14,10 +14,11 @@ import type {
 import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
 import { openSessionLink, useLinkSessionId } from '@renderer/features/session/open-link'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { shortAgo } from '@renderer/lib/format'
+import { mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isMod } from '@renderer/lib/platform'
+import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { GitButton, GitIconButton } from '../parts/button'
 import { PrCommentMarkdown } from './pr-comment-markdown'
@@ -74,6 +75,7 @@ export function PrDiscussionThread({
   className,
 }: PrDiscussionThreadProps) {
   const { t } = useTranslation(['git', 'common'])
+  const now = useNow()
   const sessionId = useLinkSessionId()
   const hostId = hostOfPath(projectPath)
   const draftKey = discussionDraftKey(projectPath, prUrl, thread.id)
@@ -241,7 +243,7 @@ export function PrDiscussionThread({
       <div className="kg-disc__comments">
         {thread.comments.map((comment) => {
           const name = authorDisplay(comment, t('pane.pr.discussions.unknownAuthor'))
-          const when = comment.createdAt > 0 ? shortAgo(comment.createdAt) : ''
+          const when = comment.createdAt > 0 ? mediumAgo(comment.createdAt, now) : ''
           const exactTime =
             comment.createdAt > 0 ? new Date(comment.createdAt).toLocaleString() : undefined
           return (

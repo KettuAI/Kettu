@@ -1492,7 +1492,67 @@
   background: var(--bg-surface);
   padding-block: calc(4px * var(--spacing-scale));
 }
+/* Compact 26 px menus for Git dropdowns, submenus, selects, and context menus only. */
+.kg-menu {
+  --row-height: var(--git-row-height);
+  border-radius: calc(9px * var(--ui-scale));
+  padding: calc(4px * var(--spacing-scale));
+}
+.kg-menu [data-slot='select-group'] {
+  padding: 0;
+}
+.kg-menu
+  :is(
+    [data-slot$='menu-item'],
+    [data-slot$='sub-trigger'],
+    [data-slot$='checkbox-item'],
+    [data-slot$='radio-item'],
+    [data-slot='select-item']
+  ) {
+  min-height: var(--git-row-height);
+  gap: calc(8px * var(--spacing-scale));
+  padding-block: calc(3px * var(--spacing-scale));
+  border-radius: var(--git-row-radius);
+}
+/* Disabled items with a second reason line and multi-line merge options keep natural height. */
+.kg-menu
+  :is(
+    [data-slot$='menu-item'],
+    [data-slot$='sub-trigger'],
+    [data-slot$='checkbox-item'],
+    [data-slot$='radio-item']
+  )[data-multiline] {
+  padding-block: calc(5px * var(--spacing-scale));
+}
+.kg-menu
+  :is(
+    [data-slot$='menu-item'],
+    [data-slot$='sub-trigger'],
+    [data-slot$='checkbox-item'],
+    [data-slot$='radio-item']
+  )
+  > svg:not([class*='size-']) {
+  width: calc(14px * var(--ui-scale));
+  height: calc(14px * var(--ui-scale));
+}
+.kg-menu > span[aria-hidden]:not([data-menu-thumb]) {
+  border-radius: var(--git-row-radius);
+}
+.kg-menu [data-slot$='menu-separator'] {
+  margin-block: calc(4px * var(--spacing-scale));
+  margin-inline: calc(8px * var(--spacing-scale));
+  background: var(--git-line);
+}
+.kg-menu [data-slot$='menu-label'] {
+  height: calc(24px * var(--ui-scale));
+  font-size: var(--text-caption);
+  font-weight: var(--weight-semibold);
+}
+
 .kg-det__diff {
+  --diffs-light-bg: var(--bg-surface);
+  --diffs-dark-bg: var(--bg-surface);
+  --diffs-bg-separator-override: var(--git-bar);
   --diffs-font-size: calc(11px * var(--ui-scale));
   --diffs-line-height: calc(18px * var(--ui-scale));
 }

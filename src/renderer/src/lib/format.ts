@@ -129,6 +129,35 @@ export function mediumAgo(at: number, now = Date.now()): string {
   return ago(at, now) ?? format().monthDay.format(at)
 }
 
+const pad2 = (n: number): string => String(n).padStart(2, '0')
+
+/**
+ * Commit time for the maximized History table: relative minutes/hours today ("20 min ago",
+ * "5 h ago"), yesterday with 24-hour clock ("Yesterday 20:33" / "昨天 20:33"), month-day and
+ * clock earlier this year ("12-23 16:03"), and full year-month-day and clock in prior years.
+ */
+export function commitTableTime(at: number, now = Date.now()): string {
+  const days = daysBefore(at, now)
+  const date = new Date(at)
+  const hhmm = `${pad2(date.getHours())}:${pad2(date.getMinutes())}`
+  if (days === 0) {
+    const delta = now - at
+    if (delta >= 0) {
+      if (delta < MINUTE) return i18n.t('time.justNow')
+      if (delta < HOUR) return i18n.t('time.minAgo', { count: Math.floor(delta / MINUTE) })
+      return i18n.t('time.hAgo', { count: Math.floor(delta / HOUR) })
+    }
+  }
+  if (days === 1) {
+    return i18n.t('time.yesterdayAt', { time: hhmm })
+  }
+  const mmdd = `${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`
+  if (date.getFullYear() === new Date(now).getFullYear()) {
+    return `${mmdd} ${hhmm}`
+  }
+  return `${date.getFullYear()}-${mmdd} ${hhmm}`
+}
+
 /** Calendar days from `now` to a reset at `at`, rounded since a day across a DST change is not 24 hours. */
 function daysAhead(at: number, now: number): number {
   const day = (t: number): number => new Date(t).setHours(0, 0, 0, 0)

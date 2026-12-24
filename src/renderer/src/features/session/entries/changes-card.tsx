@@ -52,6 +52,7 @@ import { useLocalWslDistroForPath } from '@renderer/features/files/wsl-local'
 import { openGitPane } from '@renderer/features/git/pane/open-pane'
 import { commitActionLabel } from '@renderer/features/git/parts/commit-action-meta'
 import { CommitSplitButton } from '@renderer/features/git/parts/commit-split-button'
+import { LineCounts } from '@renderer/features/git/parts/counts'
 import { findBotWorkSessionForRepo } from '@renderer/features/bots/bot-open-targets'
 import { useDeletedGitPaths } from '@renderer/features/git/use-git-data'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
@@ -506,7 +507,7 @@ export const ChangesCard = memo(function ChangesCard({
                 · {t('changes.repositories', { count: grouping.repositoryCount })}
               </span>
             )}
-            {totals && <Counts insertions={totals.insertions} deletions={totals.deletions} />}
+            {totals && <LineCounts insertions={totals.insertions} deletions={totals.deletions} />}
             {undone && <span className="ks-changes__undone">{t('changes.undone')}</span>}
           </button>
           {!botWork && (
@@ -618,7 +619,7 @@ export const ChangesCard = memo(function ChangesCard({
             <Icon icon={ArrowDown01Icon} size={14} />
           </span>
           <b>{t('changes.files', { count: changes.length })}</b>
-          {totals && <Counts insertions={totals.insertions} deletions={totals.deletions} />}
+          {totals && <LineCounts insertions={totals.insertions} deletions={totals.deletions} />}
           {undone && <span className="ks-changes__undone">{t('changes.undone')}</span>}
         </button>
         <span className="ks-changes__actions">
@@ -870,7 +871,7 @@ function ChangeGroupSection({
                 · {t('changes.groupFiles', { count: group.items.length })}
               </span>
               {groupTotals && (
-                <Counts insertions={groupTotals.insertions} deletions={groupTotals.deletions} />
+                <LineCounts insertions={groupTotals.insertions} deletions={groupTotals.deletions} />
               )}
             </span>
           )}
@@ -944,15 +945,6 @@ function ChangeGroupSection({
         </CollapsibleContent>
       </Collapsible>
     </div>
-  )
-}
-
-function Counts({ insertions, deletions }: { insertions: number; deletions: number }) {
-  return (
-    <span className="ks-changes__counts tabular">
-      <span className="ks-add">+{insertions}</span>
-      <span className="ks-del">−{deletions}</span>
-    </span>
   )
 }
 
@@ -1033,7 +1025,7 @@ function ChangeRow({
         <span className="ks-file__dir">{shown.slice(0, cut)}</span>
         {shown.slice(cut)}
       </span>
-      {stats && <Counts insertions={stats.insertions} deletions={stats.deletions} />}
+      {stats && <LineCounts insertions={stats.insertions} deletions={stats.deletions} columns />}
     </CollapsibleTrigger>
   )
   const row = pages ? (

@@ -23,6 +23,7 @@ import { setCommitAction, useCommitAction } from '@renderer/stores/git-commit-ac
 import { GitButton } from './button'
 import { gitButtonClass } from './button-class'
 import { COMMIT_ACTION_ICON, commitActionLabel } from './commit-action-meta'
+import { GIT_MENU_CLASS } from './menu'
 
 export interface CommitSplitButtonProps {
   /** Repository path used to read and persist the per-project remembered commit action. */
@@ -133,7 +134,8 @@ export function CommitSplitButton({
         key={action}
         disabled={!availability.enabled}
         data-commit-action={action}
-        className={cn(reasonText && 'items-start py-1.5')}
+        data-multiline={reasonText ? '' : undefined}
+        className={cn(reasonText && 'items-start')}
         onClick={() => choose(action)}
       >
         <Glyph icon={COMMIT_ACTION_ICON[action]} className={cn(reasonText && 'mt-0.5')} />
@@ -186,7 +188,11 @@ export function CommitSplitButton({
         >
           <Glyph icon={ArrowDown01Icon} size={12} />
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-64" data-commit-split-content="">
+        <DropdownMenuContent
+          align="end"
+          className={cn(GIT_MENU_CLASS, 'w-64')}
+          data-commit-split-content=""
+        >
           {PRIMARY_ITEMS.map(renderItem)}
           <DropdownMenuSeparator />
           {renderItem('amend')}
