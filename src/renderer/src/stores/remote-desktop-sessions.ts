@@ -33,7 +33,7 @@ import {
   type RemoteDesktopVideoPacket,
   type RemoteDesktopViewerError,
 } from '@shared/remote-desktop'
-import type { RemoteDesktopOwnClipboard } from '@shared/remote-desktop-clipboard'
+import { writesElsewhere, type RemoteDesktopOwnClipboard } from '@shared/remote-desktop-clipboard'
 import { ViewerClipboard, type ClipboardNotice } from '@shared/remote-desktop-viewer-clipboard'
 import { errorMessage } from '@renderer/lib/host'
 import {
@@ -495,14 +495,16 @@ const PAGE_CLIPBOARD: RemoteDesktopOwnClipboard = {
   write: async (text) => navigator.clipboard.writeText(text),
 }
 
-const deviceClipboard = (): RemoteDesktopOwnClipboard =>
-  window.kettu.remoteDesktop.clipboard ?? PAGE_CLIPBOARD
+function deviceClipboard(): RemoteDesktopOwnClipboard {
+  const own = window.kettu.remoteDesktop.clipboard
+  return own ? { read: own.read, write: writesElsewhere(own.write) } : PAGE_CLIPBOARD
+}
 
 function clipboardOf(entry: () => ManagedSession): ViewerClipboard {
   return new ViewerClipboard({
     own: {
       read: async () => deviceClipboard().read(),
-      write: async (text) => deviceClipboard().write(text),
+      write: async (text, signal) => deviceClipboard().write(text, signal),
     },
     send: (part) => entry().binary?.send(part),
     type: (event) => sendInputNow(entry(), event),

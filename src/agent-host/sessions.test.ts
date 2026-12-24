@@ -57,6 +57,7 @@ import {
   type RequeuedMessage,
   type SessionOptions,
   type SessionTarget,
+  type UpstreamSync,
 } from './connection'
 import { Diagnostics } from './diagnostics'
 import { createExec } from './git/exec'
@@ -87,6 +88,7 @@ import {
   CONTINUE_COLD_CACHE_MIN_CONTEXT_TOKENS,
   CONTINUE_STAGGER_MS,
 } from './sessions/constants'
+import { withMissingUpstream } from './sessions/missing-upstream'
 import { entryHolds } from './sessions/thread-activity'
 import { fallbackTitle } from './sessions/titles'
 import { opensWithCommand } from './sessions/prompt-queue'
@@ -47098,8 +47100,8 @@ describe('session lifecycle transition serialization (#6331, #6332, #6333)', () 
         point?: { messageId: string; text: string; occurrence: number },
       ) => Promise<{ sessionId: string; config: ConfigOption[] }>
       closeSessionImpl?: (acpId: string) => Promise<void>
-      deleteSessionImpl?: (acpId: string) => Promise<void>
-      archiveSessionImpl?: (acpId: string) => Promise<void>
+      deleteSessionImpl?: (acpId: string) => Promise<UpstreamSync>
+      archiveSessionImpl?: (acpId: string) => Promise<UpstreamSync>
       onPrompt?: (acpId: string, text: string, target: SessionTarget | null, seq: number) => void
     } = {},
   ) {
@@ -47136,7 +47138,7 @@ describe('session lifecycle transition serialization (#6331, #6332, #6333)', () 
       },
       deleteSession: async (acpId: string) => {
         deletedSessions.push(acpId)
-        await options.deleteSessionImpl?.(acpId)
+        return options.deleteSessionImpl?.(acpId)
       },
       ...(options.archiveSessionImpl
         ? { archiveSession: options.archiveSessionImpl, unarchiveSession: async () => {} }
@@ -48783,6 +48785,25 @@ describe('session lifecycle transition serialization (#6331, #6332, #6333)', () 
     )
     await sessions.shutdown()
   })
+
+  it.each(['archive', 'delete'] as const)(
+    'goes through with %s, and says so, when the agent has nothing of the session (#10640)',
+    async (action) => {
+      const missing = async () => 'missing' as const
+      const harness = makeFakeLifecycleHarness({
+        deleteSessionImpl: missing,
+        archiveSessionImpl: missing,
+      })
+      const { sessions } = manager({}, { agents: harness.agents })
+      await sessions.load()
+      const { id } = await sessions.create({ agentId: 'pi', projectPath: dir })
+      const outcome = await withMissingUpstream(() => sessions[action](id))
+      expect(outcome).toEqual({ notFoundIn: ['Pi'] })
+      if (action === 'delete') expect(sessions.has(id)).toBe(false)
+      else expect(sessions.summary(id).archivedAt).not.toBeNull()
+      await sessions.shutdown()
+    },
+  )
 
   it('still takes messages for a sub-session the archive leaves in the list (#9258)', async () => {
     const gate = deferred()

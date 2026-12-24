@@ -19,6 +19,7 @@ import {
 import {
   HANDLE,
   LISTING_ABOUT_CHARS,
+  LISTING_SCREENSHOTS,
   PUBLISH_LIMITS,
   VERSION,
   toHandle,
@@ -1050,6 +1051,21 @@ async function readSmall(
 }
 
 /**
+ * The screenshots a first publish shows, as the service finds them: those the listing file names,
+ * from the folder or from `.kettu`, else the images in `.kettu/screenshots`.
+ */
+function folderScreenshots(files: readonly CheckedFile[], named: string[] | undefined): string[] {
+  const paths = new Set(files.map((file) => file.path))
+  if (named) {
+    return named.map((at) => (!paths.has(at) && paths.has(`.kettu/${at}`) ? `.kettu/${at}` : at))
+  }
+  return [...paths]
+    .filter((at) => /^\.kettu\/screenshots\/[^/]+\.(?:png|jpe?g|webp)$/i.test(at))
+    .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
+    .slice(0, LISTING_SCREENSHOTS.max)
+}
+
+/**
  * The listing's text as `.kettu/listing.json` gives it over the manifest: its name, one line,
  * category, tags and languages, then what keeps that text from a first publish.
  */
@@ -1072,7 +1088,7 @@ function readListing(check: FolderCheck, file: CheckedFile | undefined): void {
   }
   check.listing = {
     examples: listing?.examples ?? null,
-    screenshots: listing?.screenshots ?? [],
+    screenshots: folderScreenshots(check.files, listing?.screenshots),
     icon: listing?.icon ?? null,
     homepage: listing?.homepage ?? null,
     license: listing?.license ?? null,

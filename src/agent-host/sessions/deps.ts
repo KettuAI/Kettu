@@ -52,6 +52,7 @@ import type { Attachments } from '../attachments'
 import type { AgentManager } from '../agents'
 import type { AgentConnection, McpServer, SessionOptions } from '../connection'
 import type { Diagnostics } from '../diagnostics'
+import type { McpProblem } from '../host/mcp-problems'
 import type { McpTransports } from '../marketplace/servers'
 import type { SessionSkill } from '../marketplace/skill-tools'
 import type { CommandNeeds } from '../commands/format'
@@ -101,6 +102,7 @@ import type {
   AntigravitySessionUsageTarget,
   AntigravitySubagentUsageTarget,
 } from '../usage/antigravity-subagents'
+import type { GivenTools } from './tool-reminders'
 import type { UsageRow } from '../usage/model'
 
 export interface SessionTimings {
@@ -206,7 +208,8 @@ export interface SessionEvents {
   patches(batch: PatchBatch, portIds: readonly string[], legacy?: () => PatchBatch): void
   /** To every port, or to `portIds` alone for a prepared session. */
   summary(summary: SessionSummary, portIds?: readonly string[], rev?: number): void
-  removed(sessionId: string, portIds?: readonly string[], rev?: number): void
+  /** To every port. `prepared`: it was one window's alone and never listed. */
+  removed(sessionId: string, rev?: number, prepared?: boolean): void
   /** Sessions archived or deleted: what belongs to them outside this host, their terminals, ends. */
   ended(sessionIds: string[]): void
   /**
@@ -297,6 +300,8 @@ export interface SessionMcp {
    * tools are not known. A server that left the library keeps the tools it last had here.
    */
   toolNames?(sessionId: string): ReadonlyMap<string, readonly string[] | null>
+  /** The library servers, or tools of theirs, that the session's agent does not have, and why. */
+  problems?(sessionId: string): McpProblem[]
   /** The session left memory, closed, released or deleted: its token ends. */
   detached(sessionId: string): void
   /**
@@ -304,6 +309,8 @@ export interface SessionMcp {
    * request from its agent; `null` when the session has no active own-server grant.
    */
   hasConnected?(sessionId: string): boolean | null
+  /** Kettu's tools as the session's agent has them now; null for one that was given none. */
+  given?(sessionId: string): GivenTools | null
   toolsChanged?(sessionId: string): void
   turnEnded(sessionId: string): void
   /**

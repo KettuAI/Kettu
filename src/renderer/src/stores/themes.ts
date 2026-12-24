@@ -33,6 +33,8 @@ interface ThemesStore {
   revision: number
   /** Active light/dark code theme ids (bundled, lifted, package JSON, or built-in). */
   codeThemes: CodeThemes
+  /** Counts the changes of the shown theme's own CSS, which comes after its tokens. */
+  cssChanges: number
 }
 
 export const useThemesStore = create<ThemesStore>()(() => ({
@@ -43,6 +45,7 @@ export const useThemesStore = create<ThemesStore>()(() => ({
   shownId: null,
   revision: 0,
   codeThemes: DEFAULT_CODE_THEMES,
+  cssChanges: 0,
 }))
 
 /** The longest the first render waits for the parts a theme draws itself. */
@@ -78,6 +81,12 @@ function loadCssParser(): Promise<CssParser> {
   return cssParser
 }
 
+/** Puts the theme's own CSS in place, or takes it away, before anyone is told. */
+function showThemeCss(css: string): void {
+  if (!applyCustomThemeStyle(css)) return
+  useThemesStore.setState(({ cssChanges }) => ({ cssChanges: cssChanges + 1 }))
+}
+
 async function syncActivePackageRuntime(
   state: ThemesState,
   shownId: string | null,
@@ -95,7 +104,7 @@ async function syncActivePackageRuntime(
   const cssPromise = (async () => {
     if (safeMode || !shownId || !shown) {
       appliedCssThemeId = null
-      applyCustomThemeStyle('')
+      showThemeCss('')
       return
     }
     try {
@@ -108,7 +117,7 @@ async function syncActivePackageRuntime(
       if (generation !== syncGeneration) return
       if (!rawCss) {
         appliedCssThemeId = shownId
-        applyCustomThemeStyle('')
+        showThemeCss('')
         return
       }
       const { collectThemeCssAssetRefs, keepTextOffTrust, rewriteThemeCssUrls } =
@@ -124,12 +133,12 @@ async function syncActivePackageRuntime(
       if (generation !== syncGeneration) return
       const rewritten = rewriteThemeCssUrls(rawCss, (asset) => resolvedMap.get(asset) ?? null)
       appliedCssThemeId = shownId
-      applyCustomThemeStyle(keepTextOffTrust(rewritten))
+      showThemeCss(keepTextOffTrust(rewritten))
     } catch {
       // Keep already-applied CSS intact on a transient read error for the same active theme.
       if (generation === syncGeneration && appliedCssThemeId !== shownId) {
         appliedCssThemeId = null
-        applyCustomThemeStyle('')
+        showThemeCss('')
       }
     }
   })()
@@ -395,13 +404,14 @@ export async function initThemes(): Promise<void> {
 
 /**
  * Calls `listener` once the colors the tokens give may have changed: another color mode on
- * <html>, or another theme. For code that takes colors as values, such as xterm.js.
+ * <html>, another theme, or that theme's own CSS, which comes a little later. For code that takes
+ * colors as values, such as xterm.js.
  */
 export function onColorsChange(listener: () => void): () => void {
   const observer = new MutationObserver(listener)
   observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
   const unsubscribe = useThemesStore.subscribe((state, previous) => {
-    if (state.shown !== previous.shown) listener()
+    if (state.shown !== previous.shown || state.cssChanges !== previous.cssChanges) listener()
   })
   return () => {
     observer.disconnect()

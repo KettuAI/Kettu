@@ -1,3 +1,5 @@
+import { lazySoon } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import {
   Fragment,
   useCallback,
@@ -53,12 +55,12 @@ import {
   ContextMenuTrigger,
 } from '@renderer/components/ui/context-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { AccountMenu } from '@renderer/features/account/account-menu'
 import { LockButton } from '@renderer/features/account/lock-button'
 import { identityOf } from '@renderer/features/account/model'
 import { PlanRing } from '@renderer/features/account/plan-ring'
 import { RemoteButton } from '@renderer/features/account/remote-button'
 import { useSettingsAttention, useThisComputerName } from '@renderer/features/account/use-account'
+import { useHasSessionDraft } from '@renderer/features/session/composer/drafts'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { useNarrowWindow } from '@renderer/features/shell/narrow'
 import type { SidebarPageEntry } from '@renderer/features/slots/sidebar-slot'
@@ -84,6 +86,7 @@ import {
   setSidebarPanelOpen,
   useViewStore,
 } from '@renderer/stores/view'
+import { barItems, useBarTabStop } from './bar-tab-stop'
 import { InsecureMark } from './insecure-card'
 import { HiddenPagesMenu } from './nav-menu'
 import { useSidebarNavModel, type SidebarNavModel } from './sidebar-nav'
@@ -96,6 +99,12 @@ import {
   togglePageVisibility,
 } from './sidebar-pages'
 import { SortableGroup, SortableList } from './sortable-list'
+
+const AccountMenu = lazySoon(() =>
+  import('@renderer/features/account/account-menu').then((module) => ({
+    default: module.AccountMenu,
+  })),
+)
 
 const MASK = '\u2022'.repeat(8)
 
@@ -313,9 +322,10 @@ function ActivityNewSessionButton({ nav, tabIndex }: { nav: SidebarNavModel; tab
   const { t } = useTranslation('sidebar')
   const [menuOpen, setMenuOpen] = useState(false)
   const shortcut = formatShortcut('Mod+N')
-  const title = nav.hasNewSessionDraft ? t('activityBar.resumeDraft') : nav.labels.newSession
+  const hasDraft = useHasSessionDraft(nav.newSessionDraftKey)
+  const title = hasDraft ? t('activityBar.resumeDraft') : nav.labels.newSession
   const ariaLabel = `${title} ${shortcut}`
-  const badge = resolveNewSessionBadge(nav.hasNewSessionDraft)
+  const badge = resolveNewSessionBadge(hasDraft)
   const isCurrent = nav.active === 'newSession'
   const draw = useActivityDrawing()
 
@@ -707,7 +717,11 @@ function ActivityAccountButton({ tabIndex }: { tabIndex: number }) {
         side="right"
         className="ui-as-user-pop kettu-ab-pop kettu-ab-account-pop"
       >
-        {open && <AccountMenu identity={identity} close={close} />}
+        {open && (
+          <PartBoundary>
+            <AccountMenu identity={identity} close={close} />
+          </PartBoundary>
+        )}
       </Popover>
     </span>
   )
@@ -776,7 +790,8 @@ export function ActivityBar() {
   const nav = useSidebarNavModel()
   const usageDetail = useUsageTooltipText()
   const barRef = useRef<HTMLElement>(null)
-  const [focusedItem, setFocusedItem] = useState<string>('newSession')
+  // One roving Tab stop across all buttons in the bar.
+  const tabStop = useBarTabStop(barRef, 'newSession')
   const [dragPreview, setDragPreview] = useState<{ from: number; to: number } | null>(null)
 
   const signalsInput = useMemo<ActivityPageSignalsInput>(
@@ -825,7 +840,7 @@ export function ActivityBar() {
     ) {
       return
     }
-    const items = Array.from(barRef.current?.querySelectorAll<HTMLElement>('[data-ab-item]') ?? [])
+    const items = barRef.current ? barItems(barRef.current) : []
     if (items.length === 0) return
     const at = items.indexOf(document.activeElement as HTMLElement)
     let next = at
@@ -836,29 +851,8 @@ export function ActivityBar() {
     const target = items[next]
     if (!target) return
     event.preventDefault()
-    const key = target.dataset.abItem
-    if (key) setFocusedItem(key)
     target.focus()
   }
-
-  // Keep a single roving Tab stop across all buttons in the bar.
-  const tabStop = useMemo(() => {
-    const valid = new Set<string>([
-      'newSession',
-      'sessions',
-      ...visibleKeys,
-      ...(nav.hiddenPages.length > 0 ? ['more'] : []),
-      'insecure',
-      'lockWeb',
-      'planRing',
-      'remoteAccess',
-      'account',
-      'settings',
-    ])
-    if (valid.has(focusedItem)) return focusedItem
-    if (nav.active && valid.has(nav.active)) return nav.active
-    return 'newSession'
-  }, [focusedItem, nav.active, nav.hiddenPages.length, visibleKeys])
 
   const tabIndexOf = (id: string) => (tabStop === id ? 0 : -1)
   const isDragging = dragPreview !== null
@@ -870,11 +864,6 @@ export function ActivityBar() {
       className="kettu-ab-bar"
       aria-label={t('activityBar.navLabel')}
       onKeyDown={handleKeyDown}
-      onFocus={(event) => {
-        const key = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-ab-item]')
-          ?.dataset.abItem
-        if (key) setFocusedItem(key)
-      }}
     >
       <div className="kettu-ab-bar__top">
         <ActivityNewSessionButton nav={nav} tabIndex={tabIndexOf('newSession')} />

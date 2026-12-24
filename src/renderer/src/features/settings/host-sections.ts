@@ -15,7 +15,7 @@ import {
   useViewStore,
   type SettingsPart,
 } from '@renderer/stores/view'
-import { settingsPlace } from '@shared/settings-catalog'
+import { settingsPlace } from '@shared/settings-places'
 import { windowHost } from '@renderer/stores/window-host'
 
 /** The sections that belong to a host, which the host picker switches. */
