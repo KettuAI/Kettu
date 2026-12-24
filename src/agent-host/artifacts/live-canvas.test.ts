@@ -339,6 +339,7 @@ describe('concurrent frame arrangement and agent frame writes', () => {
       ],
       notes: [],
     }
+    const events: { ports: string[]; event: CanvasEvent }[] = []
     const store = new ArtifactStore({
       threads: threads.store,
       contentDir: path.join(folder, 'content'),
@@ -346,7 +347,7 @@ describe('concurrent frame arrangement and agent frame writes', () => {
       changed: () => {},
       version: () => {},
       activity: () => {},
-      canvas: () => {},
+      canvas: (ports, event) => events.push({ ports: [...ports], event }),
       canvasQuietMs: 60_000,
       canvasRetryMs: 60_000,
     })
@@ -388,7 +389,7 @@ describe('concurrent frame arrangement and agent frame writes', () => {
       }
       return { version: found.version.version, doc: parsed, html }
     }
-    return { id, folder, store, agentUpdate, readHead }
+    return { id, folder, store, events, agentUpdate, readHead }
   }
 
   it('merges user pending move, add, tidy, and delete with an agent edit to another frame (user first)', async () => {
@@ -580,5 +581,37 @@ describe('concurrent frame arrangement and agent frame writes', () => {
     await store.canvases.apply(id, [{ op: 'set', id: 'pa', key: 'x', value: 340 }], 'client', 5)
     await store.canvases.flush(id)
     expect((await readHead()).version).toBe(2)
+  })
+
+  it('emits savedSeq only when user pending ops actually save, not when an agent version arrives first', async () => {
+    const { id, folder, store, events, readHead } = await multiFrameFixture()
+    const { seq: moveSeq } = await store.canvases.apply(
+      id,
+      [{ op: 'set', id: 'pa', key: 'x', value: 180 }],
+      'client',
+      1,
+    )
+    events.length = 0
+
+    // Agent lands v2 directly while user's move is still pending.
+    await store.write({
+      id,
+      baseVersion: 1,
+      project: folder,
+      author: 's1',
+      note: 'agent edit',
+      pages: 3,
+      changes: [{ path: 'b.html', data: Buffer.from('<h1>Agent v2</h1>') }],
+    })
+    // Wait a tick for versioned() to reload and broadcast sendDoc.
+    await store.canvases.state(id)
+    expect(events.some(({ event }) => event.savedSeq !== undefined)).toBe(false)
+
+    // Now flush user's pending move: must emit savedSeq >= moveSeq with savedVersion = 3.
+    await store.canvases.flush(id)
+    expect((await readHead()).version).toBe(3)
+    const savedEvent = events.findLast(({ event }) => event.savedSeq !== undefined)?.event
+    expect(savedEvent).toMatchObject({ savedVersion: 3 })
+    expect(savedEvent!.savedSeq).toBeGreaterThanOrEqual(moveSeq)
   })
 })

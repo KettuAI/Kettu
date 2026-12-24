@@ -45,6 +45,7 @@ import {
   TIGHT_PX,
   tierOf,
   useShell,
+  type BarSave,
   type FoldedZoom,
   type ShellValue,
   type Slot,
@@ -170,6 +171,7 @@ export function ArtifactShell({
   const wasLeftPoppedRef = useRef(false)
   const [width, setWidth] = useState(0)
   const [foldedZoom, setFoldedZoom] = useState<FoldedZoom | null>(null)
+  const [barSave, setBarSave] = useState<BarSave | null>(null)
   const full = where === 'main' || expanded
   const [targets, setTargets] = useState<Record<Slot, HTMLElement | null>>(NO_SHELL.targets)
   const [cards, setCards] = useState<{ left: HTMLElement | null; right: HTMLElement | null }>(
@@ -419,6 +421,8 @@ export function ArtifactShell({
       leftCard: hasLeft ? { shown: leftShown, popped: leftPops, setShown: setLeft } : null,
       foldedZoom,
       setFoldedZoom,
+      barSave,
+      setBarSave,
     }),
     [
       where,
@@ -438,6 +442,7 @@ export function ArtifactShell({
       hasLeft,
       setLeft,
       foldedZoom,
+      barSave,
     ],
   )
 

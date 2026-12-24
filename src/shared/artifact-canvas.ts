@@ -58,4 +58,8 @@ export interface CanvasEvent {
   doc?: CanvasDoc
   version?: number
   unsaved?: CanvasUnsaved | null
+  /** Highest canvas `seq` included in the host's completed save of user edits. */
+  savedSeq?: number
+  /** Version written for `savedSeq`, or `null` when pending ops cancelled back to base. */
+  savedVersion?: number | null
 }

@@ -5,9 +5,11 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import type { IconSvgElement } from '@hugeicons/react'
 import {
+  Alert02Icon,
   ArrowDown01Icon,
   ArrowLeft01Icon,
   ArrowRight01Icon,
+  CheckmarkCircle02Icon,
   Comment01Icon,
   Download04Icon,
   LeftToRightListDashIcon,
@@ -16,6 +18,7 @@ import {
   Search01Icon,
   Share08Icon,
   SquareArrowExpand01Icon,
+  Undo02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ComponentData } from '@shared/theme-components/catalog'
@@ -166,7 +169,7 @@ function Bar(props: BarProps) {
   const { where, kind, title, switcher, onBack, place, version, historyOpen, onVersion } = props
   const { presence, presenceItems, onChat, onPresent, onOpenMain, share, exporting, menu } = props
   const { t } = useTranslation(['artifacts', 'common'])
-  const { tier, tight: narrow, leftCard, foldedZoom } = useShell()
+  const { tier, tight: narrow, leftCard, foldedZoom, barSave } = useShell()
   const actions = useSlotActions('artifact.action', props.slot)
   const now = useNow()
   const [sharing, setSharing] = useState(false)
@@ -350,35 +353,83 @@ function Bar(props: BarProps) {
             <BarButton icon={ArrowLeft01Icon} label={backLabel} onClick={onBack} />
           )}
           {name}
-          {version && versionWords && (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <button
-                    type="button"
-                    aria-pressed={historyOpen}
-                    aria-label={
-                      version.unseen
-                        ? `${t('viewer.versionChip', { version: version.number })}, ${version.unseen}`
-                        : t('viewer.versionChip', { version: version.number })
+          {version &&
+            versionWords &&
+            (() => {
+              const activeSave = version.of === null ? barSave : null
+              if (activeSave?.save.state === 'failed') {
+                const failed = activeSave.save
+                return (
+                  <span className="avs-ver-failed" role="alert" title={failed.error}>
+                    <Icon icon={Alert02Icon} size={16} stroke={1.9} />
+                    <span>{failed.text ?? t('edit.notSaved')}</span>
+                    {failed.retry !== false && (
+                      <button
+                        type="button"
+                        className="avs-btn avs-ver-retry"
+                        onClick={activeSave.onRetry}
+                      >
+                        {t('viewer.retry')}
+                      </button>
+                    )}
+                  </span>
+                )
+              }
+              const save = activeSave?.save ?? null
+              const saveFullText =
+                save?.state === 'pending'
+                  ? t('edit.saving')
+                  : save?.state === 'saved'
+                    ? t('edit.saved', { version: save.version })
+                    : save?.state === 'undone'
+                      ? t('edit.undone', { version: save.version })
+                      : null
+              const saveText =
+                save && saveFullText
+                  ? wide
+                    ? saveFullText
+                    : save.state === 'pending'
+                      ? versionShort
+                      : t('viewer.version', { version: save.version })
+                  : null
+              return (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <button
+                        type="button"
+                        aria-pressed={historyOpen}
+                        aria-label={
+                          saveFullText ??
+                          (version.unseen
+                            ? `${t('viewer.versionChip', { version: version.number })}, ${version.unseen}`
+                            : t('viewer.versionChip', { version: version.number }))
+                        }
+                        data-tone={save ? undefined : (versionTone ?? undefined)}
+                        data-save={save?.state}
+                        onClick={onVersion}
+                        className="avs-btn avs-ver"
+                      />
                     }
-                    data-tone={versionTone ?? undefined}
-                    onClick={onVersion}
-                    className="avs-btn avs-ver"
-                  />
-                }
-              >
-                <span>{versionWords}</span>
-                {version.unseen && <span aria-hidden className="avs-dot" />}
-              </TooltipTrigger>
-              <TooltipContent>
-                {version.unseen ??
-                  (version.at !== null && !fit.time
-                    ? `${t('viewer.history')} · ${longAgo(version.at, now)}`
-                    : t('viewer.history'))}
-              </TooltipContent>
-            </Tooltip>
-          )}
+                  >
+                    {save?.state === 'pending' && <span aria-hidden className="avs-ver__dot" />}
+                    {save?.state === 'saved' && (
+                      <Icon icon={CheckmarkCircle02Icon} size={16} stroke={1.9} />
+                    )}
+                    {save?.state === 'undone' && <Icon icon={Undo02Icon} size={16} stroke={1.9} />}
+                    <span>{saveText ?? versionWords}</span>
+                    {!save && version.unseen && <span aria-hidden className="avs-dot" />}
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    {saveFullText ??
+                      version.unseen ??
+                      (version.at !== null && !fit.time
+                        ? `${t('viewer.history')} · ${longAgo(version.at, now)}`
+                        : t('viewer.history'))}
+                  </TooltipContent>
+                </Tooltip>
+              )
+            })()}
           {/* Beside the modes only where they are not centred, on their far side: who comes and
               goes then moves neither them nor the tools. */}
           {tier !== 'wide' && faces && <span className="avs-bar__faces">{faces}</span>}

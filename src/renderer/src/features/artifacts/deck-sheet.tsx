@@ -75,7 +75,6 @@ import { sheetSave } from './sheet-save'
 import { useSheetUnsaved } from './unsaved'
 import { CLIENT } from './viewer-edits'
 import { RowMarks } from './row-marks'
-import { SaveChip } from './tool-parts'
 import { FrameLink } from './frame-link'
 import { useModeKeys } from './mode-keys'
 import { isEditable } from './keys'
@@ -93,7 +92,7 @@ import {
   type DockTool,
 } from './viewer-dock'
 import { ViewerSlot } from './viewer-shell'
-import { useShell } from './viewer-shell-context'
+import { useBarSave, useShell } from './viewer-shell-context'
 import { useCardGlide } from './card-room'
 import { WriterTag } from './viewer-states'
 import './document-sheet.css'
@@ -1400,7 +1399,7 @@ function DeckTools({
   compare: CompareSwitch | null
 }) {
   const { t } = useTranslation('artifacts')
-  const { tier } = useShell()
+  useBarSave(save ? sheetSave(save, t) : null, onRetry)
   const undoOff = !save?.undo || save.state === 'saving' || !linked
   const undoNow = { label: t('doc.undo'), icon: Undo02Icon, disabled: undoOff }
   const shapes: MenuItem[] = (
@@ -1439,17 +1438,6 @@ function DeckTools({
           group: 'save',
           node: <DockButton {...undoNow} onClick={onUndo} />,
           more: [{ ...undoNow, onSelect: onUndo }],
-        },
-        save && {
-          id: 'save',
-          group: 'save',
-          node: (
-            <SaveChip
-              save={sheetSave(save, t)}
-              compact={tier !== 'wide' && save.state !== 'failed'}
-              onRetry={onRetry}
-            />
-          ),
         },
         ...(inserting
           ? [

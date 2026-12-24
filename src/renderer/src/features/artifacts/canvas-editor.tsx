@@ -18,6 +18,7 @@ import type { ArtifactDoing, ArtifactFocus } from '@shared/artifacts'
 import { CANVAS_BLANK_PAGE_HASH } from '@shared/artifact-canvas'
 import type { PageKey } from '@shared/artifact-runtime/page-messages'
 import { countCards, roomBeside, type SideCards } from '@shared/artifact-fit'
+import { isFocusWithinArtifactViewer } from '@shared/artifact-left-card-focus'
 import { bringIntoSight } from '@shared/artifact-sight'
 import { whollyChanged } from '@shared/artifact-change-walk'
 import type { Box, CanvasPage } from '@shared/canvas-doc'
@@ -31,7 +32,8 @@ import {
 import { AgentCursorStyles, AgentPointer } from '@renderer/components/affect/agent-cursors'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
-import { toast, undoToast } from '@renderer/components/ui/toast'
+import { dismissToast, toast, undoToast } from '@renderer/components/ui/toast'
+import type { ToastId } from '@renderer/components/affect/toaster'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { useHostHas } from '@renderer/lib/host-features'
 import { cameraGlide, openGlide, viewerCard } from '@renderer/lib/motion'
@@ -50,6 +52,7 @@ import {
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import {
   between,
+  fitBox,
   landOn,
   livePages,
   NAME_MIN_WIDTH,
@@ -177,6 +180,12 @@ function fitLabels(layer: HTMLElement | undefined, z: number): void {
   }
 }
 
+const SPACE_CONTROL_SELECTOR =
+  'button, a[href], summary, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="option"], [role="radio"], [role="checkbox"], [role="switch"], [role="tab"], [role="treeitem"]'
+
+const ARROW_WIDGET_SELECTOR =
+  '[role="tree"], [role="radiogroup"], [role="tablist"], [role="separator"]'
+
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false
   if (
@@ -187,6 +196,14 @@ function isEditableTarget(target: EventTarget | null): boolean {
     return true
   }
   return false
+}
+
+function isSpaceControlTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && Boolean(target.closest(SPACE_CONTROL_SELECTOR))
+}
+
+function isArrowWidgetTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && Boolean(target.closest(ARROW_WIDGET_SELECTOR))
 }
 
 type DragState =
@@ -219,6 +236,7 @@ type DragState =
       sy: number
       start: { x: number; y: number }
       prior: string[]
+      beforeMarquee: string[]
       moved: boolean
       lastKey: string
     }
@@ -318,7 +336,7 @@ export const CanvasEditor = memo(function CanvasEditor({
 }) {
   const { t } = useTranslation('artifacts')
   const doc = canvas.doc
-  const { insets, tier, cards, open } = useShell()
+  const { where, insets, tier, cards, open } = useShell()
   const activeCanvas = useViewerState(artifactId, (s) => s.page)
   const selection = useViewerState(artifactId, (s) => s.selection)
   const focused = useViewerState(artifactId, (s) => s.opened)
@@ -393,6 +411,7 @@ export const CanvasEditor = memo(function CanvasEditor({
   const marqueeRef = useRef<HTMLDivElement>(null)
   const pendingFlipRef = useRef<ReadonlyMap<string, { x: number; y: number }> | null>(null)
   const fitAfterTidyRef = useRef(false)
+  const deleteToastsRef = useRef(new Map<number, ToastId>())
   const camera = useRef<Camera>({ x: 0, y: 0, z: 1 })
   const view = useRef<Size>({ width: 0, height: 0 })
   /** Tells the viewer where the frame an agent writes lies from the view; set once pages are laid out. */
@@ -578,6 +597,11 @@ export const CanvasEditor = memo(function CanvasEditor({
     [layout, top],
   )
   const land = useCallback(() => moveTo(landing(), true), [landing, moveTo])
+  const fitAllTidied = useCallback(() => {
+    if (!layout?.bounds || layout.bounds.width === 0) return
+    const beside = roomBeside(countCards(null, covered.current.open), sideRoom(view.current.width))
+    moveTo(fitBox(layout.bounds, view.current, top, OPEN_BOTTOM, beside.left, beside.right), false)
+  }, [layout, top, moveTo])
   // A view still fitted as its size changes goes on fitting the way it did.
   const refit = useCallback(() => place(landing(counted.current), true), [landing, place])
   useLayoutEffect(() => {
@@ -1056,17 +1080,38 @@ export const CanvasEditor = memo(function CanvasEditor({
       if (readOnly) return
       const targets = subsetIds ? pages.filter((p) => subsetIds.includes(p.id)) : pages
       if (targets.length < 2) return
+      const wholePage = !subsetIds || targets.length === pages.length
       const aspect = view.current.height > 0 ? view.current.width / view.current.height : 1.5
       const plan = buildTidyOps(targets, aspect)
       if (plan.ops.length === 0) {
-        if (!subsetIds) land()
+        if (wholePage) fitAllTidied()
         return
       }
       pendingFlipRef.current = plan.movedFrom
-      if (!subsetIds) fitAfterTidyRef.current = true
+      if (wholePage) fitAfterTidyRef.current = true
       canvas.apply(plan.ops)
     },
-    [readOnly, pages, canvas, land],
+    [readOnly, pages, canvas, fitAllTidied],
+  )
+
+  // Dismiss any delete toast as soon as its deletion step is undone via Cmd+Z or another control.
+  useEffect(() => {
+    const off = canvas.onStepUndone((stepId) => {
+      const toastId = deleteToastsRef.current.get(stepId)
+      if (toastId !== undefined) {
+        deleteToastsRef.current.delete(stepId)
+        dismissToast(toastId)
+      }
+    })
+    return off
+  }, [canvas])
+
+  useEffect(
+    () => () => {
+      for (const toastId of deleteToastsRef.current.values()) dismissToast(toastId)
+      deleteToastsRef.current.clear()
+    },
+    [],
   )
 
   const deleteFrames = useCallback(
@@ -1092,10 +1137,10 @@ export const CanvasEditor = memo(function CanvasEditor({
       if (deletable.length === 0) return
       const delIds = deletable.map((p) => p.id)
       const delSet = new Set(delIds)
-      canvas.apply(buildDeleteOps(delIds))
+      const stepId = canvas.apply(buildDeleteOps(delIds))
       setSelection(shownSelection.filter((id) => !delSet.has(id)))
       if (focused && delSet.has(focused)) setFocused(null)
-      undoToast(
+      const toastId = undoToast(
         {
           title:
             deletable.length === 1
@@ -1105,11 +1150,16 @@ export const CanvasEditor = memo(function CanvasEditor({
         {
           label: t('board.undo'),
           onClick: () => {
-            canvas.undo()
-            setSelection(delIds)
+            if (stepId !== null && canvas.undoStep(stepId)) setSelection(delIds)
+          },
+        },
+        {
+          onDismiss: () => {
+            if (stepId !== null) deleteToastsRef.current.delete(stepId)
           },
         },
       )
+      if (stepId !== null) deleteToastsRef.current.set(stepId, toastId)
     },
     [
       doc,
@@ -1161,11 +1211,12 @@ export const CanvasEditor = memo(function CanvasEditor({
     }
     if (fitAfterTidyRef.current) {
       fitAfterTidyRef.current = false
-      land()
+      fitAllTidied()
     }
-  }, [pages, land])
+  }, [pages, fitAllTidied])
 
-  // Keyboard shortcuts for Edit mode on the whole canvas: Undo/Redo, Delete, Select all, Nudge, Space-pan.
+  // Keyboard shortcuts for Edit mode on the whole canvas: Undo/Redo, Delete, Select all, Nudge,
+  // Esc-cancel drag, and Space-pan. Strictly scoped to focus within this artifact viewer.
   useEffect(() => {
     if (!arrangeMode) {
       spaceHeldRef.current = false
@@ -1173,9 +1224,40 @@ export const CanvasEditor = memo(function CanvasEditor({
       return
     }
     const onWinKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing || event.keyCode === 229) return
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
       if (!stage.current || stage.current.offsetParent === null) return
-      if (isEditableTarget(event.target)) return
+
+      // Escape during an active frame drag or marquee cancels it in place without saving.
+      if (event.key === 'Escape' && drag.current && drag.current.kind !== 'pan') {
+        const activeDrag = drag.current
+        drag.current = null
+        setPanning(false)
+        setDraggingFrames(false)
+        if (activeDrag.kind === 'frames') {
+          for (const node of activeDrag.nodes) node.style.translate = ''
+          renderGuides(guidesRef.current, [])
+        } else if (activeDrag.kind === 'marquee') {
+          if (marqueeRef.current) marqueeRef.current.hidden = true
+          setSelection(activeDrag.beforeMarquee)
+        }
+        event.preventDefault()
+        event.stopPropagation()
+        return
+      }
+
+      const active = document.activeElement
+      const viewerRoot = root.current?.closest('.avs') ?? root.current
+      if (
+        !isFocusWithinArtifactViewer({
+          where,
+          hasActive: Boolean(active),
+          activeIsBody: active === document.body,
+          activeInsideViewer: Boolean(active && viewerRoot?.contains(active)),
+        })
+      ) {
+        return
+      }
+      if (isEditableTarget(event.target) || isEditableTarget(active)) return
       const mod = event.metaKey || event.ctrlKey
       if (mod && !event.altKey) {
         const lower = event.key.toLowerCase()
@@ -1199,6 +1281,7 @@ export const CanvasEditor = memo(function CanvasEditor({
       }
       if (event.altKey) return
       if (event.code === 'Space') {
+        if (isSpaceControlTarget(event.target) || isSpaceControlTarget(active)) return
         event.preventDefault()
         if (!spaceHeldRef.current) {
           spaceHeldRef.current = true
@@ -1226,6 +1309,8 @@ export const CanvasEditor = memo(function CanvasEditor({
       }
       if (
         shownSelection.length > 0 &&
+        !isArrowWidgetTarget(event.target) &&
+        !isArrowWidgetTarget(active) &&
         (event.key === 'ArrowUp' ||
           event.key === 'ArrowDown' ||
           event.key === 'ArrowLeft' ||
@@ -1263,7 +1348,7 @@ export const CanvasEditor = memo(function CanvasEditor({
       window.removeEventListener('keyup', onWinKeyUp)
       window.removeEventListener('blur', onWinBlur)
     }
-  }, [arrangeMode, canvas, pages, shownSelection, setSelection, deleteFrames, revealFrame])
+  }, [arrangeMode, where, canvas, pages, shownSelection, setSelection, deleteFrames, revealFrame])
 
   // The page in the middle of the view, for the faces of the user's other devices.
   const lastViewed = useRef<string | null>(null)
@@ -1421,6 +1506,7 @@ export const CanvasEditor = memo(function CanvasEditor({
     if (arrangeMode) {
       editor?.clearPick()
       if (!under) {
+        const beforeMarquee = [...shownSelection]
         if (!event.shiftKey) setSelection([])
         drag.current = {
           kind: 'marquee',
@@ -1428,6 +1514,7 @@ export const CanvasEditor = memo(function CanvasEditor({
           sy,
           start: at,
           prior: event.shiftKey ? [...shownSelection] : [],
+          beforeMarquee,
           moved: false,
           lastKey: '',
         }
@@ -1993,6 +2080,7 @@ export const CanvasEditor = memo(function CanvasEditor({
                 controls={controls}
                 faulted={pages.filter((p) => faults.has(p.id) && !shownSelection.includes(p.id))}
                 actions={actions}
+                agent={ask?.agent ?? null}
                 onTidy={arrangeMode ? () => tidyFrames(shownSelection) : undefined}
               />
             )}

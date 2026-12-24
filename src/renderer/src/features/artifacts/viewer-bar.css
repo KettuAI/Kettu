@@ -406,6 +406,57 @@ button.avs-bar__switch:hover,
   background: color-mix(in srgb, var(--attention) 10%, transparent);
   color: color-mix(in srgb, var(--attention) 80%, var(--text-primary));
 }
+.avs-btn.avs-ver[data-save] {
+  gap: 5px;
+}
+.avs-btn.avs-ver[data-save='pending'] {
+  color: var(--text-tertiary);
+}
+.avs-btn.avs-ver[data-save='saved'] {
+  color: var(--success);
+}
+.avs-btn.avs-ver[data-save='undone'] {
+  color: var(--text-secondary);
+}
+.avs-btn.avs-ver[data-save] > svg {
+  color: currentColor;
+}
+.avs-ver__dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: avs-ver-breathe calc(1200ms * var(--motion-scale)) ease-in-out infinite;
+}
+@keyframes avs-ver-breathe {
+  50% {
+    opacity: 0.45;
+  }
+}
+.avs-ver-failed {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: var(--avs-ctl);
+  padding: 0 2px 0 6px;
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  color: var(--danger);
+  white-space: nowrap;
+  -webkit-app-region: no-drag;
+}
+.avs-ver-failed > svg {
+  flex: none;
+  color: currentColor;
+}
+.avs-btn.avs-ver-retry {
+  width: calc-size(max-content, round(up, size, 2px));
+  padding: 0 6px;
+  font-size: var(--text-small);
+  color: var(--text-primary);
+}
 
 /* ---------- What a click does ---------- */
 
@@ -492,9 +543,15 @@ button.avs-bar__switch:hover,
   .avs-btn {
     transition: none;
   }
+  .avs-ver__dot {
+    animation: none;
+  }
 }
 :root[data-reduce-motion='always'] .avs-btn {
   transition: none;
+}
+:root[data-reduce-motion='always'] .avs-ver__dot {
+  animation: none;
 }
 
 /* ---------- Who is here ---------- */

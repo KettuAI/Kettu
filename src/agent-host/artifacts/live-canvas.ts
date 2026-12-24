@@ -609,11 +609,22 @@ export class LiveCanvases {
         if (error instanceof CanvasError) throw canvasHostError(error)
         throw error
       }
+      const savedSeq = live.seq
       if (blank.length === 0 && canvasJson === baseJson) {
         live.pending = []
         live.saveFailures = 0
         this.setUnsaved(id, live, null)
-        if (options.active) this.sendDoc(id, live)
+        if (options.active) {
+          this.deps.send(this.deps.ports(id), {
+            id,
+            seq: live.seq,
+            doc: live.doc,
+            version: live.version,
+            unsaved: live.unsaved,
+            savedSeq,
+            savedVersion: null,
+          })
+        }
         return true
       }
       const tracked = this.store
@@ -650,9 +661,19 @@ export class LiveCanvases {
       )
       live.inFlightWrite = settle
       try {
-        await tracked
+        const savedVersion = await tracked
         if (isStale()) return false
-        if (options.active && didReload) this.sendDoc(id, live)
+        if (options.active) {
+          this.deps.send(this.deps.ports(id), {
+            id,
+            seq: live.seq,
+            version: savedVersion,
+            unsaved: live.unsaved,
+            savedSeq,
+            savedVersion,
+            ...(didReload ? { doc: live.doc } : {}),
+          })
+        }
         return true
       } catch (error) {
         if (isStale()) return false

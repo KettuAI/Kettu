@@ -17,6 +17,7 @@ import {
   PlusSignIcon,
   Redo02Icon,
   SlidersHorizontalIcon,
+  SparklesIcon,
   Undo02Icon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
@@ -34,9 +35,9 @@ import { addFrameMenuItems, type FramePreset } from './canvas-arrange'
 import { useCanvasState, type CanvasControls } from './canvas-controls'
 import { compareTool, type CompareSwitch } from './compare-dock'
 import { fitItems } from './fit-items'
-import { SaveChip, type SaveState } from './tool-parts'
+import { type SaveState } from './tool-parts'
 import { DockButton, DockMenu, ViewerDock, ViewerZoom, type DockAsk } from './viewer-dock'
-import { useShell } from './viewer-shell-context'
+import { useBarSave, useShell } from './viewer-shell-context'
 
 /** The most room the selected frame's bar takes over the frame, in screen pixels: wide, narrow, up. */
 const FBAR_WIDE = 380
@@ -60,6 +61,7 @@ export function FrameBar({
   controls,
   faulted,
   actions,
+  agent = null,
   onTidy,
 }: {
   box: Box
@@ -72,10 +74,14 @@ export function FrameBar({
   /** The other frames that cannot show, whose marks the bar leaves in sight. */
   faulted: readonly Box[]
   actions: DocPageActions
+  /** Name of the target agent, matching the bottom dock's Ask button wording. */
+  agent?: string | null
   onTidy?: () => void
 }) {
   const { t } = useTranslation('artifacts')
   const { zoom } = useCanvasState(controls)
+  const askLabel = agent ? t('sheet.ask', { agent }) : t('ask.whole')
+  const askWords = compact ? t('ask.short') : agent ? askLabel : t('ask.short')
   // Over the selection, the bar would cover a frame that cannot show: it goes under instead.
   const below = faulted.some(
     (p) =>
@@ -104,11 +110,11 @@ export function FrameBar({
       )}
       {!readOnly && (
         <BarAct
-          label={t('frame.ask')}
-          icon={AiMagicIcon}
+          label={askLabel}
+          icon={SparklesIcon}
           onClick={() => actions.handOff(frames.map((f) => f.id))}
         >
-          {t('frame.ask')}
+          {askWords}
         </BarAct>
       )}
     </div>
@@ -153,17 +159,14 @@ export function FrameActs({
     ...(onRetry
       ? [{ label: t('viewer.retry'), icon: ArrowReloadHorizontalIcon, onSelect: onRetry }]
       : []),
+    ...(editMode && !readOnly
+      ? [{ label: t('canvas.presentFrom'), icon: PlayIcon, onSelect: () => actions.present(frame) }]
+      : []),
     ...(!readOnly
       ? [{ label: t('frame.ask'), icon: AiMagicIcon, onSelect: () => actions.handOff([frame.id]) }]
       : []),
-    ...(!readOnly && (tweaks || editMode)
-      ? [
-          {
-            label: editMode ? t('canvas.props.title') : t('board.page.tweak'),
-            icon: SlidersHorizontalIcon,
-            onSelect: onTweak,
-          },
-        ]
+    ...(!readOnly && !editMode && tweaks
+      ? [{ label: t('board.page.tweak'), icon: SlidersHorizontalIcon, onSelect: onTweak }]
       : []),
     ...(actions.download
       ? [
@@ -201,15 +204,27 @@ export function FrameActs({
           ↵
         </kbd>
       </button>
-      <button
-        type="button"
-        className="k-ce-acts__btn"
-        aria-label={t('canvas.presentFrom')}
-        title={t('canvas.presentFrom')}
-        onClick={() => actions.present(frame)}
-      >
-        <HugeiconsIcon icon={PlayIcon} size={16} strokeWidth={1.9} />
-      </button>
+      {editMode && !readOnly ? (
+        <button
+          type="button"
+          className="k-ce-acts__btn"
+          aria-label={t('canvas.props.title')}
+          title={t('canvas.props.title')}
+          onClick={onTweak}
+        >
+          <HugeiconsIcon icon={SlidersHorizontalIcon} size={16} strokeWidth={1.9} />
+        </button>
+      ) : (
+        <button
+          type="button"
+          className="k-ce-acts__btn"
+          aria-label={t('canvas.presentFrom')}
+          title={t('canvas.presentFrom')}
+          onClick={() => actions.present(frame)}
+        >
+          <HugeiconsIcon icon={PlayIcon} size={16} strokeWidth={1.9} />
+        </button>
+      )}
       <button
         type="button"
         className="k-ce-acts__btn"
@@ -309,6 +324,7 @@ export function CanvasTools({
 }) {
   const { t } = useTranslation('artifacts')
   const { tier } = useShell()
+  useBarSave(arrange?.save ?? null, () => arrange?.onRetrySave())
   const addItems = arrange ? addFrameMenuItems(t, arrange.onAddFrame) : []
   const undoShortcut = formatShortcut('Mod+Z')
   const redoShortcut = formatShortcut('Mod+Shift+Z')
@@ -365,17 +381,6 @@ export function CanvasTools({
                     onSelect: arrange.onRedo,
                   },
                 ],
-              },
-              arrange.save && {
-                id: 'saved',
-                group: 'save',
-                node: (
-                  <SaveChip
-                    save={arrange.save}
-                    compact={tier !== 'wide' && arrange.save.state !== 'failed'}
-                    onRetry={arrange.onRetrySave}
-                  />
-                ),
               },
               {
                 id: 'addFrame',
