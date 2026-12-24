@@ -68,7 +68,7 @@ import { CanvasUnsavedError } from './live-canvas'
 import { ArtifactError, type ArtifactStore, type FoundVersion, type SessionTurn } from './store'
 import type { PluginTemplate, PluginTemplates } from './plugin-templates'
 import { ArtifactTypes, ContentError } from './types/registry'
-import { prepareDiagram } from './diagram-files'
+import { prepareDiagramFromStore } from './diagram-files'
 import { readSheetFile, readSlidesFile } from './import'
 import { changedPlaces, type Place, placeFields, placesOf, placesText } from './places'
 
@@ -1598,11 +1598,7 @@ export class ArtifactTools {
     changed: Map<string, Buffer | null>,
     mergeHead: FoundVersion | null = null,
   ): Promise<string[]> {
-    const readText = async (found: FoundVersion | null): Promise<string | null> => {
-      const file = found?.files.find((each) => each.path === CONTENT_ENTRIES.diagram)
-      return file && found ? (await this.deps.store.bytes(found, file)).toString('utf8') : null
-    }
-    const done = prepareDiagram(sizes, changed, await readText(base), await readText(mergeHead))
+    const done = await prepareDiagramFromStore(this.deps.store, sizes, changed, base, mergeHead)
     if ('refused' in done) throw invalid(done.refused)
     return done.notes
   }
@@ -1923,7 +1919,10 @@ export class ArtifactTools {
     const { baseVersion, declared, versionNote, specs, list, canvas } = input
     {
       if (store.edits.has(artifactId)) await store.edits.settle(artifactId)
+      // The latest version: a write lands on it when no file it writes changed since its base,
+      // which the store checks.
       const head = await store.get(artifactId, this.projectReach(caller))
+      // A typed version keeps its format; Kettu moves it to a new one when it is opened.
       if (head.type && input.html) {
         throw invalid(
           `${artifactId} is a ${head.type.name}, which has no ${ARTIFACT_ENTRY}: change ` +
@@ -1939,9 +1938,10 @@ export class ArtifactTools {
         caller,
         base,
         specs,
+        // An edit names the typed artifact's content file when it names no file.
         typed
-          ? list.map((edit) =>
-              edit.path === ARTIFACT_ENTRY ? { ...edit, path: CONTENT_ENTRIES[typed.name] } : edit,
+          ? list.map((e) =>
+              e.path === ARTIFACT_ENTRY ? { ...e, path: CONTENT_ENTRIES[typed.name] } : e,
             )
           : list,
         typed,

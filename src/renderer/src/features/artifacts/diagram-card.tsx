@@ -3,11 +3,11 @@ import {
   CircleIcon,
   DatabaseIcon,
   DiamondIcon,
-  Layout2RowIcon,
+  Layout3RowIcon,
   PlusSignIcon,
   RectangularIcon,
   Search01Icon,
-  StickyNote02Icon,
+  StickyNote03Icon,
   TextIcon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
@@ -30,8 +30,8 @@ const ICONS: Record<NodeShape, IconSvgElement> = {
   'start-end': CircleIcon,
   data: DatabaseIcon,
   text: TextIcon,
-  note: StickyNote02Icon,
-  lane: Layout2RowIcon,
+  note: StickyNote03Icon,
+  lane: Layout3RowIcon,
 }
 
 /**

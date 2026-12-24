@@ -321,44 +321,83 @@
   color: var(--control-on);
 }
 
-/* Inline text editing overlay. */
+/* Inline text editing overlay: matches the node's exact box, background (transparent over the
+   SVG shape), single outer focus ring, and SVG text metrics so text stays still on open/close. */
 .k-dgm-inline {
   position: absolute;
   z-index: 7;
 }
 .k-dgm-inline--node {
   transform-origin: 0 0;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   justify-content: center;
+  padding: 0 12px;
+  border-radius: 8px;
+  background: transparent;
+  outline: 2px solid var(--control-on);
+  outline-offset: 2px;
+}
+.k-dgm-inline--node[data-shape='start-end'] {
+  border-radius: 999px;
+}
+.k-dgm-inline--node[data-shape='decision'] {
+  outline: none;
+}
+.k-dgm-inline--node[data-shape='data'] {
+  padding-top: 10px;
+  outline: none;
+}
+.k-dgm-inline--node[data-shape='note'] {
+  outline: none;
+}
+.k-dgm-inline--node[data-shape='text'] {
+  border-radius: 4px;
 }
 .k-dgm-inline__area {
+  display: block;
   width: 100%;
   margin: 0;
-  padding: 8px 12px;
-  border: 2px solid var(--control-on);
-  border-radius: 8px;
-  background: var(--bg-surface);
+  padding: 0;
+  border: 0;
+  background: transparent;
   color: var(--text-primary);
   font-family: var(--font-sans);
   font-size: 13px;
-  line-height: 19px;
+  line-height: 18px;
   resize: none;
   outline: none;
   overflow: hidden;
-  box-shadow: 0 0 0 3px var(--control-on-tint);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.k-dgm-inline--node[data-shape='text'] .k-dgm-inline__area {
+  color: var(--text-secondary);
+}
+.k-dgm-inline--node[data-shape='text'][data-color='gray'] .k-dgm-inline__area {
+  color: var(--diagram-gray-line);
+}
+.k-dgm-inline--node[data-shape='text'][data-color='blue'] .k-dgm-inline__area {
+  color: var(--diagram-blue-line);
+}
+.k-dgm-inline--node[data-shape='text'][data-color='green'] .k-dgm-inline__area {
+  color: var(--diagram-green-line);
+}
+.k-dgm-inline--node[data-shape='text'][data-color='amber'] .k-dgm-inline__area {
+  color: var(--diagram-amber-line);
+}
+.k-dgm-inline--node[data-shape='text'][data-color='red'] .k-dgm-inline__area {
+  color: var(--diagram-red-line);
+}
+.k-dgm-inline--node[data-shape='text'][data-color='violet'] .k-dgm-inline__area {
+  color: var(--diagram-violet-line);
 }
 .k-dgm-inline__area[data-align='center'] {
   text-align: center;
 }
 .k-dgm-inline__area[data-align='left'] {
   text-align: left;
-}
-.k-dgm-inline--node[data-shape='start-end'] .k-dgm-inline__area {
-  border-radius: 24px;
-}
-.k-dgm-inline--node[data-shape='note'] .k-dgm-inline__area {
-  background: var(--diagram-amber-fill);
 }
 .k-dgm-inline--edge {
   transform: translate(-50%, -50%);
@@ -518,12 +557,6 @@
 }
 
 /* Mermaid source right card with synchronized gutter and invalid-line highlight. */
-.k-dgm-mmd__acts {
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-}
 .k-dgm-mmd {
   display: flex;
   flex-direction: column;
@@ -533,9 +566,11 @@
 .k-dgm-mmd__editor {
   position: relative;
   display: flex;
-  flex: 1;
-  min-height: 220px;
+  flex: 0 1 340px;
+  height: 340px;
+  min-height: 180px;
   overflow: hidden;
+  border-top: var(--hairline) solid var(--border-subtle);
   font-family: var(--font-mono);
   font-size: 12px;
   line-height: 20px;
@@ -543,7 +578,11 @@
 .k-dgm-mmd__gutter {
   flex: none;
   width: 36px;
-  padding: 10px 6px 10px 0;
+  height: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+  /* Extra bottom room guarantees gutter scrollTop never clamps behind the textarea's scrollTop. */
+  padding: 10px 6px 64px 0;
   overflow: hidden;
   border-right: var(--hairline) solid var(--border-subtle);
   background: var(--bg-subtle);
@@ -554,6 +593,7 @@
 }
 .k-dgm-mmd__num {
   height: 20px;
+  line-height: 20px;
 }
 .k-dgm-mmd__num[data-error] {
   color: var(--danger);
@@ -563,12 +603,15 @@
   position: relative;
   flex: 1;
   min-width: 0;
+  height: 100%;
+  min-height: 0;
   overflow: hidden;
 }
 .k-dgm-mmd__lines {
   position: absolute;
   inset: 0;
-  padding: 10px 0;
+  box-sizing: border-box;
+  padding: 10px 0 64px;
   overflow: hidden;
   pointer-events: none;
 }
@@ -577,13 +620,13 @@
 }
 .k-dgm-mmd__line[data-error] {
   background: color-mix(in srgb, var(--danger) 14%, transparent);
-  box-shadow: inset 2px 0 0 var(--danger);
 }
 .k-dgm-mmd__src {
   position: relative;
   display: block;
   width: 100%;
   height: 100%;
+  box-sizing: border-box;
   margin: 0;
   padding: 10px 12px;
   border: 0;
@@ -602,26 +645,54 @@
 }
 .k-dgm-mmd__foot {
   flex: none;
-  border-top: var(--hairline) solid var(--border-subtle);
-  padding: 8px 12px;
-  font-size: var(--text-caption);
-  min-height: 36px;
-}
-.k-dgm-mmd__foot:empty {
-  display: none;
-}
-.k-dgm-mmd__err {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  height: 44px;
+  padding: 0 10px 0 14px;
+  border-top: var(--hairline) solid var(--border-subtle);
 }
-.k-dgm-mmd__err-line {
+.k-dgm-mmd__status {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-small);
+  font-variant-ligatures: none;
+  color: var(--text-tertiary);
+}
+.k-dgm-mmd__status[data-error] {
   color: var(--danger);
   font-weight: var(--weight-medium);
 }
-.k-dgm-mmd__err-hint,
-.k-dgm-mmd__note {
-  color: var(--text-secondary);
+.k-dgm-mmd__copy {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--control-on-tint);
+  color: var(--control-on);
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+  transition: background-color var(--duration-fast) ease;
+}
+.k-dgm-mmd__copy:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--control-on) 18%, transparent);
+}
+.k-dgm-mmd__copy:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.k-dgm-mmd__copy:focus-visible {
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
+  outline-offset: 1px;
 }
 
 /* Empty diagram starter overlay (4 templates + Ask / Paste Mermaid / Draw blank). */

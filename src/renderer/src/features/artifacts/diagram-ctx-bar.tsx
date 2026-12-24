@@ -33,13 +33,57 @@ import { attachGlideFill } from '@renderer/lib/glide-fill'
 import { formatShortcut } from '@renderer/lib/platform'
 import { SHAPE_ICONS } from './diagram-tools'
 
-export interface ScreenAnchor {
+export interface ScreenRect {
   left: number
   top: number
   width: number
   height: number
+}
+
+export interface ScreenAnchor extends ScreenRect {
   below?: boolean
   pad?: number
+  /** Edge selection placement data so the bar clears the line, both endpoints, and endpoint nodes. */
+  edgeAvoid?: {
+    midX: number
+    midY: number
+    endpoints: readonly ScreenRect[]
+    segments: readonly { x1: number; y1: number; x2: number; y2: number }[]
+    endNodes: readonly ScreenRect[]
+    otherNodes: readonly ScreenRect[]
+  }
+}
+
+function rectOverlapArea(a: ScreenRect, b: ScreenRect, pad = 0): number {
+  const ox = Math.min(a.left + a.width, b.left + b.width + pad) - Math.max(a.left, b.left - pad)
+  if (ox <= 0) return 0
+  const oy = Math.min(a.top + a.height, b.top + b.height + pad) - Math.max(a.top, b.top - pad)
+  return oy > 0 ? ox * oy : 0
+}
+
+function segmentHitsRect(
+  seg: { x1: number; y1: number; x2: number; y2: number },
+  r: ScreenRect,
+  pad = 8,
+): boolean {
+  const minX = r.left - pad
+  const maxX = r.left + r.width + pad
+  const minY = r.top - pad
+  const maxY = r.top + r.height + pad
+  const sx0 = Math.min(seg.x1, seg.x2)
+  const sx1 = Math.max(seg.x1, seg.x2)
+  const sy0 = Math.min(seg.y1, seg.y2)
+  const sy1 = Math.max(seg.y1, seg.y2)
+  if (sx1 < minX || sx0 > maxX || sy1 < minY || sy0 > maxY) return false
+  // Axis-aligned segments (elbow) are exact; sample diagonals/curves cleanly.
+  if (Math.abs(seg.x1 - seg.x2) < 1 || Math.abs(seg.y1 - seg.y2) < 1) return true
+  for (let i = 0; i <= 8; i++) {
+    const t = i / 8
+    const px = seg.x1 + (seg.x2 - seg.x1) * t
+    const py = seg.y1 + (seg.y2 - seg.y1) * t
+    if (px >= minX && px <= maxX && py >= minY && py <= maxY) return true
+  }
+  return false
 }
 
 /** Inline 16px SVG glyphs for elbow, curve, and straight line styles (1.9 stroke, currentColor). */
@@ -127,15 +171,78 @@ export function DiagramContextBar({
     const width = el.offsetWidth
     const height = el.offsetHeight
     const pad = anchor.pad ?? 12
+    const maxLeft = Math.max(8, stageBounds.width - width - 8)
+    const maxTop = Math.max(8, stageBounds.height - height - 76)
+    const clampX = (x: number) => Math.max(8, Math.min(x, maxLeft))
+    const clampY = (y: number) => Math.max(8, Math.min(y, maxTop))
+
+    if (anchor.edgeAvoid) {
+      const avoid = anchor.edgeAvoid
+      const edgeLeft = anchor.left
+      const edgeRight = anchor.left + anchor.width
+      const edgeTop = anchor.top
+      const edgeBottom = anchor.top + anchor.height
+      const endRight = Math.max(edgeRight, ...avoid.endNodes.map((n) => n.left + n.width))
+      const endLeft = Math.min(edgeLeft, ...avoid.endNodes.map((n) => n.left))
+      const endBottom = Math.max(edgeBottom, ...avoid.endNodes.map((n) => n.top + n.height))
+      const endTop = Math.min(edgeTop, ...avoid.endNodes.map((n) => n.top))
+
+      const candidates: { x: number; y: number; pref: number }[] = [
+        // Below the edge (matches horizontal edges).
+        { x: avoid.midX - width / 2, y: edgeBottom + 16, pref: 0 },
+        // To the right of the edge and its endpoint nodes (clean for short vertical edges).
+        { x: endRight + 14, y: avoid.midY - height / 2, pref: 3 },
+        { x: edgeRight + 16, y: avoid.midY - height / 2, pref: 4 },
+        // Above the edge.
+        { x: avoid.midX - width / 2, y: edgeTop - height - 16, pref: 6 },
+        // To the left of the edge and its endpoint nodes.
+        { x: endLeft - width - 14, y: avoid.midY - height / 2, pref: 8 },
+        { x: edgeLeft - width - 16, y: avoid.midY - height / 2, pref: 9 },
+        // Below / above the combined endpoint nodes as fallbacks.
+        { x: avoid.midX - width / 2, y: endBottom + 14, pref: 12 },
+        { x: avoid.midX - width / 2, y: endTop - height - 14, pref: 14 },
+      ]
+
+      let best = { left: clampX(avoid.midX - width / 2), top: clampY(edgeBottom + 16) }
+      let bestScore = Infinity
+
+      for (const cand of candidates) {
+        const left = clampX(cand.x)
+        const top = clampY(cand.y)
+        const rect: ScreenRect = { left, top, width, height }
+        let score = cand.pref
+        // Penalize clamping displacement (when the candidate did not naturally fit on screen).
+        score += (Math.abs(left - cand.x) + Math.abs(top - cand.y)) * 8
+        for (const ep of avoid.endpoints) {
+          if (rectOverlapArea(rect, ep, 10) > 0) score += 25_000
+        }
+        for (const seg of avoid.segments) {
+          if (segmentHitsRect(seg, rect, 8)) score += 12_000
+        }
+        for (const node of avoid.endNodes) {
+          const area = rectOverlapArea(rect, node, 6)
+          if (area > 0) score += 3_000 + area
+        }
+        for (const node of avoid.otherNodes) {
+          const area = rectOverlapArea(rect, node, 4)
+          if (area > 0) score += 200 + area * 0.25
+        }
+        if (score < bestScore) {
+          bestScore = score
+          best = { left: Math.round(left), top: Math.round(top) }
+        }
+      }
+      setPos(best)
+      return
+    }
+
     const cx = anchor.left + anchor.width / 2
-    const left = Math.max(8, Math.min(cx - width / 2, stageBounds.width - width - 8))
+    const left = clampX(cx - width / 2)
     const aboveTop = anchor.top - height - pad
     const belowTop = anchor.top + anchor.height + pad
     const preferBelow = anchor.below || aboveTop < 8
-    const top = preferBelow
-      ? Math.min(belowTop, stageBounds.height - height - 76)
-      : Math.min(Math.max(8, aboveTop), stageBounds.height - height - 76)
-    setPos({ left: Math.round(left), top: Math.round(Math.max(8, top)) })
+    const top = preferBelow ? clampY(belowTop) : clampY(Math.max(8, aboveTop))
+    setPos({ left: Math.round(left), top: Math.round(top) })
   }, [
     anchor.left,
     anchor.top,
@@ -143,6 +250,7 @@ export function DiagramContextBar({
     anchor.height,
     anchor.below,
     anchor.pad,
+    anchor.edgeAvoid,
     stageBounds.width,
     stageBounds.height,
     selectedNodes.length,

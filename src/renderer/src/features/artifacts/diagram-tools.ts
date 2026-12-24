@@ -3,10 +3,10 @@
 import {
   CircleIcon,
   DatabaseIcon,
-  Layout2RowIcon,
+  Layout3RowIcon,
   RhombusIcon,
   SquareIcon,
-  StickyNote02Icon,
+  StickyNote03Icon,
   TextIcon,
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
@@ -20,8 +20,8 @@ export const SHAPE_ICONS: Readonly<Record<NodeShape, IconSvgElement>> = {
   'start-end': CircleIcon,
   data: DatabaseIcon,
   text: TextIcon,
-  note: StickyNote02Icon,
-  lane: Layout2RowIcon,
+  note: StickyNote03Icon,
+  lane: Layout3RowIcon,
 }
 
 export const TOOL_SHORTCUTS: Readonly<Record<DiagramTool, string>> = {

@@ -4,11 +4,12 @@
 import type { Handlers } from '../rpc'
 import { writeDiagram } from './diagram-writes'
 import type { ArtifactStore } from './store'
-import { ArtifactTypes } from './types/registry'
+import type { ArtifactTypes } from './types/registry'
 import { saveFirst } from './viewer-edits'
 
 export function unsavedHandlers(
   artifacts: ArtifactStore,
+  types: ArtifactTypes,
 ): Pick<
   Handlers,
   | 'artifacts.canvas'
@@ -19,7 +20,6 @@ export function unsavedHandlers(
   | 'artifacts.edits'
   | 'artifacts.saveFirst'
 > {
-  const types = new ArtifactTypes()
   return {
     'artifacts.canvas': ({ id }) => artifacts.canvases.state(id),
     'artifacts.canvasOps': ({ id, ops, client, clientSeq }) =>

@@ -159,8 +159,11 @@
 .kdg[data-live] .kdg-lane__head:hover .kdg-lane__strip {
   stroke: color-mix(in srgb, var(--control-on) 60%, var(--kdg-line));
 }
-.kdg [data-selected] > :is(.kdg-node__box, .kdg-lane__band),
-.kdg [data-selected] > .kdg-node__hit,
+.kdg [data-selected]:not([data-editing]) > :is(.kdg-node__box, .kdg-lane__band),
+.kdg [data-selected]:not([data-editing]) > .kdg-node__hit,
+.kdg
+  .kdg-node[data-editing]:is([data-shape='decision'], [data-shape='data'], [data-shape='note'])
+  > .kdg-node__box,
 .kdg
   :is(.kdg-node, .kdg-lane__head):focus-visible
   > :is(.kdg-node__box, .kdg-node__hit, .kdg-lane__strip) {
@@ -193,7 +196,7 @@
   touch-action: none;
   background-image: radial-gradient(circle at 1px 1px, var(--canvas-dot) 0.7px, transparent 1.05px);
 }
-.kdg-stage:focus-visible {
+.kdg-stage[data-kbd-focus]:focus-visible {
   box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--control-on) 45%, transparent);
 }
 .kdg-stage[data-edit] {

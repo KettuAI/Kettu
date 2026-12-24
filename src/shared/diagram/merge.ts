@@ -351,3 +351,85 @@ export function mergeDiagrams(
     pages,
   }
 }
+
+export interface HeldNodeRef {
+  page: string
+  id: string
+}
+
+/**
+ * Reverts ONLY the specified held nodes in `local` back to their state in `base`, preserving all
+ * other user edits on other nodes, edges, and pages. Any edges touching a reverted node that were
+ * deleted or altered relative to `base` are restored alongside it.
+ */
+export function revertHeldNodes(
+  base: Diagram,
+  local: Diagram,
+  held: readonly HeldNodeRef[],
+): Diagram {
+  if (held.length === 0) return local
+  const heldByPage = new Map<string, Set<string>>()
+  for (const ref of held) {
+    let set = heldByPage.get(ref.page)
+    if (!set) {
+      set = new Set()
+      heldByPage.set(ref.page, set)
+    }
+    set.add(ref.id)
+  }
+  const basePages = new Map(base.pages.map((p) => [p.id, p]))
+
+  const pages = local.pages.map((page): DiagramPage => {
+    const heldIds = heldByPage.get(page.id)
+    if (!heldIds || heldIds.size === 0) return page
+    const basePage = basePages.get(page.id)
+    const baseNodes = new Map((basePage?.nodes ?? []).map((n) => [n.id, n]))
+
+    // Replace existing held nodes with their base version (or drop if newly created as a held id).
+    const nextNodes: DiagramNode[] = []
+    const seen = new Set<string>()
+    for (const node of page.nodes) {
+      if (heldIds.has(node.id)) {
+        const orig = baseNodes.get(node.id)
+        if (orig) {
+          nextNodes.push(cleanNode(orig))
+          seen.add(orig.id)
+        }
+      } else {
+        nextNodes.push(node)
+        seen.add(node.id)
+      }
+    }
+    // Restore any held node that was deleted in `local`.
+    for (const orig of basePage?.nodes ?? []) {
+      if (heldIds.has(orig.id) && !seen.has(orig.id)) {
+        nextNodes.push(cleanNode(orig))
+        seen.add(orig.id)
+      }
+    }
+
+    // Restore base edges incident to a held node if they were dropped when deleting/changing it,
+    // while keeping every user edge that does not conflict with a deleted held node.
+    const nextNodeIds = new Set(nextNodes.map((n) => n.id))
+    const localEdgeKeys = new Set(edgeKeys(page.edges))
+    const nextEdges = page.edges.filter((e) => nextNodeIds.has(e.from) && nextNodeIds.has(e.to))
+    if (basePage) {
+      const baseKeys = edgeKeys(basePage.edges)
+      basePage.edges.forEach((edge, i) => {
+        const touchesHeld = heldIds.has(edge.from) || heldIds.has(edge.to)
+        if (
+          touchesHeld &&
+          nextNodeIds.has(edge.from) &&
+          nextNodeIds.has(edge.to) &&
+          !localEdgeKeys.has(baseKeys[i]!)
+        ) {
+          nextEdges.push(cleanEdge(edge))
+        }
+      })
+    }
+
+    return { ...page, nodes: nextNodes, edges: nextEdges }
+  })
+
+  return { ...local, pages }
+}

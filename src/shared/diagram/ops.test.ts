@@ -162,7 +162,8 @@ describe('diagram editing ops', () => {
     expect(rev.page.edges[0]).toMatchObject({ from: 'n2', to: 'n1' })
 
     const rew = rewireEdge(rev.page, rev.edgeKey, 'to', 'n5', 'top')
-    expect(rew.page.edges[0]).toMatchObject({ to: 'n5', toSide: 'top' })
+    expect(rew).not.toBeNull()
+    expect(rew!.page.edges[0]).toMatchObject({ to: 'n5', toSide: 'top' })
 
     expect(connectNodes(page, 'n1', 'n2')).toBeNull() // duplicate ignored
     expect(connectNodes(page, 'n1', 'n5')).not.toBeNull()
@@ -261,5 +262,39 @@ describe('diagram editing ops', () => {
     expect(p.nodes.find((n) => n.id === 'u')).toMatchObject({ x: 40, y: 220, text: 'User note' })
     expect(isPlaced(p.nodes.find((n) => n.id === 'c')!)).toBe(true)
     expect(p.edges).toHaveLength(2)
+  })
+
+  it('refuses rewiring an edge onto an already-connected target or itself, while allowing new targets and re-siding', () => {
+    const page: DiagramPage = {
+      id: 'p1',
+      name: 'Branch',
+      direction: 'down',
+      nodes: [
+        { id: 'a', shape: 'step', text: 'A', x: 0, y: 0, w: 148, h: 52 },
+        { id: 'b', shape: 'step', text: 'B', x: 0, y: 100, w: 148, h: 52 },
+        { id: 'c', shape: 'step', text: 'C', x: 0, y: 200, w: 148, h: 52 },
+        { id: 'd', shape: 'step', text: 'D', x: 200, y: 200, w: 148, h: 52 },
+      ],
+      edges: [
+        { from: 'a', to: 'b' },
+        { from: 'b', to: 'c' },
+        { from: 'b', to: 'd' },
+      ],
+    }
+
+    // Rewiring `b -> d` to `c` would duplicate `b -> c` -> refused (null).
+    expect(rewireEdge(page, 'b>d#0', 'to', 'c', 'top')).toBeNull()
+    // Rewiring `b -> d` to `b` would create a self-loop -> refused (null).
+    expect(rewireEdge(page, 'b>d#0', 'to', 'b', 'top')).toBeNull()
+    // Rewiring `b -> d` onto a different side of `d` is allowed.
+    const resided = rewireEdge(page, 'b>d#0', 'to', 'd', 'left')
+    expect(resided).not.toBeNull()
+    expect(resided!.page.edges[2]).toMatchObject({ from: 'b', to: 'd', toSide: 'left' })
+    // Rewiring `b -> d` onto unconnected `a` succeeds cleanly.
+    const moved = rewireEdge(page, 'b>d#0', 'to', 'a', 'right')
+    expect(moved).not.toBeNull()
+    expect(moved!.edgeKey).toBe('b>a#0')
+    expect(moved!.page.edges.some((e) => e.from === 'b' && e.to === 'a')).toBe(true)
+    expect(moved!.page.edges.some((e) => e.from === 'b' && e.to === 'd')).toBe(false)
   })
 })

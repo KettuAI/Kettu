@@ -14,6 +14,22 @@ import {
 import { mergeDiagrams } from '@shared/diagram/merge'
 import { mermaidSentences, readMermaid } from '@shared/diagram/mermaid'
 import { mergeMermaid, placeDiagram } from '@shared/diagram/update'
+import type { ArtifactStore, FoundVersion } from './store'
+
+/** Reads `diagram.json` from `base` and `mergeHead` (when present) and runs `prepareDiagram`. */
+export async function prepareDiagramFromStore(
+  store: ArtifactStore,
+  sizes: Map<string, number>,
+  changed: Map<string, Buffer | null>,
+  base: FoundVersion | null,
+  mergeHead: FoundVersion | null = null,
+): Promise<DiagramWrite> {
+  const readText = async (found: FoundVersion | null): Promise<string | null> => {
+    const file = found?.files.find((each) => each.path === DIAGRAM_FILE)
+    return file && found ? (await store.bytes(found, file)).toString('utf8') : null
+  }
+  return prepareDiagram(sizes, changed, await readText(base), await readText(mergeHead))
+}
 
 const MERMAID_FILE = /\.(?:mmd|mermaid)$/i
 /** How many of the lines a conversion left out an answer names. */

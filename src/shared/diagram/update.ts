@@ -7,11 +7,13 @@ import {
   type DiagramNode,
   type DiagramPage,
   type PlacedPage,
+  diagramText,
   edgeKeys,
   isPlaced,
 } from './format'
 import { placeNodes } from './layout'
 import { nodeLines, nodeSize } from './measure'
+import { mergeDiagrams } from './merge'
 
 /** `node` with the place and size it had, unless it was given one or moved to another lane. */
 function keepPlace(node: DiagramNode, before: DiagramNode | undefined): DiagramNode {
@@ -257,4 +259,26 @@ export function mergeMermaid(page: DiagramPage, text: MermaidPage): DiagramPage 
     nodes: [...nodes, ...kept],
     edges,
   }
+}
+
+/**
+ * Applies a Mermaid edit as a three-way delta from the page last synced with the Mermaid editor
+ * (`syncedPage`) onto the live `currentPage`, so concurrent visual or agent edits made while the
+ * Mermaid text had a syntax error or was waiting to apply are never overwritten by stale source.
+ */
+export function applyMermaidDiff(
+  syncedPage: DiagramPage,
+  currentPage: DiagramPage,
+  parsed: MermaidPage,
+): DiagramPage {
+  const fromSynced = mergeMermaid(syncedPage, parsed)
+  if (diagramText({ pages: [syncedPage] }) === diagramText({ pages: [currentPage] })) {
+    return fromSynced
+  }
+  return mergeDiagrams(
+    { pages: [syncedPage] },
+    { pages: [currentPage] },
+    { pages: [fromSynced] },
+    'incoming',
+  ).pages[0]!
 }

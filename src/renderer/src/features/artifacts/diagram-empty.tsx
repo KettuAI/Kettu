@@ -121,7 +121,7 @@ export function DiagramEmpty({
       <div className="k-dgm-empty__acts">
         {canAsk && (
           <Button
-            variant="secondary"
+            variant="ghost"
             size="sm"
             icon={<Icon icon={SparklesIcon} size={16} stroke={1.9} />}
             onClick={onAsk}

@@ -1,22 +1,24 @@
 // Live state of a diagram being edited in the viewer: optimistic local changes, step-by-step
-// undo/redo with targeted delete-toast undo, 1s debounced saves via `artifacts.writeDiagram`,
-// and three-way merging with incoming agent versions. Backed by an external session store so
-// React Compiler stays happy with zero ref access during render or setState inside effects.
+// delta undo/redo with targeted delete-toast undo, 1s debounced saves via `artifacts.writeDiagram`,
+// partial held-node conflict recovery, and three-way merging with incoming agent versions. Backed
+// by an external session store so React Compiler stays happy with zero ref access during render or
+// setState inside effects.
 
 import { useEffect, useState, useSyncExternalStore } from 'react'
-import { diagramText, parseDiagram, type Diagram } from '@shared/diagram/format'
+import { diagramText, parseDiagram, type Diagram, type DiagramPage } from '@shared/diagram/format'
 import {
   DiagramHistory,
   DiagramSaveTracker,
   type DiagramSaveTransition,
 } from '@shared/diagram/history'
-import { mergeDiagrams } from '@shared/diagram/merge'
+import { mergeDiagrams, revertHeldNodes, type HeldNodeRef } from '@shared/diagram/merge'
+import { replacePage } from '@shared/diagram/ops'
 import { placeDiagram } from '@shared/diagram/update'
 import { toast } from '@renderer/components/ui/toast'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import type { SaveState } from './tool-parts'
-import { primeDiagram, type ReadDiagram } from './use-diagram'
+import { pageIndexOf, primeDiagram, type ReadDiagram } from './use-diagram'
 import { CLIENT, trackEdits, useViewerEdits } from './viewer-edits'
 
 /** How long edits pause before saving as one user version. */
@@ -26,11 +28,36 @@ const SAVED_CLEAR_MS = 2_800
 
 const EMPTY_DIAGRAM: Diagram = { pages: [] }
 
-function isHeldConflict(reason: unknown): boolean {
-  if (errorCode(reason) !== 'conflict') return false
-  if (typeof reason !== 'object' || reason === null) return false
+interface HeldConflictInfo {
+  whole: boolean
+  nodes: HeldNodeRef[]
+}
+
+function extractHeldConflict(reason: unknown): HeldConflictInfo | null {
+  if (errorCode(reason) !== 'conflict') return null
+  if (typeof reason !== 'object' || reason === null) return null
   const data = (reason as { data?: { held?: unknown } }).data
-  return Array.isArray(data?.held) && data.held.length > 0
+  if (!Array.isArray(data?.held) || data.held.length === 0) return null
+  let whole = false
+  const nodes: HeldNodeRef[] = []
+  for (const entry of data.held) {
+    const pieces = (entry as { pieces?: unknown })?.pieces
+    if (!Array.isArray(pieces)) continue
+    for (const piece of pieces) {
+      if (typeof piece !== 'object' || piece === null) continue
+      const kind = (piece as { kind?: unknown }).kind
+      if (kind === 'whole') {
+        whole = true
+      } else if (kind === 'node') {
+        const page = (piece as { page?: unknown }).page
+        const id = (piece as { id?: unknown }).id
+        if (typeof page === 'string' && typeof id === 'string') {
+          nodes.push({ page, id })
+        }
+      }
+    }
+  }
+  return { whole, nodes }
 }
 
 export interface DiagramEditorState {
@@ -40,16 +67,26 @@ export interface DiagramEditorState {
   canUndo: boolean
   canRedo: boolean
   saveState: SaveState | null
+  /** Synchronously returns the latest local diagram (never a stale render closure). */
+  getLatest: () => Diagram
   commit: (
     next: Diagram,
     options: { pageId: string; kind?: 'edit' | 'delete'; before?: Diagram },
   ) => number | null
-  /** Replaces the local diagram without creating an undo step (used while coalescing live typing). */
-  setTransient: (next: Diagram) => void
+  /** Applies a page transform against the latest diagram and commits the resulting delta. */
+  mutatePage: (
+    pageId: string,
+    transform: (page: DiagramPage, diagram: Diagram) => DiagramPage | null,
+    kind?: 'edit' | 'delete',
+  ) => number | null
+  /** Patches the latest local diagram without creating an undo step (used while live typing). */
+  patchTransient: (patch: (current: Diagram) => Diagram) => void
   undo: () => { pageId: string; stepId: number } | null
   redo: () => { pageId: string; stepId: number } | null
   undoStep: (stepId: number) => boolean
   onStepUndone: (listener: (stepId: number) => void) => () => void
+  /** Registers a synchronous flush callback invoked before saving or closing (e.g. Mermaid card). */
+  registerFlush: (entry: { flush: () => void; pending: () => boolean }) => () => void
   saveNow: () => Promise<boolean>
 }
 
@@ -71,6 +108,7 @@ class DiagramEditorSession {
   private lastIncomingVersion: number
   private lastIncomingDiagram: Diagram
   private history = new DiagramHistory()
+  private savedStepId = 0
   private tracker = new DiagramSaveTracker()
   private saveState: SaveState | null = null
   private timer: ReturnType<typeof setTimeout> | null = null
@@ -79,6 +117,7 @@ class DiagramEditorSession {
   private dirtyDuringSave = false
   private listeners = new Set<() => void>()
   private undoneListeners = new Set<(stepId: number) => void>()
+  private flushEntries = new Set<{ flush: () => void; pending: () => boolean }>()
   private snapshot: SessionSnapshot
 
   constructor(artifactId: string, read: ReadDiagram | null) {
@@ -118,6 +157,19 @@ class DiagramEditorSession {
   }
 
   getSnapshot = (): SessionSnapshot => this.snapshot
+
+  getLatest = (): Diagram => this.local
+
+  registerFlush = (entry: { flush: () => void; pending: () => boolean }): (() => void) => {
+    this.flushEntries.add(entry)
+    return () => {
+      this.flushEntries.delete(entry)
+    }
+  }
+
+  private runFlushes(): void {
+    for (const entry of [...this.flushEntries]) entry.flush()
+  }
 
   private clearTimer(): void {
     if (this.timer !== null) {
@@ -168,6 +220,7 @@ class DiagramEditorSession {
       this.artifactId = artifactId
       this.active = nextActive
       this.history = new DiagramHistory()
+      this.savedStepId = 0
       this.tracker = new DiagramSaveTracker()
       this.saveState = null
       this.local = incomingDiagram
@@ -212,6 +265,7 @@ class DiagramEditorSession {
               incomingDiagram,
             )
           : incomingDiagram
+        if (!wasDirty) this.savedStepId = this.history.topId()
         changed = true
       }
     }
@@ -220,7 +274,12 @@ class DiagramEditorSession {
   }
 
   hasPending(): boolean {
-    return this.active && (this.tracker.isPending() || this.tracker.isDirty(this.local))
+    if (!this.active) return false
+    if (this.tracker.isPending() || this.tracker.isDirty(this.local)) return true
+    for (const entry of this.flushEntries) {
+      if (entry.pending()) return true
+    }
+    return false
   }
 
   private scheduleSave(): void {
@@ -233,6 +292,7 @@ class DiagramEditorSession {
 
   saveNow = async (): Promise<boolean> => {
     if (!this.active) return true
+    this.runFlushes()
     this.clearTimer()
     if (this.savingPromise) {
       this.dirtyDuringSave = true
@@ -279,7 +339,9 @@ class DiagramEditorSession {
                       serverDiagram,
                     )
             }
-            this.applyTransition(this.tracker.onSaveResult(res, this.local))
+            const transition = this.tracker.onSaveResult(res, this.local)
+            if (!this.tracker.isDirty(this.local)) this.savedStepId = this.history.topId()
+            this.applyTransition(transition)
             this.emit()
           }
         }
@@ -287,11 +349,28 @@ class DiagramEditorSession {
       } catch (reason: unknown) {
         this.tracker.onSaveFailed()
         if (!this.mounted || this.artifactId !== artifactId) return false
-        if (isHeldConflict(reason)) {
+        const held = extractHeldConflict(reason)
+        if (held) {
+          toast(i18n.t('artifacts:diagram.edit.heldRefused'), undefined, { tone: 'warning' })
+          if (!held.whole && held.nodes.length > 0) {
+            const reverted = revertHeldNodes(baseSnapshot, this.local, held.nodes)
+            const revertedText = diagramText(reverted)
+            this.history.scrubHeld(baseSnapshot, held.nodes, this.savedStepId)
+            this.local = reverted
+            const transition = this.tracker.onEdit(reverted, 'edit')
+            this.applyTransition(transition)
+            this.emit()
+            if (revertedText !== text && this.tracker.isDirty(reverted)) {
+              // Retry immediately with only the remaining non-held edits.
+              this.dirtyDuringSave = true
+            }
+            return false
+          }
           this.local = baseSnapshot
+          this.history.clear()
+          this.savedStepId = 0
           this.applyTransition({ state: 'idle' })
           this.emit()
-          toast(i18n.t('artifacts:diagram.edit.heldRefused'), undefined, { tone: 'warning' })
           return false
         }
         this.saveState = {
@@ -332,39 +411,63 @@ class DiagramEditorSession {
     options: { pageId: string; kind?: 'edit' | 'delete'; before?: Diagram },
   ): number | null => {
     if (!this.active) return null
-    const before = options.before ?? this.local
-    if (diagramText(before) === diagramText(next)) {
-      if (this.local !== next) {
-        this.local = next
+    const current = this.local
+    const before = options.before ?? current
+    const currentText = diagramText(current)
+    const beforeText = diagramText(before)
+    const target =
+      beforeText !== currentText
+        ? placeDiagram(mergeDiagrams(before, current, next, 'incoming'), current)
+        : next
+    if (diagramText(target) === currentText) {
+      if (this.local !== target) {
+        this.local = target
         this.emit()
       }
       return null
     }
-    const step = this.history.push(before, next, options.pageId, options.kind ?? 'edit')
-    this.applyLocal(next, 'edit')
+    const step = this.history.push(current, target, options.pageId, options.kind ?? 'edit')
+    this.applyLocal(target, 'edit')
     return step.id
   }
 
-  setTransient = (next: Diagram): void => {
+  mutatePage = (
+    pageId: string,
+    transform: (page: DiagramPage, diagram: Diagram) => DiagramPage | null,
+    kind: 'edit' | 'delete' = 'edit',
+  ): number | null => {
+    if (!this.active) return null
+    const current = this.local
+    const index = pageIndexOf(current, pageId)
+    const page = current.pages[index]
+    if (!page) return null
+    const nextPage = transform(page, current)
+    if (!nextPage) return null
+    return this.commit(replacePage(current, nextPage), { pageId: page.id, kind, before: current })
+  }
+
+  patchTransient = (patch: (current: Diagram) => Diagram): void => {
+    const next = patch(this.local)
+    if (next === this.local) return
     this.local = next
     this.emit()
   }
 
   undo = (): { pageId: string; stepId: number } | null => {
     if (!this.active) return null
-    const step = this.history.undo()
-    if (!step) return null
-    this.notifyUndone(step.id)
-    this.applyLocal(step.before, 'undo')
-    return { pageId: step.pageId, stepId: step.id }
+    const undone = this.history.undo(this.local)
+    if (!undone) return null
+    this.notifyUndone(undone.step.id)
+    this.applyLocal(undone.next, 'undo')
+    return { pageId: undone.step.pageId, stepId: undone.step.id }
   }
 
   redo = (): { pageId: string; stepId: number } | null => {
     if (!this.active) return null
-    const step = this.history.redo()
-    if (!step) return null
-    this.applyLocal(step.after, 'edit')
-    return { pageId: step.pageId, stepId: step.id }
+    const redone = this.history.redo(this.local)
+    if (!redone) return null
+    this.applyLocal(redone.next, 'edit')
+    return { pageId: redone.step.pageId, stepId: redone.step.id }
   }
 
   undoStep = (stepId: number): boolean => {
@@ -388,6 +491,7 @@ class DiagramEditorSession {
   }
 
   dispose(): void {
+    this.runFlushes()
     this.mounted = false
     this.clearTimer()
     this.clearSavedTimer()
@@ -437,12 +541,15 @@ export function useDiagramEditor(
     canUndo: active && snap.canUndo,
     canRedo: active && snap.canRedo,
     saveState: active ? snap.saveState : null,
+    getLatest: session.getLatest,
     commit: session.commit,
-    setTransient: session.setTransient,
+    mutatePage: session.mutatePage,
+    patchTransient: session.patchTransient,
     undo: session.undo,
     redo: session.redo,
     undoStep: session.undoStep,
     onStepUndone: session.onStepUndone,
+    registerFlush: session.registerFlush,
     saveNow: session.saveNow,
   }
 }

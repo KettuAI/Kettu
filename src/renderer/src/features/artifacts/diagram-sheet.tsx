@@ -234,7 +234,11 @@ export function DiagramSheet({
     page: string
     target: InlineTarget
   } | null>(null)
-  const inlineStartDiagramRef = useRef<Diagram | null>(null)
+  const inlineOriginRef = useRef<
+    | { kind: 'node'; pageId: string; nodeId: string; orig: DiagramNode }
+    | { kind: 'edge'; pageId: string; edgeKey: string }
+    | null
+  >(null)
   const [pointMenu, setPointMenu] = useState<PointMenuState | null>(null)
   const [draft, setDraft] = useState<{ page: string; ids: string[] } | null>(null)
   const [openThread, setOpenThread] = useState<string | null>(null)
@@ -400,11 +404,11 @@ export function DiagramSheet({
         warnHeld()
         return
       }
-      const sourceDiagram = diagramOverride ?? diagram
+      const sourceDiagram = diagramOverride ?? editor?.getLatest() ?? diagram
       const sourcePage = sourceDiagram.pages[pageIndexOf(sourceDiagram, page.id)]
       const node = sourcePage?.nodes.find((n): n is PlacedNode => n.id === nodeId && isPlaced(n))
       if (!node) return
-      inlineStartDiagramRef.current = sourceDiagram
+      inlineOriginRef.current = { kind: 'node', pageId: page.id, nodeId, orig: { ...node } }
       setPointMenu(null)
       setSelection({ page: page.id, ids: [nodeId] })
       setSelectedEdgeState(null)
@@ -418,20 +422,20 @@ export function DiagramSheet({
         },
       })
     },
-    [diagram, heldNodeIdsOnPage, laneStripById, page.id, warnHeld],
+    [diagram, editor, heldNodeIdsOnPage, laneStripById, page.id, warnHeld],
   )
 
   const openInlineEdge = useCallback(
     (edgeKey: string) => {
       const drawn = drawing.edges.find((e) => e.key === edgeKey)
       if (!drawn) return
-      inlineStartDiagramRef.current = diagram
+      inlineOriginRef.current = { kind: 'edge', pageId: page.id, edgeKey }
       setPointMenu(null)
       setSelection({ page: page.id, ids: [] })
       setSelectedEdgeState({ page: page.id, key: edgeKey })
       setInline({ page: page.id, target: { kind: 'edge', edge: drawn } })
     },
-    [diagram, drawing.edges, page.id],
+    [drawing.edges, page.id],
   )
 
   // ---------- Diagram edit actions ----------
@@ -439,7 +443,8 @@ export function DiagramSheet({
   const commitPage = useCallback(
     (nextPage: typeof page, kind: 'edit' | 'delete' = 'edit', before?: Diagram): number | null => {
       if (!editor) return null
-      return editor.commit(replacePage(diagram, nextPage), { pageId: page.id, kind, before })
+      const base = before ?? diagram
+      return editor.commit(replacePage(base, nextPage), { pageId: page.id, kind, before: base })
     },
     [diagram, editor, page.id],
   )
@@ -447,15 +452,17 @@ export function DiagramSheet({
   const handleAddNodeAt = useCallback(
     (shape: NodeShape, placement: { center: Point } | { box: Box }) => {
       if (!editMode || !editor) return
-      const res = addNodeAt(page, shape, defaultShapeText(shape), placement)
-      const nextDiagram = replacePage(diagram, res.page)
-      editor.commit(nextDiagram, { pageId: page.id })
+      const current = editor.getLatest()
+      const curPage = current.pages[pageIndexOf(current, page.id)] ?? page
+      const res = addNodeAt(curPage, shape, defaultShapeText(shape), placement)
+      const nextDiagram = replacePage(current, res.page)
+      editor.commit(nextDiagram, { pageId: curPage.id, before: current })
       setTool('select')
       setNodesSelected([res.node.id])
       show(res.node)
-      openInlineNode(res.node.id, true, nextDiagram)
+      openInlineNode(res.node.id, true, editor.getLatest())
     },
-    [defaultShapeText, diagram, editMode, editor, openInlineNode, page, setNodesSelected, show],
+    [defaultShapeText, editMode, editor, openInlineNode, page, setNodesSelected, show],
   )
 
   const handleMoveNodes = useCallback(
@@ -464,52 +471,59 @@ export function DiagramSheet({
       const editableIds = ids.filter((nodeId) => !heldNodeIdsOnPage.has(nodeId))
       if (editableIds.length === 0) return
       if (duplicate) {
-        const dup = duplicateNodes(page, editableIds)
-        const moved = moveNodes(dup.page, dup.createdIds, dx - 24, dy - 24)
-        commitPage(moved)
-        setNodesSelected(dup.createdIds)
+        let createdIds: string[] = []
+        editor.mutatePage(page.id, (curPage) => {
+          const dup = duplicateNodes(curPage, editableIds)
+          createdIds = dup.createdIds
+          return moveNodes(dup.page, dup.createdIds, dx - 24, dy - 24)
+        })
+        if (createdIds.length > 0) setNodesSelected(createdIds)
         return
       }
-      commitPage(moveNodes(page, editableIds, dx, dy))
+      editor.mutatePage(page.id, (curPage) => moveNodes(curPage, editableIds, dx, dy))
     },
-    [commitPage, editMode, editor, heldNodeIdsOnPage, page, setNodesSelected],
+    [editMode, editor, heldNodeIdsOnPage, page.id, setNodesSelected],
   )
 
   const handleResizeNode = useCallback(
     (nodeId: string, box: Box) => {
-      if (!editMode || heldNodeIdsOnPage.has(nodeId)) return
-      commitPage(resizeNode(page, nodeId, box))
+      if (!editMode || !editor || heldNodeIdsOnPage.has(nodeId)) return
+      editor.mutatePage(page.id, (curPage) => resizeNode(curPage, nodeId, box))
     },
-    [commitPage, editMode, heldNodeIdsOnPage, page],
+    [editMode, editor, heldNodeIdsOnPage, page.id],
   )
 
   const handleClickPort = useCallback(
     (fromId: string, side: Side, shape: NodeShape = 'step', dropPoint?: Point) => {
       if (!editMode || !editor) return
-      const res = addConnectedNode(page, fromId, side, shape, defaultShapeText(shape), dropPoint)
+      const current = editor.getLatest()
+      const curPage = current.pages[pageIndexOf(current, page.id)] ?? page
+      const res = addConnectedNode(curPage, fromId, side, shape, defaultShapeText(shape), dropPoint)
       if (!res) return
       setLastChainSide(side)
-      const nextDiagram = replacePage(diagram, res.page)
-      editor.commit(nextDiagram, { pageId: page.id })
+      const nextDiagram = replacePage(current, res.page)
+      editor.commit(nextDiagram, { pageId: curPage.id, before: current })
       setNodesSelected([res.node.id])
       show(res.node)
-      openInlineNode(res.node.id, true, nextDiagram)
+      openInlineNode(res.node.id, true, editor.getLatest())
     },
-    [defaultShapeText, diagram, editMode, editor, openInlineNode, page, setNodesSelected, show],
+    [defaultShapeText, editMode, editor, openInlineNode, page, setNodesSelected, show],
   )
 
   const handleConnectNodes = useCallback(
     (fromId: string, toId: string, fromSide: Side, toSide: Side) => {
-      if (!editMode) return
-      const res = connectNodes(page, fromId, toId, fromSide, toSide)
+      if (!editMode || !editor) return
+      const current = editor.getLatest()
+      const curPage = current.pages[pageIndexOf(current, page.id)] ?? page
+      const res = connectNodes(curPage, fromId, toId, fromSide, toSide)
       if (!res) {
         toast(t('diagram.edit.edge.alreadyConnected'), undefined, { tone: 'info' })
         return
       }
-      commitPage(res.page)
+      editor.commit(replacePage(current, res.page), { pageId: curPage.id, before: current })
       setEdgeSelected(res.edgeKey)
     },
-    [commitPage, editMode, page, setEdgeSelected, t],
+    [editMode, editor, page, setEdgeSelected, t],
   )
 
   const handleDropPortEmpty = useCallback(
@@ -536,12 +550,18 @@ export function DiagramSheet({
 
   const handleRewireEdge = useCallback(
     (edgeKey: string, end: 'from' | 'to', nodeId: string, side: Side) => {
-      if (!editMode) return
-      const res = rewireEdge(page, edgeKey, end, nodeId, side)
-      commitPage(res.page)
+      if (!editMode || !editor) return
+      const current = editor.getLatest()
+      const curPage = current.pages[pageIndexOf(current, page.id)] ?? page
+      const res = rewireEdge(curPage, edgeKey, end, nodeId, side)
+      if (!res) {
+        toast(t('diagram.edit.edge.alreadyConnected'), undefined, { tone: 'info' })
+        return
+      }
+      editor.commit(replacePage(current, res.page), { pageId: curPage.id, before: current })
       setEdgeSelected(res.edgeKey)
     },
-    [commitPage, editMode, page, setEdgeSelected],
+    [editMode, editor, page, setEdgeSelected, t],
   )
 
   const handleChangeShape = useCallback(
@@ -747,46 +767,73 @@ export function DiagramSheet({
   }, [id])
 
   const handleInlineLiveHeight = useCallback(
-    (nodeId: string, w: number, h: number) => {
+    (nodeId: string, w: number, h: number, y?: number) => {
       if (!editor) return
-      const nextNodes = page.nodes.map((n) => (n.id === nodeId ? { ...n, w, h } : n))
-      editor.setTransient(replacePage(diagram, { ...page, nodes: nextNodes }))
+      editor.patchTransient((current) => {
+        const index = pageIndexOf(current, page.id)
+        const curPage = current.pages[index]
+        if (!curPage) return current
+        const nextNodes = curPage.nodes.map((n) =>
+          n.id === nodeId ? { ...n, w, h, ...(y !== undefined && { y }) } : n,
+        )
+        return replacePage(current, { ...curPage, nodes: nextNodes })
+      })
     },
-    [diagram, editor, page],
+    [editor, page.id],
   )
 
   const handleInlineCommit = useCallback(
     (value: string, action: 'stay' | 'chain' | 'escape') => {
       if (!inline || !editor) {
+        inlineOriginRef.current = null
         setInline(null)
         return
       }
-      const beforeDiagram = inlineStartDiagramRef.current ?? diagram
-      inlineStartDiagramRef.current = null
+      const origin = inlineOriginRef.current
+      inlineOriginRef.current = null
       setInline(null)
 
       if (inline.target.kind === 'edge') {
         const edgeKey = inline.target.edge.key
-        if (action === 'escape') {
-          editor.setTransient(beforeDiagram)
-          return
-        }
-        const beforePage = beforeDiagram.pages[pageIndexOf(beforeDiagram, page.id)] ?? page
-        const nextPage = updateEdge(beforePage, edgeKey, { text: value })
-        editor.commit(replacePage(beforeDiagram, nextPage), {
-          pageId: page.id,
-          before: beforeDiagram,
-        })
+        if (action === 'escape') return
+        editor.mutatePage(page.id, (curPage) => updateEdge(curPage, edgeKey, { text: value }))
         return
       }
 
       const nodeId = inline.target.node.id
       const isNew = inline.target.isNew
-      const beforePage = beforeDiagram.pages[pageIndexOf(beforeDiagram, page.id)] ?? page
+      const targetPageId = origin?.kind === 'node' ? origin.pageId : inline.page
+
+      // Restore ONLY this node's transient live-typing geometry on top of the latest diagram so any
+      // concurrent agent edits on other nodes stay intact and the undo step covers only this node.
+      if (origin?.kind === 'node') {
+        editor.patchTransient((current) => {
+          const idx = pageIndexOf(current, targetPageId)
+          const curPage = current.pages[idx]
+          if (!curPage) return current
+          const nextNodes = curPage.nodes.map((n) =>
+            n.id === nodeId
+              ? {
+                  ...n,
+                  text: origin.orig.text,
+                  ...(origin.orig.x !== undefined && { x: origin.orig.x }),
+                  ...(origin.orig.y !== undefined && { y: origin.orig.y }),
+                  ...(origin.orig.w !== undefined && { w: origin.orig.w }),
+                  ...(origin.orig.h !== undefined && { h: origin.orig.h }),
+                }
+              : n,
+          )
+          return replacePage(current, { ...curPage, nodes: nextNodes })
+        })
+      }
+
+      const stepBefore = editor.getLatest()
+      const stepBeforePage = stepBefore.pages[pageIndexOf(stepBefore, targetPageId)]
+      if (!stepBeforePage) return
       const fallback = isNew ? defaultShapeText(inline.target.node.shape) : undefined
-      const updated = updateNodeText(beforePage, nodeId, value, fallback)
-      const afterTextDiagram = replacePage(beforeDiagram, updated.page)
-      editor.commit(afterTextDiagram, { pageId: page.id, before: beforeDiagram })
+      const updated = updateNodeText(stepBeforePage, nodeId, value, fallback)
+      const afterTextDiagram = replacePage(stepBefore, updated.page)
+      editor.commit(afterTextDiagram, { pageId: targetPageId, before: stepBefore })
 
       if (updated.removed) {
         setNodesSelected([])
@@ -794,32 +841,27 @@ export function DiagramSheet({
       }
 
       if (action === 'chain' && isFlowShape(inline.target.node.shape)) {
-        const side = defaultChainSide(updated.page, lastChainSide)
-        const chained = addConnectedNode(
-          updated.page,
-          nodeId,
-          side,
-          'step',
-          defaultShapeText('step'),
-        )
+        const afterCommit = editor.getLatest()
+        const afterPage = afterCommit.pages[pageIndexOf(afterCommit, targetPageId)] ?? updated.page
+        const side = defaultChainSide(afterPage, lastChainSide)
+        const chained = addConnectedNode(afterPage, nodeId, side, 'step', defaultShapeText('step'))
         if (chained) {
           setLastChainSide(side)
-          const afterChainDiagram = replacePage(afterTextDiagram, chained.page)
-          editor.commit(afterChainDiagram, { pageId: page.id, before: afterTextDiagram })
+          const afterChainDiagram = replacePage(afterCommit, chained.page)
+          editor.commit(afterChainDiagram, { pageId: targetPageId, before: afterCommit })
           setNodesSelected([chained.node.id])
           show(chained.node)
-          openInlineNode(chained.node.id, true, afterChainDiagram)
+          openInlineNode(chained.node.id, true, editor.getLatest())
         }
       }
     },
     [
       defaultShapeText,
-      diagram,
       editor,
       inline,
       lastChainSide,
       openInlineNode,
-      page,
+      page.id,
       setNodesSelected,
       show,
     ],
@@ -1185,18 +1227,85 @@ export function DiagramSheet({
   const ctxAnchor = useMemo<ScreenAnchor | null>(() => {
     if (commenting || gestureBusy || activeInline || pointMenu || !camera || !size) return null
     if (selectedDrawnEdge) {
-      const mid = selectedDrawnEdge.label
+      const pts = selectedDrawnEdge.points
+      const scrPts = pts.map((p) => ({
+        x: p.x * camera.z + camera.x,
+        y: p.y * camera.z + camera.y,
+      }))
+      const midPt = selectedDrawnEdge.label
         ? {
-            x: selectedDrawnEdge.label.x + selectedDrawnEdge.label.w / 2,
-            y: selectedDrawnEdge.label.y + selectedDrawnEdge.label.h / 2,
+            x: (selectedDrawnEdge.label.x + selectedDrawnEdge.label.w / 2) * camera.z + camera.x,
+            y: (selectedDrawnEdge.label.y + selectedDrawnEdge.label.h / 2) * camera.z + camera.y,
           }
-        : selectedDrawnEdge.points[Math.floor(selectedDrawnEdge.points.length / 2)]!
+        : scrPts.length >= 2
+          ? {
+              x: (scrPts[0]!.x + scrPts.at(-1)!.x) / 2,
+              y: (scrPts[0]!.y + scrPts.at(-1)!.y) / 2,
+            }
+          : (scrPts[0] ?? { x: 0, y: 0 })
+
+      let minX = Infinity
+      let minY = Infinity
+      let maxX = -Infinity
+      let maxY = -Infinity
+      for (const p of scrPts) {
+        minX = Math.min(minX, p.x)
+        minY = Math.min(minY, p.y)
+        maxX = Math.max(maxX, p.x)
+        maxY = Math.max(maxY, p.y)
+      }
+      if (selectedDrawnEdge.label) {
+        const lbl = onScreen(selectedDrawnEdge.label, camera)
+        minX = Math.min(minX, lbl.left)
+        minY = Math.min(minY, lbl.top)
+        maxX = Math.max(maxX, lbl.left + lbl.width)
+        maxY = Math.max(maxY, lbl.top + lbl.height)
+      }
+      if (!Number.isFinite(minX)) {
+        minX = maxX = midPt.x
+        minY = maxY = midPt.y
+      }
+
+      const endpoints =
+        scrPts.length >= 2
+          ? [scrPts[0]!, scrPts.at(-1)!].map((p) => ({
+              left: p.x - 8,
+              top: p.y - 8,
+              width: 16,
+              height: 16,
+            }))
+          : []
+      const segments =
+        scrPts.length >= 2
+          ? scrPts.slice(1).map((q, i) => ({
+              x1: scrPts[i]!.x,
+              y1: scrPts[i]!.y,
+              x2: q.x,
+              y2: q.y,
+            }))
+          : []
+      const endNodeIds = new Set([selectedDrawnEdge.edge.from, selectedDrawnEdge.edge.to])
+      const endNodes = drawing.nodes
+        .filter(({ node }) => endNodeIds.has(node.id))
+        .map(({ node }) => onScreen(node, camera))
+      const otherNodes = drawing.nodes
+        .filter(({ node }) => !endNodeIds.has(node.id))
+        .map(({ node }) => onScreen(node, camera))
+
       return {
-        left: mid.x * camera.z + camera.x,
-        top: mid.y * camera.z + camera.y,
-        width: 0,
-        height: 0,
+        left: minX,
+        top: minY,
+        width: maxX - minX,
+        height: maxY - minY,
         pad: 16,
+        edgeAvoid: {
+          midX: midPt.x,
+          midY: midPt.y,
+          endpoints,
+          segments,
+          endNodes,
+          otherNodes,
+        },
       }
     }
     if (selectedIdsList.length === 0) return null
@@ -1210,6 +1319,7 @@ export function DiagramSheet({
     boundsOfIds,
     camera,
     commenting,
+    drawing.nodes,
     editMode,
     gestureBusy,
     heldNodeIdsOnPage,
@@ -1402,7 +1512,11 @@ export function DiagramSheet({
                 onPickTemplate={(tplPage) => {
                   if (!editor) return
                   if (!editMode) onMode('edit')
-                  editor.commit(replacePage(diagram, tplPage), { pageId: page.id })
+                  const current = editor.getLatest()
+                  editor.commit(replacePage(current, tplPage), {
+                    pageId: page.id,
+                    before: current,
+                  })
                   requestAnimationFrame(() => view.fit())
                 }}
                 onAsk={() => onAsk(null)}
@@ -1474,9 +1588,11 @@ export function DiagramSheet({
             heldNodeIds={heldNodeIdsOnPage}
             canUndo={editor?.canUndo ?? false}
             onUndo={handleUndo}
-            onApplyDiagram={(next) => {
+            getLatestDiagram={() => editor?.getLatest() ?? diagram}
+            registerFlush={editor?.registerFlush}
+            onApplyDiagram={(next, targetPageId, base) => {
               if (!editor) return
-              editor.commit(next, { pageId: page.id })
+              editor.commit(next, { pageId: targetPageId ?? page.id, before: base })
             }}
             onHeldBlocked={warnHeld}
           />

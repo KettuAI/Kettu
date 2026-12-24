@@ -351,6 +351,7 @@ export function DiagramStage({
   const gestureRef = useRef<Gesture | null>(null)
   const fingersRef = useRef(new Map<number, { x: number; y: number }>())
   const draggedRef = useRef(false)
+  const lastTabAtRef = useRef(0)
   const dragRafRef = useRef(0)
   const pendingDragRef = useRef<{
     clientX: number
@@ -424,17 +425,27 @@ export function DiagramStage({
     setGestureBusy(false)
   }, [area, onSelectNodes, restoreMoveDom, setGestureBusy])
 
-  // Escape during an active drag / resize / marquee / port-pull / rewire / draw cancels in capture phase.
+  // Track keyboard Tab navigation vs pointer presses so the stage focus ring only shows when
+  // reached via keyboard Tab and disappears the moment the pointer presses anything.
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Tab') lastTabAtRef.current = Date.now()
       if (event.key !== 'Escape') return
       if (!gestureRef.current) return
       event.preventDefault()
       event.stopPropagation()
       cancelGesture()
     }
+    const onPointerDown = () => {
+      lastTabAtRef.current = 0
+      delete rootRef.current?.dataset.kbdFocus
+    }
     window.addEventListener('keydown', onKeyDown, true)
-    return () => window.removeEventListener('keydown', onKeyDown, true)
+    window.addEventListener('pointerdown', onPointerDown, true)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('pointerdown', onPointerDown, true)
+    }
   }, [cancelGesture])
 
   const isShapeTool = editMode && tool !== 'select' && tool !== 'hand'
@@ -517,6 +528,7 @@ export function DiagramStage({
       onHeldBlocked()
       return
     }
+    if (selectedEdge !== null) onSelectEdge(null)
     rootRef.current?.setPointerCapture(event.pointerId)
     gestureRef.current = {
       kind: 'port',
@@ -1306,6 +1318,22 @@ export function DiagramStage({
       data-draw={isShapeTool ? '' : undefined}
       data-area={area ? '' : undefined}
       style={camera ? dots(camera) : undefined}
+      onFocus={(event) => {
+        if (event.target === event.currentTarget && Date.now() - lastTabAtRef.current < 250) {
+          event.currentTarget.dataset.kbdFocus = ''
+        } else {
+          delete event.currentTarget.dataset.kbdFocus
+        }
+      }}
+      onBlur={(event) => {
+        if (event.target === event.currentTarget) {
+          delete event.currentTarget.dataset.kbdFocus
+        }
+      }}
+      onPointerDownCapture={(event) => {
+        lastTabAtRef.current = 0
+        delete event.currentTarget.dataset.kbdFocus
+      }}
       onKeyDown={onStageKeyDown}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}

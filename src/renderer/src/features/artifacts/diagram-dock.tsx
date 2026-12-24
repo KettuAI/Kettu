@@ -7,7 +7,7 @@ import {
   ArrowRight01Icon,
   Cursor02Icon,
   FourFinger03Icon,
-  Layout2RowIcon,
+  Layout3RowIcon,
   LayoutGridIcon,
   Redo02Icon,
   SourceCodeIcon,
@@ -137,7 +137,7 @@ export function DiagramDock({
     ? [
         {
           label: t('diagram.edit.tidyLanes'),
-          icon: Layout2RowIcon,
+          icon: Layout3RowIcon,
           disabled: !canTidy,
           onSelect: () => onTidy(),
         },

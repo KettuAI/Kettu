@@ -673,17 +673,24 @@ export function reverseEdge(
   return { page: { ...page, edges }, edgeKey: nextKeys[index]! }
 }
 
-/** Rewires one end of an edge to a new node and side. */
+/** Rewires one end of an edge to a new node and side, returning null for self-loops or duplicates. */
 export function rewireEdge(
   page: DiagramPage,
   targetKey: string,
   end: 'from' | 'to',
   nodeId: string,
   side: Side,
-): { page: DiagramPage; edgeKey: string } {
+): { page: DiagramPage; edgeKey: string } | null {
   const keys = edgeKeys(page.edges)
   const index = keys.indexOf(targetKey)
-  if (index < 0 || !page.nodes.some((n) => n.id === nodeId)) return { page, edgeKey: targetKey }
+  if (index < 0 || !page.nodes.some((n) => n.id === nodeId)) return null
+  const current = page.edges[index]!
+  const nextFrom = end === 'from' ? nodeId : current.from
+  const nextTo = end === 'to' ? nodeId : current.to
+  if (nextFrom === nextTo) return null
+  if (page.edges.some((edge, i) => i !== index && edge.from === nextFrom && edge.to === nextTo)) {
+    return null
+  }
   const edges = page.edges.map((edge, i) => {
     if (i !== index) return edge
     const next: DiagramEdge =

@@ -35,14 +35,16 @@ describe('DiagramHistory', () => {
     history.push(d1, d2, 'p1')
     expect(history.counts()).toEqual({ undo: 2, redo: 0 })
 
-    expect(history.undo()?.before).toEqual(d1)
+    const u1 = history.undo(d2)
+    expect(u1?.next).toEqual(d1)
     expect(history.counts()).toEqual({ undo: 1, redo: 1 })
 
-    expect(history.redo()?.after).toEqual(d2)
+    const r1 = history.redo(u1!.next)
+    expect(r1?.next).toEqual(d2)
     expect(history.counts()).toEqual({ undo: 2, redo: 0 })
 
-    history.undo()
-    history.push(d1, doc([{ id: 'a', text: 'Branch' }]), 'p1')
+    const u2 = history.undo(d2)
+    history.push(u2!.next, doc([{ id: 'a', text: 'Branch' }]), 'p1')
     expect(history.counts()).toEqual({ undo: 2, redo: 0 })
   })
 
@@ -64,6 +66,28 @@ describe('DiagramHistory', () => {
     expect(undone!.next.pages[0]!.nodes.map((n) => n.id).toSorted()).toEqual(['a', 'b'])
     expect(undone!.next.pages[0]!.nodes.find((n) => n.id === 'a')?.x).toBe(120)
     expect(history.has(delStep.id)).toBe(false)
+  })
+
+  it('keeps an agent edit on another node when undoing the top-of-stack step', () => {
+    const history = new DiagramHistory()
+    const d0 = doc([
+      { id: 'b', text: 'Approve the refund', x: 0 },
+      { id: 'd', text: 'Sign', x: 200 },
+    ])
+    const dUserMoved = doc([
+      { id: 'b', text: 'Approve the refund', x: 0 },
+      { id: 'd', text: 'Sign', x: 360 },
+    ])
+    const dAgentEdited = doc([
+      { id: 'b', text: 'Approve and log it', x: 0 },
+      { id: 'd', text: 'Sign', x: 360 },
+    ])
+
+    const step = history.push(d0, dUserMoved, 'p1')
+    const undone = history.undoStep(step.id, dAgentEdited)
+    expect(undone).not.toBeNull()
+    expect(undone!.next.pages[0]!.nodes.find((n) => n.id === 'd')?.x).toBe(200)
+    expect(undone!.next.pages[0]!.nodes.find((n) => n.id === 'b')?.text).toBe('Approve and log it')
   })
 })
 

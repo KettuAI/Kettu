@@ -114,6 +114,7 @@ export const PageShapes = memo(function PageShapes({
           data-node={node.id}
           data-color={node.color}
           data-selected={selected.has(node.id) || undefined}
+          data-editing={hiddenTextId === node.id || undefined}
         >
           <path className="kdg-lane__band" d={roundRect(node, 10)} />
           <g className="kdg-lane__head" {...act(node.id, nodeName(node))}>
@@ -161,6 +162,7 @@ export const PageShapes = memo(function PageShapes({
             data-shape={node.shape}
             data-color={node.color}
             data-selected={selected.has(node.id) || undefined}
+            data-editing={hiddenTextId === node.id || undefined}
             data-target={targetNode === node.id || undefined}
             data-back={back(!!stream?.nodes.has(node.id))}
             {...act(node.id, nodeName(node))}

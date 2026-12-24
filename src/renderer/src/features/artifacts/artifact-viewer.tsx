@@ -469,14 +469,15 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const diagramPageId = activeDiagram?.pages[diagramPage]?.id ?? null
   const addDiagramPage = useCallback(() => {
     if (!diagramEditor) return
-    const nextId = nextPageId(diagramEditor.diagram)
-    const name = t('diagram.edit.newPageName', { number: diagramEditor.diagram.pages.length + 1 })
+    const latestDiagram = diagramEditor.getLatest()
+    const nextId = nextPageId(latestDiagram)
+    const name = t('diagram.edit.newPageName', { number: latestDiagram.pages.length + 1 })
     diagramEditor.commit(
       {
-        ...diagramEditor.diagram,
-        pages: [...diagramEditor.diagram.pages, { id: nextId, name, nodes: [], edges: [] }],
+        ...latestDiagram,
+        pages: [...latestDiagram.pages, { id: nextId, name, nodes: [], edges: [] }],
       },
-      { pageId: nextId },
+      { pageId: nextId, before: latestDiagram },
     )
     setViewerState(id, { page: nextId })
   }, [diagramEditor, id, t])
