@@ -144,6 +144,12 @@ export function highlightSpecs(theme: ThemeRegistrationResolved): TagStyle[] {
 
 const loaded = new Map<string, Promise<Extension>>()
 
+/** On an editor with text selected, in which the line being edited has no color of its own. */
+const SELECTING = 'cm-selecting'
+const selecting = EditorView.editorAttributes.of((view) =>
+  view.state.selection.ranges.some((range) => !range.empty) ? { class: SELECTING } : null,
+)
+
 async function themeOf(id: CodeTheme): Promise<ThemeRegistrationResolved> {
   const custom = getResolvedCustomCodeTheme(id)
   if (custom) return normalizeTheme(custom)
@@ -166,6 +172,7 @@ export function editorTheme(id: CodeTheme, dark: boolean): Promise<Extension> {
   if (!extension) {
     extension = themeOf(id).then((theme) => {
       return [
+        selecting,
         EditorView.theme(
           {
             '&': { color: theme.fg, backgroundColor: 'var(--bg-surface)' },
@@ -181,6 +188,9 @@ export function editorTheme(id: CodeTheme, dark: boolean): Promise<Extension> {
             '&.cm-focused .cm-activeLine, &.cm-focused .cm-activeLineGutter': {
               backgroundColor: 'var(--bg-hover)',
             },
+            // The selection is drawn under the lines, whose color would cover it.
+            [`&.cm-focused.${SELECTING} .cm-activeLine, &.cm-focused.${SELECTING} .cm-activeLineGutter`]:
+              { backgroundColor: 'transparent' },
             // CodeMirror's own selection rules are more specific than a theme's.
             '&.cm-focused .cm-selectionBackground, & .cm-line::selection, & .cm-selectionLayer .cm-selectionBackground, .cm-content ::selection':
               { background: 'var(--selection) !important' },

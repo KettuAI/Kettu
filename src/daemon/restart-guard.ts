@@ -114,6 +114,7 @@ export function formatRestartWarning(
   return `${lines.join('\n')}\n`
 }
 
+/** What the restart would stop, or null when no daemon runs. */
 async function readBusyWorkReport(deps: RestartGuardDeps): Promise<DaemonBusyWorkReport | null> {
   const { running } = deps
   if (!running || running.stopping) return null
@@ -142,7 +143,14 @@ async function readBusyWorkReport(deps: RestartGuardDeps): Promise<DaemonBusyWor
         systemdCgroupKill: detected.inServiceCgroup,
       }
     }
-    return null
+    // Nothing is known of its work, which is not the same as none.
+    return {
+      sessions: [],
+      terminals: [],
+      systemdCgroupKill: false,
+      sessionsCovered: false,
+      terminalsCovered: false,
+    }
   }
 }
 

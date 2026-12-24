@@ -377,7 +377,8 @@
       "of": "共 {{n}} tokens",
       "share": "占上下文的 {{percent}}%",
       "used": "已用 {{used}} / {{cap}} tokens，{{percent}}%",
-      "nothing": "无内容"
+      "nothing": "无内容",
+      "unknown": "窗口大小未知"
     },
     "lastRequest": {
       "title": "上次请求",

@@ -4,6 +4,7 @@
 // `.project_root` for project attribution, subtracts cached tokens from Gemini's cache-inclusive
 // `input`, and stores `thoughts` in `reasoning` (reported apart from `output`).
 
+import { append } from '@shared/append'
 import { existsSync, type Dirent } from 'node:fs'
 import { readdir, readFile, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
@@ -179,7 +180,7 @@ async function listSessions(
       const chatsDir = path.join(hashDir, 'chats')
       const projectDir = await readProjectRoot(hashDir)
       const files = await listChatsFolder(chatsDir, projectDir, log)
-      out.push(...files)
+      append(out, files)
     }),
   )
   return out

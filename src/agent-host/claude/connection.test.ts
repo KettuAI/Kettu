@@ -7615,15 +7615,10 @@ describe('subagents', () => {
       'claude-sonnet-5-5',
       'claude-haiku-5-5',
     ])
-    // Before result reports each model's max window, default 200k is kept as size; Haiku surfaces
-    // its narrower 150k autoCompactWindow while Sonnet waits for its 1M max window.
-    expect(children[0]!.thread.session.usage).toMatchObject({ used: 10_012, size: 200_000 })
+    // Neither window is known, nor guessed, before a result reports it.
+    expect(children[0]!.thread.session.usage).toMatchObject({ used: 10_012, size: 0 })
     expect(children[0]!.thread.session.usage?.autoCompactWindow).toBeUndefined()
-    expect(children[1]!.thread.session.usage).toMatchObject({
-      used: 12_012,
-      size: 200_000,
-      autoCompactWindow: 150_000,
-    })
+    expect(children[1]!.thread.session.usage).toMatchObject({ used: 12_012, size: 0 })
     query().finish({
       modelUsage: {
         'claude-sonnet-5-5': { contextWindow: 1_000_000 },
@@ -7671,7 +7666,7 @@ describe('subagents', () => {
     const s = await setup()
     s.sdk.settings = { autoCompactWindow: 500_000 }
     const { children, query, turn } = await subagentsOn(s, ['claude-haiku-5-5', 'claude-opus-5'])
-    expect(children[0]!.thread.session.usage).toMatchObject({ size: 200_000 })
+    expect(children[0]!.thread.session.usage).toMatchObject({ size: 0 })
     expect(children[0]!.thread.session.usage?.autoCompactWindow).toBeUndefined()
     query().finish({
       modelUsage: {

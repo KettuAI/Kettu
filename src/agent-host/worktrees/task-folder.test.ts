@@ -1216,7 +1216,7 @@ describe('multi-repository task-folder worktrees', () => {
       ).toBe('# Regular skill\n')
       expect(await readFile(path.join(ws, 'docs', 'readme.md'), 'utf8')).toBe('# Docs\n')
 
-      // POSIX 共享策略保持原有符号链接行为不变。
+      // On macOS and Linux only `.agents` is copied; every other agent's folder stays a link.
       const posixTarget = path.join(tmp, 'posix-container')
       const posixRes = await sharePlainProjectEntries({
         sourceDir: ws,
@@ -1225,8 +1225,10 @@ describe('multi-repository task-folder worktrees', () => {
         platform: PLATFORM,
         shareMode: 'posix',
       })
-      expect((await lstat(path.join(posixTarget, '.agents'))).isSymbolicLink()).toBe(true)
-      expect(posixRes.linked).toContain(path.join(posixTarget, '.agents'))
+      expect((await lstat(path.join(posixTarget, '.agents'))).isSymbolicLink()).toBe(false)
+      expect(posixRes.copied).toEqual([path.join(posixTarget, '.agents')])
+      expect((await lstat(path.join(posixTarget, '.claude'))).isSymbolicLink()).toBe(true)
+      expect((await lstat(path.join(posixTarget, '.opencode'))).isSymbolicLink()).toBe(true)
     } finally {
       await rm(tmp, { recursive: true, force: true })
     }
