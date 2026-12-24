@@ -45,7 +45,7 @@ import {
 } from './control'
 import { AlreadyRunning, SERVICE_ENV, startDaemon } from './daemon'
 import { markDebugRun, unmarkDebugRun } from './debug'
-import { changePort, directReport } from './direct'
+import { changePort, directReport, showDirect } from './direct'
 import {
   addHostSsh,
   discoveredHostsReport,
@@ -311,10 +311,12 @@ async function direct(
   try {
     switch (command.kind) {
       case 'direct': {
-        const report = await callControl(socket, 'direct.get', undefined)
-        out(directReport(report))
-        // As `kettu direct port` exits when its port cannot be opened.
-        return report.status?.state === 'failed' ? 1 : 0
+        const client = await connectControl(socket)
+        try {
+          return await showDirect(client, out)
+        } finally {
+          client.close()
+        }
       }
       case 'direct-port': {
         const client = await connectControl(socket)
