@@ -5,6 +5,7 @@
 import type { HighRiskMatch } from '@shared/ssh-vault'
 import { parseShellCommand, type ParsedClause } from '../acp/agy-auto-policy'
 import { ENV_ASSIGN } from '../acp/agy-shell-variables'
+import { CommandVariables } from './command-variables'
 
 const LABELS = {
   destructive_rm: 'Recursive deletion (rm -rf)',
@@ -87,6 +88,28 @@ const everything = (name: string): boolean => {
 /** Tests and options of `find` that leave what it prints the plain paths it found. */
 const FIND_PLAIN =
   /^-(?:i?name|i?path|i?regex|type|size|empty|[acm](?:time|min)|newer|user|group|perm|(?:min|max)depth|depth|xdev|mount|prune|not|a|o|and|or|print0)$/
+
+/** Folders a build or an install makes again, whatever folder they are in. */
+const MADE_AGAIN = new Set(
+  (
+    'dist build out target coverage node_modules __pycache__ .next .nuxt .turbo .cache ' +
+    '.pytest_cache'
+  ).split(' '),
+)
+const NO_VARIABLES = new CommandVariables('', [])
+/** Whether a path that starts with a variable names such a folder at its end. */
+const madeAgain = (path: string): boolean => {
+  const names = path
+    .replace(/^(?:\$\([^()]*\)|`[^`]*`)(?=\/)/, '$_')
+    .replace(/\/+$/, '')
+    .split('/')
+  return (
+    names.length > 1 &&
+    MADE_AGAIN.has(names.at(-1)!) &&
+    /^\$(?:\w+|\{\w+\})$/.test(names[0]!) &&
+    names.every((name) => name !== '..' && /^(?:[\w@.-]|\$\w+|\$\{\w+\})+$/.test(name))
+  )
+}
 
 const MAX_DEPTH = 8
 const MAX_FOLDERS = 8
@@ -183,6 +206,9 @@ class Reading {
   private folders: Place[]
   /** Where it still runs if the last `cd` failed. */
   private fallback: Place[] = []
+  private variables = NO_VARIABLES
+  /** The variables of the whole command, which its substitutions see too. */
+  private whole = NO_VARIABLES
 
   constructor(cwd: string | undefined) {
     const home: Place = { from: '~', names: [] }
@@ -216,8 +242,13 @@ class Reading {
       return { at, names: at.map((i) => baseName(words[i]!)) }
     })
     const shells = names.some((clause) => clause.names.some((name) => SHELLS.has(name)))
+    // Another shell, or a substitution, may not have what this one was given.
+    const outer = this.variables
+    if (depth === 0) this.whole = new CommandVariables(plain, clauses)
+    this.variables = depth === 0 && !unparseable ? this.whole : NO_VARIABLES
     let fetched = false
     clauses.forEach((clause, i) => {
+      this.variables.at(i)
       const { at, names: named } = names[i]!
       if (!clause.pipedFromPrev) fetched = false
       if (fetched && named.some((name) => SHELLS.has(name) || INTERPRETER.test(name))) {
@@ -227,10 +258,12 @@ class Reading {
       this.clause(clause, at, named, certainty, clauses[i - 1])
       this.nested(plain, clause, named, shells, depth)
     })
+    this.variables = NO_VARIABLES
     for (const inner of substitutions) this.read(inner, certainty, depth + 1)
     if (shells && substitutions.some((inner) => /\b(?:curl|wget)\b/i.test(inner))) {
       this.found.add('remote_pipe_shell')
     }
+    this.variables = outer
   }
 
   private clause(
@@ -303,7 +336,7 @@ class Reading {
       (at.includes(index) || found >= 0) &&
       !(OWN_RM.has(bases[index - 1] ?? '') && !words[index - 2]?.startsWith('-'))
 
-    const args = words.slice(index + 1)
+    const args = words.slice(index + 1).flatMap((arg) => this.variables.fill(arg))
     const forced = args.some((arg) =>
       known
         ? /^(?:-[^-]*[rf]|--[rf])/i.test(arg)
@@ -314,7 +347,7 @@ class Reading {
     if (!forced && !maybe) return
     const targets = args.filter((arg) => !arg.startsWith('-') && arg !== '+' && arg !== ';')
     if (found >= 0 && targets.includes('{}')) {
-      const rest = words.slice(found + 1)
+      const rest = words.slice(found + 1).flatMap((word) => this.variables.fill(word))
       const others = targets.filter((arg) => arg !== '{}')
       if (others.some((path) => this.protects(path, true)) || this.protectsSearch(rest)) {
         this.found.add('destructive_rm')
@@ -336,7 +369,7 @@ class Reading {
       to[1] === '-0' &&
       to[2] === 'rm' &&
       from.every((word) => !word.startsWith('-') || FIND_PLAIN.test(word)) &&
-      !this.protectsSearch(from.slice(1))
+      !this.protectsSearch(from.slice(1).flatMap((word) => this.variables.fill(word)))
     )
   }
 
@@ -368,7 +401,8 @@ class Reading {
     if (!own) return false
     // What a variable or a substitution at its start stands for is not in the text.
     const inHere = /^(?:\$PWD\b|\$\{PWD\})\/?/.exec(path)
-    if (!inHere && /^(?:[$`]|\{.*[/~$`])/.test(path)) return true
+    if (!inHere && /^(?:[$`]|\{.*[/~$`])/.test(path))
+      return !madeAgain(path) || this.whole.doubts(path)
     const relative = inHere ? path.slice(inHere[0].length) : path
     return this.folders.some((folder) => protectedFrom(folder, relative))
   }
@@ -380,9 +414,14 @@ class Reading {
       this.folders = [{ from: '?', names: [] }]
       return
     }
-    const to = path ?? '~'
-    const named = resolveNamed(to)
-    this.folders = named ? [named] : this.folders.map((folder) => this.from(folder, to))
+    this.folders = this.variables.fill(path ?? '~').flatMap((to) => {
+      const named = resolveNamed(to)
+      return named ? [named] : this.fallback.map((folder) => this.from(folder, to))
+    })
+    if (this.folders.length > MAX_FOLDERS) {
+      this.folders.length = MAX_FOLDERS
+      this.unclear = true
+    }
   }
 
   /** After a `cd` that may have failed, what follows also runs where it was. */
