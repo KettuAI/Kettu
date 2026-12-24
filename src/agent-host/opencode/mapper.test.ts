@@ -669,6 +669,17 @@ describe('a request', () => {
       { type: 'session.step.started', data: { assistantMessageID: 'msg_1', model } },
     ])
     expect(thread.state.session.subagent?.model).toBe('deepseek/deepseek-flash')
+    expect(thread.state.session.subagent?.effort).toBeUndefined()
+    step(thread, new SessionMapper(CWD), [
+      {
+        type: 'session.step.started',
+        data: { assistantMessageID: 'msg_2', model: { ...model, variant: 'high' } },
+      },
+    ])
+    expect(thread.state.session.subagent).toMatchObject({
+      model: 'deepseek/deepseek-flash',
+      effort: 'high',
+    })
   })
 
   it('keeps pending post-compaction usage across zero-token steps and cost updates until a real step ends', () => {

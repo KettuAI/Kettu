@@ -70,6 +70,7 @@ import type { OutsideReader } from '../outside-sessions'
 import type { CacheTtlReader } from '../prompt-cache'
 import type { PromptPrefixStore } from '../prompt-prefix-store'
 import type { ModelRequestsReader } from '../model-requests/reader'
+import type { SubagentRecordReader } from '../claude/subagent-record'
 import type { IdleRelease } from '../idle-release'
 import type { RoutineSessionHooksRef } from '../routines/hooks'
 import type { SessionStart } from '../turn-origin'
@@ -609,6 +610,8 @@ export interface SessionManagerDeps {
   }
   /** Reads how long a session's prompt cache lasts from the agent's own transcript. */
   cacheTtl?: CacheTtlReader
+  /** Reads a subagent's effort and speed from the agent's own record of it. */
+  subagentRecord?: SubagentRecordReader
   /** Reads a session's requests to its model from the agent's own record of the session. */
   modelRequests?: ModelRequestsReader
   /**

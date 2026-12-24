@@ -347,6 +347,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.kettu-ctx__effort {
+  margin-left: calc(4px * var(--spacing-scale));
+  opacity: 0.72;
+}
 .kettu-ctx__model-icon {
   display: grid;
   flex: none;
