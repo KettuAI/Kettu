@@ -245,7 +245,8 @@ export function CommitBox({
     ],
   )
 
-  const primary: Then = box.andPush && pushable ? 'push' : 'commit'
+  const primary: Then =
+    box.andPr && prOffer ? 'pullRequest' : box.andPush && pushable ? 'push' : 'commit'
 
   useImperativeHandle(
     ref,

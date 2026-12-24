@@ -564,6 +564,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'git.createBranchWorktree': NONE,
   'git.publishBranch': NONE,
   'git.commitChanges': NONE,
+  'git.init': NONE,
   'git.discardChanges': AGENT_MS,
   'git.stashes': AGENT_MS,
   'git.stashPush': AGENT_MS,

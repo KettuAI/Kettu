@@ -12580,6 +12580,13 @@ export class AgentHost {
         this.gitProjectCall(projectPath, (g, p) => g.publishBranch(p, remote, tags)),
       'git.commitChanges': ({ projectPath, message, paths }) =>
         this.gitProjectCall(projectPath, (g, p) => g.commitChanges(p, message, paths)),
+      'git.init': ({ projectPath }) =>
+        this.gitProjectCall(projectPath, async (g, p) => {
+          const done = await g.init(p)
+          const record = this.projects.find(p)
+          if (record) void this.projects.rescan(record).catch(() => {})
+          return done
+        }),
       'git.discardChanges': ({ projectPath, paths, entries }) =>
         this.gitProjectCall(projectPath, (g, p) => g.discardChanges(p, entries ?? paths ?? [])),
       'git.stashes': ({ projectPath }) => this.gitProjectCall(projectPath, (g, p) => g.stashes(p)),

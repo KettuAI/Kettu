@@ -29,12 +29,7 @@ import { currentComposerTarget } from '@renderer/features/files/mention-lines'
 import { BranchPopover } from '@renderer/features/git/branch-popover'
 import { BranchSwitcherPopover } from '@renderer/features/git/switcher'
 import { openGitPane, type OpenGitPane } from '@renderer/features/git/pane/open-pane'
-import {
-  branchName,
-  followPointer,
-  isLinkedWorktree,
-  popoverKeys,
-} from '@renderer/features/git/popover-keys'
+import { branchName, isLinkedWorktree, popoverKeys } from '@renderer/features/git/popover-keys'
 import { pushNow, runStep } from '@renderer/features/git/steps'
 import { planSync, type SyncReason } from '@renderer/features/git/sync'
 import { LinkSessionContext } from '@renderer/features/session/open-link'
@@ -292,8 +287,7 @@ export function BoardGitSectionContent({
             align="start"
             sideOffset={10}
             onKeyDown={(event) => popoverKeys(event, currentBranch)}
-            onPointerMove={followPointer}
-            className="kettu-pop kettu-branch-pop flex max-h-[min(47rem*var(--ui-scale),var(--available-height))] w-99 flex-col overflow-hidden"
+            className="kettu-pop kettu-branch-pop flex max-h-[min(47rem*var(--ui-scale),var(--available-height))] flex-col overflow-hidden"
           >
             <LinkSessionContext value={sessionId}>
               <BranchPopover

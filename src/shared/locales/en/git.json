@@ -19,12 +19,17 @@
       "publish": "Publishing",
       "switch": "Switching branch",
       "commit": "Committing",
+      "init": "Initializing Git",
       "discard": "Discarding changes",
       "stashPush": "Stashing changes",
       "stashApply": "Applying stash",
       "stashPop": "Popping stash",
       "stashDrop": "Dropping stash"
     },
+    "initGit": "Initialize Git",
+    "initGitHint": "Initialize a Git repository in this folder",
+    "conflicts_one": "{{count}} conflict",
+    "conflicts_other": "{{count}} conflicts",
     "chipHint": "Branch, sync and pull request · {{alt}}-click to switch branch",
     "ahead_one": "{{count}} commit to push",
     "ahead_other": "{{count}} commits to push",
@@ -132,6 +137,8 @@
     "switchBranch": "Switch branch",
     "fromBase": "from {{base}}",
     "changes": "Changes",
+    "toPull": "To pull",
+    "notPushed": "Not pushed",
     "commit": "Commit…",
     "onBranch": "On this branch",
     "copyPath": "Copy path",
@@ -139,7 +146,31 @@
     "conflictsAndChanges": "Conflicts and changes",
     "worktree": "worktree",
     "viewAll": "View all",
-    "openInPane": "Open in the Git pane"
+    "openInPane": "Open in the Git pane",
+    "more": "{{count}} more",
+    "rootFolder": "Root",
+    "newBranch": "New branch…",
+    "resolveConflicts": "Let the agent resolve them",
+    "fixChecks": "Let the agent fix it",
+    "commitAndCreatePr": "Commit and create PR…",
+    "morePushWays": "More push options",
+    "pushAndCreatePr": "Push and create PR",
+    "noPr": "No pull request yet",
+    "pr": {
+      "checkFailed": "{{number}} {{check}} failed",
+      "checksFailed": "{{number}} checks failed",
+      "ready": "{{number}} Ready to merge",
+      "merged": "{{number}} Merged",
+      "closed": "{{number}} Closed",
+      "checksPending": "{{number}} Checks running",
+      "draft": "{{number}} Draft",
+      "conflicts": "{{number}} Conflicts",
+      "changesRequested": "{{number}} Changes requested",
+      "reviewRequired": "{{number}} Review required",
+      "queue": "{{number}} Merge queue",
+      "queued": "{{number}} Queued",
+      "open": "{{number}} Open"
+    }
   },
   "pane": {
     "more": "More",
@@ -373,6 +404,7 @@
       "publish": "Publish",
       "switch": "Switch",
       "commit": "Commit",
+      "init": "Initialize Git",
       "discard": "Discard",
       "stash": "Stash",
       "stashApply": "Apply stash",
@@ -550,6 +582,11 @@
       "name": "Name",
       "invalid": "Git can’t use this as a branch name.",
       "action": "Create branch"
+    },
+    "init": {
+      "title": "Initialize Git in “{{name}}”?",
+      "description": "Runs git init in {{path}} to create a new Git repository.",
+      "action": "Initialize Git"
     }
   },
   "switcher": {
@@ -620,6 +657,7 @@
     "committed_other": "Committed {{count}} files to {{branch}}",
     "committedDetached_one": "Committed {{count}} file",
     "committedDetached_other": "Committed {{count}} files",
+    "initialized": "Initialized Git in {{name}}",
     "discardedOne": "Discarded the changes to {{name}}",
     "discarded_one": "Discarded the changes to {{count}} file",
     "discarded_other": "Discarded the changes to {{count}} files",

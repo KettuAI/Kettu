@@ -116,7 +116,7 @@ export function ChangesPage({
     const taken = takeCommitAsk(projectPath)
     if (!taken) return
     setLeftOut(projectPath, leftOutExcept(data, taken.only))
-    updateCommitBox(projectPath, { andPush: taken.andPush })
+    updateCommitBox(projectPath, { andPush: taken.andPush, andPr: !!taken.andPr })
     requestAnimationFrame(() => focusCommit())
   }, [data, error, ask, projectPath, focusCommit])
 

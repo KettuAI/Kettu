@@ -863,6 +863,7 @@
     "ghSignedOut": "GitHub CLI 尚未登录，请在终端中运行 \"gh auth login\"",
     "busy": "此项目正在执行另一个 git 操作，请等它结束后再试",
     "notRepository": "此文件夹不是 git 仓库",
+    "alreadyRepository": "此文件夹已经是 git 仓库",
     "operationInProgress": "请先完成正在进行的合并或变基",
     "conflicts": "请先解决冲突",
     "notAChange": "{{path}} 没有未提交的更改",

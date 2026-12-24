@@ -19,12 +19,16 @@
       "publish": "正在发布",
       "switch": "正在切换分支",
       "commit": "正在提交",
+      "init": "正在初始化 Git",
       "discard": "正在丢弃更改",
       "stashPush": "正在储藏更改",
       "stashApply": "正在应用储藏",
       "stashPop": "正在取出储藏",
       "stashDrop": "正在删除储藏"
     },
+    "initGit": "初始化 Git",
+    "initGitHint": "在此文件夹中初始化 Git 仓库",
+    "conflicts_other": "{{count}} 个冲突",
     "chipHint": "分支、同步与拉取请求 · {{alt}} 点按切换分支",
     "ahead_other": "{{count}} 个提交待推送",
     "behind_other": "{{count}} 个提交待拉取"
@@ -126,6 +130,8 @@
     "switchBranch": "切换分支",
     "fromBase": "从 {{base}} 分出",
     "changes": "更改",
+    "toPull": "待拉取",
+    "notPushed": "未推送",
     "commit": "提交…",
     "onBranch": "此分支上",
     "copyPath": "复制路径",
@@ -133,7 +139,31 @@
     "conflictsAndChanges": "冲突和更改",
     "worktree": "工作树",
     "viewAll": "全部查看",
-    "openInPane": "在 Git 窗格里打开"
+    "openInPane": "在 Git 窗格里打开",
+    "more": "另外 {{count}} 个",
+    "rootFolder": "根目录",
+    "newBranch": "新建分支…",
+    "resolveConflicts": "让智能体解决",
+    "fixChecks": "让智能体修复",
+    "commitAndCreatePr": "提交并创建 PR…",
+    "morePushWays": "更多推送方式",
+    "pushAndCreatePr": "推送并创建 PR",
+    "noPr": "还没有 PR",
+    "pr": {
+      "checkFailed": "{{number}} {{check}} 没通过",
+      "checksFailed": "{{number}} 检查没通过",
+      "ready": "{{number}} 可以合并",
+      "merged": "{{number}} 已合并",
+      "closed": "{{number}} 已关闭",
+      "checksPending": "{{number}} 检查进行中",
+      "draft": "{{number}} 草稿",
+      "conflicts": "{{number}} 有冲突",
+      "changesRequested": "{{number}} 请求更改",
+      "reviewRequired": "{{number}} 等待审查",
+      "queue": "{{number}} 走队列",
+      "queued": "{{number}} 排队中",
+      "open": "{{number}} 已打开"
+    }
   },
   "pane": {
     "more": "更多",
@@ -363,6 +393,7 @@
       "publish": "发布",
       "switch": "切换",
       "commit": "提交",
+      "init": "初始化 Git",
       "discard": "丢弃",
       "stash": "储藏",
       "stashApply": "应用储藏",
@@ -529,6 +560,11 @@
       "name": "名称",
       "invalid": "Git 不能用它作为分支名。",
       "action": "新建分支"
+    },
+    "init": {
+      "title": "在「{{name}}」中初始化 Git？",
+      "description": "将在 {{path}} 中运行 git init，创建一个新的 Git 仓库。",
+      "action": "初始化 Git"
     }
   },
   "switcher": {
@@ -591,6 +627,7 @@
     "worktreeStashApplyFailed": "已在新的工作树里创建 {{branch}}，未提交的更改仍保存在储藏里",
     "committed_other": "已向 {{branch}} 提交 {{count}} 个文件",
     "committedDetached_other": "已提交 {{count}} 个文件",
+    "initialized": "已在 {{name}} 中初始化 Git",
     "discardedOne": "已丢弃 {{name}} 的更改",
     "discarded_other": "已丢弃 {{count}} 个文件的更改",
     "stashed": "已将更改储藏起来",

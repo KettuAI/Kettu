@@ -119,6 +119,7 @@ import {
   createdPullRequest,
   createPullRequest,
   discardFiles,
+  initRepository,
   logOf,
   publishRepository,
   pullRequestUrlIn,
@@ -2809,6 +2810,8 @@ export function createGitService(
         return commitFiles(exec, root, message, files)
       })
     },
+
+    init: (projectPath) => exclusive(projectPath, (status) => initRepository(exec, status)),
 
     discardChanges(projectPath, targets) {
       return exclusive(projectPath, async (status) => {

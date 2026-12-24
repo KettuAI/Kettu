@@ -79,7 +79,7 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { errorMessage, host } from '@renderer/lib/host'
-import { hostOfPath } from '@renderer/lib/host-paths'
+import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import {
   closeGitDialog,
   gitToolsOf,
@@ -112,8 +112,68 @@ export function GitDialogsHost() {
 function ProjectDialogs({ projectPath }: { projectPath: string }) {
   const status = useGitStore((s) => s.status[projectPath])
   const returnFocus = useCallback(() => dialogReturn(projectPath), [projectPath])
-  if (!status?.repo) return null
+  if (!status) return null
+  if (!status.repo) {
+    return <NonRepoDialogs status={status} returnFocus={returnFocus} />
+  }
   return <GitDialogs status={status} returnFocus={returnFocus} />
+}
+
+function NonRepoDialogs({ status, returnFocus }: { status: GitStatus; returnFocus: ReturnFocus }) {
+  const dialog = useGitStore((s) => s.dialogs[status.projectPath] ?? null)
+  const close = (): void => closeGitDialog(status.projectPath)
+  return (
+    <>
+      <InitGitDialog status={status} dialog={dialog} returnFocus={returnFocus} onClose={close} />
+      <Dialog open={dialog?.kind === 'log'} onOpenChange={(open) => !open && close()}>
+        <DialogContent finalFocus={returnFocus} size="wide" showCloseButton>
+          {dialog?.kind === 'log' && <LogView projectPath={status.projectPath} />}
+        </DialogContent>
+      </Dialog>
+    </>
+  )
+}
+
+function InitGitDialog({
+  status,
+  dialog,
+  returnFocus,
+  onClose,
+}: {
+  status: GitStatus
+  dialog: GitDialog | null
+  returnFocus: ReturnFocus
+  onClose: () => void
+}) {
+  const { t } = useTranslation(['git', 'common'])
+  const open = dialog?.kind === 'init'
+  const path = hostPath(status.projectPath)
+  const name = path.split(/[\\/]/).filter(Boolean).at(-1) ?? path
+  return (
+    <AlertDialog open={open} onOpenChange={(next) => !next && onClose()}>
+      <AlertDialogContent finalFocus={returnFocus}>
+        <AlertDialogHeader>
+          <AlertDialogTitle className="[overflow-wrap:anywhere]">
+            {t('dialog.init.title', { name })}
+          </AlertDialogTitle>
+          <AlertDialogDescription className="[overflow-wrap:anywhere]">
+            {t('dialog.init.description', { path })}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
+          <AlertDialogAction
+            onClick={() => {
+              onClose()
+              void runStep(status.projectPath, { kind: 'init' })
+            }}
+          >
+            {t('dialog.init.action')}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
 }
 
 function GitDialogs({ status, returnFocus }: { status: GitStatus; returnFocus: ReturnFocus }) {
@@ -1109,6 +1169,7 @@ const LOG_TITLE = {
   publishRepo: 'failure.operation.publish',
   switch: 'failure.operation.switch',
   commit: 'failure.operation.commit',
+  init: 'failure.operation.init',
   discard: 'failure.operation.discard',
   stashPush: 'failure.operation.stash',
   stashApply: 'failure.operation.stashApply',
