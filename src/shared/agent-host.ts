@@ -5944,6 +5944,7 @@ export const HOST_METHODS = [
   'artifacts.markSent',
   'artifacts.repin',
   'artifacts.editElement',
+  'artifacts.writeDiagram',
   'artifacts.view',
   'artifacts.seen',
   'artifacts.position',

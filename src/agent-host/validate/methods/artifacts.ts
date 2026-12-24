@@ -291,6 +291,18 @@ export function artifactsValidators(platform: Platform): ValidatorsOf<'artifacts
     'artifacts.canvasConvert': artifact,
     'artifacts.canvasSave': artifact,
     'artifacts.saveFirst': artifact,
+    'artifacts.writeDiagram': (params) => {
+      const o = fields(params)
+      if (typeof o.text !== 'string' || o.text.length > 6 * 1024 * 1024) {
+        throw invalidParams('text must be diagram JSON text')
+      }
+      return {
+        id: artifactId(o),
+        baseVersion: version(o, 'baseVersion'),
+        text: o.text,
+        ...editsClient(o),
+      }
+    },
     'artifacts.edits': (params) => {
       const o = fields(params)
       const state = EDITS_STATES.find((known) => known === o.state)

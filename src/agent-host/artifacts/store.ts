@@ -1332,6 +1332,34 @@ export class ArtifactStore {
     )
   }
 
+  /**
+   * Refuses editing or deleting a diagram node while an agent's live call is still streaming or
+   * writing to it before its version has landed in `held`.
+   */
+  refuseWritingNodes(
+    id: string,
+    version: number,
+    touches: (page: string, nodeId: string) => boolean,
+  ): void {
+    const held: { sessionId: string; pieces: ArtifactPiece[] }[] = []
+    for (const [sessionId, use] of this.users.get(id) ?? []) {
+      const place = use.writing?.live ? use.writing.place : null
+      if (place?.kind === 'node' && touches(place.page, place.id)) {
+        held.push({
+          sessionId,
+          pieces: [{ kind: 'node', page: place.page, id: place.id }],
+        })
+      }
+    }
+    if (held.length === 0) return
+    throw new ArtifactError(
+      'conflict',
+      t('artifacts.held'),
+      { version, deleted: false, held },
+      tEnglish('artifacts.held'),
+    )
+  }
+
   /** The session's turn ended, or the session went: it uses nothing now. */
   stopUsing(sessionId: string): void {
     let edited = false
