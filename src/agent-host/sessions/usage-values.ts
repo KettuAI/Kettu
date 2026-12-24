@@ -2,6 +2,7 @@
 
 import { decodeProviderModelChoice } from '@shared/agent-providers'
 import type { ContextBreakdown } from '@shared/agent-host'
+import { contextKey } from '@shared/context'
 import type { ConfigOption, SessionView, TokenTotals } from '@shared/thread'
 import type { ModelTokens } from '../connection'
 import type { LastRequest as SessionLastRequest } from '@shared/model-requests'
@@ -31,8 +32,7 @@ export function explicitCacheExpiresAt(live: Live): number | null {
 
 export function storedContext(breakdown: ContextBreakdown | null): Pick<SessionView, 'context'> {
   if (!breakdown) return {}
-  const key = `${breakdown.used}/${breakdown.size}`
-  return { context: { key, breakdown, loading: false, error: null } }
+  return { context: { key: contextKey(breakdown), breakdown, loading: false, error: null } }
 }
 
 export function storedMetrics(

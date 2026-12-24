@@ -58,13 +58,14 @@ interface ArtifactsStore {
   importFailed: ImportFailure | null
   /** The rename or permanent delete waiting for the user's answer. */
   dialog: ArtifactDialog | null
-  /** The element picked in an artifact beside a project's thread, which its composer offers. */
+  /** The element picked in an artifact beside a session's thread, which its composer offers. */
   paneSelection: PaneSelection | null
 }
 
 /** An element, or a page, picked in the artifact pane, as context for the session beside it. */
 export interface PaneSelection {
-  projectPath: string
+  /** The session, by the panel the artifact is in. */
+  sessionId: string
   artifactId: string
   title: string
   anchor: CommentAnchor

@@ -13,6 +13,7 @@ import {
   parseHostStatus,
   parseKnownHost,
   parseSshAddress,
+  sshTargetProblem,
   parseSshManageResult,
   parseSshPort,
   resolveHostDisplayLabel,
@@ -92,6 +93,55 @@ describe('parseSshAddress', () => {
     }
   })
 
+  it('checks an ssh:// address as the other ways to write one', () => {
+    for (const target of [
+      'ssh://dev-box',
+      'ssh://dev-box/',
+      'ssh://lin@dev-box',
+      'ssh://dev-box:1',
+      'ssh://lin@dev-box:65535/',
+      'ssh://[::1]',
+      'ssh://lin@[fe80::1%25en0]:2222/',
+      'ssh://lin@corp@dev-box',
+    ]) {
+      expect(parseSshAddress({ target }), target).toEqual({ target })
+      expect(sshTargetProblem(target), target).toBeNull()
+    }
+    for (const target of [
+      'ssh://lin@dev-box:notaport',
+      'ssh://lin@dev-box:99999',
+      'ssh://dev-box:0',
+      'ssh://dev-box:',
+      'ssh://dev-box:/',
+      'ssh://[::1]:x',
+    ]) {
+      expect(parseSshAddress({ target }), target).toBeNull()
+      expect(sshTargetProblem(target), target).toBe('port')
+    }
+    for (const target of [
+      'ssh://',
+      'ssh:///',
+      'ssh://@dev-box',
+      'ssh://lin@',
+      'ssh://lin@:22',
+      'ssh://:22',
+      'ssh://[]:22',
+      'ssh://::1',
+      'ssh://fe80::1',
+      'ssh://[::1',
+      'ssh://[::1]x',
+      'ssh://dev-box:22:22',
+      'ssh://lin:pw@dev-box',
+      'ssh://dev-box/path',
+      'ssh://dev-box:22/path',
+      'ssh://dev-box//',
+      'ssh://dev-box?x',
+    ]) {
+      expect(parseSshAddress({ target }), target).toBeNull()
+      expect(sshTargetProblem(target), target).toBe('target')
+    }
+  })
+
   it('refuses a bad target or a bad option', () => {
     for (const value of [
       null,
@@ -118,6 +168,11 @@ describe('sameSshAddress', () => {
 })
 
 describe('parseKnownHost with an SSH route', () => {
+  it('keeps a saved host whose address Add host would not take now', () => {
+    const ssh = { target: 'ssh://lin@dev-box/path', port: 47821 }
+    expect(parseKnownHost({ ...host, ssh })).toEqual({ ...host, ssh })
+  })
+
   const host: KnownHost = {
     id: '0123456789abcdef0123456789abcdef',
     publicKey: 'AAAA',
