@@ -217,6 +217,8 @@ export function gitHandlers(deps: GitHandlerDeps): Pick<Handlers, GitMethod> {
         }
       }),
     'git.avatarUrl': ({ login }) => gitCall((g) => g.avatarUrl(login)),
+    'git.commitAuthorAvatars': ({ projectPath, commits }) =>
+      gitProjectCall(projectPath, (g, p) => g.commitAuthorAvatars(p, commits)),
     'git.currentPullRequest': ({ projectPath }) =>
       gitProjectCall(projectPath, (g, p) => g.currentPullRequest(p)),
     'git.tools': () => gitCall((g) => g.tools()),

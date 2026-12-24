@@ -287,7 +287,12 @@
       "loadFailed": "无法加载提交历史。",
       "loadingMore": "正在加载更多提交…",
       "loadMore": "加载更多提交",
-      "noChangedFiles": "这个提交没有文件改动。"
+      "noChangedFiles": "这个提交没有文件改动。",
+      "authors": {
+        "two": "{{first}} 和 {{second}}",
+        "many": "{{first}} 等 {{count}} 人",
+        "separator": "、"
+      }
     },
     "pr": {
       "notGitHub": "这个仓库的远程不在受支持的 GitHub 或 GitLab 主机上，没有 PR 或 MR 页面。",

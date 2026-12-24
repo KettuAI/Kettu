@@ -661,6 +661,7 @@ export const HOST_METHODS_CLOSED = {
     'git.unwatch',
     'git.watchReferences',
     'git.avatarUrl',
+    'git.commitAuthorAvatars',
     'star.state',
     'star.dismiss',
     'star.opened',

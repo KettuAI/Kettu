@@ -86,6 +86,7 @@ export async function readCommitDetails(
     body: parsed.body,
     authorName: parsed.authorName,
     authorEmail: parsed.authorEmail,
+    coAuthors: parsed.coAuthors,
     authoredAt: parsed.time * 1000,
     files,
   }

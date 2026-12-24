@@ -470,6 +470,7 @@ import type {
   BranchList,
   ChangedFile,
   ChangeSelection,
+  CommitAuthorAvatarLookupEntry,
   CommitDetails,
   GitDiffContract,
   GitOperation,
@@ -4436,6 +4437,11 @@ export interface HostContract
   }
   // A chip's author; null when GitHub's avatar host has no picture for the login.
   'git.avatarUrl': { params: { login: string }; result: string | null }
+  // Commit author and co-author GitHub avatars looked up via the user's gh for rows in view.
+  'git.commitAuthorAvatars': {
+    params: { projectPath: string; commits: CommitAuthorAvatarLookupEntry[] }
+    result: Record<string, string | null>
+  }
   'git.currentPullRequest': { params: { projectPath: string }; result: PullRequest | null }
   'git.tools': { params: void; result: GitTools }
   'autofix.toggle': { params: AutoFixToggleParams; result: AutoFixWatch }
@@ -5862,6 +5868,7 @@ export const HOST_METHODS = [
   'git.searchReferences',
   'git.watchReferences',
   'git.avatarUrl',
+  'git.commitAuthorAvatars',
   'git.currentPullRequest',
   'git.tools',
   'autofix.toggle',

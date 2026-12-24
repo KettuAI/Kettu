@@ -297,7 +297,12 @@
       "loadFailed": "Couldn’t load commit history.",
       "loadingMore": "Loading more commits…",
       "loadMore": "Load more commits",
-      "noChangedFiles": "No file changes in this commit."
+      "noChangedFiles": "No file changes in this commit.",
+      "authors": {
+        "two": "{{first}} and {{second}}",
+        "many": "{{first}} and {{others}} others",
+        "separator": ", "
+      }
     },
     "pr": {
       "notGitHub": "This repository’s remote isn’t on a supported GitHub or GitLab host, so there is no pull or merge request page.",

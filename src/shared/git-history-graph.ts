@@ -65,6 +65,12 @@ export interface HistoryGraphOptions {
    */
   linear?: boolean
   /**
+   * Current HEAD commit OID. When set in multi-lane ("All branches") mode, reserves column 0 and
+   * control blue (color 0) for HEAD and its first-parent spine so newer commits on other branches
+   * stay to the right instead of pushing the current branch out of column 0.
+   */
+  headOid?: string | null
+  /**
    * When set (and at least one commit is laid out), prepends an uncommitted-changes (`wip`) row
    * at row 0 with a dashed line descending to this HEAD commit OID.
    */
@@ -119,6 +125,7 @@ export interface HistoryGraphLayoutState {
   readonly colorCount: number
   readonly maxColumns: number | null
   readonly linear: boolean
+  readonly headOid: string | null
   readonly wipParentOid: string | null
 }
 
@@ -132,16 +139,22 @@ export function createEmptyHistoryGraphLayout(
   options: HistoryGraphOptions = {},
 ): HistoryGraphLayoutState {
   const colorCount = Math.max(1, Math.trunc(options.colorCount ?? HISTORY_GRAPH_LANE_COLOR_COUNT))
+  const linear = options.linear === true
+  const maxColumns = linear ? 1 : normalizeMaxColumns(options.maxColumns)
+  const wipParentOid = options.wipParentOid ?? null
+  const headOid = options.headOid ?? wipParentOid
+  const reserveHeadLane = !linear && headOid !== null && (maxColumns === null || maxColumns > 1)
   return {
     rows: [],
     maxLanes: 0,
     openLanes: [],
     tailSlots: [],
-    nextColor: 0,
+    nextColor: reserveHeadLane && colorCount > 1 ? 1 : 0,
     colorCount,
-    maxColumns: options.linear ? 1 : normalizeMaxColumns(options.maxColumns),
-    linear: options.linear === true,
-    wipParentOid: options.wipParentOid ?? null,
+    maxColumns,
+    linear,
+    headOid,
+    wipParentOid,
   }
 }
 
@@ -210,13 +223,14 @@ function findFreeColumn(
   slots: readonly (ActiveLaneSlot | null)[],
   excludeCol: number,
   overflowCol: number,
+  minCol = 0,
 ): number {
   const dedicatedLimit = overflowCol >= 0 ? overflowCol : slots.length
-  for (let col = 0; col < dedicatedLimit; col++) {
+  for (let col = minCol; col < dedicatedLimit; col++) {
     if (col !== excludeCol && (slots[col] ?? null) === null) return col
   }
   if (overflowCol >= 0) return overflowCol
-  return slots.length
+  return Math.max(minCol, slots.length)
 }
 
 function pickLaneColor(
@@ -224,19 +238,23 @@ function pickLaneColor(
   col: number,
   colorCount: number,
   nextColor: { value: number },
+  reserveZero = false,
 ): number {
   const count = Math.max(1, colorCount)
+  const start = reserveZero && count > 1 ? 1 : 0
+  const span = count - start
+  const base = (((nextColor.value - start) % span) + span) % span
   const leftColor = col > 0 ? slots[col - 1]?.color : undefined
   const rightColor = col + 1 < slots.length ? slots[col + 1]?.color : undefined
-  for (let attempt = 0; attempt < count; attempt++) {
-    const candidate = (nextColor.value + attempt) % count
+  for (let attempt = 0; attempt < span; attempt++) {
+    const candidate = start + ((base + attempt) % span)
     if (candidate !== leftColor && candidate !== rightColor) {
-      nextColor.value = (candidate + 1) % count
+      nextColor.value = start + ((candidate - start + 1) % span)
       return candidate
     }
   }
-  const fallback = nextColor.value % count
-  nextColor.value = (fallback + 1) % count
+  const fallback = start + base
+  nextColor.value = start + ((base + 1) % span)
   return fallback
 }
 
@@ -339,6 +357,9 @@ export function appendHistoryGraphLayout(
 
   const colorCount = prev.colorCount
   const overflowCol = prev.maxColumns !== null ? prev.maxColumns - 1 : -1
+  const pinHead = prev.headOid !== null && (prev.maxColumns === null || prev.maxColumns > 1)
+  const minFreeCol = pinHead ? 1 : 0
+  const reserveColorZero = pinHead && colorCount > 1
   const slots: (ActiveLaneSlot | null)[] = prev.tailSlots.map((slot) =>
     slot === null
       ? null
@@ -370,12 +391,28 @@ export function appendHistoryGraphLayout(
     const row = startRow + offset
     const existingMatches = expectedCols.get(item.oid)
     const matchingCols = existingMatches ? [...existingMatches] : null
+    const isPinnedHead = pinHead && (item.isWip || item.oid === prev.headOid)
 
     const inEdges: HistoryGraphEdge[] = []
     let commitCol: number
     let commitColor: number
 
-    if (matchingCols !== null && matchingCols.length > 0) {
+    if (isPinnedHead) {
+      commitCol = 0
+      commitColor = 0
+      if (matchingCols !== null) {
+        for (const col of matchingCols) {
+          const slot = slots[col]!
+          inEdges.push({
+            fromCol: col,
+            toCol: 0,
+            color: col === 0 ? 0 : slot.color,
+            ...(slot.dashed ? { dashed: true } : {}),
+          })
+          removeSlotExpectation(slots, expectedCols, col, item.oid)
+        }
+      }
+    } else if (matchingCols !== null && matchingCols.length > 0) {
       commitCol = matchingCols[0]!
       const primarySlot = slots[commitCol]!
       commitColor = primarySlot.color
@@ -399,13 +436,13 @@ export function appendHistoryGraphLayout(
         removeSlotExpectation(slots, expectedCols, extraCol, item.oid)
       }
     } else {
-      commitCol = findFreeColumn(slots, -1, overflowCol)
+      commitCol = findFreeColumn(slots, -1, overflowCol, minFreeCol)
       const activeAtCol = slots[commitCol] ?? null
       if (activeAtCol !== null) {
         // Overflow branch joining an already-active rightmost rail keeps that rail's color.
         commitColor = activeAtCol.color
       } else {
-        commitColor = pickLaneColor(slots, commitCol, colorCount, nextColor)
+        commitColor = pickLaneColor(slots, commitCol, colorCount, nextColor, reserveColorZero)
       }
     }
 
@@ -478,12 +515,12 @@ export function appendHistoryGraphLayout(
             color: slots[existingCol]!.color,
           })
         } else {
-          const targetCol = findFreeColumn(slots, commitCol, overflowCol)
+          const targetCol = findFreeColumn(slots, commitCol, overflowCol, minFreeCol)
           const activeTarget = slots[targetCol] ?? null
           const branchColor =
             activeTarget !== null
               ? activeTarget.color
-              : pickLaneColor(slots, targetCol, colorCount, nextColor)
+              : pickLaneColor(slots, targetCol, colorCount, nextColor, reserveColorZero)
           const actualColor = addSlotExpectation(
             slots,
             expectedCols,
@@ -1046,6 +1083,12 @@ export function matchHistoryCommits(
       commit.subject.toLowerCase().includes(needle) ||
       commit.authorName.toLowerCase().includes(needle) ||
       commit.authorEmail.toLowerCase().includes(needle) ||
+      (commit.coAuthors?.some(
+        (coAuthor) =>
+          coAuthor.name.toLowerCase().includes(needle) ||
+          coAuthor.email.toLowerCase().includes(needle),
+      ) ??
+        false) ||
       commit.shortOid.toLowerCase().includes(needle) ||
       commit.oid.toLowerCase().includes(needle) ||
       commit.refs.some((ref) => ref.name.toLowerCase().includes(needle))

@@ -78,6 +78,9 @@ import { MAX_BRANCH_LENGTH } from '@shared/branch-name'
 import { switchBranchNameProblem } from '@shared/git-switch'
 import {
   isRepositoryName,
+  GIT_COMMIT_AVATAR_MAX_EMAIL_CHARS,
+  GIT_COMMIT_AVATAR_MAX_EMAILS_PER_ENTRY,
+  GIT_COMMIT_AVATAR_MAX_ENTRIES,
   GIT_GRAPH_MAX_LIMIT,
   GIT_GRAPH_MAX_SKIP,
   MAX_STASH_MESSAGE_LENGTH,
@@ -970,6 +973,36 @@ export function projectsValidators(
       const login = string(fields(params), 'login', 128)
       if (!GITHUB_LOGIN.test(login)) throw invalidParams('login is not a GitHub login')
       return { login }
+    },
+    'git.commitAuthorAvatars': (params) => {
+      const o = fields(params)
+      const projectPath = absolutePath(o, 'projectPath', platform)
+      if (!Array.isArray(o.commits) || o.commits.length > GIT_COMMIT_AVATAR_MAX_ENTRIES) {
+        throw invalidParams(
+          `commits must be an array of at most ${GIT_COMMIT_AVATAR_MAX_ENTRIES} entries`,
+        )
+      }
+      const commits = o.commits.map((rawEntry: unknown, index: number) => {
+        const entry = fields(rawEntry)
+        const oid = objectId(entry, 'oid')
+        if (
+          !Array.isArray(entry.emails) ||
+          entry.emails.length === 0 ||
+          entry.emails.length > GIT_COMMIT_AVATAR_MAX_EMAILS_PER_ENTRY
+        ) {
+          throw invalidParams(
+            `commits[${index}].emails must have 1 to ${GIT_COMMIT_AVATAR_MAX_EMAILS_PER_ENTRY} entries`,
+          )
+        }
+        const emails = entry.emails.map((rawEmail: unknown, emailIndex: number) => {
+          const at = `commits[${index}].emails[${emailIndex}]`
+          const email = string({ [at]: rawEmail }, at, GIT_COMMIT_AVATAR_MAX_EMAIL_CHARS).trim()
+          if (!email) throw invalidParams(`${at} must not be empty`)
+          return email
+        })
+        return { oid, emails }
+      })
+      return { projectPath, commits }
     },
     'git.currentPullRequest': project,
     'git.tools': none,
