@@ -10,10 +10,11 @@ import type { PlanLimit, ProviderBalance } from '@shared/agent-host'
 import { t } from '../i18n'
 import { balance, number, object, percentLimit, time, type VendorUsage } from './common'
 import {
-  askVendor,
+  askWithLiveToken,
   parseSignIn,
   readSignInFile,
   SignInMissingError,
+  tokenExpired,
   UsageReadError,
   variable,
   type SignInPlace,
@@ -174,7 +175,8 @@ async function hasOwnProvider(place: SignInPlace, home: string): Promise<boolean
 
 /**
  * Reads the plan usage with the OAuth token Kimi Code keeps in `credentials/` of its home
- * (`KIMI_CODE_HOME`, else `~/.kimi-code`). The token is never refreshed: an expired one fails.
+ * (`KIMI_CODE_HOME`, else `~/.kimi-code`). The token is never refreshed: an
+ * expired one waits for Kimi Code's next run.
  */
 export async function readKimiCodeUsage(place: SignInPlace): Promise<VendorUsage> {
   const home = variable(place, 'KIMI_CODE_HOME') ?? path.join(place.home, '.kimi-code')
@@ -188,9 +190,9 @@ export async function readKimiCodeUsage(place: SignInPlace): Promise<VendorUsage
     if (!access) continue
     const expiresAt = number(token?.expires_at)
     if (expiresAt !== null && expiresAt > 0 && expiresAt * 1000 <= place.now) {
-      throw new UsageReadError(t('usageRead.signInExpired', { vendor: VENDOR }))
+      throw tokenExpired(VENDOR, token?.refresh_token)
     }
-    const reply = await askVendor(
+    const reply = await askWithLiveToken(
       {
         vendor: VENDOR,
         origins: KIMI_CODE_ORIGINS,

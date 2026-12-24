@@ -1148,6 +1148,11 @@ export interface AgentStatus {
   limitsError?: string // why the last limits read failed, until one succeeds; `limits` stay
   /** The agent was switched to another account, whose limits are still being read. */
   limitsPending?: true
+  /**
+   * The harness's short-lived token ran out, which only its next run renews: no failure, and
+   * `limits` stay as last read until then.
+   */
+  limitsAwaitRun?: true
   /** Structured recovery action paired with `limitsError`, such as vendor account verification. */
   limitsErrorAction?: LimitsErrorAction
   /** Codex's reset credits on a ChatGPT sign-in; absent when none were read or it holds none. */
