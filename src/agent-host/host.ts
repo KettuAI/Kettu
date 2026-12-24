@@ -192,7 +192,7 @@ import {
 } from '@shared/agent-inbox'
 import { AgentFiles } from './agent-files'
 import { agentOptionsFile, AgentOptionsStore, startModeIn } from './agent-options'
-import { shouldSuppressBotWorkAttention } from './attention'
+import { endStaysQuiet } from './attention'
 import { formatHistoryTurn } from './carried-context'
 import { SessionDispatcher } from './session-dispatcher'
 import { dispatchOnce } from './sessions/dispatch-once'
@@ -413,17 +413,16 @@ import { parseMcpPaste } from './marketplace/mcp-paste'
 import { importedServer, type ConfiguredMcp, type McpConfigFile } from './marketplace/mcp-config'
 import { findCommand, isExecutableFile, type Env } from './find-command'
 import type { GitServiceApi } from './git/api'
-import { createGitRpcHandlers } from './git/rpc-handlers'
 import { createExec, type ExecRunner } from './git/exec'
+import { gitHandlers } from './git/handlers'
 import { GitRetains } from './git/retains'
 import type { SkillsListResponse } from './codex/protocol'
 import { completePath, createDirectory, listDrives } from './path-completion'
 import { listPlaces } from './host-places'
-import { folderName, isInside, pathKey, samePath } from './paths'
+import { isInside, pathKey, samePath } from './paths'
 import { NO_CHOICE, type EncodingChoice } from './text-encoding/decode'
 import { isInsisted, readRemembered } from './text-encoding/remembered'
 import { FileEncodingStore } from './text-encoding/store'
-import { isInRepository } from './project-repositories'
 import { PluginChannels } from './plugin-runtime/channels'
 import { CardImageProxy } from './plugin-runtime/card-images'
 import { PluginHostClient } from './plugin-runtime/client'
@@ -4205,19 +4204,10 @@ export class AgentHost {
               reason: kind,
             })
           }
-          // Bot work sessions (`bot_work`) stay silent on turn-ended/error unless opted in;
+          // Bot work and sub-sessions stay silent on turn-ended/error unless opted in;
           // a Bot's chats and opted-in work still obey the Bot's own notification switches.
           const bot = this.sessions.botRefOf(sessionId)
-          const isBotWork = this.sessions.isBotWork(sessionId) || bot?.role === 'work'
-          if (
-            shouldSuppressBotWorkAttention(
-              kind,
-              isBotWork,
-              this.settings.botWorkNotifications === true,
-            )
-          ) {
-            return
-          }
+          if (endStaysQuiet(kind, this.sessions, sessionId, this.settings)) return
           const moment =
             kind === 'turn-ended'
               ? 'done'
@@ -12473,112 +12463,23 @@ export class AgentHost {
             : { optionId: optionId!, ...(note === undefined ? {} : { note }) }
         return this.respondPermission(sessionId, requestId, answer, fromDevice(device))
       },
-      'git.status': async ({ projectPath, watcher }, { portId }) => {
-        const git = this.requireGit()
-        const canonical = await this.gitProject(projectPath)
-        await this.env.ready()
-        if (!this.hub.has(portId)) return this.gitCall((g) => g.status(canonical))
-        const key = pathKey(canonical, this.options.platform)
-        if (this.gitRetains.add(key, canonical, portId, watcher ?? '')) {
-          git.retain(canonical, portId)
-        }
-        return this.gitCall((g) => g.status(canonical))
-      },
-      'git.repositories': ({ projectPath }) =>
-        this.gitProjectCall(projectPath, async (g, canonical) => {
-          await this.env.ready()
-          const taskFolder = sessions.worktreeByFolder(canonical)
-          if (taskFolder?.worktree.repositories) {
-            const owner =
-              projects.find(taskFolder.record.projectOwner ?? taskFolder.record.projectPath) ?? null
-            const projectRepos = owner ? await projects.repositoriesOf(owner) : []
-            return g.repositories(
-              taskFolder.worktree.repositories.map((entry) => {
-                const matched = projectRepos.find((r) =>
-                  samePath(r.path, entry.repo, this.options.platform),
-                )
-                return {
-                  root: entry.path,
-                  name: matched?.name ?? folderName(entry.repo, this.options.platform),
-                  source: matched?.source ?? 'discovered',
-                }
-              }),
-            )
-          }
-          const record = projects.find(canonical) ?? (await projects.matchRepository(canonical))
-          if (record) {
-            const repositories = await projects.repositoriesOf(record)
-            return g.repositories(
-              repositories
-                .filter((repository) => repository.git && repository.missing !== true)
-                .map(({ path, name, source }) => ({ root: path, name, source })),
-            )
-          }
-          if (!(await isInRepository(canonical, this.options.platform))) return []
-          return g.repositories([
-            {
-              root: canonical,
-              name: folderName(canonical, this.options.platform),
-              source: 'root',
-            },
-          ])
-        }),
-      'git.unwatch': async ({ projectPath, watcher }, { portId }) => {
-        const git = this.requireGit()
-        // The folder may be gone by now; the retained entry still knows its canonical path.
-        const canonical = await projects.resolveDirectory(projectPath).catch(() => projectPath)
-        const key = pathKey(canonical, this.options.platform)
-        const path = this.gitRetains.remove(key, portId, watcher ?? '')
-        if (path !== null) git.release(path, portId)
-      },
-      ...createGitRpcHandlers(
-        (projectPath, run) => this.gitProjectCall(projectPath, run),
-        (projectPath, file) => this.encodingChoice(projectPath, file),
-      ),
-      'git.mergePullRequest': ({ projectPath, ...request }, { portId }) => {
-        if (!this.hub.isUserPort(portId)) {
-          throw new HostError('forbidden', t('git.merge.notUser'))
-        }
-        return this.gitProjectCall(projectPath, (g, p) => g.mergePullRequest(p, request))
-      },
-      'git.commitMessage': ({ projectPath, paths }) => this.commitMessage(projectPath, paths),
-      'git.pullRequestDraft': ({ projectPath, base }) => this.pullRequestDraft(projectPath, base),
-      'git.createBranchWorktree': ({ projectPath, ...params }) =>
-        this.gitProjectCall(projectPath, (g, p) =>
-          g.createBranchWorktree(p, {
-            ...params,
-            createWorktree: (repoRoot, branch, base) =>
-              this.worktrees.create(repoRoot, {
-                branch,
-                base,
-                singleRepository: true,
-                text: branch,
-              }),
-          }),
-        ),
-      'git.init': ({ projectPath }) =>
-        this.gitProjectCall(projectPath, async (g, p) => {
-          const done = await g.init(p)
-          const record = this.projects.find(p)
-          if (record) void this.projects.rescan(record).catch(() => {})
-          return done
-        }),
-      'git.pullRequest': ({ url, fresh }) => this.gitCall((g) => g.pullRequest(url, fresh)),
-      'git.issue': ({ url, fresh }) => this.gitCall((g) => g.issue(url, fresh)),
-      'git.stack': ({ url, fresh }) => this.gitCall((g) => g.stack(url, fresh)),
-      'git.searchReferences': ({ owner, repo, query }) =>
-        this.gitCall((g) => g.searchReferences(owner, repo, query)),
-      // Its first sweep probes gh, so it waits for the environment as every other git call does.
-      'git.watchReferences': ({ urls, boardUrls, refresh }, { portId }) =>
-        this.gitCall(async (g) => {
-          if (this.hub.has(portId)) {
-            g.watchReferences(portId, urls, boardUrls, refresh ? { refresh: true } : undefined)
-          }
-        }),
-      'git.avatarUrl': ({ login }) => this.gitCall((g) => g.avatarUrl(login)),
-      'git.currentPullRequest': ({ projectPath }) =>
-        this.gitProjectCall(projectPath, (g, p) => g.currentPullRequest(p)),
-      'git.tools': () => this.gitCall((g) => g.tools()),
+      ...gitHandlers({
+        platform: this.options.platform,
+        env: this.env,
+        hasPort: (portId) => this.hub.has(portId),
+        isUserPort: (portId) => this.hub.isUserPort(portId),
+        projects,
+        sessions,
+        worktrees: this.worktrees,
+        gitRetains: this.gitRetains,
+        requireGit: () => this.requireGit(),
+        gitProject: (projectPath) => this.gitProject(projectPath),
+        gitCall: (run) => this.gitCall(run),
+        gitProjectCall: (projectPath, run) => this.gitProjectCall(projectPath, run),
+        encodingChoice: (root, file) => this.encodingChoice(root, file),
+        commitMessage: (projectPath, paths) => this.commitMessage(projectPath, paths),
+        pullRequestDraft: (projectPath, base) => this.pullRequestDraft(projectPath, base),
+      }),
       'autofix.toggle': async ({ projectPath, pr, enabled }) => {
         await this.env.ready()
         const existing = this.autofix.get(pr.url)

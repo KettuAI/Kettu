@@ -8,7 +8,7 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react'
-import type { FileDiffMetadata, SelectedLineRange } from '@pierre/diffs'
+import { DIFFS_TAG_NAME, type FileDiffMetadata, type SelectedLineRange } from '@pierre/diffs'
 import {
   ArrowDown01Icon,
   ArrowUp01Icon,
@@ -35,7 +35,7 @@ import { LineCounts } from '@renderer/features/git/parts/counts'
 import { useWideEnough } from '@renderer/features/session/markdown/use-wide-enough'
 import { PaneContext, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
 import { isMac, isMod } from '@renderer/lib/platform'
-import { setDiffStyle, useDiffStyle, type DiffStyle } from '@renderer/stores/diff-style'
+import { setFileDiffStyle, useFileDiffStyle, type DiffStyle } from '@renderer/stores/diff-style'
 import {
   diffId,
   diffKey,
@@ -53,6 +53,7 @@ import { FileTypeIcon } from './file-type-icon'
 import { PathCopy } from './file-header'
 import type { AnchorRect } from './file-note-model'
 import { diffChanges } from './diff-changes'
+import { DiffFindBar } from './diff-find-bar'
 import { DiffImagesView, type ImageLayout } from './diff-images'
 import { onlyWhitespaceDiffers, useParsedDiffTab } from './diff-nav'
 import { DiffNotice, type DiffNoticeView } from './diff-notice'
@@ -73,6 +74,13 @@ import {
   type StepDirection,
 } from './diff-stepper'
 import { FilesDiff } from './files-diff'
+import {
+  buildDomMarkdownFindIndex,
+  buildDomMarkdownFindMatches,
+  clearFileFindMarks,
+  setFileFindMarks,
+} from './markdown-find-marks'
+import { SplitDiff, type SplitDiffHandle } from './split-diff'
 import { useDiffImages } from './use-diff-images'
 import { mentionLines, selectedLines, type MentionMiss } from './mention-lines'
 import { PreviewSelectionToolbar } from './preview-selection-toolbar'
@@ -152,14 +160,23 @@ export function DiffPreview({
     if (settled) dropLanding(projectPath, { path, oldPath, ref, projectFile, repoPath })
   }, [settled, projectPath, path, oldPath, ref, projectFile, repoPath])
 
+  const findTarget = diffKey(projectPath, diffId(tab))
+
   return (
-    <div ref={root} data-kettu-slot="diff-view" data-diff-tab="" className="kp-doc">
+    <div
+      ref={root}
+      data-kettu-slot="diff-view"
+      data-diff-tab=""
+      data-diff-find-target={parsed && !notice ? findTarget : undefined}
+      className="kp-doc"
+    >
       {parsed && !notice ? (
         <Changes
           key={`${result?.path ?? path}\0${ref ?? ''}`}
           projectPath={projectPath}
           panel={panel}
           diff={tab}
+          findTarget={findTarget}
           files={files}
           stepperRef={stepper}
           onStep={step}
@@ -250,6 +267,7 @@ function Bar({
   encoding,
   counts,
   layout,
+  hideRef = false,
   changes = 0,
   current = null,
   onStep,
@@ -261,6 +279,8 @@ function Bar({
   counts?: ReactNode
   /** The control for how both sides lie, where there is a choice. */
   layout?: ReactNode
+  /** Hides the commit ref in the toolbar when the split view shows versions above each column. */
+  hideRef?: boolean
   changes?: number
   /** The change gone to last, from 0. */
   current?: number | null
@@ -322,7 +342,7 @@ function Bar({
       >
         <DiffFileName path={diff.path} oldPath={diff.oldPath} />
       </PathCopy>
-      {diff.ref && (
+      {diff.ref && !hideRef && (
         <span className="kp-doc__ref">
           {(diff.baseRef ?? files.parent) && (
             <span>{(diff.baseRef ?? files.parent)!.slice(0, 7)} → </span>
@@ -402,17 +422,17 @@ function PassedOver({
   )
 }
 
-/** Between one column and the old and new file side by side, for every diff on this device. */
+/** Between one column and the old and new file side by side, for full-file diff tabs on this device. */
 function DiffStyleToggle() {
   const { t } = useTranslation('files')
-  const style = useDiffStyle((s) => s.style)
+  const style = useFileDiffStyle((s) => s.style)
   return (
     <SegmentedControl<DiffStyle>
       aria-label={t('diff.style')}
       variant="tray"
       size="md"
       value={style}
-      onChange={setDiffStyle}
+      onChange={setFileDiffStyle}
       options={[
         {
           value: 'split',
@@ -433,6 +453,7 @@ function Changes({
   projectPath,
   panel,
   diff,
+  findTarget,
   files,
   stepperRef,
   onStep,
@@ -443,6 +464,7 @@ function Changes({
   projectPath: string
   panel?: string
   diff: DiffTarget
+  findTarget: string
   files: DiffFiles
   /** Where the tab finds the way through this file's changes. */
   stepperRef: RefObject<ChangeStepper | null>
@@ -454,27 +476,98 @@ function Changes({
   const { t } = useTranslation(['files', 'composer'])
   const bodyRef = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
+  const splitRef = useRef<SplitDiffHandle | null>(null)
   const floatingChat = usePreviewFloatingChat()
   const [selected, setSelected] = useState<SelectedLineRange | null>(null)
   const [lineAnchor, setLineAnchor] = useState<AnchorRect | null>(null)
   const [domSelection, setDomSelection] = useState<DiffDomSelection | null>(null)
   const [miss, setMiss] = useState<MentionMiss | null>(null)
+  const [findQuery, setFindQuery] = useState('')
+  const [findSummary, setFindSummary] = useState({ total: 0, capped: false })
+  const [activeMatchIndex, setActiveMatchIndex] = useState(-1)
+  const unifiedFindOwnerRef = useRef({})
+  const unifiedRangesRef = useRef<Range[]>([])
 
   const displayPath = diff.projectFile ?? diff.path
 
   const changes = useMemo(() => diffChanges(fileDiff), [fileDiff])
-  const stepper = useChangeStepper(projectPath, diff, scroller, changes)
+  const [box, setBox] = useState<HTMLDivElement | null>(null)
+  const wide = useWideEnough(box, SPLIT_MIN_WIDTH)
+  const chosen = useFileDiffStyle((s) => s.style)
+  // A file with one side has nothing to lay beside it.
+  const oneSided = fileDiff.type === 'new' || fileDiff.type === 'deleted'
+  const isSplit = wide && !oneSided && chosen === 'split'
+  const stepper = useChangeStepper(projectPath, diff, scroller, changes, splitRef, isSplit)
   useLayoutEffect(() => {
     stepperRef.current = stepper
     return () => {
       stepperRef.current = null
     }
   }, [stepper, stepperRef])
-  const [box, setBox] = useState<HTMLDivElement | null>(null)
-  const wide = useWideEnough(box, SPLIT_MIN_WIDTH)
-  const chosen = useDiffStyle((s) => s.style)
-  // A file with one side has nothing to lay beside it.
-  const oneSided = fileDiff.type === 'new' || fileDiff.type === 'deleted'
+
+  const commitHeader = useMemo(
+    () =>
+      isSplit && diff.ref !== null
+        ? { parent: files.parent, ref: diff.ref, subject: files.subject }
+        : null,
+    [diff.ref, files.parent, files.subject, isSplit],
+  )
+
+  const handleFindSummary = useCallback((summary: { total: number; capped: boolean }) => {
+    setFindSummary((prev) =>
+      prev.total === summary.total && prev.capped === summary.capped ? prev : summary,
+    )
+  }, [])
+
+  const scrollUnifiedRange = useCallback((range: Range | undefined) => {
+    const viewport = scroller.current
+    if (!viewport || !range) return
+    const rect = range.getBoundingClientRect()
+    if (rect.width === 0 && rect.height === 0) return
+    const bounds = viewport.getBoundingClientRect()
+    if (rect.top >= bounds.top + 56 && rect.bottom <= bounds.bottom - 36) return
+    viewport.scrollTop = Math.max(0, viewport.scrollTop + rect.top - bounds.top - bounds.height / 3)
+  }, [])
+
+  // Highlight find hits inside `@pierre/diffs` shadow DOM when in unified view.
+  useEffect(() => {
+    const owner = unifiedFindOwnerRef.current
+    if (isSplit || findQuery.length === 0) {
+      unifiedRangesRef.current = []
+      clearFileFindMarks(owner)
+      return
+    }
+    const run = () => {
+      const shadowRoot = scroller.current?.querySelector(DIFFS_TAG_NAME)?.shadowRoot
+      if (!shadowRoot) return
+      const index = buildDomMarkdownFindIndex(shadowRoot as unknown as Element)
+      const result = buildDomMarkdownFindMatches(index, findQuery)
+      unifiedRangesRef.current = result.ranges
+      setFindSummary({ total: result.ranges.length, capped: result.capped })
+      const nextIdx = result.ranges.length > 0 ? 0 : -1
+      setActiveMatchIndex(nextIdx)
+      setFileFindMarks(owner, result.ranges, nextIdx)
+      if (nextIdx >= 0) scrollUnifiedRange(result.ranges[nextIdx])
+    }
+    const frame = requestAnimationFrame(run)
+    return () => {
+      cancelAnimationFrame(frame)
+      clearFileFindMarks(owner)
+    }
+  }, [fileDiff, findQuery, isSplit, scrollUnifiedRange])
+
+  const onStepFindMatch = useCallback(
+    (index: number) => {
+      if (isSplit) {
+        splitRef.current?.scrollToMatchIndex(index)
+        return
+      }
+      const ranges = unifiedRangesRef.current
+      setFileFindMarks(unifiedFindOwnerRef.current, ranges, index)
+      scrollUnifiedRange(ranges[index])
+    },
+    [isSplit, scrollUnifiedRange],
+  )
 
   const onSelect = useCallback((range: SelectedLineRange | null) => {
     setSelected(range)
@@ -523,9 +616,9 @@ function Changes({
       el?.removeEventListener('scroll', measure)
       window.removeEventListener('resize', measure)
     }
-  }, [floatingChat.active, selected, fileDiff])
+  }, [floatingChat.active, selected, fileDiff, isSplit])
 
-  // Track mouse/keyboard text selections inside `@pierre/diffs` shadow DOM while in fullscreen preview.
+  // Track mouse/keyboard text selections inside split view or `@pierre/diffs` shadow DOM while in fullscreen preview.
   useEffect(() => {
     if (!floatingChat.active) return
     const el = scroller.current
@@ -558,7 +651,7 @@ function Changes({
       el.removeEventListener('scroll', onScroll)
       document.removeEventListener('selectionchange', onSelectionChange)
     }
-  }, [floatingChat.active, fileDiff, displayPath])
+  }, [floatingChat.active, fileDiff, displayPath, isSplit])
 
   const clearSelection = useCallback(() => {
     setSelected(null)
@@ -626,6 +719,7 @@ function Changes({
         files={files}
         encoding={encoding}
         layout={wide && !oneSided && <DiffStyleToggle />}
+        hideRef={commitHeader !== null}
         changes={changes.list.length}
         current={stepper.current}
         onStep={onStep}
@@ -651,26 +745,67 @@ function Changes({
         }}
       >
         <div ref={setBox} className="relative flex min-h-0 flex-1">
-          {/* Focusable, so a click on a line focuses it and Esc reaches the handler above. */}
-          <div
-            ref={scroller}
-            tabIndex={-1}
-            data-selectable=""
-            data-diff-scroller=""
-            className="relative min-w-0 flex-1 overflow-y-auto overscroll-contain pb-9 outline-none"
-          >
-            <FilesDiff
+          {isSplit ? (
+            <SplitDiff
               fileDiff={fileDiff}
-              diffStyle={wide && !oneSided ? chosen : 'unified'}
+              path={diff.path}
+              commitHeader={commitHeader}
+              currentChange={stepper.current}
+              onSelectChange={stepper.select}
+              onScrollAway={stepper.onScroll}
               selected={selected}
               onSelect={onSelect}
-              onDrawn={stepper.drawn}
+              findQuery={findQuery}
+              activeMatchIndex={activeMatchIndex}
+              onFindSummary={handleFindSummary}
+              controllerRef={splitRef}
+              scrollerRef={scroller}
+              overview={<DiffOverview changes={changes} split gone={false} onGoTo={stepper.goTo} />}
             />
-          </div>
-          <DiffOverview
-            changes={changes}
-            gone={fileDiff.type === 'deleted'}
-            onGoTo={stepper.goTo}
+          ) : (
+            <>
+              {/* Focusable, so a click on a line focuses it and Esc reaches the handler above. */}
+              <div
+                ref={scroller}
+                tabIndex={-1}
+                data-selectable=""
+                data-diff-scroller=""
+                className="relative min-w-0 flex-1 overflow-y-auto overscroll-contain pb-9 outline-none"
+              >
+                <FilesDiff
+                  fileDiff={fileDiff}
+                  diffStyle="unified"
+                  selected={selected}
+                  onSelect={onSelect}
+                  onDrawn={stepper.drawn}
+                />
+              </div>
+              <DiffOverview
+                changes={changes}
+                split={false}
+                gone={fileDiff.type === 'deleted'}
+                onGoTo={stepper.goTo}
+              />
+            </>
+          )}
+          <DiffFindBar
+            targetKey={findTarget}
+            total={findQuery.length === 0 ? 0 : findSummary.total}
+            capped={findQuery.length === 0 ? false : findSummary.capped}
+            activeIndex={activeMatchIndex}
+            onQueryChange={(next) => {
+              setFindQuery(next)
+              setActiveMatchIndex(next.length > 0 ? 0 : -1)
+              if (next.length === 0) setFindSummary({ total: 0, capped: false })
+            }}
+            onActiveIndexChange={setActiveMatchIndex}
+            onStepMatch={onStepFindMatch}
+            onClose={() => {
+              setFindQuery('')
+              setActiveMatchIndex(-1)
+              setFindSummary({ total: 0, capped: false })
+            }}
+            viewportRef={scroller}
           />
           {!floatingChat.active &&
             (miss ? (
