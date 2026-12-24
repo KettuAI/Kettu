@@ -35,6 +35,7 @@ import {
 } from './bot-channel-roles'
 import { isBotReplyFile, type BotReplyFile } from './bot-reply-files'
 import { parseFromChannel, type FromChannel } from './from-channel'
+import type { Locale } from './locale'
 import type { Platform } from './platform'
 import {
   isPluginApproval,
@@ -3239,8 +3240,17 @@ export type ContentRef =
   | { kind: 'page'; tabId: string; name: string }
   | { kind: 'device'; deviceId: string; name: string }
   // An item a plugin's mention source offered that the user chose: the plugin adds its content to
-  // the message when it is sent. `word` is what the text names it by after the `@`.
-  | { kind: 'plugin'; pluginId: string; source: string; item: string; word: string; name: string }
+  // the message when it is sent, in the language `locale` of the app that sent it. `word` is what
+  // the text names it by after the `@`.
+  | {
+      kind: 'plugin'
+      pluginId: string
+      source: string
+      item: string
+      word: string
+      name: string
+      locale?: Locale
+    }
   | { kind: 'unsupported'; label: string }
 
 export interface Attachment {

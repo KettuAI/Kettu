@@ -12,6 +12,7 @@ import type {
 } from '@shared/plugin-views'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage, type HostRequest } from '@renderer/lib/host'
+import { currentLocale } from '@renderer/lib/i18n'
 import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
 import { keepSame } from './keep-same'
 import { PagePictures } from './page-pictures'
@@ -153,6 +154,7 @@ export function usePluginView(
           ...placeRef.current,
           ...(Object.keys(asks).length > 0 ? { tables: asks } : {}),
           ...(known.length > 0 ? { known } : {}),
+          locale: currentLocale(),
         })
       } catch (error) {
         result = { ok: false, error: { code: 'request_failed', detail: errorMessage(error) } }
@@ -326,6 +328,7 @@ export function usePluginView(
           ...placeRef.current,
           action: action.id,
           ...extra,
+          locale: currentLocale(),
         })
         if (!result.ok) {
           const { code, detail } = result.error

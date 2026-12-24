@@ -168,7 +168,7 @@ Sent when the user clicks one of the plugin's actions, or an item or a result th
 | ---------- | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `slot`     | `string`                                      | Always                                                                                                                                                                                   |
 | `id`       | `string`                                      | Always: the entry's `id`                                                                                                                                                                 |
-| `locale`   | `'en' \| 'zh-CN'`                             | Always                                                                                                                                                                                   |
+| `locale`   | `'en' \| 'zh-CN'`                             | Always: [the language of the app that asks](./views.md#the-language-of-the-app-that-asks)                                                                                                |
 | `in`       | `string`                                      | For `menu.item`: the menu it was picked from, as in [Conditions](#conditions)                                                                                                            |
 | `text`     | `string`                                      | For `message.action` and a message's menu: a selection as it reads on screen, or a whole reply as Markdown. For `composer.action` and the composer's menu: the draft, which may be empty |
 | `cut`      | `true`                                        | When `text` was longer than 150,000 characters and its end is missing                                                                                                                    |
@@ -265,7 +265,7 @@ A click goes to the item's `open` or `url`, else to the entry's `view`, else to 
 There are two ways to say it:
 
 - **`ui.setItem`** at any time, such as from an event ([the call](./interface.md#uisetitem)). It stays until the next call or until the script stops.
-- **`slot.item`**, which Kettu asks when the entry comes on screen and nothing was set. It is told `slot`, `id`, `locale` and, for `statusbar.item` and `board.status` with `sessions.summary`, the `session`. Answer with an item, with a list of up to 50 for `board.status`, or with `null` for nothing. `refreshSeconds` beside an item's fields, from 15 to 86,400, has it asked again that often while it is on screen. When the user changes the language, it is asked again at once. From Kettu 0.1.102 an entry that fails after it answered once keeps what it showed and is asked again after the same time, then after twice as long with each further failure, up to 10 minutes; an answer brings the usual time back.
+- **`slot.item`**, which Kettu asks when the entry comes on screen and nothing was set. It is told `slot`, `id`, `locale` and, for `statusbar.item` and `board.status` with `sessions.summary`, the `session`. It is asked once for each language that an open app shows, and an answer is shown in that language alone; what `ui.setItem` sets is shown in all of them. Answer with an item, with a list of up to 50 for `board.status`, or with `null` for nothing. `refreshSeconds` beside an item's fields, from 15 to 86,400, has it asked again that often while it is on screen. When the user changes the language, it is asked again at once. From Kettu 0.1.102 an entry that fails after it answered once keeps what it showed and is asked again after the same time, then after twice as long with each further failure, up to 10 minutes; an answer brings the usual time back.
 
 An answer may take 30 seconds. A script that throws or answers badly shows "Build watch didn't answer" in that place alone, with a way to the plugin.
 
@@ -390,7 +390,7 @@ Sent when the user picks the format from the menu of a session or an artifact.
 
 | Field           | Type                           | Meaning                                                                                                 |
 | --------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------- |
-| `id`, `locale`  | `string`                       | The entry, and the language                                                                             |
+| `id`, `locale`  | `string`                       | The entry, and [the language of the app that asks](./views.md#the-language-of-the-app-that-asks)        |
 | `of`            | `'conversation' \| 'artifact'` | What is exported                                                                                        |
 | `title`         | `string`                       | Its title                                                                                               |
 | `type`          | `string`                       | For an artifact: `document`, `sheet` or `page`                                                          |
