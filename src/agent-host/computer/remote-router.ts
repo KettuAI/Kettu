@@ -15,6 +15,7 @@ import {
   type RemoteComputerHoldSnapshot,
 } from '@shared/computer-use'
 import type { HostBridgeAnswer, HostBridgeCall, HostBridgeRef } from '@shared/host-dispatch'
+import { hostReachable, unreachableText } from '@shared/host-reach'
 import type { ComputerUseView } from '@shared/thread'
 import type { LogFn } from '../storage'
 import type { ComputerUse } from './service'
@@ -154,8 +155,9 @@ export class ComputerToolsRouter {
       return this.deps.local.call(sessionId, name, rest)
     }
 
-    if (!target.online) {
-      return failure('unavailable', `Computer “${target.name}” is offline.`)
+    if (!hostReachable(target)) {
+      const offline = `Computer “${target.name}” is offline.`
+      return failure('unavailable', unreachableText(target, offline))
     }
 
     if (this.stoppedRemote.get(sessionId)?.has(target.hostId)) {

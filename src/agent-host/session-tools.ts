@@ -30,6 +30,13 @@ import {
   type RemoteToolUnarchiveResult,
   type ReportPendingWork,
 } from '@shared/host-dispatch'
+import {
+  hostReachable,
+  HOSTS_UNANSWERED,
+  hostStateText,
+  reachFields,
+  unreachableText,
+} from '@shared/host-reach'
 import type { Platform } from '@shared/platform'
 import { formatPortErrorMessage } from '@shared/port-rpc'
 import { workflowPermissionForRank, type WorkflowPermissionMode } from '@shared/permission-modes'
@@ -141,6 +148,7 @@ import {
   titleOf,
   formatStructuredTargetProject,
   formatTargetProjectText,
+  targetLine,
   result,
   sessionActiveWork,
   infoOf,
@@ -533,7 +541,7 @@ export class SessionTools {
         botId &&
         this.deps.botTargets &&
         error instanceof HostError &&
-        error.code === 'not_found'
+        (error.code === 'not_found' || error.code === 'unavailable')
       ) {
         const botTargets = await this.deps.botTargets(botId, caller!.sessionId).catch(() => null)
         const matched =
@@ -545,7 +553,7 @@ export class SessionTools {
             hostId: matched.hostId,
             name: matched.name,
             platform: matched.platform,
-            online: matched.online,
+            ...reachFields(matched),
             self: false,
             projects: matched.projects,
             agents: matched.agents.map((a) => ({
@@ -567,11 +575,10 @@ export class SessionTools {
       }
     }
     if (resolved.self) return null
-    if (requireOnline && !resolved.online) {
-      throw new SessionToolError(
-        'not_allowed',
-        `Host "${resolved.name}" (${resolved.hostId}) is currently offline.`,
-      )
+    if (requireOnline && !hostReachable(resolved)) {
+      const offline = `Host "${resolved.name}" (${resolved.hostId}) is currently offline.`
+      const code = resolved.stale ? 'unavailable' : 'not_allowed'
+      throw new SessionToolError(code, unreachableText(resolved, offline))
     }
     return resolved
   }
@@ -908,7 +915,7 @@ export class SessionTools {
         host_id: t.hostId,
         name: t.name,
         platform: t.platform,
-        online: t.online,
+        ...reachFields(t),
         self: t.self,
         working_sessions: t.load?.workingSessions ?? null,
         projects: t.projects.map(formatStructuredTargetProject),
@@ -947,7 +954,7 @@ export class SessionTools {
             ? t.agents.map((a) => `${a.id}${a.ready ? '' : ' [not ready]'}`).join(', ')
             : '(none)'
         return (
-          `- ${t.name} [host: ${idLabel}, ${tag}, ${t.platform}, ${t.online ? 'online' : 'offline'}${load}]\n` +
+          `- ${t.name} [host: ${idLabel}, ${tag}, ${t.platform}, ${hostStateText(t)}${load}]\n` +
           `  projects: ${projects}${extraLine}\n` +
           `  agents: ${agents}`
         )
@@ -999,7 +1006,7 @@ export class SessionTools {
       host_id: t.hostId,
       name: t.name,
       platform: t.platform,
-      online: t.online,
+      ...reachFields(t),
       self: t.self,
       working_sessions: t.load?.workingSessions ?? null,
       projects: t.projects.map(formatStructuredTargetProject),
@@ -1010,22 +1017,8 @@ export class SessionTools {
         status: a.status,
       })),
     }))
-    const lines = targets.map((t) => {
-      const idLabel = t.hostId ?? 'local'
-      const tag = t.self ? 'this computer' : 'paired remote'
-      const load = t.load ? `, working: ${t.load.workingSessions}` : ''
-      const projects =
-        t.projects.length > 0 ? t.projects.map(formatTargetProjectText).join(', ') : '(none)'
-      const agents =
-        t.agents.length > 0
-          ? t.agents.map((a) => `${a.id}${a.status === 'ready' ? '' : ` [${a.status}]`}`).join(', ')
-          : '(none)'
-      return (
-        `- ${t.name} [host: ${idLabel}, ${tag}, ${t.platform}, ${t.online ? 'online' : 'offline'}${load}]\n` +
-        `  projects: ${projects}\n` +
-        `  agents: ${agents}`
-      )
-    })
+    const lines = targets.map(targetLine)
+    if (this.deps.dispatcher?.targetsUnanswered) lines.push(HOSTS_UNANSWERED)
     return result(lines.join('\n'), { targets: structured })
   }
 
@@ -3317,7 +3310,7 @@ export class SessionTools {
       projectPath = ''
     } else if (matchedExtraFolder !== null) {
       projectPath = matchedExtraFolder
-    } else if (targetHost.hostId !== null && !targetHost.online) {
+    } else if (targetHost.hostId !== null && !hostReachable(targetHost)) {
       // An offline computer lists no projects, so a name resolves against what the Bot knows there.
       const known = resolveOfflineBotProject(
         cleanParam,
@@ -3386,7 +3379,7 @@ export class SessionTools {
           roleLeft.push(...wished.left)
         }
       } else if (
-        targetHost.online &&
+        hostReachable(targetHost) &&
         this.deps.dispatcher &&
         typeof this.deps.dispatcher.listRemoteAgents === 'function'
       ) {

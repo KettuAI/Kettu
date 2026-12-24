@@ -672,6 +672,7 @@ import {
   BY_USER,
 } from './host/helpers'
 import { sessionChangeRequests } from './host/session-changes'
+import { BridgeCalls } from './host/bridge-calls'
 import { McpProblems } from './host/mcp-problems'
 import { sessionOwnMcp } from './host/session-own-mcp'
 import { type HostOptions, harnessesFolder, moveHarnessInstalls } from './host/options'
@@ -679,10 +680,6 @@ import {
   LIMIT_MERGE_MS,
   LIMIT_FAILED_WITHIN_MS,
   FAILURE_CHECK_MS,
-  HOST_BRIDGE_DISCOVERY_TIMEOUT_MS,
-  HOST_BRIDGE_DISPATCH_TIMEOUT_MS,
-  HOST_BRIDGE_CALL_TIMEOUT_MS,
-  LATE_REMOTE_DISPATCH_TTL_MS,
   PLUGIN_REMOTE_INBOX_SEND_TIMEOUT_MS,
   PLUGIN_REMOTE_TIMEOUT_MS,
   LAST_EDITS_MS,
@@ -813,17 +810,16 @@ export class AgentHost {
   private readonly deviceCalls = new Map<number, (answer: DeviceCallAnswer) => void>()
   private sessionsLoaded = false
   private readonly terminalCalls = new Map<number, (answer: TerminalCallAnswer) => void>()
-  private readonly botRemoteCalls = new Map<number, (answer: BotRemoteAnswer) => void>()
-  /** Timed-out `dispatch_session` calls retained briefly so late remote replies can still adopt their session. */
-  private readonly lateRemoteDispatches = new Map<
-    number,
-    { hostId: string; botId: string; requestId: string; expiresAt: number }
-  >()
-  private nextBotRemoteCall = 1
+  /** Calls to paired computers through the parent, with what it answers after their limit. */
+  private readonly bridgeCalls = new BridgeCalls({
+    send: (message) => this.options.send(message),
+    log: (level, message) => this.diagnostics.log(level, message),
+    lateDispatch: (late) => this.bots.onLateRemoteDispatchResult(late),
+    lateBotTargets: (data) => this.bots.lateTargets(data),
+    lateTargets: (data, hostsOnly) => this.dispatcher.lateTargets(data, hostsOnly),
+  })
   /** What cloud sync covers and changed here; a quit has it told at once. */
   readonly syncedChanges: SyncedChanges
-  private readonly hostBridgeCalls = new Map<number, (answer: HostBridgeAnswer) => void>()
-  private nextHostBridgeCall = 1
   /** 插件远程数据原语调用挂起表（`host:plugin-remote-call` ↔ `plugin-remote-result`）。 */
   private readonly pluginRemoteCalls = new Map<number, (answer: PluginRemoteAnswer) => void>()
   private nextPluginRemoteCall = 1
@@ -10040,74 +10036,12 @@ export class AgentHost {
 
   /** Forwards a cross-computer Bot bridge call to main with a bounded timeout. */
   botRemoteCall(call: BotRemoteCall): Promise<BotRemoteAnswer> {
-    const callId = this.nextBotRemoteCall++
-    const timeoutMs =
-      call.kind === 'list_targets' || call.kind === 'account_context'
-        ? HOST_BRIDGE_DISCOVERY_TIMEOUT_MS
-        : call.kind === 'dispatch_session' || call.kind === 'move_bot'
-          ? HOST_BRIDGE_DISPATCH_TIMEOUT_MS
-          : HOST_BRIDGE_CALL_TIMEOUT_MS
-    return new Promise<BotRemoteAnswer>((resolve) => {
-      const timer = setTimeout(() => {
-        if (!this.botRemoteCalls.delete(callId)) return
-        if (call.kind === 'dispatch_session' && call.bot.requestId) {
-          const now = Date.now()
-          for (const [id, entry] of this.lateRemoteDispatches) {
-            if (entry.expiresAt <= now) this.lateRemoteDispatches.delete(id)
-          }
-          this.lateRemoteDispatches.set(callId, {
-            hostId: call.hostId,
-            botId: call.bot.botId,
-            requestId: call.bot.requestId,
-            expiresAt: now + LATE_REMOTE_DISPATCH_TTL_MS,
-          })
-        }
-        resolve({
-          ok: false,
-          code: 'timeout',
-          message: `Remote Bot bridge timed out after ${timeoutMs} ms (${call.kind}).`,
-        })
-      }, timeoutMs)
-      timer.unref?.()
-      this.botRemoteCalls.set(callId, (answer) => {
-        clearTimeout(timer)
-        resolve(answer)
-      })
-      this.options.send({ type: 'host:bot-remote-call', callId, call })
-    })
+    return this.bridgeCalls.callBots(call)
   }
 
   /** `bot-remote-result`: delivers main's answer to a pending Bot bridge call. */
   botRemoteResult(callId: number, answer: BotRemoteAnswer): void {
-    const resolve = this.botRemoteCalls.get(callId)
-    if (!resolve) {
-      const late = this.lateRemoteDispatches.get(callId)
-      if (!late) return
-      this.lateRemoteDispatches.delete(callId)
-      if (answer.ok && answer.data && typeof answer.data === 'object') {
-        void this.bots
-          .onLateRemoteDispatchResult({
-            hostId: late.hostId,
-            botId: late.botId,
-            requestId: late.requestId,
-            data: answer.data as {
-              sessionId?: unknown
-              branch?: unknown
-              worktree?: unknown
-              baseBranch?: unknown
-            },
-          })
-          .catch((error: unknown) => {
-            this.diagnostics.log(
-              'warn',
-              `Could not adopt late remote Bot dispatch ${late.requestId}: ${String(error)}`,
-            )
-          })
-      }
-      return
-    }
-    this.botRemoteCalls.delete(callId)
-    resolve(answer)
+    this.bridgeCalls.botResult(callId, answer)
   }
 
   /** `host:bot-remote-event`: delivers remote host online/offline and session state updates. */
@@ -10117,41 +10051,12 @@ export class AgentHost {
 
   /** Forwards a cross-host bridge call to main with a bounded timeout. */
   hostBridgeCall(call: HostBridgeCall): Promise<HostBridgeAnswer> {
-    if (this.options.hostBridge) {
-      return this.options.hostBridge(call)
-    }
-    const callId = this.nextHostBridgeCall++
-    const timeoutMs =
-      call.kind === 'list_targets'
-        ? HOST_BRIDGE_DISCOVERY_TIMEOUT_MS
-        : call.kind === 'computer_call' || call.kind === 'remote_desktop_agent_call'
-          ? 95_000
-          : HOST_BRIDGE_CALL_TIMEOUT_MS
-    return new Promise<HostBridgeAnswer>((resolve) => {
-      const timer = setTimeout(() => {
-        if (!this.hostBridgeCalls.delete(callId)) return
-        resolve({
-          ok: false,
-          code: 'offline',
-          message: `Remote host bridge timed out after ${timeoutMs} ms (${call.kind}).`,
-          remoteCode: 'timeout',
-        })
-      }, timeoutMs)
-      timer.unref?.()
-      this.hostBridgeCalls.set(callId, (answer) => {
-        clearTimeout(timer)
-        resolve(answer)
-      })
-      this.options.send({ type: 'host:bridge-call', callId, call })
-    })
+    return this.options.hostBridge ? this.options.hostBridge(call) : this.bridgeCalls.callHost(call)
   }
 
   /** `host-bridge-result`: 接收主进程返回的通用跨机调用结果。 */
   hostBridgeResult(callId: number, answer: HostBridgeAnswer): void {
-    const resolve = this.hostBridgeCalls.get(callId)
-    if (!resolve) return
-    this.hostBridgeCalls.delete(callId)
-    resolve(answer)
+    this.bridgeCalls.hostResult(callId, answer)
   }
 
   /** 合并 SessionDispatcher 与 TaskEngine 的跨机事件监听需求，避免彼此关闭事件流。 */
@@ -10270,23 +10175,7 @@ export class AgentHost {
       })
     }
     this.terminalCalls.clear()
-    for (const resolve of this.botRemoteCalls.values()) {
-      resolve({
-        ok: false,
-        code: 'offline',
-        message: 'Kettu stopped before the remote host answered.',
-      })
-    }
-    this.botRemoteCalls.clear()
-    this.lateRemoteDispatches.clear()
-    for (const resolve of this.hostBridgeCalls.values()) {
-      resolve({
-        ok: false,
-        code: 'offline',
-        message: 'Kettu stopped before the remote host answered.',
-      })
-    }
-    this.hostBridgeCalls.clear()
+    this.bridgeCalls.stop()
     for (const resolve of this.pluginRemoteCalls.values()) {
       resolve({
         ok: false,

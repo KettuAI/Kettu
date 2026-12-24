@@ -227,6 +227,7 @@ import { decodeProviderModelChoice, moveProviderRefs } from '@shared/agent-provi
 import type { PortErrorCode } from '@shared/port-rpc'
 import type { ComputerApp, ComputerSetupStep } from '@shared/computer-use'
 import type { WorktreeInspection } from '@shared/git'
+import { hostReachable, hostStateText, seenHost, unreachableText } from '@shared/host-reach'
 import type { Platform } from '@shared/platform'
 import {
   DEFAULT_ROUTINE_REPORT_POLICY,
@@ -440,7 +441,7 @@ import {
   webhookRefusal,
   headerToken,
 } from './webhook-fields'
-import { BotTargets } from './bot-targets'
+import { BotTargets, stillAway } from './bot-targets'
 import { handoffCard } from './handoff-card'
 import type { RemoteStops } from '../sessions/remote-cascade'
 import { ChannelInbound } from './channel-inbound'
@@ -874,6 +875,7 @@ export class BotManager {
       getTemporaryGrants: (botId, sessionId) => this.getTemporaryGrants(botId, sessionId),
       callRemote: (call) => this.callRemote(call),
       startWaitingFor: (hostId) => this.startWaitingFor(hostId),
+      targetsChanged: () => this.hostNameChanged(),
     })
     this.avatarPacks = new AvatarPackStore(deps.userDataPath)
     this.channels = new BotChannelManager({
@@ -7368,6 +7370,11 @@ export class BotManager {
     }
   }
 
+  /** The bridge's answer to a list of computers that had timed out. */
+  lateTargets(data: unknown): void {
+    this.targets.lateTargets(data)
+  }
+
   /**
    * Lists the local Home Host and paired remote computers with registered projects, agents and load.
    * When `botId` is supplied, restricts the returned hosts and projects to those authorized for that Bot.
@@ -8759,7 +8766,7 @@ export class BotManager {
 
     const modeByHost = new Map(info.authorizedHosts.map((h) => [h.hostId, h.projectMode]))
     const targetLines = info.authorized.map((t) => {
-      const state = t.online ? 'online' : 'offline'
+      const state = hostStateText(t)
       const tag = t.self ? 'Home Host (local)' : `Remote (${t.hostId})`
       const scopeTag =
         modeByHost.get(t.hostId) === 'all_projects' ? 'all projects' : 'selected projects'
@@ -10056,7 +10063,7 @@ export class BotManager {
     if (retried) this.assertRetryable(retried)
 
     // Work that would wait in line is not taken once the line is full.
-    const offline = targetHostId !== null && (!hostInfo || !hostInfo.online)
+    const offline = targetHostId !== null && (!hostInfo || !hostReachable(hostInfo))
     const writesInPlace = currentBranch || (isExtraFolder && level !== 'read')
     const writerAhead = offline
       ? null
@@ -11750,7 +11757,7 @@ export class BotManager {
         }
         if (existing.kind === 'offline') {
           this.lastWaitingProbeFailure.delete(request.id)
-          throw new HostError('conflict', `${request.targetHostName} is still offline.`)
+          throw stillAway(request.targetHostName, existing.message)
         }
         if (existing.kind === 'failed') {
           const detail = existing.message.trim()
@@ -11791,7 +11798,7 @@ export class BotManager {
       return this.restartPending(bot, request, { keepWaiting: false })
     }
     if (probe.kind === 'offline') {
-      throw new HostError('conflict', `${request.targetHostName} is still offline.`)
+      throw stillAway(request.targetHostName, probe.message)
     }
     if (probe.kind === 'failed') {
       const detail = probe.message.trim()
@@ -11958,9 +11965,10 @@ export class BotManager {
       throw new HostError('forbidden', verdict.reason)
     }
     const authorized = verdict
-    if (request.targetHostId !== null && !authorized.host.online) {
+    if (request.targetHostId !== null && !hostReachable(authorized.host)) {
       if (!options.keepWaiting) {
-        throw new HostError('conflict', `${request.targetHostName} is still offline.`)
+        const offline = `${request.targetHostName} is still offline.`
+        throw new HostError('conflict', unreachableText(authorized.host, offline))
       }
       if (request.status !== 'waiting_host') {
         this.holdForHost(request)
@@ -15019,7 +15027,7 @@ export class BotManager {
     if (event.kind === 'host_online') {
       this.targets.remoteTargetsCache = this.targets.remoteTargetsCache.map((t) =>
         t.hostId === event.hostId
-          ? { ...t, online: true, name: event.hostName.trim() || t.name }
+          ? { ...seenHost(t, true), name: event.hostName.trim() || t.name }
           : t,
       )
       this.targets.remoteTargetsEpoch += 1
@@ -15032,7 +15040,7 @@ export class BotManager {
     }
     if (event.kind === 'host_offline') {
       this.targets.remoteTargetsCache = this.targets.remoteTargetsCache.map((t) =>
-        t.hostId === event.hostId ? { ...t, online: false } : t,
+        t.hostId === event.hostId ? seenHost(t, false) : t,
       )
       this.targets.remoteTargetsEpoch += 1
       this.targets.remoteTargetsInFlight = null
@@ -16616,7 +16624,9 @@ export class BotManager {
     })
     if (this.disposed || !remoteOk) return
     const onlineIds = new Set(
-      targets.filter((target) => target.hostId !== null && target.online).map((t) => t.hostId!),
+      targets
+        .filter((target) => target.hostId !== null && hostReachable(target))
+        .map((t) => t.hostId!),
     )
     for (const hostId of hostIds) {
       if (this.disposed) return
@@ -16787,7 +16797,9 @@ export class BotManager {
       const targets = await this.targets.discoverAllTargets({ skipWaitingTrigger: true })
       const host = targets.find((target) => target.hostId === hostId)
       if (!host) throw notFound(`Computer ${hostId ?? 'this computer'} not found`)
-      if (!host.online) throw new HostError('conflict', `${host.name} is offline.`)
+      if (!hostReachable(host)) {
+        throw new HostError('conflict', unreachableText(host, `${host.name} is offline.`))
+      }
       // The grant check when it starts decides whether the Bot may work there.
       const project =
         host.projects.find((p) => p.path === request.projectPath) ??

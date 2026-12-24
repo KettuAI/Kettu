@@ -30,6 +30,7 @@ import type { BotRelocationInfo } from './bot-relocation'
 import type { BotWorker } from './bot-worker'
 import type { WorktreeInspection } from './git'
 import type { HostTargetProject } from './host-dispatch'
+import { hostReachable, type HostReach } from './host-reach'
 import type { MediaFile, MediaGrant } from './media'
 import {
   botModeAllowedByCeiling,
@@ -2497,12 +2498,11 @@ export function groupBotAttempts<T extends BotRequest>(
 }
 
 /** Live snapshot of a target host's online state, projects, agents and load. */
-export interface BotHostTarget {
+export interface BotHostTarget extends HostReach {
   /** null for this local Home Host. */
   hostId: string | null
   name: string
   platform: Platform
-  online: boolean
   self: boolean
   projects: HostTargetProject[]
   /** Extra non-project folders authorized for the Bot on this computer (populated when filtered for a Bot). */
@@ -4437,7 +4437,7 @@ export function filterAuthorizedTargets(
     const allowedKeys = new Set(
       rule.projects.map((proj) => normalizeBotProjectPath(proj.path, host.platform)),
     )
-    if (host.hostId === null || host.online || host.projects.length > 0) {
+    if (host.hostId === null || hostReachable(host) || host.projects.length > 0) {
       const projects = host.projects.filter((proj) =>
         allowedKeys.has(normalizeBotProjectPath(proj.path, host.platform)),
       )
@@ -4629,7 +4629,7 @@ export function resolveAuthorizedTarget(
       const enclosing = findDeepestStrictEnclosing(hostInfo.projects)
       return enclosing ? { kind: 'authorized', project: enclosing } : { kind: 'none' }
     }
-    if (targetHostId === null || hostInfo.online || hostInfo.projects.length > 0) {
+    if (targetHostId === null || hostReachable(hostInfo) || hostInfo.projects.length > 0) {
       const enclosing = findDeepestStrictEnclosing(hostInfo.projects)
       if (!enclosing) return { kind: 'none' }
       const enclosingKey = normalizeBotProjectPath(enclosing.path, hostInfo.platform)
@@ -4707,11 +4707,11 @@ export function resolveAuthorizedTarget(
     if (enclosingProject.kind === 'authorized') {
       return matchInheritedProjectSubdir(enclosingProject.project)
     }
-    if (targetHostId !== null && !hostInfo.online && hostInfo.projects.length === 0) {
+    if (targetHostId !== null && !hostReachable(hostInfo) && !hostInfo.projects.length) {
       return {
         ok: false,
         code: 'host_offline_unknown',
-        reason: `Remote computer "${hostInfo.name}" is offline and its registered project list is unavailable.`,
+        reason: `Remote computer "${hostInfo.name}" ${hostInfo.stale ? 'cannot be asked right now' : 'is offline'} and its registered project list is unavailable.`,
         host: hostInfo,
       }
     }
@@ -4742,7 +4742,8 @@ export function resolveAuthorizedTarget(
         matchedRegisteredProject: enclosingProject.project,
       }
     }
-    if ((targetHostId === null || hostInfo.online || hostInfo.projects.length > 0) && !matched) {
+    const listed = targetHostId === null || hostReachable(hostInfo) || hostInfo.projects.length > 0
+    if (listed && !matched) {
       return {
         ok: false,
         code: 'project_unregistered',
@@ -4759,7 +4760,7 @@ export function resolveAuthorizedTarget(
     }
   }
 
-  if (targetHostId === null || hostInfo.online || hostInfo.projects.length > 0) {
+  if (targetHostId === null || hostReachable(hostInfo) || hostInfo.projects.length > 0) {
     if (!matched) {
       const extraVerdict = matchExtraFolder()
       if (extraVerdict) return extraVerdict
