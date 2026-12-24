@@ -11,6 +11,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest]
+        part: [network, sessions]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -23,4 +24,13 @@ jobs:
           node-version: 24
       - run: pnpm install --frozen-lockfile --ignore-scripts && pnpm exec install-electron
       - run: npm install -g @anthropic-ai/claude-code @openai/codex
-      - run: node tools/proxy-probe/run.mjs
+      - if: matrix.part == 'network'
+        run: node tools/proxy-probe/run.mjs
+      - if: matrix.part == 'sessions'
+        env:
+          PROXY_PROBE: codex,claude-code
+          PROBE_LOG: ${{ github.workspace }}/said.log
+        run: pnpm exec vitest run --maxWorkers=1 src/agent-host/integration/zz-proxy-probe.test.ts
+      - if: always() && matrix.part == 'sessions'
+        shell: bash
+        run: cat said.log

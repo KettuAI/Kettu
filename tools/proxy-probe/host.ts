@@ -1,7 +1,7 @@
 // Temporary, removed before the merge: starts real programs with the environment of this branch
 // and notes what reaches a proxy that only records and tunnels.
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import net, { type AddressInfo } from 'node:net'
 import os from 'node:os'
@@ -12,6 +12,9 @@ import { readOsProxyBypass } from '../../src/agent-host/proxy-resolve'
 import { EnvironmentService } from '../../src/agent-host/shell-env'
 
 const win = process.platform === 'win32'
+const say = console.log.bind(console)
+console.log = (...parts: unknown[]): void => { say(...parts); appendFileSync(process.env.PROBE_OUT!, `${parts.join(' ')}\n`) }
+console.error = (...parts: unknown[]): void => console.log(...parts.map((p) => (p instanceof Error ? p.stack : p)))
 const onRunner = process.env.GITHUB_ACTIONS === 'true'
 const base = process.env.PROBE_DATA!
 const platform = process.platform as 'darwin' | 'win32' | 'linux'
@@ -180,6 +183,12 @@ async function time(label: string, n: number): Promise<void> {
   console.log(`wait before a start, ${label}: median ${took[n >> 1]!.toFixed(1)} ms, most ${took[n - 1]!.toFixed(1)} ms (n=${n})`)
 }
 
+function names(): void {
+  const lines = ['box.example.test', 'solo.outside.test', 'other.outside.test', 'intranetbox'].map((n) => `127.0.0.1 ${n}`).join('\n')
+  if (win) appendFileSync('C:\\Windows\\System32\\drivers\\etc\\hosts', `\r\n${lines.replaceAll('\n', '\r\n')}\r\n`)
+  else execFileSync('sudo', ['tee', '-a', '/etc/hosts'], { input: `\n${lines}\n`, stdio: ['pipe', 'ignore', 'inherit'] })
+}
+
 async function go(): Promise<void> {
   await env.ready()
   console.log('at the start:', show(env.agentEnv('claude-code')))
@@ -195,15 +204,18 @@ async function go(): Promise<void> {
     console.log(`with main busy for 2 s: ${(performance.now() - from).toFixed(0)} ms, then`, show(env.agentEnv('codex')))
     return
   }
+  names()
   const lan = Object.values(os.networkInterfaces()).flat().find((a) => a && a.family === 'IPv4' && !a.internal)!.address
   await time('no system proxy', 15)
   const [first, second] = [await recorder(), await recorder()]
-  sys.on(first.port, ['*.probe.test', '192.168.0.0/16', 'intra.probe.test'])
+  const bypass = ['*.example.test', 'solo.outside.test', ...(win ? ['192.168.*', '<local>'] : ['192.168.0.0/16'])]
+  console.log('bypass list of the system:', bypass.join(' '))
+  sys.on(first.port, bypass)
   await sleep(6_000)
   await env.ready()
   console.log('with the system proxy:', show(env.agentEnv('claude-code')))
   check(env.agentEnv().HTTPS_PROXY === `http://127.0.0.1:${first.port}`, 'the system proxy is found')
-  check(env.agentEnv().NO_PROXY!.includes('.probe.test'), "the system's exceptions are in NO_PROXY")
+  check(env.agentEnv().NO_PROXY!.includes('.example.test'), "the system's exceptions are in NO_PROXY")
   await time('a system proxy', 15)
 
   const wants: Record<string, RegExp> = { claude: /CONNECT api\.anthropic\.com/, codex: /CONNECT (?:api\.openai|chatgpt)\.com/, npx: /CONNECT registry\.npmjs\.org/, git: /CONNECT github\.com/ }
@@ -232,7 +244,21 @@ async function go(): Promise<void> {
     }
   }
 
-  sys.on(second.port, ['*.probe.test'])
+  // These names are in the hosts file of the runner, so each reaches this computer once asked.
+  for (const [name, direct] of [['box.example.test', true], ['solo.outside.test', true], ['other.outside.test', false], ['intranetbox', null]] as const) {
+    for (const [client, start] of Object.entries(clients)) {
+      first.asked.length = 0
+      hits.length = 0
+      await env.ready()
+      await start(`http://${name}:${localPort}`)
+      const proxied = first.asked.join().includes(`${name}:${localPort}`)
+      const line = `${client} asks for ${name}: ${proxied ? 'through the proxy' : 'not through the proxy'}, ${hits.length} direct requests`
+      if (direct === null) console.log(`note ${line}`)
+      else check(direct ? !proxied && hits.length > 0 : proxied && hits.length === 0, line)
+    }
+  }
+
+  sys.on(second.port, ['*.example.test'])
   await sleep(6_000)
   await env.ready()
   first.asked.length = 0
