@@ -1113,7 +1113,7 @@ export interface BotToolsDeps {
   }>
   /** How long a grant card waits: a day for work from outside, otherwise ten minutes. */
   accessWaitMs?(sessionId: string): number
-  workOf(botId: string): Promise<BotRequest[]>
+  workOf(botId: string, requestId?: unknown): Promise<BotRequest[]>
   readWorkReply?(botId: string, requestId: string): Promise<string | null>
   answerWorkRequest?(params: {
     botId: string
@@ -2730,7 +2730,7 @@ export class BotTools {
       throw new Refusal('requestId is required when using reply_offset or reply_limit.')
     }
 
-    const items = await this.deps.workOf(botId)
+    const items = await this.deps.workOf(botId, o.requestId)
     if (hasRequestId) {
       if (typeof o.requestId !== 'string' || !o.requestId.trim()) {
         throw new Refusal('requestId must be a non-empty string.')

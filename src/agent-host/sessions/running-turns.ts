@@ -11,6 +11,7 @@ import { mayShareTurn } from './outside-turns'
 import { agentAddedNothing } from './thread-activity'
 import { agentValues } from './config-values'
 import { settingsKey } from './kept-settings'
+import { backInLine } from './step-messages'
 
 const UNSURE_NOTE =
   'The last message may not have reached you before that. If the conversation so far lacks it, it follows here and is yours to work on. If you already have it, ignore this copy and do nothing twice.'
@@ -107,6 +108,7 @@ export class RunningTurns {
         item.message?.entryId,
         item.message?.giving,
         item.took,
+        item.unread?.map(({ entryId }) => entryId),
         item.channelMessage,
         item.starting?.config,
       ]),
@@ -156,6 +158,7 @@ export class RunningTurns {
     const held = !turn.byAgent && turn.autoCompact === undefined && turn.handover !== 'given'
     return {
       ...(turn.took ? { took: turn.took } : {}),
+      ...(turn.unread?.length ? { unread: turn.unread } : {}),
       ...(channelMessage ? { channelMessage } : {}),
       ...(held && entry
         ? {
@@ -263,16 +266,20 @@ export class RunningTurns {
   restore(previous: RunningSessionsFile | null): boolean {
     let changed = false
     for (const item of previous?.sessions ?? []) {
-      const { message, took, starting, channelMessage, sessionId } = item
+      const { message, took, unread, starting, channelMessage, sessionId } = item
       if (starting && !this.host.records.has(sessionId)) this.host.add(starting)
       const record = this.host.records.get(sessionId)
       if (!record) continue
-      if (starting || channelMessage || took || message) changed = true
+      if (starting || channelMessage || took || unread || message) changed = true
       if (channelMessage) {
         record.channelMessage = channelMessage
         this.cut.set(sessionId, channelMessage)
       }
       if (took) dropItems(record, (queued) => took.includes(queued.id))
+      if (unread) {
+        const back = unread.map((held) => ({ ...held.item, steeredEntry: held.entryId }))
+        record.pendingInterSession = backInLine(record.pendingInterSession ?? [], back)
+      }
       if (message) this.putBack(record, message)
       else this.further.add(sessionId)
     }
@@ -333,14 +340,18 @@ export class RunningTurns {
 
   /** Whether reports that wait again may still have entries in the stored thread. */
   takesBack(record: SessionRecord): boolean {
-    return record.pendingInterSession?.some((item) => item.unsentEntry && isReport(item)) === true
+    return (
+      record.pendingInterSession?.some(
+        (item) => item.steeredEntry || (item.unsentEntry && isReport(item)),
+      ) === true
+    )
   }
 
   /** Takes messages that wait again out of the thread they were in. */
   takeBack(live: Live): void {
     const items = waitingAgain(live.record)
-    const back = new Set(items.map((item) => item.unsentEntry))
-    for (const { unsentEntry: id } of items) {
+    const back = new Set(items.map(entryOf))
+    for (const id of items.map(entryOf)) {
       if (!id || !agentAddedNothing(live.thread, id)) continue
       const { order, byId } = live.thread
       const later = order.slice(order.indexOf(id) + 1)
@@ -396,9 +407,12 @@ export class RunningTurns {
 function waitingAgain(record: SessionRecord): QueuedPrompt[] {
   // In the user's queue it may also be a first message whose entry stays, with a notice.
   return [...(record.queue ?? []), ...(record.pendingInterSession ?? [])].filter(
-    (item) => item.unsentEntry && (record.interrupted || isReport(item)),
+    (item) => item.steeredEntry || (item.unsentEntry && (record.interrupted || isReport(item))),
   )
 }
+
+/** The entry a message that waits again had in the thread. */
+const entryOf = (item: QueuedPrompt): string | undefined => item.unsentEntry ?? item.steeredEntry
 
 /** Whether a sub-session's end is what the message tells. */
 function isReport(item: QueuedPrompt): boolean {

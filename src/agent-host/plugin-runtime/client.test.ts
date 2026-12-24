@@ -1029,6 +1029,7 @@ describe('the sample plugin and the published types', () => {
     const parts = {
       hub: {
         isUserPort: (id: string) => id === 'window',
+        has: () => true,
         interactivePorts: () => ['window', 'phone'],
         send: (ports: readonly string[], event: unknown) => sent.push({ ports, event }),
         broadcast,

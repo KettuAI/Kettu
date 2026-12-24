@@ -2,8 +2,10 @@
 // so one shows at once when its session comes back into view.
 
 import { create } from 'zustand'
+import type { Locale } from '@shared/locale'
 import type { PluginSlotItems, PluginSlotItemsResult } from '@shared/plugin-slot-content'
 import { errorMessage, hostAt } from '@renderer/lib/host'
+import { currentLocale } from '@renderer/lib/i18n'
 import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
 
 export interface ItemsPlace {
@@ -20,8 +22,9 @@ interface PluginItemsStore {
 
 export const usePluginItemsStore = create<PluginItemsStore>()(() => ({ byPlace: {} }))
 
+/** In the language the window shows: what a script answered in another is never shown in it. */
 const entryKey = ({ hostId, pluginId, entryId }: Omit<ItemsPlace, 'sessionId'>): string =>
-  `${hostId ?? ''}|${pluginId}/${entryId}|`
+  `${currentLocale()}|${hostId ?? ''}|${pluginId}/${entryId}|`
 
 export const itemsKey = (place: ItemsPlace): string => entryKey(place) + (place.sessionId ?? '')
 
@@ -51,6 +54,7 @@ export async function loadPluginItems(place: ItemsPlace, fresh = false): Promise
     entryId,
     ...(sessionId === null ? {} : { sessionId }),
     ...(fresh ? { fresh } : {}),
+    locale: currentLocale(),
   }).catch((error: unknown): PluginSlotItemsResult => ({
     ok: false,
     error: { code: 'request_failed', detail: errorMessage(error) },
@@ -116,8 +120,10 @@ export function showPluginItems(place: ItemsPlace): () => void {
 export function receivePluginItems(
   place: ItemsPlace,
   shows: PluginSlotItems | null,
-  again = false,
+  { again = false, locale }: { again?: boolean; locale?: Locale } = {},
 ): void {
+  // An answer in the language this window showed before.
+  if (locale !== undefined && locale !== currentLocale()) return
   const key = itemsKey(place)
   if (!shows) {
     // Its script stopped: what it said stays until it is asked again.

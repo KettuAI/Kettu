@@ -148,7 +148,7 @@ import {
   type FileAccessReopenFile,
 } from '@shared/file-access'
 import type { FileAccessAskInfo, FileAccessSettleInfo } from './file-access/service'
-import type { ContextEstimates } from '@shared/context'
+import { contextKey, type ContextEstimates } from '@shared/context'
 import {
   hasAgentOutput,
   isEditablePrompt,
@@ -674,7 +674,7 @@ import {
   type SessionsFile,
   type WorktreeRecord,
 } from './storage'
-import type { RunningSessionSnapshot, RunningSessionsFile } from './sessions/running-file'
+import type { HeldItem, RunningSessionSnapshot, RunningSessionsFile } from './sessions/running-file'
 import { RunningTurns } from './sessions/running-turns'
 import { SUMMARY_RETRY_MS } from './outline-titles'
 import {
@@ -915,6 +915,7 @@ import {
   sessionGoneNotice,
   RESUMES_AT_PROMPT,
 } from './sessions/notices'
+import { retryWaitState } from './sessions/model-retry'
 import {
   isTakeoverCarry,
   idNumber,
@@ -994,6 +995,7 @@ import {
   turnCacheSample,
   suggestCacheHitRatio,
 } from './sessions/usage-values'
+import { isPastRequest } from './sessions/past-requests'
 import { patchFlushPolicy } from './sessions/patch-flush'
 import { endThinking, thinkingChange, thinks } from './sessions/thinking-estimate'
 import {
@@ -1036,6 +1038,7 @@ import { removedWhileStarting, routineStartCancelled } from './sessions/start-ca
 import { isExternalBotSource, botMemoryOnFinish } from './sessions/bot-sessions'
 import { toolChange } from './sessions/tool-names'
 import { settingsKey, valuesToKeep, withKeptValues } from './sessions/kept-settings'
+import { endsCall, StepMessages, steerOptions } from './sessions/step-messages'
 import { levelLeft, mayShareTurn, OutsideTurns, type LevelPrompt } from './sessions/outside-turns'
 import { sessionSentRefs } from './sessions/sent-refs'
 import { Sends } from './sends'
@@ -1490,6 +1493,20 @@ export class SessionManager {
   /** Which sessions of a routine's old runs stay. */
   readonly runRetention: RunRetention
   private readonly outsideTurns: OutsideTurns
+  private readonly stepMessages = new StepMessages({
+    stopped: () => this.stopped,
+    turnEntries: (live, turn) => this.turnEntries(live, turn),
+    takesBetweenSteps: ({ record }) =>
+      this.deps.agents.runtime(record.agentId)?.init.capabilities.stepSteering === true,
+    cutThread: (live, id) => this.cutThread(live, id),
+    syncRunningSnapshot: () => this.syncRunningSnapshot(),
+    waitsAgain: (live) => {
+      this.syncPendingInterSessionView(live)
+      this.persist(live)
+      this.touch(live.id)
+      this.maybeResumeInterSessionDelivery(live)
+    },
+  })
   /** What plugins do with sessions. */
   readonly steering: PluginSteering
   readonly followedBrowser: FollowedBrowser
@@ -9676,7 +9693,8 @@ export class SessionManager {
         next = { ...next, suggestionSkippedReason: null }
       }
     }
-    let effortChanged = false
+    const nextModel = next.config && !live.record.provider ? modelOf(next.config) : null
+    let worksWithChanged = nextModel !== null && nextModel !== live.record.model
     if (
       'config' in next &&
       Array.isArray(next.config) &&
@@ -9685,11 +9703,10 @@ export class SessionManager {
       !isSyntheticOnlyConfig(next.config)
     ) {
       const nextEffort = effectiveEffortOf(next.config)
-      const prevEffort = live.record.effort ?? null
-      if (nextEffort !== prevEffort) {
+      if (nextEffort !== (live.record.effort ?? null)) {
         if (nextEffort !== null) live.record.effort = nextEffort
         else delete live.record.effort
-        effortChanged = true
+        worksWithChanged = true
       }
     }
     this.emit(live, [{ op: 'session.update', changes: next }])
@@ -9710,7 +9727,7 @@ export class SessionManager {
     // New session shows a prepared session through its summary, not its patches.
     if (live.prepared && ('config' in next || 'status' in next || 'commands' in next))
       this.touch(live.id)
-    else if (effortChanged && live.saved && !live.replaying) {
+    else if (worksWithChanged && live.saved && !live.replaying) {
       this.persist(live)
       this.touch(live.id)
     }
@@ -10854,6 +10871,7 @@ export class SessionManager {
       wholeUntil: 0,
       lateLoads: new Map(),
       nextPos: 0,
+      historyTo: 0,
       dirty: new Set(),
       sessionDirty: false,
       rewrite: false,
@@ -12927,6 +12945,7 @@ export class SessionManager {
     if (!live.replaying && this.hasQueuedWake(live) && this.canWakeInterruptible(live)) {
       void this.drainInterruptibleWait(live)
     }
+    if (!live.replaying && endsCall(output.patches)) this.resumeHeld(live)
     if (
       !live.replaying &&
       output.patches.some(
@@ -15859,17 +15878,19 @@ export class SessionManager {
     const own = setup.config
     const cacheConfig = attach.fullAccess ? this.defaultConfigForCache(agentId, own, cached) : own
     const poisonedAgyNew = isPoisonedAgySetup(runtime, setup)
-    const replaced =
-      poisonedAgyNew || live.record.provider !== undefined
-        ? []
-        : (this.deps.options?.started(
-            agentId,
-            cacheConfig,
-            pathKey(live.record.projectPath, this.deps.platform),
-            setup.modelLevels,
-            setup.modelSpeeds,
-            live.prepared?.externalConfigChanged ? { externalConfigChanged: true } : undefined,
-          ) ?? [])
+    const replaced = poisonedAgyNew
+      ? []
+      : (this.deps.options?.started(
+          agentId,
+          cacheConfig,
+          pathKey(live.record.projectPath, this.deps.platform),
+          setup.modelLevels,
+          setup.modelSpeeds,
+          {
+            externalConfigChanged: live.prepared?.externalConfigChanged === true,
+            onProvider: live.record.provider !== undefined,
+          },
+        ) ?? [])
     if (own.length > 0 && !poisonedAgyNew && live.record.provider === undefined) {
       void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
     }
@@ -16405,17 +16426,19 @@ export class SessionManager {
           })
         : own
     const poisonedAgyNew = isPoisonedAgySetup(runtime, setup)
-    const replaced =
-      poisonedAgyNew || live.record.provider !== undefined
-        ? []
-        : (this.deps.options?.started(
-            agentId,
-            cacheConfig,
-            pathKey(live.record.projectPath, this.deps.platform),
-            setup.modelLevels,
-            setup.modelSpeeds,
-            live.prepared?.externalConfigChanged ? { externalConfigChanged: true } : undefined,
-          ) ?? [])
+    const replaced = poisonedAgyNew
+      ? []
+      : (this.deps.options?.started(
+          agentId,
+          cacheConfig,
+          pathKey(live.record.projectPath, this.deps.platform),
+          setup.modelLevels,
+          setup.modelSpeeds,
+          {
+            externalConfigChanged: live.prepared?.externalConfigChanged === true,
+            onProvider: live.record.provider !== undefined,
+          },
+        ) ?? [])
     if (own.length > 0 && !poisonedAgyNew && live.record.provider === undefined)
       void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
     this.update(live, {
@@ -17270,17 +17293,19 @@ export class SessionManager {
           })
         : own
     const poisonedAgyNew = isPoisonedAgySetup(runtime, setup)
-    const replaced =
-      poisonedAgyNew || live.record.provider !== undefined
-        ? []
-        : (this.deps.options?.started(
-            agentId,
-            cacheConfig,
-            pathKey(live.record.projectPath, this.deps.platform),
-            setup.modelLevels,
-            setup.modelSpeeds,
-            live.externalConfigChanged ? { externalConfigChanged: true } : undefined,
-          ) ?? [])
+    const replaced = poisonedAgyNew
+      ? []
+      : (this.deps.options?.started(
+          agentId,
+          cacheConfig,
+          pathKey(live.record.projectPath, this.deps.platform),
+          setup.modelLevels,
+          setup.modelSpeeds,
+          {
+            externalConfigChanged: live.externalConfigChanged === true,
+            onProvider: live.record.provider !== undefined,
+          },
+        ) ?? [])
     if (own.length > 0 && !poisonedAgyNew && live.record.provider === undefined)
       void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
     // A remembered value that a later change outside Kettu replaced is not set again.
@@ -21708,24 +21733,23 @@ export class SessionManager {
           this.attach(live, runtime.connection)
           this.attachedOn(live, setup.harnessVersion, false)
           live.sessionDirty = true
-          if (live.record.provider === undefined) {
-            const cachedForRebuild = this.deps.options?.get(agentId)?.config ?? []
-            const rebuildCacheConfig =
-              attach.fullAccess || attach.initialMode !== undefined
-                ? this.defaultConfigForCache(agentId, setup.config, cachedForRebuild, {
-                    explicitMode: attach.initialMode !== undefined,
-                  })
-                : setup.config
-            this.deps.options?.started(
-              agentId,
-              rebuildCacheConfig,
-              pathKey(live.record.projectPath, this.deps.platform),
-              setup.modelLevels,
-              setup.modelSpeeds,
-            )
-            if (setup.config.length > 0) {
-              void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
-            }
+          const cachedForRebuild = this.deps.options?.get(agentId)?.config ?? []
+          const rebuildCacheConfig =
+            attach.fullAccess || attach.initialMode !== undefined
+              ? this.defaultConfigForCache(agentId, setup.config, cachedForRebuild, {
+                  explicitMode: attach.initialMode !== undefined,
+                })
+              : setup.config
+          this.deps.options?.started(
+            agentId,
+            rebuildCacheConfig,
+            pathKey(live.record.projectPath, this.deps.platform),
+            setup.modelLevels,
+            setup.modelSpeeds,
+            { onProvider: live.record.provider !== undefined },
+          )
+          if (setup.config.length > 0 && live.record.provider === undefined) {
+            void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
           }
           this.update(live, {
             acpSessionId: setup.sessionId,
@@ -22995,6 +23019,7 @@ export class SessionManager {
       live.nextPos = Math.max(live.nextPos, pos + 1)
       live.counter = Math.max(live.counter, idNumber(id))
     }
+    live.historyTo = live.nextPos
     live.windowFrom = left.length > 0 ? (stored as StoredWindow).from : 0
     if (left.length === 0) this.linkless.add(live.id)
     const {
@@ -23312,7 +23337,7 @@ export class SessionManager {
         connection,
         acpSessionId: record.acpSessionId,
       })
-      if (!poisonedAgyRenew && record.provider === undefined) {
+      if (!poisonedAgyRenew) {
         const cachedForRenew = this.deps.options?.get(record.agentId)?.config ?? []
         const renewCacheConfig =
           attach.fullAccess || attach.initialMode !== undefined || attach.initialModel !== undefined
@@ -23327,8 +23352,9 @@ export class SessionManager {
           pathKey(record.projectPath, this.deps.platform),
           modelLevels,
           modelSpeeds,
+          { onProvider: record.provider !== undefined },
         )
-        if (config.length > 0) {
+        if (config.length > 0 && record.provider === undefined) {
           void this.deps.agents.noteOptionsObserved?.(record.agentId, record.projectPath)
         }
       }
@@ -23433,7 +23459,6 @@ export class SessionManager {
           }
           if (
             takeover &&
-            record.provider === undefined &&
             !this.isDegradedAgyConfig(record.agentId, config, {
               provider: record.provider,
               connection,
@@ -23453,8 +23478,9 @@ export class SessionManager {
               pathKey(record.projectPath, this.deps.platform),
               modelLevels,
               modelSpeeds,
+              { onProvider: record.provider !== undefined },
             )
-            if (config.length > 0) {
+            if (config.length > 0 && record.provider === undefined) {
               void this.deps.agents.noteOptionsObserved?.(record.agentId, record.projectPath)
             }
           }
@@ -25234,7 +25260,8 @@ export class SessionManager {
     if (
       live &&
       !force &&
-      report?.breakdown &&
+      report &&
+      (report.breakdown || report.key === contextKey(live.thread.session.usage)) &&
       !report.error &&
       !live.contextDirty &&
       this.now() - live.contextReadAt < this.timings.contextRefreshMs
@@ -25362,15 +25389,9 @@ export class SessionManager {
     if (breakdown) {
       this.applyContextUsage(live, breakdown, revision, usageVersionAtStart)
     } else if (live && this.contextCurrent(live)) {
-      const previous = live.thread.session.context
-      this.update(live, {
-        context: {
-          key: previous?.key ?? '',
-          breakdown: previous?.breakdown ?? null,
-          loading: false,
-          error: null,
-        },
-      })
+      const { context: previous, usage } = live.thread.session
+      const kept = previous?.breakdown ? previous : { key: contextKey(usage), breakdown: null }
+      this.update(live, { context: { ...kept, loading: false, error: null } })
     }
     return breakdown
   }
@@ -25414,7 +25435,7 @@ export class SessionManager {
     live.lastBreakdown = breakdown
     const changes: Partial<SessionView> = {
       context: {
-        key: `${breakdown.used}/${breakdown.size}`,
+        key: contextKey(breakdown),
         breakdown,
         loading: false,
         error: null,
@@ -28153,7 +28174,7 @@ export class SessionManager {
       if (!live.turn || live.turn.ended || !live.connection) return queueAtFront()
       if (!(await this.outsideTurns.join(live, item))) return queueAtFront()
       if (!live.turn || live.turn.ended || !live.connection) return queueAtFront()
-      if (isAutomatic(item) && this.blockingWaitingCount(live) > 0) return queueAtFront()
+      if (isAutomatic(item) && this.blocksSteer(live, item)) return queueAtFront()
       // Ensure the prior reply segment is closed before starting the new user turn.
       if (live.turn && !live.turn.ended && !live.turn.settledByWait) {
         this.emitWaitingTurnEnd(live, live.turn, this.now())
@@ -28170,7 +28191,7 @@ export class SessionManager {
       const outcome = await live.connection.steer(
         live.record.acpSessionId,
         steerWire,
-        requeueContent ? { requeueContent } : undefined,
+        steerOptions(requeueContent, isAutomatic(item)),
       )
       if (outcome === 'promptRequired') return queueAtFront()
       if (botContext) this.dirtyBotContextSessions.delete(live.id)
@@ -28576,7 +28597,7 @@ export class SessionManager {
    */
   async steer(sessionId: string, itemId: string): Promise<void> {
     this.assertRegistered(sessionId)
-    await this.steerItem(await this.revive(sessionId), itemId)
+    await this.steerItemWithOutcome(await this.revive(sessionId), itemId, true)
   }
 
   /** Steers a queued prompt; false when the turn was ending or the item was removed before delivery. */
@@ -28591,6 +28612,7 @@ export class SessionManager {
   private async steerItemWithOutcome(
     live: Live,
     itemId: string,
+    byUser = false,
   ): Promise<'steered' | 'promptRequired' | 'cancelled'> {
     const attempts = this.steeringInFlightOf(live)
     const existing = attempts.get(itemId)
@@ -28616,7 +28638,7 @@ export class SessionManager {
       live.turn.promptDispatched === false ||
       live.turn.autoCompact !== undefined ||
       this.hasActiveCompaction(live) ||
-      this.blocksSteer(live, item) ||
+      this.blocksSteer(live, item, byUser) ||
       !this.outsideTurns.mayJoin(live, item)
     ) {
       const { queue } = live.thread.session
@@ -28685,7 +28707,7 @@ export class SessionManager {
           live.turn.promptDispatched === false ||
           live.turn.autoCompact !== undefined ||
           this.hasActiveCompaction(live) ||
-          this.blocksSteer(live, item)
+          this.blocksSteer(live, item, byUser)
         ) {
           if (attempts.get(itemId) === attempt) attempts.delete(itemId)
           if (!attempt.cancelled) {
@@ -28717,7 +28739,7 @@ export class SessionManager {
           outcome = await live.connection.steer(
             live.record.acpSessionId,
             steerWire,
-            requeueContent ? { requeueContent } : undefined,
+            steerOptions(requeueContent, isAutomatic(item) && !byUser),
           )
         } catch (error) {
           throw agentError(error)
@@ -28885,7 +28907,7 @@ export class SessionManager {
     }
     const hasPendingSwitch = live.pendingModelSwitch !== null || live.pendingProviderSwitch !== null
     if (!hasPendingSwitch && this.deps.agents.status(live.record.agentId).capabilities.steering) {
-      const steerOutcome = await this.steerItemWithOutcome(live, itemId)
+      const steerOutcome = await this.steerItemWithOutcome(live, itemId, true)
       if (steerOutcome === 'steered') return 'steered'
       if (steerOutcome === 'cancelled') return 'queued'
       // 当支持 steering 的 Agent（如后台任务等待期间的 OMP）返回 promptRequired，
@@ -30558,35 +30580,12 @@ export class SessionManager {
     if (effect.observedAt !== undefined && effect.observedAt < turn.lastActivityAt - 2_000) {
       return
     }
-    const prev = live.thread.session.modelWait ?? null
-    const attempt =
-      effect.attempt !== undefined && Number.isInteger(effect.attempt) && effect.attempt > 0
-        ? effect.attempt
-        : prev?.attempt !== undefined
-          ? prev.attempt + 1
-          : 1
-    const maxAttempts =
-      effect.maxAttempts !== undefined &&
-      Number.isInteger(effect.maxAttempts) &&
-      effect.maxAttempts > 0
-        ? effect.maxAttempts
-        : undefined
-    const cleanedError = effect.error ? sanitizeModelRetryError(effect.error) : ''
-    const nextRetryAt =
-      effect.nextRetryAt !== undefined &&
-      Number.isFinite(effect.nextRetryAt) &&
-      effect.nextRetryAt > this.now()
-        ? Math.round(effect.nextRetryAt)
-        : undefined
-    const next: TurnWaitState = {
-      since: prev?.since ?? turn.lastActivityAt,
-      attempt,
-      ...(maxAttempts !== undefined ? { maxAttempts } : {}),
-      ...(cleanedError ? { error: cleanedError } : {}),
-      ...(nextRetryAt !== undefined ? { nextRetryAt } : {}),
-    }
+    const before = live.thread.session.modelWait ?? null
+    const next = retryWaitState(effect, before, turn.lastActivityAt, this.now())
     this.disarmModelWait(turn)
     this.setModelWait(live, next)
+    // Behind a proxy that is gone an agent can retry for minutes, and rarely names the cause.
+    void this.deps.agents.checkProxyUnreachable?.(live.record.agentId, effect.error)
   }
 
   /** 记录当前回合已产生真实流式输出、工具调用或交互审批活动，并立即解除静默超时监控。 */
@@ -31498,8 +31497,9 @@ export class SessionManager {
   }
 
   /** Whether a prompt must wait: one no person wrote waits for every answer the turn waits for. */
-  private blocksSteer(live: Live, item: QueuedPrompt): boolean {
+  private blocksSteer(live: Live, item: QueuedPrompt, byUser = false): boolean {
     if (isAutomatic(item) && this.blockingWaitingCount(live) > 0) return true
+    if (isAutomatic(item) && !byUser && this.stepMessages.allowedCallRuns(live)) return true
     return this.hasUnsteerableBlockingWait(live)
   }
 
@@ -32058,35 +32058,6 @@ export class SessionManager {
     this.touch(live.id)
   }
 
-  /**
-   * Whether the active turn currently has non-sleep tool calls or compaction in flight, which must
-   * not be interrupted to deliver a queued workflow handoff.
-   */
-  private hasActiveNonSleepWork(live: Live): boolean {
-    if (!live.turn || live.turn.ended) return false
-    const runningOn = callsRunningOn(live.thread.session)
-    for (const entry of this.turnEntries(live, live.turn)) {
-      if (entry.kind === 'compaction' && entry.status === 'in_progress') return true
-      if (
-        entry.kind === 'tool' &&
-        (entry.status === 'pending' || entry.status === 'in_progress') &&
-        !runningOn.has(entry.id) &&
-        !live.interruptibleWaits.has(entry.id) &&
-        !isSleepToolEntry(entry) &&
-        // An answered user-input question keeps `status: 'pending'` until turn end because Codex
-        // sends no item/completed for it; once settled it is no longer active tool work.
-        !(
-          entry.question !== undefined &&
-          entry.permission === null &&
-          entry.permissionResult !== null
-        )
-      ) {
-        return true
-      }
-    }
-    return false
-  }
-
   /** Whether the running turn is in an interruptible wait (sleep tool or background wait). */
   private hasInterruptibleWait(live: Live): boolean {
     if (live.thread.session.waitingBackground === true) return true
@@ -32110,7 +32081,7 @@ export class SessionManager {
       live.connection !== null &&
       this.blockingWaitingCount(live) === 0 &&
       this.hasInterruptibleWait(live) &&
-      !this.hasActiveNonSleepWork(live)
+      !this.stepMessages.wakingCuts(live)
     )
   }
 
@@ -37800,6 +37771,7 @@ export class SessionManager {
     request: PermissionRequest,
     signal: AbortSignal,
   ): Promise<PermissionAnswer> {
+    if (isPastRequest(live, request, this.live, this.records)) return Promise.resolve('cancelled')
     this.applyOutput(live, request.output)
     if (live.turn && !live.turn.ended) this.noteTurnStreamActivity(live.turn)
     // The user already stopped this turn or closed the session: the request is moot.
@@ -42783,8 +42755,9 @@ export class SessionManager {
    * without blocking on user queue state (`queuePaused` or queued user drafts) and without
    * colliding with pending blocking approvals or context compaction.
    */
-  private canSteerInterSession(live: Live): boolean {
+  private canSteerInterSession(live: Live, now = live.pendingInterSession[0]?.now): boolean {
     return (
+      (now === true || this.stepMessages.mayJoin(live)) &&
       !this.stopped &&
       !live.closing &&
       !live.removing &&
@@ -43069,12 +43042,16 @@ export class SessionManager {
       ? [{ type: 'text', text: `${botContext}\n\n` }, ...resolved.wire]
       : resolved.wire
     const requeueContent = steerRequeueContent(resolved.shown)
+    const turn = live.turn
+    let read: Promise<boolean> | null = null
+    const urgent = batch[0]!.now
     const outcome = await this.steerUntilTurnEnds(
       live.turn,
       live.connection.steer(live.record.acpSessionId, steerWire, {
         interSession: true,
         interSessionKind,
         ...(requeueContent ? { requeueContent } : {}),
+        ...(urgent ? {} : { betweenSteps: true as const, read: (told) => void (read = told) }),
       }),
     )
     if (outcome === 'promptRequired') return 'promptRequired'
@@ -43087,6 +43064,7 @@ export class SessionManager {
       this.recordTurnReportEntry(live, live.turn, live.turn.entryId)
     }
     let lastEntryId: string | null = null
+    const taken: HeldItem[] = []
     for (const item of batch) {
       const entry: ThreadEntry = {
         kind: 'user',
@@ -43100,13 +43078,15 @@ export class SessionManager {
       this.emit(live, [{ op: 'entry.add', entry }])
       this.keepOrigin(live, entry)
       lastEntryId = entry.id
+      taken.push({ item, entryId: entry.id })
       if (live.turn && !live.turn.ended) {
         this.recordTurnReportEntry(live, live.turn, entry.id)
       }
     }
     this.commitAttachments(live, resolved)
     if (resolved.ids.length > 0) void this.deps.attachments?.release(resolved.ids)
-    live.interruptibleWaits.clear()
+    if (urgent || fromWaiting) live.interruptibleWaits.clear()
+    if (live.turn === turn) this.stepMessages.follow(live, taken, read)
     // 人工或排队消息插话进当前轮次时，取消本轮结束保持已读的预约。
     if (live.turn && !live.turn.ended) live.turn.markReadOnEnd = false
     this.noteTurnOrigin(
@@ -43327,6 +43307,7 @@ export class SessionManager {
       at: this.now(),
       ...(effectiveFrom ? { from: effectiveFrom } : {}),
       interSessionKind: 'directive',
+      ...(now ? { now } : {}),
     }
     if (canSend(status) && !this.waitsForWorktree(live)) {
       this.enqueueInterSession(live, item, now)
@@ -43337,7 +43318,9 @@ export class SessionManager {
       return { delivered: 'queued' }
     }
     // Working session: try direct steering on the independent inter-session channel first.
-    if (this.canSteerInterSession(live) && this.outsideTurns.mayJoin(live, item)) {
+    const isNext = now || live.pendingInterSession.length === 0
+    const steers = this.canSteerInterSession(live, now ? true : undefined)
+    if (isNext && steers && this.outsideTurns.mayJoin(live, item)) {
       this.enqueueInterSession(live, item, now)
       live.deliveringInterSession = true
       let outcome: 'injected' | 'promptRequired' | 'error' = 'error'
@@ -43382,12 +43365,18 @@ export class SessionManager {
     }
     this.enqueueInterSession(live, item, now)
     if (!now) {
-      if (live.deliveringInterSession || live.autoSteering || live.wakingInterruptible) {
+      if (steers || live.deliveringInterSession || live.autoSteering || live.wakingInterruptible) {
         this.scheduleInterSessionDelivery(live)
       }
       return { delivered: 'queued' }
     }
     return this.interruptForInterSession(live, item, "a session's")
+  }
+
+  /** Sends what waited for a call the user allowed, now that one ended. */
+  private resumeHeld(live: Live): void {
+    if (live.pendingInterSession.length > 0) this.maybeResumeInterSessionDelivery(live)
+    else if (live.thread.session.queue.length > 0) void this.drainWaitingQueue(live)
   }
 
   /** Resumes deferred inter-session delivery once a transient steering lock clears. */
@@ -43497,11 +43486,12 @@ export class SessionManager {
       at: this.now(),
       from,
       interSessionKind: 'directive',
+      ...(now ? { now } : {}),
     }
     if (now && working) {
       // Only steer directly when no mode lowering is needed; otherwise interrupt and run a fresh
       // lowered-mode Bot turn so the Bot never executes inside the user's wider permission mode.
-      if (plan.mode === null && this.canSteerInterSession(live)) {
+      if (plan.mode === null && this.canSteerInterSession(live, true)) {
         this.enqueueInterSession(live, item, true)
         live.deliveringInterSession = true
         let outcome: 'injected' | 'promptRequired' | 'error' = 'error'

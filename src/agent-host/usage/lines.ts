@@ -14,6 +14,13 @@ export const TAIL_BYTES = 4096
 const NEWLINE = 0x0a
 /** How far a zstd log may inflate; a larger one is left unread, as a damaged one is. */
 export const MAX_INFLATED = 2 ** 30
+/** A compressed log goes on past `limit`; reading it again ends the same way until it changes. */
+export class TooLargeError extends Error {
+  constructor(limit: number) {
+    super(`it inflates to more than ${limit} bytes`)
+  }
+}
+
 /** The inflated chunk size: the line loop yields to the worker's requests between chunks. */
 const ZSTD_CHUNK = 1 << 18
 
@@ -21,6 +28,8 @@ const ZSTD_CHUNK = 1 << 18
 export interface ByteSource {
   /** The byte count; null for a zstd log until it has been inflated to its end. */
   readonly length: number | null
+  /** Whether a zstd log was inflated only up to its limit, with more after it. */
+  readonly cut?: boolean
   /** Up to `length` bytes from `position`, fewer past the end. */
   read(position: number, length: number): Promise<Buffer>
   chunks(start: number, signal?: AbortSignal): AsyncIterable<Buffer>
@@ -62,9 +71,11 @@ async function* emptyChunks(): AsyncIterable<Buffer> {}
 /**
  * A zstd log, inflated from its start at each pass and never held whole. The last two chunks of
  * the latest pass are kept, so the tail hash and a last line after a read need no other pass.
+ * One that inflates past `limit` throws there, or ends there with `cutAtLimit`.
  */
-export function zstdSource(path: string, limit = MAX_INFLATED): ByteSource {
+export function zstdSource(path: string, limit = MAX_INFLATED, cutAtLimit = false): ByteSource {
   let length: number | null = null
+  let cut = false
   let kept: { at: number; chunk: Buffer }[] = []
 
   async function* inflate(signal?: AbortSignal): AsyncGenerator<{ at: number; chunk: Buffer }> {
@@ -74,11 +85,15 @@ export function zstdSource(path: string, limit = MAX_INFLATED): ByteSource {
     let at = 0
     kept = []
     try {
-      for await (const chunk of output as AsyncIterable<Buffer>) {
-        if (at + chunk.length > limit) throw new Error(`it inflates to more than ${limit} bytes`)
+      for await (const whole of output as AsyncIterable<Buffer>) {
+        const over = at + whole.length > limit
+        if (over && !cutAtLimit) throw new TooLargeError(limit)
+        const chunk = over ? whole.subarray(0, limit - at) : whole
         kept = [...kept.slice(-1), { at, chunk }]
         yield { at, chunk }
         at += chunk.length
+        cut = over
+        if (over) break
       }
       length = at
     } finally {
@@ -103,6 +118,9 @@ export function zstdSource(path: string, limit = MAX_INFLATED): ByteSource {
   return {
     get length() {
       return length
+    },
+    get cut() {
+      return cut
     },
     async read(position, size) {
       const end = position + size
@@ -132,11 +150,20 @@ export interface OpenedLog {
   mtimeNs: bigint
 }
 
+export interface OpenLogOptions {
+  /** How far a zstd log may inflate. */
+  limit?: number
+  /** Ends a zstd log at the limit, with `cut` set, instead of failing there. */
+  cutAtLimit?: boolean
+}
+
 /** Opens a log for reading; a `.zst` file is inflated as it is read, and its size is the compressed one. */
-export async function openLog(path: string): Promise<OpenedLog> {
+export async function openLog(path: string, options: OpenLogOptions = {}): Promise<OpenedLog> {
   const info = await stat(path, { bigint: true })
   const size = Number(info.size)
-  const source = path.endsWith('.zst') ? zstdSource(path) : fileSource(path, size)
+  const source = path.endsWith('.zst')
+    ? zstdSource(path, options.limit, options.cutAtLimit)
+    : fileSource(path, size)
   return { source, size, mtimeNs: info.mtimeNs }
 }
 
