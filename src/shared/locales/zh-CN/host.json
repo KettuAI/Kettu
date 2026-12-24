@@ -556,6 +556,7 @@
     "failed": "{{name}} 失败了",
     "timedOut": "运行达到了时间上限",
     "runAt": "运行时间：{{time}}",
+    "chatBlocked": "这个渠道不能把结果发到这个会话，请重新选择。",
     "chatGone": "Bot 已经不能往这个会话发消息，请重新选择。",
     "resultCut": "后面的内容已截断，请在 Kettu 里打开会话查看完整结果。",
     "needsApproval": "{{name}} 需要批准",

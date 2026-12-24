@@ -47,6 +47,7 @@ import {
 import { pluginText, settingTitle, type PluginSetting } from '@shared/plugins'
 import { BOT_VIEW_CHANNEL_GROUPS, type BotPageCursor } from '@shared/bot-paging'
 import { cutText } from '@shared/whole-text'
+import { ownThread, sendBlock } from './send-block'
 import { t } from '../../i18n'
 import { replyQuoteId } from '../channel-chats'
 import type { OutboundFiles } from '../../plugin-runtime/outbound-files'
@@ -1601,7 +1602,7 @@ export class BotChannelManager {
               connectionId: conn.id,
               sendAs,
               chatId,
-              threadId: matched?.channel?.topicId ?? null,
+              threadId: ownThread(item, chatId, openChannelChats),
               chatTitle: group.title || matched?.channel?.chatTitle || chatId,
               isDirect: false,
               active,
@@ -1662,7 +1663,10 @@ export class BotChannelManager {
         }
       }
     }
-    return targets
+    return targets.map((target) => ({
+      ...target,
+      ...sendBlock(this.findInstalled(target.channelKey), target),
+    }))
   }
 
   /** Returns recent secret-free proactive outbound audit records, optionally filtered by `botId`. */
@@ -2060,7 +2064,7 @@ export class BotChannelManager {
           connectionId: conn.id,
           sendAs: conn.identity?.label ?? null,
           chatId,
-          threadId: requestedThreadId ?? matchedGroupChat?.channel?.topicId ?? null,
+          threadId: requestedThreadId ?? ownThread(installed, chatId, openChannelChats),
           chatTitle: group.title || matchedGroupChat?.channel?.chatTitle || chatId,
           isDirect: false,
           active: true,
