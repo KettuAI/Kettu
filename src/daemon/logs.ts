@@ -1,7 +1,7 @@
 // `kettu logs`: the records of the daemon's log folder, filtered and in time order, and with
 // `--follow` the ones written after. The detailed records stay out; a problem report carries them.
 
-import { promises as fs } from 'node:fs'
+import { createReadStream, promises as fs } from 'node:fs'
 import path from 'node:path'
 import { VERBOSE_PREFIX, type LogLevel } from '@shared/log/process-log'
 
@@ -41,6 +41,7 @@ const ROTATED = /^(.+?)(?:\.(\d+))?\.log$/
 const AGO = /^(\d+)(s|m|h|d)$/
 const UNIT_MS = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 } as const
 const FOLLOW_MS = 1000
+const READ_BYTES = 256 * 1024
 
 /** A time on the command line: a span ago, such as 30m, 2h or 1d, or a date and time. */
 export function parseTime(value: string, now: number): number | null {
@@ -99,7 +100,12 @@ export function formatRecord(record: LogRecord): string {
     pad(date.getMilliseconds(), 3)
   const op = record.op ? ` [${record.op}]` : ''
   const data = record.data === undefined ? '' : ` ${JSON.stringify(record.data)}`
-  return `${time} ${record.level.toUpperCase().padEnd(5)} ${record.process} ${record.source}: ${record.message}${op}${data}\n`
+  // Joined, since a concatenated string keeps each of its parts in memory.
+  return [
+    `${time} ${record.level.toUpperCase().padEnd(5)} ${record.process} ${record.source}: `,
+    record.message,
+    `${op}${data}\n`,
+  ].join('')
 }
 
 interface LogFile {
@@ -121,24 +127,37 @@ async function logFiles(dir: string): Promise<LogFile[]> {
   return files.sort((a, b) => a.name.localeCompare(b.name) || b.index - a.index)
 }
 
-function recordsOf(text: string, filter: LogFilter): LogRecord[] {
-  const kept: LogRecord[] = []
-  for (const line of text.split('\n')) {
-    const record = parseRecord(line)
-    if (record && matches(record, filter)) kept.push(record)
+/** The file's lines, a piece of it at a time; one that cannot be read has none. */
+async function* linesOf(file: string): AsyncGenerator<string[]> {
+  let rest = ''
+  try {
+    const pieces = createReadStream(file, { encoding: 'utf8', highWaterMark: READ_BYTES })
+    for await (const piece of pieces as AsyncIterable<string>) {
+      // Not node:readline, which also ends a line at U+2028, as a message may hold.
+      const lines = (rest + piece).split('\n')
+      rest = lines.pop()!
+      yield lines
+    }
+  } catch {
+    // Rotated away meanwhile, or not readable.
   }
-  return kept
+  if (rest !== '') yield [rest]
 }
 
 /** Every record of the folder the filter keeps, oldest first. */
 export async function readLogs(dir: string, filter: LogFilter): Promise<string[]> {
-  const records: LogRecord[] = []
-  for (const entry of await logFiles(dir)) {
-    const text = await fs.readFile(entry.file, 'utf8').catch(() => '')
-    records.push(...recordsOf(text, filter))
+  const kept: { at: number; line: string }[] = []
+  for (const { file } of await logFiles(dir)) {
+    for await (const lines of linesOf(file)) {
+      for (const line of lines) {
+        const record = parseRecord(line)
+        if (!record || !matches(record, filter)) continue
+        kept.push({ at: record.at, line: formatRecord(record) })
+      }
+    }
   }
   // Stable, so records of the same millisecond keep the order they were written in.
-  return records.sort((a, b) => a.at - b.at).map(formatRecord)
+  return kept.sort((a, b) => a.at - b.at).map(({ line }) => line)
 }
 
 /** What to say when the filter names a process and keeps none of its records, or null. */
@@ -188,8 +207,9 @@ export async function followLogs(
         const text = (partial.get(file) ?? '') + buffer.toString('utf8')
         const end = text.lastIndexOf('\n')
         partial.set(file, text.slice(end + 1))
-        for (const record of recordsOf(text.slice(0, end + 1), filter)) {
-          write(formatRecord(record))
+        for (const line of text.slice(0, end + 1).split('\n')) {
+          const record = parseRecord(line)
+          if (record && matches(record, filter)) write(formatRecord(record))
         }
       } finally {
         await handle.close()

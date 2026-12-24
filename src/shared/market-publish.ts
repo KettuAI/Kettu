@@ -105,7 +105,12 @@ export interface PublishListingText {
   homepage?: string
   /** An SPDX identifier, such as MIT. */
   license?: string
+  /** Every screenshot to show, in order; hosts before 0.1.105 show the folder's own instead. */
+  screenshots?: PublishScreenshot[]
 }
+
+/** A first publish's screenshot: one of the folder's files, or an image in base64. */
+export type PublishScreenshot = { path: string } | { type: MarketIconType; data: string }
 
 /** How many screenshots a listing may have, and how large each may be. */
 export const LISTING_SCREENSHOTS = { max: 8, bytes: 2 * 1024 * 1024 } as const
@@ -401,6 +406,8 @@ export type PublishResult = MineListing & {
   holdReason?: VersionHoldReason
   /** Why the text changed on the publish page is not on the listing, though the version is out. */
   textError?: string
+  /** Why the listing does not show every screenshot the publish page did, though it is out. */
+  screenshotsError?: string
 }
 
 /**
@@ -424,6 +431,8 @@ export interface MarketMine {
   publisher: MarketPublisher | null
   listings: MineListing[]
   storage: { bytes: number; limit: number }
+  /** Whether the service keeps a listing's text with the listing, when it says so. */
+  savesListingText?: boolean
 }
 
 /** Community directory sort order. */
@@ -934,9 +943,12 @@ export function clearUnsaved(now: UnsavedListing, saved: UnsavedListing): Unsave
   }
 }
 
-/** Whether a service keeps a listing's text with the listing, so that an edit saves at once. */
+/**
+ * Whether a service keeps a listing's text with the listing, so that an edit saves at once: it does
+ * unless it says otherwise, and an edit it refuses says why.
+ */
 export function savesListingText(mine: MarketMine | null | undefined): boolean {
-  return Boolean(mine?.listings.some((item) => Array.isArray(item.categories)))
+  return mine?.savesListingText ?? true
 }
 
 /**
@@ -950,10 +962,11 @@ export function isSpentDraft(draft: PublishDraft, mine: MarketMine | null): bool
   if (edits.notes?.trim()) return false
   if (edits.unsaved) return Object.keys(edits.unsaved).length === 0
   // Older versions kept what was saved to the listing too. While the listings cannot be read,
-  // it is taken for that.
-  return (
-    mine === null || (savesListingText(mine) && mine.listings.some((item) => item.id === listingId))
-  )
+  // it is taken for that; a service that says nothing must show that it kept some text.
+  if (mine === null) return true
+  const saved =
+    mine.savesListingText ?? mine.listings.some((item) => Array.isArray(item.categories))
+  return saved && mine.listings.some((item) => item.id === listingId)
 }
 
 /**

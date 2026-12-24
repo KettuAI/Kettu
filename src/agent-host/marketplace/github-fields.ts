@@ -15,7 +15,6 @@ import {
   LISTING_LINE_CHARS,
   LISTING_NAME_CHARS,
   LISTING_NOTES_CHARS,
-  LISTING_SCREENSHOTS,
   VERSION,
   lineProblem,
   type ListingChange,
@@ -287,14 +286,8 @@ export function applyGithubFields(check: FolderCheck, item: GithubItem): Listing
     origins.homepage = listing.homepage ? fromListing : ownHomepage ? fromManifest : fromRepository
   }
   if (facts.examples) origins.examples = fromListing
-  if (facts.screenshots.length > 0) origins.screenshots = fromListing
-  else {
-    facts.screenshots = check.files
-      .map((file) => file.path)
-      .filter((at) => /^\.kettu\/screenshots\/[^/]+\.(?:png|jpe?g|webp)$/i.test(at))
-      .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
-      .slice(0, LISTING_SCREENSHOTS.max)
-    if (facts.screenshots.length > 0) origins.screenshots = { file: '.kettu/screenshots' }
+  if (facts.screenshots.length > 0) {
+    origins.screenshots = listing.screenshots ? fromListing : { file: '.kettu/screenshots' }
   }
   facts.icon ??=
     ['.kettu/icon.png', '.kettu/icon.svg'].find((at) =>
@@ -367,6 +360,7 @@ export function splitEdits(
     manifest.examples = given.examples
     change.examples = wantedExamples
   }
+  if (given.screenshots) manifest.screenshots = given.screenshots
   const texts: Record<string, ListingTextWrite> = {}
   for (const [language, own] of Object.entries(given.locales ?? {})) {
     const now = wanted.locales?.[language]

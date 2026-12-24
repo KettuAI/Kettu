@@ -3,6 +3,7 @@
 // again, so those a newer version wrote come back with it, and until then nothing is cleaned up
 // because what they stand for seems to be gone. Only a damaged file ever gets one of these.
 
+import { append } from '@shared/append'
 import { constants } from 'node:fs'
 import { copyFile, link, readdir, readFile, rename, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
@@ -139,7 +140,7 @@ export class UnreadableEntries {
     const readNow = this.entries.some((entry) => !still.has(keyOf(entry)))
     if (fresh.length > 0) {
       const copy = await this.keep(fresh.length)
-      this.entries.push(...fresh)
+      append(this.entries, fresh)
       await this.write()
       this.log(
         'error',
