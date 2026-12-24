@@ -20,6 +20,7 @@ import { SwarmWorkerTrayRow } from '@renderer/features/swarm/swarm-worker-bar'
 import { useBackLayer } from '@renderer/stores/back-layers'
 import type { StashedPrompt } from '@renderer/stores/prompt-stash'
 import { StashTraySection } from './composer/prompt-stash-tray'
+import type { StashDraft } from './composer/use-prompt-box'
 import { InterSessionQueueStack } from './inter-session-queue'
 import { glideTrayRows } from './tray-glide'
 import { SessionLiveDock } from './session-live-dock'
@@ -30,7 +31,7 @@ type TrayKind = 'state' | 'live' | 'ssh-forwards' | 'inter-session' | 'stash'
 
 export interface ComposerTrayStashProps {
   items: readonly StashedPrompt[]
-  hasDraft: boolean
+  draft: StashDraft
   disabled: boolean
   onRestore: (id: string) => void
   onRemove: (id: string) => void
@@ -301,7 +302,7 @@ export function ComposerTray(props: TrayProps) {
         {!props.alone && props.stash && hasStash && (
           <StashTraySection
             items={props.stash.items}
-            hasDraft={props.stash.hasDraft}
+            draft={props.stash.draft}
             disabled={props.stash.disabled}
             open={open === 'stash'}
             onOpenChange={onStashOpen}

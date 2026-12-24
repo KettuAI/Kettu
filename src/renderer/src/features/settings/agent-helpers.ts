@@ -227,9 +227,9 @@ export interface StartModeView {
 }
 
 /**
- * What the start mode row shows for an agent: the modes it lists in its cached options, which only
- * an agent that has been used has, and the one stored in the settings, kept in the list when the
- * agent no longer offers it so it can be seen and changed.
+ * What the start mode row shows for an agent: the modes it lists in its cached options, which an
+ * agent has once it was used or when its modes are Kettu's own, and the one stored in the settings,
+ * kept in the list when the agent no longer offers it so it can be seen and changed.
  */
 export function startModeView(input: {
   agentId: AgentId
@@ -251,7 +251,7 @@ export function startModeView(input: {
   const option = entry?.config.find(
     (o) => o.category === 'mode' && o.type === 'select' && !!o.choices?.length,
   )
-  // A provisional entry has the model's options alone, so no mode counts as unused.
+  // A provisional entry can have the model's options alone, so no mode counts as unused.
   if (!option) return stay(failed && !entry ? 'failed' : 'unused')
   const choices = (option.choices ?? []).map((choice): StartModeChoice => ({
     value: choice.value,

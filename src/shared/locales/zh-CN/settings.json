@@ -2015,6 +2015,11 @@
     "onHarness": "运行于 {{harness}}",
     "openHarness": "到 Harness 里打开 {{harness}}",
     "mcpServers": {
+      "limit": {
+        "copy": "{{agent}} 可能还会运行自己配置里的服务器，Kettu 关不掉：如果那里也有同一个服务器，你在市场里关掉的工具仍能从那一份用到。",
+        "alias": "如果 {{agent}} 自己的配置里用别的名字也配了同一个服务器，Kettu 关不掉那一份，你在市场里关掉的工具仍能从那里用到。",
+        "extension": "如果 {{agent}} 装了别的 MCP 扩展，Kettu 关不掉它自己配置里的服务器，你在市场里关掉的工具仍能从那一份用到。"
+      },
       "name": "MCP 服务器",
       "description": "Kettu 自带的服务器，以及你安装的服务器。在市场中管理。",
       "open": "打开市场"
@@ -5282,6 +5287,12 @@
       "changePassword": "改密码…",
       "changeSignIn": "换登录方式…"
     },
+    "syncedKey": {
+      "title": "另一台电脑上的主机密钥不一样",
+      "body": "本机信任 <code1>{{here}}</code1>，{{device}} 信任 <code2>{{there}}</code2>。两边都保持原样，在你选择之前这台服务器不会同步。请先向服务器核对哪个是对的。",
+      "keep": "保留本机的",
+      "take": "改用另一个"
+    },
     "edit": {
       "hostKeyUnchecked": "尚未检测。",
       "trustedInKnownHosts": "已在 {{path}} 中信任。",
@@ -6111,6 +6122,9 @@
       "conflictSummary": "{{title}} 在本机与“{{remote}}”同时被修改",
       "unnamedComputer": "另一台电脑",
       "compareConflicts": "对比处理",
+      "pausedTitle_other": "{{count}} 项内容已暂停自动同步：{{names}}",
+      "badgePaused": "已暂停",
+      "pausedDesc": "它在几台电脑之间反复来回改动。请先在其中一台上改成想要的样子，再点“立即同步”。其他内容照常同步。",
       "handoffTitle": "收到新设备的同步主密钥转交请求",
       "handoffSummary": "来自 {{device}} · 安全核对码 {{code}}",
       "verifyHandoff": "核对安全码"

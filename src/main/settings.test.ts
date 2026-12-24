@@ -1,5 +1,5 @@
 import { defaultAgentPatch, startingAgent } from '@shared/agent-availability'
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -34,7 +34,7 @@ import {
   TOKEN_UNITS,
 } from '@shared/settings'
 import { lockedNow } from '@shared/proxy-text'
-import { asksAlways, CATALOG, coerce, mergePatches } from '@shared/settings-catalog'
+import { asksAlways, CATALOG, coerce, mergePatches, present } from '@shared/settings-catalog'
 import { readThemeMix } from '@shared/theme-mix'
 import enHostsLocale from '@shared/locales/en/hosts.json'
 import zhHostsLocale from '@shared/locales/zh-CN/hosts.json'
@@ -2082,7 +2082,7 @@ describe('the title bar toolbar', () => {
     ).toThrow()
   })
 
-  it('exposes toolbar-pin only on macOS desktop in the settings catalog', () => {
+  it('exposes toolbar-pin on every desktop in the settings catalog', () => {
     const ctx = {
       desktop: true,
       cloud: true,
@@ -2092,10 +2092,10 @@ describe('the title bar toolbar', () => {
       plugins: [],
     }
     const pinEntry = CATALOG['appearance.toolbar-pin']
-    expect(pinEntry.on?.({ ...ctx, platform: 'darwin' }, null)).toBe(true)
-    expect(pinEntry.on?.({ ...ctx, platform: 'win32' }, null)).toBe(false)
-    expect(pinEntry.on?.({ ...ctx, platform: 'linux' }, null)).toBe(false)
-    expect(pinEntry.on?.({ ...ctx, desktop: false, platform: 'darwin' }, null)).toBe(false)
+    expect(present(pinEntry, { ...ctx, platform: 'darwin' }, null)).toBe(true)
+    expect(present(pinEntry, { ...ctx, platform: 'win32' }, null)).toBe(true)
+    expect(present(pinEntry, { ...ctx, platform: 'linux' }, null)).toBe(true)
+    expect(present(pinEntry, { ...ctx, desktop: false, platform: 'darwin' }, null)).toBe(false)
   })
 })
 
@@ -5871,10 +5871,10 @@ describe('Settings › Remote Access Remote Desktop shortcut catalog & locale pa
       modes: {},
       plugins: [],
     }
-    expect(entry.on?.({ ...baseCtx, desktop: true, platform: 'darwin' }, null)).toBe(true)
-    expect(entry.on?.({ ...baseCtx, desktop: true, platform: 'win32' }, null)).toBe(true)
-    expect(entry.on?.({ ...baseCtx, desktop: true, platform: 'linux' }, null)).toBe(false)
-    expect(entry.on?.({ ...baseCtx, desktop: false, platform: 'darwin' }, null)).toBe(false)
+    expect(present(entry, { ...baseCtx, desktop: true, platform: 'darwin' }, null)).toBe(true)
+    expect(present(entry, { ...baseCtx, desktop: true, platform: 'win32' }, null)).toBe(true)
+    expect(present(entry, { ...baseCtx, desktop: true, platform: 'linux' }, null)).toBe(false)
+    expect(present(entry, { ...baseCtx, desktop: false, platform: 'darwin' }, null)).toBe(false)
   })
 
   it('keeps en and zh-CN locale keys aligned for remote.remoteDesktop and mainRelayRestricted errors', () => {
@@ -6364,9 +6364,8 @@ describe('SettingsStore.flush() persistence error reporting (#7525)', () => {
     await store.flush()
     expect(store.hasPendingWrite).toBe(false)
 
-    // Blocking settings.json.tmp makes atomic open() fail across platforms and user IDs.
-    const blocker = join(dir, 'settings.json.tmp')
-    await mkdir(blocker)
+    // A folder that takes no new files makes every write fail.
+    await chmod(dir, 0o555)
 
     store.update({ appearance: { theme: 'dark' } })
     expect(store.hasPendingWrite).toBe(true)
@@ -6377,7 +6376,7 @@ describe('SettingsStore.flush() persistence error reporting (#7525)', () => {
     const onDisk = await SettingsStore.load(dir)
     expect(onDisk.get().appearance.theme).toBe('light')
 
-    await rm(blocker, { recursive: true, force: true })
+    await chmod(dir, 0o755)
     await store.flush()
     expect(store.hasPendingWrite).toBe(false)
 
@@ -6387,14 +6386,13 @@ describe('SettingsStore.flush() persistence error reporting (#7525)', () => {
 
   it('does not abort SettingsStore.load() if the one-time registration migration flush fails', async () => {
     await save({ version: 1, general: { language: 'en' } })
-    const blocker = join(dir, 'settings.json.tmp')
-    await mkdir(blocker)
+    await chmod(dir, 0o555)
 
     const store = await SettingsStore.load(dir)
     expect(store.get().agentRegistrationVersion).toBe(1)
     expect(store.hasPendingWrite).toBe(true)
 
-    await rm(blocker, { recursive: true, force: true })
+    await chmod(dir, 0o755)
     await store.flush()
     expect(store.hasPendingWrite).toBe(false)
   })
