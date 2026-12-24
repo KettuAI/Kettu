@@ -408,7 +408,7 @@
         "idle": "Idle",
         "starting": "Starting…",
         "signIn": "Needs sign-in",
-        "byAgent": "Run by the agent"
+        "byAgent": "Run by the agent itself"
       },
       "tools_one": "{{count}} tool",
       "tools_other": "{{count}} tools",

@@ -2026,6 +2026,11 @@
     "onHarness": "on {{harness}}",
     "openHarness": "Open {{harness}} in Harnesses",
     "mcpServers": {
+      "limit": {
+        "copy": " {{agent}} may also run the servers in its own configuration, which Kettu cannot turn off: tools you turn off in the Marketplace stay usable through a copy there.",
+        "alias": " If {{agent}}’s own configuration has one of them under another name, Kettu cannot turn that copy off, and tools you turn off in the Marketplace stay usable through it.",
+        "extension": " If another MCP extension is installed in {{agent}}, Kettu cannot turn off the servers in its own configuration, and tools you turn off in the Marketplace stay usable through a copy there."
+      },
       "name": "MCP servers",
       "description": "Kettu’s own server and the ones you install. Manage them in Marketplace.",
       "open": "Open Marketplace"
