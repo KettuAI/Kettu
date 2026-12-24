@@ -24,6 +24,11 @@ const FLAT_SEPARATOR = [
   '[data-separator=line-info] [data-unmodified-lines]{flex:1;line-height:26px}',
 ].join('')
 
+const FIND_HIGHLIGHTS = [
+  '::highlight(file-find-match){background-color:var(--mark)}',
+  '::highlight(file-find-current){background-color:color-mix(in srgb,var(--attention-dot) 45%,transparent)}',
+].join('')
+
 const CODE_SPACING = '[data-code]{padding-block:6px}'
 
 // A line above and one below the change gone to.
@@ -109,6 +114,7 @@ function FilesDiffImpl({
         FLAT_SEPARATOR +
         CODE_SPACING +
         CURRENT_CHANGE +
+        FIND_HIGHLIGHTS +
         (twoNumbers ? TWO_NUMBERS : ''),
     }),
     [dark, theme, diffStyle, indicators, twoNumbers, onSelect, translate, onDrawn],

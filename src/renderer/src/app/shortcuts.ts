@@ -682,6 +682,31 @@ export function useKeyboardShortcuts(): void {
       ) {
         return run(event, () => emitAppEvent({ kind: 'find-in-browser' }))
       }
+      // Finding in an active Git diff tab (in the side panel, maximized, or Bot diff dialog).
+      if (
+        key === 'f' &&
+        !event.shiftKey &&
+        !editing &&
+        !inTerminal &&
+        !inBrowser &&
+        !view.settings.open
+      ) {
+        const focusedDiff =
+          closestElement(event.target, '[data-diff-tab]') ??
+          closestElement(document.activeElement, '[data-diff-tab]')
+        const diffTab =
+          focusedDiff instanceof HTMLElement &&
+          !focusedDiff.closest('[inert]') &&
+          focusedDiff.checkVisibility({ visibilityProperty: true })
+            ? focusedDiff
+            : !layerOpen() && sidePanelUsed()
+              ? visibleDiffTab()
+              : null
+        const target = diffTab?.dataset.diffFindTarget ?? ''
+        if (target !== '') {
+          return run(event, () => emitAppEvent({ kind: 'find-in-diff', target }))
+        }
+      }
       // Finding in the Files pane's Markdown preview when Files holds focus or was used last.
       // Edit mode (`editing`) stays untouched so CodeMirror handles its own search panel.
       if (key === 'f') {
@@ -959,6 +984,15 @@ function visibleFilesPanel(projectPath: string): HTMLElement | null {
 
 function visibleMarkdownReader(filesPanel: Element): HTMLElement | null {
   for (const el of filesPanel.querySelectorAll<HTMLElement>('[data-markdown-reader]')) {
+    if (!el.closest('[inert]') && el.checkVisibility({ visibilityProperty: true })) return el
+  }
+  return null
+}
+
+function visibleDiffTab(): HTMLElement | null {
+  for (const el of document.querySelectorAll<HTMLElement>(
+    '[data-side-panel] [data-diff-tab][data-diff-find-target]',
+  )) {
     if (!el.closest('[inert]') && el.checkVisibility({ visibilityProperty: true })) return el
   }
   return null

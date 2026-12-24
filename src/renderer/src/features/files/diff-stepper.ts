@@ -18,6 +18,7 @@ import { dialogOpen } from '@renderer/lib/overlay-layers'
 import { diffId, diffKey, type DiffTarget } from '@renderer/stores/files'
 import { useGitStore } from '@renderer/stores/git'
 import { frameChange, rowsOfChange, type DiffChanges } from './diff-changes'
+import type { SplitDiffHandle } from './split-diff'
 
 export type StepDirection = 1 | -1
 
@@ -40,6 +41,8 @@ export interface DiffFiles {
   listed: boolean | null
   /** The commit's first parent, null for a root commit or while unknown. */
   parent: string | null
+  /** The commit's subject line when viewing a commit diff, null otherwise. */
+  subject: string | null
   previous: (() => void) | null
   next: (() => void) | null
 }
@@ -82,6 +85,7 @@ export function useDiffFiles(projectPath: string, diff: DiffTarget, steps: boole
     return {
       listed: files && at >= 0,
       parent: commit.data?.parents?.[0] ?? null,
+      subject: commit.data?.subject ?? null,
       previous: to(at - 1, 'last'),
       next: to(at + 1, 'first'),
     }
@@ -92,6 +96,10 @@ export interface ChangeStepper {
   /** The change gone to last, from 0; null once the reader scrolled away from it. */
   current: number | null
   goTo: (index: number) => void
+  /** Marks a change active without scrolling (e.g. clicking a change block in split view). */
+  select: (index: number) => void
+  /** Notifies the stepper when the scroller moves so manual scrolling clears the active outline. */
+  onScroll: (scrollTop: number) => void
   /** Goes to the change after or before; false where there is none left in this file. */
   step: (direction: StepDirection) => boolean
   /** For the diff's `onPostRender`: its rows may be new. */
@@ -103,6 +111,8 @@ export function useChangeStepper(
   diff: DiffTarget,
   scrollerRef: RefObject<HTMLDivElement | null>,
   changes: DiffChanges,
+  splitRef?: RefObject<SplitDiffHandle | null>,
+  isSplit = false,
 ): ChangeStepper {
   const key = keyOf(projectPath, diff)
   const [current, setCurrent] = useState<number | null>(null)
@@ -130,37 +140,69 @@ export function useChangeStepper(
   const goTo = useCallback(
     (index: number) => {
       const box = scrollerRef.current
+      if (!box || !list[index]) return
+      const split = splitRef?.current
+      if (isSplit && split) {
+        split.scrollToChange(index)
+        at.current = { index, top: box.scrollTop }
+        setCurrent(index)
+        return
+      }
       const root = rootOf()
       const offset = offsetOf(index)
-      if (!box || !root || offset === null) return
+      if (!root || offset === null) return
       box.scrollTop += offset - LEAD
       at.current = { index, top: box.scrollTop }
       setCurrent(index)
       frameChange(root, list[index]!)
     },
-    [list, offsetOf, rootOf, scrollerRef],
+    [isSplit, list, offsetOf, rootOf, scrollerRef, splitRef],
+  )
+
+  const select = useCallback(
+    (index: number) => {
+      const box = scrollerRef.current
+      if (!box || !list[index]) return
+      at.current = { index, top: box.scrollTop }
+      setCurrent(index)
+      if (!isSplit) {
+        const root = rootOf()
+        if (root) frameChange(root, list[index]!)
+      }
+    },
+    [isSplit, list, rootOf, scrollerRef],
+  )
+
+  const onScroll = useCallback(
+    (scrollTop: number) => {
+      if (!at.current || Math.abs(scrollTop - at.current.top) <= LEAD) return
+      at.current = null
+      setCurrent(null)
+      if (!isSplit) {
+        const root = rootOf()
+        if (root) frameChange(root, null)
+      }
+    },
+    [isSplit, rootOf],
   )
 
   // A reader who scrolls on goes from what they see, not from the change gone to before.
   useEffect(() => {
+    if (isSplit) return
     const box = scrollerRef.current
     if (!box) return
-    const onScroll = () => {
-      if (!at.current || Math.abs(box.scrollTop - at.current.top) <= LEAD) return
-      at.current = null
-      setCurrent(null)
-      const root = rootOf()
-      if (root) frameChange(root, null)
-    }
-    box.addEventListener('scroll', onScroll, { passive: true })
-    return () => box.removeEventListener('scroll', onScroll)
-  }, [rootOf, scrollerRef])
+    const handle = () => onScroll(box.scrollTop)
+    box.addEventListener('scroll', handle, { passive: true })
+    return () => box.removeEventListener('scroll', handle)
+  }, [isSplit, onScroll, scrollerRef])
 
   const step = useCallback(
     (direction: StepDirection): boolean => {
       let index: number
       if (at.current) index = at.current.index + direction
-      else {
+      else if (isSplit && splitRef?.current) {
+        index = splitRef.current.nextChangeFromScroll(direction)
+      } else {
         const box = scrollerRef.current
         if (!box) return false
         // Nothing is above the top of the file, however close to it the first change is.
@@ -180,13 +222,14 @@ export function useChangeStepper(
       goTo(index)
       return true
     },
-    [goTo, list, offsetOf, scrollerRef],
+    [goTo, isSplit, list, offsetOf, scrollerRef, splitRef],
   )
 
   const drawn = useCallback(() => {
     if (landing?.key === key && list.length > 0) {
       const index = landing.from === 'first' ? 0 : list.length - 1
-      if (offsetOf(index) === null) return
+      if (!isSplit && offsetOf(index) === null) return
+      if (isSplit && !splitRef?.current) return
       landing = null
       goTo(index)
       // The view the keyboard was in went with the last file.
@@ -195,14 +238,19 @@ export function useChangeStepper(
       }
       return
     }
-    const root = rootOf()
-    if (root && at.current) frameChange(root, list[at.current.index] ?? null)
-  }, [goTo, key, list, offsetOf, rootOf, scrollerRef])
+    if (!isSplit) {
+      const root = rootOf()
+      if (root && at.current) frameChange(root, list[at.current.index] ?? null)
+    }
+  }, [goTo, isSplit, key, list, offsetOf, rootOf, scrollerRef, splitRef])
 
   // The first rows are drawn before the scroller's ref is set; the next draw waits for the highlighter.
   useLayoutEffect(drawn, [drawn])
 
-  return useMemo(() => ({ current, goTo, step, drawn }), [current, goTo, step, drawn])
+  return useMemo(
+    () => ({ current, goTo, select, onScroll, step, drawn }),
+    [current, goTo, select, onScroll, step, drawn],
+  )
 }
 
 const VIEW = '[data-diff-tab]'
