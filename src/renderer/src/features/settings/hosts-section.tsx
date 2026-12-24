@@ -243,7 +243,11 @@ export function HostRoutePill({ host }: { host: HostStatus }) {
  * The second line of a host's row: its dot and how it is reached with the address or the round
  * trip, or why it is not.
  */
-function HostLine({ host }: { host: HostStatus }) {
+export function HostLine({
+  host,
+}: {
+  host: Pick<HostStatus, 'connection' | 'lastOnlineAt' | 'relay' | 'relayRoute'>
+}) {
   const { t } = useTranslation('settings')
   const relayNodes = useHostsStore((s) => s.status?.relayNodes)
   const now = useNow()
@@ -351,7 +355,7 @@ function HostUpdateLink({ hostId }: { hostId: string | null }) {
  * A computer's quiet version, over a light link to Updates when it is behind or needs action. The
  * column always has the link's width, so the load beside it stands in one place in every row.
  */
-function HostVersion({
+export function HostVersion({
   hostId,
   version,
 }: {

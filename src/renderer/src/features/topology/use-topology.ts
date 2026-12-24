@@ -11,7 +11,7 @@ import {
   type Topology,
 } from '@shared/remote/topology'
 import { isWeb } from '@renderer/lib/platform'
-import { useHostsStore, useOtherHosts, type OtherHost } from '@renderer/stores/hosts'
+import { useHomeHost, useHostsStore, useOtherHosts, type OtherHost } from '@renderer/stores/hosts'
 import { scopeOfHost } from '@renderer/stores/host-scope'
 import { useRemoteStore } from '@renderer/stores/remote'
 import { mainRelayOrigin } from '../settings/host-text'
@@ -26,7 +26,8 @@ function otherComputer(host: OtherHost, status: RemoteStatus | null): TopoComput
     platform: host.platform,
     online: host.connection.state === 'online',
     status,
-    connection: host.connection,
+    // A connection of this browser's, which the page's own computer has no part in.
+    ...(isWeb ? {} : { connection: host.connection }),
     lastOnlineAt: host.lastOnlineAt,
     ...(host.ssh ? { ssh: true } : {}),
     ...(host.deviceId ? { deviceId: host.deviceId } : {}),
@@ -44,6 +45,12 @@ function useSelf(): { name: string; platform: string; deviceId: string | null } 
   return useMemo(() => ({ name, platform, deviceId }), [name, platform, deviceId])
 }
 
+/** Whether the window's own computer is reachable: always in the desktop app. */
+function useSelfOnline(): boolean {
+  const home = useHomeHost()
+  return !home || home.connection.state === 'online'
+}
+
 /**
  * The local view: `hostId`'s computer at the center, or this one when it is null, with the
  * computers `account` lists around this one.
@@ -56,20 +63,21 @@ export function useLocalTopology(
   const localStatus = useRemoteStore((s) => s.status)
   const targetStatus = scopeOfHost(hostId).useRemoteStore((s) => s.status)
   const others = useOtherHosts()
+  const online = useSelfOnline()
   const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
   return useMemo(() => {
     const me: TopoComputer = {
       hostId: null,
       name: self.name,
       platform: self.platform,
-      online: true,
+      online,
       self: true,
       status: localStatus,
     }
     const target = hostId === null ? null : others.find((host) => host.id === hostId)
     const computers: TopoComputer[] = target
       ? // Another computer at the center: its devices, and this one among them.
-        [otherComputer(target, targetStatus), { ...me, status: null }]
+        [otherComputer(target, targetStatus), ...(isWeb ? [] : [{ ...me, status: null }])]
       : isWeb
         ? [me]
         : [me, ...others.map((host) => otherComputer(host, null))]
@@ -81,7 +89,7 @@ export function useLocalTopology(
       // What the account lists is about this computer, not about the one at the center.
       account: target ? null : account,
     })
-  }, [hostId, localStatus, targetStatus, others, relayNodes, self, account])
+  }, [hostId, localStatus, targetStatus, others, online, relayNodes, self, account])
 }
 
 /** The other computers' remote access status, read while `active`, by host id. */
@@ -89,7 +97,7 @@ function useFleetStatuses(active: boolean, hostIds: string[]): Record<string, Re
   const [statuses, setStatuses] = useState<Record<string, RemoteStatus>>({})
   const key = hostIds.join(',')
   useEffect(() => {
-    if (!active || isWeb || key === '') return
+    if (!active || key === '') return
     let stopped = false
     const read = async (id: string): Promise<void> => {
       const status = (await window.kettu.hosts.request(
@@ -125,6 +133,7 @@ export function useFleetTopology(
   const self = useSelf()
   const localStatus = useRemoteStore((s) => s.status)
   const others = useOtherHosts()
+  const online = useSelfOnline()
   const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
   const onlineIds = useMemo(
     () => others.filter((host) => host.connection.state === 'online').map((host) => host.id),
@@ -137,7 +146,7 @@ export function useFleetTopology(
         hostId: null,
         name: self.name,
         platform: self.platform,
-        online: true,
+        online,
         self: true,
         status: localStatus,
       },
@@ -155,5 +164,5 @@ export function useFleetTopology(
       selfDeviceId: self.deviceId,
       account,
     })
-  }, [localStatus, others, relayNodes, self, statuses, account])
+  }, [localStatus, others, online, relayNodes, self, statuses, account])
 }
