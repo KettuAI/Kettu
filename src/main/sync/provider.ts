@@ -153,6 +153,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'appearance.themeComponents',
   'appearance.trustInKettuLook',
   'appearance.appIcon',
+  'appearance.appIcon.choice',
   // Note: appearance.macSyncAppBundleIcon stays local-only because writing custom icon metadata
   // onto a macOS .app bundle affects strict codesign verification and must be opted into per Mac.
   // Note: appearance.trayIconStyle and appearance.trayIconColor stay local-only so a Windows
@@ -1065,7 +1066,8 @@ export function extractPortableSettings(
       continue
     }
 
-    out[key] = cloneJson(withoutSplitParts(key, raw))
+    const value = withoutSplitParts(key, raw)
+    if (value !== undefined) out[key] = cloneJson(value)
   }
 
   return out

@@ -504,10 +504,11 @@
       "legacyDockPinTitle": "退出后若恢复默认图标，请重新固定到程序坞",
       "legacyDockPinHint": "当前程序坞固定项来自旧版本，系统未启用图标插件。右键程序坞中的 Kettu → 选项 → 取消勾选「在程序坞中保留」，再重新固定即可生效。",
       "recheckDockPin": "重新检测",
-      "keywords": "应用图标 图标 程序坞 任务栏 窗口 标志 app icon dock taskbar kettu 墨黑 素纸 扁平橙 叠纸黑 叠纸白 折纸 origami 暖杏 雪夜 松青 靛蓝 玫红",
+      "keywords": "应用图标 图标 程序坞 任务栏 窗口 标志 app icon dock taskbar kettu 墨黑 素纸 扁平橙 叠纸黑 叠纸白 折纸 origami 暖杏 雪夜 松青 靛蓝 玫红 卷尾狐 curled 暖橙 夜橙 白狐 墨狐",
       "groups": {
         "classic": "经典",
-        "origami": "折纸"
+        "origami": "折纸",
+        "curled": "卷尾狐"
       },
       "options": {
         "kettu": "Kettu",
@@ -524,7 +525,11 @@
         "origami-night": "折纸雪夜",
         "origami-sage": "折纸松青",
         "origami-indigo": "折纸靛蓝",
-        "origami-rose": "折纸玫红"
+        "origami-rose": "折纸玫红",
+        "curled-warm": "卷尾暖橙",
+        "curled-night": "卷尾夜橙",
+        "curled-snow": "卷尾白狐",
+        "curled-ink": "卷尾墨狐"
       }
     },
     "trayIcon": {

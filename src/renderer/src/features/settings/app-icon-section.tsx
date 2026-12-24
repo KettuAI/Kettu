@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next'
 import type { AppIconBundleStatus, AppIconDockStatus } from '@shared/ipc'
 import {
   CLASSIC_APP_ICONS,
+  CURLED_APP_ICONS,
   normalizeAppIcon,
   ORIGAMI_APP_ICONS,
   type AppIcon,
@@ -22,12 +23,14 @@ import { systemHas } from './model'
 import { RowGroup, RowLine, RowShell, RowText } from './rows'
 import { useApply } from './use-apply'
 
-const ICON_GROUPS: readonly { key: 'classic' | 'origami'; icons: readonly AppIcon[] }[] = [
-  { key: 'classic', icons: CLASSIC_APP_ICONS },
-  { key: 'origami', icons: ORIGAMI_APP_ICONS },
-]
+const ICON_GROUPS: readonly { key: 'classic' | 'origami' | 'curled'; icons: readonly AppIcon[] }[] =
+  [
+    { key: 'classic', icons: CLASSIC_APP_ICONS },
+    { key: 'origami', icons: ORIGAMI_APP_ICONS },
+    { key: 'curled', icons: CURLED_APP_ICONS },
+  ]
 
-/** Selectable classic and origami app icon tiles for Settings > Appearance; hidden on web. */
+/** Selectable app icon tiles, by set, for Settings > Appearance; hidden on web. */
 export function AppIconTiles() {
   const { t } = useTranslation('settings')
   const { hostId, useSettingsStore } = useHostScope()

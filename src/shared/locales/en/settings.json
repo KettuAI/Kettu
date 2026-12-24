@@ -506,10 +506,11 @@
       "legacyDockPinTitle": "Re-pin Kettu to the Dock to keep this icon after quitting",
       "legacyDockPinHint": "Your current Dock pin was created by an older version before the icon plug-in was added. Right-click Kettu in the Dock, uncheck Options › Keep in Dock, then pin it again.",
       "recheckDockPin": "Re-check",
-      "keywords": "app icon dock taskbar window logo kettu ink paper orange flat sheets origami warm night sage indigo rose",
+      "keywords": "app icon dock taskbar window logo kettu ink paper orange flat sheets origami warm night sage indigo rose curled fox tail snow",
       "groups": {
         "classic": "Classic",
-        "origami": "Origami"
+        "origami": "Origami",
+        "curled": "Curled Fox"
       },
       "options": {
         "kettu": "Kettu",
@@ -526,7 +527,11 @@
         "origami-night": "Origami Night",
         "origami-sage": "Origami Sage",
         "origami-indigo": "Origami Indigo",
-        "origami-rose": "Origami Rose"
+        "origami-rose": "Origami Rose",
+        "curled-warm": "Curled Warm",
+        "curled-night": "Curled Night",
+        "curled-snow": "Curled Snow",
+        "curled-ink": "Curled Ink"
       }
     },
     "trayIcon": {

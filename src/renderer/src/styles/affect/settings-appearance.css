@@ -129,7 +129,8 @@
   grid-template-columns: repeat(auto-fill, minmax(calc(62px * var(--ui-scale)), 1fr));
   gap: calc(6px * var(--spacing-scale));
 }
-:is(.kettu-settings, .kettu-sd) .k-app-icons[data-group='classic'] {
+:is(.kettu-settings, .kettu-sd) .k-app-icons[data-group='classic'],
+:is(.kettu-settings, .kettu-sd) .k-app-icons[data-group='curled'] {
   grid-template-columns: repeat(6, minmax(0, 1fr));
 }
 :is(.kettu-settings, .kettu-sd) .k-app-icons[data-group='origami'] {
@@ -137,7 +138,8 @@
 }
 @container ui-as-main (max-width: 560px) {
   :is(.kettu-settings, .kettu-sd) .k-app-icons[data-group='classic'],
-  :is(.kettu-settings, .kettu-sd) .k-app-icons[data-group='origami'] {
+  :is(.kettu-settings, .kettu-sd) .k-app-icons[data-group='origami'],
+  :is(.kettu-settings, .kettu-sd) .k-app-icons[data-group='curled'] {
     grid-template-columns: repeat(auto-fill, minmax(calc(62px * var(--ui-scale)), 1fr));
   }
 }

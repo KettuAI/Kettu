@@ -879,8 +879,16 @@ export const ORIGAMI_APP_ICONS = [
   'origami-rose',
 ] as const
 
+/** The four selectable desktop app icons of a fox curled into its tail, in picker order. */
+export const CURLED_APP_ICONS = [
+  'curled-warm',
+  'curled-night',
+  'curled-snow',
+  'curled-ink',
+] as const
+
 /** All selectable desktop app icons, in picker order. */
-export const APP_ICONS = [...CLASSIC_APP_ICONS, ...ORIGAMI_APP_ICONS] as const
+export const APP_ICONS = [...CLASSIC_APP_ICONS, ...ORIGAMI_APP_ICONS, ...CURLED_APP_ICONS] as const
 export type AppIcon = (typeof APP_ICONS)[number]
 
 export function isAppIcon(value: unknown): value is AppIcon {
