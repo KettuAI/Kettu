@@ -1312,7 +1312,7 @@
       "allowedSites": "始终允许的站点"
     },
     "proxy": {
-      "name": "代理",
+      "name": "内置浏览器代理",
       "description": "仅作用于 Kettu 内置浏览器，不影响智能体、npx 和更新。",
       "catalogDescription": "独立设置 Kettu 内置浏览器代理，不影响智能体、npx 与更新。可设为 \"follow\"（跟随全局）、\"direct\"（不使用代理）或自定义代理 URL（如 http://127.0.0.1:8899）。",
       "keywords": "代理 网络 浏览器 内置浏览器 抓包 直连 whistle charles mitmproxy proxy http https socks5 network direct bypass",
@@ -1547,16 +1547,16 @@
       "wrongRanges": "以下网段写法有误，不会生效：{{entries}}",
       "applyToBrowser": {
         "name": "应用到内置浏览器",
-        "description": "让 Kettu 内置浏览器也使用此代理及绕过规则，本地开发服务器仍保持直连。如需单独配置，请前往<link>浏览器 › 代理</link>。",
-        "overriddenDirect": "内置浏览器当前已单独设为「不使用代理」，此开关暂不生效。前往<link>浏览器 › 代理</link>调整。",
-        "overriddenCustom": "内置浏览器当前已使用独立自定义代理（{{url}}），此开关暂不生效。前往<link>浏览器 › 代理</link>调整。"
+        "description": "让 Kettu 内置浏览器也使用此代理及绕过规则，本地开发服务器仍保持直连。如需单独配置，请使用下方的<link>内置浏览器代理</link>。",
+        "overriddenDirect": "内置浏览器当前已单独设为「不使用代理」，此开关暂不生效。可在下方的<link>内置浏览器代理</link>中调整。",
+        "overriddenCustom": "内置浏览器当前已使用独立自定义代理（{{url}}），此开关暂不生效。可在下方的<link>内置浏览器代理</link>中调整。"
       },
       "invalid": "请输入 URL，例如 http://proxy.example.com:8080",
       "socksCredentials": "Electron 不支持带用户名密码的 SOCKS 代理，会导致账号登录态刷新失败与手机远程中继断连。请改用「跟随环境与系统」、HTTP/HTTPS 代理，或本地无认证 SOCKS 桥接。",
       "environmentNote": "填入 URL 前，将优先使用环境变量代理，未设置时跟随系统代理。",
-      "browserFollowNote": "内置浏览器默认跟随系统代理；如需单独指定或关闭浏览器代理，请前往<link>浏览器 › 代理</link>。",
-      "browserOverriddenDirectNote": "内置浏览器当前已单独设为「不使用代理」，不受此处设置与系统代理影响。前往<link>浏览器 › 代理</link>调整。",
-      "browserOverriddenCustomNote": "内置浏览器当前已使用独立自定义代理（{{url}}），不受此处设置与系统代理影响。前往<link>浏览器 › 代理</link>调整。",
+      "browserFollowNote": "内置浏览器默认跟随系统代理；如需单独指定或关闭浏览器代理，请使用下方的<link>内置浏览器代理</link>。",
+      "browserOverriddenDirectNote": "内置浏览器当前已单独设为「不使用代理」，不受此处设置与系统代理影响。可在下方的<link>内置浏览器代理</link>中调整。",
+      "browserOverriddenCustomNote": "内置浏览器当前已使用独立自定义代理（{{url}}），不受此处设置与系统代理影响。可在下方的<link>内置浏览器代理</link>中调整。",
       "test": {
         "button": "测试连接",
         "testing": "正在测试代理连接…",

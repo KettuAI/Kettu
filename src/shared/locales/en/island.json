@@ -40,6 +40,10 @@
     "moreWaiting_one": "{{count}} more waiting",
     "moreWaiting_other": "{{count}} more waiting",
     "openInKettu": "Open in Kettu",
+    "whole": {
+      "show": "Show full content",
+      "readOn": "Read to the end to allow"
+    },
     "summary": {
       "waiting": "{{count}} need you",
       "running": "{{count}} running",

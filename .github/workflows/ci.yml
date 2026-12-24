@@ -172,6 +172,7 @@ jobs:
           node tools/lint/css-vars.mjs
           node tools/lint/css-portal-vars.mjs
           node tools/lint/contrast.mjs
+          node tools/lint/primary-ink.mjs
           node tools/lint/test-hygiene.mjs
           node tools/lint/file-size.mjs
       # Runs even when ESLint failed, so one run reports both.
