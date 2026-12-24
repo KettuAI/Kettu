@@ -63,17 +63,15 @@ import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { panelSession } from '@renderer/stores/view'
 import { handOffText } from '../hand-off'
-import {
-  HistoryScopePicker,
-  HistorySearchBar,
-  HistorySearchButton,
-} from '../history/history-controls'
+import { HistoryScopePicker, HistorySearchButton } from '../history/history-controls'
+import { HistoryFilterField } from '../history/history-filter-field'
+import { branchGraphFilterKey } from '../history/history-filter-model'
 import { HistoryPage } from '../history/history-page'
 import { useHistoryScope } from '../history/history-scope'
-import { useHistorySearch } from '../history/history-search'
+import { useHistoryFilter, useHistoryMatchStepper } from '../history/history-search'
 import { HistorySourcesPopover } from '../history/history-sources'
 import { historySourceGraphTarget, type HistorySource } from '../history/history-sources-model'
-import { MaximizedHistory, MaximizedHistorySearchField } from '../history/maximized-history'
+import { MaximizedHistory } from '../history/maximized-history'
 import { useHistoryGraph } from '../history/use-history-graph'
 import { openChangeDiff } from '../open-change-diff'
 import { GitBar, GitNotice } from '../parts/bar'
@@ -428,7 +426,7 @@ export default function GitPane({
   // Keep stats stable across maximize <-> restore so toggling layout never drops loaded commits.
   const wantsCommitStats = maximizedPrefs.visibleColumns.includes('changes')
 
-  const historyGraph = useHistoryGraph({
+  const baseHistoryGraph = useHistoryGraph({
     projectPath: changesPath,
     scope: graphTarget.scope,
     ref: graphTarget.ref,
@@ -437,10 +435,89 @@ export default function GitPane({
     status,
     enabled: repo && tab === 'history',
   })
-  const historySearch = useHistorySearch(historyGraph.commits)
+  const historyFilter = useHistoryFilter(changesPath, baseHistoryGraph.commits)
+  const activeFilterKey = branchGraphFilterKey(historyFilter.filter)
+  const filteredHistoryGraph = useHistoryGraph({
+    projectPath: changesPath,
+    scope: graphTarget.scope,
+    ref: graphTarget.ref,
+    maxColumns: maximized ? undefined : HISTORY_GRAPH_MAX_SIDE_LANES,
+    stats: wantsCommitStats,
+    status,
+    filter: historyFilter.filter,
+    enabled: repo && tab === 'history' && historyFilter.filter !== null,
+  })
+
+  const isGitHubRepo = Boolean(
+    status?.remote?.github || (status?.push?.kind === 'remote' && status.push.github),
+  )
   const historyEmpty =
-    status?.head.oid === null || (historyGraph.loaded && historyGraph.commits.length === 0)
-  const historySearchOpen = !maximized && tab === 'history' && historySearch.open && !historyEmpty
+    status?.head.oid === null ||
+    (!historyFilter.hasActiveFilter &&
+      baseHistoryGraph.loaded &&
+      baseHistoryGraph.commits.length === 0)
+  const historySearchOpen =
+    !maximized &&
+    tab === 'history' &&
+    !historyEmpty &&
+    (historyFilter.open || historyFilter.hasActiveFilter)
+
+  const sideFilterActive = !maximized && historyFilter.filter !== null
+  const sideMatchStepper = useHistoryMatchStepper(
+    baseHistoryGraph.commits,
+    filteredHistoryGraph.commits,
+    filteredHistoryGraph.hasMore,
+    sideFilterActive && filteredHistoryGraph.loaded && !filteredHistoryGraph.stopped,
+  )
+
+  const sideFilterStatus: 'searching' | 'stopped' | 'no-matches' | null = !sideFilterActive
+    ? null
+    : filteredHistoryGraph.stopped
+      ? 'stopped'
+      : (filteredHistoryGraph.slowLoading ||
+            (filteredHistoryGraph.loading && filteredHistoryGraph.hasPickaxe)) &&
+          filteredHistoryGraph.commits.length === 0
+        ? 'searching'
+        : filteredHistoryGraph.loaded &&
+            !filteredHistoryGraph.loading &&
+            filteredHistoryGraph.commits.length === 0 &&
+            !filteredHistoryGraph.error
+          ? 'no-matches'
+          : null
+
+  const sideDirectMatches =
+    sideFilterActive &&
+    sideFilterStatus === null &&
+    filteredHistoryGraph.loaded &&
+    filteredHistoryGraph.commits.length > 0 &&
+    sideMatchStepper.matchedOids.length === 0
+
+  const sideHistoryGraph =
+    sideFilterActive && (filteredHistoryGraph.error || sideDirectMatches)
+      ? filteredHistoryGraph
+      : baseHistoryGraph
+
+  const sideFadeMatchOids =
+    sideFilterActive &&
+    sideFilterStatus === null &&
+    !sideDirectMatches &&
+    filteredHistoryGraph.loaded &&
+    !filteredHistoryGraph.error
+      ? sideMatchStepper.matchedOidSet
+      : null
+
+  const sideMatchCounter =
+    !sideFilterActive || sideFilterStatus !== null || !filteredHistoryGraph.loaded
+      ? null
+      : sideMatchStepper.matchedOids.length > 0
+        ? `${sideMatchStepper.activeMatchPosition + 1} / ${sideMatchStepper.matchedOids.length}${sideMatchStepper.hasMoreMatches ? '+' : ''}`
+        : sideDirectMatches
+          ? `${filteredHistoryGraph.commits.length}${filteredHistoryGraph.hasMore ? '+' : ''}`
+          : null
+
+  const activeMaximizedGraph =
+    historyFilter.filter !== null ? filteredHistoryGraph : baseHistoryGraph
+
   const historyScrollKey = `${changesPath}\0${graphTarget.scope}\0${graphTarget.ref ?? ''}`
   const getInitialHistoryScrollTop = useCallback(
     () => historyScrollTopRef.current[historyScrollKey] ?? 0,
@@ -786,7 +863,9 @@ export default function GitPane({
             value={tab}
             onValueChange={(next) => {
               const nextTab = next as GitPaneTab
-              if (nextTab !== 'history' && historySearch.open) historySearch.closeSearch()
+              if (nextTab !== 'history' && !maximized && historyFilter.open) {
+                historyFilter.closeSearch()
+              }
               setGitPaneTab(panel, nextTab)
             }}
             className="min-h-0 flex-1 gap-0"
@@ -828,10 +907,14 @@ export default function GitPane({
                 }
                 trailingTools={
                   tab === 'history' && !historyEmpty ? (
-                    <MaximizedHistorySearchField
-                      inputRef={maxSearchInputRef}
-                      search={historySearch}
+                    <HistoryFilterField
+                      projectPath={changesPath}
+                      isGitHubRepo={isGitHubRepo}
+                      filter={historyFilter}
+                      variant="toolbar"
                       compact={historyCompactSearch}
+                      searching={filteredHistoryGraph.loading || filteredHistoryGraph.loadingMore}
+                      inputRef={maxSearchInputRef}
                     />
                   ) : tab === 'pr' ? (
                     <PrHeaderTools status={status} pr={pr} gh={gh} />
@@ -871,14 +954,19 @@ export default function GitPane({
                 }
                 tabs={
                   historySearchOpen ? (
-                    <HistorySearchBar
-                      query={historySearch.query}
-                      activeIndex={historySearch.activeMatchPosition}
-                      matchCount={historySearch.matches.length}
-                      onQueryChange={historySearch.setQuery}
-                      onNext={historySearch.nextMatch}
-                      onPrev={historySearch.prevMatch}
-                      onClose={historySearch.closeSearch}
+                    <HistoryFilterField
+                      projectPath={changesPath}
+                      isGitHubRepo={isGitHubRepo}
+                      filter={historyFilter}
+                      variant="panel"
+                      autoFocus
+                      searching={filteredHistoryGraph.loading || filteredHistoryGraph.loadingMore}
+                      matchCounter={sideMatchCounter}
+                      showMatchNav={sideMatchStepper.matchedOids.length > 0}
+                      hasMatches={sideMatchStepper.matchedOids.length > 0}
+                      onPrevMatch={sideMatchStepper.prevMatch}
+                      onNextMatch={sideMatchStepper.nextMatch}
+                      onCloseSearch={historyFilter.closeSearch}
                     />
                   ) : (
                     <TabsList className="kg-tabs">
@@ -912,7 +1000,7 @@ export default function GitPane({
                   ) : tab === 'history' && !historySearchOpen && !historyEmpty ? (
                     <div className="flex h-(--control-height) items-center gap-0.5">
                       <HistoryScopePicker scope={historyScope} onScopeChange={setHistoryScope} />
-                      <HistorySearchButton onClick={historySearch.openSearch} />
+                      <HistorySearchButton onClick={historyFilter.openSearch} />
                     </div>
                   ) : tab === 'pr' ? (
                     <PrHeaderTools status={status} pr={pr} gh={gh} />
@@ -977,8 +1065,9 @@ export default function GitPane({
                     status={status}
                     panelProjectPath={projectPath}
                     scope={graphTarget.scope}
-                    graph={historyGraph}
-                    search={historySearch}
+                    graph={activeMaximizedGraph}
+                    filterKey={activeFilterKey}
+                    onClearFilter={historyFilter.clearFilters}
                     prefs={maximizedPrefs}
                     branchList={branches.data}
                     stashes={stashes.data ?? []}
@@ -1001,8 +1090,21 @@ export default function GitPane({
                     status={status}
                     panelProjectPath={projectPath}
                     scope={historyScope}
-                    graph={historyGraph}
-                    search={historySearch}
+                    graph={sideHistoryGraph}
+                    searchOpen={historySearchOpen}
+                    onOpenSearch={historyFilter.openSearch}
+                    onCloseSearch={historyFilter.closeSearch}
+                    fadeMatchOids={sideFadeMatchOids}
+                    activeMatchOid={sideFadeMatchOids ? sideMatchStepper.activeCommitOid : null}
+                    activeMatchPosition={
+                      sideFadeMatchOids ? sideMatchStepper.activeMatchPosition : -1
+                    }
+                    hideGraph={sideDirectMatches}
+                    filterStatus={sideFilterStatus}
+                    filterHasPickaxe={filteredHistoryGraph.hasPickaxe}
+                    onStopFilter={filteredHistoryGraph.stop}
+                    onRetryFilter={filteredHistoryGraph.refresh}
+                    onClearFilter={historyFilter.clearFilters}
                     selection={historySelection}
                     onSelectionChange={handleHistorySelectionChange}
                     getInitialScrollTop={getInitialHistoryScrollTop}

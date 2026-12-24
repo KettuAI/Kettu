@@ -580,6 +580,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'git.undoRevertDiffChange': AGENT_MS,
   'git.branches': AGENT_MS,
   'git.graph': AGENT_MS,
+  'git.cancelGraph': HOST_MS,
   'git.switchBranch': NONE,
   'git.createBranchWorktree': NONE,
   'git.publishBranch': NONE,

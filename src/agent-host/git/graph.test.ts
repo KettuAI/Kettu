@@ -5,6 +5,12 @@ import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createExec, type Exec } from './exec'
 import { normalizeBranchGraphOptions, readBranchGraph, readBranchGraphRefs } from './graph'
+import {
+  buildAuthorQueryClauses,
+  buildBranchGraphLogArgs,
+  buildPathspecArg,
+  normalizeBranchGraphFilter,
+} from './graph-filter'
 
 const ENV = {
   ...process.env,
@@ -27,16 +33,28 @@ async function commitFile(
   rel: string,
   content: string,
   message: string,
+  options?: { authorName?: string; authorEmail?: string; timestampSec?: number },
 ): Promise<string> {
-  commitClock += 60
+  if (options?.timestampSec !== undefined) {
+    commitClock = Math.max(commitClock, options.timestampSec)
+  } else {
+    commitClock += 60
+  }
+  const ts = options?.timestampSec ?? commitClock
   const full = path.join(repo, ...rel.split('/'))
   await mkdir(path.dirname(full), { recursive: true })
   await writeFile(full, content)
-  gitSync(repo, 'add', rel)
-  const date = `${commitClock} +0000`
+  gitSync(repo, 'add', '--', rel)
+  const date = `${ts} +0000`
   execFileSync('git', ['commit', '-q', '-m', message], {
     cwd: repo,
-    env: { ...ENV, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date },
+    env: {
+      ...ENV,
+      ...(options?.authorName ? { GIT_AUTHOR_NAME: options.authorName } : {}),
+      ...(options?.authorEmail ? { GIT_AUTHOR_EMAIL: options.authorEmail } : {}),
+      GIT_AUTHOR_DATE: date,
+      GIT_COMMITTER_DATE: date,
+    },
     encoding: 'utf8',
   })
   return gitSync(repo, 'rev-parse', 'HEAD')
@@ -82,6 +100,7 @@ describe('readBranchGraph', () => {
       head: false,
       ref: null,
       stats: false,
+      filter: null,
     })
     expect(normalizeBranchGraphOptions({ limit: 0, skip: -5, head: true })).toEqual({
       limit: 1,
@@ -89,6 +108,7 @@ describe('readBranchGraph', () => {
       head: true,
       ref: null,
       stats: false,
+      filter: null,
     })
     expect(normalizeBranchGraphOptions({ limit: 999, skip: 200_000 })).toEqual({
       limit: 200,
@@ -96,6 +116,7 @@ describe('readBranchGraph', () => {
       head: false,
       ref: null,
       stats: false,
+      filter: null,
     })
     expect(
       normalizeBranchGraphOptions({ ref: 'refs/heads/main', head: true, stats: true }),
@@ -105,6 +126,7 @@ describe('readBranchGraph', () => {
       head: false,
       ref: 'refs/heads/main',
       stats: true,
+      filter: null,
     })
     expect(() => normalizeBranchGraphOptions({ ref: '--all' })).toThrow()
     expect(() => normalizeBranchGraphOptions({ ref: 'HEAD..main' })).toThrow()
@@ -439,5 +461,318 @@ describe('readBranchGraph', () => {
     })
     expect(missingRefPage.commits).toEqual([])
     expect(c2).toBeTruthy()
+  })
+
+  it('builds option-safe single-argument filter flags and rejects invalid filter bounds', () => {
+    // Rejects newlines, carriage returns, NUL bytes, over-length strings, and excessive lists.
+    expect(() => normalizeBranchGraphFilter({ messages: ['line1\nline2'] })).toThrow()
+    expect(() => normalizeBranchGraphFilter({ messages: ['line1\rline2'] })).toThrow()
+    expect(() => normalizeBranchGraphFilter({ messages: ['null\0byte'] })).toThrow()
+    expect(() => normalizeBranchGraphFilter({ authors: ['bad\nauthor'] })).toThrow()
+    expect(() => normalizeBranchGraphFilter({ paths: ['src/\nfoo'] })).toThrow()
+    expect(() => normalizeBranchGraphFilter({ text: 'pick\naxe' })).toThrow()
+    expect(() => normalizeBranchGraphFilter({ text: 'pick\0axe' })).toThrow()
+    expect(() => normalizeBranchGraphFilter({ messages: ['a'.repeat(257)] })).toThrow()
+    expect(() => normalizeBranchGraphFilter({ text: 'x'.repeat(257) })).toThrow()
+    expect(() =>
+      normalizeBranchGraphFilter({ messages: Array.from({ length: 9 }, (_, i) => `m${i}`) }),
+    ).toThrow()
+    expect(() => normalizeBranchGraphFilter({ since: -1 })).toThrow()
+    expect(() => normalizeBranchGraphFilter({ until: 1.5 })).toThrow()
+
+    // Escapes wildcards and neutralizes pathspec magic and leading dashes.
+    expect(buildPathspecArg('-dash-file.txt')).toBe(':(icase)*-dash-file.txt*')
+    expect(buildPathspecArg('--all')).toBe(':(icase)*--all*')
+    expect(buildPathspecArg('*.ts')).toBe(':(icase)*\\*.ts*')
+    expect(buildPathspecArg('src/a[1]/wild*name?.ts')).toBe(
+      ':(icase)*src/a\\[1\\]/wild\\*name\\?.ts*',
+    )
+    expect(buildPathspecArg(':(exclude)src')).toBe(':(icase)*:(exclude)src*')
+    expect(buildPathspecArg(':!src')).toBe(':(icase)*:!src*')
+
+    // Every filter value goes to Git embedded in one option-safe argument, never split as a flag.
+    const filter = normalizeBranchGraphFilter({
+      messages: ['--exec=bad', '-n1'],
+      authors: ['--all'],
+      paths: ['--not-a-flag/*.ts'],
+      text: '--pretty=evil',
+      since: 1_735_000_000_000,
+      until: 1_736_000_000_000,
+    })!
+    const clauses = buildAuthorQueryClauses(filter.authors)
+    expect(clauses).toHaveLength(2)
+
+    const primaryArgs = buildBranchGraphLogArgs({
+      revArgs: ['HEAD'],
+      skip: 0,
+      maxCount: 81,
+      stats: false,
+      filter,
+      authorClause: clauses[0]!,
+    })
+    expect(primaryArgs).toContain('--author=--all')
+    expect(primaryArgs).toContain('--grep=--exec=bad')
+    expect(primaryArgs).toContain('--grep=-n1')
+    expect(primaryArgs).toContain('-S--pretty=evil')
+    expect(primaryArgs).toContain(`--since=${new Date(1_735_000_000_000).toISOString()}`)
+    expect(primaryArgs).toContain(`--until=${new Date(1_736_000_000_000).toISOString()}`)
+    expect(primaryArgs).not.toContain('--exec=bad')
+    expect(primaryArgs).not.toContain('--all')
+    expect(primaryArgs).not.toContain('--pretty=evil')
+    const sepIndex = primaryArgs.indexOf('--')
+    expect(sepIndex).toBeGreaterThan(0)
+    expect(primaryArgs.slice(sepIndex + 1)).toEqual([':(icase)*--not-a-flag/\\*.ts*'])
+
+    const coAuthorArgs = buildBranchGraphLogArgs({
+      revArgs: ['HEAD'],
+      skip: 0,
+      maxCount: 81,
+      stats: false,
+      filter,
+      authorClause: clauses[1]!,
+    })
+    expect(coAuthorArgs).toContain('--extended-regexp')
+    expect(coAuthorArgs).toContain('--all-match')
+    expect(coAuthorArgs).toContain('--grep=^[[:space:]]*Co-authored-by:.*--all')
+    expect(coAuthorArgs).toContain('--grep=--exec=bad')
+  })
+
+  it('filters commits by message, author and co-author, path, -S, dates, and combinations', async () => {
+    const fixture = await createFixture()
+    cleanups.push(() => fixture.cleanup())
+
+    const day = 86_400
+    const baseSec = 1_735_000_000
+
+    const c1 = await commitFile(
+      fixture.repo,
+      'src/orders/refund.ts',
+      'export function keepRefund() { return "--all" }\n',
+      'feat(refund): keep order locked\n\nCo-authored-by: Mia Zhou <mia@example.com>',
+      { authorName: 'Lin Chen', authorEmail: 'lin@example.com', timestampSec: baseSec },
+    )
+    const c2 = await commitFile(
+      fixture.repo,
+      'src/orders/guard.ts',
+      'export const guardFlag = "-weird"\n',
+      'fix(orders): handle -weird flag and "quotes"',
+      { authorName: 'Mia Zhou', authorEmail: 'mia@example.com', timestampSec: baseSec + day * 2 },
+    )
+    const c3 = await commitFile(
+      fixture.repo,
+      'src/a[1]/中文 文件.ts',
+      'export const 退款 = "保留"\n',
+      'feat: 中文 提交 "引号" 测试\n\nCo-authored-by: Lin Chen <lin@example.com>',
+      { authorName: 'Sam Park', authorEmail: 'sam@example.com', timestampSec: baseSec + day * 5 },
+    )
+    const c4 = await commitFile(
+      fixture.repo,
+      '-dash-file.txt',
+      'dash line\n',
+      'chore: add -dash file',
+      { authorName: 'Lin Chen', authorEmail: 'lin@example.com', timestampSec: baseSec + day * 8 },
+    )
+    // Commit that touches two different paths so multi-path AND filtering can be verified.
+    await mkdir(path.join(fixture.repo, 'tests'), { recursive: true })
+    await writeFile(
+      path.join(fixture.repo, 'src/orders/refund.ts'),
+      'export function keepRefund() { return "updated" }\n',
+    )
+    await writeFile(
+      path.join(fixture.repo, 'tests/refund.test.ts'),
+      'expect(keepRefund()).toBe("updated")\n',
+    )
+    gitSync(fixture.repo, 'add', '--', 'src/orders/refund.ts', 'tests/refund.test.ts')
+    const c5Ts = baseSec + day * 10
+    execFileSync('git', ['commit', '-q', '-m', 'test(refund): verify lock and tests'], {
+      cwd: fixture.repo,
+      env: {
+        ...ENV,
+        GIT_AUTHOR_NAME: 'Mia Zhou',
+        GIT_AUTHOR_EMAIL: 'mia@example.com',
+        GIT_AUTHOR_DATE: `${c5Ts} +0000`,
+        GIT_COMMITTER_DATE: `${c5Ts} +0000`,
+      },
+      encoding: 'utf8',
+    })
+    const c5 = gitSync(fixture.repo, 'rev-parse', 'HEAD')
+
+    // Message filter (single, multiple AND, leading dash, Chinese, quotes).
+    const msgPage = await readBranchGraph(fixture.exec, fixture.repo, {
+      filter: { messages: ['keep', 'locked'] },
+    })
+    expect(msgPage.commits.map((c) => c.oid)).toEqual([c1])
+
+    const dashMsgPage = await readBranchGraph(fixture.exec, fixture.repo, {
+      filter: { messages: ['-weird'] },
+    })
+    expect(dashMsgPage.commits.map((c) => c.oid)).toEqual([c2])
+
+    const cnQuoteMsgPage = await readBranchGraph(fixture.exec, fixture.repo, {
+      filter: { messages: ['中文 提交 "引号"'] },
+    })
+    expect(cnQuoteMsgPage.commits.map((c) => c.oid)).toEqual([c3])
+
+    // Author filter matches both primary author and Co-authored-by trailers, with pagination.
+    const miaPage1 = await readBranchGraph(fixture.exec, fixture.repo, {
+      limit: 2,
+      skip: 0,
+      filter: { authors: ['Mia Zhou'] },
+    })
+    expect(miaPage1.commits.map((c) => c.oid)).toEqual([c5, c2])
+    expect(miaPage1.hasMore).toBe(true)
+
+    const miaPage2 = await readBranchGraph(fixture.exec, fixture.repo, {
+      limit: 2,
+      skip: miaPage1.nextSkip,
+      filter: { authors: ['Mia Zhou'] },
+    })
+    expect(miaPage2.commits.map((c) => c.oid)).toEqual([c1])
+    expect(miaPage2.hasMore).toBe(false)
+
+    // Two author tokens narrow to commits where BOTH participated (author + co-author).
+    const pairPage = await readBranchGraph(fixture.exec, fixture.repo, {
+      filter: { authors: ['Lin Chen', 'Mia Zhou'] },
+    })
+    expect(pairPage.commits.map((c) => c.oid)).toEqual([c1])
+
+    // Author (via co-author trailer) combined with message filter.
+    const coAuthorAndMsg = await readBranchGraph(fixture.exec, fixture.repo, {
+      filter: { authors: ['lin@example.com'], messages: ['中文'] },
+    })
+    expect(coAuthorAndMsg.commits.map((c) => c.oid)).toEqual([c3])
+
+    // Path filters: directory, filename, leading dash, bracket wildcard, Chinese/space, multi-path AND.
+    const ordersPath = await readBranchGraph(fixture.exec, fixture.repo, {
+      filter: { paths: ['src/orders'] },
+    })
+    expect(ordersPath.commits.map((c) => c.oid)).toEqual([c5, c2, c1])
+
+    const dashPath = await readBranchGraph(fixture.exec, fixture.repo, {
+      filter: { paths: ['-dash-file'] },
+    })
+    expect(dashPath.commits.map((c) => c.oid)).toEqual([c4])
+
+    const bracketCnPath = await readBranchGraph(fixture.exec, fixture.repo, {
+      filter: { paths: ['a[1]/中文 文件'] },
+    })
+    expect(bracketCnPath.commits.map((c) => c.oid)).toEqual([c3])
+
+    const multiPathAnd = await readBranchGraph(fixture.exec, fixture.repo, {
+      filter: { paths: ['src/orders', 'tests/refund.test.ts'] },
+    })
+    expect(multiPathAnd.commits.map((c) => c.oid)).toEqual([c5])
+
+    // Pickaxe `-S` matches added and removed strings, including leading `--` and Chinese/quotes.
+    const pickaxeDash = await readBranchGraph(fixture.exec, fixture.repo, {
+      filter: { text: '--all' },
+    })
+    // Added in c1 and removed in c5.
+    expect(pickaxeDash.commits.map((c) => c.oid)).toEqual([c5, c1])
+
+    const pickaxeCn = await readBranchGraph(fixture.exec, fixture.repo, {
+      filter: { text: '退款 = "保留"' },
+    })
+    expect(pickaxeCn.commits.map((c) => c.oid)).toEqual([c3])
+
+    // Date range filter (`since` and `until`).
+    const dateRange = await readBranchGraph(fixture.exec, fixture.repo, {
+      filter: {
+        since: (baseSec + day * 2) * 1000,
+        until: (baseSec + day * 8) * 1000,
+      },
+    })
+    expect(dateRange.commits.map((c) => c.oid)).toEqual([c4, c3, c2])
+
+    // Combined filter: author (co-author!) + path + message + -S + date.
+    const combined = await readBranchGraph(fixture.exec, fixture.repo, {
+      filter: {
+        authors: ['Mia Zhou'],
+        paths: ['src/orders/refund.ts'],
+        messages: ['keep'],
+        text: '--all',
+        since: (baseSec - 60) * 1000,
+        until: (baseSec + day) * 1000,
+      },
+    })
+    expect(combined.commits.map((c) => c.oid)).toEqual([c1])
+
+    if (process.platform !== 'win32') {
+      const wildCommit = await commitFile(
+        fixture.repo,
+        'src/wild*name?.ts',
+        'wild\n',
+        'test: wildcard filename',
+        { timestampSec: baseSec + day * 12 },
+      )
+      const magicCommit = await commitFile(
+        fixture.repo,
+        'src/:(exclude)literal.ts',
+        'magic\n',
+        'test: pathspec magic filename',
+        { timestampSec: baseSec + day * 13 },
+      )
+      // Literal `*` must match ONLY the file whose name actually contains `*`, not every file.
+      const starOnly = await readBranchGraph(fixture.exec, fixture.repo, {
+        filter: { paths: ['*'] },
+      })
+      expect(starOnly.commits.map((c) => c.oid)).toEqual([wildCommit])
+
+      const magicOnly = await readBranchGraph(fixture.exec, fixture.repo, {
+        filter: { paths: [':(exclude)literal'] },
+      })
+      expect(magicOnly.commits.map((c) => c.oid)).toEqual([magicCommit])
+    }
+  })
+
+  it('cancels an in-flight or pre-aborted filtered read via AbortSignal', async () => {
+    const fixture = await createFixture()
+    cleanups.push(() => fixture.cleanup())
+    await commitFile(fixture.repo, 'a.txt', 'hello\n', 'initial')
+    const snapshot = await readBranchGraphRefs(fixture.exec, fixture.repo)
+
+    // Pre-aborted signal returns cancelled without invoking git.
+    let invoked = 0
+    const countingExec: Exec = (file, args, options) => {
+      invoked++
+      return fixture.exec(file, args, options)
+    }
+    const alreadyAborted = new AbortController()
+    alreadyAborted.abort()
+    const preCancelled = await readBranchGraph(
+      countingExec,
+      fixture.repo,
+      { filter: { messages: ['initial'] }, signal: alreadyAborted.signal },
+      snapshot,
+    )
+    expect(preCancelled.cancelled).toBe(true)
+    expect(preCancelled.commits).toEqual([])
+    expect(invoked).toBe(0)
+
+    // In-flight abort resolves with `cancelled: true` once the command stops.
+    const liveController = new AbortController()
+    const slowExec: Exec = (_file, _args, options) =>
+      new Promise((resolve) => {
+        const finish = () =>
+          resolve({
+            code: null,
+            stdout: '',
+            stderr: '',
+            failure: 'killed',
+            message: 'The command was aborted',
+          })
+        if (options.signal?.aborted) finish()
+        else options.signal?.addEventListener('abort', finish, { once: true })
+      })
+    const pending = readBranchGraph(
+      slowExec,
+      fixture.repo,
+      { filter: { text: 'needle' }, signal: liveController.signal },
+      snapshot,
+    )
+    liveController.abort()
+    const inFlightCancelled = await pending
+    expect(inFlightCancelled.cancelled).toBe(true)
+    expect(inFlightCancelled.commits).toEqual([])
   })
 })
