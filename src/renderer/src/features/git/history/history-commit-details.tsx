@@ -21,6 +21,7 @@ import { LineCounts } from '../parts/counts'
 import { GitFileLabel, GitRowMain } from '../parts/list'
 import { gitRowsGlide, moveInGitList } from '../parts/list-rows'
 import { ErrorRow } from '../rows'
+import { useIsShownDiff } from '../shown-diff'
 import { retryCommit, useCommit } from '../use-git-data'
 
 const KEPT = { fromPanel: true }
@@ -118,12 +119,11 @@ export const HistoryCommitDetails = memo(function HistoryCommitDetails({
         return
       }
       if (!status?.repo) return
-      openChangeDiff(
-        status,
-        file,
-        commit.oid,
-        panelProjectPath ? { ...KEPT, panelProjectPath } : KEPT,
-      )
+      openChangeDiff(status, file, commit.oid, {
+        ...KEPT,
+        preview: true,
+        ...(panelProjectPath && { panelProjectPath }),
+      })
     },
     [commit.oid, onSelectFile, panelProjectPath, status],
   )
@@ -230,29 +230,61 @@ export const HistoryCommitDetails = memo(function HistoryCommitDetails({
           <p className="px-2 py-1 text-small text-tertiary">{t('pane.history.noChangedFiles')}</p>
         ) : (
           <div className="flex flex-col">
-            {details.data.files.map((file) => {
-              const selected = selectedFilePath === file.path
-              return (
-                <div
-                  key={`${file.oldPath ?? ''}\0${file.path}`}
-                  data-history-file={file.path}
-                  data-selected={selected || undefined}
-                  className="kg-row"
-                >
-                  <GitRowMain
-                    aria-label={t('timeline.openDiff', { name: file.path })}
-                    title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
-                    onClick={() => handleOpenFile(file)}
-                  >
-                    <GitFileLabel path={file.path} status={file.status} />
-                  </GitRowMain>
-                  <LineCounts insertions={file.insertions} deletions={file.deletions} columns />
-                </div>
-              )
-            })}
+            {details.data.files.map((file) => (
+              <HistoryCommitFileRow
+                key={`${file.oldPath ?? ''}\0${file.path}`}
+                file={file}
+                commitOid={commit.oid}
+                repoPath={panelProjectPath ? (status?.projectPath ?? projectPath) : undefined}
+                explicitSelected={selectedFilePath === file.path}
+                usePanelSelection={selectedFilePath !== null || onSelectFile !== undefined}
+                onOpen={() => handleOpenFile(file)}
+              />
+            ))}
           </div>
         )}
       </div>
+    </div>
+  )
+})
+
+const HistoryCommitFileRow = memo(function HistoryCommitFileRow({
+  file,
+  commitOid,
+  repoPath,
+  explicitSelected,
+  usePanelSelection,
+  onOpen,
+}: {
+  file: ChangedFile
+  commitOid: string
+  repoPath?: string
+  explicitSelected: boolean
+  usePanelSelection: boolean
+  onOpen: () => void
+}) {
+  const { t } = useTranslation('git')
+  const shown = useIsShownDiff({
+    path: file.path,
+    ref: commitOid,
+    ...(repoPath && { repoPath }),
+  })
+  const selected = usePanelSelection ? explicitSelected : shown
+  return (
+    <div
+      data-history-file={file.path}
+      aria-current={selected || undefined}
+      data-selected={selected || undefined}
+      className="kg-row"
+    >
+      <GitRowMain
+        aria-label={t('timeline.openDiff', { name: file.path })}
+        title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
+        onClick={onOpen}
+      >
+        <GitFileLabel path={file.path} status={file.status} />
+      </GitRowMain>
+      <LineCounts insertions={file.insertions} deletions={file.deletions} columns />
     </div>
   )
 })

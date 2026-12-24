@@ -1064,6 +1064,48 @@ describe('hook lifecycle events (#7029)', () => {
   })
 })
 
+describe("a subagent's responses (#7447)", () => {
+  const response = (id: string, model: string, cacheCreation?: Record<string, number>) => ({
+    type: 'assistant',
+    uuid: `u-${id}`,
+    session_id: 'claude-1',
+    parent_tool_use_id: 'toolu_1',
+    agent_id: 'agent-1',
+    message: {
+      id,
+      model,
+      content: [{ type: 'text', text: 'Looking' }],
+      usage: {
+        input_tokens: 10,
+        output_tokens: 2,
+        cache_read_input_tokens: 100,
+        ...(cacheCreation ? { cache_creation: cacheCreation } : {}),
+      },
+    },
+  })
+
+  it('tells when it last asked its model and how long what it cached lasts', () => {
+    const { thread, effects } = run([
+      response('msg_1', 'claude-haiku-5-5', { ephemeral_5m_input_tokens: 50 }),
+      response('msg_2', 'claude-haiku-5-5'),
+    ])
+    expect(thread.session.usage?.cache).toEqual({ lastRequestAt: 1_000, ttl: 300_000 })
+    expect(effects.filter((e) => e.kind === 'subagentRequest')).toHaveLength(2)
+  })
+
+  it("leaves the main thread's own requests to its stream", () => {
+    const { thread, effects } = run([
+      {
+        ...response('msg_1', 'claude-haiku-5-5', { ephemeral_5m_input_tokens: 50 }),
+        parent_tool_use_id: null,
+        agent_id: undefined,
+      },
+    ])
+    expect(thread.session.usage?.cache).toBeUndefined()
+    expect(effects.filter((e) => e.kind === 'subagentRequest')).toEqual([])
+  })
+})
+
 describe('missing or null message IDs from third-party models (#8539)', () => {
   it('assigns valid non-null entry IDs when assistant message.id is null, empty, or omitted', () => {
     const { thread, entries } = run([
