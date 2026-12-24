@@ -66,6 +66,27 @@ export const BYPASS_EXAMPLES: readonly BypassExample[] = [
   { list: '10.0.0.0/8:8080,192.168.0.0/16', url: 'http://192.168.1.1/', direct: true },
   { list: '10.0.0.0/8:8080,192.0.2.7', url: 'http://192.0.2.7/', direct: true },
   { list: '10.0.0.0/8:8080,*', url: 'http://example.com/', direct: true },
+  // A domain covers itself and its subdomains, with a dot in front or without one.
+  ...['example.com', '.example.com', 'Example.COM', 'example.com.'].flatMap((domain) =>
+    [domain, `10.0.0.0/8,${domain}`, `10.0.0.0/8:8080,${domain}`].flatMap((list) => [
+      { list, url: 'https://example.com/', direct: true },
+      { list, url: 'http://example.com:8080/', direct: true },
+      { list, url: 'https://api.example.com/', direct: true },
+      { list, url: 'https://a.b.example.com/', direct: true },
+      { list, url: 'https://notexample.com/', direct: false },
+      { list, url: 'https://example.com.test/', direct: false },
+      { list, url: 'https://com/', direct: false },
+    ]),
+  ),
+  { list: 'intranet', url: 'http://intranet/', direct: true },
+  { list: 'intranet', url: 'http://wiki.intranet/', direct: true },
+  // A pattern, an address and a host with a port stay what they are.
+  { list: '*.example.com', url: 'https://api.example.com/', direct: true },
+  { list: '*.example.com', url: 'https://example.com/', direct: false },
+  { list: '192.0.2.7', url: 'http://192.0.2.7/', direct: true },
+  { list: '192.0.2.7', url: 'http://192.0.2.70/', direct: false },
+  { list: 'example.com:8443', url: 'https://example.com:8443/', direct: true },
+  { list: 'example.com:8443', url: 'https://example.com/', direct: false },
 ]
 
 /** Entries that are meant as a range and name none. */
