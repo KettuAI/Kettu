@@ -1579,7 +1579,7 @@ export class SessionManager {
       partlyRemovedWorktrees: this.partlyRemovedWorktrees,
       keptWorktrees: this.keptWorktrees,
       savedCommits: this.savedCommits,
-      notice: (sessionId, notice) => this.addBotNotice(sessionId, notice),
+      notice: (sessionId, notice, options) => this.addBotNotice(sessionId, notice, options),
       recordOf: (sessionId) => this.recordOf(sessionId),
       has: (sessionId) => this.has(sessionId),
       effectiveRecordTitle: (record, rawTitle) => this.effectiveRecordTitle(record, rawTitle),
@@ -32643,6 +32643,7 @@ export class SessionManager {
     ])
     this.maybeAppendFileAccessFallback(live, stopReason)
     this.maybeNoticeAgyMcpBlocked(live, stopReason)
+    void this.worktrees.tellLinkedAgents(live.record)
     return id
   }
 
@@ -45187,6 +45188,7 @@ export class SessionManager {
     }
     this.missingWorktrees.delete(key)
     this.worktrees.markWorktree(worktree.path, (record) => {
+      if (worktree.agentCopies) record.agentCopies = worktree.agentCopies
       delete record.removed
     })
     return targetCwd

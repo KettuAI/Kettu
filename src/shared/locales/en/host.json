@@ -1149,6 +1149,10 @@
     "mcpBlocked": {
       "title": "{{agent}} did not load MCP tools",
       "description": "Kettu passed its MCP servers to {{agent}}, but {{agent}} did not connect to any of them. If this account belongs to a Google Workspace organization, Admin Controls may have MCP servers disabled — enable MCP Servers in the Gemini Admin console (gemini.admin.google.com › Browser and MCP) and restart this session."
+    },
+    "agentsLinked": {
+      "title": "This project's own rules, plugins and skills do not apply in this worktree",
+      "description": "{{agent}} does not read an .agents folder that is a link. Kettu copies .agents into a new worktree unless it holds more than 500 files or 10 MB, or is a link out of the project. Start a session in the project folder, or make .agents smaller and start one in a new worktree."
     }
   },
   "grok": {
