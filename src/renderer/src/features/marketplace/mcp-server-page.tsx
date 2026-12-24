@@ -63,6 +63,7 @@ import {
   useMcpState,
   useMcpToolChanges,
 } from './hooks'
+import { isForChosenBots } from '@shared/bot-tools'
 import { cleanItemCopy } from '@shared/marketplace-item'
 import { formatCatalogPublisher } from '@shared/marketplace-discover'
 import { linkFacts, listingLinks } from './item-page-facts'
@@ -71,6 +72,7 @@ import { glideListRows } from './list-glide'
 import { InstalledItemPart } from './item-parts'
 import { VerifiedBadge } from './verified-badge'
 import { McpConnectionStage } from './mcp-connection-stage'
+import { WhoCanUseRow } from './bot-access'
 import { McpSignIn } from './mcp-sign-in'
 import { McpCallsTab, McpLogsTab, McpProjectsChoice, McpRunning } from './mcp-server-tabs'
 import { TerminalManageDialog } from './mcp-terminal'
@@ -272,6 +274,7 @@ export function McpInstalledPage({
       : ''
   const alsoInTerminalChecked = hasTerminalTakeover && server.terminal !== false
 
+  const chosen = isForChosenBots(server)
   const toggleAllAgents = (checked: boolean) => {
     if (checked) {
       void setServerAgents(scope, server.id, 'all')
@@ -601,21 +604,24 @@ export function McpInstalledPage({
       <section className="mx-group">
         <h3>{t('marketplace:redesign.mcpPage.whoCanUse')}</h3>
         <div ref={glideListRows} className="mx-list">
-          <div className="mx-row" data-plain="">
-            <div className="mx-row__text">
-              <b>{t('marketplace:redesign.mcpPage.allAgents')}</b>
-              <small>{t('marketplace:redesign.mcpPage.allAgentsDesc')}</small>
+          <WhoCanUseRow server={server} />
+          {!chosen && (
+            <div className="mx-row" data-plain="">
+              <div className="mx-row__text">
+                <b>{t('marketplace:redesign.mcpPage.allAgents')}</b>
+                <small>{t('marketplace:redesign.mcpPage.allAgentsDesc')}</small>
+              </div>
+              <div className="mx-row__end">
+                <SettingSwitch
+                  label={t('marketplace:redesign.mcpPage.allAgents')}
+                  checked={server.agents === 'all'}
+                  onChange={toggleAllAgents}
+                />
+              </div>
             </div>
-            <div className="mx-row__end">
-              <SettingSwitch
-                label={t('marketplace:redesign.mcpPage.allAgents')}
-                checked={server.agents === 'all'}
-                onChange={toggleAllAgents}
-              />
-            </div>
-          </div>
+          )}
 
-          {server.agents !== 'all' && allAgents.length > 0 && (
+          {server.agents !== 'all' && !chosen && allAgents.length > 0 && (
             <div className="mx-row mx-row--agents" data-plain="">
               <div className="mx-agents">
                 {allAgents.map((agent) => {
