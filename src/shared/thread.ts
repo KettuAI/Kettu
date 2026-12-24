@@ -674,6 +674,10 @@ export interface QueuedPrompt {
    * `'directive'` for active follow-up task instructions (e.g. `send_message`).
    */
   interSessionKind?: InterSessionKind
+  /** Sent with `now`, so it may stop what the agent does. */
+  now?: true
+  /** The entry it had in a turn that was cut off before the agent read it. */
+  steeredEntry?: string
   /**
    * Set while the end of the app kept a message from its agent: the entry it had in the thread.
    * Continuing the session sends it instead of asking the agent to go on.

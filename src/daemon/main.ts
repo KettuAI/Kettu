@@ -54,7 +54,7 @@ import {
   pairHostLink,
 } from './host-cli'
 import { NO_SYSTEM_ENCRYPTION, prepareDataFolder, privateFolder } from './key'
-import { followLogs, parseTime, readLogs, type LogFilter } from './logs'
+import { followLogs, noRecordsText, parseTime, readLogs, type LogFilter } from './logs'
 import { forwardHost, pairDevice, sshTarget } from './pair'
 import { downloadVerifiedPackage, RESUME_CACHE_DIR_NAME } from './package-download'
 import { daemonPart, logsOnlyReport, reportsFolder, submitCliBundle } from './problem-report'
@@ -887,7 +887,11 @@ async function logs(dir: string, command: Extract<Command, { kind: 'logs' }>): P
     since: time(command.since, '--since'),
     until: time(command.until, '--until'),
   }
-  for (const line of await readLogs(dir, filter)) out(line)
+  const records = await readLogs(dir, filter)
+  for (const line of records) out(line)
+  const none = records.length === 0 ? noRecordsText(filter) : null
+  // Not on stdout, which holds records alone.
+  if (none) process.stderr.write(`kettu: ${none}\n`)
   if (!command.follow) return 0
   const stop = new AbortController()
   const abort = (): void => stop.abort()

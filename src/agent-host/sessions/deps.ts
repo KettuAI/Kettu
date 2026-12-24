@@ -1,5 +1,6 @@
 // What the session manager is given: its timings and the parts of the host it calls.
 
+import type { AttentionParts } from '@shared/attention-parts'
 import type { NotificationSoundScenario } from '@shared/notification-sounds'
 import type { RemoteSessionPermission } from '@shared/host-dispatch'
 import type { SessionImportDiscoveryService } from '../session-import/discovery-service'
@@ -232,6 +233,8 @@ export interface SessionEvents {
       changedFiles?: number
       backgroundTasks?: number
       soundScenario?: NotificationSoundScenario
+      /** What the title and body are made of, for a device that writes them itself. */
+      parts?: AttentionParts
     },
   ): void
   /** A native subagent finished a running turn (sound-only cue; emits no OS banner). */

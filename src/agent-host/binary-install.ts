@@ -120,9 +120,9 @@ export interface BinaryInstalls {
    */
   npmPlatformPackages?: readonly string[]
   /**
-   * The npm package does not ship a runnable native executable on Windows (for example, it only
-   * writes a `.cmd` shim for a JS script), so Windows omits npm from offered install and update
-   * plans while still keeping `npm` to recognize and uninstall legacy global installs.
+   * Not every version of the npm package brings a native executable on Windows: older ones only
+   * have a `.cmd` shim for a JS script. Windows therefore offers no npm install, and an npm update
+   * only for a copy that runs as an `.exe`; `npm` still recognizes and uninstalls the others.
    */
   npmUnsupportedOnWindows?: true
   /**
@@ -884,6 +884,39 @@ export function npmPrefixOf(
   return at > 0 ? file.slice(0, at) : null
 }
 
+/** The words after `npm` that update a global package, in the prefix it was installed under. */
+function npmUpdateArgs(
+  installs: BinaryInstalls,
+  prefix?: string | null,
+  version?: string,
+): string[] {
+  return [
+    'install',
+    '-g',
+    ...(prefix ? ['--prefix', prefix] : []),
+    ...(installs.ignoreScripts ? ['--ignore-scripts'] : []),
+    npmSpec(installs, version ?? installs.npmTag ?? 'latest'),
+  ]
+}
+
+/**
+ * The command that brings the native program to an npm install on Windows that has only a `.cmd`
+ * shim, for the user to run; `target` is the file the shim starts. Null for a shim that is not
+ * the one npm wrote in its global prefix, such as a script of the user's own.
+ */
+export function npmShimUpdateCommand(
+  installs: BinaryInstalls,
+  shim: string,
+  target: string,
+): string | null {
+  if (!installs.npm || !installs.npmUnsupportedOnWindows) return null
+  const global = globalInstallOf(target, installs.npm, 'win32')
+  if (global?.manager !== 'npm' || !global.dir) return null
+  const folder = path.win32.resolve(path.win32.dirname(shim)).toLowerCase()
+  if (folder !== path.win32.resolve(global.dir).toLowerCase()) return null
+  return formatCommand({ command: 'npm', args: npmUpdateArgs(installs, global.dir) }, 'win32')
+}
+
 /** How a program is updated: the command shown, and what runs it, or a direct manifest update. */
 export interface UpdatePlan {
   command: string
@@ -1016,14 +1049,10 @@ export async function updatePlan(
       }
     }
     case 'npm': {
-      if (!installs.npm || (platform === 'win32' && installs.npmUnsupportedOnWindows)) return null
-      const args = [
-        'install',
-        '-g',
-        ...(ctx.npmPrefix ? ['--prefix', ctx.npmPrefix] : []),
-        ...(installs.ignoreScripts ? ['--ignore-scripts'] : []),
-        npmSpec(installs, ctx.version ?? installs.npmTag ?? 'latest'),
-      ]
+      if (!installs.npm) return null
+      const native = platform !== 'win32' || /\.exe$/i.test(ctx.program)
+      if (installs.npmUnsupportedOnWindows && !native) return null
+      const args = npmUpdateArgs(installs, ctx.npmPrefix, ctx.version)
       return {
         command: formatCommand({ command: 'npm', args }, platform),
         run: ctx.npm ? { program: ctx.npm, args: [...args, ...NPM_GLOBAL_FLAGS] } : null,

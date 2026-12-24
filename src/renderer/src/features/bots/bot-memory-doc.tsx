@@ -748,7 +748,7 @@ export function BotMemoryDocPage({
                   onClick={() => void submit({ exitOnSuccess: true })}
                 >
                   <span>{target.mode === 'edit' ? t('memory.save') : t('memory.remember')}</span>
-                  <Kbd className="h-4.5 min-w-4.5 rounded-sm bg-[color-mix(in_srgb,var(--primary-foreground)_14%,transparent)] px-1 text-key text-[color-mix(in_srgb,var(--primary-foreground)_70%,transparent)] shadow-none">
+                  <Kbd className="h-4.5 min-w-4.5 rounded-sm bg-[color-mix(in_srgb,currentcolor_14%,transparent)] px-1 text-key text-[color-mix(in_srgb,currentcolor_70%,transparent)] shadow-none">
                     {modLabel}↵
                   </Kbd>
                 </Button>

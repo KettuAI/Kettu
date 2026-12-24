@@ -47,7 +47,7 @@ export const CLI_FILES: CliFiles = {
 }
 
 // npm's and pnpm's shims are under 1 KB; a larger `.cmd` is not one of theirs.
-const SHIM_LIMIT = 64 * 1024
+export const SHIM_LIMIT = 64 * 1024
 
 /** The file an adapter runs for the user's CLI, and the variables that go with it. */
 export interface ResolvedCli {

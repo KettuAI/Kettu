@@ -1356,4 +1356,95 @@ describe('sending a push', () => {
     expect(cut).not.toHaveProperty('actions')
     expect(cut).not.toHaveProperty('quickOptions')
   })
+
+  it('sends what a text is made of beside it, and leaves that out before any of the text', async () => {
+    const actions = { allow: { optionId: 'allow', label: 'Allow' } }
+    const sent = async (
+      event: Extract<PushJob, { type: 'alert' }>['event'],
+      body: string,
+      details = true,
+    ) => {
+      const t = await setup([200], { choices: { ...DEFAULT_CHOICES, details } })
+      t.sender.send({
+        deviceId: 'phone',
+        subject: 's1',
+        type: 'alert',
+        title: 'Build',
+        body,
+        event,
+      })
+      await t.finished
+      return opened(t, t.requests[0]!.body)
+    }
+    const asks = (command: string) => ({
+      kind: 'permission' as const,
+      sessionId: 's1',
+      requestId: 'r1',
+      actions,
+      parts: { kind: 'run' as const, command },
+    })
+    expect(await sent(asks('ls'), 'Wants to run ls')).toMatchObject({
+      body: 'Wants to run ls',
+      actions,
+      parts: { kind: 'run', command: 'ls' },
+    })
+    expect(await sent(asks('ls'), 'Wants to run ls', false)).not.toHaveProperty('parts')
+
+    // Three bytes a character: the text fits once, not twice.
+    const long = '\u4e2d'.repeat(380)
+    const asked = await sent(asks(long), `Wants to run ${long}`)
+    expect(asked).toMatchObject({ body: `Wants to run ${long}`, actions })
+    expect(asked).not.toHaveProperty('parts')
+
+    const ended = await sent(
+      {
+        kind: 'turn-ended',
+        sessionId: 's1',
+        parts: { kind: 'turn-ended', session: 'Build', done: true, reply: long, changedFiles: 2 },
+      },
+      `${long} 2 files changed.`,
+    )
+    expect(ended).toMatchObject({ body: `${long} 2 files changed.` })
+    expect(ended).toHaveProperty('parts', {
+      kind: 'turn-ended',
+      session: 'Build',
+      done: true,
+      changedFiles: 2,
+    })
+  })
+
+  it('leaves what a request is made of out of a Live Activity before it cuts the text', async () => {
+    const sent = async (command: string) => {
+      const t = await setup([200], {
+        target: {
+          apns: { token: DEVICE_TOKEN, environment: 'sandbox' },
+          activity: { update: 'c3'.repeat(32), version: LIVE_ACTIVITY_V2 },
+        },
+      })
+      t.sender.send({
+        deviceId: 'phone',
+        subject: 'activity',
+        type: 'activity',
+        action: 'update',
+        count: 1,
+        sessionId: 's1',
+        title: 'Build',
+        payload: {
+          kind: 'waiting',
+          count: 1,
+          sessionId: 's1',
+          title: 'Build',
+          body: `Wants to run ${command}`,
+          parts: { kind: 'run', command },
+        },
+      })
+      await t.finished
+      return opened(t, t.requests[0]!.body)
+    }
+    expect(await sent('ls')).toMatchObject({ parts: { kind: 'run', command: 'ls' } })
+    const long = '\u4e2d'.repeat(380)
+    const cut = await sent(long)
+    expect(cut).toMatchObject({ body: `Wants to run ${long}` })
+    expect(cut).not.toHaveProperty('parts')
+  })
 })
