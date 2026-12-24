@@ -27,7 +27,7 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { LineCounts } from '@renderer/features/git/rows'
+import { LineCounts } from '@renderer/features/git/parts/counts'
 import { PaneContext, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
 import { isMod } from '@renderer/lib/platform'
 import { setDiffStyle, useDiffStyle, type DiffStyle } from '@renderer/stores/diff-style'

@@ -32,6 +32,9 @@ import {
 } from '@renderer/stores/git'
 import { lastLine, planSync, pushTargetOf, stepOf } from '../sync'
 import { pushNow, runStep } from '../steps'
+import { GitBar } from '../parts/bar'
+import { GitButton } from '../parts/button'
+import { gitButtonClass } from '../parts/button-class'
 import { afterCommit, checkCommit, planCommit } from './commit-selection'
 
 const NO_PATHS: readonly string[] = []
@@ -176,8 +179,8 @@ export function CommitBox({
   const primary: Then = box.andPush && pushable ? 'push' : 'commit'
 
   return (
-    <div className="@container mt-2 mb-1 shrink-0 rounded-2xl bg-card p-2.5 shadow-card">
-      <div className="relative">
+    <GitBar dock="bottom" className="@container p-2.5">
+      <div className="relative rounded-(--git-button-radius) border border-(--git-button-line) bg-(--git-well) focus-within:border-(--focus-ring-color)">
         <Textarea
           ref={textarea}
           value={box.message}
@@ -199,7 +202,7 @@ export function CommitBox({
               void commit(primary)
             }
           }}
-          className="max-h-44 min-h-16 resize-none border-0 bg-transparent py-1 pr-9 pl-1.5 leading-[1.5] shadow-none hover:border-0 focus-visible:shadow-none"
+          className="max-h-44 min-h-16 resize-none border-0 bg-transparent py-1.5 pr-9 pl-2.5 leading-[1.5] shadow-none hover:border-0 focus-visible:shadow-none"
         />
         <Tooltip>
           <TooltipTrigger
@@ -210,7 +213,7 @@ export function CommitBox({
                 aria-label={t('dialog.commit.write')}
                 disabled={ticked.length === 0 || !!busy || writing || changesUnavailable}
                 onClick={() => void write()}
-                className="absolute top-0.5 right-0.5 text-tertiary"
+                className="absolute top-1 right-1 text-tertiary"
               />
             }
           >
@@ -232,28 +235,30 @@ export function CommitBox({
       )}
       <div className="mt-2 flex items-center gap-2">
         <span className="min-w-0 flex-1 truncate text-small text-tertiary">
-          <span className="font-medium text-primary tabular">
-            {t('dialog.commit.filesChosen', { count: total, chosen: ticked.length })}
-          </span>
-          <Kbd className="ml-2 align-middle @max-sm:hidden">{formatShortcut('Mod+Enter')}</Kbd>
+          {/* All of them is what the tab's number says already. */}
+          {ticked.length < total && (
+            <span className="mr-2 text-secondary tabular">
+              {t('dialog.commit.filesChosen', { count: ticked.length, chosen: ticked.length })}
+            </span>
+          )}
+          <Kbd className="align-middle @max-sm:hidden">{formatShortcut('Mod+Enter')}</Kbd>
         </span>
-        <CommitButton
+        <GitButton
           label={t('dialog.commit.commit')}
           busy={busy === 'commit'}
           disabled={reason !== null || !!busy || writing}
           reason={reason}
-          variant="outline"
           onClick={() => void commit('commit')}
         />
         <span className="inline-flex">
-          <CommitButton
+          <GitButton
             label={t('dialog.commit.commitAndPush')}
             icon={Upload04Icon}
             busy={busy === 'push'}
             disabled={reason !== null || !!busy || writing || !pushable}
             reason={reason ?? (pushable ? null : t('pane.box.cannotPush'))}
-            variant="default"
-            joined={prOffer ? 'start' : undefined}
+            primary
+            className={cn(prOffer && 'rounded-r-none')}
             onClick={() => void commit('push')}
           />
           {prOffer && (
@@ -265,7 +270,10 @@ export function CommitBox({
                     size="sm"
                     aria-label={t('pane.box.moreWays')}
                     disabled={reason !== null || !!busy || writing}
-                    className="-ml-px rounded-l-none border-l border-primary-foreground/20 px-1.5"
+                    className={cn(
+                      gitButtonClass(true),
+                      'rounded-l-none border-l-primary-foreground/20 px-1.5',
+                    )}
                   />
                 }
               >
@@ -280,47 +288,6 @@ export function CommitBox({
           )}
         </span>
       </div>
-    </div>
-  )
-}
-
-function CommitButton({
-  label,
-  icon,
-  busy,
-  disabled,
-  reason,
-  variant,
-  joined,
-  onClick,
-}: {
-  label: string
-  icon?: typeof Upload04Icon
-  busy: boolean
-  disabled: boolean
-  reason: string | null
-  variant: 'outline' | 'default'
-  joined?: 'start'
-  onClick: () => void
-}) {
-  const button = (
-    <Button
-      variant={variant}
-      size="sm"
-      disabled={disabled}
-      aria-busy={busy || undefined}
-      onClick={onClick}
-      className={cn(busy && 'disabled:opacity-100', joined && 'rounded-r-none')}
-    >
-      {busy ? <Spinner className="size-3.5" /> : icon && <Glyph icon={icon} size={14} />}
-      {label}
-    </Button>
-  )
-  if (!disabled || !reason) return button
-  return (
-    <Tooltip>
-      <TooltipTrigger render={<span className="inline-flex" />}>{button}</TooltipTrigger>
-      <TooltipContent>{reason}</TooltipContent>
-    </Tooltip>
+    </GitBar>
   )
 }

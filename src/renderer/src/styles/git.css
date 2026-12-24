@@ -1,0 +1,184 @@
+/* The parts the Git pane, the branch popover and the history share (features/git/parts). Two
+   surfaces only: the page, and the window gray of a toolbar or a docked bar, with one line where
+   they meet. */
+
+/* Built from the theme's tokens, on every theme scope, so an installed theme colors them too. */
+:root,
+[data-theme] {
+  --git-bar: light-dark(var(--bg-subtle), color-mix(in srgb, var(--bg-surface) 77%, var(--bg-app)));
+  /* What a field or an outlined button is filled with on the gray. */
+  --git-well: var(--bg-raised);
+  --git-line: rgb(from var(--fill-ink) r g b / 9%);
+  --git-button-line: rgb(from var(--fill-ink) r g b / 15%);
+  /* The selected row while its list has the focus, and while it has not. */
+  --git-select: light-dark(
+    rgb(from var(--control-on) r g b / 14%),
+    rgb(from var(--control-on) r g b / 24%)
+  );
+  --git-select-idle: light-dark(
+    rgb(from var(--fill-ink) r g b / 7.5%),
+    rgb(from var(--fill-ink) r g b / 10%)
+  );
+}
+
+.kg-bar {
+  flex: none;
+  background: var(--git-bar);
+}
+.kg-bar[data-dock='top'] {
+  border-bottom: var(--git-line-width) solid var(--git-line);
+}
+.kg-bar[data-dock='bottom'] {
+  border-top: var(--git-line-width) solid var(--git-line);
+}
+
+/* A list: its rows sit on one hover fill, and the selected one is blue only while the list has
+   the focus and the window is the one in front. */
+.kg-list {
+  --glide-fill-bg: var(--bg-hover);
+  position: relative;
+  isolation: isolate;
+}
+.kg-row {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: calc(8px * var(--spacing-scale));
+  min-width: 0;
+  height: var(--git-row-height);
+  padding-inline: calc(8px * var(--spacing-scale));
+  border-radius: var(--git-row-radius);
+  user-select: none;
+}
+.kg-row[data-selected] {
+  background: var(--git-select-idle);
+}
+.kg-list:focus-within .kg-row[data-selected] {
+  background: var(--git-select);
+}
+:root[data-window-unfocused] .kg-list .kg-row[data-selected] {
+  background: var(--git-select-idle);
+}
+.kg-row__main {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: calc(8px * var(--spacing-scale));
+  min-width: 0;
+  height: 100%;
+  text-align: start;
+  outline: none;
+}
+/* The row's selection is its focus mark, so the button in it draws no ring of its own. */
+.kg-row:has(> .kg-row__main:focus-visible):not([data-selected]) {
+  background: var(--bg-hover);
+}
+/* The counts and the actions share one cell as wide as the wider, so a hover moves no text. */
+.kg-row__end {
+  display: grid;
+  flex: none;
+  align-items: center;
+  justify-items: end;
+}
+.kg-row__end > * {
+  grid-area: 1 / 1;
+}
+.kg-row__actions {
+  display: flex;
+  min-width: calc(var(--kg-actions, 0) * var(--control-height-sm));
+  justify-content: flex-end;
+  opacity: 0;
+}
+.kg-row:is(:hover, :has(:focus-visible), [data-actions]) .kg-row__actions {
+  opacity: 1;
+}
+.kg-row:is(:hover, :has(:focus-visible), [data-actions])
+  .kg-row__actions:not(:empty)
+  + .kg-row__counts {
+  opacity: 0;
+}
+.kg-row__counts {
+  pointer-events: none;
+}
+
+/* A section's name over its rows. */
+.kg-section {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-height: calc(24px * var(--ui-scale));
+  padding-inline: calc(8px * var(--spacing-scale));
+  font-size: var(--text-caption);
+  font-weight: var(--weight-semibold);
+  color: var(--text-secondary);
+}
+
+/* The header: 44 px of branch and sync over 36 px of views, whatever state the branch is in. */
+.kg-head {
+  height: calc(80px * var(--ui-scale));
+}
+.kg-head__top {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--spacing-scale));
+  height: calc(44px * var(--ui-scale));
+  padding-inline: calc(10px * var(--spacing-scale));
+}
+.kg-head__views {
+  display: flex;
+  align-items: flex-start;
+  gap: calc(4px * var(--spacing-scale));
+  height: calc(36px * var(--ui-scale) - var(--git-line-width));
+  padding-inline: calc(10px * var(--spacing-scale));
+}
+.kg-head__place {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: stretch;
+  min-width: 0;
+  height: calc(28px * var(--ui-scale));
+  border: var(--git-line-width) solid var(--git-button-line);
+  border-radius: var(--git-button-radius);
+  background: var(--git-well);
+  color: var(--text-primary);
+  overflow: clip;
+}
+.kg-head__place > * + * {
+  border-inline-start: var(--git-line-width) solid var(--git-button-line);
+}
+.kg-head__pick {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-width: 0;
+  padding-inline: calc(9px * var(--spacing-scale));
+  font-size: var(--text-control);
+  font-weight: var(--weight-semibold);
+  outline: none;
+}
+.kg-head__pick:is(button):is(:hover, [aria-expanded='true']) {
+  background: var(--bg-hover);
+}
+.kg-head__pick:focus-visible {
+  background: var(--bg-selected);
+}
+.kg-head__pick[data-part='repo'] {
+  max-width: 45%;
+  flex-shrink: 0.5;
+}
+.kg-head .kg-tabs[data-slot] {
+  height: calc(28px * var(--ui-scale));
+}
+
+/* What stopped, in one line under the header, with the one button that gets past it. */
+.kg-notice {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--spacing-scale));
+  padding: calc(8px * var(--spacing-scale)) calc(10px * var(--spacing-scale))
+    calc(8px * var(--spacing-scale)) calc(14px * var(--spacing-scale));
+  font-size: var(--text-control);
+  color: var(--text-primary);
+}

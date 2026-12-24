@@ -732,18 +732,28 @@ async function readOperation(gitDir: string): Promise<GitStatus['operation']> {
     has('CHERRY_PICK_HEAD'),
     has('REVERT_HEAD'),
   ])
-  if (rebaseMerge) return rebase(await readStep(gitDir, 'rebase-merge', 'msgnum', 'end'))
+  if (rebaseMerge) return readRebase(gitDir, 'rebase-merge', 'msgnum', 'end')
   // rebase-apply is also where `git am` keeps its state, which is not an operation we show.
-  if (rebaseApply && !applying)
-    return rebase(await readStep(gitDir, 'rebase-apply', 'next', 'last'))
+  if (rebaseApply && !applying) return readRebase(gitDir, 'rebase-apply', 'next', 'last')
   if (merge) return { kind: 'merge' }
   if (cherryPick) return { kind: 'cherry-pick' }
   if (revert) return { kind: 'revert' }
   return null
 }
 
-function rebase(step: [number, number] | undefined): GitStatus['operation'] {
-  return step ? { kind: 'rebase', step } : { kind: 'rebase' }
+async function readRebase(
+  gitDir: string,
+  dir: string,
+  currentFile: string,
+  totalFile: string,
+): Promise<GitStatus['operation']> {
+  const [step, headName] = await Promise.all([
+    readStep(gitDir, dir, currentFile, totalFile),
+    readFile(join(gitDir, dir, 'head-name'), 'utf8').catch(() => ''),
+  ])
+  // A rebase of a detached head writes "detached HEAD" there.
+  const branch = /^refs\/heads\/(.+)$/.exec(headName.trim())?.[1]
+  return { kind: 'rebase', ...(step && { step }), ...(branch && { branch }) }
 }
 
 async function readStep(

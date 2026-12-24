@@ -170,11 +170,9 @@ export function BranchTrayLink({
 }
 
 function branchLabel(status: GitStatus, t: TFunction<'git'>): string {
-  if (status.head.detached) {
-    return t('status.detachedAt', { ref: status.head.oid?.slice(0, 7) ?? 'HEAD' })
-  }
+  if (status.head.detached && !status.operation?.branch) return branchName(status)
   if (!status.head.oid && !status.head.branch) return t('popover.unborn')
-  return t('status.branch', { name: status.head.branch ?? '' })
+  return t('status.branch', { name: branchName(status) })
 }
 
 const RUNNING_KEY = {
@@ -211,10 +209,8 @@ function BranchSummary({ status }: { status: GitStatus }) {
       ) : (
         <>
           {/* The name truncates first. */}
-          <span className="kettu-branch__name" title={head.branch ?? undefined}>
-            {head.detached
-              ? (head.oid?.slice(0, 7) ?? 'HEAD')
-              : middleTruncate(head.branch ?? 'HEAD', 28)}
+          <span className="kettu-branch__name" title={branchName(status)}>
+            {middleTruncate(branchName(status), 28)}
           </span>
           {unborn && !head.detached && (
             <span className="kettu-branch__dim">{t('status.noCommits')}</span>
