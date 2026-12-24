@@ -33,7 +33,7 @@ import {
 import { findProjectForRepoPath } from '@renderer/stores/project-repos'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { BranchSwitcher } from './branch-switcher'
+import { BranchSwitcherPopover } from './switcher'
 import { useDialogReturn } from './dialog-focus'
 import { openGitPane, type OpenGitPane } from './pane/open-pane'
 import { LineCounts } from './parts/counts'
@@ -209,7 +209,10 @@ export function BranchTrayLink({
                 status={status}
                 pr={pr}
                 onClose={() => setOpen(null)}
-                onSwitch={() => setOpen('switch')}
+                onSwitch={() => {
+                  handedOff.current = true
+                  setOpen('switch')
+                }}
                 onHandOff={handOff}
                 onOpenPane={openPane}
               />
@@ -217,10 +220,12 @@ export function BranchTrayLink({
           </LinkSessionContext>
         </PopoverContent>
       </Popover>
-      <BranchSwitcher
+      <BranchSwitcherPopover
         status={status}
         open={open === 'switch'}
         anchor={trigger}
+        side="top"
+        sideOffset={8}
         onOpenChange={(next) => setOpen(next ? 'switch' : null)}
       />
     </>

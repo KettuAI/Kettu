@@ -1,18 +1,31 @@
-import { useEffect, useRef, useState, type RefObject } from 'react'
-import { ArrowDown01Icon, SparklesIcon, Upload04Icon } from '@hugeicons/core-free-icons'
+import {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type KeyboardEvent,
+  type Ref,
+} from 'react'
+import {
+  ArrowDown01Icon,
+  GitPullRequestIcon,
+  SparklesIcon,
+  Upload04Icon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ChangedFile, GitStatus } from '@shared/git'
 import { Button } from '@renderer/components/ui/button'
+import { Checkbox } from '@renderer/components/ui/checkbox'
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
-import { Kbd } from '@renderer/components/ui/kbd'
-import { Spinner } from '@renderer/components/ui/spinner'
-import { Textarea } from '@renderer/components/ui/textarea'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -25,44 +38,70 @@ import {
   generateCommitMessage,
   ghStateOf,
   refreshGitProject,
-  setLeftOut,
   setGitPaneTab,
+  setLeftOut,
   updateCommitBox,
   useGitStore,
 } from '@renderer/stores/git'
-import { lastLine, planSync, pushTargetOf, stepOf } from '../sync'
-import { pushNow, runStep } from '../steps'
 import { GitBar } from '../parts/bar'
-import { GitButton } from '../parts/button'
+import { GitButton, GitIconButton } from '../parts/button'
 import { gitButtonClass } from '../parts/button-class'
-import { afterCommit, checkCommit, planCommit } from './commit-selection'
+import { pushNow, runStep } from '../steps'
+import { lastLine, planSync, pushTargetOf, stepOf } from '../sync'
+import {
+  afterCommit,
+  checkCommit,
+  leftOutExcept,
+  planCommit,
+  type TickState,
+} from './commit-selection'
 
 const NO_PATHS: readonly string[] = []
 
 /** What a commit does once it is made: nothing, a push, or a push and the pull request page. */
 type Then = 'commit' | 'push' | 'pullRequest'
 
+export interface CommitBoxHandle {
+  focus: () => void
+  submit: (then: 'commit' | 'push') => void
+}
+
+/** Splits a raw commit message into its first summary line and optional description body. */
+function splitCommitMessage(raw: string): { subject: string; body: string } {
+  if (!raw) return { subject: '', body: '' }
+  const normalized = raw.replace(/\r\n/g, '\n')
+  const nl = normalized.indexOf('\n')
+  if (nl < 0) return { subject: normalized, body: '' }
+  const subject = normalized.slice(0, nl)
+  let rest = normalized.slice(nl + 1)
+  if (rest.startsWith('\n')) rest = rest.slice(1)
+  return { subject, body: rest }
+}
+
+/** Joins subject and optional description back into a standard Git commit message. */
+function joinCommitMessage(subject: string, body: string): string {
+  if (!body) return subject
+  return `${subject}\n\n${body}`
+}
+
 /**
- * 位于变更文件列表下方的提交输入框与提交操作按钮。
- * 仅当用户显式点击右上角生成按钮时才请求生成提交信息，打开面板或切换仓库时不自动发起请求。
+ * Edge-to-edge bottom dock holding the commit summary + description inputs, AI draft action,
+ * select-all / selected-count checkbox, and split Commit button.
  */
 export function CommitBox({
+  ref,
   status,
   files,
   changesError = null,
   panel,
-  textarea,
-  repoName,
 }: {
+  ref?: Ref<CommitBoxHandle>
   status: GitStatus
   /** Every changed file, null while they load. */
   files: readonly ChangedFile[] | null
   /** Non-null when the latest `git.changes` load failed, pausing list-dependent commit actions. */
   changesError?: string | null
   panel: string
-  textarea: RefObject<HTMLTextAreaElement | null>
-  /** Active repository name shown in placeholder for multi-repository projects. */
-  repoName?: string | null
 }) {
   const { t } = useTranslation('git')
   const { projectPath } = status
@@ -75,6 +114,8 @@ export function CommitBox({
   const busy = busyState?.projectPath === projectPath ? busyState.then : null
   const { writing, problem } = box
   const alive = useRef(true)
+  const subjectRef = useRef<HTMLInputElement>(null)
+  const bodyRef = useRef<HTMLTextAreaElement>(null)
   useEffect(() => {
     alive.current = true
     return () => {
@@ -88,6 +129,7 @@ export function CommitBox({
   const prOffer =
     pushable && !pr && !!status.remote?.github && gh === 'ready' && status.defaultBranch !== null
   const message = box.message.trim()
+  const { subject, body } = splitCommitMessage(box.message)
   const commitPlan = planCommit({
     files,
     changesError,
@@ -98,11 +140,21 @@ export function CommitBox({
   })
   const { ticked, total } = commitPlan
   const changesUnavailable = !files || changesError !== null
+  const tickState: TickState =
+    ticked.length === 0 ? 'none' : ticked.length === total ? 'all' : 'some'
 
-  // 打开 Git 面板或切换仓库时清理陈旧的生成/提交报错，不自动触发生成请求。
+  // Clear stale draft/commit errors when opening the pane or switching repositories.
   useEffect(() => {
     clearCommitBoxProblem(projectPath)
   }, [projectPath])
+
+  // Auto-fit description textarea height to its content up to its CSS max-height.
+  useLayoutEffect(() => {
+    const el = bodyRef.current
+    if (!el) return
+    el.style.height = '0px'
+    el.style.height = `${Math.max(18, el.scrollHeight)}px`
+  }, [body])
 
   const write = async (): Promise<void> => {
     if (busy || changesUnavailable || commitPlan.paths.length === 0) return
@@ -123,170 +175,289 @@ export function CommitBox({
             : commitPlan.blockReason === 'running'
               ? t('sync.waiting')
               : null
-  const commit = async (then: Then): Promise<void> => {
-    if (!commitPlan.canCommit || busy || writing || !files || changesError !== null) return
-    setBusyState({ projectPath, then })
-    updateCommitBox(projectPath, { problem: null })
-    const settle = (): void => {
-      if (alive.current) {
-        setBusyState((prev) => (prev?.projectPath === projectPath ? null : prev))
+
+  const commit = useCallback(
+    async (then: Then): Promise<void> => {
+      if (!commitPlan.canCommit || busy || writing || !files || changesError !== null) return
+      if (then !== 'commit' && !pushable) return
+      setBusyState({ projectPath, then })
+      updateCommitBox(projectPath, { problem: null })
+      const settle = (): void => {
+        if (alive.current) {
+          setBusyState((prev) => (prev?.projectPath === projectPath ? null : prev))
+        }
       }
-    }
-    const refuse = (why: string): void => {
-      settle()
-      updateCommitBox(projectPath, { problem: why })
-    }
-    const leftOutNow = (): readonly string[] =>
-      useGitStore.getState().leftOut[projectPath] ?? NO_PATHS
-    // Another git client or an agent may have staged, renamed or undone files since the list was
-    // read, so what the user saw ticked is checked against the changes as they are now.
-    let now: ChangedFile[]
-    try {
-      now = await host('git.changes', { projectPath })
-    } catch (failure) {
-      refuse(errorMessage(failure))
-      return
-    }
-    const check = checkCommit(ticked, now, leftOutNow())
-    if (check.kind !== 'ok') {
-      refuse(
-        check.kind === 'split'
-          ? t('pane.box.splitPath', { path: check.path })
-          : t('pane.box.filesChanged'),
+      const refuse = (why: string): void => {
+        settle()
+        updateCommitBox(projectPath, { problem: why })
+      }
+      const leftOutNow = (): readonly string[] =>
+        useGitStore.getState().leftOut[projectPath] ?? NO_PATHS
+      // Another git client or an agent may have staged, renamed or undone files since the list was
+      // read, so what the user saw ticked is checked against the changes as they are now.
+      let now: ChangedFile[]
+      try {
+        now = await host('git.changes', { projectPath })
+      } catch (failure) {
+        refuse(errorMessage(failure))
+        return
+      }
+      const check = checkCommit(ticked, now, leftOutNow())
+      if (check.kind !== 'ok') {
+        refuse(
+          check.kind === 'split'
+            ? t('pane.box.splitPath', { path: check.path })
+            : t('pane.box.filesChanged'),
+        )
+        refreshGitProject(projectPath)
+        return
+      }
+      const { paths } = check
+      const done = await runStep(
+        projectPath,
+        { kind: 'commit', message, paths },
+        { quietFailure: true, noNext: then !== 'commit' },
       )
-      refreshGitProject(projectPath)
-      return
-    }
-    const { paths } = check
-    const done = await runStep(
+      settle()
+      if (!done) {
+        updateCommitBox(projectPath, {
+          problem: useGitStore.getState().failed[projectPath]?.log ?? '',
+        })
+        return
+      }
+      updateCommitBox(projectPath, { ...EMPTY_BOX })
+      setLeftOut(projectPath, afterCommit(now, leftOutNow(), paths))
+      if (then !== 'commit') void pushNow(projectPath)
+      if (then === 'pullRequest') setGitPaneTab(panel, 'pr')
+    },
+    [
+      commitPlan.canCommit,
+      busy,
+      writing,
+      files,
+      changesError,
+      pushable,
       projectPath,
-      { kind: 'commit', message, paths },
-      { quietFailure: true, noNext: then !== 'commit' },
-    )
-    settle()
-    if (!done) {
-      updateCommitBox(projectPath, {
-        problem: useGitStore.getState().failed[projectPath]?.log ?? '',
-      })
-      return
-    }
-    updateCommitBox(projectPath, { ...EMPTY_BOX })
-    setLeftOut(projectPath, afterCommit(now, leftOutNow(), paths))
-    if (then !== 'commit') void pushNow(projectPath)
-    if (then === 'pullRequest') setGitPaneTab(panel, 'pr')
-  }
-  // Mod+Enter does what the box was opened for: a commit, Commit and push, or Commit, push and PR.
+      ticked,
+      message,
+      panel,
+      t,
+    ],
+  )
+
   const primary: Then =
     box.andPr && prOffer ? 'pullRequest' : box.andPush && pushable ? 'push' : 'commit'
 
+  useImperativeHandle(
+    ref,
+    () => ({
+      focus: () => subjectRef.current?.focus(),
+      submit: (then) => void commit(then === 'push' ? 'push' : primary),
+    }),
+    [commit, primary],
+  )
+
+  const handleShortcutKeyDown = (event: KeyboardEvent<HTMLElement>): boolean => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return false
+    if (event.key === 'Enter' && isMod(event)) {
+      event.preventDefault()
+      event.stopPropagation()
+      void commit(event.shiftKey ? 'push' : primary)
+      return true
+    }
+    return false
+  }
+
+  const handleSubjectKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
+    if (handleShortcutKeyDown(event)) return
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return
+    if (event.key === 'Enter' || event.key === 'ArrowDown') {
+      event.preventDefault()
+      const el = bodyRef.current
+      if (el) {
+        el.focus()
+        el.setSelectionRange(0, 0)
+      }
+    }
+  }
+
+  const handleSubjectPaste = (event: ClipboardEvent<HTMLInputElement>): void => {
+    const text = event.clipboardData.getData('text/plain')
+    if (!text.includes('\n') && !text.includes('\r')) return
+    event.preventDefault()
+    const input = event.currentTarget
+    const start = input.selectionStart ?? subject.length
+    const end = input.selectionEnd ?? subject.length
+    const pasted = text.replace(/\r\n/g, '\n')
+    const nl = pasted.indexOf('\n')
+    const firstLine = pasted.slice(0, nl)
+    let rest = pasted.slice(nl + 1)
+    if (rest.startsWith('\n')) rest = rest.slice(1)
+    const nextSubject = `${subject.slice(0, start)}${firstLine}${subject.slice(end)}`
+    const nextBody = body ? `${rest}\n${body}` : rest
+    editCommitBoxMessage(projectPath, joinCommitMessage(nextSubject, nextBody))
+  }
+
+  const handleBodyKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
+    if (handleShortcutKeyDown(event)) return
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return
+    const el = event.currentTarget
+    if (
+      event.key === 'Backspace' &&
+      el.selectionStart === 0 &&
+      el.selectionEnd === 0 &&
+      body === ''
+    ) {
+      event.preventDefault()
+      const sub = subjectRef.current
+      if (sub) {
+        sub.focus()
+        sub.setSelectionRange(sub.value.length, sub.value.length)
+      }
+      return
+    }
+    if (
+      event.key === 'ArrowUp' &&
+      el.selectionStart === el.selectionEnd &&
+      !body.slice(0, el.selectionStart).includes('\n')
+    ) {
+      event.preventDefault()
+      subjectRef.current?.focus()
+    }
+  }
+
+  const handleToggleAll = (): void => {
+    if (!files || changesError !== null) return
+    setLeftOut(projectPath, leftOutExcept(files, tickState === 'all' ? [] : null))
+  }
+
+  const draftReason =
+    ticked.length === 0 ? t('pane.box.tickFiles') : changesUnavailable ? t('pane.stale') : null
+
   return (
-    <GitBar dock="bottom" className="@container p-2.5">
-      <div className="relative rounded-(--git-button-radius) border border-(--git-button-line) bg-(--git-well) focus-within:border-(--focus-ring-color)">
-        <Textarea
-          ref={textarea}
-          value={box.message}
-          rows={3}
+    <GitBar dock="bottom" data-git-commit-box="" className="kg-commit">
+      <div
+        className="kg-commit__well"
+        onMouseDown={(event) => {
+          if (event.target !== event.currentTarget) return
+          event.preventDefault()
+          if (subject) bodyRef.current?.focus()
+          else subjectRef.current?.focus()
+        }}
+      >
+        <input
+          ref={subjectRef}
+          type="text"
+          value={subject}
           readOnly={writing}
           aria-label={t('dialog.commit.message')}
-          placeholder={
-            writing
-              ? t('dialog.commit.writing')
-              : repoName
-                ? t('dialog.commit.placeholderForRepo', { name: repoName })
-                : t('dialog.commit.placeholder')
+          placeholder={writing ? t('dialog.commit.writing') : t('dialog.commit.subjectPlaceholder')}
+          onChange={(event) =>
+            editCommitBoxMessage(projectPath, joinCommitMessage(event.target.value, body))
           }
-          onChange={(event) => editCommitBoxMessage(projectPath, event.target.value)}
-          onKeyDown={(event) => {
-            if (event.nativeEvent.isComposing || event.keyCode === 229) return
-            if (event.key === 'Enter' && isMod(event)) {
-              event.preventDefault()
-              void commit(primary)
-            }
-          }}
-          className="max-h-44 min-h-16 resize-none border-0 bg-transparent py-1.5 pr-9 pl-2.5 leading-[1.5] shadow-none hover:border-0 focus-visible:shadow-none"
+          onPaste={handleSubjectPaste}
+          onKeyDown={handleSubjectKeyDown}
+          className="kg-commit__subject"
         />
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                variant="quiet"
-                size="icon-xs"
-                aria-label={t('dialog.commit.write')}
-                disabled={ticked.length === 0 || !!busy || writing || changesUnavailable}
-                onClick={() => void write()}
-                className="absolute top-1 right-1 text-tertiary"
-              />
-            }
-          >
-            {writing ? <Spinner className="size-3.5" /> : <Glyph icon={SparklesIcon} size={14} />}
-          </TooltipTrigger>
-          <TooltipContent>
-            {writing ? t('dialog.commit.writing') : t('dialog.commit.write')}
-          </TooltipContent>
-        </Tooltip>
+        <textarea
+          ref={bodyRef}
+          rows={1}
+          value={body}
+          readOnly={writing}
+          aria-label={t('dialog.commit.description')}
+          placeholder={subject && !writing ? t('dialog.commit.descriptionPlaceholder') : undefined}
+          onChange={(event) =>
+            editCommitBoxMessage(projectPath, joinCommitMessage(subject, event.target.value))
+          }
+          onKeyDown={handleBodyKeyDown}
+          className="kg-commit__body"
+        />
+        <div className="kg-commit__draft">
+          <GitIconButton
+            inRow
+            icon={SparklesIcon}
+            label={writing ? t('dialog.commit.writing') : t('dialog.commit.write')}
+            busy={writing}
+            disabled={ticked.length === 0 || !!busy || changesUnavailable}
+            reason={draftReason}
+            onClick={() => void write()}
+          />
+        </div>
       </div>
       {problem !== null && (
         <p
           role="alert"
           title={problem}
-          className="mt-1 px-1.5 text-small leading-normal text-danger [overflow-wrap:anywhere]"
+          className="mt-1.5 px-1 text-small leading-normal text-danger [overflow-wrap:anywhere]"
         >
           {lastLine(problem)}
         </p>
       )}
-      <div className="mt-2 flex items-center gap-2">
-        <span className="min-w-0 flex-1 truncate text-small text-tertiary">
-          {/* All of them is what the tab's number says already. */}
-          {ticked.length < total && (
-            <span className="mr-2 text-secondary tabular">
-              {t('dialog.commit.filesChosen', { count: ticked.length, chosen: ticked.length })}
-            </span>
-          )}
-          <Kbd className="align-middle @max-sm:hidden">{formatShortcut('Mod+Enter')}</Kbd>
-        </span>
-        <GitButton
-          label={t('dialog.commit.commit')}
-          busy={busy === 'commit'}
-          disabled={reason !== null || !!busy || writing}
-          reason={reason}
-          onClick={() => void commit('commit')}
-        />
-        <span className="inline-flex">
-          <GitButton
-            label={t('dialog.commit.commitAndPush')}
-            icon={Upload04Icon}
-            busy={busy === 'push'}
-            disabled={reason !== null || !!busy || writing || !pushable}
-            reason={reason ?? (pushable ? null : t('pane.box.cannotPush'))}
-            primary
-            className={cn(prOffer && 'rounded-r-none')}
-            onClick={() => void commit('push')}
+      <div className="kg-commit__foot">
+        <label className="inline-flex min-w-0 cursor-default items-center gap-1.75 select-none">
+          <Checkbox
+            checked={tickState === 'all'}
+            indeterminate={tickState === 'some'}
+            disabled={total === 0 || changesUnavailable}
+            aria-label={t('pane.changes.tickAll')}
+            onCheckedChange={handleToggleAll}
+            className="kg-ck"
           />
-          {prOffer && (
-            <DropdownMenu>
-              <DropdownMenuTrigger
-                render={
-                  <Button
-                    variant="default"
-                    size="sm"
-                    aria-label={t('pane.box.moreWays')}
-                    disabled={reason !== null || !!busy || writing}
-                    className={cn(
-                      gitButtonClass(true),
-                      'rounded-l-none border-l-primary-foreground/20 px-1.5',
-                    )}
-                  />
-                }
-              >
-                <Glyph icon={ArrowDown01Icon} size={12} />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-64">
-                <DropdownMenuItem onClick={() => void commit('pullRequest')}>
-                  {t('pane.box.commitPushAndPr')}
+          <span className="truncate text-ui text-secondary tabular">
+            {tickState === 'some'
+              ? t('dialog.commit.filesChosen', { count: ticked.length, chosen: ticked.length })
+              : t('pane.changes.selectAll')}
+          </span>
+        </label>
+        <span className="flex-1" />
+        <span className="kg-split">
+          <GitButton
+            primary
+            label={t(primary === 'push' ? 'dialog.commit.commitAndPush' : 'dialog.commit.commit')}
+            busy={busy !== null}
+            disabled={reason !== null || !!busy || writing}
+            reason={reason}
+            tip={formatShortcut('Mod+Enter')}
+            className="rounded-r-none"
+            onClick={() => void commit(primary)}
+          />
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  variant="default"
+                  size="sm"
+                  aria-label={t('pane.box.moreWays')}
+                  disabled={reason !== null || !!busy || writing}
+                  className={cn(
+                    gitButtonClass(true),
+                    'kg-split__caret rounded-l-none border-l-0 px-1.5',
+                  )}
+                />
+              }
+            >
+              <Glyph icon={ArrowDown01Icon} size={12} />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-60">
+              {primary === 'push' ? (
+                <DropdownMenuItem onClick={() => void commit('commit')}>
+                  <span className="flex-1 truncate">{t('dialog.commit.commit')}</span>
                 </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          )}
+              ) : (
+                <DropdownMenuItem disabled={!pushable} onClick={() => void commit('push')}>
+                  <Glyph icon={Upload04Icon} />
+                  <span className="flex-1 truncate">{t('dialog.commit.commitAndPush')}</span>
+                  <DropdownMenuShortcut>{formatShortcut('Shift+Mod+Enter')}</DropdownMenuShortcut>
+                </DropdownMenuItem>
+              )}
+              {prOffer && (
+                <DropdownMenuItem onClick={() => void commit('pullRequest')}>
+                  <Glyph icon={GitPullRequestIcon} />
+                  <span className="flex-1 truncate">{t('pane.box.commitPushAndPr')}</span>
+                </DropdownMenuItem>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
         </span>
       </div>
     </GitBar>

@@ -65,7 +65,7 @@ afterEach(() => {
   cleanup()
 })
 
-it('keeps one stash bar across tab, repository and status changes', async () => {
+it('keeps one commit box across tab, repository and status changes', async () => {
   seedStores()
   useGitStore.setState({ status: { [APP]: status(APP), [SITE]: status(SITE) } })
   const guard = mountGuard()
@@ -77,29 +77,28 @@ it('keeps one stash bar across tab, repository and status changes', async () => 
   try {
     const { container, rerender } = render(pane(APP), guard.rootOptions)
     await settle()
-    const bars = () => container.querySelectorAll('[data-git-stash]').length
-    expect(bars()).toBe(1)
-    // Without the commit box beside it the bar never piled up, so the test would prove nothing.
-    expect(container.querySelector('textarea')).not.toBeNull()
+    const boxes = () => container.querySelectorAll('[data-git-commit-box]').length
+    expect(boxes()).toBe(1)
+    expect(container.querySelector('[data-git-stash]')).toBeNull()
 
     for (const tab of ['history', 'pr'] as const) {
       act(() => setGitPaneTab('panel', tab))
       await settle()
-      expect(bars()).toBe(0)
+      expect(boxes()).toBe(0)
       act(() => setGitPaneTab('panel', 'changes'))
       await settle()
-      expect(bars()).toBe(1)
+      expect(boxes()).toBe(1)
     }
 
     for (const path of [SITE, APP]) {
       rerender(pane(path))
       await settle()
-      expect(bars()).toBe(1)
+      expect(boxes()).toBe(1)
     }
 
     act(() => useGitStore.setState((s) => ({ status: { ...s.status, [APP]: status(APP, 2) } })))
     await settle()
-    expect(bars()).toBe(1)
+    expect(boxes()).toBe(1)
     guard.expectNoCrash('Git pane')
   } finally {
     guard.restore()

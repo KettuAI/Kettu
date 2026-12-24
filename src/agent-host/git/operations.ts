@@ -11,6 +11,7 @@ import {
   isValidTagName,
   type ChangedFile,
   type ChangeTarget,
+  type GitStatus,
   type PullRequest,
   type RepositoryVisibility,
 } from '@shared/git'
@@ -94,9 +95,16 @@ function checkTagName(tag: string): string {
   return tag
 }
 
-/** Runs `git init` in `cwd` to create a new repository. */
-export function initRepository(exec: Exec, cwd: string): Promise<string> {
-  return run(exec, cwd, 'git', ['init'], INIT_TIMEOUT_MS)
+/** Runs `git init` in `status.projectPath` after verifying it is not already a repository. */
+export async function initRepository(exec: Exec, status: GitStatus): Promise<string> {
+  if (status.repo) throw new Error(t('git.alreadyRepository'))
+  try {
+    await lstat(join(status.projectPath, '.git'))
+    throw new Error(t('git.alreadyRepository'))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error
+  }
+  return run(exec, status.projectPath, 'git', ['init'], INIT_TIMEOUT_MS)
 }
 
 /** Switches to a local branch, never one made from a remote's, or creates one from HEAD. */

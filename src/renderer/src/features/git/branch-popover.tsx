@@ -210,11 +210,7 @@ export function BranchPopover({
             )}
             {showContinue && <ContinueSection status={status} />}
             {showDetached && (
-              <DetachedSection
-                projectPath={status.projectPath}
-                primary={step.kind === 'noBranch'}
-                onClose={onClose}
-              />
+              <DetachedSection primary={step.kind === 'noBranch'} onSwitch={onSwitch} />
             )}
             {showBlocked && <BlockedSection status={status} step={step} />}
             {!hasAnySection && (
@@ -1034,29 +1030,13 @@ function ContinueSection({ status }: { status: GitStatus }) {
   )
 }
 
-function DetachedSection({
-  projectPath,
-  primary,
-  onClose,
-}: {
-  projectPath: string
-  primary: boolean
-  onClose: () => void
-}) {
+function DetachedSection({ primary, onSwitch }: { primary: boolean; onSwitch: () => void }) {
   const { t } = useTranslation('git')
   return (
     <section className="kg-pop__sec">
       <div className="kg-pop__sh">
         <span className="min-w-0 flex-1 truncate text-primary">{t('reason.noBranch')}</span>
-        <GitButton
-          inRow
-          primary={primary}
-          label={t('popover.newBranch')}
-          onClick={() => {
-            onClose()
-            openGitDialog(projectPath, { kind: 'newBranch' })
-          }}
-        />
+        <GitButton inRow primary={primary} label={t('popover.newBranch')} onClick={onSwitch} />
       </div>
     </section>
   )

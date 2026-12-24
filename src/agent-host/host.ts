@@ -12561,8 +12561,21 @@ export class AgentHost {
         this.gitProjectCall(projectPath, (g, p) => g.branches(p)),
       'git.graph': ({ projectPath, limit, skip, head }) =>
         this.gitProjectCall(projectPath, (g, p) => g.graph(p, { limit, skip, head })),
-      'git.switchBranch': ({ projectPath, branch, create }) =>
-        this.gitProjectCall(projectPath, (g, p) => g.switchBranch(p, branch, create)),
+      'git.switchBranch': ({ projectPath, branch, create, ...options }) =>
+        this.gitProjectCall(projectPath, (g, p) => g.switchBranch(p, branch, create, options)),
+      'git.createBranchWorktree': ({ projectPath, ...params }) =>
+        this.gitProjectCall(projectPath, (g, p) =>
+          g.createBranchWorktree(p, {
+            ...params,
+            createWorktree: (repoRoot, branch, base) =>
+              this.worktrees.create(repoRoot, {
+                branch,
+                base,
+                singleRepository: true,
+                text: branch,
+              }),
+          }),
+        ),
       'git.publishBranch': ({ projectPath, remote, tags }) =>
         this.gitProjectCall(projectPath, (g, p) => g.publishBranch(p, remote, tags)),
       'git.commitChanges': ({ projectPath, message, paths }) =>

@@ -27,7 +27,7 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { currentComposerTarget } from '@renderer/features/files/mention-lines'
 import { BranchPopover } from '@renderer/features/git/branch-popover'
-import { BranchSwitcher } from '@renderer/features/git/branch-switcher'
+import { BranchSwitcherPopover } from '@renderer/features/git/switcher'
 import { openGitPane, type OpenGitPane } from '@renderer/features/git/pane/open-pane'
 import { branchName, isLinkedWorktree, popoverKeys } from '@renderer/features/git/popover-keys'
 import { pushNow, runStep } from '@renderer/features/git/steps'
@@ -306,10 +306,12 @@ export function BoardGitSectionContent({
         </HoverCard>
       </div>
 
-      <BranchSwitcher
+      <BranchSwitcherPopover
         status={status}
         open={switchOpen}
         anchor={branchTriggerRef}
+        side="left"
+        sideOffset={10}
         onOpenChange={setSwitchOpen}
       />
 
