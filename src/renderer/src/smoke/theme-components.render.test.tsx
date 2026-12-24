@@ -109,6 +109,26 @@ it('leaves the part to Kettu when drawing it fails', async () => {
   vi.restoreAllMocks()
 })
 
+it('draws the part again once its template is mended', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  const Broken = (): never => {
+    throw new Error('broken')
+  }
+  const view = (template: ActiveComponent['template']) => (
+    <ComponentView
+      of={{ id: 'composer.foot', by: 'demo', template, images: new Map(), View: ComponentView }}
+      data={{}}
+      parts={{ mark: <Broken /> }}
+      fallback={<p>Kettu</p>}
+    />
+  )
+  const { container, rerender } = render(view(parseTemplate('<k-part name="mark"/>')))
+  expect(container.textContent).toBe('Kettu')
+  rerender(view(parseTemplate('<b>mended</b>')))
+  expect(container.textContent).toBe('mended')
+  vi.restoreAllMocks()
+})
+
 it.each(COMPONENT_IDS)('draws what Kettu gives to start from for %s', async (id) => {
   const { actions = {}, parts = {} } = componentSpec(id)
   const all = <T,>(names: object, value: T) =>
