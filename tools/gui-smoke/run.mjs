@@ -349,6 +349,10 @@ async function walkTitleBars() {
     const sessionId = await fakeSession()
     if (sessionId) await page.locator(`[data-session-id="${sessionId}"]`).first().click()
     await sleep(settleMs)
+    // The pointer opens the hover card of the row it is on, which was seen over the sidebar's toggle
+    // once the sidebar was hidden, where it took the next press.
+    await page.mouse.move(0, 0)
+    await page.locator('[data-slot="hover-card-content"]').first().waitFor({ state: 'detached' })
     const problems = await checkTitleBars(page, { sessionId })
     if (problems.length > 0) throw new Error(problems.join('; '))
   })
