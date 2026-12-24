@@ -7,6 +7,7 @@ import {
   LaptopPhoneSyncIcon,
   Logout01Icon,
   News01Icon,
+  PieChartIcon,
   SquareLock02Icon,
   UserIcon,
 } from '@hugeicons/core-free-icons'
@@ -36,7 +37,7 @@ import {
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openReleaseNotes, useUpdatesStore } from '@renderer/stores/updates'
-import { openSettingsRow, showShortcuts } from '@renderer/stores/view'
+import { openSettingsRow, openUsage, showShortcuts } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { triggerWebLock, useWebLockStore } from '@renderer/stores/web-lock'
 import { systemName, type Identity } from './model'
@@ -300,9 +301,9 @@ function Avatar({ identity, hidden }: { identity: Identity; hidden: boolean }) {
   )
 }
 
-/** Help, laid open: what's new with the version, the keyboard shortcuts, the docs and the star. */
+/** Usage, which the sidebar may hide, then help, laid open: what's new with the version, the keyboard shortcuts, the docs and the star. */
 function useHelpItems(close: () => void): AccountEntry[] {
-  const { t } = useTranslation('sidebar')
+  const { t } = useTranslation(['sidebar', 'usage'])
   const status = useUpdatesStore((s) => s.status)
   const info = useAppInfo()
   const state = status?.state
@@ -312,8 +313,17 @@ function useHelpItems(close: () => void): AccountEntry[] {
   const showShortcutsKey = useFormattedShortcut('showShortcuts')
   return [
     {
+      id: 'usage',
+      label: t('usage:nav.usage'),
+      icon: <MenuIcon icon={PieChartIcon} />,
+      onSelect: () => {
+        close()
+        openUsage()
+      },
+    },
+    {
       id: 'whats-new',
-      label: t('account.whatsNew'),
+      label: t('sidebar:account.whatsNew'),
       icon: <MenuIcon icon={News01Icon} />,
       // Not a shortcut, which phones hide.
       note: latest ?? undefined,
@@ -329,7 +339,7 @@ function useHelpItems(close: () => void): AccountEntry[] {
     },
     {
       id: 'shortcuts',
-      label: t('account.shortcuts'),
+      label: t('sidebar:account.shortcuts'),
       icon: <MenuIcon icon={KeyboardIcon} />,
       shortcut: showShortcutsKey,
       onSelect: () => {
@@ -339,7 +349,7 @@ function useHelpItems(close: () => void): AccountEntry[] {
     },
     {
       id: 'docs',
-      label: t('account.docs'),
+      label: t('sidebar:account.docs'),
       icon: <MenuIcon icon={Book02Icon} />,
       note: '↗',
       onSelect: () => {

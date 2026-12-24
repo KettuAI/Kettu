@@ -14,6 +14,7 @@
   "files": [
     "index.d.ts",
     "testing.d.ts",
+    "checks.mjs",
     "testing.mjs",
     "testing-computer.mjs",
     "testing-sessions.mjs",

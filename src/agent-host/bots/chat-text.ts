@@ -12,6 +12,7 @@ import type { BotChannelReplyLength } from '@shared/plugin-bot-channels'
 import type { UserContent } from '@shared/thread'
 import { cutText } from '@shared/whole-text'
 import { HostError, invalidParams } from '../errors'
+import { t } from '../i18n'
 
 export function makeId(prefix: 'bot' | 'req' | 'ho' | 'chat' | 'reply' | 'paused'): string {
   return `${prefix}-${randomBytes(6).toString('hex')}`
@@ -43,9 +44,18 @@ export function handleTaken(handle: string): HostError {
   })
 }
 
-export function formatExternalReply(text: string | null, mode: BotChannelReplyLength): string {
+/** What a chat is told of a turn that ended without words: `empty` when the agent gave nothing. */
+export function wordlessReply(empty: boolean): string {
+  return t(empty ? 'bot.channel.reply.nothing' : 'bot.channel.reply.done')
+}
+
+export function formatExternalReply(
+  text: string | null,
+  mode: BotChannelReplyLength,
+  empty: boolean,
+): string {
   const clean = (text ?? '').trim()
-  if (!clean) return 'Done.'
+  if (!clean) return wordlessReply(empty)
   const limit = mode === 'full' ? 3_800 : 1_200
   if (clean.length <= limit) return clean
   return `${cutText(clean, limit - 1).trimEnd()}…`

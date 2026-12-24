@@ -51,6 +51,7 @@ function exportContext(summary: SessionSummary): ExportContext {
         title
           ? t('sidebar:export.startedSession', { title })
           : t('sidebar:export.startedSessionMissing'),
+      emptyReply: t('sidebar:export.emptyReply'),
       failed: t('session:status.failed'),
       cancelled: t('session:status.cancelled'),
       separator: t('session:summary.separator'),

@@ -4,14 +4,17 @@
 
 import {
   buildProviderEffortOption,
+  encodeProviderModelChoice,
   providerModelEffortLevels,
   resolveProviderEffortOption,
   stripHermesKettuPrefix,
   type SelectConfigOption,
 } from '@shared/agent-providers'
+import { hasOwnLevels } from '@shared/provider-start-levels'
 import { harnessOf, type AgentId, type HarnessId } from '@shared/agents'
 import type { ProviderModel } from '@shared/providers'
 import type { ConfigOption, SessionProviderView, SessionView } from '@shared/thread'
+import { managedProviderKey } from '../providers/backup'
 import type { SessionRecord } from '../storage'
 import { PROVIDER_LEVELS_CHANGED_REASON } from './constants'
 import type { SessionManagerDeps } from './deps'
@@ -33,6 +36,10 @@ export interface ProviderEffortsHost {
 const FIXED_AT_START: ReadonlySet<HarnessId> = new Set(['claude-code', 'codex'])
 
 type ListedModel = Pick<ProviderModel, 'id' | 'reasoning' | 'reasoningLevels'>
+
+/** Whether the provider says nothing of the model's levels, so OpenCode works them out. */
+const worksOutLevels = (model: ListedModel): boolean =>
+  model.reasoning === undefined && !hasOwnLevels(model)
 
 const effortOf = (config: readonly ConfigOption[]): ConfigOption | undefined =>
   config.find((option) => option.category === 'thought_level')
@@ -58,6 +65,27 @@ export class ProviderEfforts {
     const listed = this.listed(live.record.agentId, live.record.provider)
     if (listed === null) this.started.delete(live)
     else this.started.set(live, listed)
+  }
+
+  /**
+   * A running session has these options. OpenCode's levels of a model whose provider lists none are
+   * its own, so they are kept for New session, without what this session chose among them.
+   */
+  reported(live: Live, config: readonly ConfigOption[]): void {
+    const { agentId, provider } = live.record
+    if (!provider || !live.connection || harnessOf(agentId) !== 'opencode') return
+    const model = this.modelOf('opencode', provider)
+    if (!model || !worksOutLevels(model)) return
+    // On its way to another model it still has the options of the one before.
+    const running = config.find((option) => option.category === 'model')?.value
+    if (running !== `${managedProviderKey(provider.providerId)}/${provider.model}`) return
+    const effort = effortOf(config)
+    const unset = effort?.choices?.find((choice) => choice.value === 'default')
+    this.host.deps.options?.providerLevelsSeen(
+      agentId,
+      encodeProviderModelChoice(provider.providerId, provider.model),
+      effort && unset ? { ...effort, value: unset.value } : (effort ?? null),
+    )
   }
 
   /** Whether the running agent can go to a model of its provider and offer that model's levels. */
@@ -112,7 +140,7 @@ export class ProviderEfforts {
     return withEffort(config, {
       ...effort,
       value: value === unset.value ? value : effort.value,
-      choices: [unset, ...(effort.choices ?? [])],
+      choices: [unset, ...(effort.choices ?? []).filter((c) => c.value !== unset.value)],
     })
   }
 
@@ -127,6 +155,11 @@ export class ProviderEfforts {
 
   /** The providers changed: each session takes the levels its model has now, once it is idle. */
   changed(): void {
+    this.host.deps.options?.dropProviderLevels(({ providerId, modelId }) => {
+      const found = this.host.deps.agentProviders?.library.getProviderSync?.(providerId)
+      const model = found?.models.find((item) => item.id === modelId)
+      return !found || (model !== undefined && !worksOutLevels(model))
+    })
     for (const live of [...this.host.live.values()]) {
       if (!live.record.provider || live.closing || live.record.origin === 'subagent') continue
       if (!live.connection && !live.opening && !live.attaching) {

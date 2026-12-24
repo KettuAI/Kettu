@@ -1600,6 +1600,12 @@
       "delete": "删除记录",
       "deleted": "已删除详细记录"
     },
+    "hardwareAcceleration": {
+      "name": "硬件加速",
+      "description": "用显卡绘制 Kettu 的界面。如果窗口闪烁、变成空白，或 Kettu 自己退出，可以关闭它。重启后生效。",
+      "keywords": "gpu 显卡 图形 硬件加速 闪烁 白屏 黑屏 崩溃 渲染 hardware acceleration graphics",
+      "restart": "重启"
+    },
     "debugMode": {
       "name": "调试模式",
       "description": "只在一次运行里打开这台电脑上的调试端口，方便开发者查看 Kettu 运行时的情况。",
@@ -1706,6 +1712,7 @@
     },
     "groups": {
       "network": "网络",
+      "graphics": "图形",
       "data": "诊断与数据",
       "storage": "存储空间",
       "danger": "危险操作"

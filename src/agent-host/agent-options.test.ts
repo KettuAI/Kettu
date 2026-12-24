@@ -2,6 +2,7 @@
 // degraded Antigravity mode-only configs emitted during transient network failures.
 
 import { describe, expect, it } from 'vitest'
+import { encodeProviderModelChoice } from '@shared/agent-providers'
 import type { ConfigOption } from '@shared/thread'
 import {
   agentOptionsFile,
@@ -1054,5 +1055,78 @@ describe('AgentOptionsStore choices without cached options (#9550)', () => {
       expect(parse({ config, remembered: {} })).toMatchObject({ agents: {} })
       expect(parse({ config, remembered: {} })).not.toHaveProperty('agents.kimi')
     }
+  })
+})
+
+describe('models that Cursor names before a session lists them', () => {
+  const model = (...values: string[]): ConfigOption => ({
+    id: 'model',
+    name: 'Model',
+    category: 'model',
+    type: 'select',
+    value: values[0]!,
+    choices: values.map((value) => ({ value, name: value })),
+  })
+  const open = (root: string) =>
+    new AgentOptionsStore({ file: agentOptionsFile(root, () => {}), changed: () => {} })
+
+  it('notes them beside the options of a session, until the next one is opened', async () => {
+    const root = await tempFolder('kettu-agent-options-cursor-')
+    const store = open(root)
+    const config = [model('composer-2'), AGY_EFFORT_OPTION]
+    store.started('cursor', config, '/repo')
+    store.modelsNamed('cursor', ['composer-2-fast', 'composer-3', 'composer-4'])
+    expect(store.get('cursor')).toMatchObject({ config, newModels: ['composer-3', 'composer-4'] })
+
+    await store.flush()
+    const reloaded = open(root)
+    await reloaded.load()
+    expect(reloaded.get('cursor')?.newModels).toEqual(['composer-3', 'composer-4'])
+
+    // The session lists one of them; the other is not said to come with a session again.
+    reloaded.started('cursor', [model('composer-2', 'composer-3'), AGY_EFFORT_OPTION], '/repo')
+    expect(reloaded.get('cursor')?.newModels).toBeUndefined()
+    reloaded.modelsNamed('cursor', ['composer-3', 'composer-4'])
+    expect(reloaded.get('cursor')?.newModels).toBeUndefined()
+    reloaded.modelsNamed('cursor', ['composer-4', 'composer-5'])
+    expect(reloaded.get('cursor')?.newModels).toEqual(['composer-5'])
+  })
+
+  it("lets a resumed session's options take the place of the names alone", async () => {
+    const store = open(await tempFolder('kettu-agent-options-cursor-'))
+    store.started('cursor', [model('composer-2-fast')], '/repo')
+    store.opened('cursor', [model('composer-2'), AGY_EFFORT_OPTION])
+    expect(store.get('cursor')?.config).toEqual([model('composer-2'), AGY_EFFORT_OPTION])
+  })
+})
+
+describe("levels OpenCode listed for a provider's model", () => {
+  it('are kept by the encoded choice and dropped with the model', async () => {
+    const root = await tempFolder('kettu-agent-options-opencode-')
+    const store = new AgentOptionsStore({
+      file: agentOptionsFile(root, () => {}),
+      changed: () => {},
+    })
+    const choice = encodeProviderModelChoice('relay', 'glm-5.3')
+    const none = encodeProviderModelChoice('relay', 'plain')
+    store.providerLevelsSeen('opencode', choice, AGY_EFFORT_OPTION)
+    store.providerLevelsSeen('opencode', none, null)
+    await store.flush()
+
+    const reloaded = new AgentOptionsStore({
+      file: agentOptionsFile(root, () => {}),
+      changed: () => {},
+    })
+    await reloaded.load()
+    expect(reloaded.get('opencode')).toMatchObject({
+      levels: { [choice]: AGY_EFFORT_OPTION },
+      noLevels: [none],
+    })
+    // The agent's own options are still to be read.
+    expect(reloaded.known('opencode')).toBe(false)
+
+    reloaded.dropProviderLevels(({ modelId }) => modelId === 'glm-5.3')
+    expect(reloaded.get('opencode')?.levels ?? {}).toEqual({})
+    expect(reloaded.get('opencode')?.noLevels).toEqual([none])
   })
 })

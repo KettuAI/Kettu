@@ -79,6 +79,7 @@ import {
   type HostBridgeTarget,
   type RemoteAgentCatalog,
   type RemoteSessionInspect,
+  type RemoteSessionSummary,
 } from '@shared/host-dispatch'
 import {
   CODEX_COLLABORATION_OPTION_ID,
@@ -100,6 +101,7 @@ import { isInside, pathKey, samePath } from '../paths'
 import { SYNTHETIC_MODE_ID } from '../session-updates'
 import type { LogFn, WorktreeRecord } from '../storage'
 import type { SessionStart } from '../turn-origin'
+import { formatBlockedWaitReason } from './blocked-reason'
 import { BranchWorktrees, type TaskWorktreeRemoval } from './branch-worktrees'
 import { endMergeRefusal } from './end-merge'
 import type { MergeResult, TaskGit } from './git'
@@ -162,6 +164,7 @@ import {
   resolveRemoteProject,
   stepTargetSpecs,
 } from './remote'
+import { beginLaunch, launchUnanswered, startMissed } from './remote-launch'
 import { checkRoleUses, missingRolesText, type RoleHost, type RoleUse } from './role-check'
 import {
   isMultiRepoWorktree,
@@ -2788,13 +2791,23 @@ export class TaskEngine implements TaskSessionHooks {
           previous.by.effort === chosen.effort
             ? previous.sessionId
             : null
+        // A start that may have arrived is repeated, unless something else is to run now.
+        const launch =
+          waiting.launch?.hostId === targetInfo.hostId &&
+          previous?.by &&
+          samePick(previous.by, chosen) &&
+          (previous.projectPath ?? null) === targetInfo.projectPath
+            ? waiting.launch
+            : null
         task.rounds.push({
           ...base,
           state: 'queued',
           by: chosen,
           pickedBy,
           reason,
-          sessionId: resumeRemote,
+          sessionId: launch ? launch.sessionId : resumeRemote,
+          ...(launch ? { launch } : {}),
+          ...(launch && previous?.pathsRecorded ? { pathsRecorded: true } : {}),
           hostId: targetInfo.hostId,
           hostName: targetInfo.hostName,
           projectPath: targetInfo.projectPath,
@@ -4597,6 +4610,7 @@ export class TaskEngine implements TaskSessionHooks {
           ok: false,
           code: 'offline',
           message: `Remote bridge call "${call.kind}" timed out after ${timeoutMs} ms.`,
+          remoteCode: 'timeout',
         })
       }, timeoutMs)
       timer.unref?.()
@@ -4847,11 +4861,14 @@ export class TaskEngine implements TaskSessionHooks {
           coordinatorName,
           folder: round.projectPath ?? null,
         },
-        sessionId: round.sessionId,
+        // Set when an earlier try of this start got no answer.
+        again: round.launch ?? null,
+        sessionId: round.launch ? round.launch.sessionId : round.sessionId,
       }
     })
     if (!initial || !remote) return
     const { task, round, hostId, hostName, coordinatorName, where } = initial
+    let again = initial.again
 
     try {
       const remoteResolveAttachment = await this.resolveRemotePromptAttachments(
@@ -4868,6 +4885,8 @@ export class TaskEngine implements TaskSessionHooks {
       let baseLastTurnAt: number | null = null
       let sawActive = false
       let reused = false
+      // A repeated prompt's session, whose turn may be over by now.
+      let resumed: RemoteSessionSummary | null = null
 
       if (sessionId) {
         const inspect = await this.callRemote(
@@ -4904,19 +4923,23 @@ export class TaskEngine implements TaskSessionHooks {
             if (record) {
               // Kept before the prompt goes, so a restart does not record over the step's changes.
               round.pathsRecorded = true
-              this.save(task)
             }
+            if (again) baseLastTurnAt = again.baseLastTurnAt
+            const { asked, requestId } = beginLaunch(round, again, sessionId, baseLastTurnAt)
+            this.save(task)
             const own = !task.rounds.some(
               (r) => r !== round && r.hostId === hostId && r.sessionId === sessionId,
             )
             return {
               text: own
-                ? remoteStepPrompt(task, round, where, remotePromptOptions)
-                : remoteAgainPrompt(task, round, where, remotePromptOptions),
+                ? remoteStepPrompt(task, asked, where, remotePromptOptions)
+                : remoteAgainPrompt(task, asked, where, remotePromptOptions),
               from: this.remoteStepFrom(task),
+              requestId,
             }
           })
           if (!sendPayload) return
+          await this.pendingSaves.get(task.id)
           const sendAns = await this.callRemote(
             {
               kind: 'send_session',
@@ -4924,10 +4947,12 @@ export class TaskEngine implements TaskSessionHooks {
               sessionId,
               text: sendPayload.text,
               from: sendPayload.from,
+              requestId: sendPayload.requestId,
             },
             this.remoteLaunchTimeoutMs(),
           )
           if (!sendAns.ok) {
+            if (!launchUnanswered(sendAns, again !== null)) delete round.launch
             if (sendAns.code === 'offline') {
               await this.requeueOfflineRemoteRound(task, round, hostName, hostId)
               return
@@ -4936,14 +4961,18 @@ export class TaskEngine implements TaskSessionHooks {
               throw new Error(sendAns.message)
             }
             sessionId = null
+            again = null
           } else {
             reused = true
+            if (again) resumed = await this.remoteSummary(hostId, sessionId)
           }
         } else if (!inspect.ok && inspect.code === 'offline') {
           await this.requeueOfflineRemoteRound(task, round, hostName, hostId)
           return
         } else {
           sessionId = null
+          again = null
+          delete round.launch
         }
       }
 
@@ -4978,6 +5007,8 @@ export class TaskEngine implements TaskSessionHooks {
           const step = stepOf(task.workflow, round.stepId)!
           const stepPermission = this.stepPermissionOf(task, round.stepId)
           const options = remoteSessionOptions(round.by!, stepPermission, catalog)
+          const { asked } = beginLaunch(round, again, null, null)
+          this.save(task)
           return {
             agentId: round.by!.agentId,
             projectPath: round.projectPath ?? null,
@@ -4989,7 +5020,7 @@ export class TaskEngine implements TaskSessionHooks {
             prompt: [
               {
                 type: 'text' as const,
-                text: remoteStepPrompt(task, round, where, remotePromptOptions),
+                text: remoteStepPrompt(task, asked, where, remotePromptOptions),
               },
             ],
             title: this.stepFallbackTitle(task, round) ?? `${task.title} · ${step.name}`,
@@ -5003,17 +5034,20 @@ export class TaskEngine implements TaskSessionHooks {
           }
         })
         if (!createParams) return
+        await this.pendingSaves.get(task.id)
 
         const createAns = await this.callRemote(
           {
             kind: 'create_session',
             hostId,
             params: createParams,
+            requestId: round.launch!.requestId,
           },
           this.remoteLaunchTimeoutMs() +
             (createParams.allowedPaths ? this.remotePathsTimeoutMs() : 0),
         )
         if (!createAns.ok) {
+          if (!launchUnanswered(createAns, again !== null)) delete round.launch
           if (createAns.code === 'offline') {
             await this.requeueOfflineRemoteRound(task, round, hostName, hostId)
             return
@@ -5028,6 +5062,7 @@ export class TaskEngine implements TaskSessionHooks {
 
       let inspectImmediately = false
       await this.locked(() => {
+        delete round.launch
         const taskPresent = this.tasks.get(taskId) === task
         const active = this.isStartingRound(taskId, roundId, task, round)
         if (!active) {
@@ -5072,7 +5107,24 @@ export class TaskEngine implements TaskSessionHooks {
         this.stepEvent(task, round, 'started')
         this.syncRemoteEvents()
 
-        if (createdSummary && !sawActive && createdSummary.status !== 'awaiting_permission') {
+        const now = createdSummary ?? resumed
+        if (again && round.retryNote && round.retryNote !== again.note) {
+          // Written after the prompt that may be there already, which does not have it.
+          const sendToken = this.resetRemoteRuntimeForSend(
+            round.id,
+            now?.lastTurn?.endedAt ?? baseLastTurnAt,
+          )
+          const note = round.retryNote
+          void this.deliverRemoteRoundMessage(taskId, roundId, hostId, sessionId!, note, {
+            sendToken,
+          })
+          return
+        }
+        // Nothing more is heard of a repeated start whose turn is over, or waits for an answer.
+        const missed = again
+          ? startMissed(now, createdSummary !== null, baseLastTurnAt)
+          : createdSummary && !sawActive && createdSummary.status !== 'awaiting_permission'
+        if (missed) {
           rt.inspecting = true
           inspectImmediately = true
         }
@@ -5094,6 +5146,17 @@ export class TaskEngine implements TaskSessionHooks {
     }
   }
 
+  private async remoteSummary(
+    hostId: string,
+    sessionId: string,
+  ): Promise<RemoteSessionSummary | null> {
+    const answer = await this.callRemote(
+      { kind: 'inspect_session', hostId, sessionId },
+      this.remoteCallTimeoutMs(),
+    )
+    return answer.ok ? ((answer.data as RemoteSessionInspect | null)?.summary ?? null) : null
+  }
+
   /** Requeues a remote round when its target host is offline at launch time. */
   private async requeueOfflineRemoteRound(
     task: TaskRecord,
@@ -5112,8 +5175,11 @@ export class TaskEngine implements TaskSessionHooks {
       if (existing) existing.online = false
       const already = task.waiting.find((w) => w.stepId === round.stepId)
       const blocked: BlockedReason = { kind: 'host_offline', host: hostName, hostId }
+      const { launch } = round
+      delete round.launch
       if (already) {
         already.blocked = blocked
+        if (launch) already.launch = launch
       } else {
         task.waiting.push({
           stepId: round.stepId,
@@ -5123,6 +5189,7 @@ export class TaskEngine implements TaskSessionHooks {
           retryNote: round.retryNote,
           ...(round.userInput ? { userInput: structuredClone(round.userInput) } : {}),
           blocked,
+          ...(launch ? { launch } : {}),
           picker: null,
         })
       }
@@ -6615,6 +6682,7 @@ export class TaskEngine implements TaskSessionHooks {
       if (keptArrivals.length === 0) continue
       waiting.arrivals = keptArrivals
       waiting.blocked = null
+      delete waiting.launch
       if (waiting.picker) {
         const pickerRound = task.rounds.find((r) => r.id === waiting.picker)
         if (!pickerRound || reached.has(pickerRound.stepId) || pickerRound.state === 'stopped') {
@@ -8837,69 +8905,4 @@ function formatAskingRejection(items: readonly PendingSessionRequest[]): string 
   const listed = items.slice(0, 3).map(formatPendingRequest).join('; ')
   const more = items.length > 3 ? ` (+${items.length - 3} more)` : ''
   return `A question or request is still waiting for the user (${listed}${more}). End your turn and wait for their reply before calling report_step.`
-}
-
-function formatBlockedWaitReason(blocked: BlockedReason): string {
-  switch (blocked.kind) {
-    case 'limit':
-      if (blocked.continuePaused?.reason === 'cold_cache') {
-        const suffix =
-          typeof blocked.limitResetsAt === 'number'
-            ? ` (resets at ${new Date(blocked.limitResetsAt).toISOString()}; automatic continue paused because prompt cache will expire)`
-            : ' (automatic continue paused because prompt cache will expire)'
-        return `agent ${blocked.agentId} hit its plan limit${suffix}`
-      }
-      return blocked.resetsAt !== null
-        ? `agent ${blocked.agentId} hit its plan limit (resets at ${new Date(blocked.resetsAt).toISOString()})`
-        : `agent ${blocked.agentId} hit its plan limit`
-    case 'unusable':
-      switch (blocked.why) {
-        case 'disabled':
-          return `agent ${blocked.agentId} is disabled`
-        case 'removed':
-          return `agent ${blocked.agentId} is not installed or was removed`
-        case 'harness':
-          return `agent ${blocked.agentId} cannot run workflow steps`
-        case 'model':
-          return `the selected model for agent ${blocked.agentId} is unavailable`
-        case 'effort':
-          return `the selected effort for agent ${blocked.agentId} is unavailable`
-        case 'no_kettu':
-          return `agent ${blocked.agentId} does not have Kettu MCP enabled`
-        case 'not_ready':
-          return `agent ${blocked.agentId} is not ready`
-        default: {
-          const exhaustiveWhy: never = blocked.why
-          return `agent ${blocked.agentId} is unavailable (${String(exhaustiveWhy)})`
-        }
-      }
-    case 'tools':
-      return `required tools are missing (${blocked.missing.join(', ')})`
-    case 'no_agent':
-      return 'no eligible agent is available'
-    case 'no_picker':
-      return 'no agent is pinned or picked'
-    case 'picking':
-      return 'another step is still picking who runs it'
-    case 'host_offline':
-      return `target host "${blocked.host}" is offline`
-    case 'host_unknown':
-      return `target host "${blocked.host}" was not found or is not paired`
-    case 'project_unknown':
-      return `project "${blocked.project}" was not found on host "${blocked.host}"`
-    case 'pool_unavailable':
-      if (blocked.empty) return 'the Auto model pool is empty'
-      if (blocked.issues.length > 0 && blocked.issues.every((issue) => issue.why === 'limit')) {
-        return 'all candidates in the Auto model pool hit plan limits'
-      }
-      return 'no candidate in the Auto model pool is currently available'
-    case 'pool_conflict':
-      return blocked.conflict === 'review'
-        ? 'no eligible Auto pool candidate is available without sharing a model with the reviewed step'
-        : "the pinned model is outside the task's Auto model pool"
-    default: {
-      const exhaustive: never = blocked
-      return String(exhaustive)
-    }
-  }
 }

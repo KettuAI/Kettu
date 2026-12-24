@@ -654,7 +654,8 @@
     "video": "视频",
     "subagent": "子智能体",
     "startedSession": "已启动 {{title}}",
-    "startedSessionMissing": "已启动一个会话"
+    "startedSessionMissing": "已启动一个会话",
+    "emptyReply": "智能体没有返回内容。"
   },
   "work": {
     "turn": "当前这一轮",

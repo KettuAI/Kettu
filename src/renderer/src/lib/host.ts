@@ -1684,6 +1684,7 @@ export async function dispatchManualCrossHostDelegation(
     ...(input.mode ? { mode: input.mode } : {}),
     ...(input.worktree ? { worktree: true } : {}),
     ...(language ? { language } : {}),
+    ...(input.requestId ? { requestId: input.requestId } : {}),
   })
 
   const effectiveTargetHostId = input.targetHostId

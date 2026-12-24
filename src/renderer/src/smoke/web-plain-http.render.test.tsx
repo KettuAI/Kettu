@@ -50,6 +50,13 @@ it('makes a comment on a file on a page over plain http', async () => {
   expect(made.id).toMatch(/^[0-9a-f-]{36}$/)
 })
 
+it('says the clipboard is blocked on a page over plain http', async () => {
+  const { ClipboardBlocked, readClipboardText, writeClipboardItem } =
+    await import('@renderer/lib/clipboard-access')
+  await expect(readClipboardText()).rejects.toBeInstanceOf(ClipboardBlocked)
+  await expect(writeClipboardItem({})).rejects.toBeInstanceOf(ClipboardBlocked)
+})
+
 it('copies on a page over plain http, and knows when the browser refuses', async () => {
   const { copyOrTell } = await import('@renderer/lib/clipboard')
   let taken = ''

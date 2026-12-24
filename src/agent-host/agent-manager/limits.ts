@@ -63,7 +63,7 @@ import {
   antigravitySignInMethod,
   antigravityTierMultiple,
 } from '../vendor-usage/antigravity'
-import { cursorModelsConfigOption, parseCursorModelList } from '../acp/cursor-config'
+import { parseCursorModelList, type CursorCliModel } from '../acp/cursor-config'
 import { hermesConfigState, readHermesConfigOption } from '../acp/hermes-config'
 import { hasEmptyAgyModelTable, validAgyModelChoices } from '../acp/agy-model'
 import {
@@ -1063,15 +1063,14 @@ export class UsageLimits {
   }
 
   /**
-   * Populates Cursor's cached models via `cursor-agent --list-models` without creating an ACP
-   * session (Cursor ACP does not support deleting probe sessions). Preserves existing ACP options
-   * when already known and surfaces auth-required / timeout / failure states cleanly.
+   * The models `cursor-agent --list-models` names, without an ACP session (Cursor ACP does not
+   * support deleting probe sessions). Surfaces auth-required / timeout / failure states cleanly.
    */
-  async readCursorCliModels(
+  async listCursorModels(
     slot: Slot,
     log: (message: string) => void,
     { strict }: { strict: boolean },
-  ): Promise<ConfigOption[] | null> {
+  ): Promise<CursorCliModel[] | null> {
     const agentId = slot.id
     const timeoutMs = this.host.timings.optionsMs
     const noOptionsError = () =>
@@ -1115,8 +1114,8 @@ export class UsageLimits {
       if (strict) throw noOptionsError()
       return null
     }
-    const option = cursorModelsConfigOption(parseCursorModelList(run.stdout))
-    if (!option) {
+    const models = parseCursorModelList(run.stdout)
+    if (models.length === 0) {
       if (authNeeded) {
         const combined = `${run.stdout}\n${stderr}`
         if (await this.host.checkProxyUnreachable(agentId, combined)) {
@@ -1131,10 +1130,8 @@ export class UsageLimits {
       if (strict) throw noOptionsError()
       return null
     }
-    const config = [option]
-    this.host.hooks().optionsSeen(agentId, config, this.host.deps.reportsDir)
     this.host.signedIn(agentId)
-    return config
+    return models
   }
 
   hermesConfigOptions(slot: Slot) {

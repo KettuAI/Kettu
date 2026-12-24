@@ -25,6 +25,7 @@
     "capabilities.json",
     "kettu-tools.json",
     "files.d.ts",
+    "checks.mjs",
     "testing.mjs",
     "testing-background.mjs",
     "testing-computer.mjs",
@@ -34,6 +35,7 @@
     "create.mjs",
     "template",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "engines": {

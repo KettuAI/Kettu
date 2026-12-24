@@ -73,6 +73,8 @@ import {
 import { Dialog } from '@renderer/components/ui/dialog'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { PANEL } from '@renderer/features/session/entries/helpers'
+import { tellPasteBlocked } from '@renderer/lib/clipboard'
+import { ClipboardBlocked, readClipboardText } from '@renderer/lib/clipboard-access'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { agentName } from '@renderer/stores/agents'
@@ -717,12 +719,13 @@ export function AddProviderDialog({
   const handlePasteKey = async () => {
     const context = liveContextRef.current
     try {
-      const text = (await navigator.clipboard.readText()).trim()
+      const text = (await readClipboardText()).trim()
       // The provider may have changed meanwhile, and `runTest` here still has the one before.
       if (!text || liveContextRef.current !== context) return
       setApiKey(text)
       if (!asksToConnect) void runTest(text)
-    } catch {
+    } catch (error) {
+      if (error instanceof ClipboardBlocked) tellPasteBlocked()
       keyInputRef.current?.focus()
     }
   }

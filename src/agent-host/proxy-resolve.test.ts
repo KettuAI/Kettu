@@ -129,7 +129,7 @@ describe('PAC and OS system proxy parsing', () => {
     expect(matchesNoProxy(new URL('https://api.telegram.org/'), '*')).toBe(true)
   })
 
-  it('matches address ranges as the desktop does, and looks no name up', () => {
+  it('matches a list as the desktop does, and looks no name up', () => {
     for (const { list, url, direct } of BYPASS_EXAMPLES) {
       expect(matchesNoProxy(new URL(url), list), `${list} ${url}`).toBe(direct)
     }
