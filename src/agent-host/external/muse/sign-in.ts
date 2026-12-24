@@ -41,7 +41,11 @@ export async function signInToMuse(options: {
   const reason = failureText(out) ?? failureText(err) ?? (err.trim().split('\n').at(-1) || '')
   // The sign-in is kept before the assistant's computer is woken, which may still be asleep.
   if (code === 5) return
-  if (/\bbrowser\b.*\b(?:not found|no |install)|no (?:chrom|supported browser)|\bdisplay\b/i.test(reason)) {
+  if (
+    /\bbrowser\b.*\b(?:not found|no |install)|no (?:chrom|supported browser)|\bdisplay\b/i.test(
+      reason,
+    )
+  ) {
     throw new NoBrowserError(reason)
   }
   throw new ExternalError('signed_out', reason || 'The sign-in did not finish')

@@ -40,7 +40,11 @@ const traceOf = (value: unknown): Json => {
 
 /** The conversation an approval belongs to; null when it names none. */
 export function approvalSession(approval: Json): string | null {
-  for (const place of [traceOf(approval.runtime_request_trace), approval, traceOf(approval.metadata)]) {
+  for (const place of [
+    traceOf(approval.runtime_request_trace),
+    approval,
+    traceOf(approval.metadata),
+  ]) {
     const id = text(place.thread_id) ?? text(place.session_id) ?? text(place.chat_id)
     if (id) return id.trim()
   }

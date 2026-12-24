@@ -40,9 +40,7 @@ export function liveAddress(value: unknown, development = false): string {
 /** What the threads of a room say; null when they do not settle it. */
 export function roomWorks(threads: readonly Json[]): boolean | null {
   if (threads.some((one) => text(one.turn_id) && one.turn_status === 'in_progress')) return true
-  const over = threads.every(
-    (one) => one.stream_state === 'attached' && ENDED.has(one.turn_status),
-  )
+  const over = threads.every((one) => one.stream_state === 'attached' && ENDED.has(one.turn_status))
   return threads.length > 0 && over ? false : null
 }
 

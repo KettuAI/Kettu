@@ -261,8 +261,10 @@ export class ExternalAccounts {
         const home = path.join(this.folder(account.agentId), 'codex')
         await mkdir(home, { recursive: true, mode: 0o700 })
         // Its own sign-in, never the key or token the user's Codex goes by.
-        const { OPENAI_API_KEY: _key, CODEX_ACCESS_TOKEN: _token, ...rest } = env
-        return { command: program, args: [], env: { ...rest, CODEX_HOME: home } }
+        const own: Env = { ...env, CODEX_HOME: home }
+        delete own.OPENAI_API_KEY
+        delete own.CODEX_ACCESS_TOKEN
+        return { command: program, args: [], env: own }
       },
     })
   }

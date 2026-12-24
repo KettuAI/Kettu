@@ -100,7 +100,9 @@ export function eventFiles(event: Json): ExternalFile[] {
     ...list(payload.resources),
     ...list(data.images).map((item): Json => ({ kind: 'image', ...item })),
     ...list(data.files),
-    ...[data.image].flatMap((item): Json[] => list([item]).map((one) => ({ kind: 'image', ...one }))),
+    ...[data.image].flatMap((item): Json[] =>
+      list([item]).map((one) => ({ kind: 'image', ...one })),
+    ),
     ...list([data.file]),
   ]
   const files = new Map<string, ExternalFile>()
@@ -117,7 +119,9 @@ export function eventFiles(event: Json): ExternalFile[] {
     const ending = name.split('.').at(-1)?.toLowerCase() ?? ''
     const given = [item.mime_type, item.mime, meta.mime_type, meta.mime].map(text).find(Boolean)
     const mimeType =
-      given ?? IMAGE_NAMES[ending] ?? (item.kind === 'image' ? 'image/png' : 'application/octet-stream')
+      given ??
+      IMAGE_NAMES[ending] ??
+      (item.kind === 'image' ? 'image/png' : 'application/octet-stream')
     files.set(source ?? name, { name, mimeType, source: source ?? null })
   }
   return [...files.values()]
@@ -167,7 +171,8 @@ export function readEvents(events: readonly Json[]): ExternalRead {
     if (name !== 'message.assistant' || isAside(payload)) continue
     const words = eventText(event)
     if (isCommentary(payload)) {
-      if (words.trim()) messages.push({ id: eventId(event), at, kind: 'thought', text: words.trim() })
+      if (words.trim())
+        messages.push({ id: eventId(event), at, kind: 'thought', text: words.trim() })
       continue
     }
     const streaming = isStreaming(event, payload)

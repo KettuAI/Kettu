@@ -550,9 +550,9 @@ describe('BotManager & BotTools', () => {
 
       // Target host has no packs installed, so applying without a bundle fails with not_found.
       expect(await manager.avatarPacks.list()).toEqual([])
-      await expect(manager.avatars.applyPack(bot.id, 'micah', 'alex', 'amber')).rejects.toMatchObject(
-        { code: 'not_found' },
-      )
+      await expect(
+        manager.avatars.applyPack(bot.id, 'micah', 'alex', 'amber'),
+      ).rejects.toMatchObject({ code: 'not_found' })
 
       // Transferring the bundle from desktop host writes self-contained state files to the Bot dir.
       const bundle = await desktopPacks.readAvatarBundle('micah', 'alex')

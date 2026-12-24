@@ -15,7 +15,8 @@ const who = () => {
   return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')).account : null
 }
 
-const write = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`)
+const write = (message) =>
+  process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`)
 const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url')
 
 const answers = {

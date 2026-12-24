@@ -36,8 +36,14 @@ if (process.argv.includes('login')) {
     let result = { protocolVersion: '2024-11-05', capabilities: {}, serverInfo: { name: 'mused' } }
     if (method === 'tools/call') {
       const call = { tool: params.name, args: params.arguments, account: signedInAs() }
-      const answer = await ask('/mused', call).catch((error) => ({ ok: false, error: String(error) }))
-      result = { content: [{ type: 'text', text: JSON.stringify(answer) }], structuredContent: answer }
+      const answer = await ask('/mused', call).catch((error) => ({
+        ok: false,
+        error: String(error),
+      }))
+      result = {
+        content: [{ type: 'text', text: JSON.stringify(answer) }],
+        structuredContent: answer,
+      }
     }
     process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id, result })}\n`)
   }

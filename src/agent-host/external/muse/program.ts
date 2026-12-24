@@ -71,7 +71,10 @@ export function ensureMused(options: MusedProgramOptions): Promise<string> {
     if (there) return there
     const build = BUILDS[`${options.platform}-${options.arch}`]
     if (!build) {
-      throw new ExternalError('refused', `mused has no program for ${options.platform}-${options.arch}`)
+      throw new ExternalError(
+        'refused',
+        `mused has no program for ${options.platform}-${options.arch}`,
+      )
     }
     const installed = await installArchive({
       root: options.root,
