@@ -12,7 +12,7 @@ import { MAX_WEB_PUSH_PAYLOAD, signWebPush, type StoredWebPush } from '@shared/r
 import type { LogFn } from '../agent-host/storage'
 import { publicKeyBytes } from './devices'
 import type { PushJob } from './notifier'
-import { clip, retryAfter, withoutActions, type PushRetry } from './push-sender'
+import { clip, retryAfter, withoutActions, withoutParts, type PushRetry } from './push-sender'
 import { encryptWebPush, vapidAuthorization, type WebPushSecrets } from './web-push'
 
 const RETRY: PushRetry = { firstMs: 1000, maxMs: 60_000, attempts: 6 }
@@ -228,7 +228,8 @@ export class WebPushSender {
       at: this.now(),
       tag,
     }
-    const event = details ? job.event : withoutActions(job.event)
+    // A browser shows the text as it is.
+    const event = withoutParts(details ? job.event : withoutActions(job.event))
     const text = details
       ? { title: clip(job.title, MAX_PUSH_TITLE), body: clip(job.body, MAX_PUSH_BODY_TEXT) }
       : {}

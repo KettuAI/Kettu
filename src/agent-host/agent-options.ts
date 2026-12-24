@@ -38,6 +38,7 @@ import {
 import { hasEmptyAgyModelTable, isSuspiciousAgyModelShrink } from './acp/agy-model'
 import { missingCursorModels } from './acp/cursor-models'
 import { nameDevinModels } from './acp/devin-models'
+import { afterProviderRun, hasAgentOptions } from './agent-manager/provider-run-options'
 import { fallbackClaudeEffortOption, resolveClaudeModelChoiceValue } from './claude/config'
 import { peerSpeedOptionId, resolveCrossSpeedOption } from './codex/config'
 import { HostError, notFound } from './errors'
@@ -1077,7 +1078,7 @@ export class AgentOptionsStore {
   /** The agent's entry when it has options the agent gave, not only what the user chose. */
   withConfig(agentId: AgentId): AgentOptions | null {
     const entry = this.get(agentId)
-    return entry && entry.config.length > 0 ? entry : null
+    return entry && hasAgentOptions(entry) ? entry : null
   }
 
   /** Last persisted external config fingerprint for `agentId`, or null when none was recorded. */
@@ -1127,6 +1128,7 @@ export class AgentOptionsStore {
    * start value is set. A remembered value whose option's own value in that folder changed since
    * it was last seen there is dropped and returned: the change outside Kettu came after the
    * user's choice, so it wins. With `keepChoices` none is dropped: the list was only read again.
+   * With `onProvider` the session runs on a model provider of Kettu's, whose models stay out.
    */
   started(
     agentId: AgentId,
@@ -1134,9 +1136,19 @@ export class AgentOptionsStore {
     folderKey?: string,
     modelLevels?: Readonly<Record<string, ConfigOption | null>>,
     modelSpeeds?: Readonly<Record<string, ConfigOption | null>>,
-    options?: { allowAgyShrink?: boolean; externalConfigChanged?: boolean; keepChoices?: boolean },
+    options?: {
+      allowAgyShrink?: boolean
+      externalConfigChanged?: boolean
+      keepChoices?: boolean
+      onProvider?: boolean
+    },
   ): ReplacedValue[] {
     if (config.length === 0) return []
+    if (options?.onProvider) {
+      const next = afterProviderRun(agentId, this.byAgent.get(agentId), config)
+      if (next) this.put(next)
+      return []
+    }
     const stripped = stripSyntheticModelsFromConfig(config, modelLevels, modelSpeeds)
     if (stripped.onlySyntheticModels) return []
     config = stripped.config
@@ -1263,7 +1275,7 @@ export class AgentOptionsStore {
       harnessOf(agentId) === 'cursor' &&
       current?.config.every(({ category }) => category === 'model') === true &&
       config.some(({ category }) => category !== 'model')
-    if (current && current.config.length > 0 && !namesOnly) {
+    if (current && hasAgentOptions(current) && !namesOnly) {
       // Do not let an old pre-upgrade session update or a transient degraded Antigravity response
       // clobber an existing cached model catalog with an empty or single-model fallback list.
       if (
@@ -1312,7 +1324,7 @@ export class AgentOptionsStore {
       remembered: {},
       // What the user chose before any options were kept.
       ...current,
-      config: kept,
+      config: namesOnly ? kept : [...(current?.config ?? []), ...kept],
       observedAt: this.now(),
       provisional: true,
     }

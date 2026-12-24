@@ -15,6 +15,7 @@ import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
 import { configLocations } from '../../agent-details'
 import { getEnv } from '../../find-command'
+import { FailedReads } from '../failed-reads'
 import { unchanged } from '../lines'
 import {
   normalizeModel,
@@ -427,6 +428,7 @@ function readDatabase(
 }
 
 export function createHermesReader(agentId: AgentId = AGENT_ID): LogReader {
+  const failed = new FailedReads()
   return {
     agentId,
 
@@ -476,6 +478,7 @@ export function createHermesReader(agentId: AgentId = AGENT_ID): LogReader {
         const rawCursor = context.cursor(cursorId)
         const cursor = rawCursor && rawCursor.agentId === agentId ? rawCursor : null
         if (unchanged(cursor, change.size, change.mtimeNs)) continue
+        if (failed.waits(file, change)) continue
         pending.push({ file, change, cursor, cursorId })
       }
 
@@ -491,8 +494,9 @@ export function createHermesReader(agentId: AgentId = AGENT_ID): LogReader {
           readDatabase(item.file, agentId, item.change, item.cursor, item.cursorId, context)
         } catch (error) {
           if (context.signal.aborted) throw error
+          await failed.add(item.file, error, item.change)
           if (isBusy(error)) {
-            context.log('info', 'The database is busy; it is read again at the next scan')
+            context.log('info', `${item.file} is busy; it is read again later`)
           } else {
             context.log('warn', `Could not read ${item.file}: ${(error as Error).message}`)
           }

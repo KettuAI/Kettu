@@ -300,13 +300,14 @@
   padding: 0;
   border: 0;
   background: none;
-  color: var(--primary-foreground);
+  color: var(--link);
   font: inherit;
   font-weight: 500;
   cursor: pointer;
 }
 
 .mx-lbl-link:hover {
+  color: var(--link-hover);
   text-decoration: underline;
 }
 

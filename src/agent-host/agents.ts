@@ -721,7 +721,8 @@ export class AgentManager {
       await Promise.all([...this.harnesses.values()].map((h) => this.detect(h)))
       this.noteStartMoves()
     })()
-    return this.detected
+    // The environment is asked for again, since the system's proxy may have changed since.
+    return Promise.all([this.detected, this.deps.env.ready()]).then(() => {})
   }
 
   private detect(h: Harness): Promise<void> {
@@ -1589,6 +1590,7 @@ export class AgentManager {
         await ensureSharedAgyConfig(slot.added.configDir, { platform: this.deps.platform })
       }
     }
+    await this.deps.env.ready()
     const baseEnv = this.startEnv(slot)
     const env =
       protocolFor(slot.def, this.deps, slot.protocol) === 'codex-app-server'

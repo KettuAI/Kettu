@@ -1,5 +1,6 @@
 // What the session manager is given: its timings and the parts of the host it calls.
 
+import type { AttentionParts } from '@shared/attention-parts'
 import type { NotificationSoundScenario } from '@shared/notification-sounds'
 import type { RemoteSessionPermission } from '@shared/host-dispatch'
 import type { SessionImportDiscoveryService } from '../session-import/discovery-service'
@@ -12,6 +13,7 @@ import type { Platform } from '@shared/platform'
 import type { PluginControls } from '@shared/plugin-controls'
 import type { PluginHookEvent } from '@shared/plugins'
 import type { PluginMentionRef } from '@shared/plugin-refs'
+import type { PluginAsker } from '@shared/plugin-views'
 import type { PortDevice } from '@shared/remote/device'
 import type {
   BotGrantLevel,
@@ -231,6 +233,8 @@ export interface SessionEvents {
       changedFiles?: number
       backgroundTasks?: number
       soundScenario?: NotificationSoundScenario
+      /** What the title and body are made of, for a device that writes them itself. */
+      parts?: AttentionParts
     },
   ): void
   /** A native subagent finished a running turn (sound-only cue; emits no OS banner). */
@@ -368,7 +372,7 @@ export interface SessionPlugins {
   /** What the items the user mentioned add to the message, or why one could not be added. */
   mentions(
     session: SessionSummary,
-    mentioned: readonly PluginMentionRef[],
+    mentioned: readonly (PluginMentionRef & PluginAsker)[],
   ): Promise<PluginAttachment[]>
   /**
    * The plugin that denies a permission request within the deadline or, for one it `may`, that

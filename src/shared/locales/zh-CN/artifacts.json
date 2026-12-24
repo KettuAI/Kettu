@@ -1204,6 +1204,9 @@
   },
   "ask": {
     "label": "交给智能体",
+    "offline": "{{host}} 连上后才能提问",
+    "offlineLocal": "智能体后台进程恢复后才能提问",
+    "opening": "打开后才能提问",
     "sentTo": "已发给 {{session}}",
     "openSession": "打开会话",
     "remove": "去掉 {{name}}",

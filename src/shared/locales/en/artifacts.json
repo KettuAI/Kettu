@@ -1264,6 +1264,9 @@
   },
   "ask": {
     "label": "Ask an agent",
+    "offline": "You can ask once {{host}} is back",
+    "offlineLocal": "You can ask once the agent host is back",
+    "opening": "You can ask once it has opened",
     "sentTo": "Sent to {{session}}",
     "openSession": "Open session",
     "remove": "Remove {{name}}",

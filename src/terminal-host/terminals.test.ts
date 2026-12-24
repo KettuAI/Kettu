@@ -4,6 +4,7 @@ import type { TerminalCall, TerminalCallAnswer } from '@shared/terminal-agent'
 import { TERMINAL_FLOW, type TerminalInfo } from '@shared/terminal-host'
 import { ProjectRegistry } from './projects'
 import type { TtyModes } from './password'
+import { LINE_OMITTED, MAX_STAGED_CHARS } from './sensitive-output'
 import { type PtyProcess, TerminalManager, WINDOWS_DISPOSE_TIMEOUT_MS } from './terminals'
 import type { WindowsProcess } from './windows-busy'
 
@@ -3017,6 +3018,36 @@ describe('SSH password takeover leak protection (#6235)', () => {
       }
     ).terminals.get(id)!
     expect(internalTerminal.agentReplay.snapshot()).not.toContain(secret)
+  })
+
+  it('leaves an overlong takeover line out of what the agent reads and keeps it on screen', async () => {
+    const { manager, ptys } = host({ echo: true, icanon: true })
+    const id = terminalOf(await manager.agentCall(SSH_RUN))
+    const pty = ptys[0]!
+    await promptShown(pty)
+    expect(manager.takeOver(id)).toBe(true)
+    const terminal = (
+      manager as unknown as { terminals: Map<string, { replay: { snapshot(): string } }> }
+    ).terminals.get(id)!
+    const before = terminal.replay.snapshot()
+    const secret = 'S3cr3t!SshPass#42'
+    manager.input(id, `${secret}\r`)
+
+    const shown = `\r\n${'x'.repeat(MAX_STAGED_CHARS)}${secret}\r\nDone\r\n$ `
+    for (let at = 0; at < shown.length; at += 10_000) {
+      pty.emit(shown.slice(at, at + 10_000))
+      await vi.advanceTimersByTimeAsync(20)
+    }
+    expect(terminal.replay.snapshot()).toBe(before + shown)
+
+    expect(manager.handBack(id)).toBe(true)
+    const read = await manager.agentCall({
+      kind: 'read',
+      sessionId: 's1',
+      terminalId: id,
+      lines: 3,
+    })
+    expect(read).toMatchObject({ result: { output: `${LINE_OMITTED}\nDone\n$` } })
   })
 
   it('prevents leaks when password is typed before ssh prompts, after ssh exits to shell, or echoed after handBack', async () => {
