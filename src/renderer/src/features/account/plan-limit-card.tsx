@@ -219,7 +219,7 @@ function ResetBadge({ resets, inline = false }: { resets: CardResets; inline?: b
   return (
     <span
       className={cn(
-        'flex h-3.5 shrink-0 items-center justify-center gap-0.5 rounded-full bg-[color-mix(in_srgb,var(--shell-accent)_14%,var(--bg-surface))] px-1.25 text-badge leading-3.5 font-medium text-link tabular',
+        'flex h-3.5 shrink-0 items-center justify-center gap-0.5 rounded-full bg-[color-mix(in_srgb,var(--shell-accent)_9%,var(--bg-surface))] px-1.25 text-badge leading-3.5 font-medium text-link tabular',
         !inline && 'absolute -right-1.5 -bottom-px shadow-[0_0_0_1.5px_var(--bg-surface)]',
       )}
     >
