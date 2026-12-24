@@ -115,6 +115,7 @@ export function PassageActions({
           }}
           at={null}
           inline
+          sends
           waiting={queued ? t('files:note.queuedHint') : null}
           onCancel={close}
           onSave={(body) => onComment(passage, body)}

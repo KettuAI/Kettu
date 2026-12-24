@@ -51,6 +51,7 @@ import {
 import { toast } from '@renderer/components/ui/toast'
 import { longAgo } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
+import { formatShortcut } from '@renderer/lib/platform'
 import { sendErrorMessage } from '@renderer/lib/send-once'
 import { useNow } from '@renderer/lib/use-now'
 import { anchorLabel } from './anchors'
@@ -158,6 +159,7 @@ export function CommentDraft({
   liveAnchor = null,
   onReturnToAnchor = null,
   inline = false,
+  sends = false,
   waiting = null,
   onCancel,
   onSave,
@@ -170,6 +172,11 @@ export function CommentDraft({
   liveAnchor?: LiveAnchor | null
   onReturnToAnchor?: (() => void) | null
   inline?: boolean
+  /**
+   * Saving hands it to the agent at once, as a file's passage does: only the button and Mod+Enter
+   * save it, never Enter or a press outside.
+   */
+  sends?: boolean
   /** Said while the computer is away: the comment is saved once it is back. */
   waiting?: string | null
   onCancel: () => void
@@ -240,6 +247,7 @@ export function CommentDraft({
 
   // Pressing outside with text saves it automatically (continuous writing without losing words).
   useEffect(() => {
+    if (sends) return
     const onPointerDownOutside = (event: PointerEvent) => {
       if (escapedRef.current) return
       const target = event.target as HTMLElement | null
@@ -254,7 +262,7 @@ export function CommentDraft({
     }
     window.addEventListener('pointerdown', onPointerDownOutside, true)
     return () => window.removeEventListener('pointerdown', onPointerDownOutside, true)
-  }, [])
+  }, [sends])
 
   const cancelAndStash = () => {
     escapedRef.current = true
@@ -297,6 +305,7 @@ export function CommentDraft({
                 return
               }
               const plainEnter =
+                !sends &&
                 event.key === 'Enter' &&
                 !event.shiftKey &&
                 !event.metaKey &&
@@ -328,8 +337,8 @@ export function CommentDraft({
               {t('comments.cancel')}
             </Button>
             <Button size="sm" disabled={!draft.text.trim()} loading={busy} onClick={save}>
-              {draft.error ? t('viewer.retry') : t('comments.keep')}
-              <kbd className="k-vt-kbd">↵</kbd>
+              {draft.error ? t('viewer.retry') : t(sends ? 'comments.comment' : 'comments.keep')}
+              <kbd className="k-vt-kbd">{sends ? formatShortcut('Mod+Enter') : '↵'}</kbd>
             </Button>
           </span>
         </>
