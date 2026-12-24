@@ -2808,6 +2808,15 @@ export function showOpenDiff(projectPath: string, target: DiffTarget): void {
   void readDiff(projectPath, target)
 }
 
+/** Reloads an open diff tab and resolves once the updated diff is stored. */
+export function reloadOpenDiff(projectPath: string, target: DiffTarget): Promise<void> {
+  const key = diffKey(projectPath, diffId(target))
+  if (!useFilesStore.getState().diffs[key]) {
+    useFilesStore.setState((s) => ({ diffs: { ...s.diffs, [key]: { result: null, error: null } } }))
+  }
+  return readDiff(projectPath, target)
+}
+
 /**
  * Shows a file's change in a diff tab of the side panel in view: the tab it has, or for a
  * `preview` open the preview tab's place, else a new tab.

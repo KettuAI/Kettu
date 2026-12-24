@@ -328,7 +328,14 @@
       "starting": "请等待会话启动完成后再发送。",
       "heldOutside": "此会话正由外部终端占用，暂时无法发送。",
       "unavailable": "当前会话暂时无法接收消息。"
-    }
+    },
+    "revertChange": "还原这一处",
+    "reverted": "已还原这一处",
+    "undoRevert": "撤销",
+    "revertUnsaved": "编辑器中有未保存的更改，保存后再还原",
+    "revertStale": "文件已变动，未还原；已重新加载对比。",
+    "undoRevertStale": "文件已变动，无法撤销；已重新加载对比。",
+    "dismissNotice": "关闭"
   },
   "floatingChat": {
     "label": "全屏悬浮对话",

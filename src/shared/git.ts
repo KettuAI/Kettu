@@ -1,5 +1,6 @@
 // Repository status and pull requests, as the git service in the agent host reports them.
 
+import type { DiffChangeRef, DiffRevertOutcome, DiffUndoRevertOutcome } from './diff-change'
 import type { MediaImageType } from './media'
 import type { Platform } from './platform'
 import type { ShownDiffEncoding } from './text-encoding'
@@ -531,6 +532,10 @@ export interface FileDiff {
   tooLargeReason?: FileDiffTooLargeReason
   /** How the text was read; an older host leaves it out. */
   encoding?: ShownDiffEncoding
+  /** SHA-256 hex digest of the old side's raw bytes when full text was read (null when absent). */
+  oldVersion?: string | null
+  /** SHA-256 hex digest of the new side's raw bytes when full text was read (null when absent). */
+  newVersion?: string | null
 }
 
 /** One side of a picture's change, its bytes in base64. */
@@ -1858,5 +1863,29 @@ export interface GitDiffContract {
       deleteBranch?: boolean
     }
     result: PullRequest
+  }
+  // Puts one working-tree change back to HEAD, verifying both sides match what the user saw.
+  'git.revertDiffChange': {
+    params: {
+      projectPath: string
+      path: string
+      oldPath: string | null
+      oldVersion: string
+      newVersion: string
+      change: DiffChangeRef
+    }
+    result: { status: GitStatus } & DiffRevertOutcome
+  }
+  // Undoes a recent single-change revert while neither HEAD nor the working-tree file moved.
+  'git.undoRevertDiffChange': {
+    params: {
+      projectPath: string
+      path: string
+      oldPath: string | null
+      oldVersion: string
+      currentVersion: string
+      undoToken: string
+    }
+    result: { status: GitStatus } & DiffUndoRevertOutcome
   }
 }

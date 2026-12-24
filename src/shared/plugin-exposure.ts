@@ -389,6 +389,8 @@ export const HOST_METHODS_OPEN = {
     'git.amendCommit',
     'git.init',
     'git.discardChanges',
+    'git.revertDiffChange',
+    'git.undoRevertDiffChange',
     'git.stashPush',
     'git.stashApply',
     'git.stashPop',

@@ -12,15 +12,18 @@ import {
   readCommitDetails,
   readDiffImages,
   readFileDiff as readShownDiff,
+  sha256Hex,
 } from './details'
 import { encodeAs } from '../testing/encode'
 import { CommandError, createExec, type Exec } from './exec'
 import { createGitService } from './service'
 
-/** The diff without how it was decoded, which has tests of its own. */
+/** The diff without how it was decoded or raw side versions, which have tests of their own. */
 async function readFileDiff(...args: Parameters<typeof readShownDiff>) {
   const { encoding, ...diff } = await readShownDiff(...args)
   expect(encoding).toBeDefined()
+  delete diff.oldVersion
+  delete diff.newVersion
   return diff
 }
 
@@ -918,6 +921,30 @@ describe('readFileDiff text encodings (#6679)', () => {
     } finally {
       await service.dispose()
     }
+  })
+
+  it('returns raw-byte SHA-256 versions for text diffs and omits them for binary or tooLarge', async () => {
+    const oldBytes = Buffer.from('alpha\r\nbeta\r\n', 'utf8')
+    const newBytes = Buffer.from('alpha\r\ngamma\r\n', 'utf8')
+    const binBytes = Buffer.from([0x00, 0x01, 0x02, 0x03])
+    const { exec, repo } = await repoWith({
+      'text.txt': oldBytes,
+      'bin.dat': binBytes,
+    })
+    await writeFile(path.join(repo, 'text.txt'), newBytes)
+    await writeFile(path.join(repo, 'added.txt'), 'fresh\n')
+
+    const modified = await readShownDiff(exec, repo, 'text.txt', null, null, false)
+    expect(modified.oldVersion).toBe(sha256Hex(oldBytes))
+    expect(modified.newVersion).toBe(sha256Hex(newBytes))
+
+    const added = await readShownDiff(exec, repo, 'added.txt', null, null, false)
+    expect(added.oldVersion).toBeNull()
+    expect(added.newVersion).toBe(sha256Hex(Buffer.from('fresh\n', 'utf8')))
+
+    const binary = await readShownDiff(exec, repo, 'bin.dat', null, null, false)
+    expect(binary.oldVersion).toBeUndefined()
+    expect(binary.newVersion).toBeUndefined()
   })
 })
 

@@ -5832,6 +5832,8 @@ export const HOST_METHODS = [
   'git.incoming',
   'git.fileDiff',
   'git.diffImages',
+  'git.revertDiffChange',
+  'git.undoRevertDiffChange',
   'git.branches',
   'git.graph',
   'git.switchBranch',

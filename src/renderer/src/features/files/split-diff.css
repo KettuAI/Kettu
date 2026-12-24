@@ -16,6 +16,23 @@
   background: var(--bg-app);
 }
 
+/* Off-flow metric probe so calc(--code-size) and --font-mono resolve accurately on resize. */
+.ksd__probe {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  padding: 0 calc(14px * var(--spacing-scale));
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: var(--code-size);
+  letter-spacing: var(--letter-spacing-code);
+  line-height: var(--ksd-row-h);
+  visibility: hidden;
+  pointer-events: none;
+}
+
 /* Commit version labels above each column when comparing a commit against its parent. */
 .ksd__head {
   display: flex;
@@ -363,7 +380,167 @@ button.ksd__fold:focus-visible {
   right: var(--ksd-num-w);
   bottom: 0;
   left: var(--ksd-num-w);
+  z-index: 3;
   pointer-events: none;
+}
+
+.ksd__revert {
+  position: absolute;
+  top: 0;
+  left: 1px;
+  display: grid;
+  place-items: center;
+  width: calc(19px * var(--ui-scale));
+  height: calc(19px * var(--ui-scale));
+  border-radius: calc(5px * var(--ui-scale));
+  color: var(--text-tertiary);
+  opacity: 0;
+  pointer-events: auto;
+  cursor: pointer;
+  will-change: transform;
+  transition:
+    opacity var(--duration-xs) ease,
+    background-color var(--duration-xs) ease,
+    color var(--duration-xs) ease;
+}
+.ksd__revert[data-visible],
+.ksd__revert:hover,
+.ksd__revert:focus-visible {
+  opacity: 1;
+}
+.ksd__revert:hover:not([data-disabled]):not([data-busy]) {
+  background: var(--bg-raised);
+  box-shadow: 0 0 0 var(--git-line-width) var(--git-button-line);
+  color: var(--text-primary);
+}
+.ksd__revert:active:not([data-disabled]):not([data-busy]) {
+  background: var(--bg-hover);
+}
+.ksd__revert:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1px;
+}
+.ksd__revert[data-disabled] {
+  cursor: not-allowed;
+  color: var(--text-disabled);
+}
+.ksd__revert[data-disabled][data-visible],
+.ksd__revert[data-disabled]:hover,
+.ksd__revert[data-disabled]:focus-visible {
+  opacity: 0.6;
+}
+.ksd__revert[data-busy] {
+  cursor: wait;
+}
+
+/* Unified diff per-change revert action layer anchored at the start row of each change. */
+.kp-diff-uni-actions {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+.kp-diff-uni-revert {
+  position: absolute;
+  right: calc(8px * var(--spacing-scale));
+  display: grid;
+  place-items: center;
+  width: calc(19px * var(--ui-scale));
+  height: calc(19px * var(--ui-scale));
+  border-radius: calc(5px * var(--ui-scale));
+  background: var(--bg-raised);
+  box-shadow: 0 0 0 var(--git-line-width) var(--git-button-line);
+  color: var(--text-tertiary);
+  opacity: 0;
+  pointer-events: auto;
+  cursor: pointer;
+  transition:
+    opacity var(--duration-xs) ease,
+    background-color var(--duration-xs) ease,
+    color var(--duration-xs) ease;
+}
+.kp-diff-uni-revert[data-visible],
+.kp-diff-uni-revert:hover,
+.kp-diff-uni-revert:focus-visible {
+  opacity: 1;
+}
+.kp-diff-uni-revert:hover:not([data-disabled]):not([data-busy]) {
+  background: var(--bg-raised);
+  color: var(--text-primary);
+}
+.kp-diff-uni-revert:active:not([data-disabled]):not([data-busy]) {
+  background: var(--bg-hover);
+}
+.kp-diff-uni-revert:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1px;
+}
+.kp-diff-uni-revert[data-disabled] {
+  cursor: not-allowed;
+  color: var(--text-disabled);
+}
+.kp-diff-uni-revert[data-disabled][data-visible],
+.kp-diff-uni-revert[data-disabled]:hover,
+.kp-diff-uni-revert[data-disabled]:focus-visible {
+  opacity: 0.6;
+}
+.kp-diff-uni-revert[data-busy] {
+  cursor: wait;
+}
+
+/* Floating bottom-center undo bar shown for 6 seconds after reverting a single change. */
+.kp-diff-toast {
+  position: absolute;
+  bottom: calc(16px * var(--ui-scale));
+  left: 50%;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: calc(8px * var(--spacing-scale));
+  height: calc(36px * var(--ui-scale));
+  padding: 0 calc(6px * var(--spacing-scale)) 0 calc(14px * var(--spacing-scale));
+  border-radius: calc(10px * var(--ui-scale));
+  background: var(--bg-raised);
+  box-shadow:
+    0 0 0 var(--git-line-width) var(--git-button-line),
+    var(--elevation-popover);
+  font-size: var(--text-small);
+  color: var(--text-primary);
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+.kp-diff-toast__undo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(5px * var(--spacing-scale));
+  height: calc(24px * var(--ui-scale));
+  padding: 0 calc(8px * var(--spacing-scale));
+  border-radius: calc(6px * var(--ui-scale));
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  color: var(--control-on);
+  cursor: pointer;
+  transition: background-color var(--duration-xs) ease;
+}
+.kp-diff-toast__undo:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+.kp-diff-toast__undo:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: 1px;
+}
+.kp-diff-toast__undo:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ksd__revert,
+  .kp-diff-uni-revert,
+  .kp-diff-toast__undo {
+    transition: none;
+  }
 }
 
 /* Shared horizontal scrollbar shown only when lines overflow the code pane width. */

@@ -175,6 +175,8 @@ export interface ChangeStepper {
   goTo: (index: number) => void
   /** Marks a change active without scrolling (e.g. clicking a change block in split view). */
   select: (index: number) => void
+  /** Clears the active change outline without scrolling. */
+  clear: () => void
   /** Notifies the stepper when the scroller moves so manual scrolling clears the active outline. */
   onScroll: (scrollTop: number) => void
   /** Goes to the change after or before; false where there is none left in this file. */
@@ -249,6 +251,15 @@ export function useChangeStepper(
     },
     [isSplit, list, rootOf, scrollerRef],
   )
+
+  const clear = useCallback(() => {
+    at.current = null
+    setCurrent(null)
+    if (!isSplit) {
+      const root = rootOf()
+      if (root) frameChange(root, null)
+    }
+  }, [isSplit, rootOf])
 
   const onScroll = useCallback(
     (scrollTop: number) => {
@@ -325,8 +336,8 @@ export function useChangeStepper(
   useLayoutEffect(drawn, [drawn])
 
   return useMemo(
-    () => ({ current, goTo, select, onScroll, step, drawn }),
-    [current, goTo, select, onScroll, step, drawn],
+    () => ({ current, goTo, select, clear, onScroll, step, drawn }),
+    [current, goTo, select, clear, onScroll, step, drawn],
   )
 }
 
