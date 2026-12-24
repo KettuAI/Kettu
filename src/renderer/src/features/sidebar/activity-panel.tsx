@@ -9,6 +9,8 @@ import {
   type PointerEvent,
   type ReactNode,
 } from 'react'
+import { PartBoundary } from '@renderer/components/part-boundary'
+import { lazyPart } from '@renderer/components/lazy-part'
 import { ArrowDown01Icon } from '@hugeicons/core-free-icons'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
@@ -99,7 +101,6 @@ import { archiveProjectWithCheck, type ProjectArchiveWorkState } from './archive
 import { BotList, GlobalBotList } from './bot-group'
 import { useBotsSectionSummary } from './bot-group-hooks'
 import { useBotViewHead } from './bot-view-head'
-import { EditProjectDialog } from './edit-project'
 import { HostEmpty, HostStateText } from './host-groups'
 import { HostHover } from './host-hover'
 import { openSessionImportDialog } from '@renderer/stores/session-import'
@@ -117,6 +118,12 @@ import { FilterChip, ProjectsHeadingMenuItems, ProjectsHeadingTools } from './pr
 import { SortableList } from './sortable-list'
 import { useSidebarStatusMatches } from './use-sidebar-status-matches'
 import { useViewFold } from './view-fold'
+import { UnreadHosts } from './unread-hosts'
+
+// Not among the code that every start reads.
+const EditProjectDialog = lazyPart(() =>
+  import('./edit-project').then((m) => ({ default: m.EditProjectDialog })),
+)
 
 const EMPTY_PROJECT_GROUPS: readonly ProjectGroup[] = []
 
@@ -821,6 +828,7 @@ export function ActivityPanel() {
         </div>
       )}
       <HostSwitchBar />
+      {loaded && <UnreadHosts hosts={shownHostList} />}
 
       {!loaded && (loadError || sessionsError) ? (
         <div className="ui-as-side__empty mt-4 flex flex-col items-start gap-2">
@@ -1024,7 +1032,7 @@ export function ActivityPanel() {
                               (singleHostId === null ? (
                                 <span className="ui-as-side__empty">{t('nav.empty')}</span>
                               ) : (
-                                <HostEmpty />
+                                <HostEmpty hostId={singleHostId} />
                               ))}
                           <div data-row-host={hostGroup(singleHostId)}>
                             <ProjectList
@@ -1061,12 +1069,14 @@ export function ActivityPanel() {
       </div>
 
       {editing && editingProject && (
-        <EditProjectDialog
-          project={editingProject}
-          open={editing.open}
-          onOpenChange={(open) => setEditing(open ? editing : { ...editing, open: false })}
-          onRequestRemove={removeProject}
-        />
+        <PartBoundary>
+          <EditProjectDialog
+            project={editingProject}
+            open={editing.open}
+            onOpenChange={(open) => setEditing(open ? editing : { ...editing, open: false })}
+            onRequestRemove={removeProject}
+          />
+        </PartBoundary>
       )}
       {archiving && (
         <ArchiveProjectDialog

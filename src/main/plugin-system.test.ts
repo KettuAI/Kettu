@@ -143,6 +143,35 @@ describe('what main does for a plugin', () => {
     expect(kinds).toEqual([`${A}/new-mail`, null])
   })
 
+  it.each([
+    [10, 0],
+    [15, 0],
+    [19, 0],
+    [20, 1],
+    [21, 1],
+  ])('with %i notifications sent, the next closes only the oldest %i', async (sent, closed) => {
+    const { system, notices } = setup()
+    const show = (pluginId: string, id: number) =>
+      system.run({
+        kind: 'notify',
+        pluginId,
+        plugin: 'Mail',
+        id: `n${id}`,
+        title: `${pluginId} ${id}`,
+        body: '',
+        answers: true,
+      })
+    await show(B, 0)
+    for (let id = 1; id <= sent; id++) await show(A, id)
+    const before = notices.filter(({ close }) => close.mock.calls.length > 0)
+    // Those over the cap already went one by one, oldest first.
+    const gone = Math.max(0, sent - 20)
+    expect(before).toEqual(notices.slice(1, 1 + gone))
+    await show(A, sent + 1)
+    const after = notices.filter(({ close }) => close.mock.calls.length > 0)
+    expect(after).toEqual(notices.slice(1, 1 + gone + closed))
+  })
+
   it('says when the user keeps notifications away', async () => {
     const { system } = setup({ notify: () => null })
     const call = { kind: 'notify', pluginId: A, plugin: 'Mail', id: 'n', title: 'One', body: '' }

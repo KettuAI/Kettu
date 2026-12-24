@@ -27,6 +27,7 @@ import { createRedactor } from '@shared/log/redact'
 import { hostFetch } from '../network'
 import type { Fetch } from '../proxy-fetch'
 import { readLimited } from '../registry'
+import { readModelPages } from './model-list-pages'
 
 const PROBE_TIMEOUT_MS = 15_000
 const LOCAL_MODELS_REFRESH_TIMEOUT_MS = 5_000
@@ -814,12 +815,19 @@ async function runMinimalProbe(
 interface SingleProbeOutcome {
   result: ProviderProtocolTestResult
   models: ProviderDiscoveredModel[]
+  /** The parsed answer of a model list. */
+  body?: unknown
+  /** The service may have models that are not in `models`. */
+  modelsPartial?: boolean
   networkFailed?: boolean
   noModelsEndpoint?: boolean
   modelRejected?: boolean
 }
 
-type ModelsUrlProbeState = 'ok' | 'no_models_endpoint' | 'failed' | 'skipped'
+type ModelsUrlProbeState = 'ok' | 'partial' | 'no_models_endpoint' | 'failed' | 'skipped'
+
+const listedState = (probe: SingleProbeOutcome): ModelsUrlProbeState =>
+  probe.modelsPartial ? 'partial' : 'ok'
 
 function recordModelsUrlState(
   states: Map<string, ModelsUrlProbeState>,
@@ -828,7 +836,7 @@ function recordModelsUrlState(
 ): void {
   const prev = states.get(url)
   if (prev === 'ok') return
-  if (next === 'ok' || next === 'failed') {
+  if (next === 'ok' || next === 'partial' || next === 'failed') {
     states.set(url, next)
     return
   }
@@ -1050,14 +1058,28 @@ async function probeInferenceRouteWithCandidates(
   return lastOutcome
 }
 
+/** Reads a protocol's model list; all of its pages share the time one request has. */
 async function probeModelsRoute(
   protocol: ProviderProtocol,
   baseUrl: string,
   options: ProbeProviderOptions,
   isLocal: boolean,
 ): Promise<SingleProbeOutcome> {
+  const signal = AbortSignal.timeout(options.timeoutMs ?? PROBE_TIMEOUT_MS)
+  return readModelPages(modelsEndpointUrl(baseUrl, protocol), protocol, (url) =>
+    probeModelsPage(protocol, baseUrl, url, options, isLocal, signal),
+  )
+}
+
+async function probeModelsPage(
+  protocol: ProviderProtocol,
+  baseUrl: string,
+  url: string,
+  options: ProbeProviderOptions,
+  isLocal: boolean,
+  signal: AbortSignal,
+): Promise<SingleProbeOutcome> {
   const started = Date.now()
-  const url = modelsEndpointUrl(baseUrl, protocol)
   const effectiveAuthKind = isLocal && !options.apiKey ? 'none' : options.authKind
   const headers = buildProviderAuthHeaders(
     protocol,
@@ -1069,7 +1091,7 @@ async function probeModelsRoute(
     const response = await (options.fetch ?? hostFetch)(url, {
       method: 'GET',
       headers,
-      signal: AbortSignal.timeout(options.timeoutMs ?? PROBE_TIMEOUT_MS),
+      signal,
     })
     const latencyMs = Date.now() - started
     if (
@@ -1198,6 +1220,7 @@ async function probeModelsRoute(
     if (models === null) {
       return {
         models: [],
+        body: parsed,
         result: {
           protocol,
           status: 'error',
@@ -1211,6 +1234,7 @@ async function probeModelsRoute(
     }
     return {
       models,
+      body: parsed,
       result: {
         protocol,
         status: 'ok',
@@ -1249,6 +1273,7 @@ async function probeSingleBaseUrl(options: ProbeProviderOptions): Promise<Provid
   const detectedEndpoints: ProviderEndpoints = {}
   let models: ProviderDiscoveredModel[] = []
   let modelsOk = false
+  let modelsPartial = false
   let modelsLatency: number | null = null
 
   // Step 1: Try reading `/v1/models` once to fetch models and catch network / balance failures early.
@@ -1305,6 +1330,7 @@ async function probeSingleBaseUrl(options: ProbeProviderOptions): Promise<Provid
   }
   if (modelsProbe.result.status === 'ok') {
     modelsOk = true
+    modelsPartial = modelsProbe.modelsPartial === true
     models = modelsProbe.models
     modelsLatency = modelsProbe.result.latencyMs
   }
@@ -1367,7 +1393,7 @@ async function probeSingleBaseUrl(options: ProbeProviderOptions): Promise<Provid
       isLocal,
       latencyMs: inferenceLatency ?? modelsLatency,
       models,
-      modelsComplete: modelsOk,
+      modelsComplete: modelsOk && !modelsPartial,
       httpStatus: 200,
       message: null,
       protocols,
@@ -1553,7 +1579,7 @@ export async function testProviderConnection(
         if (modelsProbe.result.status === 'ok') {
           anyModelsOk = true
           models = mergeDiscoveredModels(models, modelsProbe.models)
-          recordModelsUrlState(modelsUrlStates, modelsUrl, 'ok')
+          recordModelsUrlState(modelsUrlStates, modelsUrl, listedState(modelsProbe))
         } else if (modelsProbe.noModelsEndpoint) {
           recordModelsUrlState(modelsUrlStates, modelsUrl, 'no_models_endpoint')
         } else {
@@ -1583,7 +1609,7 @@ export async function testProviderConnection(
         modelsUrlStates,
         modelsUrl,
         probe.result.status === 'ok'
-          ? 'ok'
+          ? listedState(probe)
           : probe.noModelsEndpoint
             ? 'no_models_endpoint'
             : 'failed',
@@ -1802,7 +1828,7 @@ export async function fetchProviderModels(
     }
     if (probe.result.status === 'ok') {
       succeededUrls.add(modelsUrl)
-      recordModelsUrlState(modelsUrlStates, modelsUrl, 'ok')
+      recordModelsUrlState(modelsUrlStates, modelsUrl, listedState(probe))
       models = mergeDiscoveredModels(models, probe.models)
       if (probe.result.latencyMs !== null) {
         bestLatency =

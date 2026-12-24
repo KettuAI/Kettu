@@ -1,3 +1,5 @@
+import { lazySoon } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { useMemo, useState } from 'react'
 import { Combobox as ComboboxPrimitive } from '@base-ui/react/combobox'
 import { ComputerIcon, FolderOpenIcon, Search01Icon } from '@hugeicons/core-free-icons'
@@ -43,7 +45,6 @@ import {
 import { chooseNewSessionProject } from '@renderer/stores/view'
 import { useActiveHostWorkspace, useWindowHosts } from '@renderer/stores/window-host'
 import { projectNameHints } from '../project-names'
-import { HostFolderDialog } from './host-folder-dialog'
 import {
   BOT_COLLAPSED_LIMIT,
   BOT_ITEM,
@@ -59,6 +60,10 @@ import {
   type NewSessionBotTarget,
   type ProjectGroup,
 } from './project-menu-model'
+
+const HostFolderDialog = lazySoon(() =>
+  import('./host-folder-dialog').then((module) => ({ default: module.HostFolderDialog })),
+)
 
 const EMPTY_BOTS: Readonly<Record<string, BotView>> = {}
 const EMPTY_HOMES: Readonly<Record<string, string | null>> = {}
@@ -580,26 +585,28 @@ export function ProjectMenu({
           ))}
         </div>
       </ComboboxContent>
-      <HostFolderDialog
-        hostId={browsing?.hostId ?? null}
-        open={!disabled && (browsing?.open ?? false)}
-        onOpenChange={(nextOpen) =>
-          setBrowsing((b) => (b ? { ...b, open: !disabled && nextOpen } : b))
-        }
-        onOpened={(path) => {
-          setBrowsing((b) => (b ? { ...b, open: false } : b))
-          if (!disabled) choose(path)
-        }}
-        onNoProject={
-          !onChoose || host !== undefined
-            ? () => {
-                const targetHost = browsing?.hostId ?? host ?? null
-                setBrowsing((b) => (b ? { ...b, open: false } : b))
-                if (!disabled) selectNoProject(targetHost)
-              }
-            : undefined
-        }
-      />
+      <PartBoundary>
+        <HostFolderDialog
+          hostId={browsing?.hostId ?? null}
+          open={!disabled && (browsing?.open ?? false)}
+          onOpenChange={(nextOpen) =>
+            setBrowsing((b) => (b ? { ...b, open: !disabled && nextOpen } : b))
+          }
+          onOpened={(path) => {
+            setBrowsing((b) => (b ? { ...b, open: false } : b))
+            if (!disabled) choose(path)
+          }}
+          onNoProject={
+            !onChoose || host !== undefined
+              ? () => {
+                  const targetHost = browsing?.hostId ?? host ?? null
+                  setBrowsing((b) => (b ? { ...b, open: false } : b))
+                  if (!disabled) selectNoProject(targetHost)
+                }
+              : undefined
+          }
+        />
+      </PartBoundary>
     </Combobox>
   )
 }

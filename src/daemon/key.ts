@@ -3,8 +3,9 @@
 // app keeps it without the system's encryption: in a file only the user can read, 0600 in a 0700
 // folder.
 
-import { chmod, mkdir, stat } from 'node:fs/promises'
+import { chmod, stat } from 'node:fs/promises'
 import path from 'node:path'
+import { makeFolder } from '@shared/log/make-folder'
 import {
   loadDeviceKey,
   loadIdentity,
@@ -19,15 +20,30 @@ import { deviceKeyPath, keyPath } from './paths'
 const PRIVATE_FOLDER = 0o700
 const PRIVATE_FILE = 0o600
 
+/** The data folder cannot be made; one line says why, and a stack adds nothing. */
+export class DataFolderError extends Error {
+  constructor(folder: string, cause: unknown) {
+    const { code, message } = cause as NodeJS.ErrnoException
+    const reason = code === 'ENOENT' ? 'the folder above it takes no new folders' : message
+    super(`The data folder ${folder} cannot be created: ${reason}`, { cause })
+    this.name = 'DataFolderError'
+  }
+}
+
 /** Creates a folder, or narrows an existing one, so only the user can open it. */
 export async function privateFolder(folder: string): Promise<void> {
-  await mkdir(folder, { recursive: true, mode: PRIVATE_FOLDER })
+  await makeFolder(folder, PRIVATE_FOLDER)
   if (((await stat(folder)).mode & 0o777) !== PRIVATE_FOLDER) await chmod(folder, PRIVATE_FOLDER)
 }
 
 /** Creates the data folder, or narrows an existing one, so only the user can open it. */
-export function prepareDataFolder(data: string): Promise<void> {
-  return privateFolder(data)
+export async function prepareDataFolder(data: string, make = makeFolder): Promise<void> {
+  try {
+    await make(data, PRIVATE_FOLDER)
+  } catch (error) {
+    throw new DataFolderError(data, error)
+  }
+  await privateFolder(data)
 }
 
 export const NO_SYSTEM_ENCRYPTION: IdentityCipher = {

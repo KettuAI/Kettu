@@ -9,6 +9,7 @@ import {
   USER_FONT_ROLES,
 } from '@shared/settings'
 import { fullSidebarOrder } from '@shared/sidebar-pages'
+import { syncsBundleIcon } from '@renderer/lib/app-icons'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { formatShortcut, isMac, isWeb, isWindows } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -229,12 +230,16 @@ export function useAppearanceSection(): SectionDef {
         layout: 'custom',
         render: () => <AppIconTiles />,
       },
-      {
-        id: 'mac-sync-app-bundle-icon',
-        setting: 'appearance.mac-sync-app-bundle-icon',
-        searchOnly: true,
-        render: () => null,
-      },
+      ...(!isWeb && syncsBundleIcon(appearance.appIcon)
+        ? [
+            {
+              id: 'mac-sync-app-bundle-icon',
+              setting: 'appearance.mac-sync-app-bundle-icon' as const,
+              searchOnly: true,
+              render: () => null,
+            },
+          ]
+        : []),
       {
         id: 'tray-icon-style',
         setting: 'appearance.tray-icon-style',

@@ -847,12 +847,18 @@ export class SessionMapper {
       request.notifyType === 'warning' || request.notifyType === 'error'
         ? request.notifyType
         : 'info'
-    const description = rest.join('\n').trim()
+    // Pi's built-in MCP support names the servers it did not reach, and a command of its terminal.
+    const servers = title === 'MCP servers need attention:'
+    const lines = servers ? rest.filter((line) => line.trim() !== 'Run /mcp to fix.') : rest
+    const description = lines
+      .map((line) => (servers ? line.trim() : line))
+      .join('\n')
+      .trim()
     addEntry(ctx, out, {
       kind: 'notice',
       id: ctx.nextId(),
       severity,
-      title,
+      title: servers ? t('pi.notice.mcpServers') : title,
       ...(description ? { description } : {}),
     })
     return true

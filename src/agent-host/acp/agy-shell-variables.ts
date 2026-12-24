@@ -1,7 +1,7 @@
 // Shell variables a command sets for itself: which assignments are harmless on their own, and what
 // the rest of the command does once their values are filled in.
 
-import type { ParsedClause, ParsedCommand } from './agy-auto-policy'
+import type { ParsedClause, ParsedCommand } from './shell-command'
 
 export const ENV_ASSIGN = /^([A-Za-z_][A-Za-z0-9_]*)\+?=/
 

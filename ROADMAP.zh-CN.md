@@ -25,17 +25,6 @@ Kettu 现在有什么、接下来做什么。版本没有固定的发布日期�
 - [ ] Antigravity 的协作子 Agent 显示在它的会话下面，它的提问进问题卡片（[#1695](https://github.com/KettuAI/Kettu/issues/1695)、[#1696](https://github.com/KettuAI/Kettu/issues/1696)）
 - [ ] 在你的其他设备上看到电脑的更多状态：云服务和 Computer use 是否打开，以及它的诊断信息（[#1584](https://github.com/KettuAI/Kettu/issues/1584)、[#1596](https://github.com/KettuAI/Kettu/issues/1596)、[#1597](https://github.com/KettuAI/Kettu/issues/1597)）
 
-## 正在考虑
-
-有人提了、我们正在权衡的。在 Issue 上点个赞会有帮助：
-
-- [ ] 左右并排的 Diff（[#1916](https://github.com/KettuAI/Kettu/issues/1916)），以及撤销某一轮的文件改动（[#1789](https://github.com/KettuAI/Kettu/issues/1789)）
-- [ ] 每一轮回复下面显示这一轮的费用和 token（[#1918](https://github.com/KettuAI/Kettu/issues/1918)）
-- [ ] 直接在输入框里把任务交给另一个 Agent（[#2058](https://github.com/KettuAI/Kettu/issues/2058)）
-- [ ] 在内置浏览器的页面上做标注交给 Agent（[#1812](https://github.com/KettuAI/Kettu/issues/1812)）
-- [ ] 把对话导出成文件（[#1836](https://github.com/KettuAI/Kettu/issues/1836)），往项目里上传文件（[#1838](https://github.com/KettuAI/Kettu/issues/1838)），以及预览 PDF 和 Word 文件（[#1839](https://github.com/KettuAI/Kettu/issues/1839)）
-- [ ] 自己设定界面、回复和代码的字体、字重和字号（[#1841](https://github.com/KettuAI/Kettu/issues/1841)）
-
 ## 以后
 
 - [ ] 原生 Android 应用，排在 iPhone 和 iPad 应用之后

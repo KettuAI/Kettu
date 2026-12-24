@@ -89,6 +89,7 @@ import {
   parseEntry,
 } from './entry-file'
 import { MemoryError } from './errors'
+import { inLayerTurn } from './layer-turns'
 import {
   botIndexText,
   botOnlyIndexText,
@@ -1271,31 +1272,34 @@ export class MemoryService {
       body: input.body,
     })
     await this.exclusive(async () => {
-      const entries = await this.builtin.readLayer(layer)
-      const existing = await this.builtin.readEntry(layer, input.id)
-      if (!existing && entries.length >= MEMORY_ENTRIES_PER_LAYER) return
-      const entry: MemoryEntry = {
-        id: input.id,
-        ...clean,
-        createdAt: existing?.createdAt ?? input.updatedAt,
-        updatedAt: input.updatedAt,
-        source: {
-          agentId: input.source?.agentId ?? null,
-          sessionId: input.source?.sessionId ?? null,
-        },
-      }
-      const file = path.join(layer.dir, `${entry.id}.md`)
-      await this.builtin.prepare(layer)
-      if (existing) {
-        await writeFileAtomic(file, formatEntry(entry))
-      } else {
-        await writeFileAtomicExclusive(file, formatEntry(entry))
-      }
-      await this.builtin.writeIndex(layer, [
-        ...entries.filter((other) => other.id !== entry.id),
-        entry,
-      ])
-      this.changed(scope)
+      const saved = await inLayerTurn(layer, async () => {
+        const entries = await this.builtin.readLayer(layer)
+        const existing = await this.builtin.readEntry(layer, input.id)
+        if (!existing && entries.length >= MEMORY_ENTRIES_PER_LAYER) return false
+        const entry: MemoryEntry = {
+          id: input.id,
+          ...clean,
+          createdAt: existing?.createdAt ?? input.updatedAt,
+          updatedAt: input.updatedAt,
+          source: {
+            agentId: input.source?.agentId ?? null,
+            sessionId: input.source?.sessionId ?? null,
+          },
+        }
+        const file = path.join(layer.dir, `${entry.id}.md`)
+        await this.builtin.prepare(layer)
+        if (existing) {
+          await writeFileAtomic(file, formatEntry(entry))
+        } else {
+          await writeFileAtomicExclusive(file, formatEntry(entry))
+        }
+        await this.builtin.writeIndex(layer, [
+          ...entries.filter((other) => other.id !== entry.id),
+          entry,
+        ])
+        return true
+      })
+      if (saved) this.changed(scope)
     })
   }
 
@@ -1587,50 +1591,8 @@ export class MemoryService {
           : known
             ? this.builtin.projectLayer(known)
             : this.builtin.globalLayer()
-      const file = path.join(layer.dir, `${record.memoryId}.md`)
-      const current = await readText(file)
-      const asLeft =
-        record.after === null
-          ? current === null
-          : current !== null && sha256(current) === record.after
-      if (!asLeft) return 'changed'
-      if (record.before === null) {
-        if (current !== null) {
-          await this.builtin.removeEntry(layer, record.memoryId)
-        } else {
-          await this.builtin.writeIndex(layer, await this.builtin.readLayer(layer))
-        }
-      } else {
-        const entries = await this.builtin.readLayer(layer)
-        if (current === null && entries.length >= MEMORY_ENTRIES_PER_LAYER) {
-          throw new MemoryError(
-            'full',
-            `This memory holds ${MEMORY_ENTRIES_PER_LAYER} entries, its limit. Update or forget an entry instead.`,
-          )
-        }
-        const restoredTitle = parseEntry(record.memoryId, record.before).entry.title
-        const currentTitle =
-          current === null ? null : parseEntry(record.memoryId, current).entry.title
-        const twin = findTitleConflict(entries, record.memoryId, currentTitle, restoredTitle)
-        if (twin) {
-          throw new MemoryError('conflict', {
-            key: 'memory.sameTitle',
-            params: { id: twin.id },
-          })
-        }
-        await this.builtin.prepare(layer)
-        if (current === null) {
-          try {
-            await writeFileAtomicExclusive(file, record.before)
-          } catch (error) {
-            if ((error as NodeJS.ErrnoException).code === 'EEXIST') return 'changed'
-            throw error
-          }
-        } else {
-          await writeFileAtomic(file, record.before)
-        }
-        await this.builtin.writeIndex(layer, await this.builtin.readLayer(layer))
-      }
+      const undone = await inLayerTurn(layer, () => this.undoInLayer(layer, record))
+      if (!undone) return 'changed'
       await rm(path.join(this.undoDir, `${undoId}.json`), { force: true }).catch(
         (error: unknown) => {
           this.deps.log(
@@ -1643,6 +1605,55 @@ export class MemoryService {
       this.changed(scope)
       return 'undone'
     })
+  }
+
+  /** False, with nothing written, when the entry is no longer as the write left it. */
+  private async undoInLayer(layer: BuiltinLayer, record: BuiltinUndoRecord): Promise<boolean> {
+    const file = path.join(layer.dir, `${record.memoryId}.md`)
+    const current = await readText(file)
+    const asLeft =
+      record.after === null
+        ? current === null
+        : current !== null && sha256(current) === record.after
+    if (!asLeft) return false
+    if (record.before === null) {
+      if (current !== null) {
+        await this.builtin.removeEntry(layer, record.memoryId)
+      } else {
+        await this.builtin.writeIndex(layer, await this.builtin.readLayer(layer))
+      }
+    } else {
+      const entries = await this.builtin.readLayer(layer)
+      if (current === null && entries.length >= MEMORY_ENTRIES_PER_LAYER) {
+        throw new MemoryError(
+          'full',
+          `This memory holds ${MEMORY_ENTRIES_PER_LAYER} entries, its limit. Update or forget an entry instead.`,
+        )
+      }
+      const restoredTitle = parseEntry(record.memoryId, record.before).entry.title
+      const currentTitle =
+        current === null ? null : parseEntry(record.memoryId, current).entry.title
+      const twin = findTitleConflict(entries, record.memoryId, currentTitle, restoredTitle)
+      if (twin) {
+        throw new MemoryError('conflict', {
+          key: 'memory.sameTitle',
+          params: { id: twin.id },
+        })
+      }
+      await this.builtin.prepare(layer)
+      if (current === null) {
+        try {
+          await writeFileAtomicExclusive(file, record.before)
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false
+          throw error
+        }
+      } else {
+        await writeFileAtomic(file, record.before)
+      }
+      await this.builtin.writeIndex(layer, await this.builtin.readLayer(layer))
+    }
+    return true
   }
 
   private async undoPluginRecord(
@@ -2234,23 +2245,26 @@ export class MemoryService {
           const driver = plan.driver!
           if (driver.isBuiltin) {
             const builtinLayer = this.builtin.layerFor(plan.driverScope)
-            const taken = await this.builtin.occupiedIds(builtinLayer)
-            for (const entry of plan.entries) taken.add(entry.id)
-            const written: MemoryEntry[] = []
-            await this.builtin.prepare(builtinLayer)
-            for (const add of plan.adds) {
-              const { entry } = await this.builtin.createEntryFile(
+            await inLayerTurn(builtinLayer, async () => {
+              const taken = await this.builtin.occupiedIds(builtinLayer)
+              for (const entry of plan.entries) taken.add(entry.id)
+              await this.builtin.prepare(builtinLayer)
+              for (const add of plan.adds) {
+                await this.builtin.createEntryFile(
+                  builtinLayer,
+                  { title: add.title, description: add.description, body: add.body },
+                  add.source,
+                  taken,
+                  { createdAt: add.createdAt, updatedAt: add.updatedAt, prepared: true },
+                )
+                result.imported++
+                if (plan.layer === 'global') result.global++
+              }
+              await this.builtin.writeIndex(
                 builtinLayer,
-                { title: add.title, description: add.description, body: add.body },
-                add.source,
-                taken,
-                { createdAt: add.createdAt, updatedAt: add.updatedAt, prepared: true },
+                await this.builtin.readLayer(builtinLayer),
               )
-              written.push(entry)
-              result.imported++
-              if (plan.layer === 'global') result.global++
-            }
-            await this.builtin.writeIndex(builtinLayer, [...plan.entries, ...written])
+            })
             continue
           }
 

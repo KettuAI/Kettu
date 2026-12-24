@@ -2,14 +2,13 @@ import { useCallback, useEffect, useState } from 'react'
 import { SquareLock02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ComputerUseStatus } from '@shared/computer-use'
-import type { Platform } from '@shared/platform'
 import { useHostContext } from '@renderer/lib/host-features'
-import { hostPlatform, isMac, isWeb, platform } from '@renderer/lib/platform'
+import { useHostPlatform } from '@renderer/lib/host-platform'
+import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { useOtherHost } from '@renderer/stores/hosts'
 import { useViewStore } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
-import type { GroupDef, RowDef, SectionDef } from './model'
+import { systemHas, type GroupDef, type RowDef, type SectionDef } from './model'
 import { SystemPermissionControl } from './system-permissions-rows'
 
 /** Reads macOS permission status when the System permissions section opens or regains focus. */
@@ -56,7 +55,7 @@ function useSystemPermissionsStatus(enabled: boolean): {
 }
 
 /**
- * Settings › System permissions (macOS desktop hosts only):
+ * Settings › System permissions, for the systems the catalog gives them to:
  * Full Disk Access, Accessibility, and Screen Recording status + jump to System Settings.
  */
 export function useSystemPermissionsSection(): SectionDef | null {
@@ -67,14 +66,11 @@ export function useSystemPermissionsSection(): SectionDef | null {
   const hostName = onHost.host ?? ''
   const hostParams = hostName ? onHost : {}
   const info = scope.useInfoStore((s) => s.info)
-  const webPlatform = useWebHostStore((s) => s.host?.platform ?? null)
-  const otherPlatform = useOtherHost(scope.hostId)?.platform ?? null
-  const knownRemotePlatform = scope.hostId !== null ? otherPlatform : webPlatform
-  const targetPlatform: Platform = !remote
-    ? platform
-    : (knownRemotePlatform ?? (isWeb ? hostPlatform() : 'linux'))
+  const targetPlatform = useHostPlatform()
 
-  const visible = !remote ? isMac : targetPlatform === 'darwin' && info?.computerUse === true
+  const visible =
+    systemHas('system-permissions.full-disk-access', targetPlatform) &&
+    (!remote || info?.computerUse === true)
   const { status, reload } = useSystemPermissionsStatus(visible)
 
   if (!visible) return null
