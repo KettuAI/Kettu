@@ -124,6 +124,7 @@ import {
 } from './rows'
 import { environmentText } from './environment-text'
 import { entryText } from './model'
+import { openProxySettings } from './proxy-action'
 import { useApply } from './use-apply'
 
 type SettingsT = ReturnType<typeof useTranslation<'settings'>>['t']
@@ -1196,8 +1197,13 @@ function FailedTaskNotice({ status, task }: { status: AgentStatus; task: AgentTa
                   : retryInstallTask(useAgentsStore, useSettingsStore, status.harnessId, task)
               }
             >
-              {t('common:actions.retry')}
+              {t(task.network ? 'agents.task.tryAgain' : 'common:actions.retry')}
             </SetButton>
+            {task.network && (
+              <SetButton onClick={() => openProxySettings()}>
+                {t('agents.task.proxySettings')}
+              </SetButton>
+            )}
             <LogCopyButton task={task} />
           </span>
         </>

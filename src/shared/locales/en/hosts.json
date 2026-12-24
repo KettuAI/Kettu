@@ -1,4 +1,16 @@
 {
+  "download": {
+    "notFound": "no address was found for the name {{host}}.",
+    "refused": "{{host}} refused the connection.",
+    "reset": "{{host}} closed the connection before everything had arrived.",
+    "timedOut": "{{host}} did not answer in time.",
+    "certificate": "the certificate of {{host}} was not accepted.",
+    "unreachable": "{{host}} could not be reached.",
+    "proxySilent": "the proxy {{proxy}} did not answer, so {{host}} could not be reached.",
+    "proxyFailed": "the proxy {{proxy}} did not connect to {{host}}.",
+    "direct": "{{reason}} No proxy was used.",
+    "viaProxy": "{{reason}} The proxy {{proxy}} was used."
+  },
   "remote": {
     "connectionEnded": "The connection ended",
     "hostCouldNotAnswer": "The host could not answer",

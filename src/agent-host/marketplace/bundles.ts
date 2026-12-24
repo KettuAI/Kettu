@@ -22,6 +22,7 @@ import {
 import type { CatalogServer, MarketServer } from '@shared/marketplace'
 import type { Platform } from '@shared/platform'
 import { hostFetch } from '../network'
+import { downloadFailure, downloadHostError } from '../download-failure'
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import { recoverFolders, replacedName, replaceFolder } from '../replace-folder'
@@ -146,14 +147,15 @@ export async function fetchBundle(
   sha256: string,
   max: number,
 ): Promise<Buffer> {
+  const failed = (error: unknown, answer?: Response): HostError => {
+    const failure = downloadFailure(error, url, answer)
+    return downloadHostError(t('marketBundle.downloadFailed', { reason: failure.message }), failure)
+  }
   let response: Response
   try {
     response = await fetcher(url, { redirect: 'follow', signal: AbortSignal.timeout(120_000) })
   } catch (error) {
-    throw new HostError(
-      'unavailable',
-      t('marketBundle.downloadFailed', { reason: (error as Error).message }),
-    )
+    throw failed(error)
   }
   const final = URL.parse(response.url || url)
   if (final?.protocol !== 'https:') {
@@ -174,7 +176,9 @@ export async function fetchBundle(
   let total = 0
   const reader = response.body.getReader()
   for (;;) {
-    const { done, value } = await reader.read()
+    const { done, value } = await reader.read().catch((error: unknown) => {
+      throw failed(error, response)
+    })
     if (done) break
     total += value.byteLength
     if (total > max) {

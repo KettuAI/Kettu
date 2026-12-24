@@ -68,6 +68,8 @@ export interface FleetHarnessFailure {
   retry: FleetHarnessRoute
   command: string | null
   output: string[]
+  /** Nothing came through the network, so the proxy may help. */
+  network?: boolean
 }
 
 export interface FleetHarnessItem {
@@ -471,6 +473,7 @@ function failureOfStatus(
       retry: task.method ? 'cli' : 'package',
       command: task.command,
       output: task.progress,
+      ...(task.network ? { network: true } : {}),
     }
   }
   if (!task && taskError?.kind === 'update') {

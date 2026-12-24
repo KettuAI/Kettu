@@ -439,7 +439,7 @@ export async function verifiedInstallRun(
 const REMOTE_DOWNLOAD_FAILURE_PATTERNS = [
   /kettu install:\s*Could not download\b/i,
   /kettu install:\s*Downloading needs curl or wget\b/i,
-  /\bCould not download\s+https?:\/\//i,
+  /\bCould not download\s+(?:https?:\/\/|from\s)/i,
   /\bcurl:\s*\((?:6|7|28|35|52|56|60)\)/i,
   /\b(?:SSL_ERROR_SYSCALL|Could not resolve host|Failed to connect to|Connection timed out|Operation timed out|Connection reset by peer|Network is unreachable|No route to host|Temporary failure in name resolution)\b/i,
 ]
