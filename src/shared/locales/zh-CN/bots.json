@@ -784,6 +784,7 @@
     "thisComputer": "这台",
     "online": "{{platform}} · 在线",
     "offline": "离线 · 上线后能用",
+    "unanswered": "暂时问不到",
     "added": "已添加",
     "noProjects": "这台电脑还没有项目",
     "noMatch": "没有匹配的",

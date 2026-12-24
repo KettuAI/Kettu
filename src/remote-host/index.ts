@@ -7,8 +7,10 @@ import { startHostInspector } from '@shared/log/debug-inspector'
 import { startHostLog } from '@shared/log/process-log'
 import type { MessagePortMain } from 'electron'
 import type { MainToRemoteHost, RemoteHostToMain } from '@shared/host-control'
+import { PacedPort, type LaneRules } from '@shared/paced-port'
 import type { PortChannel } from '@shared/port-channel'
 import { InboxAsks } from './inbox-asks'
+import { CONTROL_RULES, HOST_PORT_RULES } from './main-states'
 import { startRemoteHost } from './start'
 
 startHostLog('remote-host')
@@ -29,6 +31,24 @@ function channel(port: MessagePortMain): PortChannel {
   }
 }
 
+const paced = new PacedPort((message) => parentPort.postMessage(message))
+const main = paced.lane((message) => parentPort.postMessage(message), CONTROL_RULES)
+
+/** A port whose other end main keeps, so what goes there waits as the rest for main does. */
+function mainChannel(port: PortChannel | null, rules?: LaneRules): PortChannel | null {
+  if (!port) return null
+  const lane = paced.lane((message) => port.send(message), rules)
+  port.onClose(() => lane.close())
+  return {
+    ...port,
+    send: (message) => lane.send(message),
+    close: () => {
+      lane.close()
+      port.close()
+    },
+  }
+}
+
 const waiting = new Map<number, (port: PortChannel | null) => void>()
 let nextRequest = 1
 
@@ -37,17 +57,18 @@ function askPort(request: (requestId: number) => RemoteHostToMain): Promise<Port
   return new Promise((resolve) => {
     const requestId = nextRequest++
     waiting.set(requestId, resolve)
-    parentPort.postMessage(request(requestId))
+    main.send(request(requestId))
   })
 }
 
-const inboxAsks = new InboxAsks((message) => parentPort.postMessage(message))
+const inboxAsks = new InboxAsks((message) => main.send(message))
 
 const started = startRemoteHost(
   {
-    send: (message) => parentPort.postMessage(message),
+    send: (message) => main.send(message),
     onMessage: (listener) =>
       parentPort.on('message', ({ data, ports }) => {
+        if (paced.take(data)) return
         const message = data as MainToRemoteHost
         if (message?.type === 'remote-host:connect-window') {
           const port = ports[0]
@@ -94,7 +115,7 @@ const started = startRemoteHost(
         requestId,
         device,
         via,
-      })),
+      })).then((port) => mainChannel(port)),
     openRemoteDesktopLanePort: ({ device, via, channel, meta }) =>
       askPort((requestId) => ({
         type: 'remote-host:open-remote-desktop-lane-port',
@@ -103,11 +124,13 @@ const started = startRemoteHost(
         via,
         channel,
         ...(meta !== undefined ? { meta } : {}),
-      })) as Promise<PortChannel<
+      })).then((port) => mainChannel(port)) as Promise<PortChannel<
         import('../main/remote-desktop/host-service').RemoteDesktopLanePortMessage
       > | null>,
     confirmInboxOffer: (offer, device, signal) => inboxAsks.confirm(offer, device, signal),
     openMainPort: (hostId) =>
-      askPort((requestId) => ({ type: 'remote-host:open-host-port', requestId, hostId })),
+      askPort((requestId) => ({ type: 'remote-host:open-host-port', requestId, hostId })).then(
+        (port) => mainChannel(port, HOST_PORT_RULES),
+      ),
   },
 )

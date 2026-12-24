@@ -31,6 +31,7 @@ import {
   type CliWaitResult,
 } from '@shared/cli-agents'
 import type { HostBridgeRef, RemoteHistoryTurn, RemoteSessionInspect } from '@shared/host-dispatch'
+import { hostReachable, unreachableText } from '@shared/host-reach'
 import type { Platform } from '@shared/platform'
 import { formatPortErrorMessage } from '@shared/port-rpc'
 import { folded, type Caller } from './artifacts/tools'
@@ -481,10 +482,13 @@ export class CliAgentsService {
       throw mapHostOrUnknownError(error)
     }
     if (resolved.self || !resolved.hostId) return null
-    if (!resolved.online) {
+    if (!hostReachable(resolved)) {
       throw new CliAgentsError(
         'unavailable',
-        `Host "${resolved.name}" (${resolved.hostId}) is currently offline.`,
+        unreachableText(
+          resolved,
+          `Host "${resolved.name}" (${resolved.hostId}) is currently offline.`,
+        ),
       )
     }
     return resolved

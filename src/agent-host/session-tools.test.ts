@@ -7853,13 +7853,14 @@ describe('Modules 1 & 2: Bot work visibility, unified authorized Project session
       projects: [{ path: '/srv/api', name: 'api' }],
     })
 
-    // 2. Bridge timeout preserves cached paired hosts marked offline with preserved projects.
+    // 2. A bridge that does not answer keeps what was known of the paired hosts, marked stale.
     bridgeMode = 'timeout'
     const degraded = await dispatcher.listTargets()
     expect(degraded.find((t) => t.hostId === 'host-linux')).toMatchObject({
       hostId: 'host-linux',
       name: 'Office Linux',
-      online: false,
+      online: true,
+      stale: true,
       projects: [{ path: '/srv/api', name: 'api' }],
       load: null,
     })
@@ -7869,7 +7870,8 @@ describe('Modules 1 & 2: Bot work visibility, unified authorized Project session
     expect(resolvedByName).toMatchObject({
       hostId: 'host-linux',
       name: 'Office Linux',
-      online: false,
+      online: true,
+      stale: true,
       projects: [{ path: '/srv/api', name: 'api' }],
     })
 

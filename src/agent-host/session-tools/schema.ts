@@ -376,6 +376,11 @@ export const SESSION_TOOLS: Tool[] = [
             name: { type: 'string' },
             platform: { type: 'string' },
             online: { type: 'boolean' },
+            stale: {
+              type: 'boolean',
+              description:
+                'True when the computer cannot be asked right now: online and the rest are as last seen.',
+            },
             self: { type: 'boolean' },
             working_sessions: { type: ['integer', 'null'] },
             projects: {

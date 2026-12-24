@@ -1871,3 +1871,62 @@ describe('SessionDispatcher.dispatchRemoteManual target host routing (#7686)', (
     }
   })
 })
+
+describe('a bridge that does not answer', () => {
+  const unanswered: HostBridgeAnswer = {
+    ok: false,
+    code: 'offline',
+    message: 'Remote host bridge timed out after 10000 ms (list_targets).',
+    remoteCode: 'timeout',
+  }
+
+  it('says a computer cannot be checked, and never that it is offline', async () => {
+    let answer: HostBridgeAnswer = { ok: true, data: [REMOTE_TARGET] }
+    const { dispatcher } = await createDispatcher({ bridge: async () => answer })
+    await dispatcher.listTargets()
+
+    answer = unanswered
+    const targetHost = await dispatcher.resolveTarget('Remote')
+    expect(targetHost).toMatchObject({ online: true, stale: true })
+    const sent = dispatcher.startRemoteFromTool({
+      originSessionId: 'origin',
+      targetHost,
+      targetProjectPath: null,
+      targetProjectName: null,
+      agentId: 'pi',
+      agentName: 'Pi',
+      prompt: 'Look at the logs',
+      report: false,
+    })
+    await expect(sent).rejects.toThrow(/cannot be checked right now; it was online when last seen/)
+    await expect(sent).rejects.not.toThrow(/is offline/)
+  })
+
+  it('still says offline of a computer that is', async () => {
+    const { dispatcher } = await createDispatcher({
+      bridge: async () => ({ ok: true, data: [{ ...REMOTE_TARGET, online: false }] }),
+    })
+    const target = await dispatcher.resolveHost('Remote')
+    expect(target.online).toBe(false)
+    expect(target.stale).toBeUndefined()
+  })
+
+  it('does not call a computer unknown it could never ask about', async () => {
+    const { dispatcher } = await createDispatcher({ bridge: async () => unanswered })
+    await expect(dispatcher.resolveHost('Remote')).rejects.toMatchObject({
+      code: 'unavailable',
+      message: expect.stringContaining('cannot ask about paired computers right now'),
+    })
+  })
+
+  it('trusts a computer again once it is heard of', async () => {
+    let answer: HostBridgeAnswer = { ok: true, data: [REMOTE_TARGET] }
+    const { dispatcher } = await createDispatcher({ bridge: async () => answer })
+    await dispatcher.listTargets()
+    answer = unanswered
+    await dispatcher.listTargets()
+    await dispatcher.onHostBridgeEvent({ kind: 'host_offline', hostId: 'remote' })
+    const [, remote] = await dispatcher.listTargets()
+    expect(remote).toMatchObject({ online: false, stale: true })
+  })
+})

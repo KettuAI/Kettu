@@ -19,6 +19,7 @@ import {
   type BotRequestSource,
 } from '@shared/bots'
 import { effectiveBotRequestLevel, grantLevelRank } from '@shared/bot-grants'
+import { hostReachable } from '@shared/host-reach'
 import type { Platform } from '@shared/platform'
 import { FROM_CHANNEL_QUOTE_CHARS, type FromChannel, type FromSession } from '@shared/thread'
 import { cutText, repairCutText } from '@shared/whole-text'
@@ -652,8 +653,8 @@ export class ChannelInbound {
     const wanted = message.scope ? normalizeScopeBasename(message.scope) : null
     // Work that names no granted project runs in the Bot's own folder.
     if (!wanted) return null
-    const online = hosts.filter((host) => host.online)
-    const offline = hosts.filter((host) => !host.online)
+    const online = hosts.filter(hostReachable)
+    const offline = hosts.filter((host) => !hostReachable(host))
     return projectNamed(online, wanted) ?? projectNamed(offline, wanted)
   }
 }

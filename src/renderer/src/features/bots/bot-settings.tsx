@@ -69,6 +69,7 @@ import {
   type BotTargetAccessDecision,
   type BotView,
 } from '@shared/bots'
+import { hostReachable } from '@shared/host-reach'
 import { routineBelongsToBot } from '@shared/routine-bot'
 import {
   BOT_SETTINGS_PAGE_GROUPS,
@@ -1936,7 +1937,7 @@ function ComputerSection({
   const homes = useMemo(
     () =>
       targets
-        .filter((h) => h.hostId !== null && h.online)
+        .filter((h) => h.hostId !== null && hostReachable(h))
         .map((h) => ({ ...h, name: resolveTargetName(h.hostId, h.name) })),
     [targets, resolveTargetName],
   )
