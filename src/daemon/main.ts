@@ -44,6 +44,7 @@ import {
   type DaemonStatus,
 } from './control'
 import { AlreadyRunning, SERVICE_ENV, startDaemon } from './daemon'
+import { endWithOutput } from './closed-output'
 import { markDebugRun, unmarkDebugRun } from './debug'
 import { changePort, directReport, showDirect } from './direct'
 import {
@@ -177,6 +178,12 @@ async function waitForRelay(client: ControlClient, signal: AbortSignal): Promise
 
 function relayPairingWarning(relay: RelayReport): string | null {
   if (relay.own) return null
+  if (relay.state === 'signed_out' && relay.accountProblem) {
+    return (
+      `Note: the daemon cannot use a Kettu account: ${relay.accountProblem}.\n` +
+      'This pairing code only works on the same local network or VPN.'
+    )
+  }
   if (relay.state === 'signed_out') {
     return (
       'Note: this computer is not signed in to a Kettu account and has no relay configured.\n' +
@@ -249,7 +256,9 @@ async function pair(
       : null
     if (command.code && !shortConfig) {
       out(
-        "8-character codes need Kettu's cloud services, which are off here. Use the link instead.\n\n",
+        settings.cloud.enabled
+          ? 'The Kettu account service URL is invalid, which 8-character codes need. Use the link instead.\n\n'
+          : "8-character codes need Kettu's cloud services, which are off here. Use the link instead.\n\n",
       )
     }
     return await pairDevice(
@@ -487,7 +496,9 @@ function formatOwnRelayLine(own: NonNullable<RelayReport['own']>): string {
 /** The relays as `kettu relay` says them. */
 function relayLine(report: RelayReport): string {
   const lines: string[] = []
-  if (report.state === 'signed_out') {
+  if (report.state === 'signed_out' && report.accountProblem) {
+    lines.push(`The Kettu relay: off, since no account can be used: ${report.accountProblem}.`)
+  } else if (report.state === 'signed_out') {
     lines.push('The Kettu relay, once this computer is signed in: run kettu login.')
   } else if (report.state === 'on') {
     const state = report.relays[0]?.connection.state ?? 'connecting'
@@ -1223,7 +1234,11 @@ async function run(
         command.kind === 'login' ? command.noQr : false,
       )
       // A running daemon signs in to the relay, or out of it, with the new sign-in at once.
-      await callControl(socket, 'account.reload', undefined, 5000).catch(() => null)
+      await callControl(socket, 'account.reload', undefined, 5000).catch((error: unknown) => {
+        if (error instanceof ControlError && error.code === 'unavailable') {
+          process.stderr.write(`kettu: ${error.message}\n`)
+        }
+      })
       return code
     }
 
@@ -1420,8 +1435,18 @@ function mcpBridge(args: string[]): Promise<number> {
   })
 }
 
+/** Commands whose work does not stop half way when nothing reads their output any more. */
+const FINISHES: ReadonlySet<Command['kind']> = new Set([
+  'run',
+  'restart',
+  'service-install',
+  'service-uninstall',
+  'update',
+])
+
 async function main(argv: string[]): Promise<number> {
   const command = parseCommand(argv)
+  endWithOutput(FINISHES.has(command.kind))
   if (command.kind === 'help') {
     out(HELP)
     return 0
@@ -1713,7 +1738,14 @@ async function remoteHosts(
       if (command.kind === 'hosts') {
         out(hostsReport(await callControl(socket, 'hosts.list', undefined)))
       } else if (command.kind === 'hosts-discover') {
-        out(discoveredHostsReport(await callControl(socket, 'hosts.discover', undefined, 20_000)))
+        const found = await callControl(socket, 'hosts.discover', undefined, 20_000)
+        const relay =
+          found.state === 'signed_out' ? await callControl(socket, 'relay.get', undefined) : null
+        out(
+          relay?.state === 'signed_out' && relay.accountProblem
+            ? `The daemon cannot use a Kettu account to find hosts: ${relay.accountProblem}.\n`
+            : discoveredHostsReport(found),
+        )
       } else {
         await callControl(socket, 'hosts.remove', { id: command.id })
         out(`Removed the host ${command.id}.\n`)
