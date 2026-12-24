@@ -79,7 +79,9 @@ import {
   savedArtifactScroll,
   type ViewerMode,
 } from '@renderer/stores/artifact-viewer'
-import { matchingOpenThread, threadNumbers } from './comment-threads'
+import { CommentPin } from './comment-pin'
+import { useCommentSurface } from './comment-surface-context'
+import { commentPinState, matchingOpenThread, threadNumbers } from './comment-threads'
 import { FrameLink } from './frame-link'
 import { useModeKeys } from './mode-keys'
 import { OutlineCard } from './outline-card'
@@ -256,6 +258,7 @@ export function DocumentSheet({
 }) {
   const { t } = useTranslation('artifacts')
   const { tier, leftCard, insets } = useShell()
+  const surface = useCommentSurface()
   const reduce = useReducedMotionConfig()
   const dark = useDark()
   const root = useRef<HTMLDivElement>(null)
@@ -393,20 +396,37 @@ export function DocumentSheet({
     [passages],
   )
 
-  // Pins: the open threads on the document's blocks, numbered as their cards are.
+  // Pins: threads on the document's blocks matching the active tab (open or resolved).
+  const openPins = useMemo(() => {
+    if (!comments.shown || !latest) return []
+    const all = comments.threads ?? []
+    return all.filter(
+      (thread) =>
+        thread.resolvedAt === null &&
+        thread.anchor.path === DOCUMENT_ENTRY &&
+        thread.anchor.offset !== null &&
+        !thread.anchor.missing,
+    )
+  }, [comments.shown, comments.threads, latest])
   const pins = useMemo(() => {
     if (!comments.shown || !latest) return []
     const all = comments.threads ?? []
     const numbers = threadNumbers(all)
     return all
-      .filter((thread) => thread.resolvedAt === null)
+      .filter((thread) =>
+        surface.showResolved ? thread.resolvedAt !== null : thread.resolvedAt === null,
+      )
       .map((thread) => ({ thread, n: numbers.get(thread.id) ?? 0 }))
       .filter(
         ({ thread: { anchor } }) =>
           anchor.path === DOCUMENT_ENTRY && anchor.offset !== null && !anchor.missing,
       )
-  }, [comments.shown, comments.threads, latest])
+  }, [comments.shown, comments.threads, latest, surface.showResolved])
   const open = pins.find((p) => p.thread.id === openThread) ?? null
+  const [keptOpenPlace, setKeptOpenPlace] = useState<{
+    id: string
+    place: { y: number; height: number }
+  } | null>(null)
   const focus = draft?.at ?? open?.thread.anchor.offset ?? null
 
   // The comment opened under a block takes room there, which the frame leaves open below it.
@@ -1250,27 +1270,100 @@ export function DocumentSheet({
               ).length
               const active = openThread === thread.id
               return (
-                <button
+                <CommentPin
                   key={thread.id}
-                  type="button"
-                  className="ads-pin"
-                  data-active={active || undefined}
+                  thread={thread}
+                  n={n}
+                  state={commentPinState(thread, surface.activeThreadIds)}
+                  held={surface.heldIds.has(thread.id)}
+                  active={active}
+                  hovered={surface.hoveredThreadId === thread.id}
+                  draggable={surface.canRepin && latest && comments.blocks}
                   style={{ left: pinLeft, top: place.y + 4 + before * PIN_GAP }}
-                  aria-label={t('doc.pin', { number: n })}
-                  aria-expanded={active}
-                  onClick={() => {
+                  onOpen={() => {
                     setDraft(null)
                     setOpenThread(active ? null : thread.id)
                   }}
-                >
-                  {n}
-                </button>
+                  onHover={(on) => surface.onHoverThread(on ? thread.id : null)}
+                  onDragDrop={async (cx, cy) => {
+                    const rect = content.current?.getBoundingClientRect()
+                    if (
+                      !rect ||
+                      cx < rect.left ||
+                      cx > rect.right ||
+                      cy < rect.top ||
+                      cy > rect.bottom
+                    ) {
+                      surface.warnNowhereToPin()
+                      return false
+                    }
+                    const y = cy - rect.top
+                    const candidates: {
+                      at: number
+                      y: number
+                      height: number
+                      tag: string
+                      text: string
+                    }[] = []
+                    for (const h of layout?.headings ?? []) {
+                      candidates.push({ at: h.at, y: h.y, height: 28, tag: 'h2', text: h.text })
+                    }
+                    for (const p of layout?.places ?? []) {
+                      if (candidates.some((c) => c.at === p.at)) continue
+                      const para = paragraphs?.find((item) => item.from === p.at)
+                      candidates.push({
+                        at: p.at,
+                        y: p.y,
+                        height: Math.max(20, p.height),
+                        tag: 'p',
+                        text: para?.slug?.replace(/-/g, ' ') || thread.anchor.text,
+                      })
+                    }
+                    const best = candidates.reduce<(typeof candidates)[number] | null>(
+                      (acc, item) => {
+                        const dist =
+                          y < item.y
+                            ? item.y - y
+                            : y > item.y + item.height
+                              ? y - (item.y + item.height)
+                              : 0
+                        if (dist > 64) return acc
+                        if (!acc) return item
+                        const accDist =
+                          y < acc.y
+                            ? acc.y - y
+                            : y > acc.y + acc.height
+                              ? y - (acc.y + acc.height)
+                              : 0
+                        return dist < accDist ? item : acc
+                      },
+                      null,
+                    )
+                    if (!best) {
+                      surface.warnNowhereToPin()
+                      return false
+                    }
+                    return surface.repin(thread.id, anchorAt(best.at, best.tag, snippet(best.text)))
+                  }}
+                />
               )
             })}
             {open &&
               (() => {
-                const place = placeOf(open.thread.anchor.offset!)
-                if (!place) return null
+                const livePlace = placeOf(open.thread.anchor.offset!)
+                if (
+                  livePlace &&
+                  (keptOpenPlace?.id !== open.thread.id ||
+                    keptOpenPlace.place.y !== livePlace.y ||
+                    keptOpenPlace.place.height !== livePlace.height)
+                ) {
+                  setKeptOpenPlace({ id: open.thread.id, place: livePlace })
+                }
+                const place =
+                  livePlace ??
+                  (keptOpenPlace?.id === open.thread.id
+                    ? keptOpenPlace.place
+                    : { y: view.top + LAND, height: 24 })
                 return (
                   <div ref={popRef} className="ads-pop" style={popStyle(place)}>
                     {comments.thread(
@@ -1354,7 +1447,7 @@ export function DocumentSheet({
           marks={walked ? walk.marks : undefined}
           comments={sectionComments(
             outline,
-            pins.map((p) => p.thread.anchor.offset!),
+            openPins.map((thread) => thread.anchor.offset!),
           )}
           onPick={goTo}
           writing={latest ? writing?.section : null}

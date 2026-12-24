@@ -146,6 +146,10 @@ export interface SelectMessage {
   anchor?: AnchorRectReport
   /** Current document scroll offset reported while scroll tracking is active. */
   scroll?: PageScrollReport
+  /** Pin currently under the pointer in comment mode, or null when leaving a pin. */
+  hoverPin?: { n: number; box: PageBox } | null
+  /** Result of dropping a dragged pin onto an element (or null when nothing lies there). */
+  repinned?: { n: number; selection: PageSelection | null }
 }
 
 /**
@@ -214,6 +218,8 @@ export interface Pin {
   state?: CommentPinState
   /** Unsent draft currently excluded from the send selection (dashed muted look). */
   held?: boolean
+  /** Normalized 0..1 position fallback when `src` is null (e.g. point or area comments). */
+  point?: { x: number; y: number }
   /** Its thread is open beside it. */
   active?: boolean
 }
@@ -246,6 +252,8 @@ export type DriveMessage =
   | { v: typeof RUNTIME_VERSION; kind: 'select-point'; x: number; y: number }
   | { v: typeof RUNTIME_VERSION; kind: 'select-leave' }
   | { v: typeof RUNTIME_VERSION; kind: 'select-pick'; x: number; y: number }
+  // Resolves the element under (x, y) when dropping a dragged comment pin.
+  | { v: typeof RUNTIME_VERSION; kind: 'select-repin'; n: number; x: number; y: number }
   // Live marquee drag rectangle in iframe viewport CSS pixels (`rect: null` cancels it).
   | { v: typeof RUNTIME_VERSION; kind: 'select-marquee'; rect: PageBox | null; commit?: boolean }
   // Removes one element by index from the active multi-element marquee selection.
@@ -620,6 +628,66 @@ export function parseSelectMessage(value: unknown): SelectMessage | null {
       return null
     }
     message.scroll = scroll
+  }
+  if (value.hoverPin !== undefined) {
+    if (
+      picked !== null ||
+      message.selections ||
+      message.located ||
+      message.key ||
+      message.doc ||
+      message.deck ||
+      message.book ||
+      message.pin !== undefined ||
+      message.typed ||
+      message.anchor ||
+      message.scroll
+    ) {
+      return null
+    }
+    if (value.hoverPin === null) {
+      message.hoverPin = null
+    } else if (
+      isRecord(value.hoverPin) &&
+      Number.isSafeInteger(value.hoverPin.n) &&
+      (value.hoverPin.n as number) >= 1 &&
+      (value.hoverPin.n as number) <= MAX_PINS
+    ) {
+      const box = parseBox(value.hoverPin.box)
+      if (!box) return null
+      message.hoverPin = { n: value.hoverPin.n as number, box }
+    } else {
+      return null
+    }
+  }
+  if (value.repinned !== undefined) {
+    if (
+      picked !== null ||
+      message.selections ||
+      message.located ||
+      message.key ||
+      message.doc ||
+      message.deck ||
+      message.book ||
+      message.pin !== undefined ||
+      message.typed ||
+      message.anchor ||
+      message.scroll ||
+      message.hoverPin !== undefined
+    ) {
+      return null
+    }
+    if (
+      !isRecord(value.repinned) ||
+      !Number.isSafeInteger(value.repinned.n) ||
+      (value.repinned.n as number) < 1 ||
+      (value.repinned.n as number) > MAX_PINS
+    ) {
+      return null
+    }
+    const sel = selection(value.repinned.selection)
+    if (sel === undefined) return null
+    message.repinned = { n: value.repinned.n as number, selection: sel }
   }
   return message
 }

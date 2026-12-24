@@ -68,7 +68,9 @@ import {
 } from '@renderer/stores/artifact-unsaved'
 import { type ViewerMode } from '@renderer/stores/artifact-viewer'
 import { prefersReducedMotion } from '@renderer/stores/settings'
-import { matchingOpenThread, threadNumbers } from './comment-threads'
+import { CommentPin } from './comment-pin'
+import { useCommentSurface } from './comment-surface-context'
+import { commentPinState, matchingOpenThread, threadNumbers } from './comment-threads'
 import { compareTool, type CompareSwitch } from './compare-dock'
 import type { PlaceAsk, SheetWalk } from './change-walk'
 import { sheetSave } from './sheet-save'
@@ -237,6 +239,7 @@ export function DeckSheet({
 }) {
   const { t } = useTranslation('artifacts')
   const { tier, insets: shellInsets, leftCard } = useShell()
+  const surface = useCommentSurface()
   const narrow = tier === 'narrow'
   const root = useRef<HTMLDivElement>(null)
   const [room, setRoom] = useState({ width: 0, height: 0 })
@@ -336,7 +339,7 @@ export function DeckSheet({
     setLoaded(false)
   }
 
-  // Pins: the open threads on the slide shown, numbered as their cards are.
+  // Pins: open threads count on the slides list; shown pins follow the active tab (open/resolved).
   const numbered = useMemo(() => {
     const all = comments.threads ?? []
     const numbers = threadNumbers(all)
@@ -344,6 +347,15 @@ export function DeckSheet({
       .filter((thread) => thread.resolvedAt === null)
       .map((thread) => ({ thread, n: numbers.get(thread.id) ?? 0 }))
   }, [comments.threads])
+  const visibleNumbered = useMemo(() => {
+    const all = comments.threads ?? []
+    const numbers = threadNumbers(all)
+    return all
+      .filter((thread) =>
+        surface.showResolved ? thread.resolvedAt !== null : thread.resolvedAt === null,
+      )
+      .map((thread) => ({ thread, n: numbers.get(thread.id) ?? 0 }))
+  }, [comments.threads, surface.showResolved])
   const bySlide = useMemo(() => {
     const out = new Map<number, number>()
     for (const { thread } of numbered) {
@@ -355,12 +367,12 @@ export function DeckSheet({
   const pins = useMemo(
     () =>
       comments.shown && latest && !grid
-        ? numbered.filter(
+        ? visibleNumbered.filter(
             ({ thread: { anchor } }) =>
               anchor.path === ARTIFACT_ENTRY && anchor.page?.number === current,
           )
         : [],
-    [comments.shown, latest, grid, numbered, current],
+    [comments.shown, latest, grid, visibleNumbered, current],
   )
   const [draft, setDraft] = useState<Draft | null>(null)
   const [openThread, setOpenThread] = useState<string | null>(null)
@@ -954,41 +966,76 @@ export function DeckSheet({
                 </span>
               )}
               {pins.map(({ thread, n }, i) => {
-                // An element not found on the slide, or a comment on the whole slide, pins to its
-                // top right corner, one under another.
-                const found = placeOf(i)
-                const lost = pins.slice(0, i).filter((_, j) => !placeOf(j)).length
-                const left = found
-                  ? Math.min(shownW - PIN / 2, (found.box.x + found.box.width) * place.z) - PIN / 2
-                  : shownW - PIN - 8
-                const topAt = found
-                  ? Math.max(-PIN / 2, found.box.y * place.z - PIN / 2)
-                  : 8 + lost * (PIN + 4)
+                // Normalized point takes precedence (dragged pins), else matched element box, else top-right corner.
+                const pt = thread.anchor.point
+                const found = pt ? null : placeOf(i)
+                const lost = pins
+                  .slice(0, i)
+                  .filter((p, j) => !p.thread.anchor.point && !placeOf(j)).length
+                const left = pt
+                  ? Math.max(0, Math.min(shownW - PIN, pt.x * shownW - PIN / 2))
+                  : found
+                    ? Math.min(shownW - PIN / 2, (found.box.x + found.box.width) * place.z) -
+                      PIN / 2
+                    : shownW - PIN - 8
+                const topAt = pt
+                  ? Math.max(0, Math.min(shownH - PIN, pt.y * shownH - PIN / 2))
+                  : found
+                    ? Math.max(-PIN / 2, found.box.y * place.z - PIN / 2)
+                    : 8 + lost * (PIN + 4)
                 const active = openThread === thread.id
+                const baseState = commentPinState(thread, surface.activeThreadIds)
+                const pinState =
+                  !pt && !found && !!thread.anchor.tag && baseState !== 'resolved'
+                    ? 'gone'
+                    : baseState
                 return (
-                  <button
+                  <CommentPin
                     key={thread.id}
-                    type="button"
-                    className="ads-pin"
-                    data-active={active || undefined}
-                    data-lost={(!found && !!thread.anchor.tag) || undefined}
+                    thread={thread}
+                    n={n}
+                    state={pinState}
+                    held={surface.heldIds.has(thread.id)}
+                    active={active}
+                    hovered={surface.hoveredThreadId === thread.id}
+                    draggable={surface.canRepin && latest}
                     style={{ left, top: topAt }}
-                    aria-label={t('doc.pin', { number: n })}
-                    aria-expanded={active}
-                    onClick={() => {
+                    onOpen={() => {
                       setDraft(null)
                       setOpenThread(active ? null : thread.id)
                     }}
-                  >
-                    {n}
-                  </button>
+                    onHover={(on) => surface.onHoverThread(on ? thread.id : null)}
+                    onDragDrop={async (cx, cy) => {
+                      const rect = slideBox.current?.getBoundingClientRect()
+                      if (
+                        !rect ||
+                        cx < rect.left ||
+                        cx > rect.right ||
+                        cy < rect.top ||
+                        cy > rect.bottom
+                      ) {
+                        surface.warnNowhereToPin()
+                        return false
+                      }
+                      const point = {
+                        x: Math.round(((cx - rect.left) / rect.width) * 1000) / 1000,
+                        y: Math.round(((cy - rect.top) / rect.height) * 1000) / 1000,
+                      }
+                      return surface.repin(thread.id, { ...anchorOf(current, null), point })
+                    }}
+                  />
                 )
               })}
               {open &&
                 (() => {
-                  const found = placeOf(pins.indexOf(open))
-                  const y = found ? (found.box.y + found.box.height) * place.z + 8 : 40
-                  const x = found ? found.box.x * place.z : shownW - 348
+                  const pt = open.thread.anchor.point
+                  const found = pt ? null : placeOf(pins.indexOf(open))
+                  const y = pt
+                    ? Math.min(shownH - 120, Math.max(8, pt.y * shownH + 16))
+                    : found
+                      ? (found.box.y + found.box.height) * place.z + 8
+                      : 40
+                  const x = pt ? pt.x * shownW : found ? found.box.x * place.z : shownW - 348
                   return (
                     <div
                       className="ads-pop"

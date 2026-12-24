@@ -1,11 +1,8 @@
 // Per-artifact ephemeral comment draft stash (when cancelling with Esc so typed text awaits in the
 // next comment box) and off-screen batch-finished notification handler.
+// Kept free of static browser/store imports so store unit tests can import cleanly in Node.
 
 import type { CommentBatch } from '@shared/artifact-comments'
-import { toast } from '@renderer/components/ui/toast'
-import { i18n } from '@renderer/lib/i18n'
-import { useArtifactsStore } from '@renderer/stores/artifacts'
-import { openArtifact } from '@renderer/stores/view'
 
 const stashedDrafts = new Map<string, string>()
 
@@ -41,7 +38,12 @@ export function registerMountedArtifact(id: string): () => void {
 const notifiedBatches = new Set<string>()
 
 /** Shows a toast with a "View" button when a comment batch completes for an off-screen artifact. */
-export function notifyOffscreenCommentBatch(artifactId: string, batch: CommentBatch): void {
+export function notifyOffscreenCommentBatch(
+  artifactId: string,
+  batch: CommentBatch,
+  title?: string | null,
+): void {
+  if (typeof window === 'undefined') return
   if (batch.status !== 'completed') return
   if ((mountedArtifacts.get(artifactId) ?? 0) > 0) return
   if (notifiedBatches.has(batch.id)) return
@@ -54,15 +56,21 @@ export function notifyOffscreenCommentBatch(artifactId: string, batch: CommentBa
     const oldest = notifiedBatches.values().next().value
     if (oldest) notifiedBatches.delete(oldest)
   }
-  const title =
-    useArtifactsStore.getState().list?.find((a) => a.id === artifactId)?.title ??
-    i18n.t('artifacts:page.title')
-  toast(
-    i18n.t('artifacts:comments.batchDoneOffscreen', { title, count: touched }),
-    {
-      label: i18n.t('artifacts:comments.viewNow'),
-      onClick: () => openArtifact(artifactId),
-    },
-    { tone: 'info' },
-  )
+  void Promise.all([
+    import('@renderer/components/ui/toast'),
+    import('@renderer/lib/i18n'),
+    import('@renderer/stores/view'),
+  ])
+    .then(([{ toast }, { i18n }, { openArtifact }]) => {
+      const label = title?.trim() || i18n.t('artifacts:page.title')
+      toast(
+        i18n.t('artifacts:comments.batchDoneOffscreen', { title: label, count: touched }),
+        {
+          label: i18n.t('artifacts:comments.viewNow'),
+          onClick: () => openArtifact(artifactId),
+        },
+        { tone: 'info' },
+      )
+    })
+    .catch(() => {})
 }

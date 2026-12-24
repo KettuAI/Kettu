@@ -189,6 +189,10 @@ export function pinsFor(
         answered: pinState === 'waiting',
         state: pinState,
       }
+      if (!lost && anchor.offset === null) {
+        if (anchor.point) pin.point = anchor.point
+        else if (anchor.area) pin.point = { x: anchor.area.x + anchor.area.w, y: anchor.area.y }
+      }
       if (thread.resolvedAt !== null) pin.kind = 'done'
       else if (lost) pin.kind = 'lost'
       if (pinState === 'draft' && options.heldIds?.has(thread.id)) pin.held = true
@@ -312,6 +316,24 @@ export function canInlineDeckThread(
     slide !== null &&
     slide >= 1 &&
     slide <= options.slideCount
+  )
+}
+
+/** Whether `WorkbookSheet` renders a pin for `thread` on its cells and can open it inline there. */
+export function canInlineBookThread(
+  thread: CommentThread,
+  options: { latest: boolean; commentsOpen: boolean; showResolved?: boolean },
+): boolean {
+  const allowedResolved = options.showResolved ? true : thread.resolvedAt === null
+  return (
+    options.latest &&
+    options.commentsOpen &&
+    allowedResolved &&
+    thread.anchor.path === ARTIFACT_ENTRY &&
+    thread.anchor.tag === 'cells' &&
+    thread.anchor.page !== null &&
+    thread.anchor.page.number >= 1 &&
+    !thread.anchor.missing
   )
 }
 

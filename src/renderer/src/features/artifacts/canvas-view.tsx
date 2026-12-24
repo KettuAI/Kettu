@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { createPortal } from 'react-dom'
 import { CenterFocusIcon, Download04Icon, PlayIcon } from '@hugeicons/core-free-icons'
 import { animate, type AnimationPlaybackControls } from 'motion/react'
 import { useTranslation } from 'react-i18next'
@@ -33,7 +34,14 @@ import {
 } from './camera'
 import type { CanvasLayout, PlacedPage } from './canvas'
 import type { CanvasControls } from './canvas-controls'
-import { useEditorFrame, useEditorState, type ArtifactEditor, type EditorFrame } from './editor'
+import { useCommentSurface } from './comment-surface-context'
+import {
+  useEditorFrame,
+  useEditorState,
+  type ArtifactEditor,
+  type EditorFrame,
+  type ViewportBox,
+} from './editor'
 import { exceededMarqueeThreshold, normalizeMarqueeRect } from './marquee-drag'
 import { framePageUrl } from './use-artifact'
 import { BarButton } from './viewer-parts'
@@ -897,24 +905,43 @@ export function PickLayer({
   frame,
   scale,
   mode,
+  editor,
+  onCommentArea,
   onDone,
 }: {
   frame: EditorFrame
   scale: number
   mode: 'select' | 'comment'
+  editor?: ArtifactEditor
+  onCommentArea?: (area: { x: number; y: number; w: number; h: number }, box: ViewportBox) => void
   onDone?: () => void
 }) {
+  const surface = useCommentSurface()
+  const hoverPin = useEditorState(editor).hoverPin
+  const hoverPinRef = useRef(hoverPin)
+  useLayoutEffect(() => {
+    hoverPinRef.current = hoverPin
+  })
   const drag = useRef<{
+    kind: 'select' | 'repin' | 'area'
     pointerId: number
     startClient: { x: number; y: number }
     startLocal: { x: number; y: number }
+    pinN?: number
     dragging: boolean
+  } | null>(null)
+  const [pinGhost, setPinGhost] = useState<{ n: number; x: number; y: number } | null>(null)
+  const [areaBox, setAreaBox] = useState<{
+    left: number
+    top: number
+    width: number
+    height: number
   } | null>(null)
   const suppressClick = useRef(false)
 
   useEffect(() => {
     return () => {
-      if (drag.current?.dragging) frame.marquee(null)
+      if (drag.current?.kind === 'select' && drag.current.dragging) frame.marquee(null)
       drag.current = null
       suppressClick.current = false
     }
@@ -927,6 +954,7 @@ export function PickLayer({
   }) => {
     const rect = event.currentTarget.getBoundingClientRect()
     return {
+      rect,
       x: (event.clientX - rect.left) / scale,
       y: (event.clientY - rect.top) / scale,
       bounds: { width: rect.width / scale, height: rect.height / scale },
@@ -934,85 +962,207 @@ export function PickLayer({
   }
 
   return (
-    <div
-      aria-hidden
-      className={cn(
-        'absolute inset-0 select-none',
-        mode === 'comment' ? 'cursor-crosshair' : 'cursor-default',
-      )}
-      onPointerDown={(event) => {
-        suppressClick.current = false
-        if (mode !== 'select' || event.button !== 0) return
-        const at = measure(event)
-        drag.current = {
-          pointerId: event.pointerId,
-          startClient: { x: event.clientX, y: event.clientY },
-          startLocal: { x: at.x, y: at.y },
-          dragging: false,
-        }
-        event.currentTarget.setPointerCapture?.(event.pointerId)
-      }}
-      onPointerMove={(event) => {
-        const at = measure(event)
-        const active = drag.current
-        if (!active || mode !== 'select') {
-          frame.point(at.x, at.y)
-          return
-        }
-        if (
-          !active.dragging &&
-          exceededMarqueeThreshold(active.startClient, { x: event.clientX, y: event.clientY })
-        ) {
-          active.dragging = true
-          frame.leave()
-        }
-        if (active.dragging) {
-          frame.marquee(normalizeMarqueeRect(active.startLocal, at, at.bounds))
-        }
-      }}
-      onPointerUp={(event) => {
-        const active = drag.current
-        drag.current = null
-        if (!active || mode !== 'select') return
-        if (event.currentTarget.hasPointerCapture?.(active.pointerId)) {
-          event.currentTarget.releasePointerCapture?.(active.pointerId)
-        }
-        if (!active.dragging) return
-        const at = measure(event)
-        suppressClick.current = true
-        frame.marqueeCommit(normalizeMarqueeRect(active.startLocal, at, at.bounds))
-        onDone?.()
-      }}
-      onPointerCancel={(event) => {
-        const active = drag.current
-        drag.current = null
-        if (!active) return
-        if (event.currentTarget.hasPointerCapture?.(active.pointerId)) {
-          event.currentTarget.releasePointerCapture?.(active.pointerId)
-        }
-        if (active.dragging) frame.marquee(null)
-      }}
-      onPointerLeave={() => {
-        if (!drag.current?.dragging) frame.leave()
-      }}
-      onClick={(event) => {
-        if (suppressClick.current) {
+    <>
+      <div
+        aria-hidden
+        className={cn(
+          'absolute inset-0 select-none',
+          mode === 'comment' ? 'cursor-crosshair' : 'cursor-default',
+        )}
+        onPointerDown={(event) => {
           suppressClick.current = false
-          return
-        }
-        const at = measure(event)
-        frame.pick(at.x, at.y, { x: event.clientX, y: event.clientY })
-        onDone?.()
-      }}
-      // A double click types the picked element's text in place.
-      onDoubleClick={() => mode === 'select' && frame.typeIn()}
-      // The layer takes the wheel from the page, which it scrolls itself; a frame as tall as its
-      // page has nothing to scroll, and its view moves instead.
-      onWheel={(event) => {
-        if (event.ctrlKey || event.metaKey) return
-        const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 800 : 1
-        frame.scroll((event.deltaX * unit) / scale, (event.deltaY * unit) / scale)
-      }}
-    />
+          if (event.button !== 0) return
+          const at = measure(event)
+          if (mode === 'select') {
+            drag.current = {
+              kind: 'select',
+              pointerId: event.pointerId,
+              startClient: { x: event.clientX, y: event.clientY },
+              startLocal: { x: at.x, y: at.y },
+              dragging: false,
+            }
+            event.currentTarget.setPointerCapture?.(event.pointerId)
+            return
+          }
+          const pinned = hoverPinRef.current
+          if (pinned && pinned.page === frame.page && surface.canRepin) {
+            drag.current = {
+              kind: 'repin',
+              pointerId: event.pointerId,
+              startClient: { x: event.clientX, y: event.clientY },
+              startLocal: { x: at.x, y: at.y },
+              pinN: pinned.n,
+              dragging: false,
+            }
+            event.currentTarget.setPointerCapture?.(event.pointerId)
+          } else if (onCommentArea) {
+            drag.current = {
+              kind: 'area',
+              pointerId: event.pointerId,
+              startClient: { x: event.clientX, y: event.clientY },
+              startLocal: { x: at.x, y: at.y },
+              dragging: false,
+            }
+            event.currentTarget.setPointerCapture?.(event.pointerId)
+          }
+        }}
+        onPointerMove={(event) => {
+          const at = measure(event)
+          const active = drag.current
+          if (!active) {
+            frame.point(at.x, at.y)
+            return
+          }
+          if (active.kind === 'select') {
+            if (
+              !active.dragging &&
+              exceededMarqueeThreshold(active.startClient, { x: event.clientX, y: event.clientY })
+            ) {
+              active.dragging = true
+              frame.leave()
+            }
+            if (active.dragging) {
+              frame.marquee(normalizeMarqueeRect(active.startLocal, at, at.bounds))
+            }
+            return
+          }
+          if (active.kind === 'repin') {
+            const dist = Math.hypot(
+              event.clientX - active.startClient.x,
+              event.clientY - active.startClient.y,
+            )
+            if (!active.dragging && dist >= 4) active.dragging = true
+            if (active.dragging && active.pinN !== undefined) {
+              setPinGhost({ n: active.pinN, x: event.clientX - 11, y: event.clientY - 11 })
+              frame.point(at.x, at.y)
+            }
+            return
+          }
+          if (active.kind === 'area') {
+            const dist = Math.hypot(
+              event.clientX - active.startClient.x,
+              event.clientY - active.startClient.y,
+            )
+            if (!active.dragging && dist >= 10) {
+              active.dragging = true
+              frame.leave()
+            }
+            if (active.dragging) {
+              const x1 = Math.max(0, Math.min(at.rect.width, active.startClient.x - at.rect.left))
+              const y1 = Math.max(0, Math.min(at.rect.height, active.startClient.y - at.rect.top))
+              const x2 = Math.max(0, Math.min(at.rect.width, event.clientX - at.rect.left))
+              const y2 = Math.max(0, Math.min(at.rect.height, event.clientY - at.rect.top))
+              setAreaBox({
+                left: Math.min(x1, x2),
+                top: Math.min(y1, y2),
+                width: Math.abs(x2 - x1),
+                height: Math.abs(y2 - y1),
+              })
+            }
+          }
+        }}
+        onPointerUp={(event) => {
+          const active = drag.current
+          drag.current = null
+          setPinGhost(null)
+          setAreaBox(null)
+          if (!active) return
+          if (event.currentTarget.hasPointerCapture?.(active.pointerId)) {
+            event.currentTarget.releasePointerCapture?.(active.pointerId)
+          }
+          if (!active.dragging) return
+          const at = measure(event)
+          suppressClick.current = true
+          if (active.kind === 'select') {
+            frame.marqueeCommit(normalizeMarqueeRect(active.startLocal, at, at.bounds))
+            onDone?.()
+          } else if (active.kind === 'repin' && active.pinN !== undefined) {
+            const inside =
+              event.clientX >= at.rect.left &&
+              event.clientX <= at.rect.right &&
+              event.clientY >= at.rect.top &&
+              event.clientY <= at.rect.bottom
+            if (inside) frame.repinAt(active.pinN, at.x, at.y)
+            else surface.warnNowhereToPin()
+          } else if (
+            active.kind === 'area' &&
+            onCommentArea &&
+            at.rect.width > 0 &&
+            at.rect.height > 0
+          ) {
+            const x1 = Math.max(0, Math.min(at.rect.width, active.startClient.x - at.rect.left))
+            const y1 = Math.max(0, Math.min(at.rect.height, active.startClient.y - at.rect.top))
+            const x2 = Math.max(0, Math.min(at.rect.width, event.clientX - at.rect.left))
+            const y2 = Math.max(0, Math.min(at.rect.height, event.clientY - at.rect.top))
+            const left = Math.min(x1, x2)
+            const top = Math.min(y1, y2)
+            const width = Math.abs(x2 - x1)
+            const height = Math.abs(y2 - y1)
+            if (width >= 6 && height >= 6) {
+              onCommentArea(
+                {
+                  x: Math.round((left / at.rect.width) * 1000) / 1000,
+                  y: Math.round((top / at.rect.height) * 1000) / 1000,
+                  w: Math.round((width / at.rect.width) * 1000) / 1000,
+                  h: Math.round((height / at.rect.height) * 1000) / 1000,
+                },
+                {
+                  left: at.rect.left + left,
+                  top: at.rect.top + top,
+                  right: at.rect.left + left + width,
+                  bottom: at.rect.top + top + height,
+                },
+              )
+            }
+          }
+        }}
+        onPointerCancel={(event) => {
+          const active = drag.current
+          drag.current = null
+          setPinGhost(null)
+          setAreaBox(null)
+          if (!active) return
+          if (event.currentTarget.hasPointerCapture?.(active.pointerId)) {
+            event.currentTarget.releasePointerCapture?.(active.pointerId)
+          }
+          if (active.kind === 'select' && active.dragging) frame.marquee(null)
+        }}
+        onPointerLeave={() => {
+          if (!drag.current?.dragging) frame.leave()
+        }}
+        onClick={(event) => {
+          if (suppressClick.current) {
+            suppressClick.current = false
+            return
+          }
+          const at = measure(event)
+          frame.pick(at.x, at.y, { x: event.clientX, y: event.clientY })
+          onDone?.()
+        }}
+        // A double click types the picked element's text in place.
+        onDoubleClick={() => mode === 'select' && frame.typeIn()}
+        // The layer takes the wheel from the page, which it scrolls itself; a frame as tall as its
+        // page has nothing to scroll, and its view moves instead.
+        onWheel={(event) => {
+          if (event.ctrlKey || event.metaKey) return
+          const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 800 : 1
+          frame.scroll((event.deltaX * unit) / scale, (event.deltaY * unit) / scale)
+        }}
+      />
+      {areaBox && <div aria-hidden className="k-carea k-carea--live" style={areaBox} />}
+      {pinGhost &&
+        createPortal(
+          <span
+            aria-hidden
+            data-floating=""
+            data-state="draft"
+            className="k-cpin"
+            style={{ left: pinGhost.x, top: pinGhost.y }}
+          >
+            {pinGhost.n}
+          </span>,
+          document.body,
+        )}
+    </>
   )
 }

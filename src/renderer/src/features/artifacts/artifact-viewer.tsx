@@ -111,7 +111,7 @@ import { CanvasEditor, type CanvasStates } from './canvas-editor'
 import { CanvasControls, useCanvasState } from './canvas-controls'
 import { saveCanvas, useCanvasUnsaved } from './canvas-unsaved'
 import { changeCount } from './change-words'
-import { canInlineDeckThread, canInlineDiagramThread, canInlineDocThread } from './comment-threads'
+import { CommentSurfaceContext, viewerToolContent } from './comment-surface-context'
 import type { PageActions } from './canvas-view'
 import { DeckPresent } from './deck-present'
 import { DeckSheet } from './deck-sheet'
@@ -158,7 +158,7 @@ import { clampSize, useDocActions } from './use-doc-actions'
 import { noteAuthor, usePresentAgents, useVisitors, useWriter } from './use-present-agents'
 import { useAuthor, useVersions } from './use-versions'
 import { pageChipCount } from './page-names'
-import { canvasContent, useViewerTools, type ToolContent } from './viewer-tools'
+import { useViewerTools, type ToolContent } from './viewer-tools'
 import { ViewerBar, type BarPlace, type BarProps } from './viewer-bar'
 import { ViewerDock } from './viewer-dock'
 import { DaysLeft, DeletedAgo, EarlierRest, Notice } from './viewer-notice'
@@ -742,57 +742,23 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const deckSlides = deck?.slides.length ?? 0
   const content = useMemo<ToolContent>(
     () =>
-      shown?.canvas
-        ? canvasContent({
-            id,
-            doc,
-            shown,
-            panel: panel?.panel ?? MAIN_ARTIFACT_PANEL,
-            editor,
-            focusLegacy: (index) => controls.commands?.focus(index),
-          })
-        : isDocument
-          ? {
-              reveal: (thread) => {
-                if (!canInlineDocThread(thread, { latest, commentsOpen: commentsShown })) {
-                  return null
-                }
-                setDocFocus((was) => ({ thread: thread.id, seq: (was?.seq ?? 0) + 1 }))
-                return 'inline'
-              },
-            }
-          : isDeck
-            ? {
-                reveal: (thread) => {
-                  if (
-                    !canInlineDeckThread(thread, {
-                      latest,
-                      commentsOpen: commentsShown,
-                      slideCount: deckSlides,
-                    })
-                  ) {
-                    return null
-                  }
-                  setDocFocus((was) => ({ thread: thread.id, seq: (was?.seq ?? 0) + 1 }))
-                  return 'inline'
-                },
-              }
-            : isDiagram
-              ? {
-                  reveal: (thread) => {
-                    if (!canInlineDiagramThread(thread, { latest, commentsOpen: commentsShown })) {
-                      return null
-                    }
-                    setDocFocus((was) => ({ thread: thread.id, seq: (was?.seq ?? 0) + 1 }))
-                    return 'inline'
-                  },
-                }
-              : {
-                  reveal: (thread) =>
-                    !thread.anchor.missing && thread.anchor.offset !== null && editor
-                      ? editor.revealPin(null, thread.anchor.offset)
-                      : null,
-                },
+      viewerToolContent({
+        id,
+        doc,
+        shown: shown ?? null,
+        panel: panel?.panel ?? MAIN_ARTIFACT_PANEL,
+        editor,
+        focusLegacy: (index) => controls.commands?.focus(index),
+        isDocument,
+        isDeck,
+        isBook,
+        isDiagram,
+        latest,
+        commentsShown,
+        deckSlides,
+        isResolvedTab: () => toolsNow.current.commentTab === 'resolved',
+        focusInline: (thread) => setDocFocus((was) => ({ thread, seq: (was?.seq ?? 0) + 1 })),
+      }),
     [
       id,
       doc,
@@ -802,6 +768,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
       controls,
       isDocument,
       isDeck,
+      isBook,
       isDiagram,
       latest,
       commentsShown,
@@ -835,6 +802,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
     presence: artifact.presence ?? null,
     doc,
     page: state.page,
+    opened: state.opened,
     beside: panel?.projectPath ? { panel: panel.panel, projectPath: panel.projectPath } : null,
     content,
     area,
@@ -1820,7 +1788,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
               walk={sheetWalk}
               comments={{
                 threads,
-                shown: latest && (state.right === 'comments' || mode === 'comment'),
+                shown: latest && commentsShown,
                 draft: tools.docDraft,
                 thread: tools.docThread,
               }}
@@ -2384,33 +2352,35 @@ export default function ArtifactViewer(place: ViewerPlace) {
 
   const shell = (
     <ModeKeysContext.Provider value={pageModes}>
-      <DockAfterContext.Provider value={dockAfter}>
-        <ArtifactShell
-          where={place.where}
-          bar={bar}
-          frameYields={kind === 'web' || kind === 'sheet'}
-          ground={ground}
-          left={leftCard}
-          right={shellRight}
-          expanded={maximized}
-        >
-          <div ref={area} className="avs-stage" data-fault={states.gone ? 'deleted' : undefined}>
-            {showing && <AgentCursorStyles />}
-            {body}
-            {followLayer}
-            {showing && tools.overlay}
-          </div>
-          {notice && <ViewerSlot slot="pill">{notice}</ViewerSlot>}
-          {opening && (
-            <>
-              <ViewerSlot slot="left">
-                <SkeletonRows nested={kind === 'canvas' || kind === 'diagram'} />
-              </ViewerSlot>
-              <OpeningTools agent={targetName || null} off={askOff ?? t('ask.opening')} />
-            </>
-          )}
-        </ArtifactShell>
-      </DockAfterContext.Provider>
+      <CommentSurfaceContext.Provider value={tools.commentSurface}>
+        <DockAfterContext.Provider value={dockAfter}>
+          <ArtifactShell
+            where={place.where}
+            bar={bar}
+            frameYields={kind === 'web' || kind === 'sheet'}
+            ground={ground}
+            left={leftCard}
+            right={shellRight}
+            expanded={maximized}
+          >
+            <div ref={area} className="avs-stage" data-fault={states.gone ? 'deleted' : undefined}>
+              {showing && <AgentCursorStyles />}
+              {body}
+              {followLayer}
+              {showing && tools.overlay}
+            </div>
+            {notice && <ViewerSlot slot="pill">{notice}</ViewerSlot>}
+            {opening && (
+              <>
+                <ViewerSlot slot="left">
+                  <SkeletonRows nested={kind === 'canvas' || kind === 'diagram'} />
+                </ViewerSlot>
+                <OpeningTools agent={targetName || null} off={askOff ?? t('ask.opening')} />
+              </>
+            )}
+          </ArtifactShell>
+        </DockAfterContext.Provider>
+      </CommentSurfaceContext.Provider>
     </ModeKeysContext.Provider>
   )
 

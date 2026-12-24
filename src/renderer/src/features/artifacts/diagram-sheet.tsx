@@ -5,7 +5,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { cubicBezier } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { nodeKey } from '@shared/artifact-change-walk'
-import { NODES_PER_ANCHOR, type CommentAnchor } from '@shared/artifact-comments'
+import { gatherPins, type PlacedPin } from '@shared/artifact-comment-work'
+import { NODES_PER_ANCHOR, type CommentAnchor, type CommentThread } from '@shared/artifact-comments'
 import { boundsOf, nodeName, streamOf } from '@shared/diagram/drawing'
 import { isPlaced, type Box } from '@shared/diagram/format'
 import { viewerCard } from '@renderer/lib/motion'
@@ -16,7 +17,9 @@ import { useFollowScroll, type AgentFollow } from './agent-follow-model'
 import type { Camera } from './camera'
 import { slideClear } from './card-room'
 import type { PlaceAsk, SheetWalk } from './change-walk'
-import { matchingOpenThread, threadNumbers } from './comment-threads'
+import { ClusterPin, CommentPin } from './comment-pin'
+import { useCommentSurface } from './comment-surface-context'
+import { commentPinState, matchingOpenThread, threadNumbers } from './comment-threads'
 import { DiagramCard } from './diagram-card'
 import { drawingOf, nodesAnchor, pageIndexOf, type ReadDiagram } from './use-diagram'
 import { ViewerDock, ViewerZoom, type DockAsk } from './viewer-dock'
@@ -86,6 +89,7 @@ export function DiagramSheet({
 }) {
   const { t } = useTranslation('artifacts')
   const shell = useShell()
+  const surface = useCommentSurface()
   const cards = shell.insets
   const { diagram } = read
   const at = pageIndexOf(diagram, pageId)
@@ -123,12 +127,13 @@ export function DiagramSheet({
   const spot = landing?.flash && landing.box && landing.seq !== landed ? landing : null
   const chosenHere = chosen?.page === page.id && boxes.has(chosen.id) ? chosen.id : null
   const draftHere = draft?.page === page.id ? draft : null
-  const letGo = useCallback(() => {
+  const landingSeq = landing?.seq ?? 0
+  const letGo = () => {
     setChosen(null)
     setDraft(null)
     setOpenThread(null)
-    setLanded(landing?.seq ?? 0)
-  }, [landing])
+    setLanded(landingSeq)
+  }
   const [modeWas, setModeWas] = useState(mode)
   if (modeWas !== mode) {
     setModeWas(mode)
@@ -189,8 +194,8 @@ export function DiagramSheet({
     if (askedSeen !== 0) onAsked(askedSeen)
   }, [askedSeen, onAsked])
 
-  // Pins: the open threads on the page shown, numbered as their cards are.
-  const threads = useMemo(() => {
+  // Pins: the threads matching the active tab (open or resolved) on the page shown.
+  const openThreads = useMemo(() => {
     const all = comments.threads ?? []
     const numbers = threadNumbers(all)
     return all
@@ -202,6 +207,22 @@ export function DiagramSheet({
         ids: thread.anchor.nodes!.ids,
       }))
   }, [comments.threads])
+  const threads = useMemo(() => {
+    const all = comments.threads ?? []
+    const numbers = threadNumbers(all)
+    return all
+      .filter(
+        (thread) =>
+          (surface.showResolved ? thread.resolvedAt !== null : thread.resolvedAt === null) &&
+          thread.anchor.nodes,
+      )
+      .map((thread) => ({
+        thread,
+        n: numbers.get(thread.id) ?? 0,
+        page: thread.anchor.nodes!.page,
+        ids: thread.anchor.nodes!.ids,
+      }))
+  }, [comments.threads, surface.showResolved])
   const boundsOfIds = (ids: readonly string[]): Box | null => {
     const found = ids.flatMap((each) => boxes.get(each) ?? [])
     return found.length > 0 ? boundsOf(found) : null
@@ -213,7 +234,30 @@ export function DiagramSheet({
           return box ? [{ ...each, box }] : []
         })
       : []
-  const open = pins.find(({ thread }) => thread.id === openThread) ?? null
+  const openPin = pins.find(({ thread }) => thread.id === openThread) ?? null
+  const [keptOpenBox, setKeptOpenBox] = useState<{ id: string; box: Box } | null>(null)
+  if (openPin && (keptOpenBox?.id !== openPin.thread.id || keptOpenBox.box !== openPin.box)) {
+    setKeptOpenBox({ id: openPin.thread.id, box: openPin.box })
+  }
+  // Keep an open thread popover anchored while toggling Before/After even if its node moved/vanished.
+  const open =
+    openPin ??
+    (openThread
+      ? (() => {
+          const entry = threads.find(({ thread }) => thread.id === openThread)
+          if (!entry) return null
+          const fallbackBox =
+            keptOpenBox?.id === entry.thread.id
+              ? keptOpenBox.box
+              : {
+                  x: drawing.bounds.x + drawing.bounds.w / 2 - 40,
+                  y: drawing.bounds.y + drawing.bounds.h / 2 - 20,
+                  w: 80,
+                  h: 40,
+                }
+          return { ...entry, box: fallbackBox }
+        })()
+      : null)
 
   // A thread chosen in the comments card: its page, its nodes in sight, and the thread open.
   const [focusSeen, setFocusSeen] = useState(focusThread?.seq ?? 0)
@@ -263,11 +307,16 @@ export function DiagramSheet({
       event.stopPropagation()
       if (draft) setDraft(null)
       else if (openThread) setOpenThread(null)
-      else letGo()
+      else {
+        setChosen(null)
+        setDraft(null)
+        setOpenThread(null)
+        setLanded(landingSeq)
+      }
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [holding, draft, openThread, letGo])
+  }, [holding, draft, openThread, landingSeq])
 
   // Follow: the node the agent writes, boxed with its flag, or told of when it is out of sight.
   const place = follow?.writing.place
@@ -322,7 +371,7 @@ export function DiagramSheet({
   )
   const commented = useMemo(() => {
     const out = new Map<string, number>()
-    for (const each of threads) {
+    for (const each of openThreads) {
       for (const node of each.ids) {
         const key = nodeKey(each.page, node)
         out.set(key, (out.get(key) ?? 0) + 1)
@@ -331,7 +380,7 @@ export function DiagramSheet({
       out.set(each.page, (out.get(each.page) ?? 0) + 1)
     }
     return out
-  }, [threads])
+  }, [openThreads])
 
   const lane = chosenHere !== null && drawing.lanes.some(({ node }) => node.id === chosenHere)
   const stream = useMemo(
@@ -454,32 +503,100 @@ export function DiagramSheet({
                 style={{ left: area.x, top: area.y, width: area.width, height: area.height }}
               />
             )}
-            {pins.map(({ thread, n, box }, i) => {
-              const { left, top, width } = onScreen(box, camera)
-              // Threads on the same nodes stand beside each other.
-              const before = pins
-                .slice(0, i)
-                .filter((p) => p.box.x + p.box.w === box.x + box.w && p.box.y === box.y).length
-              const active = openThread === thread.id
-              return (
-                <button
-                  key={thread.id}
-                  type="button"
-                  data-over
-                  className="ads-pin"
-                  data-active={active || undefined}
-                  style={{ left: left + width - PIN / 2 - before * (PIN + 2), top: top - PIN / 2 }}
-                  aria-label={t('doc.pin', { number: n })}
-                  aria-expanded={active}
-                  onClick={() => {
-                    setDraft(null)
-                    setOpenThread(active ? null : thread.id)
-                  }}
-                >
-                  {n}
-                </button>
-              )
-            })}
+            {(() => {
+              const placed: PlacedPin<{
+                thread: CommentThread
+                n: number
+                box: Box
+                worldX: number
+                worldY: number
+              }>[] = pins.map((entry, i) => {
+                const { thread, n, box } = entry
+                // Threads on the same nodes stand beside each other in world units so zooming out gathers them.
+                const before = pins
+                  .slice(0, i)
+                  .filter((p) => p.box.x + p.box.w === box.x + box.w && p.box.y === box.y).length
+                const worldX = box.x + box.w - before * 26
+                const worldY = box.y
+                return {
+                  id: thread.id,
+                  x: worldX * camera.z + camera.x,
+                  y: worldY * camera.z + camera.y,
+                  pinned: openThread === thread.id,
+                  data: { thread, n, box, worldX, worldY },
+                }
+              })
+              const gathered = gatherPins(placed, 19)
+              const dropOnNode = async (
+                thread: CommentThread,
+                clientX: number,
+                clientY: number,
+              ): Promise<boolean> => {
+                const rect = stage?.getBoundingClientRect()
+                if (!rect) return false
+                const wx = (clientX - rect.left - camera.x) / camera.z
+                const wy = (clientY - rect.top - camera.y) / camera.z
+                const hit =
+                  drawing.nodes.find(
+                    ({ node }) =>
+                      wx >= node.x &&
+                      wx <= node.x + node.w &&
+                      wy >= node.y &&
+                      wy <= node.y + node.h,
+                  ) ??
+                  drawing.lanes.find(
+                    ({ node }) =>
+                      wx >= node.x &&
+                      wx <= node.x + node.w &&
+                      wy >= node.y &&
+                      wy <= node.y + node.h,
+                  )
+                if (!hit) {
+                  surface.warnNowhereToPin()
+                  return false
+                }
+                return surface.repin(thread.id, nodesAnchor(read, at, [hit.node.id]))
+              }
+              return gathered.map((item) => {
+                if (item.kind === 'group') {
+                  return (
+                    <ClusterPin
+                      key={item.id}
+                      count={item.pins.length}
+                      style={{ left: item.x - PIN / 2, top: item.y - PIN / 2 }}
+                      onClick={() => {
+                        const clusterBox = boundsOf(item.pins.map((p) => p.data.box))
+                        if (camera.z < 1.25) {
+                          view.zoomTo(Math.min(2, camera.z * 1.8))
+                        }
+                        show(clusterBox)
+                      }}
+                    />
+                  )
+                }
+                const { thread, n } = item.pin.data
+                const active = openThread === thread.id
+                return (
+                  <CommentPin
+                    key={thread.id}
+                    thread={thread}
+                    n={n}
+                    state={commentPinState(thread, surface.activeThreadIds)}
+                    held={surface.heldIds.has(thread.id)}
+                    active={active}
+                    hovered={surface.hoveredThreadId === thread.id}
+                    draggable={surface.canRepin && latest}
+                    style={{ left: item.pin.x - PIN / 2, top: item.pin.y - PIN / 2 }}
+                    onOpen={() => {
+                      setDraft(null)
+                      setOpenThread(active ? null : thread.id)
+                    }}
+                    onHover={(on) => surface.onHoverThread(on ? thread.id : null)}
+                    onDragDrop={(cx, cy) => dropOnNode(thread, cx, cy)}
+                  />
+                )
+              })
+            })()}
           </>
         )}
       </PageStage>

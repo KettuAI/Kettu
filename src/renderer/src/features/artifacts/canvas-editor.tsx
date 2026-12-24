@@ -82,6 +82,7 @@ import {
 import { useCanvasState, type CanvasControls } from './canvas-controls'
 import { FrameThumb } from './canvas-present'
 import { CanvasFrame, PickLayer } from './canvas-view'
+import { CanvasCommentPins, FrameFlag } from './canvas-comment-pins'
 import { TweakCard } from './canvas-editor-panels'
 import { contains, docLayout } from './canvas-model'
 import { useEditorState, type ArtifactEditor, type EditorFrame } from './editor'
@@ -597,7 +598,7 @@ export const CanvasEditor = memo(function CanvasEditor({
       ground.style.setProperty('--ce-dots-x', `${x % gap}px`)
       ground.style.setProperty('--ce-dots-y', `${y % gap}px`)
     }
-    controls.publish({ zoom: z, fitted: atFit.current })
+    controls.publish({ x, y, zoom: z, fitted: atFit.current })
     tellSight.current()
     syncLive()
     editor?.recomputeAnchor()
@@ -1680,6 +1681,17 @@ export const CanvasEditor = memo(function CanvasEditor({
             })}
           </div>
         </div>
+        {!focused && (
+          <CanvasCommentPins
+            pages={pages}
+            controls={controls}
+            stage={stage}
+            version={version}
+            commentMode={viewerMode === 'comment' && !readOnly}
+            editorFrames={editorFrames}
+            onReveal={revealFrame}
+          />
+        )}
         {opened && openedPage && focused === opened.id && faultOf(openedPage) === null && (
           <OpenedFrame
             key={openedPage.id}
@@ -2009,7 +2021,13 @@ function OpenedFrame({
             }}
           />
           {mode && frame && !before && (
-            <PickLayer frame={frame} scale={opened.z} mode={mode} onDone={onPicked} />
+            <PickLayer
+              frame={frame}
+              scale={opened.z}
+              mode={mode}
+              editor={editor}
+              onDone={onPicked}
+            />
           )}
           {before && (
             <div className="k-vt-before">
@@ -2426,21 +2444,5 @@ function CanvasZoom({
         })),
       ]}
     />
-  )
-}
-
-/**
- * The name flag of the agent writing a frame, on the frame's top right edge after its label's
- * marks: the turn's dots while its call writes the frame, its mark and name.
- */
-function FrameFlag({ writer, live }: { writer: { name: string; mark: ReactNode }; live: boolean }) {
-  return (
-    <span className="k-agf-flag k-ce-label__flag" data-idle={live ? undefined : ''}>
-      {live && <TurnDots phase="working" className="text-(--on-fill)" />}
-      <span aria-hidden className="k-agf-mark">
-        {writer.mark}
-      </span>
-      {writer.name}
-    </span>
   )
 }

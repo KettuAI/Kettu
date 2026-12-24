@@ -4,6 +4,7 @@
 // for every kind.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import {
   hasThreadHistory,
@@ -31,7 +32,7 @@ import {
 import { setPaneSelection } from '@renderer/stores/artifacts'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { openSessionWithArtifact, showArtifactPage, useViewStore } from '@renderer/stores/view'
-import { anchorOf, anchorsOfGroup } from './anchors'
+import { anchorLabel, anchorOf, anchorsOfGroup } from './anchors'
 import { AskPop } from './ask-pop'
 import {
   anchorChip,
@@ -58,6 +59,7 @@ import {
   threadNumbers,
 } from './comment-threads'
 import { CommentsCard } from './comments-card'
+import type { CommentSurfaceValue } from './comment-surface-context'
 import type { CommentsArtifact } from './comment-send'
 import type { ArtifactAgentWork } from './use-agent-work'
 import { EditPanel, type HeldBy } from './edit-panel'
@@ -142,9 +144,10 @@ export interface ToolsInput {
   walk: ChangeWalk | null
   onStep: (direction: 1 | -1) => void
   presence: Presence | null
-  /** The canvas document shown, and its page on screen. */
+  /** The canvas document shown, its active page, and any opened frame id. */
   doc: CanvasDoc | null
   page: string | null
+  opened?: string | null
   /** The session beside the artifact, in a side panel; null in the main area. */
   beside: { panel: string; projectPath: string } | null
   content: ToolContent
@@ -180,6 +183,7 @@ export function useViewerTools(input: ToolsInput) {
     versions,
     reviewBeforeVersion = null,
     onPreviewBefore = noopPreview,
+    onHoverThread: onExternalHoverThread,
   } = input
   const beside = input.beside
   const offline = !useArtifactHostConnected(id)
@@ -215,6 +219,7 @@ export function useViewerTools(input: ToolsInput) {
 
   const [tab, setTab] = useState<'open' | 'resolved'>('open')
   const [selected, setSelected] = useState<string | null>(null)
+  const [hoveredThreadId, setHoveredThreadId] = useState<string | null>(null)
   const [heldIds, setHeldIds] = useState<ReadonlySet<string>>(() => new Set())
   const [sendOpen, setSendOpen] = useState(false)
   const [reviewRound, setReviewRound] = useState<readonly string[] | null>(null)
@@ -314,10 +319,13 @@ export function useViewerTools(input: ToolsInput) {
         : null
 
   // Pins show while the comments do: the open ones, or the resolved ones in their tab.
+  // On a zoomed-out canvas document (no frame opened), CanvasCommentPins draws crisp screen-space
+  // + clustered pins over the frames, so suppress duplicate scaled pins inside the background iframes.
+  const canvasOverview = !!input.doc && !input.opened
   useEffect(() => {
     if (!editor || !shown) return
     editor.setPins(
-      latest && commentsOpen
+      latest && commentsOpen && !canvasOverview
         ? pinsFor(threads, shown, {
             resolved: tab === 'resolved',
             active: openThread?.id ?? selected,
@@ -332,6 +340,7 @@ export function useViewerTools(input: ToolsInput) {
     threads,
     latest,
     commentsOpen,
+    canvasOverview,
     tab,
     selected,
     openThread?.id,
@@ -414,6 +423,76 @@ export function useViewerTools(input: ToolsInput) {
   const returnToAnchor = useCallback(() => {
     editor?.scrollToAnchor()
   }, [editor])
+
+  const repinThread = useCallback(
+    async (threadId: string, anchor: CommentAnchor): Promise<boolean> => {
+      if (!canRepin) return false
+      try {
+        await host('artifacts.repin', { id, threadId, anchor })
+        return true
+      } catch (reason: unknown) {
+        toast(t('comments.repinFailed', { error: errorMessage(reason) }), undefined, {
+          tone: 'warning',
+        })
+        return false
+      }
+    },
+    [canRepin, id, t],
+  )
+
+  const warnNowhereToPin = useCallback(() => {
+    toast(t('comments.nowhereToPin'), undefined, { tone: 'info' })
+  }, [t])
+
+  const openDraft = useCallback(
+    (anchor: CommentAnchor, at: Box | null) => {
+      if (!latest || input.editable !== 'yes') return
+      editor?.clearPin()
+      editor?.clearPick()
+      closeCardThread()
+      setForcedDraft({ id: ++popSeq.current, artifactId: id, anchor, page: null, at })
+    },
+    [latest, input.editable, editor, closeCardThread, id],
+  )
+
+  // Dragging a pin inside a web page or opened canvas frame reports the dropped HTML element here.
+  useEffect(() => {
+    if (!editor || !shown || !canRepin) return
+    return editor.onPinRepin(({ n, page, selection }) => {
+      const targetThread = (threads ?? []).find((th) => numbers.get(th.id) === n)
+      if (!targetThread) return
+      if (!selection) {
+        warnNowhereToPin()
+        return
+      }
+      const nextAnchor = anchorOf({ page, selection, point: null, box: null }, shown)
+      void repinThread(targetThread.id, nextAnchor)
+    })
+  }, [editor, shown, canRepin, threads, numbers, repinThread, warnNowhereToPin])
+
+  // Hover peek card for iframe-rendered pins (Web pages & opened Canvas frames) after 140ms delay.
+  const [iframePeek, setIframePeek] = useState<{
+    thread: CommentThread
+    left: number
+    top: number
+  } | null>(null)
+  useEffect(() => {
+    const hovered = editing.hoverPin
+    if (!hovered || !hovered.box || openThread || draftPick || activeForcedDraft || sendOpen) {
+      return
+    }
+    const thread = (threads ?? []).find((th) => numbers.get(th.id) === hovered.n)
+    if (!thread) return
+    const timer = setTimeout(() => {
+      const left = Math.min(window.innerWidth - 260, Math.max(8, hovered.box!.right + 8))
+      const top = Math.min(window.innerHeight - 108, Math.max(8, hovered.box!.top - 6))
+      setIframePeek({ thread, left, top })
+    }, 140)
+    return () => {
+      clearTimeout(timer)
+      setIframePeek(null)
+    }
+  }, [editing.hoverPin, openThread, draftPick, activeForcedDraft, sendOpen, threads, numbers])
 
   useEffect(() => {
     if (!repinning || !shown || !editor) return
@@ -1181,7 +1260,10 @@ export function useViewerTools(input: ToolsInput) {
               : null
           }
           onFocus={focusThread}
-          onHoverThread={input.onHoverThread ?? null}
+          onHoverThread={(tid) => {
+            setHoveredThreadId(tid)
+            input.onHoverThread?.(tid)
+          }}
           canResolve={canEditComments}
           onResolve={resolveFromCard}
           onAllLooksGood={canEditComments ? allLooksGood : null}
@@ -1365,7 +1447,7 @@ export function useViewerTools(input: ToolsInput) {
         }}
         onSaved={() => {
           setHoldDraftPick(null)
-          editor.clearPick()
+          if (editor.get().picked === draftPick) editor.clearPick()
         }}
       />
     )
@@ -1391,15 +1473,70 @@ export function useViewerTools(input: ToolsInput) {
       onSetHoldAll={(hold, ids) => setHeldIds(hold ? new Set(ids) : new Set())}
       open={sendOpen}
       onOpenChange={setSendOpen}
-      onHoverThread={input.onHoverThread}
+      onHoverThread={(tid) => {
+        setHoveredThreadId(tid)
+        input.onHoverThread?.(tid)
+      }}
       onOpenSession={openSession}
     />
   )
 
+  const commentSurface = useMemo<CommentSurfaceValue>(
+    () => ({
+      activeThreadIds,
+      heldIds,
+      showResolved: tab === 'resolved',
+      canRepin,
+      repin: repinThread,
+      warnNowhereToPin,
+      hoveredThreadId,
+      onHoverThread: (tid) => {
+        setHoveredThreadId(tid)
+        onExternalHoverThread?.(tid)
+      },
+      threads,
+      activeThreadId: openThread?.id ?? selected,
+      pinsVisible: latest && commentsOpen,
+      focusThread,
+      openDraft,
+    }),
+    [
+      activeThreadIds,
+      heldIds,
+      tab,
+      canRepin,
+      repinThread,
+      warnNowhereToPin,
+      hoveredThreadId,
+      onExternalHoverThread,
+      threads,
+      openThread?.id,
+      selected,
+      latest,
+      commentsOpen,
+      focusThread,
+      openDraft,
+    ],
+  )
+
   const overlay: React.ReactNode =
-    popover || activeDeleteTarget ? (
+    popover || activeDeleteTarget || iframePeek ? (
       <>
         {popover}
+        {iframePeek &&
+          !popover &&
+          createPortal(
+            <div className="k-cpeek" style={{ left: iframePeek.left, top: iframePeek.top }}>
+              <span className="k-cpeek__where">{anchorLabel(iframePeek.thread.anchor)}</span>
+              {iframePeek.thread.comments[0] && (
+                <span className="k-cpeek__text">{iframePeek.thread.comments[0].body}</span>
+              )}
+              {iframePeek.thread.comments.length > 1 && (
+                <span className="k-cpeek__reply">{iframePeek.thread.comments.at(-1)?.body}</span>
+              )}
+            </div>,
+            document.body,
+          )}
         <DeleteCommentDialog
           thread={activeDeleteTarget?.kind === 'single' ? activeDeleteTarget.thread : null}
           threads={activeDeleteTarget?.kind === 'batch' ? activeDeleteTarget.threads : null}
@@ -1444,6 +1581,7 @@ export function useViewerTools(input: ToolsInput) {
     right,
     overlay,
     sendControl,
+    commentSurface,
     commentTab: tab,
     heldIds,
     openSendPopover: () => setSendOpen(true),
@@ -1532,6 +1670,13 @@ export function canvasContent(input: {
         } else {
           setViewerState(input.id, { page: page.canvas, opened: null, selection: [page.id] })
           showArtifactPage(input.panel, input.id, page.id)
+          const pinEl = document.querySelector<HTMLElement>(`[data-pin="${CSS.escape(thread.id)}"]`)
+          if (pinEl) {
+            const r = pinEl.getBoundingClientRect()
+            if (r.width > 0 && r.height > 0) {
+              return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+            }
+          }
         }
         return null
       }

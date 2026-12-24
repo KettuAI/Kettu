@@ -377,7 +377,10 @@ export function receiveArtifactEvent(event: HostEvent, hostId: string | null): v
   if (!event.type.startsWith('artifacts.')) return
   if (event.type === 'artifacts.seen') markSeen(hostId, event.id, event.version)
   if (event.type === 'artifacts.writing') receiveWriting(hostId, event.id, event.writing)
-  if (event.type === 'artifacts.commentBatch') notifyOffscreenCommentBatch(event.id, event.batch)
+  if (event.type === 'artifacts.commentBatch') {
+    const title = useArtifactsStore.getState().list?.find((a) => a.id === event.id)?.title ?? null
+    notifyOffscreenCommentBatch(event.id, event.batch, title)
+  }
   for (const listener of [...eventListeners]) listener(event as ArtifactEvent, hostId)
 }
 

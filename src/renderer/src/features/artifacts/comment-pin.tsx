@@ -94,6 +94,7 @@ export function CommentPin({
   state,
   held = false,
   active = false,
+  hovered = false,
   draggable = false,
   style,
   onOpen,
@@ -106,6 +107,7 @@ export function CommentPin({
   state: CommentPinState
   held?: boolean
   active?: boolean
+  hovered?: boolean
   /** Enables dragging the pin to a new spot when `onDragDrop` is supplied. */
   draggable?: boolean
   style?: CSSProperties
@@ -212,6 +214,7 @@ export function CommentPin({
         data-state={state}
         data-held={(state === 'draft' && held) || undefined}
         data-active={active || undefined}
+        data-hovered={hovered || undefined}
         data-dragging={dragPos ? '' : undefined}
         aria-label={label}
         aria-expanded={active}

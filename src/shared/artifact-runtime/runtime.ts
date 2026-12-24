@@ -419,6 +419,7 @@ export function start(config: RuntimeConfig): void {
   let pins: Pin[] = []
   // Where each pin was last drawn, for a pick that lands on one.
   let pinBoxes: { n: number; x: number; y: number }[] = []
+  let lastHoverPin: number | null = null
   // The picked element's text as it was before typing in place began.
   let typing: { element: HTMLElement; before: string } | null = null
   let frame = 0
@@ -871,14 +872,31 @@ export function start(config: RuntimeConfig): void {
     const shown = pins.map((pin) => {
       const element = pin.src === null ? null : sourceElement(pin.src)
       const rect = element?.getBoundingClientRect() ?? null
-      const x = rect ? Math.min(window.innerWidth - 22, Math.max(2, rect.right - 10)) : 8
-      const y = rect ? Math.min(window.innerHeight - 22, Math.max(2, rect.top - 10)) : 8
+      const pt =
+        !rect && pin.point
+          ? {
+              x: Math.min(
+                window.innerWidth - 22,
+                Math.max(2, pin.point.x * window.innerWidth - 11),
+              ),
+              y: Math.min(
+                window.innerHeight - 22,
+                Math.max(2, pin.point.y * window.innerHeight - 11),
+              ),
+            }
+          : null
+      const x = rect
+        ? Math.min(window.innerWidth - 22, Math.max(2, rect.right - 10))
+        : pt
+          ? pt.x
+          : 8
+      const y = rect ? Math.min(window.innerHeight - 22, Math.max(2, rect.top - 10)) : pt ? pt.y : 8
       const key = `${Math.round(x)},${Math.round(y)}`
       const stacked = at.get(key) ?? 0
       at.set(key, stacked + 1)
       // Pins at an element stack leftwards from its corner; those on the page's own corner go
       // rightwards, so none leaves the page.
-      return { pin, x: Math.max(2, rect ? x - stacked * 22 : x + stacked * 22), y }
+      return { pin, x: Math.max(2, rect || pt ? x - stacked * 22 : x + stacked * 22), y }
     })
     pinBoxes = shown.map(({ pin, x, y }) => ({ n: pin.n, x, y }))
     while (pinLayer!.children.length > shown.length) pinLayer!.lastChild!.remove()
@@ -1006,6 +1024,22 @@ export function start(config: RuntimeConfig): void {
       (pin) => x >= pin.x && x <= pin.x + 20 && y >= pin.y && y <= pin.y + 20,
     )
     return hit ? hit.n : null
+  }
+
+  function sendHoverPin(pin: { n: number; x: number; y: number } | null): void {
+    const next = pin?.n ?? null
+    if (next === lastHoverPin) return
+    lastHoverPin = next
+    const answer: Message = {
+      v: RUNTIME_VERSION,
+      id: nextId(),
+      kind: 'select',
+      channel,
+      selection: null,
+      hoverPin: pin ? { n: pin.n, box: { x: pin.x, y: pin.y, width: 22, height: 22 } } : null,
+    }
+    if (config.transport === 'port') viaPort(answer)
+    else void request(answer).catch(() => {})
   }
 
   function sendPin(pin: number): void {
@@ -1299,15 +1333,44 @@ export function start(config: RuntimeConfig): void {
         }
         redraw()
         return
-      case 'select-point':
+      case 'select-point': {
         if (!mode) return
+        if (mode === 'comment') {
+          const hit = pinBoxes.findLast(
+            (pin) =>
+              message.x >= pin.x &&
+              message.x <= pin.x + 22 &&
+              message.y >= pin.y &&
+              message.y <= pin.y + 22,
+          )
+          sendHoverPin(hit ?? null)
+        } else if (lastHoverPin !== null) {
+          sendHoverPin(null)
+        }
         hovered = elementAt(message.x, message.y)
         redraw()
         return
+      }
       case 'select-leave':
+        if (lastHoverPin !== null) sendHoverPin(null)
         hovered = null
         redraw()
         return
+      case 'select-repin': {
+        if (mode !== 'comment' || !Number.isSafeInteger(message.n)) return
+        const element = elementAt(message.x, message.y)
+        const answer: Message = {
+          v: RUNTIME_VERSION,
+          id: nextId(),
+          kind: 'select',
+          channel,
+          selection: null,
+          repinned: { n: message.n, selection: element ? describe(element) : null },
+        }
+        if (config.transport === 'port') viaPort(answer)
+        else void request(answer).catch(() => {})
+        return
+      }
       case 'select-pick': {
         if (!mode) return
         const pin = pinAt(message.x, message.y)

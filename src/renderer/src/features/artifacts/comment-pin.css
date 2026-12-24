@@ -137,6 +137,28 @@
   transform: scale(1.1);
 }
 
+/* Highlighted when hovered in the Comments card or send popover */
+.k-cpin[data-hovered] {
+  z-index: 15;
+  transform: scale(1.12);
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--control-on) 45%, transparent),
+    var(--elevation-popover);
+}
+
+/* Comment area outline (shown for an open/hovered area thread or while dragging a new area) */
+.k-carea {
+  position: absolute;
+  z-index: 10;
+  pointer-events: none;
+  border: 1.5px solid var(--control-on);
+  border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--control-on) 10%, transparent);
+}
+.k-carea--live {
+  border-style: dashed;
+}
+
 /* While dragging, hide source pin cleanly */
 .k-cpin[data-dragging] {
   opacity: 0.25;

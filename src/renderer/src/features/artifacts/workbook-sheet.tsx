@@ -45,7 +45,9 @@ import { cellSoFar, useFollowScroll, type AgentFollow } from './agent-follow-mod
 import { toast } from '@renderer/components/ui/toast'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { rangeKey, type PlaceAsk, type SheetWalk } from './change-walk'
-import { matchingOpenThread, threadNumbers } from './comment-threads'
+import { CommentPin } from './comment-pin'
+import { useCommentSurface } from './comment-surface-context'
+import { commentPinState, matchingOpenThread, threadNumbers } from './comment-threads'
 import { ListCard, type ContentsRow } from './contents-parts'
 import { FrameLink } from './frame-link'
 import { useModeKeys } from './mode-keys'
@@ -178,6 +180,12 @@ export function WorkbookSheet({
 }) {
   const { t } = useTranslation('artifacts')
   const { tier } = useShell()
+  const surface = useCommentSurface()
+  const gridRef = useRef<HTMLDivElement>(null)
+  const hitSeq = useRef(0)
+  const pendingHits = useRef(
+    new Map<number, (hit: { sheet: number; cell: string | null }) => void>(),
+  )
   const [zoom, setZoom] = useState(1)
   const version = shown.version
   const [askedSheet, setSheet] = useState(0)
@@ -282,7 +290,7 @@ export function WorkbookSheet({
     return typed && typed.cell === agentCell ? typed.value : null
   }, [follow, agentCell])
 
-  // Pins: the open threads on the sheet shown, numbered as their cards are.
+  // Pins: open threads count on the sheets list; shown pins follow the active tab (open/resolved).
   const numbered = useMemo(() => {
     const all = comments.threads ?? []
     const numbers = threadNumbers(all)
@@ -290,10 +298,19 @@ export function WorkbookSheet({
       .filter((thread) => thread.resolvedAt === null)
       .map((thread) => ({ thread, n: numbers.get(thread.id) ?? 0 }))
   }, [comments.threads])
+  const visibleNumbered = useMemo(() => {
+    const all = comments.threads ?? []
+    const numbers = threadNumbers(all)
+    return all
+      .filter((thread) =>
+        surface.showResolved ? thread.resolvedAt !== null : thread.resolvedAt === null,
+      )
+      .map((thread) => ({ thread, n: numbers.get(thread.id) ?? 0 }))
+  }, [comments.threads, surface.showResolved])
   const pins = useMemo(
     () =>
       comments.shown && latest
-        ? numbered.filter(
+        ? visibleNumbered.filter(
             ({ thread: { anchor } }) =>
               anchor.path === ARTIFACT_ENTRY &&
               anchor.page?.number === sheet + 1 &&
@@ -301,7 +318,7 @@ export function WorkbookSheet({
               parseRange(anchor.text) !== null,
           )
         : [],
-    [comments.shown, latest, numbered, sheet],
+    [comments.shown, latest, visibleNumbered, sheet],
   )
   const [draft, setDraft] = useState<Draft | null>(null)
   const [openThread, setOpenThread] = useState<string | null>(null)
@@ -423,6 +440,14 @@ export function WorkbookSheet({
           return
         case 'copy':
           void copyFromSheet(link.shown(), report)
+          return
+        case 'hit': {
+          const resolve = pendingHits.current.get(report.seq)
+          if (resolve) {
+            pendingHits.current.delete(report.seq)
+            resolve({ sheet: report.sheet, cell: report.cell })
+          }
+        }
       }
     }
   })
@@ -623,7 +648,7 @@ export function WorkbookSheet({
           }}
           onTooLong={sayTooLong}
         />
-        <div className="awb-grid">
+        <div ref={gridRef} className="awb-grid">
           <ArtifactIframe
             iframeRef={(el) => link.attach(el)}
             src={src}
@@ -650,22 +675,57 @@ export function WorkbookSheet({
             const box = placeOf(`p${i}`)
             if (!box) return null
             const active = openThread === thread.id
+            const dropOnCell = async (cx: number, cy: number): Promise<boolean> => {
+              const rect = gridRef.current?.getBoundingClientRect()
+              if (!rect || cx < rect.left || cx > rect.right || cy < rect.top || cy > rect.bottom) {
+                surface.warnNowhereToPin()
+                return false
+              }
+              const seq = ++hitSeq.current
+              const hit = await new Promise<{ sheet: number; cell: string | null }>((resolve) => {
+                const timer = setTimeout(() => {
+                  pendingHits.current.delete(seq)
+                  resolve({ sheet, cell: null })
+                }, 400)
+                pendingHits.current.set(seq, (value) => {
+                  clearTimeout(timer)
+                  resolve(value)
+                })
+                link.post({
+                  v: RUNTIME_VERSION,
+                  kind: 'select-book-hit',
+                  seq,
+                  x: (cx - rect.left) / zoom,
+                  y: (cy - rect.top) / zoom,
+                })
+              })
+              if (!hit.cell) {
+                surface.warnNowhereToPin()
+                return false
+              }
+              return surface.repin(
+                thread.id,
+                rangeAnchor(version, hit.sheet, sheets[hit.sheet] ?? null, hit.cell),
+              )
+            }
             return (
-              <button
+              <CommentPin
                 key={thread.id}
-                type="button"
-                className="ads-pin"
-                data-active={active || undefined}
+                thread={thread}
+                n={n}
+                state={commentPinState(thread, surface.activeThreadIds)}
+                held={surface.heldIds.has(thread.id)}
+                active={active}
+                hovered={surface.hoveredThreadId === thread.id}
+                draggable={surface.canRepin && latest}
                 style={{ left: box.x + box.width - PIN / 2, top: Math.max(0, box.y - PIN / 2) }}
-                aria-label={t('doc.pin', { number: n })}
-                aria-expanded={active}
-                onClick={() => {
+                onOpen={() => {
                   setDraft(null)
                   setOpenThread(active ? null : thread.id)
                 }}
-              >
-                {n}
-              </button>
+                onHover={(on) => surface.onHoverThread(on ? thread.id : null)}
+                onDragDrop={dropOnCell}
+              />
             )
           })}
           {open &&
