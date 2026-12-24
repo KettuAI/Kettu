@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { filterValidAgentStatuses, hasValidAgentId } from '@shared/agents'
+import type { HostEvent } from '@shared/agent-host'
 import { PortRequestError } from '@shared/port-rpc'
 import {
   botRoutineRunSessionPath,
@@ -7,6 +8,7 @@ import {
   botRoutineWorkspaceValue,
 } from '@shared/bot-routine-workspace'
 import { sortedBotsForHost } from '@shared/bot-sidebar-dedupe'
+import { remoteCommitUrl, remoteHostOf, sameGitlabProject, type GitStatus } from '@shared/git'
 import type { BotChannelView, BotRequest, BotView } from '@shared/bots'
 import { resolveRoutineBot, routineBotHostsToLoad } from '@shared/routine-bot'
 import {
@@ -674,6 +676,67 @@ describe('project update and multi-folder host path qualification', () => {
       },
     ])
   })
+
+  it.each(['fullPath', 'projectPath'])(
+    'keeps the links of a GitLab project whose host names its path %s',
+    (field) => {
+      const gitlab = {
+        host: 'gitlab.example.com',
+        webOrigin: 'https://gitlab.example.com',
+        glabHost: 'gitlab.example.com',
+        namespace: 'team/sub',
+        repo: 'project',
+        [field]: 'team/sub/project',
+      }
+      const oid = 'a'.repeat(40)
+      const url = 'git@gitlab.example.com:team/sub/project.git'
+      const status = {
+        projectPath: '/work/project',
+        repo: { root: '/work/project', gitDir: '/work/project/.git' },
+        head: { branch: 'feature', oid, detached: false },
+        upstream: { name: 'origin/feature', ahead: 1, behind: 0 },
+        base: { name: 'origin/main', ahead: 1, behind: 0 },
+        changes: {
+          staged: 0,
+          unstaged: 0,
+          untracked: 0,
+          conflicted: 0,
+          insertions: 0,
+          deletions: 0,
+        },
+        operation: null,
+        commits: [{ oid, subject: 'Add a page', authoredAt: 1, pushed: true }],
+        remote: { name: 'origin', url, github: null, gitlab },
+        defaultBranch: 'main',
+        push: {
+          kind: 'remote',
+          remote: 'origin',
+          github: null,
+          gitlab,
+          branch: 'feature',
+          setUpstream: false,
+        },
+        lastFetchedAt: 1,
+        updatedAt: 1,
+        stale: false,
+      } satisfies GitStatus
+      const page = 'https://gitlab.example.com/team/sub/project'
+      const read = fromHost(HOST_A, 'git.status', structuredClone(status)) as GitStatus
+      const event = fromHostEvent(HOST_A, {
+        type: 'git.changed',
+        status: structuredClone(status),
+      }) as Extract<HostEvent, { type: 'git.changed' }>
+      for (const seen of [status, read, event.status]) {
+        expect(remoteHostOf(seen.remote)?.webUrl).toBe(page)
+        expect(remoteCommitUrl(seen.remote, oid)).toBe(`${page}/-/commit/${oid}`)
+        expect(seen.push?.kind === 'remote' && remoteHostOf(seen.push)?.webUrl).toBe(page)
+        expect(sameGitlabProject(seen.remote!.gitlab!, gitlab)).toBe(true)
+      }
+      // The project's own folder is still one of its host.
+      expect(read.projectPath).toBe(onHost(HOST_A, '/work/project'))
+      expect(event.status.projectPath).toBe(onHost(HOST_A, '/work/project'))
+    },
+  )
 
   it('qualifies multi-repo SessionWorktree paths and strips host prefixes for worktree requests', () => {
     const oid = 'a'.repeat(40)

@@ -1905,9 +1905,10 @@ export interface KettuCalls {
    * Says what one of the plugin's `statusbar.item`, `board.status`, `tray.widget` or `island.item`
    * entries shows, named by its `id`: one item, a list of up to 50 for `board.status`, or null for
    * nothing. Needs no permission. With `session` it holds in that session alone, which needs
-   * `sessions.summary`; else in every session that was given none of its own. It stays, in place of
-   * asking `slot.item`, until the next call or until the script stops. Windows show of several
-   * changes within a quarter of a second only the last.
+   * `sessions.summary`; else in every session that was given none of its own by this call. It takes
+   * the place of what `slot.item` answered before, and stays, in place of asking it, until the next
+   * call or until the script stops. Windows show of several changes within a quarter of a second
+   * only the last.
    */
   'ui.setItem': {
     args: [entry: string, item: SlotItem | SlotItem[] | null, options?: SetItemOptions]

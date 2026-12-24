@@ -71,6 +71,7 @@ import {
   tidyExchanges,
   type Exchanges,
 } from './back-and-forth'
+import { noteLocalChoices, settleLocalChoices, type LocalAgentChoices } from './local-agents'
 import { deletedChecksum, isProjectLeft, mayStillExist, projectsLeft } from './deletions'
 import { isScopeUnavailable, optionalDomainKeyOf } from './item-scopes'
 import { MemoryVersions, replacedVersions, type KnownMemoryVersions } from './memory-versions'
@@ -578,6 +579,7 @@ interface PersistedSyncState {
   memoryVersions?: KnownMemoryVersions
   deviceNames?: DeviceNames
   exchanges?: Exchanges
+  localAgents?: LocalAgentChoices
 }
 
 export interface ConfigSyncManagerOptions {
@@ -2115,6 +2117,12 @@ export class ConfigSyncManager {
       if (rawLocal.optional?.botOwner?.hostId) {
         this.localHostId = rawLocal.optional.botOwner.hostId
       }
+      const replacedAgents = await settleLocalChoices(draftState, rawLocal.settings, {
+        settingsSync: this.enabledDomains.has('settings'),
+        apply: (settings) =>
+          this.options.adapter.applyRemoteChanges({ settings, upserts: [], deletes: [] }),
+      })
+      if (replacedAgents) rawLocal = await this.options.adapter.readLocalInput()
       let exportedLocal = exportPortableWorkspace(rawLocal, this.providerOptions)
       for (const warning of exportedLocal.warnings) {
         this.options.log?.warn(`Config sync export warning: ${warning}`)
@@ -3409,6 +3417,7 @@ export class ConfigSyncManager {
       await this.ensureLoaded()
       if (this.state.lastSyncAt === null || this.pendingCursorReset) return 'everything'
       const raw = await this.options.adapter.readLocalInput()
+      noteLocalChoices(this.state, raw.settings)
       const exported = exportPortableWorkspace(raw, this.providerOptions)
       const state = structuredClone(this.state)
       const owner = this.localBotOwner(raw.optional?.botOwner?.hostId)

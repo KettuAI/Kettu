@@ -233,8 +233,8 @@ import {
   sidebarScroller,
   useSidebarGlide,
 } from './sidebar-glide'
-import { useShownRows } from './shown-rows'
-import { setSidebarTabStopKey, tabStopKey, useIsGroupTabStop } from './tab-stop-store'
+import { useGroupHead, useShownRows } from './shown-rows'
+import { setSidebarTabStopKey, tabStopKey } from './tab-stop-store'
 import { useOpenProject } from './use-open-project'
 import { SidebarFilterBar } from './sidebar-view-controls'
 import {
@@ -1888,7 +1888,7 @@ const ProjectGroup = memo(function ProjectGroup({
   const activeSessionsFirst = useViewStore((s) => s.activeSessionsFirst)
   const sessionStatusFilters = useViewStore((s) => s.sessionStatusFilters)
   const hasStatusFilters = shouldBypassSidebarRowLimit(sessionStatusFilters)
-  const groupStop = useIsGroupTabStop(key)
+  const head = useGroupHead(key)
   const [moreOpen, setMoreOpen] = useState(false)
   const [moreMounted, setMoreMounted] = useState(false)
   if (moreOpen && !moreMounted) setMoreMounted(true)
@@ -2218,7 +2218,7 @@ const ProjectGroup = memo(function ProjectGroup({
       type="button"
       data-sidebar-row=""
       data-sidebar-group={key}
-      tabIndex={groupStop ? 0 : -1}
+      {...head}
       aria-expanded={open}
       onClick={(event) => {
         // A drag that ends on the row clicks it; its list folds it then, if it was a press.

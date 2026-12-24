@@ -204,6 +204,15 @@
   touch-action: none;
   pointer-events: auto;
 }
+.ctl-dock:is([data-side='top'], [data-side='top-end']) {
+  top: var(--ctl-dock-top, 2px);
+  bottom: auto;
+}
+.ctl-dock[data-side='top-end'] {
+  right: 0;
+  left: auto;
+  translate: none;
+}
 .ctl-dock [data-slot='button'] {
   cursor: pointer;
 }

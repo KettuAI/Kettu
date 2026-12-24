@@ -14,6 +14,9 @@ What a plugin's author may notice, by the version of Kettu that brings it.
   `files.search`, `git.changes`, `git.log`, `workspace.tasks`, `workspace.artifacts` and
   `usage.buckets.list`. A loop can start with `let cursor = null` and hand each `nextCursor` on.
   Older versions of Kettu refuse it; leave the option out for the first page to work there too.
+- **`ui.setItem` replaces earlier answers to `slot.item` in every session.** Without `session`, it
+  left a session that had an answer, also one of `null`, with that answer until Kettu restarted.
+  What was set with a `session` of its own still stays there.
 
 ## Kettu 0.1.104
 

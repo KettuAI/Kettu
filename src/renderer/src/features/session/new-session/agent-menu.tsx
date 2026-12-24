@@ -1920,7 +1920,6 @@ export function ModelGroup({
                     providerIcon={provider?.icon}
                     presetId={provider?.presetId}
                     isLocal={provider?.isLocal}
-                    agentId={agent.agentId}
                     size={14}
                   />
                 ) : (

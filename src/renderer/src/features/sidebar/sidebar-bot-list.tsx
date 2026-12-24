@@ -14,6 +14,7 @@ import {
   DropdownMenuSubTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
+import { useBotOpenWork } from '@renderer/features/bots/use-bot-open-work'
 import { MenuGlyph } from '@renderer/features/shell/glyph'
 import { moveBotToGroup, reorderBotGroups, useBotGroupsStore } from '@renderer/stores/bot-groups'
 import { hostGroup } from '@renderer/stores/sessions'
@@ -37,6 +38,7 @@ import type { GroupItem, GroupSectionDrag } from './group-drag'
 import { GroupSection } from './group-section'
 import { GroupedRows } from './grouped-rows'
 import { HostPickerMenuItem, NewBotHostPickerButton } from './new-bot-button'
+import { useOpenWorkMark } from './open-work-mark'
 import { RowHostName } from './row-host-name'
 import { MenuWhat } from './sidebar-menu-parts'
 import { SortableGroup, SortableList } from './sortable-list'
@@ -261,6 +263,13 @@ function BotGroupSection({
     (s) => !row.parts.some((part) => s.collapsedProjects[botGroupKey(part)]),
   )
   const entries = useMemo(() => items.map((item) => item.entry), [items])
+  const workBot = useOpenWorkMark((s) =>
+    !open && entries.some(({ bot }) => bot.id === s.botId) ? s.botId : null,
+  )
+  const work = useBotOpenWork(workBot ?? '', away)
+  const holdsShown = useViewStore(
+    ({ main }) => main.kind === 'session' && work.some(({ id }) => id === main.sessionId),
+  )
   const partHosts = useMemo(() => [...new Set(row.parts.map((part) => part.hostId))], [row.parts])
   const groupHost = useNewBotGroupHost(hosts)
   const [adding, setAdding] = useState(false)
@@ -274,6 +283,7 @@ function BotGroupSection({
       open={open}
       away={away}
       busy={adding}
+      holdsShown={holdsShown}
       drag={drag}
       what={<MenuWhat name={row.name} hostId={partHosts[0] ?? null} hostIds={partHosts} />}
       hostName={

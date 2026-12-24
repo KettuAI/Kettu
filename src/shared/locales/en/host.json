@@ -1276,6 +1276,7 @@
     "turnFailed": "The turn failed",
     "noForkPoint": "Codex can't find this reply in its history",
     "heldElsewhere": "This session is still open in another Codex program, such as the Codex app, a terminal or an editor. Close it there and try again in a minute.",
+    "threadNotFound": "Codex could not find this session just now, though its record is still on this computer. Try again in a moment.",
     "option": {
       "mode": "Mode",
       "modeDescription": "Approval and sandboxing preset for the session",

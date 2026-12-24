@@ -1551,7 +1551,6 @@ export const AgentModelPicker = memo(function AgentModelPicker({
               providerIcon={provider.icon}
               presetId={provider.presetId}
               isLocal={provider.isLocal}
-              agentId={shownId}
             />
           ),
           ...(rating ?? {}),
@@ -1613,7 +1612,6 @@ export const AgentModelPicker = memo(function AgentModelPicker({
             providerIcon={shownActiveProviderRecord?.icon}
             presetId={shownActiveProviderRecord?.presetId}
             isLocal={shownActiveProviderRecord?.isLocal}
-            agentId={shownId}
           />
         ),
         ...(rating ?? {}),
@@ -1746,7 +1744,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   const searchMore = useMemo(
     () =>
       isOpen && useGroupedMenu && shownId
-        ? offMenuRows(t, tSettings, [...boundItems, ...clearedProviders], shownId)
+        ? offMenuRows(t, tSettings, [...boundItems, ...clearedProviders])
         : [],
     [isOpen, useGroupedMenu, shownId, boundItems, clearedProviders, t, tSettings],
   )

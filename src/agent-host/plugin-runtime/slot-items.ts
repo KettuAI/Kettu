@@ -3,7 +3,7 @@
 // any time; the last word counts, in one session or everywhere. They are kept while the script is
 // loaded.
 
-import { LOCALES, type Locale } from '@shared/locale'
+import type { Locale } from '@shared/locale'
 import {
   PLUGIN_ITEM_LIMITS as LIMITS,
   type PluginSlotItem,
@@ -145,13 +145,18 @@ export class PluginItemBoard {
     return answered ?? at(sessionId) ?? at(null) ?? null
   }
 
-  /** What a script says by itself, which apps in every language show. */
+  /**
+   * What a script says by itself, which apps in every language show. It takes the place of what was
+   * answered before, in whatever language: in that session, or without one in all of them.
+   */
   set(pluginId: string, entryId: string, sessionId: string | null, shows: PluginSlotItems): void {
-    // It takes the place of what was answered there before, in whatever language.
     const kept = this.byPlugin.get(pluginId)
     let replaced = false
-    for (const locale of LOCALES) {
-      if (kept?.delete(placeKey(entryId, sessionId, locale))) replaced = true
+    for (const [key, old] of kept ?? []) {
+      if (old.locale === undefined || old.entryId !== entryId) continue
+      if (sessionId !== null && old.sessionId !== sessionId) continue
+      kept?.delete(key)
+      replaced = true
     }
     this.keep(pluginId, { entryId, sessionId, shows }, replaced)
   }
