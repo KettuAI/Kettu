@@ -1200,7 +1200,9 @@ function FailedTaskNotice({ status, task }: { status: AgentStatus; task: AgentTa
               {t(task.network ? 'agents.task.tryAgain' : 'common:actions.retry')}
             </SetButton>
             {task.network && (
-              <SetButton onClick={openProxySettings}>{t('agents.task.proxySettings')}</SetButton>
+              <SetButton onClick={() => openProxySettings()}>
+                {t('agents.task.proxySettings')}
+              </SetButton>
             )}
             <LogCopyButton task={task} />
           </span>

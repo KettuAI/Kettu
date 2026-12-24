@@ -3,9 +3,12 @@
 import type { ToastActionSpec } from '@renderer/components/ui/toast'
 import { i18n } from '@renderer/lib/i18n'
 import { openSettingsRow } from '@renderer/stores/view'
+import { openHostSettingsRow } from './host-sections'
 
-export function openProxySettings(): void {
-  openSettingsRow('advanced', null, 'proxy')
+/** Without a host it is the one Settings is at, or the window's. */
+export function openProxySettings(hostId?: string | null): void {
+  if (hostId === undefined) openSettingsRow('advanced', null, 'proxy')
+  else openHostSettingsRow(hostId, 'advanced', null, 'proxy')
 }
 
 /** Whether the host said that a request failed on the network, where the proxy may help. */
@@ -29,7 +32,7 @@ export function downloadToastActions(
       ? {
           proxy: {
             label: i18n.t('settings:agents.task.proxySettings'),
-            onClick: openProxySettings,
+            onClick: () => openProxySettings(),
           },
         }
       : {}),

@@ -135,7 +135,7 @@ function GuideRow({ status }: { status: AgentStatus }) {
       ) : (
         <>
           {task?.state === 'failed' && task.network && (
-            <Button variant="ghost" size="xs" onClick={openProxySettings}>
+            <Button variant="ghost" size="xs" onClick={() => openProxySettings()}>
               {ts('agents.task.proxySettings')}
             </Button>
           )}
