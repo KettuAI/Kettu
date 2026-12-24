@@ -115,6 +115,20 @@ export function toggled(
   return keysFor(files, new Set(next), leftOut)
 }
 
+/** `leftOut` with every entry in `entries` ticked or left out at once (e.g. a folder checkbox). */
+export function toggledMany(
+  files: readonly ChangedFile[],
+  leftOut: readonly string[],
+  entries: readonly ChangedFile[],
+  ticked: boolean,
+): string[] {
+  if (entries.length === 0) return [...leftOut]
+  const targets = new Set(entries.map(changeEntryKey))
+  const out = leftOutFiles(files, leftOut)
+  const next = files.filter((file) => (targets.has(changeEntryKey(file)) ? !ticked : out.has(file)))
+  return keysFor(files, new Set(next), leftOut)
+}
+
 /** `leftOut` after the ticked files were committed: only entries that are still changed stay in. */
 export function afterCommit(
   files: readonly ChangedFile[],

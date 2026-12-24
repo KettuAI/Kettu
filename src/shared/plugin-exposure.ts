@@ -380,6 +380,7 @@ export const HOST_METHODS_OPEN = {
     'git.mergePullRequest',
     'git.commit',
     'git.switchBranch',
+    'git.createBranchWorktree',
     'git.publishBranch',
     'git.commitChanges',
     'git.discardChanges',

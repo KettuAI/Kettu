@@ -383,7 +383,7 @@ export interface ChangedFile {
   path: string
   oldPath: string | null // the path before a rename or copy
   status: ChangeStatus
-  insertions: number | null // null for a binary file or an untracked one
+  insertions: number | null // null for a binary file or an uncounted untracked file
   deletions: number | null
 }
 
@@ -501,6 +501,10 @@ export interface BranchInfo {
   current: boolean
   /** The folder of another worktree that has it checked out, or null. */
   worktree: string | null
+  /** True when the branch is merged into the default branch (absent on older hosts). */
+  merged?: boolean
+  /** Unix ms timestamp of the most recent checkout involving this branch from HEAD's reflog, if known. */
+  lastUsedAt?: number | null
 }
 
 export interface GitRemote {

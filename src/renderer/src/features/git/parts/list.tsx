@@ -32,15 +32,24 @@ const SLOTS = {
 } as const
 
 /**
- * A changed file's icon, name and folder. A new file carries a small word, a deleted one is
- * struck through, and one that only changed has no mark.
+ * A changed file's icon, name and optional folder. A new file carries a small word, a deleted one
+ * is struck through, and one that only changed has no mark.
  */
-export function GitFileLabel({ path, status }: { path: string; status: ChangeStatus }) {
+export function GitFileLabel({
+  path,
+  status,
+  showFolder = true,
+}: {
+  path: string
+  status: ChangeStatus
+  /** Whether to show the trailing parent folder path beside the file name (false inside a tree). */
+  showFolder?: boolean
+}) {
   const { t } = useTranslation(['git', 'files'])
   const slash = path.replace(/\/$/, '').lastIndexOf('/')
   const name = path.slice(slash + 1)
   // The two folders nearest the file say enough; the row's title has the whole path.
-  const folder = slash < 0 ? '' : path.slice(0, slash).split('/').slice(-2).join('/')
+  const folder = !showFolder || slash < 0 ? '' : path.slice(0, slash).split('/').slice(-2).join('/')
   const deleted = status === 'deleted'
   return (
     <>
@@ -48,7 +57,7 @@ export function GitFileLabel({ path, status }: { path: string; status: ChangeSta
       <span
         className={cn(
           'min-w-0 shrink truncate text-ui text-primary',
-          deleted && 'text-tertiary line-through',
+          deleted && 'text-tertiary line-through decoration-(--text-placeholder)',
         )}
       >
         {name}
@@ -57,7 +66,11 @@ export function GitFileLabel({ path, status }: { path: string; status: ChangeSta
       {(status === 'added' || status === 'untracked') && (
         <span className="shrink-0 text-caption text-success">{t('git:pane.newFile')}</span>
       )}
-      <span className="min-w-0 flex-1 truncate text-small text-tertiary">{folder}</span>
+      {folder ? (
+        <span className="min-w-0 flex-1 truncate text-small text-tertiary">{folder}</span>
+      ) : (
+        <span className="flex-1" />
+      )}
     </>
   )
 }

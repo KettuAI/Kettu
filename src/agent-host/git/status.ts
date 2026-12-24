@@ -31,6 +31,11 @@ import {
   type PorcelainEntries,
   type PorcelainStatus,
 } from './parse'
+import {
+  countUntrackedFileLines,
+  UNTRACKED_LINE_COUNT_LIMIT,
+  type UntrackedLineCacheEntry,
+} from './untracked-lines'
 
 export interface RepoInfo {
   root: string
@@ -54,10 +59,11 @@ export interface RepoCache {
   repo: RepoInfo | null
   config: { signature: string; entries: [string, string][] } | null
   refs: CachedRefsState | null
+  untrackedLines: Map<string, UntrackedLineCacheEntry>
 }
 
 export function createRepoCache(): RepoCache {
-  return { repo: null, config: null, refs: null }
+  return { repo: null, config: null, refs: null, untrackedLines: new Map() }
 }
 
 export interface StatusContext {
@@ -284,11 +290,13 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
 
   if (unborn) {
     ctx.cache.refs = null
-    diffStat = { insertions: 0, deletions: 0 }
     baseRef = null
     base = null
     commits = []
-    fingerprintRead = await readFingerprint(ctx, info, entries)
+    ;[diffStat, fingerprintRead] = await Promise.all([
+      parsed.staged > 0 ? readStagedShortstat(ctx) : { insertions: 0, deletions: 0 },
+      readFingerprint(ctx, info, entries),
+    ])
   } else {
     const baseKey = refsCacheBaseKey(
       info,
@@ -344,6 +352,25 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
     }
   }
 
+  if (
+    fingerprintRead.untrackedExact &&
+    fingerprintRead.untracked.length > 0 &&
+    fingerprintRead.untracked.length <= UNTRACKED_LINE_COUNT_LIMIT
+  ) {
+    const untrackedCounts = await countUntrackedFileLines(info.root, fingerprintRead.untracked, {
+      cache: ctx.cache.untrackedLines,
+    })
+    let added = 0
+    for (const count of untrackedCounts.values()) {
+      if (count !== null) added += count
+    }
+    if (added > 0) {
+      diffStat = { insertions: diffStat.insertions + added, deletions: diffStat.deletions }
+    }
+  } else {
+    ctx.cache.untrackedLines.clear()
+  }
+
   const changedCount = entries.paths.length + fingerprintRead.untrackedCount
 
   return {
@@ -378,6 +405,7 @@ export async function readStatus(ctx: StatusContext): Promise<StatusRead> {
 
 interface FingerprintRead {
   fingerprint: string
+  untracked: string[]
   untrackedCount: number
   untrackedExact: boolean
 }
@@ -470,6 +498,7 @@ async function readFingerprint(
   }
   return {
     fingerprint: hash.digest('hex'),
+    untracked: untrackedExact ? untracked : [],
     untrackedCount: untracked.length,
     untrackedExact,
   }
@@ -618,6 +647,13 @@ async function readShortstat(
   ctx: StatusContext,
 ): Promise<{ insertions: number; deletions: number }> {
   const result = await git(ctx, ['diff', '--shortstat', '--no-ext-diff', 'HEAD', '--'])
+  return parseShortstat(expectOk('git diff', result).stdout)
+}
+
+async function readStagedShortstat(
+  ctx: StatusContext,
+): Promise<{ insertions: number; deletions: number }> {
+  const result = await git(ctx, ['diff', '--shortstat', '--no-ext-diff', '--cached', '--'])
   return parseShortstat(expectOk('git diff', result).stdout)
 }
 

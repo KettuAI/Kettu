@@ -11,6 +11,7 @@ import type {
   MarketAvatarPackAsset,
   PackAvatarBundle,
 } from './avatar-packs'
+import type { GitSwitchContract } from './git-switch'
 import type { IdleArchiveDays } from './idle-archive'
 import type { KettuBuiltinGroup } from './kettu-builtin'
 import type { McpCheck, McpDiscovery, McpDiscoveryRow, McpImportChoice } from './mcp-discovery'
@@ -2391,7 +2392,8 @@ export interface RetrySwitchAgentParams {
 export type SessionCreateWorktree =
   { base: string; branch?: string; repositories?: string[] } | { path: string }
 
-export interface HostContract extends PluginContract, ArtifactEditsContract, GitDiffContract {
+export interface HostContract
+  extends PluginContract, ArtifactEditsContract, GitDiffContract, GitSwitchContract {
   'agents.list': { params: void; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
   'agents.reloadEnvironment': { params: void; result: AgentStatus[] }
@@ -4380,11 +4382,6 @@ export interface HostContract extends PluginContract, ArtifactEditsContract, Git
     params: { projectPath: string; limit?: number; skip?: number; head?: boolean }
     result: BranchGraphPage
   }
-  // Switches to a local branch, or creates it from HEAD and switches to it.
-  'git.switchBranch': {
-    params: { projectPath: string; branch: string; create: boolean }
-    result: GitOperation
-  }
   // Pushes the branch, which has no upstream yet, to one of the repository's remotes and tracks it.
   'git.publishBranch': {
     params: { projectPath: string; remote: string; tags?: string[] }
@@ -5846,6 +5843,7 @@ export const HOST_METHODS = [
   'git.branches',
   'git.graph',
   'git.switchBranch',
+  'git.createBranchWorktree',
   'git.publishBranch',
   'git.commitChanges',
   'git.discardChanges',
