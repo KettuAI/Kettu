@@ -77,6 +77,7 @@
   },
   "line": {
     "run": "运行 {{command}}",
+    "runUnsaid": "运行一条命令",
     "read": "读取 {{path}}",
     "edit": "编辑 {{path}}",
     "delete": "删除 {{path}}",
@@ -144,6 +145,12 @@
       "deny": "拒绝",
       "allowOnce": "允许一次",
       "allowAlways": "始终允许"
+    },
+    "agentSays": "智能体的说明：{{words}}",
+    "notWhole": {
+      "missing": "{{title}} · 智能体没有给出具体内容",
+      "hidden": "{{title}} · 其中有看不见的字符",
+      "part": "{{title}} · 这里没有显示全"
     }
   },
   "notice": {
