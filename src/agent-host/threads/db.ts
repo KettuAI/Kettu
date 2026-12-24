@@ -3644,24 +3644,29 @@ export class ThreadDb {
     )
   }
 
-  routineMarkSeen({ routineId }: RoutineCalls['markSeen']['params']): null {
-    this.must((sql, db) =>
+  routineMarkSeen({
+    routineId,
+    sessionId,
+  }: RoutineCalls['markSeen']['params']): RoutineCalls['markSeen']['result'] {
+    return this.must((sql, db) =>
       this.transaction(db, () => {
         const rows = sql.unseenRuns.all(routineId) as {
           seq: number
           run_id: string
           json: string
         }[]
+        const marked: RoutineRun[] = []
         for (const row of rows) {
           const run = this.runOf(row.json)
           if (!run || run.seen) continue
+          if (sessionId !== undefined && run.sessionId !== sessionId) continue
           const next: RoutineRun = { ...run, seen: true }
           sql.updateRun.run(next.sessionId, next.status, JSON.stringify(next), next.id)
+          marked.push(next)
         }
-        return null
+        return marked
       }),
     )
-    return null
   }
 
   routineDeliver({

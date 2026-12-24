@@ -510,6 +510,7 @@ import {
 } from './attachments'
 import { RoutinesManager } from './routines/manager'
 import { routineBots } from './host/routine-bots'
+import { routineSessions, runViewed } from './host/routine-sessions'
 import { AutoFixService } from './autofix/service'
 import { taskWorktreeRemoval } from './workflow/branch-worktrees'
 import { TaskEngine, type TaskSessionHooksRef, type WrittenDocument } from './workflow/engine'
@@ -4185,7 +4186,10 @@ export class AgentHost {
           this.scheduleActivity()
           void this.bots.onSessionSeen(sessionId)
         },
-        viewed: (sessionId) => void this.bots.onSessionViewed(sessionId),
+        viewed: (sessionId) => {
+          void this.bots.onSessionViewed(sessionId)
+          void runViewed(this.routines, this.sessions, sessionId)
+        },
         busy: (counts) => options.send({ type: 'host:busy-changed', ...counts }),
         subagentEnded: () => options.send({ type: 'host:sound', scenario: 'subtask' }),
         completed: () => void this.star.turnCompleted(),
@@ -4202,20 +4206,7 @@ export class AgentHost {
       userDataPath: options.userDataPath,
       file: routinesFile(options.userDataPath, log),
       threads: this.threads,
-      sessions: {
-        createRun: async (params) => {
-          if (params.worktree || params.bot) await this.env.ready()
-          return this.sessions.createRun(params)
-        },
-        cancel: (sessionId) => this.sessions.cancel(sessionId),
-        delete: (sessionId) => this.sessions.delete(sessionId),
-        has: (sessionId) => this.sessions.has(sessionId),
-        runHold: (sessionId) => this.sessions.runRetention.hold(sessionId),
-        settledRunHold: (sessionId) => this.sessions.runRetention.settledHold(sessionId),
-        isUnreadable: (sessionId) => this.sessions.isUnreadable(sessionId),
-        summary: (sessionId) =>
-          this.sessions.has(sessionId) ? this.sessions.summary(sessionId) : null,
-      },
+      sessions: routineSessions(this.sessions, () => this.env.ready()),
       agents: {
         limits: (agentId) => this.agents.limitsOf(agentId),
         modelOption: (agentId) =>

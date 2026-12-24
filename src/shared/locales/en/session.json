@@ -1655,6 +1655,7 @@
       "chatHint": "One agent, one conversation",
       "heading": "Workflows",
       "unreadableHint": "Its file doesn't read",
+      "libraryUnread": "Could not read the workflow library: {{error}}",
       "blocked": {
         "approval": "Needs approval",
         "changed": "Changed, needs approval",
@@ -2734,6 +2735,7 @@
       "approved": "“{{name}}” is approved",
       "changed": "“{{name}}” changed since you approved it",
       "removed": "“{{name}}” is no longer in the library",
+      "unknown": "Could not check the status of “{{name}}”",
       "refused": "The workflow wasn't saved",
       "refusedHint": "{{agent}} can fix these and save it again.",
       "approveHint": "Nothing can use it until you approve it in the Marketplace.",

@@ -14,6 +14,7 @@ import { useTranslation } from 'react-i18next'
 import type { AgentId } from '@shared/thread'
 import { withStepRoles, type StepPick, type Workflow } from '@shared/workflow'
 import { Button } from '@renderer/components/ui/button'
+import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
 import { itemKey } from '@renderer/features/marketplace/model'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -493,6 +494,22 @@ export function WorkflowLaunchCard({
 
   // ==================== 态② - 已选工作流：P1 精工竖版执行蓝图 ====================
   if (!activeWorkflow) {
+    // A library not read says nothing of the workflow's file.
+    if (!libraryEntry && !workflows.loaded) return <Skeleton className="mt-3.5 h-24 w-full" />
+    if (!libraryEntry && workflows.error) {
+      return (
+        <div className="mt-3.5 flex w-full flex-col items-center gap-2 rounded-2xl bg-surface px-4 py-4 text-center text-meta text-secondary shadow-(--thread-card-shadow)">
+          <span>{t('newSession.workflow.libraryUnread', { error: workflows.error })}</span>
+          <Button
+            size="xs"
+            variant="secondary"
+            onClick={() => void useWorkflowsStore.getState().load(hostId)}
+          >
+            {t('common:actions.retry')}
+          </Button>
+        </div>
+      )
+    }
     return (
       <div className="mt-3.5 w-full rounded-2xl bg-surface px-4 py-4 text-center text-meta text-danger shadow-(--thread-card-shadow)">
         {t('newSession.workflow.unreadableHint')}
