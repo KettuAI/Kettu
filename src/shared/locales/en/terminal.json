@@ -51,6 +51,7 @@
     "find": "Find",
     "selectAll": "Select all",
     "clear": "Clear",
+    "reconnecting": "Reconnecting…",
     "stopped": "Terminal stopped unexpectedly",
     "exited": "Exited with code {{code}}",
     "restart": "Restart"

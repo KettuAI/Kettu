@@ -1,3 +1,5 @@
+import { lazySoon } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { SessionClock } from '@renderer/features/reminders/row-clock'
 import { usePendingReminder } from '@renderer/stores/reminders'
 import {
@@ -66,7 +68,6 @@ import { ThemedRowMenu } from './themed-row-menu'
 import { statusFields } from './themed-rows'
 import { archiveTask } from '@renderer/features/tasks/actions'
 import { CancelTaskDialog, TaskMenuItems, TaskTitleField } from '@renderer/features/tasks/task-menu'
-import { DeleteTasksDialog } from '@renderer/features/tasks/delete-task-dialog'
 import { TaskRing } from '@renderer/features/tasks/task-ring'
 import { useTaskSessions, useTaskView } from '@renderer/features/tasks/use-task'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -105,6 +106,12 @@ import { useIsSessionTabStop } from './tab-stop-store'
 import { useHoverOutputsPrefetch } from './use-hover-prefetch'
 import { useRenaming } from './use-renaming'
 import { RowHostName } from './row-host-name'
+
+const DeleteTasksDialog = lazySoon(() =>
+  import('@renderer/features/tasks/delete-task-dialog').then((module) => ({
+    default: module.DeleteTasksDialog,
+  })),
+)
 
 const NOOP = () => {}
 const openNestedSession = (session: SessionSummary) => openSession(session.id, session.projectPath)
@@ -721,7 +728,9 @@ export const TaskRow = memo(function TaskRow({
         </SidebarFold>
       )}
       <CancelTaskDialog task={task} open={cancelling} onOpenChange={setCancelling} />
-      <DeleteTasksDialog tasks={[task]} open={deleting} onOpenChange={setDeleting} />
+      <PartBoundary>
+        <DeleteTasksDialog tasks={[task]} open={deleting} onOpenChange={setDeleting} />
+      </PartBoundary>
     </motion.li>
   )
 })

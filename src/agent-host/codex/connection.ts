@@ -43,6 +43,7 @@ import {
   type SideAnswerEvents,
   type SideQuestion,
   type SideTurnSteerHandle,
+  type UpstreamSync,
 } from '../connection'
 import type { AgentTransport } from '../driver'
 import type { Env } from '../find-command'
@@ -204,6 +205,16 @@ import {
   unwrapSubagentNotification,
   wrapSubagentNotification,
 } from './subagent-notification'
+import {
+  CLOSING,
+  CLOSING_RETRY_MS,
+  CLOSING_WAIT_MS,
+  isUnsupportedRpcError,
+  METHOD_NOT_FOUND,
+  NOT_ARCHIVED,
+  ThreadLifecycle,
+  type ThreadLifecycleHost,
+} from './thread-lifecycle'
 import { firstUserItemText, listedTitle, subagentParentId, subagentTitle } from './thread-titles'
 
 /** What the driver knows of the launch, for the sign-in and sign-out Codex runs in a terminal. */
@@ -217,7 +228,6 @@ export interface CodexLaunch {
 
 const RESOURCE_NOT_FOUND = -32002
 const INVALID_REQUEST = -32600
-const METHOD_NOT_FOUND = -32601
 const INVALID_PARAMS = -32602
 
 // Updates for a thread nobody registered yet wait here, as ACP's do.
@@ -276,28 +286,11 @@ const NOT_FOUND = /no rollout found|thread not loaded|thread not found|unknown t
 // Another process on the same Codex home holds the thread's writer lock: the Codex app, a CLI or
 // an editor that has it loaded, which app-server keeps for a minute after its last client leaves.
 const HELD_ELSEWHERE = /already has an active writer|writer lock/i
-// A thread Kettu let go of a moment ago and app-server still unloads, until `thread/closed`.
-const CLOSING = /is closing; retry/i
-const CLOSING_WAIT_MS = 10_000
-// `thread/closed` can come before the refusal, so it is not waited for alone.
-const CLOSING_RETRY_MS = 200
-const ALREADY_ARCHIVED = /already archived/i
-const NOT_ARCHIVED = /not archived|already unarchived/i
 const THREAD_ARCHIVED =
   /(?:\b(?:session|thread)\b[^.\n]{0,128}\bis\s+(?:already\s+)?archived\b|\bcannot\s+resume\s+(?:an?\s+)?archived\s+(?:session|thread)\b)/i
-const UNSUPPORTED_RPC_METHOD =
-  /\bmethod not found\b|\bunknown method\b|\bunhandled method\b|\bnot supported(?:\s+yet)?\b|\bunsupported\b|\bnot implemented\b/i
 const INVALID_TURN_REF =
   /\b(?:before_?turn_?id|turn(?:_?id)?)\b.{0,48}\b(?:not found|unknown|invalid|missing|does not exist|no longer exists|not in thread|cannot be found|not belong)\b|\b(?:unknown|invalid|missing|no such|cannot find|could not find)\s+(?:before_?turn_?id|turn(?:_?id)?)\b/i
 const SCHEMA_MISMATCH_FIELD = /\b(?:unknown|unexpected|missing) field\b/i
-
-function isUnsupportedRpcError(error: unknown): boolean {
-  return (
-    error instanceof AgentRequestError &&
-    error.kind === 'agent_error' &&
-    (error.code === METHOD_NOT_FOUND || UNSUPPORTED_RPC_METHOD.test(error.message))
-  )
-}
 
 function isArchivedThreadError(error: unknown): boolean {
   return (
@@ -1085,6 +1078,7 @@ export class CodexConnection implements AgentConnection {
   private readonly activeThreads = new ActiveThreads()
   /** Who waits for `thread/closed`, by thread. */
   private readonly closedWaiters = new Map<string, Set<() => void>>()
+  private readonly lifecycle = new ThreadLifecycle(this.lifecycleHost())
   /** The models as last listed, which each turn's service tier is read from. */
   private knownModels: Model[] = []
   private modelsReadAt: number | null = null
@@ -1097,10 +1091,6 @@ export class CodexConnection implements AgentConnection {
   private threadListModelProviders = true
   /** Set once this Codex process refuses `thread/sample` (< 0.164), skipping further prediction samples. */
   private threadSampleUnsupported = false
-  /** Set once this Codex process refuses `thread/archive`, skipping further archive sync calls. */
-  private threadArchiveUnsupported = false
-  /** Set once this Codex process refuses `thread/unarchive`, skipping further unarchive sync calls. */
-  private threadUnarchiveUnsupported = false
   /** Set once this Codex process refuses `thread/name/set`, skipping further title sync calls. */
   private threadNameSetUnsupported = false
   /** Thread names recently pushed by Kettu via `renameSession`, to ignore Codex's immediate echo. */
@@ -1422,7 +1412,6 @@ export class CodexConnection implements AgentConnection {
         // Codex speaks streamable HTTP and stdio to MCP servers; it has no SSE client.
         mcpSse: false,
         mcpStdio: true,
-        mcpMergesSameName: true,
         prompt: { image: true, audio: false, embeddedContext: true },
       },
       authMethods: this.authMethods(),
@@ -2200,7 +2189,7 @@ export class CodexConnection implements AgentConnection {
         if (
           !unarchiveAttempted &&
           !this.isClosed &&
-          !this.threadUnarchiveUnsupported &&
+          !this.lifecycle.unarchiveUnsupported &&
           isArchivedThreadError(error)
         ) {
           unarchiveAttempted = true
@@ -2209,16 +2198,9 @@ export class CodexConnection implements AgentConnection {
             `Codex thread/resume reported archived thread ${params.threadId}; unarchiving and retrying once`,
           )
           try {
-            await this.callThreadLifecycle('thread/unarchive', params.threadId)
+            await this.lifecycle.call('thread/unarchive', params.threadId)
           } catch (unarchiveError) {
-            if (isUnsupportedRpcError(unarchiveError)) {
-              this.threadUnarchiveUnsupported = true
-              this.hooks.log(
-                'warn',
-                `Codex does not support thread/unarchive: ${(unarchiveError as Error).message}`,
-              )
-              throw error
-            }
+            if (this.lifecycle.noteUnsupported('thread/unarchive', unarchiveError)) throw error
             if (!(
               unarchiveError instanceof AgentRequestError &&
               NOT_ARCHIVED.test(unarchiveError.message)
@@ -2236,6 +2218,19 @@ export class CodexConnection implements AgentConnection {
         if (!closing || this.isClosed || Date.now() >= until) throw error
         await this.closedOrAfter(params.threadId, CLOSING_RETRY_MS)
       }
+    }
+  }
+
+  private lifecycleHost(): ThreadLifecycleHost {
+    const closed = (): boolean => this.isClosed
+    return {
+      get isClosed() {
+        return closed()
+      },
+      call: (method, params) => this.call(method, params),
+      closedOrAfter: (threadId, ms) => this.closedOrAfter(threadId, ms),
+      codexHome: () => this.effectiveCodexHome(),
+      log: (message) => this.hooks.log('warn', message),
     }
   }
 
@@ -3124,70 +3119,17 @@ export class CodexConnection implements AgentConnection {
     }
   }
 
-  /** Runs a thread lifecycle RPC (`thread/archive`, `thread/unarchive`, `thread/delete`, `thread/name/set`), retrying while Codex finishes closing the thread. */
-  private async callThreadLifecycle<T>(
-    method: string,
-    threadId: string,
-    extra?: Record<string, unknown>,
-  ): Promise<T> {
-    const until = Date.now() + CLOSING_WAIT_MS
-    for (;;) {
-      try {
-        return await this.call<T>(method, extra ? { threadId, ...extra } : { threadId })
-      } catch (error) {
-        const closing = error instanceof AgentRequestError && CLOSING.test(error.message)
-        if (!closing || this.isClosed || Date.now() >= until) throw error
-        await this.closedOrAfter(threadId, CLOSING_RETRY_MS)
-      }
-    }
-  }
-
   async closeSession(sessionId: string): Promise<void> {
     await this.call('thread/unsubscribe', { threadId: sessionId })
     this.windows.closed(sessionId)
   }
 
-  async archiveSession(sessionId: string): Promise<void> {
-    if (this.threadArchiveUnsupported) return
-    try {
-      await this.callThreadLifecycle('thread/archive', sessionId)
-    } catch (error) {
-      if (isUnsupportedRpcError(error)) {
-        this.threadArchiveUnsupported = true
-        this.hooks.log('warn', `Codex does not support thread/archive: ${(error as Error).message}`)
-        return
-      }
-      if (
-        error instanceof AgentRequestError &&
-        (error.code === RESOURCE_NOT_FOUND || ALREADY_ARCHIVED.test(error.message))
-      ) {
-        return
-      }
-      throw error
-    }
+  archiveSession(sessionId: string): Promise<UpstreamSync> {
+    return this.lifecycle.archive(sessionId)
   }
 
-  async unarchiveSession(sessionId: string): Promise<void> {
-    if (this.threadUnarchiveUnsupported) return
-    try {
-      await this.callThreadLifecycle('thread/unarchive', sessionId)
-    } catch (error) {
-      if (isUnsupportedRpcError(error)) {
-        this.threadUnarchiveUnsupported = true
-        this.hooks.log(
-          'warn',
-          `Codex does not support thread/unarchive: ${(error as Error).message}`,
-        )
-        return
-      }
-      if (
-        error instanceof AgentRequestError &&
-        (error.code === RESOURCE_NOT_FOUND || NOT_ARCHIVED.test(error.message))
-      ) {
-        return
-      }
-      throw error
-    }
+  unarchiveSession(sessionId: string): Promise<UpstreamSync> {
+    return this.lifecycle.unarchive(sessionId)
   }
 
   async renameSession(sessionId: string, title: string): Promise<void> {
@@ -3196,7 +3138,7 @@ export class CodexConnection implements AgentConnection {
     if (!sessionId || !name) return
     this.noteSyncedThreadName(sessionId, name)
     try {
-      await this.callThreadLifecycle('thread/name/set', sessionId, { name })
+      await this.lifecycle.call('thread/name/set', sessionId, { name })
     } catch (error) {
       this.unnoteSyncedThreadName(sessionId, name)
       if (isUnsupportedRpcError(error)) {
@@ -3214,19 +3156,11 @@ export class CodexConnection implements AgentConnection {
     }
   }
 
-  async deleteSession(sessionId: string): Promise<void> {
-    try {
-      await this.callThreadLifecycle('thread/delete', sessionId)
-    } catch (error) {
-      if (error instanceof AgentRequestError && error.code === RESOURCE_NOT_FOUND) {
-        this.threads.delete(sessionId)
-        this.syncedThreadNames.delete(sessionId)
-        return
-      }
-      throw error
-    }
+  async deleteSession(sessionId: string): Promise<UpstreamSync> {
+    const outcome = await this.lifecycle.delete(sessionId)
     this.threads.delete(sessionId)
     this.syncedThreadNames.delete(sessionId)
+    return outcome
   }
 
   async listSessions(

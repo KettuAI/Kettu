@@ -96,15 +96,17 @@
     "staleSince": "无法连接 MCP Registry，这是{{ago}}的目录。"
   },
   "search": {
-    "noneTitle": "没有找到",
-    "none": "没有结果匹配“{{query}}”。",
-    "searchedRegistry": "没有结果匹配“{{query}}”。已搜索市场和 MCP Registry。",
-    "searchedShort": "没有结果匹配“{{query}}”。只搜索了市场，输入至少 3 个字符才会搜索 MCP Registry。",
-    "searchedFailed": "没有结果匹配“{{query}}”。只搜索了市场，MCP Registry 没有响应。",
+    "noneTitle": "没有找到“{{query}}”",
+    "searchedRegistry": "已搜索市场和 MCP Registry。",
+    "searchedShort": "只搜索了市场，输入至少 3 个字符才会搜索 MCP Registry。",
+    "searchedFailed": "只搜索了市场，MCP Registry 没有响应。",
     "noneLoadedYetTitle": "已加载结果中暂无匹配项",
     "noneLoadedYet": "目前已加载的结果中没有匹配“{{query}}”的{{kind}}，可继续加载后续结果。",
     "noneLoadedYetAll": "目前已加载的结果中没有匹配“{{query}}”的条目，可继续加载后续结果。",
-    "failedTitle": "无法搜索 MCP Registry",
+    "searchedMarketplace": "已搜索市场。",
+    "clear": "清空搜索",
+    "failedText": "“{{query}}”可能还有匹配的结果。{{reason}}",
+    "failedTitle": "搜索没有完成",
     "bestMatches": "最佳匹配",
     "registryNote": "来自官方 MCP Registry · 由个人发布，未经 Kettu 审核",
     "showAllCount": "查看全部 {{count}}",
@@ -5167,7 +5169,8 @@
     },
     "toast": {
       "sent": "{{name}} 交出去了，结果写在会话里的卡片上",
-      "textKept": "{{name}} 发布了，但你改过的文字还没写上去：{{reason}}"
+      "textKept": "{{name}} 发布了，但你改过的文字还没写上去：{{reason}}",
+      "shotsKept": "{{name}} 发布了，但截图没有全部加上：{{reason}}"
     },
     "bar": {
       "first": "第一次发布",
@@ -5299,6 +5302,8 @@
     },
     "shots": {
       "remove": "移除截图",
+      "nth": "第 {{n}} 张截图，共 {{count}} 张",
+      "move": "拖动调整顺序",
       "none": "还没有截图",
       "add": "添加截图",
       "fromFolder": "条目发布后可以上传截图，也可以在 .kettu/listing.json 里列出",

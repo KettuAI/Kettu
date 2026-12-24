@@ -3,6 +3,7 @@
 // optional.routines、optional.providers），保证内存态、磁盘落盘与渲染层广播实时一致，
 // 且任一子模块异常时优雅降级，绝不拖垮其他已就绪域。
 
+import { append } from '@shared/append'
 import type { Project, ProjectGroup } from '@shared/agent-host'
 import {
   disambiguatedPortableProjectKey,
@@ -199,8 +200,8 @@ export class AgentHostSyncBridge {
               ...(rawFolder ? { folderName: rawFolder } : {}),
             },
           )
-          read.memories.push(...memories)
-          read.deleted.push(...deleted)
+          append(read.memories, memories)
+          append(read.deleted, deleted)
         }
         return { ...read, projects: identities.map(memoryProject) }
       }),
@@ -217,8 +218,8 @@ export class AgentHostSyncBridge {
               { layer: 'bot', botId: bot.id },
               { layer: 'bot', botId: bot.id },
             )
-            read.memories.push(...memories)
-            read.deleted.push(...deleted)
+            append(read.memories, memories)
+            append(read.deleted, deleted)
           }
           return read
         })

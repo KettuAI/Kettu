@@ -112,6 +112,7 @@ import { isNarrowWindow, isPhoneWindow, NARROW_WINDOW } from '@renderer/features
 import { armStopGuard } from '@renderer/features/session/composer/stop-guard'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { readJson, writeRaw } from '@renderer/lib/storage'
+import { dropFormDrafts, newBotDraftKey } from '@renderer/stores/form-drafts'
 import { resetArtifactsListState, useArtifactsStore } from '@renderer/stores/artifacts'
 import { detachPendingPane, reconcilePendingPanes } from '@renderer/stores/pending-sessions'
 import { useSettingsStore } from '@renderer/stores/settings-store'
@@ -121,7 +122,7 @@ import {
   settingsPlace,
   type SettingsPart,
   type SettingsSection,
-} from '@shared/settings-catalog'
+} from '@shared/settings-places'
 import type { UnsavedGuardScope } from '@shared/unsaved-guard'
 
 /** Pre-filled New Bot draft opened from "Edit first" on a create_bot proposal card. */
@@ -3117,6 +3118,9 @@ export function openBotEditor(
     return
   }
   guardViewChange(() => {
+    // What an entry brings goes before what was left on the page it opened last time.
+    if (!replace && (example || prefill))
+      dropFormDrafts(newBotDraftKey(hostId, { example, prefill }))
     const open = () =>
       useViewStore.setState((s) => ({
         main: {

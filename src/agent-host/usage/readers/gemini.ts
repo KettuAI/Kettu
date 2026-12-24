@@ -4,6 +4,7 @@
 // `.project_root` for project attribution, subtracts cached tokens from Gemini's cache-inclusive
 // `input`, and stores `thoughts` in `reasoning` (reported apart from `output`).
 
+import { append } from '@shared/append'
 import { existsSync, type Dirent } from 'node:fs'
 import { readdir, readFile, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
@@ -11,6 +12,7 @@ import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
 import { configLocations } from '../../agent-details'
 import { getEnv } from '../../find-command'
+import { FailedReads } from '../failed-reads'
 import { unchanged } from '../lines'
 import {
   normalizeModel,
@@ -178,7 +180,7 @@ async function listSessions(
       const chatsDir = path.join(hashDir, 'chats')
       const projectDir = await readProjectRoot(hashDir)
       const files = await listChatsFolder(chatsDir, projectDir, log)
-      out.push(...files)
+      append(out, files)
     }),
   )
   return out
@@ -357,6 +359,7 @@ async function readSessionFile(
 }
 
 export function createGeminiReader(agentId: AgentId = AGENT_ID): LogReader {
+  const failed = new FailedReads()
   return {
     agentId,
 
@@ -403,12 +406,13 @@ export function createGeminiReader(agentId: AgentId = AGENT_ID): LogReader {
           if (!info.isFile()) return
           const size = Number(info.size)
           if (size > MAX_FILE_BYTES) {
-            context.log('warn', `Skipping oversized Gemini session file ${item.file} (${size} B)`)
+            context.log('warn', `Skipping oversized Gemini session file ${item.file}`)
             return
           }
           const rawCursor = context.cursor(item.file)
           const cursor = rawCursor && rawCursor.agentId === agentId ? rawCursor : null
           if (unchanged(cursor, size, info.mtimeNs)) return
+          if (failed.waits(item.file, info)) return
           pending.push({ ...item, size, mtimeNs: info.mtimeNs })
         }),
       )
@@ -425,6 +429,7 @@ export function createGeminiReader(agentId: AgentId = AGENT_ID): LogReader {
           context.commit(parsed.rows, parsed.cursor)
         } catch (error) {
           if (context.signal.aborted) throw error
+          await failed.add(item.file, error)
           context.log('warn', `Could not read ${item.file}: ${(error as Error).message}`)
         }
         context.done(item.size)

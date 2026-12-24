@@ -3,6 +3,7 @@
 
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type KeyboardEvent, type ReactElement, type ReactNode, type SyntheticEvent } from "react";
 import { useLiveHighlight } from "@renderer/lib/use-live-highlight";
+import { useTabRow } from "@renderer/lib/use-tab-row";
 
 /*
  * Command Menu (Clean) – search and run anything from one field, in a single self-contained file.
@@ -447,7 +448,7 @@ export function CommandMenu({
 }: CommandMenuProps) {
   const id = "ui-cmc" + useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const input = useRef<HTMLInputElement>(null);
-  const scopesRef = useRef<HTMLDivElement>(null);
+  const scopesRef = useTabRow(scope);
   const listRef = useRef<HTMLDivElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
   const [listHeight, setListHeight] = useState(0);
@@ -567,12 +568,6 @@ export function CommandMenu({
   useEffect(() => {
     if (autoFocus) input.current?.focus();
   }, [autoFocus]);
-
-  useEffect(() => {
-    scopesRef.current
-      ?.querySelector<HTMLElement>('[aria-selected="true"]')
-      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [scope]);
 
   // A short confirmation in the last row after running a command
   useEffect(() => {
@@ -694,8 +689,8 @@ export function CommandMenu({
           </kbd>
         </label>
 
-        {scopes?.length ? (() => {
-          const tabs = (
+        {scopes?.length ? (
+          <div className="ui-cmc__scopes-bar">
             <div ref={scopesRef} className="ui-cmc__scopes" role="tablist" aria-label={labels?.scopes ?? "Search in"}>
               {scopes.map((s) => (
                 <button
@@ -716,14 +711,9 @@ export function CommandMenu({
                 </button>
               ))}
             </div>
-          );
-          return scopesEnd ? (
-            <div className="ui-cmc__scopes-bar">
-              {tabs}
-              <div className="ui-cmc__scopes-end">{scopesEnd}</div>
-            </div>
-          ) : tabs;
-        })() : null}
+            {scopesEnd && <div className="ui-cmc__scopes-end">{scopesEnd}</div>}
+          </div>
+        ) : null}
 
         <div
           ref={listRef}

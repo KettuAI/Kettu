@@ -1,6 +1,8 @@
 // The hooks of Kettu plugins in the Marketplace: reading the installed ones, starting an install,
 // and the names an item shows for where it came from.
 
+import { lazySoon } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
@@ -26,9 +28,13 @@ import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { registerPluginRetryHost } from './computer-failures'
 import { useBusy } from './hooks'
 import { itemKey } from './model'
+import type { PluginInstall, PluginMeta } from './plugin-install'
 import { discardPlan, inspectPlugin, pluginBusy, sourceKey } from './plugin-actions'
 import { githubShort, pluginTitle, waitingSecrets } from './plugin-model'
-import { PluginConsent, type PluginInstall, type PluginMeta } from './plugin-install'
+
+const PluginConsent = lazySoon(() =>
+  import('./plugin-install').then((module) => ({ default: module.PluginConsent })),
+)
 
 // Bound to the namespace only: each call reads the language shown at the time.
 const tm = i18n.getFixedT(null, 'marketplace')
@@ -176,28 +182,30 @@ export function usePluginInstall(): PluginInstall {
     start,
     dialogs: head && (
       <HostScopeContext.Provider value={head.scope}>
-        <PluginConsent
-          key={planKey(head)}
-          plan={head.plan}
-          meta={head.meta}
-          stay={head.stay}
-          onInstalled={head.onInstalled}
-          queued={total > 1 ? { index: answered + 1, total } : undefined}
-          onCancelRest={
-            queue.entries.length > 1
-              ? () => queue.entries.slice(1).forEach((waiting) => close(waiting))
-              : undefined
-          }
-          onSettled={() => {
-            const active = activePlans.current.get(planKey(head))
-            if (active) active.settled = true
-          }}
-          onInFlightChange={(inFlight) => {
-            const active = activePlans.current.get(planKey(head))
-            if (active) active.inFlight = inFlight
-          }}
-          onClose={() => close(head)}
-        />
+        <PartBoundary>
+          <PluginConsent
+            key={planKey(head)}
+            plan={head.plan}
+            meta={head.meta}
+            stay={head.stay}
+            onInstalled={head.onInstalled}
+            queued={total > 1 ? { index: answered + 1, total } : undefined}
+            onCancelRest={
+              queue.entries.length > 1
+                ? () => queue.entries.slice(1).forEach((waiting) => close(waiting))
+                : undefined
+            }
+            onSettled={() => {
+              const active = activePlans.current.get(planKey(head))
+              if (active) active.settled = true
+            }}
+            onInFlightChange={(inFlight) => {
+              const active = activePlans.current.get(planKey(head))
+              if (active) active.inFlight = inFlight
+            }}
+            onClose={() => close(head)}
+          />
+        </PartBoundary>
       </HostScopeContext.Provider>
     ),
   }

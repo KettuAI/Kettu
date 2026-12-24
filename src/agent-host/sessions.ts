@@ -915,6 +915,7 @@ import {
   sessionGoneNotice,
   RESUMES_AT_PROMPT,
 } from './sessions/notices'
+import { mcpNote, mcpNotices } from './sessions/mcp-notices'
 import { retryWaitState } from './sessions/model-retry'
 import {
   isTakeoverCarry,
@@ -1079,6 +1080,7 @@ import {
   turnUsageOf,
 } from './sessions/plugin-sessions'
 import { ArchivedList } from './sessions/archived-list'
+import { noteMissingUpstream } from './sessions/missing-upstream'
 import { CommandLists } from './sessions/command-lists'
 import { StreamedText } from './sessions/streamed-text'
 import { tellOwnPlan } from './sessions/own-plan'
@@ -1448,7 +1450,7 @@ export class SessionManager {
   private readonly nonLimitFailedTurns = new Set<string>()
   /** Each window's prepared sessions, by port. */
   private readonly preparedSlots = new Map<string, PreparedSlot>()
-  /** Prepared sessions on their way out, which no client but their own window ever hears of. */
+  /** Prepared sessions on their way out, of which clients hear only that they are gone. */
   private readonly droppedPrepared = new WeakSet<Live>()
   /** Each window's Bot blank-chat prepared sessions, by port (isolated from New session). */
   private readonly botPreparedSlots = new Map<string, BotPreparedSlot>()
@@ -1580,7 +1582,7 @@ export class SessionManager {
       partlyRemovedWorktrees: this.partlyRemovedWorktrees,
       keptWorktrees: this.keptWorktrees,
       savedCommits: this.savedCommits,
-      notice: (sessionId, notice) => this.addBotNotice(sessionId, notice),
+      notice: (sessionId, notice, options) => this.addBotNotice(sessionId, notice, options),
       recordOf: (sessionId) => this.recordOf(sessionId),
       has: (sessionId) => this.has(sessionId),
       effectiveRecordTitle: (record, rawTitle) => this.effectiveRecordTitle(record, rawTitle),
@@ -10955,6 +10957,8 @@ export class SessionManager {
       releaseAfterIdle: null,
       agyPoisonedProcess: false,
       agyMcpNoticeAgentId: null,
+      mcpNoticed: new Set(),
+      mcpTold: new Map(),
       harnessVersion: null,
       resumeRead: null,
       lastCacheSample: null,
@@ -16589,7 +16593,7 @@ export class SessionManager {
     const connected = live.connection !== null && !!acpSessionId
     this.clearPromptPrefix(live.record)
     if (this.live.get(live.id) === live) this.dropLive(live)
-    this.forget(live.id, [prepared.portId])
+    this.forget(live.id, true)
     const runtime = this.deps.agents.runtime(agentId)
     // An agent that exited took the session with it, but for one that stores it the record stays
     // for the next start to remove.
@@ -29104,6 +29108,7 @@ export class SessionManager {
       retryNoticeId,
     )
     this.pluginRouting.turnStarted(live.id)
+    this.noticeMcp(live, null)
     this.deps.agentInbox?.resolveOpenForSessions?.([live.id], {
       kinds: ['report', 'failed'],
       excludeTurnId: turn.turnId,
@@ -30929,7 +30934,13 @@ export class SessionManager {
           : null
         if (cancelledBeforePrompt()) return
         const plan = slash ? null : unfinishedPlan(live.thread, turn.entryId)
-        let wire = plan ? [{ type: 'text' as const, text: `${plan}\n\n` }, ...carried] : carried
+        const lacks =
+          slash || live.record.origin === 'subagent' ? null : mcpNote(live, turn.turnId, this.deps)
+        const notes = [lacks, plan].filter((note) => note !== null)
+        let wire = [
+          ...notes.map((note) => ({ type: 'text' as const, text: `${note}\n\n` })),
+          ...carried,
+        ]
         if (ahead) {
           live.record.memorySentTo = live.record.acpSessionId
           if (
@@ -32645,43 +32656,19 @@ export class SessionManager {
       },
     ])
     this.maybeAppendFileAccessFallback(live, stopReason)
-    this.maybeNoticeAgyMcpBlocked(live, stopReason)
+    this.noticeMcp(live, stopReason)
+    void this.worktrees.tellLinkedAgents(live.record)
     return id
   }
 
-  /**
-   * Surfaces a one-time warning when Google Antigravity completes a turn without ever connecting
-   * to the local Kettu HTTP MCP server it was handed (e.g. when Google Workspace Admin Controls
-   * silently disable MCP servers for the signed-in account).
-   */
-  private maybeNoticeAgyMcpBlocked(live: Live, stopReason: StopReason | null): void {
-    if (stopReason !== 'end_turn' && stopReason !== 'max_tokens') return
-    if (live.closing || this.stopped) return
-    if (live.record.origin === 'subagent') return
-    const { agentId } = live.record
-    if (harnessOf(agentId) !== 'antigravity') return
-    if (live.agyMcpNoticeAgentId === agentId) return
-    if (this.deps.mcp?.hasConnected?.(live.id) !== false) return
-
-    live.agyMcpNoticeAgentId = agentId
-    const agent = this.deps.agents.name(agentId)
-    this.deps.diagnostics.log(
-      'warn',
-      `Session ${live.id} (${agentId}): Antigravity completed a turn without connecting to Kettu HTTP MCP`,
-    )
-    this.emit(live, [
-      {
-        op: 'entry.add',
-        entry: {
-          kind: 'notice',
-          id: this.nextId(live),
-          severity: 'warning',
-          title: t('antigravity.mcpBlocked.title', { agent }),
-          description: t('antigravity.mcpBlocked.description', { agent }),
-          after: agentEntryBefore(live.thread),
-        },
-      },
-    ])
+  private noticeMcp(live: Live, stopReason: StopReason | null): void {
+    if (live.closing || this.stopped || live.record.origin === 'subagent') return
+    for (const notice of mcpNotices(live, stopReason, this.deps)) {
+      const entry = { kind: 'notice' as const, id: this.nextId(live), ...notice }
+      this.emit(live, [
+        { op: 'entry.add', entry: { ...entry, after: agentEntryBefore(live.thread) } },
+      ])
+    }
   }
 
   /** 取会话当前有效的模型配置选项；若配置中的模型值为空串，则回退到持久化记录的 model。 */
@@ -45191,6 +45178,7 @@ export class SessionManager {
     }
     this.missingWorktrees.delete(key)
     this.worktrees.markWorktree(worktree.path, (record) => {
+      if (worktree.agentCopies) record.agentCopies = worktree.agentCopies
       delete record.removed
     })
     return targetCwd
@@ -45731,9 +45719,12 @@ export class SessionManager {
     const synced: typeof targets = []
     for (const target of targets) {
       try {
-        if (archive) await target.runtime.connection.archiveSession!(target.acpSessionId)
-        else await target.runtime.connection.unarchiveSession!(target.acpSessionId)
-        synced.push(target)
+        const { connection } = target.runtime
+        const outcome = archive
+          ? await connection.archiveSession!(target.acpSessionId)
+          : await connection.unarchiveSession!(target.acpSessionId)
+        if (outcome === 'missing') noteMissingUpstream(this.deps.agents.name(target.agentId))
+        else synced.push(target)
       } catch (error) {
         if (error instanceof AgentRequestError && unknownSession(error)) continue
         this.deps.diagnostics.log(
@@ -45997,7 +45988,9 @@ export class SessionManager {
         let itemFailed: unknown = null
         for (const { agentId, acpSessionId, runtime } of entries) {
           try {
-            await runtime.connection.deleteSession(acpSessionId)
+            if ((await runtime.connection.deleteSession(acpSessionId)) === 'missing') {
+              noteMissingUpstream(this.deps.agents.name(agentId))
+            }
           } catch (error) {
             if (error instanceof AgentRequestError && unknownSession(error)) continue
             this.deleteFailed(item, error)
@@ -46079,7 +46072,7 @@ export class SessionManager {
     this.forget(sessionId)
   }
 
-  private forget(sessionId: string, portIds?: readonly string[]): void {
+  private forget(sessionId: string, prepared = false): void {
     this.folderQuestions.delete(sessionId)
     this.sideQuestions.endSide([sessionId], true)
     void this.discardHeldUnqueued(sessionId)
@@ -46113,7 +46106,7 @@ export class SessionManager {
     if (record?.origin === 'task') this.deps.task?.current?.sessionGone(sessionId)
     this.resolveAutoFixTurn(sessionId, { ok: false, error: 'Session closed' })
     let rev: number | undefined
-    if (known && !portIds && this.isListedOrigin(record?.origin)) {
+    if (known && !prepared && this.isListedOrigin(record?.origin)) {
       const projectKey = record?.projectPath
         ? pathKey(record.projectPath, this.deps.platform)
         : null
@@ -46122,7 +46115,7 @@ export class SessionManager {
       this.summaryRevs.delete(sessionId)
     }
     this.deps.projects.refreshActivity?.()
-    if (known) this.deps.events.removed(sessionId, portIds, rev)
+    if (known || prepared) this.deps.events.removed(sessionId, rev, prepared)
   }
 
   /** Clears the index; the agents keep their transcripts. */

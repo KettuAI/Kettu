@@ -47,6 +47,7 @@ describe('Self-hosted GitLab remote parsing and hosting abstraction', () => {
       glabHost: 'gitlab.com',
       namespace: 'acme',
       repo: 'kettu',
+      fullPath: 'acme/kettu',
       projectPath: 'acme/kettu',
     })
 
@@ -56,6 +57,7 @@ describe('Self-hosted GitLab remote parsing and hosting abstraction', () => {
       glabHost: 'gitlab.example.com',
       namespace: 'org/sub1/sub2',
       repo: 'repo',
+      fullPath: 'org/sub1/sub2/repo',
       projectPath: 'org/sub1/sub2/repo',
     })
 
@@ -65,6 +67,7 @@ describe('Self-hosted GitLab remote parsing and hosting abstraction', () => {
       glabHost: 'gitlab.example.com',
       namespace: 'org/a/b/c',
       repo: 'service',
+      fullPath: 'org/a/b/c/service',
       projectPath: 'org/a/b/c/service',
     })
 
@@ -74,6 +77,7 @@ describe('Self-hosted GitLab remote parsing and hosting abstraction', () => {
       glabHost: 'gitlab.example.com',
       namespace: 'org/sub1/sub2',
       repo: 'repo',
+      fullPath: 'org/sub1/sub2/repo',
       projectPath: 'org/sub1/sub2/repo',
     })
 
@@ -83,6 +87,7 @@ describe('Self-hosted GitLab remote parsing and hosting abstraction', () => {
       glabHost: 'my-gitlab.corp.local',
       namespace: 'team/core',
       repo: 'api',
+      fullPath: 'team/core/api',
       projectPath: 'team/core/api',
     })
   })
@@ -96,6 +101,7 @@ describe('Self-hosted GitLab remote parsing and hosting abstraction', () => {
       glabHost: 'https://gitlab.example.com:8443',
       namespace: 'org/sub1',
       repo: 'repo',
+      fullPath: 'org/sub1/repo',
       projectPath: 'org/sub1/repo',
     })
 
@@ -105,6 +111,7 @@ describe('Self-hosted GitLab remote parsing and hosting abstraction', () => {
       glabHost: 'http://gitlab.internal:8080',
       namespace: 'org/sub1/sub2',
       repo: 'repo',
+      fullPath: 'org/sub1/sub2/repo',
       projectPath: 'org/sub1/sub2/repo',
     })
 
@@ -115,6 +122,7 @@ describe('Self-hosted GitLab remote parsing and hosting abstraction', () => {
       glabHost: 'gitlab.example.com',
       namespace: 'org',
       repo: 'repo',
+      fullPath: 'org/repo',
       projectPath: 'org/repo',
     })
     expect(parseGitlabRemote('http://gitlab.internal:80/org/repo.git')).toEqual({
@@ -123,6 +131,7 @@ describe('Self-hosted GitLab remote parsing and hosting abstraction', () => {
       glabHost: 'http://gitlab.internal',
       namespace: 'org',
       repo: 'repo',
+      fullPath: 'org/repo',
       projectPath: 'org/repo',
     })
 
@@ -133,6 +142,7 @@ describe('Self-hosted GitLab remote parsing and hosting abstraction', () => {
       glabHost: 'gitlab.example.com',
       namespace: 'org/sub1/sub2',
       repo: 'repo',
+      fullPath: 'org/sub1/sub2/repo',
       projectPath: 'org/sub1/sub2/repo',
     })
 
@@ -142,6 +152,7 @@ describe('Self-hosted GitLab remote parsing and hosting abstraction', () => {
       glabHost: 'gitlab.com',
       namespace: 'org/sub',
       repo: 'repo',
+      fullPath: 'org/sub/repo',
       projectPath: 'org/sub/repo',
     })
   })
@@ -157,6 +168,7 @@ describe('Self-hosted GitLab remote parsing and hosting abstraction', () => {
       glabHost: 'http://git.corp.internal:8080',
       namespace: 'org/sub1/sub2',
       repo: 'repo',
+      fullPath: 'org/sub1/sub2/repo',
       projectPath: 'org/sub1/sub2/repo',
     })
 
@@ -166,6 +178,7 @@ describe('Self-hosted GitLab remote parsing and hosting abstraction', () => {
       glabHost: 'code.acme.cn',
       namespace: 'platform',
       repo: 'api',
+      fullPath: 'platform/api',
       projectPath: 'platform/api',
     })
 
@@ -175,6 +188,7 @@ describe('Self-hosted GitLab remote parsing and hosting abstraction', () => {
       glabHost: 'https://[fd00::1]:8443',
       namespace: 'team/sub',
       repo: 'app',
+      fullPath: 'team/sub/app',
       projectPath: 'team/sub/app',
     })
   })
@@ -245,6 +259,7 @@ describe('Self-hosted GitLab remote parsing and hosting abstraction', () => {
       glabHost: 'gitlab.corp.internal',
       namespace: 'org/sub1/sub2',
       repo: 'repo',
+      fullPath: 'org/sub1/sub2/repo',
       projectPath: 'org/sub1/sub2/repo',
       webUrl: 'https://gitlab.corp.internal/org/sub1/sub2/repo',
     })
@@ -284,6 +299,7 @@ describe('Self-hosted GitLab remote parsing and hosting abstraction', () => {
         glabHost: 'gitlab.corp.internal',
         namespace: 'org/sub1',
         repo: 'repo',
+        fullPath: 'org/sub1/repo',
         projectPath: 'org/sub1/repo',
       },
       branch: 'feat/mr',
@@ -1053,6 +1069,7 @@ describe('GitService read-only self-hosted GitLab MR polling', () => {
         glabHost: 'git.acme.internal',
         namespace: 'platform/core/backend',
         repo: 'service',
+        fullPath: 'platform/core/backend/service',
         projectPath: 'platform/core/backend/service',
       })
 

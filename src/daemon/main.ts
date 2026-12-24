@@ -1,6 +1,6 @@
 // Entry of the `kettu` CLI under Node.js, built into out/daemon/main.cjs beside the hosts' bundles.
 
-import { logProcessFailures, openProcessLog } from '@shared/log/process-log'
+import { logProcessFailures, openProcessLog, writeLog } from '@shared/log/process-log'
 import { spawn } from 'node:child_process'
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
@@ -45,7 +45,7 @@ import {
 } from './control'
 import { AlreadyRunning, SERVICE_ENV, startDaemon } from './daemon'
 import { markDebugRun, unmarkDebugRun } from './debug'
-import { changePort, directReport } from './direct'
+import { changePort, directReport, showDirect } from './direct'
 import {
   addHostSsh,
   discoveredHostsReport,
@@ -53,7 +53,7 @@ import {
   pairHostDiscovered,
   pairHostLink,
 } from './host-cli'
-import { NO_SYSTEM_ENCRYPTION, prepareDataFolder, privateFolder } from './key'
+import { DataFolderError, NO_SYSTEM_ENCRYPTION, prepareDataFolder, privateFolder } from './key'
 import { followLogs, noRecordsText, parseTime, readLogs, type LogFilter } from './logs'
 import { forwardHost, pairDevice, sshTarget } from './pair'
 import { downloadVerifiedPackage, RESUME_CACHE_DIR_NAME } from './package-download'
@@ -67,6 +67,7 @@ import { controlSocketPath, DATA_ENV, dataPath, logFolderPath } from './paths'
 import { terminalQuestions, type ConfirmTerminal } from './questions'
 import { devicesReport, runningReport, stoppedReport, webAdminReport } from './report'
 import { syncInitReport, syncStatusReport } from './sync-cli'
+import { guardStart } from './start-guard'
 import { terminalCommand } from './terminal'
 import { confirmDaemonRestart, type RestartGuardAction } from './restart-guard'
 import { resolveCliDaemonTarget, resolveServiceInstallTarget } from './runtime'
@@ -310,10 +311,12 @@ async function direct(
   try {
     switch (command.kind) {
       case 'direct': {
-        const report = await callControl(socket, 'direct.get', undefined)
-        out(directReport(report))
-        // As `kettu direct port` exits when its port cannot be opened.
-        return report.status?.state === 'failed' ? 1 : 0
+        const client = await connectControl(socket)
+        try {
+          return await showDirect(client, out)
+        } finally {
+          client.close()
+        }
       }
       case 'direct-port': {
         const client = await connectControl(socket)
@@ -869,6 +872,9 @@ function daemonSignIn(
   )
 }
 
+/** The lines `kettu logs` writes at once. */
+const LOG_LINES = 1000
+
 /** `kettu logs`: the records of the log folder, which need no running daemon. */
 async function logs(dir: string, command: Extract<Command, { kind: 'logs' }>): Promise<number> {
   const now = Date.now()
@@ -888,7 +894,11 @@ async function logs(dir: string, command: Extract<Command, { kind: 'logs' }>): P
     until: time(command.until, '--until'),
   }
   const records = await readLogs(dir, filter)
-  for (const line of records) out(line)
+  // Each part is waited for: written all at once, long logs would pile up behind a slow reader.
+  for (let at = 0; at < records.length; at += LOG_LINES) {
+    const part = records.slice(at, at + LOG_LINES).join('')
+    await new Promise<void>((resolve) => process.stdout.write(part, () => resolve()))
+  }
   const none = records.length === 0 ? noRecordsText(filter) : null
   // Not on stdout, which holds records alone.
   if (none) process.stderr.write(`kettu: ${none}\n`)
@@ -1041,6 +1051,7 @@ async function run(
       )
     }
     const logDir = logFolderPath({ platform: process.platform, home, env: process.env, cwd })
+    const started = guardStart()
     openProcessLog({
       dir: logDir,
       name: 'daemon',
@@ -1057,7 +1068,11 @@ async function run(
       bundleDir: __dirname,
       env: process.env,
       debug: command.debug,
+    }).catch((error: unknown) => {
+      writeLog('error', 'daemon', `The daemon did not start: ${(error as Error)?.message ?? error}`)
+      throw error
     })
+    started()
     await new Promise<void>((resolve, reject) => {
       const stop = (): void => {
         void daemon.stop().then(resolve, reject)
@@ -1481,6 +1496,7 @@ async function main(argv: string[]): Promise<number> {
       error instanceof Failure ||
       error instanceof ReportOutputError ||
       error instanceof AlreadyRunning ||
+      error instanceof DataFolderError ||
       error instanceof ServiceError ||
       error instanceof UpdateError ||
       isDiskRefusal(error)

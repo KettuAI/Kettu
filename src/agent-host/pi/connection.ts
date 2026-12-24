@@ -94,13 +94,12 @@ import {
   PROVIDERS_VARIABLE,
   piAutoAllowTools,
   piExtension,
-  piServers,
   SCOPE_STATUS,
   SCOPE_VARIABLE,
-  SERVERS_VARIABLE,
   SKILL_ROOTS_FILE_VARIABLE,
   writePiSkillRootsFile,
 } from './extension'
+import { handMcpServers } from './mcp-extension'
 import {
   checkWindowsCommandLineBudget,
   resolvePiWindowsCommand,
@@ -1769,6 +1768,7 @@ export class PiConnection implements AgentConnection {
     const command = (await this.context.currentCli?.(this.cli)) ?? this.cli
     this.cli = command
     const args = [...spec.args, '--no-themes']
+    const own = { ...env, ...spec.env }
     const extra: Record<string, string> = {}
     let permissionNonce: string | null = null
     const skillRoots = dedupeSkillRoots(session.options.skillRoots)
@@ -1850,8 +1850,7 @@ export class PiConnection implements AgentConnection {
         )
         extra[SCOPE_VARIABLE] = '1'
         extra[NAVIGATE_VARIABLE] = '1'
-        const servers = piServers(session.options.mcpServers ?? [])
-        if (servers.length > 0) extra[SERVERS_VARIABLE] = JSON.stringify(servers)
+        await handMcpServers(session.options.mcpServers, own, this.platform, args, extra)
         if (piProvider) {
           extra[PROVIDERS_VARIABLE] = JSON.stringify([piProvider])
         }
@@ -1895,8 +1894,7 @@ export class PiConnection implements AgentConnection {
           if (session.options.projectTrusted === true) {
             extra[PROJECT_TRUST_VARIABLE] = 'yes'
           }
-          const servers = piServers(session.options.mcpServers ?? [])
-          if (servers.length > 0) extra[SERVERS_VARIABLE] = JSON.stringify(servers)
+          await handMcpServers(session.options.mcpServers, own, this.platform, args, extra)
           if (piProvider) {
             extra[PROVIDERS_VARIABLE] = JSON.stringify([piProvider])
           }
@@ -1919,7 +1917,6 @@ export class PiConnection implements AgentConnection {
       if (session.hidden && start.kind !== 'fork') args.push('--no-session')
       else {
         // Where the user's own settings keep them, never where the folder's `.pi` says.
-        const own = { ...env, ...spec.env }
         args.push('--session-dir', await piSessionDir(own, this.platform, session.cwd))
         if (start.kind === 'fork') args.push('--fork', start.file)
         else if (start.kind === 'resume') {

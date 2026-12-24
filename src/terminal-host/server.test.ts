@@ -70,6 +70,40 @@ describe('terminal-host PortServer', () => {
     })
   })
 
+  it('sends the answer to an attach between the output before and after its replay', async () => {
+    let output = ''
+    const { port, sent, receive } = fakePort()
+    const print = (data: string) => {
+      output += data
+      for (const id of ids) server.send(id, { type: 'terminal.data', id: 'a', data })
+    }
+    const ids = new Set<string>()
+    const attach: Handlers['terminals.attach'] = (id) => {
+      // The manager sends the other ports what waits before it takes the replay.
+      print('.')
+      ids.add(id)
+      return { replay: output, cols: 80, rows: 24 }
+    }
+    const server = new PortServer({ 'terminals.attach': attach } as Handlers, vi.fn(), vi.fn())
+    server.attach(port, 1, { id: 'dev-phone', name: 'Phone' })
+
+    for (let round = 1; round <= 50; round++) {
+      receive({ type: 'request', id: round, method: 'terminals.attach', params: { id: 'a' } })
+      // Output comes from the pty on tasks of its own.
+      await new Promise((resolve) => setImmediate(resolve))
+      for (let i = 0; i < 20; i++) print(String(i % 10))
+    }
+
+    let shown = ''
+    for (const message of sent) {
+      if (message.type === 'response') shown = (message.result as { replay: string }).replay
+      else if (message.type === 'event' && message.event.type === 'terminal.data')
+        shown += message.event.data
+      if (message.type === 'response') expect(output.startsWith(shown)).toBe(true)
+    }
+    expect(shown).toBe(output)
+  })
+
   it('validates one-way notify calls without sending a response', async () => {
     const input = vi.fn()
     const handlers: Handlers = {

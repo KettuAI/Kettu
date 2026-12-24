@@ -3166,7 +3166,7 @@ describe('bundled 48-provider catalog, single-address detection, and protocol er
       fetch: async (input) => {
         const url = String(input)
         if (url === 'https://chat.example.com/v1/models') return chatResponse()
-        if (url === 'https://messages.example.com/v1/models') return anthropicResponse()
+        if (url === 'https://messages.example.com/v1/models?limit=1000') return anthropicResponse()
         return new Response('not found', { status: 404 })
       },
     })
@@ -3344,7 +3344,7 @@ describe('bundled 48-provider catalog, single-address detection, and protocol er
     let sharedRequests = 0
     const sharedFetch: typeof fetch = async (input) => {
       sharedRequests++
-      expect(String(input)).toBe('https://shared.example.com/v1/models')
+      expect(String(input)).toBe('https://shared.example.com/v1/models?limit=1000')
       return new Response(JSON.stringify({ data: [{ id: 'kept-model' }] }), {
         status: 200,
         headers: { 'content-type': 'application/json' },
@@ -4030,7 +4030,7 @@ describe('bundled 48-provider catalog, single-address detection, and protocol er
           headers: { 'content-type': 'application/json' },
         })
       }
-      if (url === 'https://messages.example.com/v1/models') {
+      if (url === 'https://messages.example.com/v1/models?limit=1000') {
         return new Response(JSON.stringify(anthropicBody), {
           status: 200,
           headers: { 'content-type': 'application/json' },

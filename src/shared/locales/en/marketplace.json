@@ -98,15 +98,17 @@
     "staleSince": "The MCP Registry couldn’t be reached, so this is the catalog from {{ago}}."
   },
   "search": {
-    "noneTitle": "Nothing found",
-    "none": "Nothing matches “{{query}}”.",
-    "searchedRegistry": "Nothing matches “{{query}}”. Searched the Marketplace and the MCP Registry.",
-    "searchedShort": "Nothing matches “{{query}}”. Searched the Marketplace only. The MCP Registry takes at least 3 characters.",
-    "searchedFailed": "Nothing matches “{{query}}”. Searched the Marketplace only. The MCP Registry did not answer.",
+    "noneTitle": "Nothing found for “{{query}}”",
+    "searchedRegistry": "Searched the Marketplace and the MCP Registry.",
+    "searchedShort": "Searched the Marketplace only. The MCP Registry takes at least 3 characters.",
+    "searchedFailed": "Searched the Marketplace only. The MCP Registry did not answer.",
     "noneLoadedYetTitle": "None in loaded results yet",
     "noneLoadedYet": "No {{kind}} matched “{{query}}” in the results loaded so far. Load more to check the rest.",
     "noneLoadedYetAll": "No items matched “{{query}}” in the results loaded so far. Load more to check the rest.",
-    "failedTitle": "Couldn’t search the MCP Registry",
+    "searchedMarketplace": "Searched the Marketplace.",
+    "clear": "Clear search",
+    "failedText": "There may still be matches for “{{query}}”. {{reason}}",
+    "failedTitle": "Couldn’t finish the search",
     "bestMatches": "Best matches",
     "registryNote": "From the official MCP Registry · published by individuals, not reviewed by Kettu",
     "showAllCount": "Show all {{count}}",
@@ -5356,7 +5358,8 @@
     },
     "toast": {
       "sent": "{{name}} is on its way. Its card in the session shows how it went.",
-      "textKept": "{{name}} is published, but your changes to its text aren’t on it yet: {{reason}}"
+      "textKept": "{{name}} is published, but your changes to its text aren’t on it yet: {{reason}}",
+      "shotsKept": "{{name}} is published, but not every screenshot is on it: {{reason}}"
     },
     "bar": {
       "first": "First publish",
@@ -5492,6 +5495,8 @@
     },
     "shots": {
       "remove": "Remove screenshot",
+      "nth": "Screenshot {{n}} of {{count}}",
+      "move": "Drag to reorder",
       "none": "No screenshots",
       "add": "Add screenshot",
       "fromFolder": "Add screenshots once the listing is published, or name them in .kettu/listing.json",
