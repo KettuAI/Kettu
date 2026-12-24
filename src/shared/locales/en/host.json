@@ -2166,6 +2166,7 @@
     }
   },
   "marketCommunity": {
+    "timeout": "The Kettu Marketplace did not answer in {{seconds}} s",
     "signedOut": "Sign in to a Kettu account, with Kettu’s services on, to install from the Kettu Marketplace.",
     "reportSignedOut": "Sign in to a Kettu account, with Kettu’s services on, to send a report.",
     "takenDown": "This was taken down from the Kettu Marketplace.",

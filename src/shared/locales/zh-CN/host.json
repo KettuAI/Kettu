@@ -2146,6 +2146,7 @@
     }
   },
   "marketCommunity": {
+    "timeout": "Kettu 市场在 {{seconds}} 秒内没有响应",
     "signedOut": "登录 Kettu 账号并开着 Kettu 的服务，才能从 Kettu 市场安装。",
     "reportSignedOut": "登录 Kettu 账号并开着 Kettu 的服务，才能发送报告。",
     "takenDown": "它已从 Kettu 市场下架。",
