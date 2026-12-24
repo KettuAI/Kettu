@@ -1441,6 +1441,8 @@ export class SessionManager {
   private readonly nonLimitFailedTurns = new Set<string>()
   /** Each window's prepared sessions, by port. */
   private readonly preparedSlots = new Map<string, PreparedSlot>()
+  /** Prepared sessions on their way out, which no client but their own window ever hears of. */
+  private readonly droppedPrepared = new WeakSet<Live>()
   /** Each window's Bot blank-chat prepared sessions, by port (isolated from New session). */
   private readonly botPreparedSlots = new Map<string, BotPreparedSlot>()
   private emptyRemoval: Promise<void> | null = null
@@ -3711,9 +3713,10 @@ export class SessionManager {
   /** Sends the summary to every port if it changed, after the session's pending patches. */
   private touch(sessionId: string): void {
     if (!this.has(sessionId)) return
+    const live = this.live.get(sessionId)
+    if (live && this.droppedPrepared.has(live)) return
     if (this.records.has(sessionId)) this.dirtySerializedIds.add(sessionId)
     const summary = this.summary(sessionId)
-    const live = this.live.get(sessionId)
     if (live) live.stillShown = summary.stillRunning ?? null
     const prev = this.lastSummaries.get(sessionId)
     if (!prev || !sameSummaryValue(prev, summary)) {
@@ -12574,6 +12577,7 @@ export class SessionManager {
   }
 
   private save(live: Live): void {
+    if (this.droppedPrepared.has(live)) return
     const added = !this.records.has(live.id)
     live.saved = true
     this.records.set(live.id, live.record)
@@ -16540,6 +16544,8 @@ export class SessionManager {
   private async dropPrepared(live: Live, { agentGone = false } = {}): Promise<void> {
     const prepared = live.prepared
     if (!prepared) return
+    // Before it stops counting as prepared: what its end settles would list it for every client.
+    this.droppedPrepared.add(live)
     live.prepared = null
     if (prepared.idleTimer) {
       clearTimeout(prepared.idleTimer)

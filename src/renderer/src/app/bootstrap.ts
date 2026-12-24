@@ -83,6 +83,10 @@ import {
   preparedRemoved,
   receivePrepared,
 } from '@renderer/features/session/new-session/prepared'
+import {
+  isRemovedPrepared,
+  noteRemovedPrepared,
+} from '@renderer/features/session/new-session/removed-prepared'
 import { clearSessionOutputsCache } from '@renderer/features/sidebar/use-outputs'
 import {
   hostAgentChanged,
@@ -247,7 +251,13 @@ import {
   initThemes,
   leaveUninstalledPluginTheme,
 } from '@renderer/stores/themes'
-import { keepWatched, receiveBatch, rewatchAll, useThreadsStore } from '@renderer/stores/threads'
+import {
+  keepWatched,
+  receiveBatch,
+  registerOpenFailed,
+  rewatchAll,
+  useThreadsStore,
+} from '@renderer/stores/threads'
 import {
   clearHostSessionBrowserTabs,
   forgetSessionBrowserTabs,
@@ -293,6 +303,7 @@ import {
 import { draftReportHostClosed, draftReportHostOpened } from './draft-report'
 import { goneHosts, hostListed, initHostSessions } from './host-sessions'
 import { isAutomaticNavigation, withAutomaticNavigation } from './navigation-context'
+import { openFailed } from './open-failed'
 import { showUnreadableNotices } from './unreadable-notices'
 import { reportPageLoad } from './page-load'
 import { reportWindowContent } from './window-content'
@@ -331,6 +342,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
         }
         return
       }
+      if (isRemovedPrepared(event.summary.id)) return
       observeInboxSessionSummary(event.summary)
       enqueueSessionSummary(
         event.summary,
@@ -366,9 +378,10 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       forgetSessionBrowserTabs(event.sessionId)
       forgetSessionMedia(event.sessionId)
       invalidateFilePreviewCache({ sessionId: event.sessionId })
-      if (!preparedRemoved(event.sessionId) && !botPreparedRemoved(event.sessionId)) {
-        sessionRemoved(event.sessionId)
-      }
+      const wasPrepared = preparedRemoved(event.sessionId) || botPreparedRemoved(event.sessionId)
+      if (wasPrepared) noteRemovedPrepared(event.sessionId)
+      // A host before 0.1.104 could list a prepared session just before it removed it.
+      if (!wasPrepared || prevSummary) sessionRemoved(event.sessionId)
       if (hostId !== null) forgetSessionHost(event.sessionId)
       if (!prevSummary || prevSummary.archivedAt !== null) {
         scheduleArchivedStatsRefresh(hostId)
@@ -988,6 +1001,7 @@ export function bootstrap(): Promise<unknown> {
   installScrollbars()
   document.documentElement.dataset.client = window.kettu.client
   registerRoutineNameReader((id) => useRoutinesStore.getState().byId[id]?.name)
+  registerOpenFailed(openFailed)
   registerOpenSessionIdsReader(() => {
     const state = useViewStore.getState()
     if (state.main.kind === 'launch') return new Set<string>()

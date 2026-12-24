@@ -1309,6 +1309,35 @@ export function isPendingBotWorktreeDelivery(
 }
 
 /**
+ * Whether a Bot request belongs in Overview's Recent deliveries: delivered, decided, and not thrown
+ * away, since a discarded change delivered nothing.
+ */
+export function isRecentBotDelivery(
+  request: Pick<BotRequest, 'status' | 'archivedAt' | 'supersededBy' | 'delivery'>,
+): boolean {
+  if (request.archivedAt !== null || request.status !== 'delivered') return false
+  return request.delivery?.choice !== 'discard' && !isPendingBotWorktreeDelivery(request)
+}
+
+/**
+ * The work sessions whose change was only ever discarded, so that a pull request one of them
+ * opened is left out of Recent deliveries too. A session that also delivered something else stays.
+ */
+export function discardedDeliverySessions(
+  requests: Iterable<Pick<BotRequest, 'status' | 'sessionId' | 'delivery'>>,
+): Set<string> {
+  const discarded = new Set<string>()
+  const kept = new Set<string>()
+  for (const { status, sessionId, delivery } of requests) {
+    if (!sessionId || status !== 'delivered' || !delivery) continue
+    if (delivery.choice === 'discard') discarded.add(sessionId)
+    else kept.add(sessionId)
+  }
+  for (const id of kept) discarded.delete(id)
+  return discarded
+}
+
+/**
  * Selects pending Bot worktree delivery requests ordered newest-first by delivery report time.
  */
 export function selectPendingBotWorktreeDeliveries<
