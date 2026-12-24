@@ -444,7 +444,6 @@ export const SideChatControls = memo(function SideChatControls({
                   providerIcon={effectiveProviderRecord?.icon}
                   presetId={effectiveProviderRecord?.presetId}
                   isLocal={effectiveProviderRecord?.isLocal}
-                  agentId={effectiveAgent}
                   size={13}
                 />
               ) : targetLists.chosen ? (
@@ -576,7 +575,6 @@ export const SideChatControls = memo(function SideChatControls({
                                 providerIcon={provider?.icon}
                                 presetId={provider?.presetId}
                                 isLocal={provider?.isLocal}
-                                agentId={sessionAgentId}
                                 size={14}
                               />
                             ) : (
@@ -716,7 +714,6 @@ export const SideChatControls = memo(function SideChatControls({
                                           providerIcon={provider?.icon}
                                           presetId={provider?.presetId}
                                           isLocal={provider?.isLocal}
-                                          agentId={other.agentId}
                                           size={14}
                                         />
                                       ) : (

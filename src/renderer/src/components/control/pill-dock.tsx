@@ -9,11 +9,14 @@ import {
 import { motion, useDragControls, useMotionValue } from 'motion/react'
 import { setSurfacePill, useSurfacePill, type PillKind } from '@renderer/stores/surface-pill'
 
+/** Where a pill the user has not dragged rests: centred, or at the end of the top. */
+export type PillSide = 'bottom' | 'top' | 'top-end'
+
 const share = (offset: number, free: number) =>
   free > 0 ? Math.min(1, Math.max(0, offset / free)) : 0.5
 
 /**
- * Where a surface's pill lies: at the bottom, centred, until the user drags it by anything but its
+ * Where a surface's pill lies: at the bottom, centred, or on the `side` its surface asks for, until the user drags it by anything but its
  * buttons; then where they put it, kept for every surface of its kind. It stays inside the
  * surface's pane, which the positioned parent gives, and follows its size as a share of the room.
  * `still` holds it at the pane's corner, for a surface drawn by a view sized to the pill alone.
@@ -21,12 +24,14 @@ const share = (offset: number, free: number) =>
 export function PillDock({
   kind,
   still = false,
+  side = 'bottom',
   className,
   onSize,
   children,
 }: {
   kind: PillKind
   still?: boolean
+  side?: PillSide
   /** The class that stacks the pane's pill and sets its default rest. */
   className?: string
   /** The pill's size, each time it changes. */
@@ -79,6 +84,7 @@ export function PillDock({
         ref={dock}
         className="ctl-dock"
         data-still={still ? '' : undefined}
+        data-side={at || still ? undefined : side}
         data-dragging={dragging ? '' : undefined}
         style={{
           x,

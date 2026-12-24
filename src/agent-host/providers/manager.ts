@@ -1593,7 +1593,6 @@ export class AgentProviderManager {
             mainModel,
             ...(discovered.fastModel ? { fastModel: discovered.fastModel } : {}),
             ...(discovered.subagentModel ? { subagentModel: discovered.subagentModel } : {}),
-            ...(discovered.contextWindow ? { contextWindow: discovered.contextWindow } : {}),
           },
         ])
       })
@@ -1608,6 +1607,15 @@ export class AgentProviderManager {
    * - On-demand local protocol conversion with a per-process session token lease when protocols
    *   differ and conversion is enabled on the binding.
    */
+  /** The window Kettu knows for a model of a provider this agent uses, or null. */
+  contextWindowOf(agentId: AgentId, view: { providerId: string; model: string }): number | null {
+    const provider = this.port.getProviderSync?.(view.providerId)
+    if (!provider) return null
+    const { providerId } = view
+    const binding = this.getConfig(agentId).bindings.find((b) => b.providerId === providerId)
+    return resolveBindingContextWindow(provider, binding ?? { providerId }, view.model)
+  }
+
   async prepareSessionLaunch(params: {
     agentId: AgentId
     providerId: string

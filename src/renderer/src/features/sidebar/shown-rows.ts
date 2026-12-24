@@ -1,6 +1,7 @@
 import { useLayoutEffect, type RefObject } from 'react'
 import { retainSelected } from '@renderer/stores/session-selection'
-import { resolveSidebarTabStop } from './tab-stop-store'
+import { syncOpenWorkMark, useOpenWorkMark, watchShownWork } from './open-work-mark'
+import { resolveSidebarTabStop, useIsGroupTabStop } from './tab-stop-store'
 
 // What the sidebar lists right now, read from the list itself: folded groups, "Show N more" and the
 // filters are each decided where they are drawn, so only the drawn rows have them all right.
@@ -22,7 +23,7 @@ export function shownSessionOrder(row: Element): string[] {
 
 /**
  * Keeps what depends on the rows in view right as they come and go: picked rows that left are let
- * go of, and the Tab stop moves to a row that is there.
+ * go of, the Tab stop moves to a row that is there, and the work session in front keeps its mark.
  */
 export function useShownRows(ref: RefObject<HTMLElement | null>): void {
   useLayoutEffect(() => {
@@ -31,16 +32,31 @@ export function useShownRows(ref: RefObject<HTMLElement | null>): void {
     const sync = () => {
       retainSelected(() => new Set(shownSessionOrder(list)))
       resolveSidebarTabStop(list)
+      syncOpenWorkMark(list)
     }
     sync()
+    const unwatch = watchShownWork(() => syncOpenWorkMark(list))
     // A fold turns inert at once and drops its rows when it has closed.
     const observer = new MutationObserver(sync)
     observer.observe(list, {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['inert'],
+      attributeFilter: ['inert', 'aria-current'],
     })
-    return () => observer.disconnect()
+    return () => {
+      unwatch()
+      observer.disconnect()
+    }
   }, [ref])
+}
+
+/** The Tab stop and the current mark of the row that folds a folder or a group. */
+export function useGroupHead(
+  key: string,
+  holdsShown = false,
+): { tabIndex: number; 'aria-current': 'page' | undefined } {
+  const stop = useIsGroupTabStop(key)
+  const marked = useOpenWorkMark((s) => s.groupKey === key)
+  return { tabIndex: stop ? 0 : -1, 'aria-current': marked || holdsShown ? 'page' : undefined }
 }
