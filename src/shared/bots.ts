@@ -1083,6 +1083,8 @@ export interface BotHandoffView {
   status: BotHandoffStatus
   createdAt: number
   endedAt: number | null
+  /** The chat of an external Bot the job was sent in. */
+  chatId?: string
 }
 
 /** The most characters of a hand-off's title. */

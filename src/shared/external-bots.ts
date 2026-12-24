@@ -1,8 +1,15 @@
 // External Bots: Bots whose assistant lives in an account of the user's at another service. Kettu
 // passes the user's words on and shows what comes back; role, memory and tools stay over there.
 
-import { EXTERNAL_PROVIDERS, type ExternalProvider } from './agents'
-import type { Bot, BotAvatar, BotAvatarPalette, BotChat, BotView } from './bots'
+import { EXTERNAL_PROVIDERS, type AgentId, type ExternalProvider } from './agents'
+import {
+  normalizeBotAvatar,
+  type Bot,
+  type BotAvatar,
+  type BotAvatarPalette,
+  type BotChat,
+  type BotView,
+} from './bots'
 
 export {
   EXTERNAL_PROVIDERS,
@@ -133,7 +140,13 @@ export interface ExternalBotAccount {
   /** Leaves out what the assistant sends on its own while nobody asked. */
   receiveOff?: true
   /** The Bots that may hand work to it without asking each time. */
-  handoffAllowed?: string[]
+  handoffAllowed?: ExternalHandoffAllowed[]
+}
+
+export interface ExternalHandoffAllowed {
+  botId: string
+  /** When the user allowed it. */
+  at: number
 }
 
 /** How an account does, as clients get to know it. */
@@ -159,6 +172,22 @@ export function externalTrouble(
 export interface ExternalChatRef {
   /** Null for a new one, which its first message makes. */
   id: string | null
+  /**
+   * The job last done there, whose answer went back: what the assistant adds on its own goes to
+   * the same place, until someone else says something in the conversation.
+   */
+  job?: ExternalChatJob
+}
+
+export interface ExternalChatJob {
+  id: string
+  title: string
+  /** The session that handed the job over. */
+  sessionId: string
+  /** When it was handed over. */
+  at: number
+  /** The job began with someone other than the user. */
+  outside?: true
 }
 
 /** The account's own conversation, by the id every client of a service gives it. */
@@ -166,9 +195,26 @@ export const EXTERNAL_MAIN = 'main'
 
 export function parseExternalChatRef(value: unknown): ExternalChatRef | null {
   if (typeof value !== 'object' || value === null) return null
-  const { id } = value as Record<string, unknown>
+  const { id, job: rawJob } = value as Record<string, unknown>
   if (id === null) return { id }
-  return typeof id === 'string' && id !== '' && id.length <= 256 ? { id } : null
+  if (typeof id !== 'string' || id === '' || id.length > 256) return null
+  const job = parseChatJob(rawJob)
+  return { id, ...(job ? { job } : {}) }
+}
+
+function parseChatJob(value: unknown): ExternalChatJob | null {
+  if (typeof value !== 'object' || value === null) return null
+  const { id, title, sessionId, at, outside } = value as Record<string, unknown>
+  if (typeof id !== 'string' || typeof title !== 'string' || typeof sessionId !== 'string') {
+    return null
+  }
+  return {
+    id,
+    title,
+    sessionId,
+    at: typeof at === 'number' && Number.isFinite(at) ? at : 0,
+    ...(outside === true ? { outside: true as const } : {}),
+  }
 }
 
 /**
@@ -279,20 +325,50 @@ export function parseExternalAccount(value: unknown): ExternalBotAccount | null 
   if (typeof value !== 'object' || value === null) return null
   const { provider, color, receiveOff, handoffAllowed } = value as Record<string, unknown>
   if (!isExternalProvider(provider)) return null
-  const allowed = Array.isArray(handoffAllowed)
-    ? handoffAllowed.filter((id): id is string => typeof id === 'string' && id !== '').slice(0, 200)
-    : []
+  const allowed = new Map<string, ExternalHandoffAllowed>()
+  for (const item of Array.isArray(handoffAllowed) ? handoffAllowed.slice(0, 200) : []) {
+    const { botId, at } = (item ?? {}) as Record<string, unknown>
+    if (typeof botId !== 'string' || botId === '') continue
+    allowed.set(botId, { botId, at: typeof at === 'number' && Number.isFinite(at) ? at : 0 })
+  }
   return {
     provider,
     ...(isExternalColor(color) ? { color } : {}),
     ...(receiveOff === true ? { receiveOff: true as const } : {}),
-    ...(allowed.length > 0 ? { handoffAllowed: [...new Set(allowed)] } : {}),
+    ...(allowed.size > 0 ? { handoffAllowed: [...allowed.values()] } : {}),
   }
 }
 
 /** Shown on a message that was written in the service's own app. */
 export interface FromExternalApp {
   provider: ExternalProvider
+}
+
+/** On a message that is a job handed to an external Bot: which one, and who handed it over. */
+export interface FromExternalJob {
+  id: string
+  /** The Bot that did; null for the agent of one of the user's own sessions. */
+  botId: string | null
+  name: string
+  avatar?: BotAvatar
+  agentId?: AgentId
+  /** The user's own `@handle`, whose words these are. */
+  own?: true
+}
+
+export function parseFromExternalJob(value: unknown): FromExternalJob | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const { id, botId, name, avatar, agentId, own } = value as Record<string, unknown>
+  if (typeof id !== 'string' || id === '' || typeof name !== 'string') return undefined
+  const face = normalizeBotAvatar(avatar)
+  return {
+    id,
+    botId: typeof botId === 'string' && botId !== '' ? botId : null,
+    name,
+    ...(face ? { avatar: face } : {}),
+    ...(typeof agentId === 'string' ? { agentId: agentId as AgentId } : {}),
+    ...(own === true ? { own: true as const } : {}),
+  }
 }
 
 /** What a client asks about external Bots; part of the host's contract. */

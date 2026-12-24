@@ -327,7 +327,8 @@ export class BotTargetCards {
       return
     }
     if (entry.handoff) {
-      if (decision !== 'allow_once') {
+      const always = entry.handoff.external?.always === true && decision === 'allow_permanent'
+      if (decision !== 'allow_once' && !always) {
         throw invalidParams('Handing on a job can only be allowed once or declined.')
       }
       this.settleBotTargetAccess(

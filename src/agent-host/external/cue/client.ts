@@ -28,7 +28,7 @@ const MAX_FILE = 20 * 1024 * 1024
 /** How many tasks an assistant started are shown with their conversation. */
 const SUBTASKS = 20
 /** They change slowly, and each look counts against the reads the API takes. */
-const SUBTASKS_MS = 15_000
+const SUBTASKS_MS = 6_000
 
 export class CueClient implements ExternalClient {
   readonly provider = 'cue' as const
@@ -63,9 +63,7 @@ export class CueClient implements ExternalClient {
       if (!id || !agent) return []
       this.agents.set(id === main ? MAIN_CONVERSATION : id, agent)
       if (id === main) return []
-      return [
-        { id, agent, title: text(item.nickname) ?? text(item.about) ?? '', updatedAt: null },
-      ]
+      return [{ id, agent, title: text(item.nickname) ?? text(item.about) ?? '', updatedAt: null }]
     })
     return Promise.all(
       found.map(async ({ id, title }) => {
@@ -92,7 +90,8 @@ export class CueClient implements ExternalClient {
   async send(conversation: string | null, message: ExternalSend): Promise<ExternalSent> {
     const target = conversation ?? MAIN_CONVERSATION
     const images = message.images.map((image, index): Json => {
-      if (image.data.length > MAX_IMAGE) throw new ExternalError('refused', 'The image is too large')
+      if (image.data.length > MAX_IMAGE)
+        throw new ExternalError('refused', 'The image is too large')
       return {
         type: 'file',
         file_data: `data:${image.mimeType};base64,${image.data.toString('base64')}`,

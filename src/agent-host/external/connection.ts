@@ -5,7 +5,7 @@
 
 import { randomUUID } from 'node:crypto'
 import type { ExternalConversation, ExternalState } from '@shared/external-bots'
-import type { ConfigOption } from '@shared/thread'
+import type { ConfigOption, FromSession } from '@shared/thread'
 import {
   AgentRequestError,
   optionAnswer,
@@ -20,12 +20,14 @@ import {
   type SessionTarget,
 } from '../connection'
 import type { MapperOutput } from '../session-updates'
-import type { ExternalChat, ExternalChats } from './chats'
+import type { ExternalChat, ExternalChats, PendingEcho } from './chats'
 import { entryIdOf, externalChanges, externalEntry } from './entries'
+import { holds, lastSent, lostMessages } from './lost-entries'
 import {
   ExternalError,
   externalErrorKind,
   IMAGE_TYPES,
+  onceOptions,
   type ExternalAsk,
   type ExternalClient,
   type ExternalImage,
@@ -74,11 +76,25 @@ export interface ExternalConnectionOptions {
   state(state: ExternalState, detail: string | null): void
   /** Whether what the assistant sends on its own is wanted. */
   receives(): boolean
+  /** The conversation was read while no turn of Kettu's ran in it, and holds something new. */
+  heard?(sessionId: string, since: HeardSince): void
+  /** The job these words were sent for, when the thread lost their entry. */
+  sentFor?(sessionId: string, text: string): FromSession | null
+  /** Whether what is asked in the session now gets no answer that holds for good. */
+  onceOnly?(sessionId: string): boolean
   /** The account the Bot belongs to, so that another one signed in is not taken for it. */
   accountId: string | null
   now?: () => number
   /** Runs everything this many times faster, only for tests. */
   speed?: number
+}
+
+export interface HeardSince {
+  /** What the assistant said in full, up to where the user went on in the service's own app. */
+  words: string[]
+  user: boolean
+  /** The assistant is still at it. */
+  working: boolean
 }
 
 interface Turn {
@@ -104,6 +120,11 @@ interface Open {
   reading: Promise<unknown>
   /** An answer still written, whose message may get another id once it is whole. */
   written: { messageId: string; entryId: string } | null
+  /** `heard` was told that nothing is under way, as is not known of a session just opened. */
+  settled: boolean
+  /** The thread was compared with what `chats` says it holds. */
+  compared: boolean
+  changedAt: number
 }
 
 interface Added {
@@ -111,6 +132,9 @@ interface Added {
   streaming: boolean
   changed: boolean
   echoed: boolean
+  /** What the assistant said in full, up to what the user wrote in the app. */
+  words: string[]
+  user: boolean
 }
 
 const unsupported = (): Promise<never> =>
@@ -129,6 +153,8 @@ export class ExternalConnection implements AgentConnection {
   private readonly speed: number
   private timer: ReturnType<typeof setTimeout> | null = null
   private failures = 0
+  /** When all conversations were last looked at. */
+  private lookedAt = 0
   /** When the service last answered. */
   reachedAt: number | null = null
   private current: ExternalState | null = null
@@ -213,6 +239,9 @@ export class ExternalConnection implements AgentConnection {
       asked: new Set(),
       reading: Promise.resolve(),
       written: null,
+      settled: false,
+      compared: false,
+      changedAt: this.now(),
     })
     this.refresh(sessionId)
   }
@@ -245,6 +274,7 @@ export class ExternalConnection implements AgentConnection {
   /** Tries again now what would only be tried later. */
   retry(): void {
     this.failures = 0
+    this.lookedAt = 0
     this.identified = null
     this.schedule(0)
     for (const id of this.open.keys()) this.refresh(id)
@@ -269,6 +299,7 @@ export class ExternalConnection implements AgentConnection {
       streaming: false,
     }
     open.turn = turn
+    const entryId = lastSent(open.target.context().thread)
     client.watch?.(true)
     try {
       await this.identify()
@@ -281,7 +312,7 @@ export class ExternalConnection implements AgentConnection {
         })
       }
       turn.abort.signal.throwIfAborted()
-      await this.send(sessionId, open, turn, wanted, text, images)
+      await this.send(sessionId, open, turn, wanted, { text, images }, entryId)
       return await this.follow(sessionId, open, turn)
     } catch (error) {
       if (turn.cancelled || turn.abort.signal.aborted) return over('cancelled')
@@ -289,6 +320,11 @@ export class ExternalConnection implements AgentConnection {
       throw new AgentRequestError('agent_error', (error as Error).message)
     } finally {
       if (open.turn === turn) open.turn = null
+      const chat = this.options.chats.get(sessionId)
+      if (chat?.asking && !this.ended) {
+        chat.asking = false
+        this.options.chats.save()
+      }
       for (const ask of open.asks.values()) ask.abort()
       open.asks.clear()
       if (![...this.open.values()].some((one) => one.turn)) client.watch?.(false)
@@ -349,15 +385,20 @@ export class ExternalConnection implements AgentConnection {
     open: Open,
     turn: Turn,
     conversation: string | null,
-    text: string,
-    images: ExternalImage[],
+    message: { text: string; images: ExternalImage[] },
+    entryId: string | undefined,
   ): Promise<void> {
     const { chats, client } = this.options
-    const echo = { text: plain(text), ref: null as string | null, at: turn.at }
+    const echo: PendingEcho = {
+      text: plain(message.text),
+      ref: null,
+      at: turn.at,
+      ...(entryId ? { entryId } : {}),
+    }
     let chat = chats.get(sessionId)
     if (chat) chats.expect(chat, echo)
     try {
-      const sent = await client.send(conversation, { text, images })
+      const sent = await client.send(conversation, message)
       if (!chat) {
         chat = chats.open(sessionId, sent.conversation)
         chat.imported = true
@@ -365,9 +406,10 @@ export class ExternalConnection implements AgentConnection {
         const kettu = open.target.context().sessionIdFor(sessionId)
         if (kettu) this.options.started(kettu, sent.conversation)
       }
+      chat.asking = true
       echo.ref = sent.ref
       if (sent.messageId) {
-        chats.see(chat, sent.messageId)
+        chats.see(chat, sent.messageId, entryId)
         chat.pending = chat.pending.filter((one) => one !== echo)
         turn.arrived = true
       }
@@ -439,20 +481,32 @@ export class ExternalConnection implements AgentConnection {
       const chat = this.options.chats.get(sessionId)
       if (!chat) return none
       const { client } = this.options
+      const { imported } = chat
+      // Nothing of it was written before Kettu ended, so it is read as if for the first time.
+      if (!open.compared && open.target.context().thread.order.length === 0) chat.imported = false
       let read = await client.read(chat.conversation, chat.imported ? NEXT_READ : FIRST_READ)
       if (chat.imported && this.missesSome(chat, read)) {
         read = await client.read(chat.conversation, FIRST_READ)
       }
       this.reached()
       if (this.open.get(sessionId) !== open) return read
-      const added = await this.take(open, chat, read, turn)
+      const kettu = open.target.context().sessionIdFor(sessionId)
+      const added = await this.take(open, chat, read, turn, kettu)
+      if (added.changed) open.changedAt = this.now()
       if (turn) {
         if (added.changed) turn.changedAt = this.now()
         if (added.replied) turn.replied = true
         if (added.replied || added.echoed) turn.arrived = true
         turn.streaming = added.streaming
+        open.settled = true
+      } else if (kettu && imported && (added.changed || !open.settled)) {
+        const working = read.working ?? added.streaming
+        open.settled = !working
+        if (working) this.schedule()
+        this.options.heard?.(kettu, { words: added.words, user: added.user, working })
       }
-      this.ask(open, chat, read.asks, turn === null)
+      const once = kettu !== null && (this.options.onceOnly?.(kettu) ?? false)
+      this.ask(open, chat, read.asks, { idle: turn === null, once })
       return read
     }
     const next = open.reading.then(run, run)
@@ -474,12 +528,23 @@ export class ExternalConnection implements AgentConnection {
     chat: ExternalChat,
     read: ExternalRead,
     turn: Turn | null,
+    kettu: string | null,
   ): Promise<Added> {
     const { chats, client } = this.options
     const { target } = open
-    const added: Added = { replied: false, streaming: false, changed: false, echoed: false }
+    const added: Added = {
+      replied: false,
+      streaming: false,
+      changed: false,
+      echoed: false,
+      words: [],
+      user: false,
+    }
     const first = !chat.imported
+    const fresh = first && chat.seen.size === 0
     const known = new Set(chat.seen)
+    if (!open.compared) for (const id of lostMessages(target, chat, read)) known.delete(id)
+    open.compared = true
     const ids = new Set(read.messages.map((message) => message.id))
     const out: MapperOutput = { patches: [], effects: [] }
     let proactive = false
@@ -490,14 +555,24 @@ export class ExternalConnection implements AgentConnection {
       files--
       const seen = known.has(message.id)
       if (message.kind === 'user') answered = false
-      if (message.kind === 'user' && !seen && this.recognize(chat, message)) {
-        chats.see(chat, message.id)
-        added.echoed = true
-        continue
+      let sent = false
+      if (message.kind === 'user' && !seen) {
+        const echo = this.recognize(chat, message)
+        if (echo) added.echoed = true
+        if (echo && (!echo.entryId || holds(target, echo.entryId, true))) {
+          chats.see(chat, message.id, echo.entryId)
+          continue
+        }
+        sent = echo !== null || chat.entries.has(message.id)
       }
       const context = target.context()
-      const entryId = this.entryFor(open, message, ids)
+      const entryId = this.entryFor(open, chat, message, ids)
       const entry = context.thread.byId[entryId]
+      if (message.kind === 'user' && !seen && !entry && !sent) added.user = true
+      const unsaid = entry ? entry.kind === 'agent' && entry.streaming : !seen
+      if (message.kind === 'agent' && !message.streaming && unsaid && !added.user) {
+        if (message.text.trim()) added.words.push(message.text.trim())
+      }
       if (entry) {
         const changes = externalChanges(entry, message)
         if (changes) {
@@ -506,13 +581,18 @@ export class ExternalConnection implements AgentConnection {
           if (message.kind === 'agent') added.replied = true
         }
       } else if (!seen && !context.hasEntry?.(entryId)) {
-        const own = message.kind === 'agent' && (message.proactive || (answered && !turn && !first))
+        const own =
+          message.kind === 'agent' &&
+          (message.proactive || (answered && !turn && !first && !chat.asking))
         out.patches.push({
           op: 'entry.add',
           entry: await externalEntry(client, client.provider, message, {
             now: this.now(),
             proactive: own,
             readFiles: files < 0,
+            ...(sent && message.kind === 'user'
+              ? { sent: { from: this.options.sentFor?.(kettu ?? '', message.text) ?? null } }
+              : {}),
           }),
         })
         added.changed = true
@@ -526,17 +606,20 @@ export class ExternalConnection implements AgentConnection {
         } else if (open.written?.entryId === entryId) open.written = null
         if (seen) answered = true
       }
-      chats.see(chat, message.id)
+      if (sent) chat.entries.set(message.id, entryId)
+      chats.see(chat, message.id, entryId === entryIdOf(message.id) ? undefined : entryId)
     }
+    // One the assistant sent on its own is a turn of its own, which marks it unread and tells the
+    // user as the Bot's notifications say; so does an answer whose turn ended with Kettu.
+    const answers = chat.asking && added.replied && !(read.working ?? added.streaming)
+    const announce = !turn && !fresh && (answers || (proactive && this.options.receives()))
+    if (!turn && !(read.working ?? added.streaming)) chat.asking = false
     chat.imported = true
     if (added.changed || first) {
-      if (!first) chat.usedAt = this.now()
+      if (!fresh) chat.usedAt = this.now()
       chats.save()
     }
     if (out.patches.length === 0) return added
-    // One the assistant sent on its own is a turn of its own, which marks it unread and tells the
-    // user as the Bot's notifications say.
-    const announce = proactive && !turn && !first && this.options.receives()
     if (announce) {
       target.apply({ patches: [], effects: [{ kind: 'agentTurn', phase: 'started' }] })
     }
@@ -551,8 +634,15 @@ export class ExternalConnection implements AgentConnection {
   }
 
   /** The entry a message is; one that was still written may come back whole under another id. */
-  private entryFor(open: Open, message: ExternalMessage, ids: ReadonlySet<string>): string {
+  private entryFor(
+    open: Open,
+    chat: ExternalChat,
+    message: ExternalMessage,
+    ids: ReadonlySet<string>,
+  ): string {
     const id = entryIdOf(message.id)
+    const other = message.kind === 'user' ? undefined : chat.entries.get(message.id)
+    if (other) return other
     const { written } = open
     if (!written || message.kind !== 'agent') return id
     if (written.messageId === message.id) return written.entryId
@@ -564,20 +654,29 @@ export class ExternalConnection implements AgentConnection {
   }
 
   /** Whether this is a message sent from here, read back. */
-  private recognize(chat: ExternalChat, message: ExternalMessage & { kind: 'user' }): boolean {
+  private recognize(
+    chat: ExternalChat,
+    message: ExternalMessage & { kind: 'user' },
+  ): PendingEcho | null {
     const said = plain(message.text)
     const index = chat.pending.findIndex((one) =>
       one.ref && message.ref
         ? one.ref === message.ref
         : one.text === said || (one.text !== '' && said.startsWith(one.text)),
     )
-    if (index < 0) return false
-    chat.pending = chat.pending.filter((_, at) => at !== index)
-    return true
+    const echo = chat.pending[index]
+    if (!echo) return null
+    chat.pending = chat.pending.filter((one) => one !== echo)
+    return echo
   }
 
   /** Asks the user what the assistant waits for, and takes back what is no longer waited for. */
-  private ask(open: Open, chat: ExternalChat, asks: readonly ExternalAsk[], idle: boolean): void {
+  private ask(
+    open: Open,
+    chat: ExternalChat,
+    asks: readonly ExternalAsk[],
+    { idle, once }: { idle: boolean; once: boolean },
+  ): void {
     const waiting = new Set(asks.map((ask) => ask.id))
     for (const [id, abort] of open.asks) {
       if (waiting.has(id)) continue
@@ -591,7 +690,8 @@ export class ExternalConnection implements AgentConnection {
       const entryId = this.askEntry(target, ask.id)
       if (!entryId) continue
       open.asked.add(ask.id)
-      if (ask.options.length === 0) {
+      const options = once ? onceOptions(ask.options) : ask.options
+      if (options.length === 0) {
         const answerThere = { provider: client.provider }
         target.apply({
           patches: [
@@ -643,7 +743,7 @@ export class ExternalConnection implements AgentConnection {
               ],
               effects: [],
             },
-            options: ask.options.map((option) => ({
+            options: options.map((option) => ({
               id: option.id,
               name: option.name ?? OPTION_NAMES[option.kind],
               kind: option.kind,
@@ -738,11 +838,19 @@ export class ExternalConnection implements AgentConnection {
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
     if (this.ended) return
-    const pace = this.options.client.idlePollMs
+    const { idlePollMs, turnPollMs } = this.options.client
+    const working = this.failures === 0 && [...this.open.values()].some((one) => this.works(one))
+    const pace = working ? turnPollMs * 3 : idlePollMs
     const wait =
       ms ?? Math.min(pace * 2 ** Math.min(this.failures, 4), Math.max(pace, BACKOFF_MOST_MS))
     this.timer = setTimeout(() => void this.look(), this.scaled(wait))
     this.timer.unref()
+  }
+
+  /** An answer nobody waits for here, such as one whose turn a restart cut off. */
+  private works(open: Open): boolean {
+    const quiet = this.now() - open.changedAt
+    return !open.turn && !open.settled && quiet < this.scaled(SILENT_MS)
   }
 
   private async look(): Promise<void> {
@@ -756,9 +864,11 @@ export class ExternalConnection implements AgentConnection {
         .slice(0, WATCHED + 1)
       // Reading would only wake what sleeps, and nothing is said meanwhile.
       const asleep = this.current === 'ready' && ((await client.asleep?.()) ?? false)
+      const all = this.now() - this.lookedAt >= this.scaled(client.idlePollMs)
+      if (all) this.lookedAt = this.now()
       for (const [id, chat] of asleep ? [] : watched) {
         const open = this.open.get(id)
-        if (open?.turn) continue
+        if (open?.turn || (!all && !(open && this.works(open)))) continue
         if (open) await this.sync(id, open, null)
         else if (this.options.receives()) await this.peek(id, chat)
         if (this.ended) return

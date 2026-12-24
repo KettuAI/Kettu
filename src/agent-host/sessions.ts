@@ -678,6 +678,8 @@ import {
   type WorktreeRecord,
 } from './storage'
 import type { HeldItem, RunningSessionSnapshot, RunningSessionsFile } from './sessions/running-file'
+import { openThread, sendsKettuWords, tellsBotOfAsks } from './sessions/external-sessions'
+import { turnIsLater } from './sessions/last-turn-reasons'
 import { RunningTurns } from './sessions/running-turns'
 import { SUMMARY_RETRY_MS } from './outline-titles'
 import {
@@ -983,7 +985,7 @@ import {
   RETRY_CONTINUE_PROMPT,
   retryContinueFrom,
   CONTINUE_PROMPT,
-  isRecoverableInterruptedOrigin,
+  isRecoverable,
   interruptedResumePrompt,
   interruptedResumeFrom,
 } from './sessions/resume'
@@ -2298,7 +2300,8 @@ export class SessionManager {
 
   // Lookups.
 
-  readonly sessionOfAgent = (agentId: AgentId, id: string) => this.findByAcp(agentId, id)?.id ?? null
+  readonly sessionOfAgent = (agentId: AgentId, id: string) =>
+    this.findByAcp(agentId, id)?.id ?? null
 
   private findByAcp(agentId: AgentId, acpSessionId: string): SessionRecord | undefined {
     for (const live of this.live.values()) {
@@ -7375,7 +7378,8 @@ export class SessionManager {
       await this.tellWorktreeKept(sessionId, worktree.path, reason).catch(() => {})
       return 'kept'
     }
-    if (why === 'merged' && this.turnIsLater(sessionId, options)) return keep('turn')
+    const { lastTurn } = this.live.get(sessionId)?.record ?? record
+    if (why === 'merged' && turnIsLater(lastTurn, options)) return keep('turn')
     let state: WorktreeInspection & { others: string[] }
     try {
       state = await this.worktrees.inspectWorktree(sessionId)
@@ -7498,30 +7502,17 @@ export class SessionManager {
     }
   }
 
-  /** Whether the session's latest turn is another than the one its worktree is cleaned up after. */
-  private turnIsLater(
-    sessionId: string,
-    after: { turnEndedAt?: number; workEndedAt?: number },
-  ): boolean {
-    const live = this.live.get(sessionId)
-    const last = (live?.record ?? this.records.get(sessionId))?.lastTurn
-    if (after.turnEndedAt !== undefined && last && last.endedAt !== after.turnEndedAt) return true
-    if (after.workEndedAt === undefined || !last) return false
-    // Work is ended before its session is stopped, so what counts is when the turn started.
-    return last.endedAt - (last.workedMs ?? 0) > after.workEndedAt
-  }
-
   /**
    * What started a session's latest turn and its reply so far, for where a Bot chat's reply goes;
    * read at once, before a queued message starts the next turn. Null without a turn.
    */
   chatTurn(sessionId: string): ChatTurn | null {
-    const live = this.live.get(sessionId)
-    if (!live) return null
-    this.flushPatches(live)
-    const entries = threadEntries(live.thread)
-    return chatTurnOf(entries)
+    const thread = this.openThread(sessionId)
+    return thread && chatTurnOf(threadEntries(thread))
   }
+
+  readonly openThread = (id: string) =>
+    openThread(this.live.get(id), (live) => this.flushPatches(live))
 
   endedEmpty(sessionId: string): Promise<boolean> {
     return this.threadPages.endedEmpty(sessionId)
@@ -8477,6 +8468,8 @@ export class SessionManager {
     this.touch(live.id)
     this.persist(live)
     this.updateBadge()
+    // Its own chat tells the user already.
+    if (isExternalAgent(draft.workAgentId)) return entryId
     const permission = draft.permission!
     const work = this.records.get(draft.workSessionId)
     const notice = workRequestNotice(draft, permission, work ? workDir(work) : '')
@@ -19373,7 +19366,7 @@ export class SessionManager {
       if (resumed && !afterCleanIdleRelease && connection.readLatestTurnReplies) {
         await this.reconcileInterruptedTurn(live, connection)
       }
-      if (live.thread.order.length === 0) {
+      if (live.thread.order.length === 0 && !isExternalAgent(live.record.agentId)) {
         this.emit(live, [
           {
             op: 'entry.add',
@@ -30715,6 +30708,7 @@ export class SessionManager {
     const expectedAgentId = live.record.agentId
     // What goes to an account elsewhere is the user's own words, once: nothing added, no retry.
     const external = isExternalAgent(expectedAgentId)
+    if (sendsKettuWords(live, turn)) return this.endTurn(live, turn, 'cancelled', null)
     const expectedGeneration = live.handoffGeneration ?? 0
     const isSessionStale = (): boolean =>
       live.closing ||
@@ -38460,7 +38454,7 @@ export class SessionManager {
       }
       const entry = live.thread.byId[request.toolEntryId]
       const tool = entry?.kind === 'tool' ? entry : undefined
-      if (live.record.origin === 'bot_work') {
+      if (tellsBotOfAsks(live.record)) {
         // Notify the owning Bot before broadcasting the summary so BotManager tracks the
         // permission synchronously before `onLocalSessionUpdate` observes `awaiting_permission`.
         const createdPermission = tool?.permission
@@ -38544,7 +38538,7 @@ export class SessionManager {
     if (live.permissions.size === 0 && live.record.origin === 'task') {
       this.deps.task?.current?.waiting(live.id, false)
     }
-    if (live.record.origin === 'bot_work') {
+    if (tellsBotOfAsks(live.record)) {
       this.deps.botWorkPermissionSettled?.(live.id, requestId, result)
     }
     this.updateBadge()
@@ -39067,7 +39061,7 @@ export class SessionManager {
       if (live.permissions.size === 0 && live.record.origin === 'task') {
         this.deps.task?.current?.waiting(live.id, false)
       }
-      if (live.record.origin === 'bot_work') {
+      if (tellsBotOfAsks(live.record)) {
         this.deps.botWorkPermissionSettled?.(live.id, requestId, result)
       }
       this.updateBadge()
@@ -41017,6 +41011,8 @@ export class SessionManager {
   sessionInfo(sessionId: string): ToolSession | null {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
     if (!record || record.origin === 'subagent' || this.live.get(sessionId)?.prepared) return null
+    // The conversations of an account elsewhere are the user's, not other agents' to read.
+    if (isExternalAgent(record.agentId)) return null
     return this.toolSession(record)
   }
 
@@ -41053,9 +41049,9 @@ export class SessionManager {
 
   /** 一次性返回单会话摘要、最新回复、权限模式与模型选项（供跨机 sessions.toolInspect 使用）。 */
   async toolInspectSession(sessionId: string): Promise<RemoteSessionInspect> {
-    this.recordOf(sessionId)
+    const { agentId } = this.recordOf(sessionId)
     const live = this.live.get(sessionId)
-    if (live?.prepared) throw notFound(t('session.notFound'))
+    if (live?.prepared || isExternalAgent(agentId)) throw notFound(t('session.notFound'))
     const [lastReply, mode, choices] = await Promise.all([
       this.lastReply(sessionId),
       this.toolMode(sessionId),
@@ -46793,7 +46789,7 @@ export class SessionManager {
     for (const snapshot of this.activeRunningSnapshots()) {
       const record =
         this.live.get(snapshot.sessionId)?.record ?? this.records.get(snapshot.sessionId)
-      if (!record || !isRecoverableInterruptedOrigin(record.origin)) continue
+      if (!record || !isRecoverable(record)) continue
       out.push({
         sessionId: snapshot.sessionId,
         waitingForUser: snapshot.waitingForUser,
@@ -46871,7 +46867,7 @@ export class SessionManager {
       const record = this.records.get(sessionId)
       if (
         !record ||
-        !isRecoverableInterruptedOrigin(record.origin) ||
+        !isRecoverable(record) ||
         this.isArchived(record) ||
         this.isProjectArchived(record)
       ) {
@@ -46953,7 +46949,7 @@ export class SessionManager {
   ): Promise<{ resumed: boolean }> {
     this.assertRegistered(sessionId)
     const record = this.recordOf(sessionId)
-    if (!isRecoverableInterruptedOrigin(record.origin)) {
+    if (!isRecoverable(record)) {
       throw new HostError('restricted', t('session.subagent.noPrompt'))
     }
     this.refuseIfCannotSend(sessionId)

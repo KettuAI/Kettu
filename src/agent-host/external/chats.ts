@@ -15,6 +15,8 @@ export interface PendingEcho {
   text: string
   ref: string | null
   at: number
+  /** The thread's entry of it. */
+  entryId?: string
 }
 
 export interface ExternalChat {
@@ -23,8 +25,12 @@ export interface ExternalChat {
   /** Its messages up to now were read once, so what comes later is new. */
   imported: boolean
   seen: Set<string>
+  /** The entries whose id does not come from the message's own, by the message. */
+  entries: Map<string, string>
   pending: PendingEcho[]
   usedAt: number
+  /** What the user sent from here is still answered, also when Kettu ended meanwhile. */
+  asking: boolean
 }
 
 export class ExternalChats {
@@ -54,12 +60,25 @@ export class ExternalChats {
         conversation,
         imported: chat.imported === true,
         seen: new Set(seen.filter((one): one is string => typeof one === 'string')),
+        entries: new Map(
+          Object.entries(record(chat.entries)).filter(
+            (one): one is [string, string] => typeof one[1] === 'string',
+          ),
+        ),
         pending: list(chat.pending).flatMap((one) =>
           typeof one.text === 'string'
-            ? [{ text: one.text, ref: text(one.ref), at: time(one.at) ?? 0 }]
+            ? [
+                {
+                  text: one.text,
+                  ref: text(one.ref),
+                  at: time(one.at) ?? 0,
+                  ...(typeof one.entryId === 'string' ? { entryId: one.entryId } : {}),
+                },
+              ]
             : [],
         ),
         usedAt: time(chat.usedAt) ?? 0,
+        asking: chat.asking === true,
       })
     }
   }
@@ -75,8 +94,10 @@ export class ExternalChats {
       conversation,
       imported: false,
       seen: new Set(),
+      entries: new Map(),
       pending: [],
       usedAt: this.now(),
+      asking: false,
     }
     this.chats.set(id, chat)
     this.save()
@@ -92,10 +113,15 @@ export class ExternalChats {
     return [...this.chats].sort(([, a], [, b]) => b.usedAt - a.usedAt)
   }
 
-  see(chat: ExternalChat, id: string): void {
+  see(chat: ExternalChat, id: string, entryId?: string): void {
     chat.seen.delete(id)
     chat.seen.add(id)
-    while (chat.seen.size > SEEN) chat.seen.delete(chat.seen.values().next().value!)
+    if (entryId) chat.entries.set(id, entryId)
+    while (chat.seen.size > SEEN) {
+      const oldest = chat.seen.values().next().value!
+      chat.seen.delete(oldest)
+      chat.entries.delete(oldest)
+    }
   }
 
   expect(chat: ExternalChat, echo: PendingEcho): void {
@@ -111,7 +137,10 @@ export class ExternalChats {
       .then(() => {
         this.due = false
         const chats = Object.fromEntries(
-          [...this.chats].map(([id, chat]) => [id, { ...chat, seen: [...chat.seen] }]),
+          [...this.chats].map(([id, chat]) => [
+            id,
+            { ...chat, seen: [...chat.seen], entries: Object.fromEntries(chat.entries) },
+          ]),
         )
         return writeFileAtomic(this.file, JSON.stringify({ version: 1, chats }))
       })

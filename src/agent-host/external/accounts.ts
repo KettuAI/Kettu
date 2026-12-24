@@ -14,14 +14,14 @@ import {
   type ExternalState,
 } from '@shared/external-bots'
 import type { Platform } from '@shared/platform'
-import type { AgentId } from '@shared/thread'
+import type { AgentId, FromSession } from '@shared/thread'
 import type { AgentDefinition } from '../catalog'
 import type { HostedContext } from '../driver'
 import type { Env } from '../find-command'
 import { heldBack, type HarnessRule } from '../harness-manifest'
 import { writeFileAtomic } from '../storage'
 import { ExternalChats } from './chats'
-import { ExternalConnection } from './connection'
+import { ExternalConnection, type HeardSince } from './connection'
 import { CueApi } from './cue/api'
 import { CueClient } from './cue/client'
 import { DotsClient } from './dots/client'
@@ -71,6 +71,10 @@ export interface ExternalAccountsBots {
   wake(agentId: AgentId, id: string): void
   receives(agentId: AgentId): boolean
   changed(agentId: AgentId): void
+  /** See `ExternalConnectionOptions.heard`. */
+  heard(agentId: AgentId, sessionId: string, since: HeardSince): void
+  sentFor(sessionId: string, text: string): FromSession | null
+  onceOnly(sessionId: string): boolean
 }
 
 export interface ExternalAccountsDeps {
@@ -443,6 +447,9 @@ export class ExternalAccounts {
       wake: (id) => bots.wake(agentId, id),
       state: (state, detail) => this.tell(agentId, state, detail),
       receives: () => bots.receives(agentId),
+      heard: (sessionId, since) => bots.heard(agentId, sessionId, since),
+      sentFor: (sessionId, text) => bots.sentFor(sessionId, text),
+      onceOnly: (sessionId) => bots.onceOnly(sessionId),
     })
     const running = { client, connection }
     this.running.set(agentId, running)
@@ -504,8 +511,8 @@ export class ExternalAccounts {
   }
 
   private tell(agentId: AgentId, state: ExternalState, detail: string | null): void {
-    const known = this.state(agentId)
+    const known = this.states.get(agentId)
     this.states.set(agentId, { state, detail })
-    if (known.state !== state || known.detail !== detail) this.deps.bots.changed(agentId)
+    if (known?.state !== state || known.detail !== detail) this.deps.bots.changed(agentId)
   }
 }

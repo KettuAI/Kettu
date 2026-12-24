@@ -65,7 +65,10 @@ const services = {
         ]),
         talk(1500, 'Trip to Kyoto', [
           ['user', 'Find a quiet place to stay in Kyoto for three nights in April.'],
-          ['agent', 'Three that fit:\n\n1. **Sanjo House**, by the river\n2. **Oka Inn**, ten minutes from the station\n3. **Machiya Hana**, a whole house'],
+          [
+            'agent',
+            'Three that fit:\n\n1. **Sanjo House**, by the river\n2. **Oka Inn**, ten minutes from the station\n3. **Machiya Hana**, a whole house',
+          ],
         ]),
         talk(4000, 'Books to read', [
           ['user', 'Something short for the train.'],
@@ -148,7 +151,9 @@ function answer(place, text, service) {
     })
   } else later(wait, finish)
   if (/later/i.test(text)) {
-    later(wait + 12_000, () => add(place, 'agent', 'It is booked. The code is KX41.', { proactive: true }))
+    later(wait + 12_000, () =>
+      add(place, 'agent', 'It is booked. The code is KX41.', { proactive: true }),
+    )
   }
 }
 
@@ -221,13 +226,20 @@ function mused({ tool, args, account: key }) {
   if (tool === 'muse_raw') return museRaw(who, args)
   if (!place) return { ok: false, error: '404 not found' }
   if (tool === 'muse_send') {
-    sent.push({ service: 'muse', talk: place.title, text: args.message, images: args.images?.length ?? 0 })
+    sent.push({
+      service: 'muse',
+      talk: place.title,
+      text: args.message,
+      images: args.images?.length ?? 0,
+    })
     add(place, 'user', args.message)
     answer(place, args.message, 'muse')
     return { ok: true }
   }
   if (tool === 'muse_history') {
-    const events = place.messages.slice(-(args.limit ?? 50)).map((one, index) => museEvent(place, one, index))
+    const events = place.messages
+      .slice(-(args.limit ?? 50))
+      .map((one, index) => museEvent(place, one, index))
     return { ok: true, events }
   }
   return { ok: false, code: 'invalid_arguments', error: `No tool ${tool}` }
@@ -238,7 +250,11 @@ function museEvent(place, one, seq) {
   const payload = { message_id: one.id, session_id: place.id, content: one.text }
   if (one.from === 'user') return { ...base, event_name: 'message.user', payload }
   if (one.from === 'thought' || one.from === 'step') {
-    return { ...base, event_name: 'message.assistant', payload: { ...payload, channel: 'commentary' } }
+    return {
+      ...base,
+      event_name: 'message.assistant',
+      payload: { ...payload, channel: 'commentary' },
+    }
   }
   const metadata = { streaming: one.streaming === true, proactive: one.proactive === true }
   return { ...base, event_name: 'message.assistant', payload: { ...payload, metadata } }
@@ -277,7 +293,10 @@ function museRaw(who, { method, path_params: path, body }) {
 
 // cue's public API, by https://open.manus.ai/docs/v2.
 
-const cueFail = (status, code, message) => ({ status, body: { ok: false, error: { code, message } } })
+const cueFail = (status, code, message) => ({
+  status,
+  body: { ok: false, error: { code, message } },
+})
 const seconds = (ms) => String(Math.floor(ms / 1000))
 
 function cue(method, query, body, key) {
@@ -312,13 +331,22 @@ function cue(method, query, body, key) {
   if (method === 'task.sendMessage') {
     const { content } = body.message
     const words =
-      typeof content === 'string' ? content : content.find((part) => part.type === 'text')?.text ?? ''
+      typeof content === 'string'
+        ? content
+        : (content.find((part) => part.type === 'text')?.text ?? '')
     const images = typeof content === 'string' ? 0 : content.filter((p) => p.type === 'file').length
     sent.push({ service: 'cue', talk: place.title, text: words, images })
     add(place, 'user', words)
     if (/subtask/i.test(words)) {
-      const task = { id: randomUUID(), title: 'Compare the five offers', created_at: seconds(now() + 1500) }
-      place.subtasks = [...(place.subtasks ?? []), { ...task, status: 'running', task_url: 'https://manus.im/app' }]
+      const task = {
+        id: randomUUID(),
+        title: 'Compare the five offers',
+        created_at: seconds(now() + 1500),
+      }
+      place.subtasks = [
+        ...(place.subtasks ?? []),
+        { ...task, status: 'running', task_url: 'https://manus.im/app' },
+      ]
       later(6000, () => (place.subtasks.at(-1).status = 'stopped'))
     }
     answer(place, words, 'cue')
@@ -348,7 +376,11 @@ function cueEvent(one) {
     return { ...base, type: 'tool_used', tool_used: used }
   }
   const text = one.streaming ? '' : content
-  return { ...base, type: 'assistant_message', assistant_message: { content: text, attachments: [] } }
+  return {
+    ...base,
+    type: 'assistant_message',
+    assistant_message: { content: text, attachments: [] },
+  }
 }
 
 function cueStatus(place) {
@@ -406,7 +438,9 @@ function dots(method, path, query, body, token) {
   }
   if (path === `${room}/messages`) {
     const before = query.get('before')
-    const end = before ? place.messages.findIndex((one) => one.id === before) : place.messages.length
+    const end = before
+      ? place.messages.findIndex((one) => one.id === before)
+      : place.messages.length
     const start = Math.max(0, end - Number(query.get('limit') ?? 32))
     const items = place.messages.slice(start, end).flatMap((one) => dotItem(one, key))
     return ok({ items, prev_cursor: start > 0 ? place.messages[start].id : null })
@@ -488,7 +522,7 @@ function control(order) {
   else if (order.do === 'account') service.next = order.account
   else if (order.do === 'say' || order.do === 'user') {
     const who = service.accounts[order.account ?? Object.keys(service.accounts)[0]]
-    const place = who.talks.find((one) => one.title === (order.talk ?? 'Main'))
+    const place = who.talks.find((one) => [one.id, one.title].includes(order.talk ?? 'Main'))
     const from = order.do === 'say' ? 'agent' : 'user'
     add(place, from, order.text, from === 'agent' ? { proactive: true } : {})
   }

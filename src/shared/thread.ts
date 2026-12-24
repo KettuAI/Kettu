@@ -35,7 +35,7 @@ import {
   type BotTurnAccess,
 } from './bot-channel-roles'
 import { isBotReplyFile, type BotReplyFile } from './bot-reply-files'
-import type { FromExternalApp } from './external-bots'
+import { parseFromExternalJob, type FromExternalApp, type FromExternalJob } from './external-bots'
 import { parseFromChannel, type FromChannel } from './from-channel'
 import type { Platform } from './platform'
 import type { PluginItemRef } from './plugin-item-ref'
@@ -756,6 +756,8 @@ export interface FromSession {
   bot?: FromBot
   /** Set on Kettu's report of a job handed to a Bot: what came back, drawn as a card. */
   handoff?: FromHandoff
+  /** Set on a job handed to an external Bot, whose account got these words as they are. */
+  job?: FromExternalJob
   /**
    * Set on a message Kettu itself sent to a Bot's session about its work, such as the wake for a
    * work session's request or the prompt that resumes cut-off work: drawn as an event line from
@@ -989,6 +991,8 @@ export interface FromHandoff {
   result: string | null
   tookMs: number
   files?: FromHandoffFile[]
+  /** Sent by the Bot on its own after the job's answer had gone back. */
+  later?: true
 }
 
 /** The most files one hand-off brings back. */
@@ -1042,6 +1046,7 @@ function parseFromHandoff(value: unknown): FromHandoff | undefined {
     result: typeof raw.result === 'string' ? raw.result : null,
     tookMs: typeof raw.tookMs === 'number' && Number.isFinite(raw.tookMs) ? raw.tookMs : 0,
     ...(files.length > 0 ? { files } : {}),
+    ...(raw.later === true ? { later: true as const } : {}),
   }
 }
 
@@ -1134,6 +1139,7 @@ export function parseFromSession(value: unknown): FromSession | undefined {
   const hostName =
     typeof raw.hostName === 'string' && raw.hostName.trim() !== '' ? raw.hostName : undefined
   const handoff = parseFromHandoff(raw.handoff)
+  const job = parseFromExternalJob(raw.job)
   const event = parseFromKettuEvent(raw.event)
   const askedIn = parseAskedIn(raw.askedIn)
   return {
@@ -1145,6 +1151,7 @@ export function parseFromSession(value: unknown): FromSession | undefined {
     ...(ended ? { ended } : {}),
     ...(bot ? { bot } : {}),
     ...(handoff ? { handoff } : {}),
+    ...(job ? { job } : {}),
     ...(event ? { event } : {}),
     ...(raw.outside === true ? { outside: true as const } : {}),
     ...(isWebhookCallId(raw.webhookCall) ? { webhookCall: raw.webhookCall } : {}),

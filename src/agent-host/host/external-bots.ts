@@ -58,6 +58,9 @@ export class HostExternalBots {
         wake: (agentId, id) => bots().wake(agentId, id),
         receives: (agentId) => bots().receives(agentId),
         changed: (agentId) => bots().changed(agentId),
+        heard: (agentId, sessionId, since) => bots().heard(agentId, sessionId, since),
+        sentFor: (sessionId, text) => bots().sentFor(sessionId, text),
+        onceOnly: (sessionId) => bots().onceOnly(sessionId),
       },
       fetch: network.fetch,
       socket: async (url) => {

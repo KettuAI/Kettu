@@ -3,6 +3,7 @@
 
 import type { ExternalProvider } from '@shared/agents'
 import type { ExternalAbilities, ExternalConversation } from '@shared/external-bots'
+import type { PermissionKind } from '@shared/thread'
 
 /** The account's own conversation, which every service has one of. */
 export const MAIN_CONVERSATION = 'main'
@@ -168,4 +169,10 @@ export const IMAGE_TYPES: Readonly<Record<string, string>> = {
   'image/jpeg': '.jpg',
   'image/webp': '.webp',
   'image/gif': '.gif',
+}
+
+/** The answers that count for one request alone, where the service offers them. */
+export function onceOptions<T extends { kind: PermissionKind }>(options: readonly T[]): T[] {
+  const once = options.filter(({ kind }) => kind === 'allow_once' || kind === 'reject_once')
+  return once.some(({ kind }) => kind === 'allow_once') ? once : [...options]
 }

@@ -2,6 +2,7 @@
 // one of the account's conversations; which one is kept on the chat, and nowhere else.
 
 import type { AgentId } from '@shared/agents'
+import type { FromSession } from '@shared/thread'
 import {
   botChats,
   isBotDefaultCandidate,
@@ -24,6 +25,8 @@ import {
   isExternalAgent,
   type ExternalBotChanges,
   type ExternalBotState,
+  type ExternalChatJob,
+  type ExternalChatRef,
   type ExternalConnectRequest,
   type ExternalConversation,
   type ExternalConversationList,
@@ -32,16 +35,16 @@ import { cutText } from '@shared/whole-text'
 import { HostError, invalidParams, notFound } from '../errors'
 import type { ExternalAccount, ExternalAccounts, ExternalAccountsBots } from '../external/accounts'
 import type { ExternalConnectingBots } from '../external/connecting'
+import type { HeardSince } from '../external/connection'
 import { externalErrorKind } from '../external/types'
 import { t } from '../i18n'
 import type { BotManagerDeps } from './manager-deps'
 import { makeId } from './chat-text'
+import { ExternalJobs, withoutAllowed, type ExternalJobsHost } from './external-jobs'
 
-export interface ExternalBotsHost {
+export interface ExternalBotsHost extends ExternalJobsHost {
   deps: Pick<BotManagerDeps, 'sessions' | 'log' | 'external'>
-  bots: ReadonlyMap<string, Bot>
   load(): Promise<void>
-  now(): number
   handleTaken(handle: string): boolean
   /** The sessions of the Bot's chats some client shows now. */
   shownSessions(botId: string): string[]
@@ -78,8 +81,17 @@ export function assertMayLeave(bot: Bot): void {
 export class ExternalBots implements ExternalAccountsBots, ExternalConnectingBots {
   /** The conversations as the service last named them, by Bot. */
   private readonly listed = new Map<string, ExternalConversation[]>()
+  readonly jobs: ExternalJobs
 
-  constructor(private readonly host: ExternalBotsHost) {}
+  constructor(private readonly host: ExternalBotsHost) {
+    this.jobs = new ExternalJobs(host, {
+      state: (bot) => this.accounts.state(bot.agentId).state,
+      openFor: (bot, title) => this.openFor(bot, title),
+      setJob: (botId, chatId, job) => this.keep(botId, chatId, (known) => ({ ...known, job })),
+      change: (botId, change) => host.change(botId, change),
+      attach: (sessionId) => this.attach(sessionId),
+    })
+  }
 
   // What the accounts ask.
 
@@ -108,10 +120,26 @@ export class ExternalBots implements ExternalAccountsBots, ExternalConnectingBot
     return bot !== undefined && !bot.paused && !bot.external?.receiveOff
   }
 
+  heard(agentId: AgentId, sessionId: string, since: HeardSince): void {
+    if (!this.find(agentId)) return
+    this.jobs.heard(sessionId, since).catch((error: unknown) => {
+      this.host.deps.log('warn', `What came was not sent on: ${(error as Error).message}`)
+    })
+  }
+
+  sentFor(sessionId: string, text: string): FromSession | null {
+    return this.jobs.sentFor(sessionId, text)
+  }
+
+  onceOnly(sessionId: string): boolean {
+    return this.jobs.onceOnly(sessionId)
+  }
+
   changed(agentId: AgentId): void {
     const bot = this.find(agentId)
     if (!bot) return
     if (this.accounts.state(agentId).state === 'ready') {
+      this.jobs.reachable(bot.id)
       for (const sessionId of this.host.shownSessions(bot.id)) this.attach(sessionId)
     }
     void this.host.emit(bot).catch(() => {})
@@ -242,12 +270,11 @@ export class ExternalBots implements ExternalAccountsBots, ExternalConnectingBot
       chat = this.newChatFor(conversation, title)
     }
     const { id } = chat
-    const external = { id: conversation }
     await this.host.change(botId, (now) => {
       const known = botChats(now).find((one) => one.id === id) ?? chat
       return known.external && known.sessionId
         ? now
-        : this.host.withChat(now, { ...known, external })
+        : this.host.withChat(now, { ...known, external: { ...known.external, id: conversation } })
     })
     bot = this.botWith(botId)
     if (isBotDefaultChat(bot, { id })) await this.host.openMain(botId)
@@ -287,17 +314,13 @@ export class ExternalBots implements ExternalAccountsBots, ExternalConnectingBot
     const view = await this.host.change(botId, (bot) => {
       const external = { ...bot.external! }
       const next: Bot = { ...bot, external, updatedAt: this.host.now() }
+      if (revokeHandoff !== undefined) return withoutAllowed(next, revokeHandoff)
       if (receive === false) external.receiveOff = true
       else if (receive) delete external.receiveOff
       if (color !== undefined) {
         if (color === null) delete external.color
         else external.color = color
         next.avatar = externalAvatar(external.provider, color ?? undefined)
-      }
-      if (revokeHandoff !== undefined) {
-        const left = (external.handoffAllowed ?? []).filter((id) => id !== revokeHandoff)
-        if (left.length > 0) external.handoffAllowed = left
-        else delete external.handoffAllowed
       }
       return next
     })
@@ -318,6 +341,7 @@ export class ExternalBots implements ExternalAccountsBots, ExternalConnectingBot
   /** The Bot is gone: its sign-in and the copies of its conversations go too. */
   async removed(bot: Bot): Promise<void> {
     this.listed.delete(bot.id)
+    await this.jobs.forget(bot.id)
     if (bot.external) await this.host.deps.external?.remove(bot.agentId)
   }
 
@@ -356,16 +380,37 @@ export class ExternalBots implements ExternalAccountsBots, ExternalConnectingBot
     }
   }
 
+  /** The session a job goes to: the main conversation's, or that of a new one named `title`. */
+  private async openFor(bot: Bot, title: string | null): Promise<string> {
+    if (title !== null) {
+      const chat = this.newChatFor(null, title)
+      await this.host.change(bot.id, (now) => this.host.withChat(now, chat))
+      return this.host.openChat(bot.id, chat.id)
+    }
+    const { chatId } = await this.open(bot.id, EXTERNAL_MAIN)
+    const chat = botChats(this.botWith(bot.id)).find((one) => one.id === chatId)
+    if (!chat?.sessionId) throw new HostError('unavailable', `${bot.name} has no open conversation`)
+    return chat.sessionId
+  }
+
   /** Keeps on the chat which conversation it is. */
-  private name(botId: string, chatId: string, conversation: string | null): void {
-    void this.host
-      .change(botId, (bot) => {
-        const chat = botChats(bot).find((one) => one.id === chatId)
-        return chat ? this.host.withChat(bot, { ...chat, external: { id: conversation } }) : bot
-      })
-      .catch((error: unknown) => {
-        this.host.deps.log('warn', `A conversation was not kept: ${(error as Error).message}`)
-      })
+  private name(botId: string, chatId: string, id: string | null): void {
+    this.keep(botId, chatId, (known) => ({ ...known, id })).catch((error: unknown) => {
+      this.host.deps.log('warn', `A conversation was not kept: ${(error as Error).message}`)
+    })
+  }
+
+  private async keep(
+    botId: string,
+    chatId: string,
+    change: (known: ExternalChatRef) => { id: string | null; job?: ExternalChatJob | null },
+  ): Promise<void> {
+    await this.host.change(botId, (bot) => {
+      const chat = botChats(bot).find((one) => one.id === chatId)
+      if (!chat) return bot
+      const { id, job } = change(chat.external ?? { id: conversationOfChat(bot, chat) })
+      return this.host.withChat(bot, { ...chat, external: { id, ...(job ? { job } : {}) } })
+    })
   }
 
   private attach(sessionId: string): void {

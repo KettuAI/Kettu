@@ -2930,7 +2930,19 @@
     "external": {
       "noWork": "{{name}} 是另一个服务里的账号，不能在这里跑任务。可以给它发消息，或者把活交给它。",
       "staysHere": "{{name}} 只能在这台电脑上连着它自己的账号。想用别的账号，再连一个就行。",
-      "noNewChat": "这个账号没有别的对话能从 Kettu 里打开。"
+      "noNewChat": "这个账号没有别的对话能从 Kettu 里打开。",
+      "job": {
+        "paused": "{{name}} 已暂停，现在不收消息。",
+        "signedOut": "{{name}} 要重新登录后才能收消息，请在 Kettu 里重新登录。",
+        "unreachable": "现在连不上 {{name}}，过一会儿再试。",
+        "textOnly": "目前只能把文字交给 {{name}}。",
+        "files": "它做好的文件留在账号里：{{names}}",
+        "takenBack": "还没发出去就被撤回了。",
+        "stopped": "用户停止了它。",
+        "wentOn": "用户在那段对话里接着聊了，回复留在那边。",
+        "closed": "还没等到回复，那段对话就关掉了。",
+        "noAnswer": "一直没有等到回复。"
+      }
     },
     "mainChat": "主对话",
     "handoff": {

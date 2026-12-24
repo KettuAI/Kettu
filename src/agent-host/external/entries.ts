@@ -2,7 +2,13 @@
 // the message's own, so one read twice is never shown twice.
 
 import type { ExternalProvider } from '@shared/external-bots'
-import type { ContentRef, EntryChanges, ThreadEntry, UserContent } from '@shared/thread'
+import type {
+  ContentRef,
+  EntryChanges,
+  FromSession,
+  ThreadEntry,
+  UserContent,
+} from '@shared/thread'
 import type { ExternalClient, ExternalFile, ExternalMessage } from './types'
 
 const INLINE_FILE = 12 * 1024 * 1024
@@ -36,7 +42,13 @@ export async function externalEntry(
   client: ExternalClient,
   provider: ExternalProvider,
   message: ExternalMessage,
-  options: { now: number; proactive: boolean; readFiles: boolean },
+  options: {
+    now: number
+    proactive: boolean
+    readFiles: boolean
+    /** The user's message was sent from here, for the job `from` tells of. */
+    sent?: { from: FromSession | null }
+  },
 ): Promise<ThreadEntry> {
   const id = entryIdOf(message.id)
   const at = message.at ?? options.now
@@ -67,7 +79,9 @@ export async function externalEntry(
       ...files.map((ref): UserContent => ({ type: 'ref', ref })),
       ...(message.text.trim() ? [{ type: 'text' as const, text: message.text }] : []),
     ]
-    return { kind: 'user', id, content, at, external: { provider } }
+    const { sent } = options
+    if (!sent) return { kind: 'user', id, content, at, external: { provider } }
+    return { kind: 'user', id, content, at, ...(sent.from ? { from: sent.from } : {}) }
   }
   return {
     kind: 'agent',

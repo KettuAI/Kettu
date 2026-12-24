@@ -43,6 +43,7 @@ import type {
   FromDevice,
   FromSession,
   SlashCommand,
+  ThreadState,
   ToolEntry,
   UserContent,
 } from '@shared/thread'
@@ -215,6 +216,11 @@ export interface BotSessionBridge {
   readLatestReply(sessionId: string): Promise<string | null>
   /** What started a chat session's latest turn and its reply, read before the next turn starts. */
   chatTurn?(sessionId: string): ChatTurn | null
+  /** The thread of an open session as it stands; null for one that is closed. */
+  openThread?(sessionId: string): ThreadState | null
+  /** The agent of a session and its name, for what the session hands to a Bot. */
+  sessionAgent?(sessionId: string): AgentId | null
+  sessionAgentName?(sessionId: string): string | null
   /** Whether the agent gave nothing in a local session's latest ended turn. */
   endedEmpty?(sessionId: string): Promise<boolean>
   /**
@@ -657,8 +663,10 @@ export interface BotHandoffParams {
   mode?: string
   /** The user's own @handle, which goes to the main chat; an agent's hand-off is a job of its own. */
   byUser?: boolean
-  /** The owner said yes to the card of an agent's hand-off of work that may only read. */
+  /** The owner said yes to the card of an agent's hand-off. */
   allowedByOwner?: true
+  /** The owner said yes for good to this Bot's jobs for an external Bot. */
+  allowedAlways?: true
 }
 
 export interface BotHandoffStarted {

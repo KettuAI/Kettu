@@ -12,14 +12,14 @@ import { ALREADY_ANSWERED, type Project, type SessionSummary } from '@shared/age
 import {
   harnessOf,
   isAgentId,
+  isExternalAgent,
   isFullAccessMode,
   isUnrestrictedSandboxMode,
   START_MODE_CHARS,
   type AgentId,
 } from '@shared/agents'
 import { BOT_HANDOFF_TEXT_LIMIT } from '@shared/bot-handoff'
-import {
-} from '@shared/avatar-packs'
+import {} from '@shared/avatar-packs'
 import type { RoutineWaitReason } from '@shared/routine-wait'
 import { settledWithin } from '../agent-manager/timings'
 import { AvatarPackStore } from './avatar-packs'
@@ -465,6 +465,7 @@ import { WorkStall } from './work-stall'
 import { BotAvatars } from './bot-avatars'
 import { BotGroups } from './bot-groups'
 import { assertKeepsAccount, assertRunsWork, ExternalBots } from './external'
+import type { ExternalJobSource } from './external-jobs'
 import { BotMoves } from './bot-moves'
 import { isOpenBotRequest } from './bot-records'
 import type { BotRequestStart } from './records/calls'
@@ -913,6 +914,17 @@ export class BotManager {
       openMain: (botId) => this.ensureMainSession(botId, undefined, { autoTitle: false }),
       openChat: (botId, chatId) => this.ensureChatSession(botId, chatId, undefined, undefined),
       restoreChat: (botId, chatId) => this.restoreChat(botId, chatId),
+      handoffs: this.handoffs,
+      mainTurns: this.mainTurns,
+      saveHandoffs: () => this.persistHandoffs(),
+      handoffChanged: (record) => this.emitHandoffBots(record),
+      settle: (record, status, summary, report) =>
+        this.settleHandoff(record, status, summary, true, report),
+      isMainChat: (sessionId) => this.botIdOfMainSession(sessionId) !== null,
+      workEnded: (sessionId) => {
+        const work = this.workRequestOf(sessionId)
+        return !!work && (work.archivedAt !== null || BOT_TERMINAL_STATUSES.has(work.status))
+      },
     })
     this.channels = new BotChannelManager({
       userDataPath: deps.userDataPath,
@@ -2068,6 +2080,7 @@ export class BotManager {
   onMainUserMessage(sessionId: string): void {
     const botId = this.botIdOfChat(sessionId)
     if (botId) {
+      void this.external.jobs.clear(sessionId).catch(() => {})
       this.resetUnattendedRounds(botId, 'zero')
       this.unattendedLimitNoticed.delete(botId)
       this.recordBotWork(botId)
@@ -4260,7 +4273,14 @@ export class BotManager {
       status: 'running',
       createdAt: record.createdAt,
       endedAt: null,
+      ...this.handoffChat(record),
     }
+  }
+
+  private handoffChat({ botId, chatSessionId }: BotHandoffRecord): { chatId?: string } {
+    const bot = chatSessionId ? this.bots.get(botId) : undefined
+    const chat = bot && botChatOfSession(bot, chatSessionId)
+    return chat ? { chatId: chat.id } : {}
   }
 
   /**
@@ -5809,6 +5829,7 @@ export class BotManager {
 
   /** Called when a local or remote Bot work session pauses on a permission, question, plan, or elicitation. */
   onWorkPermissionRequested(snapshot: BotWorkPermissionSnapshot): Promise<void> {
+    if (isExternalAgent(snapshot.agentId)) return this.external.jobs.requested(snapshot)
     const key = workPermissionKey(snapshot.workSessionId, snapshot.requestId)
     if (this.settledWorkPermissions.has(key) || this.workPermissions.has(key)) {
       return Promise.resolve()
@@ -6232,6 +6253,8 @@ export class BotManager {
     answer: BotWorkPermissionAnswer,
     device?: FromDevice,
   ): Promise<NonNullable<ToolEntry['permissionResult']>> {
+    const outside = this.external.jobs.answer(chatSessionId, requestId, answer, device)
+    if (outside) return outside
     if (this.answeringWorkPermissions.has(requestId)) {
       throw this.alreadyAnsweredError(this.answeringWorkPermissions.get(requestId) ?? null)
     }
@@ -6288,6 +6311,7 @@ export class BotManager {
     result: NonNullable<ToolEntry['permissionResult']>,
   ): Promise<void> {
     const key = workPermissionKey(workSessionId, requestId)
+    this.external.jobs.settled(requestId, result)
     this.deferredWorkPermissionSettlements.delete(key)
     this.rememberSettledWorkPermission(key)
     const inFlight = this.settlingWorkPermissions.get(key)
@@ -8134,7 +8158,7 @@ export class BotManager {
       this.notifyShownSessionsDiff(beforeShown, [sessionId])
       await this.moveChatCardsToMain(botId, sessionId)
       await this.channelReplies.dropChat(botId, sessionId)
-      if (wasDefault || this.mainTurns.has(sessionId)) {
+      if (wasDefault || this.mainTurns.has(sessionId) || this.external.jobs.has(sessionId)) {
         await this.handleMainSessionResetForHandoffs(botId, sessionId)
       }
     } else {
@@ -8215,7 +8239,7 @@ export class BotManager {
     if (this.disposed || !this.bots.has(botId)) return true
     await this.channelReplies.dropChat(botId, sessionId)
     if (this.disposed || !this.bots.has(botId)) return true
-    if (wasDefault || this.mainTurns.has(sessionId)) {
+    if (wasDefault || this.mainTurns.has(sessionId) || this.external.jobs.has(sessionId)) {
       await this.handleMainSessionResetForHandoffs(botId, sessionId)
       if (this.disposed || !this.bots.has(botId)) return true
     }
@@ -8274,7 +8298,7 @@ export class BotManager {
       } finally {
         this.retiringMainSessions.delete(sessionId)
       }
-      if (wasDefault || this.mainTurns.has(sessionId)) {
+      if (wasDefault || this.mainTurns.has(sessionId) || this.external.jobs.has(sessionId)) {
         await this.handleMainSessionResetForHandoffs(botId, sessionId)
       }
       this.notifyShownSessionsDiff(beforeShown, [sessionId])
@@ -8346,9 +8370,7 @@ export class BotManager {
 
   /** 判断某条 Bot 对话是否满足自动生成/同步标题资格：未归档、非外部渠道且未手动重命名的个人对话。 */
   private isAutoTitleEligibleChat(chat: BotChat | null | undefined): chat is BotChat {
-    return Boolean(
-      chat && isBotDefaultCandidate(chat) && !chat.titleManuallySet && !chat.external,
-    )
+    return Boolean(chat && isBotDefaultCandidate(chat) && !chat.titleManuallySet && !chat.external)
   }
 
   /**
@@ -8933,6 +8955,7 @@ export class BotManager {
         )
       }
     }
+    if (bot.external) this.external.jobs.assertTakes(bot)
     if (!params.byUser && bot.paused) {
       throw new HostError(
         'conflict',
@@ -8940,7 +8963,7 @@ export class BotManager {
       )
     }
     let requestedMode: string | undefined
-    if (params.mode !== undefined) {
+    if (params.mode !== undefined && !bot.external) {
       const trimmedMode = typeof params.mode === 'string' ? params.mode.trim() : ''
       if (!trimmedMode || trimmedMode.length > START_MODE_CHARS) {
         throw invalidParams(
@@ -8957,13 +8980,41 @@ export class BotManager {
     return { bot, trail, requestedMode }
   }
 
+  /** What an external Bot's jobs go by of the session one comes from. */
+  private jobSource(
+    bot: Bot,
+    sessionId: string,
+    trail: ReturnType<BotManager['handoffTrailOf']>,
+  ): ExternalJobSource {
+    const fromChat = this.botIdOfChat(sessionId) !== null
+    const work = fromChat ? undefined : this.findRequestBySession(sessionId)
+    const open = work && work.archivedAt === null && !BOT_TERMINAL_STATUSES.has(work.status)
+    const parent = fromChat ? this.activeHandoffOf(sessionId) : undefined
+    return {
+      fromBotId: trail.botId,
+      fromChat,
+      chain: [...trail.chain, bot.id],
+      origin: trail.origin,
+      outside: trail.origin === 'outside' || this.outsideLevelOf(sessionId) !== null,
+      ...(open ? { sourceRequestId: work.id } : {}),
+      ...(parent ? { parentHandoffId: parent.id } : {}),
+    }
+  }
+
   /**
    * The card the owner answers before an agent's hand-off starts, for work from outside that may
-   * only read; null when it needs none. Throws what the hand-off itself would.
+   * only read and for a job that leaves for an account elsewhere; null when it needs none. Throws
+   * what the hand-off itself would.
    */
   async handoffAsk(params: BotHandoffParams): Promise<BotTargetAccessCardDraft | null> {
     const { bot, trail } = await this.admitHandoff(params)
     const from = trail.botId === null ? undefined : this.bots.get(trail.botId)
+    if (bot.external) {
+      const external = this.external.jobs.asks(bot, this.jobSource(bot, params.sessionId, trail))
+      const name = this.deps.sessions.sessionAgentName?.(params.sessionId) ?? ''
+      const giver = from ?? { id: '', name, handle: '' }
+      return external ? handoffCard(giver, bot, params, this.deps.platform, external) : null
+    }
     if (!from || this.outsideLevelOf(params.sessionId) !== 'read') return null
     return handoffCard(from, bot, params, this.deps.platform)
   }
@@ -8982,6 +9033,10 @@ export class BotManager {
   handoff(params: BotHandoffParams): Promise<BotHandoffStarted>
   async handoff(params: BotHandoffParams): Promise<BotHandoffStarted> {
     const { bot, trail, requestedMode } = await this.admitHandoff(params)
+    if (bot.external) {
+      const source = this.jobSource(bot, params.sessionId, trail)
+      return this.external.jobs.start(bot, params, source)
+    }
     const outsideLevel = params.allowedByOwner ? 'read' : this.outsideLevelOf(params.sessionId)
     if (outsideLevel === 'read' && !params.byUser && !params.allowedByOwner) {
       throw new HostError(
@@ -9234,6 +9289,7 @@ export class BotManager {
 
   /** Whether a hand-off runs as work of its own rather than in the receiving Bot's main chat. */
   private isWorkHandoff(record: BotHandoffRecord): boolean {
+    if (record.chatSessionId) return true
     return record.requestId !== undefined || this.startingHandoffs.has(record.id)
   }
 
@@ -14668,7 +14724,7 @@ export class BotManager {
     if (this.disposed || !this.bots.has(botId)) return
     await this.channelReplies.dropChat(botId, sessionId)
     if (this.disposed || !this.bots.has(botId)) return
-    if (wasDefault || this.mainTurns.has(sessionId)) {
+    if (wasDefault || this.mainTurns.has(sessionId) || this.external.jobs.has(sessionId)) {
       await this.handleMainSessionResetForHandoffs(botId, sessionId)
       if (this.disposed || !this.bots.has(botId)) return
     }
@@ -14715,6 +14771,9 @@ export class BotManager {
   }): Promise<void> {
     if (!this.loaded) return
     if (this.awayWorkOf(update.sessionId)) await this.recallWorkOf(update.sessionId)
+    void this.external.jobs
+      .check(update.sessionId, update.lastTurnReason)
+      .catch((error: unknown) => this.deps.log('warn', `A job was not settled: ${String(error)}`))
     const mainBotId = this.botIdOfMainSession(update.sessionId)
     const chatBotId = mainBotId ? null : this.botIdOfChat(update.sessionId)
     if (chatBotId) {
@@ -19333,7 +19392,10 @@ export class BotManager {
     botId: string,
     sessionId: string | null,
   ): Promise<void> {
-    if (sessionId) this.mainTurns.drop(sessionId)
+    if (sessionId) {
+      this.mainTurns.drop(sessionId)
+      await this.external.jobs.closed(sessionId)
+    }
     // Jobs handed over through the tools run in sessions of their own, untouched by the chat.
     const matching = [...this.handoffs.values()].filter(
       (h) => h.botId === botId && !this.isWorkHandoff(h) && !this.mainTurns.answering(h.id),
@@ -19427,6 +19489,10 @@ export class BotManager {
       if (!bot) {
         await this.settleHandoff(handoff, 'failed', 'The target Bot no longer exists.', false)
         dirty = true
+        continue
+      }
+      if (handoff.chatSessionId) {
+        await this.external.jobs.loaded(handoff)
         continue
       }
       // The chat whose turn was to answer it, whichever is the main one by now.

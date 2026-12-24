@@ -2951,7 +2951,19 @@
     "external": {
       "noWork": "{{name}} is an account at another service, so it can’t run work here. Send it a message or hand it a job instead.",
       "staysHere": "{{name}} stays connected to its account on this computer. To use another account, connect that one as well.",
-      "noNewChat": "This account has no other conversations that can be opened from Kettu."
+      "noNewChat": "This account has no other conversations that can be opened from Kettu.",
+      "job": {
+        "paused": "{{name}} is paused, so it takes no messages now.",
+        "signedOut": "{{name}} has to be signed in to again before it takes anything. The user does that in Kettu.",
+        "unreachable": "{{name}} can’t be reached right now. Try again later.",
+        "textOnly": "Only text can be handed to {{name}} for now.",
+        "files": "Files it made, which stay in the account: {{names}}",
+        "takenBack": "It was taken back before it was sent.",
+        "stopped": "The user stopped it.",
+        "wentOn": "The user went on in that conversation, so its answer stays there.",
+        "closed": "Its conversation was closed before the answer came.",
+        "noAnswer": "No answer came."
+      }
     },
     "mainChat": "Main chat",
     "handoff": {
