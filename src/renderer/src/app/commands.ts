@@ -152,6 +152,7 @@ export function useAppCommands(): void {
           isRemoteHostListed: hostListed,
           isRemoteHostListsFailed: hostListsFailed,
           isRemoteHostTasksSettled: (hostId) => Boolean(tasks.remoteSettled[hostId]),
+          isRemoteHostTasksFailed: (hostId) => hostId in tasks.remoteErrors,
           canHydrateSession: hostSupportsArchivedLazy,
         }
       },

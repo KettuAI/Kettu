@@ -543,6 +543,8 @@ export interface Query extends AsyncIterable<SdkMessage> {
   getContextUsage(options?: { detail?: 'summary' | 'full' }): Promise<ContextUsageAnswer>
   accountInfo(): Promise<AccountInfo>
   stopTask(taskId: string): Promise<void>
+  /** Takes back a message Claude Code has not read, by its uuid; false when it is too late. */
+  cancelAsyncMessage?(uuid: string): Promise<boolean>
   /** Present in the SDK Kettu pins, though not in its published types. */
   getTaskOutput?(taskId: string): Promise<{
     output: string

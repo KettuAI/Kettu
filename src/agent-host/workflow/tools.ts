@@ -1584,7 +1584,7 @@ export class WorkflowTools {
       ? `${taskDetail.permission.effective} (${taskDetail.permission.source})`
       : 'inherit'
     const lines = [
-      `Task "${view.title}" (id: ${view.id}, workflow: ${view.workflowName} [${view.workflowId}], status: ${view.status}, permission: ${permLabel})`,
+      `Task "${view.title}" (id: ${view.id}, workflow: ${view.workflowName} [${view.workflowId}], status: ${view.status}${view.needsYou && !view.running ? ', stopped until the user acts' : ''}, permission: ${permLabel})`,
       'Steps:',
       ...steps.map((step) => {
         const meta = [

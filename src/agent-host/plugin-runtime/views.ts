@@ -10,6 +10,7 @@ import {
   viewTrigger,
   type PluginActionDecl,
   type PluginActionRunRequest,
+  type PluginAsker,
   type PluginViewActionInput,
   type PluginViewActionRequest,
   type PluginViewActionResult,
@@ -51,6 +52,7 @@ export interface PluginViewsDeps {
   views(pluginId: string): PluginViewDecl[]
   /** The Search actions of a plugin that is installed and on; none for one that is off. */
   actions(pluginId: string): PluginActionDecl[]
+  /** The language set on this host, for an app that did not say its own, and for no app. */
   locale(): Locale
   log(level: 'info' | 'warn', message: string): void
   /**
@@ -163,9 +165,10 @@ export class PluginViews {
     pluginId: string,
     viewId: string,
     params: PluginViewParams,
-    input: PluginViewDataInput = {},
+    input: PluginViewDataInput & PluginAsker = {},
     reader?: ViewReader,
   ): Promise<PluginViewResult> {
+    const { locale = this.deps.locale() } = input
     const decls = this.deps.views(pluginId)
     const asks = decls.find((view) => view.id === viewId)
     if (asks?.kind === 'custom' && reader?.drawsFrames) return this.page(pluginId, asks)
@@ -178,7 +181,7 @@ export class PluginViews {
     const request: PluginViewDataRequest = {
       view: decl.id,
       params,
-      locale: this.deps.locale(),
+      locale,
       ...(await this.context(pluginId, input)),
       ...subject,
       ...(input.tables ? { tables: input.tables } : {}),
@@ -194,7 +197,7 @@ export class PluginViews {
     }
     try {
       const view = await this.content(pluginId, decl, answer, check, input.known)
-      const drawn = reader?.drawsPages === false ? plainView(view, this.deps.locale()) : view
+      const drawn = reader?.drawsPages === false ? plainView(view, locale) : view
       return { ok: true, view: decl === asks ? drawn : { ...drawn, standsIn: true } }
     } catch (error) {
       if (!(error instanceof ViewDataError)) throw error
@@ -263,7 +266,7 @@ export class PluginViews {
     viewId: string,
     params: PluginViewParams,
     input: PluginViewActionInput,
-    place: PluginViewPlace = {},
+    place: PluginViewPlace & PluginAsker = {},
   ): Promise<PluginViewActionResult> {
     const decls = this.deps.views(pluginId)
     const decl = this.standIn(decls, viewId)
@@ -273,7 +276,7 @@ export class PluginViews {
     const request: PluginViewActionRequest = {
       view: decl.id,
       params,
-      locale: this.deps.locale(),
+      locale: place.locale ?? this.deps.locale(),
       ...(await this.context(pluginId, place)),
       ...subject,
       action: input.action,
@@ -306,14 +309,14 @@ export class PluginViews {
   async run(
     pluginId: string,
     actionId: string,
-    place: PluginViewPlace = {},
+    place: PluginViewPlace & PluginAsker = {},
   ): Promise<PluginViewActionResult> {
     if (!this.deps.actions(pluginId).some((action) => action.id === actionId)) {
       return { ok: false, error: { code: 'not_found' } }
     }
     const request: PluginActionRunRequest = {
       action: actionId,
-      locale: this.deps.locale(),
+      locale: place.locale ?? this.deps.locale(),
       ...(await this.context(pluginId, place)),
     }
     const asked = await this.ask(pluginId, actionTrigger(actionId), 'action.run', request, 'action')

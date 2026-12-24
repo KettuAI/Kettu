@@ -94,5 +94,5 @@ p {
 }
 .also,
 .why {
-  color: var(--primary-foreground);
+  color: var(--text-secondary);
 }

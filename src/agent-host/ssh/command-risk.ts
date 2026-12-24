@@ -1,0 +1,403 @@
+// Which commands always ask before they run on an SSH server: those that delete system or personal
+// folders, wipe a disk, stop the machine, open its firewall or change who may sign in, and those
+// that cannot be read with certainty. A command is judged by its words, as a shell splits them.
+
+import type { HighRiskMatch } from '@shared/ssh-vault'
+import { parseShellCommand, type ParsedClause } from '../acp/agy-auto-policy'
+import { ENV_ASSIGN } from '../acp/agy-shell-variables'
+
+const LABELS = {
+  destructive_rm: 'Recursive deletion (rm -rf)',
+  disk_wipe: 'Filesystem format or raw disk write (mkfs/dd/shred/wipefs)',
+  host_power: 'Host reboot or shutdown',
+  firewall_reset: 'Firewall flush or disable',
+  ssh_lockout: 'SSH daemon or authorized_keys modification',
+  remote_pipe_shell: 'Unreviewed remote script piped to shell',
+  unclear_command: 'Command that cannot be read with certainty',
+} as const
+type RiskId = keyof typeof LABELS
+
+/** What the text alone tells. The words below add to these and never take one away. */
+const TEXT_RULES: readonly (readonly [RiskId, RegExp])[] = [
+  [
+    'destructive_rm',
+    // An option is read up to its first r or f, so that there is one way to read many of them.
+    /(?:^|[;&|]\s*|sudo\s+)rm\s+(?:-[^\srf]*[rf]\S*\s+)+(?:\/(?:$|\s|\*|etc|var|usr|bin|sbin|lib|boot|root|home|opt|srv)\b|~|\$HOME)/i,
+  ],
+  [
+    'disk_wipe',
+    /(?:^|[;&|]\s*|sudo\s+)(?:mkfs(?:\.[a-z0-9]+)?|wipefs|shred)\b|\bdd\b[^\n]*\bof=\/dev\//i,
+  ],
+  [
+    'host_power',
+    /(?:^|[;&|]\s*|sudo\s+)(?:reboot|shutdown|poweroff|halt|init\s+[06]|systemctl\s+(?:reboot|poweroff|halt))\b/i,
+  ],
+  [
+    'firewall_reset',
+    /(?:iptables|ip6tables)\s+[^\n]*(?:-F|--flush|-X)|ufw\s+disable|nft\s+flush\s+ruleset/i,
+  ],
+  ['ssh_lockout', /\/etc\/ssh\/|authorized_keys|\b(?:passwd|usermod|visudo|chpasswd)\b/i],
+  [
+    'remote_pipe_shell',
+    /\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|python3?)\b|base64\s+(?:-d|--decode)\s*\|\s*(?:sudo\s+)?(?:sh|bash)/i,
+  ],
+]
+const SIGN_IN_FILES = TEXT_RULES.find(([id]) => id === 'ssh_lockout')![1]
+
+/** Words of the shell's own grammar that a command may follow. */
+const KEYWORDS = new Set(['!', 'if', 'then', 'elif', 'else', 'while', 'until', 'do', 'time'])
+/** Commands that run the one named after their own options. */
+const WRAPPERS = new Set(
+  (
+    'sudo doas su runuser env nohup nice ionice chrt taskset time timeout command builtin exec ' +
+    'stdbuf setsid xargs parallel busybox toybox chroot nsenter unshare systemd-run flock watch ' +
+    'strace caffeinate noglob nocorrect eval trap ssh'
+  ).split(' '),
+)
+/** Values a wrapper's options and arguments may take before the command it runs. */
+const WRAPPER_VALUES = 3
+const SHELLS = new Set('sh bash zsh dash ash ksh mksh fish csh tcsh'.split(' '))
+const INTERPRETER = /^(?:python|perl|ruby|node|php)[\d.]*$/
+const DELETES = new Set(['rm', 'grm', 'srm'])
+/** Tools whose own `rm` deletes something of theirs. */
+const OWN_RM = new Set(
+  (
+    'docker podman nerdctl compose container volume network image git hg svn npm pnpm yarn s3 ' +
+    'kubectl'
+  ).split(' '),
+)
+
+/** Folders of the system itself, at any depth. */
+const SYSTEM = new Set(
+  'etc usr bin sbin lib lib32 lib64 libx32 boot dev proc sys run nix system library'.split(' '),
+)
+/** Folders that hold the data of the system, its services and its users. */
+const SHARED = new Set('var root home opt srv snap users applications volumes'.split(' '))
+
+/** An expansion or a pattern, whose result the text does not show. */
+const EXPANDS = /[$`*?[{]/
+/** Whether what a word stands for is not in the text; `[` is a command of its own. */
+const expands = (word: string): boolean => EXPANDS.test(word) && !/^\[\[?$/.test(word)
+/** A name that a pattern alone makes, such as `*` or `.*`: everything in its folder. */
+const everything = (name: string): boolean => {
+  const bare = name.replace(/\[[^\]]*\]/g, '*')
+  return /[*?]/.test(bare) && /^[*?.{},]+$/.test(bare)
+}
+
+const MAX_DEPTH = 8
+const MAX_FOLDERS = 8
+const MAX_NAMES = 64
+
+/** A folder: from the root, from the user's home, or from one the text does not tell. */
+interface Place {
+  from: '/' | '~' | '?'
+  names: readonly string[]
+  /** `..` led out of the home, or out of the folder the text does not tell. */
+  left?: boolean
+}
+
+function walk(start: Place, path: string): Place {
+  const names = [...start.names]
+  let left = start.left
+  for (const name of path.split('/')) {
+    if (name === '' || name === '.') continue
+    if (name !== '..') names.push(name)
+    else if (names.pop() === undefined && start.from !== '/') left = true
+  }
+  // macOS keeps /etc, /var and /tmp in /private.
+  if (start.from === '/' && names.length > 1 && names[0]!.toLowerCase() === 'private') names.shift()
+  return { from: start.from, names, ...(left ? { left } : {}) }
+}
+
+/** The folder a path starts from when it names one itself. */
+function resolveNamed(path: string): Place | null {
+  if (path.startsWith('/')) return walk({ from: '/', names: [] }, path)
+  const home = /^(?:~[^/]*|\$HOME\b|\$\{HOME[^}]*\})/i.exec(path)
+  return home ? walk({ from: '~', names: [] }, path.slice(home[0].length)) : null
+}
+
+const inside = (names: readonly string[], folders: ReadonlySet<string>): boolean =>
+  names.length > 0 && folders.has(names[0]!.toLowerCase())
+
+/** Whether deleting a place named in full deletes a system or personal folder, or part of one. */
+const protectedPlace = ({ from, names }: Place): boolean =>
+  from === '~' ||
+  names.length === 0 ||
+  names[0]!.toLowerCase() === 'private' ||
+  EXPANDS.test(names[0]!) ||
+  inside(names, SYSTEM) ||
+  inside(names, SHARED)
+
+/**
+ * The same for a path relative to `folder`. One plainly named inside a folder of the user's or of
+ * a service is ordinary work; the folder itself, or everything in it, is not.
+ */
+function protectedFrom(folder: Place, path: string): boolean {
+  const { from, names, left } = walk(folder, path)
+  const around = names.every((name, i) => name === folder.names[i])
+  const all =
+    around ||
+    (names.length > folder.names.length &&
+      names.slice(folder.names.length).every(everything) &&
+      folder.names.every((name, i) => name === names[i]))
+  if (from === '?') return !left && all
+  if (from === '~') return left === true || (all && names.every(everything))
+  if (names.length === 0 || EXPANDS.test(names[0]!) || inside(names, SYSTEM)) return true
+  if (!inside(names, SHARED)) return false
+  return all || names.length === 1 || (names.length === 2 && names[0]!.toLowerCase() !== 'root')
+}
+
+const baseName = (word: string): string => word.slice(word.lastIndexOf('/') + 1).toLowerCase()
+
+/**
+ * Where in its words a clause may name the command it runs: the first one past assignments and
+ * keywords, and past a wrapper the next few, since its options may take values.
+ */
+function commandsIn(words: readonly string[]): number[] {
+  const found: number[] = []
+  let left = 1
+  for (let i = 0; i < words.length && left > 0; i++) {
+    const word = words[i]!
+    if (ENV_ASSIGN.test(word) || (found.length === 0 && KEYWORDS.has(word))) continue
+    if (found.length > 0 && word.startsWith('-')) continue
+    found.push(i)
+    left = WRAPPERS.has(baseName(word)) ? WRAPPER_VALUES : left - 1
+  }
+  return found
+}
+
+/**
+ * How surely a text is run: it is the command, or handed to a shell; it is given to something that
+ * may run it; or it is only a text, which is searched for deletions alone.
+ */
+type Certainty = 'sure' | 'likely' | 'text'
+
+class Reading {
+  readonly found = new Set<RiskId>()
+  unclear = false
+  /** The folders a clause may run in. */
+  private folders: Place[]
+  /** Where it still runs if the last `cd` failed. */
+  private fallback: Place[] = []
+
+  constructor(cwd: string | undefined) {
+    const home: Place = { from: '~', names: [] }
+    this.folders = [cwd ? (resolveNamed(cwd) ?? this.from(home, cwd)) : home]
+  }
+
+  private from(folder: Place, path: string): Place {
+    const to = walk(folder, path)
+    return /^[$`]/.test(path) || to.names.length > MAX_NAMES ? { from: '?', names: [] } : to
+  }
+
+  read(text: string, certainty: Certainty, depth = 0): void {
+    if (depth > MAX_DEPTH) {
+      this.unclear = true
+      return
+    }
+    // Joined and spaced as the shell does before it splits words.
+    const plain = text
+      .replace(/\\\r?\n/g, '')
+      .replace(/\$(?:IFS\b|\{IFS[^}]*\})/g, ' ')
+      .replace(/(^|\s)\{(?=[^\s{}]*\})/g, '$1\\{')
+    const { clauses, substitutions, unparseable, hasHiddenExpansion } = parseShellCommand(plain)
+    if (
+      certainty === 'sure' &&
+      (unparseable || (hasHiddenExpansion && substitutions.length === 0))
+    ) {
+      this.unclear = true
+    }
+    const names = clauses.map(({ words }) => {
+      const at = commandsIn(words)
+      return { at, names: at.map((i) => baseName(words[i]!)) }
+    })
+    const shells = names.some((clause) => clause.names.some((name) => SHELLS.has(name)))
+    let fetched = false
+    clauses.forEach((clause, i) => {
+      const { at, names: named } = names[i]!
+      if (!clause.pipedFromPrev) fetched = false
+      if (fetched && named.some((name) => SHELLS.has(name) || INTERPRETER.test(name))) {
+        this.found.add('remote_pipe_shell')
+      }
+      fetched ||= fetches(named, clause.words)
+      this.clause(clause, at, named, certainty)
+      this.nested(plain, clause, named, shells, depth)
+    })
+    for (const inner of substitutions) this.read(inner, certainty, depth + 1)
+    if (shells && substitutions.some((inner) => /\b(?:curl|wget)\b/i.test(inner))) {
+      this.found.add('remote_pipe_shell')
+    }
+  }
+
+  private clause(clause: ParsedClause, at: number[], names: string[], certainty: Certainty): void {
+    const { words } = clause
+    this.settleFolders(clause, names[0])
+    // What the first command is, or the one a wrapper runs, must be readable.
+    const lead = names.findIndex((name) => !WRAPPERS.has(name))
+    if (certainty === 'sure' && lead >= 0 && expands(names[lead]!)) this.unclear = true
+
+    this.deletion(words, at, names)
+    if (certainty === 'text') return
+    names.forEach((name, i) => {
+      const risk = commandRisk(name, words.slice(at[i]! + 1))
+      if (risk) this.found.add(risk)
+    })
+    if (SIGN_IN_FILES.test([...words, ...clause.writeRedirects].join(' '))) {
+      this.found.add('ssh_lockout')
+    }
+    if (names[0] === 'cd' || names[0] === 'pushd' || names[0] === 'popd') {
+      this.enter(names[0], words.slice(at[0]! + 1))
+    }
+  }
+
+  /** What a clause of `text` hands to another shell, or that would be a command if something ran it. */
+  private nested(
+    text: string,
+    clause: ParsedClause,
+    names: string[],
+    shells: boolean,
+    depth: number,
+  ): void {
+    const likely = shells || names.some((name) => WRAPPERS.has(name)) ? 'likely' : 'text'
+    const shell = names.some((name) => SHELLS.has(name) || name === 'su' || name === 'runuser')
+    const code = shell ? clause.words.findIndex((word) => /^-[a-z]*c$/i.test(word)) + 1 : 0
+    clause.words.forEach((word, i) => {
+      if (code > 0 && i === code) this.read(word, 'sure', depth + 1)
+      else if (names[0] === 'eval' && i > 0) this.read(word, 'sure', depth + 1)
+      else if (/\s/.test(word) && word !== text) {
+        this.read(word.replace(ENV_ASSIGN, ''), likely, depth + 1)
+      }
+    })
+    for (const given of clause.readRedirects) {
+      if (/\s/.test(given)) this.read(given, likely, depth + 1)
+    }
+    if (shells && clause.heredocBody !== null) this.read(clause.heredocBody, 'sure', depth + 1)
+  }
+
+  /** Whether the clause deletes, recursively or by force, something it must not without asking. */
+  private deletion(words: readonly string[], at: number[], names: string[]): void {
+    const bases = words.map(baseName)
+    let index = bases.findIndex((name) => DELETES.has(name))
+    const known = index >= 0
+    if (!known) index = bases.findIndex(expands)
+    if (index < 0) return
+    const found = words.findIndex((word, i) => i < index && baseName(word) === 'find')
+    // Another command's own `rm`, such as Docker's, or a word that could stand for one.
+    const own =
+      known &&
+      (at.includes(index) || found >= 0) &&
+      !(OWN_RM.has(bases[index - 1] ?? '') && !words[index - 2]?.startsWith('-'))
+
+    const args = words.slice(index + 1)
+    const forced = args.some((arg) =>
+      known
+        ? /^(?:-[^-]*[rf]|--[rf])/i.test(arg)
+        : /^(?:-[rfvidpxw]*[rf][rfvidpxw]*|--(?:rec|for)[a-z]*)$/i.test(arg),
+    )
+    // A variable may hold the options, which matters for a folder that the text does name.
+    const maybe = own && args.some((arg) => /^(?:\$\w+|\$\{\w+\}|\$\(.*|`.*|\{.+)$/s.test(arg))
+    if (!forced && !maybe) return
+    let targets = args.filter((arg) => !arg.startsWith('-') && arg !== '+' && arg !== ';')
+    if (found >= 0 && targets.includes('{}')) {
+      const rest = words.slice(found + 1)
+      const end = rest.findIndex((word) => /^[-(!]/.test(word))
+      targets = [...targets.filter((arg) => arg !== '{}'), ...rest.slice(0, Math.max(end, 0))]
+      // What it finds lies in these folders, and is seldom the folder itself.
+      if (targets.some((path) => /^[$`]/.test(path) || this.protects(path, false))) {
+        this.found.add('destructive_rm')
+      }
+      return
+    }
+    const fed = own && forced && names.some((name) => name === 'xargs' || name === 'parallel')
+    if (fed || targets.some((path) => this.protects(path, own && forced)))
+      this.found.add('destructive_rm')
+  }
+
+  private protects(path: string, own: boolean): boolean {
+    const named = resolveNamed(path)
+    if (named) return protectedPlace(named)
+    if (!own) return false
+    // What a variable or a substitution at its start stands for is not in the text.
+    const inHere = /^(?:\$PWD\b|\$\{PWD\})\/?/.exec(path)
+    if (!inHere && /^(?:[$`]|\{.*[/~$`])/.test(path)) return true
+    const relative = inHere ? path.slice(inHere[0].length) : path
+    return this.folders.some((folder) => protectedFrom(folder, relative))
+  }
+
+  private enter(name: string, args: readonly string[]): void {
+    const path = args.find((arg) => !/^-./.test(arg))
+    this.fallback = this.folders
+    if (name === 'popd' || path === '-' || (name === 'pushd' && path === undefined)) {
+      this.folders = [{ from: '?', names: [] }]
+      return
+    }
+    const to = path ?? '~'
+    const named = resolveNamed(to)
+    this.folders = named ? [named] : this.folders.map((folder) => this.from(folder, to))
+  }
+
+  /** After a `cd` that may have failed, what follows also runs where it was. */
+  private settleFolders({ operator }: ParsedClause, name: string | undefined): void {
+    if (this.fallback.length === 0 || operator === '&&' || operator === '|') return
+    if (operator !== '||' || (name !== 'exit' && name !== 'return')) {
+      const known = new Set(this.folders.map((folder) => JSON.stringify(folder)))
+      const more = this.fallback.filter((folder) => !known.has(JSON.stringify(folder)))
+      this.folders = [...this.folders, ...more]
+      if (this.folders.length > MAX_FOLDERS) {
+        this.folders.length = MAX_FOLDERS
+        this.unclear = true
+      }
+    }
+    this.fallback = []
+  }
+}
+
+const fetches = (names: readonly string[], words: readonly string[]): boolean =>
+  names.some(
+    (name) =>
+      name === 'curl' ||
+      name === 'wget' ||
+      (name === 'base64' && words.some((word) => /^(?:-[a-z]*d|--d)/i.test(word))),
+  )
+
+/** The other risks a command's name and arguments tell. */
+function commandRisk(name: string, args: readonly string[]): RiskId | null {
+  if (/^(?:mkfs(?:\..+)?|wipefs|shred)$/.test(name)) return 'disk_wipe'
+  if (name === 'dd') return args.some((arg) => /^of=\/+dev\//i.test(arg)) ? 'disk_wipe' : null
+  if (/^(?:reboot|shutdown|poweroff|halt)$/.test(name)) return 'host_power'
+  if (name === 'init' || name === 'telinit') {
+    return args.some((arg) => arg === '0' || arg === '6') ? 'host_power' : null
+  }
+  if (name === 'systemctl') {
+    return args.some((arg) => /^(?:reboot|poweroff|halt|kexec)$/i.test(arg)) ? 'host_power' : null
+  }
+  if (/^ip6?tables(?:-legacy|-nft)?$/.test(name)) {
+    return args.some((arg) => /^(?:-[FX]|--flush|--delete-chain)/.test(arg))
+      ? 'firewall_reset'
+      : null
+  }
+  if (name === 'ufw') {
+    return args.some((arg) => /^(?:disable|reset)$/i.test(arg)) ? 'firewall_reset' : null
+  }
+  if (name === 'nft') return /flush\s+ruleset/i.test(args.join(' ')) ? 'firewall_reset' : null
+  return null
+}
+
+/**
+ * The risks that make a command ask before it runs, even on a standard server. `cwd` is the folder
+ * it was asked to run in; without one it runs in the user's home.
+ */
+export function detectHighRiskSshCommand(command: string, cwd?: string): HighRiskMatch[] {
+  const reading = new Reading(cwd)
+  try {
+    reading.read(command, 'sure')
+  } catch {
+    // Nested deeper than can be followed.
+    reading.unclear = true
+  }
+  for (const [id, pattern] of TEXT_RULES) if (pattern.test(command)) reading.found.add(id)
+  if (reading.unclear && reading.found.size === 0) reading.found.add('unclear_command')
+  return (Object.keys(LABELS) as RiskId[])
+    .filter((id) => reading.found.has(id))
+    .map((id) => ({ id, label: LABELS[id] }))
+}

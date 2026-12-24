@@ -12,10 +12,11 @@ export const hostSystem = {
     stop: (id) => powerSaveBlocker.stop(id),
     isStarted: (id) => powerSaveBlocker.isStarted(id),
   } satisfies DisplaySleepBlocker,
-  isScreenLocked: async (): Promise<boolean> =>
-    process.platform === 'darwin'
-      ? isMacScreenLocked()
-      : powerMonitor.getSystemIdleState(1) === 'locked',
+  isScreenLocked: async (): Promise<boolean | null> => {
+    if (process.platform === 'darwin') return isMacScreenLocked()
+    const state = powerMonitor.getSystemIdleState(1)
+    return state === 'unknown' ? null : state === 'locked'
+  },
 }
 
 /** Has `changed` called as the OS session is locked and unlocked. */

@@ -74,6 +74,7 @@ import { useConnectionStore } from '@renderer/stores/connection'
 import { usePluginNames } from '@renderer/stores/plugin-names'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { taskGone } from '@renderer/stores/task-absence'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { resetTocWidth, setTocWidth, useTocWidth } from '@renderer/stores/toc-width'
 import { getUnsavedGuardSnapshot } from '@renderer/stores/unsaved-guard'
@@ -2131,7 +2132,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const backTaskOk = useTasksStore((s) => {
     if (!showBackButton || mainBack?.kind !== 'task') return true
     const task = s.summaries[mainBack.taskId]
-    return task ? !task.archivedAt : !s.loaded
+    return task ? !task.archivedAt : !taskGone(mainBack.taskId)
   })
   const canReturnBack =
     showBackButton &&
