@@ -79,6 +79,7 @@
   },
   "line": {
     "run": "Run {{command}}",
+    "runUnsaid": "Run a command",
     "read": "Read {{path}}",
     "edit": "Edit {{path}}",
     "delete": "Delete {{path}}",
@@ -148,6 +149,12 @@
       "deny": "Deny",
       "allowOnce": "Allow once",
       "allowAlways": "Always allow"
+    },
+    "agentSays": "The agent says: {{words}}",
+    "notWhole": {
+      "missing": "{{title}} · the agent did not say what",
+      "hidden": "{{title}} · holds characters that do not show",
+      "part": "{{title}} · not all of it shows here"
     }
   },
   "notice": {

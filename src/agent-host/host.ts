@@ -311,7 +311,7 @@ import { statOutsidePath } from './outside-path'
 import { FilesWatches } from './files-watch'
 import { HostFsService } from './host-fs'
 import { HtmlPreviews } from './html-preview'
-import { buildHostActivitySnapshot } from './live-activity'
+import { LiveActivityReport } from './live-activity'
 import { MediaService } from './media'
 import { MemoryService } from './memory/service'
 import { isMemoryToolName } from './memory/tools'
@@ -510,6 +510,7 @@ import {
 } from './attachments'
 import { RoutinesManager } from './routines/manager'
 import { routineBots } from './host/routine-bots'
+import { routineSessions, runViewed } from './host/routine-sessions'
 import { AutoFixService } from './autofix/service'
 import { taskWorktreeRemoval } from './workflow/branch-worktrees'
 import { TaskEngine, type TaskSessionHooksRef, type WrittenDocument } from './workflow/engine'
@@ -1350,7 +1351,7 @@ export class AgentHost {
   private lastProcesses = '[]'
   private sentFolders: string | null = null
   private activityTimer: NodeJS.Timeout | null = null
-  private lastActivityJson = ''
+  private readonly activityReport = new LiveActivityReport()
   private liveActivityEnabled: boolean
   private stopping: Promise<void> | null = null
   private readonly stopStorageWatch: () => void
@@ -4185,7 +4186,10 @@ export class AgentHost {
           this.scheduleActivity()
           void this.bots.onSessionSeen(sessionId)
         },
-        viewed: (sessionId) => void this.bots.onSessionViewed(sessionId),
+        viewed: (sessionId) => {
+          void this.bots.onSessionViewed(sessionId)
+          void runViewed(this.routines, this.sessions, sessionId)
+        },
         busy: (counts) => options.send({ type: 'host:busy-changed', ...counts }),
         subagentEnded: () => options.send({ type: 'host:sound', scenario: 'subtask' }),
         completed: () => void this.star.turnCompleted(),
@@ -4202,20 +4206,7 @@ export class AgentHost {
       userDataPath: options.userDataPath,
       file: routinesFile(options.userDataPath, log),
       threads: this.threads,
-      sessions: {
-        createRun: async (params) => {
-          if (params.worktree || params.bot) await this.env.ready()
-          return this.sessions.createRun(params)
-        },
-        cancel: (sessionId) => this.sessions.cancel(sessionId),
-        delete: (sessionId) => this.sessions.delete(sessionId),
-        has: (sessionId) => this.sessions.has(sessionId),
-        runHold: (sessionId) => this.sessions.runRetention.hold(sessionId),
-        settledRunHold: (sessionId) => this.sessions.runRetention.settledHold(sessionId),
-        isUnreadable: (sessionId) => this.sessions.isUnreadable(sessionId),
-        summary: (sessionId) =>
-          this.sessions.has(sessionId) ? this.sessions.summary(sessionId) : null,
-      },
+      sessions: routineSessions(this.sessions, () => this.env.ready()),
       agents: {
         limits: (agentId) => this.agents.limitsOf(agentId),
         modelOption: (agentId) =>
@@ -10346,7 +10337,7 @@ export class AgentHost {
         clearTimeout(this.activityTimer)
         this.activityTimer = null
       }
-      this.lastActivityJson = ''
+      this.activityReport.reset()
       return
     }
     this.reportActivity()
@@ -10367,17 +10358,14 @@ export class AgentHost {
     const now = Date.now()
     // 保持 `sessions.activitySummaries()` 对 `origin === 'task'` 的过滤边界不变，
     // 在实时活动快照层按整个工作流任务聚合，并按需读取本机活跃步骤会话的实时摘要。
-    const activity = buildHostActivitySnapshot({
+    const activity = this.activityReport.next({
       now,
       sessions: this.sessions.activitySummaries(now),
       tasks: this.tasks.activityViews(now),
       stepSessionSummary: (sessionId) =>
         this.sessions.has(sessionId) ? this.sessions.summary(sessionId) : null,
     })
-    const json = JSON.stringify(activity)
-    if (json === this.lastActivityJson) return
-    this.lastActivityJson = json
-    this.options.send({ type: 'host:live-activity', activity })
+    if (activity) this.options.send({ type: 'host:live-activity', activity })
   }
 
   /** The state files, by what a quit's log calls them; writing one again when idle costs nothing. */

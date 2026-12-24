@@ -594,9 +594,12 @@ function SessionBody({
 
   return (
     <LinkSessionContext value={sessionId}>
+      {/* Its size never comes from what it holds, so a change in the thread is laid out from here and
+          not from the window down. Once the board's width had been read in container units, that
+          restyled the whole thread for every word that changed. */}
       <div
         ref={sessionRootRef}
-        className="ks-session relative flex h-full min-h-0 flex-col"
+        className="ks-session relative flex h-full min-h-0 flex-col [contain:size_layout]"
         {...drop.handlers}
       >
         {header !== undefined ? (

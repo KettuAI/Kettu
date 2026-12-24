@@ -3368,6 +3368,51 @@ describe("the thread database's token counts", () => {
     db.close()
   })
 
+  it("marks only the named session's ended run seen, or all of the routine's", () => {
+    const db = open()
+    const put = (id: string, status: RoutineRun['status']) =>
+      db.routinePut({
+        routineId: 'r-1',
+        run: {
+          id,
+          routineId: 'r-1',
+          trigger: 'schedule',
+          scheduledFor: 1000,
+          count: 1,
+          status,
+          reason: null,
+          sessionId: `s-${id}`,
+          startedAt: 1000,
+          endedAt: status === 'running' ? null : 1500,
+          workingMs: 500,
+          stopReason: null,
+          error: null,
+          output: null,
+          usage: null,
+          changedFiles: [],
+          seen: false,
+        },
+      })
+    put('a', 'succeeded')
+    put('b', 'failed')
+    put('c', 'succeeded')
+    put('d', 'running')
+    const unseen = () => {
+      const { unseenEnded, unseenFailed } = db.routineStats({ routineId: 'r-1' })
+      return { unseenEnded, unseenFailed }
+    }
+    const marked = (sessionId?: string) =>
+      db.routineMarkSeen({ routineId: 'r-1', ...(sessionId ? { sessionId } : {}) })
+
+    expect(marked('s-d')).toEqual([])
+    expect(marked('s-b').map((run) => [run.id, run.seen])).toEqual([['b', true]])
+    expect(unseen()).toEqual({ unseenEnded: 2, unseenFailed: 0 })
+    expect(marked('s-b')).toEqual([])
+    expect(marked().map((run) => run.id)).toEqual(['a', 'c'])
+    expect(unseen()).toEqual({ unseenEnded: 0, unseenFailed: 0 })
+    db.close()
+  })
+
   it('reads stored usages in batch, returning null for missing or usage-less threads', () => {
     const db = open()
     const withUsage: StoredSession = {
