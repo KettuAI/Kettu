@@ -2770,7 +2770,7 @@
         "pick": "Next, {{agent}} picks who does {{steps}}.",
         "endDone": "The task is done.",
         "endDropped": "The task ends as dropped.",
-        "user": "The step waits for your answer. Reply here and it goes on.",
+        "user": "Reply here and the step goes on.",
         "retryReport": "{{agent}} fixes this and reports again.",
         "retryPick": "{{agent}} picks again.",
         "stop": "This step is closed; stopped reporting.",

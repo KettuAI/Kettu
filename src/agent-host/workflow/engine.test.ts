@@ -32,7 +32,7 @@ import { HostError } from '../errors'
 import { createExec } from '../git/exec'
 import { agentInboxFile, AgentInboxStore } from '../inbox/store'
 import { createWorktreeGit } from '../worktrees/git'
-import type { PendingSessionRequest } from './ask-user'
+import { needsYouBody, type PendingSessionRequest } from './ask-user'
 import { taskWorktreeRemoval } from './branch-worktrees'
 import { formatWorkflowCompletionReport } from './completion-report'
 import {
@@ -12432,6 +12432,7 @@ steps:
     })
     // Nothing moves on while it waits, also when it says Done or a background task wakes it.
     expect((await h.engine.report(id, done)).accepted).toBe(false)
+    expect(needsYouBody(summary(h), summary(h).steps[0])).toBe('Ship asks: May I publish 1.2?')
     h.engine.turnStarted(id, { byUser: false })
     h.engine.turnEnded(id, { byUser: false })
     await h.settle()

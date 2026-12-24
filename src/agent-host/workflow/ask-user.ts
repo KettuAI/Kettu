@@ -64,7 +64,8 @@ export function takeAnswer(round: RoundRecord): boolean {
 export function needsYouBody(task: TaskSummary, step: TaskStepSummary | undefined): string {
   const name = step?.name ?? ''
   if (!step?.question) return t('tasks.needsYouBody', { step: name, workflow: task.workflowName })
-  const question = step.question.replace(/\s+/g, ' ')
+  // A notification shows plain text, so the marks of bold and code go.
+  const question = step.question.replace(/\*\*|`/g, '').replace(/\s+/g, ' ')
   const short = question.length > 200 ? `${cutText(question, 199)}…` : question
   return t('tasks.waitsBody', { step: name, question: short })
 }

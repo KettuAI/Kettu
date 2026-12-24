@@ -129,7 +129,6 @@ export function useRowFacts(row: OverviewRow): RowFacts {
       const steps = taskSteps(task, (id, fallback) => stepTitle(view?.workflow, id, fallback))
       const front = frontStep(steps)
       const source = front ? task.steps.find((step) => step.id === front.id) : undefined
-      const asks = task.steps.find((step) => step.question)
       const word = source ? stepWord(source, view) : null
       const documents = new Map<string, RowOutput>()
       for (const round of view?.rounds ?? []) {
@@ -152,14 +151,9 @@ export function useRowFacts(row: OverviewRow): RowFacts {
         now:
           task.status !== 'running'
             ? tt(`ended.${task.status}`)
-            : asks?.question
-              ? t('now.step', {
-                  step: stepTitle(view?.workflow, asks.id, asks.name),
-                  state: asks.question,
-                })
-              : front && word
-                ? t('now.step', { step: front.name, state: tt(`state.${word}`) })
-                : tt('state.waiting'),
+            : front && word
+              ? t('now.step', { step: front.name, state: tt(`state.${word}`) })
+              : tt('state.waiting'),
         outputs: [...documents.values()].reverse(),
         since: front?.startedAt ?? task.updatedAt,
         read: null,
