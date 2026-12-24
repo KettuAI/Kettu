@@ -28,7 +28,8 @@ import { clearFindReveal, revealFindEntry, showFind, useFindStore } from '@rende
 import { useThreadsStore } from '@renderer/stores/threads'
 import { useJumpToMessage } from '../outline/use-jump'
 import type { ThreadJumps } from '../thread'
-import { clearMarks, entryRangesOf, findEntryElement, setMarks } from './find-marks'
+import { drawsDiff, watchDiffs } from './find-diffs'
+import { clearMarks, entryMatchesOf, findEntryElement, setMarks } from './find-marks'
 import {
   occurrenceCountOf,
   pruneDomCounts,
@@ -52,6 +53,9 @@ const PREFILL_CHARS = 100
 const REVEAL_PASSES = 4
 /** How long a reveal waits for async expansion or digested tool loading to render the match text. */
 const PENDING_REVEAL_MS = 2_000
+
+/** The keys of the thread's items that hold entries of their own: runs, lookups, a folded turn. */
+const HOLDS_ENTRIES = /^(?:run|group|turn_steps):/
 
 type Status = 'idle' | 'searching' | 'done' | 'failed' | 'unsupported'
 
@@ -132,6 +136,7 @@ export function FindInSession({
   const cursorRef = useRef<FindCursor | null>(null)
   const domCountsRef = useRef<ReadonlyMap<string, number>>(new Map())
   const pendingReveal = useRef<PendingReveal | null>(null)
+  const observer = useRef<MutationObserver | null>(null)
 
   const words = useMemo(() => queryWords(query.trim()), [query])
   const ready = longEnough(words)
@@ -353,19 +358,21 @@ export function FindInSession({
     const collectEntry = (element: HTMLElement, entryId: string): void => {
       if (seenEntries.has(entryId)) return
       seenEntries.add(entryId)
-      const ranges = entryRangesOf(element, activeWords)
-      if (ranges.length > 0) measured.set(entryId, ranges.length)
-      if (entryId === currentEntry && ranges.length > 0) {
+      watchDiffs(element, observer.current)
+      const found = entryMatchesOf(element, activeWords)
+      // One whose diff is still to be drawn has more to count.
+      if (found.length > 0 && !drawsDiff(element)) measured.set(entryId, found.length)
+      if (entryId === currentEntry && found.length > 0) {
         const alignLast = pending?.entryId === entryId && pending.preferLast
         const activeIdx = alignLast
-          ? ranges.length - 1
-          : Math.max(0, Math.min(currentOccurrence, ranges.length - 1))
-        for (let i = 0; i < ranges.length; i++) {
-          if (i === activeIdx) now.push(ranges[i]!)
-          else others.push(ranges[i]!)
+          ? found.length - 1
+          : Math.max(0, Math.min(currentOccurrence, found.length - 1))
+        for (let i = 0; i < found.length; i++) {
+          if (i === activeIdx) now.push(...found[i]!)
+          else others.push(...found[i]!)
         }
       } else {
-        others.push(...ranges)
+        others.push(...found.flat())
       }
     }
 
@@ -382,7 +389,7 @@ export function FindInSession({
         collectEntry(child, id)
         continue
       }
-      if (!id.startsWith('run:') && !id.startsWith('group:')) continue
+      if (!HOLDS_ENTRIES.test(id)) continue
       const rect = child.getBoundingClientRect()
       const near = rect.bottom >= top && rect.top <= bottom
       for (const nested of child.querySelectorAll<HTMLElement>('[data-entry-id]')) {
@@ -408,8 +415,9 @@ export function FindInSession({
     if (!view || !column || activeWords.length === 0) return false
     const item = findEntryElement(column, entryId)
     if (!item) return false
-    const ranges = entryRangesOf(item, activeWords)
-    if (ranges.length === 0) {
+    watchDiffs(item, observer.current)
+    const found = entryMatchesOf(item, activeWords)
+    if (found.length === 0 || drawsDiff(item)) {
       const rect = item.getBoundingClientRect()
       const box = view.getBoundingClientRect()
       if (rect.height > 0 && (rect.top < box.top + EDGE || rect.bottom > box.bottom - EDGE)) {
@@ -420,14 +428,14 @@ export function FindInSession({
       }
       return false
     }
-    reconcileDomCounts(new Map([[entryId, ranges.length]]))
+    reconcileDomCounts(new Map([[entryId, found.length]]))
     const resolvedIndex = preferLast
-      ? ranges.length - 1
-      : Math.max(0, Math.min(occurrence, ranges.length - 1))
+      ? found.length - 1
+      : Math.max(0, Math.min(occurrence, found.length - 1))
     if (cursorRef.current?.entryId === entryId && cursorRef.current.occurrence !== resolvedIndex) {
       setActiveCursor({ entryId, occurrence: resolvedIndex })
     }
-    const range = ranges[resolvedIndex]!
+    const range = found[resolvedIndex]![0]!
     for (let pass = 0; pass < REVEAL_PASSES; pass++) {
       const rect = range.getBoundingClientRect()
       const box = view.getBoundingClientRect()
@@ -556,8 +564,9 @@ export function FindInSession({
     view.addEventListener('wheel', cancelPendingReveal, { passive: true })
     view.addEventListener('touchmove', cancelPendingReveal, { passive: true })
     view.addEventListener('pointerdown', cancelPendingReveal, { passive: true })
-    const observer = new MutationObserver(onMutation)
-    observer.observe(column, { childList: true, subtree: true, characterData: true })
+    const changes = new MutationObserver(onMutation)
+    changes.observe(column, { childList: true, subtree: true, characterData: true })
+    observer.current = changes
     const by = owner.current
     return () => {
       if (timer) clearTimeout(timer)
@@ -565,7 +574,8 @@ export function FindInSession({
       view.removeEventListener('wheel', cancelPendingReveal)
       view.removeEventListener('touchmove', cancelPendingReveal)
       view.removeEventListener('pointerdown', cancelPendingReveal)
-      observer.disconnect()
+      changes.disconnect()
+      observer.current = null
       clearMarks(by)
     }
   }, [viewport, content, matches, activeWords])
