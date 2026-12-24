@@ -8,12 +8,14 @@ import type {
   SessionFindMatch,
   SessionSummary,
 } from '@shared/agent-host'
+import { endedEmpty } from '@shared/empty-reply'
 import { firstLine, OUTLINE_TEXT, outlineText } from '@shared/outline'
 import { longEnough, queryWords } from '@shared/search-fold'
 import { shouldExcludeArchivedBotWorkFromSearch, type BotWorkVisibility } from '@shared/bots'
 import { cutText } from '@shared/whole-text'
 import {
   harnessOf,
+  threadEntries,
   stripLegacyBotContext,
   stripLegacyBotContextFromEntry,
   type AgentId,
@@ -166,6 +168,18 @@ export class ThreadPages {
         const entry = live.thread.byId[id]
         return entry ? [entry] : []
       })
+  }
+
+  /** Whether the agent gave nothing in the session's latest ended turn. */
+  async endedEmpty(sessionId: string): Promise<boolean> {
+    const live = this.host.live.get(sessionId)
+    if (live) {
+      this.host.flushPatches(live)
+      return endedEmpty(threadEntries(live.thread))
+    }
+    const record = this.host.records.get(sessionId)
+    const stored = record ? await this.host.readThread(record) : null
+    return stored !== null && endedEmpty(stored.entries.map((item) => item.entry))
   }
 
   /** `images`: `inline` for a client that reads only the bytes of the images the thread holds. */

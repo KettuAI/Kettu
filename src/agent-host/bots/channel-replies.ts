@@ -31,7 +31,7 @@ import {
 import type { BotChannelManager } from './channels/manager'
 import type { FilePlace, LocalFile } from './channels/local-files'
 import type { ChannelInboundMessage, ChannelReplyTarget } from './channels/types'
-import { formatExternalReply, makeId } from './chat-text'
+import { formatExternalReply, makeId, wordlessReply } from './chat-text'
 import type { BotSessionBridge } from './manager-deps'
 import { WatchedMap, WatchedSet } from './manager-state'
 import { outsideWorkError } from './outside-reasons'
@@ -59,6 +59,11 @@ export function stillAnswers(source: BotRequestSource, to: AnsweredMessage): boo
   return now.messageId === (to.messageId ?? null) && now.deliveryId === (to.deliveryId ?? null)
 }
 
+/** Whether a report is of work the owner asked for in Kettu: answered there, whoever is in the chat. */
+function isOwnersWork(origin: AskedOrigin): boolean {
+  return origin.kind === 'report' && !origin.access && !origin.role
+}
+
 /** What it needs of the Bot manager. */
 export interface ChannelRepliesHost {
   readonly platform: Platform
@@ -74,6 +79,8 @@ export interface ChannelRepliesHost {
   chatOf(sessionId: string): { bot: Bot; chat: BotChat } | null
   /** The work whose session this is. */
   workOf(sessionId: string): BotRequest | undefined
+  /** Whether the agent gave nothing in the turn that ended the work, no words and no work. */
+  workEmpty(request: BotRequest): Promise<boolean>
   /** The session a notice about work goes to: the chat that asked for it, else the main one. */
   noticeSession(bot: Bot, request: BotRequest): Promise<string | null>
   /** Where the files a session sends may come from; null when the session is gone. */
@@ -220,8 +227,7 @@ export class ChannelReplies {
   private chatSend(bot: Bot, chat: BotChat, origin: ChatTurnOrigin | null): BotChannelReplySend {
     if (!origin || origin.kind === 'kettu') return 'kettu_only'
     if (!isBotOutsideChat(chat)) return 'auto'
-    // Work the owner asked for in Kettu is answered there, whoever else is in the chat.
-    if (origin.kind === 'report' && !origin.access && !origin.role) return 'kettu_only'
+    if (isOwnersWork(origin)) return 'kettu_only'
     return this.sendOf(
       bot,
       chat.channel!.channelKey,
@@ -273,6 +279,7 @@ export class ChannelReplies {
       failed: status === 'failed' || update.lastTurnReason === 'failed' || Boolean(update.error),
       error: update.error ?? null,
       text: text || (files.length > 0 ? t('bot.channel.reply.done') : ''),
+      empty: turn.empty === true,
       files,
     })
   }
@@ -313,12 +320,21 @@ export class ChannelReplies {
     chat: BotChat,
     sessionId: string,
     origin: AskedOrigin,
-    result: { failed: boolean; error: string | null; text: string; files: readonly LocalFile[] },
+    result: {
+      failed: boolean
+      error: string | null
+      text: string
+      /** Whether the agent gave nothing, rather than working without a word at the end. */
+      empty: boolean
+      files: readonly LocalFile[]
+    },
   ): Promise<void> {
     const channel = chat.channel!
     const outside = isBotOutsideChat(chat)
     const send = this.chatSend(bot, chat, origin)
-    if (send === 'kettu_only') return
+    // The thread itself shows a failure, and an answer to the owner's own work was never to leave.
+    const stays = send === 'kettu_only'
+    if (stays && (result.failed || isOwnersWork(origin))) return
     const length: BotChannelReplyLength = outside
       ? (bot.channels?.[channel.channelKey]?.replyLength ?? 'summary')
       : 'full'
@@ -335,15 +351,15 @@ export class ChannelReplies {
       }
       return
     }
-    if (!result.text) {
-      if (send !== 'auto') return
-      const body = t('bot.channel.reply.done')
+    if (!result.text && send === 'auto') {
+      const body = wordlessReply(result.empty)
       const sent = await this.host.channels.sendReply(target, { body, status: 'done' })
       if (!sent) this.logUnsent('turn status notice', target, sessionId)
       return
     }
     const now = this.host.now()
-    const body = channelReplyText(result.text, length, t('bot.channel.reply.more'))
+    const text = result.text || wordlessReply(result.empty)
+    const body = channelReplyText(text, length, t('bot.channel.reply.more'))
     const draft: ReplyDraft = {
       botId: bot.id,
       replyId: makeId('reply'),
@@ -360,6 +376,10 @@ export class ChannelReplies {
       state: 'waiting',
       ...(origin.kind === 'report' ? { report: true as const } : {}),
       ...(origin.at !== null ? { tookMs: Math.max(0, now - origin.at) } : {}),
+    }
+    if (stays || !result.text) {
+      await this.noteStayed(sessionId, draft, !result.text && result.empty)
+      return
     }
     const route = { sessionId, botId: bot.id, channelKey: channel.channelKey }
     if (send === 'auto') {
@@ -409,17 +429,25 @@ export class ChannelReplies {
     const attached = request.sessionId ? this.files.take(request.sessionId) : []
     const files = failed ? [] : attached
     const send = this.sendOf(bot, channelKey, src)
-    if (send === 'kettu_only') return
+    if (send === 'kettu_only' && failed) return
     const length: BotChannelReplyLength = bot.channels?.[channelKey]?.replyLength ?? 'summary'
+    const wordless = !failed && !request.summary?.trim()
+    const empty = wordless && files.length === 0 && (await this.host.workEmpty(request))
+    if (this.host.disposed()) return
+    if (send === 'kettu_only' || (send === 'review_first' && wordless && files.length === 0)) {
+      const sessionId = await this.host.noticeSession(bot, request)
+      if (!sessionId) return
+      const text = formatExternalReply(request.summary, length, empty)
+      await this.noteStayed(sessionId, this.workDraft(bot, request, channelKey, text), empty)
+      return
+    }
     if (send === 'review_first' && !failed) {
-      if (request.summary?.trim() || files.length > 0) {
-        await this.holdWork(bot, request, { channelKey, chatId, length, files })
-      }
+      await this.holdWork(bot, request, { channelKey, chatId, length, files })
       return
     }
     const body = failed
       ? (outsideWorkError(request) ?? t('bot.channel.reply.failedOutside'))
-      : formatExternalReply(request.summary, length)
+      : formatExternalReply(request.summary, length, empty)
     const workSessionId = request.sessionId ?? ''
     const read = await this.files.read(
       { sessionId: workSessionId, botId: bot.id, channelKey },
@@ -526,6 +554,20 @@ export class ChannelReplies {
       state: 'waiting',
       tookMs: Math.max(0, this.host.now() - request.createdAt),
     }
+  }
+
+  /**
+   * Tells the owner, in the thread alone, that a reply did not go to its chat. Nothing of it may
+   * reach the channel: the people there are not to learn that a reply was held.
+   */
+  private async noteStayed(sessionId: string, draft: ReplyDraft, empty: boolean): Promise<void> {
+    await this.host.sessions.addChannelReplyEntry?.(sessionId, {
+      ...draft,
+      ...(empty ? { empty: true as const } : {}),
+      state: 'kept',
+      by: 'auto',
+      at: this.host.now(),
+    })
   }
 
   /** Shows the owner a reply on a card in `sessionId` and keeps it until they answer. */

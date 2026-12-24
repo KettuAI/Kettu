@@ -47,9 +47,10 @@ export function connectFrame(
   frame: HTMLIFrameElement,
   shell: ShellDocument | null,
   events: FrameEvents,
+  rate: { perSecond: number; burst: number } = PLUGIN_FRAME_LIMITS,
 ): FrameLink {
-  const { perSecond, burst, charsPerSecond } = PLUGIN_FRAME_LIMITS
-  const count = new Bucket(perSecond, burst)
+  const { charsPerSecond } = PLUGIN_FRAME_LIMITS
+  const count = new Bucket(rate.perSecond, rate.burst)
   const chars = new Bucket(charsPerSecond, 2 * charsPerSecond)
   const lines = new Bucket(LOG_LINES / (LOG_MS / 1000), LOG_LINES)
   const { port1: port, port2 } = new MessageChannel()

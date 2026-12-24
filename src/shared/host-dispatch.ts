@@ -765,6 +765,8 @@ export interface RemoteDispatchParams {
   worktree?: boolean
   /** The client's interface language tag. */
   language?: string
+  /** The client's id of this delegation: a retry with it goes on with the session it started. */
+  requestId?: string
 }
 
 /** Result of `sessions.dispatchRemote`. */
@@ -805,7 +807,13 @@ export type HostBridgeCall =
   | { kind: 'record_step_paths'; hostId: string; sessionId: string }
   | { kind: 'check_step_paths'; hostId: string; sessionId: string; allowedPaths: string[] }
   | { kind: 'read_history'; hostId: string; sessionId: string }
-  | { kind: 'create_session'; hostId: string; params: HostBridgeCreateSessionParams }
+  | {
+      kind: 'create_session'
+      hostId: string
+      params: HostBridgeCreateSessionParams
+      /** The same for a call repeated because its answer was lost, which runs once. */
+      requestId?: string
+    }
   | {
       kind: 'send_session'
       hostId: string
@@ -815,6 +823,8 @@ export type HostBridgeCall =
       now?: boolean
       /** True when attributing a Bot's follow-up to its own `bot_work` session via `sessions.toolSend`. */
       ownBotWork?: boolean
+      /** The same for a call repeated because its answer was lost, which runs once. */
+      requestId?: string
     }
   | { kind: 'stop_session'; hostId: string; sessionId: string; cascade: boolean }
   | { kind: 'archive_session'; hostId: string; sessionId: string; byAgent?: string }

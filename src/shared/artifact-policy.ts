@@ -66,6 +66,14 @@ export const ARTIFACT_PERMISSIONS_POLICY = POWERFUL_FEATURES.map((feature) => `$
 )
 
 /**
+ * Keeps a browser from looking up the hosts of a page's links before one is clicked, which no
+ * content policy covers. The desktop app has it off for every page.
+ */
+export const NO_LINK_LOOKUPS = { 'X-DNS-Prefetch-Control': 'off' } as const
+/** The same for a document that is written rather than answered. */
+export const NO_LINK_LOOKUPS_META = '<meta http-equiv="x-dns-prefetch-control" content="off">'
+
+/**
  * Sandbox shell modes: default web/canvas, strict capability isolation, built-in viewer, and a
  * plugin's own page.
  */
@@ -73,7 +81,7 @@ export type SandboxFrameMode = 'default' | 'strict' | 'viewer' | 'plugin'
 
 /**
  * Static sandbox shell paths of the web clients (without .html suffix). Hosted and relay pages use
- * them all; the direct port has only the plugin's.
+ * them all; the direct port has only the plugin's, which cards of agents' replies are shown in too.
  */
 export const SANDBOX_FRAME_PATHS: Readonly<Record<SandboxFrameMode, string>> = {
   default: '/_kettu/frame',
@@ -135,6 +143,7 @@ export function sandboxFrameHeaders(mode: SandboxFrameMode): Record<string, stri
   return {
     'Content-Security-Policy': sandboxFrameCsp(mode),
     ...(mode === 'plugin' ? NO_CONNECTIONS : {}),
+    ...NO_LINK_LOOKUPS,
     'Permissions-Policy': ARTIFACT_PERMISSIONS_POLICY,
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',

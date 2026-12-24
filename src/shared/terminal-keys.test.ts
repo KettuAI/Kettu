@@ -39,6 +39,7 @@ function makePasteEvent(): TerminalPasteEvent & {
 
 interface HarnessOptions {
   isMac?: boolean
+  pastesItself?: boolean
   ctrlCopyPaste?: boolean
   holdsInput?: boolean
   readOnly?: boolean
@@ -64,6 +65,7 @@ function createHarness(options: HarnessOptions = {}) {
 
   const actions: TerminalKeyActions = {
     isMac: options.isMac ?? false,
+    pastesItself: options.pastesItself,
     ctrlCopyPaste: () => ctrlCopyPasteEnabled,
     holdsInput: () => holdsInput,
     readOnly: () => readOnly,
@@ -314,5 +316,16 @@ describe('createTerminalKeyController', () => {
 
     const syntheticCtrlC = makeKeyEvent({ code: '', key: 'c', ctrlKey: true })
     expect(passesHeld(syntheticCtrlC, false)).toBe(true)
+  })
+
+  it("leaves the paste keys to a browser's own paste", () => {
+    const h = createHarness({ isMac: false, ctrlCopyPaste: true, pastesItself: true })
+    for (const shiftKey of [true, false]) {
+      const key = makeKeyEvent({ code: 'KeyV', key: 'v', ctrlKey: true, shiftKey })
+      expect(h.controller.handleKey(key)).toBe(false)
+      expect(key.preventDefault).not.toHaveBeenCalled()
+      expect(h.controller.handlePaste(makePasteEvent())).toBe(false)
+    }
+    expect(h.paste).not.toHaveBeenCalled()
   })
 })

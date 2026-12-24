@@ -141,10 +141,9 @@ describe('the clipboard of a computer under control', () => {
     send({ type: 'input', event: ENTER })
     await delay(80)
     expect(clipboard.held).toEqual({ kind: 'text', text: 'hello' })
-    expect(inputs()).toEqual([
-      { kind: 'key', code: 'KeyV', action: 'press', modifiers: [key] },
-      ENTER,
-    ])
+    const paste = { kind: 'key', code: 'KeyV', action: 'press', modifiers: [key] }
+    expect(inputs()).toEqual([paste])
+    await vi.waitFor(() => expect(inputs()).toEqual([paste, ENTER]))
   })
 
   it('gives what is copied there to the device that controls it', async () => {

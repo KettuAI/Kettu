@@ -2,6 +2,7 @@
 // transport (RPC + raw binary Data Lane) for Kettu Remote Desktop (`sh.kettu.remote-desktop`).
 
 import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import {
   ComputerScreenCallError,
   parseComputerScreenCall,
@@ -75,7 +76,7 @@ import {
 } from '@shared/remote-desktop-clipboard'
 import type { DataLaneRouter, IncomingLaneRequest } from '../../remote-host/data-lane'
 import type { NativePluginLogger } from '../native-plugins/host'
-import { ClipboardShare } from './clipboard'
+import { ClipboardShare, PASTE_MS } from './clipboard'
 import {
   LocalRemoteDesktopPluginBridge,
   type RemoteDesktopPluginBridge,
@@ -3910,6 +3911,8 @@ export class RemoteDesktopHostService {
     for (const event of input) {
       await viewer.pluginStreams.sendControl({ type: 'input', event }).catch(() => {})
     }
+    // An app may take a moment to act on the shortcut, and would take an Enter that follows first.
+    if (came.kept) await delay(PASTE_MS)
   }
 
   private get pasteModifier(): RemoteDesktopModifier {

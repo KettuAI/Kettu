@@ -59,6 +59,9 @@ export function isLeftToUser(request: Pick<BotRequest, 'interruptions'>): boolea
   return (request.interruptions ?? 0) > MAX_RESUMES
 }
 
+/** Leaves work to the user as if it had been cut off that often: it stays until they decide. */
+export const LEFT_TO_USER = MAX_RESUMES + 1
+
 /** 因启动恢复并发节流或并发上限暂缓自动续跑、正在排队等待槽位的中断任务。 */
 export function isQueuedResume(request: BotRequest): boolean {
   return (

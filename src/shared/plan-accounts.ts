@@ -1,6 +1,7 @@
 // Pure subscription-account merge helpers and associated-profile summaries for Plan limits.
 
-import type { AgentStatus, PlanLimit } from './agent-host'
+import { accountBalances, readsOwnBalance } from './account-balances'
+import type { AgentProvider, AgentStatus, PlanLimit } from './agent-host'
 import type { AgentId } from './thread'
 
 /** A configured agent profile on a host (null being this computer) associated with a plan card. */
@@ -95,6 +96,16 @@ function emailKey(agent: AccountOwner): string | null {
  */
 export function planAccountKey(agent: AccountOwner): string | null {
   return idKey(agent) ?? emailKey(agent)
+}
+
+/**
+ * What tells one OpenCode workspace's usage on any computer: the provider with OpenCode's own id for
+ * the workspace. Null when OpenCode named none, so its usage cannot be merged. Not for a card's key,
+ * which is saved with the cards' order.
+ */
+export function workspaceUsageKey(provider: Pick<AgentProvider, 'id' | 'usage'>): string | null {
+  const workspace = provider.usage?.workspace
+  return workspace ? ['opencode', provider.id, `#${workspace}`].join('\n') : null
 }
 
 export interface PlanAccountKeys {
@@ -315,7 +326,10 @@ export type PlanLimitReadAgent = Pick<
   | 'limits'
   | 'balances'
   | 'providers'
-> & { capabilities: Pick<AgentStatus['capabilities'], 'reports'> }
+> &
+  Partial<Pick<AgentStatus, 'balance' | 'signIn'>> & {
+    capabilities: Pick<AgentStatus['capabilities'], 'reports'>
+  }
 
 /** One host's agents as inspected by Usage page plan-limit read selection, null being this computer. */
 export interface PlanLimitReadHostList {
@@ -392,13 +406,16 @@ export function selectPlanLimitReads(input: {
       const account = keys.of(agent)
       const limits =
         (account === null ? undefined : input.readings.get(account)?.limits) ?? agent.limits
-      const balances = agent.balances ?? []
-      const shown = limits.length > 0 || balances.length > 0 || usedHere.includes(agent.id)
+      const balances = accountBalances(agent)
+      const ownBalance = readsOwnBalance(agent)
+      const shown =
+        limits.length > 0 || balances.length > 0 || ownBalance || usedHere.includes(agent.id)
       if (!shown) continue
       const perRequest = agent.account?.kind === 'api_key' || agent.account?.kind === 'gateway'
       if (
         limits.length === 0 &&
         balances.length === 0 &&
+        !ownBalance &&
         (perRequest || !agent.capabilities.reports)
       ) {
         continue

@@ -77,6 +77,7 @@ describe("the direct port's artifact frames", () => {
     expect(csp).not.toContain("'self' ")
     expect(csp).toContain("frame-ancestors 'self'")
     expect(page.headers.get('access-control-allow-origin')).toBeNull()
+    expect(page.headers.get('x-dns-prefetch-control')).toBe('off')
     const css = await fetch(`${base}/frame/${TOKEN}/style.css`, { headers: { Origin: 'null' } })
     expect(css.headers.get('content-type')).toBe('text/css; charset=utf-8')
     expect(css.headers.get('x-content-type-options')).toBe('nosniff')
@@ -101,6 +102,18 @@ describe("the direct port's artifact frames", () => {
     expect(tight).not.toContain('allow-same-origin')
     expect(tight).not.toContain('https:')
     expect(tight).toContain(`connect-src ${new URL(base).host}/frame/${TOKEN}/ data: blob:;`)
+  })
+
+  it('refuses every connection in the empty document cards and pages of plugins get', async () => {
+    const shell = await fetch(`${base}/_kettu/frame-plugin`)
+    expect(shell.status).toBe(200)
+    expect(shell.headers.get('connection-allowlist')).toBe('()')
+    expect(shell.headers.get('x-dns-prefetch-control')).toBe('off')
+    const csp = shell.headers.get('content-security-policy')!
+    expect(csp).toMatch(/^sandbox /)
+    expect(csp).not.toContain('allow-same-origin')
+    expect(csp).toContain("default-src 'none'")
+    expect(csp).not.toMatch(/https?:|\*|-src [^;]*'self'/)
   })
 
   it.each([

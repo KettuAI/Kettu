@@ -2,6 +2,8 @@
 // The stand-ins for the `sessions.*` calls that start and steer sessions. They work on the sessions
 // the test gives and the ones the plugin starts, so a script reads back what it changed.
 
+import { sessions as checks } from './checks.mjs'
+
 /** @param {unknown} value */
 const copy = (value) => JSON.parse(JSON.stringify(value))
 
@@ -93,13 +95,14 @@ export function sessionStandIns({ options, permissions, now, actions, show }) {
   }
   /**
    * A call of `sessions.control` on one session the test or the plugin made.
-   * @param {string} call
+   * @param {Exclude<keyof typeof checks, 'sessions.get'>} call
    * @param {(id: string, opts: any, session: any) => unknown} run
    */
   const steer = (call, run) => [
     call,
     async (/** @type {any} */ opts = {}) => {
       need('sessions.control')
+      checks[call](opts)
       const session = find(opts.id)
       const answer = await run(opts.id, opts, session)
       if (call !== 'sessions.queue') actions.push({ call, options: copy(opts) })
@@ -119,6 +122,7 @@ export function sessionStandIns({ options, permissions, now, actions, show }) {
     calls: {
       'sessions.start': async (/** @type {any} */ opts) => {
         need('sessions.start')
+        checks['sessions.start'](opts)
         mayStart()
         actions.push({ call: 'sessions.start', options: copy(opts ?? {}) })
         if (options.sessionsStart) {
@@ -141,6 +145,7 @@ export function sessionStandIns({ options, permissions, now, actions, show }) {
       },
       'sessions.send': async (/** @type {any} */ opts) => {
         need('sessions.start', 'sessions.control')
+        checks['sessions.send'](opts)
         actions.push({ call: 'sessions.send', options: copy(opts) })
         if (options.sessionsSend) return copy(await options.sessionsSend(opts))
         if (!permissions.includes('sessions.control') && !own.has(opts.id)) {
@@ -198,9 +203,6 @@ export function sessionStandIns({ options, permissions, now, actions, show }) {
           return show(session)
         }),
         steer('sessions.setAgent', (id, opts, session) => {
-          if (![opts.agent, opts.model, opts.effort, opts.mode].some((v) => v !== undefined)) {
-            throw new Error('Name what to change: agent, model, effort or mode')
-          }
           if (working(session)) throw new Error('The session is working; wait for it to finish')
           const { agent, model, effort, mode } = opts
           return change(id, copy({ agent, model, effort, mode }))

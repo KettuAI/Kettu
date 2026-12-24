@@ -332,6 +332,7 @@ import {
   watchConsole,
   watchProcesses,
 } from './app-log'
+import { startGraphics } from './graphics'
 import { attachWindowsSessionEndListeners, WindowsSessionEndWatcher } from './windows-session-end'
 import { addLogSecret, flushLogSync, redactLogText } from '@shared/log/process-log'
 import { settingsPatchForLog, writeReport } from '@shared/log/report-bundle'
@@ -398,6 +399,7 @@ if (devUserData) {
   app.setPath('userData', devUserData)
   log.info(`Development run: data in ${devUserData}`)
 }
+startGraphics()
 
 /**
  * Has the main window's page load over the app's scheme, once what it kept under its file's address
@@ -2876,7 +2878,7 @@ async function start(): Promise<void> {
     viewersDir: join(__dirname, '../viewers'),
     shortcuts: () => settings.get().shortcuts.overrides,
     captureArea: () => settings.get().shortcuts.captureArea,
-    passesKeys: (frame) => genUiFrames.isPluginFrame(frame),
+    passesKeys: (frame) => genUiFrames.passesKeys(frame),
     exportVersion: (ref, version, format, sheet, results) => {
       const { hostId, id } = artifactOn(ref)
       return hostId === null

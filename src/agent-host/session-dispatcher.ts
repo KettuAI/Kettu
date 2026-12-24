@@ -148,6 +148,7 @@ export interface SessionDispatcherDeps {
     title?: string
     language?: string
     from?: FromSession
+    requestId?: string
   }): Promise<SessionSummary>
   log: LogFn
   now?(): number
@@ -1577,6 +1578,7 @@ export class SessionDispatcher {
         ...(worktree ? { worktree } : {}),
         ...(params.language ? { language: params.language } : {}),
         from,
+        ...(params.requestId ? { requestId: params.requestId } : {}),
       })
       await this.deps.recordDelegation({
         sessionId: params.originSessionId,
@@ -1630,6 +1632,7 @@ export class SessionDispatcher {
           ...(params.language ? { language: params.language } : {}),
           from,
         },
+        ...(params.requestId ? { requestId: params.requestId } : {}),
       })
 
       targetHostName = params.targetHostName?.trim() || host.name
@@ -1661,7 +1664,8 @@ export class SessionDispatcher {
         sawActive:
           ACTIVE_DISPATCH_STATUSES.has(created.status) ||
           (cachedAfter?.lastActiveSeq ?? 0) > minSummarySeq,
-        baseLastTurnAt: created.lastTurn?.endedAt ?? null,
+        // Any turn it has is this task's: one sent again may find it over.
+        baseLastTurnAt: null,
         queueOrder: this.assignQueueOrder(host.hostId, created.id, 'tail'),
         settled: false,
         status: created.status,
@@ -1694,6 +1698,9 @@ export class SessionDispatcher {
     })
 
     this.replayCachedSummary(host.hostId, created.id, minSummarySeq)
+    if (!ACTIVE_DISPATCH_STATUSES.has(created.status)) {
+      void this.handleRemoteSessionSummary(host.hostId, created)
+    }
 
     return { delegationId, summary: created }
   }

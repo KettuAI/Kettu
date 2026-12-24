@@ -3,10 +3,6 @@
 import { branchFormatProblem } from '@shared/branch-name'
 import {
   GITHUB_PULL_REQUEST_URL,
-  isValidStashOid,
-  isValidStashRef,
-  MAX_STASH_MESSAGE_LENGTH,
-  MERGE_METHODS,
   type GitOperation,
   type GitStatus,
   type MergeBlocker,
@@ -14,7 +10,7 @@ import {
   type PushTarget,
 } from '@shared/git'
 import type { PluginHostParts } from '../../host/plugin-domains'
-import { flag, oneOf, options, optionalText, text, whole, type Args } from '../args'
+import { git as checks } from '../args'
 import type { PluginApiCall, PluginCallContext, PluginDomain } from '../call'
 import type { GitServiceApi } from '../../git/api'
 import {
@@ -28,20 +24,12 @@ import {
 import { insideGitFolder } from '../git-folder'
 import { placeEngine, type PlaceEngine } from '../place-engine'
 import { CONTENT_JSON_CHARS } from '../place-files'
-import { PATH_CHARS, PLACE_KEYS, type Spot } from '../places'
+import type { Spot } from '../places'
 import { PROTECTED_MESSAGE } from '../protected-paths'
 
 const READ = 'git.read'
 const WRITE = 'git.write'
-const PATHS_MAX = 5_000
 const LOG_CHARS = 20_000
-const MESSAGE_CHARS = 100_000
-const TITLE_CHARS = 1_000
-const BODY_CHARS = 200_000
-const PAGE_DEFAULT = 500
-const PAGE_MAX = 2_000
-const COMMITS_DEFAULT = 50
-const COMMITS_MAX = 200
 
 const NO_PUSH: Readonly<Record<Exclude<PushTarget['kind'], 'remote'>, string>> = {
   noRemote: 'The repository has no remote to push to',
@@ -85,9 +73,10 @@ export type GitDomainParts = Pick<
 >
 
 /** A repository a call works on. */
-interface Repository {
+interface Repository<T = object> {
   git: GitServiceApi
-  o: Readonly<Args>
+  /** What the call was asked, as the shared checks read it. */
+  asked: T
   folder: string
   spot: Spot
   title: string
@@ -98,35 +87,35 @@ export function gitDomain(parts: () => GitDomainParts): PluginDomain {
   const engine = (): PlaceEngine => (made ??= placeEngine(parts))
 
   /** Finds the repository a call names, and runs it with the errors a plugin may see. */
-  const call = (
+  const call = <K extends keyof typeof checks>(
+    name: K,
     permission: string,
-    keys: readonly string[],
-    run: (repository: Repository, context: PluginCallContext) => Promise<unknown>,
-  ): PluginApiCall => ({
-    permission,
-    run: async (context, args) => {
-      const o = options(args[0], [...PLACE_KEYS, 'in', ...keys])
-      const { git } = parts()
-      if (!git) throw new Error('Git is not available on this computer')
-      // `path` names a file in several calls, so the repository below a project goes by `in`.
-      const place = { project: o.project, session: o.session, path: o.in }
-      if (o.project === undefined && o.session === undefined) {
-        throw new Error('Name a project or a session')
-      }
-      const spot = await engine().places.spot(place, [], { whole: true })
-      const folder = await engine().paths.existing(spot)
-      // Its settings, which name programs Git runs, may have come with the project's files.
-      if (await insideGitFolder(folder, parts().platform)) {
-        throw new Error("This is a repository's own folder: name one that has its files")
-      }
-      const title = spot.path === '' ? spot.place!.title : `${spot.place!.title}/${spot.path}`
-      try {
-        return await run({ git, o, folder, spot, title }, context)
-      } catch (error) {
-        // Without its cause, whose text was not cleaned.
-        // eslint-disable-next-line preserve-caught-error
-        throw new Error(clean(error instanceof Error ? error.message : String(error)))
-      }
+    run: (
+      repository: Repository<ReturnType<(typeof checks)[K]>>,
+      context: PluginCallContext,
+    ) => Promise<unknown>,
+  ): Record<string, PluginApiCall> => ({
+    [name]: {
+      permission,
+      run: async (context, args) => {
+        const asked = checks[name](args[0]) as ReturnType<(typeof checks)[K]>
+        const { git } = parts()
+        if (!git) throw new Error('Git is not available on this computer')
+        const spot = await engine().places.spot(asked.place, [], { whole: true })
+        const folder = await engine().paths.existing(spot)
+        // Its settings, which name programs Git runs, may have come with the project's files.
+        if (await insideGitFolder(folder, parts().platform)) {
+          throw new Error("This is a repository's own folder: name one that has its files")
+        }
+        const title = spot.path === '' ? spot.place!.title : `${spot.place!.title}/${spot.path}`
+        try {
+          return await run({ git, asked, folder, spot, title }, context)
+        } catch (error) {
+          // Without its cause, whose text was not cleaned.
+          // eslint-disable-next-line preserve-caught-error
+          throw new Error(clean(error instanceof Error ? error.message : String(error)))
+        }
+      },
     },
   })
   const clean = (value: string): string => parts().redact(withoutSignIns(value)).slice(0, LOG_CHARS)
@@ -165,23 +154,21 @@ export function gitDomain(parts: () => GitDomainParts): PluginDomain {
   }
 
   const calls: Record<string, PluginApiCall> = {
-    'git.status': call(READ, [], async ({ git, folder, title }, context) => {
+    ...call('git.status', READ, async ({ git, folder, title }, context) => {
       const status = shape(await git.status(folder), folder)
       if (status) context.record?.({ kind: 'file-read', target: title })
       return status
     }),
-    'git.branches': call(READ, [], async (repository, context) => {
+    ...call('git.branches', READ, async (repository, context) => {
       await statusOf(repository)
       const { git, folder, title } = repository
       context.record?.({ kind: 'file-read', target: title })
       return branchesShape(await git.branches(folder))
     }),
-    'git.changes': call(READ, ['commit', 'limit', 'cursor'], async (repository, context) => {
+    ...call('git.changes', READ, async (repository, context) => {
       await statusOf(repository)
-      const { git, folder, o, title } = repository
-      const commit = commitOf(o, 'commit')
-      const limit = whole(o, 'limit', 1, PAGE_MAX, PAGE_DEFAULT)
-      const from = cursorOf(o)
+      const { git, folder, asked, title } = repository
+      const { commit, limit, from } = asked
       const all =
         commit === undefined ? await git.changes(folder) : (await git.commit(folder, commit)).files
       context.record?.({ kind: 'file-read', target: title })
@@ -189,11 +176,10 @@ export function gitDomain(parts: () => GitDomainParts): PluginDomain {
       const next = from + files.length
       return { files, nextCursor: next < all.length ? String(next) : null }
     }),
-    'git.diff': call(READ, ['path', 'oldPath', 'commit'], async (repository, context) => {
+    ...call('git.diff', READ, async (repository, context) => {
       const { repo } = await statusOf(repository)
-      const { git, folder, o, title, spot } = repository
-      const path = repositoryPath(text(o, 'path', PATH_CHARS), 'path')
-      const oldPath = optionalText(o, 'oldPath', PATH_CHARS)
+      const { git, folder, asked, title, spot } = repository
+      const { path, oldPath, commit } = asked
       // As closed as to the file calls: the home folder can be a repository too.
       const { paths } = engine()
       const look = await paths.closed.look()
@@ -202,18 +188,12 @@ export function gitDomain(parts: () => GitDomainParts): PluginDomain {
           throw new Error(`${file} ${PROTECTED_MESSAGE}`)
         }
       }
-      const commit = commitOf(o, 'commit')
       if (commit === undefined) {
         // Only what Git says has changed: not a file it ignores, nor one of its own.
         const change = (await git.changes(folder)).find((file) => file.path === path)
         if (!change) throw new Error(`${path} has not changed`)
       }
-      const diff = await git.fileDiff(
-        folder,
-        path,
-        oldPath === undefined ? null : repositoryPath(oldPath, 'oldPath'),
-        commit ?? null,
-      )
+      const diff = await git.fileDiff(folder, path, oldPath ?? null, commit ?? null)
       context.record?.({ kind: 'file-read', target: `${title}/${path}` })
       const answer = {
         path,
@@ -228,13 +208,13 @@ export function gitDomain(parts: () => GitDomainParts): PluginDomain {
         ? answer
         : { ...answer, before: null, after: null, patch: null, tooLarge: true }
     }),
-    'git.log': call(READ, ['all', 'limit', 'cursor'], async (repository, context) => {
+    ...call('git.log', READ, async (repository, context) => {
       await statusOf(repository)
-      const { git, folder, o, title } = repository
+      const { git, folder, asked, title } = repository
       const page = await git.graph(folder, {
-        limit: whole(o, 'limit', 1, COMMITS_MAX, COMMITS_DEFAULT),
-        skip: cursorOf(o),
-        head: !flag(o, 'all'),
+        limit: asked.limit,
+        skip: asked.from,
+        head: !asked.all,
       })
       context.record?.({ kind: 'file-read', target: title })
       return {
@@ -242,15 +222,15 @@ export function gitDomain(parts: () => GitDomainParts): PluginDomain {
         nextCursor: page.hasMore ? String(page.nextSkip) : null,
       }
     }),
-    'git.pullRequest': call(READ, ['number'], async (repository, context) => {
+    ...call('git.pullRequest', READ, async (repository, context) => {
       const status = await statusOf(repository)
-      const { git, o, title } = repository
+      const { git, asked, title } = repository
+      const { number } = asked
       context.record?.({ kind: 'file-read', target: title })
-      if (o.number === undefined) {
+      if (number === undefined) {
         const pr = await pullRequestOf(repository, status)
         return pr && pullRequestShape(pr)
       }
-      const number = whole(o, 'number', 1, 1_000_000_000, 1)
       const { github } = status.remote ?? {}
       if (!github) throw new Error('number is for a repository on github.com')
       const url = `https://github.com/${github.owner}/${github.repo}/pull/${number}`
@@ -258,11 +238,11 @@ export function gitDomain(parts: () => GitDomainParts): PluginDomain {
       return pullRequestShape(await git.pullRequest(url))
     }),
 
-    'git.commit': call(WRITE, ['message', 'paths'], async (repository, context) => {
+    ...call('git.commit', WRITE, async (repository, context) => {
       const before = await statusOf(repository)
-      const { git, folder, o } = repository
-      const message = text(o, 'message', MESSAGE_CHARS)
-      const paths = pathsOf(o) ?? [
+      const { git, folder, asked } = repository
+      const { message } = asked
+      const paths = asked.paths ?? [
         ...new Set(
           (await git.changes(folder))
             // A repository inside this one is not a change of its files.
@@ -275,10 +255,10 @@ export function gitDomain(parts: () => GitDomainParts): PluginDomain {
       const answer = changed(repository, context, `commit on ${before.head.branch ?? 'HEAD'}`, done)
       return { commit: done.status.head.oid, ...answer }
     }),
-    'git.push': call(WRITE, ['remote'], async (repository, context) => {
-      const { git, folder, o } = repository
+    ...call('git.push', WRITE, async (repository, context) => {
+      const { git, folder, asked } = repository
+      const { remote } = asked
       const { push } = await statusOf(repository)
-      const remote = optionalText(o, 'remote', 200)
       if (!push) throw new Error('There is no branch with a commit to push')
       if (push.kind !== 'remote') {
         if (push.kind !== 'unknownRemote' || remote === undefined) {
@@ -297,111 +277,87 @@ export function gitDomain(parts: () => GitDomainParts): PluginDomain {
       const done = await git.push(folder, { remote: push.remote, branch: push.branch })
       return changed(repository, context, `push to ${push.remote}/${push.branch}`, done)
     }),
-    'git.pull': call(WRITE, [], async (repository, context) => {
+    ...call('git.pull', WRITE, async (repository, context) => {
       await statusOf(repository)
       return changed(repository, context, 'pull', await repository.git.pull(repository.folder))
     }),
-    'git.fetch': call(WRITE, [], async (repository, context) => {
+    ...call('git.fetch', WRITE, async (repository, context) => {
       await statusOf(repository)
       return changed(repository, context, 'fetch', await repository.git.fetch(repository.folder))
     }),
-    'git.switch': call(WRITE, ['branch'], async (repository, context) => {
+    ...call('git.switch', WRITE, async (repository, context) => {
       await statusOf(repository)
-      const branch = branchOf(repository.o, 'branch')
+      const branch = branchOf(repository.asked.branch, 'branch')
       const done = await repository.git.switchBranch(repository.folder, branch, false)
       return changed(repository, context, `switch to ${branch}`, done)
     }),
-    'git.createBranch': call(WRITE, ['branch'], async (repository, context) => {
+    ...call('git.createBranch', WRITE, async (repository, context) => {
       await statusOf(repository)
-      const branch = branchOf(repository.o, 'branch')
+      const branch = branchOf(repository.asked.branch, 'branch')
       const done = await repository.git.switchBranch(repository.folder, branch, true)
       return changed(repository, context, `new branch ${branch}`, done)
     }),
-    'git.discard': call(WRITE, ['paths'], async (repository, context) => {
+    ...call('git.discard', WRITE, async (repository, context) => {
       await statusOf(repository)
-      const paths = pathsOf(repository.o)
-      if (!paths) throw new Error('paths must name the changed files to put back')
+      const { paths } = repository.asked
       const done = await repository.git.discardChanges(repository.folder, paths)
       const what = paths.length === 1 ? paths[0]! : `${paths.length} files`
       return changed(repository, context, `discard ${what}`, done)
     }),
-    'git.stash': call(
-      WRITE,
-      ['action', 'message', 'untracked', 'stash', 'commit'],
-      async (repository, context) => {
-        await statusOf(repository)
-        const { git, folder, o } = repository
-        const action = oneOf(o, 'action', ['save', 'list', 'apply', 'pop', 'drop'])
-        if (!action) throw new Error('action must be one of save, list, apply, pop, drop')
-        if (action === 'list') {
-          return {
-            stashes: (await git.stashes(folder)).map(
-              ({ ref, oid, branch, message, createdAt }) => ({
-                stash: ref,
-                commit: oid,
-                branch,
-                message,
-                createdAt,
-              }),
-            ),
-          }
+    ...call('git.stash', WRITE, async (repository, context) => {
+      await statusOf(repository)
+      const { git, folder, asked } = repository
+      const { action, message, untracked, stash, commit } = asked
+      if (action === 'list') {
+        return {
+          stashes: (await git.stashes(folder)).map(({ ref, oid, branch, message, createdAt }) => ({
+            stash: ref,
+            commit: oid,
+            branch,
+            message,
+            createdAt,
+          })),
         }
-        if (action === 'save') {
-          const message = optionalText(o, 'message', MAX_STASH_MESSAGE_LENGTH)
-          const done = await git.stashPush(folder, {
-            includeUntracked: flag(o, 'untracked'),
-            ...(message === undefined ? {} : { message }),
-          })
-          return changed(repository, context, 'stash', done)
-        }
-        const ref = text(o, 'stash', 100)
-        if (!isValidStashRef(ref)) throw new Error('stash must be one that list gives: stash@{0}')
-        const oid = optionalText(o, 'commit', 64)
-        if (oid !== undefined && !isValidStashOid(oid)) {
-          throw new Error('commit must be the full commit that list gives with the stash')
-        }
-        const run = { apply: git.stashApply, pop: git.stashPop, drop: git.stashDrop }[action]
-        const done = await run.call(git, folder, ref, oid)
-        return changed(repository, context, `${action} ${ref}`, done)
-      },
-    ),
-    'git.createPullRequest': call(
-      WRITE,
-      ['title', 'body', 'base', 'draft'],
-      async (repository, context) => {
-        const status = await statusOf(repository)
-        const { git, folder, o, title } = repository
-        const body = o.body ?? ''
-        if (typeof body !== 'string' || body.length > BODY_CHARS) {
-          throw new Error(`body must be text of at most ${BODY_CHARS} characters`)
-        }
-        const base = o.base === undefined ? status.defaultBranch : branchOf(o, 'base')
-        if (!base) throw new Error('The default branch is not known: name the base')
-        const pr = await git.createPullRequest(folder, {
-          title: text(o, 'title', TITLE_CHARS),
-          body,
-          base,
-          draft: flag(o, 'draft'),
+      }
+      if (action === 'save') {
+        const done = await git.stashPush(folder, {
+          includeUntracked: untracked,
+          ...(message === undefined ? {} : { message }),
         })
-        const existing = pr.existing === true
-        if (!existing) {
-          context.record?.({ kind: 'git', target: `${title}: pull request #${pr.number}` })
-        }
-        return { ...pullRequestShape(pr), existing }
-      },
-    ),
-    'git.mergePullRequest': call(WRITE, ['method', 'commit'], async (repository, context) => {
+        return changed(repository, context, 'stash', done)
+      }
+      const run = { apply: git.stashApply, pop: git.stashPop, drop: git.stashDrop }[action]
+      const done = await run.call(git, folder, stash, commit)
+      return changed(repository, context, `${action} ${stash}`, done)
+    }),
+    ...call('git.createPullRequest', WRITE, async (repository, context) => {
       const status = await statusOf(repository)
-      const { git, folder, o, title } = repository
-      const asked = oneOf(o, 'method', MERGE_METHODS)
-      const commit = commitOf(o, 'commit')
+      const { git, folder, asked, title } = repository
+      const base = asked.base === undefined ? status.defaultBranch : branchOf(asked.base, 'base')
+      if (!base) throw new Error('The default branch is not known: name the base')
+      const pr = await git.createPullRequest(folder, {
+        title: asked.title,
+        body: asked.body,
+        base,
+        draft: asked.draft,
+      })
+      const existing = pr.existing === true
+      if (!existing) {
+        context.record?.({ kind: 'git', target: `${title}: pull request #${pr.number}` })
+      }
+      return { ...pullRequestShape(pr), existing }
+    }),
+    ...call('git.mergePullRequest', WRITE, async (repository, context) => {
+      const status = await statusOf(repository)
+      const { git, folder, asked, title } = repository
+      const { commit } = asked
       const pr = await pullRequestOf(repository, status)
       if (!pr) throw new Error('The current branch has no pull request')
       const can = await git.mergeOptions(folder, pr.url)
       if (can.blocker) {
         throw new Error(`The pull request cannot be merged now: ${BLOCKED[can.blocker]}`)
       }
-      const method = asked ?? can.defaultMethod
+      const method = asked.method ?? can.defaultMethod
       if (!method || !can.methods.includes(method)) {
         throw new Error(`method must be one the repository allows: ${can.methods.join(', ')}`)
       }
@@ -440,56 +396,7 @@ export function gitDomain(parts: () => GitDomainParts): PluginDomain {
   }
 }
 
-/** A path as Git gives it: from the repository's top folder, with `/`. */
-function repositoryPath(value: string, key: string): string {
-  if (
-    /[\0]/.test(value) ||
-    value.startsWith('/') ||
-    /^[A-Za-z]:/.test(value) ||
-    value.split(/[\\/]/).some((part) => part === '..' || part.toLowerCase() === '.git')
-  ) {
-    throw new Error(
-      `${key} must be a path from the repository's top folder, as git.changes gives it`,
-    )
-  }
-  return value
-}
-
-function pathsOf(o: Readonly<Args>): string[] | null {
-  const { paths } = o
-  if (paths === undefined) return null
-  if (!Array.isArray(paths) || paths.length === 0 || paths.length > PATHS_MAX) {
-    throw new Error(`paths must be a list of 1 to ${PATHS_MAX} paths, as git.changes gives them`)
-  }
-  return [
-    ...new Set(
-      paths.map((item, index) => {
-        const key = `paths[${index}]`
-        return repositoryPath(text({ [key]: item }, key, PATH_CHARS), key)
-      }),
-    ),
-  ]
-}
-
-function commitOf(o: Readonly<Args>, key: string): string | undefined {
-  const value = optionalText(o, key, 64)
-  if (value !== undefined && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(value)) {
-    throw new Error(`${key} must be a full commit id, as git.log gives it`)
-  }
-  return value
-}
-
-function branchOf(o: Readonly<Args>, key: string): string {
-  const value = text(o, key, 250)
+function branchOf(value: string, key: string): string {
   if (branchFormatProblem(value) !== null) throw new Error(`${key} is not a name Git takes`)
   return value
-}
-
-function cursorOf(o: Readonly<Args>): number {
-  const value = optionalText(o, 'cursor', 20)
-  if (value === undefined) return 0
-  if (!/^\d{1,9}$/.test(value)) {
-    throw new Error('cursor must be the nextCursor of the answer before')
-  }
-  return Number(value)
 }

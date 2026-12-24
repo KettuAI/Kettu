@@ -50,6 +50,7 @@ import { useViewStore } from '@renderer/stores/view'
 import { createShellResizeDeferrer, isShellResizing } from '@renderer/features/shell/shell-resize'
 import { allPanes } from '@renderer/features/split/layout'
 import { Entry } from './entries/entry'
+import { EmptyReply } from './entries/empty-reply'
 import { ReplyFooter } from './entries/message-actions'
 import { RunGroup } from './entries/run-group'
 import { SshRunGroup } from './entries/ssh-run-group'
@@ -316,9 +317,10 @@ const ThreadItem = memo(function ThreadItem({
       data-thread-tail={isTail ? '' : undefined}
       style={estimateStyleFor(estimate)}
       className={cn(
-        // content-visibility's paint containment clips at the item's edge, but fold
-        // lines and tool rows reach 6 px past the column and their focus ring 4 px more.
-        '[overflow-clip-margin:10px]',
+        // content-visibility's paint containment clips at the item's edge, but a card's shadow
+        // reaches past it: the farthest is `--artifact-card-shadow-hover`, 16 px down with a
+        // 36 px blur. Fold lines, tool rows and their focus rings need 10 px.
+        '[overflow-clip-margin:52px]',
         // An open Popover, sticky expanded block, or elevated approval card marks its enclosing
         // item so paint containment lifts without per-item `:has(...)` subtree invalidation.
         'data-[popover-open]:[content-visibility:visible]',
@@ -338,15 +340,20 @@ const ThreadItem = memo(function ThreadItem({
       {item.type === 'status' ? (
         <TurnStatus sessionId={sessionId} afterSent={item.afterSent} />
       ) : item.type === 'reply' ? (
-        <ReplyFooter
-          replyKey={item.key}
-          sessionId={sessionId}
-          projectPath={projectPath}
-          agentIds={item.agentIds}
-          toolIds={item.toolIds}
-          endId={item.endId}
-          latest={item.latest}
-        />
+        <>
+          {item.endId !== null && (
+            <EmptyReply sessionId={sessionId} endId={item.endId} replyId={item.agentIds.at(-1)} />
+          )}
+          <ReplyFooter
+            replyKey={item.key}
+            sessionId={sessionId}
+            projectPath={projectPath}
+            agentIds={item.agentIds}
+            toolIds={item.toolIds}
+            endId={item.endId}
+            latest={item.latest}
+          />
+        </>
       ) : item.type === 'run' && isSshRun(item.signature) ? (
         <SshRunGroup
           sessionId={sessionId}
@@ -380,13 +387,18 @@ const ThreadItem = memo(function ThreadItem({
           agentName={agentName}
         />
       ) : (
-        <Entry
-          sessionId={sessionId}
-          entryId={item.id}
-          endId={item.endId}
-          projectPath={projectPath}
-          agentName={agentName}
-        />
+        <>
+          <Entry
+            sessionId={sessionId}
+            entryId={item.id}
+            endId={item.endId}
+            projectPath={projectPath}
+            agentName={agentName}
+          />
+          {(item.endId || item.char === 'e') && (
+            <EmptyReply sessionId={sessionId} endId={item.endId ?? item.id} />
+          )}
+        </>
       )}
     </MessageScrollerItem>
   )
@@ -1692,6 +1704,24 @@ export const Thread = memo(function Thread({
     if (selected || returnPending || held || revealing.current !== null) return
 
     const prev = windowStateRef.current
+    if (prev === null && !gapOpenRef.current && renderedCount > windowConfig.hardCapMounted) {
+      const visible = findVisibleIndexRange(view, column, keyToIndex, shownFrom, items.length, {
+        allowHitTest: true,
+        heightAt,
+      })
+      const next =
+        visible && expandWindowForScroll(null, visible, shownFrom, items.length, windowConfig)
+      if (next) {
+        measureBeforeEvict(column, next.start, next.end, null)
+        captureScrollAnchor(view, column)
+        pendingWindowRef.current = null
+        setWindowState({
+          ...next,
+          widthBucket: activeWidthBucket.current,
+          heights: measuredHeights.current,
+        })
+      }
+    }
     if (prev !== null) {
       const visible = findVisibleIndexRange(view, column, keyToIndex, shownFrom, items.length, {
         allowHitTest: true,

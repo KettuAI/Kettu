@@ -3,6 +3,7 @@
 
 import { useEffect, useSyncExternalStore } from 'react'
 import { RUNTIME_VERSION } from '@shared/artifact-capabilities'
+import { COPY_MESSAGE_BYTES } from '@shared/artifact-runtime/page-messages'
 import {
   BOOK_FORMATS,
   BOOK_INPUT_CHARS,
@@ -98,4 +99,18 @@ export function useDrive(onAsk: (ask: BookAsk) => void): BookState | null {
 /** Hands a report to the page script, which sends it to the window. */
 export function report(book: BookReport): void {
   window.dispatchEvent(new CustomEvent(BOOK_REPORT_EVENT, { detail: book }))
+}
+
+/** The most a copy's report may be, less what the page script wraps it in. */
+const COPY_BYTES = COPY_MESSAGE_BYTES - 2_048
+
+/** Hands copied cells to the window to put on the clipboard; false when no window does that. */
+export function copyThroughWindow(text: string, html: string): boolean {
+  if (!latest?.copies) return false
+  const fits = (copy: BookReport) =>
+    new TextEncoder().encode(JSON.stringify(copy)).length <= COPY_BYTES
+  const whole: BookReport = { t: 'copy', text, html }
+  const plain: BookReport = { t: 'copy', text, html: null }
+  report(fits(whole) ? whole : fits(plain) ? plain : { t: 'copy', text: null, html: null })
+  return true
 }

@@ -225,7 +225,10 @@ async function bootUnlocked(): Promise<void> {
   lockAutoMinutes = current.autoLockMinutes
   restartIdleMonitor()
   // Before the first hello, which is where the host learns of it.
-  if (await pluginShell) claimFeature(PLUGIN_FRAMES_FEATURE)
+  if (await pluginShell) {
+    claimFeature(PLUGIN_FRAMES_FEATURE)
+    window.kettu.frameShell = true
+  }
   // A constant of the build, so the served page carries none of the hosted code.
   if (__KETTU_HOSTED__) {
     const { startHosted } = await import('./hosted/start')

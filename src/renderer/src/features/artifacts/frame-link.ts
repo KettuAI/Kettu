@@ -309,6 +309,11 @@ export class FrameLink {
     if (frame && frame !== this.portFrame) this.closePort()
   }
 
+  /** The frame the page shows in, while it is attached. */
+  shown(): HTMLIFrameElement | null {
+    return this.frame
+  }
+
   /** The frame loaded a page: its port on the web, and what drives it, again. */
   loaded(): void {
     if (isWeb) this.connect()

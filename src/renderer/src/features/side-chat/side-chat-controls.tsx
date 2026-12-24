@@ -317,6 +317,10 @@ export const SideChatControls = memo(function SideChatControls({
   const dial = effortOption
     ? dialStops(effortOption, effectiveEffortOverride ?? inheritedEffortValue)
     : null
+  // The first row already is the agent's default when the chat does not follow the session.
+  const effortStops = dial?.stops.filter(
+    (s) => effortFollowsSession || !s.isDefault || s.value === effectiveEffortOverride,
+  )
   const inheritedLevel = effortOption ? shownLevel(effortOption, inheritedEffortValue) : null
   const inheritedEffortLabel =
     inheritedLevel && levelName(inheritedLevel.value, inheritedLevel.name)
@@ -791,7 +795,7 @@ export const SideChatControls = memo(function SideChatControls({
                 </span>
               </DropdownMenuItem>
               <DropdownMenuSeparator />
-              {dial.stops.map((stop) => {
+              {effortStops?.map((stop) => {
                 const selected = effectiveEffortOverride === stop.value
                 return (
                   <DropdownMenuItem

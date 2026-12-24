@@ -148,7 +148,8 @@ import { applyLoginItemChange, loginItemStatus } from './login-item'
 import { liveContents } from './live-contents'
 import { createLogger } from './log'
 import { parseActionBatch } from './action-records'
-import { clearVerboseRecords, dismissUnexpectedExit, unexpectedExitNotice } from './app-log'
+import { clearVerboseRecords } from './app-log'
+import { registerCrashIpc } from './crash-ipc'
 import type { MediaGrants } from './media'
 import { copyImage, openExternalMedia, revealMedia, saveMediaAs } from './media-actions'
 import { requestQuitByShortcut } from './menu'
@@ -1499,8 +1500,7 @@ export function registerIpcHandlers({
     reports.stopRecording()
     return null
   })
-  handle('report:crash-notice', 0, () => unexpectedExitNotice())
-  handle('report:dismiss-crash-notice', 0, () => dismissUnexpectedExit())
+  registerCrashIpc(handle, on, quit)
 
   handle('diagnostics:clear-verbose', 0, async () => {
     const until = settings.get().diagnostics.verboseUntil

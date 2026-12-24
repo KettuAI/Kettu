@@ -1,3 +1,5 @@
+import { writeClipboardItem } from './clipboard-access'
+
 /** What keeps the focus inside itself or closes once it leaves. */
 const HOLDS_FOCUS = '[role="dialog"], [role="alertdialog"], [role="menu"]'
 
@@ -16,6 +18,25 @@ export async function copyText(text: string, within?: HTMLElement | null): Promi
   } catch {
     // Fall through to legacy selection copy in insecure or restricted browser contexts.
   }
+  return copyBySelection(text, null, within)
+}
+
+/** Copies a table as text and as HTML, falling back as `copyText` does; `html` null for text alone. */
+export async function copyTable(text: string, html: string | null): Promise<boolean> {
+  if (html === null) return copyText(text)
+  try {
+    await writeClipboardItem({
+      'text/plain': new Blob([text], { type: 'text/plain' }),
+      'text/html': new Blob([html], { type: 'text/html' }),
+    })
+    return true
+  } catch {
+    return copyBySelection(text, html)
+  }
+}
+
+/** Copies a textarea's selection, which a page may do in a press where it has no clipboard. */
+function copyBySelection(text: string, html: string | null, within?: HTMLElement | null): boolean {
   if (typeof document === 'undefined' || !document.body) return false
   const area = document.createElement('textarea')
   area.value = text
@@ -27,6 +48,15 @@ export async function copyText(text: string, within?: HTMLElement | null): Promi
   ;(within ?? focused?.closest(HOLDS_FOCUS) ?? document.body).appendChild(area)
   area.focus({ preventScroll: true })
   area.select()
+  if (html !== null) {
+    area.addEventListener('copy', (event) => {
+      if (!event.clipboardData) return
+      event.preventDefault()
+      event.stopPropagation()
+      event.clipboardData.setData('text/plain', text)
+      event.clipboardData.setData('text/html', html)
+    })
+  }
   try {
     return document.execCommand('copy')
   } catch {

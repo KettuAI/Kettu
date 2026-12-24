@@ -1,3 +1,6 @@
+// The thinking levels Pi offers for a model, as its launch on a model provider sets them and as the
+// menus show them before a session exists.
+//
 // What Pi's Anthropic client has to be told about a Claude model. Pi never looks at the model's id:
 // it keeps the budget form of thinking, which newer models answer with a 400, unless the model's
 // entry says otherwise. Its own catalog carries these fields as data per model, so the rule here
@@ -54,4 +57,41 @@ export function piClaudeTraits(id: string): PiClaudeTraits | null {
       max: 'max',
     },
   }
+}
+
+const PI_THINKING_LEVELS: readonly string[] = [
+  'off',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+]
+
+/**
+ * The levels Pi derives from a model's `reasoning` flag and optional `thinkingLevelMap`: `off` to
+ * `high` unless one is null, and `xhigh` and `max` only when they are mapped.
+ */
+export function piThinkingLevels(model: {
+  reasoning?: boolean
+  thinkingLevelMap?: Readonly<Record<string, string | null | undefined>>
+}): string[] {
+  if (model.reasoning !== true) return []
+  const map = model.thinkingLevelMap
+  return PI_THINKING_LEVELS.filter((level) => {
+    const mapped = map?.[level]
+    if (mapped === null) return false
+    if (level === 'xhigh' || level === 'max') return typeof mapped === 'string'
+    return true
+  })
+}
+
+/** The levels of a provider's model that lists none of its own, on the protocol Pi reaches it on. */
+export function piProviderLevels(id: string, protocol: string | null | undefined): string[] {
+  const traits = protocol === 'anthropic' ? piClaudeTraits(id) : null
+  return piThinkingLevels({
+    reasoning: true,
+    ...(traits ? { thinkingLevelMap: traits.thinkingLevelMap } : {}),
+  })
 }

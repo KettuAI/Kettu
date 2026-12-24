@@ -1220,6 +1220,7 @@ export function sessionsValidators(
         ...(mode !== undefined ? { mode } : {}),
         ...(o.worktree !== undefined ? { worktree: o.worktree } : {}),
         ...(language !== undefined ? { language } : {}),
+        ...optionalRequestId(o),
       }
     },
     'sessions.context': session,
@@ -1281,6 +1282,16 @@ export function sessionsValidators(
     'sessions.sendOriginal': (params) => {
       const o = fields(params)
       return { sessionId: sessionId(o), entryId: string(o, 'entryId', ACP_ID_CHARS) }
+    },
+    'sessions.retryEmpty': (params) => {
+      const o = fields(params)
+      const language = optionalLanguageTag(o)
+      return {
+        sessionId: sessionId(o),
+        entryId: string(o, 'entryId', ACP_ID_CHARS),
+        ...(language !== undefined ? { language } : {}),
+        ...optionalRequestId(o),
+      }
     },
     'sessions.sendNow': queueItem,
     'sessions.resumeQueue': session,

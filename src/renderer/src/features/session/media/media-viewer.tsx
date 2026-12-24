@@ -13,10 +13,12 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { mediaKindOfName, type CarriedMedia } from '@shared/media'
+import { Button } from '@renderer/components/ui/button'
 import { Dialog, DialogPortal, DialogTitle } from '@renderer/components/ui/dialog'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { isLocallyOpenablePath } from '@renderer/features/files/wsl-local'
 import { PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
+import { ClipboardBlocked } from '@renderer/lib/clipboard-access'
 import { bytes as formatBytes, fileUrlPath, relativePath } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import {
@@ -82,6 +84,8 @@ interface Notice {
   text: string
   /** What the system said of a failure. */
   detail?: string
+  /** Saving is offered in its place. */
+  save?: boolean
 }
 
 /** A file name's stem and its extension, which stays whole when the name is cut short. */
@@ -562,7 +566,11 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
       } catch (e: unknown) {
         if (!mounted.current || copySeq.current !== seq || viewing.current !== key) return
         setCopyFeedback('idle')
-        say({ tone: 'failed', text: t('viewer.copyFailed'), detail: errorMessage(e) })
+        say(
+          e instanceof ClipboardBlocked
+            ? { tone: 'failed', text: t('common:clipboard.noPictures'), save: true }
+            : { tone: 'failed', text: t('viewer.copyFailed'), detail: errorMessage(e) },
+        )
       } finally {
         // A later copy, of the picture stepped to, has the timer by now.
         if (copySeq.current === seq) {
@@ -964,6 +972,11 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
                         <span className="font-normal text-muted-foreground"> {notice.detail}</span>
                       )}
                     </span>
+                    {notice.save && (
+                      <Button variant="outline" size="xs" onClick={save}>
+                        {t('common:clipboard.savePicture')}
+                      </Button>
+                    )}
                   </div>
                 </motion.div>
               )}

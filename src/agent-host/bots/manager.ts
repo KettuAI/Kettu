@@ -164,6 +164,7 @@ import {
   botQueueKey,
   compareBotQueue,
 } from '@shared/bots'
+import { isEmptyTurn } from '@shared/empty-reply'
 import {
   addBotMcpToolGrant,
   authorizedHostsFromGrants,
@@ -403,6 +404,7 @@ import {
   RESUME_PROMPT,
   DEFAULT_STARTUP_AUTO_RESUME_CONCURRENCY,
   CUT_TOO_OFTEN,
+  LEFT_TO_USER,
   isLeftToUser,
   isQueuedResume,
   isResumedOut,
@@ -411,6 +413,14 @@ import {
   continuesOnlyByUser,
   RESUME_BACKGROUND_PROMPT,
 } from './resume-order'
+import {
+  RESUME_AGAIN_MS,
+  RESUME_ARRIVED_MS,
+  ResumeRefused,
+  ResumeUnsure,
+  resumeArrived,
+  sendRemoteResume,
+} from './remote-resume'
 import { projectRequestForClient } from './client-requests'
 import { botChangeError, assertBotAgentUsable, highPlanUsage } from './agent-checks'
 import { remoteToolEntryToSnapshot, parseRemoteToolDelivery } from './remote-work'
@@ -861,7 +871,7 @@ export class BotManager {
         )
       },
       onAuthorizedMessage: (msg) => this.channelInbound.take(msg),
-      onStatusCommand: (botId) => this.formatStatusCommand(botId),
+      onStatusCommand: (botId, toOwner) => this.formatStatusCommand(botId, toOwner),
       onStopCommand: (botId, where) => this.channelInbound.stop(botId, where),
       onGroupsChanged: (botId) => {
         const bot = this.bots.get(botId)
@@ -3996,18 +4006,12 @@ export class BotManager {
           { kettu: true, from },
         )
       } else {
-        const res = await this.callRemote({
-          kind: 'send_session',
-          hostId: request.targetHostId,
-          sessionId: request.sessionId,
-          text: RESUME_PROMPT,
-          from,
-        })
-        if (!res.ok) throw remoteError(res)
+        await this.resumeRemote(request, RESUME_PROMPT, from)
       }
     } catch (error) {
       this.wakeBoundaries.delete(request.id)
-      await this.failResumed(bot, request, error)
+      if (error instanceof ResumeUnsure) await this.interrupt(request, { unsure: error.message })
+      else await this.failResumed(bot, request, error)
       return
     }
     await this.persistRequests()
@@ -11063,6 +11067,7 @@ export class BotManager {
     delete request.waitingUserSince
     delete request.askedAt
     delete request.interruptions
+    delete request.resume
     delete request.workedMs
   }
 
@@ -11768,6 +11773,11 @@ export class BotManager {
           : `Could not check work session on ${request.targetHostName}.`,
       )
     }
+    if (probe.kind === 'found' && resumeArrived(request, probe.state)) {
+      request.cutAt ??= this.now()
+      await this.applySessionState(request, probe.state)
+      return request
+    }
     const prevStatus = request.status
     const now = this.now()
     request.archivedAt = null
@@ -11795,24 +11805,35 @@ export class BotManager {
           { kettu: true, from },
         )
       } else {
-        const res = await this.callRemote({
-          kind: 'send_session',
-          hostId: request.targetHostId,
-          sessionId: request.sessionId,
-          text: RESUME_PROMPT,
-          from,
-        })
-        if (!res.ok) throw remoteError(res)
+        await this.resumeRemote(request, RESUME_PROMPT, from)
       }
     } catch (error) {
+      if (error instanceof ResumeUnsure) {
+        this.wakeBoundaries.delete(request.id)
+        await this.interrupt(request, { unsure: error.message })
+        return request
+      }
       if (isHostOutdated(error)) {
         // A new session there would start over; the user learns which computer to update instead.
         this.wakeBoundaries.delete(request.id)
         await this.failResumed(bot, request, error)
         return request
       }
-      // 原会话已无法接收续跑指令，回退到干净重新发起新会话。
       this.wakeBoundaries.delete(request.id)
+      if (
+        request.targetHostId !== null &&
+        error instanceof HostError &&
+        error.code === 'unavailable' &&
+        !(error instanceof ResumeRefused)
+      ) {
+        // Its computer could not be asked, which does not say that the session is gone.
+        request.interruptions = LEFT_TO_USER
+        request.status = 'waiting_user'
+        await this.persistRequests()
+        this.emitRequest(request)
+        throw error
+      }
+      // 原会话已无法接收续跑指令，回退到干净重新发起新会话。
       request.status = prevStatus
       return this.restartPending(bot, request, { keepWaiting: false })
     }
@@ -14374,7 +14395,7 @@ export class BotManager {
   // External channel inbound routing & replies (D10)
   // ---------------------------------------------------------------------------
 
-  private formatStatusCommand(botId: string): string {
+  private formatStatusCommand(botId: string, toOwner: boolean): string {
     const bot = this.bots.get(botId)
     if (!bot) return t('bot.channel.reply.status.gone')
     const now = this.now()
@@ -14411,7 +14432,8 @@ export class BotManager {
         active++
       }
     }
-    waiting += this.channelReplies.waitingCount(botId)
+    // Others in the chat are not to learn that a reply was held.
+    if (toOwner) waiting += this.channelReplies.waitingCount(botId)
     let chatsRunning = 0
     for (const sessionId of this.openChatSessions(bot)) {
       if (this.deps.sessions.isSessionRunning(sessionId)) chatsRunning++
@@ -14575,6 +14597,7 @@ export class BotManager {
       save: () => this.saveRuntimeSoon(),
       chatOf: (sessionId) => this.findBotChatBySession(sessionId),
       workOf: (sessionId) => this.workRequestOf(sessionId),
+      workEmpty: (request) => this.workEmpty(request),
       noticeSession: async (bot, request) =>
         this.chatSessionOfRequest(bot, request) ??
         (await this.ensureMainSession(bot.id).catch(() => null)),
@@ -15403,6 +15426,7 @@ export class BotManager {
     ) {
       return { kind: 'settle' }
     }
+    resumeArrived(request, update)
     const cutAt = request.cutAt
     if (cutAt === undefined) return { kind: 'settle' }
     const failed = updateTurnFailureError(update) !== null
@@ -15944,11 +15968,17 @@ export class BotManager {
       requireUser?: boolean
       waitingBackground?: boolean
       interruptedReason?: SessionInterruptedReason | null
+      /** What to tell the user, who alone can say whether the work goes on there already. */
+      unsure?: string
     } = {},
   ): Promise<void> {
     const bot = this.bots.get(request.botId)
     if (!bot) return
-    if (this.resumingInFlight.has(request.id)) return
+    if (options.unsure !== undefined) {
+      setWorkError(request, options.unsure, 'interrupted')
+      request.interruptions = LEFT_TO_USER
+      options = { requireUser: true }
+    } else if (this.resumingInFlight.has(request.id)) return
     const prevStatus = request.status
     const interruptedReason = options.interruptedReason ?? null
     const waitForUser =
@@ -16061,6 +16091,36 @@ export class BotManager {
     if (this.hasQueuedResumeWork()) void this.drainQueuedResumes()
   }
 
+  /**
+   * Has the session on another computer go on. False without its answer: the work keeps its
+   * session, whose state is looked at when that computer is back, or in a while.
+   */
+  private async resumeRemote(
+    request: BotRequest,
+    text: string,
+    from: FromSession,
+  ): Promise<boolean> {
+    const sent = await sendRemoteResume(
+      {
+        callRemote: (call) => this.callRemote(call),
+        readState: async (item) => {
+          const probe = await this.readWorkStateProbe(item)
+          return probe.kind === 'found' ? probe.state : null
+        },
+        persist: () => this.persistRequests(),
+      },
+      request,
+      text,
+      from,
+    )
+    if (sent || this.disposed || request.status !== 'running') return sent
+    this.wakeBoundaries.delete(request.id)
+    request.cutAt = this.now()
+    const waitMs = request.resume?.arrived ? RESUME_ARRIVED_MS : RESUME_AGAIN_MS
+    setTimeout(() => void this.settleCutWork(request.targetHostId), waitMs).unref?.()
+    return false
+  }
+
   /** 真正向已中断的工作会话发送续跑指令：仅在真正拉起时递增 interruptions 并按需登记本机启动恢复槽位。 */
   private async resumeCutRequest(
     bot: Bot,
@@ -16122,27 +16182,19 @@ export class BotManager {
           { kettu: true, from },
         )
       } else {
-        const res = await this.callRemote({
-          kind: 'send_session',
-          hostId: request.targetHostId,
-          sessionId: request.sessionId,
-          text: resumeText,
-          from,
-        })
-        if (!res.ok && (res.code === 'offline' || res.code === 'timeout')) {
-          // Gone again before it could resume: settled on the next return.
-          this.wakeBoundaries.delete(request.id)
-          if (countedInterruption) {
-            request.interruptions = Math.max(0, (request.interruptions ?? 1) - 1)
-            if (request.interruptions === 0) delete request.interruptions
-          }
-          request.cutAt = this.now()
-        } else if (!res.ok) {
-          throw remoteError(res)
+        const sent = await this.resumeRemote(request, resumeText, from)
+        if (!sent && countedInterruption) {
+          request.interruptions = Math.max(0, (request.interruptions ?? 1) - 1)
+          if (request.interruptions === 0) delete request.interruptions
         }
       }
       this.deps.log('info', `Bot work ${request.id} was cut off and resumed`)
     } catch (error) {
+      if (error instanceof ResumeUnsure) {
+        this.wakeBoundaries.delete(request.id)
+        await this.interrupt(request, { unsure: error.message })
+        return
+      }
       // 自动续跑失败说明原会话已不可用，直接结算为失败释放名额，避免死锁在无审批卡的 waiting_user。
       const now = this.now()
       this.wakeBoundaries.delete(request.id)
@@ -16769,6 +16821,7 @@ export class BotManager {
       return
     }
     const cutBefore = request.cutAt
+    resumeArrived(request, update)
     const prevBranch = request.branch
     const prevArchivedAt = request.archivedAt
     if (update.branch) request.branch = update.branch
@@ -17039,6 +17092,7 @@ export class BotManager {
           }
           if (!keepWaitingForInFlightAnswer) {
             request.status = 'running'
+            if (prevStatus === 'waiting_user') request.error = null
           }
         } else if (update.status === 'failed') {
           if (request.sessionId) {
@@ -17323,6 +17377,18 @@ export class BotManager {
       // Ignore read failures and keep summary empty.
     }
     return null
+  }
+
+  /** Whether the turn that ended the work gave nothing; false where that cannot be told. */
+  private async workEmpty({ sessionId, targetHostId: hostId }: BotRequest): Promise<boolean> {
+    if (!sessionId) return false
+    try {
+      if (hostId === null) return (await this.deps.sessions.endedEmpty?.(sessionId)) ?? false
+      const res = await this.callRemote({ kind: 'read_session_reply', hostId, sessionId })
+      return res.ok && isEmptyTurn(res.data)
+    } catch {
+      return false
+    }
   }
 
   private syncMainDispatchCard(bot: Bot, request: BotRequest): void {

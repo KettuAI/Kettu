@@ -155,6 +155,8 @@ export interface ExecuteCrossHostDelegationInput {
   mode?: string
   /** 是否在目标项目中创建独立 worktree。 */
   worktree?: boolean
+  /** The same for a delegation submitted again, which goes on with the session it started. */
+  requestId?: string
 }
 
 export interface CrossHostDelegationOutcomeDetail {
