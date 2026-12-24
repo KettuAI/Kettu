@@ -2948,6 +2948,11 @@
     "scriptInvalid": "Kettu cannot save this script: {{reason}}"
   },
   "bot": {
+    "external": {
+      "noWork": "{{name}} is an account at another service, so it can’t run work here. Send it a message or hand it a job instead.",
+      "staysHere": "{{name}} stays connected to its account on this computer. To use another account, connect that one as well.",
+      "noNewChat": "This account has no other conversations that can be opened from Kettu."
+    },
     "mainChat": "Main chat",
     "handoff": {
       "chatClosed": "{{name}}’s chat was closed before the message got there, so nothing was sent. Send it again."

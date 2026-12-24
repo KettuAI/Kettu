@@ -28,6 +28,12 @@ import {
 import type { BotChatPage, BotPageCursor } from './bot-paging'
 import type { BotRelocationInfo } from './bot-relocation'
 import type { BotWorker } from './bot-worker'
+import {
+  parseExternalChatRef,
+  type ExternalBotAccount,
+  type ExternalBotState,
+  type ExternalChatRef,
+} from './external-bots'
 import type { WorktreeInspection } from './git'
 import type { HostTargetProject } from './host-dispatch'
 import { hostReachable, type HostReach } from './host-reach'
@@ -1211,6 +1217,8 @@ export interface BotChat {
   /** The level this chat runs at; absent uses the Bot's `chatLevel`. */
   level?: BotGrantLevel
   channel?: BotChatChannel
+  /** The conversation it is at the service, for an external Bot. */
+  external?: ExternalChatRef
 }
 
 export const BOT_CHAT_TITLE_CHARS = 120
@@ -1682,6 +1690,7 @@ export function parseBotChat(raw: unknown): BotChat | null {
     typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0
   const channel = o.kind === 'channel' ? parseBotChatChannel(o.channel) : null
   if (o.kind === 'channel' && !channel) return null
+  const external = parseExternalChatRef(o.external)
   const createdAt = time(o.createdAt)
   return {
     id: o.id,
@@ -1694,6 +1703,7 @@ export function parseBotChat(raw: unknown): BotChat | null {
     updatedAt: Math.max(createdAt, time(o.updatedAt)),
     ...(isBotGrantLevel(o.level) ? { level: o.level } : {}),
     ...(channel ? { channel } : {}),
+    ...(external ? { external } : {}),
   }
 }
 
@@ -1766,6 +1776,8 @@ export interface Bot extends BotToolFields {
   avatar: BotAvatar
   /** Harness / Agent driving the Bot's isolated main conversation. */
   agentId: AgentId
+  /** The account at another service whose assistant answers instead of an agent. */
+  external?: ExternalBotAccount
   model: string | null
   effort: string | null
   /** What the Bot may touch: projects, folders, whole computers and SSH servers, each at a level. */
@@ -1819,6 +1831,8 @@ export interface Bot extends BotToolFields {
 
 /** Full Bot view sent to clients, combining bot.json, ROLE.md and live aggregate counts. */
 export interface BotView extends Bot {
+  /** For an external Bot, how its account does. */
+  externalState?: ExternalBotState
   roleMarkdown: string
   /** ROLE.md 磁盘内容的 SHA-256 十六进制哈希，供客户端与工具写回时进行冲突保护。 */
   roleHash?: string

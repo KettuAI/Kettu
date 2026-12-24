@@ -1,0 +1,276 @@
+// An account at Muse, through `mused mcp`: one process that answers one call at a time and keeps
+// the account's sign-in in a folder of its own. None of its tools for files or commands on this
+// computer is used, and it is never told of the user's folders.
+
+import { randomUUID } from 'node:crypto'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import { EXTERNAL_ABILITIES, type ExternalConversation } from '@shared/external-bots'
+import type { HostedSpawn } from '../../driver'
+import type { Env } from '../../find-command'
+import { LineRpc } from '../line-rpc'
+import {
+  ExternalError,
+  IMAGE_TYPES,
+  list,
+  MAIN_CONVERSATION,
+  record,
+  text,
+  time,
+  type ExternalAccountInfo,
+  type ExternalAsk,
+  type ExternalClient,
+  type ExternalRead,
+  type ExternalSend,
+  type ExternalSent,
+  type Json,
+} from '../types'
+import { approvalDecision, pendingApprovals } from './approvals'
+import { eventSession, readEvents } from './events'
+import { musedEnv } from './program'
+
+const CALL_MS = 60_000
+/** Waking the assistant's computer and uploading images take longer than a read. */
+const SLOW_MS = 240_000
+const MAX_FILE = 20 * 1024 * 1024
+
+export interface MuseClientOptions {
+  folder: string
+  env: Env
+  spawn: HostedSpawn
+  program(): Promise<string>
+}
+
+/** The error of an answer that says it failed; null for one that worked. */
+export function museError(answer: Json): ExternalError | null {
+  if (answer.ok !== false) return null
+  const code = text(answer.code)
+  const message = text(answer.error) ?? 'Muse refused the request'
+  if (code === 'auth_error') return new ExternalError('signed_out', message)
+  if (code === 'vm_unavailable') return new ExternalError('unreachable', message)
+  if (code === 'invalid_arguments' || code === 'path_not_allowed') {
+    return new ExternalError('refused', message)
+  }
+  if (/\b(?:401|403|unauthorized)\b/i.test(message)) return new ExternalError('signed_out', message)
+  if (/\b404\b|not found/i.test(message)) return new ExternalError('not_found', message)
+  return new ExternalError('unreachable', message)
+}
+
+export class MuseClient implements ExternalClient {
+  readonly provider = 'muse' as const
+  readonly abilities = EXTERNAL_ABILITIES.muse
+  readonly turnPollMs = 1200
+  readonly idlePollMs = 45_000
+  private rpc: Promise<LineRpc> | null = null
+  private queue: Promise<unknown> = Promise.resolve()
+  private stopping = false
+  /** The id the main conversation goes by in the events and approvals, once one named it. */
+  private mainId: string | null = null
+  private known = new Set<string>()
+
+  constructor(private readonly options: MuseClientOptions) {}
+
+  async account(): Promise<ExternalAccountInfo> {
+    // Asks without waking the assistant's computer, which answers who it is only while it runs.
+    const status = await this.call('muse_status', { check_vm: true }, CALL_MS, false)
+    if (status.authenticated !== true) {
+      throw new ExternalError('signed_out', text(status.auth_error) ?? 'Not signed in to Muse')
+    }
+    const identity = record(status.identity)
+    const person = { ...identity, ...record(identity.user) }
+    const vm = text(status.vm_id)
+    const id = [person.user_id, person.id, person.email].map(text).find(Boolean)
+    // A value mused blanked out says nothing about who it is.
+    const stable = [vm, id].find((value) => value && !/redacted|\*{3}/i.test(value))
+    if (!stable) throw new ExternalError('unreachable', 'Muse did not say whose account this is')
+    return { id: stable, name: text(person.name), email: text(person.email) }
+  }
+
+  async conversations(): Promise<ExternalConversation[]> {
+    const answer = await this.call('muse_threads', { include_archived: false, limit: 200 })
+    const found = list(answer.threads).flatMap((item): ExternalConversation[] => {
+      const id = text(item.session_id) ?? text(item.id) ?? text(item.chat_id)
+      if (!id || id === this.mainId || item.is_main === true) return []
+      const at = time(item.updated_at) ?? time(item.last_message_at) ?? time(item.updatedAt)
+      return [{ id, title: text(item.title) ?? text(item.name) ?? '', updatedAt: at }]
+    })
+    this.known = new Set(found.map((item) => item.id))
+    return found.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+  }
+
+  async read(conversation: string, limit: number): Promise<ExternalRead> {
+    const answer = await this.call('muse_history', { ...this.at(conversation), limit })
+    const events = list(answer.events)
+    if (conversation === MAIN_CONVERSATION) {
+      this.mainId ??= events.map(eventSession).find((id) => id !== null) ?? null
+    }
+    const read = readEvents(events)
+    // Something to approve holds the answer up, so it is asked for only while one is awaited.
+    return read.working ? { ...read, asks: await this.asks(conversation) } : read
+  }
+
+  async send(conversation: string | null, message: ExternalSend): Promise<ExternalSent> {
+    let target = conversation
+    if (target === null) {
+      const title = message.text.trim().split('\n')[0]!.slice(0, 80)
+      const made = await this.call('muse_thread_create', title ? { title } : {}, SLOW_MS)
+      target = text(made.session_id) ?? text(made.id) ?? text(record(made.session).session_id)
+      if (!target) throw new ExternalError('unreachable', 'Muse did not name the new conversation')
+      this.known.add(target)
+    }
+    const files = await this.keepImages(message)
+    try {
+      await this.call(
+        'muse_send',
+        {
+          message: message.text,
+          ...this.at(target),
+          ...(files.length > 0 ? { images: files } : {}),
+          wait: false,
+          download_media: false,
+        },
+        SLOW_MS,
+      ).catch((error: unknown) => {
+        // Past this point the message may have arrived, and it must not be sent twice.
+        if (error instanceof ExternalError && error.kind === 'unreachable') {
+          throw new ExternalError('unknown_outcome', error.message)
+        }
+        throw error
+      })
+    } finally {
+      await Promise.all(files.map((file) => rm(file, { force: true })))
+    }
+    return { conversation: target, messageId: null, ref: null }
+  }
+
+  async cancel(conversation: string): Promise<void> {
+    const session = conversation === MAIN_CONVERSATION ? this.mainId : conversation
+    await this.raw('chat.cancel', { body: session ? { session_id: session } : {} })
+  }
+
+  async answer(_conversation: string, askId: string, optionId: string): Promise<void> {
+    await this.raw('egress.approval.decide', {
+      path_params: { approval_id: askId },
+      body: approvalDecision(optionId),
+    })
+  }
+
+  async file(source: string): Promise<Buffer> {
+    const folder = path.join(this.options.folder, 'files')
+    await mkdir(folder, { recursive: true, mode: 0o700 })
+    const file = path.join(folder, `in-${randomUUID()}`)
+    try {
+      await this.call('muse_download', { remote_path: source, dest_path: file }, SLOW_MS)
+      const data = await readFile(file)
+      if (data.length > MAX_FILE) throw new ExternalError('refused', 'The file is too large')
+      return data
+    } finally {
+      await rm(file, { force: true })
+    }
+  }
+
+  async asleep(): Promise<boolean> {
+    const status = await this.call('muse_status', { check_vm: true }, CALL_MS, false)
+    if (status.authenticated === false) {
+      throw new ExternalError('signed_out', text(status.auth_error) ?? 'Not signed in to Muse')
+    }
+    return status.vm_status !== 'online'
+  }
+
+  close(): void {
+    this.stopping = true
+    void this.rpc?.then((rpc) => rpc.close()).catch(() => {})
+    this.rpc = null
+  }
+
+  /** The approvals of a conversation; the main one also gets those no other one is known to have. */
+  private async asks(conversation: string): Promise<ExternalAsk[]> {
+    const answer = await this.raw('egress.approvals', {}).catch(() => null)
+    if (answer === null) return []
+    return pendingApprovals(answer, (session) =>
+      conversation === MAIN_CONVERSATION
+        ? session === null || !this.known.has(session)
+        : session === conversation,
+    )
+  }
+
+  private at(conversation: string): Json {
+    return conversation === MAIN_CONVERSATION ? {} : { session_id: conversation }
+  }
+
+  /** mused reads a file only in its own folders, so the images are put there first. */
+  private async keepImages(message: ExternalSend): Promise<string[]> {
+    if (message.images.length === 0) return []
+    const folder = path.join(this.options.folder, 'files')
+    await mkdir(folder, { recursive: true, mode: 0o700 })
+    return Promise.all(
+      message.images.map(async (image) => {
+        const ending = IMAGE_TYPES[image.mimeType] ?? '.png'
+        const file = path.join(folder, `out-${randomUUID()}${ending}`)
+        await writeFile(file, image.data, { mode: 0o600 })
+        return file
+      }),
+    )
+  }
+
+  private async raw(method: string, args: Json): Promise<unknown> {
+    return (await this.call('muse_raw', { method, ...args, timeout: 30 })).result
+  }
+
+  /** Calls one of its tools, in turn, since it takes the next call only after the last one. */
+  private call(name: string, args: Json, ms = CALL_MS, failed = true): Promise<Json> {
+    const run = async (): Promise<Json> => {
+      const rpc = await this.start()
+      const result = record(await rpc.request('tools/call', { name, arguments: args }, ms))
+      const answer = record(result.structuredContent ?? this.parse(result))
+      const error = failed ? museError(answer) : null
+      if (error) throw error
+      return answer
+    }
+    const next = this.queue.then(run, run)
+    this.queue = next.catch(() => {})
+    return next
+  }
+
+  private parse(result: Json): unknown {
+    const first = text(list(result.content)[0]?.text)
+    if (!first) return {}
+    try {
+      return JSON.parse(first)
+    } catch {
+      return { ok: false, error: first }
+    }
+  }
+
+  private start(): Promise<LineRpc> {
+    if (this.stopping) return Promise.reject(new ExternalError('unreachable', 'Stopping'))
+    this.rpc ??= (async () => {
+      const { folder, env, spawn } = this.options
+      const command = await this.options.program()
+      await mkdir(path.join(folder, 'files'), { recursive: true, mode: 0o700 })
+      const child = spawn({
+        command,
+        args: ['mcp', '--enable-raw'],
+        cwd: path.join(folder, 'files'),
+        env: musedEnv(env, folder),
+      })
+      const rpc = new LineRpc(child)
+      void rpc.closed.then(() => (this.rpc = null))
+      await rpc.request(
+        'initialize',
+        {
+          protocolVersion: '2024-11-05',
+          capabilities: {},
+          clientInfo: { name: 'Kettu', version: '1' },
+        },
+        CALL_MS,
+      )
+      rpc.notify('notifications/initialized')
+      return rpc
+    })().catch((error: unknown) => {
+      this.rpc = null
+      throw error
+    })
+    return this.rpc
+  }
+}

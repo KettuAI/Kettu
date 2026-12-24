@@ -53,7 +53,9 @@ export type WorkingStepLimit = (typeof WORKING_STEP_LIMITS)[number]
 export const DEFAULT_WORKING_STEPS: WorkingStepLimit = 6
 
 /** Every harness Kettu supports can run workflow steps. */
-export const WORKFLOW_STEP_HARNESSES: readonly HarnessId[] = HARNESS_IDS
+export const WORKFLOW_STEP_HARNESSES: readonly HarnessId[] = HARNESS_IDS.filter(
+  (id) => id !== 'external',
+)
 
 /** Whether an agent's harness can execute workflow steps. */
 export function canRunWorkflowSteps(agentId: AgentId): boolean {

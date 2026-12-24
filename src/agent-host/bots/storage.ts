@@ -106,8 +106,9 @@ import {
   grantsFromAuthorizedHosts,
   normalizeBotGrants,
 } from '@shared/bot-grants'
-import { isAgentId } from '@shared/agents'
+import { isAgentId, isExternalAgent } from '@shared/agents'
 import { parseBotDelivery } from '@shared/bot-delivery'
+import { parseExternalAccount } from '@shared/external-bots'
 import { isBotChannelReplyLength, type BotChannelReplyLength } from '@shared/plugin-bot-channels'
 import { isWorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
@@ -1304,6 +1305,8 @@ function parseBotJson(raw: unknown): Bot | null {
     typeof o.mainSessionId === 'string' && o.mainSessionId.length > 0 ? o.mainSessionId : null
   const defaultChatId =
     typeof o.defaultChatId === 'string' && o.defaultChatId.length > 0 ? o.defaultChatId : undefined
+  const external = isExternalAgent(o.agentId) ? parseExternalAccount(o.external) : null
+  if (isExternalAgent(o.agentId) !== (external !== null)) return null
   const chats = normalizeBotChats(o.chats, { mainSessionId, defaultChatId, createdAt })
   const resolvedDefault = botDefaultChat({ chats, mainSessionId, defaultChatId, createdAt })
   return settleBotGrantHolds({
@@ -1314,6 +1317,7 @@ function parseBotJson(raw: unknown): Bot | null {
     ...(o.descriptionCleared === true ? { descriptionCleared: true } : {}),
     avatar,
     agentId: o.agentId,
+    ...(external ? { external } : {}),
     model: typeof o.model === 'string' && o.model.length > 0 ? o.model : null,
     effort: typeof o.effort === 'string' && o.effort.length > 0 ? o.effort : null,
     grants,

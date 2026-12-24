@@ -759,6 +759,7 @@ export const AGENT_NAMES: Record<HarnessId, string> = {
   trae: 'TRAE CLI',
   deveco: 'DevEco Code',
   plugin: 'Plugins',
+  external: 'External account',
   'fake-agent': 'Fake agent',
 }
 

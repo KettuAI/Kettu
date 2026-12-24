@@ -10,7 +10,9 @@ import type { AgentId, HarnessId, StopReason, TokenTotals } from './thread'
 import { cutText } from './whole-text'
 
 /** Every harness Kettu supports can run routines. */
-export const ROUTINE_HARNESSES: readonly HarnessId[] = HARNESS_IDS
+export const ROUTINE_HARNESSES: readonly HarnessId[] = HARNESS_IDS.filter(
+  (id) => id !== 'external',
+)
 
 /** Whether an agent's harness can execute routines. */
 export function canRunRoutines(agentId: AgentId): boolean {

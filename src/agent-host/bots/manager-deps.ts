@@ -61,6 +61,7 @@ import type {
 import type { TurnOrigin } from '../turn-origin'
 import type { ChatTurn } from './channel-chats'
 import type { BotWorkChange } from './delivery'
+import type { ExternalAccounts } from '../external/accounts'
 import type { BotRecordStore } from './records/calls'
 
 /** Narrow interface over local SessionManager for clean unit testing. */
@@ -151,6 +152,10 @@ export interface BotSessionBridge {
   sessionTitle?(sessionId: string): string | null
   /** 同步重命名本地会话标题。 */
   renameSession?(sessionId: string, title: string | null): void
+  /** Gives an open session its agent, so that it takes in what its conversation gained. */
+  attach?(sessionId: string): Promise<void>
+  /** The session the agent knows by `id`; null when there is none. */
+  sessionOfAgent?(agentId: AgentId, id: string): string | null
   /** Creates a local Bot work session (optionally in a git worktree). */
   createWorkSession(params: {
     projectPath: string
@@ -507,6 +512,8 @@ export interface BotWebhookDeps {
 }
 
 export interface BotManagerDeps {
+  /** The accounts external Bots stand for; without them there are no such Bots. */
+  external?: ExternalAccounts
   /** Whether no work may start now, as while a project's folder is changed; it then queues. */
   runsHeld?(): boolean
   userDataPath: string

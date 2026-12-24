@@ -2927,6 +2927,11 @@
     "scriptInvalid": "Kettu 无法保存这个脚本：{{reason}}"
   },
   "bot": {
+    "external": {
+      "noWork": "{{name}} 是另一个服务里的账号，不能在这里跑任务。可以给它发消息，或者把活交给它。",
+      "staysHere": "{{name}} 只能在这台电脑上连着它自己的账号。想用别的账号，再连一个就行。",
+      "noNewChat": "这个账号没有别的对话能从 Kettu 里打开。"
+    },
     "mainChat": "主对话",
     "handoff": {
       "chatClosed": "{{name}} 的对话在消息送达前已关闭，消息没有发出。请重新发送。"
