@@ -2206,7 +2206,7 @@ export default function OverviewPage() {
           </span>
           <h1 className="k-ov-topbar__title">{t('title')}</h1>
           {namesHosts && !isWeb && hostMenuItems.length > 0 && (
-            <div className="app-region-no-drag">
+            <div>
               <Dropdown
                 align="start"
                 items={hostMenuItems}
@@ -2229,7 +2229,7 @@ export default function OverviewPage() {
           )}
         </div>
 
-        <div className="k-ov-topbar__center app-region-no-drag">
+        <div className="k-ov-topbar__center">
           <SegmentedControl<OverviewTab>
             aria-label={t('workbench.tabsLabel')}
             value={tab}
@@ -2242,7 +2242,7 @@ export default function OverviewPage() {
           />
         </div>
 
-        <div className="k-ov-topbar__right app-region-no-drag">
+        <div className="k-ov-topbar__right">
           {canArchiveReports && (
             <Button
               variant="ghost"

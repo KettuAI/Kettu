@@ -39,7 +39,7 @@ function BarStart({ cornered }: { cornered: boolean }) {
   return (
     <>
       {cornered && <CornerControlsSpace />}
-      <div className="k-rd-header__start app-region-no-drag">
+      <div className="k-rd-header__start">
         <button
           type="button"
           className="k-rd-back-pill"
@@ -82,7 +82,7 @@ function InItsWindow({
         data-cornered={cornered || undefined}
       >
         {barStart}
-        <div className="k-rd-header__left app-region-no-drag">
+        <div className="k-rd-header__left">
           <span className="k-rd-host-name">{name}</span>
         </div>
         {barEnd}

@@ -146,7 +146,7 @@ import { OverlayBoundaryContext } from '@renderer/features/shell/overlay-boundar
 import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { SHEET } from '@renderer/features/shell/sheet'
 import { readTranslateX } from '@renderer/features/shell/side-panel-glide'
-import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
+import { BAR_TITLE, BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
 import { fullTime, mediumAgo } from '@renderer/lib/format'
 import { botHost, errorMessage, hostOfBotKey, rawBotId } from '@renderer/lib/host'
 import { sendErrorMessage } from '@renderer/lib/send-once'
@@ -1049,7 +1049,7 @@ export function BotTopBar({
 
   return (
     <TopBar>
-      <NoDrag className="kbw-ident-wrap min-w-0">
+      <BarGroup className={cn('kbw-ident-wrap', BAR_TITLE)}>
         <button
           type="button"
           className="kbw-ident"
@@ -1072,9 +1072,9 @@ export function BotTopBar({
           )}
           <span className="kbw-ident__handle">@{bot.handle}</span>
         </button>
-      </NoDrag>
-      <span className="flex-1" />
-      <NoDrag className="kbw-bar-actions">
+      </BarGroup>
+      <BarRoom />
+      <BarGroup className="kbw-bar-actions">
         {inChat && (
           <>
             {chatSessionId && onToggleSwarm && (
@@ -1150,7 +1150,7 @@ export function BotTopBar({
             </Tooltip>
           </>
         )}
-      </NoDrag>
+      </BarGroup>
     </TopBar>
   )
 }

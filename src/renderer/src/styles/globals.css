@@ -249,6 +249,33 @@
   -webkit-app-region: no-drag;
 }
 
+/* What takes clicks in a title bar. Everything else in it drags the window: its icons, its words
+   and what is between them, since a region passes on to what is inside. A part that is pressed but
+   is none of these takes `app-region-no-drag` itself. The glide fill is drawn after the rows it
+   covers, so it must not pass the bar's region over them.
+   Only what lies in or over a title bar needs a region. Electron does not cut one off where its
+   scroller ends, so content with one takes the drag from the bar it scrolled away under. */
+.app-region-drag
+  :is(
+    a[href],
+    button,
+    input,
+    select,
+    textarea,
+    label,
+    [contenteditable='true'],
+    [role='button'],
+    [role='combobox'],
+    [role='dialog'],
+    [role='radiogroup'],
+    [role='switch'],
+    [role='tab'],
+    [data-slot='toggle-group'],
+    .kettu-glide-fill
+  ) {
+  -webkit-app-region: no-drag;
+}
+
 /* Suspend window drag regions while a click-outside overlay (context menu, dropdown, popover,
    select, combobox) is open so clicking empty bar space reaches the DOM instead of starting a
    native Electron window drag. */
@@ -582,9 +609,10 @@ html[data-window-translucent] .ui-as-side {
   }
 }
 
-/* The web client: no traffic lights to leave room for. */
+/* The web client: no traffic lights to leave room for, and no window a title bar could drag. */
 :root[data-client='web'] {
   --traffic-lights: 0px;
+  --bar-room: 0px;
 }
 
 /* Windows and Linux: the page cannot dim the window's own controls, so a scrim starts under the

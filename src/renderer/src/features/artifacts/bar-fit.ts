@@ -206,7 +206,8 @@ export function useBarFit(state: {
       : 0
     const others = [back ? control : 0, contents ? control : 0, versionPx, facesPx].filter(Boolean)
     const parts = others.length + (titled ? 1 : 0) + (placed ? 1 : 0)
-    const fixed = others.reduce((sum, px) => sum + px, 0) + Math.max(0, parts - 1) * GAP
+    const drags = parseFloat(getComputedStyle(left).paddingRight) || 0
+    const fixed = others.reduce((sum, px) => sum + px, drags) + Math.max(0, parts - 1) * GAP
     const cap = said.get('cap') || Infinity
     const count = of('count') > 0 ? 5 + of('count') : 0
     const place = placed

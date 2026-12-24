@@ -46,7 +46,7 @@ import { AutoModelPoolPicker } from '@renderer/features/session/new-session/work
 import { SessionView } from '@renderer/features/session/session-view'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
+import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
 import { runningFor } from '@renderer/lib/format'
 import { errorMessage, host, taskHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -143,7 +143,7 @@ export function TaskInspector({
     <aside aria-label={t('inspector.label')} className="flex h-full min-h-0 flex-col">
       {/* In the title row beside the left sheet's TopBar */}
       <TopBar cornered={overlay} className="gap-1 px-2.5">
-        <NoDrag className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
+        <BarGroup className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
           {tabs.map((item) => {
             const active = tab === item.id
             return (
@@ -174,8 +174,9 @@ export function TaskInspector({
               </button>
             )
           })}
-        </NoDrag>
-        <NoDrag className="shrink-0">
+        </BarGroup>
+        <BarRoom fixed />
+        <BarGroup className="shrink-0">
           <Button
             variant="quiet"
             size="icon-sm"
@@ -185,7 +186,7 @@ export function TaskInspector({
           >
             <Glyph icon={Cancel01Icon} size={14} />
           </Button>
-        </NoDrag>
+        </BarGroup>
       </TopBar>
 
       {tab === 'step' && selectedStep && selectedSummary && (

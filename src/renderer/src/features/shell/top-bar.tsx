@@ -308,14 +308,45 @@ export function CaptionSpace() {
   return <span aria-hidden data-caption-space="" className="w-(--caption-room) shrink-0" />
 }
 
-/** Something clickable inside the drag region. */
-export function NoDrag({ children, className, ref, ...props }: ComponentProps<'div'>) {
+/**
+ * Things side by side in a title bar. It is no region of its own: the buttons in it take clicks and
+ * what is between them drags the window (globals.css).
+ */
+export function BarGroup({ children, className, ref, ...props }: ComponentProps<'div'>) {
   return (
-    <div ref={ref} {...props} className={cn('app-region-no-drag flex items-center', className)}>
+    <div ref={ref} {...props} className={cn('flex items-center', className)}>
       {children}
     </div>
   )
 }
+
+/**
+ * Room in a title bar that always drags the window, however long the title before it is. It comes
+ * after that title, so a part of the title cut off over it takes nothing from it. `fixed` is only
+ * the least room, for a bar whose other parts fill it. Beside a side panel, whose tabs keep room as
+ * well, it gives way to a title already as short as BAR_TITLE lets it be.
+ */
+export function BarRoom({ fixed = false, className }: { fixed?: boolean; className?: string }) {
+  // A browser's page has no window to drag, so its bar keeps no room for that.
+  if (isWeb) return fixed ? null : <span className="flex-1" />
+  return (
+    <span
+      aria-hidden
+      data-bar-room=""
+      className={cn(
+        'app-region-drag self-stretch',
+        fixed ? 'w-(--bar-room) flex-none' : 'min-w-3 shrink grow basis-(--bar-room)',
+        className,
+      )}
+    />
+  )
+}
+
+/**
+ * The group with a bar's title before its BarRoom: it is cut off before the room shrinks, down to
+ * its mark, the start of the title and the menu after it.
+ */
+export const BAR_TITLE = isWeb ? 'min-w-0' : 'min-w-[calc(84px*var(--ui-scale))] shrink-1000'
 
 export function SidebarToggle({ className }: { className?: string }) {
   const { t } = useTranslation('shell')

@@ -49,7 +49,7 @@ import { useSessionView } from './use-thread'
 import { useSessionViewers } from './use-session-viewers'
 import { ViewersChip } from './viewers-chip'
 import { TITLE_FIELD, TITLE_NAME } from '@renderer/features/shell/title-name'
-import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
+import { BAR_TITLE, BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
 import { RemoteHostPill } from '@renderer/features/sidebar/host-pill'
 import type { RemoteHostPillData } from '@renderer/features/sidebar/host-pill-model'
 import { SessionTitleField } from '@renderer/features/sidebar/session-menu'
@@ -417,11 +417,12 @@ export const SessionHeader = memo(function SessionHeader({
       className={cn(compactBar && 'gap-1.5 pr-2.5', compactBar && !pane?.cornered && 'pl-3.5')}
     >
       {/* The session first: its crumbs, mark, title and the chevron of its More menu. */}
-      <NoDrag
+      <BarGroup
         ref={groupRef}
         data-header-tier={layout.tier}
         className={cn(
-          'ks-header-group ks-glide-zone min-w-0 overflow-x-clip',
+          'ks-header-group ks-glide-zone overflow-x-clip',
+          BAR_TITLE,
           compactBar ? 'gap-1' : 'gap-1.5',
         )}
       >
@@ -516,12 +517,12 @@ export const SessionHeader = memo(function SessionHeader({
             className="ml-0.5 max-w-36"
           />
         )}
-      </NoDrag>
-      <span className="flex-1" />
+      </BarGroup>
+      <BarRoom />
       {/* What is happening in it, quiet icons and counts; what does not fit folds into +N. */}
       {hasChips && (
         <>
-          <NoDrag
+          <BarGroup
             ref={chipsRef}
             data-header-tier={layout.tier}
             className="ks-header-group ks-glide-zone ks-header-chips"
@@ -578,7 +579,7 @@ export const SessionHeader = memo(function SessionHeader({
                 />
               )}
             </HeaderChips>
-          </NoDrag>
+          </BarGroup>
           <span aria-hidden className="ks-header-sep" />
         </>
       )}
@@ -635,7 +636,11 @@ function TitleButton({
         }}
         title={`${label} · ${description}`}
         data-unfocused={focused ? undefined : ''}
-        className="ks-title inline-flex h-6.5 min-w-0 shrink-10 items-center px-1 font-sans text-label font-medium text-foreground select-none"
+        className={cn(
+          'ks-title inline-flex h-6.5 min-w-0 shrink-10 items-center px-1 font-sans text-label font-medium text-foreground select-none',
+          // In a pane it drags the pane, not the window.
+          paneId && 'app-region-no-drag',
+        )}
       >
         <span className="truncate">{label}</span>
       </span>
