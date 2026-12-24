@@ -1181,7 +1181,6 @@ describe('where an agent is writing, as the viewers see it', () => {
   })
 
   const latest = () => seen.at(-1)?.[0]?.writing
-  const settled = () => new Promise((resolve) => setTimeout(resolve, 150))
 
   it('shows a streamed edit in its section with its text so far, faded once it lands', async () => {
     const md = '# Plan\n\nText.\n\n## Rollout\n\nShip behind the flag.\n'
@@ -1195,7 +1194,7 @@ describe('where an agent is writing, as the viewers see it', () => {
     await store.watch(id, 'port')
     const args = `{"id":"${id}","base_version":1,"edits":[{"old_text":"behind the flag.","new_text":"behind the flag. Pinned ro`
     writers.streamed('s1', 'tu1', 'update_artifact', args, 'delta')
-    await settled()
+    await vi.waitFor(() => expect(latest()).toBeDefined())
     const place = {
       kind: 'section',
       slug: 'rollout',
@@ -1219,12 +1218,13 @@ describe('where an agent is writing, as the viewers see it', () => {
       edits: [{ old_text: 'behind the flag.', new_text: 'behind the flag. Pinned rows' }],
     })
     expect(error).toBeNull()
-    await settled()
-    expect(latest()).toMatchObject({
-      call: 'tu1',
-      text: 'behind the flag. Pinned rows',
-      live: false,
-    })
+    await vi.waitFor(() =>
+      expect(latest()).toMatchObject({
+        call: 'tu1',
+        text: 'behind the flag. Pinned rows',
+        live: false,
+      }),
+    )
     store.stopUsing('s1')
     expect(seen.at(-1)).toEqual([])
     expect(told).toEqual([{ place, name: 'Rollout' }, null])
@@ -1236,19 +1236,22 @@ describe('where an agent is writing, as the viewers see it', () => {
     await store.watch(id, 'port')
     const input = { id, base_version: 1, edits: [{ old_text: 'hi', new_text: 'hello' }] }
     const settle = writers.called('s1', 'update_artifact', input)
-    await settled()
-    expect(latest()).toMatchObject({
-      place: { kind: 'file', path: 'index.html' },
-      text: null,
-      live: true,
-    })
+    await vi.waitFor(() =>
+      expect(latest()).toMatchObject({
+        place: { kind: 'file', path: 'index.html' },
+        text: null,
+        live: true,
+      }),
+    )
     settle(false)
-    await settled()
-    expect(latest()).toBeUndefined()
+    await vi.waitFor(() => expect(latest()).toBeUndefined())
     // A call that already landed gets no live place from a read that comes after it.
+    const { reads } = writers as unknown as { reads: Map<string, number> }
+    await vi.waitFor(() => expect(reads.size).toBe(0))
     writers.called('s1', 'update_artifact', input)(true)
-    await settled()
-    expect(latest()).toBeUndefined()
+    expect(reads.size).toBe(1)
+    await vi.waitFor(() => expect(reads.size).toBe(0))
+    expect(store.liveWriting(id, 's1')).toBeNull()
   })
 
   it('names the next version only while a write is going on', async () => {

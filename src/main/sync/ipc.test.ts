@@ -3,9 +3,9 @@
 // 本地快照回滚、重置加密库、Free/SignedOut 降级、非法 IPC 参数拦截与远程主机只读安全边界。
 
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AccountStatus } from '@shared/account'
 import {
@@ -2150,8 +2150,8 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
       await serviceB.enableFresh()
 
       const configPathB = join(dirB, 'sync', 'config.json')
-      const blockingTmpDir = `${configPathB}.tmp`
-      await mkdir(blockingTmpDir)
+      const readOnly = dirname(configPathB)
+      await chmod(readOnly, 0o555)
       broadcastedB.length = 0
 
       await expect(serviceB.resetCloudVault()).rejects.toThrow(/Cloud vault was erased/)
@@ -2170,7 +2170,7 @@ describe('ConfigSyncService 与 registerConfigSyncIpc', () => {
       }
       expect(diskBeforeRetry.enabled).toBe(true)
 
-      await rm(blockingTmpDir, { recursive: true, force: true })
+      await chmod(readOnly, 0o755)
       const finishedB = await serviceB.resetCloudVault()
       expect(finishedB.enabled).toBe(false)
       expect(finishedB.status).toBe('disabled')

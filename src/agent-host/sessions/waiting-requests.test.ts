@@ -32,7 +32,7 @@ afterEach(async () => {
 })
 
 /** The app on the test's data folder, with one agent whose turns end when the test says so. */
-async function launch(plugins?: SessionManagerDeps['plugins']) {
+async function launch(plugins?: SessionManagerDeps['plugins'], agentId: AgentId = 'codex') {
   const targets = new Map<string, SessionTarget>()
   let acpIds = 0
   let endTurn: ((failure?: Error) => void) | null = null
@@ -58,7 +58,7 @@ async function launch(plugins?: SessionManagerDeps['plugins']) {
       }),
   }
   const runtime = {
-    agentId: 'codex',
+    agentId,
     init: { capabilities: { resumeSession: true, closeSession: true }, agentInfo: null },
     connection,
   }
@@ -135,7 +135,7 @@ async function launch(plugins?: SessionManagerDeps['plugins']) {
 
   /** A session whose turn runs, and what its agent sends. */
   const running = async () => {
-    const { id } = await sessions.create({ agentId: 'codex', projectPath: dir })
+    const { id } = await sessions.create({ agentId, projectPath: dir })
     void sessions.prompt(id, [{ type: 'text', text: 'Go' }])
     await expect.poll(() => endTurn !== null && targets.has(`acp-${acpIds}`)).toBe(true)
     return { id, target: targets.get(`acp-${acpIds}`)! }
@@ -189,7 +189,7 @@ async function launch(plugins?: SessionManagerDeps['plugins']) {
     ask,
     waiting,
     requestOf,
-    exit: () => exit('codex'),
+    exit: () => exit(agentId),
     endTurn: (failure?: Error) => endTurn?.(failure),
   }
 }
@@ -381,4 +381,35 @@ describe('what waits for the user', () => {
     await expect.poll(() => waiting(id)).toEqual([1, [kept]])
     expect(badges.at(-1)).toBe(1)
   })
+
+  it.each<AgentId>(['claude-code', 'codex', 'opencode', 'gemini', 'pi', 'cline'])(
+    'takes what the history of an import from %s left open as over, and nothing newer',
+    async (agentId) => {
+      const before = await launch(undefined, agentId)
+      const { id, target } = await before.running()
+      before.ask(target, 'one')
+      before.endTurn()
+      await before.stop()
+      const file = path.join(dir, 'state', 'sessions.json')
+      const index = JSON.parse(await readFile(file, 'utf8'))
+      index.sessions[0].imported = true
+      await writeFile(file, JSON.stringify(index))
+
+      const { sessions, targets, ask, waiting, endTurn } = await launch(undefined, agentId)
+      void sessions.prompt(id, [{ type: 'text', text: 'Go on' }])
+      await expect.poll(() => targets.has('acp-1')).toBe(true)
+      const agent = targets.get('acp-1')!
+      await expect.poll(() => sessions.summary(id).status).toBe('running')
+      // While a turn runs, even a call the thread has had for long may ask.
+      const during = ask(agent, 'one')
+      expect(await waiting(id)).toEqual([1, ['tool-one']])
+      during.abort.abort(new Error('taken back'))
+      endTurn()
+      await expect.poll(() => sessions.summary(id).status).toBe('ready')
+      expect(await ask(agent, 'one').answer).toBe('cancelled')
+      expect(await waiting(id)).toEqual([0, []])
+      ask(agent, 'two')
+      expect(await waiting(id)).toEqual([1, ['tool-two']])
+    },
+  )
 })

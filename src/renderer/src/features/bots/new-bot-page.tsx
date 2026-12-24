@@ -1,7 +1,7 @@
 // New Bot: a page in the main area, as New session is. Identity, role and resources; entries
 // and webhooks are added in its settings once the Bot exists.
 
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useId, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowDown01Icon,
   Edit02Icon,
@@ -53,6 +53,12 @@ import { errorMessage, hasBotOnHost, hostAt, learnBotHost } from '@renderer/lib/
 import { i18n } from '@renderer/lib/i18n'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
+import {
+  keepFormDraft,
+  newBotDraftKey,
+  readFormDraft,
+  useFormDraft,
+} from '@renderer/stores/form-drafts'
 import { useHostDefaultAgent } from '@renderer/stores/host-scope'
 import { useOtherHosts } from '@renderer/stores/hosts'
 import {
@@ -77,6 +83,25 @@ import { AddGrantRow, GrantRow, GrantsCard } from './grant-rows'
 import './bot-pages.css'
 
 const DEFAULT_AVATAR: BotAvatarSpec = DEFAULT_BOT_AVATAR
+
+/** What New Bot keeps while another page shows. */
+interface NewBotDraft {
+  name: string
+  nameTouched: boolean
+  handle: string
+  handleTouched: boolean
+  avatar: BotAvatarSpec
+  avatarTouched: boolean
+  upload: PendingAvatarUpload | null
+  pendingPack: PendingPackAvatarSelection | null
+  role: string
+  ownDescription: string | null
+  limits: BotLimits
+  grants: BotGrant[]
+  syncMode: BotSyncMode
+  newLevel: BotGrantLevel
+  picked: AgentChoice | null
+}
 
 /** The level an example suggests for the resources added after it. */
 function exampleLevel(id: BotExampleId | null | undefined): BotGrantLevel {
@@ -171,33 +196,49 @@ export default function NewBotPage({
   const pairedHosts = useOtherHosts()
   const chosenHome = useHostInfo(home)
 
-  const start = example ? BOT_EXAMPLES.find((e) => e.id === example) : undefined
-  const [name, setName] = useState(
-    prefill ? prefill.name : start ? t(`examples.${start.id}.name`) : '',
+  const draftKey = newBotDraftKey(home, { example, prefill })
+  const [initial] = useState((): NewBotDraft => {
+    const kept = readFormDraft<NewBotDraft>(draftKey)
+    if (kept) return kept
+    const start = example ? BOT_EXAMPLES.find((e) => e.id === example) : undefined
+    return {
+      name: prefill ? prefill.name : start ? t(`examples.${start.id}.name`) : '',
+      nameTouched: Boolean(prefill),
+      handle: prefill ? sanitizeBotHandleInput(prefill.handle) : (start?.defaultHandle ?? ''),
+      handleTouched: Boolean(prefill),
+      avatar: prefill?.avatar ?? start?.avatar ?? DEFAULT_AVATAR,
+      avatarTouched: Boolean(prefill?.avatar),
+      upload: null,
+      pendingPack: null,
+      role: prefill ? prefill.roleMarkdown : start ? t(`examples.${start.id}.role`) : '',
+      ownDescription: prefill?.description || null,
+      limits: prefill?.limits ?? start?.limits ?? DEFAULT_BOT_LIMITS,
+      grants: prefill?.grants ?? [],
+      syncMode: DEFAULT_BOT_SYNC_MODE,
+      newLevel: exampleLevel(start?.id),
+      picked: prefill
+        ? { agentId: prefill.agentId, model: prefill.model, effort: prefill.effort }
+        : null,
+    }
+  })
+  const [name, setName] = useState(initial.name)
+  const [nameTouched, setNameTouched] = useState(initial.nameTouched)
+  const [handle, setHandle] = useState(initial.handle)
+  const [handleTouched, setHandleTouched] = useState(initial.handleTouched)
+  const [avatar, setAvatar] = useState<BotAvatarSpec>(initial.avatar)
+  const [avatarTouched, setAvatarTouched] = useState(initial.avatarTouched)
+  const [upload, setUpload] = useState<PendingAvatarUpload | null>(initial.upload)
+  const [pendingPack, setPendingPack] = useState<PendingPackAvatarSelection | null>(
+    initial.pendingPack,
   )
-  const [nameTouched, setNameTouched] = useState(Boolean(prefill))
-  const [handle, setHandle] = useState(
-    prefill ? sanitizeBotHandleInput(prefill.handle) : (start?.defaultHandle ?? ''),
-  )
-  const [handleTouched, setHandleTouched] = useState(Boolean(prefill))
-  const [avatar, setAvatar] = useState<BotAvatarSpec>(
-    prefill?.avatar ?? start?.avatar ?? DEFAULT_AVATAR,
-  )
-  const [avatarTouched, setAvatarTouched] = useState(Boolean(prefill?.avatar))
-  const [upload, setUpload] = useState<PendingAvatarUpload | null>(null)
-  const [pendingPack, setPendingPack] = useState<PendingPackAvatarSelection | null>(null)
-  const [role, setRole] = useState(
-    prefill ? prefill.roleMarkdown : start ? t(`examples.${start.id}.role`) : '',
-  )
+  const [role, setRole] = useState(initial.role)
   // Null until the user writes one: until then the role's first sentence stands as its draft.
-  const [ownDescription, setOwnDescription] = useState<string | null>(prefill?.description || null)
+  const [ownDescription, setOwnDescription] = useState<string | null>(initial.ownDescription)
   const description = ownDescription ?? roleSummary(role)
-  const [limits, setLimits] = useState<BotLimits>(
-    prefill?.limits ?? start?.limits ?? DEFAULT_BOT_LIMITS,
-  )
-  const [grants, setGrants] = useState<BotGrant[]>(prefill?.grants ?? [])
-  const [syncMode, setSyncMode] = useState<BotSyncMode>(DEFAULT_BOT_SYNC_MODE)
-  const [newLevel, setNewLevel] = useState<BotGrantLevel>(() => exampleLevel(start?.id))
+  const [limits, setLimits] = useState<BotLimits>(initial.limits)
+  const [grants, setGrants] = useState<BotGrant[]>(initial.grants)
+  const [syncMode, setSyncMode] = useState<BotSyncMode>(initial.syncMode)
+  const [newLevel, setNewLevel] = useState<BotGrantLevel>(initial.newLevel)
   const [avatarOpen, setAvatarOpen] = useState(false)
   const [homeMenuOpen, setHomeMenuOpen] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -213,24 +254,25 @@ export default function NewBotPage({
   // New session's default agent on the home host, on its own model, until the user picks another.
   const hostDefault = useHostDefaultAgent(home)
   const defaultAgent = useAgentsStore((s) => resolveHostDefaultAgent(home, s, hostDefault))
-  const [picked, setPicked] = useState<AgentChoice | null>(
-    prefill ? { agentId: prefill.agentId, model: prefill.model, effort: prefill.effort } : null,
-  )
-  // Grants and the picked agent belong to the host they were chosen on; the rest of the form
-  // moves with the Bot to another one.
-  const [formHome, setFormHome] = useState(home)
-  const [grantDrops, setGrantDrops] = useState(0)
-  if (formHome !== home) {
-    setFormHome(home)
-    setPicked(null)
-    if (grants.length > 0) {
-      setGrants([])
-      setGrantDrops((n) => n + 1)
-    }
+  const [picked, setPicked] = useState<AgentChoice | null>(initial.picked)
+  const values: NewBotDraft = {
+    name,
+    nameTouched,
+    handle,
+    handleTouched,
+    avatar,
+    avatarTouched,
+    upload,
+    pendingPack,
+    role,
+    ownDescription,
+    limits,
+    grants,
+    syncMode,
+    newLevel,
+    picked,
   }
-  useEffect(() => {
-    if (grantDrops > 0) toast(i18n.t('bots:create.grantsDropped'))
-  }, [grantDrops])
+  const discardDraft = useFormDraft(draftKey, home, values)
   const pickedDisabled = useAgentsStore((s) =>
     picked ? agentsOn(s, home).byId[picked.agentId]?.disabled === true : false,
   )
@@ -317,7 +359,27 @@ export default function NewBotPage({
     />
   )
 
+  // The form goes with the Bot to another host, where it opens again, all but the grants and the
+  // picked agent, which belong to the host they were chosen on.
+  const moveHome = (next: string | null) => {
+    if (next === home || saving) return
+    if (prefill || readFormDraft(draftKey)) {
+      discardDraft()
+      const moved: NewBotDraft = { ...values, grants: [], picked: null }
+      keepFormDraft(newBotDraftKey(next, { example, prefill }), next, moved)
+      if (grants.length > 0) toast(t('create.grantsDropped'))
+    }
+    openBotEditor(null, {
+      replace: true,
+      hostId: next,
+      ...(example ? { example } : {}),
+      ...(prefill ? { prefill } : {}),
+      ...(groupName ? { groupName } : {}),
+    })
+  }
+
   const leave = () => {
+    discardDraft()
     if (prefill?.proposal && useViewStore.getState().history.back.length > 0) {
       back()
       return
@@ -377,6 +439,7 @@ export default function NewBotPage({
         toast(message, undefined, { tone: 'warning' })
         return
       }
+      discardDraft()
       if (pendingPack && avatar.kind === 'pack') {
         await applyPackAvatar(
           outcome.bot.id,
@@ -529,14 +592,7 @@ export default function NewBotPage({
                       sideOffset={6}
                       onChoose={(next) => {
                         setHomeMenuOpen(false)
-                        if (next === home) return
-                        openBotEditor(null, {
-                          replace: true,
-                          hostId: next,
-                          ...(example ? { example } : {}),
-                          ...(prefill ? { prefill } : {}),
-                          ...(groupName ? { groupName } : {}),
-                        })
+                        moveHome(next)
                       }}
                     />
                   </DropdownMenu>
