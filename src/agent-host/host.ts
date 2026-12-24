@@ -136,6 +136,7 @@ import type {
   ThemeCallAnswer,
   ThemeCallResult,
 } from '@shared/host-control'
+import { unansweredCall } from '@shared/host-reach'
 import { effectiveIdleArchiveDays } from '@shared/idle-archive'
 import { CONTENT_ENTRIES, CURRENT_FORMATS, type ArtifactExportFormat } from '@shared/artifact-types'
 import {
@@ -495,6 +496,7 @@ import { ProxyHealthMonitor } from './proxy-health'
 import { QUIT_LIMITS, runQuitStage, type QuitStep } from './quit'
 import type { SystemProxyResolver } from './proxy-resolve'
 import { claudeModelRequests } from './model-requests/claude'
+import { claudeSubagentRecord } from './claude/subagent-record'
 import { clineModelRequests } from './model-requests/cline'
 import { antigravityModelRequests } from './model-requests/antigravity'
 import { codexModelRequests } from './model-requests/codex'
@@ -677,6 +679,7 @@ import {
 } from './host/helpers'
 import { sessionChangeRequests } from './host/session-changes'
 import { BridgeCalls } from './host/bridge-calls'
+import { mainPausedCheck } from './host/main-paused'
 import { McpProblems } from './host/mcp-problems'
 import { sessionOwnMcp } from './host/session-own-mcp'
 import { type HostOptions, harnessesFolder, moveHarnessInstalls } from './host/options'
@@ -822,7 +825,10 @@ export class AgentHost {
     lateDispatch: (late) => this.bots.onLateRemoteDispatchResult(late),
     lateBotTargets: (data) => this.bots.lateTargets(data),
     lateTargets: (data, hostsOnly) => this.dispatcher.lateTargets(data, hostsOnly),
+    mainPaused: () => this.mainPaused(),
   })
+  /** Whether macOS paused main, this host's parent, which then answers nothing. */
+  private readonly mainPaused: () => boolean
   /** What cloud sync covers and changed here; a quit has it told at once. */
   readonly syncedChanges: SyncedChanges
   /** 插件远程数据原语调用挂起表（`host:plugin-remote-call` ↔ `plugin-remote-result`）。 */
@@ -1399,6 +1405,9 @@ export class AgentHost {
     this.liveActivityEnabled = options.liveActivityEnabled ?? true
     setLocale(options.settings.locale)
     this.diagnostics = new Diagnostics({ mirrorTraffic: options.mirrorTraffic ?? false })
+    this.mainPaused = mainPausedCheck(options.processControlPath, process.ppid, (level, message) =>
+      this.diagnostics.log(level, message),
+    )
     const log = this.diagnostics.log.bind(this.diagnostics)
     this.env = new EnvironmentService({
       platform,
@@ -3866,6 +3875,14 @@ export class AgentHost {
           transcriptCache: claudeTranscriptCache,
           log,
         }),
+      subagentRecord: claudeSubagentRecord({
+        platform,
+        home: options.homeDir ?? os.homedir(),
+        env: async () => {
+          await this.env.ready()
+          return this.env.agentEnv('claude-code')
+        },
+      }),
       modelRequests: byHarness(
         {
           'claude-code': claudeModelRequests({
@@ -5138,7 +5155,7 @@ export class AgentHost {
           ...(patch.scripts !== undefined ? { scripts: patch.scripts } : {}),
           ...(groupId !== undefined ? { groupId } : {}),
         })
-        if (patch.pinnedAt !== undefined) {
+        if (patch.pinnedAt !== undefined && record.pinScope !== 'sidebar') {
           this.projects.pin(record, patch.pinnedAt !== null)
         }
       },
@@ -10166,7 +10183,10 @@ export class AgentHost {
         resolve({
           ok: false,
           code: 'timeout',
-          message: `Plugin remote call timed out after ${timeoutMs} ms (${call.kind}).`,
+          message: unansweredCall(
+            `Plugin remote call timed out after ${timeoutMs} ms (${call.kind}).`,
+            this.mainPaused(),
+          ),
         })
       }, timeoutMs)
       timer.unref?.()
@@ -11290,10 +11310,11 @@ export class AgentHost {
       },
       'projects.unarchive': ({ path }) => projects.unarchive(projects.matchPrimary(path)),
       'projects.touch': ({ path }) => projects.touch(projects.match(path)),
-      'projects.pin': ({ path, pinned }) =>
+      'projects.pin': ({ path, pinned, scope }) =>
         path === null
-          ? projects.pinNoProject(pinned)
-          : projects.pin(projects.matchPrimary(path), pinned),
+          ? projects.pinNoProject(pinned, scope)
+          : projects.pin(projects.matchPrimary(path), pinned, scope),
+      'projects.pinGroup': ({ id, pinned }) => projects.pinGroup(id, pinned),
       'projects.move': ({ path, before, groupId }) =>
         projects.move(
           projects.matchPrimary(path),
@@ -11306,6 +11327,9 @@ export class AgentHost {
       'projects.deleteGroup': ({ id }) => projects.deleteGroup(id),
       'projects.reorderGroups': ({ ids }) => projects.reorderGroups(ids),
       'projects.setPinnedOrder': ({ order }) => projects.setPinnedProjectOrder(order),
+      'projects.setPinnedProjectSort': ({ sort, order }) =>
+        projects.setPinnedProjectSort(sort, order),
+      'projects.setPinnedBotOrder': ({ order }) => projects.setPinnedBotOrder(order),
       'projects.followMoves': ({ moves }) => projects.followMoves(moves),
       'projects.setSessionSort': ({ path, pinned, sort, order }) => {
         if (pinned) {
@@ -12077,6 +12101,8 @@ export class AgentHost {
       'bots.deleteGroup': ({ id }) => this.bots.groups.delete(id),
       'bots.reorderGroups': ({ ids }) => this.bots.groups.reorder(ids),
       'bots.setGroup': ({ botId, groupId }) => this.bots.groups.assign(botId, groupId),
+      'bots.pin': ({ botId, pinned, scope }) => this.bots.groups.pinBot(botId, pinned, scope),
+      'bots.pinGroup': ({ id, pinned }) => this.bots.groups.pinGroup(id, pinned),
       'bots.uploadAvatar': ({ botId, mimeType, dataBase64, crop }) =>
         this.bots.uploadAvatar(botId, mimeType, dataBase64, crop),
       'bots.applyPackAvatar': ({ botId, packId, avatarId, palette, bundle }) =>
@@ -12535,16 +12561,38 @@ export class AgentHost {
         this.gitProjectCall(projectPath, (g, p) =>
           g.fileDiff(p, path, oldPath, ref, (file) => this.encodingChoice(p, file)),
         ),
+      'git.diffImages': ({ projectPath, path, oldPath, ref }) =>
+        this.gitProjectCall(projectPath, (g, p) => g.diffImages(p, path, oldPath, ref)),
       'git.branches': ({ projectPath }) =>
         this.gitProjectCall(projectPath, (g, p) => g.branches(p)),
-      'git.graph': ({ projectPath, limit, skip }) =>
-        this.gitProjectCall(projectPath, (g, p) => g.graph(p, { limit, skip })),
-      'git.switchBranch': ({ projectPath, branch, create }) =>
-        this.gitProjectCall(projectPath, (g, p) => g.switchBranch(p, branch, create)),
+      'git.graph': ({ projectPath, limit, skip, head }) =>
+        this.gitProjectCall(projectPath, (g, p) => g.graph(p, { limit, skip, head })),
+      'git.switchBranch': ({ projectPath, branch, create, ...options }) =>
+        this.gitProjectCall(projectPath, (g, p) => g.switchBranch(p, branch, create, options)),
+      'git.createBranchWorktree': ({ projectPath, ...params }) =>
+        this.gitProjectCall(projectPath, (g, p) =>
+          g.createBranchWorktree(p, {
+            ...params,
+            createWorktree: (repoRoot, branch, base) =>
+              this.worktrees.create(repoRoot, {
+                branch,
+                base,
+                singleRepository: true,
+                text: branch,
+              }),
+          }),
+        ),
       'git.publishBranch': ({ projectPath, remote, tags }) =>
         this.gitProjectCall(projectPath, (g, p) => g.publishBranch(p, remote, tags)),
       'git.commitChanges': ({ projectPath, message, paths }) =>
         this.gitProjectCall(projectPath, (g, p) => g.commitChanges(p, message, paths)),
+      'git.init': ({ projectPath }) =>
+        this.gitProjectCall(projectPath, async (g, p) => {
+          const done = await g.init(p)
+          const record = this.projects.find(p)
+          if (record) void this.projects.rescan(record).catch(() => {})
+          return done
+        }),
       'git.discardChanges': ({ projectPath, paths, entries }) =>
         this.gitProjectCall(projectPath, (g, p) => g.discardChanges(p, entries ?? paths ?? [])),
       'git.stashes': ({ projectPath }) => this.gitProjectCall(projectPath, (g, p) => g.stashes(p)),

@@ -47,8 +47,9 @@ export function DisconnectEnd({ topology, end }: { topology: Topology; end: Topo
     if (plan.kind === 'self' || (isWeb && end.deviceId && end.deviceId === web?.device.id)) {
       return t('remote.topology.disconnect.self')
     }
-    // The web client shows its host as the computer at the center, but is a device of it itself.
-    if (plan.kind === 'drop' && !isWeb) return null
+    // The web client shows its host as the computer at the center, but is a device of it itself;
+    // the others it reaches it lets go of on its own.
+    if (plan.kind === 'drop' && (!isWeb || (plan.hostId && !plan.device))) return null
     const at = topology.ends.find((e) => (plan.kind === 'elsewhere' ? e.id === plan.at : e.self))
     const version = isWeb ? web?.version : others.find((host) => host.id === at?.hostId)?.version
     return version && compareVersions(version, DISCONNECT_SINCE) < 0

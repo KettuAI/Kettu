@@ -294,6 +294,7 @@ const NOT_FOUND = /no rollout found|thread not loaded|thread not found|unknown t
 // Another process on the same Codex home holds the thread's writer lock: the Codex app, a CLI or
 // an editor that has it loaded, which app-server keeps for a minute after its last client leaves.
 const HELD_ELSEWHERE = /already has an active writer|writer lock/i
+const HELD_NOTE_MS = 60_000
 const THREAD_ARCHIVED =
   /(?:\b(?:session|thread)\b[^.\n]{0,128}\bis\s+(?:already\s+)?archived\b|\bcannot\s+resume\s+(?:an?\s+)?archived\s+(?:session|thread)\b)/i
 const INVALID_TURN_REF =
@@ -959,6 +960,18 @@ export interface CodexConnectionTimings {
 const DEFAULT_RPC_STALL_PROBE_MS = 15_000
 const DEFAULT_LIVENESS_TIMEOUT_MS = 10_000
 
+/** The model and effort a subagent's thread names; it names none when it inherits its parent's. */
+function ranOn(thread: Pick<Thread, 'model' | 'reasoningEffort'> | null): {
+  model?: string
+  effort?: string
+} {
+  const model = thread?.model?.trim()
+  return {
+    ...(model ? { model } : {}),
+    ...(thread?.reasoningEffort ? { effort: thread.reasoningEffort } : {}),
+  }
+}
+
 export class CodexConnection implements AgentConnection {
   private readonly rpc: RpcPeer
   private readonly closeTransport: () => void
@@ -999,6 +1012,7 @@ export class CodexConnection implements AgentConnection {
   private initialized = false
   /** The Codex home folder `initialize` reported, for recognizing user-level config files. */
   private codexHome: string | null = null
+  private readonly heldNotedAt = new Map<string, number>()
   /** Recent process-level `configWarning` notifications indexed by trimmed summary. */
   private readonly recentConfigWarnings = new Map<string, ConfigWarningNotification>()
   /** Startup parse/load `configWarning` notifications with file locations not repeated per thread. */
@@ -2073,7 +2087,13 @@ export class CodexConnection implements AgentConnection {
       if (title) {
         this.noteFormalSubagentTitle(response.thread.id, title, parentId)
         this.toParent(response.thread.id, [
-          { kind: 'subagent', sessionId: response.thread.id, canCancel: true, title },
+          {
+            kind: 'subagent',
+            sessionId: response.thread.id,
+            canCancel: true,
+            title,
+            ...ranOn(response),
+          },
         ])
       }
     }
@@ -2093,6 +2113,7 @@ export class CodexConnection implements AgentConnection {
       try {
         return await this.call<ThreadResponse>('thread/resume', params)
       } catch (error) {
+        this.noteHeld(params.threadId, error)
         if (
           !unarchiveAttempted &&
           !this.isClosed &&
@@ -2126,6 +2147,16 @@ export class CodexConnection implements AgentConnection {
         await this.closedOrAfter(params.threadId, CLOSING_RETRY_MS)
       }
     }
+  }
+
+  /** Has who holds the thread logged, once a minute for each: a sync tries a held one again. */
+  private noteHeld(threadId: string, error: unknown): void {
+    if (!(error instanceof AgentRequestError) || error.message !== t('codex.heldElsewhere')) return
+    const codexHome = this.effectiveCodexHome()
+    const notedAt = this.heldNotedAt.get(threadId)
+    if (!codexHome || (notedAt !== undefined && Date.now() - notedAt < HELD_NOTE_MS)) return
+    this.heldNotedAt.set(threadId, Date.now())
+    this.hooks.threadHeld?.(threadId, codexHome)
   }
 
   private lifecycleHost(): ThreadLifecycleHost {
@@ -2352,7 +2383,7 @@ export class CodexConnection implements AgentConnection {
     if (formal) {
       this.noteFormalSubagentTitle(childId, formal, parentId)
       this.toParent(childId, [
-        { kind: 'subagent', sessionId: childId, canCancel: true, title: formal },
+        { kind: 'subagent', sessionId: childId, canCancel: true, title: formal, ...ranOn(thread) },
       ])
       return
     }
@@ -2362,7 +2393,7 @@ export class CodexConnection implements AgentConnection {
     if (!fallback) return
     parentMapper?.noteSubagentTitled(childId)
     this.toParent(childId, [
-      { kind: 'subagent', sessionId: childId, canCancel: true, title: fallback },
+      { kind: 'subagent', sessionId: childId, canCancel: true, title: fallback, ...ranOn(thread) },
     ])
   }
 
@@ -3959,6 +3990,7 @@ export class CodexConnection implements AgentConnection {
         sessionId: thread.id,
         canCancel: true,
         ...(title ? { title } : {}),
+        ...ranOn(thread),
       },
     ])
   }

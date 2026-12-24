@@ -73,8 +73,10 @@ export function useAddMenu({
   const targetConnection = targetHost?.connection ?? null
   const targetOnline = isRemoteTarget ? isHostOnline(targetConnection) : true
   const targetConnecting = targetConnection?.state === 'connecting'
-  const webFolderSupported = !isWeb || webFolderAttachments !== false
-  const webFileSupported = !isWeb || webFileAttachments !== false
+  // Only the page's own host is asked; another says no when it is too old, as in the desktop app.
+  const onHome = isWeb && hostId === null
+  const webFolderSupported = !onHome || webFolderAttachments !== false
+  const webFileSupported = !onHome || webFileAttachments !== false
   const browserPanel = sidePanel
   const hasPage = useBrowserStore((s) => {
     const page = browserPanel ? s.bySession[browserPanel] : undefined

@@ -433,7 +433,7 @@ export function usePromptBox({
       setError(t('common:errors.hostOffline'))
       return
     }
-    if (isWeb && useWebHostStore.getState().info?.fileAttachments === false) {
+    if (hostId === null && isWeb && useWebHostStore.getState().info?.fileAttachments === false) {
       const label = useWebHostStore.getState().host?.name?.trim()
       setError(
         label

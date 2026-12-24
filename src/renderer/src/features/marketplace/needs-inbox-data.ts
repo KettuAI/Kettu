@@ -666,8 +666,7 @@ export function useMarketInboxMonitor(): void {
   const inboxOpen = useMarketInboxStore((s) => s.open)
 
   const computers = useMemo<ComputerFacts[]>(() => {
-    const visibleHostIds =
-      pinnedHostId !== undefined ? [pinnedHostId] : isWeb ? [null] : windowHostIds
+    const visibleHostIds = pinnedHostId !== undefined ? [pinnedHostId] : windowHostIds
     const hosts = resolveMarketplaceTargetHosts({
       visibleHostIds,
       localHost: { name: localName, platform: localPlatform },

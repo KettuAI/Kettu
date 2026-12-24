@@ -16,7 +16,12 @@ import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { errorMessage } from '@renderer/lib/host'
 import { isProjectRepository } from '@renderer/stores/project-repos'
-import { ownedProjectFolders, useProjectsStore } from '@renderer/stores/projects'
+import {
+  hostSupportsSidebarPins,
+  ownedProjectFolders,
+  useProjectsStore,
+} from '@renderer/stores/projects'
+import { resolveHostLabel } from '@renderer/stores/hosts'
 import {
   groupSessionTree,
   projectGroupSummaries,
@@ -28,6 +33,7 @@ import { folderStatusCounts, folderStatusText } from './folder-status'
 import { GroupedRows } from './grouped-rows'
 import { NO_SECTION_DRAG, type GroupSectionDrag } from './group-drag'
 import { GroupSection } from './group-section'
+import { runPinProjectGroup } from './pin-actions'
 import { dissolveGroupAndCleanup, openProjectIntoGroup } from './project-group-actions'
 import { SessionIndicator } from './session-indicator'
 import { MenuWhat } from './sidebar-menu-parts'
@@ -69,16 +75,29 @@ export const GroupedProjectList = memo(function GroupedProjectList({
   renderProject: (project: Project, handleRef: (element: Element | null) => void) => ReactNode
 }) {
   const allProjects = useProjectsStore((s) => s.projects)
-  const shown = useMemo(() => projects.filter((project) => project.pinnedAt == null), [projects])
+  const unpinnedGroups = useMemo(() => groups.filter((group) => group.pinnedAt == null), [groups])
+  const pinnedGroupIds = useMemo(
+    () => new Set(groups.filter((group) => group.pinnedAt != null).map((group) => group.id)),
+    [groups],
+  )
+  const shown = useMemo(
+    () =>
+      projects.filter(
+        (project) =>
+          project.pinnedAt == null && !(project.groupId && pinnedGroupIds.has(project.groupId)),
+      ),
+    [projects, pinnedGroupIds],
+  )
   const canDrag = !away && !filtered
 
   return (
     <GroupedRows
       items={shown}
-      groups={groups}
+      groups={unpinnedGroups}
       hideEmpty={filtered}
       canDragItems={canDrag && shown.every((project) => project.order !== undefined)}
       canDragGroups={canDrag}
+      dragPinKind="project"
       rowSelector=":scope > .ui-as-chat-folder-row"
       onMoveItem={moveProject}
       onReorderGroups={(ids) => {
@@ -199,6 +218,7 @@ const ProjectGroupSection = memo(function ProjectGroupSection({
   const { t } = useTranslation('sidebar')
   const collapseKey = projectGroupCollapseKey(hostId, group.id)
   const open = useViewStore((s) => !s.collapsedProjects[collapseKey])
+  const supportsSidebarPins = useProjectsStore((s) => hostSupportsSidebarPins(s.noProjects, hostId))
   const openInto = () => openProjectIntoGroup(hostId, group)
   const openIntoLabel = t('projectGroup.menu.openProjectInto')
   return (
@@ -209,6 +229,14 @@ const ProjectGroupSection = memo(function ProjectGroupSection({
       open={open}
       away={away}
       drag={drag}
+      pinned={group.pinnedAt != null}
+      pinDisabled={!supportsSidebarPins}
+      pinDisabledReason={
+        !supportsSidebarPins
+          ? t('pinned.updateHostFirst', { name: resolveHostLabel(hostId) })
+          : undefined
+      }
+      onTogglePin={() => void runPinProjectGroup([{ hostId, group }], group.pinnedAt == null)}
       what={<MenuWhat name={group.name} hostId={hostId} />}
       hostName={<RowHostName hostId={hostId} />}
       status={

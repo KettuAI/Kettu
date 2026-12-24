@@ -5,6 +5,7 @@
 import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
 import type { HostToMain } from '@shared/host-control'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
+import { unansweredCall } from '@shared/host-reach'
 import type { LogFn } from '../storage'
 import {
   HOST_BRIDGE_CALL_TIMEOUT_MS,
@@ -29,6 +30,8 @@ export interface BridgeCallsHost {
   lateBotTargets(data: unknown): void
   /** The sessions' list of computers, which came after its limit; `hostsOnly` as asked. */
   lateTargets(data: unknown, hostsOnly: boolean): void
+  /** Whether macOS paused the parent, which is then why it does not answer. */
+  mainPaused(): boolean
 }
 
 /** Lists that timed out, by call, until the parent answers one or a newer one. */
@@ -106,10 +109,13 @@ export class BridgeCalls {
             expiresAt: now + LATE_REMOTE_DISPATCH_TTL_MS,
           })
         }
+        const paused = this.host.mainPaused()
+        const message = `Remote Bot bridge timed out after ${timeoutMs} ms (${call.kind}).`
         resolve({
           ok: false,
           code: 'timeout',
-          message: `Remote Bot bridge timed out after ${timeoutMs} ms (${call.kind}).`,
+          message: unansweredCall(message, paused),
+          ...(paused ? { paused } : {}),
         })
       }, timeoutMs)
       timer.unref?.()
@@ -167,11 +173,14 @@ export class BridgeCalls {
         if (call.kind === 'list_targets') {
           this.lateHostLists.add(callId, { hostsOnly: call.hostsOnly === true })
         }
+        const paused = this.host.mainPaused()
+        const message = `Remote host bridge timed out after ${timeoutMs} ms (${call.kind}).`
         resolve({
           ok: false,
           code: 'offline',
-          message: `Remote host bridge timed out after ${timeoutMs} ms (${call.kind}).`,
+          message: unansweredCall(message, paused),
           remoteCode: 'timeout',
+          ...(paused ? { paused } : {}),
         })
       }, timeoutMs)
       timer.unref?.()

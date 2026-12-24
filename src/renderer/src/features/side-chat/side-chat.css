@@ -647,9 +647,13 @@
   flex: none;
   align-items: center;
   justify-content: center;
+  margin-left: auto;
   width: 14px;
   height: 14px;
   color: var(--control-on);
+}
+[data-slot='dropdown-menu-sub-trigger'] > .kc-menu-check + svg {
+  margin-left: 0;
 }
 .kc-menu-text {
   display: flex;

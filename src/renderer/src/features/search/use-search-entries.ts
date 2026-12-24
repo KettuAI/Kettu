@@ -38,7 +38,7 @@ import { artifactHost, errorMessage, hostAt, routineHost } from '@renderer/lib/h
 import { hostSupportsArchivedLazy, useArchivedStatsStore } from '@renderer/stores/archived-sessions'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useBotsStore } from '@renderer/stores/bots'
-import { useHostsStore, useOtherHosts } from '@renderer/stores/hosts'
+import { useHostsStore, useLocalHostLabel, useOtherHosts } from '@renderer/stores/hosts'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import {
   loadPluginSurfaces,
@@ -203,7 +203,7 @@ function useSessionLine(): (summary: SessionSummary) => {
   const { t } = useTranslation('sidebar')
   const projectName = useProjectName()
   const others = useOtherHosts()
-  const thisComputer = t('hosts.thisComputer')
+  const thisComputer = useLocalHostLabel(t('hosts.thisComputer'))
   const unknown = t('hosts.unknown')
   const only = useOnlyHost()
   return useMemo(() => {
@@ -274,7 +274,7 @@ export function useLazyArchivedSessions(
   const others = useOtherHosts()
   const only = useOnlyHost()
   const statsVersion = useArchivedStatsStore((s) => s.version)
-  const thisComputer = t('hosts.thisComputer')
+  const thisComputer = useLocalHostLabel(t('hosts.thisComputer'))
   const unknown = t('hosts.unknown')
   const [controller] = useState(
     () =>
@@ -475,7 +475,7 @@ export function useArchivedSessionMatchCount(query: string, enabled: boolean): n
   const lazyHosts = useArchivedLazyHostIds()
   const others = useOtherHosts()
   const only = useOnlyHost()
-  const thisComputer = t('hosts.thisComputer')
+  const thisComputer = useLocalHostLabel(t('hosts.thisComputer'))
   const unknown = t('hosts.unknown')
   const [lazyState, setLazyState] = useState<{
     key: string

@@ -1,5 +1,26 @@
 import { canonicalClaudeModel } from './agents'
-import type { ConfigOption } from './thread'
+import type { ConfigOption, SubagentInfo } from './thread'
+
+/** What a sub-agent ran on, as its agent reported it. */
+export interface SubagentRan {
+  /** The model's id; null when unknown. */
+  model: string | null
+  /** The effort's id; null when unknown, or when the model has no effort. */
+  effort: string | null
+}
+
+/** Pi names a sub-agent's effort behind its model, as in `provider/model (medium)`. */
+const WITH_EFFORT = /^(\S+) \((off|minimal|low|medium|high|xhigh|max)\)$/
+
+/** The model and effort of a sub-agent, each null when its agent did not report it. */
+export function subagentRan(
+  info: Pick<SubagentInfo, 'model' | 'effort'> | null | undefined,
+): SubagentRan {
+  const model = normalizeSubagentModel(info?.model)
+  const effort = info?.effort?.trim() || null
+  const named = model && !effort ? WITH_EFFORT.exec(model) : null
+  return named ? { model: named[1]!, effort: named[2]! } : { model, effort }
+}
 
 /** Normalizes a sub-agent model id to a non-empty string, or null when unknown. */
 export function normalizeSubagentModel(model: string | null | undefined): string | null {

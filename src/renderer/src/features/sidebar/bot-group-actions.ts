@@ -19,12 +19,14 @@ import {
   botGroupsOf,
   changeBotGroups,
   createBotGroup,
+  pinBotGroup,
   putBotInGroupNamed,
   reorderBotGroups,
   useBotGroupsStore,
 } from '@renderer/stores/bot-groups'
 import { awayHosts, resolveHostLabel } from '@renderer/stores/hosts'
-import { useViewStore } from '@renderer/stores/view'
+import { hostSupportsSidebarPins, useProjectsStore } from '@renderer/stores/projects'
+import { expandPinnedGroup, useViewStore } from '@renderer/stores/view'
 
 export function warnOf(error: unknown): void {
   toast(errorMessage(error), undefined, { tone: 'warning' })
@@ -141,6 +143,7 @@ interface DissolvedBotGroup {
   /** The order of the computer's groups, this one's old id among them. */
   order: string[]
   collapsed: boolean
+  pinned: boolean
 }
 
 function isCollapsed(part: BotGroupPart): boolean {
@@ -162,18 +165,21 @@ export function setBotGroupCollapsed(parts: readonly BotGroupPart[], collapsed: 
 async function dissolvePart(part: BotGroupPart): Promise<DissolvedBotGroup> {
   const { hostId, groupId } = part
   const state = botGroupsOf(hostId) ?? { groups: [], members: {} }
+  const target = state.groups.find((group) => group.id === groupId)
   const before: DissolvedBotGroup = {
-    name: state.groups.find((group) => group.id === groupId)?.name ?? '',
+    name: target?.name ?? '',
     botIds: Object.keys(state.members).filter((botId) => state.members[botId] === groupId),
     order: state.groups.map((group) => group.id),
     collapsed: isCollapsed(part),
+    pinned: target?.pinnedAt != null,
   }
   await changeBotGroups(
     hostId,
-    ({ groups, members }) => ({
-      groups: groups.filter((group) => group.id !== groupId),
+    (current) => ({
+      ...current,
+      groups: current.groups.filter((group) => group.id !== groupId),
       members: Object.fromEntries(
-        Object.entries(members).filter(([, memberOf]) => memberOf !== groupId),
+        Object.entries(current.members).filter(([, memberOf]) => memberOf !== groupId),
       ),
     }),
     () => hostAt(hostId, 'bots.deleteGroup', { id: groupId }),
@@ -185,11 +191,12 @@ async function dissolvePart(part: BotGroupPart): Promise<DissolvedBotGroup> {
 /** Undo: the group again where it was, with the Bots that went into no other one meanwhile. */
 async function restorePart(
   { hostId, groupId }: BotGroupPart,
-  { name, botIds, order, collapsed }: DissolvedBotGroup,
+  { name, botIds, order, collapsed, pinned }: DissolvedBotGroup,
 ): Promise<void> {
   const members = botGroupsOf(hostId)?.members ?? {}
   const free = botIds.filter((botId) => members[botId] === undefined)
   const { id } = await createBotGroup(hostId, name, free)
+  if (pinned) await pinBotGroup(hostId, id, true)
   const part = { hostId, groupId: id }
   if (collapsed) setBotGroupCollapsed([part], true)
   const oldKey = botGroupKey({ hostId, groupId })
@@ -235,4 +242,18 @@ export async function dissolveBotGroup(row: BotGroupRow): Promise<void> {
     { label: i18n.t('sidebar:row.undo'), onClick: () => void undo() },
     failed.length === 0 ? undefined : { tone: 'warning' },
   )
+}
+
+/** Pins or unpins every supported computer's part of a Bot group row. */
+export async function pinBotGroupRow(row: BotGroupRow, pinned: boolean): Promise<void> {
+  const noProjects = useProjectsStore.getState().noProjects
+  const supportedParts = row.parts.filter((part) =>
+    hostSupportsSidebarPins(noProjects, part.hostId),
+  )
+  if (supportedParts.length === 0) return
+  const { done, failed } = await onEach(supportedParts, ({ hostId, groupId }) =>
+    pinBotGroup(hostId, groupId, pinned),
+  )
+  if (done.length > 0 && pinned) expandPinnedGroup()
+  if (failed.length > 0 && done.length === 0) warnUnchanged(row, failed)
 }

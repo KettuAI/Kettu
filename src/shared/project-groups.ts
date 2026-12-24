@@ -12,6 +12,8 @@ export interface ProjectGroup {
   name: string
   /** Zero-based display order within its host; earlier groups appear first. */
   order: number
+  /** When the user pinned this group globally into Pinned; omitted when unpinned. */
+  pinnedAt?: number
 }
 
 export type ProjectGroupIndicatorKind =
@@ -84,10 +86,16 @@ export function normalizeProjectGroupNameKey(raw: string): string {
 export function parseProjectGroups(raw: unknown): ProjectGroup[] {
   if (!Array.isArray(raw)) return []
   const seen = new Set<string>()
-  const parsed: Array<{ id: string; name: string; order: number; index: number }> = []
+  const parsed: Array<{
+    id: string
+    name: string
+    order: number
+    index: number
+    pinnedAt?: number
+  }> = []
   for (const [index, entry] of raw.entries()) {
     if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) continue
-    const record = entry as { id?: unknown; name?: unknown; order?: unknown }
+    const record = entry as { id?: unknown; name?: unknown; order?: unknown; pinnedAt?: unknown }
     if (!isValidProjectGroupId(record.id) || seen.has(record.id)) continue
     const checkedName = validateProjectGroupName(record.name)
     if (!checkedName.ok) continue
@@ -95,8 +103,20 @@ export function parseProjectGroups(raw: unknown): ProjectGroup[] {
       typeof record.order === 'number' && Number.isSafeInteger(record.order) && record.order >= 0
         ? record.order
         : Number.MAX_SAFE_INTEGER
+    const pinnedAt =
+      typeof record.pinnedAt === 'number' &&
+      Number.isFinite(record.pinnedAt) &&
+      record.pinnedAt >= 0
+        ? record.pinnedAt
+        : undefined
     seen.add(record.id)
-    parsed.push({ id: record.id, name: checkedName.name, order, index })
+    parsed.push({
+      id: record.id,
+      name: checkedName.name,
+      order,
+      index,
+      ...(pinnedAt !== undefined ? { pinnedAt } : {}),
+    })
     if (parsed.length >= MAX_PROJECT_GROUPS) break
   }
   parsed.sort((a, b) => a.order - b.order || a.index - b.index)
@@ -104,6 +124,7 @@ export function parseProjectGroups(raw: unknown): ProjectGroup[] {
     id: group.id,
     name: group.name,
     order: index,
+    ...(group.pinnedAt !== undefined ? { pinnedAt: group.pinnedAt } : {}),
   }))
 }
 

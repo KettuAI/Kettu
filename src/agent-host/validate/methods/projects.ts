@@ -34,9 +34,14 @@ import {
 } from '@shared/project-groups'
 import { type ProjectFolderLink, fileReadLimit, FILE_READ_LIMIT } from '@shared/files'
 import {
+  MAX_PINNED_BOT_ORDER,
   MAX_PINNED_PROJECT_ORDER,
   PINNED_NO_PROJECT_KEY,
+  type HostPinScope,
+  type PinnedProjectSortMode,
   type PinnedSessionSortMode,
+  isHostPinScope,
+  isPinnedProjectSortMode,
   isPinnedSessionSortMode,
   isSessionSortMode,
   MAX_SESSION_ORDER,
@@ -71,6 +76,8 @@ import {
   validateFolderName,
   folderNameErrorMessage,
 } from '@shared/folder-name'
+import { MAX_BRANCH_LENGTH } from '@shared/branch-name'
+import { switchBranchNameProblem } from '@shared/git-switch'
 import {
   isRepositoryName,
   GIT_GRAPH_MAX_LIMIT,
@@ -92,6 +99,41 @@ const HELD_ATTACHMENTS = 100_000
 /** Whether it is a folder on another host, as this computer names it. */
 const isHostPath = (value: string): boolean =>
   value.length <= PATH_CHARS && /^kettu-host:[0-9a-f]{32}:[\s\S]+$/.test(value)
+
+const isPinnedProjectGroupKey = (value: string): boolean =>
+  /^project-group:(?:[0-9a-f]{32}:)?[^\s\0]{1,128}$/.test(value)
+
+function validatePinnedProjectOrder(raw: unknown, platform: Platform): string[] {
+  if (!Array.isArray(raw) || raw.length > MAX_PINNED_PROJECT_ORDER) {
+    throw invalidParams(`order must be an array of at most ${MAX_PINNED_PROJECT_ORDER} entries`)
+  }
+  const seen = new Set<string>()
+  const order: string[] = []
+  for (const entry of raw) {
+    if (
+      typeof entry !== 'string' ||
+      entry.length === 0 ||
+      entry.length > PATH_CHARS ||
+      entry.includes('\0')
+    ) {
+      throw invalidParams('each order entry must be a valid pinned project key')
+    }
+    const valid =
+      entry === PINNED_NO_PROJECT_KEY ||
+      /^no-project:[0-9a-f]{32}$/.test(entry) ||
+      isPinnedProjectGroupKey(entry) ||
+      isHostPath(entry) ||
+      isAbsolutePath(entry, platform)
+    if (!valid) {
+      throw invalidParams('each order entry must be an absolute path or pinned folder key')
+    }
+    if (!seen.has(entry)) {
+      seen.add(entry)
+      order.push(entry)
+    }
+  }
+  return order
+}
 
 /** Checks the parameters of the `projects.*`, `paths.*`, `worktrees.*`, `links.*`, `git.*`, `media.*`, `attachments.*`, `files.*`, `fs.*`, `projectConfig.*`, `fileAccess.*` methods. */
 export function projectsValidators(
@@ -270,10 +312,25 @@ export function projectsValidators(
     'projects.touch': folder,
     'projects.pin': (params) => {
       const o = fields(params)
+      let scope: HostPinScope | undefined
+      if (o.scope !== undefined) {
+        if (!isHostPinScope(o.scope)) {
+          throw invalidParams('scope must be global or sidebar')
+        }
+        scope = o.scope
+      }
       return {
         path: o.path === null ? null : absolutePath(o, 'path', platform),
         pinned: flag(o, 'pinned'),
+        ...(scope !== undefined ? { scope } : {}),
       }
+    },
+    'projects.pinGroup': (params) => {
+      const o = fields(params)
+      if (!isValidProjectGroupId(o.id)) {
+        throw invalidParams('id must be a valid project group id')
+      }
+      return { id: o.id, pinned: flag(o, 'pinned') }
     },
     'projects.move': (params) => {
       const o = fields(params)
@@ -346,8 +403,22 @@ export function projectsValidators(
     },
     'projects.setPinnedOrder': (params) => {
       const o = fields(params)
-      if (!Array.isArray(o.order) || o.order.length > MAX_PINNED_PROJECT_ORDER) {
-        throw invalidParams(`order must be an array of at most ${MAX_PINNED_PROJECT_ORDER} entries`)
+      return { order: validatePinnedProjectOrder(o.order, platform) }
+    },
+    'projects.setPinnedProjectSort': (params) => {
+      const o = fields(params)
+      if (!isPinnedProjectSortMode(o.sort)) {
+        throw invalidParams('sort must be one of custom, activity, name')
+      }
+      const sort: PinnedProjectSortMode = o.sort
+      const order =
+        o.order !== undefined ? validatePinnedProjectOrder(o.order, platform) : undefined
+      return { sort, ...(order !== undefined ? { order } : {}) }
+    },
+    'projects.setPinnedBotOrder': (params) => {
+      const o = fields(params)
+      if (!Array.isArray(o.order) || o.order.length > MAX_PINNED_BOT_ORDER) {
+        throw invalidParams(`order must be an array of at most ${MAX_PINNED_BOT_ORDER} entries`)
       }
       const seen = new Set<string>()
       const order: string[] = []
@@ -355,18 +426,10 @@ export function projectsValidators(
         if (
           typeof entry !== 'string' ||
           entry.length === 0 ||
-          entry.length > PATH_CHARS ||
+          entry.length > 256 ||
           entry.includes('\0')
         ) {
-          throw invalidParams('each order entry must be a valid pinned project key')
-        }
-        const valid =
-          entry === PINNED_NO_PROJECT_KEY ||
-          /^no-project:[0-9a-f]{32}$/.test(entry) ||
-          isHostPath(entry) ||
-          isAbsolutePath(entry, platform)
-        if (!valid) {
-          throw invalidParams('each order entry must be an absolute path or pinned folder key')
+          throw invalidParams('each order entry must be a non-empty string up to 256 chars')
         }
         if (!seen.has(entry)) {
           seen.add(entry)
@@ -596,6 +659,15 @@ export function projectsValidators(
         ref: o.ref === null || o.ref === undefined ? null : objectId(o, 'ref'),
       }
     },
+    'git.diffImages': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        path: gitPath(o, 'path'),
+        oldPath: o.oldPath === null || o.oldPath === undefined ? null : gitPath(o, 'oldPath'),
+        ref: o.ref === null || o.ref === undefined ? null : objectId(o, 'ref'),
+      }
+    },
     'git.branches': project,
     'git.graph': (params) => {
       const o = fields(params)
@@ -624,18 +696,76 @@ export function projectsValidators(
         }
         skip = o.skip
       }
+      let head: boolean | undefined
+      if (o.head !== undefined) {
+        if (typeof o.head !== 'boolean') {
+          throw invalidParams('head must be a boolean')
+        }
+        head = o.head
+      }
       return {
         projectPath,
         ...(limit === undefined ? {} : { limit }),
         ...(skip === undefined ? {} : { skip }),
+        ...(head === undefined ? {} : { head }),
       }
     },
     'git.switchBranch': (params) => {
       const o = fields(params)
+      const create = flag(o, 'create')
+      const remote = o.remote === undefined ? undefined : refName(o, 'remote')
+      const remoteBranch = o.remoteBranch === undefined ? undefined : refName(o, 'remoteBranch')
+      if (create && (remote !== undefined || remoteBranch !== undefined)) {
+        throw invalidParams('create cannot be combined with remote or remoteBranch')
+      }
+      if (remoteBranch !== undefined && remote === undefined) {
+        throw invalidParams('remoteBranch requires remote')
+      }
+      const stash = optionalFlag(o, 'stash')
+      const includeUntracked = optionalFlag(o, 'includeUntracked')
+      const bringChanges = optionalFlag(o, 'bringChanges')
+      let stashMessage: string | undefined
+      if (o.stashMessage !== undefined) {
+        const raw = o.stashMessage === '' ? '' : string(o, 'stashMessage', MAX_STASH_MESSAGE_LENGTH)
+        if (raw.includes('\0') || raw.includes('\r') || raw.includes('\n')) {
+          throw invalidParams('stashMessage must not contain NUL or newline characters')
+        }
+        const trimmed = raw.trim()
+        if (trimmed !== '') stashMessage = trimmed
+      }
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
         branch: refName(o, 'branch'),
-        create: flag(o, 'create'),
+        create,
+        ...(remote !== undefined ? { remote } : {}),
+        ...(remoteBranch !== undefined ? { remoteBranch } : {}),
+        ...(stash !== undefined ? { stash } : {}),
+        ...(includeUntracked !== undefined ? { includeUntracked } : {}),
+        ...(stashMessage !== undefined ? { stashMessage } : {}),
+        ...(bringChanges !== undefined ? { bringChanges } : {}),
+      }
+    },
+    'git.createBranchWorktree': (params) => {
+      const o = fields(params)
+      const branch = string(o, 'branch', MAX_BRANCH_LENGTH)
+      if (switchBranchNameProblem(branch, MAX_BRANCH_LENGTH) !== null) {
+        throw invalidParams('branch is not a valid worktree branch name')
+      }
+      const bringChanges = optionalFlag(o, 'bringChanges')
+      let stashMessage: string | undefined
+      if (o.stashMessage !== undefined) {
+        const raw = o.stashMessage === '' ? '' : string(o, 'stashMessage', MAX_STASH_MESSAGE_LENGTH)
+        if (raw.includes('\0') || raw.includes('\r') || raw.includes('\n')) {
+          throw invalidParams('stashMessage must not contain NUL or newline characters')
+        }
+        const trimmed = raw.trim()
+        if (trimmed !== '') stashMessage = trimmed
+      }
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        branch,
+        ...(bringChanges !== undefined ? { bringChanges } : {}),
+        ...(stashMessage !== undefined ? { stashMessage } : {}),
       }
     },
     'git.publishBranch': (params) => {
@@ -658,6 +788,7 @@ export function projectsValidators(
         paths: gitPaths(o, 'paths'),
       }
     },
+    'git.init': project,
     'git.discardChanges': (params) => {
       const o = fields(params)
       const projectPath = absolutePath(o, 'projectPath', platform)

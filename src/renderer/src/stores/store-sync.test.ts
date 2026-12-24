@@ -177,6 +177,7 @@ vi.mock('@renderer/lib/platform', () => ({
   isLinux: false,
   isMod: () => false,
   isWeb: false,
+  multiHost: true,
   platform: 'darwin',
   hostPlatform: () => 'darwin',
   hasCaptionButtons: false,
