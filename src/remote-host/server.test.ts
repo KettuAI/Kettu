@@ -141,7 +141,6 @@ async function setup(
         key: relayKey,
         hostId: await relayHostId(relayKey.publicKey),
         url: 'https://push.example.test',
-        fetch: () => Promise.reject(new TypeError('No push gateway')),
         hostName: () => 'Studio',
         token: () => null,
         showing: () => false,

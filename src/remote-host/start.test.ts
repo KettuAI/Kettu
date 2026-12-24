@@ -57,7 +57,6 @@ vi.mock('./file-transfer', async (importOriginal) => {
 })
 
 vi.mock('./relay-net', () => ({
-  RelayAgent: class {},
   jsonOf: (text: string) => JSON.parse(text) as unknown,
   openRelaySocket: (url: string, pin?: string) => {
     if (!mockState.relays) throw new Error('FakeRelays not initialized')

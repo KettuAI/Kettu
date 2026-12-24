@@ -152,4 +152,99 @@ describe('an imported Antigravity session', () => {
       Object.keys(cases).map(() => moved),
     )
   })
+
+  it('gets a title from its file once when an earlier version left it without (#10747)', async () => {
+    const untitled = (record: SessionRecord): void => {
+      record.title = null
+      delete record.titleSource
+      delete record.importTitleChecked
+    }
+    const [found, gone, renamed] = [sourceId(1), sourceId(2), sourceId(3)]
+    let port = await start()
+    const ids: string[] = []
+    for (const id of [found, gone, renamed]) {
+      await agySession(id)
+      ids.push((await bring(port, id)).id)
+    }
+    const of = async (id: string) =>
+      (await port.request('sessions.list', {})).find((session) => session.id === id)!
+    const before = await of(ids[0]!)
+    expect(before.title).toBe('Hello')
+    await quit()
+    await rm(path.join(dir, '.gemini/antigravity-cli/brain', gone), { recursive: true })
+    await edit(ids[0]!, untitled)
+    await edit(ids[1]!, untitled)
+    await edit(ids[2]!, (record) => {
+      untitled(record)
+      record.customTitle = 'Mine'
+    })
+
+    port = await start()
+    await vi.waitFor(async () => expect((await of(ids[0]!)).title).toBe('Hello'), POLL)
+    // Neither its time nor whether it was read changes.
+    expect(await of(ids[0]!)).toEqual(before)
+    expect((await of(ids[2]!)).title).toBe('Mine')
+    // The one after it, whose file is gone, was looked up too.
+    await vi.waitFor(async () => {
+      const stored = await readFile(path.join(dir, 'state', 'sessions.json'), 'utf8')
+      const { sessions } = JSON.parse(stored) as { sessions: SessionRecord[] }
+      expect(sessions.find((item) => item.id === ids[1])?.importTitleChecked).toBe(true)
+    }, POLL)
+    await quit()
+
+    // Nothing is read again: neither the one without a file, now back, nor one that lost its title.
+    await agySession(gone)
+    await edit(ids[1]!, (record) => expect(record.importTitleChecked).toBe(true))
+    await edit(ids[0]!, (record) => {
+      expect(record).toMatchObject({ title: 'Hello', importTitleChecked: true })
+      record.title = null
+      delete record.titleSource
+    })
+    port = await start()
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect((await of(ids[0]!)).title).toBeNull()
+    expect((await of(ids[1]!)).title).toBeNull()
+  })
+
+  it('keeps the title of a migration plan when it is resumed (#10747)', async () => {
+    await agySession(sourceId(1))
+    const port = await start()
+    const project = path.join(dir, 'project')
+    await port.request('migration.apply', {
+      plan: {
+        schemaVersion: 1,
+        migratorVersion: '0.1.0',
+        generatedAt: '2026-12-21T00:00:00.000Z',
+        sources: [],
+        projects: [],
+        sessions: [
+          {
+            dedupeKey: `antigravity::default::${sourceId(1)}`,
+            source: 'orca',
+            harnessId: 'antigravity',
+            canonicalConfigDir: null,
+            nativeSessionId: sourceId(1),
+            title: 'Title of the plan',
+            cwd: project,
+            projectRoot: project,
+            externalWorktree: false,
+            tier: 'A',
+          },
+        ],
+        bots: [],
+        repoInitScripts: [],
+        skipped: [],
+        warnings: [],
+      },
+      options: {
+        importProjects: false,
+        importSessions: true,
+        importBots: false,
+        importRepoInitScripts: false,
+        clearCacheAfter: false,
+      },
+    })
+    const sessions = await port.request('sessions.list', {})
+    expect(sessions).toMatchObject([{ title: 'Title of the plan', importInfo: { tier: 'native' } }])
+  })
 })

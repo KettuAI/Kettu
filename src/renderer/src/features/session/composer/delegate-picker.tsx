@@ -422,7 +422,7 @@ export function DelegateAgentPickerPopover({
                   role="listbox"
                   id={listId}
                   aria-label={t('delegation.pickerTitle')}
-                  className="relative isolate min-h-0 flex-1 scroll-fade-y overflow-y-auto overscroll-contain"
+                  className="relative isolate min-h-0 flex-1 scroll-fade-y scrollbar-gutter-stable overflow-y-auto overscroll-contain pointer-fine:-mr-1.5"
                 >
                   <GlideHighlight className="-z-1" />
                   {rows.map((agent, index) => {
