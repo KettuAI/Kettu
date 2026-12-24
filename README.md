@@ -33,6 +33,10 @@
 <p><sub>Sponsored by · <a href="https://www.kettu.sh/partners/">Become a partner</a></sub></p>
 
 <p>
+  <a href="https://www.kettu.sh/go/packycode/readme-en" rel="sponsored nofollow noopener noreferrer"><picture><source media="(max-width: 767px)" srcset="./assets/sponsors/packycode-strip-en-narrow.svg"><img src="./assets/sponsors/packycode-strip-en.svg" alt="PackyCode — Leading models in one place, fast Codex and Claude Code routes, save up to 80%, $1 in free credits" width="818"></picture></a>
+</p>
+
+<p>
   <a href="https://www.kettu.sh/go/yuyu-api/readme-en" rel="sponsored nofollow noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/yuyu-api-card-en-dark.svg"><img src="./assets/sponsors/yuyu-api-card-en-light.svg" alt="YUYU.API — Unified Claude, GPT &amp; Gemini API" width="270"></picture></a>
   <a href="https://www.kettu.sh/go/infistar/readme-en" rel="sponsored nofollow noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/infistar-card-en-dark.svg"><img src="./assets/sponsors/infistar-card-en-light.svg" alt="Infistar.cc — 200+ official Claude, GPT &amp; Gemini APIs" width="270"></picture></a>
   <a href="https://www.kettu.sh/go/hrouter/readme-en" rel="sponsored nofollow noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/hrouter-card-en-dark.svg"><img src="./assets/sponsors/hrouter-card-en-light.svg" alt="HRouter — One PAYG Key for Claude, GPT &amp; Codex" width="270"></picture></a>

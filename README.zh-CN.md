@@ -33,6 +33,10 @@
 <p><sub>赞助商 · <a href="https://www.kettu.sh/zh-CN/partners/">成为合作伙伴</a></sub></p>
 
 <p>
+  <a href="https://www.kettu.sh/go/packycode/readme-zh" rel="sponsored nofollow noopener noreferrer"><picture><source media="(max-width: 767px)" srcset="./assets/sponsors/packycode-strip-zh-narrow.svg"><img src="./assets/sponsors/packycode-strip-zh.svg" alt="PackyCode — 一站接入主流大模型，Codex、Claude Code 专属高速通道，最高省 80%，新用户送 $1 体验额度" width="818"></picture></a>
+</p>
+
+<p>
   <a href="https://www.kettu.sh/go/yuyu-api/readme-zh" rel="sponsored nofollow noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/yuyu-api-card-zh-dark.svg"><img src="./assets/sponsors/yuyu-api-card-zh-light.svg" alt="鱼鱼API — Claude / GPT / Gemini 全协议统一 API" width="270"></picture></a>
   <a href="https://www.kettu.sh/go/infistar/readme-zh" rel="sponsored nofollow noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/infistar-card-zh-dark.svg"><img src="./assets/sponsors/infistar-card-zh-light.svg" alt="无限星河AI — Claude / GPT / Gemini 等 200+ 官方模型" width="270"></picture></a>
   <a href="https://www.kettu.sh/go/hrouter/readme-zh" rel="sponsored nofollow noopener noreferrer"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/hrouter-card-zh-dark.svg"><img src="./assets/sponsors/hrouter-card-zh-light.svg" alt="HRouter — Claude / GPT / Codex 等主力模型按量直连" width="270"></picture></a>

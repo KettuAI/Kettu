@@ -19,6 +19,8 @@ import {
   type ProviderEndpoints,
   type ProviderModel,
   type ProviderPreset,
+  type ProviderPresetBanner,
+  type ProviderPresetBannerFact,
   type ProviderPresetCategory,
   type ProviderPresetManifest,
   type ProviderPresetModel,
@@ -65,6 +67,7 @@ const BASE64URL = /^[A-Za-z0-9_-]+$/
 const CURRENCY_RE = /^[A-Z]{3,8}$/
 const MAX_PRESETS = 200
 const MAX_MODELS = 200
+const MAX_BANNER_FACTS = 2
 const MAX_ROUTES = 16
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -281,6 +284,42 @@ function readPresetRoutes(
   return routes.length > 0 ? routes : undefined
 }
 
+function readShortText(value: unknown, max: number): string | undefined {
+  if (typeof value !== 'string' || value.length > max) return undefined
+  return value.trim() || undefined
+}
+
+/** A strip that cannot be read is left out, and the partner keeps its card. */
+function readPresetBanner(value: unknown): ProviderPresetBanner | undefined {
+  if (!isRecord(value)) return undefined
+  const text = readShortText(value.text, 96)
+  if (!text) return undefined
+  const banner: ProviderPresetBanner = { text }
+  const zhText = readShortText(value.zhText, 96)
+  if (zhText) banner.zhText = zhText
+  const note = readShortText(value.note, 128)
+  if (note) banner.note = note
+  const zhNote = readShortText(value.zhNote, 128)
+  if (zhNote) banner.zhNote = zhNote
+  const offer = readShortText(value.offer, 24)
+  if (offer) banner.offer = offer
+  const zhOffer = readShortText(value.zhOffer, 24)
+  if (zhOffer) banner.zhOffer = zhOffer
+  if (Array.isArray(value.facts)) {
+    const facts: ProviderPresetBannerFact[] = []
+    for (const item of value.facts.slice(0, MAX_BANNER_FACTS)) {
+      if (!isRecord(item)) continue
+      const figure = readShortText(item.value, 12)
+      const label = readShortText(item.label, 24)
+      if (!figure || !label) continue
+      const zhLabel = readShortText(item.zhLabel, 24)
+      facts.push({ value: figure, label, ...(zhLabel ? { zhLabel } : {}) })
+    }
+    if (facts.length > 0) banner.facts = facts
+  }
+  return banner
+}
+
 function readPreset(value: unknown): ProviderPreset | null {
   if (!isRecord(value)) return null
   if (typeof value.id !== 'string' || !PROVIDER_ID_RE.test(value.id)) return null
@@ -370,6 +409,8 @@ function readPreset(value: unknown): ProviderPreset | null {
   ) {
     preset.zhDescription = value.zhDescription.trim()
   }
+  const banner = readPresetBanner(value.banner)
+  if (banner) preset.banner = banner
   if (
     typeof value.endpointHint === 'string' &&
     value.endpointHint.trim().length > 0 &&
