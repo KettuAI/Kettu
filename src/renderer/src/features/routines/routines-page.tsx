@@ -20,7 +20,6 @@ import {
   TickDouble02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { newRoutineDraftKey } from '@shared/routine-new-draft'
 import { routineBotHostsToLoad } from '@shared/routine-bot'
 import {
   countRoutinesByOwnership,
@@ -39,9 +38,10 @@ import { errorMessage, routineHost } from '@renderer/lib/host'
 import { isMac } from '@renderer/lib/platform'
 import { useBotsStore } from '@renderer/stores/bots'
 import { isAway, useOtherHosts } from '@renderer/stores/hosts'
-import { clearNewRoutineDraft, useRoutinesStore } from '@renderer/stores/routines'
+import { useRoutinesStore } from '@renderer/stores/routines'
 import { ONLINE_HOSTS, openRoutine, returnedTo, useViewStore } from '@renderer/stores/view'
 import { useActiveHostWorkspace, useHostName, useNamesHosts } from '@renderer/stores/window-host'
+import { openFilledRoutine } from './actions'
 import { DeleteRoutineDialog } from './delete-routine-dialog'
 import { ROUTINE_EXAMPLES, routineExample, type RoutineExampleId } from './examples'
 import { Notice, SettingsStyles } from './kit'
@@ -229,7 +229,7 @@ export default function RoutinesPage() {
   if (!loaded) {
     body = <RoutineCardsLoading />
   } else if (empty) {
-    body = <Examples hostId={hostId} />
+    body = <Examples />
   } else if (filterEmpty) {
     body = (
       <div className="ui-sg-card k-rpage__filter-empty">
@@ -300,10 +300,7 @@ export default function RoutinesPage() {
                 <Button
                   size="md"
                   icon={<Icon icon={PlusSignIcon} size={15} />}
-                  onClick={() => {
-                    clearNewRoutineDraft(newRoutineDraftKey({ fixedHost: hostId }))
-                    openRoutine(null)
-                  }}
+                  onClick={() => openRoutine(null)}
                 >
                   {t('page.new')}
                 </Button>
@@ -376,7 +373,7 @@ function WeekDots() {
 }
 
 /** With no routines: what a routine is and New routine, then examples to start from. */
-function Examples({ hostId }: { hostId: string | null | undefined }) {
+function Examples() {
   const { t } = useTranslation('routines')
   return (
     <>
@@ -387,10 +384,7 @@ function Examples({ hostId }: { hostId: string | null | undefined }) {
         <Button
           size="md"
           icon={<Icon icon={PlusSignIcon} size={15} />}
-          onClick={() => {
-            clearNewRoutineDraft(newRoutineDraftKey({ fixedHost: hostId }))
-            openRoutine(null)
-          }}
+          onClick={() => openRoutine(null)}
         >
           {t('page.new')}
         </Button>
@@ -414,7 +408,7 @@ function ExampleCard({ id, index }: { id: RoutineExampleId; index: number }) {
     <button
       type="button"
       aria-label={t('examples.open', { name: example.name })}
-      onClick={() => openRoutine(null, { example: id })}
+      onClick={() => openFilledRoutine({ example: id })}
       className="ui-sg-card k-rex__card ui-as-rise"
       style={{ '--i': index } as CSSProperties}
     >

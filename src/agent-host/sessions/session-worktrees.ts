@@ -1,6 +1,13 @@
-import { mkdir } from 'node:fs/promises'
+import { lstat, mkdir } from 'node:fs/promises'
+import path from 'node:path'
 import type { SessionSummary } from '@shared/agent-host'
-import type { AgentId, SessionView, SessionProviderView, UserContent } from '@shared/thread'
+import {
+  harnessOf,
+  type AgentId,
+  type SessionView,
+  type SessionProviderView,
+  type UserContent,
+} from '@shared/thread'
 import type { SessionProviderLaunchSpec } from '../providers/adapters'
 import { HostError, invalidParams, isHostError, notFound } from '../errors'
 import { t } from '../i18n'
@@ -34,7 +41,12 @@ import { titleMessageText, writeBranchSlug } from '../session-titles'
 import { newTurnScope } from '../session-updates'
 import type { Live } from './live'
 import type { SessionManagerDeps } from './deps'
-import { cloneWorktreeRecord, isFolder, isExternalWorktreeRecord } from './worktree-records'
+import {
+  cloneWorktreeRecord,
+  isFolder,
+  isExternalWorktreeRecord,
+  workDir,
+} from './worktree-records'
 import { RECOVERED_CARRY_ID } from './fork'
 import { WorktreeWentOnError } from './turn-errors'
 import { canSend } from './agent-tasks'
@@ -53,7 +65,8 @@ export interface SessionWorktreesHost {
   readonly savedCommits: Map<string, WorktreeSavedCommits[]>
   notice(
     sessionId: string,
-    notice: { severity: 'info'; title: string; description: string },
+    notice: { severity: 'info' | 'warning'; title: string; description: string },
+    options?: { once?: true },
   ): Promise<void>
   recordOf(sessionId: string): SessionRecord
   has(sessionId: string): boolean
@@ -805,6 +818,26 @@ export class SessionWorktrees {
         })
         .catch(() => {})
     }
+  }
+
+  /**
+   * Says once in an Antigravity session that it reads nothing of the project's `.agents` in this
+   * worktree, where it is a link: too large to copy, leading out of the project, or from before
+   * Kettu copied it.
+   */
+  async tellLinkedAgents(record: SessionRecord): Promise<void> {
+    const { worktree, agentId, origin } = record
+    if (harnessOf(agentId) !== 'antigravity' || origin === 'subagent') return
+    if (!worktree?.repositories?.length || worktree.removed !== undefined) return
+    const agents = await lstat(path.join(workDir(record), '.agents')).catch(() => null)
+    if (!agents?.isSymbolicLink()) return
+    const agent = this.host.deps.agents.name(agentId)
+    const notice = {
+      severity: 'warning' as const,
+      title: t('antigravity.agentsLinked.title', { agent }),
+      description: t('antigravity.agentsLinked.description', { agent }),
+    }
+    await this.host.notice(record.id, notice, { once: true }).catch(() => {})
   }
 
   /** Marks what a removal took, before a turn that waited for it looks at the worktree again. */

@@ -75,7 +75,8 @@ const LINUX_DISTROS: ReadonlySet<string> = new Set([
 ])
 
 // Windows 11 keeps the 10.0 NT version prefix starting at build 22000.
-const WINDOWS_11_MIN_BUILD = 22000
+export const WINDOWS_11_MIN_BUILD = 22000
+const WINDOWS_10_MAX_BUILD = 19045
 const WINDOWS_NT_10_REST_RE = /^10\.0\.(\d+)(?:\.\d+)?(?:\s+(.+))?$/
 
 function formatWindowsRelease(rest: string): string {
@@ -85,17 +86,18 @@ function formatWindowsRelease(rest: string): string {
   const build = Number.parseInt(match[1]!, 10)
   if (!Number.isSafeInteger(build) || build <= 0) return `Windows ${rest}`
 
-  const major = build >= WINDOWS_11_MIN_BUILD ? 11 : 10
+  // No Windows 10 has a build between the two, but Windows Server 2022 does.
+  const major = build >= WINDOWS_11_MIN_BUILD ? ' 11' : build <= WINDOWS_10_MAX_BUILD ? ' 10' : ''
   const suffix = match[2]?.trim() ?? ''
-  if (!suffix) return `Windows ${major} (${build})`
+  if (!suffix) return `Windows${major} (${build})`
 
   const paren = /^\(([^()]*)\)$/.exec(suffix)
   if (paren) {
     const detail = paren[1]!.trim()
-    return detail ? `Windows ${major} (${build}, ${detail})` : `Windows ${major} (${build})`
+    return detail ? `Windows${major} (${build}, ${detail})` : `Windows${major} (${build})`
   }
 
-  return `Windows ${major} (${build}) ${suffix}`
+  return `Windows${major} (${build}) ${suffix}`
 }
 
 /**

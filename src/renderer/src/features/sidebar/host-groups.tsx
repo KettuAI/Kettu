@@ -20,6 +20,7 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
+import { useListReads } from '@renderer/app/list-reads'
 import { computerNodeId } from '@shared/remote/topology'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { prefetchRemoteDesktopHostStatus } from '@renderer/features/remote-desktop/remote-desktop-client'
@@ -342,8 +343,10 @@ export function HostStateText({ host, compact = false }: { host: OtherHost; comp
   )
 }
 
-/** In place of a host's projects while it lists no session. */
-export function HostEmpty() {
+/** In place of a host's projects while it lists no session, unless its lists are not read. */
+export function HostEmpty({ hostId }: { hostId: string | null }) {
   const { t } = useTranslation('sidebar')
+  const unread = useListReads((s) => s.failed[hostId ?? '']?.includes('lists') === true)
+  if (unread) return null
   return <span className="ui-as-side__empty">{t('hosts.empty')}</span>
 }

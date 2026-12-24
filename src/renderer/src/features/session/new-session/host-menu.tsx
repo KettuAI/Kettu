@@ -9,7 +9,7 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { HostChip } from '@renderer/features/session/composer/host-chip'
 import { useHostInfo } from '@renderer/features/session/composer/host-info'
-import { HostMenuLoad } from '@renderer/features/settings/host-load'
+import { HostMenuLoad } from '@renderer/features/settings/host-menu-load'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { isAway, useActiveWorkspaceNewSessionScope, useOtherHosts } from '@renderer/stores/hosts'
 import { THIS_COMPUTER } from '@renderer/stores/view'

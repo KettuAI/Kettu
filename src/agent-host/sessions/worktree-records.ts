@@ -80,6 +80,9 @@ export function cloneWorktreeRecord(worktree: WorktreeRecord): WorktreeRecord {
     ...(worktree.repositories
       ? { repositories: worktree.repositories.map((entry) => ({ ...entry })) }
       : {}),
+    ...(worktree.agentCopies
+      ? { agentCopies: worktree.agentCopies.map((copy) => ({ ...copy })) }
+      : {}),
   }
 }
 
