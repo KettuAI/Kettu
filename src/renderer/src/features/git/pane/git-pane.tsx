@@ -37,6 +37,7 @@ import {
   useGitStore,
   type GitPaneTab,
 } from '@renderer/stores/git'
+import { prunePartialSelections } from '@renderer/stores/git-partial-selection'
 import {
   findProjectForRepoPath,
   formatRepoLocation,
@@ -320,9 +321,9 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
   useEffect(() => {
     if (!changes.data || changes.error !== null) return
     const current = useGitStore.getState().leftOut[changesPath]
-    if (!current) return
-    const next = followChanges(changes.data, current)
-    if (next !== current) setLeftOut(changesPath, [...next])
+    const next = current ? followChanges(changes.data, current) : []
+    if (current && next !== current) setLeftOut(changesPath, [...next])
+    prunePartialSelections(changesPath, changes.data, next)
   }, [changes, changesPath])
 
   // Load multi-repo summaries on demand when opening a task-folder worktree or multi-repo project.

@@ -1,5 +1,6 @@
 // Git RPC request handlers forwarded from the agent host to GitServiceApi.
 
+import type { PartialFileCommit } from '@shared/diff-change'
 import type { Platform } from '@shared/platform'
 import { HostError } from '../errors'
 import { t } from '../i18n'
@@ -36,7 +37,11 @@ export interface GitHandlerDeps {
   encodingChoice: (root: string, file: string) => Promise<EncodingChoice>
   fileWriter?: FileWriteLock
   notifyFilesChanged?: (root: string) => void
-  commitMessage: (projectPath: string, paths: string[]) => Promise<string>
+  commitMessage: (
+    projectPath: string,
+    paths: string[],
+    partialFiles?: readonly PartialFileCommit[],
+  ) => Promise<string>
   pullRequestDraft: (
     projectPath: string,
     base: string,
@@ -145,7 +150,8 @@ export function gitHandlers(deps: GitHandlerDeps): Pick<Handlers, GitMethod> {
       gitProjectCall(projectPath, (g, p) => g.pullRequestFiles(p, url)),
     'git.commit': ({ projectPath, oid }) => gitProjectCall(projectPath, (g, p) => g.commit(p, oid)),
     'git.changes': ({ projectPath }) => gitProjectCall(projectPath, (g, p) => g.changes(p)),
-    'git.commitMessage': ({ projectPath, paths }) => commitMessage(projectPath, paths),
+    'git.commitMessage': ({ projectPath, paths, partialFiles }) =>
+      commitMessage(projectPath, paths, partialFiles),
     'git.pullRequestDraft': ({ projectPath, base }) => pullRequestDraft(projectPath, base),
     'git.incoming': ({ projectPath, from }) =>
       gitProjectCall(projectPath, (g, p) => g.incoming(p, from)),
@@ -185,10 +191,20 @@ export function gitHandlers(deps: GitHandlerDeps): Pick<Handlers, GitMethod> {
       ),
     'git.publishBranch': ({ projectPath, remote, tags }) =>
       gitProjectCall(projectPath, (g, p) => g.publishBranch(p, remote, tags)),
-    'git.commitChanges': ({ projectPath, message, paths }) =>
-      gitProjectCall(projectPath, (g, p) => g.commitChanges(p, message, paths)),
-    'git.amendCommit': ({ projectPath, expectedHead, message, paths }) =>
-      gitProjectCall(projectPath, (g, p) => g.amendCommit(p, message, paths, expectedHead)),
+    'git.commitChanges': ({ projectPath, message, paths, partialFiles }) =>
+      gitProjectCall(projectPath, (g, p) =>
+        g.commitChanges(p, message, paths, {
+          ...(partialFiles ? { partialFiles } : {}),
+          choiceOf: (file) => encodingChoice(p, file),
+        }),
+      ),
+    'git.amendCommit': ({ projectPath, expectedHead, message, paths, partialFiles }) =>
+      gitProjectCall(projectPath, (g, p) =>
+        g.amendCommit(p, message, paths, expectedHead, {
+          ...(partialFiles ? { partialFiles } : {}),
+          choiceOf: (file) => encodingChoice(p, file),
+        }),
+      ),
     'git.init': ({ projectPath }) =>
       gitProjectCall(projectPath, async (g, p) => {
         const done = await g.init(p)

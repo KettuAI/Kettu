@@ -2,10 +2,11 @@
 // Subscribed to by the turn changes card, branch popover, Git pane commit box, and future surfaces.
 
 import { create } from 'zustand'
+import type { PartialFileCommit } from '@shared/diff-change'
 import { isCommitAction, type CommitAction } from '@shared/git-commit'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { readJson, writeJson } from '@renderer/lib/storage'
-import { EMPTY_BOX, updateCommitBox, useGitStore } from './git'
+import { EMPTY_BOX, refreshGitProject, updateCommitBox, useGitStore } from './git'
 import { normalizeRepoPathKey } from './project-repos'
 
 const COMMIT_ACTION_STORAGE_KEY = 'git:commit-action:v1'
@@ -70,7 +71,12 @@ export function setCommitAction(projectPath: string, action: CommitAction): void
 export async function generateCommitMessage(
   projectPath: string,
   tickedPaths: readonly string[],
-  options?: { isVisible?: () => boolean; quiet?: boolean },
+  options?: {
+    isVisible?: () => boolean
+    quiet?: boolean
+    partialFiles?: readonly PartialFileCommit[]
+    onConflict?: () => void
+  },
 ): Promise<boolean> {
   const asked = useGitStore.getState().box[projectPath] ?? EMPTY_BOX
   if (asked.writing || tickedPaths.length === 0) return false
@@ -82,7 +88,13 @@ export async function generateCommitMessage(
       updateCommitBox(projectPath, { drafted: false, writing: false })
       return false
     }
-    const written = await host('git.commitMessage', { projectPath, paths })
+    const keptSet = new Set(paths)
+    const partialFiles = options?.partialFiles?.filter((entry) => keptSet.has(entry.path))
+    const written = await host('git.commitMessage', {
+      projectPath,
+      paths,
+      ...(partialFiles && partialFiles.length > 0 ? { partialFiles } : {}),
+    })
     const latest = useGitStore.getState().box[projectPath] ?? EMPTY_BOX
     if (latest.edited) {
       updateCommitBox(projectPath, { writing: false })
@@ -97,6 +109,10 @@ export async function generateCommitMessage(
     })
     return true
   } catch (failure) {
+    if (errorCode(failure) === 'conflict') {
+      options?.onConflict?.()
+      refreshGitProject(projectPath)
+    }
     const visible = options?.isVisible ? options.isVisible() : true
     updateCommitBox(projectPath, {
       writing: false,

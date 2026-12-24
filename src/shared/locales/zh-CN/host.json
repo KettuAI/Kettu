@@ -950,6 +950,17 @@
       "tooLarge": "{{path}} 太大，不能逐处还原",
       "encodingMismatch": "上次提交和工作区的编码不同，不能逐处还原：{{path}}"
     },
+    "partialCommit": {
+      "stale": "{{path}} 在查看对比后已变动，这次没有提交。请重新核对后再试。",
+      "invalidPath": "不是有效的仓库内文件路径：{{path}}",
+      "symlink": "符号链接或经过符号链接的路径不能部分提交：{{path}}",
+      "notRegularFile": "{{path}} 不是普通文件，只能整体提交",
+      "tooLarge": "{{path}} 太大，不能只提交其中一部分",
+      "binary": "二进制文件只能整体提交：{{path}}",
+      "encodingMismatch": "上次提交和工作区的编码不同，不能只提交 {{path}} 的一部分",
+      "noChanges": "请至少勾选 {{path}} 中的一处改动",
+      "duplicatePath": "{{path}} 存在重复的部分提交项"
+    },
     "notRepositoryName": "{{name}} 不是有效的仓库名",
     "noPullRequestUrl": "gh 没有输出新 PR 的链接",
     "notPullRequestUrl": "不是 GitHub PR 的链接：{{url}}",

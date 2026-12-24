@@ -21,7 +21,11 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { DIFF_ASK_DISABLED_KEY, type DiffAskTarget } from '@shared/diff-ask'
-import { extractDiffChangeRefs, type DiffChangeRef } from '@shared/diff-change'
+import {
+  diffChangeIdentityKeys,
+  extractDiffChangeRefs,
+  type DiffChangeRef,
+} from '@shared/diff-change'
 import { prepareDiffTabView } from '@shared/inline-diff-model'
 import { mediaKindOfName } from '@shared/media'
 import { buildSplitLayout } from '@shared/split-diff'
@@ -60,7 +64,15 @@ import {
   type DiffView,
   type OpenFile,
 } from '@renderer/stores/files'
-import { receiveGitStatus, refreshGitProject } from '@renderer/stores/git'
+import { receiveGitStatus, refreshGitProject, useGitStore } from '@renderer/stores/git'
+import {
+  restoreFileSelection,
+  snapshotFileSelection,
+  syncDiffSnapshot,
+  toggleDiffChange,
+  useFilePartialSelection,
+  type SavedFileSelection,
+} from '@renderer/stores/git-partial-selection'
 import type { EncodingTarget } from '@renderer/stores/text-encodings'
 import { panelSession, useViewStore, type DocTab } from '@renderer/stores/view'
 import { EncodingPassedOver, EncodingSubmenu } from './encoding-menu'
@@ -98,12 +110,19 @@ import {
   clearFileFindMarks,
   setFileFindMarks,
 } from './markdown-find-marks'
-import { SplitDiff, type DiffRevertControl, type SplitDiffHandle } from './split-diff'
+import {
+  SplitDiff,
+  type DiffPartialControl,
+  type DiffRevertControl,
+  type SplitDiffHandle,
+} from './split-diff'
 import { UnifiedDiffActions } from './unified-diff-actions'
 import { useDiffImages } from './use-diff-images'
 import { mentionLines } from './mention-lines'
 
 const UNREAD: DiffView = { result: null, error: null }
+const NO_LEFT_OUT: readonly string[] = []
+const EMPTY_EXCLUDED_SET: ReadonlySet<number> = new Set()
 const FROM_PANEL = { fromPanel: true }
 const NO_EXPANDED_FOLDS: ReadonlySet<string> = new Set()
 // Two columns of code need this much room; a narrower view has one, whatever was chosen.
@@ -119,6 +138,7 @@ interface RevertToastState {
   changeIndex: number
   scrollTop: number
   undoing: boolean
+  savedSelection: SavedFileSelection
 }
 
 interface RevertNoticeState {
@@ -267,6 +287,8 @@ export function DiffPreview({
       const oldVersion = result?.oldVersion ?? null
       const newVersion = result?.newVersion ?? null
       if (!oldVersion || !newVersion) return
+      const repoProjectPath = repoPath ?? projectPath
+      const savedSelection = snapshotFileSelection(repoProjectPath, path, oldPath)
       const runKey = activeKeyRef.current
       mutationBusyRef.current = true
       setRevertingState({ key: runKey, index: changeIndex })
@@ -274,7 +296,7 @@ export function DiffPreview({
       clearToastTimer()
       try {
         const outcome = await host('git.revertDiffChange', {
-          projectPath: repoPath ?? projectPath,
+          projectPath: repoProjectPath,
           path,
           oldPath,
           oldVersion,
@@ -298,6 +320,7 @@ export function DiffPreview({
           changeIndex,
           scrollTop,
           undoing: false,
+          savedSelection,
         })
         scheduleToastDismiss()
       } catch (err) {
@@ -346,8 +369,9 @@ export function DiffPreview({
     setRevertNotice(null)
     setRevertToast((prev) => (prev ? { ...prev, undoing: true } : null))
     try {
+      const repoProjectPath = repoPath ?? projectPath
       const outcome = await host('git.undoRevertDiffChange', {
-        projectPath: repoPath ?? projectPath,
+        projectPath: repoProjectPath,
         path,
         oldPath,
         oldVersion: snapshot.oldVersion,
@@ -355,6 +379,7 @@ export function DiffPreview({
         undoToken: snapshot.undoToken,
       })
       if (activeKeyRef.current !== runKey) return
+      restoreFileSelection(repoProjectPath, path, oldPath, snapshot.savedSelection)
       receiveGitStatus(outcome.status)
       pendingRestoreRef.current = {
         scrollTop: snapshot.scrollTop,
@@ -464,9 +489,8 @@ export function DiffPreview({
           partialPatch={parsed.partialPatch}
           encoding={result?.encoding}
           readOnly={readOnly}
-          hasVersions={
-            typeof result?.oldVersion === 'string' && typeof result?.newVersion === 'string'
-          }
+          oldVersion={result?.oldVersion ?? null}
+          newVersion={result?.newVersion ?? null}
           hasDirtyEditor={hasDirtyEditor}
           revertingIndex={revertingIndex}
           onRevertChange={handleRevertChange}
@@ -795,7 +819,8 @@ function Changes({
   partialPatch,
   encoding,
   readOnly,
-  hasVersions,
+  oldVersion,
+  newVersion,
   hasDirtyEditor,
   revertingIndex,
   onRevertChange,
@@ -815,7 +840,8 @@ function Changes({
   partialPatch: boolean
   encoding?: ShownDiffEncoding
   readOnly: boolean
-  hasVersions: boolean
+  oldVersion: string | null
+  newVersion: string | null
   hasDirtyEditor: boolean
   revertingIndex: number | null
   onRevertChange: (
@@ -916,16 +942,101 @@ function Changes({
     setUnifiedDrawTick((n) => n + 1)
   }, [changes.list.length, stepper])
 
+  const repoProjectPath = diff.repoPath ?? projectPath
+  const leftOut = useGitStore((s) => s.leftOut[repoProjectPath] ?? NO_LEFT_OUT)
+  const gitBlocked = useGitStore((s) => {
+    const st = s.status[repoProjectPath]
+    return Boolean(st && (st.operation !== null || st.changes.conflicted > 0))
+  })
+  const partialEntry = useFilePartialSelection(repoProjectPath, diff.path)
+  const hasBothVersions = oldVersion !== null && newVersion !== null
+  const hasAnyVersion = oldVersion !== null || newVersion !== null
+
   const canRevert =
     !readOnly &&
+    !gitBlocked &&
     diff.ref === null &&
     !diff.baseRef &&
     !diff.toWorkingTree &&
     !partialPatch &&
     !oneSided &&
-    hasVersions &&
+    hasBothVersions &&
     changeRefs.length > 0 &&
     changeRefs.length === changes.list.length
+
+  const canPickChanges =
+    !readOnly &&
+    !gitBlocked &&
+    diff.ref === null &&
+    !diff.baseRef &&
+    !diff.toWorkingTree &&
+    !partialPatch &&
+    hasAnyVersion &&
+    changeRefs.length > 0 &&
+    changeRefs.length === changes.list.length
+
+  const changeKeys = useMemo(() => diffChangeIdentityKeys(changeRefs), [changeRefs])
+
+  // Reconcile surviving unticked hunks whenever the working-tree diff reloads after an edit.
+  useEffect(() => {
+    if (!canPickChanges) return
+    syncDiffSnapshot(repoProjectPath, {
+      path: diff.path,
+      oldPath: diff.oldPath,
+      oldVersion,
+      newVersion,
+      changes: changeRefs,
+    })
+  }, [canPickChanges, repoProjectPath, diff.path, diff.oldPath, oldVersion, newVersion, changeRefs])
+
+  const fileWhollyLeftOut = useMemo(() => {
+    if (!canPickChanges || leftOut.length === 0) return false
+    return leftOut.some((entry) => {
+      const p = entry.slice(entry.indexOf('\0') + 1)
+      return p === diff.path || (diff.oldPath !== null && p === diff.oldPath)
+    })
+  }, [canPickChanges, leftOut, diff.path, diff.oldPath])
+
+  const excludedIndices = useMemo<ReadonlySet<number>>(() => {
+    if (!canPickChanges) return EMPTY_EXCLUDED_SET
+    if (fileWhollyLeftOut) {
+      return new Set(changeRefs.map((_, i) => i))
+    }
+    if (!partialEntry || partialEntry.excludedKeys.length === 0) return EMPTY_EXCLUDED_SET
+    const excludedKeys = new Set(partialEntry.excludedKeys)
+    const indices = new Set<number>()
+    for (let i = 0; i < changeKeys.length; i++) {
+      if (excludedKeys.has(changeKeys[i]!)) indices.add(i)
+    }
+    return indices
+  }, [canPickChanges, fileWhollyLeftOut, changeRefs, partialEntry, changeKeys])
+
+  const handleTogglePartialChange = useCallback(
+    (changeIndex: number) => {
+      if (!canPickChanges) return
+      toggleDiffChange(
+        repoProjectPath,
+        {
+          path: diff.path,
+          oldPath: diff.oldPath,
+          oldVersion,
+          newVersion,
+          changes: changeRefs,
+        },
+        changeIndex,
+      )
+    },
+    [canPickChanges, repoProjectPath, diff.path, diff.oldPath, oldVersion, newVersion, changeRefs],
+  )
+
+  const partialControl = useMemo<DiffPartialControl | null>(() => {
+    if (!canPickChanges) return null
+    return {
+      excluded: excludedIndices,
+      busy: revertingIndex !== null,
+      onToggle: handleTogglePartialChange,
+    }
+  }, [canPickChanges, excludedIndices, revertingIndex, handleTogglePartialChange])
 
   const handleTriggerRevert = useCallback(
     (changeIndex: number, scrollTop: number) => {
@@ -1388,6 +1499,7 @@ function Changes({
               controllerRef={splitRef}
               scrollerRef={scroller}
               revert={revertControl}
+              partial={partialControl}
               overview={<DiffOverview changes={changes} split gone={false} onGoTo={stepper.goTo} />}
             />
           ) : (
@@ -1407,13 +1519,14 @@ function Changes({
                   onSelect={onSelect}
                   onDrawn={handleUnifiedDrawn}
                 />
-                {revertControl && (
+                {(revertControl || partialControl) && (
                   <UnifiedDiffActions
                     scrollerRef={scroller}
                     changes={changes.list}
                     currentChange={stepper.current}
                     drawnTick={unifiedDrawTick}
                     revert={revertControl}
+                    partial={partialControl}
                   />
                 )}
               </div>

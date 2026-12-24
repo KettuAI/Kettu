@@ -1,8 +1,11 @@
 // What a model is shown to write a commit message: the diffs of the files about to be committed,
 // bounded, and the subjects of the commits whose style it should match.
 
+import type { PartialFileCommit } from '@shared/diff-change'
 import type { ChangedFile } from '@shared/git'
+import type { EncodingChoice } from '../text-encoding/decode'
 import { GIT_TIMEOUT_MS, type Exec } from './exec'
+import { buildPartialUnifiedDiff, prepareAllPartialFiles } from './partial-commit'
 
 /** The diffs show this many characters at most, over all files... */
 export const DIFF_CHARS = 24_000
@@ -24,6 +27,11 @@ export interface CommitContext {
   own: string[]
 }
 
+export interface ReadCommitContextOptions {
+  partialFiles?: readonly PartialFileCommit[]
+  choiceOf?: (relPath: string) => Promise<EncodingChoice>
+}
+
 /** A diff cut at a line before `limit` characters, marked as cut. */
 function clip(diff: string, limit: number): string {
   if (diff.length <= limit) return diff
@@ -35,18 +43,46 @@ function clip(diff: string, limit: number): string {
 
 /**
  * Reads what the files' changes and the repository's latest commits say, for the files `files`
- * names, which the service already checked; paths are relative to `root`. Never rejects for what
- * git cannot give: a diff or a log it fails is left out.
+ * names, which the service already checked; paths are relative to `root`. When `options.partialFiles`
+ * specifies a subset of changes for a file, its diff and line counts reflect only those changes.
  */
 export async function readCommitContext(
   exec: Exec,
   root: string,
   files: ChangedFile[],
   unborn: boolean,
+  options?: ReadCommitContextOptions,
 ): Promise<CommitContext> {
   const run = (args: string[]) => exec('git', args, { cwd: root, timeoutMs: GIT_TIMEOUT_MS })
+  const preparedPartial =
+    options?.partialFiles && options.partialFiles.length > 0
+      ? await prepareAllPartialFiles(
+          exec,
+          root,
+          unborn,
+          files,
+          options.partialFiles,
+          options.choiceOf,
+        )
+      : null
+
+  const contextFiles = preparedPartial
+    ? files.map((file) => {
+        const prepared = preparedPartial.get(file.path)
+        if (!prepared) return file
+        let insertions = 0
+        let deletions = 0
+        for (const ch of prepared.changes) {
+          insertions += ch.newCount
+          deletions += ch.oldCount
+        }
+        return { ...file, insertions, deletions }
+      })
+    : files
 
   const diffOf = async (file: ChangedFile): Promise<string> => {
+    const prepared = preparedPartial?.get(file.path)
+    if (prepared) return buildPartialUnifiedDiff(prepared)
     // A new file has nothing in HEAD to compare with; `--no-index` exits 1 when files differ.
     const fresh = unborn || file.status === 'untracked'
     const result = await run(
@@ -98,8 +134,8 @@ export async function readCommitContext(
   const parts: string[] = []
   let used = 0
   let shown = 0
-  for (let i = 0; i < files.length && used < DIFF_CHARS; i += BATCH) {
-    const diffs = await Promise.all(files.slice(i, i + BATCH).map(diffOf))
+  for (let i = 0; i < contextFiles.length && used < DIFF_CHARS; i += BATCH) {
+    const diffs = await Promise.all(contextFiles.slice(i, i + BATCH).map(diffOf))
     for (const diff of diffs) {
       if (diff === '' || used >= DIFF_CHARS) continue
       const piece = clip(diff, Math.min(FILE_DIFF_CHARS, DIFF_CHARS - used))
@@ -111,9 +147,9 @@ export async function readCommitContext(
 
   const listed = new Set(recent)
   return {
-    files,
+    files: contextFiles,
     diff: parts.join('\n'),
-    omitted: files.length - shown,
+    omitted: contextFiles.length - shown,
     recent,
     own: own.filter((subject) => !listed.has(subject)),
   }

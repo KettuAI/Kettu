@@ -11,6 +11,11 @@ import type {
   MarketAvatarPackAsset,
   PackAvatarBundle,
 } from './avatar-packs'
+import type {
+  GitAmendCommitParams,
+  GitCommitChangesParams,
+  GitCommitMessageParams,
+} from './diff-change'
 import type { GitSwitchContract } from './git-switch'
 import type { IdleArchiveDays } from './idle-archive'
 import type { KettuBuiltinGroup } from './kettu-builtin'
@@ -4367,7 +4372,7 @@ export interface HostContract
   'git.changes': { params: { projectPath: string }; result: ChangedFile[] }
   // A commit message for the files' working tree changes, paths as `git.commitChanges` takes them,
   // written by the project's preferred agent from the diffs and the repository's recent commits.
-  'git.commitMessage': { params: { projectPath: string; paths: string[] }; result: string }
+  'git.commitMessage': { params: GitCommitMessageParams; result: string }
   // A pull request's title and description for the branch against `base`, written by the
   // project's preferred agent from the branch's commits and files.
   'git.pullRequestDraft': {
@@ -4390,16 +4395,10 @@ export interface HostContract
     result: GitOperation
   }
   // Commits the files' working tree changes, paths relative to the repository root, and nothing else.
-  'git.commitChanges': {
-    params: { projectPath: string; message: string; paths: string[] }
-    result: GitOperation
-  }
+  'git.commitChanges': { params: GitCommitChangesParams; result: GitOperation }
   // Amends HEAD with the selected files' working tree changes after re-verifying inside the git
   // lock that HEAD still matches `expectedHead`, is not pushed to any remote, and is not a merge commit.
-  'git.amendCommit': {
-    params: { projectPath: string; message: string; paths: string[]; expectedHead: string }
-    result: GitOperation
-  }
+  'git.amendCommit': { params: GitAmendCommitParams; result: GitOperation }
   'git.init': { params: { projectPath: string }; result: GitOperation }
   // Puts the files back as HEAD has them; an untracked or added file is removed.
   // `entries` names exact `(path, status)` records; `paths` alone is refused when ambiguous.
