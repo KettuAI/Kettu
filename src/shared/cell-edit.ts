@@ -12,14 +12,24 @@ export function shownCellText(held: string): string {
   return held.replace(LINE_BREAK, '\n')
 }
 
+/** The line breaks a text uses, the one it uses most first; as many of each, the one it has first. */
+function lineBreaks(text: string): string[] {
+  const counts = new Map<string, number>()
+  for (const [found] of text.matchAll(LINE_BREAK)) counts.set(found, (counts.get(found) ?? 0) + 1)
+  return [...counts].sort((a, b) => b[1] - a[1]).map(([found]) => found)
+}
+
 /**
  * The text a cell holds after the bar showed `held` and now reads `typed`: what lies before and
  * after the edit stays exactly as it was, and breaks typed in it are written as the cell's own.
+ * A cell that mixed them gets one kind throughout, or a CR typed before an LF would read as one.
  */
 export function editedCellText(held: string, typed: string): string {
   const shown = shownCellText(held)
   if (typed === shown) return held
   if (shown === held) return typed
+  const [lineBreak = '\n', ...others] = lineBreaks(held)
+  if (others.length > 0) return typed.replace(LINE_BREAK, () => lineBreak)
   const most = Math.min(shown.length, typed.length)
   let start = 0
   while (start < most && shown[start] === typed[start]) start++
@@ -32,7 +42,6 @@ export function editedCellText(held: string, typed: string): string {
     if (held[i] === '\r' && held[i + 1] === '\n') i++
   }
   places.push(held.length)
-  const lineBreak = held.match(LINE_BREAK)?.[0] ?? '\n'
   return (
     held.slice(0, places[start]) +
     typed.slice(start, typed.length - end).replace(/\n/g, () => lineBreak) +
