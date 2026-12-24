@@ -1,3 +1,5 @@
+@import '../diagram/page-drawing.css';
+
 /* Embedded live diagrams in documents and slides. Every color reads from theme tokens or the
    slide's deck palette so light, dark and custom themes all match without raw color literals. */
 

@@ -21,7 +21,6 @@ import { drawPage } from '@shared/diagram/drawing'
 import { writeMermaid } from '@shared/diagram/mermaid-write'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { PagePicture } from '../diagram/page-drawing'
-import './embedded-diagram.css'
 
 /** Diagrams wider than the 720px reading column (including padding) break out like wide tables. */
 const WIDE_THRESHOLD_PX = 720
@@ -323,8 +322,8 @@ export function EmbeddedDiagramFigure({
           <div
             className="kd-embed-dg__canvas"
             style={{
-              width: `${naturalWidth}px`,
-              maxWidth: isWide ? `${naturalWidth}px` : '100%',
+              width: '100%',
+              maxWidth: `${naturalWidth}px`,
               ...(minScrollWidth !== undefined ? { minWidth: `${minScrollWidth}px` } : {}),
             }}
           >
