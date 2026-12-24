@@ -272,6 +272,7 @@ vi.mock('@renderer/lib/platform', () => ({
   isWindows: false,
   isLinux: false,
   isWeb: false,
+  multiHost: true,
 }))
 
 vi.mock('@renderer/stores/view', () => ({

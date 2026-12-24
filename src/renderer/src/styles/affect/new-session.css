@@ -326,6 +326,14 @@
 .ui-crsc.ui-crsc {
   font-family: var(--font-sans);
 }
+/* Their letter spacing was drawn for Inter too. */
+.ui-apc.ui-apc,
+.ui-apc.ui-apc .ui-apc__title,
+.ui-agc.ui-agc,
+.ui-cwc.ui-cwc .ui-cwc__big,
+.ui-as .ui-as-page-title.ui-as-page-title {
+  letter-spacing: 0;
+}
 /* The second line of an item that is off says why: it wraps in full, and the row grows with it. */
 .ui-as .ui-as-menu__item:disabled .ui-as-menu__label small {
   overflow: visible;

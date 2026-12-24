@@ -65,7 +65,6 @@ import { basename, bytes, clockTime, longAgo, tokens, usd } from '@renderer/lib/
 import { errorMessage } from '@renderer/lib/host'
 import { useHostContext } from '@renderer/lib/host-features'
 import { currentLocale } from '@renderer/lib/i18n'
-import { isWeb } from '@renderer/lib/platform'
 import { useClock, useNow } from '@renderer/lib/use-now'
 import { useBackLayer } from '@renderer/stores/back-layers'
 import {
@@ -1107,7 +1106,7 @@ function ComputerPicker() {
   const hosts = useOtherHosts()
   const filter = useUsageStore((s) => s.hostFilter)
   const hostName = useHostName()
-  if (!names || isWeb) return null
+  if (!names) return null
   const value =
     chosenHost(
       filter,
@@ -1393,7 +1392,7 @@ function ExportMenu({ page, waiting }: { page: PageData | null; waiting: boolean
   const disabled = stale || waiting
 
   const hostLabel = useMemo(() => {
-    if (isWeb || hosts.length === 0) return hostName(null)
+    if (hosts.length === 0) return hostName(null)
     const chosen = chosenHost(
       hostFilter,
       hosts.map((host) => host.id),

@@ -2844,6 +2844,7 @@
     "memory_web": "智能体记下的关于你和各个项目的事，存在 {{host}} 上，交给那里的每个智能体。",
     "hosts": "这台电脑连接的、运行 Kettu 的其他电脑。它们的会话会显示在侧边栏中。",
     "hostsWeb": "这个页面连着的电脑。会话、项目和智能体都在那台电脑上，这里只管这个浏览器怎么连它。",
+    "hostsWebSeveral": "这个网页连接的电脑，会一起显示在侧边栏里。会话、项目和智能体都留在各自的电脑上，这里只管这个浏览器怎么连到它们。",
     "devices": "智能体不用先问就能使用的模拟器和手机。",
     "ssh-servers": "智能体能登录上去执行命令的服务器。",
     "computer-use": "让智能体读取并操作这台电脑上的桌面应用，同一时间只用一个应用、只给一个会话。",
@@ -3622,24 +3623,31 @@
       "self": "这个浏览器在 {{name}} 上",
       "nameDescription": "{{name}} 的设备列表里显示这个名字。",
       "nameOffline": "{{name}} 的设备列表里显示这个名字，页面连着时才能改。",
+      "relayAway": "离线 · 连不上中继",
+      "outdated": {
+        "state": "要刷新这个页面",
+        "title": "要刷新这个页面",
+        "body": "{{name}} 上的 Kettu 不再接受这个页面的版本。刷新页面即可用上最新版。",
+        "action": "刷新"
+      },
       "forget": {
         "name": "从这个浏览器移除 {{name}}",
         "description": "清掉这个浏览器连 {{name}} 用的东西，回到配对页；{{name}} 上的会话和项目不受影响。",
+        "descriptionSeveral": "清除这个浏览器用来连接 {{name}} 的数据，网页继续使用其他电脑；{{name}} 上的会话和项目不受影响。",
         "keywords": "忘记 移除 断开 重新配对 forget remove disconnect",
         "button": "移除…",
         "title": "从这个浏览器移除 {{name}}？",
         "body": "这个浏览器连 {{name}} 用的东西会清掉，页面回到配对页。",
+        "bodySeveral": "清除这个浏览器里 {{name}} 的连接数据，网页会继续使用其他电脑。",
         "confirm": "移除",
         "keepsList": "{{name}} 设备列表里的这个浏览器，直到那边移除"
       },
       "others": {
         "name": "其他电脑",
-        "description": "这个浏览器为这个账号配对过的其他电脑。打开一台，就在这里用它，代替 {{name}}。",
+        "description": "这个浏览器配对过的其他电脑，和 {{name}} 一起显示在侧边栏里。",
         "keywords": "电脑 主机 切换 打开 其他 添加 配对 computers hosts switch",
-        "open": "打开",
         "add": "添加电脑…",
         "addDescription": "让这个浏览器和另一台登录这个账号的电脑配对。",
-        "descriptionRelay": "这个浏览器经这台中继配对过的其他电脑。打开一台就在这里用它，代替 {{name}}。",
         "addDescriptionRelay": "把这个浏览器和另一台用这台中继的电脑配对。"
       }
     },

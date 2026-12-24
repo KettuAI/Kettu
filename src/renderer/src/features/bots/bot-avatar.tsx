@@ -355,7 +355,7 @@ export function BotAvatar({
     >
       <span
         className={cn(
-          'grid h-full w-full place-items-center overflow-hidden border border-(--border-subtle) font-semibold tracking-tight transition-opacity',
+          'grid h-full w-full place-items-center overflow-hidden border border-(--border-subtle) font-semibold transition-opacity',
           size >= 28 && 'shadow-2xs',
           // With a corner mark the animal fades itself, so its sleeping z stays readable.
           paused && (marks ? 'grayscale' : 'opacity-55 grayscale'),
@@ -380,7 +380,7 @@ export function BotAvatar({
       picture={
         <span
           className={cn(
-            'grid size-full place-items-center overflow-hidden font-semibold tracking-tight',
+            'grid size-full place-items-center overflow-hidden font-semibold',
             paused && (marks ? 'grayscale' : 'opacity-55 grayscale'),
           )}
           style={paletteStyle}

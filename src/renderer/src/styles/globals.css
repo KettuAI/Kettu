@@ -1172,7 +1172,7 @@ span[data-slot='spinner'] {
     margin-bottom: 0;
   }
   /* Media a block's file references name, under it (markdown-impl.tsx). Its captions and
-     buttons are interface, so they stay Inter. */
+     buttons are interface, so they keep its face. */
   & :where([data-media-block]) {
     margin: 0 0 0.75em;
     font-family: var(--font-sans);
@@ -1198,7 +1198,6 @@ span[data-slot='spinner'] {
     font-size: calc(var(--type-ratio-h1) * 1em);
     font-weight: var(--weight-bold);
     line-height: var(--line-height-tight);
-    letter-spacing: -0.012em;
   }
   & [data-streamdown='heading-2'] {
     margin: 1.3333em 0 0.4848em;
@@ -1936,7 +1935,7 @@ span[data-slot='spinner'] {
   font-style: italic;
 }
 
-/* Tool output inside a card: what a tool returned, not the agent's writing, so Inter. */
+/* Tool output inside a card: what a tool returned, not the agent's writing, so the interface face. */
 .markdown-compact {
   font-family: var(--font-sans);
   font-size: var(--ui-size);

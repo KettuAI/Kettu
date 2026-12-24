@@ -99,10 +99,16 @@ export interface ShownChart {
 
 type Api = FUniver
 
-/** The font the grid gives cells that name none: the interface face. */
+/**
+ * The font the grid gives cells that name none: the interface face, as every name before the
+ * Chinese ones, since the platform's font goes by another name on each system.
+ */
 function interfaceFace(): string {
-  const family = getComputedStyle(document.body).fontFamily.split(',')[0] ?? ''
-  return family.replace(/["']/g, '').trim() || 'Inter'
+  const names = getComputedStyle(document.body)
+    .fontFamily.split(',')
+    .map((name) => name.replace(/["']/g, '').trim())
+  const chinese = names.indexOf('Platform Chinese')
+  return names.slice(0, chinese > 0 ? chinese : 1).join(', ') || 'system-ui'
 }
 
 export class Grid {

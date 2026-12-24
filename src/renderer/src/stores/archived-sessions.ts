@@ -14,7 +14,7 @@ import {
 import { ARCHIVED_SESSIONS_LAZY_FEATURE } from '@shared/remote/protocol'
 import type { AgentId } from '@shared/thread'
 import { errorCode, errorMessage, hostAt, learnSessionHosts, sessionHost } from '@renderer/lib/host'
-import { isWeb } from '@renderer/lib/platform'
+import { isWeb, multiHost } from '@renderer/lib/platform'
 import { loadHosts, useHostsStore } from './hosts'
 import { registerSessionsArchiveBridge, useSessionsStore } from './sessions'
 import { useWebHostStore } from './web-host'
@@ -106,7 +106,7 @@ export function useHostSupportsArchivedLazy(hostId: string | null): boolean {
 
 /** Ensures remote host welcome features are loaded from main before deciding `sessions.list` params. */
 export async function ensureRemoteHostFeatures(hostId: string): Promise<void> {
-  if (isWeb) return
+  if (!multiHost) return
   const hosts = useHostsStore.getState().status?.hosts
   const match = hosts?.find((h) => h.id === hostId)
   if (match?.connection.state === 'online') return

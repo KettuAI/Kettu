@@ -1,15 +1,17 @@
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { hostPlatform } from '@renderer/lib/platform'
-import { useOtherHost } from '@renderer/stores/hosts'
+import { useHomeHost, useOtherHost } from '@renderer/stores/hosts'
 import { HostStateText } from './host-groups'
 import { useHostLabel } from './host-label'
 import { useThisDeviceText } from './this-device'
 
-/** How a computer is reached right now: this computer's own name for it, or the route or state. */
+/** How a computer is reached right now: this computer's name for itself, or the route or state. */
 export function HostRoute({ hostId }: { hostId: string | null }) {
-  const host = useOtherHost(hostId)
+  const home = useHomeHost()
+  const other = useOtherHost(hostId)
   const thisDevice = useThisDeviceText()
-  if (hostId === null || !host) return <span>{thisDevice}</span>
+  const host = hostId === null ? home : other
+  if (!host) return <span>{thisDevice}</span>
   return <HostStateText host={host} />
 }
 

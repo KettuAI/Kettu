@@ -45,7 +45,6 @@ em {
 }
 strong {
   font-weight: 660;
-  letter-spacing: -0.03em;
   line-height: 1.05;
 }
 svg {
@@ -181,7 +180,6 @@ svg {
 }
 .line b {
   font-size: calc(12.5px * var(--type-scale-small));
-  letter-spacing: -0.01em;
   line-height: 1.24;
 }
 .line > b {
@@ -441,7 +439,6 @@ svg {
 .figure strong {
   color: var(--tray-ink);
   font-size: calc(15.5px * var(--type-scale-heading));
-  letter-spacing: -0.025em;
   line-height: 1.4;
 }
 .figure em {
