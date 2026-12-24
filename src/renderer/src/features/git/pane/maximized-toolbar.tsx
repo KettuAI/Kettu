@@ -69,6 +69,7 @@ export function MaximizedToolbar({
               <button
                 ref={anchor}
                 type="button"
+                data-git-pane-branch={status.projectPath}
                 aria-haspopup="dialog"
                 aria-expanded={switching}
                 onClick={() => setSwitching(true)}

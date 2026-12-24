@@ -13,10 +13,13 @@ import { SparklesIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ChangedFile, GitStatus } from '@shared/git'
 import { planCommitActions, type CommitAction } from '@shared/git-commit'
+import { matchesShortcutEvent, resolveShortcut } from '@shared/shortcuts'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
-import { formatShortcut, isMod } from '@renderer/lib/platform'
+import { platform } from '@renderer/lib/platform'
+import { isShortcutRecordingActive, useFormattedShortcut } from '@renderer/lib/shortcuts'
+import { useSettingsStore } from '@renderer/stores/settings'
 import {
   clearCommitBoxProblem,
   editCommitBoxMessage,
@@ -50,7 +53,7 @@ const NO_PATHS: readonly string[] = []
 
 export interface CommitBoxHandle {
   focus: () => void
-  submit: (then: 'active' | 'push') => void
+  submit: (action: 'commit' | 'push') => void
 }
 
 /** Splits a raw commit message into its first summary line and optional description body. */
@@ -91,6 +94,8 @@ export function CommitBox({
   panel: string
 }) {
   const { t } = useTranslation('git')
+  const commitShortcut = useFormattedShortcut('gitCommit')
+  const commitAndPushShortcut = useFormattedShortcut('gitCommitAndPush')
   const { projectPath } = status
   const hostId = hostOfPath(projectPath)
   const box = useGitStore((s) => s.box[projectPath] ?? EMPTY_BOX)
@@ -303,17 +308,43 @@ export function CommitBox({
     ref,
     () => ({
       focus: () => subjectRef.current?.focus(),
-      submit: (then) => void execute(then === 'push' ? 'push' : actionPlan.active),
+      submit: (action) => {
+        if (commitPlan.canCommit && !busy && !writing && actionPlan.items[action].enabled) {
+          void execute(action)
+          return
+        }
+        if (actionPlan.items[action].enabled) {
+          setCommitAction(projectPath, action)
+          subjectRef.current?.focus()
+        }
+      },
     }),
-    [execute, actionPlan.active],
+    [execute, commitPlan.canCommit, busy, writing, actionPlan.items, projectPath],
   )
 
   const handleShortcutKeyDown = (event: KeyboardEvent<HTMLElement>): boolean => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return false
-    if (event.key === 'Enter' && isMod(event)) {
+    if (event.nativeEvent.isComposing || event.keyCode === 229 || isShortcutRecordingActive()) {
+      return false
+    }
+    const overrides = useSettingsStore.getState().settings.shortcuts?.overrides
+    if (
+      matchesShortcutEvent(
+        event.nativeEvent,
+        resolveShortcut('gitCommitAndPush', overrides),
+        platform,
+      )
+    ) {
       event.preventDefault()
       event.stopPropagation()
-      void execute(event.shiftKey ? 'push' : actionPlan.active)
+      void execute('push')
+      return true
+    }
+    if (
+      matchesShortcutEvent(event.nativeEvent, resolveShortcut('gitCommit', overrides), platform)
+    ) {
+      event.preventDefault()
+      event.stopPropagation()
+      void execute('commit')
       return true
     }
     return false
@@ -473,7 +504,13 @@ export function CommitBox({
           mainDisabled={reason !== null || !!busy || writing}
           mainReason={reason}
           menuDisabled={!!busy || writing}
-          tip={formatShortcut('Mod+Enter')}
+          tip={
+            actionPlan.active === 'commit'
+              ? commitShortcut
+              : actionPlan.active === 'push'
+                ? commitAndPushShortcut
+                : undefined
+          }
           onAction={(action) => void execute(action)}
           onSelect={handleSelectAction}
         />
