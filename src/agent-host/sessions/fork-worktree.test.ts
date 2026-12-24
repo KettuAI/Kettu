@@ -50,7 +50,7 @@ function makeFakeWorktreeGit(create: WorktreeGit['create']): WorktreeGit {
     addRepository: async () => {
       throw new Error('Unexpected addRepository call')
     },
-    recreate: async () => {},
+    recreate: async () => [],
     prune: async () => {},
     isIntact: async () => true,
   }

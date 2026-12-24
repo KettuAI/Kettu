@@ -399,13 +399,22 @@
   will-change: left, top;
 }
 
-/* Hidden IME / paste input sink */
+/*
+ * Hidden IME / paste input sink. It lies where the screen was last clicked, since an input method
+ * shows its candidates there, and never reaches past the screen, or typing would scroll it. Its
+ * text stays on one line with room to grow, which keeps the candidates in place while typing.
+ */
 .k-rd-ime-sink {
-  position: fixed;
-  top: -9999px;
-  left: -9999px;
-  width: 1px;
-  height: 1px;
+  position: absolute;
+  top: clamp(0px, var(--sink-y, 50%) - 10px, 100% - 20px);
+  left: min(var(--sink-x, 50%), 100% - 1px);
+  width: clamp(1px, 100% - var(--sink-x, 50%), 320px);
+  height: 20px;
+  overflow: hidden;
+  font-size: 16px;
+  line-height: 20px;
+  white-space: pre;
+  resize: none;
   opacity: 0;
   pointer-events: none;
 }

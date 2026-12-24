@@ -81,19 +81,25 @@ export async function readOpenText(
   throw new Error('Another program keeps the clipboard open')
 }
 
-/** Puts a text on the clipboard. Once it is done, a paste gets that text; throws if it would not. */
+/**
+ * Puts a text on the clipboard. Once it is done, a paste gets that text; throws if it would not, and
+ * once `signal` is aborted, after which it writes no more.
+ */
 export async function writeOpenText(
   platform: NodeJS.Platform,
   clipboard: TextClipboard,
   text: string,
+  signal?: AbortSignal,
 ): Promise<void> {
+  signal?.throwIfAborted()
   await clipboard.writeText(text)
   if (platform !== 'win32') return
   const until = performance.now() + PATIENCE_MS
   while (performance.now() < until) {
-    await delay(PAUSE_MS)
+    await delay(PAUSE_MS, undefined, { signal })
     const held = await ask(platform, () => clipboard.readText())
     if (held.answer === text) return
+    signal?.throwIfAborted()
     // It holds something else, so the text did not get there.
     if (held.sure) await clipboard.writeText(text)
   }

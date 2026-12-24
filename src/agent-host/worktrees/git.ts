@@ -57,6 +57,7 @@ import {
 } from './names'
 import { SavedCommits, type LeavingCommit } from './saved-commits'
 import { runSetup } from './setup'
+import type { AgentDirCopy } from './agent-copies'
 import {
   computeTaskFolderLayout,
   countContainerExtraFiles,
@@ -1537,14 +1538,15 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       const ownerIsRepo = allProjectRepos.some(
         (repo) => samePath(ownerRoot, repo, platform) || isInside(ownerRoot, repo, platform),
       )
+      let agentCopies: AgentDirCopy[] = []
       if (!ownerIsRepo) {
-        await sharePlainProjectEntries({
+        ;({ agentCopies } = await sharePlainProjectEntries({
           sourceDir: ownerRoot,
           targetDir: layout.projectRoot,
           repositoryRoots: allProjectRepos,
           platform,
           log: deps.log ? (level, message) => deps.log!(level, message) : undefined,
-        })
+        }))
       }
 
       await mkdir(layout.cwd, { recursive: true })
@@ -1569,6 +1571,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         base: primary.base,
         baseOid: primary.baseOid,
         repositories: orderedRepos,
+        ...(agentCopies.length > 0 ? { agentCopies } : {}),
       }
     } catch (error) {
       await rollbackTaskFolder(canonicalContainer, chosenBranch, attempted)
@@ -2173,6 +2176,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         repositoryPaths: canonicalRepoPaths,
         platform,
         ...(sharedRoot === undefined ? {} : { sharedRoot }),
+        ...(record.agentCopies ? { agentCopies: record.agentCopies } : {}),
       })
     }
     const existsOnDisk = containerThere || repoStates.some((r) => r.exists)
@@ -2589,12 +2593,12 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     projectPath: string,
     record: WorktreeRecord,
     options?: RecreateWorktreeOptions,
-  ): Promise<void> {
+  ): Promise<AgentDirCopy[]> {
     checkWorktreeBranch(record.branch)
     if (!record.repositories || record.repositories.length === 0) {
       await recreateOne(projectPath, record.path, record.branch)
       if (record.cwd) await mkdir(record.cwd, { recursive: true })
-      return
+      return []
     }
 
     await mkdir(record.path, { recursive: true })
@@ -2632,6 +2636,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       allProjectRepos.some(
         (repo) => samePath(ownerRoot, repo, platform) || isInside(ownerRoot, repo, platform),
       ) || (await exists(p.join(ownerRoot, '.git')))
+    let agentCopies: AgentDirCopy[] = []
     if (!ownerIsRepo) {
       const targetProjectRoot = inferTaskFolderProjectRoot({
         containerRoot: canonicalContainer,
@@ -2643,16 +2648,17 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         repositories: record.repositories,
         platform,
       })
-      await sharePlainProjectEntries({
+      ;({ agentCopies } = await sharePlainProjectEntries({
         sourceDir: ownerRoot,
         targetDir: targetProjectRoot,
         repositoryRoots: allProjectRepos,
         platform,
         log: deps.log ? (level, message) => deps.log!(level, message) : undefined,
-      })
+      }))
     }
 
     if (record.cwd) await mkdir(record.cwd, { recursive: true })
+    return agentCopies
   }
 
   /**

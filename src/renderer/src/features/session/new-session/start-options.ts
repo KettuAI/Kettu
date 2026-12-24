@@ -75,6 +75,12 @@ export function canStart(status: AgentStatus): boolean {
   return listable(status) && need !== 'update' && need !== 'blocked'
 }
 
+/** Whether every agent New session could start failed to, so it has none to choose by itself. */
+export function allFailed(statuses: AgentStatus[]): boolean {
+  const startable = statuses.filter(canStart)
+  return startable.length > 0 && startable.every((status) => status.state === 'failed')
+}
+
 /** What stops every agent New session could start: the reason, and the agents and harnesses. */
 export interface NoAgentReason {
   /** Null when none has a reason of its harness, as when none is on. */

@@ -23,6 +23,7 @@ import { useThreadsStore } from '@renderer/stores/threads'
 import { isBotBoardPanel, useViewStore } from '@renderer/stores/view'
 import { useSessionHost } from './entries/session-host'
 import { getCachedOutline } from './outline/outline-cache'
+import { wholeOffsets } from './markdown/chunk-window'
 import { readFormulas } from './markdown/formula-copy'
 import { passageOffsets } from './passage-range'
 import { normalizeQuoteText, turnNumberOfEntry } from './selection-quote'
@@ -65,8 +66,7 @@ interface Passage {
   viewport: HTMLElement | null
   /** The message's entry, and where in its text the passage lies. */
   entryId: string
-  start: number
-  end: number
+  place: () => { start: number; end: number }
   /** The range's full bounding rectangle, kept for visibility checks if streaming collapses it. */
   rect: DOMRect
   /** The first-line fragment rectangle, kept for popover anchoring if streaming collapses it. */
@@ -111,7 +111,7 @@ function readSelection(root: HTMLElement, scroller: HTMLElement | null): Passage
   const formulas = readFormulas(range)
   const text = formulas?.plain.trim() ?? selected
   const copy = formulas?.range ?? range.cloneRange()
-  const { start, end } = passageOffsets(source, copy)
+  const place = wholeOffsets(source, copy, passageOffsets(source, copy))
   const bounds = scroller?.isConnected ? scroller.getBoundingClientRect() : null
   return {
     text,
@@ -120,8 +120,7 @@ function readSelection(root: HTMLElement, scroller: HTMLElement | null): Passage
     source,
     viewport: scroller,
     entryId,
-    start,
-    end,
+    place,
     rect: copy.getBoundingClientRect(),
     anchorRect: rangeAnchorRect(copy, bounds),
   }
@@ -252,8 +251,7 @@ export function ReplyToSelection({
       quote: {
         text,
         entryId: passage.entryId,
-        start: passage.start,
-        end: passage.end,
+        ...passage.place(),
         ...(turnNumber !== undefined ? { turnNumber } : {}),
       },
     })
@@ -358,8 +356,7 @@ export function ReplyToSelection({
       id: randomId(),
       entryId: passage.entryId,
       passage: passage.text,
-      start: passage.start,
-      end: passage.end,
+      ...passage.place(),
       comment,
     })
     answerFor.current = ''

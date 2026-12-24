@@ -68,11 +68,15 @@ function firstBelow(items: readonly Element[], y: number): Element | undefined {
   return items[from]
 }
 
-/** The first child that ends below `y`, but for a head that sticks to the top. */
-function childBelow(parent: Element, y: number): Element | undefined {
+/**
+ * The first child that ends below `y`, but for a head that sticks to the top, and for the space of
+ * a part of a reply not drawn yet, above one that is in view.
+ */
+function childBelow(parent: Element, y: number, bottom: number): Element | undefined {
   for (const child of parent.children) {
     const box = child.getBoundingClientRect()
     if (box.height <= 0 || box.bottom <= y) continue
+    if (box.bottom < bottom && child.hasAttribute('data-chunk-away')) continue
     const { position } = getComputedStyle(child)
     if (position === 'sticky' || position === 'fixed' || position === 'absolute') continue
     return child
@@ -117,7 +121,7 @@ export function attachScrollSteady({
     let at = firstBelow(items, view.top + 1)
     for (let depth = 0; at && depth < MAX_DEPTH; depth++) {
       marks.unshift(markOf(at))
-      at = childBelow(at, view.top + 1)
+      at = childBelow(at, view.top + 1, view.bottom)
     }
   }
 

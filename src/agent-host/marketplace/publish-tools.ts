@@ -43,6 +43,7 @@ import {
   type PublishManifest,
   type PublishOrigin,
   type PublishResult,
+  type PublishScreenshot,
   type PublishVisibility,
   type PublishableKind,
   type SourceDraft,
@@ -72,7 +73,9 @@ import {
   type GithubItem,
 } from './github-fields'
 import { forAgent, problemOf, problemWith } from './localized-error'
+import { MarketCallError } from './market-call-error'
 import type { PluginConverter } from './plugin-conversions'
+import { pickScreenshots, showScreenshots } from './publish-screenshots'
 import {
   checkFolder,
   listingIssueProblems,
@@ -339,13 +342,7 @@ export type MarketAnswer =
     }
   | { decision: 'later' | 'expired' | 'ended' }
 
-/** A call the main process or the daemon refused, with the service's reason. */
-export class MarketCallError extends Error {
-  constructor(readonly failure: MarketFailure) {
-    super(failure.message)
-    this.name = 'MarketCallError'
-  }
-}
+export { MarketCallError }
 
 export interface MarketToolsDeps {
   /** The host's Kettu account, while it is signed in with Kettu's services on. */
@@ -761,6 +758,7 @@ export class MarketTools {
       ...(github ? shownReadmes(plan.check, github) : {}),
       ...(plan.check.about ? { about: plan.check.about } : {}),
       ...(plan.check.listing ? { listing: publishListingFacts(plan.check) } : {}),
+      takesScreenshots: true,
       problems,
       ...(plan.check.convertible ? { convertible: plan.check.convertible } : {}),
       ...(plan.check.candidates.length > 0 ? { candidates: plan.check.candidates } : {}),
@@ -821,7 +819,13 @@ export class MarketTools {
       text,
     )
     try {
-      return await this.upload(plan, manifest, draft?.sessionId ?? null, answer.ephemeral === true)
+      return await this.upload(
+        plan,
+        manifest,
+        draft?.sessionId ?? null,
+        answer.ephemeral === true,
+        text?.screenshots,
+      )
     } catch (error) {
       if (!(error instanceof MarketCallError)) throw error
       if (!answer.ephemeral) {
@@ -1287,7 +1291,8 @@ export class MarketTools {
     }
     let published: PublishResult
     try {
-      published = await this.upload(plan, manifest, caller.sessionId)
+      const shots = listing ? undefined : answer.listing?.screenshots
+      published = await this.upload(plan, manifest, caller.sessionId, false, shots)
     } catch (error) {
       if (!(error instanceof MarketCallError)) throw error
       const message = serviceText(error.failure)
@@ -1312,6 +1317,10 @@ export class MarketTools {
           : published.visibility === 'private'
             ? 'only for the user’s own computers'
             : 'unlisted, for the people who have it'
+    const missing = published.screenshotsError
+      ? `Not every screenshot the user picked is on the listing: ${published.screenshotsError} ` +
+        'They can add them on the publish page of its next version.'
+      : null
     if (published.held !== undefined) {
       const heldVersion = published.versions.find((v) => v.version === published.held) ?? null
       const holdReason = published.holdReason ?? heldVersion?.holdReason
@@ -1339,6 +1348,7 @@ export class MarketTools {
           ...findings.map((finding) => `  - ${findingLine(finding)}`),
         )
       }
+      if (missing) heldLines.push(missing)
       return {
         content: [{ type: 'text', text: heldLines.join('\n') }],
         structuredContent: {
@@ -1364,7 +1374,9 @@ export class MarketTools {
       content: [
         {
           type: 'text',
-          text: `Published ${listingName(published)} ${plan.version}, ${who}.`,
+          text: [`Published ${listingName(published)} ${plan.version}, ${who}.`, missing]
+            .filter(Boolean)
+            .join('\n'),
         },
       ],
       structuredContent: {
@@ -1540,8 +1552,11 @@ export class MarketTools {
     manifest: PublishManifest,
     sessionId: string | null,
     ephemeral = false,
+    screenshots?: readonly PublishScreenshot[],
   ): Promise<PublishResult> {
-    const published =
+    const picked = screenshots ? pickScreenshots(screenshots, plan.check.files) : null
+    if (picked) manifest.screenshots = picked.paths
+    let published =
       (await this.fromGithub(plan, manifest)) ??
       (await this.deps.call({
         kind: 'publish',
@@ -1558,6 +1573,18 @@ export class MarketTools {
         sessionId,
         path: plan.target,
       })
+    }
+    if (picked) {
+      const { held, holdReason, textError } = published
+      const shown = await showScreenshots((call) => this.deps.call(call), published, picked)
+      const screenshotsError = shown.failure ? userText(shown.failure) : picked.error
+      published = {
+        ...shown.listing,
+        ...(held ? { held } : {}),
+        ...(holdReason ? { holdReason } : {}),
+        ...(textError ? { textError } : {}),
+        ...(screenshotsError ? { screenshotsError } : {}),
+      }
     }
     this.deps.changed()
     return published

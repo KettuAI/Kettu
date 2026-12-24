@@ -55,6 +55,12 @@
   },
   "agents": {
     "title": "你的智能体准备好了",
+    "foundTitle": "找到了你的智能体",
+    "unstartedTitle": "{{agent}} 没能启动",
+    "unstartedTitleAll": "你的智能体都没能启动",
+    "unstartedLead": "Kettu 在这台电脑上找到了它，但它没能启动。重试一下，或先跳过，稍后再到设置 › 智能体里查看。",
+    "unstartedLeadAll": "Kettu 在这台电脑上找到了它们，但都没能启动。重试一下，或先跳过，稍后再到设置 › 智能体里查看。",
+    "unstartedHint": "它没有给出原因。",
     "lead": "Kettu 在这台电脑上找到了它们，沿用你在终端里已有的登录。",
     "ready": "可以用了",
     "note": "在设置 › 智能体里随时添加或移除",

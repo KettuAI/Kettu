@@ -1,6 +1,7 @@
 // What a replay that did not finish puts back: the thread as it was, with what really happened
 // while the history came in.
 
+import { append } from '@shared/append'
 import type { Patch, SessionView, ThreadEntry } from '@shared/thread'
 import { ToolActivity } from '../session-activity'
 import { newTurnScope, type TurnScope } from '../session-updates'
@@ -192,7 +193,10 @@ export function withArrived(
     changed.add(id)
   })
   const shown = new Set(added.map((entry) => entry.id))
-  added.push(...restored.added.filter((entry) => !shown.has(entry.id)))
+  append(
+    added,
+    restored.added.filter((entry) => !shown.has(entry.id)),
+  )
   return { entries: [...entries.values()], changed, added }
 }
 

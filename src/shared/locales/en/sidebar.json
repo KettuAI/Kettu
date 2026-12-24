@@ -1,4 +1,18 @@
 {
+  "sessionChange": {
+    "archive": {
+      "running": "Archiving…",
+      "notFound": "{{agent}} didn’t have this conversation, so it was archived in Kettu only."
+    },
+    "unarchive": {
+      "running": "Restoring…",
+      "notFound": "{{agent}} didn’t have this conversation, so it was restored in Kettu only."
+    },
+    "delete": {
+      "running": "Deleting…",
+      "notFound": "{{agent}} didn’t have this conversation, so it was deleted in Kettu only."
+    }
+  },
   "nav": {
     "label": "Projects and sessions",
     "newSession": "New session",

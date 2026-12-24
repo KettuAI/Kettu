@@ -3,6 +3,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FakeAppServer, threadResponse, turn } from '../testing/fake-app-server'
+import { SessionManager } from '../sessions'
 import { startTestHost, type TestHost } from '../testing/harness'
 
 vi.setConfig({ testTimeout: 60_000 })
@@ -112,13 +113,18 @@ describe('Bot blank chat prepare warm-up and adoption (#7744)', () => {
     await enteredThreadStart
     expect(threadStarts).toBe(3)
 
+    const adopt = vi.spyOn(
+      SessionManager.prototype as unknown as { adoptBotPrepared(): Promise<unknown> },
+      'adoptBotPrepared',
+    )
     // Send on Bot B without preparedId while prepare is still in-flight on the same window port.
     const inFlightSend = window.request('bots.sendMain', {
       botId: botB.id,
       text: 'Sent while still warming',
     })
     // Wait for bots.sendMain to reach adoptBotPrepared (past ensureWorkspace/mkdir) before releasing thread/start.
-    await new Promise((resolve) => setTimeout(resolve, 30))
+    await vi.waitFor(() => expect(adopt).toHaveBeenCalledTimes(1))
+    adopt.mockRestore()
     releaseThreadStart!()
     const [prepAnswer, sendAnswer] = await Promise.all([inFlightPrepare, inFlightSend])
     expect(prepAnswer.preparedId).toBeNull()

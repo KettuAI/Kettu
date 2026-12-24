@@ -73,6 +73,20 @@ describe('writeOpenText', () => {
     expect(clipboard.state).toMatchObject({ text: 'héllo 文字', writes: 1 })
   })
 
+  it('stops trying at once when a newer text is to be written', async () => {
+    const taken = windows('from before', { openFor: 150 })
+    const newer = new AbortController()
+    const writing = writeOpenText('win32', taken, 'first', newer.signal)
+    await delay(60)
+    newer.abort()
+    await expect(writing).rejects.toThrow()
+    expect(performance.now()).toBeLessThan(taken.state.openUntil)
+    await writeOpenText('win32', taken, 'second')
+    expect(taken.state.text).toBe('second')
+    await expect(writeOpenText('win32', taken, 'first', newer.signal)).rejects.toThrow()
+    expect(taken.state.text).toBe('second')
+  })
+
   it('says so when it cannot, and asks nothing back where one program cannot keep others out', async () => {
     const taken = windows('from before', { openFor: 5_000 })
     await expect(writeOpenText('win32', taken, 'hello')).rejects.toThrow()
