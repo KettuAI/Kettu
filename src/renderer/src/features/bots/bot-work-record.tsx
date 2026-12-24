@@ -25,6 +25,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
+import { useRequestAgent } from './request-worker'
 import { Trans } from '@renderer/components/trans'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
@@ -617,10 +618,11 @@ const RecordRow = memo(function RecordRow({
   onDelete: (request: BotRequest) => void
 }) {
   const { t } = useTranslation('bots')
+  const agentId = useRequestAgent(request)
   const minutes = Math.round(botWorkedMs(request) / 60_000)
   const where = [
     request.workspace ? t('tasks.space', { name: bot.name }) : request.projectName,
-    agentName(request.agentId, request.targetHostId),
+    agentName(agentId, request.targetHostId),
     minutes > 0 ? t('tasks.minutes', { count: minutes }) : null,
   ]
     .filter(Boolean)

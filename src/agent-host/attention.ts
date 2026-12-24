@@ -4,6 +4,7 @@
 import path from 'node:path'
 import { commandOf, filesOf, howShown } from '@shared/asked-text'
 import { MAX_BODY } from '@shared/attention'
+import { clippedParts, type RequestParts } from '@shared/attention-parts'
 import { diffHunkStats } from '@shared/diff-hunks'
 import type { AttentionRequest } from '@shared/host-control'
 import { mcpCallOf } from '@shared/mcp-call'
@@ -20,6 +21,7 @@ import {
   type PendingPermission,
   type PendingQuestion,
   type SessionView,
+  type StopReason,
   type ThreadEntry,
   type ThreadState,
   type ToolEntry,
@@ -37,72 +39,105 @@ function shown(file: string, projectPath: string): string {
 const MAX_FIRST_LINE = 240
 const MAX_AGENT_WORDS = 200
 
-/** A request as a notification says it, and whether that line is all the request would do. */
-interface AskedLine {
-  text: string
+/** What a request asks for, and whether the line made of it is all the request would do. */
+interface Asked {
+  parts: RequestParts
   whole: boolean
 }
 
-function commandLine(tool: ToolEntry): AskedLine {
+function askedCommand(tool: ToolEntry): Asked {
   const command = commandOf(tool.rawInput)
   if (command === null) {
     // The title is the agent's own words, which may be anything but the command.
-    const title = cutText(tool.title.replace(/\s+/g, ' ').trim(), MAX_AGENT_WORDS)
-    return {
-      text: title ? t('attention.wantsToRunUnsaid', { title }) : t('attention.wantsToRunUnknown'),
-      whole: false,
-    }
+    const agentWords = cutText(tool.title.replace(/\s+/g, ' ').trim(), MAX_AGENT_WORDS)
+    return { parts: { kind: 'run', ...(agentWords ? { agentWords } : {}) }, whole: false }
   }
   const lines = command.split(/\r\n?|\n/).filter((line) => line.trim() !== '')
   const first = lines[0]!.trim()
-  const more = lines.length - 1
+  const moreLines = lines.length - 1
   return {
-    text: t('attention.wantsToRun', {
-      command:
-        more > 0
-          ? t('attention.moreLines', { line: cutText(first, MAX_FIRST_LINE), count: more })
-          : first,
-    }),
+    parts:
+      moreLines > 0
+        ? { kind: 'run', command: cutText(first, MAX_FIRST_LINE), moreLines }
+        : { kind: 'run', command: first },
     whole: howShown(command, !previewsCommand(command)) === 'whole',
   }
 }
 
-function fileLine(
-  tool: ToolEntry,
-  key: 'attention.wantsToEdit' | 'attention.wantsToDelete' | 'attention.wantsToMove',
-  projectPath: string,
-): AskedLine {
+function askedFiles(tool: ToolEntry, kind: 'edit' | 'delete' | 'move', projectPath: string): Asked {
   const files = filesOf(tool)
   const [first] = files
-  if (first === undefined) return { text: t(key, { target: tool.title }), whole: false }
+  if (first === undefined) return { parts: { kind, agentWords: tool.title }, whole: false }
   const file = shown(first, projectPath)
-  const more = files.length - 1
+  const moreFiles = files.length - 1
   return {
-    text: t(key, { target: more > 0 ? t('attention.moreFiles', { file, count: more }) : file }),
+    parts: { kind, file, ...(moreFiles > 0 ? { moreFiles } : {}) },
     whole:
-      howShown(file, more === 0 && !file.includes('\n') && textWidth(file) <= ONE_LINE_CELLS) ===
-      'whole',
+      howShown(
+        file,
+        moreFiles === 0 && !file.includes('\n') && textWidth(file) <= ONE_LINE_CELLS,
+      ) === 'whole',
   }
 }
 
-function askedLine(tool: ToolEntry | undefined, projectPath: string): AskedLine {
-  if (!tool) return { text: t('attention.permission'), whole: false }
+function askedOf(tool: ToolEntry | undefined, projectPath: string): Asked {
+  if (!tool) return { parts: { kind: 'permission' }, whole: false }
   if (tool.question !== undefined) {
-    return { text: t('attention.asks', { question: tool.question }), whole: false }
+    return { parts: { kind: 'ask', question: tool.question }, whole: false }
   }
   switch (tool.toolKind) {
     case 'execute':
       // An MCP tool runs no command: its name says what it is, with input or without.
       if (mcpCallOf(tool.title)) break
-      return commandLine(tool)
+      return askedCommand(tool)
     case 'edit':
-      return fileLine(tool, 'attention.wantsToEdit', projectPath)
     case 'delete':
-      return fileLine(tool, 'attention.wantsToDelete', projectPath)
     case 'move':
-      return fileLine(tool, 'attention.wantsToMove', projectPath)
+      return askedFiles(tool, tool.toolKind, projectPath)
   }
-  return { text: t('attention.wantsToUse', { tool: tool.title }), whole: false }
+  return { parts: { kind: 'use', tool: tool.title }, whole: false }
+}
+
+const FILES_KEY = {
+  edit: 'attention.wantsToEdit',
+  delete: 'attention.wantsToDelete',
+  move: 'attention.wantsToMove',
+} as const
+
+/** The line in this computer's language, made of the very parts a device is sent. */
+function wordsOf(parts: RequestParts): string {
+  switch (parts.kind) {
+    case 'run': {
+      const { command, moreLines, agentWords } = parts
+      if (command === undefined) {
+        return agentWords
+          ? t('attention.wantsToRunUnsaid', { title: agentWords })
+          : t('attention.wantsToRunUnknown')
+      }
+      return t('attention.wantsToRun', {
+        command: moreLines
+          ? t('attention.moreLines', { line: command, count: moreLines })
+          : command,
+      })
+    }
+    case 'edit':
+    case 'delete':
+    case 'move': {
+      const { file, moreFiles, agentWords } = parts
+      return t(FILES_KEY[parts.kind], {
+        target:
+          file !== undefined && moreFiles
+            ? t('attention.moreFiles', { file, count: moreFiles })
+            : (file ?? agentWords ?? ''),
+      })
+    }
+    case 'use':
+      return t('attention.wantsToUse', { tool: parts.tool })
+    case 'ask':
+      return t('attention.asks', { question: parts.question })
+    case 'permission':
+      return t('attention.permission')
+  }
 }
 
 /** A request's line under the session's title: what it asks, or what the agent wants to do. */
@@ -111,7 +146,16 @@ export function requestText(
   projectPath: string,
   questions?: readonly PendingQuestion[],
 ): string {
-  return questions?.[0]?.question || askedLine(tool, projectPath).text
+  return questions?.[0]?.question || wordsOf(askedOf(tool, projectPath).parts)
+}
+
+/** What `requestText` is made of; null when it is the agent's question alone, in no language of ours. */
+export function requestParts(
+  tool: ToolEntry | undefined,
+  projectPath: string,
+  questions?: readonly PendingQuestion[],
+): RequestParts | null {
+  return questions?.[0]?.question ? null : clippedParts(askedOf(tool, projectPath).parts)
 }
 
 /**
@@ -127,9 +171,9 @@ export function allowOnceOption(
 ): string | null {
   const asks = tool?.permission
   if (asks?.plan || asks?.questions || asks?.elicitation) return null
-  const asked = askedLine(tool, projectPath)
+  const asked = askedOf(tool, projectPath)
   // Marks and joined emoji take few cells but many characters, which a notification cuts.
-  if (!asked.whole || asked.text.length > MAX_BODY) return null
+  if (!asked.whole || wordsOf(asked.parts).length > MAX_BODY) return null
   return options.find((option) => option.kind === 'allow_once')?.id ?? null
 }
 
@@ -138,7 +182,7 @@ export function workRequestNotice(
   draft: Omit<BotWorkRequestEntry, 'id' | 'after'>,
   permission: PendingPermission,
   projectPath: string,
-): { body: string; request: AttentionRequest } {
+): { body: string; request: AttentionRequest; parts: RequestParts | null } {
   const tool: ToolEntry = {
     kind: 'tool',
     id: permission.requestId,
@@ -162,6 +206,7 @@ export function workRequestNotice(
     body: acts
       ? requestText(tool, projectPath, permission.questions)
       : permission.questions?.[0]?.question || draft.toolTitle || draft.workSessionTitle,
+    parts: acts ? requestParts(tool, projectPath, permission.questions) : null,
     request: {
       id: permission.requestId,
       ...(allow ? { allow: { optionId: allow.id, name: allow.name } } : {}),
@@ -352,6 +397,43 @@ export function changedFiles(thread: ThreadState): number {
     for (const item of entry.content) if (item.type === 'diff') paths.add(item.path)
   }
   return paths.size
+}
+
+/** A turn's end as its notification has it: the title here, and what a device writes its own of. */
+export function turnEndedNotice(
+  session: string,
+  stopReason: StopReason,
+  reply: string | null,
+  {
+    changed,
+    backgroundTasks,
+    soundScenario,
+  }: {
+    changed: number
+    backgroundTasks: number
+    soundScenario: NotificationSoundScenario | undefined
+  },
+) {
+  // With work left in the background the session is not done, and every surface shows this title.
+  const done = stopReason === 'end_turn' && backgroundTasks === 0
+  const counts = {
+    ...(changed > 0 ? { changedFiles: changed } : {}),
+    ...(backgroundTasks > 0 ? { backgroundTasks } : {}),
+  }
+  return {
+    title: done ? t('attention.done', { title: session }) : session,
+    meta: {
+      ...counts,
+      ...(soundScenario ? { soundScenario } : {}),
+      parts: clippedParts({
+        kind: 'turn-ended',
+        session,
+        ...(done ? { done } : {}),
+        ...(reply === null ? { reason: stopReason } : { reply }),
+        ...counts,
+      }),
+    },
+  }
 }
 
 /** Resolves the notification sound scenario override for a finished turn, if any. */

@@ -14,7 +14,7 @@ import {
   type AgentProxySettings,
   type ProxySettings,
 } from '@shared/settings'
-import type { AgentId } from '@shared/thread'
+import { harnessOf, type AgentId } from '@shared/agents'
 import {
   deleteEnv,
   findCommand,
@@ -31,6 +31,7 @@ import {
   type PosixToolchainFs,
 } from './posix-toolchain-path'
 import { quotePosix } from './quote'
+import type { SystemProxyEnv } from './system-proxy-env'
 import { withWindowsGitBashEnv, type WindowsGitBashFs } from './windows-git-bash'
 import { withWindowsToolchainPaths, type WindowsToolchainFs } from './windows-toolchain-path'
 
@@ -108,6 +109,12 @@ export function parseProbeOutput(stdout: string, mark: string): Env | null {
     return null
   }
 }
+
+/**
+ * Agents known to connect through a SOCKS address in their variables. Claude Code refuses to
+ * connect at all with one, so the others go on without the system's when it is a SOCKS proxy.
+ */
+const SOCKS_HARNESSES = new Set<string>(['codex'])
 
 /** Removes Electron's variables, which would make an agent's Node.js behave like Electron. */
 export function withoutElectronVars(env: Env, platform: Platform): Env {
@@ -796,15 +803,41 @@ export class EnvironmentService {
   private registryBaseline: RegistryEnvironment | null = null
   private baselineTimer: ReturnType<typeof setTimeout> | null = null
   private baselineRead: Promise<void> | null = null
+  private system: SystemProxyEnv | null = null
+  private systemListeners = new Set<() => void>()
 
   constructor(private readonly deps: EnvironmentServiceDeps) {
     this.terminalShellPath = deps.terminalShellPath ?? null
   }
 
-  /** Starts resolving if nothing has yet; returns when the environment is known. */
+  /** Puts the system's proxy into the environments below, for the settings that follow it. */
+  followSystem(system: SystemProxyEnv): void {
+    this.system = system
+    system.onChange(() => {
+      for (const listener of this.systemListeners) listener()
+    })
+  }
+
+  /** The system's proxy changed, and with it what `agentEnv` gives. */
+  onSystemProxy(listener: () => void): () => void {
+    this.systemListeners.add(listener)
+    return () => this.systemListeners.delete(listener)
+  }
+
+  /**
+   * Starts resolving if nothing has yet; returns when the environment is known, with the system's
+   * proxy as it is now. Wait for it before each start of a program, not once.
+   */
   ready(): Promise<void> {
     this.current ??= this.run()
-    return this.current
+    if (!this.system || !this.systemWanted()) return this.current
+    return Promise.all([this.current, this.system.refresh()]).then(() => {})
+  }
+
+  /** Whether any agent, or what runs for none, follows the system's proxy. */
+  private systemWanted(): boolean {
+    const own = Object.keys(this.agentProxies) as AgentId[]
+    return this.followsSystemProxy() || own.some((agentId) => this.followsSystemProxy(agentId))
   }
 
   reload(): Promise<void> {
@@ -924,19 +957,44 @@ export class EnvironmentService {
   }
 
   /**
-   * The environment for agents and git: resolved, without Electron's variables, with the proxy.
-   * An agent's own adds its per-agent proxy override and configuration folder; git, commands and
-   * the terminal use only the global proxy.
+   * The environment for agents, MCP servers, git and every other program the host starts:
+   * resolved, without Electron's variables, with the proxy, the system's among them. An agent's
+   * own adds its per-agent proxy override and configuration folder; the rest use the global proxy.
    */
   agentEnv(agentId?: AgentId): Env {
-    const env = this.toolEnv(agentId)
-    return agentId ? applyConfigFolder(env, this.configFolders[agentId], this.deps.platform) : env
+    const socks = agentId === undefined || SOCKS_HARNESSES.has(harnessOf(agentId))
+    return this.withFolder(this.childEnv(agentId, socks), agentId)
   }
 
   /** The environment that installs or updates an agent: its proxy, without its own folder. */
   toolEnv(agentId?: AgentId): Env {
+    return this.childEnv(agentId, true)
+  }
+
+  /**
+   * The environment without the system's proxy, for the host's own requests, which ask the system
+   * about each address instead. Never for a program: it would go past the proxy.
+   */
+  ownEnv(agentId?: AgentId): Env {
+    return this.withFolder(this.withProxy(this.baseEnv(), agentId), agentId)
+  }
+
+  private childEnv(agentId: AgentId | undefined, socks: boolean): Env {
+    const base = this.baseEnv()
+    const follows = this.system !== null && this.followsSystemProxy(agentId)
+    return this.withProxy(follows ? this.system!.apply(base, { socks }) : base, agentId)
+  }
+
+  private baseEnv(): Env {
+    return this.resolved?.env ?? withoutElectronVars(this.deps.baseEnv, this.deps.platform)
+  }
+
+  private withFolder(env: Env, agentId: AgentId | undefined): Env {
+    return agentId ? applyConfigFolder(env, this.configFolders[agentId], this.deps.platform) : env
+  }
+
+  private withProxy(base: Env, agentId: AgentId | undefined): Env {
     const { platform } = this.deps
-    const base = this.resolved?.env ?? withoutElectronVars(this.deps.baseEnv, platform)
     const proxyOptions =
       this.ownRelayUrls.length > 0
         ? { ownRelayUrl: this.ownRelayUrls[0], ownRelayUrls: this.ownRelayUrls }

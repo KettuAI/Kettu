@@ -75,11 +75,11 @@ export function LegacyCanvasTools({
 }
 
 /** While the content loads: asking and the zoom in their places, out of reach. */
-export function OpeningTools({ agent }: { agent: string | null }) {
+export function OpeningTools({ agent, off }: { agent: string | null; off: string }) {
   const { t } = useTranslation('artifacts')
   return (
     <>
-      <ViewerDock tools={[]} ask={{ agent, disabled: true, onAsk: () => {} }} />
+      <ViewerDock tools={[]} ask={{ agent, off, onAsk: () => {} }} />
       <ViewerZoom
         disabled
         label={t('canvas.zoom', { percent: 100 })}
