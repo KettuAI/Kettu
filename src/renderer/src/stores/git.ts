@@ -11,6 +11,7 @@ import {
   isReferenceCacheStale,
   isReferenceErrorKind,
   REFERENCE_NETWORK_ERROR_RETRY_MS,
+  type ChangedFile,
   type ChangeSelection,
   type GitLabRepository,
   type GitOperation,
@@ -120,6 +121,7 @@ export type GitDialog =
       tags: PushTag[]
     }
   | { kind: 'discard'; paths?: string[]; entries?: ChangeSelection[] }
+  | { kind: 'saveStash'; files?: readonly ChangedFile[] | null; changesError?: string | null }
   | { kind: 'dropStash'; entry: StashEntry }
   | { kind: 'merge'; pr: PullRequest; request: MergeRequest }
   | {

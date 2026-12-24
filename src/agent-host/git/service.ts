@@ -2266,6 +2266,7 @@ export function createGitService(
     } = await readChanges(exec, status.projectPath, status.head.oid === null, {
       limit: null,
       lineCounts: options?.lineCounts ?? false,
+      repoRoot: status.repo?.root,
     })
     return {
       files: resolveChangeTargets(changes, submodules, targets),
@@ -2929,7 +2930,11 @@ export function createGitService(
       }
       const loadKey = `${seq}\0${fingerprint}\0${refsEpoch}\0${worktreeEpoch}`
       return dedupeInFlight(active.changesLoads, loadKey, async () => {
-        const files = (await readChanges(exec, active.projectPath, status.head.oid === null)).files
+        const files = (
+          await readChanges(exec, active.projectPath, status.head.oid === null, {
+            repoRoot: status.repo?.root,
+          })
+        ).files
         if (
           active.seq === seq &&
           active.fingerprint === fingerprint &&

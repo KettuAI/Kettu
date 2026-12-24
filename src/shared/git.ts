@@ -382,7 +382,7 @@ export interface ChangedFile {
   path: string
   oldPath: string | null // the path before a rename or copy
   status: ChangeStatus
-  insertions: number | null // null for a binary file or an untracked one
+  insertions: number | null // null for a binary file or an uncounted untracked file
   deletions: number | null
 }
 

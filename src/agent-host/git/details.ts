@@ -32,6 +32,7 @@ import {
   withLineCounts,
   type PorcelainFiles,
 } from './parse'
+import { countUntrackedFileLines, UNTRACKED_LINE_COUNT_LIMIT } from './untracked-lines'
 
 /** A side of a diff larger than this is not sent. */
 export const DIFF_SIDE_LIMIT = 1024 * 1024
@@ -86,8 +87,10 @@ export async function readCommitDetails(
 export interface ReadChangesOptions {
   /** Max entries to return; pass `null` to read the complete working-tree status without truncation. */
   limit?: number | null
-  /** Whether to run `git diff --numstat HEAD` for line counts. Defaults to `true`. */
+  /** Whether to run `git diff --numstat HEAD` and count untracked text lines. Defaults to `true`. */
   lineCounts?: boolean
+  /** Repository root used to resolve untracked paths when `cwd` is a nested subdirectory. */
+  repoRoot?: string
 }
 
 /** The working tree's changed files against `HEAD`, at most 500 by default, and which are submodules. */
@@ -99,6 +102,7 @@ export async function readChanges(
 ): Promise<PorcelainFiles> {
   const limit = options?.limit === undefined ? CHANGES_LIMIT : options.limit
   const includeLineCounts = options?.lineCounts ?? true
+  const repoRoot = options?.repoRoot ?? cwd
   const [status, numbers] = await Promise.all([
     git(exec, cwd, ['status', '--porcelain=v2', '-z', '--untracked-files=all']),
     unborn || !includeLineCounts
@@ -108,10 +112,56 @@ export async function readChanges(
   const { files, submodules, stagedDeletedWithUntracked, stagedDeletedUntrackedCandidates } =
     parsePorcelainFiles(expectOk('git status', status).stdout)
   const listed = limit === null ? files : files.slice(0, limit)
+
+  let stagedNumbers: ExecResult | null = null
+  if (
+    unborn &&
+    includeLineCounts &&
+    listed.some((file) => file.status !== 'untracked' && file.status !== 'conflicted')
+  ) {
+    stagedNumbers = await git(exec, cwd, [
+      'diff',
+      '--no-ext-diff',
+      '-z',
+      '-M',
+      '--numstat',
+      '--cached',
+      '--',
+    ])
+  }
+
+  const diffNumbers = numbers ?? stagedNumbers
+  let resultFiles = diffNumbers
+    ? withLineCounts(listed, parseNumstat(expectOk('git diff', diffNumbers).stdout))
+    : listed
+
+  if (includeLineCounts) {
+    let totalUntracked = 0
+    for (const file of files) {
+      if (file.status === 'untracked' && !submodules.has(file.path) && !file.path.endsWith('/')) {
+        totalUntracked += 1
+      }
+    }
+    if (totalUntracked > 0 && totalUntracked <= UNTRACKED_LINE_COUNT_LIMIT) {
+      const untrackedPaths = resultFiles
+        .filter(
+          (file) =>
+            file.status === 'untracked' && !submodules.has(file.path) && !file.path.endsWith('/'),
+        )
+        .map((file) => file.path)
+      if (untrackedPaths.length > 0) {
+        const counts = await countUntrackedFileLines(repoRoot, untrackedPaths)
+        resultFiles = resultFiles.map((file) => {
+          if (file.status !== 'untracked' || submodules.has(file.path)) return file
+          const lines = counts.get(file.path)
+          return typeof lines === 'number' ? { ...file, insertions: lines, deletions: 0 } : file
+        })
+      }
+    }
+  }
+
   return {
-    files: numbers
-      ? withLineCounts(listed, parseNumstat(expectOk('git diff', numbers).stdout))
-      : listed,
+    files: resultFiles,
     submodules,
     stagedDeletedWithUntracked,
     stagedDeletedUntrackedCandidates,
