@@ -67,6 +67,7 @@ import {
   ProtocolConversionFailedActions,
   RecoveredTurnFailedNotice,
 } from './failed-turn'
+import { ExternalAnswerThere, ExternalProactive, ExternalSaid } from './external-marks'
 import { OutOfCreditEnd } from './out-of-credit'
 import { UpdateResumeBlockedNotice } from './update-resume-notice'
 import { WorkflowApprovedNotice } from './workflow-approved-notice'
@@ -148,7 +149,7 @@ export const UserEntry = memo(function UserEntry({
   if (report?.handoff) {
     return (
       <div className={cn('flex flex-col', animation)}>
-        <HandoffResultCard sessionId={sessionId} handoff={report.handoff} />
+        <HandoffResultCard sessionId={sessionId} handoff={report.handoff} at={entry.at} />
         {end && <TurnEndTag stopReason={end.stopReason} durationMs={end.durationMs} />}
       </div>
     )
@@ -183,8 +184,10 @@ export const UserEntry = memo(function UserEntry({
         }
       : null
   const externalInput = Boolean(entry.from || entry.kettu || fallbackBot)
-  const channel = entry.channel && (
+  const channel = entry.channel ? (
     <ChannelSource sessionId={sessionId} channel={entry.channel} at={entry.at} />
+  ) : (
+    <ExternalSaid entry={entry} />
   )
   const sent = attachments.length > 0 && (
     <SentAttachments sessionId={sessionId} entryId={entryId} attachments={attachments} />
@@ -196,7 +199,7 @@ export const UserEntry = memo(function UserEntry({
   )
   // What comes in a card of its own instead of the bubble.
   const card =
-    rest.length === 0 ? null : entry.from ? (
+    rest.length === 0 ? null : entry.from && !entry.from.job ? (
       // A prompt sent by another session's agent or Bot: right-aligned quoted card with sender header.
       <FromSessionCard from={entry.from} sessionId={sessionId}>
         <UserContentView content={rest} sessionId={sessionId} entryId={entryId} markdown />
@@ -346,6 +349,9 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
   }
   const message = (
     <>
+      {entry.proactive && (
+        <ExternalProactive sessionId={sessionId} entryId={entryId} at={entry.at} />
+      )}
       <AIAnswer
         sources={NO_SOURCES}
         answer=""
@@ -578,6 +584,10 @@ export const NoticeEntry = memo(function NoticeEntry({
         className={animation}
       />
     )
+  }
+  if (entry.answerThere) {
+    const { provider } = entry.answerThere
+    return <ExternalAnswerThere title={entry.title} provider={provider} className={animation} />
   }
   const glyph = NOTICE_ICON[entry.severity]
   return (

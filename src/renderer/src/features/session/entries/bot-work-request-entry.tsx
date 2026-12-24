@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useRef } from 'react'
 import { ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { isExternalAgent } from '@shared/external-bots'
 import type { ToolEntry } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { cn } from '@renderer/lib/utils'
@@ -147,7 +148,8 @@ export const BotWorkRequestEntry = memo(function BotWorkRequestEntry({
 
   return (
     <div data-entry-id={entry.id} className={cn('flex min-w-0 flex-col gap-1.5', animation)}>
-      <div className="ks-from__head">
+      {/* An external account's request names it on the card; the ticket above leads there. */}
+      <div className="ks-from__head" hidden={isExternalAgent(entry.workAgentId)}>
         <AgentMark agent={entry.workAgentId} size={12} hostId={entry.workHostId} />
         <span>{t('bots:work.escalatedFrom')}</span>
         <button
