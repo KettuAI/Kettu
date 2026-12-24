@@ -1,3 +1,4 @@
+import { append } from '@shared/append'
 import path from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js'
@@ -196,7 +197,7 @@ export async function checkMcp(
           const page = ListToolsResultSchema.parse(answer)
           // As the server wrote them, which is what the router compares and hands to agents: the
           // parsed ones lack a parameter named `__proto__`.
-          listed.push(...(answer.tools as unknown[]))
+          append(listed, answer.tools as unknown[])
           cursor = page.nextCursor
           if (cursor && seen.has(cursor)) throw new Error('MCP tools pagination repeated a cursor')
           if (cursor) seen.add(cursor)

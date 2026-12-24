@@ -5,6 +5,7 @@
 // leaves the tools turned off, and those of an untrusted server that changed since the user
 // accepted them, out of lists and refuses calls to them, and records each call's metadata. Keys and tokens stay here: agents only ever hold the caller's token.
 
+import { append } from '@shared/append'
 import { createHash, randomUUID } from 'node:crypto'
 import { stat } from 'node:fs/promises'
 import type http from 'node:http'
@@ -867,7 +868,7 @@ export class McpRouter {
     let cursor: string | undefined
     do {
       const page = await client.listTools(cursor === undefined ? undefined : { cursor })
-      tools.push(...page.tools)
+      append(tools, page.tools)
       cursor = page.nextCursor
     } while (cursor !== undefined && tools.length < 2000)
     return tools

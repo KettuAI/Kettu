@@ -869,6 +869,9 @@ function daemonSignIn(
   )
 }
 
+/** The lines `kettu logs` writes at once. */
+const LOG_LINES = 1000
+
 /** `kettu logs`: the records of the log folder, which need no running daemon. */
 async function logs(dir: string, command: Extract<Command, { kind: 'logs' }>): Promise<number> {
   const now = Date.now()
@@ -888,7 +891,11 @@ async function logs(dir: string, command: Extract<Command, { kind: 'logs' }>): P
     until: time(command.until, '--until'),
   }
   const records = await readLogs(dir, filter)
-  for (const line of records) out(line)
+  // Each part is waited for: written all at once, long logs would pile up behind a slow reader.
+  for (let at = 0; at < records.length; at += LOG_LINES) {
+    const part = records.slice(at, at + LOG_LINES).join('')
+    await new Promise<void>((resolve) => process.stdout.write(part, () => resolve()))
+  }
   const none = records.length === 0 ? noRecordsText(filter) : null
   // Not on stdout, which holds records alone.
   if (none) process.stderr.write(`kettu: ${none}\n`)
