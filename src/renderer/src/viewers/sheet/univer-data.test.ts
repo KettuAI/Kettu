@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import type { ICellData, IWorkbookData } from '@univerjs/presets'
-import { compareWorkbooks, resolveCells, type Workbook } from '@shared/artifact-sheet'
+import {
+  compareWorkbooks,
+  parseWorkbook,
+  resolveCells,
+  SHEET_LIMITS,
+  workbookText,
+  type Workbook,
+} from '@shared/artifact-sheet'
 import { keptOfSheet, sheetId, univerData, workbookOf } from './univer-data'
 
 const FACE = 'Inter'
@@ -52,6 +59,30 @@ describe('a cell the grid keeps as rich text', () => {
   it('keeps the formula of a cell that has one', () => {
     const [cell] = resolveCells(...((b) => [b, b.sheets[0]!] as const)(saved({ f: '=A2', v: 3 })))
     expect(cell).toMatchObject({ formula: '=A2', value: 3 })
+  })
+})
+
+describe('text longer than a cell holds', () => {
+  const long = 'x'.repeat(SHEET_LIMITS.text - 1)
+
+  it('is never cut on its way to be saved, which is refused instead', () => {
+    const formula = `=${'A1+'.repeat(3_000)}A1`
+    for (const cell of [
+      { v: `${long}-END!` },
+      rich(`${long}\u{1f43e}!\r\n`),
+      { f: formula, v: 1 },
+    ]) {
+      const book = saved(cell)
+      const [kept] = resolveCells(book, book.sheets[0]!)
+      expect(kept!.formula ?? kept!.value).toBe(cell.f ?? cell.v ?? `${long}\u{1f43e}!`)
+      expect(parseWorkbook(workbookText(book))).not.toHaveProperty('book')
+    }
+  })
+
+  it('is cut at a whole character where a formula works it out', () => {
+    const book = saved({ f: '=REPT(A2,9)', v: `${long}\u{1f43e}` })
+    expect(values(book)).toEqual([long])
+    expect(parseWorkbook(workbookText(book))).toHaveProperty('book')
   })
 })
 

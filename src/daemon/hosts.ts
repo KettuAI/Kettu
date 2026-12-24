@@ -128,7 +128,6 @@ import type {
 } from '@shared/ssh-vault'
 import { processControl, stopTrees, type ProcessId } from '../agent-host/process-tree'
 import { readOsSystemProxy } from '../agent-host/proxy-resolve'
-import { answerProxyCall } from '../remote-host/proxy-call'
 import { botRemoteSessionUpdateEvent, handleBotRemoteCall } from '../main/bot-remote-dispatch'
 import { handleHostBridgeCall } from '../main/host-bridge'
 import { t } from '../main/i18n'
@@ -781,10 +780,6 @@ export class Hosts {
           : {}),
         sshPort: this.sshPort,
         relay: this.initRelay(),
-        network: {
-          proxy: options.settings().proxy,
-          nodeRuntime: { command: process.execPath, env: {} },
-        },
         push: options.pushUrl,
         waiting: this.waiting,
         ...(this.liveActivity ? { liveActivity: this.liveActivity } : {}),
@@ -1756,7 +1751,6 @@ export class Hosts {
     }
     if (changed.has('proxy')) {
       this.terminal.post({ type: 'terminal-host:proxy', proxy: settings.proxy })
-      this.remote.post({ type: 'remote-host:proxy', proxy: settings.proxy })
     }
   }
 
@@ -2548,9 +2542,6 @@ export class Hosts {
         listener(message.pairing)
         break
       }
-      case 'remote-host:resolve-proxy':
-        void answerProxyCall(message, readOsSystemProxy, (answer) => this.remote.post(answer))
-        break
       // Under Node.js the remote host connects to the agent host's socket itself, so a request
       // for a port gets the answer that none comes.
       case 'remote-host:open-port':

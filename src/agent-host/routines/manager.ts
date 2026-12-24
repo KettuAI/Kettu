@@ -1012,10 +1012,12 @@ export class RoutinesManager {
     return { runs, older: page.older }
   }
 
-  async markSeen(routineId: string): Promise<void> {
+  /** Counts the routine's ended runs as seen, or only the run of the session when one is named. */
+  async markSeen(routineId: string, sessionId?: string): Promise<void> {
     this.routineOf(routineId)
-    await this.call('markSeen', { routineId })
-    void this.publish(routineId)
+    const runs = await this.call('markSeen', { routineId, ...(sessionId ? { sessionId } : {}) })
+    if (sessionId) for (const run of runs) this.emit(run)
+    if (!sessionId || runs.length > 0) void this.publish(routineId)
   }
 
   /**
@@ -1853,7 +1855,7 @@ export class RoutinesManager {
       output: cutOutput(result.output ?? null),
       usage: result.usage ?? null,
       changedFiles: result.changedFiles ?? [],
-      seen: false,
+      seen: !!live.run.sessionId && !!this.deps.sessions.inFront?.(live.run.sessionId),
     }
     this.dequeue(run.id)
     this.runs.delete(run.id)
