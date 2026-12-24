@@ -16,6 +16,7 @@ import type { AgentId } from '@shared/thread'
 import { configLocations } from '../../agent-details'
 import { getEnv } from '../../find-command'
 import { mapLimit } from '../../map-limit'
+import { FailedReads } from '../failed-reads'
 import { unchanged } from '../lines'
 import {
   normalizeModel,
@@ -455,6 +456,7 @@ function cursorIdOf(agentId: AgentId, file: string): string {
 }
 
 export function createClineReader(agentId: AgentId = AGENT_ID): LogReader {
+  const failed = new FailedReads()
   return {
     agentId,
 
@@ -508,8 +510,9 @@ export function createClineReader(agentId: AgentId = AGENT_ID): LogReader {
         const rawCursor = context.cursor(cursorId)
         const cursor = rawCursor && rawCursor.agentId === agentId ? rawCursor : null
         if (unchanged(cursor, size, info.mtimeNs)) return
+        if (failed.waits(item.file, info)) return
         if (size > MAX_FILE_BYTES) {
-          context.log('warn', `Skipping oversized Cline log ${item.file} (${size} B)`)
+          context.log('warn', `Skipping oversized Cline log ${item.file}`)
           return
         }
         pending.push({ ...item, cursorId, size, mtimeNs: info.mtimeNs })
@@ -540,6 +543,7 @@ export function createClineReader(agentId: AgentId = AGENT_ID): LogReader {
           context.commit(rows, cursor)
         } catch (error) {
           if (context.signal.aborted) throw error
+          await failed.add(item.file, error)
           context.log('warn', `Could not read ${item.file}: ${(error as Error).message}`)
         }
         context.done(item.size)

@@ -1322,7 +1322,10 @@ export function createGitService(
       return
     }
     const gitDir = status.repo.gitDir
-    if (state.watcher?.alive && state.watcherGitDir === gitDir) return
+    if (state.watcher?.open && state.watcherGitDir === gitDir) {
+      if (!state.watcher.alive) void state.watcher.retry()
+      return
+    }
     if (state.watcherStarting) return
     closeWatcher(state)
     state.watcherStarting = true
@@ -1341,16 +1344,16 @@ export function createGitService(
           // Git writes HEAD first, so with it there is a repository to read again.
           whenBack(
             join(gitDir, 'HEAD'),
-            () => !disposed && isLive(state) && state.watcher?.alive !== true,
+            () => !disposed && isLive(state) && state.watcher?.open !== true,
             () => scheduleWatcherRefresh(state),
           )
         },
       })
       .then((watcher) => {
-        if (isLive(state) && watcher.alive) {
+        if (isLive(state) && watcher.open) {
           state.watcher = watcher
           state.watcherGitDir = gitDir
-          logChange(state, 'watch', 'warn', null)
+          if (watcher.alive) logChange(state, 'watch', 'warn', null)
         } else {
           watcher.close()
         }

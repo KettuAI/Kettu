@@ -41,6 +41,17 @@ describeUnix('prepareDataFolder', () => {
     await prepareDataFolder(data)
     expect(await mode(data)).toBe(0o700)
   })
+
+  it('names the folder and why it cannot be made', async () => {
+    const refused = (code: string) => () =>
+      Promise.reject(Object.assign(new Error(`${code}: refused`), { code }))
+    await expect(prepareDataFolder('/proc/kettu-test', refused('ENOENT'))).rejects.toThrow(
+      'The data folder /proc/kettu-test cannot be created: the folder above it takes no new folders',
+    )
+    await expect(prepareDataFolder('/sys/kettu-test', refused('EPERM'))).rejects.toThrow(
+      'The data folder /sys/kettu-test cannot be created: EPERM: refused',
+    )
+  })
 })
 
 describeUnix('loadHostKey', () => {
