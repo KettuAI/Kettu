@@ -58,6 +58,7 @@ import {
   type Id,
   type Message,
 } from './jsonrpc'
+import { absenceOf, type BridgeAsker } from './absent'
 import { toolGuard, type ToolChanges } from './tool-changes'
 import { LineTransport, StatelessTransport } from './transports'
 
@@ -71,6 +72,8 @@ export const BRIDGE_CWD_HEADER = 'kettu-cwd'
 export const BRIDGE_AGENT_HEADER = 'kettu-agent'
 /** Sent by a bridge started inside one of Kettu's own sessions from an entry in the agent's file. */
 export const BRIDGE_SESSION_HEADER = 'kettu-session'
+/** On the answer to an upgrade: why the server has no tools, which the bridge prints. */
+const BRIDGE_NOTE_HEADER = 'Kettu-Note'
 
 const BODY_BYTES = 16 * 1024 * 1024
 /** HTTP sessions one caller may hold open to one server; an older one closes for a new one. */
@@ -453,13 +456,18 @@ export class McpRouter {
    * bridge for a server its agent or folder does not get answers as a server with no tools, as an
    * entry left in a file after its takeover was turned off does.
    */
-  upgrade(socket: Duplex, head: Buffer, caller: RouterCaller, name: string): void {
+  upgrade(socket: Duplex, head: Buffer, caller: RouterCaller, name: string, kettu = false): void {
     if (this.closing) return refuseUpgrade(socket, 503, 'The router is closed')
     const server = this.deps.servers().find((item) => item.name === name && item.on)
-    if (!server && caller.terminal) return this.upgradeEmpty(socket, head, name)
+    const asker: BridgeAsker | undefined = caller.terminal && {
+      agent: caller.terminal.agentId ?? caller.terminal.app ?? null,
+      session: false,
+      kettu,
+    }
+    if (!server && asker) return this.upgradeEmpty(socket, head, name, asker)
     if (!server) return refuseUpgrade(socket, 404, `Kettu has no MCP server named ${name}`)
     if (!caller.servers.has(server.id)) {
-      if (caller.terminal) return this.upgradeEmpty(socket, head, name)
+      if (asker) return this.upgradeEmpty(socket, head, name, asker)
       return refuseUpgrade(socket, 403, `${name} was not given to this session`)
     }
     if (caller.terminal) socket.once('close', () => this.forget(caller.key))
@@ -472,11 +480,21 @@ export class McpRouter {
     transport.push(head)
   }
 
-  /** A server with no tools, resources or prompts, which never fails the client's start. */
-  upgradeEmpty(socket: Duplex, head: Buffer, name: string): void {
+  /**
+   * A server with no tools, resources or prompts, which never fails the client's start; the log and
+   * the bridge's stderr say why it has none. A command the user ran themselves, so one that names
+   * no agent and is in no session, is refused instead when the server is not there or is off.
+   */
+  upgradeEmpty(socket: Duplex, head: Buffer, name: string, asker?: BridgeAsker): void {
     if (this.closing) return refuseUpgrade(socket, 503, 'The router is closed')
+    const why = asker && absenceOf(name, this.deps.servers(), asker, this.deps.appVersion)
+    if (why?.refuse && !asker?.agent && !asker?.session) {
+      return refuseUpgrade(socket, why.refuse, why.text)
+    }
+    if (why) this.deps.log('warn', `An MCP client was answered with no tools: ${why.text}`)
+    const note = why ? `${BRIDGE_NOTE_HEADER}: ${encodeURIComponent(why.text)}\r\n` : ''
     socket.write(
-      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: ${BRIDGE_UPGRADE}\r\nConnection: Upgrade\r\n\r\n`,
+      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: ${BRIDGE_UPGRADE}\r\nConnection: Upgrade\r\n${note}\r\n`,
     )
     this.empties.add(socket)
     socket.once('close', () => this.empties.delete(socket))
