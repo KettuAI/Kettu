@@ -595,10 +595,15 @@ function MergeDialog({
           </AlertDialogTitle>
           <AlertDialogDescription>
             {merge &&
-              t('merge.confirm.description', {
-                method: mergeMethodText(merge.pr, merge.request.method),
-                oid: merge.request.headOid.slice(0, 7),
-              })}
+              t(
+                merge.request.deleteBranch
+                  ? 'merge.confirm.descriptionDeleteBranch'
+                  : 'merge.confirm.description',
+                {
+                  method: mergeMethodText(merge.pr, merge.request.method),
+                  oid: merge.request.headOid.slice(0, 7),
+                },
+              )}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>

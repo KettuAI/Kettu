@@ -7,6 +7,7 @@ import { applyProviderModelToggle } from '@shared/provider-mutation-queue'
 import { seriesSuccessor } from '@shared/provider-new-models'
 import type { ModelProvider, ProviderModel, ProviderProtocol } from '@shared/providers'
 import type { PickerModel } from '@renderer/components/affect/model-picker'
+import { originText, providerOrigins } from '@renderer/features/agents/model-origins'
 import { ProviderModelMark } from '@renderer/features/session/composer/model-mark'
 import { makerRank } from '@renderer/features/settings/providers/model-makers'
 import { providerProblemOf } from '@renderer/features/settings/providers/provider-problem-kind'
@@ -68,17 +69,20 @@ export function modelSuccessor(provider: ModelProvider, modelId: string): Provid
   return listed.find((model) => model.id === id) ?? null
 }
 
-/** New ones first, then each maker's models together, whoever serves them. */
-export function byMaker(
-  rows: readonly { id: string; name: string; modelId: string }[],
+/** The order of More models: by source, each with its new ones first and a maker's models together. */
+export function moreModelsOrder(
+  rows: readonly { id: string; name: string; modelId: string; sourceId: string }[],
   isNew: (rowId: string) => boolean,
 ): string[] {
-  const ranks = new Map(
-    rows.map((row) => [row.id, makerRank({ id: row.modelId, name: row.name })] as const),
-  )
-  return rows
-    .map(({ id }) => id)
-    .sort((a, b) => Number(isNew(b)) - Number(isNew(a)) || ranks.get(a)! - ranks.get(b)!)
+  const sources = [...new Set(rows.map((row) => row.sourceId))]
+  const placed = rows.map((row) => ({
+    id: row.id,
+    source: sources.indexOf(row.sourceId),
+    old: Number(!isNew(row.id)),
+    maker: makerRank({ id: row.modelId, name: row.name }),
+  }))
+  placed.sort((a, b) => a.source - b.source || a.old - b.old || a.maker - b.maker)
+  return placed.map(({ id }) => id)
 }
 
 /** The models that are not in the menu, for a search to find. */
@@ -89,14 +93,15 @@ export function offMenuRows(
 ): PickerModel[] {
   return providers
     .filter((provider) => !provider.disabled && !providerTrouble(tSettings, provider)?.blocks)
-    .flatMap((provider) =>
-      provider.models
+    .flatMap((provider) => {
+      const origins = providerOrigins(provider)
+      return provider.models
         .filter((model) => !model.enabled && !model.missingUpstream)
         .map((model) => ({
           id: encodeProviderModelChoice(provider.id, model.id),
           name: model.name || model.id,
           group: t('agentPicker.notInMenu'),
-          flyDetail: provider.name,
+          flyDetail: originText(origins.get(model.id)),
           caption: model.id,
           hideUnratedLabel: true,
           ...(model.isNew ? { mark: tSettings('providers.models.new') } : {}),
@@ -110,8 +115,8 @@ export function offMenuRows(
               isLocal={provider.isLocal}
             />
           ),
-        })),
-    )
+        }))
+    })
 }
 
 /** Puts a model the user picked from a search into the menu. */

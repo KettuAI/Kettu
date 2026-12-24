@@ -469,6 +469,7 @@ import type {
   BranchList,
   ChangedFile,
   ChangeSelection,
+  CommitAuthorAvatarLookupEntry,
   CommitDetails,
   GitDiffContract,
   GitOperation,
@@ -476,7 +477,6 @@ import type {
   GitTools,
   IssueLookup,
   LogCommit,
-  MergeMethod,
   MergeOptions,
   PullRequest,
   PullRequestStackLookup,
@@ -4355,12 +4355,6 @@ export interface HostContract
   }
   // How the checked out branch's pull request at `url` can be merged, read from the platform now.
   'git.mergeOptions': { params: { projectPath: string; url: string }; result: MergeOptions }
-  // Merges it as the user saw it: another head or base refuses with a `MergeFailure`. Only a window
-  // of the app or a paired device may ask.
-  'git.mergePullRequest': {
-    params: { projectPath: string; url: string; headOid: string; base: string; method: MergeMethod }
-    result: PullRequest
-  }
   'git.commit': { params: { projectPath: string; oid: string }; result: CommitDetails }
   'git.changes': { params: { projectPath: string }; result: ChangedFile[] }
   // A commit message for the files' working tree changes, paths as `git.commitChanges` takes them,
@@ -4437,6 +4431,11 @@ export interface HostContract
   }
   // A chip's author; null when GitHub's avatar host has no picture for the login.
   'git.avatarUrl': { params: { login: string }; result: string | null }
+  // Commit author and co-author GitHub avatars looked up via the user's gh for rows in view.
+  'git.commitAuthorAvatars': {
+    params: { projectPath: string; commits: CommitAuthorAvatarLookupEntry[] }
+    result: Record<string, string | null>
+  }
   'git.currentPullRequest': { params: { projectPath: string }; result: PullRequest | null }
   'git.tools': { params: void; result: GitTools }
   'autofix.toggle': { params: AutoFixToggleParams; result: AutoFixWatch }
@@ -5832,6 +5831,8 @@ export const HOST_METHODS = [
   'git.createPullRequest',
   'git.mergeOptions',
   'git.mergePullRequest',
+  'git.checkFailures',
+  'git.pullRequestFiles',
   'git.commit',
   'git.changes',
   'git.commitMessage',
@@ -5858,6 +5859,7 @@ export const HOST_METHODS = [
   'git.searchReferences',
   'git.watchReferences',
   'git.avatarUrl',
+  'git.commitAuthorAvatars',
   'git.currentPullRequest',
   'git.tools',
   'autofix.toggle',

@@ -6,6 +6,8 @@ import type {
   BranchList,
   ChangedFile,
   ChangeTarget,
+  CheckRunFailure,
+  CommitAuthorAvatarLookupEntry,
   CommitDetails,
   DiffImages,
   FileDiff,
@@ -16,6 +18,7 @@ import type {
   LogCommit,
   MergeOptions,
   PullRequest,
+  PullRequestFiles,
   PullRequestStackLookup,
   PullRequestState,
   PushTag,
@@ -157,6 +160,10 @@ export interface GitServiceApi {
    * Asked again while it runs, it answers with the same merge.
    */
   mergePullRequest(projectPath: string, request: MergeRequest): Promise<PullRequest>
+  /** Concise redacted failure output lines for failing checks of the current PR at `url`. */
+  checkFailures(projectPath: string, url: string): Promise<CheckRunFailure[]>
+  /** Changed files and resolved base/head OIDs for the current PR at `url`. */
+  pullRequestFiles(projectPath: string, url: string): Promise<PullRequestFiles>
   commit(projectPath: string, oid: string): Promise<CommitDetails>
   changes(projectPath: string): Promise<ChangedFile[]>
   /**
@@ -181,6 +188,7 @@ export interface GitServiceApi {
     ref: string | null,
     /** The encoding the user chose for a file, by its absolute path. */
     choiceOf?: (file: string) => Promise<EncodingChoice>,
+    baseRef?: string | null,
   ): Promise<FileDiff>
   /** Both sides of a changed picture, or null when either cannot be shown. */
   diffImages(
@@ -188,6 +196,7 @@ export interface GitServiceApi {
     path: string,
     oldPath: string | null,
     ref: string | null,
+    baseRef?: string | null,
   ): Promise<DiffImages | null>
   /** The root of the repository `projectPath` is in, or null outside one. */
   repositoryRoot(projectPath: string): Promise<string | null>
@@ -244,6 +253,11 @@ export interface GitServiceApi {
   referenceWatchers(url: string): string[]
   /** The avatar URL of a chip's author, null when GitHub's avatar host has none; `login` matches GITHUB_LOGIN. */
   avatarUrl(login: string): Promise<string | null>
+  /** Commit author and co-author GitHub avatars looked up via `gh` for visible history rows. */
+  commitAuthorAvatars(
+    projectPath: string,
+    commits: readonly CommitAuthorAvatarLookupEntry[],
+  ): Promise<Record<string, string | null>>
   /** The current branch's pull request, from the last `gh pr view`. */
   currentPullRequest(projectPath: string): Promise<PullRequest | null>
   /** Branch name to pull request for session rows; empty until gh has answered. */

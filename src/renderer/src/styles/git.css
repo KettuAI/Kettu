@@ -310,6 +310,119 @@
   padding: calc(9px * var(--spacing-scale)) 0 0 calc(4px * var(--spacing-scale));
 }
 
+/* Pull request and merge request page: one title, one list, one docked bottom edge. */
+.kg-pr-head {
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  gap: calc(8px * var(--spacing-scale));
+  padding: calc(12px * var(--spacing-scale)) calc(12px * var(--spacing-scale))
+    calc(10px * var(--spacing-scale)) calc(14px * var(--spacing-scale));
+}
+.kg-pr-title {
+  margin: 0;
+  min-width: 0;
+  font-size: calc(13.5px * var(--ui-scale));
+  line-height: calc(19px * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+.kg-pr-title__num {
+  font-weight: var(--weight-normal);
+  color: var(--text-tertiary);
+}
+.kg-pr-list {
+  border-top: var(--git-line-width) solid var(--git-line);
+  padding: calc(4px * var(--spacing-scale)) calc(6px * var(--spacing-scale));
+}
+.kg-pr-err {
+  margin: 0 calc(8px * var(--spacing-scale)) calc(6px * var(--spacing-scale))
+    calc(32px * var(--spacing-scale));
+  padding: calc(6px * var(--spacing-scale)) calc(10px * var(--spacing-scale));
+  border-radius: var(--radius-md);
+  background: var(--bg-code-block);
+  font-family: var(--font-mono);
+  font-size: var(--text-code-sm);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.kg-pr-dock {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--spacing-scale));
+  padding: calc(11px * var(--spacing-scale)) calc(12px * var(--spacing-scale))
+    calc(12px * var(--spacing-scale)) calc(14px * var(--spacing-scale));
+}
+.kg-pr-empty {
+  display: grid;
+  flex: 1;
+  place-content: center;
+  justify-items: center;
+  gap: calc(16px * var(--spacing-scale));
+  padding: calc(24px * var(--spacing-scale));
+  text-align: center;
+}
+.kg-pr-empty__title {
+  font-size: var(--text-control);
+  font-weight: var(--weight-medium);
+  color: var(--text-secondary);
+}
+.kg-pr-form {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: calc(8px * var(--spacing-scale));
+  min-height: 0;
+  padding: calc(12px * var(--spacing-scale)) calc(14px * var(--spacing-scale));
+}
+.kg-pr-input {
+  border: var(--git-line-width) solid var(--git-button-line);
+  border-radius: var(--git-button-radius);
+  background: var(--git-well);
+  color: var(--text-primary);
+  box-shadow: none;
+}
+.kg-pr-input:focus-visible {
+  border-color: var(--control-on);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--control-on) 22%, transparent);
+}
+.kg-pr-base {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: calc(4px * var(--spacing-scale));
+  height: var(--control-height-sm);
+  padding: 0 calc(5px * var(--spacing-scale)) 0 calc(8px * var(--spacing-scale));
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  font-size: var(--text-small);
+  color: var(--text-primary);
+  box-shadow: none;
+}
+.kg-pr-base:hover,
+.kg-pr-base[aria-expanded='true'] {
+  background: var(--bg-hover);
+}
+.kg-pr-split {
+  display: inline-flex;
+  flex: none;
+  border-radius: var(--git-button-radius);
+  overflow: hidden;
+}
+.kg-pr-split__main {
+  border-radius: 0;
+}
+.kg-pr-split__menu {
+  border-radius: 0;
+  border-inline-start: var(--git-line-width) solid color-mix(in srgb, currentColor 22%, transparent);
+  padding-inline: calc(6px * var(--spacing-scale));
+}
+
 /* The branch popover: 360 px wide, 38 px header, 36 px section titles, 26 px rows. */
 .kg-pop__head {
   display: flex;
@@ -426,6 +539,161 @@
 }
 .kg-split__menu[data-primary] {
   border-inline-start-color: color-mix(in srgb, currentColor 22%, transparent);
+}
+
+/* Commit author & co-author avatar stack: overlapping circles that spread rightward in 0.22 s
+   with 4 px gaps over the name without shifting any sibling layout in the row. */
+@property --kg-au-p {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
+.kg-au {
+  --kg-au-p: 0;
+  --kg-au-s: calc(18px * var(--ui-scale));
+  --kg-au-o1: calc(10px * var(--ui-scale));
+  --kg-au-o2: calc(18px * var(--ui-scale));
+  --kg-au-g: calc(22px * var(--ui-scale));
+  --kg-au-w: 0px;
+  --kg-au-n: 1;
+  --kg-au-spread-w: var(--kg-au-s);
+  --kg-au-ring: var(--bg-surface);
+  --kg-au-outline: light-dark(
+    rgb(from var(--fill-ink) r g b / 12%),
+    rgb(from var(--fill-ink) r g b / 16%)
+  );
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-width: 0;
+  transition: --kg-au-p 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.kg-au[data-size='20'] {
+  --kg-au-s: calc(20px * var(--ui-scale));
+  --kg-au-o1: calc(11px * var(--ui-scale));
+  --kg-au-o2: calc(20px * var(--ui-scale));
+  --kg-au-g: calc(24px * var(--ui-scale));
+}
+.kg-au[data-ring='bar'],
+.kg-bar .kg-au {
+  --kg-au-ring: var(--git-bar);
+}
+.kg-row[data-selected] .kg-au {
+  --kg-au-ring: light-dark(
+    color-mix(in srgb, var(--fill-ink) 7.5%, var(--bg-surface)),
+    color-mix(in srgb, var(--fill-ink) 10%, var(--bg-surface))
+  );
+}
+.kg-list:focus-within .kg-row[data-selected] .kg-au {
+  --kg-au-ring: light-dark(
+    color-mix(in srgb, var(--control-on) 14%, var(--bg-surface)),
+    color-mix(in srgb, var(--control-on) 24%, var(--bg-surface))
+  );
+}
+:root[data-window-unfocused] .kg-list .kg-row[data-selected] .kg-au {
+  --kg-au-ring: light-dark(
+    color-mix(in srgb, var(--fill-ink) 7.5%, var(--bg-surface)),
+    color-mix(in srgb, var(--fill-ink) 10%, var(--bg-surface))
+  );
+}
+.kg-au__stack {
+  position: relative;
+  flex: none;
+  width: calc(var(--kg-au-s) + var(--kg-au-w));
+  height: var(--kg-au-s);
+  z-index: 1;
+  outline: none;
+}
+.kg-au__stack:focus-visible {
+  border-radius: 9999px;
+  box-shadow: 0 0 0 2px var(--focus-ring-color);
+}
+/* Invisible hover bridge covering spread faces and 4 px gaps so moving between avatars keeps
+   the stack open while staying at resting width when closed. */
+.kg-au__stack[data-multi]::before {
+  content: '';
+  position: absolute;
+  top: calc(-4px * var(--ui-scale));
+  bottom: calc(-4px * var(--ui-scale));
+  inset-inline-start: 0;
+  width: 100%;
+}
+.kg-au:is(:has(.kg-au__stack[data-multi]:is(:hover, :focus-visible)), [data-open]) {
+  --kg-au-p: 1;
+}
+.kg-au:is(:has(.kg-au__stack[data-multi]:is(:hover, :focus-visible)), [data-open])
+  .kg-au__stack[data-multi]::before {
+  width: var(--kg-au-spread-w);
+}
+.kg-au__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kg-au:has(.kg-au__stack[data-multi]) .kg-au__name {
+  --kg-au-x: calc(
+    var(--kg-au-p) *
+      ((var(--kg-au-n) - 1) * var(--kg-au-g) - var(--kg-au-w) - 3px * var(--ui-scale))
+  );
+  mask-image: linear-gradient(
+    90deg,
+    transparent var(--kg-au-x),
+    rgb(from var(--fill-ink) r g b / 100%)
+      calc(var(--kg-au-x) + var(--kg-au-p) * 5px * var(--ui-scale))
+  );
+}
+.kg-au__face {
+  --kg-au-i: 0;
+  --kg-au-r: 0px;
+  position: absolute;
+  top: 0;
+  inset-inline-start: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--kg-au-s);
+  height: var(--kg-au-s);
+  overflow: hidden;
+  border-radius: 9999px;
+  background: var(--bg-surface);
+  outline: 1px solid var(--kg-au-outline);
+  outline-offset: -1px;
+  transform: translateX(
+    calc(var(--kg-au-r) + var(--kg-au-p) * (var(--kg-au-i) * var(--kg-au-g) - var(--kg-au-r)))
+  );
+  user-select: none;
+}
+.kg-au__stack[data-multi] .kg-au__face {
+  box-shadow: 0 0 0 1.5px var(--kg-au-ring);
+}
+.kg-au__face[data-extra] {
+  opacity: var(--kg-au-p);
+  pointer-events: none;
+}
+.kg-au:is(:has(.kg-au__stack[data-multi]:is(:hover, :focus-visible)), [data-open])
+  .kg-au__face[data-extra] {
+  pointer-events: auto;
+}
+.kg-au__more {
+  width: auto;
+  min-width: var(--kg-au-s);
+  padding-inline: calc(4px * var(--ui-scale));
+  background: var(--bg-selected);
+  color: var(--text-secondary);
+  font-size: calc(10px * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .kg-au {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='always'] .kg-au {
+  transition: none;
 }
 
 /* Edge-to-edge bottom ask bar inside Git diffs: line context, well input, primary send button. */

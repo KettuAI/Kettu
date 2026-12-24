@@ -337,4 +337,32 @@ describe('readBranchGraph', () => {
       remote: 'origin',
     })
   })
+
+  it('extracts deduplicated Co-authored-by trailers in commit graph pages', async () => {
+    const fixture = await createFixture()
+    cleanups.push(() => fixture.cleanup())
+
+    const oid = await commitFile(
+      fixture.repo,
+      'co.txt',
+      'hello\n',
+      [
+        'feat(refund): lock order',
+        '',
+        'Lock the row inside a transaction.',
+        '',
+        'Co-authored-by: Mia Zhou <mia@example.com>',
+        'Co-authored-by: Test Author <TEST@EXAMPLE.COM>',
+        'Co-authored-by: Sam Park <sam@example.com>',
+        'Co-authored-by: Mia Again <MIA@example.com>',
+      ].join('\n'),
+    )
+
+    const page = await readBranchGraph(fixture.exec, fixture.repo, { head: true })
+    const entry = page.commits.find((c) => c.oid === oid)
+    expect(entry?.coAuthors).toEqual([
+      { name: 'Mia Zhou', email: 'mia@example.com' },
+      { name: 'Sam Park', email: 'sam@example.com' },
+    ])
+  })
 })

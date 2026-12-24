@@ -4,7 +4,7 @@
 import { useLayoutEffect, useState, type RefObject } from "react";
 import type { PickerLabels, PickerModel } from "./model-picker";
 
-/* Kettu: the strength bars the model list and More models share, and how More models makes room for them */
+/* Kettu: the strength bars of the model list, and the width More models needs */
 
 export const STRENGTHS = [
   { key: "speed", label: "Speed" },
@@ -47,8 +47,8 @@ export function StrengthBars({ model: m }: { model: PickerModel }) {
   );
 }
 
-/** The widths the More models card needs: each rated row's with its bars, its longest row's without, and its least one. */
-export type FlyWidths = { ratedWidths: number[]; plainWidth: number; minWidth: number };
+/** The widths the More models card needs: its longest row's, and its least one. */
+export type FlyWidths = { rowWidth: number; minWidth: number };
 
 /** Measures every model once per opening, so the card keeps its width while a search narrows the list. */
 export function useFlyWidths(
@@ -62,29 +62,18 @@ export function useFlyWidths(
     const fly = flyRef.current;
     const list = listRef.current;
     if (!open || !fly || !list) return;
-    const rows = Array.from(list.querySelectorAll<HTMLElement>(".ui-mdpc__fly-row"));
-    const shown = fly.hasAttribute("data-rated");
     const top = list.scrollTop;
     const around = fly.offsetWidth - list.clientWidth;
+    const scale = fly.offsetWidth > 0 ? fly.getBoundingClientRect().width / fly.offsetWidth : 1;
     list.style.width = "max-content";
     list.style.justifyItems = "start";
-    const need = (rated: boolean) => {
-      fly.toggleAttribute("data-rated", rated);
-      return rows.map((row) => Math.ceil(row.getBoundingClientRect().width / scale) + around);
-    };
-    const scale = fly.offsetWidth > 0 ? fly.getBoundingClientRect().width / fly.offsetWidth : 1;
-    const plain = need(false);
-    const withBars = need(true);
-    const minWidth = Number.parseFloat(getComputedStyle(fly).minWidth) || 0;
-    fly.toggleAttribute("data-rated", shown);
+    const rows = Array.from(list.querySelectorAll<HTMLElement>(".ui-mdpc__fly-row"), (row) =>
+      Math.ceil(row.getBoundingClientRect().width / scale) + around,
+    );
     list.style.width = "";
     list.style.justifyItems = "";
     list.scrollTop = top;
-    setWidths({
-      ratedWidths: withBars.filter((_, i) => rows[i]?.querySelector(".ui-mdpc__bars")),
-      plainWidth: Math.max(0, ...plain),
-      minWidth,
-    });
+    setWidths({ rowWidth: Math.max(0, ...rows), minWidth: Number.parseFloat(getComputedStyle(fly).minWidth) || 0 });
   }, [flyRef, listRef, open, models]);
   return open ? widths : null;
 }
