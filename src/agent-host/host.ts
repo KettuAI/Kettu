@@ -484,7 +484,7 @@ import type { ProjectFolderChangeResult, ProjectFolderMove } from '@shared/proje
 import { stopAgyWorker } from './acp/agy-worker-client'
 import { claudeOutside } from './outside-sessions'
 import { claudeCacheTtl, createClaudeTranscriptPathCache } from './prompt-cache'
-import { HostNetwork, installNetwork } from './network'
+import { HostNetwork, installNetwork, systemProxySources } from './network'
 import { ProxyHealthMonitor } from './proxy-health'
 import { QUIT_LIMITS, runQuitStage, type QuitStep } from './quit'
 import type { SystemProxyResolver } from './proxy-resolve'
@@ -1415,7 +1415,8 @@ export class AgentHost {
         (error: unknown) =>
           log('warn', `Cannot look for device tools: ${(error as Error).message}`),
       )
-    this.execRunner = createExec(() => this.env.agentEnv() as NodeJS.ProcessEnv)
+    const ready = (): Promise<void> => this.env.ready()
+    this.execRunner = createExec(() => this.env.agentEnv() as NodeJS.ProcessEnv, { ready })
     const resolveSystemProxy: SystemProxyResolver | undefined =
       options.resolveSystemProxy || options.canResolveSystemProxy
         ? (url) => this.resolveSystemProxy(url)
@@ -1424,11 +1425,16 @@ export class AgentHost {
       env: this.env,
       platform,
       ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
+      ...systemProxySources(
+        options,
+        () => this.providerLibrary.list(),
+        () => this.settings.marketplace.mcp,
+      ),
     })
     this.releaseNetwork = installNetwork(network)
     this.proxyHealth = new ProxyHealthMonitor({
       settings: () => this.settings,
-      env: (agentId) => this.env.agentEnv(agentId),
+      env: (agentId) => network.route(agentId).env(),
       platform,
       ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
       agentIds: () => this.agents?.ids() ?? [],
@@ -2098,6 +2104,7 @@ export class AgentHost {
       log,
     })
     this.mcpRouter = new McpRouter({
+      ready,
       servers: () => this.routedServers(),
       command: (server) =>
         serverCommand(
@@ -5043,6 +5050,7 @@ export class AgentHost {
       this.broadcast({ type: 'environment.changed', info })
       this.git?.setEnvironment(this.env.agentEnv() as NodeJS.ProcessEnv)
     })
+    this.env.onSystemProxy(() => this.git?.setEnvironment(this.env.agentEnv() as NodeJS.ProcessEnv))
     // As Reload does: the fallback's PATH may have missed programs the login shell's finds. Git's
     // tools are probed again by setEnvironment above.
     this.env.onRecovered(() => {
@@ -5057,6 +5065,7 @@ export class AgentHost {
       typeof options.git === 'function'
         ? options.git({
             env: this.env.agentEnv() as NodeJS.ProcessEnv,
+            ready,
             log: (level, message) => log(level, `git: ${message}`),
           })
         : (options.git ?? null)
@@ -7526,15 +7535,14 @@ export class AgentHost {
       return check
     }
     changed({ state: 'checking' })
-    const env = this.env.agentEnv()
     const token =
       server.spec.type === 'http' && server.spec.oauth
         ? this.marketConnections.token(server.id)
         : null
-    const checked = Promise.all([token, import('./marketplace/mcp-check')])
+    const checked = Promise.all([token, import('./marketplace/mcp-check'), this.env.ready()])
       .then(([bearer, { checkMcp }]) =>
         checkMcp(server, keys, {
-          env,
+          env: this.env.agentEnv(),
           home: this.options.homeDir ?? os.homedir(),
           platform: this.options.platform,
           project: project ?? server.importedWith?.project ?? server.importedFrom?.[0]?.project,
@@ -12271,9 +12279,10 @@ export class AgentHost {
       },
       ...this.pluginInterface.handlers,
       'plugins.refs': () => ({ plugins: this.plugins.refSources() }),
-      'plugins.mentionSearch': ({ pluginId, source, query }) =>
-        this.pluginRefs.search(pluginId, source, query),
-      'plugins.linkCard': ({ pluginId, link, url }) => this.pluginRefs.card(pluginId, link, url),
+      'plugins.mentionSearch': ({ pluginId, source, query, locale }) =>
+        this.pluginRefs.search(pluginId, source, query, locale),
+      'plugins.linkCard': ({ pluginId, link, url, locale }) =>
+        this.pluginRefs.card(pluginId, link, url, locale),
       'links.preview': ({ url }) => this.webPreviews.preview(url),
       'plugins.resources': async ({ kind }) => ({ items: await this.plugins.resources(kind) }),
       'plugins.templates': async () => ({

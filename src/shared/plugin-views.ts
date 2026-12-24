@@ -6,6 +6,7 @@
 // A view may also be a pane, which opens as a tab of the side panel, and a plugin may declare
 // actions that Search lists and that run its script.
 
+import type { Locale } from './locale'
 import type { PluginPageBlock, PluginTableAsks } from './plugin-page'
 import type { PluginViewAbout, PluginViewSubject } from './plugin-slot-content'
 
@@ -398,6 +399,15 @@ export type PluginViewActionResult =
   | { ok: true; notice?: string; open?: { view: string; params?: PluginViewParams } }
   | { ok: false; error: PluginViewError }
 
+/** What an app says of itself with a call that a plugin's script answers. */
+export interface PluginAsker {
+  /**
+   * The language the app shows, which the script answers this one call in. Left out, as by an older
+   * app, it is the one set on the host.
+   */
+  locale?: Locale
+}
+
 /** What a window says it shows a view beside, for the host to look up; never what a script gets. */
 export interface PluginViewPlace {
   /** The session in front. */
@@ -478,10 +488,13 @@ interface PluginViewAsk {
 export interface PluginViewContract {
   // A view of a plugin that is on, as its script gives it now. A script that fails, hangs or
   // answers badly gives `ok: false` with why, never an error, so one view alone shows it.
-  'plugins.viewData': { params: PluginViewAsk & PluginViewDataInput; result: PluginViewResult }
+  'plugins.viewData': {
+    params: PluginViewAsk & PluginViewDataInput & PluginAsker
+    result: PluginViewResult
+  }
   // Tells a view's script that one of its actions ran, with a form's values, and says what it answered.
   'plugins.viewAction': {
-    params: PluginViewAsk & PluginViewActionInput & PluginViewPlace
+    params: PluginViewAsk & PluginViewActionInput & PluginViewPlace & PluginAsker
     result: PluginViewActionResult
   }
   // A window opened the page of a `custom` view, by an id it made up for it. From here on the
@@ -489,7 +502,7 @@ export interface PluginViewContract {
   'plugins.frameOpen': { params: PluginViewAsk & PluginViewPlace & { frame: string }; result: void }
   // The page said something, as JSON; `clicked` when the user clicked or typed in it just before.
   'plugins.frameSay': {
-    params: { frame: string; message: string; clicked?: true }
+    params: { frame: string; message: string; clicked?: true } & PluginAsker
     result: PluginFrameSaid
   }
   // A line about the page for the plugin's own log, such as an error in its code.

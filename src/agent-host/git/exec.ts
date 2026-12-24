@@ -151,6 +151,8 @@ export interface CreateExecOptions {
   runFile?: ExecFileFn
   /** 子进程并发信号量上限，默认 8；传 <= 0 时自动回退默认值。 */
   maxConcurrency?: number
+  /** Waited for before a command that reaches the network, so it gets the environment of now. */
+  ready?: () => Promise<void>
 }
 
 /**
@@ -203,6 +205,7 @@ export function createExec(
     control = processControl(platform as Platform),
     runFile = (command, args, opts, cb) => execFile(command, args, opts, cb),
     maxConcurrency,
+    ready,
   }: CreateExecOptions = {},
 ): ExecRunner {
   const explicitLimit =
@@ -360,6 +363,8 @@ export function createExec(
   const exec: Exec = async (file, args, options) => {
     if (stopped) return failed('killed', 'The git service was disposed')
     if (options.signal?.aborted) return failed('killed', 'The command was aborted')
+    const poolKind = classifyExecPool(file, args)
+    if (ready && (poolKind === 'network' || poolKind === 'gh')) await ready()
     const startedAt = Date.now()
     const env = { ...getEnv(), ...CHILD_ENV, ...options.env }
     const command = await commandPath(file, env)
@@ -367,7 +372,6 @@ export function createExec(
     if (stopped) return failed('killed', 'The git service was disposed')
     if (options.signal?.aborted) return failed('killed', 'The command was aborted')
 
-    const poolKind = classifyExecPool(file, args)
     // Separate queue wait from per-command execution timeout for `gh` and `git status`
     // (or explicit `queueTimeoutMs`) so queued bursts do not consume their execution budget.
     const separateQueueTimeout =
