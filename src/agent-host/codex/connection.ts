@@ -3921,9 +3921,7 @@ export class CodexConnection implements AgentConnection {
         break
       case 'thread/status/changed':
         this.activeThreads.note(threadId, p.status as ThreadStatus)
-        this.threads
-          .get(threadId)
-          ?.watch?.((p.status as ThreadStatus).type === 'active' ? 'active' : 'inactive')
+        this.threads.get(threadId)?.watch?.(this.activeThreads.state(threadId))
         break
       case 'thread/settings/updated': {
         const settings = (p.threadSettings ?? null) as {

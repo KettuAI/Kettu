@@ -10,6 +10,10 @@ export class ActiveThreads {
     else this.active.delete(threadId)
   }
 
+  state(threadId: string): 'active' | 'inactive' {
+    return this.active.has(threadId) ? 'active' : 'inactive'
+  }
+
   /** The request, marked when the work that asks it runs. */
   mark(threadId: string, turn: object | null, request: PermissionRequest): PermissionRequest {
     return turn || this.active.has(threadId) ? { ...request, running: true } : request
