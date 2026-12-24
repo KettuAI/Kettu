@@ -1102,10 +1102,7 @@
   --diff-modified: #009fff;
   --diff-gutter-fg: var(--syntax-comment);
   --diff-separator-bg: var(--bg-subtle);
-  --diff-selection-bg: light-dark(
-    color-mix(in srgb, var(--focus) 28%, transparent),
-    color-mix(in srgb, var(--focus) 38%, transparent)
-  );
+  --diff-selection-bg: rgb(0 96 226 / 28%);
 
   /* Component slot color token defaults for the built-in light theme. */
   --message-user-fg: rgb(0 0 0 / 88%);
@@ -1448,6 +1445,7 @@
     --diff-mod-accent: #69a6f8;
     --diff-gone: rgb(154 164 178 / 14%);
     --diff-gone-word: rgb(154 164 178 / 26%);
+    --diff-selection-bg: rgb(91 154 255 / 38%);
     --code-success: #5cc08e;
     --code-danger: #ff7b72;
 
@@ -2200,6 +2198,7 @@
   --diff-mod-accent: #69a6f8;
   --diff-gone: rgb(154 164 178 / 14%);
   --diff-gone-word: rgb(154 164 178 / 26%);
+  --diff-selection-bg: rgb(91 154 255 / 38%);
   --code-success: #5cc08e;
   --code-danger: #ff7b72;
 
