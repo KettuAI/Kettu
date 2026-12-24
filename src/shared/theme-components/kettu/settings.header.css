@@ -37,7 +37,6 @@
   font-size: calc(24px * var(--ui-scale));
   font-weight: 500;
   line-height: calc(32px * var(--ui-scale));
-  letter-spacing: -0.24px;
 }
 .description {
   display: block;

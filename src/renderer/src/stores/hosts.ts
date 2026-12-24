@@ -30,7 +30,7 @@ import { resolveLocalHostNameCommit } from '@shared/settings-draft-input'
 import { hostAdvertisesExistingWorktree } from '@shared/existing-worktree'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
-import { isWeb } from '@renderer/lib/platform'
+import { isWeb, multiHost } from '@renderer/lib/platform'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { syncHostPlatforms } from './host-platforms'
 import { useSettingsStore } from './settings'
@@ -239,6 +239,8 @@ export function localHostLabel(
   fallback: string,
   bySystemName = false,
 ): string {
+  // In a browser the page's own host is another computer, which goes by its name.
+  if (isWeb && self?.name) return self.name
   const trimmed = customName?.trim()
   if (trimmed) return trimmed
   const selfName = self?.name?.trim()
@@ -259,6 +261,26 @@ export function nextLocalHostName(
 ): { changed: boolean; value: string | null } {
   const { changed, value } = resolveLocalHostNameCommit(currentCustomName, systemName, draft)
   return { changed, value }
+}
+
+/**
+ * The page's own host in a browser, as the other hosts are shown; null in the desktop app, whose
+ * own is this computer.
+ */
+export function useHomeHost(): OtherHost | null {
+  const host = useWebHostStore((s) => (isWeb ? s.host : null))
+  return useMemo(
+    () =>
+      host && {
+        id: host.id,
+        name: host.name,
+        platform: host.platform ?? 'linux',
+        ...(host.version ? { version: host.version } : {}),
+        connection: host.connection,
+        lastOnlineAt: host.lastOnlineAt,
+      },
+    [host],
+  )
 }
 
 /** Reactive label for this computer across sidebar headers and host selectors. */
@@ -713,14 +735,14 @@ export function initHosts(): void {
     const serialized = JSON.stringify(kept)
     if (serialized === lastKeptJson) return
     lastKeptJson = serialized
-    writeJson(KEPT_KEY, kept)
+    // A browser keeps its hosts with their keys, which the lock screen encrypts.
+    if (!isWeb) writeJson(KEPT_KEY, kept)
   })
 }
 
 /** Reads the status, as Settings does when it opens, which also reads the computer's model. */
 export async function loadHosts(): Promise<void> {
-  // The web client reaches only the host that served it.
-  if (isWeb) return
+  if (!multiHost) return
   try {
     noteStatus(await window.kettu.hosts.status())
   } catch (error) {
@@ -734,6 +756,7 @@ let rediscover = false
 
 /** Lists the account's hosts again. */
 export function loadDiscovered(): Promise<void> {
+  // A browser lists them on its pairing page.
   if (isWeb) return Promise.resolve()
   if (discovering) {
     rediscover = true

@@ -158,7 +158,12 @@ export interface GitStatus {
     insertions: number
     deletions: number
   }
-  operation: { kind: 'merge' | 'rebase' | 'cherry-pick' | 'revert'; step?: [number, number] } | null
+  operation: {
+    kind: 'merge' | 'rebase' | 'cherry-pick' | 'revert'
+    step?: [number, number]
+    /** The branch a rebase moves, which HEAD leaves until it is finished; absent on older hosts. */
+    branch?: string
+  } | null
   commits: CommitSummary[] // on HEAD but not on the base, newest first, at most GIT_STATUS_COMMIT_LIMIT
   remote: {
     name: string
@@ -1265,6 +1270,8 @@ export interface RepositorySummary {
   name: string
   source: ProjectRepositorySource
   branch: string | null // null when detached, unborn or unreadable
+  /** The commit a detached HEAD is at, which stands in for the branch's name; absent on older hosts. */
+  detachedAt?: string
   upstream: string | null // null: not published
   ahead: number
   behind: number

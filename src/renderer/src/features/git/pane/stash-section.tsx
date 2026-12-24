@@ -40,6 +40,7 @@ import { glideRef } from '@renderer/lib/row-glide'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { openGitDialog, useGitStore } from '@renderer/stores/git'
+import { GitBar } from '../parts/bar'
 import { Count, ErrorRow } from '../rows'
 import { runStep } from '../steps'
 import { lastLine } from '../sync'
@@ -174,9 +175,11 @@ export function StashSection({
           : t('pane.stash.saveTooltip')
 
   return (
-    <section
+    <GitBar
+      dock="bottom"
+      role="region"
       data-git-stash=""
-      className="mt-1.5 shrink-0 border-t border-subtle pt-1.5"
+      className="px-1.5 py-1"
       aria-label={t('pane.stash.title')}
     >
       <Collapsible open={open} onOpenChange={setOpen}>
@@ -243,7 +246,7 @@ export function StashSection({
             <form
               data-stash-composer=""
               onSubmit={(event) => void submitStash(event)}
-              className="mb-1.5 rounded-xl border border-subtle bg-card p-2 shadow-card"
+              className="mb-1.5 px-1.5 py-1"
             >
               <Input
                 ref={inputRef}
@@ -366,7 +369,7 @@ export function StashSection({
           </div>
         </CollapsibleContent>
       </Collapsible>
-    </section>
+    </GitBar>
   )
 }
 

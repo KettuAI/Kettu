@@ -36,7 +36,7 @@ export function RepoRow({
   const { t } = useTranslation('git')
   const disabled = item.missing || item.failed
   const locationText = item.location.kind === 'root' ? t('repos.projectRoot') : item.location.text
-  const branchText = item.missing ? '—' : (item.branch ?? t('popover.detached'))
+  const branchText = item.missing ? '—' : (item.branch ?? 'HEAD')
 
   return (
     <div

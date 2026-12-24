@@ -61,6 +61,7 @@ import {
   type NextTone,
   type WaitingVariant,
 } from './next-step'
+import { branchName } from './popover-keys'
 import type { OpenGitPane } from './pane/open-pane'
 import { OPERATION } from './results'
 import { waitingWords } from './pr-text'
@@ -281,7 +282,7 @@ function wordsOf(
     }
     case 'noBranch':
       return variant === 'detached'
-        ? { title: t('popover.detached'), note: t('hint.noBranch') }
+        ? { title: branchName(status), note: t('hint.noBranch') }
         : { title: t('popover.unborn'), note: t('next.noBranch.unborn') }
     case 'publishRepo':
       return {

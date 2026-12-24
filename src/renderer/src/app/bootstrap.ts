@@ -40,7 +40,7 @@ import { whenHostHas } from '@renderer/lib/host-features'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { syncScrollbarStyles } from '@renderer/lib/conditional-styles'
 import { installScrollbars } from '@renderer/lib/scrollbars'
-import { isHosted, isWeb, platform } from '@renderer/lib/platform'
+import { isHosted, isWeb, multiHost, platform } from '@renderer/lib/platform'
 import {
   followPageVisibility,
   followWindowFocus,
@@ -292,8 +292,10 @@ import {
   shownBotId,
   shownLayoutSessions,
   shownTaskId,
+  THIS_COMPUTER,
   useViewStore,
 } from '@renderer/stores/view'
+import { takeHomeMoved } from '@renderer/web/home-moved'
 import { noteTaskOpened } from '@renderer/features/tasks/actions'
 import {
   hostRequestEvent,
@@ -798,7 +800,7 @@ function finishLaunch(): void {
     waiting: ({ projectPath }) => {
       const hostId = hostOfPath(projectPath)
       return (
-        !isWeb &&
+        multiHost &&
         hostId !== null &&
         !hostListed(hostId) &&
         goneHosts([hostId], useHostsStore.getState().status?.hosts ?? null).length === 0
@@ -1151,13 +1153,20 @@ export function bootstrap(): Promise<unknown> {
     window.kettu.app.onFullScreen?.(setWindowFullScreen)
     initScreenWindows()
     initDebug().catch((error: unknown) => console.error('Could not read debug mode', error))
+    initFleetUpdates()
+    initBrowserExtensionUpdates()
+  }
+  // The computers shown beside the window's own.
+  if (multiHost) {
+    // The sidebar narrowed to the page's own computer shows all of them once that is another one.
+    if (isWeb && takeHomeMoved() && useViewStore.getState().hostFilter === THIS_COMPUTER) {
+      useViewStore.setState({ hostFilter: null })
+    }
     initHosts()
     const knowsRemoteHost = (id: string) =>
       otherHosts(useHostsStore.getState()).some((h) => h.id === id)
     followRemoteHosts(knowsRemoteHost)
     followBotHosts(knowsRemoteHost)
-    initFleetUpdates()
-    initBrowserExtensionUpdates()
     void loadHosts()
     initHostSessions({
       event: (hostId, event) => onHostEvent(event, hostId),
@@ -1246,6 +1255,8 @@ export function bootstrap(): Promise<unknown> {
         }
       }
     })
+  }
+  if (!isWeb) {
     initBrowser()
     initDevices()
     void initAccount()
