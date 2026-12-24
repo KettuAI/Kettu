@@ -105,7 +105,7 @@ export const SSH_TOOLS: Tool[] = [
       'Lists remote SSH servers managed by Kettu on this host (display names, aliases, groups, ' +
       'environment tier, purpose notes, fingerprint verification status, and active session ' +
       'leases). Other SSH tools take a server by its name, alias or address (user@host:port). ' +
-      'Never exposes credentials or private keys.',
+      'Never exposes credentials or private keys. Call this first whenever a server is mentioned: the askpass or SSH setup of this computer does not tell whether Kettu can reach it.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -129,7 +129,7 @@ export const SSH_TOOLS: Tool[] = [
     name: SSH_REQUEST_ACCESS,
     title: 'Request managed SSH access lease',
     description:
-      'Requests a time-limited session access lease for one or more managed SSH servers (by name, ' +
+      'Call ssh_list_servers first. Requests a time-limited session access lease for one or more managed SSH servers (by name, ' +
       'alias, address or "group:<name>"). Grants immediately in Full access and Auto; otherwise displays an approval ' +
       'card to the user. If the user has not ' +
       'answered within ~20s, returns status "pending" (not yet approved or denied); call again ' +
@@ -173,7 +173,7 @@ export const SSH_TOOLS: Tool[] = [
     name: SSH_READ_FILE,
     title: 'Read a file over managed SSH (SFTP)',
     description:
-      'Reads a remote text file or log tail over SFTP from a managed SSH server. Requires an ' +
+      'Call ssh_list_servers first. Reads a remote text file or log tail over SFTP from a managed SSH server. Requires an ' +
       'active session access lease ("read" or "exec") and a verified host fingerprint. Enforces ' +
       'hard caps of 2000 lines and 100 KB and refuses binary files.',
     inputSchema: {
@@ -213,7 +213,7 @@ export const SSH_TOOLS: Tool[] = [
     name: SSH_EXEC,
     title: 'Run a non-interactive command over managed SSH',
     description:
-      'Executes a non-interactive shell command on one or more managed SSH servers (by name, ' +
+      'Call ssh_list_servers first, and do not judge from the askpass or SSH setup of this computer whether a server can be reached. Executes a non-interactive shell command on one or more managed SSH servers (by name, ' +
       'alias, address or "group:<name>"). In Full access mode, runs directly without approval cards. In Auto, runs ' +
       'ordinary commands on non-production servers directly (any number at once), and asks for ' +
       'explicit confirmation before high-risk commands and anything on production servers. In ' +

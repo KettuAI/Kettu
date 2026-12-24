@@ -5,6 +5,7 @@ import {
   REMOTE_DESKTOP_CLIPBOARD_CHARS,
   type ClipboardText,
   type RemoteDesktopClipboardPart,
+  type RemoteDesktopOwnClipboard,
 } from './remote-desktop-clipboard'
 import { ViewerClipboard, type ClipboardNotice } from './remote-desktop-viewer-clipboard'
 
@@ -14,7 +15,7 @@ function setUp(held: ClipboardText = { kind: 'none' }) {
   const sent: RemoteDesktopClipboardPart[] = []
   const typed: RemoteDesktopInputEvent[] = []
   const said: (ClipboardNotice | null)[] = []
-  const write = vi.fn(async (text: string) => void written.push(text))
+  const write = vi.fn<RemoteDesktopOwnClipboard['write']>(async (text) => void written.push(text))
   const clipboard = new ViewerClipboard({
     own: { read: async () => state.held ?? Promise.reject(new Error('in use')), write },
     send: (part) => void sent.push(part),
@@ -80,6 +81,67 @@ describe('ViewerClipboard', () => {
     clipboard.reset()
     await clipboard.offer()
     expect(sent).toHaveLength(2)
+  })
+
+  /** A clipboard whose writes end when the test says so. */
+  function slow() {
+    const setup = setUp()
+    const writes: { text: string; signal?: AbortSignal; end(error?: Error): void }[] = []
+    setup.write.mockImplementation(
+      (text: string, signal?: AbortSignal) =>
+        new Promise<void>((resolve, reject) => {
+          writes.push({
+            text,
+            signal,
+            end: (error) => {
+              if (error) return reject(error)
+              setup.written.push(text)
+              resolve()
+            },
+          })
+        }),
+    )
+    const copy = (text: string) => setup.clipboard.receive(clipboardParts(0, text)[0]!)
+    return { ...setup, writes, copy }
+  }
+
+  it('writes one text at a time, and tells the one being written that a newer one came', async () => {
+    const { writes, written, said, copy } = slow()
+    const copies = [copy('first'), copy('second')]
+    expect(writes.map(({ text }) => text)).toEqual(['first'])
+    expect(writes[0]!.signal?.aborted).toBe(true)
+    writes[0]!.end()
+    await vi.waitFor(() => expect(writes).toHaveLength(2))
+    expect(writes[1]!.signal?.aborted).toBe(false)
+    writes[1]!.end()
+    await Promise.all(copies)
+    expect(written).toEqual(['first', 'second'])
+    expect(said).toEqual([null])
+  })
+
+  it('keeps only the newest of the texts that wait, and says nothing of the others', async () => {
+    const { writes, written, said, copy } = slow()
+    const copies = [copy('first'), copy('second'), copy('third')]
+    writes[0]!.end(new Error('gave up'))
+    await vi.waitFor(() => expect(writes).toHaveLength(2))
+    writes[1]!.end()
+    await Promise.all(copies)
+    expect(written).toEqual(['third'])
+    expect(said).toEqual([null])
+  })
+
+  it('offers nothing before the newest text is there', async () => {
+    const { state, clipboard, writes, sent, copy } = slow()
+    void copy('first')
+    void copy('second')
+    state.held = { kind: 'text', text: 'first' }
+    const offer = clipboard.offer()
+    writes[0]!.end()
+    await vi.waitFor(() => expect(writes).toHaveLength(2))
+    state.held = { kind: 'text', text: 'second' }
+    writes[1]!.end()
+    await offer
+    expect(sent).toEqual([])
   })
 
   it('leaves a text for the user to copy when it may not write', async () => {
