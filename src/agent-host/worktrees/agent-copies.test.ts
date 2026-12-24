@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createExec } from '../git/exec'
-import { parseSessionsFile, type WorktreeRecord } from '../storage'
+import { parseSessionsFile, type SessionsFile, type WorktreeRecord } from '../storage'
 import { agentCopiesOf } from './agent-copies'
 import type { WorktreeGit } from './api'
 import { createWorktreeGit } from './git'
@@ -121,7 +121,7 @@ describe.runIf(posix)('.agents in a worktree of several repositories', () => {
     expect(await read(record.path, '.agents', 'rules', 'r.md')).toBe('rule')
     expect(await lost(record)).toBe(0)
     // A record from the disk still knows.
-    const [stored] = parseSessionsFile(
+    const file = parseSessionsFile(
       JSON.parse(
         JSON.stringify({
           sessions: [
@@ -143,8 +143,8 @@ describe.runIf(posix)('.agents in a worktree of several repositories', () => {
           ],
         }),
       ) as Record<string, unknown>,
-    ).sessions
-    expect(await lost(stored!.worktree!)).toBe(0)
+    ) as SessionsFile
+    expect(await lost(file.sessions[0]!.worktree!)).toBe(0)
 
     const next = await create()
     expect(await read(next.path, '.agents', 'rules', 'r.md')).toBe('newer')
