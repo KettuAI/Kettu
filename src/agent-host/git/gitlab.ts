@@ -2,6 +2,7 @@
 
 import { parse as parseYaml } from 'yaml'
 import {
+  gitlabFullPath,
   TRANSIENT_GH_NETWORK_ERROR,
   type CheckRun,
   type GitLabRepository,
@@ -184,7 +185,7 @@ export function listBranchMergeRequestsArgs(
     `--source-branch=${branch}`,
     '--per-page=10',
     '--output=json',
-    `--repo=${repoOrigin}/${remote.projectPath}`,
+    `--repo=${repoOrigin}/${gitlabFullPath(remote)}`,
   ]
 }
 
@@ -198,7 +199,13 @@ export function viewMergeRequestArgs(
     throw new LocalizedError({ key: 'git.unexpected.mergeRequestObject' })
   }
   const { repoOrigin } = effectiveGitlabTarget(remote, baseEnv)
-  return ['mr', 'view', String(iid), '--output=json', `--repo=${repoOrigin}/${remote.projectPath}`]
+  return [
+    'mr',
+    'view',
+    String(iid),
+    '--output=json',
+    `--repo=${repoOrigin}/${gitlabFullPath(remote)}`,
+  ]
 }
 
 /**
@@ -283,7 +290,7 @@ export function isProjectOf(
   remote: GitLabRepository,
   pr: Pick<PullRequest, 'url' | 'owner' | 'repo'>,
 ): boolean {
-  const path = remote.projectPath.toLowerCase()
+  const path = gitlabFullPath(remote).toLowerCase()
   // An HTTPS remote has the path its server lives below, as the web URL does.
   return [pr, parseMergeRequestUrl(pr.url)].some(
     (one) => one !== null && `${one.owner}/${one.repo}`.toLowerCase() === path,
