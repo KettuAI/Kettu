@@ -3,11 +3,11 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { countCards, roomBeside, type SideCards } from '@shared/artifact-fit'
+import { reveal } from '@shared/artifact-sight'
 import type { Box } from '@shared/diagram/format'
 import {
   between,
   fitBox,
-  reveal,
   stepZoom,
   zoomAt,
   type Camera,

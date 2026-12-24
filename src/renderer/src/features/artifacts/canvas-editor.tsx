@@ -30,6 +30,7 @@ import type { ArtifactDoing, ArtifactFocus } from '@shared/artifacts'
 import type { PageKey } from '@shared/artifact-runtime/page-messages'
 import { clampArtifactScrollPosition, type ArtifactScrollTarget } from '@shared/artifact-scroll'
 import { countCards, roomBeside, type SideCards } from '@shared/artifact-fit'
+import { bringIntoSight } from '@shared/artifact-sight'
 import { artifactLink } from '@shared/artifact-links'
 import { whollyChanged } from '@shared/artifact-change-walk'
 import { strokePath } from '@shared/canvas-stroke'
@@ -72,7 +73,6 @@ import {
   landOn,
   livePages,
   NAME_MIN_WIDTH,
-  reveal,
   stepLive,
   stepZoom,
   zoomAt,
@@ -675,14 +675,11 @@ export const CanvasEditor = memo(function CanvasEditor({
   // `under` keeps that much of the view's top clear as well, as for a frame's name and flag.
   const revealFrame = useCallback(
     (box: Box, under = 0) => {
-      const at = camera.current
-      const { left, right } = covered.current
-      const room = {
-        width: Math.max(1, view.current.width - left - right),
-        height: Math.max(1, view.current.height - under),
-      }
-      const seen = reveal({ ...at, x: at.x - left, y: at.y - under }, box, room)
-      moveTo({ ...seen, x: seen.x + left, y: seen.y + under })
+      // On its way somewhere the view is not at its fit yet, and stops for the frame.
+      const gliding = glideTo.current?.state === 'running'
+      const at = { camera: camera.current, fitted: atFit.current && !gliding }
+      const to = bringIntoSight(at, box, view.current, { ...covered.current, top: under })
+      if (to !== at || gliding) moveTo(to.camera, to.fitted)
     },
     [moveTo],
   )

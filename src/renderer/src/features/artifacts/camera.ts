@@ -2,26 +2,10 @@
 // live, and which labels have room.
 
 import type { SideRoom } from '@shared/artifact-fit'
+import type { Box, Camera, Size } from '@shared/artifact-sight'
 import { ROW_GAP, type PlacedPage } from './canvas'
 
-/** Screen = canvas * z + (x, y), in CSS pixels of the view. */
-export interface Camera {
-  x: number
-  y: number
-  z: number
-}
-
-export interface Size {
-  width: number
-  height: number
-}
-
-export interface Box {
-  x: number
-  y: number
-  width: number
-  height: number
-}
+export type { Box, Camera, Size }
 
 export const ZOOM_STEPS = [0.05, 0.1, 0.25, 0.5, 1, 2, 4] as const
 export const MIN_ZOOM = 0.05
@@ -116,25 +100,6 @@ export function visible(camera: Camera, view: Size): Box {
     y: -camera.y / camera.z,
     width: view.width / camera.z,
     height: view.height / camera.z,
-  }
-}
-
-/** The smallest move that brings `box` into view with `margin` screen pixels around it. */
-export function reveal(camera: Camera, box: Box, view: Size, margin = 48): Camera {
-  const left = box.x * camera.z + camera.x
-  const top = box.y * camera.z + camera.y
-  const right = left + box.width * camera.z
-  const bottom = top + box.height * camera.z
-  const shift = (start: number, end: number, size: number): number => {
-    if (end - start > size - 2 * margin) return margin - start
-    if (start < margin) return margin - start
-    if (end > size - margin) return size - margin - end
-    return 0
-  }
-  return {
-    z: camera.z,
-    x: camera.x + shift(left, right, view.width),
-    y: camera.y + shift(top, bottom, view.height),
   }
 }
 
