@@ -206,7 +206,8 @@ export interface SessionEvents {
   patches(batch: PatchBatch, portIds: readonly string[], legacy?: () => PatchBatch): void
   /** To every port, or to `portIds` alone for a prepared session. */
   summary(summary: SessionSummary, portIds?: readonly string[], rev?: number): void
-  removed(sessionId: string, portIds?: readonly string[], rev?: number): void
+  /** To every port. `prepared`: it was one window's alone and never listed. */
+  removed(sessionId: string, rev?: number, prepared?: boolean): void
   /** Sessions archived or deleted: what belongs to them outside this host, their terminals, ends. */
   ended(sessionIds: string[]): void
   /**

@@ -50,8 +50,13 @@ afterEach(async () => {
 
 /** The app on the test's data folder; `stop` ends it as a quit does. */
 async function launch() {
-  /** Every summary and removal, with the windows it went to; undefined is every client. */
-  const told: { kind: 'summary' | 'removed'; id: string; ports?: readonly string[] }[] = []
+  /** Every summary and removal; a summary with the windows it went to, undefined for all. */
+  const told: {
+    kind: 'summary' | 'removed'
+    id: string
+    ports?: readonly string[]
+    prepared?: boolean
+  }[] = []
   const targets = new Map<string, SessionTarget>()
   /** Whether each start in the repository was told that the folder is trusted. */
   const trusted: boolean[] = []
@@ -146,7 +151,7 @@ async function launch() {
     events: new Proxy(
       {
         summary: ({ id }, ports) => told.push({ kind: 'summary', id, ports }),
-        removed: (id, ports) => told.push({ kind: 'removed', id, ports }),
+        removed: (id, _rev, prepared) => told.push({ kind: 'removed', id, prepared }),
       } as Partial<SessionEvents> as SessionEvents,
       { get: (own, name) => Reflect.get(own, name) ?? (() => {}) },
     ),
@@ -217,23 +222,24 @@ describe('a prepared session whose folder has a card nobody answered', () => {
   const prepare = (app: Awaited<ReturnType<typeof launch>>, replace = false) =>
     app.sessions.prepare({ agentId: 'codex', projectPath: repo, replace }, 'win-1')
 
-  it('is never told to other clients when it is discarded', async () => {
+  it('is listed for no client when it is discarded, and every client hears it went', async () => {
     const app = await launch()
     const { id } = await prepare(app)
     await app.sessions.discard(id)
-    expect(app.told.filter((event) => event.id === id && event.ports === undefined)).toEqual([])
-    expect(app.told.at(-1)).toEqual({ kind: 'removed', id, ports: ['win-1'] })
+    const all = app.told.filter((event) => event.id === id && event.ports === undefined)
+    expect(all).toEqual([{ kind: 'removed', id, prepared: true }])
     expect(app.sessions.list()).toEqual([])
     await expect(app.sessions.open(id)).rejects.toMatchObject({ code: 'not_found' })
   })
 
-  it('is never told to other clients when another one takes its place', async () => {
+  it('is listed for no client when another one takes its place', async () => {
     const app = await launch()
     const first = await prepare(app)
     const second = await prepare(app, true)
     expect(second.id).not.toBe(first.id)
     await expect.poll(() => app.sessions.has(first.id)).toBe(false)
-    expect(app.told.filter((event) => event.ports === undefined)).toEqual([])
+    const all = app.told.filter((event) => event.ports === undefined)
+    expect(all).toEqual([{ kind: 'removed', id: first.id, prepared: true }])
     expect(app.sessions.list()).toEqual([])
   })
 })
