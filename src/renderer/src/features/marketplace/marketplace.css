@@ -2525,6 +2525,11 @@
   outline: none;
 }
 
+/* Its columns keep their width, so a narrow card scrolls the table inside itself. */
+.k-mcp-calls-scroll {
+  overflow-x: auto;
+}
+
 .k-mcp-calls {
   width: 100%;
   border-collapse: collapse;
@@ -2536,6 +2541,7 @@
   color: var(--text-secondary);
   font-weight: var(--weight-medium);
   text-align: start;
+  white-space: nowrap;
 }
 
 .k-mcp-calls td {
@@ -2547,6 +2553,13 @@
 .k-mcp-calls .k-mcp-num {
   font-variant-numeric: tabular-nums;
   text-align: end;
+}
+
+.k-mcp-call-tool {
+  display: block;
+  max-width: 16rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .k-mcp-session {
@@ -2589,6 +2602,7 @@
   border-block-start: none;
   padding-block-end: 0.75rem;
   white-space: normal;
+  overflow-wrap: anywhere;
   color: var(--text-secondary);
 }
 
