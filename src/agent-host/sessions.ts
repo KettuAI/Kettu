@@ -1003,6 +1003,8 @@ import { PluginRequests } from './sessions/plugin-requests'
 import { requestFacts, type PluginRoute } from './plugin-runtime/hooks'
 import { PluginRouting, type RoutedAccount } from './sessions/plugin-routing'
 import { PluginSteering } from './sessions/plugin-steering'
+import { FollowedBrowser } from './sessions/followed-browser'
+import type { StartFromToolParams } from './sessions/start-from-tool'
 import {
   opensWithSlash,
   steerRequeueContent,
@@ -1472,6 +1474,7 @@ export class SessionManager {
   private readonly outsideTurns: OutsideTurns
   /** What plugins do with sessions. */
   readonly steering: PluginSteering
+  private readonly followedBrowser: FollowedBrowser
   private readonly pluginRequests: PluginRequests
   readonly pluginRouting: PluginRouting
   private toolPlugins = false
@@ -1992,6 +1995,14 @@ export class SessionManager {
           ],
         }),
     })
+    this.followedBrowser = new FollowedBrowser({
+      pageRecord: (id) => {
+        const page = this.browserSession(id)
+        return page === null ? null : this.recordOf(page)
+      },
+      cameThroughChannel: (id) => this.cameThroughChannel(id),
+      browserInUse: (id) => this.deps.browserInUse?.(id) ?? null,
+    })
     this.steering = new PluginSteering({
       deps: this.deps,
       hold: (id) => this.pluginHold(id),
@@ -2363,7 +2374,7 @@ export class SessionManager {
   /** Who sent the session's latest interactive turn, which its browser calls go to; null for none in memory. */
   browserSender(sessionId: string): TurnSender | null {
     const live = this.live.get(sessionId)
-    return live?.sender ?? live?.lastBrowserSender ?? null
+    return live?.sender ?? live?.lastBrowserSender ?? live?.followedBrowser ?? null
   }
 
   /** The project of the session whose page a browser call drives, or null when it has none. */
@@ -10803,6 +10814,7 @@ export class SessionManager {
       activity: new ToolActivity(),
       sender: null,
       lastBrowserSender: null,
+      followedBrowser: null,
       failure: null,
       signInNotices: [],
       unread: this.persistedUnread(record),
@@ -14164,6 +14176,8 @@ export class SessionManager {
        * ceiling of a detached top-level session without persisting `startedBy`.
        */
       modeStarterId?: string
+      /** Internal: the desktop app its starter's browser is in, whose browser it uses too. */
+      followedBrowser?: TurnSender | null
       /** Internal: the session that starts it came through a channel, read when it asked. */
       startedOutside?: boolean
       /** The client's id of this start: a retry with it gets the same session. */
@@ -14559,6 +14573,7 @@ export class SessionManager {
     const externalConfigChanged =
       (await agents.syncExternalConfig?.(params.agentId, projectPath)) === true
     const live = this.makeLive(record, false, 'starting')
+    live.followedBrowser = params.followedBrowser ?? null
     if (externalConfigChanged) live.externalConfigChanged = true
     if (Object.keys(options).length > 0) {
       live.explicitStartKeys = new Set(Object.keys(options))
@@ -42270,33 +42285,7 @@ export class SessionManager {
    * Full access) unless a narrower mode is requested, and never escalates above it; across
    * projects or hosts, Full access is never carried over automatically.
    */
-  async startFromTool(
-    callerId: string,
-    params: {
-      prompt: string
-      title?: string
-      agentId?: AgentId
-      mode?: string
-      options: Record<string, string | boolean>
-      report: boolean
-      /** A role to start as, by its reference. */
-      role?: string
-      /** Optional target project path; null creates a no-project scratch session. */
-      projectPath?: string | null
-      /** Optional target host identity. */
-      targetHostId?: string
-      /** Optional: start the new session in an isolated git worktree (when not sharing parent worktree). */
-      worktree?: boolean
-      /** Optional explicit sub-repository paths or names selected for a multi-repo worktree. */
-      repositories?: string[]
-      /** Optional explicit base branch/ref for the new worktree. */
-      baseBranch?: string
-      /** Start an independent top-level session with no parent/startedBy or report chain. */
-      detach?: boolean
-      /** 外部 MCP 发起时的来源展示名（写入会话 `from.title`）。 */
-      externalTitle?: string
-    },
-  ): Promise<string> {
+  async startFromTool(callerId: string, params: StartFromToolParams): Promise<string> {
     if (isExternalStarter(callerId) || isPluginStarter(callerId)) {
       if (params.detach === true) {
         throw invalidParams('detach: true is not allowed for external MCP callers')
@@ -42409,6 +42398,7 @@ export class SessionManager {
       targetHostId,
       from,
       ...(inheritedScope ? { scope: inheritedScope } : {}),
+      ...(detached ? {} : { followedBrowser: this.followedBrowser.of(callerId) }),
       ...(params.worktree && !existingWorktree
         ? {
             worktree: {
@@ -43293,6 +43283,7 @@ export class SessionManager {
         ? this.botWorkFromSession(live.record.bot)
         : undefined)
     const effectiveFrom = givenFrom && this.withOrigin(givenFrom)
+    this.followedBrowser.refresh(live, givenFrom)
     if (canSend(live.thread.session.status)) await this.botLevels.capChat(sessionId)
     const { status } = live.thread.session
     const working = status === 'running' || status === 'awaiting_permission'

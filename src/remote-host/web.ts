@@ -23,6 +23,7 @@ import {
   sandboxFrameHeaders,
 } from '@shared/artifact-policy'
 import { VIEWER_PREFIX, viewerBase, viewerPage } from '@shared/artifact-types'
+import { fileAnswer } from '@shared/byte-range'
 import { t } from '@shared/hosts-text'
 import { matchLocale, type Locale } from '@shared/locale'
 import { MAX_NOISE_MESSAGE } from '@shared/remote/noise'
@@ -348,7 +349,7 @@ export class WebServer {
     const headers = frameHeaders(request, host, `${FRAME_PATH}${token}/`, found.strict)
     const type = artifactFileType(wanted.path)
     if (!isHtmlPath(wanted.path)) {
-      return send(request, response, { file: found.file, type }, headers)
+      return sendPart(request, response, { file: found.file, type }, headers)
     }
     // The page's runtime talks to the client over the port it hands the frame, never to this port.
     const html = servedHtml(await readFile(found.file, 'utf8'), wanted.page, {
@@ -491,6 +492,24 @@ async function send(
   if (request.method === 'HEAD') return void response.end()
   // A browser that stops reading ends it early, which is nothing to log.
   await pipeline(createReadStream(file), response).catch(() => response.destroy())
+}
+
+/** A file of an artifact, or the part of it the request asks for. */
+async function sendPart(
+  request: IncomingMessage,
+  response: ServerResponse,
+  { file, type }: WebFile,
+  headers: Record<string, string>,
+): Promise<void> {
+  const { size } = await stat(file)
+  const { range, 'if-range': ifRange } = request.headers
+  // Only a GET asks for a part; a HEAD tells of the whole file.
+  const wanted = request.method === 'GET' ? (range ?? null) : null
+  const answer = fileAnswer(wanted, typeof ifRange === 'string' ? ifRange : null, size)
+  response.writeHead(answer.status, { ...headers, 'Content-Type': type, ...answer.headers })
+  if (request.method === 'HEAD' || answer.status === 416) return void response.end()
+  const stream = createReadStream(file, answer.range ?? {})
+  await pipeline(stream, response).catch(() => response.destroy())
 }
 
 function plain(

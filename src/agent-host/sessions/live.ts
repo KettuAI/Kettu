@@ -79,6 +79,8 @@ export type Failure = (
 export interface TurnSender {
   portId: string
   device: PortDevice | null
+  /** It sent its starter's turn, not one of this session's: only its browser is used. */
+  followed?: true
 }
 
 interface TurnCacheCheck {
@@ -459,6 +461,8 @@ export interface Live {
   sender: TurnSender | null
   /** Last interactive turn sender preserved across internal turns (`portId === null`) for browser routing. */
   lastBrowserSender: TurnSender | null
+  /** The desktop app its starter's browser was in, for a session nobody at a desktop app wrote to. */
+  followedBrowser: TurnSender | null
   failure: Failure | null
   /** The user, or the agent having no such session, settled that the next attach opens a new one. */
   startOver?: boolean
