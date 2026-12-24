@@ -308,7 +308,7 @@ export function ContextDrawer({
                     onClick={() => {
                       openSession(targetSessionId, subject.projectPath)
                       openGitPane(subject.projectPath, {
-                        tab: subject.delivery ? 'commits' : 'changes',
+                        tab: subject.delivery ? 'history' : 'changes',
                         panel: targetSessionId,
                       })
                     }}
@@ -347,7 +347,7 @@ export function ContextDrawer({
                       onClick={() => {
                         openSession(targetSessionId, subject.projectPath)
                         openGitPane(subject.projectPath, {
-                          tab: 'commits',
+                          tab: 'history',
                           panel: targetSessionId,
                         })
                       }}

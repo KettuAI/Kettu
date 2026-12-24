@@ -470,7 +470,7 @@ import type {
   ChangedFile,
   ChangeSelection,
   CommitDetails,
-  FileDiff,
+  GitDiffContract,
   GitOperation,
   GitStatus,
   GitTools,
@@ -2416,7 +2416,8 @@ export interface RetrySwitchAgentParams {
 export type SessionCreateWorktree =
   { base: string; branch?: string; repositories?: string[] } | { path: string }
 
-export interface HostContract extends PluginContract, ArtifactEditsContract, GitSwitchContract {
+export interface HostContract
+  extends PluginContract, ArtifactEditsContract, GitDiffContract, GitSwitchContract {
   'agents.list': { params: void; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
   'agents.reloadEnvironment': { params: void; result: AgentStatus[] }
@@ -4384,15 +4385,10 @@ export interface HostContract extends PluginContract, ArtifactEditsContract, Git
     params: { projectPath: string; from: 'upstream' | 'base' }
     result: LogCommit[]
   }
-  // ref null: the working tree against HEAD; otherwise the commit against its first parent.
-  'git.fileDiff': {
-    params: { projectPath: string; path: string; oldPath: string | null; ref: string | null }
-    result: FileDiff
-  }
   'git.branches': { params: { projectPath: string }; result: BranchList }
-  // Read-only paginated commit graph across branches, tags, and HEAD, in topological order.
+  // Read-only paginated commit graph across branches, tags, and HEAD (or HEAD first-parent when `head` is true).
   'git.graph': {
-    params: { projectPath: string; limit?: number; skip?: number }
+    params: { projectPath: string; limit?: number; skip?: number; head?: boolean }
     result: BranchGraphPage
   }
   // Pushes the branch, which has no upstream yet, to one of the repository's remotes and tracks it.
@@ -5847,6 +5843,7 @@ export const HOST_METHODS = [
   'git.pullRequestDraft',
   'git.incoming',
   'git.fileDiff',
+  'git.diffImages',
   'git.branches',
   'git.graph',
   'git.switchBranch',

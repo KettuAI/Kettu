@@ -142,7 +142,6 @@
     "openInPane": "Open in the Git pane"
   },
   "pane": {
-    "branchGraph": "Branch graph",
     "more": "More",
     "copyBranch": "Copy branch name",
     "copyPath": "Copy path",
@@ -157,7 +156,7 @@
     "stale": "Couldn’t refresh just now. This is the last state Kettu read.",
     "tab": {
       "changes": "Changes",
-      "commits": "Commits",
+      "history": "History",
       "pr": "PR",
       "mr": "MR"
     },
@@ -239,13 +238,24 @@
       "commitPushAndPr": "Commit, push and open a pull request"
     },
     "commits": {
-      "emptyTitle": "No commits on this branch",
-      "emptyFrom": "Commits made after branching from {{base}} show up here.",
-      "emptyText": "Commits on this branch show up here.",
-      "toPull": "To pull",
-      "notPushed": "Not pushed",
-      "pushed": "Pushed",
       "recentLimit": "Latest {{count}} shown"
+    },
+    "history": {
+      "thisBranch": "This branch",
+      "allBranches": "All branches",
+      "scopeLabel": "History scope",
+      "listLabel": "Commit history",
+      "searchCommits": "Search commits",
+      "searchPlaceholder": "Search commits",
+      "previousMatch": "Previous match",
+      "nextMatch": "Next match",
+      "closeSearch": "Close search",
+      "uncommittedChanges": "Uncommitted changes",
+      "empty": "No commits yet",
+      "loadFailed": "Couldn’t load commit history.",
+      "loadingMore": "Loading more commits…",
+      "loadMore": "Load more commits",
+      "noChangedFiles": "No file changes in this commit."
     },
     "pr": {
       "notGitHub": "This repository’s remote isn’t on a supported GitHub or GitLab host, so there is no pull or merge request page.",
@@ -881,27 +891,6 @@
     "loose": "{{branch}} has conflicts. Please resolve them.",
     "looseIn": "{{branch}} has conflicts in {{files}}. Please resolve them.",
     "rebase": "{{branch}} and {{upstream}} have each gained commits. Please rebase {{branch}} onto {{upstream}} and resolve any conflicts."
-  },
-  "graph": {
-    "title": "Branch graph",
-    "listLabel": "Commit history graph",
-    "refresh": "Refresh branch graph",
-    "readOnly": "Read-only",
-    "loadedCount_one": "{{count}} commit",
-    "loadedCount_other": "{{count}} commits",
-    "loadedMoreCount": "{{count}}+ commits",
-    "loadMore": "Load more commits",
-    "loadingMore": "Loading more commits…",
-    "loadFailed": "Couldn’t load the branch graph.",
-    "emptyTitle": "No commits yet",
-    "emptyText": "Commits, branches and merges will show up here once this repository has history.",
-    "noChangedFiles": "No file changes in this commit.",
-    "parent": "Parent",
-    "parents": "Parents",
-    "rootCommit": "Initial commit",
-    "jumpToParent": "Select parent commit {{oid}}",
-    "closeDetails": "Close commit details",
-    "moreRefs": "+{{count}}"
   },
   "repos": {
     "heading": "Repositories",

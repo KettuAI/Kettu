@@ -1,11 +1,11 @@
 import { memo, useMemo } from 'react'
-import type { FileDiffMetadata, SelectedLineRange } from '@pierre/diffs'
+import type { FileDiffMetadata, PostRenderPhase, SelectedLineRange } from '@pierre/diffs'
 import { FileDiff, WorkerPoolContext } from '@pierre/diffs/react'
 import { useCodeThemes } from '@renderer/features/session/markdown/code-themes'
+import { useDiffLabels } from '@renderer/features/session/markdown/diff-labels'
 import { useDiffsPool } from '@renderer/features/session/markdown/diff-pool'
 import { useDark } from '@renderer/hooks/use-dark'
-import { useDiffStyle } from '@renderer/stores/diff-style'
-import { hunkHeader } from './hunk-header'
+import type { DiffStyle } from '@renderer/stores/diff-style'
 
 // @pierre/diffs mixes a changed row's tint into the background once more, which leaves a
 // translucent tint all but invisible, so the tints are laid on as they are.
@@ -13,67 +13,115 @@ const TINTS_AS_GIVEN =
   '[data-line],[data-no-newline],[data-gutter-buffer],[data-column-number]{--mix-light:0%;--mix-dark:0%}'
 
 // The folded lines between hunks as a flat strip across the diff, both columns of it side by side,
-// rather than the library's rounded, inset bar, whose height, gaps and corners no variable sets.
+// rather than the library's rounded, inset bar, whose height, gaps and corners no variable sets. The
+// label fills the strip, so a click anywhere on it unfolds the lines.
 const FLAT_SEPARATOR = [
   '[data-separator=line-info]{height:26px;margin-block:0;background-color:var(--diffs-bg-separator)}',
-  '[data-separator=line-info] [data-separator-wrapper]{padding-inline:12px;column-gap:8px;grid-template-columns:auto 1fr;background-color:var(--diffs-bg-separator);border-radius:0}',
+  '[data-separator=line-info] [data-separator-wrapper]{padding-inline:12px 0;column-gap:8px;grid-template-columns:auto 1fr;background-color:var(--diffs-bg-separator);border-radius:0}',
   '[data-separator=line-info] :is([data-expand-button],[data-separator-content]){border-radius:0}',
-  '[data-separator=line-info] [data-expand-button]{min-width:16px;border:0}',
-  '[data-separator=line-info] [data-separator-content]{padding:0}',
+  '[data-separator=line-info] [data-expand-button]{min-width:16px;height:100%;border:0}',
+  '[data-separator=line-info] [data-separator-content]{height:100%;padding:0}',
+  '[data-separator=line-info] [data-unmodified-lines]{flex:1;line-height:26px}',
 ].join('')
 
-// The hunk header sits on the first line, with the diff's 6px margin above it.
-const CODE_SPACING = '[data-code]{padding-block:0 6px}'
+const CODE_SPACING = '[data-code]{padding-block:6px}'
+
+// A line above and one below the change gone to.
+const CURRENT_CHANGE = [
+  '[data-current-top]{box-shadow:inset 0 1px 0 var(--focus)}',
+  '[data-current-bottom]{box-shadow:inset 0 -1px 0 var(--focus)}',
+  '[data-current-top][data-current-bottom]{box-shadow:inset 0 1px 0 var(--focus),inset 0 -1px 0 var(--focus)}',
+].join('')
+
+// One column has the library's one number per line. The old file's goes before it: beside the new one
+// for a line that stayed, alone for one taken out.
+const TWO_NUMBERS = [
+  '[data-column-number]{padding-left:1ch}',
+  '[data-column-number]::before{content:attr(data-old-number);display:inline-block;min-width:var(--diffs-min-number-column-width,var(--diffs-min-number-column-width-default,3ch));margin-right:2ch}',
+  '[data-column-number][data-line-type=change-deletion] [data-line-number-content]{visibility:hidden}',
+].join('')
+
+function numberOldLines(root: ShadowRoot): void {
+  const old = new Map<string, string>()
+  for (const { dataset } of root.querySelectorAll<HTMLElement>('[data-line]')) {
+    const { lineIndex, lineType, line, altLine } = dataset
+    const number = lineType === 'change-deletion' ? line : altLine
+    if (lineIndex && number) old.set(lineIndex, number)
+  }
+  for (const cell of root.querySelectorAll<HTMLElement>('[data-column-number]')) {
+    const number = old.get(cell.dataset.lineIndex ?? '')
+    if (number) cell.dataset.oldNumber = number
+  }
+}
 
 /**
- * The Files pane's diff of a parsed change: unified or side by side as last chosen, a bar along each
- * changed line, the first hunk's header above, unchanged runs folded, lines selectable by their
- * numbers to mention them.
+ * The Files pane's diff of a parsed change, a bar along each changed line, unchanged runs folded,
+ * lines selectable by their numbers to mention them.
  */
 function FilesDiffImpl({
   fileDiff,
+  diffStyle,
   selected,
   onSelect,
+  onDrawn,
 }: {
   fileDiff: FileDiffMetadata
+  diffStyle: DiffStyle
   selected: SelectedLineRange | null
   onSelect: (range: SelectedLineRange | null) => void
+  /** After each time the rows were drawn, which can replace them. */
+  onDrawn: () => void
 }) {
   const dark = useDark()
   const theme = useCodeThemes()
-  const diffStyle = useDiffStyle((s) => s.style)
+  const translate = useDiffLabels()
+  const oneSided = fileDiff.type === 'new' || fileDiff.type === 'deleted'
+  const twoNumbers = !oneSided && diffStyle === 'unified'
+  // A file with one side is one color all over, which needs no bar along it.
+  const indicators = oneSided
+    ? ('none' as const)
+    : twoNumbers
+      ? ('classic' as const)
+      : ('bars' as const)
   const options = useMemo(
     () => ({
       theme,
       themeType: dark ? ('dark' as const) : ('light' as const),
       diffStyle,
       overflow: 'scroll' as const,
-      diffIndicators: 'bars' as const,
+      diffIndicators: indicators,
       hunkSeparators: 'line-info' as const,
+      // One click unfolds all the lines of a strip.
+      expansionLineCount: Number.MAX_SAFE_INTEGER,
       lineDiffType: 'word' as const,
       disableFileHeader: true,
       preferredHighlighter: 'shiki-js' as const,
       enableLineSelection: true,
       onLineSelected: onSelect,
-      unsafeCSS: TINTS_AS_GIVEN + FLAT_SEPARATOR + CODE_SPACING,
+      onPostRender: (container: HTMLElement, _: unknown, phase: PostRenderPhase) => {
+        if (phase === 'unmount') return
+        translate(container)
+        if (twoNumbers && container.shadowRoot) numberOldLines(container.shadowRoot)
+        onDrawn()
+      },
+      unsafeCSS:
+        TINTS_AS_GIVEN +
+        FLAT_SEPARATOR +
+        CODE_SPACING +
+        CURRENT_CHANGE +
+        (twoNumbers ? TWO_NUMBERS : ''),
     }),
-    [dark, theme, diffStyle, onSelect],
+    [dark, theme, diffStyle, indicators, twoNumbers, onSelect, translate, onDrawn],
   )
   const { pool, generation } = useDiffsPool()
-  const first = fileDiff.hunks[0]
   return (
     <WorkerPoolContext.Provider value={pool}>
-      {first && (
-        <div className="files-diff-hunk mt-1.5 bg-hover px-3 py-0.5 font-mono text-disabled select-none">
-          {hunkHeader(first)}
-        </div>
-      )}
       <FileDiff
         key={generation}
         fileDiff={fileDiff}
         options={options}
         selectedLines={selected}
-        className="files-diff"
+        className={fileDiff.type === 'deleted' ? 'files-diff files-diff--deleted' : 'files-diff'}
       />
     </WorkerPoolContext.Provider>
   )

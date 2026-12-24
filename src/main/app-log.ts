@@ -15,6 +15,7 @@ import {
 } from '@shared/log/process-log'
 import { createLogger } from './log'
 import { takePageLoad } from './page-load'
+import { memorySuspensionProblem } from './process-control'
 import { readPendingUpdateVersion, updaterCacheDir } from './update-cache'
 import {
   clearUpdateHandoff,
@@ -193,6 +194,8 @@ export function openAppLog(ownUserData: string | null, debug: boolean): void {
     verbose: verboseRun,
     debug: debugRun,
   })
+  const problem = memorySuspensionProblem()
+  if (problem) log.warn(`macOS may suspend Kettu when memory runs out: ${problem}`)
 }
 
 /** Remembers whether the last run ended without quitting, and marks this one as running. */

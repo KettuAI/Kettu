@@ -10,7 +10,6 @@ import {
   clearCommitBoxProblem,
   selectProjectRepository,
   setGitPaneTab,
-  setPaneGraphRepo,
   useGitStore,
   type GitPaneTab,
 } from '@renderer/stores/git'
@@ -21,7 +20,6 @@ import {
   hasSessionSidePanel,
   newSessionPanel,
   openSession,
-  openSingleTab,
   paneProjectPath,
   panelOf,
   toggleSidePane,
@@ -150,10 +148,4 @@ export function openProjectRepoInGitPane(project: Project, repoRoot: string): vo
   const panel = newSessionPanel(project.path)
   setGitPaneTab(panel, 'changes')
   toggleSidePane(panel, 'git', true)
-}
-
-/** Opens or focuses the dedicated read-only Branch Graph tab in `panel`. */
-export function openBranchGraph(panel: string, repoRoot?: string): void {
-  if (repoRoot) setPaneGraphRepo(panel, repoRoot)
-  openSingleTab(panel, 'gitGraph', { fromPanel: true })
 }

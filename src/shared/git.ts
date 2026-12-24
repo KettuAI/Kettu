@@ -1,5 +1,6 @@
 // Repository status and pull requests, as the git service in the agent host reports them.
 
+import type { MediaImageType } from './media'
 import type { Platform } from './platform'
 import type { ShownDiffEncoding } from './text-encoding'
 import {
@@ -406,6 +407,16 @@ export interface BranchGraphRef {
   kind: BranchGraphRefKind
   /** True for the currently checked-out local branch or detached HEAD. */
   current: boolean
+  /**
+   * For a `remote` ref: true when a local branch already covers it (same commit or strictly ahead),
+   * so compact history rows can omit the redundant remote badge. Absent on older hosts.
+   */
+  coveredByLocal?: boolean
+  /**
+   * For a `remote` ref: the remote name (e.g. `origin`), so single-remote rows can omit the prefix
+   * while multi-remote rows keep it. Absent on older hosts.
+   */
+  remote?: string
 }
 
 /** One commit node in a paginated repository branch graph. */
@@ -418,6 +429,11 @@ export interface BranchGraphCommit {
   authorEmail: string
   authoredAt: number
   refs: BranchGraphRef[]
+  /**
+   * True when reachable from at least one remote-tracking ref (`refs/remotes/*`).
+   * Absent on older hosts.
+   */
+  onRemote?: boolean
 }
 
 /** One page of repository commit history across branches, in topological order. */
@@ -433,6 +449,8 @@ export interface BranchGraphPage {
   hasMore: boolean
   /** Offset to pass as `skip` when loading the next page of older commits. */
   nextSkip: number
+  /** Configured remote names observed when reading this page; absent on older hosts. */
+  remotes?: string[]
 }
 
 export const GIT_GRAPH_DEFAULT_LIMIT = 80
@@ -458,6 +476,19 @@ export interface FileDiff {
   tooLargeReason?: FileDiffTooLargeReason
   /** How the text was read; an older host leaves it out. */
   encoding?: ShownDiffEncoding
+}
+
+/** One side of a picture's change, its bytes in base64. */
+export interface DiffImage {
+  mimeType: MediaImageType
+  size: number
+  data: string
+}
+
+/** The two sides of a picture's change; a side is null where the file does not exist. */
+export interface DiffImages {
+  before: DiffImage | null
+  after: DiffImage | null
 }
 
 /** A local branch, as the branch switcher lists it. */
@@ -1607,4 +1638,18 @@ export function planDefaultBranchPrSteps(
       (status.push.setUpstream || (status.upstream?.ahead ?? 0) > 0))
   if (needsPush) steps.push('push')
   return steps
+}
+
+export interface GitDiffContract {
+  // ref null: the working tree against HEAD; otherwise the commit against its first parent.
+  'git.fileDiff': {
+    params: { projectPath: string; path: string; oldPath: string | null; ref: string | null }
+    result: FileDiff
+  }
+  // Both sides of a changed picture; null when either cannot be shown. A host up to
+  // 0.1.106 has no such method.
+  'git.diffImages': {
+    params: { projectPath: string; path: string; oldPath: string | null; ref: string | null }
+    result: DiffImages | null
+  }
 }

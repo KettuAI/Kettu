@@ -131,7 +131,7 @@ export type GitDialog =
   | { kind: 'log' }
 
 /** The Git pane's pages. */
-export type GitPaneTab = 'changes' | 'commits' | 'pr'
+export type GitPaneTab = 'changes' | 'history' | 'pr'
 
 /** A project's commit box, which keeps what is typed while the pane shows another page. */
 export interface CommitBox {
@@ -275,8 +275,6 @@ export interface GitStore {
   deepScan: Record<string, ProjectDeepScanProgress>
   /** By project primary path, the repository root explicitly selected in the Git pane. */
   selectedRepo: Record<string, string>
-  /** By panel, the repository root targeted by the Branch Graph tab. */
-  paneGraphRepo: Record<string, string>
   /** By project, monotonically incremented after stash writes so open views reload the stash stack. */
   stashRevision: Record<string, number>
 }
@@ -301,7 +299,6 @@ export const useGitStore = create<GitStore>()(() => ({
   repositoriesError: {},
   deepScan: {},
   selectedRepo: {},
-  paneGraphRepo: {},
   stashRevision: {},
 }))
 
@@ -1023,15 +1020,6 @@ export async function addProjectRepository(
   await loadProjectRepositories(projectPath, { force: true })
   selectProjectRepository(projectPath, result.repositoryPath)
   return result
-}
-
-/** Records which repository root a panel's Branch Graph tab should display. */
-export function setPaneGraphRepo(panel: string, repoRoot: string | null): void {
-  useGitStore.setState((s) => ({
-    paneGraphRepo: repoRoot
-      ? { ...s.paneGraphRepo, [panel]: repoRoot }
-      : without(s.paneGraphRepo, panel),
-  }))
 }
 
 const RETRY_MS = 60_000

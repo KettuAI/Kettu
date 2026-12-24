@@ -946,10 +946,6 @@
   font-weight: var(--weight-semibold);
   color: var(--shell-ink);
 }
-.ks-family__count {
-  font-size: var(--text-caption);
-  color: var(--shell-muted);
-}
 .ks-family__activity {
   margin-left: auto;
   font-size: var(--text-caption);
