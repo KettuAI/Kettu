@@ -499,6 +499,7 @@ export class UsageLimits {
 
   /** The limits from the connection when it reads them, else from the agent's report. */
   private async readLimits(slot: Slot, force = false, probePlan = false): Promise<void> {
+    await this.host.deps.env.ready()
     const stored = storedSignInReader(slot.def.id)
     if (stored) {
       if (slot.def.id === 'codebuddy') {
