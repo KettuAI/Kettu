@@ -17,6 +17,7 @@ import {
   BlockSpacer,
   PreviewSourceSwitch,
 } from './block-frame'
+import { CodeBody } from './code-body'
 import type { BlockProps } from './code-frame'
 import { downloadText } from './download'
 import {
@@ -243,7 +244,7 @@ export default function MermaidBlock(props: BlockProps) {
         </>
       }
     >
-      <CodeBlock code={code} language="mermaid" lineNumbers />
+      <CodeBody code={code} language="mermaid" />
       {failed && (
         <p className="block-frame-error">
           {t('block.diagramFailed')}

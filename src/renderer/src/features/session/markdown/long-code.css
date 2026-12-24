@@ -1,0 +1,135 @@
+/* A long text that draws only the rows in view (long-code.tsx), in the type and with the number
+   column of a code block's own lines (.block-frame in globals.css). */
+.long-code {
+  position: relative;
+  min-width: 0;
+}
+.long-code__view {
+  position: relative;
+  max-height: 400px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overflow-anchor: none;
+  padding: 2px 0 11px;
+  outline: none;
+  font-family: var(--font-mono);
+  font-size: calc(var(--prose-size) - 2.5px + var(--code-size-offset));
+  font-variant-ligatures: none;
+  letter-spacing: calc(var(--letter-spacing-code) * 1em);
+  line-height: var(--line-height-code);
+  scrollbar-gutter: stable;
+  scrollbar-width: var(--scrollbar-width);
+}
+.long-code__view:focus-visible {
+  box-shadow: inset 0 0 0 var(--border-width-focus) var(--focus-ring-color);
+}
+.long-code:not([data-wrap]) .long-code__view {
+  overflow-x: auto;
+}
+.long-code__rows {
+  position: relative;
+}
+.long-code__row {
+  position: absolute;
+  top: 0;
+  left: 0;
+  box-sizing: border-box;
+  min-width: 100%;
+  padding: 0 14px 0 calc(28px + max(18px, var(--code-digits, 2) * 1ch));
+  white-space: pre;
+}
+.long-code__row[data-line]::before {
+  content: attr(data-line);
+  position: absolute;
+  left: 14px;
+  width: max(18px, var(--code-digits, 2) * 1ch);
+  color: var(--syntax-comment);
+  text-align: right;
+  opacity: 0.72;
+  user-select: none;
+  -webkit-user-select: none;
+}
+/* Holds a row's height where the line is empty. */
+.long-code__row:empty::after {
+  content: '\200b';
+}
+.long-code__probe {
+  visibility: hidden;
+  pointer-events: none;
+}
+.long-code__cut {
+  max-width: 100%;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  color: var(--text-tertiary);
+  font: inherit;
+  text-overflow: ellipsis;
+  outline: none;
+  user-select: none;
+  -webkit-user-select: none;
+  &:hover {
+    color: var(--text-primary);
+  }
+  &:focus-visible {
+    box-shadow: inset 0 0 0 var(--border-width-focus) var(--focus-ring-color);
+  }
+}
+
+.long-code__find {
+  display: flex;
+  align-items: center;
+  gap: calc(2px * var(--spacing-scale));
+  padding: 2px calc(8px * var(--spacing-scale)) 6px calc(14px * var(--spacing-scale));
+  font-family: var(--font-sans);
+}
+.long-code__find > svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  margin-right: 4px;
+  color: var(--text-tertiary);
+}
+.long-code__find input {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--text-small);
+  outline: none;
+  &::placeholder {
+    color: var(--text-placeholder);
+  }
+}
+.long-code__count {
+  padding: 0 4px;
+  color: var(--text-tertiary);
+  font-size: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.long-code__count[data-none] {
+  color: var(--danger);
+}
+:root::highlight(code-find-match) {
+  background-color: var(--mark);
+}
+:root::highlight(code-find-current) {
+  background-color: color-mix(in srgb, var(--attention-dot) 45%, transparent);
+}
+
+/* In a tool call's section it has no frame, as its other code (tool-calls.css). */
+.ks-thread .ui-tcc__sections .long-code__view {
+  padding: 0;
+  font-size: var(--code-size);
+  line-height: var(--code-line-height);
+}
+.ks-thread .ui-tcc__sections .long-code__row {
+  padding: 0 0 0 calc(14px + max(18px, var(--code-digits, 2) * 1ch));
+}
+.ks-thread .ui-tcc__sections .long-code__row[data-line]::before {
+  left: 0;
+  color: var(--ui-tcc-faint);
+}
+.ks-thread .ui-tcc__sections .long-code__find {
+  padding-inline: 0;
+}
