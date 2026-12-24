@@ -1,10 +1,11 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ADD_CANCELLED, type MarketSkill } from '@shared/marketplace'
 import { blobSha } from './github-tree'
 import type { SkillRepositorySpec } from './skill-catalog'
+import type { LogFn } from '../storage'
 import type { DiskSpace } from './skill-download'
 import { MarketSkillsService, skillsCatalogFile } from './skills'
 
@@ -85,9 +86,12 @@ function github(commits: Record<string, Files>, sizes: Record<string, number> = 
 
 function makeService(
   fetcher: typeof fetch,
-  { kept = [], space }: { kept?: MarketSkill[]; space?: DiskSpace } = {},
+  {
+    kept = [],
+    space,
+    log = () => {},
+  }: { kept?: MarketSkill[]; space?: DiskSpace; log?: LogFn } = {},
 ) {
-  const log = () => {}
   return new MarketSkillsService({
     userDataPath: root,
     file: skillsCatalogFile(root, log),
@@ -250,5 +254,65 @@ describe('a skill downloaded by folder', () => {
     const added = await service.add({ kind: 'github', url })
     expect(await names(service.managedSkillDir(added))).toHaveLength(13)
     expect(await readdir(market('downloads'))).toEqual([])
+  })
+
+  describe('whose list of files is damaged', () => {
+    const list = async (): Promise<string> => {
+      const folder = market('catalog')
+      const found = (await names(folder)).filter((name) => name.endsWith('alpha.files.json'))
+      expect(found).toHaveLength(1)
+      return path.join(folder, found[0]!)
+    }
+
+    it.each([
+      ['cut off', '[{"path":"SKILL.md","sh'],
+      ['empty', ''],
+      ['no list', '{"path":"SKILL.md"}'],
+      ['a list of something else', '[{"path":"SKILL.md"}]'],
+    ])('installs all of it though the commit is the same: %s', async (_, damaged) => {
+      const { fetcher } = github({ [COMMIT_A]: alpha(parts(3)) })
+      const warnings: string[] = []
+      const service = makeService(fetcher, { log: (_level, message) => warnings.push(message) })
+      await service.skills()
+      await writeFile(await list(), damaged)
+      const skill = await add(service)
+      expect(await names(service.managedSkillDir(skill))).toEqual([
+        'SKILL.md',
+        'assets/0.txt',
+        'assets/1.txt',
+        'assets/2.txt',
+      ])
+      expect(warnings.filter((message) => message.includes(ID))).toHaveLength(1)
+    })
+
+    it('shows all of it on its page, and is repaired by a refresh too', async () => {
+      const { fetcher } = github({ [COMMIT_A]: alpha(parts(1)) })
+      const service = makeService(fetcher)
+      await service.skills()
+      await writeFile(await list(), '[')
+      await service.skills(true)
+      expect(JSON.parse(await readFile(await list(), 'utf8'))).toHaveLength(2)
+      await writeFile(await list(), '[')
+      const page = await service.skillFiles({ id: ID })
+      expect(page.files.map((file) => file.path)).toEqual(['assets/0.txt', 'SKILL.md'])
+    })
+
+    it('installs nothing of it while the repository cannot be read', async () => {
+      const { fetcher } = github({ [COMMIT_A]: alpha(parts(1)) })
+      let offline = false
+      const service = makeService((...args) =>
+        offline ? Promise.reject(new Error('offline')) : fetcher(...args),
+      )
+      await service.skills()
+      await writeFile(await list(), '[')
+      offline = true
+      await expect(add(service)).rejects.toThrow('offline')
+      expect(await names(market('skills'))).toEqual([])
+      expect((await service.skillFiles({ id: ID })).files.map((file) => file.path)).toEqual([
+        'SKILL.md',
+      ])
+      offline = false
+      expect((await add(service)).name).toBe('alpha')
+    })
   })
 })

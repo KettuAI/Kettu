@@ -766,6 +766,11 @@ function exportedChecksum(
   return Object.hasOwn(items, itemId) ? computeSyncChecksum(items[itemId]) : null
 }
 
+/** Names a value among the local changes. No value is a state of its own, unlike `null`. */
+function changeName(value: unknown): string {
+  return value === undefined ? 'no value' : computeSyncChecksum(value)
+}
+
 /** Whether a tracked local item never matched the cloud's, so only this device has it. */
 function isNeverSynced(entry: PersistedItemState | undefined): boolean {
   if (!entry) return true
@@ -2290,6 +2295,7 @@ export class ConfigSyncManager {
           itemKey(item.domain, item.itemId),
         ),
       )
+      this.settleOldDeletes(draftState, exportedLocal, unsyncedKeyOwners, now)
 
       const applyBatch: SyncApplyBatch = { settings: {}, upserts: [], deletes: [] }
       const preDeleteEntries = new Map<string, PersistedItemState>()
@@ -2896,6 +2902,8 @@ export class ConfigSyncManager {
             }
             if (
               shouldRetryDelete &&
+              // What cannot be exported is in no snapshot either.
+              !unexportedKeys.has(key) &&
               !batchUpsertKeys.has(key) &&
               !batchDeleteKeys.has(key) &&
               this.isItemEnabled(domain, entry.record.itemId) &&
@@ -3428,7 +3436,7 @@ export class ConfigSyncManager {
         ...[...this.reconcileLocalSettings(exported.settings, now, state)].flatMap((group) =>
           Object.entries(state.settingsGroups[group]!.fields).map(([key, { value }]) => [
             key,
-            computeSyncChecksum(value),
+            changeName(value),
           ]),
         ),
         ...[...this.reconcileLocalCollections(exported, now, state, owner)].map((key) => [
@@ -3442,7 +3450,7 @@ export class ConfigSyncManager {
         ...Object.values(state.settingsGroups).flatMap(({ fields, pendingApplyFields }) =>
           Object.keys(pendingApplyFields ?? {})
             .filter((key) => !sameValue(fields[key]?.value, exported.settings[key]))
-            .map((key) => [key, computeSyncChecksum(exported.settings[key])]),
+            .map((key) => [key, changeName(exported.settings[key])]),
         ),
       ]
       return changes.length > 0 ? computeSyncChecksum(changes) : null
@@ -3702,7 +3710,11 @@ export class ConfigSyncManager {
           // A remote delete tombstone has not been applied locally yet: never treat the
           // undeleted local copy as recreated or upload it to resurrect the deleted item.
           // Content the deletion was not about is the user's own, which a retry must not delete.
-          if (existing.pendingLocalChecksum !== checksum) {
+          // Without a checksum nothing tells: `settleOldDeletes` decides.
+          if (
+            existing.pendingLocalChecksum !== undefined &&
+            existing.pendingLocalChecksum !== checksum
+          ) {
             this.holdUnsyncedLocal(state, key, value, now)
           }
           continue
@@ -3810,6 +3822,30 @@ export class ConfigSyncManager {
     }
 
     return dirtyKeys
+  }
+
+  /**
+   * Settles the deletions that 0.1.94 and earlier left waiting without the checksum of the local
+   * item. They are tried again after a snapshot, and what is changed from now on is noticed. A
+   * snapshot leaves keys out, so the user is asked about an item that is one or takes one along.
+   */
+  private settleOldDeletes(
+    state: PersistedSyncState,
+    exported: ExportedSyncItems,
+    keyOwners: ReadonlySet<string>,
+    now: number,
+  ): void {
+    for (const [key, entry] of Object.entries(state.items)) {
+      const { domain, itemId } = entry.record
+      if (!entry.pendingDeleteApply || entry.pendingLocalChecksum !== undefined) continue
+      if (domain === 'settings' || !this.isItemEnabled(domain, itemId)) continue
+      if (entry.conflictHold || this.hasUnresolvedConflict(domain, itemId, state)) continue
+      const checksum = exportedChecksum(exported, domain, itemId)
+      if (checksum === null) continue
+      if (domain === 'secrets' || keyOwners.has(key)) {
+        this.holdUnsyncedLocal(state, key, exported[domain][itemId], now)
+      } else entry.pendingLocalChecksum = checksum
+    }
   }
 
   /** Turns a pending apply or delete into a conflict because the local item changed meanwhile. */

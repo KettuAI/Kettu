@@ -1573,6 +1573,8 @@ export interface EnvironmentInfo {
   resolvedAt: number | null
   durationMs: number | null
   warning: string | null // why it fell back, or a note such as the Windows PATH hint
+  /** The last read failed, for the reason in `warning`. Hosts before 0.1.104 leave it out. */
+  readFailed?: boolean
   nodeVersion: string | null
   npmPath: string | null
 }

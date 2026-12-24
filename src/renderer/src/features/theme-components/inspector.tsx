@@ -1,7 +1,14 @@
 // Looking over the interface: what each part is called, whose drawing it is, what a template of it
 // is given, and Kettu's template to start from. It works on the running app, menus included.
 
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  useEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type ReactNode,
+  type SetStateAction,
+} from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { Cancel01Icon } from '@hugeicons/core-free-icons'
@@ -61,24 +68,39 @@ function useNames(): (element: Element) => string {
   }
 }
 
-/** A frame that stays on its element while the page scrolls or moves. */
-function Frame({ of, picked = false }: { of: Element; picked?: boolean }) {
+/** A frame that stays on its element while the page scrolls or moves, and goes when that goes. */
+function Frame({
+  of,
+  picked = false,
+  setElement,
+}: {
+  of: Element
+  picked?: boolean
+  setElement: Dispatch<SetStateAction<Element | null>>
+}) {
   const ref = useRef<HTMLDivElement>(null)
   const nameOf = useNames()
   useEffect(() => {
     let frame = 0
     const follow = (): void => {
+      if (!of.isConnected) {
+        setElement((now) => (now === of ? null : now))
+        return
+      }
+      // Off the app's beat: it has to keep up with the page, and only runs while a part is marked.
       frame = requestAnimationFrame(follow)
       const { left, top, width, height } = boxOf(of)
       const style = ref.current!.style
       style.transform = `translate(${left}px, ${top}px)`
       style.width = `${width}px`
       style.height = `${height}px`
+      // Still in the page but not shown, it has no place to be marked.
+      style.visibility = width > 0 && height > 0 ? '' : 'hidden'
       ref.current!.toggleAttribute('data-below', top < 24)
     }
     follow()
     return () => cancelAnimationFrame(frame)
-  }, [of])
+  }, [of, setElement])
   return (
     <div ref={ref} className="kc-inspect__frame" data-picked={picked || undefined}>
       {!picked && (
@@ -252,7 +274,9 @@ export default function ComponentInspector() {
     }
     const key = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape') return
-      stop(event)
+      // From the panel too: what is open under it stays open.
+      event.preventDefault()
+      event.stopImmediatePropagation()
       setInspecting(false)
     }
     const away = new AbortController()
@@ -269,8 +293,8 @@ export default function ComponentInspector() {
   const shown = picked?.isConnected ? picked : null
   return createPortal(
     <div data-kc-inspector="" className="kc-inspect">
-      {shownOver && <Frame of={shownOver} />}
-      {shown && <Frame of={shown} picked />}
+      {shownOver && <Frame of={shownOver} setElement={setOver} />}
+      {shown && <Frame of={shown} picked setElement={setPicked} />}
       <div
         className="kc-inspect__panel"
         data-left={atLeft || undefined}

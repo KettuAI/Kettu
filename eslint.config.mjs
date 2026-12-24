@@ -143,6 +143,13 @@ export default defineConfig([
     },
   },
   {
+    // Loops and clocks on frames of their own have the window drawn far more often than one beat does.
+    files: ['src/renderer/**/*.{ts,tsx}'],
+    ignores: ['**/*.test.{ts,tsx}', 'src/renderer/src/viewers/**'],
+    plugins: { kettu },
+    rules: { 'kettu/one-beat': 'error' },
+  },
+  {
     // A failed host request rejects with a plain object, so its text comes from errorMessage. The
     // files left out meet only errors of their own work: workers, which cannot load it, the diagram
     // and image renderers, and the smoke tests' console.
@@ -178,14 +185,12 @@ export default defineConfig([
     rules: { 'kettu/no-replacement-text': 'error' },
   },
   {
-    // The host's, the daemon's and the remote host's requests take the proxy from one place each,
-    // the last from src/remote-host/network.ts. The files left out
+    // The host's and the daemon's requests take the proxy from one place each. The files left out
     // are that place and what it is made of: the proxy's own check, and the transports that are
     // handed the way out.
-    files: ['src/agent-host/**/*.ts', 'src/daemon/**/*.ts', 'src/remote-host/**/*.ts'],
+    files: ['src/agent-host/**/*.ts', 'src/daemon/**/*.ts'],
     ignores: [
       '**/*.test.ts',
-      'src/remote-host/{network,proxy-tunnel,relay-net}.ts',
       'src/agent-host/testing/**',
       'src/agent-host/network.ts',
       'src/agent-host/proxy-{fetch,resolve,health}.ts',

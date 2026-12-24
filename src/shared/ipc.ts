@@ -180,6 +180,7 @@ import type {
   TrayTarget,
   TrayWidgetItem,
 } from './tray'
+import type { CaretPart } from './caret-blink'
 import type { CrashInvokes, CrashSends, GraphicsApi } from './crashes'
 import type { WindowMainKind, WindowSideKind } from './window-content'
 import type {
@@ -460,8 +461,8 @@ export type AppIconBundleStatus =
 export interface IpcInvokeContract
   extends screens.ScreenWindowInvokes, unread.UnreadFilesInvokes, SharingPageInvokes, CrashInvokes {
   'app:get-info': { args: []; result: AppInfo }
-  /** Whether the user is at the computer and the calling window is the one they look at. */
   'app:user-at-window': { args: []; result: boolean }
+  'caret:usual-blink': { args: []; result: number | null }
   'app:default-browser': { args: []; result: DefaultBrowser }
   'app:dock-icon-status': { args: []; result: AppIconDockStatus }
   'app:bundle-icon-status': { args: []; result: AppIconBundleStatus }
@@ -1422,7 +1423,7 @@ export interface WebLockApi {
 }
 
 /** API the preload script exposes to the renderer as `window.kettu`. */
-export interface KettuApi extends screens.ScreenWindowsPart, unread.UnreadFilesPart {
+export interface KettuApi extends screens.ScreenWindowsPart, unread.UnreadFilesPart, CaretPart {
   /** The system of the device the page runs on, which picks the shortcuts' modifier. */
   platform: Platform
   /** The desktop app's window, or the web client in a browser, which has no main process. */

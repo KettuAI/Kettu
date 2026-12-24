@@ -8,6 +8,7 @@ export const SCENARIOS = [
   'parallel-permissions',
   'cancel',
   'long-turn',
+  'quiet-turn',
   'crash',
   'error',
   'auth-required',
@@ -69,6 +70,9 @@ export const SCENARIO_DESCRIPTIONS: Record<ScenarioName, { description: string; 
   cancel: { description: 'A long turn that honors cancellation', hint: '--ignore-cancel' },
   'long-turn': {
     description: 'Thinks, reads, runs commands and edits until you cancel, as the context grows',
+  },
+  'quiet-turn': {
+    description: 'One command that runs until you cancel the turn, with nothing new coming in',
   },
   crash: { description: 'Exits mid-turn with a non-zero code', hint: '--code <n> --silent' },
   error: {

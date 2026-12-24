@@ -4,7 +4,7 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { ToolCallGroup } from '@renderer/components/affect/tool-call-card'
 import { cn } from '@renderer/lib/utils'
 import { useFindRevealGroupNonce } from '@renderer/stores/find'
-import { useThreadsStore } from '@renderer/stores/threads'
+import { isFresh, useThreadsStore } from '@renderer/stores/threads'
 import { useEntryAnimation } from '../use-thread'
 import { groupLabel, toolStep } from './helpers'
 import { RowThumbs } from './row-thumbs'
@@ -64,8 +64,9 @@ export const ToolGroup = memo(function ToolGroup({
       open={open}
       onOpenChange={onOpenChange}
     >
-      {tools.map((entry) => {
+      {tools.map((entry, index) => {
         const step = stepFacts(sessionId, entry)
+        const next = tools[index + 1]
         if (!step) return null
         const { glyph, ...facts } = step
         const icon = <Icon icon={glyph} size={14} />
@@ -80,6 +81,7 @@ export const ToolGroup = memo(function ToolGroup({
             projectPath={projectPath}
             labels={labels}
             rail
+            leads={next !== undefined && isFresh(sessionId, next.id)}
           />
         )
       })}

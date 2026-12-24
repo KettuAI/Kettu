@@ -17,6 +17,7 @@ import { useBotWorkReadOnly } from '@renderer/stores/bots'
 import { retrySession } from '@renderer/app/actions'
 import { onAppEvent } from '@renderer/app/events'
 import { SurfaceLight } from '@renderer/components/control/surface-light'
+import { PausedTitle } from '@renderer/components/paused-title'
 import { useToastFloor } from '@renderer/components/ui/toast'
 import {
   BotGrantedFoldersContext,
@@ -106,6 +107,7 @@ import { Thread } from './thread'
 import { ThreadWidthGrips } from './thread-width-grips'
 import { awaitsAnswer } from './turn-phase'
 import { useSessionView } from './use-thread'
+import { useWaitingPause } from './use-waiting-pause'
 import { firstWaiting, pressWaitingCard } from './waiting-card'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { WorktreeGoneComposer, WorktreeState } from './worktree/worktree-state'
@@ -373,6 +375,7 @@ function SessionBody({
   const composerGutterRef = useRef<HTMLDivElement>(null)
   useToastFloor('composer', composerGutterRef, focused)
   usePermissionKeys(sessionId, focused, sessionRootRef)
+  const waitingPause = useWaitingPause(sessionId, sessionRootRef)
   useEffect(
     () =>
       onAppEvent((event) => {
@@ -594,10 +597,14 @@ function SessionBody({
 
   return (
     <LinkSessionContext value={sessionId}>
+      {/* Its size never comes from what it holds, so a change in the thread is laid out from here and
+          not from the window down. Once the board's width had been read in container units, that
+          restyled the whole thread for every word that changed. */}
       <div
         ref={sessionRootRef}
-        className="ks-session relative flex h-full min-h-0 flex-col"
+        className="ks-session relative flex h-full min-h-0 flex-col [contain:size_layout]"
         {...drop.handlers}
+        {...waitingPause.handlers}
       >
         {header !== undefined ? (
           header
@@ -748,6 +755,7 @@ function SessionBody({
           )}
         </AnimatePresence>
         <Announcer summary={summary} name={name} />
+        <PausedTitle pause={waitingPause.keys} />
       </div>
     </LinkSessionContext>
   )
@@ -829,7 +837,7 @@ function usePermissionKeys(
       ) {
         return
       }
-      if (pressWaitingCard(sessionId, confirm ? 'confirm' : enter ? 'enter' : n)) {
+      if (pressWaitingCard(sessionId, confirm ? 'confirm' : enter ? 'enter' : n, false)) {
         event.preventDefault()
       }
     }
@@ -873,7 +881,7 @@ function useEscapeToCancel({
       if (isEditable(target)) return
       if (firstWaiting(sessionId)) {
         event.preventDefault()
-        pressWaitingCard(sessionId, 'escape')
+        pressWaitingCard(sessionId, 'escape', event.repeat)
         return
       }
       // One Escape does one thing: this one is not also taken as leaving the sidebar's Activity.

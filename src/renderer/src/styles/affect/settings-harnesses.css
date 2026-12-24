@@ -154,6 +154,13 @@
   align-items: center;
   gap: var(--space-2);
 }
+:is(.kettu-settings, .kettu-sd) .k-env__done {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--success);
+  white-space: nowrap;
+}
 :is(.kettu-settings, .kettu-sd) .k-pathline {
   display: flex;
   min-width: 0;

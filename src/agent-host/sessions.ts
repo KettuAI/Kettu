@@ -59,7 +59,6 @@ import type {
   PreviewImportableParams,
   SessionImportBatchParams,
   SessionImportBatchResult,
-  SessionImportParams,
   SessionImportPreview,
 } from '@shared/session-import'
 import type { ImportedLookupMatch } from './session-import/discovery-service'
@@ -403,6 +402,7 @@ import {
   replySummary,
   requestText,
   turnEndedSoundScenario,
+  workRequestNotice,
 } from './attention'
 import type { InboxSessionMeta } from './inbox/auto-report'
 import { riskyRequest } from './command-safety'
@@ -1039,13 +1039,14 @@ import { Sends } from './sends'
 import { SESSION_CREATE_SCOPE } from '@shared/pending-send'
 import { withoutIdleActivity } from './sessions/activity-time'
 import { ImportTimes } from './sessions/import-times'
+import { ImportTitles } from './sessions/import-titles'
 import { Replays, ReplayStopped, unlessStopped, type BeforeReplay } from './sessions/replays'
 import { SideQuestions } from './sessions/side-questions'
 import { BotLevels } from './sessions/bot-levels'
 import { droppedNotice, planBotTurn, type BotTurnPlan } from './sessions/bot-turn-plan'
 import { holdWithoutSession, pluginHold, routineHoldOfTurn } from './sessions/routine-holds'
 import { assertHeldToRead, assertReadHold, assertRunHold } from './sessions/read-hold'
-import { SessionImports } from './sessions/imports'
+import { SessionImports, type TitledImportParams } from './sessions/imports'
 import { MovedBotChats, refuseMovedChat, type LeavingBotChats } from './sessions/moved-bot-chats'
 import { DecisionCards } from './sessions/decision-cards'
 import {
@@ -1469,6 +1470,7 @@ export class SessionManager {
   private promptPrefixSweepPending = false
   private readonly sideQuestions: SideQuestions
   private readonly importTimes: ImportTimes
+  readonly importTitles: ImportTitles
   private readonly replays: Replays
   private readonly roundBreaks = new RoundBreaks({
     now: () => this.now(),
@@ -1479,7 +1481,7 @@ export class SessionManager {
   private readonly outsideTurns: OutsideTurns
   /** What plugins do with sessions. */
   readonly steering: PluginSteering
-  private readonly followedBrowser: FollowedBrowser
+  readonly followedBrowser: FollowedBrowser
   private readonly pluginRequests: PluginRequests
   readonly pluginRouting: PluginRouting
   private toolPlugins = false
@@ -1918,14 +1920,16 @@ export class SessionManager {
       workHold: (family) => this.familyWorkHold(family),
     })
     this.sends = new Sends(deps.sends ?? null, () => this.now())
-    this.importTimes = new ImportTimes({
+    const importedSessions = {
       deps: this.deps,
       records: this.records,
       live: this.live,
-      update: (live, changes) => this.update(live, changes),
-      saveIndex: (sessionId) => this.saveIndex(sessionId),
-      touch: (sessionId) => this.touch(sessionId),
-    })
+      update: (live: Live, changes: Partial<SessionView>) => this.update(live, changes),
+      saveIndex: (sessionId: string) => this.saveIndex(sessionId),
+      touch: (sessionId: string) => this.touch(sessionId),
+    }
+    this.importTimes = new ImportTimes(importedSessions)
+    this.importTitles = new ImportTitles({ ...importedSessions, stopped: () => this.stopped })
     this.replays = new Replays({
       deps: this.deps,
       records: this.records,
@@ -2006,7 +2010,7 @@ export class SessionManager {
         return page === null ? null : this.recordOf(page)
       },
       cameThroughChannel: (id) => this.cameThroughChannel(id),
-      browserInUse: (id) => this.deps.browserInUse?.(id) ?? null,
+      deps: this.deps,
     })
     this.steering = new PluginSteering({
       deps: this.deps,
@@ -2259,7 +2263,7 @@ export class SessionManager {
   }
 
   /** Whether the list is known in part only, so what no session refers to may still be needed. */
-  private get listIncomplete(): boolean {
+  get listIncomplete(): boolean {
     return this.deps.file.readOnly || this.deps.file.unreadable?.any === true
   }
 
@@ -2379,7 +2383,7 @@ export class SessionManager {
   /** Who sent the session's latest interactive turn, which its browser calls go to; null for none in memory. */
   browserSender(sessionId: string): TurnSender | null {
     const live = this.live.get(sessionId)
-    return live?.sender ?? live?.lastBrowserSender ?? live?.followedBrowser ?? null
+    return live ? (live.sender ?? live.lastBrowserSender ?? this.followedBrowser.by(live)) : null
   }
 
   /** The project of the session whose page a browser call drives, or null when it has none. */
@@ -8395,34 +8399,15 @@ export class SessionManager {
     this.persist(live)
     this.updateBadge()
     const permission = draft.permission!
-    // 复用全站统一的 allowOnceOption 安全护栏，避免对表单/提问/计划/多行高危命令发出无效快捷审批按钮导致点击失败卡住。
-    const toolForNotice: ToolEntry | undefined =
-      permission.plan || permission.questions || permission.elicitation
-        ? undefined
-        : {
-            kind: 'tool',
-            id: entryId,
-            title: draft.toolTitle,
-            toolKind: draft.toolKind,
-            status: 'pending',
-            locations: draft.locations,
-            content: [],
-            ...(draft.rawInput !== undefined ? { rawInput: draft.rawInput } : {}),
-            permission,
-            permissionResult: null,
-          }
-    const allowOptionId = allowOnceOption(toolForNotice, permission.options)
-    const allow = allowOptionId ? permission.options.find((o) => o.id === allowOptionId) : undefined
-    const deny = permission.options.find((o) => o.kind === 'reject_once')
-    const body =
-      permission.questions && permission.questions.length > 0 && permission.questions[0]!.question
-        ? permission.questions[0]!.question
-        : draft.toolTitle || draft.workSessionTitle
-    this.deps.events.attention(live.id, 'permission', this.titleOf(live), body, {
-      id: requestId,
-      ...(allow ? { allow: { optionId: allow.id, name: allow.name } } : {}),
-      ...(allow && deny ? { deny: { optionId: deny.id, name: deny.name } } : {}),
-    })
+    const work = this.records.get(draft.workSessionId)
+    const notice = workRequestNotice(draft, permission, work ? workDir(work) : '')
+    this.deps.events.attention(
+      live.id,
+      'permission',
+      this.titleOf(live),
+      notice.body,
+      notice.request,
+    )
     return entryId
   }
 
@@ -38503,26 +38488,23 @@ export class SessionManager {
         this.deps.routine?.current?.waiting(
           live.id,
           true,
-          tool ? tool.title : t('attention.permission'),
+          requestText(tool, workDir(live.record), request.questions),
         )
       } else if (live.record.origin === 'task' && this.deps.task?.current) {
         // A step's request needs the user as its task does, which says so once.
         this.deps.task.current.waiting(live.id, true)
       } else if (live.record.origin !== 'bot_work') {
-        const optionId = allowOnceOption(tool, options)
+        const folder = workDir(live.record)
+        const optionId = allowOnceOption(tool, options, folder)
         const allow = options.find((option) => option.id === optionId)
         const deny = options.find((option) => option.kind === 'reject_once')
-        const quick = liveQuickOptions(tool, options, request.questions, risky)
+        const quick = liveQuickOptions(tool, options, request.questions, risky, folder)
         const diff = permissionDiffCounts(tool)
-        const body =
-          request.questions && request.questions.length > 0 && request.questions[0]!.question
-            ? request.questions[0]!.question
-            : requestText(tool, workDir(live.record))
         this.deps.events.attention(
           live.id,
           'permission',
           this.titleOf(live),
-          body,
+          requestText(tool, folder, request.questions),
           {
             id: requestId,
             ...(allow ? { allow: { optionId: allow.id, name: allow.name } } : {}),
@@ -46448,7 +46430,7 @@ export class SessionManager {
     return this.imports.listImportable(agentId, projectPath, cursor, allFolders)
   }
 
-  importSession(params: SessionImportParams): Promise<SessionSummary> {
+  importSession(params: TitledImportParams): Promise<SessionSummary> {
     return this.imports.importSession(params)
   }
 

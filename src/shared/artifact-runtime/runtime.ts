@@ -1601,7 +1601,9 @@ export function start(config: RuntimeConfig): void {
   window.addEventListener(BOOK_REPORT_EVENT, passReport('book'))
 
   // Keys the viewer steps with, once the user clicked into the page; typing in a field keeps them,
-  // as does an element of the page marked data-kettu-keys, such as a selection it moves by keys.
+  // as does an element of the page marked data-kettu-keys, such as a selection it moves by keys. A
+  // page marked data-kettu-mode-keys takes no typing though its focus rests in an editable element,
+  // as in a sheet that is only looked at, so the mode keys go on from there.
   window.addEventListener(
     'keydown',
     (event) => {
@@ -1615,12 +1617,12 @@ export function start(config: RuntimeConfig): void {
       const key = mode ?? (passKeys ? PAGE_KEYS.find((k) => k === pressed) : undefined)
       if (!key) return
       const target = event.target as HTMLElement | null
-      if (
-        target?.closest?.(
-          'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [data-kettu-keys]',
-        )
-      ) {
-        return
+      if (target?.closest?.('input, textarea, select, [data-kettu-keys]')) return
+      if (target?.closest?.('[contenteditable]:not([contenteditable="false"])')) {
+        if (!mode || !target.closest('[data-kettu-mode-keys]')) return
+        // Or the element would take the letter as well.
+        event.preventDefault()
+        event.stopImmediatePropagation()
       }
       const message: Message = {
         v: RUNTIME_VERSION,

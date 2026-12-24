@@ -149,6 +149,33 @@ describe('replacing a synced custom skill', () => {
     await sync(service, 'Three.')
     expect(await skillText(dir)).toBe(text('Three.'))
   })
+
+  it('deletes a skill once the change under way is done, and leaves nothing of it', async () => {
+    const service = makeService()
+    const last = intoPlace(path.dirname(await sync(service, 'One.')))
+    let left = 2
+    const swapping = new Promise<void>((resolve) => {
+      refuse.when = (from, to) => {
+        if (!last(from, to)) return false
+        resolve()
+        return left-- > 0
+      }
+    })
+    const change = sync(service, 'Two.')
+    await swapping
+    expect(await service.syncDeleteCustomSkill('local:alpha')).toBe(true)
+    await change
+    expect(await readdir(market('skills'))).toEqual([])
+  })
+
+  it('deletes a skill whose failed change still cannot be put back', async () => {
+    const service = makeService()
+    const folder = path.dirname(await sync(service, 'One.'))
+    refuse.when = (_, to) => to === folder
+    await expect(sync(service, 'Two.')).rejects.toThrow()
+    expect(await service.syncDeleteCustomSkill('local:alpha')).toBe(true)
+    expect(await readdir(market('skills'))).toEqual([])
+  })
 })
 
 describe('a Marketplace skill whose update was cut off', () => {

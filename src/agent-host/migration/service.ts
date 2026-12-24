@@ -50,11 +50,7 @@ import {
   type ProjectScript,
 } from '@shared/project-scripts'
 import type { RoutineDraft, RoutineView } from '@shared/routines'
-import type {
-  ImportReplicaTurn,
-  SessionImportParams,
-  SessionImportTier,
-} from '@shared/session-import'
+import type { ImportReplicaTurn, SessionImportTier } from '@shared/session-import'
 import type { Project, SessionSummary } from '@shared/agent-host'
 import { configLocations } from '../agent-details'
 import { notFound } from '../errors'
@@ -63,6 +59,7 @@ import { t } from '../i18n'
 import { cut, hasEntryHeader, parseEntry } from '../memory/entry-file'
 import { canonicalPath, normalizeLocalPath, pathKey } from '../paths'
 import { canonicalizeConfigDir, primaryConfigDirFor } from '../session-import/config-dirs'
+import type { TitledImportParams } from '../sessions/imports'
 import { detectExternalWorkbenches } from './detect'
 import { MigratorRunner } from './migrator-runner'
 import {
@@ -100,7 +97,7 @@ export interface MigrationServiceDeps {
     nativeSessionId: string
     remoteSessionId?: string | null
   }) => { sessionId: string; projectPath: string } | null
-  importSession: (params: SessionImportParams) => Promise<SessionSummary>
+  importSession: (params: TitledImportParams) => Promise<SessionSummary>
   /** Reads a session's turns, read-only, from the files its harness keeps in `configDir`. */
   readSessionTurns?: (source: {
     harnessId: HarnessId
@@ -786,7 +783,7 @@ export class MigrationService {
           }
         }
 
-        const importParams: SessionImportParams = {
+        const importParams: TitledImportParams = {
           agentId: target.agentId,
           acpSessionId: target.importId,
           projectPath: rootExists ? session.projectRoot : session.cwd,
@@ -794,6 +791,7 @@ export class MigrationService {
           ...(target.sourceHarness ? { sourceHarnessId: target.sourceHarness } : {}),
           ...(target.configDir !== null ? { configDir: target.configDir } : {}),
           tier: effectiveTier,
+          ...(session.title ? { title: session.title } : {}),
           autoAddProject: options.importProjects,
           ...(session.externalWorktree ? { externalWorktree: true } : {}),
           ...(effectiveTier === 'replica'

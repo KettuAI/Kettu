@@ -1,3 +1,4 @@
+import { BEAT_MS } from '@renderer/lib/beat'
 import type { TurnPhase } from './turn-phase'
 
 export type RunningPhase = Exclude<TurnPhase['phase'], 'approval' | 'question'>
@@ -134,11 +135,6 @@ export const BY_PHASE: Record<RunningPhase, DotPattern> = {
 /** The grid's cells by row, as [x, y]. */
 export const CELLS = [0, 1, 2].flatMap((y) => [0, 1, 2].map((x) => [x, y] as const))
 
-export interface DotAnimation {
-  keyframes: Keyframe[]
-  timing: KeyframeAnimationOptions
-}
-
 /** 静止状态下圆点的默认透明度，与 globals.css 中 [data-turn-dots] > span 保持一致。 */
 export const DOT_REST_OPACITY = 0.22
 
@@ -147,7 +143,7 @@ export const DOT_REST_OPACITY = 0.22
  * 处于 15–20fps 顺滑区间且整除 chase(120/960ms)、fetch/compact(1200ms)、read(1500ms)、write(1800ms)，
  * 在 macOS 100Hz/120Hz 高刷屏上可大幅降低帧提交频率与 GPU/WindowServer 合成负载。
  */
-export const DOT_FRAME_INTERVAL_MS = 60
+export const DOT_FRAME_INTERVAL_MS = BEAT_MS
 
 type DotEasing = 'linear' | 'ease-in-out'
 
@@ -264,28 +260,5 @@ export function sampleDotOpacities(
     if (!cell.stops) return null
     const progress = (((phase + (1 - cell.at)) % 1) + 1) % 1
     return sampleStops(cell.stops, progress, compiled.easing)
-  })
-}
-
-/**
- * Each cell's animation in the pattern, in CELLS order, or null for a still dot. `slower` stretches
- * the loop by that factor. The easing applies to each step between keyframes, as a CSS animation's
- * timing function does.
- */
-export function turnDotAnimations(name: DotPattern, slower = 1): (DotAnimation | null)[] {
-  const pattern: Pattern = PATTERNS[name]
-  const ms = pattern.ms * normalizeSlower(slower)
-  return CELLS.map(([x, y]) => {
-    const dot = pattern.dot(x, y)
-    if (!dot.name) return null
-    return {
-      keyframes: KEYFRAMES[dot.name].map(([offset, opacity]) => ({
-        offset,
-        opacity,
-        easing: pattern.easing,
-      })),
-      // A negative delay starts the dot partway into the loop, so every dot is in step at once.
-      timing: { duration: ms, delay: Math.round((dot.at - 1) * ms), iterations: Infinity },
-    }
   })
 }
