@@ -14,6 +14,7 @@ const SESSION = 'long'
 const STEPS = 10 * BLOCK_STEPS
 const ROW_PX = 30
 
+const observer = Object.getOwnPropertyDescriptor(globalThis, 'IntersectionObserver')!
 let guard: ReturnType<typeof mountGuard>
 
 const step = (index: number): ThreadEntry => ({
@@ -39,15 +40,17 @@ beforeEach(() => {
   applyLanguage('en')
   seedStores()
   guard = mountGuard()
-  vi.stubGlobal(
-    'IntersectionObserver',
-    class {
+  // Tells of nothing, so what is drawn comes from the first look and from the reader.
+  Object.defineProperty(globalThis, 'IntersectionObserver', {
+    value: class {
       observe() {}
       unobserve() {}
       disconnect() {}
     },
-  )
-  // jsdom lays nothing out: each block stands below the one before it, a row for each step.
+    configurable: true,
+    writable: true,
+  })
+  // The simulated DOM lays nothing out: each block stands below the one before it, a row for each step.
   const box = Element.prototype.getBoundingClientRect
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
     if (!this.classList.contains('ks-step-block')) return box.call(this)
@@ -61,7 +64,7 @@ afterEach(() => {
   cleanup()
   useThreadsStore.setState({ replicas: {} })
   vi.restoreAllMocks()
-  vi.unstubAllGlobals()
+  Object.defineProperty(globalThis, 'IntersectionObserver', observer)
   guard.restore()
 })
 
