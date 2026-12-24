@@ -1,6 +1,7 @@
 // Settings on a computer of another system than the tests' own, to search it as its user would.
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { vi } from 'vitest'
+import type { StoreApi } from 'zustand'
 import type { Platform } from '@shared/platform'
 import type { HostInfo } from '@shared/remote/host-admin'
 import type { ClientParts } from '@renderer/features/settings/pages'
@@ -44,6 +45,10 @@ export async function settingsOn(platform: Platform, webHost?: Platform) {
     }))
   }
 
+  // The catalog's keys are plain strings, which the typed `t` does not take.
+  const say = (key: string) =>
+    (i18n.t as (key: string, options: object) => string)(key, { ns: 'settings' })
+
   /** The names of the rows only some systems have, as each system writes them. */
   const limitedNames = () =>
     new Set(
@@ -51,13 +56,15 @@ export async function settingsOn(platform: Platform, webHost?: Platform) {
         .filter((entry) => entry.systems)
         .flatMap((entry) =>
           (['darwin', 'win32', 'linux'] as const).map((system) =>
-            i18n.t(platformKey(entry.name, system), { ns: 'settings' }),
+            say(platformKey(entry.name, system)),
           ),
         ),
     )
 
   const controllable = (scope: HostScope) =>
-    scope.useInfoStore.setState({ info: { computerUse: true } as HostInfo })
+    (scope.useInfoStore as unknown as StoreApi<{ info: HostInfo | null }>).setState({
+      info: { computerUse: true } as HostInfo,
+    })
 
   return {
     seed,
@@ -66,7 +73,9 @@ export async function settingsOn(platform: Platform, webHost?: Platform) {
       useHostsStore.setState(({ status }) => ({
         status: status && {
           ...status,
-          hosts: status.hosts.map((h) => (h.id === hostId ? { ...h, platform: system } : h)),
+          hosts: (status.hosts ?? []).map((h) =>
+            h.id === hostId ? { ...h, platform: system } : h,
+          ),
         },
       }))
       controllable(hostScope(hostId))

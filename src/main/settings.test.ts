@@ -34,7 +34,7 @@ import {
   TOKEN_UNITS,
 } from '@shared/settings'
 import { lockedNow } from '@shared/proxy-text'
-import { asksAlways, CATALOG, coerce, mergePatches } from '@shared/settings-catalog'
+import { asksAlways, CATALOG, coerce, mergePatches, present } from '@shared/settings-catalog'
 import { readThemeMix } from '@shared/theme-mix'
 import enHostsLocale from '@shared/locales/en/hosts.json'
 import zhHostsLocale from '@shared/locales/zh-CN/hosts.json'
@@ -2082,7 +2082,7 @@ describe('the title bar toolbar', () => {
     ).toThrow()
   })
 
-  it('exposes toolbar-pin only on macOS desktop in the settings catalog', () => {
+  it('exposes toolbar-pin on every desktop in the settings catalog', () => {
     const ctx = {
       desktop: true,
       cloud: true,
@@ -2092,10 +2092,10 @@ describe('the title bar toolbar', () => {
       plugins: [],
     }
     const pinEntry = CATALOG['appearance.toolbar-pin']
-    expect(pinEntry.on?.({ ...ctx, platform: 'darwin' }, null)).toBe(true)
-    expect(pinEntry.on?.({ ...ctx, platform: 'win32' }, null)).toBe(false)
-    expect(pinEntry.on?.({ ...ctx, platform: 'linux' }, null)).toBe(false)
-    expect(pinEntry.on?.({ ...ctx, desktop: false, platform: 'darwin' }, null)).toBe(false)
+    expect(present(pinEntry, { ...ctx, platform: 'darwin' }, null)).toBe(true)
+    expect(present(pinEntry, { ...ctx, platform: 'win32' }, null)).toBe(true)
+    expect(present(pinEntry, { ...ctx, platform: 'linux' }, null)).toBe(true)
+    expect(present(pinEntry, { ...ctx, desktop: false, platform: 'darwin' }, null)).toBe(false)
   })
 })
 
@@ -5871,10 +5871,10 @@ describe('Settings › Remote Access Remote Desktop shortcut catalog & locale pa
       modes: {},
       plugins: [],
     }
-    expect(entry.on?.({ ...baseCtx, desktop: true, platform: 'darwin' }, null)).toBe(true)
-    expect(entry.on?.({ ...baseCtx, desktop: true, platform: 'win32' }, null)).toBe(true)
-    expect(entry.on?.({ ...baseCtx, desktop: true, platform: 'linux' }, null)).toBe(false)
-    expect(entry.on?.({ ...baseCtx, desktop: false, platform: 'darwin' }, null)).toBe(false)
+    expect(present(entry, { ...baseCtx, desktop: true, platform: 'darwin' }, null)).toBe(true)
+    expect(present(entry, { ...baseCtx, desktop: true, platform: 'win32' }, null)).toBe(true)
+    expect(present(entry, { ...baseCtx, desktop: true, platform: 'linux' }, null)).toBe(false)
+    expect(present(entry, { ...baseCtx, desktop: false, platform: 'darwin' }, null)).toBe(false)
   })
 
   it('keeps en and zh-CN locale keys aligned for remote.remoteDesktop and mainRelayRestricted errors', () => {
