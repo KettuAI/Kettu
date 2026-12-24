@@ -226,6 +226,33 @@ export interface CheckRun {
   url: string | null // an https:// link to the run's page
   startedAt: number | null
   completedAt: number | null
+  /** Short status description already present on a status context, when any. */
+  summary?: string | null
+}
+
+export type PullRequestReviewerVerdict = 'pending' | 'approved' | 'changes_requested'
+
+export interface PullRequestReviewer {
+  login: string
+  name: string | null
+  verdict: PullRequestReviewerVerdict
+  /** True for a team review request, which has no personal GitHub avatar. */
+  team?: boolean
+  /** Safe HTTPS avatar URL when the host payload already carries one (e.g. GitLab). */
+  avatarUrl?: string | null
+}
+
+export interface CheckRunFailure {
+  name: string
+  url: string | null
+  /** Concise 1-2 line failure reason, ANSI-stripped and redacted. */
+  output: string
+}
+
+export interface PullRequestFiles {
+  baseOid: string | null
+  headOid: string | null
+  files: ChangedFile[]
 }
 
 export interface PullRequest {
@@ -251,6 +278,10 @@ export interface PullRequest {
     runs: CheckRun[] // failing first, then pending, then passed, each by name
   }
   review: 'approved' | 'changes_requested' | 'review_required' | null
+  /** Individual reviewers with their current verdicts; omitted by older hosts or when none. */
+  reviewers?: PullRequestReviewer[]
+  /** GitLab pipeline numeric ID when present, for fetching failed job logs on demand. */
+  pipelineId?: number | null
   mergeable: 'clean' | 'conflicting' | 'blocked' | 'unknown'
   updatedAt: number
   author: PullRequestAuthor | null // null for a deleted account
@@ -1641,15 +1672,50 @@ export function planDefaultBranchPrSteps(
 }
 
 export interface GitDiffContract {
-  // ref null: the working tree against HEAD; otherwise the commit against its first parent.
+  // ref null: the working tree against HEAD; otherwise ref against baseRef (or its first parent).
   'git.fileDiff': {
-    params: { projectPath: string; path: string; oldPath: string | null; ref: string | null }
+    params: {
+      projectPath: string
+      path: string
+      oldPath: string | null
+      ref: string | null
+      baseRef?: string | null
+    }
     result: FileDiff
   }
   // Both sides of a changed picture; null when either cannot be shown. A host up to
   // 0.1.106 has no such method.
   'git.diffImages': {
-    params: { projectPath: string; path: string; oldPath: string | null; ref: string | null }
+    params: {
+      projectPath: string
+      path: string
+      oldPath: string | null
+      ref: string | null
+      baseRef?: string | null
+    }
     result: DiffImages | null
+  }
+  // Short redacted output explaining why each failing check of the current PR failed.
+  'git.checkFailures': {
+    params: { projectPath: string; url: string }
+    result: CheckRunFailure[]
+  }
+  // Files changed by the current branch's pull or merge request, with its resolved base/head OIDs.
+  'git.pullRequestFiles': {
+    params: { projectPath: string; url: string }
+    result: PullRequestFiles
+  }
+  // Merges it as the user saw it: another head or base refuses with a `MergeFailure`. Only a window
+  // of the app or a paired device may ask.
+  'git.mergePullRequest': {
+    params: {
+      projectPath: string
+      url: string
+      headOid: string
+      base: string
+      method: MergeMethod
+      deleteBranch?: boolean
+    }
+    result: PullRequest
   }
 }

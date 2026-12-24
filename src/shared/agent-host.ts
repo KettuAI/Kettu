@@ -482,7 +482,6 @@ import type {
   GitTools,
   IssueLookup,
   LogCommit,
-  MergeMethod,
   MergeOptions,
   PullRequest,
   PullRequestStackLookup,
@@ -4368,12 +4367,6 @@ export interface HostContract
   }
   // How the checked out branch's pull request at `url` can be merged, read from the platform now.
   'git.mergeOptions': { params: { projectPath: string; url: string }; result: MergeOptions }
-  // Merges it as the user saw it: another head or base refuses with a `MergeFailure`. Only a window
-  // of the app or a paired device may ask.
-  'git.mergePullRequest': {
-    params: { projectPath: string; url: string; headOid: string; base: string; method: MergeMethod }
-    result: PullRequest
-  }
   'git.commit': { params: { projectPath: string; oid: string }; result: CommitDetails }
   'git.changes': { params: { projectPath: string }; result: ChangedFile[] }
   // A commit message for the files' working tree changes, paths as `git.commitChanges` takes them,
@@ -5802,6 +5795,8 @@ export const HOST_METHODS = [
   'git.createPullRequest',
   'git.mergeOptions',
   'git.mergePullRequest',
+  'git.checkFailures',
+  'git.pullRequestFiles',
   'git.commit',
   'git.changes',
   'git.commitMessage',

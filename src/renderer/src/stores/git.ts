@@ -99,6 +99,7 @@ export interface MergeRequest {
   headOid: string
   base: string
   method: MergeMethod
+  deleteBranch?: boolean
 }
 
 /** The last merge the user asked for in a project: running, or why it failed. */
@@ -2070,6 +2071,7 @@ export async function requestPullRequestDraft(
   projectPath: string,
   headBranch: string,
   base: string,
+  options?: { force?: boolean },
 ): Promise<boolean> {
   const trimmedBase = base.trim()
   if (headBranch.trim() === '' || trimmedBase === '') return false
@@ -2078,13 +2080,14 @@ export async function requestPullRequestDraft(
   const formKey = pullRequestFormKey(projectPath, headBranch)
   const draftTarget = pullRequestDraftTarget(headBranch, trimmedBase)
   const now = useGitStore.getState().pullRequestForm[formKey] ?? EMPTY_PULL_REQUEST_FORM
-  if (now.draftedFor === draftTarget) return false
+  if (!options?.force && now.draftedFor === draftTarget) return false
 
   invalidateInFlightPullRequestDraft(repoKey, formKey)
 
   const seq = ++pullRequestDraftSeq
   activePullRequestDrafts.set(repoKey, { seq, formKey, headBranch, draftTarget })
   updatePullRequestForm(projectPath, headBranch, {
+    ...(options?.force ? { titleEdited: false, bodyEdited: false } : {}),
     draftedFor: draftTarget,
     drafting: true,
     draftError: null,
