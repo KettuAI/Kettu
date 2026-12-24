@@ -527,7 +527,7 @@ export function patchRepositorySummaryFromStatus(
 ): RepositorySummary {
   if (!status.repo) return summary
   const unborn = !status.head.oid
-  const branch = unborn ? null : status.head.branch
+  const branch = status.head.branch
   const next: RepositorySummary = {
     root: summary.root,
     name: summary.name,

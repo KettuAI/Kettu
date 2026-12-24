@@ -4392,6 +4392,12 @@ export interface HostContract
     params: { projectPath: string; message: string; paths: string[] }
     result: GitOperation
   }
+  // Amends HEAD with the selected files' working tree changes after re-verifying inside the git
+  // lock that HEAD still matches `expectedHead`, is not pushed to any remote, and is not a merge commit.
+  'git.amendCommit': {
+    params: { projectPath: string; message: string; paths: string[]; expectedHead: string }
+    result: GitOperation
+  }
   'git.init': { params: { projectPath: string }; result: GitOperation }
   // Puts the files back as HEAD has them; an untracked or added file is removed.
   // `entries` names exact `(path, status)` records; `paths` alone is refused when ambiguous.
@@ -5845,6 +5851,7 @@ export const HOST_METHODS = [
   'git.createBranchWorktree',
   'git.publishBranch',
   'git.commitChanges',
+  'git.amendCommit',
   'git.init',
   'git.discardChanges',
   'git.stashes',

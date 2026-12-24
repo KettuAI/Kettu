@@ -18,6 +18,7 @@ export type OperationName =
   | 'publish'
   | 'switch'
   | 'commit'
+  | 'amend'
   | 'init'
   | 'discard'
   | 'stash'
@@ -41,6 +42,8 @@ export type ResultKey =
   | 'result.switched'
   | 'result.committed'
   | 'result.committedDetached'
+  | 'result.amended'
+  | 'result.amendedDetached'
   | 'result.initialized'
   | 'result.discardedOne'
   | 'result.discarded'
@@ -76,6 +79,7 @@ export function offersPullRequest(status: GitStatus, hasPr: boolean): boolean {
   return (
     !hasPr &&
     !!status.remote?.github &&
+    status.head.oid !== null &&
     status.head.branch !== null &&
     status.head.branch !== status.defaultBranch
   )
@@ -157,6 +161,13 @@ export function successNote(
         ? note('result.committedDetached', { count }, 'success', null)
         : note('result.committed', { count, branch }, 'success', next)
     }
+    case 'amend': {
+      const next = after.push?.kind === 'remote' || after.push?.kind === 'noRemote' ? 'push' : null
+      const count = request.paths.length
+      return after.head.branch === null
+        ? note('result.amendedDetached', { count }, 'success', null)
+        : note('result.amended', { count, branch }, 'success', next)
+    }
     case 'init':
       return note('result.initialized', { name: fileName(after.projectPath) }, 'success')
     case 'discard': {
@@ -185,6 +196,7 @@ export const OPERATION: Record<GitOperationRequest['kind'], OperationName> = {
   publishRepo: 'publish',
   switch: 'switch',
   commit: 'commit',
+  amend: 'amend',
   init: 'init',
   discard: 'discard',
   stashPush: 'stash',

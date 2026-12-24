@@ -39,7 +39,7 @@ import { copyOrTell } from '@renderer/lib/clipboard'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
-import { ghStateOf, openGitDialog, useGitStore } from '@renderer/stores/git'
+import { ghStateOf, glabStateOf, openGitDialog, useGitStore } from '@renderer/stores/git'
 import { handOffText } from './hand-off'
 import { mergeMethodNote, mergeMethodText, savedMergeMethod, saveMergeMethod } from './merge-method'
 import {
@@ -52,6 +52,7 @@ import {
 import { openChangeDiff } from './open-change-diff'
 import type { OpenGitPane } from './pane/open-pane'
 import { GitButton, GitIconButton } from './parts/button'
+import { CommitSplitButton } from './parts/commit-split-button'
 import { LineCounts } from './parts/counts'
 import { GitFileLabel, GitRowMain } from './parts/list'
 import { gitRowsGlide } from './parts/list-rows'
@@ -67,7 +68,7 @@ import {
 import { PopoverCommitRail, PopoverLoadingRows, PopoverSplitButton } from './popover-sections'
 import { ErrorRow } from './rows'
 import { pushFromPopover, pushNow, runStep } from './steps'
-import { lastLine, planSync, PUSHING, pushTargetOf, stepOf } from './sync'
+import { lastLine, planSync, PUSHING, stepOf } from './sync'
 import { useChanges, useIncoming } from './use-git-data'
 import { useMergeState, type MergeState } from './use-merge-state'
 
@@ -98,6 +99,7 @@ export function BranchPopover({
   const { t } = useTranslation('git')
   const hostId = hostOfPath(status.projectPath)
   const gh = useGitStore((s) => ghStateOf(s, hostId))
+  const glab = useGitStore((s) => glabStateOf(s, hostId, status.remote?.gitlab))
   const dirty = changedFileCount(status.changes)
   const conflicted = status.changes.conflicted
   const behind = status.upstream?.behind ?? 0
@@ -165,6 +167,7 @@ export function BranchPopover({
               <ChangesSection
                 status={status}
                 gh={gh}
+                glab={glab}
                 pr={pr}
                 files={changes}
                 primary={step.kind === 'commit'}
@@ -391,6 +394,7 @@ function ConflictsSection({
 function ChangesSection({
   status,
   gh,
+  glab,
   pr,
   files: loaded,
   primary,
@@ -399,6 +403,7 @@ function ChangesSection({
 }: {
   status: GitStatus
   gh: ReturnType<typeof ghStateOf>
+  glab: ReturnType<typeof glabStateOf>
   pr: PullRequest | null
   files: ReturnType<typeof useChanges>
   primary: boolean
@@ -408,27 +413,14 @@ function ChangesSection({
   const { t } = useTranslation('git')
   const { data, error } = loaded
   const { count, overLimit, label } = popoverChangeCount(status, data)
-  const plan = planSync(status, gh)
-  const pushable = pushTargetOf(status) !== null && plan.push.reason !== 'diverged'
-  const prOffer =
-    pushable &&
-    !pr &&
-    !!status.remote?.github &&
-    gh === 'ready' &&
-    status.defaultBranch !== null &&
-    status.head.branch !== status.defaultBranch
 
   const grouped = useMemo(
     () => (data && shouldGroupByTopFolder(status, data, overLimit) ? groupByTopFolder(data) : null),
     [data, status, overLimit],
   )
 
-  const openCommit = (mode: 'commit' | 'push' | 'pullRequest'): void => {
-    onOpenPane('changes', {
-      only: null,
-      andPush: mode !== 'commit',
-      ...(mode === 'pullRequest' ? { andPr: true } : {}),
-    })
+  const openCommit = (action: NonNullable<OpenGitPane['commit']>['action']): void => {
+    onOpenPane('changes', { only: null, action })
   }
 
   const skeletonCount =
@@ -442,24 +434,18 @@ function ChangesSection({
         <b className="font-semibold text-primary">{t('popover.changes')}</b>
         <span className="text-tertiary tabular">{label}</span>
         <span className="flex-1" />
-        <PopoverSplitButton
+        <CommitSplitButton
+          projectPath={status.projectPath}
+          status={status}
+          pr={pr}
+          gh={gh}
+          glab={glab}
+          variant="open"
+          inRow
           primary={primary}
-          label={t('popover.commit')}
-          menuLabel={t('pane.box.moreWays')}
-          onClick={() => openCommit('commit')}
-        >
-          <DropdownMenuItem onClick={() => openCommit('commit')}>
-            {t('popover.commit')}
-          </DropdownMenuItem>
-          <DropdownMenuItem disabled={!pushable} onClick={() => openCommit('push')}>
-            {t('dialog.commit.commitAndPush')}
-          </DropdownMenuItem>
-          {prOffer && (
-            <DropdownMenuItem onClick={() => openCommit('pullRequest')}>
-              {t('popover.commitAndCreatePr')}
-            </DropdownMenuItem>
-          )}
-        </PopoverSplitButton>
+          onAction={openCommit}
+          onSelect={openCommit}
+        />
       </div>
       <div className="kg-pop__body">
         {data ? (

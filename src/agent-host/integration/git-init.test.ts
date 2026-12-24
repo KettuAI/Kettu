@@ -72,7 +72,10 @@ describe('git.init', () => {
     const result = await window.request('git.init', { projectPath: project })
     expect(result.status.repo?.root).toBe(project)
     expect(result.status.head.oid).toBeNull()
+    expect(result.status.head.branch).toBeTruthy()
+    expect(result.status.head.branch).not.toBe('HEAD')
     expect(result.status.head.detached).toBe(false)
+    expect(result.status.push).toBeNull()
     expect(await hasGitDir(project)).toBe(true)
 
     const status = await window.request('git.status', { projectPath: project })

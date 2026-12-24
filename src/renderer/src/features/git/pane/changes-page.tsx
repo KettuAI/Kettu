@@ -25,7 +25,11 @@ import { fileManagerName } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { diffId, openFile } from '@renderer/stores/files'
 import {
+  EMPTY_BOX,
+  generateCommitMessage,
+  loadAmendMessage,
   openGitDialog,
+  setCommitAction,
   setLeftOut,
   takeCommitAsk,
   updateCommitBox,
@@ -109,16 +113,42 @@ export function ChangesPage({
     projectPath: string
     paths: ReadonlySet<string>
   }>(() => ({ projectPath, paths: EMPTY_OPEN }))
+  const autoTickRef = useRef<{ key: string; enabled: boolean }>({ key: '', enabled: false })
 
-  // An opener, such as the popover's Commit…, picks the files and takes the box's focus.
+  // An opener, such as the changes card or branch popover, picks the files, prepares the chosen
+  // action (drafting a message or loading HEAD's message for amend), and focuses the box.
   useEffect(() => {
     if (!data || error !== null || !ask) return
     const taken = takeCommitAsk(projectPath)
     if (!taken) return
-    setLeftOut(projectPath, leftOutExcept(data, taken.only))
-    updateCommitBox(projectPath, { andPush: taken.andPush, andPr: !!taken.andPr })
+    const nextLeftOut = leftOutExcept(data, taken.only)
+    setLeftOut(projectPath, nextLeftOut)
+    setCommitAction(projectPath, taken.action)
+    autoTickRef.current = { key: `${sessionId ?? ''}\0${projectPath}`, enabled: groupBySession }
+    if (taken.action === 'amend') {
+      if (status.head.oid) {
+        void loadAmendMessage(projectPath, status.head.oid, { force: true, quiet: true })
+      }
+    } else {
+      const currentBox = useGitStore.getState().box[projectPath] ?? EMPTY_BOX
+      if (currentBox.amendHead !== null && !currentBox.edited) {
+        updateCommitBox(projectPath, { message: '', amendHead: null, problem: null })
+      }
+      const afterClear = useGitStore.getState().box[projectPath] ?? EMPTY_BOX
+      const excluded = leftOutFiles(data, nextLeftOut)
+      const tickedPaths = [
+        ...new Set(
+          committable(data)
+            .filter((file) => !excluded.has(file))
+            .map((file) => file.path),
+        ),
+      ]
+      if (tickedPaths.length > 0 && (!afterClear.edited || afterClear.message.trim() === '')) {
+        void generateCommitMessage(projectPath, tickedPaths, { quiet: true })
+      }
+    }
     requestAnimationFrame(() => focusCommit())
-  }, [data, error, ask, projectPath, focusCommit])
+  }, [data, error, ask, projectPath, sessionId, groupBySession, status.head.oid, focusCommit])
 
   const files = useMemo(() => conflictsFirst(data ?? []), [data])
   const filesRef = useRef(files)
@@ -153,7 +183,6 @@ export function ChangesPage({
 
   // When "Group by session" is enabled, initially tick only this session's files (unless an explicit
   // commitAsk is pending or this session touched nothing). Re-runs if the user toggles grouping on.
-  const autoTickRef = useRef<{ key: string; enabled: boolean }>({ key: '', enabled: false })
   useEffect(() => {
     if (!groupBySession) {
       autoTickRef.current = { key: '', enabled: false }

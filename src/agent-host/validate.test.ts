@@ -8149,4 +8149,33 @@ describe('static model provider requests', () => {
     })
     rejects(() => apply({ plan: { schemaVersion: 99 }, options: {} }))
   })
+
+  it('validates git.amendCommit parameters strictly', () => {
+    const amend = posix['git.amendCommit']
+    const head = 'a'.repeat(40)
+    expect(
+      amend({
+        projectPath: '/repo',
+        message: 'fix: amend',
+        paths: ['src/app.ts'],
+        expectedHead: head,
+        extra: 'ignored',
+      }),
+    ).toEqual({
+      projectPath: '/repo',
+      message: 'fix: amend',
+      paths: ['src/app.ts'],
+      expectedHead: head,
+    })
+    rejects(() => amend({ projectPath: '/repo', message: '   ', paths: ['a'], expectedHead: head }))
+    rejects(() =>
+      amend({ projectPath: '/repo', message: 'a\0b', paths: ['a'], expectedHead: head }),
+    )
+    rejects(() => amend({ projectPath: '/repo', message: 'ok', paths: [], expectedHead: head }))
+    rejects(() => amend({ projectPath: '/repo', message: 'ok', paths: ['a'], expectedHead: 'abc' }))
+    rejects(() => amend({ projectPath: '/repo', message: 'ok', paths: ['a'] }))
+    rejects(() =>
+      amend({ projectPath: 'relative', message: 'ok', paths: ['a'], expectedHead: head }),
+    )
+  })
 })

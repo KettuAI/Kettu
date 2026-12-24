@@ -784,6 +784,18 @@ export function projectsValidators(
         paths: gitPaths(o, 'paths'),
       }
     },
+    'git.amendCommit': (params) => {
+      const o = fields(params)
+      const message = string(o, 'message', 65_536)
+      if (message.trim() === '') throw invalidParams('message must not be blank')
+      if (message.includes('\0')) throw invalidParams('message contains a NUL character')
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        message,
+        paths: gitPaths(o, 'paths'),
+        expectedHead: fullObjectId(o, 'expectedHead'),
+      }
+    },
     'git.init': project,
     'git.discardChanges': (params) => {
       const o = fields(params)

@@ -1169,6 +1169,7 @@ const LOG_TITLE = {
   publishRepo: 'failure.operation.publish',
   switch: 'failure.operation.switch',
   commit: 'failure.operation.commit',
+  amend: 'failure.operation.amend',
   init: 'failure.operation.init',
   discard: 'failure.operation.discard',
   stashPush: 'failure.operation.stash',

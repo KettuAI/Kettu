@@ -439,6 +439,7 @@ import { PluginActivityStore } from './plugin-runtime/activity'
 import { botSshDeps, givenTools } from './host/bot-ssh'
 import { pluginCatalog } from './host/plugin-catalog'
 import { pluginChoiceHandlers } from './host/plugin-choices'
+import { gitWriteHandlers } from './host/git-write-handlers'
 import { createPluginControl } from './host/plugin-control'
 import { PluginEventSender } from './host/plugin-events'
 import { createPluginData } from './host/plugin-data'
@@ -12530,14 +12531,7 @@ export class AgentHost {
         const path = this.gitRetains.remove(key, portId, watcher ?? '')
         if (path !== null) git.release(path, portId)
       },
-      'git.fetch': ({ projectPath }) => this.gitProjectCall(projectPath, (g, p) => g.fetch(p)),
-      'git.pull': ({ projectPath }) => this.gitProjectCall(projectPath, (g, p) => g.pull(p)),
-      'git.push': ({ projectPath, remote, branch, tags }) =>
-        this.gitProjectCall(projectPath, (g, p) => g.push(p, { remote, branch, tags })),
-      'git.pushTags': ({ projectPath, remote, branch }) =>
-        this.gitProjectCall(projectPath, (g, p) => g.pushTags(p, remote, branch)),
-      'git.publish': ({ projectPath, name, visibility }) =>
-        this.gitProjectCall(projectPath, (g, p) => g.publish(p, name, visibility)),
+      ...gitWriteHandlers((projectPath, call) => this.gitProjectCall(projectPath, call)),
       'git.createPullRequest': ({ projectPath, title, body, base, draft }) =>
         this.gitProjectCall(projectPath, (g, p) =>
           g.createPullRequest(p, { title, body, base, draft }),
@@ -12567,8 +12561,6 @@ export class AgentHost {
         this.gitProjectCall(projectPath, (g, p) => g.branches(p)),
       'git.graph': ({ projectPath, limit, skip, head }) =>
         this.gitProjectCall(projectPath, (g, p) => g.graph(p, { limit, skip, head })),
-      'git.switchBranch': ({ projectPath, branch, create, ...options }) =>
-        this.gitProjectCall(projectPath, (g, p) => g.switchBranch(p, branch, create, options)),
       'git.createBranchWorktree': ({ projectPath, ...params }) =>
         this.gitProjectCall(projectPath, (g, p) =>
           g.createBranchWorktree(p, {
@@ -12582,10 +12574,6 @@ export class AgentHost {
               }),
           }),
         ),
-      'git.publishBranch': ({ projectPath, remote, tags }) =>
-        this.gitProjectCall(projectPath, (g, p) => g.publishBranch(p, remote, tags)),
-      'git.commitChanges': ({ projectPath, message, paths }) =>
-        this.gitProjectCall(projectPath, (g, p) => g.commitChanges(p, message, paths)),
       'git.init': ({ projectPath }) =>
         this.gitProjectCall(projectPath, async (g, p) => {
           const done = await g.init(p)
@@ -12593,17 +12581,6 @@ export class AgentHost {
           if (record) void this.projects.rescan(record).catch(() => {})
           return done
         }),
-      'git.discardChanges': ({ projectPath, paths, entries }) =>
-        this.gitProjectCall(projectPath, (g, p) => g.discardChanges(p, entries ?? paths ?? [])),
-      'git.stashes': ({ projectPath }) => this.gitProjectCall(projectPath, (g, p) => g.stashes(p)),
-      'git.stashPush': ({ projectPath, message, includeUntracked }) =>
-        this.gitProjectCall(projectPath, (g, p) => g.stashPush(p, { message, includeUntracked })),
-      'git.stashApply': ({ projectPath, ref, oid }) =>
-        this.gitProjectCall(projectPath, (g, p) => g.stashApply(p, ref, oid)),
-      'git.stashPop': ({ projectPath, ref, oid }) =>
-        this.gitProjectCall(projectPath, (g, p) => g.stashPop(p, ref, oid)),
-      'git.stashDrop': ({ projectPath, ref, oid }) =>
-        this.gitProjectCall(projectPath, (g, p) => g.stashDrop(p, ref, oid)),
       'git.pullRequest': ({ url, fresh }) => this.gitCall((g) => g.pullRequest(url, fresh)),
       'git.issue': ({ url, fresh }) => this.gitCall((g) => g.issue(url, fresh)),
       'git.stack': ({ url, fresh }) => this.gitCall((g) => g.stack(url, fresh)),

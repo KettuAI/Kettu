@@ -134,9 +134,13 @@ export interface GitStatus {
   projectPath: string
   repo: { root: string; gitDir: string } | null // null: not a repository
   head: {
-    branch: string | null // null when detached or unborn
+    branch: string | null // null when detached; unborn branches keep their name while oid is null
     oid: string | null // null on an unborn branch
     detached: boolean
+    /** True when HEAD is reachable from any remote ref (`refs/remotes/*`). Absent on older hosts or unborn branches. */
+    pushed?: boolean
+    /** True when HEAD is a merge commit (two or more parents). Absent on older hosts or unborn branches. */
+    merge?: boolean
   }
   upstream: { name: string; ahead: number; behind: number } | null // null: not published
   base: { name: string; ahead: number; behind: number } | null // against the default branch
@@ -1415,7 +1419,7 @@ export function mergeRequestTargetOf(
   status: Pick<GitStatus, 'remote' | 'push' | 'head'>,
 ): MergeRequestTarget | null {
   const project = status.remote?.gitlab
-  if (!project || status.head.branch === null) return null
+  if (!project || status.head.oid === null || status.head.branch === null) return null
   const pushed = pushedBranchOf(status)
   if (!pushed?.gitlab) return { project, branch: status.head.branch, crossProject: null }
   return {
@@ -1444,7 +1448,12 @@ function isCrossRepoForkPush(status: Pick<GitStatus, 'remote' | 'push'>): boolea
 export function isSameRepoDefaultBranch(
   status: Pick<GitStatus, 'head' | 'defaultBranch' | 'remote' | 'push'>,
 ): boolean {
-  if (status.head.detached || status.head.branch === null || status.defaultBranch === null) {
+  if (
+    status.head.detached ||
+    status.head.oid === null ||
+    status.head.branch === null ||
+    status.defaultBranch === null
+  ) {
     return false
   }
   if (isCrossRepoForkPush(status)) return false

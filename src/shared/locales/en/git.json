@@ -19,6 +19,7 @@
       "publish": "Publishing",
       "switch": "Switching branch",
       "commit": "Committing",
+      "amend": "Amending commit",
       "init": "Initializing Git",
       "discard": "Discarding changes",
       "stashPush": "Stashing changes",
@@ -404,6 +405,7 @@
       "publish": "Publish",
       "switch": "Switch",
       "commit": "Commit",
+      "amend": "Amend",
       "init": "Initialize Git",
       "discard": "Discard",
       "stash": "Stash",
@@ -657,6 +659,10 @@
     "committed_other": "Committed {{count}} files to {{branch}}",
     "committedDetached_one": "Committed {{count}} file",
     "committedDetached_other": "Committed {{count}} files",
+    "amended_one": "Amended {{branch}} with {{count}} file",
+    "amended_other": "Amended {{branch}} with {{count}} files",
+    "amendedDetached_one": "Amended last commit with {{count}} file",
+    "amendedDetached_other": "Amended last commit with {{count}} files",
     "initialized": "Initialized Git in {{name}}",
     "discardedOne": "Discarded the changes to {{name}}",
     "discarded_one": "Discarded the changes to {{count}} file",
@@ -988,5 +994,45 @@
     "addedToWorktree": "Added {{name}} to this session's worktree",
     "emptyTitle": "No Git repositories found",
     "emptyText": "Neither {{name}} nor its nested folders contain a Git repository."
+  },
+  "commitAction": {
+    "menuLabel": "More commit actions",
+    "label": {
+      "commit": "Commit",
+      "push": "Commit and push",
+      "pr": "Commit and create PR",
+      "mr": "Commit and create MR",
+      "amend": "Amend last commit"
+    },
+    "open": {
+      "commit": "Commit…",
+      "push": "Commit and push…",
+      "pr": "Commit and create PR…",
+      "mr": "Commit and create MR…",
+      "amend": "Amend last commit…"
+    },
+    "reason": {
+      "noRepo": "Not a Git repository",
+      "operation": "Finish the operation in progress first",
+      "noBranch": "Not on a branch",
+      "noRemote": "This repository has no remote",
+      "unknownRemote": "No push remote is set for this branch",
+      "localUpstream": "Tracks a local branch, not a remote",
+      "otherName": "Tracks a differently named remote branch",
+      "diverged": "Branch has diverged from upstream",
+      "behind": "Branch is behind upstream; pull first",
+      "noPrHost": "Remote is not on GitHub or GitLab",
+      "prExists": "This branch already has a PR",
+      "mrExists": "This branch already has an MR",
+      "ghMissing": "Install GitHub CLI (gh) first",
+      "ghSignedOut": "Sign in to GitHub CLI (gh) first",
+      "glabMissing": "Install GitLab CLI (glab) first",
+      "glabSignedOut": "Sign in to GitLab CLI (glab) first",
+      "loadingTools": "Checking CLI sign-in…",
+      "defaultBranch": "On the default branch",
+      "noCommit": "No commits yet",
+      "mergeCommit": "Last commit is a merge commit",
+      "pushed": "Last commit is already pushed"
+    }
   }
 }
