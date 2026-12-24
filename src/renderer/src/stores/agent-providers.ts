@@ -145,6 +145,7 @@ export function withOfficialDisabledAgents(
           limits: [],
           limitsError: undefined,
           limitsErrorAction: undefined,
+          limitsAwaitRun: undefined,
           resets: undefined,
           resetsError: undefined,
           balances: undefined,

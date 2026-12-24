@@ -205,7 +205,7 @@ import {
 } from '@renderer/stores/pending-sessions'
 import { focusSession, forgetSession } from '@renderer/stores/threads'
 import { clearFileReviewsSession } from '@renderer/stores/file-reviews'
-import { clearReplyCommentsSession } from '@renderer/stores/reply-comments'
+import { clearReplyCommentsSession, commentsOf } from '@renderer/stores/reply-comments'
 import { clearSideChatSession } from '@renderer/stores/side-chat'
 import {
   chooseNewSessionHost,
@@ -1063,8 +1063,9 @@ export async function retrySession(
 }
 
 /**
- * Clears a session's composer draft when it still holds the failed prompt untouched (matching its
- * text and attachment ids), so retrying from this or another device never leaves a stale returned draft.
+ * Clears a session's composer draft when it still holds the failed prompt and nothing else, so
+ * retrying from this or another device never leaves a stale returned draft. Anything the user
+ * added, changed or removed since keeps the whole draft.
  */
 export function clearReturnedDraft(
   sessionId: string,
@@ -1073,8 +1074,11 @@ export function clearReturnedDraft(
   retryContent?: readonly UserContent[],
 ): void {
   if (expectedText === undefined) return
-  const ids = new Set(expectedAttachmentIds ?? [])
-  const items = draftAttachments(sessionId)
+  hydrateDraftAttachments(sessionId)
+  hydrateDraftQuotes(sessionId)
+  hydrateDraftBrowserAnnotations(sessionId)
+  hydrateDraftArtifactAttachments(sessionId)
+  hydrateDraftDelegateTarget(sessionId)
   hydrateDraftModelMentions(sessionId)
   hydrateDraftSessionMentions(sessionId)
   const composed = composeNewSessionDraftText({
@@ -1087,7 +1091,11 @@ export function clearReturnedDraft(
   })
   const normalizedExpected = stripLegacyBotContext(expectedText).trim()
   if (draftIsEmpty(sessionId) || composed.trim() !== normalizedExpected) return
-  if (!items.every((item) => item.attachment && ids.has(item.attachment.id))) return
+  // One still being added or no longer available has no id, so it matches none.
+  const held = draftAttachments(sessionId).map((item) => item.attachment?.id ?? '')
+  if (held.sort().join('\n') !== [...(expectedAttachmentIds ?? [])].sort().join('\n')) return
+  // Neither comes back with a message, so the user added it since.
+  if (commentsOf(sessionId).length > 0 || draftDelegateTarget(sessionId)) return
   setDraftArtifactAttachments(sessionId, [])
   setDraftBrowserAnnotations(sessionId, [])
   setDraftQuotes(sessionId, [])

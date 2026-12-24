@@ -97,6 +97,7 @@ import { cn } from '@renderer/lib/utils'
 import { loadReference } from '@renderer/stores/git'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { retryTaskLists, useTaskAbsence } from '@renderer/stores/task-absence'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { openNewSession, setTaskFlow, taskPanel } from '@renderer/stores/view'
 import { useWorkflowsStore, workflowsKey } from '@renderer/stores/workflows'
@@ -158,7 +159,6 @@ function defaultStepOf(view: TaskView): string {
 export default function TaskPage({ taskId, flow }: { taskId: string; flow: boolean }) {
   const { t } = useTranslation('tasks')
   const task = useTasksStore((s) => s.summaries[taskId])
-  const listLoaded = useTasksStore((s) => s.loaded)
   const away = isAway(useOtherHost(task ? hostOfPath(task.projectPath) : null)?.connection ?? null)
   const { view, error, retry } = useTaskView(taskId, !!task && !away)
   const sessionIds = (task?.steps ?? []).flatMap((step) =>
@@ -250,18 +250,9 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
   }, [unread, taskId])
 
   if (!task) {
-    return listLoaded ? (
+    return (
       <div data-kettu-region="task" className={cn(SHEET, 'flex h-full min-h-0 flex-1 flex-col')}>
-        <Missing />
-      </div>
-    ) : (
-      <div data-kettu-region="task" className={cn(SHEET, 'flex h-full min-h-0 flex-1 flex-col')}>
-        <TopBar>
-          <Skeleton className="h-4 w-48" />
-        </TopBar>
-        <div className="ks-thread__column mx-auto w-full px-8 pt-8">
-          <ThreadSkeleton />
-        </div>
+        <Unlisted key={taskId} taskId={taskId} />
       </div>
     )
   }
@@ -402,6 +393,50 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
 }
 
 /** The page of a task deleted since, or never on this host. */
+/** The page of a task on no list: its lists load, one failed, its computer is away, or it is gone. */
+function Unlisted({ taskId }: { taskId: string }) {
+  const { t } = useTranslation('tasks')
+  const absence = useTaskAbsence(taskId)
+  // Opening the task again tries a list again that failed before.
+  useLayoutEffect(() => retryTaskLists(taskId), [taskId])
+  if (absence.kind === 'gone') return <Missing />
+  if (absence.kind === 'loading') {
+    return (
+      <>
+        <TopBar>
+          <Skeleton className="h-4 w-48" />
+        </TopBar>
+        <div className="ks-thread__column mx-auto w-full px-8 pt-8">
+          <ThreadSkeleton />
+        </div>
+      </>
+    )
+  }
+  return (
+    <div className="flex h-full flex-col">
+      <TopBar>
+        <span />
+      </TopBar>
+      <Empty className="flex-1">
+        <EmptyHeader>
+          <EmptyMedia variant="icon">
+            <Glyph icon={FlowIcon} size={18} />
+          </EmptyMedia>
+          <EmptyTitle>{t('page.unavailable')}</EmptyTitle>
+          <EmptyDescription>
+            {absence.kind === 'away' ? t('page.hostAway') : absence.error}
+          </EmptyDescription>
+        </EmptyHeader>
+        {absence.kind === 'failed' && (
+          <Button size="sm" variant="outline" onClick={() => retryTaskLists(taskId)}>
+            {t('page.retry')}
+          </Button>
+        )}
+      </Empty>
+    </div>
+  )
+}
+
 function Missing() {
   const { t } = useTranslation('tasks')
   return (
