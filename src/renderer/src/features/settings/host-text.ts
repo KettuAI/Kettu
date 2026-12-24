@@ -349,12 +349,16 @@ export function connectionText(
       // Every relay saying the host is not signed in is as offline as no answer at all, and so
       // is any relay reason while this computer keeps off Kettu's cloud.
       if (connection.relay && connection.relay !== 'host_offline' && !cloudOff()) {
-        return t(`hosts.state.relay.${connection.relay}`)
+        return isRelayPage && connection.relay === 'unreachable'
+          ? t('hosts.web.relayAway')
+          : t(`hosts.state.relay.${connection.relay}`)
       }
       return host.lastOnlineAt === null
         ? t('hosts.state.offline')
         : t('hosts.state.offlineSince', { ago: mediumAgo(host.lastOnlineAt, now) })
     case 'stopped':
+      // A page is as new as its last load.
+      if (isWeb && connection.reason === 'update_client') return t('hosts.web.outdated.state')
       return t(`hosts.state.${connection.reason}`)
   }
 }

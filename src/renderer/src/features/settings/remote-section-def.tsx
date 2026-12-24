@@ -123,7 +123,7 @@ export function useRemoteSection(): SectionDef {
     enabled && discoverableReadOnly && hostKindKnown ? (
       <GroupNote>
         {t(
-          isWeb && isDaemon
+          isWeb && hostId === null && isDaemon
             ? hostName
               ? 'remote.cliGuide.discoverableWeb'
               : 'remote.cliGuide.discoverableWebGeneric'

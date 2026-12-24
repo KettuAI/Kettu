@@ -35,6 +35,7 @@ import {
   useProjectFolderStore,
   type ProjectFolderDialog,
 } from '@renderer/stores/project-folder'
+import { useHomeHost } from '@renderer/stores/hosts'
 import { useHostLabel } from './host-label'
 
 /** The worktrees named in the dialog, which stays readable for a project with many. */
@@ -163,7 +164,8 @@ function Refused({ dialog }: { dialog: Of<'confirm'> }) {
 function Confirm({ dialog, counts }: { dialog: Of<'confirm'>; counts: ProjectMoveCounts }) {
   const { t, i18n } = useTranslation(['sidebar', 'common'])
   const label = useHostLabel(dialog.hostId)
-  const host = dialog.hostId === null ? t('project.folder.thisComputer') : label
+  const home = useHomeHost()
+  const host = dialog.hostId === null && !home ? t('project.folder.thisComputer') : label
   const follows: ReactNode[] = [
     ...(counts.sessions > 0
       ? [

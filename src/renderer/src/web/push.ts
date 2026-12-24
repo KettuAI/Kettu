@@ -19,7 +19,6 @@ import { decodeRelayBytes, encodeRelayBytes, relayHostId } from '@shared/remote/
 import { parseWithdrawn, WEB_PUSH_FEATURE, type WebPushSubscription } from '@shared/remote/web-push'
 import type { SettingsFile } from '@shared/settings'
 import {
-  keepClick,
   loadPushRecord,
   savePushRecord,
   takeClick,
@@ -55,22 +54,6 @@ export function pushProblem(): PushProblem | null {
   if (isAppleMobile() && !standalone()) return 'home-screen'
   if (!('PushManager' in window) || !('Notification' in window)) return 'unsupported'
   return Notification.permission === 'denied' ? 'denied' : null
-}
-
-/**
- * What a host that has the subscription at `endpoint` and this browser's choices was handed, to
- * tell whether another must be handed them again.
- */
-export function pushWish(endpoint: string, settings: SettingsFile): string {
-  return JSON.stringify([endpoint, choicesOf(settings)])
-}
-
-/** The endpoint of this browser's subscription, if it has one. */
-export async function pushEndpoint(): Promise<string | null> {
-  if (!window.isSecureContext) return null
-  const registration = await navigator.serviceWorker?.getRegistration().catch(() => undefined)
-  const subscription = await registration?.pushManager?.getSubscription().catch(() => null)
-  return subscription?.endpoint ?? null
 }
 
 /** What a host is asked to push, from this browser's own switches. */
@@ -159,16 +142,44 @@ export async function unsubscribePush(): Promise<void> {
   await subscription?.unsubscribe().catch(() => false)
 }
 
+/** What a host said of this browser's subscription as it was handed it. */
+export interface SyncedPush {
+  hostId: string
+  withdrawn: string[]
+  subscribed: boolean
+}
+
+let turn: Promise<unknown> = Promise.resolve()
+
 /**
  * Hands this browser's subscription and choices to the host on `link`, once connected, and keeps
  * its signing key; returns the host's id, or null when the host takes no Web Push. `expected` is
- * the id the browser paired with, which the host's key must give.
+ * the id the browser paired with, which the host's key must give. One host at a time, since all
+ * their keys are kept in one record beside the pair the browser signs with.
  */
-export async function syncPush(
+export function syncPush(
   link: HostLink,
   settings: SettingsFile,
   expected: string | null,
-): Promise<{ hostId: string; withdrawn: string[]; subscribed: boolean } | null> {
+): Promise<SyncedPush | null> {
+  const synced = turn.then(() => handPush(link, settings, expected))
+  turn = synced.catch(() => {})
+  return synced
+}
+
+/** The browser forgets the host's key: pushes it still sends are no longer shown. */
+export async function forgetPushHost(id: string): Promise<void> {
+  const record = await loadPushRecord().catch(() => null)
+  if (!record?.hosts[id]) return
+  const hosts = Object.fromEntries(Object.entries(record.hosts).filter(([host]) => host !== id))
+  await savePushRecord({ ...record, hosts }).catch(() => {})
+}
+
+async function handPush(
+  link: HostLink,
+  settings: SettingsFile,
+  expected: string | null,
+): Promise<SyncedPush | null> {
   const { state } = link
   if (state.kind !== 'connected' || !state.welcome.features.includes(WEB_PUSH_FEATURE)) {
     return null
@@ -206,9 +217,9 @@ export interface WebPushOptions {
   onSettingsChanged(listener: (settings: SettingsFile) => void): () => void
   /** The host's id on the relay as this browser paired with it; null where it may not know it. */
   hostId: string | null
-  /** The account's other hosts, which the hosted page opens for a click on one's notification. */
-  others?: { has(hostId: string): boolean; open(hostId: string): void }
-  /** Each time the subscription went to the host: the hosted page hands it to the others too. */
+  /** What a click on another host's notification opens here, null for a host the page lacks. */
+  others?: (hostId: string, command: AppCommand) => AppCommand | null
+  /** Each time the subscription went to the host: the page hands it to its other hosts too. */
   synced?(): void
 }
 
@@ -260,13 +271,10 @@ export class WebPush {
   /** The browser forgets the host: pushes it still sends are no longer shown. */
   async forget(): Promise<void> {
     const id = this.hostId ?? this.options.hostId
-    const record = id ? await loadPushRecord().catch(() => null) : null
-    if (!id || !record?.hosts[id]) return
-    const hosts = Object.fromEntries(Object.entries(record.hosts).filter(([host]) => host !== id))
-    await savePushRecord({ ...record, hosts }).catch(() => {})
+    if (id) await forgetPushHost(id)
   }
 
-  /** What a notification's click opens on this page's host. */
+  /** What a notification's click opens. */
   onOpen(listener: (command: AppCommand) => void): () => void {
     this.opens.add(listener)
     return () => this.opens.delete(listener)
@@ -301,17 +309,12 @@ export class WebPush {
   }
 
   private clicked(click: PushClick): void {
-    if (this.hostId === null) {
+    const elsewhere = this.options.others?.(click.host, click.command)
+    if (!elsewhere && this.hostId === null) {
       this.held = click
       return
     }
-    if (click.host === this.hostId) {
-      for (const listener of this.opens) listener(click.command)
-      return
-    }
-    const { others } = this.options
-    if (!others?.has(click.host)) return
-    // The page opens the other host anew, which takes the click once connected.
-    void keepClick(click).then(() => others.open(click.host))
+    if (!elsewhere && click.host !== this.hostId) return
+    for (const listener of this.opens) listener(elsewhere ?? click.command)
   }
 }
