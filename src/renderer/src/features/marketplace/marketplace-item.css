@@ -1409,11 +1409,12 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  color: var(--primary-foreground);
+  color: var(--link);
   text-decoration: none;
 }
 
 .mx-field-help a:hover {
+  color: var(--link-hover);
   text-decoration: underline;
 }
 

@@ -89,7 +89,7 @@ const REPLY_FILES_LINE =
 
 /** What a Bot is told of how long files stay in its folder, as `sweepTempFolder` goes by it. */
 export const TEMP_FOLDER_LINE =
-  'Kettu removes an item from tmp/ on its own once nothing in it has changed for 7 days, however large it is; it leaves Git repositories with uncommitted or unpushed work, and clears nothing while work of yours is unfinished. Put clones, worktrees and build caches in a folder of your own outside tmp/, such as repos/ or cache/: nothing there is removed on its own, so remove them yourself once they are no longer needed.'
+  'Kettu removes an item from tmp/ on its own once nothing in it has changed for 7 days, however large it is; it leaves Git repositories with uncommitted or unpushed work or with single ignored files such as .env (ignored folders such as node_modules do not count), and clears nothing while work of yours is unfinished. Put clones, worktrees and build caches in a folder of your own outside tmp/, such as repos/ or cache/: nothing there is removed on its own, so remove them yourself once they are no longer needed.'
 
 /** What a chat that holds a channel conversation tells its agent about where it talks. */
 export function channelChatLines(bot: Bot, chat: BotChat, level: BotGrantLevel): string {

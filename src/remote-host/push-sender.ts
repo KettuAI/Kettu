@@ -28,6 +28,7 @@ import {
   type PushEvent,
   type PushRefusal,
 } from '@shared/remote/push'
+import { partsWithoutReply } from '@shared/attention-parts'
 import { writeLog } from '@shared/log/process-log'
 import { logDevicePush } from '@shared/log/requests'
 import type { RelayKey } from '@shared/remote/relay'
@@ -537,13 +538,15 @@ export class PushSender {
         const text = details
           ? { title: clip(job.title, MAX_PUSH_TITLE), body: clip(job.body, MAX_PUSH_BODY_TEXT) }
           : {}
-        // A text too long once sealed goes without it, as with details off.
-        const sealed =
-          (await seal({
-            ...base,
-            ...text,
-            ...(job.body.length > MAX_PUSH_BODY_TEXT ? unsaid : event),
-          })) ?? (await seal({ ...base, ...unsaid }))
+        const said = job.body.length > MAX_PUSH_BODY_TEXT ? unsaid : event
+        // The parts repeat the text, so they go first where both do not fit. A text too long once
+        // sealed goes without it, as with details off.
+        let sealed: string | null = null
+        for (const next of fewerParts(said)) {
+          sealed = await seal({ ...base, ...text, ...next })
+          if (sealed) break
+        }
+        sealed ??= await seal({ ...base, ...withoutParts(unsaid) })
         return sealed ? { type: 'alert', sealed, collapse: tag, ttl: alertTtl(job) } : null
       }
       case 'background': {
@@ -563,7 +566,7 @@ export class PushSender {
         // secondary metadata, 3 = drop body while preserving a question's options, 4 = drop quick
         // options while keeping requestId, 5 = minimal fallback). The answers that allow a request
         // go only with its whole body, which says what they allow.
-        const buildState = (tier: 0 | 1 | 2 | 3 | 4 | 5): PushContent => {
+        const buildState = (tier: 0 | 1 | 2 | 3 | 4 | 5, parts = false): PushContent => {
           const p = job.payload
           if (!p) {
             return {
@@ -612,6 +615,7 @@ export class PushSender {
                         tier <= 1 ? p.quickOptions : clipQuickOptions(p.quickOptions, labelLimit),
                     }
                   : {}),
+                ...(parts && wholeBody && p.parts ? { parts: p.parts } : {}),
               }
             }
             case 'running': {
@@ -687,10 +691,11 @@ export class PushSender {
               }
           }
         }
-        let sealed: string | null = null
+        // What the text is made of repeats it, so it goes before any of the text does.
+        let sealed = await seal(buildState(0, true))
         for (const tier of [0, 1, 2, 3, 4, 5] as const) {
-          sealed = await seal(buildState(tier))
           if (sealed) break
+          sealed = await seal(buildState(tier))
         }
         if (!sealed) return null
         const staleAfter = activityStaleSeconds(job.payload, at, job.action)
@@ -713,6 +718,22 @@ function withoutAllowing(event: PushEvent): PushEvent {
   delete kept.actions
   if (kept.quickOptions?.target !== 'question') delete kept.quickOptions
   return kept
+}
+
+/** The event without what its text is made of. */
+export function withoutParts(event: PushEvent): PushEvent {
+  if (!('parts' in event)) return event
+  const kept = { ...event }
+  delete kept.parts
+  return kept
+}
+
+/** The event with all of its parts, then with fewer, then with none, for the first that fits. */
+function fewerParts(event: PushEvent): PushEvent[] {
+  const without = withoutParts(event)
+  if (!('parts' in event) || !event.parts) return [without]
+  const parts = partsWithoutReply(event.parts)
+  return parts ? [event, { ...event, parts }, without] : [event, without]
 }
 
 /** The event without details/answers that require showing content on the Lock Screen. */
