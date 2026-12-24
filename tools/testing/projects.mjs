@@ -183,6 +183,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/renderer/src/stores/store-sync.test.ts',
   'src/renderer/src/stores/web-previews.test.ts',
   'src/renderer/src/web/api.test.ts',
+  'src/renderer/src/web/exports.test.ts',
   'src/renderer/src/web/hosted/hosts.test.ts',
   'src/renderer/src/web/media.test.ts',
   'src/renderer/src/web/plugin-shell.test.ts',
