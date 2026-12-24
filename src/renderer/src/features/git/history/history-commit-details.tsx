@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -14,7 +15,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { fullTime } from '@renderer/lib/format'
 import { cn } from '@renderer/lib/utils'
-import { CommitAuthorAvatar } from '../commit-author-avatar-view'
 import { openChangeDiff } from '../open-change-diff'
 import { GitButton } from '../parts/button'
 import { LineCounts } from '../parts/counts'
@@ -23,6 +23,8 @@ import { gitRowsGlide, moveInGitList } from '../parts/list-rows'
 import { ErrorRow } from '../rows'
 import { useIsShownDiff } from '../shown-diff'
 import { retryCommit, useCommit } from '../use-git-data'
+import { CommitAuthors } from './commit-authors'
+import { commitPeople } from './commit-authors-model'
 
 const KEPT = { fromPanel: true }
 
@@ -132,6 +134,14 @@ export const HistoryCommitDetails = memo(function HistoryCommitDetails({
   const body = details.data?.body ?? ''
   const authorName = details.data?.authorName ?? commit.authorName
   const authorEmail = details.data?.authorEmail ?? commit.authorEmail
+  const coAuthors = details.data?.coAuthors ?? commit.coAuthors
+  const people = useMemo(
+    () => commitPeople({ authorName, authorEmail, coAuthors }),
+    [authorEmail, authorName, coAuthors],
+  )
+  const isGitHubRepo = Boolean(
+    status?.remote?.github || (status?.push?.kind === 'remote' && status.push.github),
+  )
   const authoredAt = details.data?.authoredAt ?? commit.authoredAt
   const showFullSubject = variant === 'panel' || subject.length > 48
 
@@ -174,16 +184,25 @@ export const HistoryCommitDetails = memo(function HistoryCommitDetails({
         )}
 
         <div className="mt-0.5 flex h-6 min-w-0 items-center gap-2 text-small text-tertiary">
-          {authorSlot ?? (
-            <span
-              className="inline-flex min-w-0 items-center gap-1.5"
-              title={authorEmail ? `${authorName} <${authorEmail}>` : authorName}
-            >
-              <CommitAuthorAvatar name={authorName} email={authorEmail} size={20} />
-              <span className="min-w-0 truncate">{authorName}</span>
-            </span>
+          {authorSlot ? (
+            <>
+              {authorSlot}
+              <span className="flex-1" />
+            </>
+          ) : (
+            <CommitAuthors
+              people={people}
+              size={20}
+              mode="details"
+              projectPath={projectPath}
+              commitOid={commit.oid}
+              onRemote={commit.onRemote}
+              isGitHubRepo={isGitHubRepo}
+              ringSurface={variant === 'panel' ? 'bar' : 'surface'}
+              focusable
+              className="min-w-0 flex-1"
+            />
           )}
-          <span className="flex-1" />
           {variant === 'panel' && (
             <span className="shrink-0 text-caption tabular">{fullTime(authoredAt)}</span>
           )}

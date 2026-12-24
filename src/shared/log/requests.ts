@@ -41,6 +41,7 @@ const READS = new Set([
   'checkOpen',
   'collect',
   'comments',
+  'commitAuthorAvatars',
   'complete',
   'consents',
   'content',

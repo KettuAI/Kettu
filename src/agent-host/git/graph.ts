@@ -168,7 +168,7 @@ export async function readBranchGraph(
     '--encoding=UTF-8',
     `--skip=${skip}`,
     `--max-count=${limit + 1}`,
-    '--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%s%x1e',
+    '--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%s%x00%b%x1e',
   ])
 
   if (log.failure === null && log.code !== 0 && NO_COMMITS_RE.test(log.stderr)) {
@@ -193,6 +193,7 @@ export async function readBranchGraph(
     subject: entry.subject,
     authorName: entry.authorName,
     authorEmail: entry.authorEmail,
+    coAuthors: entry.coAuthors,
     authoredAt: entry.time * 1000,
     refs: refsByOid.get(entry.oid) ?? [],
     onRemote: localOnlyOids !== null && !localOnlyOids.has(entry.oid),

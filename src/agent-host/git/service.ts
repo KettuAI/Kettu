@@ -38,6 +38,7 @@ import { t } from '../i18n'
 import { logText } from '../localized-error'
 import { readBranches, readRemoteBranches, readRemotes, remotesFromConfigEntries } from './branches'
 import { createCoalescer, type Coalescer } from './coalesce'
+import { createCommitAuthorAvatarResolver } from './commit-avatars'
 import { readCommitContext } from './commit-context'
 import { readPullRequestContext, resolvePullRequestBaseRef } from './pull-request-context'
 import { createPullRequestActions } from './pull-request-actions'
@@ -449,6 +450,12 @@ export function createGitService(
   /** 按 GitHub owner/repo 聚合的分支 PR 列表短期缓存与单飞请求，避免多 worktree 重复调用 gh pr list。 */
   const branchListCache = new Map<string, { at: number; value: PullRequestHead[] }>()
   const branchListLoads = new Map<string, ReturnType<typeof listPullRequestHeads>>()
+  const commitAvatars = createCommitAuthorAvatarResolver({
+    exec,
+    ghReady: async () => (await getTools()).gh.state === 'ready',
+    now,
+    log: deps.log,
+  })
   let disposed = false
   let backgroundFetch: ReturnType<typeof setInterval> | null = null
   let backgroundFetching = false
@@ -2883,6 +2890,16 @@ export function createGitService(
     knownPullRequest: references.knownPullRequest,
     avatarUrl: references.avatarUrl,
 
+    async commitAuthorAvatars(projectPath, commits) {
+      if (disposed || commits.length === 0) return {}
+      const state = await resolveProject(projectPath)
+      const status = await knownStatus(state)
+      const github =
+        status.remote?.github ?? (status.push?.kind === 'remote' ? status.push.github : null)
+      if (!status.repo || !github) return {}
+      return track(commitAvatars.lookup(github, status.repo.root, commits))
+    },
+
     async currentPullRequest(projectPath) {
       let state = await resolveProject(projectPath)
       if (!state.status) await joinRefresh(state)
@@ -2920,6 +2937,7 @@ export function createGitService(
     async reloadTools() {
       toolsGeneration += 1
       knownGitlabHosts.invalidate()
+      commitAvatars.resetAuth()
       const generation = toolsGeneration
       const tools = await runToolsProbe(true, { resetGlabHosts: true })
       if (!disposed && generation === toolsGeneration) {

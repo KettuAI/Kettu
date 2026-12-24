@@ -584,6 +584,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'git.searchReferences': AGENT_MS,
   'git.watchReferences': HOST_MS,
   'git.avatarUrl': AGENT_MS,
+  'git.commitAuthorAvatars': AGENT_MS,
   'git.currentPullRequest': AGENT_MS,
   'git.tools': AGENT_MS,
   'autofix.toggle': HOST_MS,

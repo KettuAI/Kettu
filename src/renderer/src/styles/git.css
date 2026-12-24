@@ -540,3 +540,158 @@
 .kg-split__menu[data-primary] {
   border-inline-start-color: color-mix(in srgb, currentColor 22%, transparent);
 }
+
+/* Commit author & co-author avatar stack: overlapping circles that spread rightward in 0.22 s
+   with 4 px gaps over the name without shifting any sibling layout in the row. */
+@property --kg-au-p {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
+.kg-au {
+  --kg-au-p: 0;
+  --kg-au-s: calc(18px * var(--ui-scale));
+  --kg-au-o1: calc(10px * var(--ui-scale));
+  --kg-au-o2: calc(18px * var(--ui-scale));
+  --kg-au-g: calc(22px * var(--ui-scale));
+  --kg-au-w: 0px;
+  --kg-au-n: 1;
+  --kg-au-spread-w: var(--kg-au-s);
+  --kg-au-ring: var(--bg-surface);
+  --kg-au-outline: light-dark(
+    rgb(from var(--fill-ink) r g b / 12%),
+    rgb(from var(--fill-ink) r g b / 16%)
+  );
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-width: 0;
+  transition: --kg-au-p 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.kg-au[data-size='20'] {
+  --kg-au-s: calc(20px * var(--ui-scale));
+  --kg-au-o1: calc(11px * var(--ui-scale));
+  --kg-au-o2: calc(20px * var(--ui-scale));
+  --kg-au-g: calc(24px * var(--ui-scale));
+}
+.kg-au[data-ring='bar'],
+.kg-bar .kg-au {
+  --kg-au-ring: var(--git-bar);
+}
+.kg-row[data-selected] .kg-au {
+  --kg-au-ring: light-dark(
+    color-mix(in srgb, var(--fill-ink) 7.5%, var(--bg-surface)),
+    color-mix(in srgb, var(--fill-ink) 10%, var(--bg-surface))
+  );
+}
+.kg-list:focus-within .kg-row[data-selected] .kg-au {
+  --kg-au-ring: light-dark(
+    color-mix(in srgb, var(--control-on) 14%, var(--bg-surface)),
+    color-mix(in srgb, var(--control-on) 24%, var(--bg-surface))
+  );
+}
+:root[data-window-unfocused] .kg-list .kg-row[data-selected] .kg-au {
+  --kg-au-ring: light-dark(
+    color-mix(in srgb, var(--fill-ink) 7.5%, var(--bg-surface)),
+    color-mix(in srgb, var(--fill-ink) 10%, var(--bg-surface))
+  );
+}
+.kg-au__stack {
+  position: relative;
+  flex: none;
+  width: calc(var(--kg-au-s) + var(--kg-au-w));
+  height: var(--kg-au-s);
+  z-index: 1;
+  outline: none;
+}
+.kg-au__stack:focus-visible {
+  border-radius: 9999px;
+  box-shadow: 0 0 0 2px var(--focus-ring-color);
+}
+/* Invisible hover bridge covering spread faces and 4 px gaps so moving between avatars keeps
+   the stack open while staying at resting width when closed. */
+.kg-au__stack[data-multi]::before {
+  content: '';
+  position: absolute;
+  top: calc(-4px * var(--ui-scale));
+  bottom: calc(-4px * var(--ui-scale));
+  inset-inline-start: 0;
+  width: 100%;
+}
+.kg-au:is(:has(.kg-au__stack[data-multi]:is(:hover, :focus-visible)), [data-open]) {
+  --kg-au-p: 1;
+}
+.kg-au:is(:has(.kg-au__stack[data-multi]:is(:hover, :focus-visible)), [data-open])
+  .kg-au__stack[data-multi]::before {
+  width: var(--kg-au-spread-w);
+}
+.kg-au__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kg-au:has(.kg-au__stack[data-multi]) .kg-au__name {
+  --kg-au-x: calc(
+    var(--kg-au-p) *
+      ((var(--kg-au-n) - 1) * var(--kg-au-g) - var(--kg-au-w) - 3px * var(--ui-scale))
+  );
+  mask-image: linear-gradient(
+    90deg,
+    transparent var(--kg-au-x),
+    rgb(from var(--fill-ink) r g b / 100%)
+      calc(var(--kg-au-x) + var(--kg-au-p) * 5px * var(--ui-scale))
+  );
+}
+.kg-au__face {
+  --kg-au-i: 0;
+  --kg-au-r: 0px;
+  position: absolute;
+  top: 0;
+  inset-inline-start: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--kg-au-s);
+  height: var(--kg-au-s);
+  overflow: hidden;
+  border-radius: 9999px;
+  background: var(--bg-surface);
+  outline: 1px solid var(--kg-au-outline);
+  outline-offset: -1px;
+  transform: translateX(
+    calc(var(--kg-au-r) + var(--kg-au-p) * (var(--kg-au-i) * var(--kg-au-g) - var(--kg-au-r)))
+  );
+  user-select: none;
+}
+.kg-au__stack[data-multi] .kg-au__face {
+  box-shadow: 0 0 0 1.5px var(--kg-au-ring);
+}
+.kg-au__face[data-extra] {
+  opacity: var(--kg-au-p);
+  pointer-events: none;
+}
+.kg-au:is(:has(.kg-au__stack[data-multi]:is(:hover, :focus-visible)), [data-open])
+  .kg-au__face[data-extra] {
+  pointer-events: auto;
+}
+.kg-au__more {
+  width: auto;
+  min-width: var(--kg-au-s);
+  padding-inline: calc(4px * var(--ui-scale));
+  background: var(--bg-selected);
+  color: var(--text-secondary);
+  font-size: calc(10px * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .kg-au {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='always'] .kg-au {
+  transition: none;
+}

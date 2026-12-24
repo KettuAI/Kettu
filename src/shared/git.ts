@@ -418,14 +418,32 @@ export interface ChangedFile {
   deletions: number | null
 }
 
+/** A co-author parsed from a commit message's `Co-authored-by: Name <email>` trailer. */
+export interface CommitCoAuthor {
+  name: string
+  email: string
+}
+
+/** One commit and its author/co-author emails requested for GitHub commit-author avatar lookup. */
+export interface CommitAuthorAvatarLookupEntry {
+  oid: string
+  emails: string[]
+}
+
+export const GIT_COMMIT_AVATAR_MAX_ENTRIES = 12
+export const GIT_COMMIT_AVATAR_MAX_EMAILS_PER_ENTRY = 20
+export const GIT_COMMIT_AVATAR_MAX_EMAIL_CHARS = 320
+
 export interface CommitDetails {
   oid: string
   /** Parent commit OIDs in git's order (empty for root commits, 2+ for merges). Absent on older hosts. */
   parents?: string[]
   subject: string
-  body: string // the message after the subject line, trimmed
+  body: string // the message after the subject line, trimmed, without Co-authored-by trailers
   authorName: string
   authorEmail: string
+  /** Co-authors from `Co-authored-by` trailers in order, deduplicated by email. Absent on older hosts. */
+  coAuthors?: CommitCoAuthor[]
   authoredAt: number
   files: ChangedFile[]
 }
@@ -458,6 +476,8 @@ export interface BranchGraphCommit {
   subject: string
   authorName: string
   authorEmail: string
+  /** Co-authors from `Co-authored-by` trailers in order, deduplicated by email. Absent on older hosts. */
+  coAuthors?: CommitCoAuthor[]
   authoredAt: number
   refs: BranchGraphRef[]
   /**
