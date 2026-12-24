@@ -1974,6 +1974,7 @@
     "cannotPin": "这一步已经开始了，现在不能固定",
     "needsYou": "{{title}} 等你处理",
     "needsYouBody": "{{step}} · {{workflow}}",
+    "waitsBody": "{{step}} 在问：{{question}}",
     "done": "{{title}} 做完了",
     "dropped": "{{title}} 结束了，没有做",
     "cancelled": "{{title}} 已取消",

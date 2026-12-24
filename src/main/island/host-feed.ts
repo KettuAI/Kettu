@@ -85,6 +85,9 @@ export interface HostFeedDeps {
   warn(message: string): void
 }
 
+/** What the task itself asks the user, as no request of a session tells it. */
+const OWN_NEEDS: ReadonlySet<string> = new Set(['review', 'person', 'question'])
+
 /** What the island keeps of a task, or null for one it cannot read, as from an older host. */
 function taskState(value: unknown): IslandTaskState | null {
   if (typeof value !== 'object' || value === null) return null
@@ -101,7 +104,7 @@ function taskState(value: unknown): IslandTaskState | null {
       task.needsYou === true &&
       task.status === 'running' &&
       !task.archivedAt &&
-      (kinds === null || kinds.some((kind) => kind === 'review' || kind === 'person')),
+      (kinds === null || kinds.some((kind) => OWN_NEEDS.has(kind))),
     steps: steps.map(({ id, name, state, sessionId }) => ({
       id,
       name,

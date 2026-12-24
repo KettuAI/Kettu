@@ -111,7 +111,8 @@ export function stepRowStatus(
   summary: SessionSummary | undefined,
   round: RoundView | undefined,
 ): RowStatus {
-  const asking = summary ? summary.permissionCount : round?.asking ? 1 : 0
+  const asking =
+    (summary ? summary.permissionCount : round?.asking ? 1 : 0) || (step.question ? 1 : 0)
   const starting = summary?.status === 'starting'
   const waitingBackground = summary !== undefined && isWaitingBackground(summary)
   return {
