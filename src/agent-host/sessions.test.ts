@@ -37034,7 +37034,6 @@ describe('toolSkills and dsh slash commands', () => {
     const { sessions } = manager(
       {},
       {
-        timings: { botPreparedIdleMs: 40 },
         botMainContext: async (botId) => `<kettu-bot-context>bot=${botId}</kettu-bot-context>`,
         agents: {
           has: (id: AgentId) => id === 'antigravity',
@@ -37172,6 +37171,10 @@ describe('toolSkills and dsh slash commands', () => {
       agentId: 'antigravity',
       projectPath: botAWorkspace,
     })
+    const adopt = vi.spyOn(
+      sessions as unknown as { adoptBotPrepared(): Promise<unknown> },
+      'adoptBotPrepared',
+    )
     const inFlightAdopt = sessions.createBotMainSession({
       bot: botA,
       workspaceDir: botAWorkspace,
@@ -37183,7 +37186,8 @@ describe('toolSkills and dsh slash commands', () => {
       portId: 'port-1',
     })
     // Wait until createBotMainSession finishes mkdir and registers its adopting lock before releasing newSession.
-    await new Promise((resolve) => setTimeout(resolve, 25))
+    await vi.waitFor(() => expect(adopt).toHaveBeenCalledTimes(1))
+    adopt.mockRestore()
     releaseNewSession!()
     const [prepSummary, adoptedInFlight, listedCommands] = await Promise.all([
       inFlightPrepare,
@@ -37297,7 +37301,10 @@ describe('toolSkills and dsh slash commands', () => {
     expect(newSessionCalls.at(-1)?.options?.fullAccess).toBe(true)
     expect(fullAccessFallback.sessionId).toBeTruthy()
 
-    // 6. Idle expiry (`botPreparedIdleMs: 40`) drops unused Bot prepared session with zero leaks.
+    // 6. Idle expiry drops unused Bot prepared session with zero leaks. Short from here on only, so
+    // none of the sessions above expires before it is used.
+    const { timings } = sessions as unknown as { timings: { botPreparedIdleMs: number } }
+    timings.botPreparedIdleMs = 40
     const removedBeforeIdle = removedHidden.length
     await sessions.prepareBotMainSession(
       {
