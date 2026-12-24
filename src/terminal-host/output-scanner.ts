@@ -9,11 +9,13 @@ const MAX_TITLE = 256
 const URL_TAIL = 200
 // eslint-disable-next-line no-control-regex
 const TITLE = /\x1b\](?:0|2);([^\x07\x1b]*)(?:\x07|\x1b\\)/g
-// eslint-disable-next-line no-control-regex
-const BRACKETED_PASTE = /\x1b\[\?2004([hl])/g
-// eslint-disable-next-line no-control-regex
-const ALT_SCREEN = /\x1b\[\?(?:1049|1047|47)([hl])/g
-const MAX_DECSET_LEN = '\x1b[?2004h'.length
+// Private modes set (h) or reset (l), several in one sequence: ESC [ ? 1049 ; 2004 h. No program
+// names more than a few, so a longer list is something else.
+const MAX_MODES = 256
+const PRIVATE_MODES = new RegExp(`\\x1b\\[\\?([\\d;]{1,${MAX_MODES}})([hl])`, 'g')
+const UNFINISHED_MODES = new RegExp(`^\\x1b(?:\\[(?:\\?[\\d;]{0,${MAX_MODES}})?)?$`)
+const BRACKETED_PASTE_MODE = 2004
+const ALT_SCREEN_MODES = new Set([1049, 1047, 47])
 
 export class OutputScanner {
   private carry = ''
@@ -60,8 +62,13 @@ export class OutputScanner {
       const title = match[1].replace(/[\x00-\x1f\x7f]/g, '').trim()
       this.titleValue = title.length > 0 ? title.slice(0, MAX_TITLE) : null
     }
-    for (const match of text.matchAll(BRACKETED_PASTE)) this.bracketedPasteValue = match[1] === 'h'
-    for (const match of text.matchAll(ALT_SCREEN)) this.alternateScreenValue = match[1] === 'h'
+    for (const match of text.matchAll(PRIVATE_MODES)) {
+      const on = match[2] === 'h'
+      for (const mode of match[1]!.split(';').map(Number)) {
+        if (mode === BRACKETED_PASTE_MODE) this.bracketedPasteValue = on
+        else if (ALT_SCREEN_MODES.has(mode)) this.alternateScreenValue = on
+      }
+    }
     this.carry = unfinishedTail(text)
   }
 
@@ -86,8 +93,5 @@ function unfinishedTail(text: string): string {
     const finished = tail.includes('\x07') || tail.includes('\x1b\\', 2)
     return finished || tail.length > MAX_CARRY ? '' : tail
   }
-  // eslint-disable-next-line no-control-regex
-  if (/^\x1b\[\?(?:2004|1049|1047|47)[hl]/.test(tail)) return ''
-  // Shorter than the longest watched DECSET sequence; anything longer is some other sequence.
-  return tail.length < MAX_DECSET_LEN ? tail : ''
+  return UNFINISHED_MODES.test(tail) ? tail : ''
 }

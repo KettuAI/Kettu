@@ -915,6 +915,7 @@ import {
   sessionGoneNotice,
   RESUMES_AT_PROMPT,
 } from './sessions/notices'
+import { mcpNote, mcpNotices } from './sessions/mcp-notices'
 import { retryWaitState } from './sessions/model-retry'
 import {
   isTakeoverCarry,
@@ -10955,6 +10956,8 @@ export class SessionManager {
       releaseAfterIdle: null,
       agyPoisonedProcess: false,
       agyMcpNoticeAgentId: null,
+      mcpNoticed: new Set(),
+      mcpTold: new Map(),
       harnessVersion: null,
       resumeRead: null,
       lastCacheSample: null,
@@ -29104,6 +29107,7 @@ export class SessionManager {
       retryNoticeId,
     )
     this.pluginRouting.turnStarted(live.id)
+    this.noticeMcp(live, null)
     this.deps.agentInbox?.resolveOpenForSessions?.([live.id], {
       kinds: ['report', 'failed'],
       excludeTurnId: turn.turnId,
@@ -30929,7 +30933,13 @@ export class SessionManager {
           : null
         if (cancelledBeforePrompt()) return
         const plan = slash ? null : unfinishedPlan(live.thread, turn.entryId)
-        let wire = plan ? [{ type: 'text' as const, text: `${plan}\n\n` }, ...carried] : carried
+        const lacks =
+          slash || live.record.origin === 'subagent' ? null : mcpNote(live, turn.turnId, this.deps)
+        const notes = [lacks, plan].filter((note) => note !== null)
+        let wire = [
+          ...notes.map((note) => ({ type: 'text' as const, text: `${note}\n\n` })),
+          ...carried,
+        ]
         if (ahead) {
           live.record.memorySentTo = live.record.acpSessionId
           if (
@@ -32645,43 +32655,18 @@ export class SessionManager {
       },
     ])
     this.maybeAppendFileAccessFallback(live, stopReason)
-    this.maybeNoticeAgyMcpBlocked(live, stopReason)
+    this.noticeMcp(live, stopReason)
     return id
   }
 
-  /**
-   * Surfaces a one-time warning when Google Antigravity completes a turn without ever connecting
-   * to the local Kettu HTTP MCP server it was handed (e.g. when Google Workspace Admin Controls
-   * silently disable MCP servers for the signed-in account).
-   */
-  private maybeNoticeAgyMcpBlocked(live: Live, stopReason: StopReason | null): void {
-    if (stopReason !== 'end_turn' && stopReason !== 'max_tokens') return
-    if (live.closing || this.stopped) return
-    if (live.record.origin === 'subagent') return
-    const { agentId } = live.record
-    if (harnessOf(agentId) !== 'antigravity') return
-    if (live.agyMcpNoticeAgentId === agentId) return
-    if (this.deps.mcp?.hasConnected?.(live.id) !== false) return
-
-    live.agyMcpNoticeAgentId = agentId
-    const agent = this.deps.agents.name(agentId)
-    this.deps.diagnostics.log(
-      'warn',
-      `Session ${live.id} (${agentId}): Antigravity completed a turn without connecting to Kettu HTTP MCP`,
-    )
-    this.emit(live, [
-      {
-        op: 'entry.add',
-        entry: {
-          kind: 'notice',
-          id: this.nextId(live),
-          severity: 'warning',
-          title: t('antigravity.mcpBlocked.title', { agent }),
-          description: t('antigravity.mcpBlocked.description', { agent }),
-          after: agentEntryBefore(live.thread),
-        },
-      },
-    ])
+  private noticeMcp(live: Live, stopReason: StopReason | null): void {
+    if (live.closing || this.stopped || live.record.origin === 'subagent') return
+    for (const notice of mcpNotices(live, stopReason, this.deps)) {
+      const entry = { kind: 'notice' as const, id: this.nextId(live), ...notice }
+      this.emit(live, [
+        { op: 'entry.add', entry: { ...entry, after: agentEntryBefore(live.thread) } },
+      ])
+    }
   }
 
   /** 取会话当前有效的模型配置选项；若配置中的模型值为空串，则回退到持久化记录的 model。 */
