@@ -1,6 +1,6 @@
 // The host's JSON files: versioned, migrated at load, written atomically and debounced.
 
-import { link, open, readFile, rename, rm } from 'node:fs/promises'
+import { copyFile, link, open, readFile, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
 import {
   isPinnedSessionSortMode,
@@ -406,6 +406,22 @@ export class JsonFile<T> {
     }
     if (unreadable && !(await unreadable.settleWith(left, write))) this.readOnly = true
     return parsed
+  }
+
+  /** Keeps the file as it is on disk beside it, before `what` changes it; whether it could. */
+  async keepCopy(what: string): Promise<boolean> {
+    const { file, log } = this.options
+    const stamp = new Date((this.options.now ?? Date.now)()).toISOString().replace(/[:.]/g, '-')
+    // Not named as a JSON file, so nothing that goes over those changes the copy.
+    const copy = `${file}.before-${what}-${stamp}`
+    try {
+      await copyFile(file, copy)
+    } catch (error) {
+      log('warn', `Could not keep a copy of ${path.basename(file)}: ${(error as Error).message}`)
+      return false
+    }
+    log('info', `Kept ${path.basename(file)} as ${path.basename(copy)}`)
+    return true
   }
 
   private async recover(reason: string): Promise<T> {

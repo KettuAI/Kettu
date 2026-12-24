@@ -1,9 +1,9 @@
-import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Projects } from './projects'
-import type { JsonFile, ProjectsFile } from './storage'
+import { projectsFile, type JsonFile, type ProjectRecord, type ProjectsFile } from './storage'
 
 function memoryFile(initial: ProjectsFile = { version: 1, projects: [] }): JsonFile<ProjectsFile> {
   let state = initial
@@ -112,5 +112,162 @@ describe("Projects' order of pinned projects of other hosts", () => {
     const projects = new Projects({ file, platform: 'linux' })
     await projects.load()
     expect(projects.noProject().pinnedProjectOrder).toEqual([at('app'), at('app-old')])
+  })
+})
+
+describe('one project for one folder', () => {
+  const windows = (file: JsonFile<ProjectsFile>) =>
+    new Projects({
+      file,
+      platform: 'win32',
+      now: () => 5,
+      isDirectory: async () => true,
+      realpath: async (value) => value,
+    })
+
+  it('adds it once when ten ask at the same time', async () => {
+    const projects = new Projects({
+      file: memoryFile(),
+      platform: 'linux',
+      isDirectory: async () => true,
+      realpath: async (value) => value,
+    })
+    await projects.load()
+    const added = await Promise.all(
+      Array.from({ length: 10 }, (_, i) =>
+        projects.add('/work/app', i % 2 === 0 ? undefined : { asNew: true }),
+      ),
+    )
+    expect(new Set(added.map(({ path }) => path))).toEqual(new Set(['/work/app']))
+    expect(projects.known()).toHaveLength(1)
+  })
+
+  it('adds it once on Windows whatever the case and slashes of the path', async () => {
+    const projects = windows(memoryFile())
+    await projects.load()
+    const spellings = [
+      'D:\\code\\App',
+      'd:\\CODE\\app',
+      'D:/code/App',
+      'd:/code/app/',
+      'D:\\code\\App\\',
+    ]
+    await Promise.all([...spellings, ...spellings].map((value) => projects.add(value)))
+    expect(projects.known()).toHaveLength(1)
+  })
+
+  it('goes on adding after one that is refused', async () => {
+    let refused = false
+    const projects = new Projects({
+      file: memoryFile(),
+      platform: 'linux',
+      isDirectory: async () => true,
+      realpath: async (value) => value,
+      checkFolder: () => {
+        if (refused) return
+        refused = true
+        throw new Error('refused')
+      },
+    })
+    await projects.load()
+    const results = await Promise.allSettled([
+      projects.add('/work/app'),
+      projects.add('/work/app'),
+      projects.add('/work/app'),
+    ])
+    expect(results.map(({ status }) => status)).toEqual(['rejected', 'fulfilled', 'fulfilled'])
+    expect(projects.known()).toHaveLength(1)
+  })
+
+  describe('stored more than once', () => {
+    let dir: string
+    let state: string
+
+    beforeEach(async () => {
+      dir = await realpath(await mkdtemp(path.join(tmpdir(), 'kettu-projects-')))
+      state = path.join(dir, 'state')
+      await mkdir(state)
+    })
+
+    afterEach(() => rm(dir, { recursive: true, force: true }))
+
+    const stored = async (): Promise<ProjectRecord[]> =>
+      (JSON.parse(await readFile(path.join(state, 'projects.json'), 'utf8')) as ProjectsFile)
+        .projects
+
+    const write = async (list: ProjectRecord[]): Promise<string> => {
+      const text = JSON.stringify({ version: 1, projects: list }, null, 4)
+      await writeFile(path.join(state, 'projects.json'), text)
+      return text
+    }
+
+    it('becomes one with what the user set, and the file as it was is kept', async () => {
+      const text = await write([
+        { path: 'D:\\code\\App', name: 'App', addedAt: 3, lastOpenedAt: 4, order: 2 },
+        { path: 'D:\\code\\Other', name: 'Other', addedAt: 1, lastOpenedAt: 1, order: 1 },
+        {
+          path: 'd:/code/app',
+          name: 'My app',
+          customName: true,
+          addedAt: 2,
+          lastOpenedAt: 9,
+          order: 7,
+          pinnedAt: 6,
+          worktree: { defaultWorkspace: 'worktree' },
+          ignoreRepositories: ['vendor'],
+        },
+        {
+          path: 'D:\\code\\App',
+          name: 'App',
+          addedAt: 3,
+          lastOpenedAt: 3,
+          archivedAt: 8,
+          ignoreRepositories: ['vendor', 'old'],
+        },
+      ])
+      const projects = windows(projectsFile(dir, () => {}))
+      await projects.load()
+      await projects.flush()
+      const app = {
+        path: 'D:\\code\\App',
+        name: 'My app',
+        customName: true,
+        addedAt: 2,
+        lastOpenedAt: 9,
+        order: 2,
+        pinnedAt: 6,
+        worktree: { defaultWorkspace: 'worktree' },
+        ignoreRepositories: ['vendor', 'old'],
+      }
+      const other = {
+        path: 'D:\\code\\Other',
+        name: 'Other',
+        addedAt: 1,
+        lastOpenedAt: 1,
+        order: 1,
+      }
+      expect(await stored()).toEqual([app, other])
+      const [copy, ...more] = (await readdir(state)).filter((name) => name.includes('.before-'))
+      expect(more).toEqual([])
+      expect(await readFile(path.join(state, copy!), 'utf8')).toBe(text)
+
+      // Nothing is left to merge, so the next start keeps no other copy.
+      const again = windows(projectsFile(dir, () => {}))
+      await again.load()
+      await again.flush()
+      expect(again.known()).toHaveLength(2)
+      expect((await readdir(state)).filter((name) => name.includes('.before-'))).toEqual([copy])
+    })
+
+    it('stays as it is when no copy could be kept', async () => {
+      const record = { path: 'D:\\code\\App', name: 'App', addedAt: 3, lastOpenedAt: 4 }
+      await write([record, record])
+      const file = projectsFile(dir, () => {})
+      file.keepCopy = async () => false
+      const projects = windows(file)
+      await projects.load()
+      await projects.flush()
+      expect(await stored()).toEqual([record, record])
+    })
   })
 })
