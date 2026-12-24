@@ -121,7 +121,9 @@
   },
   "sheet": {
     "removeChart": "移除图表",
-    "opening": "正在打开…"
+    "opening": "正在打开…",
+    "typedTooLong": "{{cell}} 现在有 {{length}} 个字符，最多 {{max}} 个。请删减后再确认，或按 Esc 放弃。",
+    "pasteTooLong": "没有粘贴：{{cell}} 会有 {{length}} 个字符，一个单元格最多 {{max}} 个。"
   },
   "diagram": {
     "label": "图",
