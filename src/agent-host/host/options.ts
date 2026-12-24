@@ -44,6 +44,8 @@ export interface HostOptions {
    * commands.
    */
   mcpBridgePath?: string | null
+  /** The macOS addon that tells whether the system suspended the desktop app's main process. */
+  processControlPath?: string | null
   /**
    * The installed protocol converter's binary, downloaded first when missing; without it main or
    * the daemon is asked through host:protocol-bridge.
