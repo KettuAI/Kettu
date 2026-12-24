@@ -4389,9 +4389,9 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
     result: FileDiff
   }
   'git.branches': { params: { projectPath: string }; result: BranchList }
-  // Read-only paginated commit graph across branches, tags, and HEAD, in topological order.
+  // Read-only paginated commit graph across branches, tags, and HEAD (or HEAD first-parent when `head` is true).
   'git.graph': {
-    params: { projectPath: string; limit?: number; skip?: number }
+    params: { projectPath: string; limit?: number; skip?: number; head?: boolean }
     result: BranchGraphPage
   }
   // Switches to a local branch, or creates it from HEAD and switches to it.

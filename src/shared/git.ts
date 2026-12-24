@@ -401,6 +401,16 @@ export interface BranchGraphRef {
   kind: BranchGraphRefKind
   /** True for the currently checked-out local branch or detached HEAD. */
   current: boolean
+  /**
+   * For a `remote` ref: true when a local branch already covers it (same commit or strictly ahead),
+   * so compact history rows can omit the redundant remote badge. Absent on older hosts.
+   */
+  coveredByLocal?: boolean
+  /**
+   * For a `remote` ref: the remote name (e.g. `origin`), so single-remote rows can omit the prefix
+   * while multi-remote rows keep it. Absent on older hosts.
+   */
+  remote?: string
 }
 
 /** One commit node in a paginated repository branch graph. */
@@ -413,6 +423,11 @@ export interface BranchGraphCommit {
   authorEmail: string
   authoredAt: number
   refs: BranchGraphRef[]
+  /**
+   * True when reachable from at least one remote-tracking ref (`refs/remotes/*`).
+   * Absent on older hosts.
+   */
+  onRemote?: boolean
 }
 
 /** One page of repository commit history across branches, in topological order. */
@@ -428,6 +443,8 @@ export interface BranchGraphPage {
   hasMore: boolean
   /** Offset to pass as `skip` when loading the next page of older commits. */
   nextSkip: number
+  /** Configured remote names observed when reading this page; absent on older hosts. */
+  remotes?: string[]
 }
 
 export const GIT_GRAPH_DEFAULT_LIMIT = 80
