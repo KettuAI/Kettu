@@ -1,6 +1,7 @@
 // What the branch popover asks for on demand: a commit's details, the working tree's files,
 // commits to pull, and the two sides of one file's change.
 
+import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, open, readlink, realpath } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -197,8 +198,13 @@ export async function readIncoming(exec: Exec, cwd: string, ref: string): Promis
   }))
 }
 
+/** Lowercase 64-char SHA-256 hex digest of raw bytes. */
+export function sha256Hex(bytes: Uint8Array): string {
+  return createHash('sha256').update(bytes).digest('hex')
+}
+
 /** A side as its bytes, null for one that is missing, or not read as it is binary or too large. */
-type Side = { present: boolean; bytes: Buffer | null; binary: boolean; tooLarge: boolean }
+export type Side = { present: boolean; bytes: Buffer | null; binary: boolean; tooLarge: boolean }
 const MISSING: Side = { present: false, bytes: null, binary: false, tooLarge: false }
 const TOO_LARGE: Side = { present: true, bytes: null, binary: false, tooLarge: true }
 
@@ -218,7 +224,7 @@ const bytesOf = (result: ExecResult): Buffer => result.stdoutBytes ?? Buffer.fro
 // submodule's `commit` gitlink, is a missing side. `checkout` gives the blob as a checkout writes
 // it, with its line endings converted, so it compares with the working tree; LFS objects stay
 // pointers rather than being downloaded.
-async function blobSide(
+export async function blobSide(
   exec: Exec,
   cwd: string,
   rev: string,
@@ -291,7 +297,7 @@ export function insideRoot(root: string, path: string): string {
 
 const PLATFORM = process.platform as Platform
 
-function within(root: string, path: string): boolean {
+export function withinRoot(root: string, path: string): boolean {
   const rootKey = pathKey(root, PLATFORM)
   const key = pathKey(path, PLATFORM)
   return key === rootKey || key.startsWith(rootKey.endsWith(sep) ? rootKey : rootKey + sep)
@@ -312,7 +318,7 @@ async function diskSide(
   } catch {
     return MISSING
   }
-  if (!within(await realpath(root), folder)) throw new Error(`Not a repository path: ${path}`)
+  if (!withinRoot(await realpath(root), folder)) throw new Error(`Not a repository path: ${path}`)
   const file = join(folder, basename(full))
   let info
   try {
@@ -550,6 +556,12 @@ export async function readFileDiff(
       chosen: before?.chosen ?? after?.chosen ?? (binary ? choice.file : null),
       ...passedOverIn({ before, after }),
     },
+    ...(shown
+      ? {
+          oldVersion: oldSide.bytes ? sha256Hex(oldSide.bytes) : null,
+          newVersion: newSide.bytes ? sha256Hex(newSide.bytes) : null,
+        }
+      : {}),
   }
 }
 

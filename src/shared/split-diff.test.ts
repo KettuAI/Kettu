@@ -6,9 +6,12 @@ import {
   computeScrollOffsets,
   DEFAULT_SPLIT_METRICS,
   findNextChangeFromScroll,
+  lineDisplayWidth,
   mapUnifiedToSide,
+  maxDiffLineDisplayWidth,
   scrollTopForChange,
   scrollTopForSegmentLine,
+  scrollTopForSideLine,
   scrollTopForUnifiedY,
   searchSplitDiff,
   splitLineSpans,
@@ -478,5 +481,106 @@ describe('multi-line word diff accuracy', () => {
       'assertRefundable',
       "'./guard'",
     ])
+  })
+})
+
+describe('split diff inline annotations', () => {
+  it('opens a fold containing a note and splits the same segment around it', () => {
+    const same = Array.from({ length: 30 }, (_, i) => `same-${i + 1}`)
+    const input = makeFullDiff([
+      { same: same.slice(0, 20) },
+      { old: ['old-a'], next: ['new-a'] },
+      { same: same.slice(20) },
+    ])
+    const layout = buildSplitLayout(input, new Set(), DEFAULT_SPLIT_METRICS, [
+      { key: 'thread-1', side: 'right', lineNumber: 10, height: 120 },
+    ])
+    const noteSeg = layout.segments.find((s) => s.kind === 'note')
+    expect(noteSeg).toBeDefined()
+    expect(noteSeg?.kind === 'note' ? noteSeg.key : null).toBe('thread-1')
+    expect(noteSeg!.hl).toBe(120)
+    expect(noteSeg!.hr).toBe(120)
+    // No fold should hide line 10 where the note is anchored.
+    expect(
+      layout.segments.some((s) => s.kind === 'fold' && s.newLine <= 10 && s.newLine + s.count > 10),
+    ).toBe(false)
+    // scrollTopForSideLine locates line 10 on the right side without returning negative values.
+    const y = scrollTopForSideLine(layout, 'right', 10, 300)
+    expect(y).toBeGreaterThanOrEqual(0)
+    expect(y).toBeLessThanOrEqual(layout.totalScroll)
+  })
+
+  it('embeds notes inside a change segment without shifting change indices or ribbon geometry', () => {
+    const input = makeFullDiff([
+      { same: ['a', 'b'] },
+      { old: ['old-1', 'old-2'], next: ['new-1', 'new-2', 'new-3'] },
+      { same: ['c', 'd'] },
+    ])
+    const layout = buildSplitLayout(input, new Set(), DEFAULT_SPLIT_METRICS, [
+      { key: 't-right', side: 'right', lineNumber: 4, height: 96 },
+      { key: 't-left', side: 'left', lineNumber: 3, height: 64 },
+    ])
+    const change = layout.segments.find((s) => s.kind === 'change')
+    expect(change && change.kind === 'change').toBe(true)
+    if (change && change.kind === 'change') {
+      expect(change.notes).toHaveLength(2)
+      const rightNote = change.notes!.find((n) => n.key === 't-right')!
+      const leftNote = change.notes!.find((n) => n.key === 't-left')!
+      // Right line 4 is offset 1 inside change (newLine = 3), placed below row 2 (offset 1).
+      expect(rightNote.side).toBe('right')
+      expect(rightNote.afterOffset).toBe(1)
+      expect(change.hr).toBe(3 * DEFAULT_SPLIT_METRICS.rowHeight + 96)
+      // Left line 3 is offset 0 inside change (oldLine = 3), placed below row 1 (offset 0).
+      expect(leftNote.side).toBe('left')
+      expect(leftNote.afterOffset).toBe(0)
+      expect(change.hl).toBe(2 * DEFAULT_SPLIT_METRICS.rowHeight + 64)
+      expect(rightNote.y).toBe(change.yr + 2 * DEFAULT_SPLIT_METRICS.rowHeight)
+      expect(leftNote.y).toBe(change.yl + 1 * DEFAULT_SPLIT_METRICS.rowHeight)
+    }
+    expect(layout.changes).toHaveLength(1)
+    expect(layout.changes[0]!.changeIndex).toBe(0)
+    const yLine5 = scrollTopForSideLine(layout, 'right', 5, 200)
+    expect(yLine5).toBeGreaterThanOrEqual(0)
+  })
+})
+
+describe('display width calculation for horizontal scrolling', () => {
+  it('counts pure Chinese and fullwidth punctuation as 2 cells each', () => {
+    const comment = '// ' + '中'.repeat(200)
+    expect(lineDisplayWidth(comment + '\n')).toBe(3 + 400)
+    expect(lineDisplayWidth('你好，世界！（测试）\r\n')).toBe(20)
+  })
+
+  it('handles mixed CJK, ASCII, and combining marks', () => {
+    // e + combining acute accent = 1 cell; CJK chars = 2 cells each; ASCII = 1 cell each.
+    expect(lineDisplayWidth('cafe\u0301 中文 abc')).toBe(4 + 1 + 4 + 1 + 3)
+    expect(lineDisplayWidth('a\u0300\u0301\u0302b')).toBe(2)
+  })
+
+  it('advances tabs to tab stops rather than counting a fixed 1 character', () => {
+    expect(lineDisplayWidth('\t')).toBe(8)
+    expect(lineDisplayWidth('ab\tc')).toBe(8 + 1)
+    expect(lineDisplayWidth('中\tx')).toBe(8 + 1)
+    expect(lineDisplayWidth('12345678\tx')).toBe(16 + 1)
+    expect(lineDisplayWidth('\t\t', 4)).toBe(8)
+  })
+
+  it('counts standalone, ZWJ, flag, skin-tone, and variation-selector emoji as 2 cells', () => {
+    expect(lineDisplayWidth('😀')).toBe(2)
+    expect(lineDisplayWidth('🚀 ok')).toBe(5)
+    expect(lineDisplayWidth('👩‍💻')).toBe(2)
+    expect(lineDisplayWidth('👨‍👩‍👧‍👦')).toBe(2)
+    expect(lineDisplayWidth('🇨🇳')).toBe(2)
+    expect(lineDisplayWidth('👍🏽')).toBe(2)
+    expect(lineDisplayWidth('❤️')).toBe(2)
+  })
+
+  it('picks the candidate widest line by display width rather than UTF-16 length', () => {
+    const ascii = 'a'.repeat(120) // length 120, display width 120
+    const chinese = '汉'.repeat(80) // length 80, display width 160
+    const widest = maxDiffLineDisplayWidth([ascii + '\n'], [chinese + '\n'])
+    expect(widest.width).toBe(160)
+    expect(widest.line).toBe(chinese)
+    expect(widest.longestCharLine).toBe(ascii)
   })
 })

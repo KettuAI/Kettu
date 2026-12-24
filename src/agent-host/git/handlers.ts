@@ -13,6 +13,7 @@ import type { EncodingChoice } from '../text-encoding/decode'
 import type { WorktreeManager } from '../worktrees/manager'
 import type { GitServiceApi } from './api'
 import type { GitRetains } from './retains'
+import type { FileWriteLock } from './revert-change'
 
 export type GitMethod = Extract<keyof Handlers, `git.${string}`>
 
@@ -33,6 +34,8 @@ export interface GitHandlerDeps {
     run: (git: GitServiceApi, canonical: string) => Promise<T>,
   ) => Promise<T>
   encodingChoice: (root: string, file: string) => Promise<EncodingChoice>
+  fileWriter?: FileWriteLock
+  notifyFilesChanged?: (root: string) => void
   commitMessage: (projectPath: string, paths: string[]) => Promise<string>
   pullRequestDraft: (
     projectPath: string,
@@ -55,6 +58,8 @@ export function gitHandlers(deps: GitHandlerDeps): Pick<Handlers, GitMethod> {
     gitCall,
     gitProjectCall,
     encodingChoice,
+    fileWriter,
+    notifyFilesChanged,
     commitMessage,
     pullRequestDraft,
   } = deps
@@ -138,6 +143,20 @@ export function gitHandlers(deps: GitHandlerDeps): Pick<Handlers, GitMethod> {
       gitProjectCall(projectPath, (g, p) => g.checkFailures(p, url)),
     'git.pullRequestFiles': ({ projectPath, url }) =>
       gitProjectCall(projectPath, (g, p) => g.pullRequestFiles(p, url)),
+    'git.pullRequestDiscussions': ({ projectPath, url }) =>
+      gitProjectCall(projectPath, (g, p) => g.pullRequestDiscussions(p, url)),
+    'git.replyPullRequestDiscussion': ({ projectPath, ...request }, { portId }) => {
+      if (!isUserPort(portId)) {
+        throw new HostError('forbidden', t('git.discussions.notUser'))
+      }
+      return gitProjectCall(projectPath, (g, p) => g.replyPullRequestDiscussion(p, request))
+    },
+    'git.resolvePullRequestDiscussion': ({ projectPath, ...request }, { portId }) => {
+      if (!isUserPort(portId)) {
+        throw new HostError('forbidden', t('git.discussions.notUser'))
+      }
+      return gitProjectCall(projectPath, (g, p) => g.resolvePullRequestDiscussion(p, request))
+    },
     'git.commit': ({ projectPath, oid }) => gitProjectCall(projectPath, (g, p) => g.commit(p, oid)),
     'git.changes': ({ projectPath }) => gitProjectCall(projectPath, (g, p) => g.changes(p)),
     'git.commitMessage': ({ projectPath, paths }) => commitMessage(projectPath, paths),
@@ -161,8 +180,8 @@ export function gitHandlers(deps: GitHandlerDeps): Pick<Handlers, GitMethod> {
         g.diffImages(p, path, oldPath, ref, baseRef, toWorkingTree),
       ),
     'git.branches': ({ projectPath }) => gitProjectCall(projectPath, (g, p) => g.branches(p)),
-    'git.graph': ({ projectPath, limit, skip, head }) =>
-      gitProjectCall(projectPath, (g, p) => g.graph(p, { limit, skip, head })),
+    'git.graph': ({ projectPath, limit, skip, head, ref, stats }) =>
+      gitProjectCall(projectPath, (g, p) => g.graph(p, { limit, skip, head, ref, stats })),
     'git.switchBranch': ({ projectPath, branch, create, ...options }) =>
       gitProjectCall(projectPath, (g, p) => g.switchBranch(p, branch, create, options)),
     'git.createBranchWorktree': ({ projectPath, ...params }) =>
@@ -193,6 +212,39 @@ export function gitHandlers(deps: GitHandlerDeps): Pick<Handlers, GitMethod> {
       }),
     'git.discardChanges': ({ projectPath, paths, entries }) =>
       gitProjectCall(projectPath, (g, p) => g.discardChanges(p, entries ?? paths ?? [])),
+    'git.revertDiffChange': ({ projectPath, path, oldPath, oldVersion, newVersion, change }) =>
+      gitProjectCall(projectPath, async (g, p) => {
+        const outcome = await g.revertDiffChange(
+          p,
+          { path, oldPath, oldVersion, newVersion, change },
+          {
+            choiceOf: (file) => encodingChoice(p, file),
+            ...(fileWriter ? { writer: fileWriter } : {}),
+          },
+        )
+        notifyFilesChanged?.(p)
+        return outcome
+      }),
+    'git.undoRevertDiffChange': ({
+      projectPath,
+      path,
+      oldPath,
+      oldVersion,
+      currentVersion,
+      undoToken,
+    }) =>
+      gitProjectCall(projectPath, async (g, p) => {
+        const outcome = await g.undoRevertDiffChange(
+          p,
+          { path, oldPath, oldVersion, currentVersion, undoToken },
+          {
+            choiceOf: (file) => encodingChoice(p, file),
+            ...(fileWriter ? { writer: fileWriter } : {}),
+          },
+        )
+        notifyFilesChanged?.(p)
+        return outcome
+      }),
     'git.stashes': ({ projectPath }) => gitProjectCall(projectPath, (g, p) => g.stashes(p)),
     'git.stashPush': ({ projectPath, message, includeUntracked }) =>
       gitProjectCall(projectPath, (g, p) => g.stashPush(p, { message, includeUntracked })),

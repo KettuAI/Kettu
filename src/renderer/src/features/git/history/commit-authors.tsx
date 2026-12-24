@@ -104,7 +104,9 @@ const CommitAuthorFace = memo(function CommitAuthorFace({
           className="size-full object-cover"
         />
       ) : (
-        <span className="leading-none font-semibold tracking-[0.02em]">{initials}</span>
+        <span className="kg-au__initials leading-none font-semibold tracking-[0.02em]">
+          {initials}
+        </span>
       )}
     </span>
   )

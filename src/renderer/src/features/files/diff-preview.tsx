@@ -8,7 +8,12 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react'
-import { DIFFS_TAG_NAME, type FileDiffMetadata, type SelectedLineRange } from '@pierre/diffs'
+import {
+  DIFFS_TAG_NAME,
+  type DiffLineAnnotation,
+  type FileDiffMetadata,
+  type SelectedLineRange,
+} from '@pierre/diffs'
 import {
   ArrowDown01Icon,
   ArrowUp01Icon,
@@ -21,6 +26,9 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { DIFF_ASK_DISABLED_KEY, type DiffAskTarget } from '@shared/diff-ask'
+import { extractDiffChangeRefs, type DiffChangeRef } from '@shared/diff-change'
+import type { ChangedFile, PullRequest } from '@shared/git'
+import type { PullRequestDiscussionThread } from '@shared/git-discussions'
 import { prepareDiffTabView } from '@shared/inline-diff-model'
 import { mediaKindOfName } from '@shared/media'
 import { buildSplitLayout } from '@shared/split-diff'
@@ -31,6 +39,7 @@ import {
   type SplitTextSelection,
 } from '@shared/split-diff-selection'
 import type { ShownDiffEncoding } from '@shared/text-encoding'
+import { emitAppEvent } from '@renderer/app/events'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Button } from '@renderer/components/ui/button'
 import {
@@ -38,22 +47,36 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
+import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { handOffDiscussionText } from '@renderer/features/git/hand-off'
+import { PrDiscussionThread } from '@renderer/features/git/pane/pr-discussion-thread'
+import {
+  discussionsForFile,
+  usePullRequestDiscussionsByUrl,
+} from '@renderer/features/git/pane/pr-discussions-data'
+import { GitNotice } from '@renderer/features/git/parts/bar'
 import { LineCounts } from '@renderer/features/git/parts/counts'
+import { LinkSessionContext } from '@renderer/features/session/open-link'
 import { useWideEnough } from '@renderer/features/session/markdown/use-wide-enough'
 import { PaneContext, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
+import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { setFileDiffStyle, useFileDiffStyle, type DiffStyle } from '@renderer/stores/diff-style'
+import { useGitStore } from '@renderer/stores/git'
 import {
   diffId,
   diffKey,
   openFile,
+  reloadOpenDiff,
   showOpenDiff,
   useFilesStore,
   type DiffTarget,
   type DiffView,
+  type OpenFile,
 } from '@renderer/stores/files'
+import { receiveGitStatus, refreshGitProject } from '@renderer/stores/git'
 import type { EncodingTarget } from '@renderer/stores/text-encodings'
 import { panelSession, useViewStore, type DocTab } from '@renderer/stores/view'
 import { EncodingPassedOver, EncodingSubmenu } from './encoding-menu'
@@ -62,6 +85,13 @@ import { PathCopy } from './file-header'
 import { useNoteSendAvailability } from './file-note-send'
 import { DiffAskBar } from './diff-ask-bar'
 import { diffChanges, rowsOfChange } from './diff-changes'
+import {
+  anchorFileDiscussions,
+  discussionOverviewMarks,
+  hasDiscussionOutsideHunks,
+  toUnifiedLineAnnotations,
+  type DiffDiscussionMark,
+} from './diff-discussions'
 import { DiffFindBar } from './diff-find-bar'
 import { DiffImagesView, type ImageLayout } from './diff-images'
 import { onlyWhitespaceDiffers, useParsedDiffTab } from './diff-nav'
@@ -92,7 +122,13 @@ import {
   clearFileFindMarks,
   setFileFindMarks,
 } from './markdown-find-marks'
-import { SplitDiff, type SplitDiffHandle } from './split-diff'
+import {
+  SplitDiff,
+  type DiffRevertControl,
+  type SplitDiffHandle,
+  type SplitDiffNoteSpec,
+} from './split-diff'
+import { UnifiedDiffActions } from './unified-diff-actions'
 import { useDiffImages } from './use-diff-images'
 import { mentionLines } from './mention-lines'
 
@@ -101,6 +137,57 @@ const FROM_PANEL = { fromPanel: true }
 const NO_EXPANDED_FOLDS: ReadonlySet<string> = new Set()
 // Two columns of code need this much room; a narrower view has one, whatever was chosen.
 const SPLIT_MIN_WIDTH = 720
+const REVERT_UNDO_MS = 6_000
+
+interface RevertToastState {
+  key: string
+  undoToken: string
+  oldVersion: string
+  afterVersion: string
+  changeIndex: number
+  scrollTop: number
+  undoing: boolean
+}
+
+interface RevertNoticeState {
+  key: string
+  tone: 'warn' | 'bad'
+  message: string
+}
+
+interface RevertingState {
+  key: string
+  index: number
+}
+
+interface PendingPostMutation {
+  scrollTop: number
+  nextChange: number | null
+}
+
+function hasDirtyEditorForDiff(
+  openByProject: Record<string, OpenFile[]>,
+  projectPath: string,
+  diff: DiffTarget,
+): boolean {
+  const matchesEntry = (entry: OpenFile): boolean => {
+    if (!entry.dirty) return false
+    if (diff.projectFile !== null && !entry.root && entry.path === diff.projectFile) return true
+    if (diff.repoPath && entry.root === diff.repoPath && entry.relativePath === diff.path) {
+      return true
+    }
+    return false
+  }
+  const own = openByProject[projectPath]
+  if (own?.some(matchesEntry)) return true
+  if (diff.repoPath && diff.repoPath !== projectPath) {
+    const repoOpen = openByProject[diff.repoPath]
+    if (repoOpen?.some((entry) => entry.dirty && !entry.root && entry.path === diff.path)) {
+      return true
+    }
+  }
+  return false
+}
 
 /**
  * A diff tab's content: its context bar, then a file's change, uncommitted against `HEAD` or at a
@@ -110,14 +197,21 @@ export function DiffPreview({
   projectPath,
   panel,
   tab,
+  onNavigateFile,
+  readOnly = false,
 }: {
   projectPath: string
   panel?: string
   tab: Extract<DocTab, { kind: 'diff' }>
+  /** Overrides cross-file F7 stepping when embedded inside a split Git pane instead of a tab. */
+  onNavigateFile?: (file: ChangedFile) => void
+  readOnly?: boolean
 }) {
   const { t } = useTranslation('files')
-  const { path, oldPath, ref, baseRef, projectFile, repoPath, toWorkingTree } = tab
-  const view = useFilesStore((s) => s.diffs[diffKey(projectPath, diffId(tab))] ?? UNREAD)
+  const { path, oldPath, ref, baseRef, prUrl, projectFile, repoPath, toWorkingTree } = tab
+  const key = diffKey(projectPath, diffId(tab))
+  const view = useFilesStore((s) => s.diffs[key] ?? UNREAD)
+  const hasDirtyEditor = useFilesStore((s) => hasDirtyEditorForDiff(s.open, projectPath, tab))
   // Read as the tab shows: again after it was left, and after a restart brought it back.
   useEffect(() => {
     showOpenDiff(projectPath, {
@@ -125,11 +219,12 @@ export function DiffPreview({
       oldPath,
       ref,
       ...(baseRef && { baseRef }),
+      ...(prUrl && { prUrl }),
       projectFile,
       ...(repoPath && { repoPath }),
       ...(toWorkingTree && { toWorkingTree }),
     })
-  }, [projectPath, path, oldPath, ref, baseRef, projectFile, repoPath, toWorkingTree])
+  }, [projectPath, path, oldPath, ref, baseRef, prUrl, projectFile, repoPath, toWorkingTree])
   const { result, error } = view
   const tabView = useMemo(() => prepareDiffTabView(result, error), [result, error])
   const parsed = useParsedDiffTab(result?.path ?? path, oldPath, tabView)
@@ -142,6 +237,181 @@ export function DiffPreview({
     [tabView],
   )
   const [showBlank, setShowBlank] = useState(false)
+  const [revertToastState, setRevertToast] = useState<RevertToastState | null>(null)
+  const [revertNoticeState, setRevertNotice] = useState<RevertNoticeState | null>(null)
+  const [revertingState, setRevertingState] = useState<RevertingState | null>(null)
+  const revertToast = revertToastState?.key === key ? revertToastState : null
+  const revertNotice = revertNoticeState?.key === key ? revertNoticeState : null
+  const revertingIndex = revertingState?.key === key ? revertingState.index : null
+  const pendingRestoreRef = useRef<PendingPostMutation | null>(null)
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const mutationBusyRef = useRef(false)
+  const activeKeyRef = useRef(key)
+
+  const clearToastTimer = useCallback(() => {
+    if (toastTimerRef.current !== null) {
+      clearTimeout(toastTimerRef.current)
+      toastTimerRef.current = null
+    }
+  }, [])
+
+  const scheduleToastDismiss = useCallback(() => {
+    clearToastTimer()
+    toastTimerRef.current = setTimeout(() => {
+      toastTimerRef.current = null
+      setRevertToast((current) => (current?.undoing ? current : null))
+    }, REVERT_UNDO_MS)
+  }, [clearToastTimer])
+
+  useEffect(() => {
+    activeKeyRef.current = key
+    clearToastTimer()
+    pendingRestoreRef.current = null
+    mutationBusyRef.current = false
+  }, [key, clearToastTimer])
+
+  useEffect(() => clearToastTimer, [clearToastTimer])
+
+  const target = useMemo<DiffTarget>(
+    () => ({
+      path,
+      oldPath,
+      ref,
+      ...(baseRef && { baseRef }),
+      projectFile,
+      ...(repoPath && { repoPath }),
+      ...(toWorkingTree && { toWorkingTree }),
+    }),
+    [path, oldPath, ref, baseRef, projectFile, repoPath, toWorkingTree],
+  )
+
+  const handleRevertChange = useCallback(
+    async (changeIndex: number, change: DiffChangeRef, totalChanges: number, scrollTop: number) => {
+      if (
+        readOnly ||
+        ref !== null ||
+        baseRef ||
+        toWorkingTree ||
+        hasDirtyEditor ||
+        mutationBusyRef.current
+      )
+        return
+      const oldVersion = result?.oldVersion ?? null
+      const newVersion = result?.newVersion ?? null
+      if (!oldVersion || !newVersion) return
+      const runKey = activeKeyRef.current
+      mutationBusyRef.current = true
+      setRevertingState({ key: runKey, index: changeIndex })
+      setRevertNotice(null)
+      clearToastTimer()
+      try {
+        const outcome = await host('git.revertDiffChange', {
+          projectPath: repoPath ?? projectPath,
+          path,
+          oldPath,
+          oldVersion,
+          newVersion,
+          change,
+        })
+        if (activeKeyRef.current !== runKey) return
+        receiveGitStatus(outcome.status)
+        const remaining = totalChanges - 1
+        pendingRestoreRef.current = {
+          scrollTop,
+          nextChange: remaining > 0 ? Math.min(changeIndex, remaining - 1) : null,
+        }
+        await reloadOpenDiff(projectPath, target)
+        if (activeKeyRef.current !== runKey) return
+        setRevertToast({
+          key: runKey,
+          undoToken: outcome.undoToken,
+          oldVersion,
+          afterVersion: outcome.afterVersion,
+          changeIndex,
+          scrollTop,
+          undoing: false,
+        })
+        scheduleToastDismiss()
+      } catch (err) {
+        if (activeKeyRef.current !== runKey) return
+        setRevertToast(null)
+        if (errorCode(err) === 'conflict') {
+          await reloadOpenDiff(projectPath, target)
+          refreshGitProject(repoPath ?? projectPath)
+          if (activeKeyRef.current !== runKey) return
+          setRevertNotice({ key: runKey, tone: 'warn', message: t('diff.revertStale') })
+        } else {
+          setRevertNotice({ key: runKey, tone: 'bad', message: errorMessage(err) })
+        }
+      } finally {
+        if (activeKeyRef.current === runKey) {
+          mutationBusyRef.current = false
+          setRevertingState(null)
+        }
+      }
+    },
+    [
+      readOnly,
+      ref,
+      baseRef,
+      toWorkingTree,
+      hasDirtyEditor,
+      result?.oldVersion,
+      result?.newVersion,
+      clearToastTimer,
+      repoPath,
+      projectPath,
+      path,
+      oldPath,
+      target,
+      scheduleToastDismiss,
+      t,
+    ],
+  )
+
+  const handleUndoRevert = useCallback(async () => {
+    if (!revertToast || revertToast.undoing || mutationBusyRef.current) return
+    const snapshot = revertToast
+    const runKey = activeKeyRef.current
+    mutationBusyRef.current = true
+    clearToastTimer()
+    setRevertNotice(null)
+    setRevertToast((prev) => (prev ? { ...prev, undoing: true } : null))
+    try {
+      const outcome = await host('git.undoRevertDiffChange', {
+        projectPath: repoPath ?? projectPath,
+        path,
+        oldPath,
+        oldVersion: snapshot.oldVersion,
+        currentVersion: snapshot.afterVersion,
+        undoToken: snapshot.undoToken,
+      })
+      if (activeKeyRef.current !== runKey) return
+      receiveGitStatus(outcome.status)
+      pendingRestoreRef.current = {
+        scrollTop: snapshot.scrollTop,
+        nextChange: snapshot.changeIndex,
+      }
+      setRevertToast(null)
+      await reloadOpenDiff(projectPath, target)
+    } catch (err) {
+      if (activeKeyRef.current !== runKey) return
+      setRevertToast(null)
+      if (errorCode(err) === 'conflict') {
+        await reloadOpenDiff(projectPath, target)
+        refreshGitProject(repoPath ?? projectPath)
+        if (activeKeyRef.current !== runKey) return
+        setRevertNotice({ key: runKey, tone: 'warn', message: t('diff.undoRevertStale') })
+      } else {
+        setRevertNotice({ key: runKey, tone: 'bad', message: errorMessage(err) })
+      }
+    } finally {
+      if (activeKeyRef.current === runKey) {
+        mutationBusyRef.current = false
+      }
+    }
+  }, [revertToast, clearToastTimer, repoPath, projectPath, path, oldPath, target, t])
+
   // A change too large to show has no text to read in another encoding.
   const encoding = result && (result.binary || !result.tooLarge) ? result.encoding : undefined
   const notice: DiffNoticeView | null =
@@ -164,7 +434,12 @@ export function DiffPreview({
 
   const root = useRef<HTMLDivElement>(null)
   const stepper = useRef<ChangeStepper | null>(null)
-  const files = useDiffFiles(projectPath, tab, panel !== undefined)
+  const files = useDiffFiles(
+    projectPath,
+    tab,
+    panel !== undefined || onNavigateFile !== undefined,
+    onNavigateFile,
+  )
   const step = useCallback(
     (direction: StepDirection) => {
       if (stepper.current?.step(direction)) return
@@ -189,7 +464,20 @@ export function DiffPreview({
     }
   }, [settled, projectPath, path, oldPath, ref, baseRef, projectFile, repoPath, toWorkingTree])
 
-  const findTarget = diffKey(projectPath, diffId(tab))
+  const findTarget = key
+
+  const revertBanner = revertNotice ? (
+    <GitNotice
+      tone={revertNotice.tone}
+      action={
+        <Button variant="quiet" size="xs" onClick={() => setRevertNotice(null)}>
+          {t('diff.dismissNotice')}
+        </Button>
+      }
+    >
+      {revertNotice.message}
+    </GitNotice>
+  ) : null
 
   return (
     <div
@@ -197,7 +485,7 @@ export function DiffPreview({
       data-kettu-slot="diff-view"
       data-diff-tab=""
       data-diff-find-target={parsed && !notice ? findTarget : undefined}
-      className="kp-doc"
+      className="kp-doc relative"
     >
       {parsed && !notice ? (
         <Changes
@@ -213,6 +501,16 @@ export function DiffPreview({
           fileDiff={parsed.fileDiff}
           partialPatch={parsed.partialPatch}
           encoding={result?.encoding}
+          readOnly={readOnly}
+          hasVersions={
+            typeof result?.oldVersion === 'string' && typeof result?.newVersion === 'string'
+          }
+          hasDirtyEditor={hasDirtyEditor}
+          revertingIndex={revertingIndex}
+          onRevertChange={handleRevertChange}
+          pendingRestoreRef={pendingRestoreRef}
+          revertBanner={revertBanner}
+          hasRevertToast={revertToast !== null}
         />
       ) : (
         <>
@@ -243,6 +541,7 @@ export function DiffPreview({
             }
           />
           <PassedOver projectPath={projectPath} diff={tab} encoding={encoding} />
+          {revertBanner}
           <div className="kp-doc__body">
             {images !== null && images !== 'loading' ? (
               <DiffImagesView images={images} layout={imageLayout} />
@@ -264,6 +563,21 @@ export function DiffPreview({
             )}
           </div>
         </>
+      )}
+      {revertToast && (
+        <div role="status" aria-live="polite" className="kp-diff-toast" data-revert-toast="">
+          <span>{t('diff.reverted')}</span>
+          <button
+            type="button"
+            className="kp-diff-toast__undo"
+            data-revert-undo=""
+            disabled={revertToast.undoing}
+            onClick={() => void handleUndoRevert()}
+          >
+            {revertToast.undoing && <Spinner className="size-3" />}
+            {t('diff.undoRevert')}
+          </button>
+        </div>
       )}
     </div>
   )
@@ -525,6 +839,14 @@ function Changes({
   fileDiff,
   partialPatch,
   encoding,
+  readOnly,
+  hasVersions,
+  hasDirtyEditor,
+  revertingIndex,
+  onRevertChange,
+  pendingRestoreRef,
+  revertBanner,
+  hasRevertToast,
 }: {
   projectPath: string
   panel?: string
@@ -538,14 +860,37 @@ function Changes({
   fileDiff: FileDiffMetadata
   partialPatch: boolean
   encoding?: ShownDiffEncoding
+  readOnly: boolean
+  hasVersions: boolean
+  hasDirtyEditor: boolean
+  revertingIndex: number | null
+  onRevertChange: (
+    changeIndex: number,
+    change: DiffChangeRef,
+    totalChanges: number,
+    scrollTop: number,
+  ) => void
+  pendingRestoreRef: RefObject<PendingPostMutation | null>
+  revertBanner: ReactNode
+  hasRevertToast: boolean
 }) {
   const { t } = useTranslation(['files', 'composer'])
+  const { t: tGit } = useTranslation('git')
   const bodyRef = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const splitRef = useRef<SplitDiffHandle | null>(null)
   const sessionId = panel ? panelSession(panel) : null
   const availability = useNoteSendAvailability(sessionId)
   const maximized = useViewStore((s) => s.sidePaneMaximized)
+  const repoPath = diff.repoPath ?? projectPath
+  const prUrl = diff.prUrl ?? null
+  const currentPr = useGitStore((s) => (prUrl ? (s.currentPr[repoPath] ?? null) : null))
+  const discussionsState = usePullRequestDiscussionsByUrl(
+    repoPath,
+    prUrl,
+    currentPr?.headOid ?? diff.ref ?? null,
+    prUrl !== null,
+  )
   const [selected, setSelected] = useState<SelectedLineRange | null>(null)
   const [splitTextSelection, setSplitTextSelection] = useState<SplitTextSelection | null>(null)
   const [domSelection, setDomSelection] = useState<DiffDomSelection | null>(null)
@@ -555,8 +900,11 @@ function Changes({
   const [findQuery, setFindQuery] = useState('')
   const [findSummary, setFindSummary] = useState({ total: 0, capped: false })
   const [activeMatchIndex, setActiveMatchIndex] = useState(-1)
+  const [unifiedDrawTick, setUnifiedDrawTick] = useState(0)
   const unifiedFindOwnerRef = useRef({})
   const unifiedRangesRef = useRef<Range[]>([])
+  const lastFileDiffRef = useRef<FileDiffMetadata | null>(null)
+  const pendingUnifiedRestoreRef = useRef<PendingPostMutation | null>(null)
 
   const displayPath = diff.projectFile ?? diff.path
   const askDraftKey = `${sessionId ?? ''}\0${findTarget}`
@@ -565,12 +913,162 @@ function Changes({
     : null
 
   const changes = useMemo(() => diffChanges(fileDiff), [fileDiff])
+  const changeRefs = useMemo(
+    () =>
+      extractDiffChangeRefs({
+        oldLines: fileDiff.deletionLines,
+        newLines: fileDiff.additionLines,
+        hunks: fileDiff.hunks,
+        isPartial: fileDiff.isPartial,
+      }),
+    [fileDiff],
+  )
   const [box, setBox] = useState<HTMLDivElement | null>(null)
   const wide = useWideEnough(box, SPLIT_MIN_WIDTH)
   const chosen = useFileDiffStyle((s) => s.style)
   // A file with one side has nothing to lay beside it.
   const oneSided = fileDiff.type === 'new' || fileDiff.type === 'deleted'
   const isSplit = wide && !oneSided && chosen === 'split'
+  const fileDiscussions = useMemo(() => {
+    const threads = discussionsState.data?.threads
+    if (!prUrl || !threads || threads.length === 0) return []
+    return discussionsForFile(threads, diff.path, diff.oldPath)
+  }, [discussionsState.data?.threads, prUrl, diff.path, diff.oldPath])
+  const anchoredDiscussions = useMemo(
+    () => anchorFileDiscussions(fileDiscussions, fileDiff),
+    [fileDiscussions, fileDiff],
+  )
+  const discussionById = useMemo(
+    () => new Map(anchoredDiscussions.map((item) => [item.thread.id, item.thread])),
+    [anchoredDiscussions],
+  )
+  const discussionMarks = useMemo(
+    () => discussionOverviewMarks(anchoredDiscussions, fileDiff, changes, isSplit),
+    [anchoredDiscussions, fileDiff, changes, isSplit],
+  )
+  const splitNotes = useMemo<SplitDiffNoteSpec[]>(
+    () =>
+      anchoredDiscussions.map((item) => ({
+        key: item.thread.id,
+        side: item.side,
+        lineNumber: item.lineNumber,
+        initialHeight: item.thread.resolved ? 27 : 136,
+      })),
+    [anchoredDiscussions],
+  )
+  const unifiedAnnotations = useMemo(
+    () => (isSplit ? undefined : toUnifiedLineAnnotations(anchoredDiscussions)),
+    [isSplit, anchoredDiscussions],
+  )
+  const expandUnchangedForDiscussions = useMemo(
+    () => !isSplit && hasDiscussionOutsideHunks(anchoredDiscussions, fileDiff),
+    [isSplit, anchoredDiscussions, fileDiff],
+  )
+
+  const prForHandOff = useMemo<PullRequest | null>(() => {
+    if (!prUrl) return null
+    if (currentPr && currentPr.url === prUrl) return currentPr
+    const numMatch = /\/(?:pull|merge_requests)\/(\d+)\/?$/.exec(prUrl)
+    if (!numMatch) return null
+    const provider =
+      discussionsState.data?.provider ?? (prUrl.includes('/merge_requests/') ? 'gitlab' : 'github')
+    return {
+      provider,
+      url: prUrl,
+      owner: '',
+      repo: '',
+      number: Number(numMatch[1]),
+      title: '',
+      state: 'open',
+      head: '',
+      base: '',
+      checks: { state: 'none', passed: 0, failed: 0, pending: 0, runs: [] },
+      review: null,
+      mergeable: 'unknown',
+      updatedAt: 0,
+      author: null,
+      createdAt: 0,
+      mergedAt: null,
+      closedAt: null,
+      additions: 0,
+      deletions: 0,
+      changedFiles: 0,
+    }
+  }, [prUrl, currentPr, discussionsState.data?.provider])
+
+  const handleDiscussionHandOff = useCallback(
+    (thread: PullRequestDiscussionThread) => {
+      if (!prForHandOff) return
+      const text = handOffDiscussionText(prForHandOff, thread, tGit)
+      if (text) emitAppEvent({ kind: 'insert-into-composer', sessionId, text })
+    },
+    [prForHandOff, sessionId, tGit],
+  )
+
+  const renderSplitNote = useCallback(
+    (key: string) => {
+      const thread = discussionById.get(key)
+      if (!thread || !prUrl) return null
+      return (
+        <LinkSessionContext value={sessionId}>
+          <PrDiscussionThread
+            projectPath={repoPath}
+            prUrl={prUrl}
+            thread={thread}
+            foldWhenResolved
+            onHandOff={prForHandOff ? handleDiscussionHandOff : undefined}
+          />
+        </LinkSessionContext>
+      )
+    },
+    [discussionById, prUrl, sessionId, repoPath, prForHandOff, handleDiscussionHandOff],
+  )
+
+  const renderUnifiedAnnotation = useCallback(
+    (annotation: DiffLineAnnotation<PullRequestDiscussionThread>) => {
+      const thread = annotation.metadata
+      if (!thread || !prUrl) return null
+      return (
+        <div className="ksd__note-unified">
+          <LinkSessionContext value={sessionId}>
+            <PrDiscussionThread
+              projectPath={repoPath}
+              prUrl={prUrl}
+              thread={thread}
+              foldWhenResolved
+              onHandOff={prForHandOff ? handleDiscussionHandOff : undefined}
+            />
+          </LinkSessionContext>
+        </div>
+      )
+    },
+    [prUrl, sessionId, repoPath, prForHandOff, handleDiscussionHandOff],
+  )
+
+  const handleGoToDiscussion = useCallback(
+    (mark: DiffDiscussionMark) => {
+      if (isSplit) {
+        splitRef.current?.scrollToLine(mark.side, mark.lineNumber)
+        return
+      }
+      const viewport = scroller.current
+      if (!viewport) return
+      const el = viewport.querySelector<HTMLElement>(`[data-thread-id="${CSS.escape(mark.id)}"]`)
+      if (el) {
+        const rect = el.getBoundingClientRect()
+        const bounds = viewport.getBoundingClientRect()
+        viewport.scrollTop = Math.max(
+          0,
+          viewport.scrollTop + rect.top - bounds.top - bounds.height / 3,
+        )
+        return
+      }
+      const ratio = mark.top / 100
+      viewport.scrollTop = Math.max(0, ratio * viewport.scrollHeight - viewport.clientHeight / 3)
+    },
+    [isSplit],
+  )
+
   const stepper = useChangeStepper(projectPath, diff, scroller, changes, splitRef, isSplit)
   useLayoutEffect(() => {
     stepperRef.current = stepper
@@ -578,6 +1076,71 @@ function Changes({
       stepperRef.current = null
     }
   }, [stepper, stepperRef])
+
+  // Preserve scroll position and advance to the next change after a single-change revert or undo.
+  useLayoutEffect(() => {
+    if (lastFileDiffRef.current === fileDiff) return
+    lastFileDiffRef.current = fileDiff
+    const pending = pendingRestoreRef.current
+    if (!pending) return
+    pendingRestoreRef.current = null
+    if (isSplit) {
+      splitRef.current?.setScrollTop(pending.scrollTop)
+      if (pending.nextChange !== null && pending.nextChange < changes.list.length) {
+        stepper.select(pending.nextChange)
+      } else {
+        stepper.clear()
+      }
+      return
+    }
+    pendingUnifiedRestoreRef.current = pending
+  }, [fileDiff, isSplit, changes.list.length, pendingRestoreRef, stepper])
+
+  const handleUnifiedDrawn = useCallback(() => {
+    stepper.drawn()
+    const pending = pendingUnifiedRestoreRef.current
+    if (pending) {
+      pendingUnifiedRestoreRef.current = null
+      const boxEl = scroller.current
+      if (boxEl) boxEl.scrollTop = pending.scrollTop
+      if (pending.nextChange !== null && pending.nextChange < changes.list.length) {
+        stepper.select(pending.nextChange)
+      } else {
+        stepper.clear()
+      }
+    }
+    setUnifiedDrawTick((n) => n + 1)
+  }, [changes.list.length, stepper])
+
+  const canRevert =
+    !readOnly &&
+    diff.ref === null &&
+    !diff.baseRef &&
+    !diff.toWorkingTree &&
+    !partialPatch &&
+    !oneSided &&
+    hasVersions &&
+    changeRefs.length > 0 &&
+    changeRefs.length === changes.list.length
+
+  const handleTriggerRevert = useCallback(
+    (changeIndex: number, scrollTop: number) => {
+      const refItem = changeRefs[changeIndex]
+      if (!refItem) return
+      onRevertChange(changeIndex, refItem, changeRefs.length, scrollTop)
+    },
+    [changeRefs, onRevertChange],
+  )
+
+  const revertControl = useMemo<DiffRevertControl | null>(() => {
+    if (!canRevert) return null
+    return {
+      disabled: hasDirtyEditor,
+      disabledReason: hasDirtyEditor ? t('files:diff.revertUnsaved') : null,
+      busyIndex: revertingIndex,
+      onRevert: handleTriggerRevert,
+    }
+  }, [canRevert, hasDirtyEditor, t, revertingIndex, handleTriggerRevert])
 
   const commitHeader = useMemo(
     () =>
@@ -982,6 +1545,7 @@ function Changes({
         }
       />
       <PassedOver projectPath={projectPath} diff={diff} encoding={encoding} />
+      {revertBanner}
       <div
         ref={bodyRef}
         className="kp-doc__body flex flex-col"
@@ -1020,7 +1584,19 @@ function Changes({
               onFindSummary={handleFindSummary}
               controllerRef={splitRef}
               scrollerRef={scroller}
-              overview={<DiffOverview changes={changes} split gone={false} onGoTo={stepper.goTo} />}
+              notes={splitNotes.length > 0 ? splitNotes : undefined}
+              renderNote={splitNotes.length > 0 ? renderSplitNote : undefined}
+              revert={revertControl}
+              overview={
+                <DiffOverview
+                  changes={changes}
+                  split
+                  gone={false}
+                  onGoTo={stepper.goTo}
+                  discussions={discussionMarks.length > 0 ? discussionMarks : undefined}
+                  onGoToDiscussion={handleGoToDiscussion}
+                />
+              }
             />
           ) : (
             <>
@@ -1037,14 +1613,36 @@ function Changes({
                   diffStyle="unified"
                   selected={selected}
                   onSelect={onSelect}
-                  onDrawn={stepper.drawn}
+                  onDrawn={handleUnifiedDrawn}
+                  lineAnnotations={
+                    unifiedAnnotations && unifiedAnnotations.length > 0
+                      ? unifiedAnnotations
+                      : undefined
+                  }
+                  renderAnnotation={
+                    unifiedAnnotations && unifiedAnnotations.length > 0
+                      ? renderUnifiedAnnotation
+                      : undefined
+                  }
+                  expandUnchanged={expandUnchangedForDiscussions}
                 />
+                {revertControl && (
+                  <UnifiedDiffActions
+                    scrollerRef={scroller}
+                    changes={changes.list}
+                    currentChange={stepper.current}
+                    drawnTick={unifiedDrawTick}
+                    revert={revertControl}
+                  />
+                )}
               </div>
               <DiffOverview
                 changes={changes}
                 split={false}
                 gone={fileDiff.type === 'deleted'}
                 onGoTo={stepper.goTo}
+                discussions={discussionMarks.length > 0 ? discussionMarks : undefined}
+                onGoToDiscussion={handleGoToDiscussion}
               />
             </>
           )}
@@ -1067,7 +1665,7 @@ function Changes({
             }}
             viewportRef={scroller}
           />
-          {!askOpen && selectionTarget?.lines && (
+          {!askOpen && !hasRevertToast && selectionTarget?.lines && (
             <div
               role="toolbar"
               aria-label={t('files:floatingChat.selectionToolbarLabel')}

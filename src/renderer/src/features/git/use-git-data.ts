@@ -330,10 +330,15 @@ export interface BranchesState extends Loaded<BranchList> {
 }
 
 /**
- * Reads the repository's branches each time `open` turns true. The last list stays while the same
- * repository is read again; another repository's is never returned, nor is a late answer kept.
+ * Reads the repository's branches each time `open` turns true (or `refreshKey` changes while open).
+ * The last list stays while the same repository is read again; another repository's is never
+ * returned, nor is a late answer kept.
  */
-export function useBranches(projectPath: string, open: boolean): BranchesState {
+export function useBranches(
+  projectPath: string,
+  open: boolean,
+  refreshKey?: string | number,
+): BranchesState {
   const repoRoot = useGitStore((s) => s.status[projectPath]?.repo?.root ?? null)
   const key = changesRepoKey(projectPath, repoRoot)
   const [state, setState] = useState<BranchesState>({ data: null, error: null, key })
@@ -348,7 +353,7 @@ export function useBranches(projectPath: string, open: boolean): BranchesState {
     return () => {
       live = false
     }
-  }, [open, projectPath, key])
+  }, [open, projectPath, key, refreshKey])
 
   return useMemo(() => (state.key === key ? state : { data: null, error: null, key }), [state, key])
 }

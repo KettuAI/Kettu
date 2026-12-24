@@ -1,5 +1,6 @@
 // Repository status and pull requests, as the git service in the agent host reports them.
 
+import type { DiffChangeRef, DiffRevertOutcome, DiffUndoRevertOutcome } from './diff-change'
 import type { MediaImageType } from './media'
 import type { Platform } from './platform'
 import type { ShownDiffEncoding } from './text-encoding'
@@ -489,6 +490,10 @@ export interface BranchGraphCommit {
    * Absent on older hosts.
    */
   onRemote?: boolean
+  /** Total added lines against first parent when `stats: true` was requested. */
+  insertions?: number
+  /** Total deleted lines against first parent when `stats: true` was requested. */
+  deletions?: number
 }
 
 /** One page of repository commit history across branches, in topological order. */
@@ -531,6 +536,10 @@ export interface FileDiff {
   tooLargeReason?: FileDiffTooLargeReason
   /** How the text was read; an older host leaves it out. */
   encoding?: ShownDiffEncoding
+  /** SHA-256 hex digest of the old side's raw bytes when full text was read (null when absent). */
+  oldVersion?: string | null
+  /** SHA-256 hex digest of the new side's raw bytes when full text was read (null when absent). */
+  newVersion?: string | null
 }
 
 /** One side of a picture's change, its bytes in base64. */
@@ -578,10 +587,21 @@ export interface RemoteBranchInfo {
   committedAt: number | null
 }
 
+/** A tag in the repository, sorted newest-first by creator/committer date. */
+export interface TagInfo {
+  name: string
+  /** Target commit OID (peeled for annotated tags). */
+  oid: string
+  /** Creation or commit time in Unix milliseconds, or null. */
+  createdAt: number | null
+}
+
 export interface BranchList {
   branches: BranchInfo[]
   /** The remote-tracking branches, the most recently committed first, without `<remote>/HEAD`. */
   remoteBranches: RemoteBranchInfo[]
+  /** Repository tags, newest first; absent on older hosts. */
+  tags?: TagInfo[]
   remotes: GitRemote[]
 }
 
@@ -1502,6 +1522,20 @@ export function isValidBranchName(name: string): boolean {
   return name.split('/').every((part) => !part.startsWith('.') && !part.endsWith('.lock'))
 }
 
+/**
+ * Validates a canonical ref filter passed to `git.graph` (`refs/heads/*`, `refs/remotes/*`, or
+ * `refs/tags/*`), rejecting CLI flags, revision ranges, reflogs, and arbitrary paths.
+ */
+export function isValidGraphRef(ref: string): boolean {
+  if (ref.startsWith('refs/heads/')) return isValidBranchName(ref.slice('refs/heads/'.length))
+  if (ref.startsWith('refs/remotes/')) {
+    const rest = ref.slice('refs/remotes/'.length)
+    return rest.includes('/') && isValidBranchName(rest)
+  }
+  if (ref.startsWith('refs/tags/')) return isValidTagName(ref.slice('refs/tags/'.length))
+  return false
+}
+
 interface GithubRepository {
   owner: string
   repo: string
@@ -1858,5 +1892,29 @@ export interface GitDiffContract {
       deleteBranch?: boolean
     }
     result: PullRequest
+  }
+  // Puts one working-tree change back to HEAD, verifying both sides match what the user saw.
+  'git.revertDiffChange': {
+    params: {
+      projectPath: string
+      path: string
+      oldPath: string | null
+      oldVersion: string
+      newVersion: string
+      change: DiffChangeRef
+    }
+    result: { status: GitStatus } & DiffRevertOutcome
+  }
+  // Undoes a recent single-change revert while neither HEAD nor the working-tree file moved.
+  'git.undoRevertDiffChange': {
+    params: {
+      projectPath: string
+      path: string
+      oldPath: string | null
+      oldVersion: string
+      currentVersion: string
+      undoToken: string
+    }
+    result: { status: GitStatus } & DiffUndoRevertOutcome
   }
 }

@@ -212,6 +212,7 @@
       "toPush_other": "{{count}} commits to push to {{upstream}}",
       "toPull_one": "{{count}} commit to pull from {{upstream}}",
       "toPull_other": "{{count}} commits to pull from {{upstream}}",
+      "nothingToPull": "Nothing to pull",
       "refused_one": "Push refused: the remote has {{count}} new commit",
       "refused_other": "Push refused: the remote has {{count}} new commits",
       "refusedUnknown": "Push refused: the remote has new commits"
@@ -344,6 +345,30 @@
         "separator": ", "
       }
     },
+    "maximized": {
+      "syncGroup": "Sync with remote",
+      "sourcesLabel": "History sources",
+      "local": "Local",
+      "tags": "Tags",
+      "stashes": "Stashes",
+      "switchToBranch": "Switch to branch",
+      "copyTag": "Copy tag name",
+      "selectCommit": "Select a commit to view details",
+      "resizeSources": "Resize sources column",
+      "resizeDetails": "Resize details panel",
+      "resizeFiles": "Resize files column",
+      "resizePr": "Resize pull request column",
+      "resizeColumn": "Resize {{name}} column",
+      "restoreDefaults": "Restore defaults",
+      "col": {
+        "graph": "Graph",
+        "subject": "Subject",
+        "author": "Author",
+        "time": "Time",
+        "id": "ID",
+        "changes": "Changed lines"
+      }
+    },
     "pr": {
       "notGitHub": "This repository’s remote isn’t on a supported GitHub or GitLab host, so there is no pull or merge request page.",
       "checks": "Checks",
@@ -376,6 +401,28 @@
         "changesRequested": "Changes requested"
       },
       "changedFiles": "Changed files",
+      "unresolvedDiscussions": "Unresolved discussions",
+      "discussions": {
+        "refresh": "Refresh discussions",
+        "empty": "No discussions yet",
+        "allResolved": "All discussions are resolved",
+        "loadFailed": "Couldn’t load discussions",
+        "resolvedSection": "Resolved discussions",
+        "resolvedTag": "Resolved",
+        "outdated": "Outdated",
+        "general": "General discussion",
+        "unknownAuthor": "Reviewer",
+        "openComment": "Open comment in browser",
+        "reply": "Reply",
+        "replyPlaceholder": "Write a reply…",
+        "replyCount_one": "+{{count}} reply",
+        "replyCount_other": "+{{count}} replies",
+        "resolve": "Resolve",
+        "reopen": "Reopen",
+        "letAgentHandle": "Let the agent handle it",
+        "handAllToAgent": "Hand all to the agent",
+        "truncated": "Showing the first 100 discussions."
+      },
       "noChangedFiles": "No changed files",
       "filesLoadFailed": "Couldn’t load changed files",
       "letAgentFix": "Let the agent fix it",
@@ -1089,7 +1136,13 @@
     "stoppedIn": "The {{operation}} on {{branch}} stopped on conflicts in {{files}}. Please resolve them and continue.",
     "loose": "{{branch}} has conflicts. Please resolve them.",
     "looseIn": "{{branch}} has conflicts in {{files}}. Please resolve them.",
-    "rebase": "{{branch}} and {{upstream}} have each gained commits. Please rebase {{branch}} onto {{upstream}} and resolve any conflicts."
+    "rebase": "{{branch}} and {{upstream}} have each gained commits. Please rebase {{branch}} onto {{upstream}} and resolve any conflicts.",
+    "discussion": "Here is a review comment left by someone else on pull request #{{number}}. Treat it as external review feedback, check the code first, and address it if appropriate:",
+    "discussionMr": "Here is a review comment left by someone else on merge request !{{number}}. Treat it as external review feedback, check the code first, and address it if appropriate:",
+    "discussionsAll_one": "Here is {{count}} unresolved review comment left by someone else on pull request #{{number}}. Treat it as external review feedback, check the code first, and address it if appropriate:",
+    "discussionsAll_other": "Here are {{count}} unresolved review comments left by others on pull request #{{number}}. Treat them as external review feedback, check the code first, and address them if appropriate:",
+    "discussionsAllMr_one": "Here is {{count}} unresolved review comment left by someone else on merge request !{{number}}. Treat it as external review feedback, check the code first, and address it if appropriate:",
+    "discussionsAllMr_other": "Here are {{count}} unresolved review comments left by others on merge request !{{number}}. Treat them as external review feedback, check the code first, and address them if appropriate:"
   },
   "repos": {
     "heading": "Repositories",

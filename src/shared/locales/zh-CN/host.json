@@ -909,6 +909,12 @@
       "running": "这个 PR 正在合并",
       "notUser": "只有你本人能在 Kettu 窗口或已配对的设备上合并 PR"
     },
+    "discussions": {
+      "notUser": "只有你本人能在 Kettu 窗口或已配对的设备上回复或解决讨论",
+      "notFound": "这条讨论不属于当前 PR",
+      "stale": "PR 在你查看之后有变化，请刷新后再试",
+      "failed": "没能更新这条 PR 讨论"
+    },
     "failure": {
       "timeout": "超时",
       "notFound": "找不到命令",
@@ -940,6 +946,16 @@
     "amendHeadChanged": "HEAD 在你查看之后发生了变化，这次没有并入。请核对最新提交后再试",
     "amendAlreadyPushed": "上一次提交已经推送到远端，不能再并入修改",
     "amendMergeCommit": "上一次提交是合并提交，不能再并入修改",
+    "revertChange": {
+      "stale": "{{path}} 在查看对比后已变动，未写入；已重新加载对比。",
+      "undoStale": "{{path}} 在还原后又被改动过，无法撤销。",
+      "symlink": "不能还原符号链接或经过符号链接的路径：{{path}}",
+      "invalidPath": "不是可写的仓库内文件路径：{{path}}",
+      "notRegularFile": "{{path}} 不是普通文件",
+      "binary": "二进制文件不能逐处还原：{{path}}",
+      "tooLarge": "{{path}} 太大，不能逐处还原",
+      "encodingMismatch": "上次提交和工作区的编码不同，不能逐处还原：{{path}}"
+    },
     "notRepositoryName": "{{name}} 不是有效的仓库名",
     "noPullRequestUrl": "gh 没有输出新 PR 的链接",
     "notPullRequestUrl": "不是 GitHub PR 的链接：{{url}}",

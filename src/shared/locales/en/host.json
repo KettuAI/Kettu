@@ -924,6 +924,12 @@
       "running": "This pull request is already being merged",
       "notUser": "Only you can merge a pull request, from a Kettu window or a paired device"
     },
+    "discussions": {
+      "notUser": "Only you can reply to or resolve a pull request discussion, from a Kettu window or a paired device",
+      "notFound": "That discussion does not belong to this pull request",
+      "stale": "The pull request changed since you opened this. Refresh and try again",
+      "failed": "Could not update the pull request discussion"
+    },
     "failure": {
       "timeout": "timed out",
       "notFound": "command not found",
@@ -955,6 +961,16 @@
     "amendHeadChanged": "HEAD changed since you viewed it, so nothing was amended. Check the latest commit and try again",
     "amendAlreadyPushed": "The last commit is already pushed to a remote, so it cannot be amended",
     "amendMergeCommit": "The last commit is a merge commit, so it cannot be amended",
+    "revertChange": {
+      "stale": "{{path}} changed since you viewed the diff. Reload and review it before reverting.",
+      "undoStale": "{{path}} changed since the revert, so the revert can no longer be undone.",
+      "symlink": "Cannot revert a symbolic link or a path through one: {{path}}",
+      "invalidPath": "Not a writable repository file path: {{path}}",
+      "notRegularFile": "{{path}} is not a regular file",
+      "binary": "Cannot revert a single change in a binary file: {{path}}",
+      "tooLarge": "{{path}} is too large to revert one change at a time",
+      "encodingMismatch": "Cannot revert one change because HEAD and the working tree use different encodings: {{path}}"
+    },
     "notRepositoryName": "Not a repository name: {{name}}",
     "noPullRequestUrl": "gh did not print the new pull request's URL",
     "notPullRequestUrl": "Not a GitHub pull request URL: {{url}}",

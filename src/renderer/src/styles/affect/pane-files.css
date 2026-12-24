@@ -549,6 +549,26 @@
 .kp-diff-overview > i[data-tone='gone'] {
   background: var(--syntax-comment);
 }
+.kp-diff-overview__disc {
+  position: absolute;
+  right: 1.5px;
+  left: 2.5px;
+  z-index: 2;
+  height: calc(5px * var(--ui-scale));
+  margin-top: calc(-2.5px * var(--ui-scale));
+  padding: 0;
+  border: 0;
+  border-radius: 9999px;
+  background: var(--warning);
+  cursor: pointer;
+}
+.kp-diff-overview__disc[data-resolved] {
+  background: var(--text-placeholder);
+  opacity: 0.7;
+}
+.kp-diff-overview__disc:hover {
+  opacity: 1;
+}
 .kp-empty.kp-diff-notice {
   gap: var(--space-3);
 }

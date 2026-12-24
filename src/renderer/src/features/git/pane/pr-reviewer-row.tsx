@@ -32,7 +32,13 @@ export function ReviewerRow({
     <div className="kg-row">
       <GitRowMain onClick={(event) => onOpen(url, event)} title={display}>
         <span className="flex min-w-0 flex-1 items-center gap-1.5">
-          <ReviewerAvatar reviewer={reviewer} hostId={hostId} />
+          <PrPersonAvatar
+            login={reviewer.login}
+            name={reviewer.name}
+            team={reviewer.team}
+            avatarUrl={reviewer.avatarUrl}
+            hostId={hostId}
+          />
           <span className="min-w-0 flex-1 truncate text-ui text-primary">{display}</span>
         </span>
         <span className={cn('shrink-0 text-small', VERDICT_TONE[reviewer.verdict])}>
@@ -43,30 +49,36 @@ export function ReviewerRow({
   )
 }
 
-function ReviewerAvatar({
-  reviewer,
+/** 18 px circular GitHub/GitLab avatar with initials fallback, shared by PR reviewers and discussions. */
+export function PrPersonAvatar({
+  login,
+  name,
+  team = false,
+  avatarUrl,
   hostId,
 }: {
-  reviewer: PullRequestReviewer
+  login: string
+  name: string | null
+  team?: boolean
+  avatarUrl?: string | null
   hostId: string | null
 }) {
-  const display = reviewer.name?.trim() || reviewer.login
+  const display = name?.trim() || login
   const cachedGithub = useGitStore((s) =>
-    reviewer.team || reviewer.avatarUrl ? undefined : avatarOf(s, hostId, reviewer.login),
+    team || avatarUrl ? undefined : avatarOf(s, hostId, login),
   )
   const [directSrc, setDirectSrc] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
 
   useEffect(() => {
-    if (reviewer.team || reviewer.avatarUrl) return
-    loadAvatar(reviewer.login, hostId)
-  }, [reviewer.team, reviewer.avatarUrl, reviewer.login, hostId])
+    if (team || avatarUrl) return
+    loadAvatar(login, hostId)
+  }, [team, avatarUrl, login, hostId])
 
   useEffect(() => {
-    const raw = reviewer.avatarUrl
-    if (reviewer.team || !raw) return
+    if (team || !avatarUrl) return
     let active = true
-    void window.kettu.avatars.load(raw).then(
+    void window.kettu.avatars.load(avatarUrl).then(
       (dataUrl) => {
         if (active) setDirectSrc(dataUrl)
       },
@@ -75,18 +87,12 @@ function ReviewerAvatar({
     return () => {
       active = false
     }
-  }, [reviewer.team, reviewer.avatarUrl])
+  }, [team, avatarUrl])
 
-  const initials = useMemo(
-    () => extractAuthorInitials(display, reviewer.login),
-    [display, reviewer.login],
-  )
-  const palette = useMemo(
-    () => pickAuthorPalette(display, reviewer.login),
-    [display, reviewer.login],
-  )
+  const initials = useMemo(() => extractAuthorInitials(display, login), [display, login])
+  const palette = useMemo(() => pickAuthorPalette(display, login), [display, login])
 
-  if (reviewer.team) {
+  if (team) {
     return (
       <span
         aria-hidden

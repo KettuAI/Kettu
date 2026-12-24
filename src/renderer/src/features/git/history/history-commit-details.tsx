@@ -53,6 +53,13 @@ import { commitPeople } from './commit-authors-model'
 
 const KEPT = { fromPanel: true }
 
+function compactCommitTime(timestampMs: number): string {
+  const date = new Date(timestampMs)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const mdhm = `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+  return date.getFullYear() === new Date().getFullYear() ? mdhm : `${date.getFullYear()}-${mdhm}`
+}
+
 export interface HistoryCommitDetailsProps {
   projectPath: string
   panelProjectPath?: string
@@ -230,7 +237,12 @@ export const HistoryCommitDetails = memo(function HistoryCommitDetails({
           </p>
         )}
 
-        <div className="mt-0.5 flex h-6 min-w-0 items-center gap-2 text-small text-tertiary">
+        <div
+          className={cn(
+            'flex h-6 min-w-0 items-center gap-2 text-small text-tertiary',
+            variant === 'panel' ? 'mt-2' : 'mt-0.5',
+          )}
+        >
           {authorSlot ? (
             <>
               {authorSlot}
@@ -251,7 +263,12 @@ export const HistoryCommitDetails = memo(function HistoryCommitDetails({
             />
           )}
           {variant === 'panel' && (
-            <span className="shrink-0 text-caption tabular">{fullTime(authoredAt)}</span>
+            <span
+              className="shrink-0 text-caption whitespace-nowrap tabular"
+              title={fullTime(authoredAt)}
+            >
+              {compactCommitTime(authoredAt)}
+            </span>
           )}
           <Tooltip>
             <TooltipTrigger
